@@ -236,7 +236,7 @@ func TestTheAnswersReadOnAPIV2ReadsItsStoredTreesAndStoresTheTreesItBuilt(t *tes
 	if begin < 0 || commit < begin {
 		t.Fatalf("the read of /api/v2's answers sent no begin followed by a commit:\n%s", lines)
 	}
-	for _, read := range []struct{ what, fragment string }{{"page read", "from person_answers"}, {"marks read", "from answer_agreements g"}} {
+	for _, read := range []struct{ what, fragment string }{{"page read", "from person_answers"}, {"marks read", "from agreements where ask_id is not null) g"}} {
 		if index := slices.IndexFunc(counted, func(statement string) bool { return strings.Contains(statement, read.fragment) }); index <= begin || index >= commit {
 			t.Fatalf("the read of /api/v2's answers sent its %s as statement %d, want it inside its snapshot, statements %d to %d:\n%s",
 				read.what, index+1, begin+1, commit+1, lines)
@@ -281,7 +281,7 @@ func TestTheAnswersReadOnAPIV2SnapshotRefusesAWrite(t *testing.T) {
 		if err := tx.QueryRow(ctx, `select current_setting('transaction_read_only')`).Scan(&readOnly); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `update answer_agreements set login = login where false`)
+		_, err := tx.Exec(ctx, `update agreements set login = login where false`)
 		return err
 	})
 	if readOnly != "on" {
@@ -380,7 +380,7 @@ func TestABroadcastReadTakesItsStoredTreeAndStoresAMiss(t *testing.T) {
 	}
 
 	builds := pmdoc.DisplayTreeBuilds()
-	response := apitest.TreesRequest(t, handler, "/api/v1/broadcasts/"+stored, true)
+	response := apitest.TreesRequest(t, handler, "/api/v2/broadcasts/"+stored, true)
 	if built := pmdoc.DisplayTreeBuilds() - builds; built != 0 {
 		t.Errorf("the broadcast read made %d display trees with its body's tree stored, want none", built)
 	}
@@ -390,7 +390,7 @@ func TestABroadcastReadTakesItsStoredTreeAndStoresAMiss(t *testing.T) {
 		t.Fatalf("drop the stored trees: %v", err)
 	}
 	builds = pmdoc.DisplayTreeBuilds()
-	answered := apitest.TreesRequest(t, handler, "/api/v1/broadcasts/"+unstored, true)
+	answered := apitest.TreesRequest(t, handler, "/api/v2/broadcasts/"+unstored, true)
 	if built := pmdoc.DisplayTreeBuilds() - builds; built != 1 {
 		t.Errorf("the broadcast read made %d display trees for one unstored body, want 1", built)
 	}

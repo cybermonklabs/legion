@@ -21,6 +21,7 @@ func (s *Server) prepareRunLaunch(write *runReportWrite) error {
 	if err := s.prepareTaskLaunchHead(write); err != nil {
 		return err
 	}
+	s.prepareTaskReviewBase(write)
 	if s.Deps.GitHub == nil {
 		return nil
 	}
@@ -102,7 +103,8 @@ func (s *Server) prepareRunLaunch(write *runReportWrite) error {
 		if err != nil {
 			return err
 		}
-		if !workflow.CheckInputRevisionMatches(a, placement) {
+		task, _ := workflowstore.TaskForLaunch(a, input.RoleType)
+		if !workflow.CheckInputRevisionMatches(a, placement, task) {
 			return nil
 		}
 		comparison = workflow.ReviewComparisonSubject(a, placement)

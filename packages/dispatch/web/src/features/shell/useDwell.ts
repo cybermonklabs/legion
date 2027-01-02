@@ -1,3 +1,4 @@
+import { innermostModal, POPUP_IN_MODAL, watchModals } from "@legion/design/ui";
 import { focusManager } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef } from "react";
 
@@ -6,15 +7,19 @@ export const DWELL_MS = 1_000;
 
 const OBSERVED_SHARES = Array.from({ length: 21 }, (_, step) => step / 20);
 
+function scrollerOf(element: Element): HTMLElement | undefined {
+  for (let node = element.parentElement; node !== null; node = node.parentElement) {
+    if (node === document.body || node === document.documentElement) return undefined;
+    const overflow = window.getComputedStyle(node).overflowY;
+    if (overflow !== "visible" && overflow !== "clip") return node;
+  }
+  return undefined;
+}
+
 function readableHeight(entry: IntersectionObserverEntry): number {
   const root = entry.rootBounds?.height ?? window.innerHeight;
-  for (let node = entry.target.parentElement; node !== null; node = node.parentElement) {
-    if (node === document.body || node === document.documentElement) break;
-    const overflow = window.getComputedStyle(node).overflowY;
-    if (overflow === "visible" || overflow === "clip") continue;
-    return node.clientHeight > 0 ? Math.min(root, node.clientHeight) : root;
-  }
-  return root;
+  const room = scrollerOf(entry.target)?.clientHeight ?? 0;
+  return room > 0 ? Math.min(root, room) : root;
 }
 
 function readable(entry: IntersectionObserverEntry): boolean {
@@ -29,6 +34,11 @@ function tallShare(entry: IntersectionObserverEntry): number | undefined {
   if (!entry.isIntersecting) return undefined;
   const share = readableHeight(entry) / entry.boundingClientRect.height;
   return share < 1 ? DWELL_THRESHOLD * share : undefined;
+}
+
+function behindDialog(element: Element): boolean {
+  const modal = innermostModal();
+  return modal !== null && !modal.contains(element) && element.closest(POPUP_IN_MODAL) === null;
 }
 
 export interface DwellOptions {
@@ -96,7 +106,19 @@ function watchReadable(element: Element, listener: EntryListener): () => void {
     listener(entry);
   };
   const unwatch = watch(element, onEntry);
+  const sizes =
+    typeof ResizeObserver === "undefined"
+      ? undefined
+      : new ResizeObserver(() => {
+          if (shared === undefined) return;
+          shared.observer.unobserve(element);
+          shared.observer.observe(element);
+        });
+  sizes?.observe(element);
+  const scroller = scrollerOf(element);
+  if (scroller !== undefined) sizes?.observe(scroller);
   return () => {
+    sizes?.disconnect();
     unwatch();
     tall?.observer.disconnect();
   };
@@ -130,6 +152,7 @@ export function useDwell({ enabled, resetKey, shouldDwell, onDwell }: DwellOptio
       if (!active || !visible.has(target) || timers.has(target)) return;
       if (!elements.current.has(target)) return;
       if (!focusManager.isFocused() || latest.current.shouldDwell?.(target) === false) return;
+      if (behindDialog(target)) return;
       const timer = window.setTimeout(() => {
         timers.delete(target);
         if (!active || !visible.has(target) || !elements.current.has(target)) return;
@@ -159,12 +182,18 @@ export function useDwell({ enabled, resetKey, shouldDwell, onDwell }: DwellOptio
       cancel(element);
     };
     attach.current = { start, stop };
-    const stopFocus = focusManager.subscribe((shown) => visible.forEach(shown ? schedule : cancel));
+    const follow = (target: Element) => {
+      if (focusManager.isFocused() && !behindDialog(target)) schedule(target);
+      else cancel(target);
+    };
+    const stopFocus = focusManager.subscribe(() => visible.forEach(follow));
+    const stopModals = watchModals(() => visible.forEach(follow));
     for (const element of elements.current) start(element);
     return () => {
       active = false;
       attach.current = undefined;
       stopFocus();
+      stopModals();
       for (const unwatch of stops.values()) unwatch();
       stops.clear();
       for (const timer of timers.values()) window.clearTimeout(timer);

@@ -66,6 +66,7 @@ export interface HandedTurn extends StoppedFrame {
   readonly claim: TurnClaim;
   readonly via: "card" | "text" | "typed";
   readonly isCommand?: boolean;
+  readonly isNative?: boolean;
 }
 
 interface UnwrittenTurn extends HandedTurn {
@@ -278,8 +279,8 @@ export class UnwrittenFrames {
     readonly end: Promise<HandledOutcome>;
   }[] {
     return [...this.#turns.values()].flatMap((turn) => {
-      if (turn.sessionID !== sessionID || turn.isCommand !== true || turn.stop !== undefined)
-        return [];
+      const isOfRelay = turn.isCommand === true && turn.isNative !== true;
+      if (turn.sessionID !== sessionID || !isOfRelay || turn.stop !== undefined) return [];
       const end = Promise.withResolvers<HandledOutcome>();
       turn.claim = {
         async settle(outcome) {

@@ -19,6 +19,8 @@ export interface TestAgentRef {
     getAvailableEffortSelectors?(): readonly string[];
   } | null;
   readonly sessionFile: string | null;
+  readonly status?: string;
+  readonly createdAt?: number;
 }
 
 const ROSTER = Symbol.for("legion.pi-envoy.test-agent-roster");

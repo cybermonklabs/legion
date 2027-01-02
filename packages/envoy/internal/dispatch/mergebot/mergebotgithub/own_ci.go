@@ -46,7 +46,6 @@ type ownCIKept struct {
 type ownCIRunRead struct {
 	fact         mergebot.OwnCI
 	draftSkipped bool
-	gone         bool
 }
 
 type ownCIKey struct {
@@ -120,46 +119,32 @@ func (k *ownCIKept) keep(key ownCIKey, fact ownCIRunRead) {
 //     not at the read.
 //
 // A read that fails, and a timeout these records do not tie to this pull request, is
-// mergebot.OwnCIUnread. The runs come from the stored runs where their answer is whole
-// (WithStoredRuns); every other read is the bot's call to GitHub (botRepo), and a complete read of
-// a finished run's attempt is kept (ownCIKept). Where the jobs read of a stored run answers not
-// found (delivery.ErrRunNotFound), the same read lists the runs from GitHub and decides on that
-// listing, so such a run costs one failed jobs read; a jobs read that fails in any other way is
-// mergebot.OwnCIUnread with no listing.
+// mergebot.OwnCIUnread. Each read is the bot's call to GitHub (botRepo), and a complete read of a
+// finished run's attempt is kept (ownCIKept).
 func (r Reads) OwnCI(ctx context.Context, repo string, number int, head, baseRef string) mergebot.OwnCI {
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
 		return r.ownCIReadFailed(ctx, repo, number, head, ownCIFact(mergebot.OwnCIUnread, 0, "repository"), err)
 	}
-	if runs, ok := r.storedRunsAt(ctx, repo, ownCIEvent, head); ok {
-		if fact, gone := r.ownCIOfRuns(ctx, repo, owner, name, runs, number, head, baseRef); !gone {
-			return fact
-		}
-	}
 	runs, err := delivery.ListRunsAt(ctx, r.clock, r.client, owner, name, ownCIEvent, head)
 	if err != nil {
 		return r.ownCIReadFailed(ctx, repo, number, head, ownCIFact(mergebot.OwnCIUnread, 0, "runs"), err)
 	}
-	fact, _ := r.ownCIOfRuns(ctx, repo, owner, name, runs, number, head, baseRef)
-	return fact
-}
-
-func (r Reads) ownCIOfRuns(ctx context.Context, repo, owner, name string, runs []delivery.FetchedRun, number int, head, baseRef string) (mergebot.OwnCI, bool) {
 	runs, ordered := pullRequestRunsNewestFirst(runs, head)
 	if !ordered {
-		return ownCIFact(mergebot.OwnCIUnread, 0, "run_order"), false
+		return ownCIFact(mergebot.OwnCIUnread, 0, "run_order")
 	}
 	fallback := ownCIFact(mergebot.OwnCINotPassed, 0, "no_run")
 	for i, run := range runs {
 		read := r.readOwnCIRun(ctx, repo, owner, name, run, number, head, baseRef)
 		if !read.draftSkipped {
-			return read.fact, read.gone
+			return read.fact
 		}
 		if i == 0 {
 			fallback = read.fact
 		}
 	}
-	return fallback, false
+	return fallback
 }
 
 func (r Reads) readOwnCIRun(ctx context.Context, repo, owner, name string, run delivery.FetchedRun, number int, head, baseRef string) ownCIRunRead {
@@ -175,10 +160,10 @@ func (r Reads) readOwnCIRun(ctx context.Context, repo, owner, name string, run d
 	if fact, kept := r.ownCI.get(key); kept {
 		return fact
 	}
-	jobs, err := r.attemptJobs(ctx, owner, name, run.RunID, key.attempt)
+	jobs, err := delivery.ListWorkflowRunAttemptJobs(ctx, r.clock, r.client, owner, name, run.RunID, key.attempt)
 	if err != nil {
 		fact := ownCIFact(mergebot.OwnCIUnread, run.RunID, "jobs")
-		return ownCIRunRead{fact: r.ownCIReadFailed(ctx, repo, number, head, fact, err), gone: errors.Is(err, delivery.ErrRunNotFound)}
+		return ownCIRunRead{fact: r.ownCIReadFailed(ctx, repo, number, head, fact, err)}
 	}
 	fact, err := r.readOwnCI(ctx, owner, name, run, jobs, number, head, baseRef)
 	if err != nil {

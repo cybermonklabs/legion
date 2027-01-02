@@ -183,6 +183,9 @@ func (c *Codex) Withholds() map[string]string {
 	return map[string]string{"plan": legionacp.ReasonPlanMode}
 }
 
+// Asks is false: Codex does not say when it asks the model, so each of its turns counts as asking it.
+func (c *Codex) Asks() bool { return false }
+
 // Takes leaves out a sound, which the adapter drops without a word, and a file that is neither a text nor
 // a picture, which the adapter would write into the message in base64.
 func (c *Codex) Takes(block acp.ContentBlock) bool {
@@ -211,6 +214,9 @@ func (c *Codex) Update(update acpclient.Update) agentrun.Signal {
 // Background gives the commands and subagents that run. After the death of Codex, it gives those that nobody
 // was told of yet, also the ones that had ended, so its length is no count of the jobs that run.
 func (c *Codex) Background() []agentrun.Job { return c.jobs.background() }
+
+// Keeps is false: Codex forgets what a stop left unread.
+func (c *Codex) Keeps() bool { return false }
 
 // Busy is false: Background gives each job of Codex that runs.
 func (c *Codex) Busy() bool { return false }

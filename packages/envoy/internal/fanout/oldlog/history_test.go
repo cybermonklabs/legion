@@ -101,6 +101,18 @@ func told(entries []route.ListEntry) []string {
 	return got
 }
 
+// The session left its old path at message 50, and its first list stands at 53.
+func TestAnEntryKeepsItsOwnNumberBesideTheOneFromWhichItCounts(t *testing.T) {
+	const s = "session-a"
+	moved := listed(s, 53, 0, "T").with(func(e *Listed) { e.From = look.Known{LogID: present, Seq: 50} })
+	stores := newListStores(moved)
+	stores.rows[s] = native.FanoutRow{FromChange: moved.Entry.Change}
+	entries, err := NewWalker(stores).At(t.Context(), s, native.FanoutBehind{LogID: present, LogSeq: 52})
+	if err != nil || len(entries) != 1 || entries[0].Seq != 51 || entries[0].OwnSeq != 53 {
+		t.Errorf("the list of a session that moved at message 50 is %+v (%v), want it to count from 51 and to stand at 53", entries, err)
+	}
+}
+
 func TestTheListAtAnOldNumberIsTheOneThatCountedThere(t *testing.T) {
 	const s = "session-a"
 	five := func() []Listed {
@@ -201,7 +213,8 @@ func TestAMarksListAndTheChainsOfOtherNames(t *testing.T) {
 		t.Fatalf("at message 15 the chain is %+v, want the list of %s and the handover of %s", entries, b, a)
 	}
 
-	stores = newListStores(listed(a, 60, 0, "T"), listed(a, 61, 60, "T", "U"))
+	const storedAt = 600
+	stores = newListStores(listed(a, 60, 0, "T").with(func(e *Listed) { e.Entry.StoredAt = storedAt }), listed(a, 61, 60, "T", "U"))
 	mark := native.FanoutBehind{
 		LogID: present, LogSeq: 52, List: listBody(t, a, ""), ListLogSeq: 60, ListLogID: present, ListWriteID: "write-60", ListCountFrom: 50, Change: 1,
 	}
@@ -220,6 +233,9 @@ func TestAMarksListAndTheChainsOfOtherNames(t *testing.T) {
 			entries, err := NewWalker(stores).At(t.Context(), a, mark)
 			if got := told(entries); err != nil || !slices.Equal(got, row.want) {
 				t.Fatalf("the lists at message 52 are %q (%v), want %q", got, err, row.want)
+			}
+			if row.want != nil && entries[0].StoredAt != storedAt {
+				t.Errorf("the mark's list was stored at %d, want %d as its record says, since a list ends by its age", entries[0].StoredAt, storedAt)
 			}
 		})
 	}

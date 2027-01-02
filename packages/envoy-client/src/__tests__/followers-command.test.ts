@@ -258,7 +258,7 @@ describe("dispatch followers --issue", () => {
   test("an external reference prints the key Dispatch resolves it to", async () => {
     const dispatch = fakeDispatchFetch({
       routes: {
-        "/api/v1/issues/resolve": { key: "LEG-1" },
+        "/api/v2/issues": { items: [{ key: "LEG-1" }], total: 1, limit: 50, offset: 0 },
         [ISSUE_SUBSCRIBERS]: page([subscriber]),
       },
     });
@@ -266,7 +266,7 @@ describe("dispatch followers --issue", () => {
     const result = await runFollowers(dispatch, { issue: "acme/infra#12" });
 
     expect(dispatch.paths).toEqual([
-      "/api/v1/issues/resolve?ref=acme%2Finfra%2312",
+      "/api/v2/issues?ref=acme%2Finfra%2312",
       `${ISSUE_SUBSCRIBERS}?limit=200&offset=0`,
     ]);
     expect(result.text).toBe(

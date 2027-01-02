@@ -229,16 +229,15 @@ func followedTopicNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject strin
 }
 
 func agentSubjectNeedsDelivery(cfg listenerDeliveryHandlerConfig, sessionID string, storedSeq uint64, heldForConsumer bool) (durableVerdict, int) {
-	if heldForConsumer {
-		return durableHoldForConsumer, 0
-	}
 	interest, _ := cfg.registry.CachedInterest(sessionID)
 	entry, state := cfg.sessions.Lookup(sessionID)
 	recorded := notGone(state)
 	reads := func() bool { return readsSessionConsumers(cfg) }
 	left := session.LeavesAgentMessage(cfg.machineID, &interest, recorded, reads)
 	switch {
-	case recorded && !left && entry.ConsumerHoldsStored(storedSeq) && reads():
+	case recorded && !left && cfg.edge == nil && cfg.recipients.movedAway(sessionID, entry):
+		return durableDeliver, 0
+	case heldForConsumer, recorded && !left && entry.ConsumerHoldsStored(storedSeq) && reads():
 		return durableHoldForConsumer, 0
 	case recorded:
 		return durableAcknowledge, 1

@@ -1,15 +1,16 @@
-diff --git a/packages/dispatch/web/src/features/inbox/Inbox.tsx b/packages/dispatch/web/src/features/inbox/Inbox.tsx
---- a/packages/dispatch/web/src/features/inbox/Inbox.tsx
-+++ b/packages/dispatch/web/src/features/inbox/Inbox.tsx
-@@ -4049,7 +4049,10 @@
-     // still counts them.
-     const matchesOtherFields = (row: InboxListRow, field: InboxFilterPanel): boolean =>
-       INBOX_FILTER_FIELDS.every(
--        (other) => other === field || inFieldFilter(row, other, filters[other], viewer)
-+        (other) =>
-+          other === field ||
-+          (field === "type" && other === "priority") ||
-+          inFieldFilter(row, other, filters[other], viewer)
-       ) &&
-       (field === "assignee" || inAssigneeFilter(row, selection, viewer)) &&
-       (field === "answered-by" || inAnsweredByFilter(row, answeredByChosen));
+diff --git a/packages/dispatch/web/src/features/inbox/inbox-filter-fields.ts b/packages/dispatch/web/src/features/inbox/inbox-filter-fields.ts
+index 2194b770fae3b..75e16fd7b935c 100644
+--- a/packages/dispatch/web/src/features/inbox/inbox-filter-fields.ts
++++ b/packages/dispatch/web/src/features/inbox/inbox-filter-fields.ts
+@@ -119,7 +119,10 @@ export function inboxFilterFields({
+ }: InboxFilterInputs): MenuField[] {
+   const matchesOtherFields = (row: InboxListRow, field: Narrowing): boolean =>
+     INBOX_FILTER_FIELDS.every(
+-      (other) => other === field || inFieldFilter(row, other, filters[other], viewer)
++      (other) =>
++        other === field ||
++        (field === "type" && other === "priority") ||
++        inFieldFilter(row, other, filters[other], viewer)
+     ) &&
+     (field === "assignee" || inAssigneeFilter(row, selection, viewer)) &&
+     (field === "answered-by" || inAnsweredByFilter(row, answeredByChosen));

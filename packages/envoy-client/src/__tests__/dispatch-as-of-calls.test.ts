@@ -10,6 +10,7 @@ import {
 import type { AgentStateRow } from "@legion/contracts/dispatch-api-v2";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { asksForLegion, partsAskedIn } from "../../test/issue-answers";
 import { runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
 import { forgetShownPictures } from "../dispatch-picture-tools";
@@ -23,7 +24,7 @@ import {
   commentBody,
   coverageBody,
   ISSUE,
-  issueBody,
+  issueReadBody,
   issueResultsBody,
   messageBody,
   versionBody,
@@ -152,18 +153,20 @@ const EVENTS = [
   ...event,
 }));
 
-function issueRead() {
+function issueRead(query: URLSearchParams) {
+  const { artifacts, reach, open_asks, ...issue } = issueReadBody(ISSUE, partsAskedIn(query));
   return {
-    ...issueBody(ISSUE),
+    ...issue,
     claim: { actor: { kind: "session", id: HOLDER }, at: AT },
     route: "role:implementer",
-    route_status: "live",
-    route_holder: HOLDER,
+    ...(reach === undefined
+      ? {}
+      : { reach: { ...reach, route_status: "live", route_holder: HOLDER } }),
     primary_artifact_id: SPEC,
     plan_artifact_id: null,
     last_seq: EVENTS.length,
-    artifacts: ISSUE_ARTIFACTS,
-    open_asks: [ISSUE_ASK],
+    ...(artifacts === undefined ? {} : { artifacts: ISSUE_ARTIFACTS }),
+    ...(open_asks === undefined ? {} : { open_asks: [ISSUE_ASK] }),
   };
 }
 
@@ -283,7 +286,7 @@ interface TableRow {
 
 const TABLE: readonly TableRow[] = [
   {
-    routes: ["GET /api/v1/issues/{key}"],
+    routes: ["GET /api/v2/issues/{key}"],
     kind: "answers",
     calledBy: [
       "read: an issue a session claims and routes",
@@ -302,7 +305,7 @@ const TABLE: readonly TableRow[] = [
   },
   { routes: ["GET /api/v1/issues"], kind: "answers" },
   {
-    routes: ["GET /api/v1/issues/resolve"],
+    routes: ["GET /api/v2/issues"],
     kind: "answers",
     calledBy: [
       "read: an issue named owner/repo#n",
@@ -516,13 +519,12 @@ const TABLE: readonly TableRow[] = [
   },
   { routes: ["GET /api/v2/me/inbox"], kind: "answers", calledBy: ["inbox: the person's Inbox"] },
   { routes: ["GET /api/v1/whoami"], kind: "caller now" },
-  { routes: ["GET /api/v1/references", "GET /api/v2/references"], kind: "no history" },
+  { routes: ["GET /api/v2/references"], kind: "no history" },
   {
     routes: ["GET /api/v2/artifacts/{id}/reviews"],
     kind: "no history",
     calledAtThePresentBy: ["doc-read: --version"],
   },
-  { routes: ["GET /api/v1/issues/{key}/references"], kind: "no history" },
   { routes: ["GET /api/v2/issues/{key}/reference-summary"], kind: "no history" },
   { routes: ["GET /api/v1/issues/{key}/coverage"], kind: "no history" },
   { routes: ["GET /api/v2/agents/states"], kind: "no history" },
@@ -752,10 +754,14 @@ function answerFor(
   switch (route) {
     case "GET /api/v1/whoami":
       return Response.json(WHOAMI_NO_CUT);
-    case "GET /api/v1/issues/resolve":
-      return answer(query.get("ref") === EXTERNAL ? { key: ISSUE } : undefined);
-    case "GET /api/v1/issues/{key}":
-      return answer(params["key"] === ISSUE ? issueRead() : undefined);
+    case "GET /api/v2/issues":
+      return answer(
+        query.get("ref") === EXTERNAL
+          ? { items: [{ key: ISSUE }], total: 1, limit: 50, offset: 0 }
+          : undefined
+      );
+    case "GET /api/v2/issues/{key}":
+      return answer(params["key"] === ISSUE ? issueRead(query) : undefined);
     case "GET /api/v1/issues/{key}/events": {
       const after = Number(query.get("after") ?? 0);
       const limit = Number(query.get("limit") ?? 200);
@@ -872,13 +878,12 @@ function answerFor(
         counts: { asks_waiting: 0, threads_unread: 0, needs_you: 0, by_type: {} },
         total: 0,
       });
-    case "GET /api/v1/references":
+    case "GET /api/v2/references":
       return Response.json({
         node: { kind: "issue", id: query.get("to") ?? query.get("from") ?? "" },
-        edges: [],
+        items: [],
+        total: 0,
       });
-    case "GET /api/v1/issues/{key}/references":
-      return Response.json({ members: [], truncated: false });
     case "GET /api/v1/issues/{key}/coverage":
       return Response.json(coverageBody());
     case "GET /api/v2/agents/states":
@@ -906,12 +911,13 @@ const server = Bun.serve({
     const calls = callsByBearer.get(request.headers.get("Authorization") ?? "");
     if (calls === undefined) return refusal(401, "UNAUTHORIZED", "the bearer is no run's");
     const matched = matchRoute(request.method, url.pathname);
+    const kind = asksForLegion(url.searchParams) ? "no history" : matched?.kind;
     const asOf = url.searchParams.getAll("as_of");
     calls.push({
       text: `${request.method} ${url.pathname}${url.search}`,
       method: request.method,
       route: matched?.route,
-      kind: matched?.kind,
+      kind,
       asOf,
     });
     if (matched === undefined) {
@@ -923,7 +929,7 @@ const server = Bun.serve({
     if (asOf.length === 0) {
       return answerFor(matched.route, matched.params, url.searchParams, false);
     }
-    if (matched.kind !== "answers") {
+    if (kind !== "answers") {
       return refusal(
         400,
         DISPATCH_AS_OF_NOT_SERVED,

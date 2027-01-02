@@ -12,19 +12,13 @@ import {
   useState,
 } from "react";
 import { agentMessageThreadQuery, broadcastQuery } from "../../api/queries";
+import { signedInLogin } from "../../api/query-client";
 import { ARM_ON_PRESS, causedByReader, focusLost } from "../../components/focus-place";
 import { useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { useSending } from "../../hooks/useSending";
 import { newSendKey } from "../../lib/send-key";
-import {
-  dangerText,
-  secondaryButtonBorder,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
-  textMutedOnSurface,
-  textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+import { dangerText, textMutedOnSurface, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { AgentIssuePicker, AgentMessageComposer } from "../agents/AgentMessageComposer";
 import { AgentRecipientList } from "../agents/AgentRecipientList";
 import { BroadcastComposer } from "../agents/BroadcastComposer";
@@ -70,7 +64,6 @@ import { AppDialog, AppDialogActions, AppDialogTitle } from "../shell/AppDialog"
 import { doubtedNote, retryCanHelp, retryEffect, unseenOf } from "../writes/keyed-write";
 import { LateStatus } from "../writes/LateStatus";
 import { useWriteSelection, useWrites } from "../writes/useWrites";
-import { signedInLogin } from "../writes/write-store";
 import {
   KEYED_SEND_LATE_TEXT,
   SAME_ADDRESS_SEND_WORDS,
@@ -659,7 +652,6 @@ export function ComposeDialog({
             label="Recipients"
             onChange={changeRecipients}
             selected={recipients}
-            triggerClassName={`min-h-11 w-full rounded-lg border px-3 py-2 text-left text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`}
             triggerRef={recipientsRef}
           />
           {recipients.length === 0 ? null : (

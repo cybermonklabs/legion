@@ -1,6 +1,7 @@
 package pmdoctest
 
 import (
+	"cmp"
 	"encoding/json"
 	"slices"
 	"testing"
@@ -97,4 +98,22 @@ func BlockPointerSchema(claimAttributes pmdoc.BlockAttributes) pmdoc.BlockSchema
 		pmdoc.BlockTypeSchema{Name: "claim", Content: pmdoc.BlockContentParagraphs, Render: "host", Attributes: claimAttributes},
 	)
 	return schema
+}
+
+// EncodeTokenJSON validates n, which need not be a whole document, and answers its token JSON as
+// pmdoc.ValidDocument.TokenJSON does for a document.
+func EncodeTokenJSON(n *pmdoc.Node) ([]byte, error) {
+	if err := n.Validate(); err != nil {
+		return nil, err
+	}
+	return pmdoc.ValidDocument{}.BlockTokenJSON(n, nil)
+}
+
+// NearestFirst lists every match of quote by its distance from near, the earlier of two as near first.
+func NearestFirst(finder *pmdoc.QuoteFinder, quote string, near int) ([]pmdoc.Range, error) {
+	matches, err := finder.Matches(quote)
+	slices.SortFunc(matches, func(left, right pmdoc.Range) int {
+		return cmp.Or(max(left.From-near, near-left.From)-max(right.From-near, near-right.From), left.From-right.From)
+	})
+	return matches, err
 }

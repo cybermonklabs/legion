@@ -105,6 +105,24 @@ const searchItemsQueueRowIsATextFile = `case when q.kind = 'document'
 	    then coalesce((select f.state = 'text' from file_text f where f.artifact_id = q.item_id::uuid), false)
 	    else false end`
 
+const searchItemsQueueHeadQuery = `
+	select (select count(*) from search_items_queue),
+	       coalesce((select q.id from search_items_queue q where not ` + searchItemsQueueRowIsATextFile + ` order by q.id limit 1), 0)`
+
+// SearchItemsQueueHead is how many rows the search items queue holds, and the smallest id of those that
+// name no text file, 0 where it holds none of them. The worker takes that row first, so while First
+// stays no batch has taken it. It passes over text files, which wait for as long as other rows fill
+// every batch.
+type SearchItemsQueueHead struct{ Rows, First int64 }
+
+// SearchItemsQueueHead reads the queue's head. It takes no lock.
+func (s *Store) SearchItemsQueueHead(ctx context.Context) (head SearchItemsQueueHead, err error) {
+	if err := s.Pool.QueryRow(ctx, searchItemsQueueHeadQuery).Scan(&head.Rows, &head.First); err != nil {
+		return SearchItemsQueueHead{}, fmt.Errorf("read the head of the search items queue: %w", err)
+	}
+	return head, nil
+}
+
 const drainSearchItemsQueueInTurnQuery = `
 	with others as materialized (
 	  select q.id from search_items_queue q

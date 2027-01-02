@@ -1,12 +1,12 @@
+import type { UserIssueState, UserState } from "@legion/contracts";
 import type { QueryClient } from "@tanstack/react-query";
-
 import { ApiError, api, type WriteBounds } from "../../api/client";
 import { holdBackReads, replaceQueryData } from "../../api/query-client";
-import type { UserIssueState, UserState } from "../../api/types";
 import { type Shape, shape } from "../writes/tab-storage";
 import { writesOf } from "../writes/useWrites";
+import { defineWriteKind, ofKind } from "../writes/write-kind";
 import { isLive } from "../writes/write-rows";
-import { defineWriteKind, ofKind, type Writes } from "../writes/write-store";
+import type { Writes } from "../writes/write-store";
 import { pinnedItemMarker, stateForIssue } from "./pins";
 
 export type PinStateOperation = { readonly id: string; readonly op: "pin" | "unpin" };

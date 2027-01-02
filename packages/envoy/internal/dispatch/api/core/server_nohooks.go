@@ -13,8 +13,6 @@ import (
 // TestHooks is empty: the production build has no test hooks to switch on (Deps.TestHooks).
 type TestHooks struct{}
 
-func (TestHooks) skipsStoredRoster() bool { return false }
-
 type serverTestHooks struct{}
 
 func (*serverTestHooks) RunBeforeDeliveryCommit(context.Context, pgx.Tx, DeliveryWrite) error {
@@ -31,15 +29,13 @@ func (*serverTestHooks) BeforeMessageCommit(context.Context, pgx.Tx, model.Messa
 
 func (*serverTestHooks) AfterDeliveryCommitForAPI(context.Context, DeliveryWrite) {}
 
-func (*serverTestHooks) AfterIssueLoadForAPI(context.Context, string) {}
-
 func (*serverTestHooks) RunAfterControllerAdmitted(context.Context) {}
 
 func (*serverTestHooks) RunAfterRepeatFoundInFlight() {}
 
 func (*serverTestHooks) RunAfterKeptSuccessWithheld(*http.Request) {}
 
-func (*serverTestHooks) RunAfterStatusChangeStep(context.Context, int) {}
+func (*serverTestHooks) afterDecodedWriteStep() {}
 
 func (*serverTestHooks) RunBeforeUpgradeWait() {}
 

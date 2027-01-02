@@ -12,8 +12,9 @@ const stagingInfrastructureVerdicts = `('stalled','cancelled_three_times')`
 const stagingCooldownMatch = ` from merge_bot_stagings s where s.repo=$1 and s.ended_at is not null
  and jsonb_path_query_array(s.members,'$[*].number')=to_jsonb($2::int[])
  and jsonb_path_query_array(s.members,'$[*].head')=to_jsonb($3::text[])`
-const stagingCooldownOrder = ` order by s.ended_at desc,s.id desc limit 1`
-const stagingCooldownCountQuery = `select s.verdict,s.cooldown_count` + stagingCooldownMatch + stagingCooldownOrder
+const stagingCooldownRunQuery = `select coalesce(min(e.n) filter (where e.verdict not in ` + stagingInfrastructureVerdicts + `)-1,count(*)) from (
+ select s.verdict,row_number() over (order by s.ended_at desc,s.id desc) n` + stagingCooldownMatch + `
+ order by s.ended_at desc,s.id desc limit 3) e`
 
 func stagingCooldownUntil(endedAt, level string) string {
 	return `(` + endedAt + `+case when ` + level + `<=1 then interval '30 minutes' when ` + level + `=2 then interval '1 hour' when ` + level + `=3 then interval '2 hours' else interval '4 hours' end)`
@@ -68,21 +69,9 @@ func nextStagingCooldownCount(ctx context.Context, tx pgx.Tx, repo string, id uu
 	if err != nil {
 		return 0, err
 	}
-	rows, err := tx.Query(ctx, stagingCooldownCountQuery, repo, numbers, heads)
-	if err != nil {
+	var run int
+	if err := tx.QueryRow(ctx, stagingCooldownRunQuery, repo, numbers, heads).Scan(&run); err != nil {
 		return 0, err
 	}
-	defer rows.Close()
-	if !rows.Next() {
-		return 1, rows.Err()
-	}
-	var verdict mergebot.StagingVerdict
-	var count int
-	if err := rows.Scan(&verdict, &count); err != nil {
-		return 0, err
-	}
-	if verdict == mergebot.StagingStalled || verdict == mergebot.StagingCancelledThrice {
-		return min(4, count+1), nil
-	}
-	return 1, nil
+	return min(4, run+1), nil
 }
