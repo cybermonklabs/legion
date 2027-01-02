@@ -421,7 +421,10 @@ describe("one refresh", () => {
         { newest: { newest: at(115) }, stored: false, jobs: [], completed: null },
         { newest: { newest: at(115) }, stored: true, jobs: ["job:90178"], completed: null },
       ]);
+      // The first refresh has no kept generation, so it reads every credited pull request; the
+      // next two read only the pull requests changed since the kept cutoff.
       expect(observedKeys).toEqual([
+        [73, 78, 79],
         [73, 78],
         [73, 78],
       ]);

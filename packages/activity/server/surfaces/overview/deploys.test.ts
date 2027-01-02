@@ -435,7 +435,7 @@ test.each(["raw lag", "lost parts", "projection refusal", "other replica"] as co
               terminalAt: null,
             },
           ];
-        } else if (sql === pullsQueries.newest) {
+        } else if (sql === pullsQueries.newestListed) {
           rows = [{ ...pull, newest: openedAt }];
         } else if (sql === pullsQueries.listed.github) {
           rows = [

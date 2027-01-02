@@ -203,9 +203,10 @@ const headDeliveries = `lower(repository) IN (SELECT repo FROM pulls)
 
 function attemptScope(where: string) {
   return `selected_revisions AS (
-      SELECT DISTINCT lower(repository) AS repo, ${json("head_sha")} AS revision
+      SELECT lower(repository) AS repo, ${json("head_sha")} AS revision
       FROM events.github_deliveries_public
       WHERE ${headDeliveries} AND (lower(repository), number) IN ${selected}
+      GROUP BY repo, revision
     ), recorded_heads AS (
       SELECT repo, revision, groupArray((number, recorded, received)) AS recorded_by
       FROM (

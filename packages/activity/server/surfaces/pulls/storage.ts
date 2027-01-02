@@ -529,7 +529,9 @@ export function pullsStep(
         newest.set(key, row.newest);
       }
       if (remaining.size > 0)
-        throw new Error("The activity store returned an incomplete keyed Pulls newest receipt map.");
+        throw new Error(
+          "The activity store returned an incomplete keyed Pulls newest receipt map."
+        );
     }
     requireNewestKeys(newest, credited);
     return newest;

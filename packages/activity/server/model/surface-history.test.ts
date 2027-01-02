@@ -224,7 +224,7 @@ test("upgrading saved replica stamps invalidates only Store-backed history owner
           terminal: null,
           terminalAt: null,
         });
-      else if (sql === pullsQueries.newest) yield decode({ ...pull, newest: null });
+      else if (sql === pullsQueries.newestListed) yield decode({ ...pull, newest: null });
       else if (
         !sql.startsWith("/* experiment:tools */") &&
         !sql.startsWith("/* experiment:cost */") &&
@@ -386,7 +386,7 @@ test.each(["preflight", "postflight", "missing identity"] as const)(
           rows = [
             { ...pull, issueKey: "DEMO-1", project: "DEMO", terminal: null, terminalAt: null },
           ];
-        else if (sql === pullsQueries.newest) rows = [{ ...pull, newest: earlier }];
+        else if (sql === pullsQueries.newestListed) rows = [{ ...pull, newest: earlier }];
         else if (sql === pullsQueries.listed.github) {
           historyRequests.push("listed");
           rows = [
@@ -513,7 +513,7 @@ test.each([
           rows = [
             { ...pull, issueKey: "DEMO-1", project: "DEMO", terminal: null, terminalAt: null },
           ];
-        else if (sql === pullsQueries.newest) {
+        else if (sql === pullsQueries.newestListed) {
           fullNewestReads++;
           if (preparingRecovery) retryFromNewest = true;
           rows = [{ ...pull, newest: reviewedAt }];
@@ -755,7 +755,7 @@ test.each(["experiment", "pulls"] as const)(
           rows = [
             { ...pull, issueKey: "DEMO-1", project: "DEMO", terminal: null, terminalAt: null },
           ];
-        else if (sql === pullsQueries.newest) rows = [{ ...pull, newest: earlierHour }];
+        else if (sql === pullsQueries.newestListed) rows = [{ ...pull, newest: earlierHour }];
         else if (sql === pullsQueries.listed.github)
           rows = [
             {

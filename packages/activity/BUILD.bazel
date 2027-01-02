@@ -32,7 +32,12 @@ _SOURCE_NAMES_TESTS = ["scripts/source-names.test.ts"]
 # and 26.12.7.8, which it moves to and where a DISTINCT read loses the projection.
 _PROJECTION_TESTS = ["server/sources/session-batches-projection.clickhouse.test.ts"]
 
-_PROJECTION_SERVERS = [
+# The Pulls store test that checks that the newest-receipt and listed workflow reads keep only the
+# workflow attempts, recorded heads and jobs of the pull requests they read. It runs on both
+# releases too.
+_PULLS_STORE_TESTS = ["server/surfaces/pulls/bounded-reads.clickhouse.test.ts"]
+
+_CLICKHOUSE_SERVERS = [
     ("26.8.34.13", "clickhouse", "//bazel/clickhouse:server"),
     ("26.12.7.8", "clickhouse_26_12", "//bazel/clickhouse:server_26_12"),
 ]
@@ -63,6 +68,7 @@ _SURFACE_TESTS = {
             for pattern in _TEST_PATTERNS
         ],
         allow_empty = True,
+        exclude = _PULLS_STORE_TESTS,
     )
     for name in _SURFACE_NAMES
 }
@@ -92,7 +98,7 @@ _COLLIDING_SURFACE_LANES = [
 _TESTS = glob(
     _TEST_PATTERNS,
     allow_empty = True,
-    exclude = _POOL_TESTS + _STORE_TESTS + _SERVICE_TESTS + _WARMING_TESTS + _SURFACE_TEST_FILES + _SOURCE_NAMES_TESTS + _PROJECTION_TESTS,
+    exclude = _POOL_TESTS + _STORE_TESTS + _SERVICE_TESTS + _WARMING_TESTS + _SURFACE_TEST_FILES + _SOURCE_NAMES_TESTS + _PROJECTION_TESTS + _PULLS_STORE_TESTS,
 )
 
 _UNASSIGNED_SURFACE_TESTS = [
@@ -187,7 +193,22 @@ bun_test(
         },
         services = [service],
     )
-    for release, service, server in _PROJECTION_SERVERS
+    for release, service, server in _CLICKHOUSE_SERVERS
+]
+
+[
+    bun_test(
+        name = "bun_test_pulls_store_" + "_".join(release.split(".")[:2]),
+        size = "small",
+        srcs = _PULLS_STORE_TESTS,
+        data = _TEST_DATA,
+        env = {
+            "ACTIVITY_TEST_CLICKHOUSE_RELEASE": release,
+            "ACTIVITY_TEST_CLICKHOUSE_URL": "http://127.0.0.1:" + named_port(server, "http") + "/",
+        },
+        services = [service],
+    )
+    for release, service, server in _CLICKHOUSE_SERVERS
 ]
 
 bun_test(

@@ -278,13 +278,9 @@ async function publishCredits(
     if (sql === pullsQueries.credits) {
       if (refusesCredits) throw new Error("The fixture refused the credit read.");
       for (const credit of visibleCredits) yield decode(credit);
-    } else if (sql === pullsQueries.newest || sql === pullsQueries.newestListed) {
+    } else if (sql === pullsQueries.newestListed) {
       for (const number of creditedNumbers) {
-        if (
-          sql === pullsQueries.newestListed &&
-          !(params.numbers as readonly number[]).includes(number)
-        )
-          continue;
+        if (!(params.numbers as readonly number[]).includes(number)) continue;
         yield decode({ repo: widgets, number, newest: null });
       }
     }
