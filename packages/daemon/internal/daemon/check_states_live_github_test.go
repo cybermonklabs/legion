@@ -51,6 +51,11 @@ var statesInstallationGrant = map[string]string{
 
 var statesCIResultsListing = regexp.MustCompile(`^/repos/[^/]+/[^/]+/actions/workflows/\.github(%2F|/)workflows(%2F|/)ci-results(-push)?\.yaml/runs$`)
 
+// statesCIResultsWorkflow is the CI-results repair's read of a CI-results workflow's state, which it
+// makes before it lists the workflow's runs: a 404 there reads the workflow as missing, and the
+// repair lists nothing of it for an hour.
+var statesCIResultsWorkflow = regexp.MustCompile(`^/repos/[^/]+/[^/]+/actions/workflows/\.github(%2F|/)workflows(%2F|/)ci-results(-push)?\.yaml$`)
+
 var statesCIEvidence = regexp.MustCompile(`^/repos/[^/]+/[^/]+/(commits/[^/]+/(check-runs|check-suites|status|statuses)|statuses/[^/]+|check-runs/[^/]+|check-suites/[^/]+(/check-runs)?)$`)
 
 var statesCommitRead = regexp.MustCompile(`^/repos/([^/]+/[^/]+)/commits/([^/]+)/(check-runs|check-suites|status|statuses)$`)
@@ -188,7 +193,7 @@ func (g *statesGitHub) serve(w http.ResponseWriter, req *http.Request) {
 	windowRequest := g.window != nil && maker != statesMakerDaemon &&
 		(path == "/graphql" || strings.HasPrefix(path, "/repos/acme/legion/") ||
 			strings.HasPrefix(path, "/repos/acme/infra/") || path == "/repos/acme/legion" || path == "/repos/acme/infra") &&
-		!strings.HasSuffix(path, "/installation") && !statesCIResultsListing.MatchString(path)
+		!strings.HasSuffix(path, "/installation") && !statesCIResultsListing.MatchString(path) && !statesCIResultsWorkflow.MatchString(path)
 	if !handled && windowRequest {
 		recorder := httptest.NewRecorder()
 		req.Body = io.NopCloser(bytes.NewReader(body))
@@ -427,6 +432,9 @@ func (g *statesGitHub) installationAnswer(method, path string, query url.Values)
 	}
 	if statesCIResultsListing.MatchString(path) {
 		return http.StatusOK, map[string]any{"total_count": 0, "workflow_runs": []any{}}
+	}
+	if statesCIResultsWorkflow.MatchString(path) {
+		return http.StatusOK, map[string]any{"state": "active"}
 	}
 	later := query.Get("page") != "" && query.Get("page") != "1"
 	if match := statesCommitRead.FindStringSubmatch(path); match != nil {
