@@ -509,7 +509,7 @@ test("every property with a value is visible in Details at every width @phone", 
         [
           "the spec's approval request",
           detailsRow(page, PROPERTY_LABELS.approval).locator(
-            '[data-approval-step="spec"] [data-approval-artifact]'
+            `[data-approval-artifact="${oneRead.primary_artifact_id}"]`
           ),
         ],
         ["a document's link", filesList(page).getByRole("link", { name: /notes-01\.md/ })],
