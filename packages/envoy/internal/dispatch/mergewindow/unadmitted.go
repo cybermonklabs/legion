@@ -119,6 +119,5 @@ func sharedHold(h HeadVerdict, self int, o omission) omission {
 			}
 		}
 	}
-	o.refused = false
 	return o
 }

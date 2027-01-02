@@ -241,6 +241,29 @@ func TestMergeBotLandingStopsAMemberThatChangesMidStep(t *testing.T) {
 	}
 }
 
+// A stack that merges only in part: GitHub merges the lower layer #2 at its tested head and then
+// refuses the top layer #3, whose head moved after the landing read it. The landing's failure and
+// #3's departure name both of #3's heads, as for a member alone, and #2, merged, gets no departure
+// (INFRA-7964). A landing that reads no pull requests back from a stack merged in part fails with
+// GitHub's words alone.
+func TestMergeBotLandingNamesBothHeadsOfAStackMergedInPart(t *testing.T) {
+	r, g := newLandingRig(t, 2, 3)
+	g.onPost = func(post githubapp.CheckRunPost) {
+		if post.HeadSHA == "head-3" && post.Conclusion == "success" && slices.Equal(g.applied, []int{1}) {
+			g.apply(2)
+			g.pulls[3].head = "head-3-moved"
+		}
+	}
+	r.landSteps(t, g, 4)
+	want := "member head, state or base changed: its head moved from head-3 to head-3-moved (GitHub refused the merge of #3: the top layer is not at the tested head of an open stack)"
+	if failure := landingFailure(t, r); !slices.Equal(g.applied, []int{1, 2}) || landed(t, r) || !strings.Contains(failure, want) {
+		t.Fatalf("merged %v, staging=%+v failure=%q, want #1 and #2 merged and the landing stopped naming %q; calls=%v logs=%s", g.applied, r.first(t), failure, want, g.calls, r.logs.String())
+	}
+	if got := departures(t, r, r.first(t).ID); len(got) != 1 || got[3].reason != mergebot.LeftNotReady || !strings.Contains(got[3].test, "its head moved from head-3 to head-3-moved") {
+		t.Fatalf("departures = %+v, want #3's not-ready departure alone, naming both heads", got)
+	}
+}
+
 // The bot reads readiness again just before each merge (INFRA-7964's "Readiness facts", and R16's
 // recheck before each merge, dispatch://INFRA-7964/spec#b-r-timeout-ready). Here #3's issue
 // facts stop passing once the landing's first merge is done, and #3's results rest on no CI. Before
