@@ -132,6 +132,8 @@ var writtenAgainBy = map[string]string{
 	"20270102024831_visibility_switch_linked_wakes.up.sql":  "the first forms give a row no keys of a row policy, and the later ones only add a wake at each switch of a project's visibility",
 	"20270101185000_event_delivery_state_only.up.sql":       "the release before runs with the first forms, which also read and write the old columns of events, and the later ones leave those columns out",
 	"20270102065900_user_threads_muted.up.sql":              "the first forms know no mute, and a row that the release before writes by them keeps muted false, the column's default, which is what that release means",
+
+	"20270102075001_pull_request_claims_from_the_item.up.sql": "both store the same claims with an item, and the first forms also repeat them in pull_request_heads, in columns that the next file drops",
 }
 
 // writtenForDirectPosts adds what the files of the direct posts write again, by the reason that they share.

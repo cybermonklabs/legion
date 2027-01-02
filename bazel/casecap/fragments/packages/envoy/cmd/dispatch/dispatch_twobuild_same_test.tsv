@@ -33,6 +33,7 @@
 ["TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll"]	120
 ["TestTwoBuildsAnswerEachOthersCLI"]	120
 ["TestTwoBuildsKeepADependencyBothWays"]	120
+["TestTwoBuildsKeepTheClaimsOfAPullRequest"]	120
 ["TestTwoBuildsKeepTheIssueResolvedEqualToTheWalk"]	120
 ["TestTwoBuildsKeepThePriorityMembersEqualToTheWalk"]	120
 ["TestTwoBuildsLeaveADocumentsNodeTheCensusNamesAndItsCureClears"]	120

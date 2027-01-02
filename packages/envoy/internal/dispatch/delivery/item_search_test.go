@@ -133,9 +133,6 @@ func TestAMovedIssueFindsEveryPullRequestThatNamesItsSubtreeByAnIndex(t *testing
 	const rows = 5000
 	naming := []struct{ table, column string }{
 		{"pull_request_heads", "issue_key"},
-		{"pull_request_heads", "item_claim_issue_keys"},
-		{"pull_request_heads", "commit_keys"},
-		{"pull_request_heads", "commit_trailer_keys"},
 		{"delivery_pull_requests", "issue_key"},
 		{"delivery_pull_requests", "item_claim_issue_keys"},
 		{"delivery_pull_requests", "attribution_title_keys"},
@@ -202,6 +199,62 @@ func TestAMovedIssueFindsEveryPullRequestThatNamesItsSubtreeByAnIndex(t *testing
 		}
 		if err := tx.Rollback(ctx); err != nil {
 			t.Fatal(err)
+		}
+	}
+}
+
+// TestAMovedIssueReachesAPullRequestThatOnlyACommitNames moves an issue that a commit of two pull requests names, while both head
+// rows stand under another issue. A search finds the one with an item by its stored claims. The one without an item gets no mark,
+// and each read works its claims out.
+func TestAMovedIssueReachesAPullRequestThatOnlyACommitNames(t *testing.T) {
+	t.Parallel()
+	rig := newItemProtectionRig(t)
+	const withItem, without = 981, 982
+	claimMarkExec(t, rig.pool, `insert into issues (key, project_key, number, title, status, created_by, rank, repo)
+		values ('HIDE-2', 'HIDE', 2, 'The hidden parent', 'todo', '{"kind":"system","id":"test"}', 'HIDE-2', 'acme/gadgets')`)
+	fake := newFakeGitHub(t)
+	for _, number := range []int{withItem, without} {
+		serveFirstSourcePull(t, fake, number, &firstSourcePull{title: "Work", branch: "work", commits: []string{"feat: the work\n\nDispatch: " + hiddenIssue}})
+		rig.refresh(t, fake, number)
+	}
+	claimMarkExec(t, rig.pool, `update pull_request_heads set issue_key = $2, attribution_source = 'title' where repo = $1`, gadgetsRepo, rig.own)
+	rig.settle(t)
+	claimMarkExec(t, rig.pool, `delete from pull_request_items where repo = $1 and number = $2`, gadgetsRepo, without)
+	var onlyItsCommit int
+	if err := rig.pool.QueryRow(rig.ctx, `select count(*) from pull_request_heads h where h.repo = $1 and h.commit_trailer_keys = array[$2::text]
+		and not exists (select from delivery_pull_requests d where d.repo = h.repo and d.number = h.number)`, gadgetsRepo, hiddenIssue).Scan(&onlyItsCommit); err != nil || onlyItsCommit != 2 {
+		t.Fatalf("%d pull requests have %s in their commits alone (%v), want 2", onlyItsCommit, hiddenIssue, err)
+	}
+	requireHidden := func(when string) {
+		t.Helper()
+		for _, number := range []int{withItem, without} {
+			rig.requireAdmitted(t, "an outsider "+when, rig.outsider, number, false)
+			rig.requireAdmitted(t, "a reader of every project that claims it "+when, rig.both, number, true, "HIDE")
+		}
+	}
+	requireHidden("before the moves")
+	for _, move := range []struct{ name, write string }{
+		{"another parent", `update issues set parent_key = 'HIDE-2' where key = $1`},
+		{"another repository", `update issues set repo = 'acme/elsewhere' where key = $1`},
+	} {
+		claimMarkExec(t, rig.pool, `delete from pull_request_item_claim_marks`)
+		claimMarkExec(t, rig.pool, move.write, hiddenIssue)
+		var marked []int
+		if err := rig.pool.QueryRow(rig.ctx, `select coalesce(array_agg(distinct number), '{}') from pull_request_item_claim_marks where repo = $1`, gadgetsRepo).Scan(&marked); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(marked, []int{withItem}) {
+			t.Errorf("%s of %s marks the pull requests %v, want %v", move.name, hiddenIssue, marked, []int{withItem})
+		}
+		requireHidden("after " + move.name)
+		rig.settle(t)
+		requireHidden("after " + move.name + " is settled")
+		var same bool
+		if err := rig.pool.QueryRow(rig.ctx, `select (i.item_claim_issue_keys, i.item_claims_unread, i.item_own_claimed, i.item_words_unread)
+				is not distinct from (c.issue_keys, c.unread, c.own_claimed, c.words_unread)
+			from pull_request_items i cross join lateral settled_pull_request_item_claims(i.repo, i.number) c
+			where i.repo = $1 and i.number = $2`, gadgetsRepo, withItem).Scan(&same); err != nil || !same {
+			t.Errorf("after %s the stored claims are those of the words: %t, %v", move.name, same, err)
 		}
 	}
 }
