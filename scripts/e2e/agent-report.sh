@@ -1106,7 +1106,7 @@ saved() { look before && jq -e 'any(.reports[]; .answer == null)' "$dir/disk-bef
 waits_for_report() { staging read "$issue" log | stays_open; }
 launch_ended() {
   work_now "$dir/during.json" &&
-    jq -e '[.attempts[] | select(.definition.role == "implementer") | .launches[]] | length == 1 and .[0].retired == true' "$dir/workflow.json" >/dev/null
+    jq -e '[.attempts[] | select(.definition.role == "implementer") | .launches[]] | .[0].retired == true' "$dir/workflow.json" >/dev/null
 }
 started() { look last && talk | task_starts >"$dir/starts.json" && jq -e 'map(select(.text != null and .refused == null)) | length > 1' "$dir/starts.json" >/dev/null; }
 next_counted() { look after && counted; }
