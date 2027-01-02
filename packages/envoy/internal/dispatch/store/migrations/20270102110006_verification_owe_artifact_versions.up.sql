@@ -17,7 +17,7 @@ create trigger verification_owe_artifact_versions_insert after insert on artifac
   for each row execute function verification_owe_on_verification_document();
 create trigger verification_owe_artifact_versions_update after update on artifact_versions
   for each row when ((old.id, old.artifact_id, old.number) is distinct from (new.id, new.artifact_id, new.number)
-    or new.markdown is not null and old.markdown is distinct from new.markdown)
+    or old.markdown is distinct from new.markdown)
   execute function verification_owe_on_verification_document();
 create trigger verification_owe_artifact_versions_delete after delete on artifact_versions
   for each row execute function verification_owe_on_verification_document();
