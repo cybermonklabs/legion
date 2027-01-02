@@ -30,3 +30,10 @@ agent-restart.sh --program omp --case frozen-pod --run tool-call --spec-file age
 alone agent-restart.sh --program omp --case frozen-pod --run no-daemon --spec-file agent-restart-texts/no-daemon-omp.md
 alone agent-restart.sh --program omp --case frozen-pod --run cannot-start --spec-file agent-restart-texts/paused-omp.md
 alone agent-restart.sh --program omp --case frozen-pod --run no-controller --spec-file agent-restart-texts/paused-omp.md
+kind agent-restart.sh --program omp --case frozen-pod --run sandbox --spec-file agent-restart-texts/paused-omp.md
+kind agent-restart.sh --program omp --case frozen-pod --run sandbox-paused --spec-file agent-restart-texts/paused-omp.md
+kind agent-restart.sh --program omp --case frozen-pod --run launcher-lock --spec-file agent-restart-texts/paused-omp.md
+kind agent-restart.sh --program omp --case frozen-pod --run silent-node --spec-file agent-restart-texts/paused-omp.md
+kind agent-restart.sh --program omp --case frozen-pod --run silent-node-restart --spec-file agent-restart-texts/paused-omp.md
+kind agent-restart.sh --program omp --case frozen-pod --run create-refused --spec-file agent-restart-texts/paused-omp.md
+kind agent-restart.sh --program omp --case frozen-pod --run old-pod-stays --spec-file agent-restart-texts/paused-omp.md

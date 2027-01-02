@@ -1,0 +1,62 @@
+diff --git a/packages/daemon/internal/daemon/unsaved_conversation.go b/packages/daemon/internal/daemon/unsaved_conversation.go
+index 22f7daec0b05..fd31eb91580c 100644
+--- a/packages/daemon/internal/daemon/unsaved_conversation.go
++++ b/packages/daemon/internal/daemon/unsaved_conversation.go
+@@ -139,12 +139,8 @@ func (u *unsavedConversations) tell(token claim.Token, run taskway.Run, unsaved
+ 	}
+ 	event := unsavedEvent(unsavedRunPrefix(token, run), unsaved.Since)
+ 	u.mu.Lock()
+-	taken := u.told[token] == event
+ 	u.told[token] = event
+ 	u.mu.Unlock()
+-	if taken {
+-		return
+-	}
+ 	go retryUntilApplied(u.life, u.log, alertRetryFirst, alertRetryMost, "tell the architect of a conversation that is not saved", func(ctx context.Context) error {
+ 		held, err := u.keep(ctx, issue, token, run, unsaved)
+ 		if err == nil && held {
+@@ -242,10 +238,6 @@ func (u *unsavedConversations) keep(ctx context.Context, issue string, token cla
+ 	if err := store.Transact(ctx, u.pool, func(ctx context.Context, tx pgx.Tx) error {
+ 		held, kept, kind = false, false, record.OutboxKindNotice
+ 		heldGroup = nil
+-		told, err := u.records.Processed(ctx, tx, unsavedNoticeSource, event)
+-		if err != nil {
+-			return err
+-		}
+ 		recovered, err := u.records.Processed(ctx, tx, unsavedRecoveredSource, event)
+ 		if err != nil || recovered {
+ 			return err
+@@ -266,17 +258,7 @@ func (u *unsavedConversations) keep(ctx context.Context, issue string, token cla
+ 			}
+ 			return err
+ 		}
+-		if told {
+-			return nil
+-		}
+-		if err := tx.QueryRow(ctx, `select exists (select 1 from processed_events
+-			where source = $1 and starts_with(event_id, $2) and processed_at > now() - $3::interval)`,
+-			unsavedNoticeSource, string(token)+"/", unsavedNoticesApart).Scan(&held); err != nil || held {
+-			return err
+-		}
+-		if kept, err = u.records.MarkProcessed(ctx, tx, unsavedNoticeSource, event); err != nil || !kept {
+-			return err
+-		}
++		kept = true
+ 		row, err := record.NewWorkerWarningRow(ctx, tx, u.records, token, issue, reason, u.now().UTC())
+ 		if err != nil {
+ 			return err
+diff --git a/packages/daemon/internal/launcher/agentrun.go b/packages/daemon/internal/launcher/agentrun.go
+index 96cdb1efe714..be36cb2f2da6 100644
+--- a/packages/daemon/internal/launcher/agentrun.go
++++ b/packages/daemon/internal/launcher/agentrun.go
+@@ -486,9 +486,8 @@ func (m *manager) conversationMissed(active *child, missed error, now time.Time)
+ 	switch {
+ 	case missed == nil:
+ 		active.missedSince, active.unsaved = time.Time{}, nil
+-	case active.missedSince.IsZero():
++	default:
+ 		active.missedSince = now
+-	case told == nil && now.Sub(active.missedSince) >= unsavedAfter:
+ 		active.unsaved = &shimwire.LauncherUnsaved{Since: active.missedSince.UTC(), Error: redact.Runes(missed.Error(), unsavedErrorRunes)}
+ 	}
+ 	tells := active.agentRun != nil && active.unsaved != told

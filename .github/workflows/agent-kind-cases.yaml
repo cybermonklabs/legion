@@ -12,7 +12,7 @@ on:
         required: true
         type: string
       cases:
-        description: 'A JSON list of cases, each as CASE or CASE:RUN, for example ["frozen-pod:paused"]. CASE@CONTROL builds the system with kind-case/controls/CONTROL.patch, and the case must fail'
+        description: 'A JSON list of cases, each as CASE or CASE:RUN, for example ["frozen-pod:paused"]. CASE@CONTROL builds the system with controls/CONTROL.patch, and the case must fail'
         required: true
         type: string
   workflow_call:
@@ -73,7 +73,7 @@ jobs:
           run=${CASE#"$name"}
           run=${run#:}
           scripts/e2e/kind-case.sh --program "$PROGRAM" --case "$name" ${run:+--run "$run"} \
-            ${control:+--patch "scripts/e2e/kind-case/controls/$control.patch"} 2>&1 | tee "$KIND_CASE_EVIDENCE_DIR/run.log"
+            ${control:+--patch "scripts/e2e/controls/$control.patch"} 2>&1 | tee "$KIND_CASE_EVIDENCE_DIR/run.log"
           status=${PIPESTATUS[0]}
           [ -n "$control" ] || exit "$status"
           [ "$status" = 1 ] || { echo "the control $control gave exit $status, want 1"; exit 1; }
