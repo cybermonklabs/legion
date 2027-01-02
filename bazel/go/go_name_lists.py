@@ -1217,7 +1217,8 @@ def go_tests(saved=None, *, graph=None, whole=None) -> dict:
     arguments, or the tagged/checked wrapper's arguments. A timed service has the deadline and
     service executable before those arguments. Known Go runners take the inner as their first
     positional argument. Internal service and runner tests are not independent targets; the model
-    declaration or the fault comparison of one is checked all the same.
+    declaration or the fault comparison of one is checked all the same, and so is the
+    MODELS_GO_TEST_BINARY of a service rule, where deadline_test with services puts it.
     """
     whole = graph is None if whole is None else whole
     graph = load_graph(saved) if graph is None else graph
@@ -1316,9 +1317,12 @@ def go_tests(saved=None, *, graph=None, whole=None) -> dict:
             tag = before[before.index("--tagged") + 2]
         tests[label] = inner._replace(args=named_test_args(before) + passed, tag=tag, route=route)
     for label, package, kind, args, data in services:
+        held = [item for item in data if item in inners]
+        model_binary = env_of(attributes_of(rules[label])).get("MODELS_GO_TEST_BINARY")
+        if model_binary is not None:
+            check_model_inner(label, package, data, held, inners, rules, model_binary)
         if label in internal:
             continue
-        held = [item for item in data if item in inners]
         service_label = label
         if kind == "timed_service_test":
             declared = attributes_of(rules[label]).get("service", {}).get("stringValue", "")

@@ -2031,6 +2031,26 @@ extra="$(machine_test '' 'tags=["leanlink"]')"$'\n'"$served"
 run_check model_inner_served_tag_not_built
 only_findings "and without that tag it is refused there too, with one finding" \
   "$pkg:demo_machine: MODELS_GO_TEST_BINARY gives //$other:demo_lean the tags leanlink, which its gotags do not hold"
+# The shape deadline_test with services gives a model's test: the declaration on the service_test_binary that
+# the public timed_service_test starts. $1 is the gotags of the binary.
+machine_service() {
+  local declaration
+  declaration=$(python3 -c 'import json, sys; print(json.dumps({"model": "machine", "module": sys.argv[1], "package": ".",
+    "import_path": "example.com/other", "binary": f"$(rlocationpath //{sys.argv[1]}:demo_lean)",
+    "test2json": "$(rlocationpath //bazel/go:test2json)", "tags": ["leanlink"]}))' "$other")
+  RULE_GOTAGS=$1 rule "//$other:demo_lean" go_test auto "ci-inner,manual" -
+  RULE_ENV="MODELS_GO_TEST_BINARY=$declaration" RULE_TEST="$pkg:demo_machine_run" \
+    rule "$pkg:demo_machine_service" service_test_binary - ci-service-inner "//$other:demo_lean,//bazel/go:test2json"
+  RULE_SERVICE="$pkg:demo_machine_service" rule "$pkg:demo_machine" timed_service_test - - -
+}
+extra="$(machine_service leanlink)"$'\n'
+run_check model_service_tag_held
+check "a model's Go test binary with its tag is accepted where a service rule declares it" "$(is "$status:$out" '0:')"
+[ "$status:$out" = '0:' ] || show_run
+extra="$(machine_service '')"$'\n'
+run_check model_service_tag_not_built
+only_findings "and without that tag the service rule is refused, with one finding" \
+  "$pkg:demo_machine_service: MODELS_GO_TEST_BINARY gives //$other:demo_lean the tags leanlink, which its gotags do not hold"
 extra="$(machine_test '' '')"$'\n'
 run_check model_inner_other_build
 check "an untagged binary is accepted beside a tagged Go test of its package, which has another build" "$(is "$status:$out" '0:')"
