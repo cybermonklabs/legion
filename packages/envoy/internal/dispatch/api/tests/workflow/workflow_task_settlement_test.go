@@ -1393,7 +1393,7 @@ func checkInterruptedCheckerResults(t *testing.T, role string) {
 		saved := block.Results[0]
 		if saved.ID == "" || saved.CheckVersion != 1 || saved.CommitSHA != head || saved.Session != worker.Token ||
 			saved.Role != role || saved.CarriedFrom != nil || saved.Ran == nil || !*saved.Ran || saved.NegativeControl == "" {
-			t.Fatalf("%s readback = %+v, want the original %s's fresh result at %s under definition version 1", check, role, head)
+			t.Fatalf("%s readback = %+v, want the original %s's fresh result at %s under definition version 1", check, saved, role, head)
 		}
 		if check == "proof" {
 			firstID = saved.ID
