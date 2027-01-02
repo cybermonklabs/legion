@@ -789,9 +789,10 @@ function fromRollout(rollout: string, command: string) {
     stopped: stopped >= 0,
     doneAfterTheStop: done > stopped,
     value,
-    ownTurns: entries
-      .slice(stopped + 1, next < 0 ? undefined : next)
-      .filter(({ payload }) => payload?.type === "task_started").length,
+    ownTurns:
+      entries
+        .slice(stopped + 1, next < 0 ? undefined : next)
+        .filter(({ payload }) => payload?.type === "task_started").length - (next < 0 ? 0 : 1),
     reached: value
       ? entries.filter((entry, at) => at > stopped && isInput(entry) && said[at].includes(value))
           .length
