@@ -108,6 +108,7 @@ import { useClosedIssueLines } from "./useClosedIssueLines";
 import { treeReadError } from "./useConversationTree";
 import { type NodePlace, type Opening, openingBefore, useNodeActs } from "./useNodeActs";
 import { useTreeKeys } from "./useTreeKeys";
+import { useTreeLinePaste } from "./useTreeLinePaste";
 import { useTreeLines } from "./useTreeLines";
 
 const TAP_TWICE = "(max-width: 79.99rem)";
@@ -1287,6 +1288,18 @@ function ReadersTree({
     if (row === undefined || !onWords || selecting || !wroteBy(row, reader)) return;
     startEdit(row);
   };
+
+  const paste = useTreeLinePaste({
+    acts,
+    focusRowSoon,
+    itemOf,
+    kindsAt,
+    lines,
+    list,
+    setSelected,
+    treeNow,
+  });
+  created.current = paste.madeOr(created.current);
 
   const onFocus = (event: FocusEvent<HTMLDivElement>) => {
     const id = event.target.closest(`[${ROW_ATTRIBUTE}]`)?.getAttribute(ROW_ATTRIBUTE);

@@ -159,6 +159,7 @@
           "^packages/dispatch/web/src/features/doc/changed-text\\.ts$",
           "^packages/dispatch/web/src/features/doc/connection\\.ts$",
           "^packages/dispatch/web/src/features/doc/decision-blocks\\.ts$",
+          "^packages/dispatch/web/src/features/doc/document-blocks\\.ts$",
           "^packages/dispatch/web/src/features/doc/document-define\\.tsx$",
           "^packages/dispatch/web/src/features/doc/document-paragraphs\\.tsx$",
           "^packages/dispatch/web/src/features/doc/document-references\\.tsx$",
