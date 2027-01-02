@@ -121,8 +121,9 @@ func (r *WindowReconcile) readGitHubReadinessRepositories(ctx context.Context, o
 		repos.Go(func() {
 			read := r.awaitReadinessRead(ctx, due)
 			if read {
-				errs[i] = r.readGitHubReadinessRepository(ctx, full)
-				r.setReadinessComplete(full, errs[i] == nil)
+				var renewed bool
+				renewed, errs[i] = r.readGitHubReadinessRepository(ctx, full)
+				r.setReadinessComplete(full, renewed)
 			}
 			if firstReads.Add(-1) == 0 {
 				endRepeats()
@@ -132,12 +133,12 @@ func (r *WindowReconcile) readGitHubReadinessRepositories(ctx context.Context, o
 				if !r.awaitReadinessRead(repeats, next) {
 					return
 				}
-				err := r.readGitHubReadinessRepository(repeats, full)
+				renewed, err := r.readGitHubReadinessRepository(repeats, full)
 				if repeats.Err() != nil && err != nil {
 					r.setReadinessDue(full, next)
 					return
 				}
-				r.setReadinessComplete(full, err == nil)
+				r.setReadinessComplete(full, renewed)
 				errs[i] = errors.Join(errs[i], err)
 			}
 		})
@@ -206,12 +207,12 @@ func (r *WindowReconcile) nextCompleteReadinessRead() time.Time {
 	return next
 }
 
-func (r *WindowReconcile) readGitHubReadinessRepository(ctx context.Context, full string) error {
+func (r *WindowReconcile) readGitHubReadinessRepository(ctx context.Context, full string) (bool, error) {
 	start := r.clock.Now()
 	r.setReadinessDue(full, start.Add(windowReadinessSweepInterval))
 	repo, err := settingRepo(full)
 	if err != nil {
-		return err
+		return false, err
 	}
 	cost := windowPassCost{lane: githubapp.GraphQLBulk, queryShare: windowReadinessSweepShare}
 	bound := r.readinessSweepTimeout(ctx, full)
@@ -225,9 +226,9 @@ func (r *WindowReconcile) readGitHubReadinessRepository(ctx context.Context, ful
 		"bound", bound, "error", err)
 	r.logUnread(&cost)
 	if err != nil {
-		return fmt.Errorf("%s: %w", full, err)
+		return cost.readinessRenewed, fmt.Errorf("%s: %w", full, err)
 	}
-	return nil
+	return cost.readinessRenewed, nil
 }
 
 func (r *WindowReconcile) readinessSweepTimeout(ctx context.Context, repo string) time.Duration {

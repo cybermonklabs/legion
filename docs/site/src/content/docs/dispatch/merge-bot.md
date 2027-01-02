@@ -382,7 +382,7 @@ repository, and a slow second read does not hold the sweep. At start, while a
 repository fails its read and
 holds no completed read, the read at start tries again after waits that double
 up to five minutes, and it tries again sooner when a repository whose last read
-was complete is due again.
+renewed its coverage is due again.
 One Dispatch process at a time holds the sweep's lease, and a process that the
 lease refuses tries again at the start of the next five-minute period. Each
 process keeps its own due times, so a process's sweep reads at once each
