@@ -32,7 +32,7 @@ type listedPersonNode struct {
 }
 
 func (node listedPersonNode) place() keyset.Place {
-	return ops.PlaceOf(&node.createdAt, node.kind, node.id, 0)
+	return ops.PlaceOf(&node.createdAt, false, node.kind, node.id, 0)
 }
 
 func (node listedPersonNode) target() refs.Target {
@@ -42,11 +42,11 @@ func (node listedPersonNode) target() refs.Target {
 	return refs.Target{Kind: node.kind, ID: node.id}
 }
 
-const (
-	personNodeKindListed = `case kind when '` + graphstore.KindLensBlock + `' then '` + ops.KindFinding + `' else kind end`
+const personNodesFrom = `coalesce($4::timestamptz, 'infinity')`
 
-	personNodesFrom = `coalesce($4::timestamptz, 'infinity')`
-)
+func personNodeKindListed(kind string) string {
+	return `(case ` + kind + ` when '` + graphstore.KindLensBlock + `' then '` + ops.KindFinding + `' else ` + kind + ` end)`
+}
 
 func personNodesKeptBehind(behind, order string) string {
 	return personNodesKeptSources + `, comments_behind as (
@@ -65,7 +65,7 @@ func personNodesKeptBehind(behind, order string) string {
 		select * from (
 			select kind, id, relations, created_at from comments_behind
 			union all
-			select * from (select ` + personNodeKindListed + ` as kind, id, relations, created_at from others) other where ` + behind + `
+			select * from (select ` + personNodeKindListed("kind") + ` as kind, id, relations, created_at from others) other where ` + behind + `
 		) listed
 		order by ` + order + `
 		limit $3
@@ -93,7 +93,7 @@ func personNodesHidingBehind(behind, order string) string {
 			order by ` + order + `
 			limit $3)
 			union all
-			select * from (select ` + personNodeKindListed + ` as kind, id, relations, created_at from others) other where ` + behind + `
+			select * from (select ` + personNodeKindListed("kind") + ` as kind, id, relations, created_at from others) other where ` + behind + `
 		) listed
 		order by ` + order + `
 		limit $3

@@ -37,7 +37,10 @@ func rowOf(target refs.Target, name refs.TargetName) row {
 
 func (r row) resolved() bool { return r.name.Node.Kind != "" }
 
-func (r row) place() keyset.Place { return ops.PlaceOf(r.name.Node.MadeAt, r.kind(), r.id(), r.at) }
+func (r row) place() keyset.Place {
+	nothing := r.asked != nil && !r.asked.IndexOwed && !r.resolved()
+	return ops.PlaceOf(r.name.Node.MadeAt, nothing, r.kind(), r.id(), r.at)
+}
 
 func (r row) kind() string {
 	if r.target.Kind == "" && r.asked != nil {

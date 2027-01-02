@@ -18,8 +18,9 @@ import (
 )
 
 // IssueDecisions is one page of the decisions of one issue, open questions among them, before any of their
-// trees is built. Nodes names each decision and the document that holds it. Total counts the whole list,
-// with a decision whose stored words do not parse, which no page holds.
+// trees is built. Nodes names each decision and the document that holds it. Total counts the whole list. A
+// decision whose stored words do not parse is on no page. Only a page that would have held one reads the words
+// of the whole list, and so only its Total leaves each of them out.
 type IssueDecisions struct {
 	Nodes []DecisionNode
 	Total int
@@ -50,8 +51,8 @@ func (s *Server) ReadIssueDecisions(ctx context.Context, who model.Actor, key st
 	decisions := IssueDecisions{key: key, byTarget: map[refs.Target]decisionEntry{}}
 	var entries []decisionEntry
 	if err := s.inDecisionsSnapshot(ctx, key, func(tx pgx.Tx) error {
-		read := entriesRead{issue: key, specRefKey: spec, made: true}
-		if !specMarks {
+		read, whole := entriesRead{issue: key, specRefKey: spec, made: true}, specMarks
+		if !whole {
 			places, err := readDecisionPlaces(ctx, tx, who, key)
 			if err != nil {
 				return err
@@ -64,11 +65,15 @@ func (s *Server) ReadIssueDecisions(ctx context.Context, who model.Actor, key st
 			}
 		}
 		held, _, err := s.readDecisionEntries(ctx, tx, who, read)
+		if err == nil && !whole && len(held) < len(read.chosen) {
+			whole, read.chosen = true, nil
+			held, _, err = s.readDecisionEntries(ctx, tx, who, read)
+		}
 		if err != nil {
 			return err
 		}
 		sorted, next := keyset.Sort(page, held, decisionEntry.place)
-		if entries = sorted; specMarks {
+		if entries = sorted; whole {
 			decisions.Total, decisions.Next = len(held), next
 		}
 		return nil
@@ -89,7 +94,7 @@ type decisionPlace struct {
 }
 
 func (place decisionPlace) place() keyset.Place {
-	return ops.PlaceOf(place.at, place.node.Kind, place.node.ID, 0)
+	return ops.PlaceOf(place.at, false, place.node.Kind, place.node.ID, 0)
 }
 
 func readDecisionPlaces(ctx context.Context, tx pgx.Tx, who model.Actor, key string) ([]decisionPlace, error) {

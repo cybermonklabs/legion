@@ -166,7 +166,15 @@ func personNodesPageTexts(body string) string {
 	`
 }
 
-const personNodesPageOrder = `order by page.created_at desc, page.kind, page.id desc`
+// personNodesByOffset is the order that an offset counts in, over the columns of row. Where addressed is set,
+// it is the order of ops.Paging, so that the page behind a place goes on from a page by offset.
+func personNodesByOffset(row string, addressed bool) string {
+	kind, id := row+`kind`, row+`id`
+	if addressed {
+		kind, id = personNodeKindListed(kind)+` collate "C"`, id+` collate "C"`
+	}
+	return `order by ` + row + `created_at desc, ` + kind + `, ` + id + ` desc`
+}
 
 func personNodesHidingSources(addressed bool) string {
 	placed := ""
@@ -226,7 +234,7 @@ func personNodesHidingQuery(addressed bool) string {
 			union all
 			select kind, id, relations, created_at, stored_kind, stored_state, stored_visibility, issue_key from others
 		) listed
-		order by created_at desc, kind, id desc
+		` + personNodesByOffset("", addressed) + `
 		limit $3 offset $4
 	), related as materialized (
 		select from_id, array_agg(distinct relation order by relation) as relations
@@ -244,7 +252,7 @@ func personNodesHidingQuery(addressed bool) string {
 		left join related on chosen.kind = '` + graphstore.KindComment + `' and related.from_id = chosen.id
 		left join unlike on chosen.kind = '` + graphstore.KindComment + `' and unlike.id = chosen.id
 	) page
-	` + personNodesPageTexts(refs.StatusCommentBodySQL("c.body", "c.author", "$6")+` as body`) + personNodesPageOrder
+	` + personNodesPageTexts(refs.StatusCommentBodySQL("c.body", "c.author", "$6")+` as body`) + personNodesByOffset("page.", addressed)
 }
 
 type personRead struct {
@@ -304,7 +312,7 @@ func (s *Server) ReadPersonNodes(ctx context.Context, caller, credential model.A
 }
 
 func (s *Server) personRowsFrom(ctx context.Context, read personRead, addressed bool, projects []string, limit, offset int) ([]PersonNode, int, error) {
-	query, listed := personNodesKeptQuery, []any{read.login, read.seen, limit, offset, projects, read.viewer}
+	query, listed := personNodesKeptQuery(addressed), []any{read.login, read.seen, limit, offset, projects, read.viewer}
 	if read.hides {
 		query, listed = personNodesHidingQuery(addressed), append(listed, read.sessions)
 	}

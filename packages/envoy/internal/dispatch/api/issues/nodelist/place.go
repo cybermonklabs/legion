@@ -109,7 +109,7 @@ func hrefOf(address string, issue *string) string {
 	case graphstore.KindArtifact:
 		switch {
 		case ref.Session != "":
-			return issuePage(issue)
+			return "/agents/" + url.PathEscape(ref.Session) + "/artifacts/" + url.PathEscape(ref.ID) + fragment
 		case ref.IssueKey == "":
 			return projectDocumentPage(ref.Project, ref.ID) + fragment
 		case ref.ID == "spec":
@@ -121,6 +121,8 @@ func hrefOf(address string, issue *string) string {
 			return projectDocumentPage(ref.Project, ref.Document) + "?" + kind + "=" + url.QueryEscape(ref.ID) + fragment
 		}
 		return issuePage(&ref.IssueKey) + "/" + kind + "s/" + url.PathEscape(ref.ID) + fragment
+	case "component":
+		return "/projects/" + url.PathEscape(ref.Project) + "/architecture?component=" + url.QueryEscape(ref.ID)
 	case graphstore.KindIssue:
 		return issuePage(&ref.IssueKey)
 	}

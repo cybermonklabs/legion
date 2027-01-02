@@ -9,13 +9,15 @@ import (
 )
 
 // Paging is the order of the list: the newest node first, and behind all others an address that names
-// nothing. The last column is a node's place among the addresses of ref, since two of them can name one
-// node. It is 0 in every other form of the list.
+// nothing. The second column is 1 for such an address, since a node can have no time too. The last column is a
+// node's place among the addresses of ref, since two of them can name one node. Both are 0 in every other form
+// of the list.
 var Paging = resource.PagedBy(keyset.Order{
 	Name:  "created",
 	Fixed: true,
 	Columns: []keyset.Column{
 		{SQL: "created_at", Type: keyset.Time, Descending: true, Empty: keyset.EmptyAlwaysLast},
+		{SQL: "0::bigint", Type: keyset.Integer},
 		{SQL: "kind", Type: keyset.Text},
 		{SQL: "id", Type: keyset.Text, Descending: true},
 		{SQL: "0::bigint", Type: keyset.Integer},
@@ -23,13 +25,17 @@ var Paging = resource.PagedBy(keyset.Order{
 })
 
 // PlaceOf is the place in Paging of the node id of kind, made at created, or nil where its record names no
-// time. at is its place among the addresses of ref.
-func PlaceOf(created *time.Time, kind, id string, at int64) keyset.Place {
+// time. nothing says that an address names no node, and at is the place among the addresses of ref.
+func PlaceOf(created *time.Time, nothing bool, kind, id string, at int64) keyset.Place {
 	var made keyset.Value
 	if created != nil {
 		made = keyset.IntegerValue(created.UnixMicro())
 	}
-	return keyset.Place{made, keyset.TextValue(kind), keyset.TextValue(id), keyset.IntegerValue(at)}
+	var behind int64
+	if nothing {
+		behind = 1
+	}
+	return keyset.Place{made, keyset.IntegerValue(behind), keyset.TextValue(kind), keyset.TextValue(id), keyset.IntegerValue(at)}
 }
 
 // ListInput asks for nodes in one of four ways: by ref, by issue, by on or by person. The handler refuses

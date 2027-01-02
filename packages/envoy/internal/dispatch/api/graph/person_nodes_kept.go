@@ -69,7 +69,8 @@ var personNodesKeptSources = `with recursive ` + personNodeProjects + `, unlike 
 		where ` + fmt.Sprintf(core.InAskedProjects, `counted.project_key`) + `
 	)`
 
-var personNodesKeptQuery = personNodesKeptSources + `, days as materialized (
+func personNodesKeptQuery(addressed bool) string {
+	return personNodesKeptSources + `, days as materialized (
 		select day, sum(entries) over (order by day desc)::bigint as passed
 		from (
 			select date_bin('24 hours', hour, ` + personNodesFirstBin + `) as day, sum(entries)::bigint as entries
@@ -122,7 +123,7 @@ var personNodesKeptQuery = personNodesKeptSources + `, days as materialized (
 		select kind, id, relations, created_at, stored_kind, stored_state, stored_visibility, issue_key from others
 	), chosen as (
 		select * from listed
-		order by created_at desc, kind, id desc
+		` + personNodesByOffset("", addressed) + `
 		limit $3 offset $4::bigint - (select passed from start)
 	)
 	` + personNodesPageColumns + `
@@ -135,4 +136,6 @@ var personNodesKeptQuery = personNodesKeptSources + `, days as materialized (
 		left join unlike on chosen.kind = '` + graphstore.KindComment + `' and unlike.id = chosen.id
 	) page
 	` + personNodesPageTexts("c.body") + `where page.kind <> '` + graphstore.KindComment + `' or comment.issue_key is not null or comment.project_key is not null
-	` + personNodesPageOrder
+	` + personNodesByOffset("page.", addressed) + `
+`
+}
