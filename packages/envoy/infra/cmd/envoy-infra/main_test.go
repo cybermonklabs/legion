@@ -196,6 +196,7 @@ func TestHelpNamesVersion(t *testing.T) {
 		"usage: NATS_URLS=<urls> [NATIVE_NATS_URLS=<urls>] envoy-infra fanout sign (--token-file <path> | --seed-file <path>)",
 		"usage: envoy-infra aws-role-token --audience <audience> --file <absolute path> [--owner <user>]",
 		"       envoy-infra aws-role-token --check --file <absolute path>",
+		"usage: envoy-infra nats-sign-in --nats <URL>[,<URL>...] --user <user> --token-file <path>",
 	} {
 		if !strings.Contains(stderr.String(), line) {
 			t.Errorf("the usage lacks %q: %q", line, stderr.String())
