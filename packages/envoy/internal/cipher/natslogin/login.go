@@ -85,7 +85,7 @@ func (l *Login) Deps(identities identityboot.Boot, introspect func(context.Conte
 	deps := natscallout.Deps{
 		Introspect: introspect, ServiceToken: natscallout.PlatformTokens{Verifiers: identities.Registry.Callers(identity.UseNATS)}.Verify,
 		DaemonProjects: identities.Registry.ProjectsForAccount,
-		Paths:          l.Paths.AtTheHub, NativeGrant: natsgrant.RoleSession, Lists: l.Paths.HoldList, Label: l.Database.Label,
+		Paths:          l.Paths.AtTheHub, NativeGrant: natsgrant.NativeSession, Lists: l.Paths.HoldList, Label: l.Database.Label,
 		Log: l.options.Log, Metrics: l.Metrics,
 		StreamsOperatorMade: nats.StreamsOperatorMade,
 		ClickHouseIssuer:    nats.ClickHouseIssuer,

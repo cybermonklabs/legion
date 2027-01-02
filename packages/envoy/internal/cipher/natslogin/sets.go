@@ -61,7 +61,7 @@ func (s *Sets) Close() {
 func OnNewServers(deps natscallout.Deps) natscallout.Deps {
 	deps.Log, deps.Metrics, deps.Hub = deps.Log.With("hub", "native"), deps.Metrics.On("native"), "native"
 	deps.Hold = nil
-	deps.LetsIn, deps.NeedsLayout, deps.StreamsOperatorMade = []sessionpath.Path{sessionpath.Native}, true, true
+	deps.LetsIn, deps.StreamsOperatorMade = []sessionpath.Path{sessionpath.Native}, true
 	return deps
 }
 
