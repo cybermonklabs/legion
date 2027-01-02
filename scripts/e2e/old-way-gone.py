@@ -1,0 +1,416 @@
+#!/usr/bin/env python3
+"""Show that the code of Legion v1 is gone from the source tree and the worker image. It changes nothing."""
+
+import argparse
+import contextlib
+import io
+import json
+import os
+import pathlib
+import re
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+DAEMON = 'packages/daemon/'
+INTERNAL = DAEMON + 'internal/'
+API = INTERNAL + 'api/'
+SUPERVISE = INTERNAL + 'supervise/'
+CLAUDE = 'packages/claude-envoy/'
+SHARED = 'packages/pi-shared/src/'
+PI = 'packages/pi-legion/'
+CONTRACTS = 'packages/contracts/'
+PLUGINS = (PI, 'packages/pi-shared/', 'packages/pi-envoy/', CLAUDE)
+CODE = (DAEMON, *PLUGINS, CONTRACTS, 'packages/envoy-client/', 'plugins/', 'scripts/', 'bazel/', 'infra/', '.github/')
+READ = (*CODE, 'docs/', '.dispatch/architecture/', 'skills/', 'ARCHITECTURE.md', 'README.md', 'CONTRIBUTING.md', 'AGENTS.md')
+SKIPPED = re.compile(r'(^|/)CHANGELOG\.md$|/\.changes/|/store/migrations/|^docs/(plans|superpowers|research|rollbacks)/'
+                     r'|^scripts/e2e/(docs/)?old-way-gone\.(py|md)$')
+TESTS = re.compile(r'_test\.go$|\.test\.ts$|(^|/)(testdata|fixtures|tests|\w*test)/')
+PROGRAM = 'opt/legion/bin/legion'
+ROUTE = re.compile(r'^\s*\{"(GET|POST|PUT|PATCH|DELETE) (?:(/[^"]*)"|" ?\+ ?(\w+)),', re.M)
+CALL = re.compile(r'["`](/legion/v1/[^"`?$]+)')
+STATE = 'GET /legion/v1/state'
+KEPT = {STATE, 'GET /legion/v1/issues/{key}/record', 'GET /healthz', 'GET /readyz', *(f'POST /legion/v1/{path}' for path in (
+    'claims/register', 'grants', 'controller/secret', 'controller/github-credential', 'claims/fresh-session', 'claims/compact',
+    'claims/cancel-turn', 'agents/stop', 'agents/retry', 'issues/pod-update', 'issues/retry', 'issues/pod-delete', 'intake/replay',
+    'intake/discard', 'project/pause', 'project/resume', 'project/p0-bound', 'project/p0-bound/clear', 'checks/reschedule'))}
+OPERATOR = '/legion/v1/operator/'
+
+ROWS = (
+    {'row': 'plugins', 'says': "Legion's parts of the plugins for Oh My Pi, Claude Code and Codex", 'estimate': 14455,
+     'counts': rf'{PI}(src|extensions|preload)/|{CLAUDE}src/legion|{SHARED}(claim-first-turn-bound|daemon-client|goal-context|handoff-record|'
+               r'legion-claim-core|legion-phase-ops|phase-reminder|phase-stall|register-retry-budget|role-claim-\w+(-\w+)?|session-activity|'
+               r'stall-limits|task-report-store|update-answered|workspace-recreated)\.ts',
+     'files': (*(f'{CLAUDE}src/{name}' for name in (
+         'legion/', 'legion-claim.ts', 'legion-inbox.ts', 'legion-phase-hook.ts', 'legion-role-claim.ts', 'legion-tool.ts')),
+               *(f'{SHARED}{name}.ts' for name in (
+                   'handoff-record', 'legion-claim-core', 'legion-phase-ops', 'phase-reminder', 'phase-stall', 'session-activity', 'stall-limits',
+                   'task-report-store')),
+               *(f'{PI}src/{name}.ts' for name in (
+                   'arm-prompt-exposure', 'capability-report', 'claim-session', 'first-reflection', 'goal-context-hook', 'model-fallback',
+                   'stall-evidence', 'turn-outcome', 'vendor-base-trial', 'workspace-recreated')), PI + 'agents/'),
+     'words': {**{f'"{name}"': PLUGINS for name in (
+         'handoff_complete', 'sign_off', 'declare_wait', 'register_plan', 'take_task', 'request_backward_move', 'report_defect', 'withdraw_defect',
+         'close_root', 'ready_for_update')}, 'pi-legion': (DAEMON + 'docker/worker.Dockerfile',)},
+     'image': ('opt/legion/pi-legion/', 'opt/legion/claude-envoy/legion/')},
+    {'row': 'versions', 'says': 'Version checks between daemon and plugins', 'estimate': 10457,
+     'counts': rf'{API}(contract_\w+|contracts|shaping|version)\.go|{SUPERVISE}plugin\.go|{CONTRACTS}src/(legion-api|daemon-contract)\.ts',
+     'files': (API + 'contract_', API + 'contracts.go', API + 'shaping.go', API + 'version.go', SUPERVISE + 'plugin.go', CONTRACTS + 'fixtures/daemon-api/',
+               CONTRACTS + 'src/daemon-contract.ts', 'scripts/check-daemon-api-contract.sh', 'scripts/daemon-contract.sh'),
+     'words': {'stale_plugin': CODE, 'daemonApiVersion': CODE, 'LegionOwedRequest': CODE, 'LegionTurnOutcomeRequest': CODE,
+               'LegionClaimTaskRequest': CODE}},
+    {'row': 'api', 'says': "The daemon's HTTP API for agents", 'estimate': 7923, 'counts': rf'{API}(?!contract_|contracts\.|shaping\.|version\.)\w+\.go',
+     'files': tuple(f'{API}{name}.go' for name in ('claim_task', 'handoff', 'owed', 'wait')),
+     'words': {') claimGrant(': (API,), 'AnswerRegister,': (API,)}, 'routes': True},
+    {'row': 'bridges', 'says': 'The protocol bridges for Claude Code and Codex', 'estimate': 4173,
+     'counts': rf'{INTERNAL}(claude|codex)bridge/|{DAEMON}cmd/legion/(claude|codex)_bridge\w*\.go',
+     'files': (INTERNAL + 'claudebridge/', INTERNAL + 'codexbridge/'),
+     'words': {word: READ for word in ('claudebridge', 'codexbridge', 'claude-bridge', 'codex-bridge', 'LEGION_CLAUDE_INBOX')},
+     'commands': ('claude-bridge', 'codex-bridge'), 'bytes': ('internal/claudebridge.', 'internal/codexbridge.')},
+    {'row': 'count, stream and shim', 'says': 'The count of messages, the old connection to the agent, and most of the worker shim', 'estimate': 5800,
+     'counts': rf'{SUPERVISE}(asked|delivery|outcome|owed|turnoutcome|worker_events)\.go|{INTERNAL}shim/|{INTERNAL}shimwire/(chunks|dedupe|totals)\.go|'
+               rf'{INTERNAL}stream/(conn|events|unpushed)\.go|{DAEMON}cmd/legion/worker_shim\.go',
+     'files': (*(f'{SUPERVISE}{name}.go' for name in ('asked', 'delivery', 'outcome', 'owed', 'turnoutcome')), INTERNAL + 'shim/',
+               *(f'{INTERNAL}shimwire/{name}.go' for name in ('chunks', 'dedupe', 'totals')),
+               *(f'{INTERNAL}stream/{name}.go' for name in ('conn', 'events', 'unpushed'))),
+     'words': {**{word: READ for word in ('prompt_failure_limit', 'prompt_retire_limit', 'worker-shim')},
+               **{word: (INTERNAL,) for word in ('TypeHello2', 'TypeNegotiateProtocol', 'TypeAgentStart', 'TypeAgentEnd', 'TypePromptResult')}},
+     'commands': ('worker-shim',), 'bytes': ('internal/shim.',)},
+    {'row': 'setting', 'says': 'The setting acp_roles', 'estimate': None, 'counts': rf'{INTERNAL}config/acproles\.go',
+     'files': (INTERNAL + 'config/acproles.go',), 'words': {'acp_roles': READ, 'ACPRoles': (DAEMON,)}, 'bytes': ('acp_roles',)},
+)
+NEW = {
+    'the launcher and its programs': rf'{INTERNAL}(agentrun|acphub|launcherconn)/|{INTERNAL}launcher/agentrun\w*\.go',
+    "the daemon's side": rf'{INTERNAL}(taskway|actortoken)/|{INTERNAL}daemon/taskway\w*\.go',
+    "Dispatch's ACP client": r'packages/envoy/acpclient/',
+    'the commands of an agent': r'packages/envoy-client/src/(dispatch-)?launcher-\S+\.ts',
+}
+NEW_ESTIMATE = 11400
+
+
+class Unread(Exception):
+    """Something that the search needs could not be read."""
+
+
+def git(repository, *command, **options):
+    done = subprocess.run(('git', '-C', str(repository), *command), capture_output=True, **options)
+    if done.returncode:
+        raise Unread(f"git {command[0]}: {done.stderr.decode(errors='replace').strip()[:300]}")
+    return done.stdout
+
+
+def read_tree(repository, revision):
+    """Each path of the tree at a commit. The text stands beside it where the search or the count of lines reads the file."""
+    commit = git(repository, 'rev-parse', '--verify', '--quiet', f'{revision}^{{commit}}').decode().strip()
+    tree, wanted = {}, []
+    for entry in git(repository, 'ls-tree', '-r', '-z', commit).decode(errors='surrogateescape').split('\0'):
+        if not entry:
+            continue
+        (mode, kind, blob), path = entry.split('\t', 1)[0].split(), entry.split('\t', 1)[1]
+        if SKIPPED.search(path):
+            continue
+        tree[path] = None
+        if kind == 'blob' and mode != '120000' and (path.startswith(READ) or any(re.match(rule, path) for rule in NEW.values())):
+            wanted.append((path, blob))
+    answer = git(repository, 'cat-file', '--batch', input=''.join(f'{blob}\n' for _, blob in wanted).encode(), env=os.environ | {'GIT_NO_LAZY_FETCH': '1'})
+    at = 0
+    for path, _ in wanted:
+        end = answer.index(b'\n', at)
+        head = answer[at:end].split()
+        if head[-1] == b'missing':
+            raise Unread(f'this clone does not hold {path} of {commit}')
+        at = end + 1 + int(head[2])
+        tree[path] = answer[end + 1:at].decode(errors='replace')
+        at += 1
+    return commit, tree
+
+
+def routes_of(tree):
+    """The routes of the daemon's HTTP API, with the paths that a constant names."""
+    texts = [text for path, text in tree.items() if path.startswith(API) and path.endswith('.go') and not TESTS.search(path) and text]
+    names = {name: value for text in texts for name, value in re.findall(r'^\s*(?:const )?(\w+)\s+= "(/[^"]*)"', text, re.M)}
+    routes = [f'{verb} {path or names.get(name, name)}' for text in texts for verb, path, name in ROUTE.findall(text)]
+    if STATE not in routes:
+        raise Unread(f'the search finds no route {STATE} in {API}, so it does not see the routes')
+    return sorted(set(routes))
+
+
+def agents_only(route):
+    return route not in KEPT and not route.split(' ', 1)[1].startswith(OPERATOR)
+
+
+def read_image(source):
+    """The files in an image, and its program legion. The source is a registry's reference or a file that crane export wrote."""
+    saved = pathlib.Path(source).is_file()
+    export = None if saved else subprocess.Popen(('crane', 'export', '--platform', 'linux/amd64', source, '-'), stdout=subprocess.PIPE)
+    files, program = [], None
+    try:
+        with tarfile.open(source, 'r|') if saved else tarfile.open(fileobj=export.stdout, mode='r|') as layers:
+            for entry in layers:
+                name = entry.name.removeprefix('./').lstrip('/')
+                files.append(name + ('/' if entry.isdir() else ''))
+                if name == PROGRAM and entry.isfile():
+                    program = layers.extractfile(entry).read()
+    except tarfile.TarError as error:
+        raise Unread(f'the image {source} could not be read: {error}') from error
+    if export:
+        export.stdout.read()
+        if export.wait():
+            raise Unread(f'crane export of {source} ended with {export.returncode}')
+    if program is None:
+        raise Unread(f'the image {source} has no {PROGRAM}')
+    return {'name': source, 'found': search_image({'name': source, 'files': files, 'program': program})}
+
+
+def knows(program, command):
+    """Whether the program legion has a command. It names a command that it does not know."""
+    said = subprocess.run((program, command), capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60, env={'PATH': '/nowhere'})
+    return f'unknown command "{command}"' not in said.stdout + said.stderr
+
+
+def called(call):
+    """Whether a path that a plugin calls is a kept route. A path may end where a key is put in."""
+    kept = [route.split(' ', 1)[1] for route in KEPT]
+    return call in kept or call.startswith(OPERATOR) or call.endswith('/') and any(path.startswith(call) for path in kept)
+
+
+def search_tree(tree):
+    """The places of each name of each row in a source tree."""
+    found = {}
+    for row in ROWS:
+        names = found[row['row']] = {name: [path for path in tree if path.startswith(name)] for name in row['files']}
+        for word, where in row['words'].items():
+            names[f'the word {word}'] = [f'{path}:{number}' for path, text in tree.items() if text and path.startswith(where) and word in text
+                                         for number, line in enumerate(text.split('\n'), 1) if word in line]
+        if row.get('routes'):
+            names['routes of the daemon for an agent'] = [route for route in routes_of(tree) if agents_only(route)]
+            names['calls of these routes in the plugins'] = sorted({
+                f'{path}: {call}' for path, text in tree.items() if text and path.startswith(PLUGINS) and not TESTS.search(path)
+                for call in CALL.findall(text) if not called(call)})
+    return found
+
+
+def search_image(image):
+    """The places of each name of each row in an image. None is a name that no image was there to show."""
+    found = {row['row']: {} for row in ROWS}
+    with tempfile.TemporaryDirectory() as scratch:
+        program = pathlib.Path(scratch) / 'legion'
+        if image:
+            program.write_bytes(image['program'])
+            program.chmod(0o700)
+            if knows(program, 'no-such-command'):
+                raise Unread(f"the program legion of {image['name']} does not name a command that it does not know")
+        for row in ROWS:
+            names = found[row['row']]
+            for start in row.get('image', ()):
+                names[f'{start} in the image'] = image and [file for file in image['files'] if file.startswith(start)]
+            for text in row.get('bytes', ()):
+                names[f'{text} in the program legion of the image'] = image and [PROGRAM] * image['program'].count(text.encode())
+            for command in row.get('commands', ()):
+                names[f'the command legion {command} of the image'] = image and [f'legion {command}'] * knows(program, command)
+    return found
+
+
+NO_IMAGE = {'found': search_image(None)}
+
+
+def lines_of(tree, rule):
+    """The lines of Go and TypeScript, without tests, in the files of a rule."""
+    return sum(text.count('\n') for path, text in tree.items() if text and path.endswith(('.go', '.ts')) and re.match(rule, path) and not TESTS.search(path))
+
+
+def reading_of(commit, tree, image):
+    found = search_tree(tree)
+    return {'commit': commit, 'image': image and image['name'], 'files_read': sum(text is not None for text in tree.values()),
+            'found': {row: found[row] | names for row, names in (image or NO_IMAGE)['found'].items()},
+            'lines': {row['row']: lines_of(tree, row['counts']) for row in ROWS}, 'new': {name: lines_of(tree, rule) for name, rule in NEW.items()}}
+
+
+def reading(repository, revision, source):
+    commit, tree = read_tree(repository, revision)
+    return reading_of(commit, tree, read_image(source) if source else None)
+
+
+def judge(control, now):
+    """The verdict and its reasons. A control that misses one name makes everything unknown, because the search then uses a wrong name."""
+    wrong = [f'the control {control["commit"][:12]} does not have "{name}" ({row}), so the search uses a wrong name' if places == [] else
+             f'no image of the control was read, so nothing shows that the search would find "{name}" ({row})'
+             for row, names in control['found'].items() for name, places in names.items() if not places]
+    if now is None:
+        return ('UNKNOWN', wrong) if wrong else ('EVERY ROW FOUND', [])
+    wrong += [f'no image was read for "{name}" ({row})' for row, names in now['found'].items() for name, places in names.items() if places is None]
+    left = [f'{row}: {name}: {len(places)}, such as {", ".join(places[:3])}' for row, names in now['found'].items() for name, places in names.items() if places]
+    return ('UNKNOWN', wrong + left) if wrong else ('FAIL', left) if left else ('PASS', [])
+
+
+def table(control, now):
+    def total(read, row):
+        places = read['found'][row].values()
+        return f"{sum(bool(each) for each in places)} of {sum(each is not None for each in places)}"
+
+    yield '| Row | Names found before | Names found now | Estimate | Lines before | Lines now | Lines less |'
+    yield '| --- | --- | --- | --- | --- | --- | --- |'
+    less = 0
+    for row in ROWS:
+        name, before = row['row'], control['lines'][row['row']]
+        after = now and now['lines'][name]
+        less += before - after if now else 0
+        yield (f"| {row['says']} | {total(control, name)} | {total(now, name) if now else '-'} | {row['estimate'] or '-'} | {before} | "
+               f"{after if now else '-'} | {before - after if now else '-'} |")
+    yield (f"| Together | | | {sum(row['estimate'] or 0 for row in ROWS)} | {sum(control['lines'].values())} | {sum(now['lines'].values()) if now else '-'} | "
+           f"{less if now else '-'} |")
+    new = (now or control)['new']
+    yield ''
+    yield f"New lines in their place at {(now or control)['commit'][:12]}: {sum(new.values())} ({', '.join(f'{name} {lines}' for name, lines in new.items())}). The estimate was {NEW_ESTIMATE}."
+
+
+def check(repository, control, control_image, revision, image, record):
+    result = {'control': None, 'now': None}
+    try:
+        result['control'] = reading(repository, control, control_image)
+        result['now'] = reading(repository, revision, image) if revision else None
+        result['verdict'], result['reasons'] = judge(result['control'], result['now'])
+        print('\n'.join(table(result['control'], result['now'])))
+    except (Unread, OSError, subprocess.TimeoutExpired) as error:
+        result['verdict'], result['reasons'] = 'UNKNOWN', [str(error)]
+    if record:
+        pathlib.Path(record).write_text(json.dumps(result, indent=1) + '\n')
+    print(*(f'- {reason}' for reason in result['reasons']), result['verdict'], sep='\n')
+    return {'PASS': 0, 'EVERY ROW FOUND': 0, 'FAIL': 1, 'UNKNOWN': 2}[result['verdict']]
+
+
+PROGRAM_TEXT = '''#!/bin/sh
+case $1 in {known}) echo "usage: legion $1" ;; *) echo "legion: unknown command \\"$1\\" for \\"legion\\"" >&2; exit 2 ;; esac
+'''
+
+
+def old_tree():
+    """A small tree with each name of each row once."""
+    tree = {API + 'server.go': f'\t\t{{"{STATE}", s.state}},\n\t\t{{"POST /legion/v1/claims/ready", s.ready}},\n\t\t{{"POST " + takePath, s.take}},\n',
+            API + 'take.go': 'const takePath = "/legion/v1/tasks/take"\n', PI + 'src/controller.ts': 'call("/legion/v1/grants")\n',
+            SHARED + 'client.ts': 'call("/legion/v1/claims/ready")\n'}
+    for row in ROWS:
+        for name in row['files']:
+            tree[name + 'one.go' if name.endswith(('/', '_')) else name] = 'one line\n'
+        for word, where in row['words'].items():
+            path = where[0] + f"words-{len(tree)}.txt" if where[0].endswith('/') else where[0]
+            tree[path] = f'{tree.get(path, "")}{word}\n'
+    return tree
+
+
+def write_image(path, files, known, words):
+    program = PROGRAM_TEXT.format(known='|'.join(known) or 'none').encode() + ''.join(f'# {word}\n' for word in words).encode()
+    with tarfile.open(path, 'w') as image:
+        for name, body in {**{name: b'' for name in files}, **({PROGRAM: program} if known is not None else {})}.items():
+            entry = tarfile.TarInfo(name)
+            entry.size, entry.mode = len(body), 0o755
+            image.addfile(entry, io.BytesIO(body))
+    return str(path)
+
+
+def self_test():
+    """Judge an old tree and a clean one from git, and one tree or image for each name that is left or that the control lacks."""
+    faults, tries = [], 0
+    files = [start + 'package.json' for row in ROWS for start in row.get('image', ())]
+    commands = [command for row in ROWS for command in row.get('commands', ())]
+    words = [text for row in ROWS for text in row.get('bytes', ())]
+    old = old_tree()
+    clean = {API + 'server.go': f'\t\t{{"{STATE}", s.state}},\n\t\t{{"POST " + retryPath, s.retry}},\n\t\t{{"POST {OPERATOR}claims", s.spawn}},\n',
+             API + 'retry.go': 'const retryPath = "/legion/v1/issues/retry"\n',
+             PI + 'src/controller.ts': 'call("/legion/v1/grants")\ncall(`/legion/v1/issues/${key}`)\n',
+             PI + 'CHANGELOG.md': 'acp_roles and worker-shim\n', DAEMON + '.changes/unreleased/1.md': 'claudebridge\n',
+             'scripts/e2e/old-way-gone.py': 'acp_roles\n', INTERNAL + 'taskway/taskway.go': 'one\ntwo\n'}
+
+    def expect(name, want, says, got):
+        nonlocal tries
+        tries += 1
+        verdict, reasons = got
+        if verdict != want or says not in '\n'.join(reasons):
+            faults.append(f'{name}: {verdict} with {reasons[:3]}, want {want} with {says!r}')
+
+    with tempfile.TemporaryDirectory() as scratch:
+        scratch = pathlib.Path(scratch)
+        repository, count, record = scratch / 'repository', iter(range(1000)), scratch / 'record.json'
+        repository.mkdir()
+        git(repository, 'init', '-q')
+
+        def commit(tree):
+            git(repository, 'rm', '-rqf', '--ignore-unmatch', '.')
+            for path, text in tree.items():
+                (repository / path).parent.mkdir(parents=True, exist_ok=True)
+                (repository / path).write_text(text)
+            git(repository, 'add', '-Af')
+            git(repository, '-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'a tree')
+            return git(repository, 'rev-parse', 'HEAD').decode().strip()
+
+        def image(files=(), known=(), words=()):
+            return write_image(scratch / f'{next(count)}.tar', files, known, words)
+
+        def whole(name, want, says, *arguments):
+            with contextlib.redirect_stdout(io.StringIO()):
+                code = check(repository, *arguments, record)
+            saved = json.loads(record.read_text())
+            expect(name, want, says, (saved['verdict'], saved['reasons']))
+            if code != {'FAIL': 1, 'UNKNOWN': 2}.get(want, 0):
+                faults.append(f'{name}: it ends with {code}')
+            return saved
+
+        before, after, old_image, clean_image = commit(old), commit(clean), image(files, commands, words), image()
+        whole('the control alone', 'EVERY ROW FOUND', '', before, old_image, None, None)
+        good = whole('everything gone', 'PASS', '', before, old_image, after, clean_image)
+        if good['now'] and good['now']['new']["the daemon's side"] != 2 or good['control'] and good['control']['lines']['versions'] != 6:
+            faults.append(f"the lines are wrong: {good['now']['new']} and {good['control']['lines']}")
+        whole('nothing gone', 'FAIL', 'acp_roles', before, old_image, before, old_image)
+        whole('no image', 'UNKNOWN', 'no image was read', before, old_image, after, None)
+        whole('no image of the control', 'UNKNOWN', 'no image of the control', before, None, after, clean_image)
+        whole('a commit that is not there', 'UNKNOWN', 'rev-parse', before, old_image, 'f' * 40, clean_image)
+        whole('a tree without the daemon', 'UNKNOWN', 'does not see the routes', before, old_image, commit({'README.md': 'nothing\n'}), clean_image)
+        whole('an image without the program', 'UNKNOWN', PROGRAM, before, old_image, after, image(files, None))
+        whole('a program that knows every command', 'UNKNOWN', 'does not know', before, old_image, after, image((), ('*',)))
+
+        both = read_image(old_image), read_image(clean_image)
+        control, now = reading_of('0' * 40, old, both[0]), reading_of('1' * 40, clean, both[1])
+        for path, text in old.items():
+            if path.startswith(API) and path.endswith(('server.go', 'take.go')) or path == PI + 'src/controller.ts':
+                continue
+            left = judge(control, reading_of('2' * 40, clean | {path: text}, both[1]))
+            for said in text.splitlines() if path.startswith(DAEMON + 'docker/') or 'words-' in path else (path,):
+                expect(f'{said} of {path} is left', 'FAIL', said, left)
+            expect(f'the control lacks {path}', 'UNKNOWN', 'uses a wrong name',
+                   judge(reading_of('3' * 40, {name: body for name, body in old.items() if name != path}, both[0]), now))
+        routes = clean[API + 'server.go']
+        for name, more in (('claims/new', {API + 'server.go': routes + '\t\t{"POST /legion/v1/claims/new", s.new},\n'}),
+                           ('tasks/take', {API + 'server.go': routes + '\t\t{"POST " + takePath, s.take},\n', API + 'take.go': old[API + 'take.go']})):
+            expect(f'the route {name} is left', 'FAIL', name, judge(control, reading_of('4' * 40, clean | more, both[1])))
+        for kind, every in enumerate((files, commands, words)):
+            for one in every:
+                only = [(one,) if kind == place else () for place in range(3)]
+                rest = [[each for each in group if each != one] for group in (files, commands, words)]
+                expect(f'the image still has {one}', 'FAIL', one.removesuffix('package.json'),
+                       judge(control, reading_of('5' * 40, clean, read_image(image(*only)))))
+                expect(f"the control's image lacks {one}", 'UNKNOWN', 'uses a wrong name',
+                       judge(reading_of('6' * 40, old, read_image(image(*rest))), now))
+    print(*faults, f'{tries} cases, {len(faults)} wrong', sep='\n')
+    return not faults and tries > 100
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument('--self-test', action='store_true')
+    parser.add_argument('--repository', default=pathlib.Path(__file__).resolve().parents[2])
+    parser.add_argument('--control', help='a commit from before the first deletion')
+    parser.add_argument('--control-image', help='the worker image of such a commit, or a file that crane export wrote')
+    parser.add_argument('--rev', help='the commit to judge; without it only the control runs')
+    parser.add_argument('--image', help='the worker image to judge, or a file that crane export wrote')
+    parser.add_argument('--record', help='the JSON file to write')
+    given = parser.parse_args()
+    if given.self_test:
+        return 0 if self_test() else 1
+    if not given.control:
+        parser.error('--control is needed')
+    return check(given.repository, given.control, given.control_image, given.rev, given.image, given.record)
+
+
+if __name__ == '__main__':
+    sys.exit(main())
