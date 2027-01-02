@@ -2214,6 +2214,8 @@ The six share one module, which pins their dependency versions, and one image; t
   GitHub holds an attempt's id in its run's `external_id`, so an id never changes.
   Triggers copy the merge window's rows to and from `merge_window_verdicts` and `merge_window_post_attempts`, which the release before this one writes, under one advisory lock (`check-run-journal`) for each write of an attempt.
   PostgreSQL ends a transaction that took that lock and then sends nothing for a second, because the attempts of every installation wait for it.
+  The lock's holder can itself wait for a row, so two seconds after its own transaction began a write goes on without the lock where the holder waits for one.
+  It never passes a holder that is only slow: two writes of one attempt could then end as a deadlock, and a recovery that ends so lets the window post a failure again.
   The transaction that stores GitHub's answer takes no such lock, so a stall does not end it: each build writes it for the merge window only on the session that holds the window's lease.
   A copied attempt has `mirrored:` before its installation, so that a sum over both tables counts it once, and a verdict that the earlier release wrote has `app_id` 0, which stands for the App that the server signs as.
 

@@ -10,6 +10,14 @@
 --     each other. The lock is one for every installation, so PostgreSQL ends a transaction that took it
 --     and then sends nothing for a second. A process that stops can have two connections at the lock,
 --     the merge window's and the merge bot's, and each gets its second in turn.
+--   - A holder that waits: the receipt of a post holds the lock while it waits for its attempt's row, and
+--     a stalled confirmation can hold that row for longer. Two seconds after its own transaction began, a
+--     write therefore passes a holder that waits for a lock. The time counts from there because a
+--     reservation has several statements, and waits for the one before it at its installation's budget.
+--     No write passes a holder that is only slow. It could write the same attempt, and PostgreSQL would
+--     end one of the two as a deadlock. If that were the recovery of a lost post, the window would post
+--     again. Such a write cannot meet a receipt that waits: the confirmation is open on the session that
+--     holds the window's lease, so no other process recovers or observes an attempt of the window.
 --   - No lock for GitHub's answer: a write of a verdict, and one that changes only an attempt's
 --     unresolved, take no lock and so get no such second. A build stores GitHub's answer with these two,
 --     in one transaction. If it were ended there, the next pass could post the same verdict again. They
@@ -92,9 +100,23 @@ end
 $$;
 
 create function public.check_run_journal_lock() returns trigger language plpgsql as $$
+declare
+  limit_before text := pg_catalog.current_setting('lock_timeout');
 begin
   perform pg_catalog.set_config('idle_in_transaction_session_timeout', '1s', true);
-  perform pg_catalog.pg_advisory_xact_lock(4848207781444862284);
+  begin
+    perform pg_catalog.set_config('lock_timeout', greatest(10, 2000 - 1000 * extract(epoch from
+      pg_catalog.clock_timestamp() - pg_catalog.transaction_timestamp()))::integer::text, true);
+    perform pg_catalog.pg_advisory_xact_lock(4848207781444862284);
+    perform pg_catalog.set_config('lock_timeout', limit_before, true);
+  exception when lock_not_available then
+    if not exists (select from pg_catalog.pg_locks held join pg_catalog.pg_locks waits using (pid)
+      where held.locktype = 'advisory' and held.granted and not waits.granted
+        and held.classid = 1128811338 and held.objid = 1380860236 and held.objsubid = 1
+        and held.database = (select oid from pg_catalog.pg_database where datname = pg_catalog.current_database())) then
+      perform pg_catalog.pg_advisory_xact_lock(4848207781444862284);
+    end if;
+  end;
   return null;
 end
 $$;
