@@ -39,6 +39,8 @@ go_test(
     srcs = [
         "decide_test.go",
         "main_test.go",
+        "owed_test.go",
+        "published_test.go",
         "repos_test.go",
         "writer_test.go",
         "writer_text_test.go",
@@ -54,6 +56,9 @@ go_test(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/workflowstore",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_stretchr_testify//require",
     ],
