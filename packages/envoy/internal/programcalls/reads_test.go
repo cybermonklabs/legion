@@ -250,7 +250,14 @@ func TestTheFirstReadsAreAwaited(t *testing.T) {
 	h.knowsHidden = false
 	h.open(func(config *Config) { slow.Followers, config.Followers = config.Followers, slow })
 
+	awaitPrivate, asked := h.front.awaitPrivate, false
+	h.front.awaitPrivate = func(ctx context.Context) visible.PrivateList {
+		asked = true
+		return awaitPrivate(ctx)
+	}
+
 	require.NoError(t, h.front.AwaitFirstReads(testwait.Context(t)))
+	require.True(t, asked, "the list of private projects was not waited for")
 	require.Equal(t, visible.ListWhole, h.front.private().State)
 	require.Greater(t, slow.reads.Load(), int32(2))
 	require.Equal(t, []string{"ses_b"}, listed(t, h.get(script, sessionsRoute)))

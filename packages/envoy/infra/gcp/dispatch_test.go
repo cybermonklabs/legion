@@ -1686,6 +1686,7 @@ func TestDispatchListenerTakesTheRoleMarkFromTheAppsOwnAccountAlone(t *testing.T
 	require.Equal(t, app["ENVOY_URL"], listener["ENVOY_OIDC_AUDIENCE"], "the listener verifies tokens minted for its own URL")
 	require.Equal(t, subject, listener["ENVOY_OIDC_ACCOUNTS"])
 	require.Equal(t, subject, listener["ENVOY_DISPATCH_PRINCIPAL"])
+	require.Equal(t, "true", listener["ENVOY_NO_SESSION_CONSUMER_GRANT"], "the listener serves Dispatch alone")
 
 	file, ok := app["ENVOY_ACCOUNT_TOKEN_FILE"].(string)
 	require.True(t, ok, "the app presents its own account token")
