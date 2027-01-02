@@ -21,6 +21,7 @@ var demotionSkippingTriggers = []string{
 	"artifact_versions_search",
 	"search_coverage_artifact_versions_rows",
 	"search_upkeep_artifact_versions_update",
+	"verification_owe_artifact_versions_update",
 	"zz_row_security_propagate",
 	"zz_row_security_stamp",
 	"zz_row_security_stamp_unfilled",

@@ -183,7 +183,9 @@ func TestARetirementMarksTheIssueOfADocumentAtTheVerificationSlug(t *testing.T) 
 }
 
 // TestAVersionOfTheVerificationDocumentMarksItsIssue: a version of the Verification document marks
-// its issue where it comes or goes; a version of another document marks nothing.
+// its issue where it comes, goes, renumbers or its stored text is rewritten; a demotion
+// (versions.DemoteStatement), which moves the text to its stored form, a new summary and a version
+// of another document mark nothing.
 func TestAVersionOfTheVerificationDocumentMarksItsIssue(t *testing.T) {
 	r := newOwedRig(t)
 	given := []string{owedChecks, owedVersion(owedChecksDoc, 1)}
@@ -196,6 +198,16 @@ func TestAVersionOfTheVerificationDocumentMarksItsIssue(t *testing.T) {
 		{name: "a stored text rewritten", given: append(given, owedVersion(owedChecksDoc, 6)),
 			write: `update artifact_versions set markdown = 'Other checks.' where artifact_id = ` + owedChecksDoc + ` and number = 6`,
 			want:  []string{"OWE-3"}},
+		{name: "a version moved to its stored form", given: append(given, owedVersion(owedChecksDoc, 7), owedVersion(owedChecksDoc, 8)),
+			write: `with demoted as (
+					update artifact_versions set markdown = null
+					where artifact_id = ` + owedChecksDoc + ` and number = 7 and markdown is not null returning id
+				)
+				insert into artifact_version_forms as f (version_id, text_form, delta_base, delta, text_sha256, text_length)
+				select id, 2, 8, '[[0, 11]]'::jsonb, sha256('The checks.'::bytea), 11 from demoted
+				on conflict (version_id) do update
+				   set text_form = excluded.text_form, delta_base = excluded.delta_base, delta = excluded.delta,
+				       text_sha256 = excluded.text_sha256, text_length = excluded.text_length`},
 		{name: "a new summary", given: given,
 			write: `update artifact_versions set summary = 'A summary.' where artifact_id = ` + owedChecksDoc + ` and number = 1`},
 		{name: "a version of another document", given: []string{owedDocument(owedNotesDoc, "OWE-3", "notes-md", "")},
@@ -851,26 +863,35 @@ func TestAVerifiedOpeningReferenceMarksItsIssue(t *testing.T) {
 // TestAFinalizedOutcomeMarksTheIssuesThatWaitOnItsDelivery: a task's inputs stand only while the
 // newest pull_request.finalized outcome of the merge judges it protected (workflowstore's
 // protectedTaskFinalization), so an outcome marks its issue, each issue whose blocker link names
-// that issue and each issue whose plan names it; another event of that issue marks none of them.
+// that issue and each issue whose plan names it in a task's qualified needs or as a task's child
+// issue; another event of that issue marks none of them.
 func TestAFinalizedOutcomeMarksTheIssuesThatWaitOnItsDelivery(t *testing.T) {
 	r := newOwedRig(t)
-	event := func(kind string) string {
+	// The cases share one database, so each plan names an issue that no blocker link of another
+	// case names: OWE-2 waits on OWE-3, and the plans name OWE-1 and OWE-2.
+	event := func(issue, kind string) string {
 		return `insert into events (issue_key, seq, type, actor, payload, notify)
-			select 'OWE-3', coalesce(max(seq), 0) + 1, '` + kind + `', ` + owedActor + `,
+			select '` + issue + `', coalesce(max(seq), 0) + 1, '` + kind + `', ` + owedActor + `,
 				'{"repository": "{repo}", "number": 10, "state": "merged", "protected": false}', false
-			from events where issue_key = 'OWE-3'`
+			from events where issue_key = '` + issue + `'`
 	}
-	plan := `insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
-		values ('plan', '{repo}/plan', 'plan', 'public', 'active',
-			'{"issue": "OWE-4", "tasks": [{"qualified_needs": [{"issue": "OWE-3"}]}]}', now(), ` + owedActor + `, 0)`
-	member := `insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-		values ('plan', '{repo}/plan', 'part_of', 'issue', 'OWE-4', now(), ` + owedActor + `, 0)`
+	plan := func(task string) []string {
+		return []string{
+			`insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+				values ('plan', '{repo}/plan', 'plan', 'public', 'active',
+					'{"issue": "OWE-4", "tasks": [` + task + `]}', now(), ` + owedActor + `, 0)`,
+			`insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+				values ('plan', '{repo}/plan', 'part_of', 'issue', 'OWE-4', now(), ` + owedActor + `, 0)`,
+		}
+	}
 	r.run(t, []owedCase{
-		{name: "an outcome of an issue nothing waits on", write: event("pull_request.finalized"), want: []string{"OWE-3"}},
-		{name: "an outcome of a blocker", given: []string{owedBlocker}, write: event("pull_request.finalized"),
+		{name: "an outcome of an issue nothing waits on", write: event("OWE-3", "pull_request.finalized"), want: []string{"OWE-3"}},
+		{name: "an outcome of a blocker", given: []string{owedBlocker}, write: event("OWE-3", "pull_request.finalized"),
 			want: []string{"OWE-2", "OWE-3"}},
-		{name: "an outcome of an issue a plan names", given: []string{plan, member}, write: event("pull_request.finalized"),
-			want: []string{"OWE-3", "OWE-4"}},
-		{name: "another event of a blocker", given: []string{owedBlocker}, write: event("issue.updated")},
+		{name: "an outcome of an issue a plan's task needs", given: plan(`{"qualified_needs": [{"issue": "OWE-1"}]}`),
+			write: event("OWE-1", "pull_request.finalized"), want: []string{"OWE-1", "OWE-4"}},
+		{name: "an outcome of a plan task's child issue", given: plan(`{"child_issue": "OWE-2"}`),
+			write: event("OWE-2", "pull_request.finalized"), want: []string{"OWE-2", "OWE-4"}},
+		{name: "another event of a blocker", given: []string{owedBlocker}, write: event("OWE-3", "issue.updated")},
 	})
 }
