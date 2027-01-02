@@ -1,0 +1,16 @@
+packages/claude-envoy/hooks/mod-protocol.ts
+packages/claude-envoy/hooks/mod-writer.ts
+packages/claude-envoy/hooks/mod.ts
+packages/claude-envoy/src/agent-stream-runner.ts
+packages/claude-envoy/src/claude-mail-harness.ts
+packages/claude-envoy/src/envoy-channel-server.ts
+packages/claude-envoy/src/mod-link.ts
+packages/claude-envoy/src/mod-session.ts
+packages/claude-envoy/tests/agent-stream-claude.test.ts
+packages/claude-envoy/tests/agent-stream-control.test.ts
+packages/claude-envoy/tests/claude-native-mail.test.ts
+packages/claude-envoy/tests/mod-link.test.ts
+packages/claude-envoy/tests/mod-post-limit.test.ts
+packages/claude-envoy/tests/mod-session.test.ts
+packages/claude-envoy/tests/mod-writer.test.ts
+packages/pi-shared/src/stop-told.ts
