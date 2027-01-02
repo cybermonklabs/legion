@@ -12332,6 +12332,7 @@ for bad in "|--prod-address <ip> is required" "--prod-address $cloudsql_prod_add
   "--prod-address $cloudsql_prod_addr --index-allowance 2x|--index-allowance '2x' is not" \
   "--prod-address $cloudsql_prod_addr --index-builds 0|--index-builds '0' is not a whole number from 1 to 24" \
   "--prod-address $cloudsql_prod_addr --fill-workers 25|--fill-workers '25' is not a whole number from 1 to 24" \
+  "--prod-address $cloudsql_prod_addr --sets-at-once 25|--sets-at-once '25' is not a whole number from 1 to 24" \
   "--prod-address $cloudsql_prod_addr --graph-start-bound 2h|prepare takes no --graph-start-bound"; do
   read -r -a flags <<<"${bad%%|*}"
   run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_base[@]}" "${flags[@]}"
@@ -12391,7 +12392,7 @@ end_by=$(date -u -d "@$(($(date -u -d "$da" +%s) - 3600))" +%Y-%m-%dT%H:%M:%SZ)
 # prepare stops its multiply 6 hours before the delete time: 3.55 hours later is past that stop and before the deletion.
 built_at=$(date -u -d "@$(($(date -u -d "$da" +%s) - 6 * 3600 + 12780))" +%Y-%m-%dT%H:%M:%SZ)
 LOADTEST_JOB_DEADLINE_SECONDS=172800 FAKE_INDEX_BUILT="$end_by $built_at" FAKE_COPY_PROJECTS=ACME,BETA,ZULU FAKE_COPY_FILE_SEARCH=all FAKE_BUILD_SETTINGS=DISPATCH_FILE_SEARCH FAKE_MIGRATE=carries FAKE_SEARCH_BUILD=runs \
-  FAKE_FILL_RULES="done;meaning_vectors_fill_batch(integer)=$(printf %032d 1);meaning_vectors_owner(text,text)=$(printf %032d 2)" run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" --multiply-end-by "$end_by" --index-allowance 900m "${accept_args[@]}"
+  FAKE_FILL_RULES="done;meaning_vectors_fill_batch(integer)=$(printf %032d 1);meaning_vectors_owner(text,text)=$(printf %032d 2)" run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" --multiply-end-by "$end_by" --index-allowance 900m --sets-at-once 3 "${accept_args[@]}"
 ((RC == 0)) || fail "prepare exited $RC: $(cat "$tmp/out")"
 grep -qF -- "-accept-private-reason ${accept_args[3]}" "$fake/loadgen.log" || fail "the restore in prepare did not read the reason whole: $(grep '^restore' "$fake/loadgen.log")"
 grep -qF -- "$accept_flags" "$fake/runner-starts" || fail "prepare's multiply does not carry the list and the reason whole: $(grep -- '/work/loadgen copy' "$fake/runner-starts")"
@@ -12466,9 +12467,9 @@ grep -qE '/work/loadgen copy -check-visibility public .* -image-migrated ' "$fak
 grep -qF '/work/loadgen seed-finish -pg-file "$f" -only meaning_vectors -image-migrated -timeout 18h' "$fake/runner-starts" &&
   grep -A1 -- '^prepare-m1-seed-finish ' "$fake/runner-starts" | grep -qxF 'DSN_HOST=10.9.8.11' ||
   fail "the 1x clone's graph build is not loadgen seed-finish -only meaning_vectors -timeout --graph-build-timeout on the clone's address: $(grep -A3 -- '-seed-finish ' "$fake/runner-starts")"
-[ "$(grep -cF -- " -end-by $end_by -index-allowance 900m" "$fake/runner-starts")" = 1 ] &&
-  grep -A8 -- '^copy-multiply ' "$fake/runner-starts" | grep -qF -- " -end-by $end_by -index-allowance 900m" ||
-  fail "the copy's multiply alone does not take --multiply-end-by and --index-allowance: $(grep -F -- '-end-by' "$fake/runner-starts")"
+[ "$(grep -cF -- " -end-by $end_by -index-allowance 900m -sets-at-once 3" "$fake/runner-starts")" = 1 ] &&
+  grep -A8 -- '^copy-multiply ' "$fake/runner-starts" | grep -qF -- " -end-by $end_by -index-allowance 900m -sets-at-once 3" ||
+  fail "the copy's multiply alone does not take --multiply-end-by, --index-allowance and --sets-at-once: $(grep -F -- '-end-by' "$fake/runner-starts")"
 # shellcheck disable=SC2016
 grep -A8 -- '^copy-seed-finish ' "$fake/runner-starts" | grep -qE '^/work/loadgen seed-finish -pg-file "\$f" -image-migrated -timeout 18h( sh)?$' ||
   fail "the copy's seed-finish does not take --graph-build-timeout as its -timeout: $(grep -A8 -- '^copy-seed-finish ' "$fake/runner-starts")"

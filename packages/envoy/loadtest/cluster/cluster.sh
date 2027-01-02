@@ -1089,7 +1089,8 @@
 #                  [--before-multiply-sql FILE]... [--scope-questions-sql FILE] [--expect-keyword-option]
 #                  [--neighbour-profile FILE --neighbour-schema FILE]
 #                  (--production-flags FILE [--flag-differs NAME=REASON]... | --production-flags-no-record WHY)
-#                  [--multiply-end-by TIME] [--index-allowance D] [--index-builds N] [--fill-workers N] [--fill-graphs]
+#                  [--multiply-end-by TIME] [--index-allowance D] [--index-builds N] [--sets-at-once N]
+#                  [--fill-workers N] [--fill-graphs]
 #                  [--money-stop USD --money-rate USD --money-hours PART=EXPECTED/SLOW[/LIMIT],... --first-runs-by TIME]
 #                  [--m1-life D] [--ready-tier TIER] [--copy-check-sql FILE --copy-check-sha256 SHA256
 #                  --copy-check-percent N] [--graph-reads FILE --graph-reads-sha256 SHA256] [--graph-build-timeout D] [--dispatch-env NAME=VALUE]... <up's flags but the database's>
@@ -1311,6 +1312,8 @@
 #       to the end of the first runs. The five from sets to after-indexes have a LIMIT as well. A part that is over it
 #       goes on, and the log says STEP AT ITS LIMIT with what its step waits for, how far it is and whether the
 #       database works, again half an hour later and then after each further half of the limit.
+#       --sets-at-once (default 1) is its -sets-at-once, how many replicas it writes at once. The forecast of the
+#       money after the first replica takes no account of what the next ones hold by then, so it is too high.
 #       --index-builds (default 1) is its -index-builds, how many indexes it builds at once. The instance has
 #       max_worker_processes 32 from its multiply, set and read back with deadlock_timeout, until its freeze has
 #       ended, so for each index build; prepare then takes the flag back and reads 8 before it marks the copy
