@@ -1,4 +1,4 @@
--- 20270102003000_search_records_references_key_projects.up.sql — a search that lists an issue and what references it is held to the projects of its key.
+-- 20270102041500_search_records_references_key_projects.up.sql — a search that lists an issue and what references it is held to the projects of its key.
 --
 -- Such a search has the shape references. It counts the project of its key in project_count, and its record keeps none of
 -- it, as a search with the shape issue-key does. The stamp now reads the projects of the key for both shapes, as the
