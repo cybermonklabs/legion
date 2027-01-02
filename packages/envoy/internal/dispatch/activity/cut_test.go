@@ -478,3 +478,92 @@ func TestACutAnswersHowFarAProofsBlockIsCovered(t *testing.T) {
 		}
 	}
 }
+
+// TestACutMarksLandingOnlyWhatIsLanding holds the three rules a review found no test could fail
+// for: a session of a host that has a load still landing is not itself landing while its own
+// batches landed, a load that began at or after the cut is no landing load, and a reset counts
+// once for each batch it stands in, however many of its rows the view answers.
+func TestACutMarksLandingOnlyWhatIsLanding(t *testing.T) {
+	t.Parallel()
+	whole := "messages"
+	views := &cutViews{
+		loads: []LoadRow{{HostRef: "h1", Batch: 1, LoadedAt: at(-90), LoadBlock: 10}},
+		starts: []LoadStartRow{
+			{HostRef: "h1", Batch: 5, StartedAt: at(-10)},
+			{HostRef: "h1", Batch: 6, StartedAt: at(30)},
+		},
+		batches: []SessionBatchRow{
+			{HostRef: "h1", Batch: 1, SessionID: "landed"},
+			{HostRef: "h1", Batch: 1, SessionID: "later"},
+			{HostRef: "h1", Batch: 6, SessionID: "later"},
+			{HostRef: "h1", Batch: 1, SessionID: "reset"},
+			{HostRef: "h1", Batch: 9, SessionID: "reset"},
+		},
+		resets: []SessionResetRow{
+			{HostRef: "h1", Batch: 9, SessionID: "reset", RawFileHash: 1, Scope: &whole},
+			{HostRef: "h1", Batch: 9, SessionID: "reset", RawFileHash: 2, Scope: &whole},
+		},
+	}
+	committed := cutOf(t, views, Pair{HostRef: "h1", SessionID: "landed"},
+		Pair{HostRef: "h1", SessionID: "later"}, Pair{HostRef: "h1", SessionID: "reset"})
+	if landed := committed.Session(Pair{HostRef: "h1", SessionID: "landed"}); landed.Landing || !landed.Settled() {
+		t.Errorf("a session of a landing host whose own batches landed: got %+v, want it settled", landed)
+	}
+	if host := committed.Host("h1"); host.Landing != 1 {
+		t.Errorf("the host: got %d landing loads, want the one that began before the cut", host.Landing)
+	}
+	if later := committed.Session(Pair{HostRef: "h1", SessionID: "later"}); later.Landing {
+		t.Errorf("a batch whose load began at or after the cut is landing: %+v", later)
+	}
+	if reset := committed.Session(Pair{HostRef: "h1", SessionID: "reset"}); reset.UnprovenResets != 1 {
+		t.Errorf("two reset rows of one batch: got %d unproven resets, want 1 (%+v)", reset.UnprovenResets, reset)
+	}
+}
+
+// TestACutAnswersWhatAKeptResultStillStandsOn holds the two reads of kept work to the prototype:
+// the frontier takes every load row that landed before the cut, not the newest of each batch
+// alone, and a kept result stands only when a load at or below its block landed before the cut
+// and none at or below it lands at or after the cut.
+func TestACutAnswersWhatAKeptResultStillStandsOn(t *testing.T) {
+	t.Parallel()
+	views := &cutViews{
+		loads: []LoadRow{
+			{HostRef: "h1", Batch: 1, LoadedAt: at(-180), LoadBlock: 10},
+			{HostRef: "h1", Batch: 1, LoadedAt: at(-60), LoadBlock: 14},
+			{HostRef: "h1", Batch: 2, LoadedAt: at(-120), LoadBlock: 11},
+			{HostRef: "h1", Batch: 2, LoadedAt: at(60), LoadBlock: 15},
+		},
+		batches: []SessionBatchRow{
+			{HostRef: "h1", Batch: 1, SessionID: "kept"},
+			{HostRef: "h1", Batch: 2, SessionID: "later"},
+		},
+	}
+	kept := Pair{HostRef: "h1", SessionID: "kept"}
+	later := Pair{HostRef: "h1", SessionID: "later"}
+	committed := cutOf(t, views, kept, later)
+	for _, c := range []struct {
+		block int64
+		want  time.Time
+	}{
+		{12, at(-120)},
+		{10, at(-180)},
+		{15, at(-60)},
+		{9, time.Time{}},
+	} {
+		if got := committed.Frontier("h1", c.block); !got.Equal(c.want) {
+			t.Errorf("the frontier at block %d: got %v, want %v", c.block, got, c.want)
+		}
+	}
+	if !committed.Recoverable(kept, 14) {
+		t.Errorf("a result kept at a block every load of which landed before the cut does not stand")
+	}
+	if committed.Recoverable(later, 15) {
+		t.Errorf("a result kept at a block one load of which lands at or after the cut still stands")
+	}
+	if committed.Recoverable(later, 11) != true {
+		t.Errorf("a result kept below the load that lands after the cut does not stand")
+	}
+	if committed.Recoverable(Pair{HostRef: "h1", SessionID: "none"}, 20) {
+		t.Errorf("a result of a session the cut read nothing of stands")
+	}
+}

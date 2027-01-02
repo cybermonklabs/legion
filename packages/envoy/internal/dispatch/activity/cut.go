@@ -142,6 +142,14 @@ const (
 	RowAbsent RowState = "absent"
 )
 
+// LoadCommit is one load row of the store: the block that holds it and when it landed. The cut
+// keeps them so that a reader of kept work asks the cut how far a proof's block is covered
+// instead of reading the load rows again.
+type LoadCommit struct {
+	Block    int64
+	LoadedAt time.Time
+}
+
 // HostCut is what the cut says about one host reference: the newest load committed at the cut with
 // its block, how many of its batches began to land before the cut and have not landed, and its own
 // invalidations, which name no session, the newest block and how many are at or after the cut.
@@ -178,6 +186,7 @@ type SessionCut struct {
 	UnprovenResets      int
 	NewestInvalidation  int64
 	FutureInvalidations int
+	Commits             []LoadCommit
 }
 
 // Settled says that the cut proves the session and every write of it: a committed batch names it,
@@ -217,6 +226,8 @@ type Committed struct {
 	HostRefs []string
 	Pairs    []Pair
 	loads    map[loadKey]LoadRow
+	rows     map[loadKey][]LoadCommit
+	commits  map[string][]LoadCommit
 	landing  map[loadKey]bool
 	hosts    map[string]HostCut
 	sessions map[Pair]SessionCut
@@ -228,15 +239,34 @@ type Committed struct {
 // reads no load row of its own.
 func (c *Committed) Frontier(hostRef string, cutLoads int64) time.Time {
 	newest := time.Time{}
-	for key, row := range c.loads {
-		if key.HostRef != hostRef || row.LoadBlock > cutLoads {
+	for _, commit := range c.commits[hostRef] {
+		if commit.Block > cutLoads {
 			continue
 		}
-		if row.LoadedAt.After(newest) {
-			newest = row.LoadedAt
+		if commit.LoadedAt.After(newest) {
+			newest = commit.LoadedAt
 		}
 	}
 	return newest
+}
+
+// Recoverable says that a result a session kept at the block cutLoads still stands at the cut: a
+// load at or below that block landed before the cut, and no load at or below it lands at or after
+// it. A reader of kept work takes this instead of Settled, which refuses every write the cut does
+// not prove, among them the ones the kept result was taken before.
+func (c *Committed) Recoverable(pair Pair, cutLoads int64) bool {
+	proved := false
+	for _, commit := range c.Session(pair).Commits {
+		if commit.Block > cutLoads {
+			continue
+		}
+		if commit.LoadedAt.Before(c.At) {
+			proved = true
+			continue
+		}
+		return false
+	}
+	return proved
 }
 
 // Holds says that the batch of the host landed before the cut. A batch with no load, or with a
@@ -320,6 +350,8 @@ func Cut(ctx context.Context, read Read, pairs []Pair) (*Committed, error) {
 		HostRefs: hostRefs,
 		Pairs:    asked,
 		loads:    map[loadKey]LoadRow{},
+		rows:     map[loadKey][]LoadCommit{},
+		commits:  map[string][]LoadCommit{},
 		landing:  map[loadKey]bool{},
 		hosts:    map[string]HostCut{},
 		sessions: map[Pair]SessionCut{},
@@ -394,6 +426,11 @@ func (c *Committed) readLoads(loads []LoadRow) {
 	newest := map[loadKey]LoadRow{}
 	for _, row := range loads {
 		key := batchKey(row.HostRef, row.Batch)
+		c.rows[key] = append(c.rows[key], LoadCommit{Block: row.LoadBlock, LoadedAt: row.LoadedAt})
+		if row.LoadedAt.Before(c.At) {
+			c.commits[row.HostRef] = append(c.commits[row.HostRef],
+				LoadCommit{Block: row.LoadBlock, LoadedAt: row.LoadedAt})
+		}
 		if stood, ok := newest[key]; ok && stood.LoadBlock >= row.LoadBlock {
 			continue
 		}
@@ -462,6 +499,7 @@ func (c *Committed) readSessions(asked []Pair, batches []SessionBatchRow, resets
 		seen[pair][row.Batch] = true
 		cut := c.sessionCut(pair)
 		cut.Batches++
+		cut.Commits = append(cut.Commits, c.rows[batchKey(row.HostRef, row.Batch)]...)
 		load, committed := c.loads[batchKey(row.HostRef, row.Batch)]
 		if !committed {
 			cut.UnprovenBatches++
