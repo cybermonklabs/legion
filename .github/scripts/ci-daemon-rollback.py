@@ -931,6 +931,10 @@ def replay_closure(tree, checkout, deadline):
     # of TESTPG or of the checker.
     checker = [os.path.join(checkout, CHECKER.rstrip("/"))]
     listing(tree, packages, replayed=True)
+    # Each listing names at least one package: go list with none lists the current directory, here the
+    # daemon module's root, which holds no Go files, and its error makes the closure unknown. Where an
+    # export-ignore or export-subst moves the checker to its own listing in the checkout, TESTPG alone keeps
+    # this one from being empty (Tester19718's second gap of round 4, a fault that removed TESTPG).
     listing(tree, [os.path.join(tree, TESTPG) + "..."] + (checker if checkout == tree else []))
     module_files(tree)
     if checkout != tree:
