@@ -1,24 +1,19 @@
 #!/usr/bin/env bash
 # The release workflows keep every credential away from the code the releases are built from. Each
 # release is built by a build job, which runs the dependencies' code (install, pack, build, test,
-# smoke) and holds no write scope and no secret, and published by a publish job, which holds the
-# credentials and runs no dependency code: only release-push.sh, git, gh, jq, sha256sum, skopeo,
-# npm view and npm publish and a handful of pinned actions, with no cache restored and no deploy
-# key. (release.yaml's one publish job publishes the packages of its build jobs, one after
+# smoke) and holds no write scope, and published by a publish job, which holds the write scopes
+# and runs no dependency code: only release-push.sh, git, gh, jq, sha256sum, skopeo, npm view and
+# npm publish and a handful of pinned actions, with no cache restored. Neither holds a secret but
+# GITHUB_TOKEN. (release.yaml's one publish job publishes the packages of its build jobs, one after
 # another.)
 # This check pins that shape, so a later edit cannot undo it quietly:
 #
 # 1. A credentialed job — one whose `permissions` grants contents, id-token, attestations,
 #    actions or packages: write (the workflow's `permissions` when the job declares none, as GitHub
 #    gives it; actions: write can start, re-run and cancel runs, and packages: write pushes to
-#    every package the repository may write), or whose text anywhere, the workflow's
-#    `env:` included, names the deploy key, `secrets.DEPLOY_KEY` or by index
-#    `secrets['DEPLOY_KEY']`, in any casing (GitHub resolves `secrets.deploy_key` too) —
-#    (a) runs no dependency code, (b) uses only the actions on CREDENTIALED_USES below, (c) sets
-#    `cache-mode: none`, and (d) names the deploy key nowhere: no step of a release needs it.
-# 2. A build job — one that runs dependency code — holds none of those five write scopes and no
-#    `secrets` reference but `secrets.GITHUB_TOKEN`, in its own text or the workflow's `env:` (so
-#    no deploy key, by dot or by index, no other secret and no `toJSON(secrets)`), declares
+#    every package the repository may write) — (a) runs no dependency code, (b) uses only the
+#    actions on CREDENTIALED_USES below and (c) sets `cache-mode: none`.
+# 2. A build job — one that runs dependency code — holds none of those five write scopes, declares
 #    `permissions` of its own when the workflow declares none (a job with neither runs under
 #    whatever the repository grants, which this check cannot read), carries no
 #    `continue-on-error:` (GitHub reports such a job as a success to the jobs that need it, failed
@@ -68,6 +63,9 @@
 # 6. A job with a step whose `run:` calls `release-push.sh`, at any path or none, has an
 #    `actions/checkout` before that step. The script is in the checkout and nowhere else, so
 #    without one the step exits 127 and the job carries on.
+# 7. No job, whatever it runs or holds, names a secret but `secrets.GITHUB_TOKEN`, in its own text
+#    or the workflow's `env:`: none by dot or by index, in any casing, and not the whole context
+#    (`toJSON(secrets)`). No step of a release needs one. No signer's `workflow_call` declares one.
 # 9. The test image publisher only consumes archives of a successful manual release build
 #    from main in this repository. It cannot check out code or read release secrets.
 #    The job that signs Dispatch's two test images holds the signing scopes alone. GitHub's
@@ -76,16 +74,16 @@
 #    `gh attestation verify` never takes a test image for a build of main.
 # 10. A job of the workflows above that calls a local workflow this check does not read on its own
 #    (`uses: ./.github/workflows/<file>`, a file not on WORKFLOWS) is read through that call: each
-#    job of the called workflow is checked by rules 1 to 3 and 6, named `<caller> / <job>` as
+#    job of the called workflow is checked by rules 1 to 3, 6 and 7, named `<caller> / <job>` as
 #    GitHub names it. It holds the write scopes GitHub gives it: its own `permissions`, else its
 #    workflow's, or the caller's when neither declares any. GitHub refuses the run when a called
 #    job asks for a scope beyond what its caller holds, so the check counts a scope the called job
 #    asks for only when the caller holds it too.
 #    Its text includes what the caller hands it, the caller's `with:` and `secrets:`; `secrets:
-#    inherit` hands it every secret the caller holds, the deploy key among them. A call inside a
-#    called workflow is read the same way, and rule 5 reads the called workflow's jobs. A
-#    credential-free build of release.yaml may be such a call: then the caller grants contents:
-#    read only, passes no secret, and each called job is a release build.
+#    inherit` hands it every secret the caller holds. A call inside a called workflow is read the
+#    same way, and rule 5 reads the called workflow's jobs. A credential-free build of
+#    release.yaml may be such a call: then the caller grants contents: read only, passes no
+#    secret, and each called job is a release build.
 #    The called workflow runs only through those callers and keeps their guards: its `on:` is
 #    workflow_call alone; neither it nor any of its jobs holds a concurrency slot, and no job of
 #    it sets an environment; a job of it calls only a workflow this check reads through the call
@@ -218,13 +216,8 @@ BACKFILL = Path(".github/workflows/dispatch-grant-backfill.yaml")
 DISPATCH_INPUTS = Path(".github/workflows/dispatch-ci-inputs.yaml")
 CHECKOUT = Path.cwd().resolve()
 
-# What makes a job credentialed: one of these scopes, or the deploy key's name anywhere in it, by
-# dot or by index (`secrets.DEPLOY_KEY`, `secrets['DEPLOY_KEY']`, `secrets["DEPLOY_KEY"]`), in any
-# casing, as GitHub resolves it.
+# What makes a job credentialed: one of these scopes.
 WRITE_SCOPES = ("contents", "id-token", "attestations", "actions", "packages")
-DEPLOY_KEY_REF = re.compile(
-    r"secrets\s*(\.\s*DEPLOY_KEY\b|\[\s*['\"]DEPLOY_KEY['\"]\s*\])", re.IGNORECASE
-)
 RELEASE_PUSH = ".github/scripts/release-push.sh"
 NOT_DEPENDENCY_SCRIPTS = (
     RELEASE_PUSH,
@@ -240,9 +233,9 @@ NOT_DEPENDENCY_SCRIPTS = (
 )
 WORKSPACE_ANCHORS = ("$GITHUB_WORKSPACE/", "${GITHUB_WORKSPACE}/")
 TRIPWIRE = f"{RELEASE_PUSH} no-credential"
-NO_KEY = "no job may hold the deploy key"
+NO_SECRET = "no release job holds a secret but GITHUB_TOKEN"
 WORKFLOWS = [RELEASE, LISTENER, INFRA, WORKER, PROVIDER, BACKFILL, DISPATCH_INPUTS]
-# A secret other than GITHUB_TOKEN, which a build job must not hold: `secrets.X` or `secrets['X']`
+# A secret other than GITHUB_TOKEN, which no job may hold: `secrets.X` or `secrets['X']`
 # for any X but GITHUB_TOKEN, `toJSON(secrets)` (the context and functions are case-insensitive,
 # as are secret names), or a bare `secrets` inside a `${{ … }}` expression (`${{ secrets }}`,
 # `${{ fromJSON(secrets) }}`), matched whole. A `secrets` right after a word character, `.`, `/` or
@@ -600,9 +593,6 @@ def check_job(
     texts = texts_of(job, line=job_line) + texts_of(
         workflow.get("env"), WORKFLOW_ENV, workflow.lines.get("env", 1)
     ) + list(caller.texts if caller else ())
-    key_sites = [(site, line, text) for site, line, text in texts if DEPLOY_KEY_REF.search(text)]
-    if caller and caller.inherits:
-        key_sites.append(((CALLER, caller.inherits[0], "secrets"), caller.inherits[1], INHERIT))
     dependency = [
         (index, step, found)
         for index, step in enumerate(steps)
@@ -653,7 +643,19 @@ def check_job(
                 f"exit 127 and the job would carry on",
             )
 
-    if scopes or key_sites:
+    for site, line, text in texts:
+        if secret := OTHER_SECRET.search(text):
+            problem(
+                site_file(site, path), line,
+                f"job '{name}' names {secret.group(0)} at {describe_site(steps, site)}; {NO_SECRET}",
+            )
+    if caller and caller.inherits:
+        problem(
+            *caller.inherits,
+            f"job '{name}' is handed every secret by its caller's '{INHERIT}'; {NO_SECRET}",
+        )
+
+    if scopes:
         credentialed_jobs += 1
         for index, step, found in dependency:
             problem(
@@ -679,18 +681,6 @@ def check_job(
                 f"job '{name}' holds a credential, so it must set 'cache-mode: none' to restore "
                 f"no cache ({found})",
             )
-        for key_path, line, text in key_sites:
-            if text == INHERIT:
-                problem(
-                    site_file(key_path, path), line,
-                    f"job '{name}' is handed every secret, secrets.DEPLOY_KEY among them, by its "
-                    f"caller's '{INHERIT}'; {NO_KEY}",
-                )
-            else:
-                problem(
-                    site_file(key_path, path), line,
-                    f"job '{name}' names secrets.DEPLOY_KEY at {describe_site(steps, key_path)}; {NO_KEY}",
-                )
 
     if dependency:
         build_jobs += 1
@@ -714,20 +704,6 @@ def check_job(
                 where, line = caller.permissions_site
                 held += " through its caller's permissions, its job and workflow declaring none"
             problem(where, line, f"job '{name}' runs dependency code ({what}), but {held}")
-        for site, line, text in texts:
-            if secret := OTHER_SECRET.search(text):
-                named = describe_site(steps, site) if site[:1] == (CALLER,) else "its text"
-                problem(
-                    site_file(site, path), line,
-                    f"job '{name}' runs dependency code ({what}), but {named} names "
-                    f"{secret.group(0)}; a build job holds no secret but GITHUB_TOKEN",
-                )
-        if caller and caller.inherits:
-            problem(
-                caller.inherits[0], caller.inherits[1],
-                f"job '{name}' runs dependency code ({what}), but its caller's '{INHERIT}' hands it "
-                f"every secret; a build job holds no secret but GITHUB_TOKEN",
-            )
         if "continue-on-error" in job:
             problem(
                 path, job.lines.get("continue-on-error", job_line),
@@ -1481,13 +1457,11 @@ def check_production() -> None:
                     f"producer may only declare these triggers: {', '.join(sorted(events))}")
         if path in SIGNER_QUEUES and "concurrency" in doc:
             problem(path, doc.lines["concurrency"], "a signer must not take another workflow slot")
-        if path in (LISTENER, WORKER):
+        if path in SIGNER_QUEUES:
             on = doc.get("on", doc.get(True))
             call = on.get("workflow_call") if isinstance(on, Mapping) else None
             if isinstance(call, Mapping) and call.get("secrets") is not None:
-                signer = "the Listener" if path == LISTENER else "the worker"
-                problem(path, doc.lines.get("on", 1), f"{signer} must not declare release secrets")
-        if path in SIGNER_QUEUES:
+                problem(path, doc.lines.get("on", 1), "a signer must not declare release secrets")
             check_signer(path)
         if path == INFRA:
             check_postgres_signer()

@@ -148,7 +148,7 @@ The agent host entries describe calls from the TypeScript plugins.
   Bare tags, drafts and prereleases reserve names but never establish that changes shipped.
   Proven workflow drift defers an automatic family; other reservation refusals fail.
   The fixed-version AWS provider reserves before preparing its source and treats every refusal as fatal.
-  No release job receives a deploy key.
+  No release job receives a secret but `GITHUB_TOKEN`.
 
 - Each project runs one daemon: on a shared box, with its tmux server, or on Kubernetes, with one Agent Sandbox pod per issue.
   A host runs one Envoy listener for its sessions; a pod reaches the listener at the deployment's `envoy_url`.
