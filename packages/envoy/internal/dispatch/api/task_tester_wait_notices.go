@@ -175,6 +175,9 @@ func (s *server) appendTesterWaitNotices(ctx context.Context, tx pgx.Tx, issue s
 			Session: architect, Body: testerWaitNoticeBody(workflow, a, latest.Placement),
 			DedupeID: testerWaitNoticeKeyPrefix + a.Report.ID,
 		})
+		if err := workflow.RecordTaskDecision(ctx, tx, a, *a.Report, report.TaskPass, a.CheckSerial, nil, workflowstore.TestingResult{}); err != nil {
+			return 0, nil, err
+		}
 	}
 	events, err := legionkit.AppendTaskNotices(ctx, tx, s.Deps.Events, issue, legionkit.TaskWorkflowActor, notices)
 	return len(notices), events, err
