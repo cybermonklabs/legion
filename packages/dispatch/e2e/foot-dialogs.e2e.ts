@@ -334,6 +334,366 @@ test("the update banner leaves the open New message dialog and the banner's Relo
   }
 });
 
+test("PLAIN 1: the update banner leaves the open New message dialog and the banner's Reload in reach on a phone, upright and sideways @foot", async ({
+  blockState,
+  browser,
+}) => {
+  const { moves, path } = await blockState(newMessageDialogSeed);
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await openWithRefusedMoves(page, moves, path);
+    await serveNextBuild(page);
+    await page.keyboard.press("n");
+    const dialog = page.getByRole("dialog", { name: "New message" });
+    await listTrigger(dialog, "Recipients").click();
+    const recipients = page.getByRole("listbox", { name: "Recipients options" });
+    await recipients.getByRole("option", { exact: true, name: RECIPIENT }).click();
+    await page.keyboard.press("Escape");
+    await expect(recipients).toHaveCount(0);
+    const field = dialog.getByRole("textbox", { name: "Comment" });
+    await field.fill("Name the owner of the mirror.\n".repeat(8));
+    const open: OpenDialog = {
+      buttons: [
+        dialog.getByRole("button", { exact: true, name: "Send" }),
+        dialog.getByRole("button", { name: "Cancel" }),
+      ],
+      dialog,
+      field,
+      words: [dialog.getByRole("heading", { name: "New message" })],
+    };
+    await showUpdateBanner(page);
+    for (const size of [PHONE, ...SIDEWAYS_SIZES]) {
+      await page.setViewportSize(size);
+      await expectBothInReach(page, "new-message-dialog", size, open);
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+test("PLAIN 2: the update banner leaves the open New message dialog and the banner's Reload in reach on a phone, upright and sideways @foot", async ({
+  blockState,
+  browser,
+}) => {
+  const { moves, path } = await blockState(newMessageDialogSeed);
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await openWithRefusedMoves(page, moves, path);
+    await serveNextBuild(page);
+    await page.keyboard.press("n");
+    const dialog = page.getByRole("dialog", { name: "New message" });
+    await listTrigger(dialog, "Recipients").click();
+    const recipients = page.getByRole("listbox", { name: "Recipients options" });
+    await recipients.getByRole("option", { exact: true, name: RECIPIENT }).click();
+    await page.keyboard.press("Escape");
+    await expect(recipients).toHaveCount(0);
+    const field = dialog.getByRole("textbox", { name: "Comment" });
+    await field.fill("Name the owner of the mirror.\n".repeat(8));
+    const open: OpenDialog = {
+      buttons: [
+        dialog.getByRole("button", { exact: true, name: "Send" }),
+        dialog.getByRole("button", { name: "Cancel" }),
+      ],
+      dialog,
+      field,
+      words: [dialog.getByRole("heading", { name: "New message" })],
+    };
+    await showUpdateBanner(page);
+    for (const size of [PHONE, ...SIDEWAYS_SIZES]) {
+      await page.setViewportSize(size);
+      await expectBothInReach(page, "new-message-dialog", size, open);
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+test("PLAIN 3: the update banner leaves the open New message dialog and the banner's Reload in reach on a phone, upright and sideways @foot", async ({
+  blockState,
+  browser,
+}) => {
+  const { moves, path } = await blockState(newMessageDialogSeed);
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await openWithRefusedMoves(page, moves, path);
+    await serveNextBuild(page);
+    await page.keyboard.press("n");
+    const dialog = page.getByRole("dialog", { name: "New message" });
+    await listTrigger(dialog, "Recipients").click();
+    const recipients = page.getByRole("listbox", { name: "Recipients options" });
+    await recipients.getByRole("option", { exact: true, name: RECIPIENT }).click();
+    await page.keyboard.press("Escape");
+    await expect(recipients).toHaveCount(0);
+    const field = dialog.getByRole("textbox", { name: "Comment" });
+    await field.fill("Name the owner of the mirror.\n".repeat(8));
+    const open: OpenDialog = {
+      buttons: [
+        dialog.getByRole("button", { exact: true, name: "Send" }),
+        dialog.getByRole("button", { name: "Cancel" }),
+      ],
+      dialog,
+      field,
+      words: [dialog.getByRole("heading", { name: "New message" })],
+    };
+    await showUpdateBanner(page);
+    for (const size of [PHONE, ...SIDEWAYS_SIZES]) {
+      await page.setViewportSize(size);
+      await expectBothInReach(page, "new-message-dialog", size, open);
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+test("PLAIN 4: the update banner leaves the open New message dialog and the banner's Reload in reach on a phone, upright and sideways @foot", async ({
+  blockState,
+  browser,
+}) => {
+  const { moves, path } = await blockState(newMessageDialogSeed);
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await openWithRefusedMoves(page, moves, path);
+    await serveNextBuild(page);
+    await page.keyboard.press("n");
+    const dialog = page.getByRole("dialog", { name: "New message" });
+    await listTrigger(dialog, "Recipients").click();
+    const recipients = page.getByRole("listbox", { name: "Recipients options" });
+    await recipients.getByRole("option", { exact: true, name: RECIPIENT }).click();
+    await page.keyboard.press("Escape");
+    await expect(recipients).toHaveCount(0);
+    const field = dialog.getByRole("textbox", { name: "Comment" });
+    await field.fill("Name the owner of the mirror.\n".repeat(8));
+    const open: OpenDialog = {
+      buttons: [
+        dialog.getByRole("button", { exact: true, name: "Send" }),
+        dialog.getByRole("button", { name: "Cancel" }),
+      ],
+      dialog,
+      field,
+      words: [dialog.getByRole("heading", { name: "New message" })],
+    };
+    await showUpdateBanner(page);
+    for (const size of [PHONE, ...SIDEWAYS_SIZES]) {
+      await page.setViewportSize(size);
+      await expectBothInReach(page, "new-message-dialog", size, open);
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+test("PLAIN 5: the update banner leaves the open New message dialog and the banner's Reload in reach on a phone, upright and sideways @foot", async ({
+  blockState,
+  browser,
+}) => {
+  const { moves, path } = await blockState(newMessageDialogSeed);
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await openWithRefusedMoves(page, moves, path);
+    await serveNextBuild(page);
+    await page.keyboard.press("n");
+    const dialog = page.getByRole("dialog", { name: "New message" });
+    await listTrigger(dialog, "Recipients").click();
+    const recipients = page.getByRole("listbox", { name: "Recipients options" });
+    await recipients.getByRole("option", { exact: true, name: RECIPIENT }).click();
+    await page.keyboard.press("Escape");
+    await expect(recipients).toHaveCount(0);
+    const field = dialog.getByRole("textbox", { name: "Comment" });
+    await field.fill("Name the owner of the mirror.\n".repeat(8));
+    const open: OpenDialog = {
+      buttons: [
+        dialog.getByRole("button", { exact: true, name: "Send" }),
+        dialog.getByRole("button", { name: "Cancel" }),
+      ],
+      dialog,
+      field,
+      words: [dialog.getByRole("heading", { name: "New message" })],
+    };
+    await showUpdateBanner(page);
+    for (const size of [PHONE, ...SIDEWAYS_SIZES]) {
+      await page.setViewportSize(size);
+      await expectBothInReach(page, "new-message-dialog", size, open);
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+test("LATE 1: the update banner leaves the open New message dialog and the banner's Reload in reach on a phone, upright and sideways @foot", async ({
+  blockState,
+  browser,
+}) => {
+  const { moves, path } = await blockState(newMessageDialogSeed);
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.route(/\/assets\/Inbox-[^/]*\.js/, async (route) => {
+      await new Promise((done) => setTimeout(done, 3_000));
+      await route.continue();
+    });
+    await openWithRefusedMoves(page, moves, path);
+    await serveNextBuild(page);
+    await page.keyboard.press("n");
+    const dialog = page.getByRole("dialog", { name: "New message" });
+    await listTrigger(dialog, "Recipients").click();
+    const recipients = page.getByRole("listbox", { name: "Recipients options" });
+    await recipients.getByRole("option", { exact: true, name: RECIPIENT }).click();
+    await page.keyboard.press("Escape");
+    await expect(recipients).toHaveCount(0);
+    const field = dialog.getByRole("textbox", { name: "Comment" });
+    await field.fill("Name the owner of the mirror.\n".repeat(8));
+    const open: OpenDialog = {
+      buttons: [
+        dialog.getByRole("button", { exact: true, name: "Send" }),
+        dialog.getByRole("button", { name: "Cancel" }),
+      ],
+      dialog,
+      field,
+      words: [dialog.getByRole("heading", { name: "New message" })],
+    };
+    await showUpdateBanner(page);
+    for (const size of [PHONE, ...SIDEWAYS_SIZES]) {
+      await page.setViewportSize(size);
+      await expectBothInReach(page, "new-message-dialog", size, open);
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+test("LATE 2: the update banner leaves the open New message dialog and the banner's Reload in reach on a phone, upright and sideways @foot", async ({
+  blockState,
+  browser,
+}) => {
+  const { moves, path } = await blockState(newMessageDialogSeed);
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.route(/\/assets\/Inbox-[^/]*\.js/, async (route) => {
+      await new Promise((done) => setTimeout(done, 3_000));
+      await route.continue();
+    });
+    await openWithRefusedMoves(page, moves, path);
+    await serveNextBuild(page);
+    await page.keyboard.press("n");
+    const dialog = page.getByRole("dialog", { name: "New message" });
+    await listTrigger(dialog, "Recipients").click();
+    const recipients = page.getByRole("listbox", { name: "Recipients options" });
+    await recipients.getByRole("option", { exact: true, name: RECIPIENT }).click();
+    await page.keyboard.press("Escape");
+    await expect(recipients).toHaveCount(0);
+    const field = dialog.getByRole("textbox", { name: "Comment" });
+    await field.fill("Name the owner of the mirror.\n".repeat(8));
+    const open: OpenDialog = {
+      buttons: [
+        dialog.getByRole("button", { exact: true, name: "Send" }),
+        dialog.getByRole("button", { name: "Cancel" }),
+      ],
+      dialog,
+      field,
+      words: [dialog.getByRole("heading", { name: "New message" })],
+    };
+    await showUpdateBanner(page);
+    for (const size of [PHONE, ...SIDEWAYS_SIZES]) {
+      await page.setViewportSize(size);
+      await expectBothInReach(page, "new-message-dialog", size, open);
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+test("LATE WITH THE WAIT 1: the update banner leaves the open New message dialog and the banner's Reload in reach on a phone, upright and sideways @foot", async ({
+  blockState,
+  browser,
+}) => {
+  const { moves, path } = await blockState(newMessageDialogSeed);
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.route(/\/assets\/Inbox-[^/]*\.js/, async (route) => {
+      await new Promise((done) => setTimeout(done, 3_000));
+      await route.continue();
+    });
+    await openWithRefusedMoves(page, moves, path);
+    await serveNextBuild(page);
+    await expect(page.getByRole("button", { exact: true, name: "New message" })).toBeVisible();
+    await page.keyboard.press("n");
+    const dialog = page.getByRole("dialog", { name: "New message" });
+    await listTrigger(dialog, "Recipients").click();
+    const recipients = page.getByRole("listbox", { name: "Recipients options" });
+    await recipients.getByRole("option", { exact: true, name: RECIPIENT }).click();
+    await page.keyboard.press("Escape");
+    await expect(recipients).toHaveCount(0);
+    const field = dialog.getByRole("textbox", { name: "Comment" });
+    await field.fill("Name the owner of the mirror.\n".repeat(8));
+    const open: OpenDialog = {
+      buttons: [
+        dialog.getByRole("button", { exact: true, name: "Send" }),
+        dialog.getByRole("button", { name: "Cancel" }),
+      ],
+      dialog,
+      field,
+      words: [dialog.getByRole("heading", { name: "New message" })],
+    };
+    await showUpdateBanner(page);
+    for (const size of [PHONE, ...SIDEWAYS_SIZES]) {
+      await page.setViewportSize(size);
+      await expectBothInReach(page, "new-message-dialog", size, open);
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+test("LATE WITH THE WAIT 2: the update banner leaves the open New message dialog and the banner's Reload in reach on a phone, upright and sideways @foot", async ({
+  blockState,
+  browser,
+}) => {
+  const { moves, path } = await blockState(newMessageDialogSeed);
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.route(/\/assets\/Inbox-[^/]*\.js/, async (route) => {
+      await new Promise((done) => setTimeout(done, 3_000));
+      await route.continue();
+    });
+    await openWithRefusedMoves(page, moves, path);
+    await serveNextBuild(page);
+    await expect(page.getByRole("button", { exact: true, name: "New message" })).toBeVisible();
+    await page.keyboard.press("n");
+    const dialog = page.getByRole("dialog", { name: "New message" });
+    await listTrigger(dialog, "Recipients").click();
+    const recipients = page.getByRole("listbox", { name: "Recipients options" });
+    await recipients.getByRole("option", { exact: true, name: RECIPIENT }).click();
+    await page.keyboard.press("Escape");
+    await expect(recipients).toHaveCount(0);
+    const field = dialog.getByRole("textbox", { name: "Comment" });
+    await field.fill("Name the owner of the mirror.\n".repeat(8));
+    const open: OpenDialog = {
+      buttons: [
+        dialog.getByRole("button", { exact: true, name: "Send" }),
+        dialog.getByRole("button", { name: "Cancel" }),
+      ],
+      dialog,
+      field,
+      words: [dialog.getByRole("heading", { name: "New message" })],
+    };
+    await showUpdateBanner(page);
+    for (const size of [PHONE, ...SIDEWAYS_SIZES]) {
+      await page.setViewportSize(size);
+      await expectBothInReach(page, "new-message-dialog", size, open);
+    }
+  } finally {
+    await context.close();
+  }
+});
+
 // SLOW(>=2s): three refused writes made, and a search read and scrolled at two sizes.
 test("the update banner leaves Search and the banner's Reload in reach on a phone held sideways, and its field in place while the rest scrolls @foot", async ({
   blockState,
