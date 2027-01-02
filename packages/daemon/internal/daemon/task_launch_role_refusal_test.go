@@ -150,15 +150,13 @@ Check the starting revision before generating the package.
 			})
 			status, body := direct(http.MethodGet, "/api/v2/comments/"+noticeID, nil)
 			var notice struct {
-				Comment struct {
-					Body     string `json:"body"`
-					Mentions []struct {
-						Target string `json:"target"`
-					} `json:"mentions"`
-				} `json:"comment"`
+				Body     string `json:"body"`
+				Mentions []struct {
+					Target string `json:"target"`
+				} `json:"mentions"`
 			}
-			if status != http.StatusOK || json.Unmarshal(body, &notice) != nil || notice.Comment.Body != missingAssignment ||
-				len(notice.Comment.Mentions) != 1 || notice.Comment.Mentions[0].Target != "session:"+architect {
+			if status != http.StatusOK || json.Unmarshal(body, &notice) != nil || notice.Body != missingAssignment ||
+				len(notice.Mentions) != 1 || notice.Mentions[0].Target != "session:"+architect {
 				t.Fatalf("read the missing-assignment notice as the plan holder's architect: HTTP %d %s", status, body)
 			}
 
