@@ -1212,3 +1212,168 @@ func continueEarlierTester(t *testing.T, verdict string) {
 		t.Fatalf("lost immutable input or duplicated work: %d continuation calls, %d reports", len(bodies), reports)
 	}
 }
+
+func TestTaskWorkflowImportWaitsForOriginalRetroStepWrites(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st, err := testpg.OpenStore(ctx, testpg.Clone(t, "legion_retro_import_writes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	const issue, retro, work = "LEGION-209", "ed2e1e07-f3c5-434e-909e-127d9641d5bf", "7917c689-caa4-4f2b-bf86-3d6ace8dc7cf"
+	run := func(id, kind, task string, generation int64) store.LegacyTaskRun {
+		r := store.LegacyTaskRun{Generation: generation, Task: task, Kind: kind, Role: "implementer", State: "open"}
+		r.Record.ID = id
+		return r
+	}
+	source := store.LegacyTaskSource{Runs: []store.LegacyTaskRun{
+		run(retro, "retro", "work", 1), run(work, "step", "work", 1),
+		run("d5bde208-dd54-4dd9-9e52-551d2eb02291", "step", "work", 2),
+	}}
+	var queued []int64
+	for _, input := range []struct{ issue, run string }{
+		{"LEGION-210", work}, {issue, source.Runs[2].Record.ID}, {issue, retro}, {issue, work},
+	} {
+		var id int64
+		if err := st.Pool().QueryRow(ctx, `insert into outbox (issue,kind,payload,attempts,next_at,last_error)
+			values ($1,'step_record',jsonb_build_object('id',$2::text),0,now(),'') returning id`, input.issue, input.run).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		queued = append(queued, id)
+	}
+	for i, want := range []string{retro, work, ""} {
+		if pending, err := store.FirstPendingRetrospectiveStep(ctx, st.Pool(), issue, source); err != nil || pending != want {
+			t.Fatalf("the import waits for %q, want %q: %v", pending, want, err)
+		}
+		if want != "" {
+			if _, err := st.Pool().Exec(ctx, `delete from outbox where id = $1`, queued[i+2]); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
+func TestTaskWorkflowImportBindsEarlierRetroToItsOriginalResult(t *testing.T) {
+	t.Parallel()
+	const (
+		issue    = "LEGION-209"
+		team     = "3c4c93af-ed3a-4cb9-b80c-cd6cc4706fab"
+		earlier  = "1816ef6e-6fec-404e-a875-0676e003dfb2"
+		original = "7917c689-caa4-4f2b-bf86-3d6ace8dc7cf"
+		later    = "a52e5abc-fc81-470e-9db1-08c40dcd451d"
+		retroID  = "ed2e1e07-f3c5-434e-909e-127d9641d5bf"
+		worker   = "legion-legion-LEGION-209-implementer"
+		session  = "original-retro-session"
+		delivery = "original-retro-delivery"
+		binding  = "971d781e-2912-4548-a938-5f31d579fc83"
+		head     = "e322e40000000000000000000000000000000000"
+	)
+	stage := store.TaskWorkflowImportStage{
+		ID: team, Generation: 2,
+		Tasks: json.RawMessage(`[{"id":"work","block_id":"work-block","role":"implementer","generation":2,"legacy_task":"work","legacy_place":1,"merges":true}]`),
+	}
+	first := time.Unix(600, 0).UTC()
+	pass := func(id, task string, generation int64, end time.Time) store.LegacyTaskRun {
+		run := store.LegacyTaskRun{Generation: generation, Task: task, BlockID: "work-block", Kind: "step",
+			Place: 1, Starts: 1, Role: "implementer", State: "closed", StartedAt: new(end.Add(-time.Second)),
+			EndCommit: head, PRRepo: "acme/widgets", PRNumber: 42}
+		run.Record.ID, run.Record.Result, run.Record.Session, run.Record.EndedAt = id, "passed", "source-session", &end
+		run.Record.Report = id
+		return run
+	}
+	for _, tc := range []struct {
+		name, task, state, result, deliveryMode string
+		when                                    time.Time
+		want                                    bool
+	}{
+		{"open earlier duty", "work", "open", "", "", first.Add(3 * time.Second), true},
+		{"earlier duty already serving without a retained delivery", "work", "open", "", "serving", first.Add(3 * time.Second), true},
+		{"earlier duty has a confirmed delivery", "work", "open", "", "confirmed", first.Add(3 * time.Second), true},
+		{"earlier duty has only its original confirmed binding", "work", "open", "", "binding", first.Add(3 * time.Second), true},
+		{"earlier duty has only a retired binding", "work", "open", "", "retired", first.Add(3 * time.Second), true},
+		{"earlier duty already reported", "work", "ended", "passed", "", first.Add(3 * time.Second), true},
+		{"earlier duty has a queued delivery", "work", "open", "", "queued", first.Add(3 * time.Second), true},
+		{"a confirmed delivery of the later run cannot bind this one", "work", "open", "", "other", first.Add(3 * time.Second), true},
+		{"later run cannot provide earlier authority", "work", "open", "", "", first.Add(-time.Second), false},
+		{"unrelated old task", "other", "open", "", "", first.Add(3 * time.Second), false},
+		{"stopped old retrospective", "work", "closed", "stopped", "", first.Add(3 * time.Second), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			retro := store.LegacyTaskRun{Generation: 1, Task: tc.task, BlockID: "work-block", Kind: "retro",
+				Starts: 1, Role: "implementer", Claim: worker, State: tc.state, StartedAt: &tc.when, PRRepo: "acme/widgets", PRNumber: 42}
+			retro.Record.ID, retro.Record.Result = retroID, tc.result
+			if tc.result != "" {
+				retro.Record.EndedAt = new(tc.when.Add(time.Second))
+				retro.Record.Session = session
+			}
+			source := legacyTaskWorkflow{LegacyTaskSource: store.LegacyTaskSource{Runs: []store.LegacyTaskRun{
+				pass(earlier, "work", 1, first), pass(original, "work", 1, first.Add(2*time.Second)),
+				retro, pass(later, "work", 2, first.Add(4*time.Second)),
+			}}}
+			var bindings []store.LegacyTaskBinding
+			if tc.deliveryMode != "" {
+				source.Claims = []store.LegacyTaskClaim{{Token: worker, Session: session, Generation: 3, Role: "implementer", State: "working"}}
+				held := store.LegacyTaskDelivery{ID: delivery, Claim: worker, Role: "implementer", PlanTask: "work",
+					Generation: 2, RetroRun: 1, QueuedAt: &tc.when}
+				switch tc.deliveryMode {
+				case "serving":
+					source.Claims[0].ServingRetroRun = 1
+				case "binding", "retired":
+					bindings = []store.LegacyTaskBinding{{Run: retroID, Number: 3, Claim: worker, Session: session,
+						ID: binding, Given: true, Retired: tc.deliveryMode == "retired"}}
+				case "confirmed":
+					held.ConfirmedAt = &tc.when
+					source.Deliveries = []store.LegacyTaskDelivery{held}
+				case "queued":
+					source.Deliveries = []store.LegacyTaskDelivery{held}
+				case "other":
+					held.RetroRun, held.ConfirmedAt = 2, &tc.when
+					source.Deliveries = []store.LegacyTaskDelivery{held}
+				}
+			}
+			converted, err := convertTaskWorkflow(issue, stage, team, source, bindings)
+			if err != nil {
+				t.Fatal(err)
+			}
+			duty := findImportAttempt(converted.Attempts, retroID)
+			if !tc.want {
+				if duty != nil {
+					t.Fatalf("unproved retrospective gained a duty: %+v", duty)
+				}
+				return
+			}
+			if duty == nil || duty.Task != "generated/retro/1/work-block" || !duty.Current ||
+				len(duty.Inputs) != 1 || duty.Inputs[0].Attempt != original || duty.Inputs[0].Attests {
+				t.Fatalf("expected only the original generation's latest prior passing producer %s: %+v", original, duty)
+			}
+			if tc.result == "passed" && (duty.Report == nil || duty.Decision != "pass" ||
+				duty.Report.Session != session || duty.Report.Run != retroID || duty.Report.Status != report.Applied) {
+				t.Fatalf("the earlier reported duty lost its receipt: %+v", duty.Report)
+			}
+			if tc.deliveryMode == "retired" && (len(duty.Launches) != 1 || !duty.Launches[0].Retired || duty.Launches[0].BindingID != binding) {
+				t.Fatalf("the reported retirement was not kept on the original launch: %+v", duty.Launches)
+			}
+			queued, err := source.QueuedTaskRuns(issue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := queued[retroID].ID; (got == delivery) != (tc.deliveryMode == "queued") {
+				t.Fatalf("unexpected queued confirmation %q for the old retrospective", got)
+			}
+			procs := source.processes(issue, converted)
+			if tc.deliveryMode == "serving" || tc.deliveryMode == "confirmed" || tc.deliveryMode == "binding" {
+				if len(procs) != 1 || procs[0].Attempt != retroID || procs[0].Task != duty.Task || procs[0].Session != session ||
+					procs[0].Generation != 3 || (procs[0].DeliveryID == delivery) != (tc.deliveryMode == "confirmed") {
+					t.Fatalf("the imported attempt did not bind to its original process: %+v", procs)
+				}
+				if tc.deliveryMode == "binding" && procs[0].BindingID != binding {
+					t.Fatalf("the launch acquired another binding %q instead of %q", procs[0].BindingID, binding)
+				}
+			} else if len(procs) != 0 {
+				t.Fatalf("a different or unconfirmed delivery bound the old retrospective: %+v", procs)
+			}
+		})
+	}
+}

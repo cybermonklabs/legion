@@ -30,6 +30,7 @@ type taskLaunchSpec struct {
 	Snapshot            dispatch.WorkflowSnapshot
 	Outside             bool
 	WorkerIssue         string
+	RetainedRetro       bool
 	PodUID              string
 	PreparePod          func(context.Context, runtime.Locator, string) error
 	DefaultBranch       string
@@ -43,7 +44,8 @@ func (task taskLaunchSpec) usesRepositoryRole(role claim.Role) bool {
 
 func (task taskLaunchSpec) generatedRetro(role claim.Role) bool {
 	d := task.Definition
-	return role == claim.RoleRetro && d.Role == string(role) && d.ID == d.BlockID && strings.HasPrefix(d.ID, claim.RetroTaskPrefix)
+	return role == claim.RoleRetro && d.Role == string(role) &&
+		(task.RetainedRetro || d.ID == d.BlockID && strings.HasPrefix(d.ID, claim.RetroTaskPrefix))
 }
 
 func (task taskLaunchSpec) usesTaskWorktree() bool {

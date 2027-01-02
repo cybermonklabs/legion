@@ -11,10 +11,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 func runRetroRow(t *testing.T, h *harness, key string, run uint64) record.RunRetro {
@@ -57,6 +59,58 @@ func seedRetroBesideMergeClaim(t *testing.T, h *harness) (liveClaim, uint64) {
 		t.Fatalf("the record of %s run %d = %+v, want the retro open on a run of the retro beside the merge: this case proves nothing", key, run, retro)
 	}
 	return implementer, run
+}
+
+func TestAnImportedRetroStagesOneRatingFromItsOriginalProcess(t *testing.T) {
+	t.Parallel()
+	h, _, facts := newEntryHarness(t)
+	worker, generation := newRetroBesideMergeClaim(t, h)
+	ref := seedRetroStepRun(t, h, worker, generation, "a", false)
+	attempt := workflow.StepID(worker.issue, generation, ref.Place(), ref.Starts())
+	process := h.stored(worker.token)
+	place := fmt.Sprintf("%s%d/default/a", claim.RetroTaskPrefix, generation)
+	pool := h.store.Pool()
+	var sealed string
+	if err := pool.QueryRow(t.Context(), `insert into task_workflow_imports
+		(issue, project, import_id, generation, tasks, legacy, payload, imported_at)
+		values ($1, 'LEGION', 'd48b654d-7244-464e-94f5-9ae3ca096d7f', $2, '[]',
+			jsonb_build_object(
+				'claims', (select jsonb_agg(to_jsonb(c)) from claims c where c.token = $3),
+				'runs', (select jsonb_agg(to_jsonb(s)) from step_starts s where s.issue = $1 and s.kind = 'retro')),
+			jsonb_build_object('attempts', jsonb_build_array(jsonb_build_object(
+				'id', $4::text, 'task', $7::text, 'current', true, 'launches', jsonb_build_array(
+					jsonb_build_object('number', $5::bigint, 'session', $6::text, 'agent_key', $3::text))))),
+			now()) returning payload::text`, worker.issue, generation, worker.token, attempt, process.Generation, worker.session, place).Scan(&sealed); err != nil {
+		t.Fatal(err)
+	}
+	req := retroReportBy(worker.grant(t))
+	completion(t, h.complete(req))
+	completion(t, h.complete(req))
+	changed := req
+	changed.PlanReason = new("A different reason cannot replace the original receipt.")
+	refused(t, h.complete(changed), http.StatusConflict, retryChangedCode)
+	staged := stagedHandoffs(t, h, worker.issue)
+	if len(staged) != 1 || staged[0].Attempt != attempt || staged[0].Launch != process.Generation || staged[0].Session != worker.session ||
+		staged[0].Facts.Rating == nil || *staged[0].Facts.Rating != retroRating ||
+		staged[0].Facts.RatingReason == nil || *staged[0].Facts.RatingReason != retroReason {
+		t.Fatalf("the original worker's exact rating was not staged once: %+v", staged)
+	}
+	for _, fact := range facts.recorded() {
+		if _, ok := fact.(intake.RetroReport); ok {
+			t.Fatal("the retained rating also reached the positional writer")
+		}
+	}
+	if _, err := pool.Exec(t.Context(), `update claims set generation = generation + 1 where token = $1`, worker.token); err != nil {
+		t.Fatal(err)
+	}
+	refused(t, h.complete(req), http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE")
+	var after string
+	if err := pool.QueryRow(t.Context(), `select payload::text from task_workflow_imports where issue = $1`, worker.issue).Scan(&after); err != nil {
+		t.Fatal(err)
+	}
+	if after != sealed {
+		t.Fatal("a report rewrote the sealed import")
+	}
 }
 
 func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
