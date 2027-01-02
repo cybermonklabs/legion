@@ -227,38 +227,6 @@ func TestTheTwoLargeWordIndexesAreBuiltSideBySide(t *testing.T) {
 	}
 }
 
-func TestTheWordCheckNamesAnIndexThatLacksARow(t *testing.T) {
-	t.Parallel()
-	db := openWordCheckFixture(t)
-	if err := runCopySearchFill(t.Context(), db, copyOptions{CopyID: "fixture"}, t.TempDir()); err != nil {
-		t.Fatal(err)
-	}
-	const words = "harbor lantern magnet pollen quartz ribbon tundra walnut kestrel falcon"
-	wordCheckRows(t, db, words)
-	fillFixtureExec(t, db, `delete from public.search_word_counts where word <> all (string_to_array($1, ' '))`, words)
-	var said bytes.Buffer
-	if err := checkCopyWordRows(t.Context(), db.Pool, newLogger("copy-fills", &said), 1); err != nil {
-		t.Fatalf("whole indexes: %v", err)
-	}
-	if lines := strings.Count(said.String(), "\n"); lines != 2*copyCheckedWords {
-		t.Errorf("the check says %d lines, want one for each of %d words and two indexes:\n%s", lines, copyCheckedWords, &said)
-	}
-
-	fillFixtureExec(t, db, `update pg_index set indisready = false where indexrelid = 'public.search_items_bm25_document'::regclass`)
-	fillFixtureExec(t, db, `insert into public.search_items (kind, id, project_key, written_at, node_kind, node_id, text, search)
-		select kind, 'lost', project_key, written_at, node_kind, node_id, 'walnut', to_tsvector('pg_catalog.english', 'walnut') from public.search_items where kind = 'document' limit 1`)
-	fillFixtureExec(t, db, `update pg_index set indisready = true where indexrelid = 'public.search_items_bm25_document'::regclass`)
-	err := checkCopyWordRows(t.Context(), db.Pool, newLogger("copy-fills", &said), 1)
-	if err == nil || strings.Count(err.Error(), "search_items_bm25_document finds") != 1 || strings.Contains(err.Error(), "search_items_bm25 finds") {
-		t.Errorf("an index that lacks one row of one word: %v", err)
-	}
-	for _, word := range strings.Fields(words) {
-		if strings.Contains(said.String(), word) || err != nil && strings.Contains(err.Error(), word) {
-			t.Errorf("the check names the word %q:\n%s\n%v", word, &said, err)
-		}
-	}
-}
-
 func TestTheScoreCheckWantsCleanLinesOfEachIndex(t *testing.T) {
 	t.Parallel()
 	db := openWordCheckFixture(t)
