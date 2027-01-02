@@ -807,35 +807,39 @@ test("a whole member issue has no finish while its own direct child has unmeasur
   expect(milestoneForecastWords(forecast)).toBe("No forecast: OPS-1 has 1 open child issue");
 });
 
-test("a named milestone has no forecast when only some of its tasks can be scheduled", () => {
-  const active = forecastMilestone({ tasks: ["prepare", "deliver"] });
+test("a named milestone gives its earliest day and counts work without a schedule", () => {
+  const active = forecastMilestone({ tasks: ["prepare", "review", "deliver"] });
   const timeline = timelineRead(
     [
       ...measuredTimelineTasks([1, 2, 3]),
       timelineTask("prepare", { needs: ["OPS-1/review"] }),
+      timelineTask("review", { needs: ["prepare"] }),
       timelineTask("deliver"),
       childTask("OPS-1", "review", { estimate_minutes: 120 }),
     ],
     { issue_key: CORE, child_issues: [childIssue("OPS-1", "in_progress", { parent: CORE })] }
   );
-  expect(milestoneForecastWords(askForecast([active], { [CORE]: timeline }).get("deliver"))).toBe(
-    "No forecast: CORE-1 has unfinished tasks without a forecast"
-  );
+  const forecast = askForecast([active], { [CORE]: timeline }).get("deliver");
+  expect(milestoneForecastWords(forecast)).toBe("Not before Tue 24 Nov. 2 tasks have no forecast");
+  expect(forecast).toMatchObject({ at: TIMELINE_NOW + 2 * HOUR, late: false });
 });
 
 test.each([
-  ["a prerequisite", [timelineTask("prepare"), timelineTask("deliver", { needs: ["prepare"] })]],
-  ["a named task", [timelineTask("prepare")]],
-] as const)("a named milestone has no forecast when the timeline leaves out %s", (_kind, tasks) => {
-  const active = forecastMilestone({ tasks: ["prepare", "deliver"] });
-  const timeline = timelineRead([...measuredTimelineTasks([1, 2, 3]), ...tasks], {
-    issue_key: CORE,
-    omitted_tasks: 1,
-  });
-  expect(milestoneForecastWords(askForecast([active], { [CORE]: timeline }).get("deliver"))).toBe(
-    "No forecast: CORE-1 has 1 task left out"
-  );
-});
+  ["a prerequisite", [timelineTask("prepare"), timelineTask("deliver", { needs: ["prepare"] })], 4],
+  ["a named task", [timelineTask("prepare")], 2],
+] as const)(
+  "a named milestone gives its earliest day when the timeline leaves out %s",
+  (_kind, tasks, hours) => {
+    const active = forecastMilestone({ tasks: ["prepare", "deliver"] });
+    const timeline = timelineRead([...measuredTimelineTasks([1, 2, 3]), ...tasks], {
+      issue_key: CORE,
+      omitted_tasks: 1,
+    });
+    const forecast = askForecast([active], { [CORE]: timeline }).get("deliver");
+    expect(milestoneForecastWords(forecast)).toBe("Not before Tue 24 Nov. 1 task left out");
+    expect(forecast).toMatchObject({ at: TIMELINE_NOW + hours * HOUR, late: false });
+  }
+);
 
 test("completed named tasks do not suppress a linked forecast when other tasks are left out", () => {
   const active = forecastMilestone({
@@ -855,11 +859,27 @@ test("completed named tasks do not suppress a linked forecast when other tasks a
   ).toEqual({ at: TIMELINE_NOW + 2 * HOUR, late: false });
 });
 
-test("a whole member issue has no forecast with tasks or child issues left out", () => {
+test("a whole member issue gives its earliest day and counts tasks and child issues left out", () => {
   const active = forecastMilestone({ issues: ["OPS-1"], issue_details: [forecastMember("OPS-1")] });
   const timeline = { ...work("OPS-1", 2), omitted_tasks: 1, omitted_child_issues: 2 };
   expect(milestoneForecastWords(askForecast([active], { "OPS-1": timeline }).get("deliver"))).toBe(
-    "No forecast: OPS-1 has 3 tasks or child issues left out"
+    "Not before Tue 24 Nov. 1 task left out. 2 child issues left out"
+  );
+});
+
+test("a named milestone has no day when every open task lacks a schedule", () => {
+  const active = forecastMilestone({ tasks: ["prepare", "deliver"] });
+  const timeline = timelineRead(
+    [
+      ...measuredTimelineTasks([1, 2, 3]),
+      timelineTask("prepare", { needs: ["OPS-1/review"] }),
+      timelineTask("deliver", { needs: ["prepare"] }),
+      childTask("OPS-1", "review", { estimate_minutes: 120 }),
+    ],
+    { issue_key: CORE, child_issues: [childIssue("OPS-1", "in_progress", { parent: CORE })] }
+  );
+  expect(milestoneForecastWords(askForecast([active], { [CORE]: timeline }).get("deliver"))).toBe(
+    "No forecast: CORE-1 has unfinished tasks without a forecast"
   );
 });
 

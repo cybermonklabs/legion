@@ -27,8 +27,22 @@ interface ForecastFinish {
   readonly sooner?: true;
 }
 
+interface OmittedWork {
+  readonly tasks: number;
+  readonly childIssues: number;
+}
+
+interface ForecastGaps {
+  readonly undated: ReadonlySet<string>;
+  readonly omitted: ReadonlyMap<string, OmittedWork>;
+}
+
+interface IncompleteForecast extends OmittedWork {
+  readonly undated: number;
+}
+
 export type MilestoneForecast =
-  | (ForecastFinish & { readonly late: boolean })
+  | (ForecastFinish & { readonly late: boolean; readonly incomplete?: IncompleteForecast })
   | { readonly missing: string };
 
 interface ForecastReads {
@@ -36,7 +50,10 @@ interface ForecastReads {
   readonly milestones: (issue: string) => readonly MilestoneRead[] | null | undefined;
 }
 
-type ForecastPart = ForecastFinish | { readonly missing: string } | "pending" | undefined;
+type ForecastPart =
+  | ((ForecastFinish | { readonly missing: string }) & { readonly gaps?: ForecastGaps })
+  | "pending"
+  | undefined;
 
 const MIN_MEASURED_STEPS = 3;
 
@@ -72,9 +89,24 @@ function remainingStep(step: ClaimStep, median: number, now: number): number {
 
 function latestPart(parts: readonly ForecastPart[]): ForecastPart {
   let latest: ForecastFinish | undefined;
+  let missing: string | undefined;
+  const undated = new Set<string>();
+  const omitted = new Map<string, OmittedWork>();
   for (const part of parts) {
     if (part === undefined) continue;
-    if (part === "pending" || "missing" in part) return part;
+    if (part === "pending") return part;
+    if (part.gaps !== undefined) {
+      for (const task of part.gaps.undated) undated.add(task);
+      for (const [issue, count] of part.gaps.omitted) {
+        const held = omitted.get(issue);
+        if (held === undefined || count.childIssues > held.childIssues) omitted.set(issue, count);
+      }
+    }
+    if ("missing" in part) {
+      if (part.gaps === undefined) return part;
+      missing ??= part.missing;
+      continue;
+    }
     if (
       latest === undefined ||
       part.at > latest.at ||
@@ -83,18 +115,15 @@ function latestPart(parts: readonly ForecastPart[]): ForecastPart {
       latest = part;
     }
   }
-  return latest;
+  const gaps = undated.size > 0 || omitted.size > 0 ? { gaps: { undated, omitted } } : {};
+  if (latest !== undefined) return { ...latest, ...gaps };
+  return missing === undefined ? undefined : { missing, ...gaps };
 }
 
 function workOf(read: IssueTimeline, now: number, named?: readonly string[]): ForecastPart {
   if (read.closed_at !== null) return undefined;
   const tasks = timelineTasks(read);
   const own = tasks.filter((task) => !isChild(task) && task.in_plan);
-  if (named === undefined && (read.omitted_tasks > 0 || read.omitted_child_issues > 0)) {
-    return {
-      missing: `${read.issue_key} has ${read.omitted_tasks + read.omitted_child_issues} tasks or child issues left out`,
-    };
-  }
   if (named === undefined) {
     const openChildren = read.child_issues.filter(
       (child) => (child.parent ?? read.issue_key) === read.issue_key && child.status !== "done"
@@ -104,18 +133,24 @@ function workOf(read: IssueTimeline, now: number, named?: readonly string[]): Fo
         missing: `${read.issue_key} has ${openChildren} open child ${openChildren === 1 ? "issue" : "issues"}`,
       };
   }
+  const names = named === undefined ? undefined : new Set(named);
   const targets =
-    named === undefined ? own : own.filter((task) => named.includes(milestoneTaskId(task)));
+    names === undefined ? own : own.filter((task) => names.has(milestoneTaskId(task)));
+  const absent = new Set(names);
+  for (const task of targets) absent.delete(milestoneTaskId(task));
   const open = targets.filter((task) => !taskDone(task));
-  if (open.length > 0 && read.omitted_tasks > 0) {
-    const count = read.omitted_tasks;
-    return { missing: `${read.issue_key} has ${count} ${count === 1 ? "task" : "tasks"} left out` };
-  }
-  if (named !== undefined && targets.length < new Set(named).size) {
-    return { missing: `${read.issue_key} does not show every task on the milestone` };
-  }
+  const omittedTasks = read.omitted_tasks;
+  const omittedChildren = named === undefined ? read.omitted_child_issues : 0;
+  const omitted = omittedTasks + omittedChildren;
+  const missingTarget = `${read.issue_key} does not show every task on the milestone`;
+  const missingSchedule =
+    omitted > 0
+      ? `${read.issue_key} has ${omitted} tasks or child issues left out`
+      : `${read.issue_key} has unfinished tasks without a forecast`;
   if (open.length === 0) {
+    if (absent.size > 0) return { missing: missingTarget };
     if (named !== undefined) return undefined;
+    if (omitted > 0) return { missing: missingSchedule };
     return { missing: `${read.issue_key} has no ${own.length > 0 ? "open steps" : "steps yet"}` };
   }
   const measured = own.flatMap((task) => measuredDurations(task, now)).sort((a, b) => a - b);
@@ -138,13 +173,34 @@ function workOf(read: IssueTimeline, now: number, named?: readonly string[]): Fo
     })
   );
   const planned = forecasts(counted.tasks, now);
-  const missing = `${read.issue_key} has unfinished tasks without a forecast`;
-  if (open.some((task) => !planned.has(task.key))) return { missing };
-  const targetKeys = new Set(open.map((task) => task.key));
+  const targetKeys = new Set(open.filter((task) => planned.has(task.key)).map((task) => task.key));
   const scheduled = counted.tasks.filter((task) => targetKeys.has(task.key));
   const finish = finishOf(counted.tasks, planned, undefined, now, null, counted.leftOut, scheduled);
-  if (finish === undefined) return { missing };
-  return finish.sooner ? { at: finish.at, sooner: true } : { at: finish.at };
+  const undated = new Set(
+    [
+      ...open.filter((task) => !planned.has(task.key)).map(milestoneTaskId),
+      ...[...absent].slice(omittedTasks),
+    ].map((task) => `${read.issue_key}/${task}`)
+  );
+  const gaps =
+    undated.size === 0 && omitted === 0
+      ? undefined
+      : {
+          undated,
+          omitted: new Map(
+            omitted === 0
+              ? []
+              : [[read.issue_key, { tasks: omittedTasks, childIssues: omittedChildren }]]
+          ),
+        };
+  const partial = gaps === undefined ? {} : { gaps };
+  if (finish === undefined) {
+    return {
+      missing: omitted === 0 && absent.size > 0 ? missingTarget : missingSchedule,
+      ...partial,
+    };
+  }
+  return { at: finish.at, ...(finish.sooner ? { sooner: true } : {}), ...partial };
 }
 
 function milestoneWait(ref: string, issue: string): readonly [string, string] {
@@ -248,12 +304,24 @@ export function milestoneForecasts(
     if (visible !== undefined && !visible.has(milestone.id)) continue;
     const part = visit(issue, milestone);
     if (part === undefined || part === "pending") continue;
-    if ("missing" in part) result.set(milestone.id, part);
+    if ("missing" in part) result.set(milestone.id, { missing: part.missing });
     else {
       const end = milestone.due_date === null ? undefined : dayEnd(milestone.due_date, clock);
+      const omitted = [...(part.gaps?.omitted.values() ?? [])];
+      const incomplete =
+        part.gaps === undefined
+          ? undefined
+          : {
+              undated: part.gaps.undated.size,
+              tasks: omitted.reduce((total, count) => total + count.tasks, 0),
+              childIssues: omitted.reduce((total, count) => total + count.childIssues, 0),
+            };
+      const sooner = incomplete === undefined && part.sooner === true;
       result.set(milestone.id, {
-        ...part,
-        late: end !== undefined && part.sooner !== true && part.at >= end,
+        at: part.at,
+        late: end !== undefined && !sooner && part.at >= end,
+        ...(sooner ? { sooner: true } : {}),
+        ...(incomplete === undefined ? {} : { incomplete }),
       });
     }
   }
@@ -279,6 +347,19 @@ export function milestoneForecastWords(
           .filter((part) => part.type !== "literal")
           .map((part) => part.value)
           .join(" ");
+  if (forecast.incomplete !== undefined) {
+    const { undated, tasks, childIssues } = forecast.incomplete;
+    return [
+      `Not before ${day}`,
+      undated > 0 ? `${undated} ${undated === 1 ? "task has" : "tasks have"} no forecast` : "",
+      tasks > 0 ? `${tasks} ${tasks === 1 ? "task" : "tasks"} left out` : "",
+      childIssues > 0
+        ? `${childIssues} child ${childIssues === 1 ? "issue" : "issues"} left out`
+        : "",
+    ]
+      .filter(Boolean)
+      .join(". ");
+  }
   return `At the speed so far: ${day}${forecast.sooner === true ? " or sooner" : ""}`;
 }
 
