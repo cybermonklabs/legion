@@ -1,5 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import type { CommentThreadPage, MessageThreadPage } from "@legion/contracts";
+import type { CommentThreadPage, Message, MessageThreadPage } from "@legion/contracts";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 
@@ -11,7 +11,6 @@ import {
 } from "../../../__tests__/draft-matrix-fixture";
 import { plannerAgent } from "../../../__tests__/search-fixture";
 import { api } from "../../../api/client";
-import type { Message } from "../../../api/types";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import asksThreadBody from "./fixtures/asks-thread.json";

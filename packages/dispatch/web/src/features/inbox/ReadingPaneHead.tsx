@@ -1,8 +1,7 @@
+import type { ApprovalGateLine, ArtifactApproval, InboxRow } from "@legion/contracts";
 import type { ReactNode } from "react";
-
-import type { ApprovalGateLine, ArtifactApproval, InboxRow } from "../../api/types";
-import { approvalPillClassName } from "../../components/Pill";
 import { textMutedOnCanvas } from "../../theme/classes";
+import { ApprovalText } from "../doc/ApprovalChip";
 import { gateStepLabel } from "../issue/gated-steps";
 import {
   type RequestDocument,
@@ -95,19 +94,14 @@ export function ApprovalLines({
                 <span className={`text-xs font-medium ${textMutedOnCanvas}`}>{step}</span>
               )}
               {approval === "reading" ? (
-                <span
-                  aria-hidden="true"
-                  className={`${approvalPillClassName(AWAITING.state)} invisible`}
-                >
-                  {gateLineWords(AWAITING)}
-                </span>
+                <ApprovalText label={gateLineWords(AWAITING)} room state={AWAITING.state} wrap />
               ) : (
-                <span
-                  className={approvalPillClassName(approval?.state ?? "draft")}
+                <ApprovalText
                   data-inbox-approval-state={gateLineState(approval?.state ?? "draft")}
-                >
-                  {gateLineWords(approval)}
-                </span>
+                  label={gateLineWords(approval)}
+                  state={approval?.state}
+                  wrap
+                />
               )}
               {index === at ? after : null}
             </li>

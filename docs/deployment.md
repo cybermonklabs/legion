@@ -1125,8 +1125,11 @@ To see those sessions, list the sockets on that machine with `ls "${TMPDIR:-/tmp
 `tmux -S <socket> list-panes -a -F '#{pane_current_path}'` prints the working directory of each pane, which most often is the issue's workspace.
 With `pane_user`, run these commands as that user.
 
-A role that you put into `acp_roles` goes on in its conversation.
-When you take the role out again, its agent starts a new conversation, and the daemon reports once that the old one is lost, as in a pod.
+A role that you put into `acp_roles` goes on in its conversation, and so does a role that you take out again, in tmux and in a pod.
+A Claude Code role that goes back to the old way resumes its conversation from the transcript that the launcher's run left in the role's Claude Code directory, in the folder of its workspace.
+It starts a new conversation, and the daemon reports once that the old one is lost, only when neither the disk nor the session database holds that transcript.
+A transcript with nothing of the conversation, for example an empty one, counts as missing, because Claude Code ends when it is told to resume it.
+When the session database or a folder cannot be read, the daemon keeps the conversation and tries the start again.
 
 ## The full run of `main`
 
@@ -1342,7 +1345,8 @@ them with its own traded token, never with the file's. Nor may a personal token 
 that now acts for another person: when a secrets-broker token proves a session, Dispatch records whose it is
 (`session_owners`), and a request that names one in its body's `actor`, its `session` parameter or,
 under the person scope, a follower or subscriber route's path is `403 ACTOR_SESSION_MISMATCH` (`refuseSessionOfAnotherPerson`, `server.go`). The owner's own
-token names it from any machine. The shared token and a service token name no person, so this rule
+token names it from any machine. No personal token may name a Legion daemon's session, its owner's included.
+The shared token and a service token name no person, so this rule
 does not judge them. `dispatch whoami` in a Claude Code pane tells a shared
 token from the other bearers: for a shared agent token it answers
 `Session <id> runs under the shared token: no owner, …`

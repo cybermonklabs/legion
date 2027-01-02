@@ -66,9 +66,7 @@ Writes to the scratch repository.`,
 		return nil
 	}
 	command.liveArgs = func(o *options, fs *flag.FlagSet) error {
-		repoNamed := false
-		fs.Visit(func(f *flag.Flag) { repoNamed = repoNamed || f.Name == "repo" })
-		if !repoNamed {
+		if !suppliedFlag(fs, "repo") {
 			return errors.New("github-stack requires --repo naming a scratch repository")
 		}
 		if err := o.stackTarget.validate(); err != nil {
@@ -76,6 +74,41 @@ Writes to the scratch repository.`,
 		}
 		if strings.EqualFold(o.repo, o.stackTarget.ProductionRepo) {
 			return fmt.Errorf("github-stack requires --repo naming a scratch repository, not the production repository %s", o.stackTarget.ProductionRepo)
+		}
+		return nil
+	}
+	command.replayArgs = func(o *options, fs *flag.FlagSet) error {
+		t := o.stackTarget
+		return validateReplayArguments(fs,
+			replayArgument{"merge-bot-app-id", t.AppID > 0, "be a positive GitHub App ID"},
+			replayArgument{"merge-bot-check", strings.TrimSpace(t.CheckName) != "", "name the required check"},
+			replayArgument{"main-ref", validStackMainRef(t.MainRef), "name a literal branch without refs/heads/"},
+			replayArgument{"production-repo", repoName.MatchString(t.ProductionRepo), "name the operator's production repository as owner/repository"},
+		)
+	}
+	command.prepare = func(data any, o options, fs *flag.FlagSet) error {
+		if o.fromFile == "" {
+			return nil
+		}
+		r := data.(*githubStackRecord)
+		if r.Target == nil {
+			return nil
+		}
+		flags, target := o.stackTarget, *r.Target
+		for _, field := range []struct {
+			name, recorded, supplied string
+			hasRecord                bool
+		}{
+			{"merge-bot-app-id", strconv.FormatInt(target.AppID, 10), strconv.FormatInt(flags.AppID, 10), target.AppID != 0},
+			{"merge-bot-check", target.CheckName, flags.CheckName, target.CheckName != ""},
+			{"main-ref", target.MainRef, flags.MainRef, target.MainRef != ""},
+		} {
+			if field.hasRecord && suppliedFlag(fs, field.name) && field.supplied != field.recorded {
+				return fmt.Errorf("--%s %s does not match the record's %s", field.name, field.supplied, field.recorded)
+			}
+		}
+		if suppliedFlag(fs, "production-repo") && target.ProductionRepo != "" && !strings.EqualFold(flags.ProductionRepo, target.ProductionRepo) {
+			return fmt.Errorf("--production-repo=%q differs from recorded %q", flags.ProductionRepo, target.ProductionRepo)
 		}
 		return nil
 	}
@@ -92,17 +125,24 @@ func (t githubStackTarget) validate() error {
 		return errors.New("--production-repo must name the operator's production repository as owner/repository")
 	case t.MainRef == "":
 		return errors.New("--main-ref must name the scratch repository's default branch")
-	case strings.HasPrefix(t.MainRef, "refs/") || strings.HasPrefix(t.MainRef, "-") ||
-		strings.Contains(t.MainRef, "..") || strings.Contains(t.MainRef, "@{") ||
-		strings.ContainsAny(t.MainRef, " ~^:?*[\\\t\r\n"):
+	case !validStackMainRef(t.MainRef):
 		return errors.New("--main-ref must name a literal branch without refs/heads/")
 	}
-	for part := range strings.SplitSeq(t.MainRef, "/") {
+	return nil
+}
+
+func validStackMainRef(ref string) bool {
+	if strings.HasPrefix(ref, "refs/") || strings.HasPrefix(ref, "-") ||
+		strings.Contains(ref, "..") || strings.Contains(ref, "@{") ||
+		strings.ContainsAny(ref, " ~^:?*[\\\t\r\n") {
+		return false
+	}
+	for part := range strings.SplitSeq(ref, "/") {
 		if part == "" || strings.HasPrefix(part, ".") || strings.HasSuffix(part, ".") || strings.HasSuffix(part, ".lock") || part == "@" {
-			return errors.New("--main-ref must name a literal branch without refs/heads/")
+			return false
 		}
 	}
-	return nil
+	return true
 }
 
 // recordedStackTarget returns the target a record was collected under. A target field the record
@@ -116,22 +156,6 @@ func recordedStackTarget(r *githubStackRecord, o options) (githubStackTarget, er
 	t := flags
 	if r.Target != nil {
 		t = *r.Target
-		// A text setting named "0" is a value, not an omission: only the App ID, a number, is
-		// unset at zero.
-		for _, field := range []struct {
-			name               string
-			record, flag       string
-			hasRecord, hasFlag bool
-		}{
-			{"--merge-bot-app-id", fmt.Sprint(t.AppID), fmt.Sprint(flags.AppID), t.AppID != 0, flags.AppID != 0},
-			{"--merge-bot-check", t.CheckName, flags.CheckName, t.CheckName != "", flags.CheckName != ""},
-			{"--main-ref", t.MainRef, flags.MainRef, t.MainRef != "", flags.MainRef != ""},
-			{"--production-repo", t.ProductionRepo, flags.ProductionRepo, t.ProductionRepo != "", flags.ProductionRepo != ""},
-		} {
-			if field.hasRecord && field.hasFlag && field.record != field.flag {
-				return githubStackTarget{}, fmt.Errorf("%s %s does not match the record's %s", field.name, field.flag, field.record)
-			}
-		}
 		t.AppID = cmp.Or(t.AppID, flags.AppID)
 		t.CheckName = cmp.Or(t.CheckName, flags.CheckName)
 		t.MainRef = cmp.Or(t.MainRef, flags.MainRef)
@@ -199,7 +223,7 @@ func collectGithubStack(ctx context.Context, c *apiClient, o options, r *githubS
 	checkStackRules(&unmet, r.MainRules, target)
 	checkStackProtection(&unmet, r.MainProtection, target)
 	if len(unmet.unknown) > 0 {
-		return fmt.Errorf("the rules on main are not the route's: %s", strings.Join(unmet.unknown, "; "))
+		return fmt.Errorf("the rules on %s are not the route's: %s", target.MainRef, strings.Join(unmet.unknown, "; "))
 	}
 	if err := c.readStackBypass(ctx, o.repo, rules, &r.RulesetBypass); err != nil {
 		return err
