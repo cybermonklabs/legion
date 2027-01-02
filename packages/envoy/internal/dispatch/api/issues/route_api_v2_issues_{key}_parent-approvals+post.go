@@ -17,7 +17,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Use it only when both issues belong to the same project. " +
 			"You can approve requirements that only divide work already approved for the parent. " +
 			"You can approve a test plan that keeps the child's last approved checks at least as strong. " +
-			"The test plan can add new checks. " +
+			"The test plan can add new checks and edit approved ones: you decide whether an edited check is still as strong. " +
 			"A person must approve work outside the parent's approved scope, removal of approved child work, or a weaker check. " +
 			"A person must also approve additions, edits, or removals of term definitions in the child's spec or Verification.\n\n" +
 			"Use the child issue's key in the path. " +
@@ -35,7 +35,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Dispatch explains that problem unless the other document needs a person's approval. " +
 			"If a person must approve one of the versions you give, Dispatch records no new approval for either document. " +
 			"Dispatch reports the document, its version, and why it needs a person's approval. " +
-			"A person must decide if Dispatch cannot tell whether an edited check is still as strong. " +
 			"If a person requests changes, Dispatch blocks parent approval until a person approves the document. " +
 			"A parent approval leaves any open request for a person's approval unchanged. " +
 			"Use dispatch request-approval on the child issue to ask the person to approve that version. " +

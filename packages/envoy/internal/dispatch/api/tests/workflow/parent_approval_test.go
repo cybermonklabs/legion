@@ -506,18 +506,16 @@ func TestAParentApprovalCarriesOverARenamedTestAndMovedQueueInstructions(t *test
 		f.RequireNoAsk(t, child.Key)
 	}
 
-	weaker := f.Verification(t, child.Key, strings.Replace(f.Check("read-check", parentApprovalDraftCheck), `run="Read the archive entry."`, `run="Run the weaker test."`, 1)+"\n"+parentApprovalQueueNote)
+	reworded := f.Verification(t, child.Key, strings.Replace(f.Check("read-check", parentApprovalDraftCheck), `run="Read the archive entry."`, `run="Run the reworded test."`, 1)+"\n"+parentApprovalQueueNote)
 	approval := apitest.ReadApproval(t, f.Rig.Handler, first.Artifact.ID).Approval
-	if weaker.Version.Number != 4 || approval == nil || approval.State != "stale" || approval.Version == nil || *approval.Version != 3 {
-		t.Fatalf("approval after a version that renames the test and changes the check's words = %+v (v%d), want v3 approved beneath v4", approval, weaker.Version.Number)
+	if reworded.Version.Number != 4 || approval == nil || approval.State != "stale" || approval.Version == nil || *approval.Version != 3 {
+		t.Fatalf("approval after a version that renames the test and changes the check's words = %+v (v%d), want v3 approved beneath v4", approval, reworded.Version.Number)
 	}
-	response := f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken, map[string]any{"verification_version": 4})
-	apitest.RequireTaken(t, "a changed check still needs a person beside a renamed test", response, http.StatusConflict)
-	if code, _ := testserver.RefusalOf(t, response); code != "PARENT_APPROVAL_NEEDS_PERSON" {
-		t.Fatalf("parent approval of the changed check returned %q, want PARENT_APPROVAL_NEEDS_PERSON", code)
-	}
-	if reviews := apitest.ListReviews(t, f.Rig.Handler, first.Artifact.ID); len(reviews) != 3 || reviews[0].Version != 3 {
-		t.Fatalf("reviews after the refusal = %+v, want the parent's approval carried to v3 alone", reviews)
+	apitest.RequireTaken(t, "the parent approves the reworded check beside a renamed test",
+		f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken, map[string]any{"verification_version": 4}), http.StatusCreated)
+	if reviews := apitest.ListReviews(t, f.Rig.Handler, first.Artifact.ID); len(reviews) != 4 || reviews[0].Version != 4 ||
+		reviews[0].Kind != "parent_owner" || reviews[0].CarriesVersion != nil {
+		t.Fatalf("reviews after the approval = %+v, want the parent's own approval of v4 above the carry to v3", reviews)
 	}
 }
 
@@ -702,7 +700,6 @@ func TestParentApprovalReportsScopeOrWeakerChecksWithoutAsking(t *testing.T) {
 		"no approved serves link",
 		"changed parent-carried check",
 		"removed parent-carried check",
-		"changed previous child check",
 		"removed previous child check",
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -732,13 +729,10 @@ func TestParentApprovalReportsScopeOrWeakerChecksWithoutAsking(t *testing.T) {
 					text += "\n" + f.Check("carried", parentApprovalDraftCheck)
 				}
 				input["carries"] = map[string]string{"carried": f.ParentCheckRef()}
-			case "changed previous child check", "removed previous child check":
+			case "removed previous child check":
 				old := f.Verification(t, child.Key, kept+"\n"+f.Check("own-check", apitest.ParentApprovalReadCheck))
 				previousReview = apitest.ReviewDocument(t, f.Rig.Handler, old.Artifact.ID, "alice", "approved", "").ID
 				text = kept
-				if name == "changed previous child check" {
-					text += "\n" + f.Check("own-check", parentApprovalDraftCheck)
-				}
 				input["verification_version"] = 2
 			}
 			verification := f.Verification(t, child.Key, text)

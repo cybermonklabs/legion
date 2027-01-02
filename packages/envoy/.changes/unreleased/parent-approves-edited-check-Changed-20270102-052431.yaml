@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  A parent architect can now approve a child's Verification that edits an approved check.
+  `dispatch parent-approve` no longer refuses such a version with `PARENT_APPROVAL_NEEDS_PERSON`
+  when Dispatch cannot tell whether the edited check is still as strong: the parent architect decides
+  that. A person's approval is still needed for a removed approved check, a changed term definition,
+  work outside the parent's approved scope, a child check mapped to a parent check whose words it
+  changes, a child in another project, and a version after a person's request for changes.
+time: 2027-01-02T05:24:31Z
+custom:
+    Issue: parent-approves-edited-check
