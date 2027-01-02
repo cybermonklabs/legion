@@ -970,7 +970,12 @@ func (s *Store) HoldsImportedTaskDelivery(ctx context.Context, c supervise.Claim
 			continue
 		}
 		if stage.Payload == nil {
-			return true, nil
+			live, err := source.LiveTaskLaunches(c.Issue, stage.Generation, nil)
+			if errors.Is(err, ErrRetainedTaskInput) {
+				return true, nil
+			}
+			_, launched := live[attempt]
+			return !launched, err
 		}
 		var sealed struct {
 			Attempts []struct {

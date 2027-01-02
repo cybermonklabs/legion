@@ -1,5 +1,5 @@
 kind: Fixed
-body: An interrupted upgrade no longer gives a worker an unconfirmed task before binding it to the original attempt. The worker gets one assignment and can report against that attempt.
+body: An upgrade from a daemon paused with a start in flight now resumes the original worker in its conversation once, with one text bound to the original attempt, and does not wait for the runtime to prove that the earlier start ended. The worker can report against that attempt.
 time: 2027-01-02T07:14:24Z
 custom:
   Issue: INFRA-3570
