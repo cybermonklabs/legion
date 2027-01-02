@@ -1095,6 +1095,7 @@ var RowSecurityClasses = RowSecurityList{
 	"text_trees":                           {Class: RowSecurityServer, Holds: "parsed text; requests read only authorized hashes through dispatch_read_display_trees", Requests: true},
 	"text_trees_legacy":                    {Class: RowSecurityServer, Holds: "a text, as its parsed tree", Requests: true, PartitionOf: "text_trees", Retirable: true},
 	"verification_decisions":               {Class: RowSecurityServer, Holds: "a pull request's head, the issue that owns it and the records its decision counted and missed", Requests: true},
+	"verification_logged_runs":             {Class: RowSecurityServer, Holds: "a repository, a commit and the check run and title that the verification writer logged last there"},
 	"verification_owed":                    {Class: RowSecurityServer, Holds: "an issue whose pull requests the verification writer owes a decision", Requests: true},
 	"word_records_cursor":                  {Class: RowSecurityServer, Holds: "the event that a pass reached"},
 	"writing_check_events":                 {Class: RowSecurityServer, Holds: "a write that the writing checks judged, with its actor and project", Requests: true},
