@@ -292,7 +292,6 @@ func (s *boundChild) integrate() {
 	if attempts := slices.DeleteFunc(slices.Clone(parent.Attempts), func(a report.TaskAttempt) bool { return a.TaskKey != integrate.Key }); len(attempts) != 1 {
 		t.Fatalf("the parent's integrating task has %d attempts, want the one that started on the child's reviewed work: %+v", len(attempts), attempts)
 	}
-	s.pending("the child's reviewed work", false)
 	f.report(s.integrator, report.Facts{Summary: "Integrate the child's corrected work", Commit: s.pull.head, PullRequest: s.pull.result(), Body: `{}`})
 	s.landed = f.landDeliveryPull(s.listener, "parent-protected-merge", s.pull, true)
 }
