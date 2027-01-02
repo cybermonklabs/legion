@@ -269,7 +269,7 @@ func rootRestartSentence(issue record.Issue, restart ownerRestart) string {
 	default:
 		return ""
 	}
-	return fmt.Sprintf(" It is the owner of %[1]s's acceptance, which only it is told, %[2]s. Where it fails at each start for a cause that stays, ask whether to park %[1]s.", issue.Key, start)
+	return fmt.Sprintf(" It is the owner of %[1]s's acceptance, which only it is told, %[2]s. Where it fails at each start for a cause that stays, ask whether to move %[1]s to the backlog or the icebox.", issue.Key, start)
 }
 
 // taskStopped answers whether s's issue is held because its task was stopped, wherever it stands.

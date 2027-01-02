@@ -340,8 +340,9 @@ func TestARootsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T) 
 		if len(died) != 1 || !strings.Contains(died[0].Reason, "the daemon starts it again now") {
 			t.Fatalf("failure %d told the worker-died notices %+v, want one that says the daemon starts it again now", n, died)
 		}
-		if !strings.Contains(died[0].Reason, "ask whether to park "+root.Key) || strings.Contains(died[0].Reason, "backlog") {
-			t.Fatalf("failure %d told %q, want the ask whether to park %s, and no backlog order", n, died[0].Reason, root.Key)
+		ask := "ask whether to move " + root.Key + " to the backlog or the icebox"
+		if rest, found := strings.CutSuffix(died[0].Reason, ask+"."); !found || strings.Contains(rest, "backlog") {
+			t.Fatalf("failure %d told %q, want it to end with the %s, and no backlog order", n, died[0].Reason, ask)
 		}
 		var controller int
 		if err := pool.QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = 'controller_notice'
@@ -365,7 +366,7 @@ func TestARootsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T) 
 		t.Fatalf("two failures in a row queued the architect starts %+v, want the one the first queued", starts)
 	}
 	died := noticesOf(t, pool, root.Key, "worker-died")
-	want := "and a start of it is queued already. Where it fails at each start for a cause that stays, ask whether to park " + root.Key + "."
+	want := "and a start of it is queued already. Where it fails at each start for a cause that stays, ask whether to move " + root.Key + " to the backlog or the icebox."
 	if len(died) != 2 || !strings.Contains(died[1].Reason, want) {
 		t.Fatalf("the failure with its start queued told %+v, want a second worker-died that says %q", died, want)
 	}
