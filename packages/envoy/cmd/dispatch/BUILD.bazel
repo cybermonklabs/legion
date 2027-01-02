@@ -1,3 +1,4 @@
+load("@dispatch_build_pins//:pins.bzl", "PINS")  # keep
 load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/bun:defs.bzl", "bun_build")  # keep
 load("//bazel/go:by_hand.bzl", "go_test_by_hand")  # keep
@@ -1470,6 +1471,7 @@ go_test(
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/legionclaim",
+        "//packages/envoy/internal/listenertest",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/mergestate",
@@ -2404,6 +2406,23 @@ _TWOBUILD_SAME_DEDICATED = [
 _TWOBUILD_DOCUMENTS = "TestTwoBuildsReadAndEditEachOthersDocuments"
 
 # keep
+_RELEASE_IMAGE_BUILDS = {
+    variable: "//packages/envoy/scripts:dispatch_%s_release_image" % build
+    for variable, build, pin in [
+        ("DISPATCH_BROKER_BUILD", "broker", "BROKER_RELEASE_COMMIT"),
+        ("DISPATCH_FAILED_BUILD", "failed", "FAILED_RELEASE_COMMIT"),
+    ]
+    if PINS[pin]
+}
+
+# keep
+_FORWARD_REPAIR_APART = {
+    "dispatch_twobuild_forward_repair_beside_failed_test": "TestForwardRepairBesideAFailedBuildThatKeepsServing",
+    "dispatch_twobuild_forward_repair_listener_grant_test": "TestForwardRepairDeniesDispatchPublishWithListenerGrant",
+    "dispatch_twobuild_forward_repair_transition_test": "TestForwardRepairTransitionThroughBrokerCallout",
+}
+
+# keep
 dispatch_build_test(
     name = "dispatch_twobuild_previous_test",
     size = "medium",
@@ -2419,16 +2438,34 @@ dispatch_build_test(
             ],
             "test": _TWOBUILD_DOCUMENTS,
         },
+    } | {
+        target: {
+            "deadline": 60,
+            "reads": [
+                "DISPATCH_CURRENT_BROKER",
+                "DISPATCH_CURRENT_LISTENER",
+                "DISPATCH_PLANTED_MIGRATION_BUILDS",
+                "DISPATCH_PREVIOUS_BUILD",
+            ] + list(_RELEASE_IMAGE_BUILDS),
+            "size": "small",
+            "tags": [
+                "cpu:5",
+                "release-comparison",
+                "x86_64",
+            ],
+            "test": test,
+        }
+        for target, test in _FORWARD_REPAIR_APART.items()
     },
     builds = {
         "DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_previous_release",
         "DISPATCH_RELEASE_ONE_BASE_BUILD": "//packages/envoy/scripts:dispatch_release_one_base_release",
         "DISPATCH_ROLLBACK_FLOOR_BUILD": "//packages/envoy/scripts:dispatch_rollback_floor_release",
-    },
+    } | _RELEASE_IMAGE_BUILDS,
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_twobuild_previous_test.tsv",
     data = _CURRENT_DATA,
     deadline = 120,
-    declare = _CURRENT_DECLARE,
+    declare = _CURRENT_DECLARE | {"DISPATCH_CURRENT_LISTENER": "//packages/envoy/cmd/listener"},
     env = dict(
         _CURRENT_ENV,
         DISPATCH_RELEASE_ONE_TEMPLATE_ROWS = ",".join(_RELEASE_ONE_MOVED),

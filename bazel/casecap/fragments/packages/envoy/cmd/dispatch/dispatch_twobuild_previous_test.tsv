@@ -15,8 +15,6 @@
 ["TestEachBuildAloneAnswersTheReferencesRoutesAlike"]	120
 ["TestEachBuildReadsEveryVersionTheOtherWrites"]	120
 ["TestEveryVersionThePreviousReleaseWroteReadsBackTheSame"]	120
-["TestForwardRepairDeniesDispatchPublishWithListenerGrant"]	120
-["TestForwardRepairTransitionThroughBrokerCallout"]	120
 ["TestLaneSeedCensusCountsLogicalTablesAcrossPartitionRetirement"]	120
 ["TestRoleHoldersAcrossBuilds"]	120
 ["TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe"]	120

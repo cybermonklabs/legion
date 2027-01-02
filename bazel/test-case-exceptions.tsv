@@ -9672,8 +9672,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestEachBuildAloneAnswersTheReferencesRoutesAlike"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestEachBuildReadsEveryVersionTheOtherWrites"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestEveryVersionThePreviousReleaseWroteReadsBackTheSame"]	120	-
-//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestForwardRepairDeniesDispatchPublishWithListenerGrant"]	120	-
-//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestForwardRepairTransitionThroughBrokerCallout"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestLaneSeedCensusCountsLogicalTablesAcrossPartitionRetirement"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestRoleHoldersAcrossBuilds"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe"]	120	-
