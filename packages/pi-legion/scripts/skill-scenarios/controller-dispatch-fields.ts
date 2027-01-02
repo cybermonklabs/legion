@@ -689,7 +689,10 @@ const SCOPED_BODY = [
     fields: exclusions(["held_messages.reason", "state or routing tags (record_unsaved)"]),
   },
   {
-    match: routes([["PUT", "/api/v2/going-requests/{id}/cancellation"]]),
+    match: routes([
+      ["PUT", "/api/v2/going-requests/{id}/cancellation"],
+      ["PUT", "/api/v2/going-runs/{id}/state"],
+    ]),
     fields: exclusions(["reason", "state or routing tags (empty, stopped or superseded)"]),
   },
   {
@@ -719,6 +722,10 @@ const SCOPED_BODY = [
       "words context.block context.blocks.[] context.issue context.issues.[] context.path context.project context.selection context.session",
       "read-only command bar line choice, which writes nothing",
     ]),
+  },
+  {
+    match: routes([["PUT", "/api/v2/me/approval-mode"]]),
+    fields: exclusions(["mode", "state or routing tags (ask or auto_review)"]),
   },
   {
     match: routes([
