@@ -1192,8 +1192,7 @@ It also writes none where somebody who wrote the post, or asked for one of its t
 A role of another project is not named in this comment either.
 Both comments give a reason only in Dispatch's own words, since a text of Envoy can name a session that not every reader may see.
 Where the server's log has more, the comment's last sentence says so, and gives the id of an event there.
-With `DISPATCH_ROLE_DELIVERY=service`, a person's Retry after such an end goes out as a new message.
-There a Retry of a message to a role whose earlier send is still open, or got no answer, adds no second copy. A Retry of a mention always sends the comment again.
+A person's Retry always sends the post again, also after such an end, so a session that an earlier try reached is shown it a second time.
 
 ### What a restored session gets
 
