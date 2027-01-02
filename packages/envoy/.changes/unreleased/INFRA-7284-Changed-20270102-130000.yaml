@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  With `DISPATCH_MEANING_VECTOR_ARMS` on, a search by meaning reads how it reaches each project while its query's
+  embedding is still on its way, and its helpers compare vectors as soon as it is there. Its results stay the same.
+time: 2027-01-02T13:00:00Z
+custom:
+  Issue: INFRA-7284

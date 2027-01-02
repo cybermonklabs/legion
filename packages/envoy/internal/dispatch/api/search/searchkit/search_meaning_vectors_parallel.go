@@ -115,8 +115,9 @@ type meaningQueue struct {
 	clock        clock.Clock
 	identity     string
 
-	cancels []context.CancelFunc
-	wait    duty.Work
+	cancels   []context.CancelFunc
+	wait      duty.Work
+	buildRead func()
 
 	helpersHeld atomic.Int64
 
@@ -240,10 +241,38 @@ func (q *meaningQueue) lockRelations() []string {
 	return slices.Compact(relations)
 }
 
+func (q *meaningQueue) readBeforeVector(ctx context.Context, tx pgx.Tx) (err error) {
+	q.mu.Lock()
+	first := q.arguments == nil
+	if first {
+		q.readerSet, q.reader = true, meaningConn0
+	}
+	q.mu.Unlock()
+	if first {
+		q.buildRead, err = q.readOnConn0(ctx, tx)
+	}
+	return err
+}
+
+func (q *meaningQueue) readOnConn0(ctx context.Context, tx pgx.Tx) (build func(), err error) {
+	read, err := q.readReach(ctx, tx, meaningConn0)
+	if err != nil {
+		if ctx.Err() != nil || SearchStatementEnded(err) {
+			return nil, err
+		}
+		slog.WarnContext(ctx, meaningVectorReadFailedLine, "error", err, "search_key", q.parameters.LogKey)
+	}
+	failed := err != nil
+	return func() { q.build(read, failed) }, nil
+}
+
 func (q *meaningQueue) join(ctx context.Context, tx pgx.Tx, vector []float32) error {
 	defer q.recordColdDrops(SearchTraceOf(ctx))
 	defer q.recordFilteredPasses(SearchTraceOf(ctx))
 	q.setVector(ctx, vector)
+	if q.buildRead != nil {
+		q.buildRead()
+	}
 	reads := false
 	q.mu.Lock()
 	for !q.built && q.fatal == nil {
@@ -259,14 +288,11 @@ func (q *meaningQueue) join(ctx context.Context, tx pgx.Tx, vector []float32) er
 		return fatal
 	}
 	if reads {
-		read, err := q.readReach(ctx, tx, meaningConn0)
+		build, err := q.readOnConn0(ctx, tx)
 		if err != nil {
-			if ctx.Err() != nil || SearchStatementEnded(err) {
-				return err
-			}
-			slog.WarnContext(ctx, meaningVectorReadFailedLine, "error", err, "search_key", q.parameters.LogKey)
+			return err
 		}
-		q.build(read, err != nil)
+		build()
 	}
 	state := &meaningConnState{role: meaningConn0}
 	err := q.serve(ctx, tx, state)
