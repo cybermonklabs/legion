@@ -698,6 +698,40 @@ func (r *outbox) architectComing(ctx context.Context, tree treeSnapshot, token c
 	return false, nil
 }
 
+// architectTakesNotice reports whether the architect that a notice of key goes to can take it now,
+// as deliverNotice judges it: the notice is neither parked with a stopped tree nor finished
+// undelivered because its architect will not hold its role again.
+func (r *outbox) architectTakesNotice(ctx context.Context, key string, notice record.Notice) (bool, error) {
+	if r.supervisor == nil {
+		return false, nil
+	}
+	var issue record.Issue
+	var tree treeSnapshot
+	err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		issue, tree.noticeRoute, err = r.readNoticeRoute(ctx, tx, key, map[string]noticeRoute{})
+		return err
+	})
+	if errors.Is(err, errNoticeUnroutable) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	architect, err := noticeArchitect(tree.project, tree.issues, issue, notice, r.ownerRuns(tree.coming))
+	if err != nil {
+		return false, err
+	}
+	held, err := r.heldClaim(ctx, nil, architect)
+	if err != nil || stoppedWithTree(tree.root.Lingers(), held) {
+		return false, err
+	}
+	if holdsRole(held) || architectEnded(tree, held.State) == "" {
+		return true, nil
+	}
+	return r.architectComing(ctx, tree, architect, held.State)
+}
+
 func stoppedWithTree(lingers bool, held supervise.ClaimView) bool {
 	return lingers && (!holdsRole(held) || supervise.RunsNothingState(held.State) && !held.ProjectReleased())
 }

@@ -31,6 +31,7 @@ const (
 	defaultRetentionMargin  = time.Minute
 	failureSweepEvery       = time.Minute
 	stopGiveUpBound         = 2 * time.Second
+	ownedFailureTellBound   = 2 * time.Second
 )
 
 const (
@@ -110,8 +111,23 @@ const ownedFailureToldSource = "intake-owned-failure-told"
 
 func (r consumerRun) tellOwnedFailure(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, issue string, cause error) {
 	now := r.spec.Clock.Now()
-	if !giveUpDue(metadata.NumDelivered, metadata.Timestamp, now, r.spec) {
+	if !claim.KeyOfProject(r.spec.Project, issue) || !giveUpDue(metadata.NumDelivered, metadata.Timestamp, now, r.spec) {
 		return
+	}
+	ctx, cancel := context.WithTimeout(pg.Worker(ctx, pg.ClassSupervise), ownedFailureTellBound)
+	defer cancel()
+	if r.spec.ArchitectTakesNotice != nil {
+		takes, err := r.spec.ArchitectTakesNotice(ctx, issue)
+		if err != nil {
+			logMessage(r.spec.Logger, slog.LevelWarn, "intake: the architect was not told of an event that keeps failing; the next delivery tells it", message,
+				"issue", issue, "error", err)
+			return
+		}
+		if !takes {
+			logMessage(r.spec.Logger, slog.LevelInfo, "intake: no architect can take the notice of an event that keeps failing now; a later delivery tells it", message,
+				"issue", issue)
+			return
+		}
 	}
 	event := fmt.Sprintf("%s/%d/%s", metadata.Consumer, metadata.Sequence.Stream, metadata.Timestamp.UTC().Format(time.RFC3339Nano))
 	reason := fmt.Sprintf("Legion could not apply an event of %s for an hour and keeps trying: %d deliveries failed since Dispatch stored it at %s. "+
@@ -120,7 +136,7 @@ func (r consumerRun) tellOwnedFailure(ctx context.Context, message jetstream.Msg
 		issue, metadata.NumDelivered, metadata.Timestamp.UTC().Format(time.RFC3339), issue,
 		metadata.Consumer, storetext.Text(message.Subject()), metadata.Sequence.Stream, storetext.FarSideError(cause.Error()))
 	told := false
-	err := store.Transact(pg.Worker(ctx, pg.ClassSupervise), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		told = false
 		records := record.NewStore()
 		owned, err := records.Issue(ctx, tx, issue)

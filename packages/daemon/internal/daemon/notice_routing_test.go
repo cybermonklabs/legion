@@ -1326,3 +1326,36 @@ func TestHeldRefreshNoticeDoesNotFallBackToTheParentArchitect(t *testing.T) {
 		t.Fatalf("held refresh owner = %q, %v, want its issue's architect %q", owner, err, childArchitect)
 	}
 }
+
+// TestAnArchitectTakesANoticeOfAnEventThatKeepsFailingOnlyWhileItCanHoldItsRole asks the outbox, as
+// intake asks it before it tells an architect of an event that keeps failing, whether the root's
+// architect can take the notice. An architect that holds its role can; a vacant role, where the
+// outbox would finish the notice undelivered, cannot.
+func TestAnArchitectTakesANoticeOfAnEventThatKeepsFailingOnlyWhileItCanHoldItsRole(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		state supervise.ClaimState
+		takes bool
+	}{
+		{name: "its role is vacant"},
+		{name: "its claim failed", state: supervise.StateFailed},
+		{name: "it holds its role", state: supervise.StateWorking, takes: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			noticeTree(t, pool, records, false)
+			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			if tc.state != "" {
+				architectClaim(t, sup, "LEGION-1", tc.state)
+			}
+			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion", now: time.Now}
+			takes, err := runner.architectTakesNotice(t.Context(), "LEGION-1", record.Notice{Kind: record.MessageRefusedNotice, Role: claim.RoleArchitect})
+			if err != nil || takes != tc.takes {
+				t.Fatalf("the architect of LEGION-1 takes the notice = %t, %v; want %t", takes, err, tc.takes)
+			}
+		})
+	}
+}

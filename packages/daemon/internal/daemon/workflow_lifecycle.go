@@ -56,6 +56,7 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 		RankWatch: w.admission.RankWatch,
 		Scoped:    cfg.ScopedNATSIntake,
 	}
+	spec.ArchitectTakesNotice = w.architectTakesNotice
 
 	if w.engine != nil {
 		spec.KnowsSession = w.engine.KnowsSession
