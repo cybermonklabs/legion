@@ -53,6 +53,15 @@ func UploadContentError(blocks []*Node) error {
 	return AskWrittenContentError(doc)
 }
 
+// BrokenContentError is the refusal of a typed block that a reader could not make a block of: broke
+// stands in it, and rule is what its type allows.
+func BrokenContentError(name, id, rule, broke string) error {
+	if TypeWaitsOnPerson(name) {
+		return askBreakError(id, "", broke)
+	}
+	return contentRuleError(name, BlockContentRule(rule))
+}
+
 func isWritten(node *Node, index int) bool {
 	child := node.Children[index]
 	if len(node.Children) == 1 || child.Type != "paragraph" || len(child.Children) != 0 {

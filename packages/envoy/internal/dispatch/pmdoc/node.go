@@ -351,9 +351,9 @@ type typedParagraphsError struct {
 func (e *typedParagraphsError) Error() string { return e.err.Error() }
 func (e *typedParagraphsError) Unwrap() error { return e.err }
 
-func typedContentError(n *Node, typ BlockTypeSchema) error {
+func contentRuleError(name string, rule BlockContentRule) error {
 	var requires string
-	switch typ.Content {
+	switch rule {
 	case BlockContentParagraphs:
 		requires = "one or more paragraphs"
 	case BlockContentBlocks:
@@ -361,8 +361,12 @@ func typedContentError(n *Node, typ BlockTypeSchema) error {
 	case BlockContentParagraphsOptionalBulletList:
 		requires = "paragraphs followed by an optional bullet list"
 	default:
-		return fmt.Errorf("%w: typed block %q has unsupported content rule %q", ErrSchema, n.Type, typ.Content)
+		return fmt.Errorf("%w: typed block %q has unsupported content rule %q", ErrSchema, name, rule)
 	}
+	return fmt.Errorf("%w: typed block %q content %q requires %s", ErrSchema, name, rule, requires)
+}
+
+func typedContentError(n *Node, typ BlockTypeSchema) error {
 	content, _ := TypedContent(n)
 	if contentBreak(typ.Content, content) == "" {
 		return nil
@@ -370,7 +374,7 @@ func typedContentError(n *Node, typ BlockTypeSchema) error {
 	if err := misplacedBlock(content); err != nil {
 		return err
 	}
-	err := fmt.Errorf("%w: typed block %q content %q requires %s", ErrSchema, n.Type, typ.Content, requires)
+	err := contentRuleError(n.Type, typ.Content)
 	if typ.Content == BlockContentParagraphs {
 		return &typedParagraphsError{block: n, err: err}
 	}
@@ -419,11 +423,14 @@ func askContentError(node *Node, written bool) error {
 			}
 			return true
 		}
-		id := ask.ID()
-		found = fmt.Errorf("ask block %q%s holds %s where its content rule, %s, allows one or more paragraphs and then at most one bullet list, last", id, askQuestionOpening(ask), broken, BlockContentParagraphsOptionalBulletList)
+		found = askBreakError(ask.ID(), askQuestionOpening(ask), broken)
 		return false
 	})
 	return found
+}
+
+func askBreakError(id, opening, broken string) error {
+	return fmt.Errorf("ask block %q%s holds %s where its content rule, %s, allows one or more paragraphs and then at most one bullet list, last", id, opening, broken, BlockContentParagraphsOptionalBulletList)
 }
 
 func askQuestionOpening(ask *Node) string {

@@ -30,6 +30,24 @@ type Reading struct {
 	unlinks bool
 }
 
+// Refusal is why no document holds the text that was read, or nil. question says that a question of a
+// wrong shape is why.
+func (r Reading) Refusal() (err error, question bool) {
+	switch {
+	case r.Whole == nil:
+		return nil, false
+	case r.Whole.Refused != nil:
+		return r.Whole.Refused, false
+	case len(r.Whole.Broken) == 0:
+		return nil, false
+	}
+	broken := r.Whole.Broken[0]
+	if err := pmdoc.UploadContentError(r.Whole.Blocks); err != nil {
+		return err, pmdoc.TypeWaitsOnPerson(broken.Type)
+	}
+	return pmdoc.BrokenContentError(broken.Type, broken.ID, broken.Rule, broken.Broke), pmdoc.TypeWaitsOnPerson(broken.Type)
+}
+
 const (
 	wholeUnplaced = "a stored block has no place in the stored text"
 	wholeUnread   = "a stored block whose Markdown alone says how it reads"

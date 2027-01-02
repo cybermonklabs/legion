@@ -112,13 +112,8 @@ func (c *counted) bytes() int {
 }
 
 func refusalOf(reading docupload.Reading) string {
-	switch {
-	case reading.Whole == nil:
-		return ""
-	case reading.Whole.Refused != nil:
-		return reading.Whole.Refused.Error()
-	case len(reading.Whole.Broken) > 0:
-		return reading.Whole.Broken[0].Broke
+	if err, _ := reading.Refusal(); err != nil {
+		return err.Error()
 	}
 	return ""
 }

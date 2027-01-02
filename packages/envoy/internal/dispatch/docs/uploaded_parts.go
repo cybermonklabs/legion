@@ -20,13 +20,10 @@ func (s *Service) readUploadOver(ctx context.Context, was *pmdoc.RenderedDocumen
 	if err != nil {
 		return uploadReading{}, err
 	}
-	if whole := reading.Whole; whole != nil {
-		if whole.Refused != nil {
-			return uploadReading{}, &textRefusalError{uploadRefusal(whole.Refused)}
-		}
-		if len(whole.Broken) > 0 {
-			return uploadReading{}, &ErrInvalidAskBlock{Reason: errors.New(whole.Broken[0].Broke)}
-		}
+	if refusal, question := reading.Refusal(); question {
+		return uploadReading{}, &ErrInvalidAskBlock{Reason: refusal}
+	} else if refusal != nil {
+		return uploadReading{}, &textRefusalError{uploadRefusal(refusal)}
 	}
 	upload, err := s.uploadOf(ctx, was, live, reading)
 	upload.unlinked = func(live *pmdoc.Node) (uploadReading, error) {
