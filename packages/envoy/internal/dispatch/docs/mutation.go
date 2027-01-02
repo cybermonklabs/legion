@@ -380,7 +380,7 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 		if opts.refuse != nil {
 			working = opts.refuse.working
 		}
-		if previous, written, err = op.dropImageLinks(err, previous, written, opts.rendered, working); err != nil {
+		if previous, written, err = op.dropImageLinks(storedTextOf(ctx, s.codec), err, previous, written, opts.rendered, working); err != nil {
 			return writtenOperation{}, err
 		}
 		if err := working(); err != nil {

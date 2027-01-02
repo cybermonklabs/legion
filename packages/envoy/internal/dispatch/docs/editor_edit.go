@@ -66,6 +66,7 @@ type editorAnswer struct {
 	Steps   []editorStepped  `json:"steps,omitzero"`
 	Refused *editorRefused   `json:"refused,omitempty"`
 	Settled []editorWritten  `json:"settled,omitzero"`
+	Blocks  []*string        `json:"blocks,omitzero"`
 	Error   *editorException `json:"error,omitempty"`
 }
 
@@ -160,51 +161,101 @@ func noEditorAnswer(err error) error {
 	return fmt.Errorf("%w: the answer to an edit: %v", doctext.ErrUnavailable, err)
 }
 
-func askEditor(ctx context.Context, codec doctext.Codec, start *batchTree, changes []editorChange) error {
+func editorOf(codec doctext.Codec) (doctext.Editor, bool) {
 	if codec == nil {
+		return nil, false
+	}
+	return codec.Editor()
+}
+
+func (t *batchTree) unanswered() error {
+	if _, rules := editorOf(t.codec); !rules || t.editor != nil {
 		return nil
 	}
-	editor, rules := codec.Editor()
+	if _, invalid := t.validated("the batch of edits"); invalid != nil {
+		return nil
+	}
+	return noEditorAnswer(errors.New("nothing asked for it"))
+}
+
+func askEditor(ctx context.Context, start *batchTree, changes []editorChange) error {
+	editor, rules := editorOf(start.codec)
 	valid, invalid := start.validated("the batch of edits")
 	if !rules || invalid != nil {
 		return nil
 	}
-	run := editorRun{codec: codec, before: start.rendered, start: valid, changes: changes}
-	if served := pmdoc.ServedSchema(); run.before == nil || run.before.Layout == nil || run.before.Schema != served {
-		var err error
-		if run.before, err = renderedDocumentOf(served, valid); err != nil {
-			return err
-		}
-	}
-	request, err := run.request()
+	run, err := editorRunOn(ctx, start, valid, changes)
 	if err != nil {
 		return err
+	}
+	answer, err := run.ask(ctx, editor, "edit document")
+	if err != nil {
+		return err
+	}
+	if start.editor, err = run.edit(answer); err != nil {
+		return noEditorAnswer(err)
+	}
+	return nil
+}
+
+func findBlocks(ctx context.Context, start *batchTree, ops []model.EditOp) ([]*string, error) {
+	editor, _ := editorOf(start.codec)
+	valid, err := start.validated("the blocks that hold a quote")
+	if err != nil {
+		return nil, err
+	}
+	run, err := editorRunOn(ctx, start, valid, agentChanges(ops))
+	if err != nil {
+		return nil, err
+	}
+	answer, err := run.ask(ctx, editor, "find blocks")
+	if err != nil {
+		return nil, err
+	}
+	if answer.Is != "found" || len(answer.Blocks) != len(ops) {
+		return nil, noEditorAnswer(fmt.Errorf("an answer of the kind %q names %d blocks for %d quotes", answer.Is, len(answer.Blocks), len(ops)))
+	}
+	return answer.Blocks, nil
+}
+
+func editorRunOn(ctx context.Context, start *batchTree, valid pmdoc.ValidDocument, changes []editorChange) (*editorRun, error) {
+	run := &editorRun{codec: start.codec, before: start.rendered, start: valid, changes: changes}
+	if served := pmdoc.ServedSchema(); run.before == nil || run.before.Layout == nil || run.before.Schema != served {
+		written, err := renderedBy(storedTextOf(ctx, start.codec), valid.Node())
+		if err != nil {
+			return nil, documentSchemaError(err)
+		}
+		run.before = &pmdoc.RenderedDocument{Tree: written.tree, Markdown: written.markdown, Offsets: written.offsets, Layout: written.layout, Schema: served}
+	}
+	return run, nil
+}
+
+func (r editorRun) ask(ctx context.Context, editor doctext.Editor, op string) (*editorAnswer, error) {
+	request, err := r.request(op)
+	if err != nil {
+		return nil, err
 	}
 	for range editorCalls {
 		encoded, err := json.Marshal(request)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		given, err := editor.Edit(ctx, encoded)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		var answer editorAnswer
 		if err := decodeExactly(given, &answer); err != nil {
-			return noEditorAnswer(err)
+			return nil, noEditorAnswer(err)
 		}
-		if answer.missing() {
-			if err := request.give(answer.Needs, valid.Node()); err != nil {
-				return noEditorAnswer(err)
-			}
-			continue
+		if !answer.missing() {
+			return &answer, nil
 		}
-		if start.editor, err = run.edit(&answer); err != nil {
-			return noEditorAnswer(err)
+		if err := request.give(answer.Needs, r.start.Node()); err != nil {
+			return nil, noEditorAnswer(err)
 		}
-		return nil
 	}
-	return noEditorAnswer(fmt.Errorf("it lacks a part of the document after %d calls", editorCalls))
+	return nil, noEditorAnswer(fmt.Errorf("it lacks a part of the document after %d calls", editorCalls))
 }
 
 func (a *editorAnswer) missing() bool {
@@ -216,7 +267,7 @@ func (a *editorAnswer) check(changes int) error {
 	switch {
 	case a.Error != nil:
 		return fmt.Errorf("the editor's code ended with %q", a.Error.Message)
-	case a.Steps == nil || a.Needs != nil || len(a.Steps) > changes:
+	case a.Steps == nil || a.Needs != nil || a.Blocks != nil || len(a.Steps) > changes:
 	case a.Is == "settled" && a.Settled != nil && a.Refused == nil && whole:
 		return nil
 	case a.Is == "refused" && a.Settled == nil && a.Refused != nil && a.Refused.Change >= 0 && a.Refused.Change < changes && (whole || a.Refused.Change == len(a.Steps)):
@@ -233,7 +284,7 @@ type editorRun struct {
 	nested  bool
 }
 
-func (r editorRun) request() (*editorRequest, error) {
+func (r editorRun) request(op string) (*editorRequest, error) {
 	tree := r.start.Node()
 	laidOut := r.before.Layout.Blocks()
 	if len(laidOut) != len(tree.Children) {
@@ -248,7 +299,7 @@ func (r editorRun) request() (*editorRequest, error) {
 		return nil, err
 	}
 	request := &editorRequest{
-		Op: "edit document", Changes: r.changes, BlockCount: len(blocks), Footnotes: append([]string{}, pmdoc.FootnoteDefinitionLabels(tree)...),
+		Op: op, Changes: r.changes, BlockCount: len(blocks), Footnotes: append([]string{}, pmdoc.FootnoteDefinitionLabels(tree)...),
 		HeldIDs: map[string]int{}, Words: []string{}, Limits: editorLimits{Elements: pmdoc.MaxDocumentElements, Cells: pmdoc.MaxTablePaddingCells},
 	}
 	for index, block := range laidOut {

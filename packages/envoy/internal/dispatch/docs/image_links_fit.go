@@ -12,32 +12,39 @@ type renderingRefusal struct{ error }
 
 func (r *renderingRefusal) Unwrap() error { return r.error }
 
-func fitWithoutImageLinks(refused error, before, after renderedTree, working stillWorking) (previous, fitted renderedTree, err error) {
+func fitWithoutImageLinks(text *codecText, refused error, before, after renderedTree, working stillWorking) (previous, fitted renderedTree, err error) {
 	var tooLarge *renderingRefusal
 	if !errors.As(refused, &tooLarge) {
 		return before, after, refused
 	}
-	fitted.tree, fitted.droppedLinks = pmdoc.WithoutImageLinks(after.tree)
-	if fitted.droppedLinks == 0 {
+	unlinked, dropped := pmdoc.WithoutImageLinks(after.tree)
+	if dropped == 0 {
 		return before, after, refused
 	}
 	if err = working(); err != nil {
 		return before, after, err
 	}
-	if fitted.markdown, fitted.offsets, fitted.layout, err = renderTreeWithLayout(fitted.tree); err != nil {
+	if fitted, err = renderedBy(text, unlinked); err != nil {
 		return before, after, err
 	}
+	fitted.droppedLinks = dropped
 	previous = before
 	if before.tree != nil {
 		if err = working(); err != nil {
 			return before, after, err
 		}
-		previous.tree, _ = pmdoc.WithoutImageLinks(before.tree)
-		if previous.markdown, err = renderTree(previous.tree); err != nil {
+		unlinked, _ := pmdoc.WithoutImageLinks(before.tree)
+		written, err := renderedBy(text, unlinked)
+		if err != nil {
 			return before, after, err
 		}
+		previous.tree, previous.markdown = unlinked, written.markdown
 	}
-	return previous, fitted, weighRendering(previous.markdown, fitted.markdown)
+	measured := measuredByGo
+	if text != nil {
+		measured = text.measured
+	}
+	return previous, fitted, weighRendering(measured, previous.markdown, fitted.markdown)
 }
 
 func (u uploadReading) tooLarge(liveMarkdown string) bool {
@@ -66,8 +73,8 @@ func (u uploadReading) withoutImageLinksWhereTooLarge(markdown, liveMarkdown str
 	return unlinked, working()
 }
 
-func (op *liveOperation) dropImageLinks(refused error, before, after renderedTree, answered *renderedTree, working stillWorking) (previous, fitted renderedTree, err error) {
-	if previous, fitted, err = fitWithoutImageLinks(refused, before, after, working); err != nil {
+func (op *liveOperation) dropImageLinks(text *codecText, refused error, before, after renderedTree, answered *renderedTree, working stillWorking) (previous, fitted renderedTree, err error) {
+	if previous, fitted, err = fitWithoutImageLinks(text, refused, before, after, working); err != nil {
 		return before, after, err
 	}
 	valid, err := pmdoc.ValidateDocument(fitted.tree, "Update")

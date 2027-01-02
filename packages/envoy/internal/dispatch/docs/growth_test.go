@@ -57,7 +57,7 @@ func TestAWriteMayNotGrowADocumentPastWhatOneUploadMayHold(t *testing.T) {
 			if want == "" {
 				want = tooLong(test.before, test.after)
 			}
-			err := weighRendering(test.before, test.after)
+			err := weighRendering(measuredByGo, test.before, test.after)
 			if want == "-" {
 				if err != nil {
 					t.Fatalf("refused: %v, want it taken", err)

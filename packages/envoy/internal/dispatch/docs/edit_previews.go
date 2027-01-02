@@ -27,7 +27,11 @@ func (s *Service) previewEdit(ctx context.Context, artifactID string, ops []mode
 	if err != nil {
 		return "", "", "", err
 	}
-	batch, _, err := applyGuardedBatch(newBatchTree(tree), ops, base, nil, s.stillWorkingIn(ctx))
+	start := newBatchTree(tree).answeredBy(s.codec)
+	if err := askEditor(ctx, start, agentChanges(ops)); err != nil {
+		return "", "", "", err
+	}
+	batch, _, err := applyGuardedBatch(start, ops, base, nil, s.stillWorkingIn(ctx))
 	if err != nil {
 		return "", "", "", err
 	}
@@ -35,11 +39,7 @@ func (s *Service) previewEdit(ctx context.Context, artifactID string, ops []mode
 	if err != nil {
 		return "", "", "", err
 	}
-	before, err = renderTree(tree)
-	if err != nil {
-		return "", "", "", err
-	}
-	after, err = renderTree(batch.tree)
+	before, after, err = previewed(ctx, batch.editor, tree, batch.tree)
 	return before, after, token, err
 }
 
@@ -71,7 +71,7 @@ func (s *Service) previewSuggestion(ctx context.Context, artifactID, quote, repl
 	if pmdoc.NewPlaceFinder(valid.QuoteFinder(), nil).HoldsUnread(match) {
 		return "", "", "", &ErrInvalidOp{Field: "quote", Reason: refusedUnshown + "; quote text without it"}
 	}
-	decided, err := acceptedSuggestion(ctx, s.codec, validatedBatchTree(valid), match, "", pmdoc.LineFeeds(replacement))
+	decided, err := acceptedSuggestion(ctx, validatedBatchTree(valid).answeredBy(s.codec), match, "", pmdoc.LineFeeds(replacement))
 	if err != nil {
 		return "", "", "", err
 	}
@@ -79,16 +79,23 @@ func (s *Service) previewSuggestion(ctx context.Context, artifactID, quote, repl
 	if err != nil {
 		return "", "", "", err
 	}
-	if decided.editor != nil {
-		written, err := decided.rendered(ctx)
-		return decided.editor.before.Markdown, written.markdown, token, err
-	}
-	before, err = renderTree(tree)
-	if err != nil {
-		return "", "", "", err
-	}
-	after, err = renderTree(decided.tree)
+	before, after, err = previewed(ctx, decided.editor, tree, decided.tree)
 	return before, after, token, err
+}
+
+func previewed(ctx context.Context, edit *editorEdit, was, now *pmdoc.Node) (before, after string, err error) {
+	if edit != nil {
+		written, err := edit.rendered(ctx)
+		if err != nil {
+			return "", "", err
+		}
+		return edit.before.Markdown, written.Markdown, nil
+	}
+	if before, err = renderTree(was); err != nil {
+		return "", "", err
+	}
+	after, err = renderTree(now)
+	return before, after, err
 }
 
 type preview struct{ before, after, token string }

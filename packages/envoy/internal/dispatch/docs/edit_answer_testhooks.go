@@ -112,9 +112,9 @@ type answeredForTest struct {
 }
 
 func (d suggestionDecision) answerForTest(ctx context.Context, codec doctext.Codec, current pmdoc.ValidDocument, before *pmdoc.RenderedDocument) (answeredForTest, error) {
-	start := validatedBatchTree(current)
+	start := validatedBatchTree(current).answeredBy(codec)
 	start.rendered = before
-	decided, err := d.apply(ctx, codec, start)
+	decided, err := d.apply(ctx, start)
 	if err != nil {
 		return answeredForTest{}, err
 	}
@@ -146,9 +146,9 @@ func (a answeredForTest) answer(doc *pmdoc.Node, refused error) (EditAnswerForTe
 func (w *batchWrite) answerForTest(ctx context.Context, current pmdoc.ValidDocument, before *pmdoc.RenderedDocument, doc *pmdoc.Node) (answeredForTest, error) {
 	var answered answeredForTest
 	if w.precondition.ChecksContent() && HasTableAnchorMutation(w.ops) {
-		start := newBatchTree(current.Node())
+		start := newBatchTree(current.Node()).answeredBy(w.codec)
 		start.rendered = before
-		err := askEditor(ctx, w.codec, start, agentChanges(w.ops))
+		err := askEditor(ctx, start, agentChanges(w.ops))
 		if err != nil {
 			return answeredForTest{}, err
 		}
@@ -165,12 +165,12 @@ func (w *batchWrite) answerForTest(ctx context.Context, current pmdoc.ValidDocum
 		if err != nil {
 			return err
 		}
-		start.rendered = before
+		start.answeredBy(w.codec).rendered = before
 		if w.precondition.ChecksContent() {
 			_, answered.unguarded, err = w.runGuarded(ctx, start)
 		} else {
 			stampAskBlockIDs(start.node)
-			if err := askEditor(ctx, w.codec, start, agentChanges(w.ops)); err != nil {
+			if err := askEditor(ctx, start, agentChanges(w.ops)); err != nil {
 				return err
 			}
 			w.batch, err = applyUnguardedBatch(start, w.ops, w.removal, func(tree *batchTree, op model.EditOp) error {

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -23,12 +22,12 @@ type decidedSuggestion struct {
 	editor *editorEdit
 }
 
-func (d suggestionDecision) apply(ctx context.Context, codec doctext.Codec, start *batchTree) (decidedSuggestion, error) {
+func (d suggestionDecision) apply(ctx context.Context, start *batchTree) (decidedSuggestion, error) {
 	decide := d.acceptIn
 	if !d.accept {
 		decide = d.rejectIn
 	}
-	decided, err := decide(ctx, codec, start)
+	decided, err := decide(ctx, start)
 	if err != nil {
 		return decidedSuggestion{}, err
 	}
@@ -37,7 +36,7 @@ func (d suggestionDecision) apply(ctx context.Context, codec doctext.Codec, star
 	return decided, err
 }
 
-func (d suggestionDecision) rejectIn(ctx context.Context, codec doctext.Codec, start *batchTree) (decidedSuggestion, error) {
+func (d suggestionDecision) rejectIn(ctx context.Context, start *batchTree) (decidedSuggestion, error) {
 	change := editorChange{EditOp: model.EditOp{Op: "reject"}}
 	for _, place := range pmdoc.MarkSpans(start.node, string(MarkSuggestion), d.id) {
 		span, err := editorSpanOf(start.node, place)
@@ -46,7 +45,7 @@ func (d suggestionDecision) rejectIn(ctx context.Context, codec doctext.Codec, s
 		}
 		change.At = append(change.At, span)
 	}
-	if err := askEditor(ctx, codec, start, []editorChange{change}); err != nil {
+	if err := askEditor(ctx, start, []editorChange{change}); err != nil {
 		return decidedSuggestion{}, err
 	}
 	if start.editor != nil {
@@ -56,7 +55,7 @@ func (d suggestionDecision) rejectIn(ctx context.Context, codec doctext.Codec, s
 	return decidedSuggestion{tree: next}, err
 }
 
-func (d suggestionDecision) acceptIn(ctx context.Context, codec doctext.Codec, start *batchTree) (decidedSuggestion, error) {
+func (d suggestionDecision) acceptIn(ctx context.Context, start *batchTree) (decidedSuggestion, error) {
 	valid, err := start.validated("the accept of a suggestion")
 	if err != nil {
 		return decidedSuggestion{}, err
@@ -77,7 +76,7 @@ func (d suggestionDecision) acceptIn(ctx context.Context, codec doctext.Codec, s
 	case place.Torn:
 		return decidedSuggestion{}, &ErrInvalidOp{Field: "anchor", Reason: refusedUnshown + "; reject the suggestion, or make it again without it"}
 	}
-	decided, err := acceptedSuggestion(ctx, codec, start, place.Range, d.id, d.with)
+	decided, err := acceptedSuggestion(ctx, start, place.Range, d.id, d.with)
 	if err != nil {
 		return decidedSuggestion{}, err
 	}
@@ -94,7 +93,7 @@ func (d suggestionDecision) unwritable(err error) error {
 	)}
 }
 
-func acceptedSuggestion(ctx context.Context, codec doctext.Codec, start *batchTree, match pmdoc.Range, id, with string) (decidedSuggestion, error) {
+func acceptedSuggestion(ctx context.Context, start *batchTree, match pmdoc.Range, id, with string) (decidedSuggestion, error) {
 	valid, err := start.validated("the accept of a suggestion")
 	if err != nil {
 		return decidedSuggestion{}, err
@@ -104,7 +103,7 @@ func acceptedSuggestion(ctx context.Context, codec doctext.Codec, start *batchTr
 		return decidedSuggestion{}, err
 	}
 	change := editorChange{EditOp: model.EditOp{Op: "accept", With: with}, At: []editorSpan{span}, Mark: id}
-	if err := askEditor(ctx, codec, start, []editorChange{change}); err != nil {
+	if err := askEditor(ctx, start, []editorChange{change}); err != nil {
 		return decidedSuggestion{}, err
 	}
 	if edit := start.editor; edit != nil {

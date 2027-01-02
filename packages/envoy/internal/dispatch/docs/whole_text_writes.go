@@ -69,7 +69,7 @@ func wholeDocumentRendering(whole renderedTree, working stillWorking) (renderedT
 func fittedRendering(whole renderedTree, size rendering, working stillWorking) (renderedTree, error) {
 	err := weigh(renderingOf(""), size)
 	if err != nil {
-		_, whole, err = fitWithoutImageLinks(&renderingRefusal{err}, renderedTree{}, whole, working)
+		_, whole, err = fitWithoutImageLinks(nil, &renderingRefusal{err}, renderedTree{}, whole, working)
 	}
 	return whole, err
 }

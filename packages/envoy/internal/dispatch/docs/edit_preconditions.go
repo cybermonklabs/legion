@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -173,7 +174,7 @@ func unguardedReason(blocks []model.EditBlockPrecondition) string {
 		"so read the document again before you remove it", strings.Join(ids, ", "))
 }
 
-func adviseRemovedPreconditionBlock(tree *batchTree, ops []model.EditOp, err error) error {
+func adviseRemovedPreconditionBlock(ctx context.Context, start *batchTree, ops []model.EditOp, err error) error {
 	var failed *ErrPreconditionFailed
 	if !errors.As(err, &failed) || failed.Advice != "" {
 		return err
@@ -187,15 +188,31 @@ func adviseRemovedPreconditionBlock(tree *batchTree, ops []model.EditOp, err err
 	}
 	failed.Advice = " A block the document no longer holds took a fresh id when another session" +
 		" changed it: read the document's blocks again, and name each block by its text."
-	for _, op := range ops {
-		current, named := blockHoldingText(tree, op.Find)
-		if !named {
-			continue
-		}
-		failed.Advice += fmt.Sprintf(" The block whose text is %q now has the id %q.", op.Find, current)
-		break
+	if quote, current, named := blockHoldingAQuote(ctx, start, ops); named {
+		failed.Advice += fmt.Sprintf(" The block whose text is %q now has the id %q.", quote, current)
 	}
 	return failed
+}
+
+func blockHoldingAQuote(ctx context.Context, start *batchTree, ops []model.EditOp) (quote, id string, named bool) {
+	if _, rules := editorOf(start.codec); rules {
+		blocks, err := findBlocks(ctx, start, ops)
+		if err != nil {
+			return "", "", false
+		}
+		for index, block := range blocks {
+			if block != nil {
+				return ops[index].Find, *block, true
+			}
+		}
+		return "", "", false
+	}
+	for _, op := range ops {
+		if id, named = blockHoldingText(start, op.Find); named {
+			return op.Find, id, true
+		}
+	}
+	return "", "", false
 }
 
 func nodeToken(node *pmdoc.Node) (string, error) { return writtenToken(node.WriteToken) }

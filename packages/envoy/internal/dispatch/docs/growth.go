@@ -58,8 +58,8 @@ func refusedRendering(err error) error {
 	return err
 }
 
-func weighRendering(before, after string) error {
-	return refusedRendering(weigh(renderingOf(before), renderingOf(after)))
+func weighRendering(measured func(markdown string) (pmdoc.DocumentSize, error), before, after string) error {
+	return refusedRendering(weigh(renderingBy(measured, before), renderingBy(measured, after)))
 }
 
 type rendering struct {

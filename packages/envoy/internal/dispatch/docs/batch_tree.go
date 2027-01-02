@@ -11,6 +11,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -518,12 +519,18 @@ type batchTree struct {
 	asRead           *pmdoc.Node
 	rendered         *pmdoc.RenderedDocument
 	distinctIDs      bool
+	codec            doctext.Codec
 	editor           *editorEdit
 	change           int
 }
 
 func newBatchTree(node *pmdoc.Node) *batchTree {
 	return &batchTree{node: node}
+}
+
+func (t *batchTree) answeredBy(codec doctext.Codec) *batchTree {
+	t.codec = codec
+	return t
 }
 
 func (t *batchTree) footnoteLabels(markdown string) []string {
@@ -665,6 +672,11 @@ func applyBatch(start *batchTree, ops []model.EditOp, validate operationValidato
 		if lost := working(); lost != nil {
 			return editBatch{}, lost
 		}
+		for _, retried := range []error{refusal.AheadRefused, refusal.OutsideRefused} {
+			if errors.Is(retried, doctext.ErrNoAnswer) {
+				return editBatch{}, retried
+			}
+		}
 	}
 	return batch, err
 }
@@ -685,7 +697,7 @@ func (e *ErrInsertDoesNotFit) tryPlacementRetries(start *batchTree, ops []model.
 		} else {
 			retry[index].After = "block:" + id
 		}
-		again := newBatchTree(start.node)
+		again := newBatchTree(start.node).answeredBy(start.codec)
 		again.rendered, again.distinctIDs, again.editor = start.rendered, start.distinctIDs, edit
 		batch, err := runBatch(again, retry, nil, newBlockReadBacks(), working)
 		if err != nil {
@@ -743,6 +755,9 @@ func settleBatchTree(batch editBatch) (editBatch, error) {
 func runBatch(start *batchTree, ops []model.EditOp, validate operationValidator, backs *blockReadBacks, working stillWorking) (editBatch, error) {
 	if start.editor != nil {
 		return runBatchWithFootnotes(start, ops, validate, backs, nil, nil, working)
+	}
+	if err := start.unanswered(); err != nil {
+		return editBatch{}, err
 	}
 	var labels []string
 	var replacements map[int][]string

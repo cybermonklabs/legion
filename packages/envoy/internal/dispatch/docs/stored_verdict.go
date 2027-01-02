@@ -3,6 +3,7 @@ package docs
 import (
 	"cmp"
 	"context"
+	"fmt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -53,15 +54,41 @@ func (t codecText) Read(markdown string) (pmdoc.WrittenReadBack, error) {
 	return reading.back, cmp.Or(err, reading.refused)
 }
 
+func (t codecText) measured(markdown string) (pmdoc.DocumentSize, error) {
+	reading, err := t.reading(markdown)
+	return reading.size, err
+}
+
 func (t codecText) Write(doc *pmdoc.Node) (string, error) {
+	written, err := t.writing(doc)
+	return written.Markdown, err
+}
+
+func (t codecText) writing(doc *pmdoc.Node) (doctext.Writing, error) {
 	writings, err := t.codec.Write(t.ctx, []doctext.Run{{Blocks: doc.Children, Place: doctext.Whole}})
 	if err != nil {
-		return "", err
+		return doctext.Writing{}, err
 	}
 	if refused := writings[0].Refused; refused != nil && !doctext.ReadsOtherwise(refused) {
-		return "", refused
+		return doctext.Writing{}, refused
 	}
-	return writings[0].Markdown, nil
+	return writings[0], nil
+}
+
+func renderedBy(text *codecText, tree *pmdoc.Node) (renderedTree, error) {
+	if text == nil {
+		markdown, offsets, layout, err := renderTreeWithLayout(tree)
+		return renderedTree{tree: tree, markdown: markdown, offsets: offsets, layout: layout}, err
+	}
+	written, err := text.writing(tree)
+	if err != nil {
+		return renderedTree{}, renderTreeError(err)
+	}
+	laidOut, apart := pmdoc.LayoutOf(pmdoc.ServedSchema(), written.Markdown, tree.Children, written.Starts, written.Offsets, pmdoc.TextCounts(written.Counts))
+	if !apart {
+		return renderedTree{}, fmt.Errorf("%w: the blocks of a written document do not stand one blank line apart", doctext.ErrUnavailable)
+	}
+	return renderedTree{tree: tree, markdown: written.Markdown, offsets: laidOut.Offsets, layout: laidOut.Layout.WithoutReading()}, nil
 }
 
 func (t codecText) ReadAlone(doc *pmdoc.Node) error {

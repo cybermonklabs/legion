@@ -412,9 +412,9 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, commentID, id
 		decision := suggestionDecision{id: id, with: pmdoc.LineFeeds(replaceWith), accept: accept, row: func() (pmdoc.PlaceRow, error) {
 			return s.suggestionPlaceRow(ctx, commentID, ref)
 		}}
-		start := validatedBatchTree(valid)
+		start := validatedBatchTree(valid).answeredBy(s.codec)
 		start.rendered = s.renderingToEdit(joinedLiveWrite(ctx, artifactID), previous)
-		decided, err := decision.apply(ctx, s.codec, start)
+		decided, err := decision.apply(ctx, start)
 		if err != nil {
 			return err
 		}
