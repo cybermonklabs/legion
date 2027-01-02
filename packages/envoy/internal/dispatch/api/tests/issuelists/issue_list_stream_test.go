@@ -3198,17 +3198,25 @@ type issueStreamSizes struct {
 	several             bool
 }
 
-func issueStreamSizesOver(issues int) []issueStreamSizes {
+func issueStreamSizesOver(issues int, priority bool) []issueStreamSizes {
 	sizes := []issueStreamSizes{{"one block that holds every issue", issues + 1, issues + 1, issues + 1, false}}
 	if issues < 2 {
 		return sizes
 	}
+	largestFirst := issues
+	if priority {
+		largestFirst = max(1, issues/3)
+	}
 	twentieth := issues / 20
 	sizes = append(sizes,
-		issueStreamSizes{"a first block of the list's size and an empty fetch", issues, issues, 1, true},
+		issueStreamSizes{"a first block of the list's size and an empty fetch", issues, largestFirst, 1, true},
 		issueStreamSizes{"growing blocks", 1 + twentieth, 2 + 2*twentieth, 5 + 4*twentieth, true})
 	if first := 2 - issues%2; issues > first {
 		run := (issues - first) / 2
+		if priority {
+			run = largestFirst
+			first = issues - 2*run
+		}
 		sizes = append(sizes, issueStreamSizes{"two full runs of one block each and an empty fetch", first, run, run, true})
 	}
 	return sizes
@@ -3371,11 +3379,24 @@ func TestEveryStreamedListingAnswersTheUnpagedStatementsBytes(t *testing.T) {
 					t.Fatalf("GET %s (trees=%v) answers %d issues, want two or more of every form but the empty list", tc.target, trees, len(answered))
 				}
 				noteSetFields(answered, "", set)
-				for _, sizes := range issueStreamSizesOver(len(answered)) {
+				priority := keys[0].Sql == lists.PriorityListingTextsKeysForTest(&lists.PriorityListingsForTest)
+				for _, sizes := range issueStreamSizesOver(len(answered), priority) {
 					for _, coding := range []string{"identity", "gzip"} {
 						req := request(tc.target, trees)
 						req.Header.Set("Accept-Encoding", coding)
 						streamed, a, blocks := stream(t, req, sizes)
+						sent, _ := trace.Take()
+						if priority && sizes.first == len(answered) && sizes.run == 1 {
+							var asked []string
+							for _, statement := range sent {
+								if isCursorFetch(statement.Sent) {
+									asked = append(asked, strings.Fields(statement.Sent)[2])
+								}
+							}
+							if expected := []string{strconv.Itoa(len(answered)), "1"}; !slices.Equal(asked, expected) {
+								t.Errorf("GET %s (trees=%v) in %s (%s): cursor fetch sizes = %v, want %v", tc.target, trees, sizes.name, coding, asked, expected)
+							}
+						}
 						if several := blocks > 1; several != sizes.several {
 							t.Fatalf("GET %s (trees=%v) in %s (%s) was read in %d blocks, want several: %v", tc.target, trees, sizes.name, coding, blocks, sizes.several)
 						}
