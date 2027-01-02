@@ -1,0 +1,22 @@
+Fault: A new try that saved only a report before its own model error is not counted as a save, so the launcher gives the same turn another try after the report was saved.
+Expect: the program got [0-9]+ prompts, want 2: the launcher repeated the turn that saved only a report
+diff --git a/packages/daemon/internal/agentrun/order.go b/packages/daemon/internal/agentrun/order.go
+index 8399c1c..d592939 100644
+--- a/packages/daemon/internal/agentrun/order.go
++++ b/packages/daemon/internal/agentrun/order.go
+@@ -427,7 +427,14 @@ func (r *runner) saveEnd(t *turn) error {
+ 	}
+ 	r.saveRunning()
+ 	owed := t.message != "" && r.journal.Message(t.message).State != journal.MessageStarted
+-	end, err := r.journal.EndTurn(t.id, ending, t.keys, r.calls.open()...)
++	keys := t.keys
++	if ending.Reason == launcherwire.EndReasonFailed && !ending.NextTry.IsZero() {
++		keys = slices.DeleteFunc(slices.Clone(keys), func(key string) bool {
++			request, err := r.savedRequest(key)
++			return err == nil && !request.wait()
++		})
++	}
++	end, err := r.journal.EndTurn(t.id, ending, keys, r.calls.open()...)
+ 	if err := r.failure(err); err != nil && !errors.Is(err, journal.ErrNoNewTry) {
+ 		return err
+ 	}
