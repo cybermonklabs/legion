@@ -567,11 +567,7 @@ func (s *Server) prepareGoingUndo(ctx context.Context, reader *PlanBackend, run 
 			line.Fields = append(line.Fields, keptGoingField(field, nil))
 			continue
 		}
-		changed := field
-		if field == "needs" {
-			changed = "blocked_by"
-		}
-		writer, newer, err := goingLaterWriter(ctx, reader.Q, issue.Key, run, changed, effect.Sequence, effect.Kind == "create")
+		writer, newer, err := goingLaterWriter(ctx, reader.Q, issue.Key, run, goingplan.EventField(field), effect.Sequence, effect.Kind == "create")
 		if err != nil {
 			return goingplan.Call{}, nil, err
 		}

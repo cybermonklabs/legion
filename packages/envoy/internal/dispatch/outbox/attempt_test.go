@@ -451,7 +451,7 @@ func TestASingleRoleAcknowledgementAdmitsNoBatchedSessionRecipient(t *testing.T)
 		outcome: outcome{id: event.ID, state: published, reached: []string{roleTopic, subject}, batched: []string{subject}},
 	}
 	sent.outcome.recipients = deps.lookupPathRecipients(sent)
-	reached := deliveredGraph([]*batchEvent{sent}, &graphReads{}, time.Now())
+	reached := deliveredGraph([]*batchEvent{sent}, nil, time.Now())
 	if holds, _, err := recordBatch(t.Context(), deps, []outcome{sent.outcome}, holder, reached); err != nil || holds {
 		t.Fatalf("record the mixed evidence after the take was lost: holds=%t, err=%v", holds, err)
 	}

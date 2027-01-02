@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { GraphEdge } from "@legion/contracts";
+import { asTheWholeReadNames } from "./page-links";
 import {
   type AccessLogLine,
   expectedFirstPage,
@@ -321,6 +322,26 @@ describe("the reading of GET /api/v1/references' answer", () => {
     expect(() => parseReferencesAnswer({ ...ANSWER, edges: [{ kind: "mentions" }] })).toThrow();
     expect(parseReferencesAnswer({ ...ANSWER, edges: null })).toEqual([]);
   });
+});
+
+test("a page's links take the names of the whole read, and a page that holds one of those names already is refused", () => {
+  const [shape] = SHAPE_EDGES as [GraphEdge, ...GraphEdge[]];
+  const link = (kind: string, source: GraphEdge["node"]["kind"]): GraphEdge => ({
+    ...shape,
+    kind,
+    node: { ...shape.node, kind: source },
+  });
+  expect(
+    asTheWholeReadNames([
+      link("needs", "issue"),
+      link("needs", "component"),
+      link("part_of", "artifact"),
+      link("replies_to", "comment"),
+    ]).map(({ kind }) => kind)
+  ).toEqual(["blocked_by", "depends_on", "attached_to", "replies_to"]);
+  expect(() => asTheWholeReadNames([link("mentions", "issue"), link("blocked_by", "issue")])).toThrow(
+    "blocked_by"
+  );
 });
 
 describe("the reading's timing verdict", () => {

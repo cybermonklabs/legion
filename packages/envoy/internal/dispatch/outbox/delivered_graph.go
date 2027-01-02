@@ -72,7 +72,7 @@ type resolvedRole struct {
 // receipts states it first: a session that answers its pending or failed attempt states the
 // delivery under its comment.answered (api's queueAnsweredDelivery) in the transaction that
 // appends the attempt's receipt, and an older build's relay can append a second receipt of an
-// attempt, so a receipt whose delivery the store already states (graphReads.stated), or that an
+// attempt, so a receipt whose delivery the store already states (statedMentionDeliveries), or that an
 // earlier receipt of the batch stated, states nothing again. The comment's own event
 // cannot record it. Its batch reads the attempt as it stands then, and nothing holds the comment back
 // for a mention of a session it sends no copy to, so that batch commonly runs before the send is
@@ -99,7 +99,7 @@ type resolvedRole struct {
 // the store orders those claims by that time (graphstore's claimArms). A record is written once
 // its owner's sends are answered, and owners publish independently, so the order records land in
 // is neither the order of their events nor the order their resolutions were made in.
-func deliveredGraph(events []*batchEvent, reads *graphReads, at time.Time) graphWrite {
+func deliveredGraph(events []*batchEvent, statedReceipts map[int64]struct{}, at time.Time) graphWrite {
 	roles := map[string]resolvedRole{}
 	var roleOrder []string
 	sessions := map[string]int64{}
@@ -152,7 +152,8 @@ func deliveredGraph(events []*batchEvent, reads *graphReads, at time.Time) graph
 		}
 		if reached, sent := mentionReached(event.event); sent {
 			recordSession(reached.session, cause)
-			if _, again := stated[reached]; !again && !reads.statesDeliveryOf(cause) {
+			_, held := statedReceipts[cause]
+			if _, again := stated[reached]; !again && !held {
 				stated[reached] = struct{}{}
 				write.tuples = append(write.tuples,
 					deliveredTo(graphstore.KindComment, reached.comment, graphstore.KindSession, reached.session, at, cause))
@@ -198,7 +199,7 @@ func deliveredGraph(events []*batchEvent, reads *graphReads, at time.Time) graph
 		}
 		held[claim.holder] = struct{}{}
 		write.claims = append(write.claims,
-			partOf(graphstore.KindSession, claim.holder, graphstore.KindRole, role, claim.resolvedAt, claim.event))
+			partOf(claim.holder, role, claim.resolvedAt, claim.event))
 	}
 	for _, session := range sessionOrder {
 		cause := sessions[session]
@@ -289,10 +290,10 @@ func deliveredTo(fromKind, fromID, toKind, toID string, at time.Time, event int6
 
 // partOf hangs a session under the role it claimed, as the claim it is, which ends when the store is
 // told a different one.
-func partOf(fromKind, fromID, toKind, toID string, at time.Time, event int64) graphstore.Claim {
+func partOf(session, role string, at time.Time, event int64) graphstore.Claim {
 	return graphstore.Claim{
-		FromKind: fromKind, FromID: fromID, Kind: graphstore.LinkPartOf,
-		ToKind: toKind, ToID: toID,
+		FromKind: graphstore.KindSession, FromID: session, Kind: graphstore.LinkPartOf,
+		ToKind: graphstore.KindRole, ToID: role,
 		At: at, Who: graphWriter, SourceEvent: event,
 	}
 }
@@ -345,23 +346,6 @@ func mentionReached(event model.Event) (deliveredMention, bool) {
 type deliveredMention struct {
 	comment, target, session string
 	attempt                  int
-}
-
-type graphReads struct {
-	stated map[int64]struct{}
-}
-
-func (r *graphReads) statesDeliveryOf(receipt int64) bool {
-	_, held := r.stated[receipt]
-	return held
-}
-
-func readGraphFacts(ctx context.Context, deps Deps, events []*batchEvent) (*graphReads, error) {
-	stated, err := statedMentionDeliveries(ctx, deps, events)
-	if err != nil {
-		return nil, err
-	}
-	return &graphReads{stated: stated}, nil
 }
 
 const statedMentionDeliverySQL = `

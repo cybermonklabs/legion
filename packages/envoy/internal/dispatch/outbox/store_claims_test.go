@@ -39,7 +39,7 @@ func TestAClaimStatedAgainUnderItsEventLeavesTheRoleHeld(t *testing.T) {
 				FromKind: graphstore.KindRole, FromID: role, Kind: graphstore.LinkHeldBy,
 				ToKind: graphstore.KindSession, ToID: holder, At: at, Who: graphWriter, SourceEvent: event,
 			},
-			partOf(graphstore.KindSession, first, graphstore.KindRole, parent, at, event),
+			partOf(first, parent, at, event),
 		}}
 		if _, _, err := recordBatch(ctx, deps, []outcome{{id: event, state: released}}, uuid.New(), claims); err != nil {
 			t.Fatalf("record event %d: %v", event, err)
@@ -203,11 +203,11 @@ func resolvedRoleWrite(t *testing.T, deps Deps, role string, event int64, holder
 			forward: forwardOf("", role, contracts.Envelope{}, resolution, nil, resolvedAt),
 		}},
 	}
-	reads, err := readGraphFacts(context.Background(), deps, []*batchEvent{routed})
+	stated, err := statedMentionDeliveries(context.Background(), deps, []*batchEvent{routed})
 	if err != nil {
 		t.Fatalf("read the graph facts of event %d: %v", event, err)
 	}
-	return deliveredGraph([]*batchEvent{routed}, reads, fixtureTime)
+	return deliveredGraph([]*batchEvent{routed}, stated, fixtureTime)
 }
 
 func tuplesUnder(t *testing.T, database *store.Store, event int64) int {

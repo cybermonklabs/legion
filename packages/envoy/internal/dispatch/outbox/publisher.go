@@ -628,11 +628,11 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 					}
 				}
 			}
-			reads, err := readGraphFacts(record, deps, due)
+			stated, err := statedMentionDeliveries(record, deps, due)
 			if err != nil {
 				return fmt.Errorf("record the batch's outcome: %w", err)
 			}
-			holds, recorded, err := recordBatch(record, deps, outcomes, holder, deliveredGraph(due, reads, time.Now()))
+			holds, recorded, err := recordBatch(record, deps, outcomes, holder, deliveredGraph(due, stated, time.Now()))
 			if err != nil {
 				return err
 			}

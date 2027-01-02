@@ -168,7 +168,7 @@ func TestDeliveryStateFailedSettlementRollsBackGraphAndQueue(t *testing.T) {
 		owedKnown: true, owed: []string{}, owedSeq: 1,
 		recipients: []eventRecipient{{Kind: model.RecipientKindSession, Addressee: "atomic", Reason: model.RecipientReasonPublished}},
 	}
-	graph := deliveredGraph([]*batchEvent{{pendingEvent: pendingEvent{event: event}, outcome: result}}, &graphReads{}, time.Now())
+	graph := deliveredGraph([]*batchEvent{{pendingEvent: pendingEvent{event: event}, outcome: result}}, nil, time.Now())
 	if _, err := database.Pool.Exec(t.Context(), `
 		create function refuse_state_settlement() returns trigger language plpgsql as $$
 		begin raise exception 'state settlement refused'; end $$;
