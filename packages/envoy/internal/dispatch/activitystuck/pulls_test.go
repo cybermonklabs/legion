@@ -366,6 +366,7 @@ func TestAMergedOrClosedPullRequestIsNoLineAndStillMovesItsIssue(t *testing.T) {
 	key := seed.scope("PUL-3")
 	seed.pull(pullSeed{Number: 20, Issue: key, State: "merged"})
 	seed.pull(pullSeed{Number: 21, Issue: key, State: "closed"})
+	seed.exec("date the merge", `update pull_request_heads set merged_at = $1 where number = 20`, before(10))
 	seed.review(pullRepo, 20, "sample-reviewer", "APPROVED", headOne, before(4), 20)
 	seed.review(pullRepo, 21, "sample-reviewer", "APPROVED", headOne, before(5), 21)
 
@@ -450,21 +451,25 @@ func TestAFailingCheckOnTheCurrentHeadHoldsThePullRequest(t *testing.T) {
 }
 
 // TestALaterAttemptOfARunHidesTheFailureOfAnEarlierOne is the prototype's supersession rule: a
-// failure placed in an attempt that a later attempt of its workflow run replaced does not hold
-// the pull request. The control is the same failure while its attempt is the newest.
+// failure placed in an attempt of a workflow run stops counting once a later attempt of that run
+// has started, before any job of the later attempt is recorded. The control is the same failure
+// while its attempt is the newest.
 func TestALaterAttemptOfARunHidesTheFailureOfAnEarlierOne(t *testing.T) {
 	seed := openSeeded(t)
 	key := seed.scope("PUL-7")
 	seed.pull(pullSeed{Number: 50, Issue: key})
-	failed, passed := before(6), before(5)
+	failed := before(6)
 	seed.check(checkSeed{ID: 5001, Name: "flaky", Conclusion: "failure", StartedAt: &failed, CompletedAt: &failed,
 		SuiteID: 7002, RunID: 8002, Attempt: 1})
 
 	first, _ := seed.stuck(key)
 	requireWait(t, seed.one(first, key).Line.WaitsOn, activity.WaitCheck, "flaky")
 
-	seed.check(checkSeed{ID: 5002, Name: "flaky", Conclusion: "success", StartedAt: &passed, CompletedAt: &passed,
-		SuiteID: 7002, RunID: 8002, Attempt: 2})
+	seed.exec("start a second attempt of the workflow run", `
+		insert into ci_workflow_runs (run_id, run_attempt, check_suite_id, repo, head_sha, status, conclusion,
+			path, event, updated_at, run_started_at, first_stored_at, last_message_at, stream_seq, stream_epoch, delivery)
+		values (8002, 2, 7002, $1, $2, 'in_progress', '', '.github/workflows/ci.yaml', 'pull_request', $3, $3, $3, $3,
+			8003, 1, 'seed')`, pullRepo, headOne, before(5))
 	again, _ := seed.stuck(key)
 	if held := seed.one(again, key).Line.WaitsOn; held.Kind != activity.WaitReview {
 		t.Fatalf("the superseded failure still holds: %s %q", held.Kind, held.Label)
