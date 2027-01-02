@@ -12,6 +12,9 @@ type composedOutsideSlot struct {
 	ReadinessRevision int64  `json:"readiness_revision"`
 	Attempt           string `json:"attempt"`
 	Ready             bool   `json:"ready"`
+	Child             *struct {
+		Issue string `json:"issue"`
+	} `json:"child"`
 }
 
 func (seen composedOutsideSlot) movedSince(now composedOutsideSlot) string {

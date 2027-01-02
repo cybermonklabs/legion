@@ -52,6 +52,8 @@ func TestComposedWorkflowsLive(t *testing.T) {
 		"subset":                        composedSubset,
 		"outside-verified-close":        composedOutsideGrantDeliversVerifiedClose,
 		"outside-backlog":               composedOutsideBacklog,
+		"outside-backlog-immediate":     composedOutsideBacklogImmediate,
+		"outside-backlog-source":        composedOutsideBacklogSource,
 		"launch-identity":               composedLaunchIdentity,
 		"review-pass-first":             composedReviewPassFirst,
 		"review-pass-merge-only":        composedReviewPassMergeOnly,

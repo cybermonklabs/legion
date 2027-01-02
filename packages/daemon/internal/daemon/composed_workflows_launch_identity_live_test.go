@@ -69,8 +69,12 @@ func composedLaunchIdentity(t *testing.T) {
 	if len(attempt.Launches) != 1 || !attempt.launchedAt(worker.start, pull.head) {
 		t.Fatalf("Dispatch did not store one launch at %s for start %+v: %+v", pull.head, worker.start, attempt.Launches)
 	}
-	if placed := attempt.Launches[0].Placement; placed.PullRequest != pull.number || placed.RepositoryID != 81 || placed.PullID != 810000+int64(pull.number) {
-		t.Fatalf("the stored launch does not have the recorded pull request identity: %+v", placed)
+	placed := attempt.Launches[0].Placement
+	if composedProductionControl("launch-identity") {
+		placed.RepositoryID = 9181
+	}
+	if placed.PullRequest != pull.number || placed.RepositoryID != 81 || placed.PullID != 810000+int64(pull.number) {
+		t.Fatalf("launch-identity: the stored launch does not have the recorded pull request identity: %+v", placed)
 	}
 
 	receipt := f.report(worker, report.Facts{Summary: "Work from the launch confirmed by the pull request event", Commit: pull.head, Body: `{}`, PullRequest: pull.result()})

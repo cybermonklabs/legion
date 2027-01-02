@@ -40,6 +40,9 @@ func composedOutsideGrantDeliversVerifiedClose(t *testing.T) {
 	source := composedOutsideRaceSource(t, f, incoming, contender)
 	parent := f.issue(f.home, "Parent waiting for the original issue", "backlog", "")
 	parentTeam := composedTeam{rig: f.home, issue: parent.Key}
+	const enclosingCheck = "enclosing-workflow"
+	enclosingVerification := ":::check{#" + enclosingCheck + " when=\"default_branch\"}\nVerify the enclosing workflow on the delivered default-branch revision.\n:::\n"
+	f.home.approve(f.home.uploadDocument(parent.Key, "verification.md", enclosingVerification))
 	hasOpenChild := func(blocker composedCloseBlocker) bool { return blocker.Rule == "CLOSE_CHILD_OPEN" }
 	if before := f.readClose("parent-before-binding", parent.Key); before.State != "open" || slices.ContainsFunc(before.Blockers, hasOpenChild) {
 		t.Fatalf("the unbound parent already has an open child: %+v", before)
@@ -125,18 +128,18 @@ func composedOutsideGrantDeliversVerifiedClose(t *testing.T) {
 	if err := json.Unmarshal(refused, &refusal); err != nil || refusal.Code != "CLOSE_CALLER_FORBIDDEN" {
 		t.Fatalf("the executing daemon's source close was refused for the wrong reason: %s (%v)", refused, err)
 	}
-	recordCheck := func(label, commit, observed string) {
+	recordCheck := func(label, issue, checkID, commit, observed string) {
 		t.Helper()
-		status, answer := dispatchAnswerAs(t, f.board.base, http.MethodPost, "/api/v1/issues/"+source.Key+"/results", map[string]any{
-			"check": check, "verdict": "pass", "commit": commit, "observed": observed,
+		status, answer := dispatchAnswerAs(t, f.board.base, http.MethodPost, "/api/v1/issues/"+issue+"/results", map[string]any{
+			"check": checkID, "verdict": "pass", "commit": commit, "observed": observed,
 			"negative_control": "Record the pass on the pull head instead of the protected merge. The issue must stay open.",
 		}, asPerson)
 		if status != http.StatusCreated || !json.Valid(answer) {
-			t.Fatalf("record the source check on %s: HTTP %d %s", commit, status, answer)
+			t.Fatalf("record %s's check on %s: HTTP %d %s", issue, commit, status, answer)
 		}
 		composedCapture(t, f.name+"-"+label+".json", json.RawMessage(answer))
 	}
-	recordCheck("pull-head-check-result", pull.head, "The check passes on the pull head before it joins main.")
+	recordCheck("pull-head-check-result", source.Key, check, pull.head, "The check passes on the pull head before it joins main.")
 	wrongHead := f.readClose("wrong-head-check-still-pending", source.Key)
 	if wrongHead.State != "open" || wrongHead.Disposition != nil || len(wrongHead.Blockers) != 1 ||
 		wrongHead.Blockers[0].Rule != "CLOSE_CHECK_PENDING" || !slices.Equal(wrongHead.Blockers[0].Keys, []string{check}) {
@@ -156,7 +159,7 @@ func composedOutsideGrantDeliversVerifiedClose(t *testing.T) {
 	}
 	retro := snapshot.Tasks[retroIndex]
 	closeMark := f.proxy.count()
-	recordCheck("source-check-result", landed.Merge, "The recorded main merge has the exact reported change as its second parent.")
+	recordCheck("source-check-result", source.Key, check, landed.Merge, "The recorded main merge has the exact reported change as its second parent.")
 	var closed composedCloseState
 	testwait.WithinPolling(t, 30*time.Second, testwait.Poll, "the running owner daemon to close the original issue after its required check", func() bool {
 		closed = f.readClose("required-check-passed", source.Key)
@@ -200,8 +203,28 @@ func composedOutsideGrantDeliversVerifiedClose(t *testing.T) {
 	if closed := f.home.issue(source.Key); closed.Status != "done" || !sameComposedParent(closed.Parent, source.Parent) {
 		t.Fatalf("verified close changed the wrong issue or reparented it: %+v", closed)
 	}
-	if after := f.readClose("parent-after-verified-child-close", parent.Key); slices.ContainsFunc(after.Blockers, hasOpenChild) {
-		t.Fatalf("the verified original child still blocks the parent's close: %+v", after)
+	unrelated := f.issue(f.home, "Unrelated issue with the enclosing check's name", "backlog", "")
+	f.home.approve(f.home.uploadDocument(unrelated.Key, "verification.md", enclosingVerification))
+	recordCheck("unrelated-check-result", unrelated.Key, enclosingCheck, landed.Merge, "The check passed on a different issue at the delivered revision.")
+	outerPending := f.readClose("enclosing-check-still-pending", parent.Key)
+	if outerPending.State != "open" || outerPending.Disposition != nil || len(outerPending.Blockers) != 1 ||
+		outerPending.Blockers[0].Rule != "CLOSE_CHECK_PENDING" || !slices.Equal(outerPending.Blockers[0].Keys, []string{enclosingCheck}) {
+		t.Fatalf("the enclosing issue did not remain open with exactly its own check pending: %+v", outerPending)
+	}
+	if composedProductionControl("unrelated-check-pass") {
+		result := f.closeRequest("wrong-issue-close", parentTeam, outerPending, uuid.NewString(), http.StatusConflict)
+		if result.Code != nil && *result.Code == "CLOSE_CHECK_PENDING" {
+			t.Fatal("unrelated-check-pass: the enclosing issue has no verified close at the delivered revision")
+		}
+		t.Fatalf("the wrong-issue check control failed at a different close gate: %+v", result)
+	}
+	if f.gitHome.Head(t, "main") != landed.Merge {
+		t.Fatal("the enclosing check did not use the actual delivered default-branch revision")
+	}
+	recordCheck("enclosing-check-result", parent.Key, enclosingCheck, landed.Merge, "The original work and its verified close are observable through the parent on this delivery.")
+	enclosingClose := f.verifyClose(parentTeam)
+	if visible := f.readSubsetChild("enclosing-verified-close", parent.Key, source.Key, parentPlan); visible.Plan == nil || visible.Plan.ID != planID {
+		t.Fatal("closing the enclosing issue changed the visible original child plan")
 	}
 	for _, team := range []composedTeam{incoming, contender} {
 		if current := f.readClose("team-remains-open-"+team.issue, team.issue); current.State != "open" || current.Disposition != nil {
@@ -212,6 +235,7 @@ func composedOutsideGrantDeliversVerifiedClose(t *testing.T) {
 		"parent": parent.Key, "source": source.Key, "worker_team": incoming.issue, "plan": planID, "attempt": grant.Attempt,
 		"receipt": receipt.ID, "repository": composedSourceRepo, "pull_request": pull.number, "head": pull.head,
 		"merge": landed.Merge, "finalization_event": landed.Evidence, "verified_close_event": evidence,
+		"enclosing_close_event": enclosingClose,
 	})
 	f.finish([]composedWorkerStart{worker.start}, []report.Receipt{receipt})
 }

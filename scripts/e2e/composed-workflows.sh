@@ -18,6 +18,7 @@ readers_case=
 writer=
 forms=
 control=
+production_control=
 control_case=
 history_input=
 archives=${LEGION_E2E_COMPOSED_ARCHIVES:-}
@@ -52,6 +53,11 @@ case "$control" in
   live-manager) control_case=unplanned-takeover ;;
   management-fence) control_case=handover ;;
   omit-shutdown|accept-late-report) control_case=outside-backlog ;;
+  launch-identity) control_case=launch-identity; production_control=$control ;;
+  omit-current-take|ignore-cross-project-wait) control_case=subset; production_control=$control ;;
+  replace-retained-attempt) control_case=handover; production_control=$control ;;
+  unrelated-check-pass) control_case=outside-verified-close; production_control=$control ;;
+  stop-source-only) control_case=outside-backlog-source; production_control=$control ;;
 esac
 if [[ -n "$control_case" ]]; then
   [[ -z "$cases_given" || "$cases" == "$control_case" ]] ||
@@ -79,7 +85,7 @@ else
   for item in "${selected_cases[@]}"; do
     case "$item" in
       readers) readers_case=1 ;;
-      child-wait-defaults|needs|unplanned-takeover|handover|subset|outside-verified-close|outside-backlog|launch-identity|review-pass-first|review-pass-merge-only|review-pass-ci-ok|review-pass-ci-ok-after-merge|nested-join|pod-plan-to-close|cancel-last-task) ;;
+      child-wait-defaults|needs|unplanned-takeover|handover|subset|outside-verified-close|outside-backlog|outside-backlog-immediate|outside-backlog-source|launch-identity|review-pass-first|review-pass-merge-only|review-pass-ci-ok|review-pass-ci-ok-after-merge|nested-join|pod-plan-to-close|cancel-last-task) ;;
       upgrade) upgrade_case=1 ;;
       index|identity|views|disposition)
         refuse_input "case $item is not available in this driver" ;;
@@ -465,24 +471,40 @@ if [[ -n "$control" ]]; then
     management-fence) assertion='management-fence'; operation=management-management-fence ;;
     omit-shutdown) assertion='omit-shutdown: the original process stayed alive without a recorded execution end' ;;
     accept-late-report) assertion='accept-late-report: the late report changed the current result' ;;
+    launch-identity) assertion='launch-identity: the stored launch does not have the recorded pull request identity'; mutation_file=composed_workflows_launch_identity_live_test.go ;;
+    omit-current-take) assertion='omit-current-take: subset-grant has no observation of a committed Take'; mutation_file=composed_workflows_scope_live_test.go ;;
+    replace-retained-attempt) assertion='replace-retained-attempt: handover changed the original attempt'; mutation_file=composed_workflows_take_live_test.go ;;
+    unrelated-check-pass) assertion='unrelated-check-pass: the enclosing issue has no verified close at the delivered revision'; mutation_file=composed_workflows_outside_close_live_test.go ;;
+    stop-source-only) assertion='stop-source-only: the original outside launch cannot submit its fresh current report'; mutation_file=composed_workflows_backlog_live_test.go ;;
+    ignore-cross-project-wait) assertion='ignore-cross-project-wait: the consumer started before the original result'; mutation_file=composed_workflows_take_live_test.go ;;
     *) refuse_input "unknown control $control" ;;
   esac
-  mkdir "$scratch/control"
-  git -C "$root" archive HEAD | tar -x -C "$scratch/control"
-  if [[ -n "$control_case" ]]; then
-    git -C "$root" diff --binary HEAD -- | git -C "$scratch/control" apply --allow-empty
+  control_root=$root
+  if [[ -z "$production_control" ]]; then
+    control_root=$scratch/control
+    mkdir "$control_root"
+    git -C "$root" archive HEAD | tar -x -C "$control_root"
+    if [[ -n "$control_case" ]]; then
+      git -C "$root" diff --binary HEAD -- | git -C "$control_root" apply --allow-empty
+    fi
+    (cd "$control_root" && bun install --frozen-lockfile) >"$evidence/control-bun-install.log" 2>&1 ||
+      refuse_input "bun install in the control's copy failed; see $evidence/control-bun-install.log"
+    patch="$root/scripts/e2e/controls/composed-workflows/$control.patch"
+    cp "$patch" "$evidence/control.patch"
+    git -C "$control_root" apply "$patch"
   fi
-  (cd "$scratch/control" && bun install --frozen-lockfile) >"$evidence/control-bun-install.log" 2>&1 ||
-    refuse_input "bun install in the control's copy failed; see $evidence/control-bun-install.log"
-  patch="$root/scripts/e2e/controls/composed-workflows/$control.patch"
-  cp "$patch" "$evidence/control.patch"
-  git -C "$scratch/control" apply "$patch"
   export LEGION_E2E_COMPOSED_HARNESS_REVISION
   LEGION_E2E_COMPOSED_HARNESS_REVISION=$(git -C "$root" rev-parse HEAD)
   status=0
-  env -u LEGION_E2E_PREBUILT_ENVOY -u LEGION_E2E_DRIVER -u LEGION_E2E_CHECKOUT_ROOT \
-    bash "$scratch/control/scripts/e2e/composed-workflows.sh" \
-    --cases "$cases" --evidence-dir "$evidence/run" >"$evidence/control.log" 2>&1 || status=$?
+  if [[ -n "$production_control" ]]; then
+    LEGION_E2E_COMPOSED_PRODUCTION_CONTROL="$production_control" \
+      bash "$control_root/scripts/e2e/composed-workflows.sh" \
+      --cases "$cases" --evidence-dir "$evidence/run" >"$evidence/control.log" 2>&1 || status=$?
+  else
+    env -u LEGION_E2E_PREBUILT_ENVOY -u LEGION_E2E_DRIVER -u LEGION_E2E_CHECKOUT_ROOT \
+      bash "$control_root/scripts/e2e/composed-workflows.sh" \
+      --cases "$cases" --evidence-dir "$evidence/run" >"$evidence/control.log" 2>&1 || status=$?
+  fi
   [[ "$status" -ne 0 ]] || refuse_input "control $control passed; its behavioral assertion did not fail"
   awk -v expected="$assertion" 'index($0, expected) { found=1 } END { exit !found }' "$evidence/control.log" ||
     refuse_input "control failed before its required behavioral assertion; see $evidence/control.log"
@@ -494,14 +516,18 @@ if [[ -n "$control" ]]; then
         refuse_input "control $control did not make the guarded operation succeed"
     fi
   fi
-  sha256sum "$patch" >"$evidence/control-source.sha256"
-  if [[ -n "$control_case" ]]; then
-    mutated=$(git -C "$scratch/control" apply --numstat "$patch" | cut -f3)
-    sha256sum "$scratch/control/$mutated" >>"$evidence/control-source.sha256"
-  elif [[ "$control" == remove-issue ]]; then
-    sha256sum "$scratch/control/packages/envoy/internal/dispatch/pmdoc/schema/blocks.json" >>"$evidence/control-source.sha256"
+  if [[ -n "$production_control" ]]; then
+    sha256sum "$root/packages/daemon/internal/daemon/$mutation_file" >"$evidence/control-source.sha256"
   else
-    sha256sum "$scratch/control/packages/daemon/internal/dispatch/client.go" >>"$evidence/control-source.sha256"
+    sha256sum "$patch" >"$evidence/control-source.sha256"
+    if [[ -n "$control_case" ]]; then
+      mutated=$(git -C "$control_root" apply --numstat "$patch" | cut -f3)
+      sha256sum "$control_root/$mutated" >>"$evidence/control-source.sha256"
+    elif [[ "$control" == remove-issue ]]; then
+      sha256sum "$control_root/packages/envoy/internal/dispatch/pmdoc/schema/blocks.json" >>"$evidence/control-source.sha256"
+    else
+      sha256sum "$control_root/packages/daemon/internal/dispatch/client.go" >>"$evidence/control-source.sha256"
+    fi
   fi
   jq -n --arg control "$control" --arg assertion "$assertion" --argjson status "$status" \
     '{control:$control, assertion:$assertion, failing_status:$status, complete:true}' >"$evidence/control.json"
@@ -588,7 +614,7 @@ else
     jq -e --arg item "$item" '.case == $item and .complete == true' "$evidence/$item-complete.json" >/dev/null ||
       fail "incomplete case $item"
     case "$item" in
-      child-wait-defaults|needs|unplanned-takeover|handover|subset|outside-verified-close|outside-backlog|launch-identity|review-pass-first|review-pass-merge-only|review-pass-ci-ok|review-pass-ci-ok-after-merge|nested-join|pod-plan-to-close|cancel-last-task)
+      child-wait-defaults|needs|unplanned-takeover|handover|subset|outside-verified-close|outside-backlog|outside-backlog-immediate|outside-backlog-source|launch-identity|review-pass-first|review-pass-merge-only|review-pass-ci-ok|review-pass-ci-ok-after-merge|nested-join|pod-plan-to-close|cancel-last-task)
         jq -e '. as $case |
           ($case.starts | length > 0) and ($case.reports | length > 0) and
           all($case.reports[]; . as $report |

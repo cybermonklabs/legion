@@ -143,6 +143,12 @@ func (f *composedOutside) requestDaemonTake(label string, team composedTeam, iss
 func (f *composedOutside) requireDaemonTaskTake(label string, team composedTeam, issue string, task composedOutsideSlot) api.TaskTakeResponse {
 	f.t.Helper()
 	status, body, sent := f.requestDaemonTake(label, team, issue, task)
+	if composedProductionControl("omit-current-take") && label == "subset-grant" {
+		sent = nil
+	}
+	if status == http.StatusOK && len(sent) == 0 {
+		f.t.Fatalf("omit-current-take: %s has no observation of a committed Take", label)
+	}
 	if status != http.StatusOK || len(sent) != 1 || sent[0].Status != http.StatusOK {
 		f.t.Fatalf("%s: daemon answered HTTP %d %s, with upstream takes %+v", label, status, body, sent)
 	}

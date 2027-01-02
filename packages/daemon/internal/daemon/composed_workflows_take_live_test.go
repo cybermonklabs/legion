@@ -636,8 +636,15 @@ func composedHandoverRow(t *testing.T, row string, separate bool) ([]composedWor
 	}
 	after := f.workflow("after-custody-change", source.Key)
 	if after.Plan == nil || after.Plan.ID != before.Plan.ID || after.Plan.Version != before.Plan.Version ||
-		after.slot(t, "working").Attempt != worker.start.Attempt || after.PlanTask == nil || after.PlanTask.Attempt != grant.Attempt {
-		t.Fatal("handover changed the selected plan, running attempt or new holder")
+		after.PlanTask == nil || after.PlanTask.Attempt != grant.Attempt {
+		t.Fatal("handover changed the selected plan or new holder")
+	}
+	retained := after.slot(t, "working").Attempt
+	if composedProductionControl("replace-retained-attempt") {
+		retained = uuid.NewString()
+	}
+	if retained != before.slot(t, "working").Attempt || retained != worker.start.Attempt {
+		t.Fatal("replace-retained-attempt: handover changed the original attempt")
 	}
 	if !separate && !slices.ContainsFunc(after.Attempts, func(raw json.RawMessage) bool {
 		var attempt dispatch.WorkflowAttempt
@@ -731,7 +738,7 @@ func composedSubset(t *testing.T) {
 	app := f.sourceApp()
 	f.home.boot()
 	f.other.boot()
-	incoming := f.team(f.other, "Authorized contributor and unrelated consumer")
+	incoming := f.team(f.other, "Authorized outside contributor")
 	parent := f.other.issue(incoming.issue)
 	f.holdSpecIn(f.other, parent)
 	pending := f.issue(f.home, "Child whose changed scope still needs approval", "backlog", incoming.issue)
@@ -744,21 +751,19 @@ func composedSubset(t *testing.T) {
 	}
 	f.noWorker(f.other, pending.Key, "subset launched before original source approval")
 	f.sourceUnchanged(pending)
-	source := f.issue(f.home, "Original backlog source with work left open", "backlog", "")
+	sourceParent := f.issue(f.home, "Parent of the original source", "backlog", "")
+	source := f.issue(f.home, "Original backlog source with work left open", "backlog", sourceParent.Key)
+	parentPlan := f.bindSubsetChild(sourceParent, source)
 	f.holdSpec(source)
-	artifact := f.document(source.Key, "contribution", "remaining", "missing-tool")
-	missingModel := composedOutsideTask("missing-tool")
-	missingModel["model"] = "unavailable-composed-model"
-	planID := f.ownerPlan("source-plan", source.Key, artifact, 1, composedOutsideTask("contribution"),
-		composedOutsideTask("remaining", "contribution"), missingModel)
-	view := f.workflow("source-approval-pending", source.Key)
-	task := view.slot(t, "contribution")
+	artifact, planID := f.selectSubsetPlan(source, "", true)
+	view := f.readSubsetChild("source-approval-pending", sourceParent.Key, source.Key, parentPlan)
+	task := view.slot(t, composedSubsetTask)
 	f.takeFor("source-approval", incoming, source.Key, task.Key, composedSourceRepo, "implementer", task.ReadinessRevision, http.StatusConflict)
 	f.noWorker(f.other, source.Key, "subset launched before original source approval")
 	f.home.approve(source.PrimaryArtifactID)
-	task = f.workflow("approved-source", source.Key).slot(t, "contribution")
-	f.takeFor("access-bypass", incoming, source.Key, task.Key, "example-org/contributor", "implementer", task.ReadinessRevision, http.StatusForbidden)
-	if got := f.workflow("denied-access", source.Key).slot(t, "contribution"); got.Attempt != "" {
+	task = f.workflow("approved-source", source.Key).slot(t, composedSubsetTask)
+	f.requireSubsetRepositoryRefusal(source.Key, task, incoming)
+	if got := f.workflow("denied-access", source.Key).slot(t, composedSubsetTask); got.Attempt != "" {
 		t.Fatal("access-bypass: a caller without source repository access took work")
 	}
 	f.requireRuntimeTakeRefusal("missing-runtime-model", incoming, source.Key, f.workflow("source-tools", source.Key).slot(t, "missing-tool"),
@@ -782,7 +787,8 @@ func composedSubset(t *testing.T) {
 	}
 	f.noWorker(f.other, source.Key, "the daemon started work without the required role or App")
 	app.repositoryStatus.Store(0)
-	oldPlanner := f.workflow("consumer-default-plan", incoming.issue).slot(t, "planner")
+	consumer := f.team(f.other, "Unrelated issue consuming the original result")
+	oldPlanner := f.workflow("consumer-default-plan", consumer.issue).slot(t, "planner")
 	if oldPlanner.Attempt == "" {
 		t.Fatal("the default planner has no attempt before the plan replacement")
 	}
@@ -791,36 +797,39 @@ func composedSubset(t *testing.T) {
 	launchStore := built.store
 	built.mu.Unlock()
 	oldLaunch := testwait.Until(t, "the old default planner's exact launch before replacement", func() (store.SavedTaskLaunch, bool) {
-		launch, found, err := launchStore.LatestTaskLaunch(t.Context(), incoming.issue, oldPlanner.Key, oldPlanner.Attempt)
+		launch, found, err := launchStore.LatestTaskLaunch(t.Context(), consumer.issue, oldPlanner.Key, oldPlanner.Attempt)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return launch, found && launch.ProcessGeneration != 0 && launch.ProcessLocator != nil && launch.EndedAt == nil
 	})
+	need := " needs=" + fmt.Sprintf("%q", composedOutsideRef(source.Key, composedSubsetTask))
+	if composedProductionControl("ignore-cross-project-wait") {
+		need = ""
+	}
 	consumerMarkdown := ":::plan_task{#independent role=\"tester\" merges=\"false\"}\nCheck independently.\n:::\n\n" +
-		fmt.Sprintf(":::plan_task{#dependent role=\"joiner\" merges=\"false\" needs=%q}\nContinue after the original result.\n:::\n\n", composedOutsideRef(source.Key, "contribution")) +
-		composedCheckMarkdown(incoming.issue, "dependent-check", "dependent")
-	consumerDoc := f.publishPlan("consumer-published", incoming, incoming.issue, consumerMarkdown)
-	f.requireDaemonPlanSelection("consumer-selected", incoming, incoming.issue, consumerDoc)
-	independent := f.worker(f.other, incoming.issue, claim.RoleTester)
-	beforeResult := f.workflow("consumer-before-result", incoming.issue)
-	f.assertStart(independent, incoming.issue, beforeResult.slot(t, "independent"))
+		":::plan_task{#dependent role=\"joiner\" merges=\"false\"" + need + "}\nContinue after the original result.\n:::\n\n" +
+		composedCheckMarkdown(consumer.issue, "dependent-check", "dependent")
+	consumerDoc := f.publishPlan("consumer-published", consumer, consumer.issue, consumerMarkdown)
+	f.requireDaemonPlanSelection("consumer-selected", consumer, consumer.issue, consumerDoc)
+	independent := f.worker(f.other, consumer.issue, claim.RoleTester)
+	beforeResult := f.workflow("consumer-before-result", consumer.issue)
+	f.assertStart(independent, consumer.issue, beforeResult.slot(t, "independent"))
 	ended, err := launchStore.ReadTaskLaunch(t.Context(), oldLaunch.TaskLaunch, oldLaunch.TeamRun)
 	if err != nil || ended.EndedAt == nil || ended.BindingID != oldLaunch.BindingID ||
 		ended.ProcessLocator == nil || ended.ProcessLocator.Incarnation != oldLaunch.ProcessLocator.Incarnation ||
 		ended.ProcessGeneration != oldLaunch.ProcessGeneration {
 		t.Fatalf("the independent tester received work before the exact old planner launch ended: %+v (%v)", ended, err)
 	}
+	if composedProductionControl("ignore-cross-project-wait") {
+		early := f.workerFor(f.other, consumer.issue, claim.RoleImplementer, "dependent")
+		beforeResult = f.workflow("consumer-started-without-need", consumer.issue)
+		f.assertStart(early, consumer.issue, beforeResult.slot(t, "dependent"))
+	}
 	if waiting := beforeResult.slot(t, "dependent"); waiting.Ready || waiting.Attempt != "" {
-		t.Fatal("subset consumer started before the original result")
+		t.Fatal("ignore-cross-project-wait: the consumer started before the original result")
 	}
-	taken := f.requireDaemonTaskTake("subset-grant", incoming, source.Key, task)
-	w := f.worker(f.other, source.Key, claim.RoleImplementer)
-	original := f.workflow("original-start", source.Key).slot(t, "contribution")
-	f.assertStart(w, source.Key, original)
-	if original.TeamRun != incoming.run || original.Attempt != taken.Attempt {
-		t.Fatalf("subset launched %+v for take %+v and team %s", original, taken, incoming.run)
-	}
+	_, w := f.startSubset(incoming, source.Key, task)
 	f.selectAs("contributor-plan-write", incoming, source.Key, uuid.NewString(), map[string]any{
 		"source": "owner", "generation": 1, "artifact_id": artifact, "version": 1,
 		"tasks": []map[string]any{composedOutsideTask("contribution")},
@@ -838,9 +847,25 @@ func composedSubset(t *testing.T) {
 	unassigned := f.registerRole(f.other, "composed-unassigned-"+uuid.NewString(), 1)
 	r := f.report(w, report.Facts{Summary: fmt.Sprintf("Contribution to %s", source.Key), Commit: head, Body: `{}`}, unassigned)
 	f.completed("subset-report", source.Key, w, r)
-	dependent := f.worker(f.other, incoming.issue, claim.RoleImplementer)
-	afterResult := f.workflow("consumer-after-result", incoming.issue)
-	f.assertStart(dependent, incoming.issue, afterResult.slot(t, "dependent"))
+	child := f.readSubsetChild("source-reported", sourceParent.Key, source.Key, parentPlan)
+	directChild := f.workflow("source-direct-view", source.Key)
+	if child.Plan == nil || child.Plan.ID != planID || directChild.Plan == nil || directChild.Plan.ID != planID ||
+		child.Plan.Version != directChild.Plan.Version || !slices.Equal(child.Plan.Tasks, directChild.Plan.Tasks) {
+		t.Fatal("parent and child views did not preserve the selected source plan")
+	}
+	if child.slot(t, composedSubsetTask).Attempt != directChild.slot(t, composedSubsetTask).Attempt {
+		t.Fatal("parent and child views showed different attempts")
+	}
+	for _, seen := range []composedOutsideWorkflow{child, directChild} {
+		attempt := composedReviewAttemptAt(t, seen, w.start.Attempt)
+		if attempt.Report == nil || attempt.Report.ID != r.ID || attempt.Report.Commit != head ||
+			!attempt.Report.ForLaunch(source.Key, w.start.Attempt, w.start.Launch, w.start.Session) {
+			t.Fatal("a workflow view changed the original child report or launch")
+		}
+	}
+	dependent := f.worker(f.other, consumer.issue, claim.RoleImplementer)
+	afterResult := f.workflow("consumer-after-result", consumer.issue)
+	f.assertStart(dependent, consumer.issue, afterResult.slot(t, "dependent"))
 	f.assertDependencyInput(afterResult, dependent.start.Attempt, source.Key, w.start.Attempt, composedSourceRepo, head)
 	if afterResult.slot(t, "independent").Attempt != independent.start.Attempt {
 		t.Fatal("the ready foreign result changed the independent attempt")

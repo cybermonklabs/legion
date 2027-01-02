@@ -62,7 +62,19 @@ func (r *composedBacklogRuntime) SuspendIssue(ctx context.Context, issue, _ stri
 }
 
 func composedOutsideBacklog(t *testing.T) {
-	const name, priorTask, task = "outside-backlog", "prior", "work"
+	composedOutsideBacklogRow(t, "outside-backlog", false, true)
+}
+
+func composedOutsideBacklogImmediate(t *testing.T) {
+	composedOutsideBacklogRow(t, "outside-backlog-immediate", false, false)
+}
+
+func composedOutsideBacklogSource(t *testing.T) {
+	composedOutsideBacklogRow(t, "outside-backlog-source", true, false)
+}
+
+func composedOutsideBacklogRow(t *testing.T, name string, sourceOnly, delayed bool) {
+	const priorTask = "prior"
 	ctx := t.Context()
 	f := newComposedOutside(t, name)
 	f.sourceApp(f.home, f.other)
@@ -77,10 +89,13 @@ func composedOutsideBacklog(t *testing.T) {
 	f.other.boot()
 	priorTeam := f.team(f.other, "Outside team that completed the prerequisite")
 	team := f.team(f.other, "Outside team moved to Backlog")
-	source := f.issue(f.home, "Source with an outside grant", "backlog", "")
+	sourceStatus := "backlog"
+	if sourceOnly {
+		sourceStatus = "in_progress"
+	}
+	source := f.issue(f.home, "Source with an outside grant", sourceStatus, "")
 	f.holdSpec(source)
-	f.ownerPlan("source-plan", source.Key, f.document(source.Key, priorTask, task), 1,
-		composedOutsideTask(priorTask), composedOutsideTask(task, priorTask))
+	f.selectSubsetPlan(source, priorTask, false)
 	f.home.approve(source.PrimaryArtifactID)
 
 	priorSlot := f.workflow("before-earlier-take", source.Key).slot(t, priorTask)
@@ -91,13 +106,10 @@ func composedOutsideBacklog(t *testing.T) {
 	standing := f.report(prior, report.Facts{Summary: "Earlier completed work", Commit: priorHead, Body: `{}`})
 	f.completed("earlier-result", source.Key, prior, standing)
 
-	slot := f.workflow("before-outside-take", source.Key).slot(t, task)
-	taken := f.requireDaemonTaskTake("outside-take", team, source.Key, slot)
-	worker := f.worker(f.other, source.Key, claim.RoleImplementer, prior.start.Claim)
-	heldSlot := f.workflow("outside-launch", source.Key).slot(t, task)
-	f.assertStart(worker, source.Key, heldSlot)
-	if heldSlot.TeamRun != team.run || heldSlot.Attempt != taken.Attempt || worker.start.TeamIssue != team.issue || worker.start.Launch != 1 || worker.start.StartTicks == 0 {
-		t.Fatalf("outside grant and launch do not name the executing team's original task: %+v, %+v", heldSlot, worker.start)
+	slot := f.workflow("before-outside-take", source.Key).slot(t, composedSubsetTask)
+	taken, worker := f.startSubset(team, source.Key, slot, prior.start.Claim)
+	if worker.start.Launch != 1 || worker.start.StartTicks == 0 {
+		t.Fatal("the subset worker did not start on its first launch")
 	}
 	built := f.streams[f.other]
 	built.mu.Lock()
@@ -123,6 +135,9 @@ func composedOutsideBacklog(t *testing.T) {
 	allowStop := func() { release.Do(func() { close(gate.allow) }) }
 	defer allowStop()
 	runner.held.Store(gate)
+	if !delayed {
+		allowStop()
+	}
 	alive := func() bool {
 		ticks, running, err := startTicks(worker.start.PID)
 		return err == nil && running && ticks == worker.start.StartTicks
@@ -146,7 +161,54 @@ func composedOutsideBacklog(t *testing.T) {
 	if before := f.other.issue(team.issue); before.Status != "in_progress" {
 		t.Fatalf("the executing issue was not in progress before the move: %+v", before)
 	}
-	if moved := f.other.setStatus(team.issue, "backlog"); moved.Status != "backlog" {
+	if sourceOnly {
+		moved := f.home.setStatus(source.Key, "backlog")
+		if moved.Status != "backlog" || !sameComposedParent(moved.Parent, source.Parent) {
+			t.Fatal("the source-only move changed the wrong issue or its parent")
+		}
+		event := f.home.newestEvent(source.Key, "issue.updated", func(event scratchEvent) bool {
+			return event.Seq == moved.LastSeq
+		})
+		f.home.applied(event)
+		if composedProductionControl("stop-source-only") {
+			if err := runner.StopTaskScope(ctx, gate.locator, gate.generation); err != nil {
+				t.Fatal(err)
+			}
+			testwait.Until(t, "the wrongly stopped original process to leave", func() (bool, bool) {
+				gone := observe().Kind == runtime.Gone && !alive()
+				return gone, gone
+			})
+		}
+		if !alive() || observe().Kind != runtime.Alive || readLaunch().ScopeEnd != nil {
+			t.Fatal("stop-source-only: the original outside launch cannot submit its fresh current report")
+		}
+		if f.other.issue(team.issue).Status != "in_progress" {
+			t.Fatal("the source-only move stopped the executing issue")
+		}
+		stillHeld := f.workflow("source-only-original-grant", source.Key).slot(t, composedSubsetTask)
+		f.assertStart(worker, source.Key, stillHeld)
+		if stillHeld.TeamRun != team.run {
+			t.Fatal("the source-only move changed outside custody")
+		}
+		head := f.gitHome.Commit(t, "source-only-result", map[string]string{"work.txt": "outside result\n"}, "Complete the retained outside work")
+		receipt := f.submitWorkerReport(worker, composedWorkerReportInput{
+			Facts:  report.Facts{Summary: "Original worker reports after the source move", Commit: head, Body: `{}`},
+			Replay: true,
+		})
+		f.completed("source-only-current-result", source.Key, worker, receipt)
+		f.completed("source-only-earlier-result", source.Key, prior, standing)
+		if len(launches()) != 1 || f.home.issue(source.Key).Status != "backlog" {
+			t.Fatal("the source-only move or report started a replacement or changed the source status")
+		}
+		composedCapture(t, name+"-move-observed.json", map[string]any{
+			"source": source.Key, "executing_issue": team.issue, "move_sequence": moved.LastSeq,
+			"attempt": taken.Attempt, "launch": worker.start.Launch, "receipt": receipt.ID, "launches": len(launches()),
+		})
+		f.finish([]composedWorkerStart{prior.start, worker.start}, []report.Receipt{standing, receipt})
+		return
+	}
+	moved := f.other.setStatus(team.issue, "backlog")
+	if moved.Status != "backlog" {
 		t.Fatalf("the executing issue did not move to backlog: %+v", moved)
 	}
 	f.sourceUnchanged(source)
@@ -163,17 +225,20 @@ func composedOutsideBacklog(t *testing.T) {
 	releaseSlot := func(snapshot dispatch.WorkflowSnapshot) dispatch.WorkflowTaskSlot {
 		t.Helper()
 		for _, candidate := range snapshot.Tasks {
-			if candidate.Key == heldSlot.Key {
+			if candidate.Key == slot.Key {
 				return candidate
 			}
 		}
-		t.Fatalf("source workflow lost original task %s", heldSlot.Key)
+		t.Fatalf("source workflow lost original task %s", slot.Key)
 		return dispatch.WorkflowTaskSlot{}
 	}
-	closed := testwait.Until(t, "close of the exact outside grant after the Backlog move", func() (dispatch.WorkflowTaskSlot, bool) {
-		slot := releaseSlot(readWorkflow("wait-for-grant-close"))
-		return slot, slot.ClosedAt != nil && slot.ReleaseID != "" && slot.Attempt == taken.Attempt && slot.TeamRun == team.run
-	})
+	readEnd := func() store.SavedTaskLaunch {
+		t.Helper()
+		return testwait.Until(t, "the original worker to be gone with a durable execution end", func() (store.SavedTaskLaunch, bool) {
+			launch := readLaunch()
+			return launch, launch.ExecutionEndedAt != nil && launch.ScopeEnd != nil && observe().Kind == runtime.Gone && !alive()
+		})
+	}
 	select {
 	case <-gate.requested:
 	case <-time.After(20 * time.Second):
@@ -183,6 +248,28 @@ func composedOutsideBacklog(t *testing.T) {
 		}
 		t.Fatalf("the exact launcher stop was not observed: %+v", before)
 	}
+	if !delayed {
+		ended := readEnd()
+		final := testwait.Until(t, "Dispatch to finish the original grant release", func() (dispatch.WorkflowSnapshot, bool) {
+			view := readWorkflow("immediate-stop-released")
+			slot := releaseSlot(view)
+			return view, slot.ReleaseID != "" && slot.ClosedAt == nil && slot.Attempt == ""
+		})
+		attempt, ok := taskAttemptOf(final, taken.Attempt)
+		if !ok || attempt.Current || attempt.Report != nil || len(attempt.Launches) != 1 ||
+			attempt.Launches[0].ScopeEndedAt == nil || len(launches()) != 1 {
+			t.Fatal("the executing-issue move lost the original attempt or started a replacement")
+		}
+		composedCapture(t, name+"-launch-ended.json", ended)
+		f.completed("immediate-stop-earlier-result", source.Key, prior, standing)
+		f.sourceUnchanged(source)
+		f.finish([]composedWorkerStart{prior.start, worker.start}, []report.Receipt{standing})
+		return
+	}
+	closed := testwait.Until(t, "close of the exact outside grant after the Backlog move", func() (dispatch.WorkflowTaskSlot, bool) {
+		slot := releaseSlot(readWorkflow("wait-for-grant-close"))
+		return slot, slot.ClosedAt != nil && slot.ReleaseID != "" && slot.Attempt == taken.Attempt && slot.TeamRun == team.run
+	})
 	if stopped := readLaunch(); !alive() || stopped.ExecutionEndedAt != nil || stopped.ScopeEnd != nil {
 		t.Fatalf("the delayed launcher did not hold the original process before its recorded end: %+v", stopped)
 	}
@@ -256,10 +343,7 @@ func composedOutsideBacklog(t *testing.T) {
 	composedCapture(t, name+"-historical-report.json", answered)
 
 	allowStop()
-	ended := testwait.Until(t, "the original worker to be gone with a durable execution end", func() (store.SavedTaskLaunch, bool) {
-		launch := readLaunch()
-		return launch, launch.ExecutionEndedAt != nil && launch.ScopeEnd != nil && observe().Kind == runtime.Gone && !alive()
-	})
+	ended := readEnd()
 	composedCapture(t, name+"-launch-ended.json", ended)
 	testwait.Until(t, "Dispatch to reopen the same release after the recorded end", func() (dispatch.WorkflowTaskSlot, bool) {
 		slot := releaseSlot(readWorkflow("wait-for-release-open"))
