@@ -155,6 +155,7 @@ const tables = [
   "reference_excerpt_freshness",
   "reference_excerpt_owed",
   "refs_forms_owed",
+  "table_copy_open",
   // kept for one release: decisions-ref-repair
   "refs_decisions_forms_owed",
   // kept for one release: decisions-ref-repair
@@ -565,6 +566,11 @@ const kept: Readonly<Record<string, Kept>> = {
       "the epoch of the server start meaning_vectors_residency's rows were read in (migration 20261221080933), kept with them for the same reason",
   },
   session_projects_filled: { class: "server", reason: "marks a fill done" },
+  table_copies: {
+    class: "server",
+    reason:
+      "one row for each one-time copy of an old table into a new one, which the copy's migration inserts (migration 20270101055100): without it the copy's job has nothing to do, and the foreign key of table_copy_open refuses a save that marks an item there",
+  },
   task_run_starts_fill_unreadable: {
     class: "server",
     reason:

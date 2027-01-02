@@ -364,7 +364,9 @@ An upload that does replace a document the owner already holds under that name s
 Read the document with `dispatch doc-read`, which prints `Document token: sha256:…`, and upload with `--force --precondition-json '{"document":"sha256:…"}'`: `--force` asks the command for the document's next version, which it otherwise refuses before it sends the upload, and Dispatch checks the token against the live document under the write's own lock.
 The read also prints `Delete count: <n>` under the token, the document's count of deletes; send it with the token as `--delete-count <n>`, so the upload is judged at the read its content was made at, and Dispatch refuses it `409 DOCUMENT_DELETED_SINCE_READ` if the document was deleted since that read.
 The count goes in that flag alone: `--precondition-json` holds no count, and a `delete_count` inside it is refused before anything is sent.
-`dispatch doc-edit` and `dispatch edit-ask` take the count the same way, and `dispatch doc-edit` prints the token and the count it was made at, which the next guarded edit sends.
+`dispatch doc-edit` and `dispatch edit-ask` take the count the same way, and `dispatch doc-edit` prints the count it was made at.
+An edit that carried the document's token also prints the document's new token, which the next guarded edit sends; after any other edit, read the document again before you send a token.
+Dispatch refuses an edit without a token that removes text it does not quote, such as a delete by block id, with status 428, and nothing is written; `dispatch doc-edit --help` lists these edits.
 The count is the number the read printed, never the number of blocks or deletes in your own change: a document never deleted has count 0, and a write naming a count above the document's is refused `400 DELETE_COUNT_NOT_READ`, with a message that names both counts, and nothing is written.
 A call that names no count reads the document's text just before it writes and sends that read's count.
 An upload naming a token the document has moved past is refused `409 PRECONDITION_FAILED` and nothing is written: the refusal tells you to read the document again with `dispatch doc-read`, which prints the token it carries now, decide what that version says, and upload again naming that token.
@@ -459,9 +461,8 @@ any comment of the thread or its `dispatch://` reference. Its later replies, the
 deletes, the edit and delete of its first comment, and, where you wrote that first comment, its
 resolution and reopening stop reaching you, whether you wrote in the thread, wrote the document it
 is on, or wrote the issue's spec on an issue nobody routes or claims; a reply that mentions you
-still reaches you, as the mention. While you hold the issue's claim, every reply still reaches you
-until you release the claim (`dispatch claim --release`), and while the issue's route names you,
-every reply reaches you that way. Writing in the thread again rejoins it,
+still reaches you, as the mention. Every reply written while you hold the issue's claim, or while
+the issue's route names you, still reaches you that way. Writing in the thread again rejoins it,
 and so does `dispatch follow --comment <id>`, which also lets you hear a thread you never wrote in.
 For an ask's thread use `--ask <id>` instead.
 
@@ -492,9 +493,10 @@ While you hold an issue's claim, a person's answers, comments and messages on th
 directly too: their answer, hand-back or resolution of an ask, their new, edited, resolved or
 reopened comment, and their message. A new comment that mentions you arrives once, as the mention,
 when the mention reached you; when the mention's send fails, the comment still reaches you
-directly. A message a person sends to one session reaches only that session. By default Dispatch
-reads the claim when it sends the event, so whoever holds the claim then receives it. On a server
-with `DISPATCH_RECIPIENTS_AT_COMMIT` on, it is whoever held the claim when the event was written.
+directly. A message a person sends to one session reaches only that session. The
+session that held the claim when the event was written receives it. On a server with
+`DISPATCH_RECIPIENTS_AT_COMMIT` off, it is the session that holds the claim when Dispatch sends the
+event.
 An event that also reaches you as a follower, an author or the issue's route arrives once.
 
 When an issue has no route and no session holds its claim, a person's comment on it, and its edit,
@@ -561,9 +563,9 @@ A person can also message you from the Agents page:
 ## Claiming and status
 
 Before you implement an issue, claim it with `dispatch claim`, and release the claim when you
-stop. While you hold it, a person's answers, comments and messages on the issue reach you
-([What reaches you](#what-reaches-you)). A refusal that names another holder means someone else is
-working on it; do not work it in parallel. Move the issue's status as the work moves, with
+stop. A person's answers, comments and messages on the issue reach you where you hold the claim at
+the moment they are written ([What reaches you](#what-reaches-you)). A refusal that names another
+holder means someone else is working on it; do not work it in parallel. Move the issue's status as the work moves, with
 `dispatch issue-update`. When an issue, or an issue above it, carries the `legion` label, Legion
 moves its status, and an agent never writes it. The one exception is an architect's close of work
 that ended without delivery, below.
