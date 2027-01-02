@@ -306,6 +306,7 @@ exports_files(
             }.items()
         ])},
         services = ["postgres"],
+        tags = [] if name in SIDES_CASES else ["cpu:4"],
     )
     for name, pattern in (
         {name: anchored([test]) for name, test in SIDES_CASES.items()} | {
