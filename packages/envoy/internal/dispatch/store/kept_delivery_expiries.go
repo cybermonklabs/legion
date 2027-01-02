@@ -33,9 +33,6 @@ func LockRoleAttempts(ctx context.Context, tx pgx.Tx, postID, role string) error
 // RecordKeptDeliveryExpiry writes the end of a kept copy behind the locks of the attempts that it can end, so that a
 // relay that settles one of them has either read the end or is read by the writer's next statement.
 func RecordKeptDeliveryExpiry(ctx context.Context, tx pgx.Tx, expiry KeptDeliveryExpiry, forwardUnconfirmed bool) error {
-	if err := LockRoleAttempts(ctx, tx, expiry.PostID, expiry.Role); err != nil {
-		return err
-	}
 	_, err := tx.Exec(ctx, `
 		insert into kept_delivery_expiries (envelope_id, role, post_kind, post_id, forward_unconfirmed)
 		values ($1, $2, $3, $4, $5)
