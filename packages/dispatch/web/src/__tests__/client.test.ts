@@ -1943,6 +1943,33 @@ test("API client reads the default assignee of every project, page by page", asy
   ]);
 });
 
+test.each([
+  { count: 30, offsets: [0] },
+  { count: 201, offsets: [0, 199] },
+])("API client reads all of $count projects from offsets $offsets", async ({ count, offsets }) => {
+  const projects = Array.from({ length: count }, (_, index) => ({
+    default_repository: `acme/repo-${index}`,
+    key: `P${index}`,
+  }));
+  const stub = stubFetch(({ path }) => {
+    const query = new URL(path, "http://dispatch.test").searchParams;
+    const offset = Number(query.get("offset"));
+    const limit = Number(query.get("limit"));
+    return Response.json({
+      items: projects.slice(offset, offset + limit),
+      limit,
+      offset,
+      total: projects.length,
+    });
+  });
+
+  const listed: readonly object[] = await createApiClient(stub.fetch).listProjects();
+  expect(listed).toEqual(projects);
+  expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual(
+    offsets.map((offset) => ["GET", `/api/v2/projects?limit=200&offset=${offset}`])
+  );
+});
+
 test("API client reads every agent token of the reader, page by page", async () => {
   const tokens = Array.from({ length: 201 }, (_, index) => ({ id: `token-${index}` }));
   const stub = stubFetch(({ path }) => {
@@ -2884,6 +2911,9 @@ test("API client reaches every remaining documented endpoint", async () => {
     ) {
       return Response.json([]);
     }
+    if (request.path.startsWith("/api/v2/projects?")) {
+      return Response.json({ items: [], limit: 200, offset: 0, total: 0 });
+    }
     if (request.path === "/api/v1/asks/ask-1") {
       return Response.json({
         ask: {
@@ -2992,7 +3022,7 @@ test("API client reaches every remaining documented endpoint", async () => {
   await api.githubRest("repos/acme/dispatch");
 
   expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
-    ["GET", "/api/v1/projects"],
+    ["GET", "/api/v2/projects?limit=200&offset=0"],
     ["GET", "/api/v1/issues"],
     ["GET", "/api/v2/search-results?q=astrolabe"],
     ["POST", "/api/v2/issues"],

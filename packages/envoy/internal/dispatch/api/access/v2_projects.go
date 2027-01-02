@@ -102,15 +102,20 @@ func (s *Server) listProjectsV2(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		visibility := access.VisibilityArgument(viewer)
-		if err := tx.QueryRow(ctx, projectCountV2SQL, visibility).Scan(&total); err != nil {
-			return err
-		}
 		rows, err := tx.Query(ctx, projectListV2SQL, visibility, query.Limit, query.Offset)
 		if err != nil {
 			return err
 		}
 		projects, err = collectProjectsV2(rows, slices.Contains(query.Include, "default_assignee"))
-		return err
+		if err != nil {
+			return err
+		}
+		// The count is a trip to the database of its own, and a first page with room left holds every project.
+		total = len(projects)
+		if query.Offset == 0 && total < query.Limit {
+			return nil
+		}
+		return tx.QueryRow(ctx, projectCountV2SQL, visibility).Scan(&total)
 	}); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

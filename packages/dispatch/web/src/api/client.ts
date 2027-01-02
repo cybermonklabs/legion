@@ -1789,7 +1789,10 @@ export class DispatchApiClient {
 
   listProjects() {
     // arch: sends id=web-projects in="Dispatch web page" to="Dispatch server" via="HTTP or HTTPS" crosses="Projects, work lists, priorities, and issue edits" direction="two-way"
-    return this.read("/api/v1/projects", {});
+    return everyListRow(
+      (page) => this.read("/api/v2/projects", {}, page),
+      (project) => project.key
+    );
   }
 
   getProjectAccess(project: string) {

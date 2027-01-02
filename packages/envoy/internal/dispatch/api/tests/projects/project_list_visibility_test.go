@@ -3,7 +3,9 @@
 package projects_test
 
 import (
+	"context"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -115,6 +117,62 @@ func TestProjectListVisibilityAfterRevocation(t *testing.T) {
 			}
 			check("active_after", reader, false)
 			check("owner_after", owner, true)
+		})
+	}
+}
+
+func TestTheProjectListCountsOnlyWhereItsPageCanLeaveProjectsOut(t *testing.T) {
+	t.Parallel()
+	counter := &testserver.RoundTrips{}
+	options, database := testserver.TracedIssueReadOptions(t, counter)
+	handler, _, _ := testserver.NewTestServer(t, options)
+	for _, key := range []string{"HID", "ONE", "TWO"} {
+		apitest.WantStatus(t, "create "+key, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects",
+			map[string]string{"key": key, "name": key}, "alice"), http.StatusCreated)
+	}
+	apitest.SeedExec(t, database, "make HID private", `update projects set owner = 'alice', visibility = 'private' where key = 'HID'`)
+	for _, test := range []struct {
+		name, login, query string
+		keys               []string
+		total, counts      int
+	}{
+		{"fewer projects than the limit", "alice", "limit=4", []string{"HID", "ONE", "TWO"}, 3, 0},
+		{"as many projects as the limit", "alice", "limit=3", []string{"HID", "ONE", "TWO"}, 3, 1},
+		{"more projects than the limit", "alice", "limit=2", []string{"HID", "ONE"}, 3, 1},
+		{"a later page with room left", "alice", "limit=4&offset=1", []string{"ONE", "TWO"}, 3, 1},
+		{"a page past the end", "alice", "limit=4&offset=3", nil, 3, 1},
+		{"fewer projects than the limit, one hidden", "bob", "limit=3", []string{"ONE", "TWO"}, 2, 0},
+		{"as many projects as the limit, one hidden", "bob", "limit=2", []string{"ONE", "TWO"}, 2, 1},
+		{"more projects than the limit, one hidden", "bob", "limit=1", []string{"ONE"}, 2, 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			target := "/api/v2/projects?" + test.query
+			apitest.WantStatus(t, "warm "+target, apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, test.login), http.StatusOK)
+			counter.Take()
+			request := httptest.NewRequestWithContext(context.WithValue(t.Context(), apitest.CountedRead{}, true), http.MethodGet, target, nil)
+			request.Header.Set("X-Dispatch-User", test.login)
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			page := apitest.DecodeBody[struct {
+				Items []model.Project `json:"items"`
+				Total int             `json:"total"`
+			}](t, apitest.WantStatus(t, "read "+target, response, http.StatusOK))
+			var keys []string
+			for _, project := range page.Items {
+				keys = append(keys, project.Key)
+			}
+			if !slices.Equal(keys, test.keys) || page.Total != test.total {
+				t.Errorf("%s reads %s as %v of %d, want %v of %d", test.login, target, keys, page.Total, test.keys, test.total)
+			}
+			var counts int
+			for _, statement := range counter.Take() {
+				if strings.Contains(statement, "select count(*) from projects") {
+					counts++
+				}
+			}
+			if counts != test.counts {
+				t.Errorf("%s counted the projects %d times, want %d", target, counts, test.counts)
+			}
 		})
 	}
 }
