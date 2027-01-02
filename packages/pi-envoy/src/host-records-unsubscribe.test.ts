@@ -1125,6 +1125,35 @@ describe("a person's unsubscribe on the native path", () => {
       })
     );
 
+    test.each([
+      { request: "that is older than that follow", followed: TOPIC, forms: FORMS, offset: -MINUTE },
+      { request: "for another topic", followed: TEAM, forms: [TEAM], offset: MINUTE },
+    ])(
+      "$request and comes before Envoy's first list leaves a follow waiting for that list",
+      (row) =>
+        inRow(async () => {
+          const label = `before-list-${row.forms.length}`;
+          const earlier = new ConfirmedJournal();
+          earlier.append("message", { message: { role: "user", content: "earlier words" } });
+          const { host, envoy } = await start(
+            label,
+            new StandInEnvoy(),
+            {},
+            earlier.reopened("all")
+          );
+          await host.follow(row.followed);
+          const notice = removalNotice(Date.now() + row.offset);
+          expect(await envoy.library.give("m-1", notice)).toBe("handled");
+          await settle();
+          const again = await start(`${label}-back`, new StandInEnvoy(), {}, await killed(host));
+          const { start: given, host: asks } = again.envoy.library.options;
+          expect(await asks.wholeList()).toBe("not-known");
+          expect(
+            given.changes.filter(({ kind }) => kind === "follow").map(({ topic }) => topic)
+          ).toEqual([...row.forms]);
+        })()
+    );
+
     test(
       "ends what the agent followed while the clock ran ahead, where the person asks after the start",
       inRow(async () => {
