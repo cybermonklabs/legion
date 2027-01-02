@@ -2,8 +2,10 @@ kind: Fixed
 body: >-
     A parent that waited on its open children when the daemon took over the work of the earlier
     release keeps that wait in Dispatch: the import binds a task of the parent's plan to each child
-    it waited on, and the tasks whose start the wait held need those tasks, so no worker of the
-    parent starts while such a child is open, and the parent goes on once the child closes.
+    it waited on, and the tasks whose start the wait held need those tasks. A parent with no plan
+    and no started work gets the project's default plan with those bindings before its first tasks.
+    No worker of the parent starts while such a child is open, and the parent goes on with its own
+    work once the child closes.
 time: 2027-01-02T14:09:50Z
 custom:
     Issue: INFRA-3570
