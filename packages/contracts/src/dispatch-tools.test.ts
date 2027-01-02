@@ -101,6 +101,7 @@ const validCalls = {
   dispatch_issue_update: { issue: "DSP-1", status: "in_progress" },
   dispatch_issue_blocker_add: specFor("dispatch_issue_blocker_add").example,
   dispatch_issue_blocker_remove: specFor("dispatch_issue_blocker_remove").example,
+  dispatch_milestone: specFor("dispatch_milestone").example,
   dispatch_claim: { issue: "DSP-1" },
   dispatch_ask: specFor("dispatch_ask").example,
   dispatch_edit_ask: { ...specFor("dispatch_edit_ask").example, multiple: false, urgency: "high" },
@@ -679,7 +680,7 @@ describe("dispatchToolSpecs", () => {
     }
   });
 
-  test("dispatch_results requires one owner and a commit for project results or historical receipts", () => {
+  test("dispatch_results requires one owner and a commit for project results", () => {
     const schema = schemaFor("dispatch_results");
     const refusal = (args: Record<string, unknown>) =>
       schema.safeParse(args).error?.issues.map((issue) => issue.message);
@@ -692,49 +693,34 @@ describe("dispatchToolSpecs", () => {
 
     expect(schema.safeParse(project).success).toBe(true);
     expect(schema.safeParse({ project: "ACME", commit: project.commit }).success).toBe(true);
-    expect(schema.safeParse({ project: "ACME", commit: project.commit, reads: true }).success).toBe(
-      true
-    );
-    expect(
-      schema.safeParse({ project: "ACME", commit: project.commit, reads: true, json: true }).success
-    ).toBe(true);
     expect(schema.safeParse({ issue: "DSP-1", at: project.commit, brief: true }).success).toBe(
       true
     );
     expect(schema.safeParse({ issue: "DSP-1", json: true }).success).toBe(true);
     expect(schema.safeParse({ issue: "DSP-1", at: project.commit, json: true }).success).toBe(true);
-    for (const args of [{}, { ...project, issue: "DSP-1" }]) {
-      expect(refusal(args)).toHaveLength(1);
-    }
-    for (const args of [{ project: "ACME" }, { project: "ACME", reads: true }]) {
+    for (const args of [{}, { ...project, issue: "DSP-1" }, { project: "ACME" }]) {
       expect(refusal(args)).toHaveLength(1);
     }
     expect(
       refusal({ ...project, at: project.commit, brief: true, as_of: "2026-11-10T12:00:00Z" })
     ).toEqual([
-      "With project, the read takes commit, check, reads and json alone, and this call also carries at, brief, as_of.",
+      "With project, the read takes commit, check and json alone, and this call also carries at, brief, as_of.",
     ]);
     expect(refusal({ issue: "DSP-1", commit: project.commit, check: "p-1" })).toEqual([
       "With issue, the read takes at, brief, as_of and json alone, and this call also carries commit, check.",
     ]);
-    const readsWithCheck = refusal({ ...project, reads: true });
-    expect(readsWithCheck).toHaveLength(1);
-    expect(readsWithCheck?.[0]).toContain("--reads");
-    expect(readsWithCheck?.[0]).toContain("--check");
     expect(schema.safeParse({ issue: "DSP-1", commit: project.commit, json: true }).success).toBe(
       false
     );
     expect(schema.safeParse({ issue: "DSP-1", check: "p-1", json: true }).success).toBe(false);
-    expect(schema.safeParse({ issue: "DSP-1", reads: true, json: true }).success).toBe(false);
     const issueWithProjectFields = {
       issue: "DSP-1",
       commit: project.commit,
       check: "p-1",
-      reads: true,
     };
     const problems = refusal({ ...issueWithProjectFields, json: true });
     expect(problems).toEqual(refusal(issueWithProjectFields));
-    for (const field of ["at", "brief", "as_of", "json", "commit", "check", "reads"]) {
+    for (const field of ["at", "brief", "as_of", "json", "commit", "check"]) {
       expect(problems?.[0], field).toMatch(new RegExp(`\\b${field}\\b`, "u"));
     }
   });
