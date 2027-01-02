@@ -3,6 +3,7 @@
 package app_test
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -114,22 +115,27 @@ type scratchRequest struct {
 	headers       []string
 }
 
-func (forms scratchForms) build(t *testing.T, sent scratchRequest) *http.Request {
-	t.Helper()
-	request := httptest.NewRequestWithContext(t.Context(), sent.method, sent.path, strings.NewReader(sent.body))
+func (sent scratchRequest) build(ctx context.Context) *http.Request {
+	request := httptest.NewRequestWithContext(ctx, sent.method, sent.path, strings.NewReader(sent.body))
 	if sent.body != "" {
 		request.Header.Set("Content-Type", "application/json")
 	}
 	if sent.person != "" {
 		request.Header.Set(identity.UserHeader, sent.person)
 	}
+	for index := 0; index < len(sent.headers); index += 2 {
+		request.Header.Set(sent.headers[index], sent.headers[index+1])
+	}
+	return request
+}
+
+func (forms scratchForms) build(t *testing.T, sent scratchRequest) *http.Request {
+	t.Helper()
+	request := sent.build(t.Context())
 	if sent.token != "" {
 		signed := forms.caller.Signed(t, sent.method, scratchOrigin+sent.path, sent.token)
 		request.Header.Set("Authorization", signed.Header.Get("Authorization"))
 		request.Header.Set("DPoP", signed.Header.Get("DPoP"))
-	}
-	for index := 0; index < len(sent.headers); index += 2 {
-		request.Header.Set(sent.headers[index], sent.headers[index+1])
 	}
 	return request
 }
