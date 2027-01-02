@@ -96,7 +96,8 @@ async function route(): Promise<number> {
       )) || "[]"
     );
 
-  type Posted = { status: number; response: unknown };
+  /** Dispatch's answer to one post. The stand-in saves the answer as text; `answer` is that text parsed. */
+  type Posted = { status: number; response: unknown; answer: Record<string, unknown> | null };
   /** One unkeyed top-level reply by the stand-in, as `session`, to one delivery attempt. */
   const post = async (directory: string, origin: string, session: string, attempt: number, body: string): Promise<Posted> => {
     const out = join(directory, `synthetic-writer-attempt-${attempt}.json`);
@@ -120,12 +121,28 @@ async function route(): Promise<number> {
       out,
     ]);
     if (ran.code !== 0) throw new Error(`the stand-in exited ${ran.code}: ${ran.err.slice(0, 2000)}`);
-    const posted: Posted | undefined = JSON.parse(readFileSync(out, "utf8")).posts?.[0];
-    if (!posted || posted.status < 200 || posted.status > 299)
-      throw new Error(`Dispatch answered the stand-in's post to attempt ${attempt} with ${posted?.status}: ${String(JSON.stringify(posted?.response)).slice(0, 2000)}`);
-    return posted;
+    const saved: { status: number; response: unknown } | undefined = JSON.parse(readFileSync(out, "utf8")).posts?.[0];
+    if (!saved || saved.status < 200 || saved.status > 299)
+      throw new Error(`Dispatch answered the stand-in's post to attempt ${attempt} with ${saved?.status}: ${String(saved?.response).slice(0, 2000)}`);
+    let answer: unknown = saved.response;
+    const raw = saved.response;
+    if (typeof raw === "string") {
+      try {
+        answer = JSON.parse(raw);
+      } catch {
+        throw new Error(`Dispatch answered the stand-in's post to attempt ${attempt} with no JSON: ${raw.slice(0, 2000)}`);
+      }
+    }
+    if (typeof answer !== "object" || answer === null)
+      throw new Error(`Dispatch answered the stand-in's post to attempt ${attempt} with no JSON object: ${String(saved.response).slice(0, 2000)}`);
+    return { ...saved, answer: answer as Record<string, unknown> };
   };
-  const replyId = (posted: Posted | undefined) => text(posted?.response, "id");
+  /** The stored reply's id; a reply with none is an error, never an id to compare. */
+  const replyId = (posted: Posted, attempt: number) => {
+    const id = text(posted.answer, "id");
+    if (!id) throw new Error(`Dispatch's answer to the reply to attempt ${attempt} names no reply id: ${String(posted.response).slice(0, 2000)}`);
+    return id;
+  };
 
   /** One origin: a message to a session no agent holds, whose first delivery attempt names that
    * session, so the stand-in may answer it as that session (the legacy unkeyed path; MODE route runs
@@ -164,9 +181,10 @@ async function route(): Promise<number> {
       if (retry) {
         const second = await step(`${name}: reply to attempt ${retry.attempt}`, async () => {
           const posted = await post(directory, origin, session, retry.attempt, `SYNTHETIC route reply (${name}, attempt ${retry.attempt})`);
-          if ((posted.response as { duplicate?: unknown } | null)?.duplicate === true || replyId(posted) === replyId(first))
-            throw new Error(`Dispatch answered the reply to attempt ${retry.attempt} with the first reply ${replyId(first)}: not a second top-level reply`);
-          return posted;
+          const firstId = replyId(first, 1), secondId = replyId(posted, retry.attempt);
+          if (posted.answer?.duplicate === true || secondId === firstId)
+            throw new Error(`Dispatch answered the reply to attempt ${retry.attempt} with the first reply ${firstId}: not a second top-level reply`);
+          return { ...posted, first_id: firstId, id: secondId };
         });
         legRecord.attempt_2 = second ?? null;
       }
