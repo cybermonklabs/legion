@@ -358,6 +358,20 @@ async function lastStored(): Promise<number> {
   return Number((answer.state as Json).last_seq);
 }
 
+async function roleMailStreams(): Promise<string[]> {
+  const subject = "notifications.envoy.mailbox.role.>";
+  const answer = await nats.request("$JS.API.STREAM.NAMES", JSON.stringify({ subject }), {
+    timeout: requestTimeoutMs,
+  });
+  const { streams } = answer.json<{ streams?: string[] | null }>();
+  if (!streams?.length) throw new Error(`no stream holds role mail: ${answer.string()}`);
+  return streams;
+}
+
+/** The server's err_code for a stream that holds no further message. A stream that does not exist
+ *  answers the same code, 404, with another err_code. */
+const noMessageFound = 10037;
+
 async function storedSince(from: number, stream?: string): Promise<Stored[]> {
   const stored: Stored[] = [];
   let seq = from + 1;
@@ -365,7 +379,7 @@ async function storedSince(from: number, stream?: string): Promise<Stored[]> {
     const answer = await streamCall("MSG.GET", { next_by_subj: ">", seq }, stream);
     const message = answer.message as { data?: string; seq: number; subject: string } | undefined;
     if (message === undefined) {
-      if ((answer.error as Json | undefined)?.code === 404) return stored;
+      if ((answer.error as Json | undefined)?.err_code === noMessageFound) return stored;
       throw new Error(`the stream could not be read from ${seq}: ${JSON.stringify(answer)}`);
     }
     const text = Buffer.from(message.data ?? "", "base64").toString("utf8");
@@ -1790,10 +1804,11 @@ async function onceForTheClaimant(
     `select not exists (select 1 from event_delivery where issue_key = '${key}' and published_at is null)`,
     `Dispatch did not send the events of ${key}`
   );
-  const stored = [
-    ...(await storedSince(from)),
-    ...(await storedSince(0, "ENVOY_ROLE_MAILBOXES")),
-  ].filter(({ subject, text }) => /\.(agent|role)\./.test(subject) && text.includes(marker));
+  const messages = await storedSince(from);
+  for (const stream of await roleMailStreams()) messages.push(...(await storedSince(0, stream)));
+  const stored = messages.filter(
+    ({ subject, text }) => /\.(agent|role)\./.test(subject) && text.includes(marker)
+  );
   const subjects = stored.map((message) => message.subject).join(", ");
   note(`${marker}: the mention settled ${state}, and the comment lies on ${subjects}`);
   if (state !== want) return `expected the mention to settle ${want}, read ${state}`;
