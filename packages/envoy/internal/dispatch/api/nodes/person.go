@@ -10,11 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 const personReadBound = 80 * time.Second
@@ -39,44 +36,25 @@ func (read reading) ofPerson(ctx context.Context) (ops.NodeList, error) {
 	if request, held := routing.RequestOf(ctx); held {
 		httpanswer.DeclareReadBound(request.Writer(), personReadBound)
 	}
-	server := &graph.Server{Server: read.Server}
-	var nodes []graph.ListedPersonNode
-	var total int
-	var err error
-	atOffset := read.in.Address().Query().Has("offset")
-	if atOffset {
-		nodes, total, err = server.PersonNodesFrom(ctx, read.caller, read.in.Person, projects, read.page.Fetch(), read.in.Offset)
-	} else {
-		nodes, total, err = server.PersonNodesBehind(ctx, read.caller, read.in.Person, projects, read.page)
+	var offset *int
+	if read.in.Address().Query().Has("offset") {
+		offset = &read.in.Offset
 	}
+	listed, err := (&graph.Server{Server: read.Server}).ListPersonNodes(ctx, read.caller, read.who, read.in.Person, projects, read.page, offset)
 	if err != nil {
 		return ops.NodeList{}, err
 	}
-	nodes, next := keyset.Cut(read.page.Page, nodes, graph.ListedPersonNode.Place)
-	targets, relations := make([]refs.Target, len(nodes)), make(map[refs.Target][]string, len(nodes))
-	for index, node := range nodes {
-		kind := node.Kind
-		if kind == ops.KindFinding {
-			kind = graphstore.KindLensBlock
-		}
-		targets[index] = refs.Target{Kind: kind, ID: node.ID}
-		relations[targets[index]] = node.Relations
-	}
-	names, err := refs.TargetNames(ctx, read.Deps.Store.Pool, read.who, targets, read.Deps.Origins)
-	if err != nil {
-		return ops.NodeList{}, err
-	}
-	rows := rowsOf(targets, names)
+	rows := rowsOf(listed.Targets, listed.Names)
 	items, err := read.items(ctx, rows)
 	if err != nil {
 		return ops.NodeList{}, err
 	}
 	for index, r := range rows {
-		items[index].Relations = relations[r.target]
+		items[index].Relations = listed.Relations[r.target]
 	}
-	list := pageOf(items, total, next)
-	if atOffset {
-		list.Limit, list.Offset = &read.page.Limit, &read.in.Offset
+	list := pageOf(items, listed.Total, listed.Next)
+	if offset != nil {
+		list.Limit, list.Offset = &read.page.Limit, offset
 	}
 	return list, nil
 }

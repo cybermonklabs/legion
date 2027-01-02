@@ -251,8 +251,6 @@ type personRead struct {
 	shown        bool
 }
 
-// openPersonRead reads on a snapshot, which the caller closes, whether the reader credential sees any node of
-// the person.
 func (s *Server) openPersonRead(ctx context.Context, credential model.Actor, rawLogin string) (read personRead, err error) {
 	read = personRead{login: model.CanonicalLogin(rawLogin), seen: refs.VisibilityArg(credential)}
 	reader, err := s.GraphReader(ctx, credential)
@@ -291,22 +289,27 @@ func (s *Server) ReadPersonNodes(ctx context.Context, caller, credential model.A
 	if err != nil {
 		return PersonNodes{}, false, err
 	}
-	tx := read.tx
-	defer tx.Rollback(ctx)
+	defer read.tx.Rollback(ctx)
 	response := PersonNodes{Person: read.login, Rows: []PersonNode{}, Limit: limit, Offset: offset}
 	if !read.shown {
 		return response, read.login == caller.ID, nil
 	}
+	response.Rows, response.Total, err = s.personRowsFrom(ctx, read, projects, limit, offset)
+	return response, true, err
+}
+
+func (s *Server) personRowsFrom(ctx context.Context, read personRead, projects []string, limit, offset int) ([]PersonNode, int, error) {
 	query, listed := personNodesKeptQuery, []any{read.login, read.seen, limit, offset, projects, read.viewer}
 	if read.hides {
 		query, listed = personNodesHidingQuery, append(listed, read.sessions)
 	}
 	s.Hooks.BeforePersonPageRows()
-	rows, err := tx.Query(ctx, query, listed...)
+	rows, err := read.tx.Query(ctx, query, listed...)
 	if err != nil {
-		return PersonNodes{}, false, err
+		return nil, 0, err
 	}
 	defer rows.Close()
+	listedRows, total := []PersonNode{}, 0
 	for rows.Next() {
 		var row PersonNode
 		var body string
@@ -314,9 +317,9 @@ func (s *Server) ReadPersonNodes(ctx context.Context, caller, credential model.A
 		var editedAt, deletedAt *time.Time
 		var deletedBy []byte
 		var scope *string
-		if err := rows.Scan(&response.Total, &row.Kind, &row.ID, &row.Relations, &body, &row.CreatedAt, &row.Href,
+		if err := rows.Scan(&total, &row.Kind, &row.ID, &row.Relations, &body, &row.CreatedAt, &row.Href,
 			&stored.State, &stored.Visibility, &editedAt, &deletedAt, &deletedBy, &scope); err != nil {
-			return PersonNodes{}, false, err
+			return nil, 0, err
 		}
 		row.State, row.Visibility = refs.StoredStateAndVisibility(stored)
 		row.Title, row.TitlePiece = refs.FirstLineWithin(body, s.Deps.Origins, personNodeTitleRunes)
@@ -326,7 +329,7 @@ func (s *Server) ReadPersonNodes(ctx context.Context, caller, credential model.A
 			row.EditedAt = &edited
 		}
 		if row.DeletedAt, row.DeletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); err != nil {
-			return PersonNodes{}, false, err
+			return nil, 0, err
 		}
 		if row.DeletedBy != nil {
 			row.DeletedBy = new(core.VisibleActor(ctx, "", *row.DeletedBy))
@@ -334,9 +337,9 @@ func (s *Server) ReadPersonNodes(ctx context.Context, caller, credential model.A
 		if row.Kind == graphstore.KindComment {
 			row.NamedDocument = model.NamedDocumentOf(model.ScopeNamed(scope))
 		}
-		response.Rows = append(response.Rows, row)
+		listedRows = append(listedRows, row)
 	}
-	return response, true, rows.Err()
+	return listedRows, total, rows.Err()
 }
 
 func (s *Server) seenSessionsOfPerson(ctx context.Context, tx pgx.Tx, login string, viewer model.Viewer) ([]string, error) {

@@ -10,21 +10,36 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/resource"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// ListedPersonNode is a node in a person's list, with how the person is tied to it. Its kind is the one that
-// the list of nodes gives it.
-type ListedPersonNode struct {
-	Kind, ID  string
-	Relations []string
-	CreatedAt time.Time
+// PersonNodeList is one page of a person's nodes, with their names and how the person is tied to each.
+// Total counts the whole list, and Next is the place behind the page where another one follows.
+type PersonNodeList struct {
+	Targets   []refs.Target
+	Names     map[refs.Target]refs.TargetName
+	Relations map[refs.Target][]string
+	Total     int
+	Next      *string
 }
 
-// Place is the node's place in the order of the list.
-func (node ListedPersonNode) Place() keyset.Place {
+type listedPersonNode struct {
+	kind, id  string
+	relations []string
+	createdAt time.Time
+}
+
+func (node listedPersonNode) place() keyset.Place {
 	return keyset.Place{
-		keyset.IntegerValue(node.CreatedAt.UnixMicro()), keyset.TextValue(node.Kind), keyset.TextValue(node.ID), keyset.IntegerValue(0),
+		keyset.IntegerValue(node.createdAt.UnixMicro()), keyset.TextValue(node.kind), keyset.TextValue(node.id), keyset.IntegerValue(0),
 	}
+}
+
+func (node listedPersonNode) target() refs.Target {
+	if node.kind == ops.KindFinding {
+		return refs.Target{Kind: graphstore.KindLensBlock, ID: node.id}
+	}
+	return refs.Target{Kind: node.kind, ID: node.id}
 }
 
 const (
@@ -99,17 +114,38 @@ func personNodesHidingBehind(behind, order string) string {
 	order by ` + order
 }
 
-// PersonNodesBehind reads the nodes of a person that page asks for, one more than it answers, and how many
-// nodes the whole list has. The list of a person whom the reader credential does not see is empty.
-func (s *Server) PersonNodesBehind(ctx context.Context, credential model.Actor, login string, projects []string, page resource.PlacePage) (nodes []ListedPersonNode, total int, err error) {
+// ListPersonNodes reads the nodes of a person that page asks for, or those behind the first offset ones where
+// offset is not nil. The list of a person whom the reader credential does not see is empty.
+func (s *Server) ListPersonNodes(ctx context.Context, credential, who model.Actor, login string, projects []string, page resource.PlacePage, offset *int) (PersonNodeList, error) {
 	read, err := s.openPersonRead(ctx, credential, login)
 	if err != nil {
-		return nil, 0, err
+		return PersonNodeList{}, err
 	}
 	defer read.tx.Rollback(ctx)
 	if !read.shown {
-		return nil, 0, nil
+		return PersonNodeList{}, nil
 	}
+	var nodes []listedPersonNode
+	var list PersonNodeList
+	if offset == nil {
+		nodes, list.Total, err = s.personNodesBehind(ctx, read, projects, page)
+	} else {
+		nodes, list.Total, err = s.personNodesFrom(ctx, read, projects, page.Fetch(), *offset)
+	}
+	if err != nil {
+		return PersonNodeList{}, fmt.Errorf("read the nodes of a person: %w", err)
+	}
+	nodes, list.Next = keyset.Cut(page.Page, nodes, listedPersonNode.place)
+	list.Relations = make(map[refs.Target][]string, len(nodes))
+	for _, node := range nodes {
+		list.Targets = append(list.Targets, node.target())
+		list.Relations[node.target()] = node.relations
+	}
+	list.Names, err = refs.TargetNames(ctx, read.tx, who, list.Targets, s.Deps.Origins)
+	return list, err
+}
+
+func (s *Server) personNodesBehind(ctx context.Context, read personRead, projects []string, page resource.PlacePage) (nodes []listedPersonNode, total int, err error) {
 	query, arguments := personNodesKeptBehind, []any{read.login, read.seen, page.Fetch(), nil, projects, read.viewer}
 	if read.hides {
 		query, arguments = personNodesHidingBehind, append(arguments, read.sessions)
@@ -121,34 +157,32 @@ func (s *Server) PersonNodesBehind(ctx context.Context, credential model.Actor, 
 	s.Hooks.BeforePersonPageRows()
 	rows, err := read.tx.Query(ctx, query(behind, page.Order.Terms()), append(arguments, place...)...)
 	if err != nil {
-		return nil, 0, fmt.Errorf("read the nodes of a person: %w", err)
+		return nil, 0, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var node ListedPersonNode
-		if err := rows.Scan(&total, &node.Kind, &node.ID, &node.Relations, &node.CreatedAt); err != nil {
-			return nil, 0, fmt.Errorf("scan a node of a person: %w", err)
+		var node listedPersonNode
+		if err := rows.Scan(&total, &node.kind, &node.id, &node.relations, &node.createdAt); err != nil {
+			return nil, 0, err
 		}
-		if node.Kind != "" {
+		if node.kind != "" {
 			nodes = append(nodes, node)
 		}
 	}
 	return nodes, total, rows.Err()
 }
 
-// PersonNodesFrom reads at most limit nodes of a person behind the first offset ones, as PersonNodesBehind
-// does.
-func (s *Server) PersonNodesFrom(ctx context.Context, credential model.Actor, login string, projects []string, limit, offset int) ([]ListedPersonNode, int, error) {
-	read, _, err := s.ReadPersonNodes(ctx, credential, credential, login, projects, limit, offset)
+func (s *Server) personNodesFrom(ctx context.Context, read personRead, projects []string, limit, offset int) ([]listedPersonNode, int, error) {
+	rows, total, err := s.personRowsFrom(ctx, read, projects, limit, offset)
 	if err != nil {
 		return nil, 0, err
 	}
-	nodes := make([]ListedPersonNode, len(read.Rows))
-	for index, row := range read.Rows {
-		nodes[index] = ListedPersonNode{Kind: row.Kind, ID: row.ID, Relations: row.Relations, CreatedAt: row.CreatedAt}
+	nodes := make([]listedPersonNode, len(rows))
+	for index, row := range rows {
+		nodes[index] = listedPersonNode{kind: row.Kind, id: row.ID, relations: row.Relations, createdAt: row.CreatedAt}
 		if row.Kind == graphstore.KindLensBlock {
-			nodes[index].Kind = ops.KindFinding
+			nodes[index].kind = ops.KindFinding
 		}
 	}
-	return nodes, read.Total, nil
+	return nodes, total, nil
 }
