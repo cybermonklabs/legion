@@ -1,0 +1,1 @@
+$LEGION_REMOTE_TEST --ref 431d8a416186bd13800477d72c59843da9784737 --bazel //packages/envoy/rolescenarios:rolescenarios_private_test --bazel //packages/envoy/internal/roleservice/server:server_lost_cases_test (run 20270102T080735Z-431d8a416186-9b9f)

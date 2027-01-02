@@ -227,3 +227,5 @@ private and expiry ended
 - FINAL HEAD? #19752 238549c111c3fc86383f76d54ecedccc72ab1221
 - architect: landing waits for my GREEN/RED line (READY taken back). Record at 238549c1. Four carried there 42704067 -> 238549c1. Open: private + faults (run at 431d8a41, then own result at 431d8a41 and carry to 238549c1).
 - 08:11Z four recorded at 238549c1 (carried from 42704067).
+- 08:32Z GREEN sent to the architect. Runs at 431d8a41: pf 20270102T080735Z-431d8a416186-9b9f (7 targets PASSED), unseen+allevents 20270102T080653Z-431d8a416186-9f32 (32/32 new cases, 283 events 820 reads 0 differ), r5 controls 20270102T080653Z-431d8a416186-e645 (6/6 caught), expiry 20270102T080652Z-431d8a416186-1e2f (red). NEXT: record private+faults at 431d8a41, carry to 238549c1.
+- 08:34Z ALL SIX COUNT at 238549c111c3, read back; architect + merger told. OPEN: lc-v-two-sets once published (head of #22474, proof 98cad734752f); roles-v-load later.
