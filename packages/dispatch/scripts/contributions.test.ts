@@ -205,6 +205,42 @@ describe("the write kind, found by its call", () => {
       "web/src/features/a/kinds.ts:3: calls defineWriteKind outside an exported top-level const",
     ]);
   });
+
+  for (const [kind, call] of [
+    [writeKind, "defineWriteKind"],
+    [watchKind, "watchWriteStores"],
+  ] as const) {
+    for (const [form, line, text] of [
+      [
+        "an import under another name",
+        1,
+        `import { ${call} as other } from "../writes/write";\nexport const sendIt = other({ name: "send" });\n`,
+      ],
+      [
+        "a call through a namespace",
+        2,
+        `import * as writes from "../writes/write";\nexport const sendIt = writes.${call}({ name: "send" });\n`,
+      ],
+      [
+        "a call through a namespace by a string",
+        2,
+        `import * as writes from "../writes/write";\nexport const sendIt = writes["${call}"]({ name: "send" });\n`,
+      ],
+      [
+        "another name in the file",
+        2,
+        `import { ${call} } from "../writes/write";\nconst other = ${call};\nexport const sendIt = other({ name: "send" });\n`,
+      ],
+      ["an export under another name", 1, `export { ${call} as other } from "../writes/write";\n`],
+    ] as const) {
+      test(`fails on ${form} of ${call}, which it cannot follow, and names the line`, async () => {
+        const root = tree({ "web/src/features/a/a.ts": text });
+        expect(await errorsOf(printSets({ kinds: [kind], packageDir: root }))).toEqual([
+          `web/src/features/a/a.ts:${line}: refers to ${call} in a way that the script cannot follow: import it by its own name, and call it in an exported top-level const`,
+        ]);
+      });
+    }
+  }
 });
 
 describe("writing the modules", () => {
