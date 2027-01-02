@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -717,9 +719,68 @@ func TestTheStoreCheckReadsAFreshStore(t *testing.T) {
 			t.Errorf("as the admin, %s = %+v, want its statements answered", item, got)
 		}
 	}
+	// Two texts of the one harness server as two copies, read as the schema login: ClickHouse
+	// answers serverUUID() to that login, and it is one identity, so each between item of copy 1
+	// fails with same_server and its reads are all read, and no item of a copy changes.
+	other := otherTextOf(t, store.URL)
+	twin, err := telemetry.NewStoreCheck(telemetry.Config{URL: store.URL, ReplicaURLs: []string{store.URL, other}, Schema: telemetrytest.Schema})
+	if err != nil {
+		t.Fatal(err)
+	}
+	twinDone := twin.Done(t.Context(), projects, nil)
+	for _, item := range []string{telemetry.CheckVersionsBetween, telemetry.CheckDefinitionsBetween, telemetry.CheckVisibilityBetween} {
+		got := twinDone.Copies[1].Items[item]
+		t.Logf("two texts of one server as the schema login: copy 1 %s = %+v", item, got)
+		// The control, on purpose the wrong way: it wants two servers.
+		if got.State != telemetry.CheckPass || got.Differences["same_server"] != 0 || got.Differences["different"] != 0 || got.Code != 0 || got.Coverage != 1 {
+			t.Errorf("copy 1 %s = %+v, want pass with same_server 0, no difference, code 0 and coverage 1", item, got)
+		}
+	}
+	for ordinal := range 2 {
+		for _, item := range telemetry.CheckCopyItems(telemetry.CheckPhaseDone, ordinal, 2) {
+			if strings.HasSuffix(item, "_between") {
+				continue
+			}
+			want, got := done.Copies[0].Items[item], twinDone.Copies[ordinal].Items[item]
+			if got.State != want.State || got.Code != want.Code || got.Coverage != want.Coverage || !maps.Equal(got.Differences, want.Differences) {
+				t.Errorf("copy %d %s = %+v, want it as the check of one copy read it: %+v", ordinal, item, got, want)
+			}
+		}
+	}
 	if t.Failed() {
 		t.Logf("SHOW GRANTS on the harness store:\n%s", store.Query(t, telemetrytest.Schema, "SHOW GRANTS"))
 	}
+}
+
+// otherTextOf answers a URL of the server at base written another way: an IPv4 host as the
+// IPv4-mapped IPv6 address, which dials the same address, or a host name as its first IPv4 address.
+func otherTextOf(t *testing.T, base string) string {
+	t.Helper()
+	parsed, err := url.Parse(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, port := parsed.Hostname(), parsed.Port()
+	if ip := net.ParseIP(host); ip != nil && ip.To4() != nil {
+		parsed.Host = net.JoinHostPort("::ffff:"+ip.To4().String(), port)
+	} else {
+		addresses, err := net.DefaultResolver.LookupHost(t.Context(), host)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, address := range addresses {
+			if ip := net.ParseIP(address); ip != nil && ip.To4() != nil {
+				parsed.Host = net.JoinHostPort(address, port)
+				break
+			}
+		}
+	}
+	other := parsed.String()
+	if other == base {
+		t.Fatalf("found no other text for %s", base)
+	}
+	t.Logf("copy 0 is %s, copy 1 is %s", base, other)
+	return other
 }
 
 // A replicas read that lists no replicated table of events inspected nothing: it is unknown, not a
