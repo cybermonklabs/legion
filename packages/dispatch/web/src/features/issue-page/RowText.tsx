@@ -55,6 +55,7 @@ export function RowText({
   tabStops = false,
   tableKey,
   tree,
+  variant,
 }: {
   focused?: boolean;
   markdown: string;
@@ -63,6 +64,7 @@ export function RowText({
   tabStops?: boolean;
   tableKey?: string;
   tree?: DisplayTree;
+  variant?: "block" | "inline";
 }): ReactNode {
   const { engine, failed } = useLoadedEngine();
   const parsed = useMemo(() => {
@@ -81,6 +83,7 @@ export function RowText({
       tableKey={tableKey}
       taskComments={blockTextScope(tree)}
       tree={reading}
+      variant={variant}
     />
   );
 }
@@ -257,6 +260,7 @@ function DrawnText({
   tableKey,
   taskComments,
   tree,
+  variant,
 }: {
   focused: boolean | undefined;
   markdown: string;
@@ -266,6 +270,7 @@ function DrawnText({
   tableKey: string | undefined;
   taskComments: TaskCommentScope;
   tree: DisplayTree;
+  variant: "block" | "inline" | undefined;
 }): ReactNode {
   const box = useRef<HTMLDivElement>(null);
   const words = useMemo(() => wordsOf(tree), [tree]);
@@ -274,7 +279,7 @@ function DrawnText({
   const link = useCallback(() => {
     const element = box.current;
     if (element === null) return;
-    dropDirectiveLines(element);
+    if (variant !== "inline") dropDirectiveLines(element);
     joinSplitLinks(element);
     linkRowReferences(element, rowNames, issue);
     for (const anchor of element.querySelectorAll<HTMLAnchorElement>("a[data-row-reference]")) {
@@ -292,7 +297,7 @@ function DrawnText({
       }
       if (tabStops) anchor.removeAttribute("tabindex");
     }
-  }, [issue, rowNames, tabStops]);
+  }, [issue, rowNames, tabStops, variant]);
   useLayoutEffect(link, [link]);
   useLayoutEffect(() => {
     const element = box.current;
@@ -321,6 +326,7 @@ function DrawnText({
             surface="node-row-words"
             tableKey={tableKey}
             tree={tree}
+            variant={variant}
           />
         </WordedLinksMarked.Provider>
       </TextAskCard.Provider>

@@ -257,6 +257,10 @@ class ActionBarController {
     if (this.bar.style.pointerEvents === "none") this.bar.style.pointerEvents = "";
   };
 
+  private readonly handleMouseUp = (event: MouseEvent) => {
+    if (event.button === 0) this.restoreBarPointerEvents();
+  };
+
   private readonly handleEditorFocusIn = () => {
     if (this.isTouchSelection()) this.editorLostFocus = false;
   };
@@ -291,7 +295,7 @@ class ActionBarController {
 
     document.addEventListener("selectionchange", this.handleSelectionChange);
     document.addEventListener("pointerup", this.handlePointerUp);
-    document.addEventListener("mouseup", this.restoreBarPointerEvents);
+    document.addEventListener("mouseup", this.handleMouseUp);
     document.addEventListener("pointercancel", this.restoreBarPointerEvents);
     window.addEventListener("blur", this.restoreBarPointerEvents);
     document.addEventListener("touchend", this.handlePointerUp);
@@ -313,7 +317,7 @@ class ActionBarController {
     this.view.dom.removeEventListener("proof-table-view-change", this.onTableViewChange);
     document.removeEventListener("selectionchange", this.handleSelectionChange);
     document.removeEventListener("pointerup", this.handlePointerUp);
-    document.removeEventListener("mouseup", this.restoreBarPointerEvents);
+    document.removeEventListener("mouseup", this.handleMouseUp);
     document.removeEventListener("pointercancel", this.restoreBarPointerEvents);
     window.removeEventListener("blur", this.restoreBarPointerEvents);
     document.removeEventListener("touchend", this.handlePointerUp);

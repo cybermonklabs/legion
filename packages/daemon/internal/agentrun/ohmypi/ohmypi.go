@@ -246,8 +246,8 @@ func (o *OhMyPi) Takes(block acp.ContentBlock) bool {
 func (o *OhMyPi) Keeps() bool { return true }
 
 // Joins is true: Oh My Pi keeps one text of each request, and its pictures behind that. Under session/load it gives each
-// message a new ID, and names the runner's own ID beside it. An older Oh My Pi does not, and then nobody can say which
-// message it is.
+// message a new ID, and names the runner's own ID beside it. An older Oh My Pi does not. One with cursors then still says
+// which message it is, by its row (SentAt), except for a message that went into a turn that ran: that has no cursor.
 func (o *OhMyPi) Joins() bool { return true }
 
 // Update says nothing: the lines of Oh My Pi say which turns it starts itself and which jobs run.
