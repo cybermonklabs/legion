@@ -22,6 +22,6 @@ export const ARCHITECT_COMMANDS = [
     name: ISSUE_CLOSE_COMMAND,
     sentence: "Close an issue that you own, once its work is verified",
     help: () =>
-      `dispatch issue close --issue <key> --reason <text> [--dry-run]\n\nClose an issue that you own, once its work is verified. It can be a root or a child. Dispatch closes it when its work is merged, its checks passed and nothing of it is open. Otherwise the issue stays open, and the command prints what holds it.\n\n--reason  What you say about the close. Dispatch posts it as your comment when it closes the issue.\n\nOnly the issue's own architect, or one of an issue above it, can do this.\n${NEEDS}`,
+      `dispatch issue close --issue <key> --reason <text> [--dry-run]\n\nClose an issue that you own, once its work is verified. It can be a root or a child. Dispatch closes it when its work is merged, its checks passed and nothing of it is open. Otherwise the issue stays open, and the command prints what holds it.\n\n--reason  What you say about the close. Dispatch posts it as your comment when it closes the issue.\n\nAn agent can do this only as the architect of the issue or of an issue above it.\n${NEEDS}`,
   },
 ] as const;
