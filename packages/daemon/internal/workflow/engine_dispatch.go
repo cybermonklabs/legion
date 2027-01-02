@@ -124,7 +124,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	taskRootClose := taskClose && claim.IsTreeRoot(issue.Key, issue.Tree)
 	verifiedTaskClose := taskClose && fact.VerifiedCloseAt != nil
 	verifiedTaskRootClose := verifiedTaskClose && taskRootClose
-	keepsVerifiedClose := fact.Listed && issue.Outdates(record.EventSeq, fact.ListedVerifiedCloseSeq) &&
+	keepsVerifiedClose := fact.Listed && fact.ListedVerifiedCloseSeq > 0 &&
 		issue.ClosedOnChecksAt != nil && issue.Status == record.DoneStatus
 	if verifiedTaskClose || taskClose && issue.ClosedOnChecksAt != nil && !keepsVerifiedClose {
 		issue.ClosedOnChecksAt = fact.VerifiedCloseAt
