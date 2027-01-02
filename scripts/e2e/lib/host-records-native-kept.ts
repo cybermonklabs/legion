@@ -1,15 +1,18 @@
 import { strict as assert } from "node:assert";
 import { join } from "node:path";
-import { A_LOSS, AFTER_A_KILL_MS, arrives, asks, inTheMailbox, judged, lossesIn, MAIL_MS, type NativeSession, relayFrames, rowsWith, shows, storesOf, told } from "./host-records-native-checks";
+import { A_LOSS, AFTER_A_KILL_MS, ANY_LOSS, arrives, asks, inTheMailbox, judged, lossesIn, MAIL_MS, type NativeSession, relayFrames, rowsWith, shows, storesOf, told } from "./host-records-native-checks";
 import { LATE_COPY_MS, marker } from "./host-records-pi-real-native";
-import { type Json, record, Refusal, until } from "./host-records-runtime";
+import { DeadlineError, type Json, record, Refusal, until } from "./host-records-runtime";
 
 /** Long enough for a stored message to reach the program behind its running turn. */
 const REACHES_MS = 10_000;
+/** The library speaks of a silence once a message has waited two minutes for its host. */
+const SILENCE_MS = 150_000;
 
 /**
  * Two messages of an agent come during a turn, so the plugin or the program keeps them. Then the person stops the turn, or the program is killed.
- * Each of the two shows once after that, the agent reads it, and the next message still comes.
+ * Each of the two shows once after that, the agent reads it, and the next message still comes. After a Stop an agent's next message may wait for an input.
+ * Nobody types there: a person's message from Dispatch starts a turn, and that turn brings the one that waits. Meanwhile the agent hears of no loss.
  */
 export async function keepsCards(session: NativeSession, then: "stop" | "kill"): Promise<void> {
   const { relay } = session;
@@ -72,19 +75,46 @@ export async function keepsCards(session: NativeSession, then: "stop" | "kill"):
   found.comeAfterMs = await until("both to show or to wait as the program's own notes", isThere, then === "kill" ? AFTER_A_KILL_MS : MAIL_MS, session.log).then(() => Date.now() - comesFrom, () => null);
   record(join(session.dir, "kept-cards-before-the-next-message.jsonl"), { at: Date.now(), ...found });
   const late = marker("after-it");
-  await arrives(session, late, AFTER_A_KILL_MS);
+  let afterTheStop: Json | undefined;
+  if (then === "kill") await arrives(session, late, AFTER_A_KILL_MS);
+  else {
+    const where = async (): Promise<Json> => ({ rows: await rowsWith(session, id, late), isHeldByTheProgram: ((await session.heldLines?.(id)) ?? []).some((line) => line.includes(late)), read: session.requests(late) });
+    const cardAt = Date.now();
+    await relay.publish(id, late);
+    await inTheMailbox(stores, late);
+    await Bun.sleep(SILENCE_MS);
+    const beforeThePerson = await where();
+    const saidBefore = lossesIn(ANY_LOSS, await told(session));
+    const ofThePerson = marker("of-the-person-after-the-stop");
+    const personAt = Date.now();
+    const sent = await relay.person(id, ofThePerson, "steer");
+    const isRead = (words: string): Promise<number | null> =>
+      until("the agent to read it while nobody types", () => (session.requests(words) > 0 ? Date.now() - personAt : undefined), MAIL_MS, session.log).catch((error: unknown) => {
+        if (error instanceof DeadlineError) return null;
+        throw error;
+      });
+    const personReadAfterMs = await isRead(ofThePerson);
+    const cardReadAfterMs = await isRead(late);
+    await Bun.sleep(LATE_COPY_MS);
+    afterTheStop = { waitedMs: personAt - cardAt, beforeThePerson, saidBefore, person: sent.id, personReadAfterMs, cardReadAfterMs, whileNobodyTyped: await where(), personRead: session.requests(ofThePerson) };
+    record(join(session.dir, "kept-cards-after-the-stop.jsonl"), { at: Date.now(), ...afterTheStop });
+  }
   await asks(session);
   const readAfterMs = await until("the agent to read both", () => (words.every((each) => session.requests(each) > 0) ? Date.now() : undefined), MAIL_MS, session.log).then(() => true, () => false);
   await Bun.sleep(LATE_COPY_MS);
   await session.capture("final-native");
   const atTheEnd = await places();
   const said = await told(session);
-  judged(session, "kept-cards.jsonl", "native-kept-card", { ...found, readBoth: readAfterMs, atTheEnd, late: await rowsWith(session, id, late), said, losses: lossesIn(A_LOSS, said) });
+  /** A kill ends the session's connection, so that some messages may not have reached it is true there. */
+  const ofALoss = then === "stop" ? ANY_LOSS : A_LOSS;
+  judged(session, "kept-cards.jsonl", "native-kept-card", { ...found, afterTheStop, readBoth: readAfterMs, atTheEnd, late: await rowsWith(session, id, late), said, losses: lossesIn(ofALoss, said) });
+  assert(afterTheStop === undefined || afterTheStop.personReadAfterMs !== null, "The session is deaf: a person's message from Dispatch starts no turn while another agent's message waits after the Stop");
+  assert(afterTheStop === undefined || afterTheStop.cardReadAfterMs !== null, "The turn of the person's message does not bring the message that waited after the Stop");
   assert(readAfterMs, "The agent never reads a message that was kept during the turn");
   assert.deepEqual(atTheEnd.rows, [1, 1], "A message that was kept during the turn does not show once");
   assert.deepEqual(atTheEnd.heldByTheProgram, [false, false], "A message that was kept during the turn waits a second time as the program's own note");
   assert.equal(await rowsWith(session, id, late), 1, "The next message does not show once");
-  assert.deepEqual(lossesIn(A_LOSS, said), [], "The agent is told of a loss although nothing was lost");
+  assert.deepEqual(lossesIn(ofALoss, said), [], "The agent is told of a loss although nothing was lost");
 }
 
 /** The agent follows a topic and is stopped. Somebody posts on the topic, and the agent starts again. The post shows once, and the topic is still followed. */
