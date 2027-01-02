@@ -4,12 +4,14 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"log/slog"
-	"net"
 	"net/http"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/nats-io/nats.go"
@@ -22,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -60,16 +63,16 @@ func (s *reachStand) startsMailPrograms(t *testing.T) {
 func builtProgram(name string) cmdtest.Command { return cmdtest.Command{Name: name, Dir: "../" + name} }
 
 // startsProgram runs a built program until the test ends, and returns once it is ready. Listens is the setting that
-// takes its port.
+// takes its port, which is reserved on every address, since the program listens on all of them.
 func startsProgram(t *testing.T, name, listens string, settings ...string) {
 	t.Helper()
-	address := reservedAddress(t)
-	_, port, err := net.SplitHostPort(address)
+	reservation, port, err := testport.Reserve(&syscall.SockaddrInet4{})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("reserve a port for %s: %v", name, err)
 	}
+	t.Cleanup(func() { _ = syscall.Close(reservation) })
 	command := exec.Command(cmdtest.BuildCommand(t, builtProgram(name)))
-	command.Env = append(settings, listens+port)
+	command.Env = append(settings, listens+strconv.Itoa(port))
 	p := cmdtest.Start(t, name, command)
 	t.Cleanup(func() {
 		if said := p.Output.String(); t.Failed() {
@@ -82,7 +85,7 @@ func startsProgram(t *testing.T, name, listens string, settings ...string) {
 			t.Fatalf("%s has stopped", name)
 		default:
 		}
-		answer, err := http.Get("http://" + address + "/readyz")
+		answer, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/readyz", port))
 		if err != nil {
 			return err.Error(), false
 		}
