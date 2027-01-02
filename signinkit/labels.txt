@@ -34,3 +34,4 @@
 //packages/envoy:go_vet_linux
 //packages/envoy:go_vet_linux_tag_sets
 //packages/envoy/internal/cipher/natscallout:control_run_inventory_test
+//packages/envoy/infra/core:layoutlive_test

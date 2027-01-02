@@ -5,7 +5,7 @@
 **Change:**
 
 - **A program connects as the user `program` with its own token.** The login names it after the issuer and the account that stand in the token, as the program does itself, so both have one name with no setting between them. It gets the program's grant, in the programs' account, for 10 minutes at most.
-- **Who gets in is a setting of the login,** `natscallout.Settings.Programs`. An account of a cluster gets in from each cluster whose tokens the login takes already. An account of Google gets in from the named projects alone, since Google signs a token for an account of anybody's project.
+- **Who gets in is a setting of the login,** `natscallout.Settings.Programs`. It lists no program and gives none a right: it says which Google Cloud projects are ours, and which accounts agents' pods run as. An account of a cluster gets in from each cluster whose tokens the login takes already. An account of Google gets in from the named projects alone, since Google signs a token for an account of anybody's project.
 - **The accounts of agents' pods never get in.** Otherwise each agent of such a pod could sign in as one program and read its mail.
 - **The login does not start with programs let in** where that could go wrong: without the list of those accounts, with an entry in it that it cannot read, with a Google Cloud project that is no project id, or where it cannot read which pods have ended or has no key for the labels of its connections. Each error names the entry or what is missing.
 - **Nothing switches it on yet.** `envoy-login` will read the two lists from its settings once INFRA-9351's part is on `main`. Cipher gets no setting and lets no program in.
@@ -29,6 +29,7 @@
 | `cipherd` refuses a program on the new servers | `cmd/cipherd`, `TestAKindWithoutAnAccountIsRefusedOnTheNewServersAlone` | pass, run `@@RUN@@` |
 | The command on real servers | `cmd/envoy-follow:follow_live_test` | pass, run `@@RUN@@` |
 | 14 stored faults, each against the tests it names | `scripts/airlock-mutants.sh` | @@FAULTS@@ |
+| Two layout tests that read past NATS's "no responders", the same two commits as #22492 | `infra/core:layoutlive_test` | @@LAYOUT@@ |
 | Vets, `//:gazelle_test` and `//:changelog_fragments_test` | build cluster | @@VETS@@ |
 
 ## Contract change census

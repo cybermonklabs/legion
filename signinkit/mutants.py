@@ -12,7 +12,7 @@ rows=[
 ('nats-programs-without-agents-accounts','the service starts and lets programs in though no account of agents\' pods is named.',[S+'no_account_of_agents'],'	if len(p.AgentAccounts) == 0 {','	if false && len(p.AgentAccounts) == 0 {'),
 ('nats-programs-with-an-unreadable-agents-account','the service starts and lets programs in though it cannot read an account of agents\' pods, so those agents could sign in.',[S+'an_account_of_no_kind',S+'an_account_in_another_writing'],'		if !isReadable(account) {','		if false && !isReadable(account) {'),
 ('nats-programs-with-an-agents-account-of-another-kind','an account of agents\' pods that names the wrong platform counts as readable, and matches no pod.',[S+'an_account_of_Google_as_one_of_a_cluster'],'	return account.Kind == google.Kind','	return account.Kind != ""'),
-('nats-programs-from-no-project-id','the service starts though a setting names a Google Cloud project by something that is no project id.',[S+"a_project's_name_for_its_id"],'		if !google.IsProjectID(project) {','		if false && !google.IsProjectID(project) {'),
+('nats-programs-from-no-project-id','the service starts though a setting names a Google Cloud project by something that is no project id.',[S+"the_name_of_a_project_for_its_id"],'		if !google.IsProjectID(project) {','		if false && !google.IsProjectID(project) {'),
 ('nats-programs-without-the-readers','the service starts and lets programs in though it cannot read which pods have ended, or has no key for the labels.',[S+'nobody_knows_which_pods_have_ended',S+'nobody_has_the_key_of_the_labels'],'	if deps.Ended == nil || deps.Label == nil {','	if false && (deps.Ended == nil || deps.Label == nil) {'),
 ]
 for name,what,tests,a,b in rows:

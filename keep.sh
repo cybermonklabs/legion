@@ -5,7 +5,7 @@ T=$1; B=scratch/infra-9590-implementer-2
 cd "$T/signin"
 export GIT_INDEX_FILE=$T/keep.index GIT_AUTHOR_NAME='legion-implementer[bot]' GIT_AUTHOR_EMAIL='343353655+legion-implementer[bot]@users.noreply.github.com' GIT_COMMITTER_NAME='legion-implementer[bot]' GIT_COMMITTER_EMAIL='343353655+legion-implementer[bot]@users.noreply.github.com'
 rm -f "$GIT_INDEX_FILE"
-for pair in kit/faults-apply.py kit/signin-faults.py kit/vets.json newerkit/remote.py newerkit/body2.md newerkit/faults5.txt signinkit/body.md signinkit/operate-note.md signinkit/mutants.py signinkit/labels.txt signinkit/body-last.md signinkit/red-body-final.md signinkit/stress2.sh signinkit/main.txt twokit/body.md twokit/faults.py twokit/labels.txt signinkit/layout_program_probe.go signinkit/layout_program_new.go keep.sh; do
+for pair in kit/faults-apply.py kit/signin-faults.py kit/vets.json newerkit/remote.py newerkit/body2.md newerkit/faults5.txt signinkit/body.md signinkit/operate-note.md signinkit/mutants.py signinkit/labels.txt signinkit/body-last.md signinkit/body-final.md signinkit/cluster.sh twokit/body-final.md twokit/all-labels.txt signinkit/red-body-final.md signinkit/stress2.sh signinkit/main.txt twokit/body.md twokit/faults.py twokit/labels.txt signinkit/layout_program_probe.go signinkit/layout_program_new.go keep.sh; do
   git update-index --add --cacheinfo "100644,$(git hash-object -w "$T/$pair"),$pair"
 done
 tree=$(git write-tree); unset GIT_INDEX_FILE
