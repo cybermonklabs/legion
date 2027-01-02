@@ -240,7 +240,7 @@
     {
       "name": "dispatch-envoy-tools",
       "status": "unchecked",
-      "detail": "no session has reported yet (dispatch://LEGION-663): reaches Dispatch through the `dispatch` command and Envoy through the pi-envoy tools"
+      "detail": "no session has reported yet (dispatch://LEGION-663): reaches Dispatch through the `dispatch` command and Envoy through its Envoy tools"
     },
     {
       "name": "github",
