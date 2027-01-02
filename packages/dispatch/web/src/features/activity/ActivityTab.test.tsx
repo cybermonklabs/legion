@@ -1,10 +1,10 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type { DispatchEvent, UserIssueState, UserState } from "@legion/contracts";
 import { notifyManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the press must reach the window before the refetch notification.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld, pressWithoutConnection } from "../../__tests__/held-press";
 import { statesOf } from "../../__tests__/registry-states";
@@ -19,7 +19,6 @@ import {
   readingAs,
   waitForStart,
 } from "../../api/read-purpose";
-import type { DispatchEvent, UserIssueState, UserState } from "../../api/types";
 import { runningAgent } from "../credentials/agent-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { writesOf } from "../writes/useWrites";

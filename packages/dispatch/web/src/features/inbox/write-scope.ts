@@ -63,6 +63,7 @@ function scopeTypes(filters: InboxFilters): InboxThreadType[] | undefined {
 type ThreadRowValues = readonly string[] | "any";
 
 const THREAD_ROW_VALUES: Record<InboxFilterField, Record<InboxThreadKind, ThreadRowValues>> = {
+  label: { agent: [], reply: "any" },
   priority: { agent: [NO_FILTER_VALUE], reply: "any" },
   project: { agent: [NO_FILTER_VALUE], reply: "any" },
   type: { agent: [inboxFilterType("agent")], reply: INBOX_TYPE_VALUES },

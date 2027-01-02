@@ -1884,10 +1884,12 @@ export function createClaudeRecordDelivery(
       await show({ content, ...(identity === undefined ? { session } : { identity }) })
     },
 
-    async status(content, line) {
+    async status(content, context, _gap) {
       if (input.stopping?.() === true) return
+      const eventId = typeof context === "string" ? context : undefined
+      const line = typeof context === "object" ? context : undefined
       const about = { session: input.identity.id, ...(line === undefined ? {} : { line }) }
-      await show({ content, status: true, ...about })
+      await show({ content, status: true, ...about, ...(eventId === undefined ? {} : { eventId }) })
     },
 
     inbox: () => inbox.deliveries(),

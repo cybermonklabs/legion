@@ -758,13 +758,15 @@ func startNextChangeWhileVerifying(r *goalTimerRig, key string) {
 		t.Fatalf("a next change needs the captured protected merge and %s verifying its own: captured %+v, %s in %s at merge %+v",
 			key, pull, key, root.Phase, root.Merge)
 	}
+	// The text re-key names strings alone, each quoted as JSON writes it, so the file's layout does
+	// not matter. A pull request number is no quoted string, so it is set on the decoded snapshot
+	// below instead, where the file's spacing cannot hide it from the re-key.
 	rekeyed := strings.NewReplacer(
 		strconv.Quote(captured.Issue), strconv.Quote(key),
 		strconv.Quote(captured.Project), strconv.Quote(r.cfg.Project),
 		strconv.Quote(*captured.Repository), strconv.Quote(root.Merge.Repo),
 		strconv.Quote(pull.Head), strconv.Quote(root.Merge.Head),
 		strconv.Quote(pull.Merge), strconv.Quote(root.Merge.SHA),
-		fmt.Sprintf(`"number":%d`, pull.Number), fmt.Sprintf(`"number":%d`, root.Merge.Number),
 	).Replace(string(raw))
 	for _, old := range []string{captured.Issue, strconv.Quote(captured.Project), strconv.Quote(*captured.Repository), pull.Head, pull.Merge} {
 		if strings.Contains(rekeyed, old) {
@@ -774,6 +776,23 @@ func startNextChangeWhileVerifying(r *goalTimerRig, key string) {
 	var snapshot dispatch.WorkflowSnapshot
 	if err := json.Unmarshal([]byte(rekeyed), &snapshot); err != nil {
 		t.Fatal(err)
+	}
+	renumbered := 0
+	for i := range snapshot.PullRequests {
+		if p := &snapshot.PullRequests[i]; p.Repository == root.Merge.Repo && p.Number == pull.Number {
+			p.Number = root.Merge.Number
+			renumbered++
+		}
+	}
+	for i := range snapshot.Attempts {
+		if report := snapshot.Attempts[i].Report; report != nil && report.PullRequest != nil &&
+			report.PullRequest.Repository == root.Merge.Repo && report.PullRequest.Number == pull.Number {
+			report.PullRequest.Number = root.Merge.Number
+			renumbered++
+		}
+	}
+	if renumbered == 0 {
+		t.Fatalf("the snapshot re-keyed to %s names the captured pull request #%d nowhere", key, pull.Number)
 	}
 	if snapshot.People == nil || snapshot.People.Status.Changed == nil {
 		t.Fatalf("the captured snapshot names no status write: %+v", snapshot.People)
