@@ -172,6 +172,7 @@ class ApiDocumentTest(RequiredFixture):
 
     def test_the_packages_that_name_the_documents_are_those_of_the_head(self):
         before, after = '//packages/envoy-client:before_test', '//packages/pi-legion:after_test'
+        self.tests.append('//packages/envoy-client:bun_test_dispatch')
         self.write('rules.json', json.dumps({
             label: {'kind': 'sh_test', 'size': 'small', 'data': [self.generated]} for label in (before, after)}))
         self.write('packages/envoy-client/BUILD.bazel')
