@@ -55,6 +55,14 @@ const (
 	proofReleasePoll       = 2 * time.Second
 )
 
+// projectReleaseLiveResources lowers only the issue pods' ephemeral-storage request, so the proof's pods fit on one kind
+// node whose disk is the Docker host's. The proof runs 8 issue pods (the 7 cases and the other project's root) and 2
+// repository-cache pods at 1Gi. At the default 6Gi they ask 8×6Gi + 2×1Gi = 50Gi, and a 48.9G node leaves the eighth
+// pod Pending with "Insufficient ephemeral-storage". At 5Gi they ask 8×5Gi + 2×1Gi = 42Gi.
+const projectReleaseLiveResources = `    resources:
+      issue: {ephemeral_storage_request: 5Gi}
+`
+
 var releaseSandboxes = schema.GroupVersionResource{Group: "agents.x-k8s.io", Version: "v1beta1", Resource: "sandboxes"}
 
 type releaseCase struct {
@@ -174,7 +182,8 @@ func TestInstalledProjectReleaseAuthority(t *testing.T) {
 	w.addCase("B", "Emerald orchard idles between turns")
 	w.addCase("R", "Fjord ferry moves to Backlog")
 
-	configPath := writeBurstableLiveConfig(t, t.TempDir(), r.cfg.Project, host, image, kubeconfig, kubecontext, firstMessagePodBroker(t, kindBrokerFromEnv(t)))
+	configPath := writeBurstableLiveConfig(t, t.TempDir(), r.cfg.Project, host, image, kubeconfig, kubecontext,
+		firstMessagePodBroker(t, kindBrokerFromEnv(t))+projectReleaseLiveResources)
 	podConfig, err := config.LoadForValidation(configPath, nil)
 	if err != nil {
 		t.Fatalf("load kind configuration: %v", err)
@@ -317,7 +326,8 @@ func (w *releaseWorld) otherProject(ctx context.Context, host, image string) {
 	t := w.t
 	t.Helper()
 	project := "Q" + randomSuffix(t)[:9]
-	path := writeBurstableLiveConfig(t, t.TempDir(), project, host, image, w.kubeconfig, w.kubecontext, firstMessagePodBroker(t, kindBrokerFromEnv(t)))
+	path := writeBurstableLiveConfig(t, t.TempDir(), project, host, image, w.kubeconfig, w.kubecontext,
+		firstMessagePodBroker(t, kindBrokerFromEnv(t))+projectReleaseLiveResources)
 	cfg, err := config.LoadForValidation(path, nil)
 	if err != nil {
 		t.Fatalf("load the other project's kind configuration: %v", err)
