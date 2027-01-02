@@ -358,18 +358,18 @@ func storeAbsence(ctx context.Context, tx pgx.Tx) (string, error) {
 // currentOutOfNodes is two items of a `with recursive` list: name, every relation of the tuple
 // kinds kinds out of a node of a kind of nearKinds that the store states now - the newest tuple of
 // each, kept while it asserts (graphstore.CurrentTupleRead) - as (from_kind, from_id, kind,
-// to_kind, to_id, seq), and name_near, the nodes it reads them out of (relationNodes). It reads each
+// to_kind, to_id, at, seq), and name_near, the nodes it reads them out of (relationNodes). It reads each
 // such node's tuples of kinds through one probe of graph_tuples_current on (from_kind, from_id,
 // kind), stating that index's predicate, which every kind of kinds meets, since each is a relation
 // and none is delivered_to.
 func currentOutOfNodes(name string, nearKinds, kinds []string) string {
 	return relationNodes(name, nearKinds) + `,
 	` + name + ` as (
-		select held.from_kind, held.from_id, held.kind, held.to_kind, held.to_id, held.seq
+		select held.from_kind, held.from_id, held.kind, held.to_kind, held.to_id, held.at, held.seq
 		from ` + name + `_near near
 		cross join lateral (
 			` + graphstore.CurrentTupleRead(`t.kind, t.to_kind, t.to_id`,
-		`t.from_kind, t.from_id, t.kind, t.to_kind, t.to_id, t.seq, t.asserted`,
+		`t.from_kind, t.from_id, t.kind, t.to_kind, t.to_id, t.at, t.seq, t.asserted`,
 		`t.from_kind = near.from_kind and t.from_id = near.from_id
 			  and `+kindIn("t.kind", kinds)+` and t.to_kind <> '`+graphstore.KindValue+`'`) + `
 		) held
@@ -400,6 +400,15 @@ func relationNodes(name string, nearKinds []string) string {
 
 var movedItemKinds = []string{graphstore.KindAsk, graphstore.KindComment, graphstore.KindRequirement, graphstore.KindCheck}
 
+func newestSteps(name, narrow, order string) string {
+	return name + ` as (
+		select distinct on (s.from_kind, s.from_id) s.from_kind, s.from_id, s.to_kind, s.to_id
+		from stated s
+		where s.kind = '` + graphstore.TupleMovedTo + `' and ` + narrow + `
+		order by s.from_kind, s.from_id, ` + order + `
+	)`
+}
+
 // storeOnlyRead counts, in one statement, every relation of the three kinds no table projects
 // that the store states now - the newest tuple of each (near end, far end), kept while it asserts
 // - and those of them whose far end does not resolve: a copied_from (a copy's block to the ask it
@@ -409,7 +418,11 @@ var movedItemKinds = []string{graphstore.KindAsk, graphstore.KindComment, graphs
 // node that is not gone, as a copied_from does, which ends a chain (the heading of a section that
 // cites an answered ask a person removed from its spec); and a removed_by
 // (graphstore.TupleRemovedBy, an ask's node to the person who took its block out) to a person node
-// of the store. A far end is followed through one tuple fewer than graphstore.MovedToHops, since
+// of the store. Out of each block a chain follows one tuple alone, the newest by at and then seq of
+// the moved_to tuples into a block or an ask that the block states now (block_steps), as
+// moved_to_reach does: an older moved_to out of the same block leads no read anywhere, so a chain
+// whose newest step reaches no block that stands is unresolved whatever an older step reaches. A
+// far end is followed through one tuple fewer than graphstore.MovedToHops, since
 // the tuple that names it is the first of the chain a citation of its near end is read through
 // (graphstore.MovedTo), so a far end that resolves here is one every resolver reaches from that
 // near end. A moved_to from a document's address - the pre-mortem conversion's, from the document
@@ -446,14 +459,15 @@ var movedItemKinds = []string{graphstore.KindAsk, graphstore.KindComment, graphs
 var storeOnlyRead = `
 	with recursive ` + currentOutOfNodes("stated", append([]string{refs.BlockNodeKind, graphstore.KindArtifact}, movedItemKinds...),
 	[]string{graphstore.TupleCopiedFrom, graphstore.TupleMovedTo, graphstore.TupleRemovedBy}) + `,
+	` + newestSteps("block_steps", `s.from_kind = '`+refs.BlockNodeKind+`' and s.to_kind in ('`+refs.BlockNodeKind+`', '`+graphstore.KindAsk+`')`, `s.at desc, s.seq desc`) + `,
 	followed (start, kind, address, hops, path) as (
 		select far.to_id, far.to_kind, far.to_id, 0, array[far.to_id]
 		from (select distinct s.to_kind, s.to_id from stated s where s.kind = '` + graphstore.TupleMovedTo + `') far
 		union all
-		select f.start, m.to_kind, m.to_id, f.hops + 1, f.path || m.to_id
+		select f.start, step.to_kind, step.to_id, f.hops + 1, f.path || step.to_id
 		from followed f
-		join stated m on m.kind = '` + graphstore.TupleMovedTo + `' and m.from_kind = f.kind and m.from_id = f.address
-		where f.kind = '` + refs.BlockNodeKind + `' and f.hops < ` + strconv.Itoa(graphstore.MovedToHops-1) + ` and m.to_id <> all(f.path)
+		join block_steps step on step.from_kind = f.kind and step.from_id = f.address
+		where f.kind = '` + refs.BlockNodeKind + `' and f.hops < ` + strconv.Itoa(graphstore.MovedToHops-1) + ` and step.to_id <> all(f.path)
 		  and not exists (select 1 from document_blocks d where d.node_id = f.address)
 	),
 	standing as (
@@ -471,12 +485,7 @@ var storeOnlyRead = `
 			where a.ref_key = split_part(f.address, '#', 1) and owed.version is null
 			  and not ` + refs.DocumentRetired(`owed.artifact_id`) + `)
 	),
-	item_steps as (
-		select distinct on (s.from_kind, s.from_id) s.from_kind, s.from_id, s.to_kind, s.to_id
-		from stated s
-		where s.kind = '` + graphstore.TupleMovedTo + `' and ` + kindIn("s.from_kind", movedItemKinds) + `
-		order by s.from_kind, s.from_id, s.seq desc
-	),
+	` + newestSteps("item_steps", kindIn("s.from_kind", movedItemKinds), `s.seq desc`) + `,
 	items (start_kind, start, kind, id, hops) as (
 		select far.to_kind, far.to_id, far.to_kind, far.to_id, 0
 		from (select distinct s.to_kind, s.to_id from stated s

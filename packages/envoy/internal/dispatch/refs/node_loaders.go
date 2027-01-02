@@ -502,7 +502,7 @@ func loadAskNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map[[2]s
 		         when k.block_artifact_id is not null then case when first.known then first.version end
 		         else k.written_version
 		       end,
-		       `+read.scopes.column(askNodeScope)+`, `+storedColumns+`, coalesce(`+ItemMovedToSQL(`'`+graphstore.KindAsk+`'`, "k.id::text", "$2")+`, '')
+		       `+read.scopes.column(askNodeScope)+`, `+storedColumns+`, coalesce(`+ItemMovedToSQL(`'`+graphstore.KindAsk+`'`, "k.id::text", "$2", viewer)+`, '')
 		from asks k
 		left join lateral (select i.project_key from issues i where i.key = k.issue_key limit 1) i on true
 		left join lateral (select a.project_key, a.slug, a.name from artifacts a where a.id = k.artifact_id limit 1) a on true
@@ -602,7 +602,7 @@ func loadCommentNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map[
 		       c.author, c.created_at, c.edited_at, c.deleted_at, c.deleted_by, c.reply_to::text, c.replies_to_block, c.ask_id::text, `+documentColumns("doc")+`,
 		       case when c.anchor->>'artifact_id' is not null then `+anchorVersion("c")+` else c.written_version end,
 		       `+nodeScope+`, `+parentScope+`,
-		       `+storedColumns+`, coalesce(`+ItemMovedToSQL(`'`+graphstore.KindComment+`'`, "c.id::text", "$2")+`, '')
+		       `+storedColumns+`, coalesce(`+ItemMovedToSQL(`'`+graphstore.KindComment+`'`, "c.id::text", "$2", viewer)+`, '')
 		from comments c
 		left join lateral (select i.project_key from issues i where i.key = c.issue_key limit 1) i on true
 		left join lateral (select a.project_key, a.slug, a.name from artifacts a where a.id = c.artifact_id limit 1) a on true

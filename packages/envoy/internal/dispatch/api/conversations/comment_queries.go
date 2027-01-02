@@ -171,7 +171,13 @@ func (s *Server) readCommentThread(ctx context.Context, who model.Actor, id stri
 	})
 	queueCommentThreadReplies(&first, id, &comments)
 	if opts.movedTo != nil {
-		refs.QueueItemMovedTo(&first, who, graphstore.KindComment, id, opts.movedTo)
+		reader, err := s.GraphReader(ctx, who)
+		if err != nil {
+			return conversationkit.CommentRead{}, nil, err
+		}
+		if err := refs.QueueItemMovedTo(&first, reader, graphstore.KindComment, id, opts.movedTo); err != nil {
+			return conversationkit.CommentRead{}, nil, err
+		}
 	}
 	var blockRead *queuedItemBlocks
 	if opts.includeBlocks {
