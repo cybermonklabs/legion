@@ -20,8 +20,8 @@ import (
 // session that claims its issue. A quiet event, such as a kept decision, reaches none even on an
 // issue routed to a session, and neither does a change of only the priority an issue takes from its
 // parent, whose payload is quiet as the broker reads the stored form of it, however it is given.
-// Each event of an issue that is not quiet is also heard on the issue's owner subjects, which
-// WouldDeliver names whoever the recipients are. WouldDeliver writes nothing.
+// Each event of an issue that is not quiet is also heard on the issue's owner subject, the one with
+// its project, which WouldDeliver names whoever the recipients are. WouldDeliver writes nothing.
 func TestWouldDeliverNamesTheEventsThatReachAnAgentSession(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -84,8 +84,7 @@ func TestWouldDeliverNamesTheEventsThatReachAnAgentSession(t *testing.T) {
 			}
 			continue
 		}
-		want := []string{contracts.LegacyDispatchIssueSubject(*tc.event.IssueKey, tc.event.Type),
-			contracts.DispatchIssueSubject("TT", *tc.event.IssueKey, tc.event.Type)}
+		want := []string{contracts.DispatchIssueSubject("TT", *tc.event.IssueKey, tc.event.Type)}
 		if !slices.Equal(owners, want) {
 			t.Errorf("%s: owner subjects %v, want %v", tc.name, owners, want)
 		}
@@ -146,12 +145,12 @@ func TestWouldDeliverStoredJudgesTheEventsATransactionStored(t *testing.T) {
 		want bool
 	}{{"T-1", true}, {"T-2", false}} {
 		reaches, owners, err := WouldDeliverStored(ctx, tx, stored[i:i+1])
-		if err != nil || reaches != tc.want || !slices.Contains(owners, contracts.LegacyDispatchIssueSubject(tc.key, "issue.updated")) {
+		if err != nil || reaches != tc.want || !slices.Contains(owners, contracts.DispatchIssueSubject("TT", tc.key, "issue.updated")) {
 			t.Errorf("the stored change of %s: reaches %t, owners %v, %v; want %t and its owner subject", tc.key, reaches, owners, err, tc.want)
 		}
 	}
-	if reaches, owners, err := WouldDeliverStored(ctx, tx, stored); err != nil || !reaches || len(owners) != 4 {
-		t.Errorf("both stored changes: reaches %t, owners %v, %v; want a session reached and 4 owner subjects", reaches, owners, err)
+	if reaches, owners, err := WouldDeliverStored(ctx, tx, stored); err != nil || !reaches || len(owners) != 2 {
+		t.Errorf("both stored changes: reaches %t, owners %v, %v; want a session reached and 2 owner subjects", reaches, owners, err)
 	}
 	ownerless, err := broker.Append(observed, tx, model.Event{Type: "user_agent_state.updated", Actor: alice,
 		Payload: model.UserAgentStateEventPayload{Login: "alice", SessionID: "session-read"}})
