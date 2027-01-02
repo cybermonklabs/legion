@@ -447,7 +447,7 @@ func (s *Store) endStepsOfLeavingTables(ctx context.Context, classes RowSecurity
 		}
 	}
 	rows, err := s.Pool.Query(ctx, `select name from unnest($1::text[]) name where to_regclass('public.' || name) is null`,
-		append(retiredUpkeepTables(slices.Concat(retiredUpkeepSteps...)), "comment_thread_follows"))
+		retiredUpkeepTables(slices.Concat(retiredUpkeepSteps...)))
 	if err != nil {
 		return fmt.Errorf("read which tables that left the key fill are gone: %w", err)
 	}
