@@ -93,6 +93,11 @@ func (b *Beside) Run(ctx context.Context, from, end time.Time) (Hour, error) {
 	if _, err := db.Exec(ctx, `set statement_timeout = 0`); err != nil {
 		return Hour{}, Fail("the program's own connection", err)
 	}
+	watch, err := pgx.ConnectConfig(ctx, b.Database)
+	if err != nil {
+		return Hour{}, Fail("connecting for the waits", err)
+	}
+	defer func() { _ = watch.Close(context.WithoutCancel(ctx)) }()
 	running, stop := context.WithCancel(ctx)
 	defer stop()
 	seen := &samples{late: map[string]int{}, asked: map[string]int{}, locks: map[string]float64{}}
@@ -103,7 +108,7 @@ func (b *Beside) Run(ctx context.Context, from, end time.Time) (Hour, error) {
 		others.Go(func() { b.pace(running, ctx, pace, first, end, seen, &requests) })
 	}
 	watching := make(chan error, 1)
-	others.Go(func() { watching <- b.locks(running, seen) })
+	others.Go(func() { watching <- b.locks(running, watch, seen) })
 
 	hour := Hour{From: from, To: end, Statements: map[string]map[string]Statement{}, Fives: map[string][]float64{}, Middle: map[string]float64{}}
 	before, began, fives, err := b.fives(ctx, db, seen, from, end, watching)
@@ -198,12 +203,7 @@ func (b *Beside) pace(running, whole context.Context, pace Pace, first, end time
 	}
 }
 
-func (b *Beside) locks(ctx context.Context, seen *samples) error {
-	db, err := pgx.ConnectConfig(ctx, b.Database)
-	if err != nil {
-		return Fail("connecting for the waits", err)
-	}
-	defer func() { _ = db.Close(context.WithoutCancel(ctx)) }()
+func (b *Beside) locks(ctx context.Context, db *pgx.Conn, seen *samples) error {
 	last := b.Now()
 	for pause(ctx, lockEvery) == nil {
 		waiting, err := column(ctx, db, `select a.query_id::text from pg_locks l join pg_stat_activity a using (pid) where not l.granted and a.query_id is not null and a.datname = current_database()`)

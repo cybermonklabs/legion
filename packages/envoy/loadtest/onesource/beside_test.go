@@ -249,7 +249,7 @@ func TestAnHourCountsTheTimeThatAStatementWaitsForALock(t *testing.T) {
 		}
 		return nil
 	}
-	hour, err := b.Run(ctx, time.Now(), time.Now().Add(5*time.Second))
+	hour, err := b.Run(ctx, time.Now(), time.Now().Add(8*time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}

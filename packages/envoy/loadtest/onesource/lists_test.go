@@ -160,6 +160,9 @@ func TestTheAnswersOfAnAgentAreRankedByWhatWasDeliveredToIt(t *testing.T) {
 		if slices.ContainsFunc(targets, func(t onesource.Target) bool { return t.ID == "old" || t.ID == "by-agents" }) {
 			t.Errorf("%s: a session is ranked by what its list leaves out", c.name)
 		}
+		if sessions, err := onesource.WithAnswers(ctx, conn, onesource.Times{Newest: now, Since: now.Add(-72 * time.Hour)}); err != nil || !slices.Equal(sessions, []string{"more", "fewer"}) {
+			t.Errorf("%s: the sessions with answers are %q, %v; want the two that got one of a person, the one with two items first", c.name, sessions, err)
+		}
 	}
 }
 

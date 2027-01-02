@@ -125,7 +125,7 @@ go_test(
     embed = [":onesource"],
     env = {"DISPATCH_TEST_DATABASE_URL_FROM": "DISPATCH_PG_STAT_DATABASE_URL"},
     services = ["postgres_pg_stat"],
-    shard_count = 2,
+    shard_count = 3,
     tools = [
         "jq",
         "tar",
