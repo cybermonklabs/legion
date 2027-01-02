@@ -181,12 +181,12 @@ export function DiscardDraftPrompt({
       role="alert"
     >
       <span>Discard draft?</span>
-      <button className="font-semibold underline" onClick={onDiscard} type="button">
+      <Button onClick={onDiscard} variant="link-danger">
         Discard
-      </button>
-      <button className="underline" onClick={onKeep} type="button">
+      </Button>
+      <Button onClick={onKeep} variant="link">
         Keep
-      </button>
+      </Button>
     </div>
   );
 }
@@ -195,12 +195,18 @@ function ComposerDiscardQuestion({
   confirming,
   onDiscard,
   onKeep,
+  palette,
 }: {
   readonly confirming: boolean;
   readonly onDiscard: () => void;
   readonly onKeep: () => void;
+  readonly palette: keyof typeof TONES;
 }): ReactNode {
-  return confirming ? <DiscardDraftPrompt onDiscard={onDiscard} onKeep={onKeep} /> : null;
+  return confirming ? (
+    <PaletteScope name={palette === "page" ? "page" : null}>
+      <DiscardDraftPrompt onDiscard={onDiscard} onKeep={onKeep} />
+    </PaletteScope>
+  ) : null;
 }
 
 function ComposerSendHint({
@@ -970,6 +976,7 @@ export function MentionComposer({
         setConfirmingDiscard(false);
         lastFocusedField.current?.focus();
       }}
+      palette={palette}
     />
   );
   const keptOffers = (
