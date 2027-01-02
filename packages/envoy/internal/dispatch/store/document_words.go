@@ -98,6 +98,13 @@ var (
 	update document_search set words_no = $3, words_version = $2 where artifact_id = $1::uuid and number = $2`
 )
 
+// SearchOfDocumentWords is the aggregate that makes a search list of the rows of document_words under the name rows: the
+// words and places that insertDocumentWordsQuery took from one. It leaves out a row whose word is null.
+func SearchOfDocumentWords(rows string) string {
+	return `string_agg('''' || replace(replace(` + rows + `.word, '\', '\\'), '''', '''''') || ''''
+	         || case when ` + rows + `.places = '' then '' else ':' || ` + rows + `.places end, ' ')::tsvector`
+}
+
 // StoreDocumentWords makes the rows of a document in document_words those of its newest version, a row for each word. It
 // answers whether it did: not where another transaction works on the document or, for the first fill, on any document, and
 // not where the document has its rows by now or a newer version than Number.

@@ -33,7 +33,7 @@ func requireWordRows(t *testing.T, database *Store, document string, version int
 	var same bool
 	if err := database.Pool.QueryRow(t.Context(), `
 		with words as (select v.search from artifact_versions v where v.artifact_id = $1::uuid and v.number = $2),
-		in_rows as (select string_agg('''' || replace(replace(w.word, '\', '\\'), '''', '''''') || '''' || case when w.places = '' then '' else ':' || w.places end, ' ')::tsvector as search
+		in_rows as (select `+SearchOfDocumentWords("w")+` as search
 		              from document_words w join document_search d on d.words_no = w.no where d.artifact_id = $1::uuid)
 		select (select count(*) from document_words w join document_search d on d.words_no = w.no where d.artifact_id = $1::uuid),
 		       (select count(*) from document_words w where not exists (select from document_search d where d.words_no = w.no)),

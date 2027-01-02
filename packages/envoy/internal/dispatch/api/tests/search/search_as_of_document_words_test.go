@@ -25,7 +25,7 @@ const documentsOfTwoAuthors = `
 		from generate_series(1, $2::int) n returning id, slug
 	)
 	insert into artifact_versions (artifact_id, number, markdown, created_at)
-	select document.id, 1, case when substr(document.slug, 6)::int <= 2 then 'The marlinspike locker lies aft. ' else 'A locker aft holds a marlinspike. ' end || words.of_each, $3
+	select document.id, 1, case when substr(document.slug, 6)::int % 5 = 0 then 'Anchor, beacon, buoy, compass, lantern, sextant. ' else '' end || case when substr(document.slug, 6)::int <= 2 then 'The marlinspike locker lies aft. ' else 'A locker aft holds a marlinspike. ' end || words.of_each, $3
 	from document cross join (select string_agg(md5(g::text), ' ') as of_each from generate_series(1, 40) g) words`
 
 // TestASearchAtACutReadsTheRowsOfItsOwnWords: a search at a cut reads from document_words, by its index, one row for
@@ -33,6 +33,9 @@ const documentsOfTwoAuthors = `
 // phrase's words first, and those of each of its words for the two documents that hold it alone. It reads no row of a
 // document that its project, its author, its time or its status leaves out, and none for a search of excluded words
 // alone. Another project holds as many documents of the same words, and none of them belongs to an issue.
+//
+// Six of the words stand together in every fifth document. PostgreSQL takes them for independent and expects one
+// document with all of them. Each step above the rows must still run once, and not once for each document found.
 func TestASearchAtACutReadsTheRowsOfItsOwnWords(t *testing.T) {
 	t.Parallel()
 	statements := &apitest.StatementCounter{}
@@ -56,6 +59,7 @@ func TestASearchAtACutReadsTheRowsOfItsOwnWords(t *testing.T) {
 		return query
 	}
 	const twoWords, phrase = `marlinspike locker`, `"marlinspike locker" aft`
+	const together, sixWords = documents / 5, `anchor beacon buoy compass lantern sextant`
 	for _, search := range []struct {
 		name  string
 		query url.Values
@@ -67,6 +71,9 @@ func TestASearchAtACutReadsTheRowsOfItsOwnWords(t *testing.T) {
 		{"for two words by meaning", meaning(twoWords), *searchkit.SearchMeaningScanForTest, documents, 2 * documents},
 		{"for a phrase and a word", apitest.Keywords(phrase), *searchkit.SearchKeywordScanForTest, 2, 2*documents + 3*2},
 		{"for a phrase and a word by meaning", meaning(phrase), *searchkit.SearchMeaningScanForTest, 2, 2*documents + 3*2},
+		{"for six words that stand together", apitest.Keywords(sixWords), *searchkit.SearchKeywordScanForTest, together, 6 * together},
+		{"for six words that stand together by meaning", meaning(sixWords), *searchkit.SearchMeaningScanForTest, together, 6 * together},
+		{"for a phrase and the words that stand with it", apitest.Keywords(`"anchor beacon" buoy compass lantern sextant`), *searchkit.SearchKeywordScanForTest, together, 2*together + 6*together},
 		{"of an author", with(apitest.Keywords(twoWords), "author", "alice"), *searchkit.SearchKeywordScanForTest, 3, 2 * 3},
 		{"since a later time", with(apitest.Keywords(twoWords), "updated_since", saved.Add(time.Minute).Format(time.RFC3339)), *searchkit.SearchKeywordScanForTest, 0, 0},
 		{"of a status", with(apitest.Keywords(twoWords), "status", "triage"), *searchkit.SearchKeywordScanForTest, 0, 0},
@@ -81,8 +88,20 @@ func TestASearchAtACutReadsTheRowsOfItsOwnWords(t *testing.T) {
 				}
 				return ""
 			})
+		plan := searchPlanAtTheCut(t, w.database, sent, search.scan, "analyze")
+		nodes := explaintest.Nodes(t, plan)
+		for at, node := range nodes {
+			if node.Relation != "document_words" && node.CTE != "hits" {
+				continue
+			}
+			for ; at >= 0; at = nodes[at].Parent {
+				if nodes[at].Loops > 1 {
+					t.Errorf("a search %s runs %s %.0f times for the rows that it takes from %s, want once", search.name, nodes[at], nodes[at].Loops, node)
+				}
+			}
+		}
 		var rows float64
-		for _, read := range explaintest.ScanReads(t, searchPlanAtTheCut(t, w.database, sent, search.scan, "analyze")) {
+		for _, read := range explaintest.ScanReads(t, plan) {
 			if read.Relation != "document_words" || read.Node.Loops == 0 {
 				continue
 			}

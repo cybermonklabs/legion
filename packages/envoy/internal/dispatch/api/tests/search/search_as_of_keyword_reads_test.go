@@ -32,7 +32,7 @@ import (
 func TestAPastTimeDocumentSearchLooksEachDocumentUpOnceMoreThanMain(t *testing.T) {
 	t.Parallel()
 	const boundBlocks = 4 * contracts.SearchKindDepth
-	lookedUp := []string{"artifacts", "projects"}
+	lookedUp := map[string]float64{"artifacts": 3, "projects": 2}
 	// The cut reads keyword versions, so this fixture needs no present-only index drain.
 	fixture := testserver.SeedDocumentSearchFixture(t, "# Survey\n"+strings.Repeat("survey notes ", 600))
 	database := fixture.Database
@@ -67,7 +67,7 @@ func TestAPastTimeDocumentSearchLooksEachDocumentUpOnceMoreThanMain(t *testing.T
 			inArm := func(at int) bool { return tree.Nodes[at].SubplanName == "" || tree.Nodes[at].SubplanName == "CTE hits" }
 			for arm, input := at, at; tree.Nodes[arm].Parent >= 0 && inArm(arm); arm, input = tree.Nodes[arm].Parent, arm {
 				parent := tree.Nodes[tree.Nodes[arm].Parent].Type
-				if parent == "Append" || parent == "Merge Append" {
+				if tree.Nodes[arm].SubplanName == "" && (parent == "Append" || parent == "Merge Append") {
 					if tree.Nodes[arm].Type == "Subquery Scan" {
 						arm = input
 					}
@@ -80,7 +80,7 @@ func TestAPastTimeDocumentSearchLooksEachDocumentUpOnceMoreThanMain(t *testing.T
 		for arm := range arms {
 			for _, at := range explaintest.Subtree(tree.Nodes, arm) {
 				node := tree.Nodes[at]
-				if !slices.Contains(lookedUp, node.Relation) {
+				if lookedUp[node.Relation] == 0 {
 					continue
 				}
 				own := node.SharedHitBlocks + node.SharedReadBlocks
@@ -157,14 +157,18 @@ func TestAPastTimeDocumentSearchLooksEachDocumentUpOnceMoreThanMain(t *testing.T
 					baseline = old
 				}
 				reads, most := readsOf(live, (*searchkit.SearchKeywordScanForTest), target), baseline.total+boundBlocks
-				for _, table := range lookedUp {
+				for table, pages := range lookedUp {
 					if times := baseline.times[table] + documents; reads.times[table] > times {
 						t.Errorf("%s goes to %s %.0f times, over %.0f: its unchanged baseline, and once more for each of the %.0f documents with the word", target, table, reads.times[table], times, documents)
+					}
+					blocks := baseline.blocks[table] + pages*documents
+					if reads.blocks[table] > blocks {
+						t.Errorf("%s reads %.0f buffers of %s, over %.0f: its unchanged baseline, and %.0f for one look-up of each of the %.0f documents with the word", target, reads.blocks[table], table, blocks, pages, documents)
 					}
 					most += max(0, reads.blocks[table]-baseline.blocks[table])
 				}
 				if reads.total > most {
-					t.Errorf("%s reads %.0f total buffers, over %.0f: its baseline, what it reads of %v beyond it, and %d for whether the reader may see each of the best %d documents", target, reads.total, most, lookedUp, boundBlocks, contracts.SearchKindDepth)
+					t.Errorf("%s reads %.0f total buffers, over %.0f: its baseline, what it reads of artifacts and projects beyond it, and %d for whether the reader may see each of the best %d documents", target, reads.total, most, boundBlocks, contracts.SearchKindDepth)
 				}
 			}
 		})

@@ -1826,6 +1826,11 @@ A document that the search leaves out for its project, its author, its time or i
 Where every answer must hold a phrase, the rows of the phrase's words are read first, and those of the other words only for the documents that hold it.
 With several phrases it is the one with the fewest words, and a question with OR names none.
 A document whose rows do not count is answered with its own word list, so no answer waits for the background step.
+So is every document where the question also finds documents that hold none of its words, as `-quiet` and `keel OR -mast` do, because the rows name no document that lacks a word.
+
+The documents and the rows of their words come together in one aggregate by `no`, and not in a join.
+For words that often stand together, PostgreSQL expects one document where thousands hold them all.
+It would then join by reading the rows of all documents again for each one.
 
 - The rows of a document share a number, `no`, which `document_search.words_no` names.
   `document_search.words_version` names the version that the rows were made from.

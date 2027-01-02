@@ -197,9 +197,6 @@ func TestASearchAtACutAnswersTheSameWhereVersionsStandWithoutTheirWords(t *testi
 	storeTheRowsOfEachDocument(t, w.database, func(document string) { requireSame("once document " + document + " has its words in rows") })
 	storetest.PastTheTriggers(t, w.database, "write past the triggers", `update document_search set search = strip(search)`)
 	for _, name := range names {
-		if name == "a word by meaning" {
-			continue
-		}
 		if now := w.searchAt(t, searches[name], cut).raw["results"]; !reflect.DeepEqual(now, before[name]) {
 			t.Errorf("with the words of the newest versions in rows alone, the search at the cut for %s answers\n%v\nwant\n%v", name, now, before[name])
 		}
