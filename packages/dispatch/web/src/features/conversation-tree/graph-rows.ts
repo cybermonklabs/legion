@@ -177,12 +177,25 @@ export function graphNodes(
     families.set(parent, known);
     return known;
   };
+  const read = asAsked(nodes, asks ?? []);
+  const written = new Map(
+    read.flatMap((node) =>
+      node.kind === "ask" && node.block_id != null ? [[node.id, node] as const] : []
+    )
+  );
+  const inDocument = (node: ConversationNode): ConversationNode => {
+    const at = written.get(node.id);
+    if (at === undefined) return node;
+    return { ...node, block_id: at.block_id, document: at.document, parent: at.parent };
+  };
   const drawnOnce = new Set<string>();
-  for (const node of conversation) {
+  for (const given of conversation) {
+    const node = inDocument(given);
     drawnOnce.add(node.id);
     siblingsOf(node).placed.push(node);
   }
-  for (const node of asAsked(nodes, asks ?? [])) {
+  for (const given of read) {
+    const node = inDocument(given);
     if (drawnOnce.has(node.id)) continue;
     drawnOnce.add(node.id);
     if (node.kind === "issue") {
