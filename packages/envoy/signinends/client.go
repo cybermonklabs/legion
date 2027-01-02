@@ -82,7 +82,17 @@ func (a Authority) Snapshot(ctx context.Context, from Cursor, highest Position) 
 }
 
 // Against says why a list at the position at is not the one that was at highest before, and is empty where it is.
-func Against(highest, at Position) signinclient.Reason { return "" }
+func Against(highest, at Position) signinclient.Reason {
+	switch {
+	case highest == Position{} || at == highest:
+		return ""
+	case at.History != highest.History:
+		return signinclient.ReasonHistory
+	case at.Number <= highest.Number:
+		return signinclient.ReasonConflict
+	}
+	return ""
+}
 
 func translated(highest Position, err error) error {
 	var restart *RestartError

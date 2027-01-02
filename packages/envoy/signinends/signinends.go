@@ -250,7 +250,18 @@ func changedID(at Position) *flaw {
 	return fault
 }
 
-func (t *turn) changed(history string, entries []Entry) *flaw { return nil }
+func (t *turn) changed(history string, entries []Entry) *flaw {
+	stored := map[int64]string{t.start.Position.Number: t.start.Position.EntryID}
+	for _, seen := range t.seen {
+		stored[seen.Number] = seen.EntryID
+	}
+	for _, entry := range entries {
+		if id, held := stored[entry.Number]; held && id != entry.ID {
+			return changedID(Position{History: history, Number: entry.Number, EntryID: entry.ID})
+		}
+	}
+	return nil
+}
 
 // changes asks for what follows on after. applies says whether the caller applies a reply without a fault at once.
 func (t *turn) changes(ctx context.Context, after Position, applies bool) (Changes, *flaw, error) {
