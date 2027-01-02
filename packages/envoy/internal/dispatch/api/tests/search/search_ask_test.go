@@ -236,7 +236,7 @@ func TestAPageWithAResolvedAskReadsOnOneConnection(t *testing.T) {
 				Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, Trees: true, Display: true,
 				Deadline: time.Now().Add(time.Minute), Clock: clock.Real(),
 			}
-			reads := searchkit.Of(w.served.Server).SearchReads(parameters)
+			reads := searchkit.Of(w.served.Server).SearchReads(context.Background(), parameters)
 			rows, err := reads.Query(ctx, "select 1 where false")
 			if err != nil {
 				t.Fatalf("send a read of no rows: %v", err)

@@ -102,7 +102,7 @@ func (s *Server) shareSearchReads(ctx, apart context.Context, snapshot string, p
 func (r *sharedReads) begin(ctx context.Context, wait time.Duration, snapshot string) (outcome string, err error) {
 	acquire, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
-	if r.beside, err = asof.BeginImportAtOnce(ctx, acquire, r.server.Deps.Store.Pool, snapshot); err == nil {
+	if r.beside, err = asof.BeginImportAtOnce(ctx, acquire, r.server.StoreOf(ctx).Pool, snapshot); err == nil {
 		err = r.server.setSearchScanAtACut(ctx, r.beside, searchScanSettings(r.parameters.readScan(searchMeaningScan), r.left()))
 	}
 	switch {
@@ -146,7 +146,7 @@ func (r *sharedReads) readOn(ctx context.Context, tx pgx.Tx, vector searchVector
 }
 
 func (r *sharedReads) plan(ctx context.Context, tx pgx.Tx, statement string, arguments []any, late ...int) (*store.PlannedStatement, error) {
-	return r.server.Deps.Store.Pool.PlanTxStatement(ctx, tx, r.left(), statement, arguments, append(late, searchTypedParams...)...)
+	return r.server.StoreOf(ctx).Pool.PlanTxStatement(ctx, tx, r.left(), statement, arguments, append(late, searchTypedParams...)...)
 }
 
 func (r *sharedReads) run(ctx context.Context, planned *store.PlannedStatement, late ...any) (pgx.Rows, error) {

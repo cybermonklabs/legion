@@ -24,7 +24,7 @@ func (s *Server) relatedKeywordSearch(
 	ctx context.Context, project, text, title string, exclusion RelatedExclusion, excluded []string, trees bool,
 	pick *RelatedPick,
 ) (displaymodel.SearchResponse, error) {
-	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
+	tx, err := s.StoreOf(ctx).Pool.Snapshot(ctx)
 	if err != nil {
 		pick.chose(RelatedTerms{}, err)
 		return displaymodel.SearchResponse{}, err
