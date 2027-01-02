@@ -72,6 +72,8 @@ func TestARouteOnTheRequestPoolAsksAsItsCaller(t *testing.T) {
 		})
 		route := api.ServerRoutesForTest(rig.Served)[at]
 		route.OnRequestPool = onRequests
+		// Only a route that writes has this rule by its method, and the handler below keeps a write's key.
+		route.OwnerRules = append(slices.Clone(route.OwnerRules), store.OwnerMaintainsRequestKeys)
 		route.Handler = func(w http.ResponseWriter, r *http.Request) {
 			var asked askedOfStore
 			if err := rig.Served.StoreOf(r.Context()).Pool.QueryRow(r.Context(), `select current_user::text,
@@ -145,8 +147,9 @@ func beginsAs(t *testing.T, served *api.ServerForTest, ctx context.Context) (rol
 
 // TestTheRowPoliciesJudgeByTheCallerThatIsReadAgainAfterAWait serves a route on the request pool whose handler reads an issue,
 // waits, has its caller read again and reads the issue once more. During the wait the caller loses the issue's project. The
-// handler hides nothing itself, so only the row policies can refuse the second read. The project of a token that only writes
-// results stays found, although its person isn't in it.
+// handler hides nothing itself, so only the row policies can refuse the second read. The person of the token that only writes
+// results isn't in the project. The wait of that case puts the project among what the request holds, and the server does so
+// before the handler: so the read after the wait finds the issue, and the one before it doesn't.
 func TestTheRowPoliciesJudgeByTheCallerThatIsReadAgainAfterAWait(t *testing.T) {
 	t.Parallel()
 	var roles storetest.RequestRoles
