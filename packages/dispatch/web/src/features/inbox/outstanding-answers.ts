@@ -170,7 +170,7 @@ export interface OutstandingAnswerWrites {
   readonly out: ReadonlySet<string>;
   readonly owns: (key: string) => boolean;
   readonly retries: AskRetryRefusals;
-  readonly pressedBy: (askId: string, surface: PressSurface) => boolean;
+  readonly makerOf: (askId: string) => PressSurface | undefined;
   readonly pressOf: (askId: string) => WritePress;
   readonly press: (press: AskPress, surface: PressSurface) => void;
   readonly retry: (askId: string, surface: PressSurface) => void;
@@ -243,9 +243,9 @@ export function useOutstandingAnswerWrites(): OutstandingAnswerWrites {
       },
       out: writes.out,
       owns: writes.owns,
-      pressedBy: (askId: string, surface: PressSurface) => {
+      makerOf: (askId: string) => {
         const entry = writes.newest.get(askId);
-        return entry !== undefined && made.get(entry.press) === surface;
+        return entry === undefined ? undefined : made.get(entry.press);
       },
       pressOf: (askId: string) => {
         const entry = writes.newest.get(askId);
@@ -409,7 +409,7 @@ export function useInboxAnswerWrite<TData, TVariables extends AskPress>(
       onKeptRefusal: options.onKeptRefusal,
       onKeptSuccess: options.onKeptSuccess,
     },
-    inbox?.pressedBy(askId, surface) ?? false
+    inbox !== undefined && inbox.makerOf(askId) === surface
   );
   if (inbox === undefined) return undefined;
   const { scope, variables, ...shown } = inbox.of(askId);

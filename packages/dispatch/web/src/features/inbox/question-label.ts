@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useInsertionEffect, useRef } from "react";
 import type { DisplayTree } from "../../api/types";
 import { plainHeadlineText } from "../refs/markdown-engine";
 import { type PlainHeadlineReads, usePlainHeadline } from "../refs/plain-text";
@@ -22,7 +22,10 @@ export function useQuestionLabel(ask: Question): {
     source: textSourceOf("ask", ask.id, ask.issue_key, ask.question_document),
     surface: "write-label",
   });
-  const latest = useRef(ask.question);
-  latest.current = plainHeadlineText(text) ?? ask.question;
+  const label = plainHeadlineText(text) ?? ask.question;
+  const latest = useRef(label);
+  useInsertionEffect(() => {
+    latest.current = label;
+  });
   return { line: () => latest.current, reads };
 }

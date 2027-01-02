@@ -1,4 +1,4 @@
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useCallback, useRef, useState } from "react";
 
 import { ColumnEdgesContext, useColumnEdges, useOwnColumnEdges } from "../../hooks/useColumnEdges";
 import { AppDialog } from "../shell/AppDialog";
@@ -12,8 +12,11 @@ export function InboxDrawer({ onClose, open }: { onClose: () => void; open: bool
   const [filter, setFilter] = useState<InboxRoute>({});
   const [remembered] = useRememberedView();
   const [popup, setPopup] = useState<HTMLElement | null>(null);
-  const box = useRef(popup);
-  box.current = popup;
+  const box = useRef<HTMLElement | null>(null);
+  const takePopup = useCallback((node: HTMLElement | null) => {
+    box.current = node;
+    setPopup(node);
+  }, []);
   const column = useOwnColumnEdges();
   useColumnEdges(box, popup !== null, column);
 
@@ -29,7 +32,7 @@ export function InboxDrawer({ onClose, open }: { onClose: () => void; open: bool
       label="Inbox"
       onClose={onClose}
       placement="right"
-      popupRef={setPopup}
+      popupRef={takePopup}
       width="lg"
     >
       <ColumnEdgesContext.Provider value={column}>

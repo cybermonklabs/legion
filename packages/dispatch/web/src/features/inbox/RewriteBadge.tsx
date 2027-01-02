@@ -66,11 +66,6 @@ function ReasonBadge({
   const tooltips = useTooltips();
   const trigger = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
-  const act = (press: (badge: Element | null) => void) => () => {
-    setOpen(false);
-    trigger.current?.focus({ preventScroll: true });
-    press(trigger.current);
-  };
   return (
     <>
       {/* biome-ignore lint/plugin/native-control: the rewrite badge's own pill, drawn as the badge's other presses are; the shared Button has no pill look */}
@@ -102,7 +97,15 @@ function ReasonBadge({
         </p>
         {action === undefined ? null : (
           <div className="mt-2 -ml-3 flex">
-            <Button data-ask-rewrite-act="" onClick={act(action.onPress)} variant="ghost">
+            <Button
+              data-ask-rewrite-act=""
+              onClick={() => {
+                setOpen(false);
+                trigger.current?.focus({ preventScroll: true });
+                action.onPress(trigger.current);
+              }}
+              variant="ghost"
+            >
               {action.words}
             </Button>
           </div>

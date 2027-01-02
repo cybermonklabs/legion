@@ -57,7 +57,7 @@ export function useListedRead(
   if (!provisional && pressed) setPressed(false);
   const hold = useMemo(
     () => (provisional ? { press: () => setPressed(true), pressed } : undefined),
-    [pressed, provisional]
+    [pressed, provisional, setPressed]
   );
   return { data: read.data ?? copy, hold, landing: landing.count };
 }

@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useQueries, useQuery } from "@tanstack/react-query";
-import { type RefObject, useLayoutEffect, useMemo, useRef } from "react";
+import { type RefObject, useMemo, useState } from "react";
 
 import { errorWorthRetry } from "../../api/client";
 import {
@@ -197,15 +197,11 @@ export function useInboxThreadRows({
         : { more: unread, ready: fetched, refused: readRefused, rows: read },
     [read, fetched, readRefused, unread]
   );
-  const committedOutcome = useRef<ThreadOutcome | undefined>(undefined);
-  const shownOutcome = useMotionHold(
-    read !== adoptedRows ? committedOutcome.current : outcome,
-    listRef,
-    { of: show }
-  );
-  useLayoutEffect(() => {
-    committedOutcome.current = shownOutcome;
-  }, [shownOutcome]);
+  const [lastShown, setLastShown] = useState<ThreadOutcome | undefined>(undefined);
+  const shownOutcome = useMotionHold(read !== adoptedRows ? lastShown : outcome, listRef, {
+    of: show,
+  });
+  if (shownOutcome !== lastShown) setLastShown(shownOutcome);
   const listed = asksOnly ? NO_ROWS : (shownOutcome?.rows ?? NO_ROWS);
   const more = behind === "answers" ? answers : dismissed;
   const ready = !reads || shownOutcome?.ready === true;

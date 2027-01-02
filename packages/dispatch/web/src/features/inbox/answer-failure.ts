@@ -29,7 +29,7 @@ export function withRefusalReason(reason: string, note: string): string {
 }
 
 function cardReason(error: Error): string | undefined {
-  if (!(error instanceof ApiError)) return undefined;
+  if (!(error instanceof ApiError) || error.code === undefined) return undefined;
   const doubted = endedWithoutVerdict(error);
   const tried = doubted ? "the last try" : "your answer";
   switch (error.code) {

@@ -252,19 +252,28 @@ test("Done draws dismissed threads and answered asks with the Inbox's short row,
   }
 });
 
-test("Done's short row of an answered ask draws the kind mark of its ask", async () => {
+test("Done's short row of an answered ask names its kind: an approval request, and any other question", async () => {
   const restoreViewport = besideTheColumn();
   doneReads({
-    answers: () => answersPage([answerEntry({ at: "2026-10-08T04:00:00Z" })]),
-    dismissed: [],
+    answers: () =>
+      answersPage([
+        answerEntry({ at: "2026-10-08T04:00:00Z" }),
+        answerEntry({
+          ask_id: "ask-approval",
+          ask_kind: "approval",
+          at: "2026-10-08T02:00:00Z",
+          event_id: 102,
+          question: "Approve spec.md at version 4?",
+          ref: "/issues/CORE-1/asks/ask-approval",
+        }),
+      ]),
   });
   restores.push(spyOn(api, "listAgents").mockResolvedValue([]));
   const { unmount } = renderInbox("/?show=done");
   try {
-    await waitFor(() => expect(rowIds()).toEqual(["ask-1"]));
-    expect(row("ask-1").querySelector("[data-inbox-kind]")?.getAttribute("data-inbox-kind")).toBe(
-      "question"
-    );
+    await waitFor(() => expect(rowIds()).toEqual(["ask-1", "ask-approval"]));
+    expect(within(row("ask-1")).getByRole("img", { name: "Question" })).toBeTruthy();
+    expect(within(row("ask-approval")).getByRole("img", { name: "Approval" })).toBeTruthy();
   } finally {
     unmount();
     restoreViewport();
