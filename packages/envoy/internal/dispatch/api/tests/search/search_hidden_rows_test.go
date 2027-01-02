@@ -1486,7 +1486,7 @@ func TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersWithTheWorkerSt
 }
 
 // TestRowsAReaderMayNotReadChangeNoneOfItsOtherAnswers keeps picker statistics, duplicate verdicts,
-// related offers, answerer hits and replay bytes independent of unreadable rows, with the vector arms on.
+// related offers, answerer hits and replay bytes independent of unreadable rows.
 func TestRowsAReaderMayNotReadChangeNoneOfItsOtherAnswers(t *testing.T) {
 	t.Parallel()
 	runHiddenRowsWalk(t, hiddenRowsOtherReaders, hiddenRowsEveryRoute, false, kindLists)
