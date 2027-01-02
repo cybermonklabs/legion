@@ -87,9 +87,11 @@ interface Opened {
 async function open(
   browser: Browser,
   path: string,
-  { holdFont = false }: { holdFont?: boolean } = {}
+  { holdFont = false, width }: { holdFont?: boolean; width?: number } = {}
 ): Promise<Opened> {
-  const context = await browser.newContext();
+  const context = await browser.newContext(
+    width === undefined ? {} : { viewport: { height: 900, width } }
+  );
   await signIn(context, "alice", { conversation: "rule" });
   await withIssuePage(context, "alice");
   await context.addInitScript(installLoadProbe);
@@ -372,5 +374,75 @@ test.describe("the one issue page's load time", () => {
     expect
       .soft(fourthSmallest(longest), `the longest event or task per load: ${shown(longest)} ms`)
       .toBeLessThanOrEqual(ACT_MS);
+  });
+
+  // SLOW(>=2s): three widths of the row, then two pictures of it at 1440 px, each after its load's quiet second.
+  test("the view row stands in one line with every tab whole at 1025, 1100 and 1280 px, and is pictured at 1440 px with counts and with none @room", async ({
+    browser,
+    blockState,
+  }) => {
+    test.skip(test.info().project.name !== "chromium-load", "the row's widths are desktop widths");
+    test.setTimeout(5 * (LOAD_CAP_MS + 5_000));
+    const { key, quietKey } = await blockState(loadSeed);
+    for (const width of [1025, 1100, 1280]) {
+      const opened = await open(browser, `/issues/${key}/conversation`, { width });
+      try {
+        await opened.ended();
+        const row = await opened.page.evaluate(() =>
+          [...document.querySelectorAll('[data-testid="issue-tabs"] [role="tab"]')].map((tab) => ({
+            cut: tab.scrollWidth > tab.clientWidth + 1,
+            name: (tab.textContent ?? "").trim(),
+            off:
+              tab.closest("[inert]") !== null || !tab.checkVisibility({ visibilityProperty: true }),
+            right: Math.round(tab.getBoundingClientRect().right),
+            top: Math.round(tab.getBoundingClientRect().top),
+          }))
+        );
+        const more = await opened.page
+          .getByTestId("issue-tabs")
+          .locator("[data-tabs-menu]")
+          .isVisible();
+        console.log(`room width=${width} more=${more} tabs=${JSON.stringify(row)}`);
+        expect.soft(more, `at ${width} px the row draws no More menu`).toBe(false);
+        expect
+          .soft(
+            row.filter((tab) => tab.off).map((tab) => tab.name),
+            `at ${width} px every tab stands in the row`
+          )
+          .toEqual([]);
+        expect
+          .soft(
+            new Set(row.map((tab) => tab.top)).size,
+            `at ${width} px the tabs stand in one line`
+          )
+          .toBe(1);
+        expect
+          .soft(
+            row.filter((tab) => tab.cut).map((tab) => tab.name),
+            `at ${width} px no tab's name is cut`
+          )
+          .toEqual([]);
+      } finally {
+        await opened.close();
+      }
+    }
+    for (const [name, issue] of [
+      ["counts", key],
+      ["no-counts", quietKey],
+    ] as const) {
+      const opened = await open(browser, `/issues/${issue}/dashboard`, { width: 1440 });
+      try {
+        await opened.ended();
+        await opened.page.evaluate(() => window.scrollTo(0, 0));
+        const band = await opened.page.getByTestId("issue-tabs").boundingBox();
+        const picture = await opened.page.screenshot({
+          clip: { height: (band?.y ?? 0) + (band?.height ?? 48) + 16, width: 1440, x: 0, y: 0 },
+        });
+        await test.info().attach(`row-${name}.png`, { body: picture, contentType: "image/png" });
+        console.log(`png row-${name} ${picture.toString("base64")}`);
+      } finally {
+        await opened.close();
+      }
+    }
   });
 });
