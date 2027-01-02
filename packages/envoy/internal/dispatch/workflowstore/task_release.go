@@ -35,41 +35,30 @@ func (w *TaskWorkflow) retiredOutsideLaunchesWithoutEnd(slot *TaskSlot) []Launch
 		return nil
 	}
 	var pending []LaunchEnd
-	for attempt, launch := range w.custodyLaunches(held) {
-		if launch.Retired && launch.ScopeEndedAt == nil {
+	for attempt, launch := range w.UnendedTaskLaunches(held) {
+		if launch.Retired {
 			pending = append(pending, LaunchEnd{Attempt: attempt.ID, Number: launch.Number})
 		}
 	}
 	return pending
 }
 
-func (w *TaskWorkflow) custodyLaunches(held *TaskAttempt) iter.Seq2[*TaskAttempt, *AttemptLaunch] {
+// UnendedTaskLaunches yields each launch that still needs an end under the held custody, with the attempt that owns it.
+func (w *TaskWorkflow) UnendedTaskLaunches(held *TaskAttempt) iter.Seq2[*TaskAttempt, *AttemptLaunch] {
 	return func(yield func(*TaskAttempt, *AttemptLaunch) bool) {
-		for attempt := held; attempt != nil; attempt = w.outsideCustodyPredecessor(attempt) {
+		for attempt := held; attempt != nil; attempt = w.custodyPredecessor(attempt) {
+			outside := attempt.TeamIssue != "" && attempt.TeamIssue != w.Issue
 			for i := range attempt.Launches {
-				if !yield(attempt, &attempt.Launches[i]) {
+				launch := &attempt.Launches[i]
+				if launch.ScopeEndedAt == nil && (outside || !launch.Retired && launch.EndedAt == nil) && !yield(attempt, launch) {
 					return
 				}
 			}
-			if attempt.TeamIssue == "" || attempt.TeamIssue == w.Issue {
-				return
-			}
 		}
 	}
 }
 
-// HasUnendedLaunch reports whether execution can outlast closure of an attempt's custody.
-func (w *TaskWorkflow) HasUnendedLaunch(held *TaskAttempt) bool {
-	outside := held.TeamIssue != "" && held.TeamIssue != w.Issue
-	for _, launch := range w.custodyLaunches(held) {
-		if launch.ScopeEndedAt == nil && (outside || !launch.Retired && launch.EndedAt == nil) {
-			return true
-		}
-	}
-	return false
-}
-
-func (w *TaskWorkflow) outsideCustodyPredecessor(attempt *TaskAttempt) *TaskAttempt {
+func (w *TaskWorkflow) custodyPredecessor(attempt *TaskAttempt) *TaskAttempt {
 	// Older rows used Previous for both replacement and fresh grants.
 	previous := attempt.Previous
 	if custody := w.byAttempt[attempt.ID].custodyPrevious; custody != nil {

@@ -2,7 +2,6 @@ package issues
 
 import (
 	"context"
-
 	"fmt"
 	"slices"
 	"strings"
@@ -12,52 +11,49 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
-
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-// Read the slot's launch before the plan sync removes its current attempt.
+// Plan selection removes custody, so collect notice recipients before it runs.
 func readPlanCancellationNotices(ctx context.Context, tx pgx.Tx, issue string, previous *workflowstore.Plan, reasons map[string]string) (workers, architect []legionkit.TaskNoticeMessage, err error) {
+	workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, issue)
+	if err != nil {
+		return nil, nil, err
+	}
 	keys := make([]string, 0, len(reasons))
 	for _, task := range previous.Tasks {
-		if _, cancelled := reasons[task.ID]; cancelled {
-			keys = append(keys, task.TaskKey())
+		reason, cancelled := reasons[task.ID]
+		if !cancelled {
+			continue
+		}
+		key := task.TaskKey()
+		keys = append(keys, key)
+		slot := workflow.Slot(key)
+		if slot == nil || slot.Cancelled {
+			continue
+		}
+		var body string
+		first := len(workers)
+		for _, launch := range workflow.UnendedTaskLaunches(workflow.Attempt(slot.Attempt)) {
+			if launch.Session == "" || slices.ContainsFunc(workers[first:], func(notice legionkit.TaskNoticeMessage) bool {
+				return notice.Session == launch.Session
+			}) {
+				continue
+			}
+			if body == "" {
+				body = fmt.Sprintf("Task `%s` was cancelled. Reason: %s", task.ID, reason)
+			}
+			workers = append(workers, legionkit.TaskNoticeMessage{Session: launch.Session, Body: body})
 		}
 	}
-	rows, err := tx.Query(ctx, `
-		select s.task_id, last.session
-		from workflow_task_slots s
-		join lateral (
-			select l.session, l.retired, l.ended_at
-			from workflow_run_launches l
-			where l.issue_key = s.issue_key and l.run_id = s.attempt
-			order by l.launch desc limit 1
-		) last on not last.retired and last.ended_at is null and last.session <> ''
-		where s.issue_key = $1 and s.task_key = any($2::text[]) and not s.cancelled and s.closed_at is null
-		order by s.task_key
-	`, issue, keys)
-	if err != nil {
-		return nil, nil, err
-	}
-	workers, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (legionkit.TaskNoticeMessage, error) {
-		var notice legionkit.TaskNoticeMessage
-		var task string
-		if err := row.Scan(&task, &notice.Session); err != nil {
-			return legionkit.TaskNoticeMessage{}, err
-		}
-		notice.Body = fmt.Sprintf("Task `%s` was cancelled. Reason: %s", task, reasons[task])
-		return notice, nil
-	})
-	if err != nil {
-		return nil, nil, err
-	}
-	architect, err = cancelledTaskPullNotices(ctx, tx, issue, keys, reasons)
+	architect, err = cancelledTaskPullNotices(ctx, tx, workflow, keys, reasons)
 	return workers, architect, err
 }
 
 // Read obsolete open pulls before plan sync retires the original slot. The
 // owner closes them; cancellation only sends a notice to the current architect.
-func cancelledTaskPullNotices(ctx context.Context, tx pgx.Tx, issue string, keys []string, reasons map[string]string) ([]legionkit.TaskNoticeMessage, error) {
+func cancelledTaskPullNotices(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, keys []string, reasons map[string]string) ([]legionkit.TaskNoticeMessage, error) {
+	issue := workflow.Issue
 	type originalPull struct {
 		task    string
 		binding taskArchivePull
@@ -78,10 +74,6 @@ func cancelledTaskPullNotices(ctx context.Context, tx pgx.Tx, issue string, keys
 		err := row.Scan(&pull.task, &pull.binding.repository, &pull.binding.number, &pull.binding.repositoryID, &pull.binding.id)
 		return pull, err
 	})
-	if err != nil {
-		return nil, err
-	}
-	workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, issue)
 	if err != nil {
 		return nil, err
 	}

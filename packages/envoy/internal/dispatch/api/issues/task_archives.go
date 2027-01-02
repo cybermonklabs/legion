@@ -233,9 +233,10 @@ func guardTaskArchives(ctx context.Context, tx pgx.Tx, issue string, removed map
 		}
 		id := task.ID
 		if reasons[id] == "" {
-			attempt := workflow.Attempt(slot.Attempt)
-			if attempt != nil && (task.FixesDefect != "" || attempt.Definition.FixesDefect != "") && workflow.HasUnendedLaunch(attempt) {
-				return core.Errorf(apicode.PlanInput, "running defect repair task %s needs an explicit cancellation reason to remove it", id)
+			for attempt := range workflow.UnendedTaskLaunches(workflow.Attempt(slot.Attempt)) {
+				if task.FixesDefect != "" || attempt.Definition.FixesDefect != "" {
+					return core.Errorf(apicode.PlanInput, "running defect repair task %s needs an explicit cancellation reason to remove it", id)
+				}
 			}
 		}
 		reported := reportedTaskWork(workflow, slot.Key)

@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -1245,63 +1246,174 @@ func TestPlanCannotRemoveARepairBeforeItsClosedReleaseEndsTheLaunch(t *testing.T
 	}
 }
 
-func TestPlanCannotRemoveARetriedRepairBeforeItsOutsidePredecessorEnds(t *testing.T) {
+func TestPlanCannotEditAwayARetriedDefectRepair(t *testing.T) {
 	t.Parallel()
+	for _, tc := range []struct {
+		name            string
+		outside, cancel bool
+	}{
+		{name: "local execution end"},
+		{name: "outside scope end", outside: true},
+		{name: "local cancellation and replay", cancel: true},
+		{name: "outside cancellation and replay", outside: true, cancel: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requireRetriedDefectRepairDisposition(t, tc.outside, tc.cancel)
+		})
+	}
+}
+
+func requireRetriedDefectRepairDisposition(t *testing.T, outside, cancel bool) {
+	t.Helper()
 	f, defect := newRemedyCustodyFixture(t)
-	selected := selectRemedyCustodyPlan(t, f, defect, 2)
-	testserver.SetDefaultRepository(t, f.Handler, core.LegionProjectOfForTest(f.Issue.Key), apitest.SettlementRepo)
-	taker, team := testserver.ActiveTaskTeam(t, f.RouteTour)
-	grant := apitest.DecodeBody[report.TaskGrant](t, apitest.WantStatus(t, "take the standalone reviewer remedy from outside", f.Call(t, http.MethodPost,
-		"/tasks/x/take", taker.Daemon, apitest.OutsideTaskTakeBody(taker.Issue.Key, team, f.Revision(t, "x"), apitest.SettlementRepo, "reviewer")), http.StatusOK))
-	worker := taker.Worker(t, "session-outside-remedy")
+	selectRemedyCustodyPlan(t, f, defect, 2)
+	kept := []map[string]any{apitest.JoinedTask(), apitest.ReviewOfJoin("review")}
+	selectPlan := func(id string, tasks []map[string]any, cancellations ...report.PlanTaskCancellation) *httptest.ResponseRecorder {
+		t.Helper()
+		return f.Call(t, http.MethodPut, "/plans/"+id, f.Daemon, map[string]any{
+			"source": "default", "generation": 2, "tasks": tasks, "cancellations": cancellations,
+		})
+	}
+	daemon, team, architect := f.Daemon, f.Team, ""
+	const session = "session-retried-remedy"
+	var worker testserver.TourCaller
+	var take any
+	if outside {
+		taker, outsideTeam := testserver.ActiveTaskTeam(t, f.RouteTour)
+		daemon, team, architect = taker.Daemon, outsideTeam, "session-architect"
+		worker = taker.Worker(t, session)
+		take = apitest.OutsideTaskTakeBody(taker.Issue.Key, team, f.Revision(t, "x"), apitest.SettlementRepo, "reviewer")
+	} else {
+		worker = f.Worker(t, session)
+		take = apitest.TakeTaskBody(team, uuid.NewString(), f.Revision(t, "x"))
+	}
+	grant := apitest.DecodeBody[report.TaskGrant](t, apitest.WantStatus(t, "take the standalone reviewer remedy",
+		f.Call(t, http.MethodPost, "/tasks/x/take", daemon, take), http.StatusOK))
 	binding := uuid.NewString()
 	launchPath := "/runs/" + grant.Attempt + "/launches/1"
-	apitest.WantStatus(t, "confirm the original outside remedy", f.Call(t, http.MethodPut, launchPath+apitest.DurableReportBind,
-		taker.Daemon, report.Binding{TeamRun: team, Session: worker.Token, BindingID: binding, Repository: apitest.SettlementRepo,
+	apitest.WantStatus(t, "confirm the original remedy", f.Call(t, http.MethodPut, launchPath+apitest.DurableReportBind,
+		daemon, report.Binding{TeamRun: team, Session: worker.Token, BindingID: binding, Repository: apitest.SettlementRepo,
 			Revision: apitest.TaskWorkflowHead, ReadinessRevision: f.LaunchRevision(t, grant.Attempt)}), http.StatusOK)
 	failed := f.ReportFor(t, grant.Attempt, binding, worker,
 		report.Facts{Summary: "The remedy needs another review", Body: "{}", Commit: apitest.TaskWorkflowHead, Verdict: "fail"})
-	retry := f.TaskWorkflowRig.TakeReturnedAs(t, taker.Daemon, "x", "session-architect", failed, []string{failed.ID})
-	requireOutsideCustodyPredecessor(t, f.TaskWorkflowRig, retry, grant.Attempt)
+
+	untagged := uuid.NewString()
+	apitest.WantStatus(t, "keep the remedy under the same key without its marker", selectPlan(untagged,
+		append(slices.Clone(kept), map[string]any{"id": "x", "role": "reviewer"})), http.StatusOK)
+	read := func() workflowstore.TaskWorkflow {
+		t.Helper()
+		view := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the selected untagged plan",
+			f.Call(t, http.MethodGet, "/workflow", f.Daemon, nil), http.StatusOK))
+		if view.TaskWorkflow == nil || view.Plan == nil || view.Plan.ID != untagged ||
+			!slices.ContainsFunc(view.Plan.Tasks, func(task report.PlanTask) bool { return task.ID == "x" && task.FixesDefect == "" }) ||
+			!slices.Equal(view.Defects, []report.TaskDefect{defect}) {
+			t.Fatalf("want the untagged task and the original persisted defect: plan %+v, defects %+v", view.Plan, view.Defects)
+		}
+		return *view.TaskWorkflow
+	}
+	if slot := apitest.TaskSlotIn(t, read(), "x"); slot.Key != grant.Task || slot.Attempt != grant.Attempt {
+		t.Fatalf("the marker edit must keep the original task and exact attempt: %+v", slot)
+	}
+	retry := f.TaskWorkflowRig.TakeReturnedAs(t, daemon, "x", architect, failed, []string{failed.ID})
+	if outside {
+		requireOutsideCustodyPredecessor(t, f.TaskWorkflowRig, retry, grant.Attempt)
+	}
 	release := report.TaskCloseInput{TeamRun: team, Attempt: retry, ReleaseID: uuid.NewString()}
 	closed := apitest.DecodeBody[report.TaskRelease](t, apitest.WantStatus(t, "close the replacement before the original worker ends", f.Call(t, http.MethodPost,
-		"/tasks/"+url.PathEscape(grant.Task)+"/release/close", taker.Daemon, release), http.StatusOK))
+		"/tasks/"+url.PathEscape(grant.Task)+"/release/close", daemon, release), http.StatusOK))
 	if closed.ClosedAt == nil || closed.ReleaseID != release.ReleaseID || len(closed.RetiredWithoutEnd) != 0 ||
 		!slices.Equal(closed.Launches, []report.LaunchEnd{{Attempt: grant.Attempt, Number: 1}}) {
 		t.Fatalf("Close must keep the original nonretired launch in its census: %+v", closed)
-	}
-	read := func() workflowstore.TaskWorkflow {
-		t.Helper()
-		return readRemedyCustodyWorkflow(t, f, f.Daemon, selected, defect)
 	}
 	before := read()
 	original := apitest.TaskAttemptIn(t, before, grant.Attempt)
 	replacement := apitest.TaskAttemptIn(t, before, retry)
 	launch := original.LatestLaunch()
-	if replacement.Current || replacement.Report != nil || len(replacement.Launches) != 0 ||
+	if original.Definition.FixesDefect != defect.Receipt || replacement.Definition.FixesDefect != "" || replacement.Previous != original.ID ||
+		replacement.Current || replacement.Report != nil || len(replacement.Launches) != 0 ||
 		launch == nil || launch.Session != worker.Token || launch.Retired || launch.EndedAt != nil || launch.ScopeEndedAt != nil {
-		t.Fatalf("want the closed replacement without a launch and its still-running predecessor: replacement %+v, original %+v", replacement, original)
+		t.Fatalf("want the untagged, closed retry and its still-running predecessor with the frozen marker: retry %+v, original %+v", replacement, original)
 	}
 	edited := uuid.NewString()
-	omit := func() *httptest.ResponseRecorder {
-		t.Helper()
-		return f.Call(t, http.MethodPut, "/plans/"+edited, f.Daemon, map[string]any{
-			"source": "default", "generation": 2, "tasks": []map[string]any{apitest.JoinedTask(), apitest.ReviewOfJoin("review")},
-		})
-	}
-	apitest.RequireRefused(t, omit(), http.StatusBadRequest, apicode.PlanInput.Name(), "running defect repair task x")
+	apitest.RequireRefused(t, selectPlan(edited, kept), http.StatusBadRequest, apicode.PlanInput.Name(), "running defect repair task x")
 	after := read()
 	held := apitest.TaskSlotIn(t, after, "x")
-	if after.Revision != before.Revision || held.Attempt != retry || held.Cancelled ||
+	if after.Revision != before.Revision || held.Attempt != retry || held.Cancelled || held.CancelReason != nil ||
 		held.ClosedAt == nil || !held.ClosedAt.Equal(*closed.ClosedAt) || held.ReleaseID != release.ReleaseID {
 		t.Fatalf("the refused edit changed the closed grant: %+v", held)
 	}
-	endedAt := closed.ClosedAt.Add(time.Second)
-	apitest.WantStatus(t, "record exact scope end on the predecessor, not the replacement", f.Call(t, http.MethodPut,
-		launchPath+"/execution", taker.Daemon, stoppedOutsideExecution(team, binding, worker.Token, endedAt)), http.StatusOK)
-	apitest.WantStatus(t, "omit the remedy after its predecessor's scope ends", omit(), http.StatusOK)
-	workflow, selectedAfterEnd := f.WorkflowWithPlan(t)
-	if slot := apitest.TaskSlotIn(t, workflow, "x"); selectedAfterEnd != edited || !slot.Cancelled || slot.CancelReason != nil {
-		t.Fatalf("want the amended plan after exact scope end: plan %s, slot %+v", selectedAfterEnd, slot)
+	t.Log("ordinary omission: HTTP 400 with the untagged plan and closed retry unchanged")
+	if cancel {
+		const reason = "Stop the original repair because the plan no longer needs it."
+		const message = "Task `x` was cancelled. Reason: " + reason
+		requireNotice := func(want int) string {
+			t.Helper()
+			var id string
+			var total, exact int
+			if err := f.Database.Pool.QueryRow(t.Context(), `
+				select coalesce(min(m.id::text), ''), count(*), count(*) filter (
+					where m.issue_key is null and m.target = 'session:' || $2 and i.target = m.target
+					  and i.addressee = $2 and d.delivery = 'aside' and i.delivery = 'aside' and e.type = 'message.created'
+					  and e.payload->>'id' = m.id::text and e.payload->>'target' = m.target)
+				from messages m
+				left join delivery_intents i on i.post_kind = 'message' and i.post_id = m.id
+				left join message_deliveries d on d.message_id = m.id and d.attempt = i.attempt
+				left join events e on e.id = i.event_id
+				where m.body = $1`, message, worker.Token).Scan(&id, &total, &exact); err != nil {
+				t.Fatal(err)
+			}
+			if total != want || exact != want {
+				t.Fatalf("reason notices: %d total, %d for the original worker, want %d", total, exact, want)
+			}
+			return id
+		}
+		requireNotice(0)
+		cancellation := report.PlanTaskCancellation{Task: "x", Reason: reason}
+		first := apitest.WantStatus(t, "explicitly cancel the held repair", selectPlan(edited, kept, cancellation), http.StatusOK)
+		messageID := requireNotice(1)
+		replay := apitest.WantStatus(t, "replay the exact cancellation", selectPlan(edited, kept, cancellation), http.StatusOK)
+		if replayID := requireNotice(1); replayID != messageID {
+			t.Fatalf("the exact replay changed the original notice ID from %s to %s", messageID, replayID)
+		}
+		route := f.RequireMounted(t, http.MethodGet, "/messages/{id}")
+		readNotice := func(caller testserver.TourCaller) *httptest.ResponseRecorder {
+			t.Helper()
+			return f.Serve(f.Request(t, route, testserver.TourRequest{
+				Path: map[string]string{"id": messageID}, Query: url.Values{"session": {caller.Token}}, As: caller,
+			}, ""))
+		}
+		notice := apitest.DecodeBody[model.Message](t, apitest.WantStatus(t, "read the exact reason as the original worker", readNotice(worker), http.StatusOK))
+		if notice.ID != messageID || notice.Target == nil || *notice.Target != "session:"+worker.Token || notice.Body != message {
+			t.Fatalf("the original worker did not read its exact cancellation reason: %+v", notice)
+		}
+		unrelated := f.Worker(t, "session-unrelated-to-retried-remedy")
+		if answer := readNotice(unrelated); answer.Code != http.StatusNotFound && answer.Code != http.StatusForbidden {
+			t.Fatalf("the unrelated worker read a notice it did not receive: HTTP %d", answer.Code)
+		}
+		workflow, selected := f.WorkflowWithPlan(t)
+		slot := apitest.TaskSlotIn(t, workflow, "x")
+		if replay.Body.String() != first.Body.String() || selected != edited || !slot.Cancelled || slot.Attempt != retry ||
+			slot.CancelReason == nil || *slot.CancelReason != reason {
+			t.Fatalf("the replay changed the exact cancellation: plan %s, slot %+v, answer %s", selected, slot, replay.Body)
+		}
+		t.Log("after explicit cancellation and exact replay, only the original worker could read its one reason notice")
+		return
 	}
+
+	endedAt := closed.ClosedAt.Add(time.Second)
+	end := report.LaunchExecution{TeamRun: team, BindingID: binding, EndedAt: &endedAt}
+	if outside {
+		apitest.WantStatus(t, "record the outside execution timestamp without scope proof",
+			f.Call(t, http.MethodPut, launchPath+"/execution", daemon, end), http.StatusOK)
+		apitest.RequireRefused(t, selectPlan(edited, kept), http.StatusBadRequest, apicode.PlanInput.Name(), "running defect repair task x")
+		end = stoppedOutsideExecution(team, binding, worker.Token, endedAt)
+	}
+	apitest.WantStatus(t, "end the exact predecessor, not the replacement",
+		f.Call(t, http.MethodPut, launchPath+"/execution", daemon, end), http.StatusOK)
+	apitest.WantStatus(t, "omit the repair after the original launch ends", selectPlan(edited, kept), http.StatusOK)
+	workflow, selected := f.WorkflowWithPlan(t)
+	if slot := apitest.TaskSlotIn(t, workflow, "x"); selected != edited || !slot.Cancelled || slot.CancelReason != nil {
+		t.Fatalf("want the amended plan after exact launch end: plan %s, slot %+v", selected, slot)
+	}
+	t.Log("ordinary omission: HTTP 200 after the original launch's required end")
 }
