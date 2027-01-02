@@ -104,29 +104,45 @@ func eventRowsWithPayloadSQL(from, recordTypes, columns, payload, recordKey, pro
 `
 }
 
-var readBatchSQL = `
+const batchHoldSQL = `
 	with held as materialized (
 		select exists (
 			select from duty_holds
-			where name = $6 and holder = $7 and token_write = $8 and expires_at > now()
+			where name = $4 and holder = $5 and token_write = $6 and expires_at > now()
 		) as mine
-	), fresh as (
+	)`
+
+const batchUnreservedSQL = `		  and (case when feed then $3 else '' end || coalesce(owner, '')) <> all($1::text[])
+		  and ($2 || id::text) <> all($1::text[])`
+
+const batchHasCandidatesSQL = batchHoldSQL + `
+	select exists (select from duty_holds where name = $4 and holder = $5 and token_write = $6),
+	       exists (
+		select from event_delivery_outstanding
+		where (select mine from held) and next_attempt_at is null
+		` + batchUnreservedSQL + `
+	       ) or exists (
+		select from event_delivery_outstanding
+		where (select mine from held) and next_attempt_at is not null
+		` + batchUnreservedSQL + `
+		  and next_attempt_at <= now()
+	       )`
+
+var readBatchSQL = batchHoldSQL + `, fresh as (
 		select id, owner, next_attempt_at, feed
 		from event_delivery_outstanding
 		where (select mine from held) and next_attempt_at is null
-		  and (case when feed then $5 else '' end || coalesce(owner, '')) <> all($2::text[])
-		  and ($4 || id::text) <> all($2::text[])
+` + batchUnreservedSQL + `
 		order by id
-		limit $1
+		limit $7
 	), retried as (
 		select id, owner, next_attempt_at, feed
 		from event_delivery_outstanding
 		where (select mine from held) and next_attempt_at is not null
-		  and (case when feed then $5 else '' end || coalesce(owner, '')) <> all($2::text[])
-		  and ($4 || id::text) <> all($2::text[])
+` + batchUnreservedSQL + `
 		  and next_attempt_at <= now()
 		order by next_attempt_at, id
-		limit $1
+		limit $7
 	), due as (
 		select id, owner, next_attempt_at, feed from fresh
 		union all
@@ -137,7 +153,7 @@ var readBatchSQL = `
 		where owner is not null
 		group by owner, feed
 		order by first
-		limit $1
+		limit $7
 	), chosen as (
 		select o.first, o.candidates, w.id, w.next_attempt_at
 		from owners o
@@ -146,7 +162,7 @@ var readBatchSQL = `
 			from event_delivery_outstanding e
 			where e.owner = o.owner and e.feed = o.feed
 			order by e.id
-			limit $1
+			limit $7
 		) w
 		union all
 		select d.id, array[d.id], d.id, d.next_attempt_at
@@ -159,7 +175,7 @@ var readBatchSQL = `
 		           over (order by id) as sendable,
 		       count(*) over (partition by first) as window_size
 		from chosen
-	), ` + access.HiddenProjectsCTE + `, ` + access.LimitedPeopleCTE + eventRowsSQL("ranked", "$3",
+	), ` + access.HiddenProjectsCTE + `, ` + access.LimitedPeopleCTE + eventRowsSQL("ranked", "$8",
 	access.ProtectedProjectsSQL("item.subject_project", "item.owner", "item.target_project_keys", "item.copied_project_keys")+`,
 	       `+eventLoginsSQL("coalesce(e.project_key, i.project_key, ar.project_key, ri.project_key)")+`,
 	       exists (select from limited_people replaced where replaced.email = `+replacedAnswererSQL+`)`) + `
@@ -167,7 +183,7 @@ var readBatchSQL = `
 		select subject_project, owner, target_project_keys, copied_project_keys from events where id = r.id limit 1
 	) item
 	` + eventShownJoin + `
-	where r.sendable - r.due::int < $1
+	where r.sendable - r.due::int < $7
 	order by r.first, r.id
 `
 
@@ -215,9 +231,19 @@ func readBatch(ctx context.Context, deps Deps, holder uuid.UUID) (pending []pend
 func readRows(ctx context.Context, deps Deps, holder uuid.UUID, inFlight []string) (pending []pendingEvent, stopped bool, err error) {
 	deps.lanes.lock()
 	defer deps.lanes.unlock()
+	args := []any{inFlight, recordLanePrefix, controllerFeedOwnerPrefix, publisherHold, holder, deps.take}
+	var held, candidates bool
+	if err := deps.Store.Pool.QueryRow(ctx, batchHasCandidatesSQL, args...).Scan(&held, &candidates); err != nil {
+		return nil, false, fmt.Errorf("check for an outbox candidate: %w", err)
+	}
+	if !held {
+		return nil, false, errNotTheHolder
+	}
+	if !candidates {
+		return nil, false, nil
+	}
 	readAt := deps.now()
-	rows, err := deps.Store.Pool.Query(ctx, readBatchSQL, batchSize, inFlight, model.RecordEventTypes, recordLanePrefix, controllerFeedOwnerPrefix,
-		publisherHold, holder, deps.take)
+	rows, err := deps.Store.Pool.Query(ctx, readBatchSQL, append(args, batchSize, model.RecordEventTypes)...)
 	if err != nil {
 		return nil, false, fmt.Errorf("read the outbox's batch: %w", err)
 	}
