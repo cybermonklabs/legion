@@ -199,6 +199,24 @@ async function fixture(
 const identityGet = { method: "GET", path: "/api/v2/me", key: null, body: "" };
 const request = { path: issue, key, body: raw, login: fingerprint };
 
+function savedArtifactRequest(trace: string) {
+  return {
+    ...request,
+    beforeSpawn: () => appendFile(trace, "request\n", { flush: true }),
+  };
+}
+
+test("the broker refuses a keyed artifact POST without a durable start callback", async () => {
+  await fixture({}, async (options, calls) => {
+    const sent = await brokerDispatchArtifactPost(options)(request).then(
+      () => true,
+      () => false
+    );
+    expect(calls.filter(({ method }) => method === "POST")).toEqual([]);
+    expect(sent).toBe(false);
+  });
+});
+
 test("the saved login, key, document bytes and replacement token survive a replay", async () => {
   const receipt = {
     artifact: { id: "artifact-7", name: "note.md", latest_version: 2 },
@@ -264,8 +282,8 @@ test.each([
     error: "Document precondition refused",
     precondition: { document: "sha256:current" },
   };
-  await fixture({ reply: () => Response.json(body, { status }) }, async (options, calls) => {
-    const answer = await brokerDispatchArtifactPost(options)(request);
+  await fixture({ reply: () => Response.json(body, { status }) }, async (options, calls, trace) => {
+    const answer = await brokerDispatchArtifactPost(options)(savedArtifactRequest(trace));
     expect(answer).toEqual({ status, code, body });
     expect(classifyDispatchKeyedPost(answer)).toEqual({ kind: "refused", status, code, body });
     expect(calls).toEqual([identityGet, { method: "POST", path: issue, key, body: raw }]);
@@ -296,8 +314,10 @@ test("a different person or broker session cannot reuse the saved fingerprint", 
   );
   await fixture(
     { identity: () => Response.json({ ...scope, session: "new-broker-session" }) },
-    async (options, calls) => {
-      await expect(brokerDispatchArtifactPost(options)(request)).rejects.toThrow();
+    async (options, calls, trace) => {
+      await expect(
+        brokerDispatchArtifactPost(options)(savedArtifactRequest(trace))
+      ).rejects.toThrow();
       expect(calls).toEqual([identityGet]);
     }
   );
@@ -306,9 +326,11 @@ test("a different person or broker session cannot reuse the saved fingerprint", 
 test("missing credential scope fields cannot attest an attempt", async () => {
   await fixture(
     { identity: () => Response.json({ kind: "agent", person: owner }) },
-    async (options, calls) => {
+    async (options, calls, trace) => {
       await expect(readDispatchArtifactLogin(options)).rejects.toThrow();
-      await expect(brokerDispatchArtifactPost(options)(request)).rejects.toThrow();
+      await expect(
+        brokerDispatchArtifactPost(options)(savedArtifactRequest(trace))
+      ).rejects.toThrow();
       expect(calls).toEqual([identityGet, identityGet]);
     }
   );
@@ -324,7 +346,7 @@ test("an exact artifact edit sends the saved operations and document token once"
     version: 2,
     token: "sha256:new-edit-token",
   };
-  await fixture({ reply: () => Response.json(receipt) }, async (options, calls) => {
+  await fixture({ reply: () => Response.json(receipt) }, async (options, calls, trace) => {
     expect(artifactPostDestination(edits, body)).toBe(`dispatch://artifact/${artifactId}`);
     expect(artifactPostDestination(`${edits}?extra=true`, body)).toBeUndefined();
     const noToken = '{"ops":[{"op":"insert","markdown":"Text"}]}';
@@ -332,7 +354,7 @@ test("an exact artifact edit sends the saved operations and document token once"
     await expect(
       brokerDispatchArtifactPost(options)({ ...request, path: edits, body: noToken })
     ).rejects.toThrow();
-    const edit = { ...request, path: edits, body };
+    const edit = { ...savedArtifactRequest(trace), path: edits, body };
     await expect(
       brokerDispatchArtifactPost({ ...options, ledgerOnly: true })(edit)
     ).rejects.toThrow();
@@ -344,8 +366,10 @@ test("an exact artifact edit sends the saved operations and document token once"
 test("a redirect from identity cannot receive a GET or lead to an artifact POST", async () => {
   await fixture(
     { identity: () => new Response(null, { status: 307, headers: { Location: "/redirected" } }) },
-    async (options, calls) => {
-      await expect(brokerDispatchArtifactPost(options)(request)).rejects.toThrow();
+    async (options, calls, trace) => {
+      await expect(
+        brokerDispatchArtifactPost(options)(savedArtifactRequest(trace))
+      ).rejects.toThrow();
       expect(calls).toEqual([identityGet]);
     }
   );
@@ -354,8 +378,10 @@ test("a redirect from identity cannot receive a GET or lead to an artifact POST"
 test("a redirect from the write never receives a second POST", async () => {
   await fixture(
     { reply: () => new Response(null, { status: 307, headers: { Location: "/redirected" } }) },
-    async (options, calls) => {
-      expect(await brokerDispatchArtifactPost(options)(request)).toMatchObject({ status: 307 });
+    async (options, calls, trace) => {
+      expect(await brokerDispatchArtifactPost(options)(savedArtifactRequest(trace))).toMatchObject({
+        status: 307,
+      });
       expect(calls).toEqual([identityGet, { method: "POST", path: issue, key, body: raw }]);
     }
   );
@@ -446,17 +472,21 @@ test("a loopback attestation cannot admit a visible write to a different HTTPS o
 test("only an explicitly saved legacy artifact route reaches Dispatch and a 410 never falls back", async () => {
   const saved = "/api/v1/issues/LAB-4/artifacts";
   const body = { code: "API_V1_ENDED", error: "This request stored nothing" };
-  const old = { ...request, path: saved, body: '{ "name":"note.md", "content": "Saved" }\n' };
   await fixture(
     { reply: () => Response.json(body, { status: 410 }) },
     async (options, calls, trace) => {
+      const old = {
+        ...savedArtifactRequest(trace),
+        path: saved,
+        body: '{ "name":"note.md", "content": "Saved" }\n',
+      };
       await expect(brokerDispatchArtifactPost(options)(old)).rejects.toThrow();
       const comment = "/api/v1/issues/LAB-4/comments";
       const post = brokerDispatchArtifactPost({ ...options, legacyPaths: [saved, comment] });
       await expect(post({ ...old, path: comment })).rejects.toThrow();
       expect(await post(old)).toEqual({ status: 410, code: "API_V1_ENDED", body });
       expect(calls).toEqual([identityGet, { method: "POST", path: saved, key, body: old.body }]);
-      expect(await readFile(trace, "utf8")).toBe(`${saved} legacy ${fingerprint}\n`);
+      expect(await readFile(trace, "utf8")).toBe(`${saved} legacy ${fingerprint}\nrequest\n`);
     }
   );
 });
@@ -467,7 +497,7 @@ test("an explicitly saved legacy edit uses its recorded address and token", asyn
   const body = `${ops}, "precondition": {"document":"sha256:legacy-edit-token"} }\n`;
   const receipt = { changed: true, version: 2, token: "sha256:new-edit-token" };
   await fixture({ reply: () => Response.json(receipt) }, async (options, calls, trace) => {
-    const saved = { ...request, path, body };
+    const saved = { ...savedArtifactRequest(trace), path, body };
     await expect(brokerDispatchArtifactPost(options)(saved)).rejects.toThrow();
     const legacy = { ...options, legacyPaths: [path] };
     const post = brokerDispatchArtifactPost(legacy);
@@ -477,14 +507,14 @@ test("an explicitly saved legacy edit uses its recorded address and token", asyn
     ).rejects.toThrow();
     expect(await post(saved)).toEqual({ status: 200, body: receipt });
     expect(calls).toEqual([identityGet, { method: "POST", path, key, body }]);
-    expect(await readFile(trace, "utf8")).toBe(`${path} legacy ${fingerprint}\n`);
+    expect(await readFile(trace, "utf8")).toBe(`${path} legacy ${fingerprint}\nrequest\n`);
   });
 });
 
 test("ledger mode admits only the exact project-day bootstrap document", async () => {
   await fixture({}, async (options, calls, trace) => {
     const post = brokerDispatchArtifactPost({ ...options, ledgerOnly: true });
-    const ledger = { ...request, path: project, body: ledgerBody };
+    const ledger = { ...savedArtifactRequest(trace), path: project, body: ledgerBody };
     for (const invalid of [
       { ...ledger, path: issue },
       { ...ledger, path: `${project}&free_name=true` },
@@ -502,7 +532,7 @@ test("ledger mode admits only the exact project-day bootstrap document", async (
     expect(await readFile(trace, "utf8")).toBe("");
     expect(await post(ledger)).toMatchObject({ status: 201 });
     expect(calls).toEqual([identityGet, { method: "POST", path: project, key, body: ledgerBody }]);
-    expect(await readFile(trace, "utf8")).toBe(`${project} ledger ${fingerprint}\n`);
+    expect(await readFile(trace, "utf8")).toBe(`${project} ledger ${fingerprint}\nrequest\n`);
   });
 });
 

@@ -85,6 +85,7 @@ export class WakeSourceCheckpoints {
   readonly resumedReads: SourceReadReceipt[] = [];
   private readonly local: SourceReceiptStore | undefined;
   private readonly saved = new Map<string, boolean>();
+  private saving = Promise.resolve();
   private readonly issues: ProxyFailure[] = [];
 
   constructor(private readonly state: WakeState) {
@@ -168,7 +169,22 @@ export class WakeSourceCheckpoints {
     this.ids.push(id);
   }
 
-  async save(
+  save(
+    scope: WakeScope,
+    path: Discovery,
+    at: string,
+    items: readonly SourceItem[],
+    startedAt?: string
+  ) {
+    const saved = this.saving.then(() => this.saveObservations(scope, path, at, items, startedAt));
+    this.saving = saved.then(
+      () => {},
+      () => {}
+    );
+    return saved;
+  }
+
+  private async saveObservations(
     scope: WakeScope,
     path: Discovery,
     at: string,
@@ -177,9 +193,10 @@ export class WakeSourceCheckpoints {
   ) {
     const scoped = scopedSourceItems(scope, items);
     if (scoped.invalid) this.noteIssue(`read:${scope.kind}:${path}:${at}`, scope.kind, at);
+    const committing = new Map<string, boolean>();
     const fresh = scoped.items.filter((item) => {
       const key = observationKey(scope.kind, item);
-      const saved = this.saved.get(key);
+      const saved = committing.get(key) ?? this.saved.get(key);
       if (saved === true || (saved === false && !item.ownerWait)) return false;
       const itemId = itemKey(scope.kind, item.item);
       const recorded = this.state.latest.get(itemId);
@@ -193,7 +210,7 @@ export class WakeSourceCheckpoints {
         (!item.ownerWait || recorded.owner_wait === true)
       )
         return false;
-      this.saved.set(key, item.ownerWait === true);
+      committing.set(key, item.ownerWait === true);
       return true;
     });
     if (fresh.length > 0) {
@@ -203,6 +220,7 @@ export class WakeSourceCheckpoints {
         observations: { path, at, items: fresh, ...(startedAt && { startedAt }) },
       });
       this.ids.push(entry.id);
+      for (const [key, ownerWait] of committing) this.saved.set(key, ownerWait);
     }
     return scoped.items;
   }

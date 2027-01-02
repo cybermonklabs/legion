@@ -27,6 +27,7 @@ export interface SourceScope {
   projects?: readonly string[];
   excludeProjects?: readonly string[];
   observeRead?(observation: SourceReadObservation): void;
+  checkpointPage?(items: readonly SourceItem[]): Promise<void>;
   namedContinuations?: SourceContinuations;
 }
 

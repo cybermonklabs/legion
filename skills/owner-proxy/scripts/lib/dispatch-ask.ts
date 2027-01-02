@@ -121,7 +121,11 @@ export function dispatchReadCut(body: unknown): string | undefined {
 }
 
 // Call with the cutoff verified by the transport, never with a field from the body.
-export function recordDispatchCut(body: unknown, actualCut: string): void {
+export function recordDispatchCut(
+  body: unknown,
+  actualCut: string,
+  absent: readonly string[] = []
+): void {
   const actual = timestampMicros(actualCut);
   if (body === null || typeof body !== "object" || actual === undefined)
     throw new UnreadableDispatchFact("Dispatch returned an invalid cutoff receipt");
@@ -129,6 +133,7 @@ export function recordDispatchCut(body: unknown, actualCut: string): void {
   if (previous !== undefined && timestampMicros(previous) !== actual)
     throw new UnreadableDispatchFact("Dispatch returned conflicting cutoff receipts");
   cutByBody.set(body, actualCut);
+  if (absent.length) omissionsByBody.set(body, absent);
 }
 
 export function requireDispatchCut(body: unknown, cut: string, path: string): void {
@@ -181,8 +186,7 @@ export function dispatchReadBody(read: string, response: CommandResult): unknown
   if (cut !== null) {
     const notice = historicalNotice(read, cut, response.stderr, requireReceipt);
     if (notice && body !== null && typeof body === "object") {
-      recordDispatchCut(body, notice.at);
-      if (notice.absent.length) omissionsByBody.set(body, notice.absent);
+      recordDispatchCut(body, notice.at, notice.absent);
     }
   }
   if (asOf !== null && requireReceipt && field(body, "as_of") !== undefined)

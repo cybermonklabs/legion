@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { readDispatchInbox } from "../../../skills/owner-proxy/scripts/kinds/dispatch/inbox-source.ts";
+import { createDispatchKindSources } from "../../../skills/owner-proxy/scripts/kinds/dispatch/source.ts";
 import type {
   SourceItem,
   SourceResult,
@@ -8,13 +9,16 @@ import type {
 import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import type { ProxyFailure } from "../../../skills/owner-proxy/scripts/lib/failure-report.ts";
 import { runReportPath } from "../../../skills/owner-proxy/scripts/lib/run-report-file.ts";
+import { WakeSourceCheckpoints } from "../../../skills/owner-proxy/scripts/lib/wake-checkpoint.ts";
 import {
   runWake,
+  scopeSource,
   type WakeEntry,
   type WakeResult,
   type WakeRuntime,
   type WakeScope,
 } from "../../../skills/owner-proxy/scripts/lib/wake-engine.ts";
+import { WakeState } from "../../../skills/owner-proxy/scripts/lib/wake-state.ts";
 import { corruptReceipt, savedReceipt, withReceiptConfig } from "./fixtures/t2-source-inputs.ts";
 
 const start = "2026-12-30T08:59:00.000Z";
@@ -75,6 +79,183 @@ function fixture(config?: ProxyConfig): ReceiptWake {
     });
   return { delivered, records, execute, plannedNotices: config !== undefined };
 }
+
+test.each(["deadline", "HTTP 503"])(
+  "a completed waiting page survives a second page stopped by %s",
+  async (stop) => {
+    await withReceiptConfig(async (config) => {
+      const wake = fixture(config);
+      const route = "/api/v2/asks?state=open&waiting_on=me&kind=question&limit=200";
+      const requests: string[] = [];
+      let elapsed = 0;
+      let clock = at;
+      let savedBeforeSuccessor = false;
+      const waiting = {
+        id,
+        kind: "question",
+        project: "PROBE",
+        issue_key: "PROBE-1",
+        state: "open",
+        waiting_on: "human",
+        created_at: start,
+        last_reply: null,
+      };
+      const off = {
+        ...waiting,
+        id: "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa",
+        project: "OTHER",
+        issue_key: "OTHER-1",
+      };
+      const [, questions] = createDispatchKindSources(async (_config, path, asOf, observe) => {
+        requests.push(path);
+        expect(asOf).toBeUndefined();
+        if (requests.length === 1) {
+          clock = received;
+          observe?.(received);
+          return { items: [waiting, ...Array(199).fill(off)], total: 201, limit: 200, offset: 0 };
+        }
+        savedBeforeSuccessor = wake.records.some(({ type }) => type === "source_read");
+        if (stop === "HTTP 503") throw new Error("HTTP 503 on the second waiting page");
+        elapsed = 235_000;
+        return { items: [off], total: 201, limit: 200, offset: 200 };
+      });
+      const scope = scopeSource(
+        questions,
+        config,
+        () => [],
+        async () => new Set<string>(),
+        undefined
+      );
+      if (!scope) throw new Error("Missing questions scope");
+      const first = await wake.execute(at, {
+        clock: () => new Date(clock),
+        monotonicNow: () => elapsed,
+        deadlineMs: 235_000,
+        sources: [scope],
+      });
+      const checkpoint = wake.records.find(({ type }) => type === "source_read");
+      expect(checkpoint, "the first page must be durable before its successor").toMatchObject({
+        kind: "questions",
+        observations: {
+          path: "waiting_read",
+          at: received,
+          startedAt: at,
+          items: [{ item, source_observed_at: received }],
+        },
+      });
+      expect(savedBeforeSuccessor).toBe(true);
+      expect(requests).toEqual([route, `${route}&offset=200`]);
+      if (stop === "HTTP 503") {
+        expect(first.sources.questions).toMatchObject({ ok: false, count: 1 });
+        expect(first.sources.questions?.emptyConfirmed).toBeUndefined();
+        expect(first.work.map((work) => work.item)).toEqual([item]);
+        return;
+      }
+      expect(first).toMatchObject({ deadline_exceeded: true, wake: null, sources: {}, work: [] });
+      expect(wake.records.filter(({ type }) => type === "wake").map(({ id }) => id)).toEqual([
+        "prior-wake",
+      ]);
+      expect(wake.records.some(({ type }) => type === "found")).toBe(false);
+
+      const [, coldQuestions] = createDispatchKindSources(async (_config, path) => {
+        expect(path).toBe(route);
+        return { items: [], total: 0, limit: 200, offset: 0 };
+      });
+      const coldScope = scopeSource(
+        coldQuestions,
+        config,
+        () => [],
+        async () => new Set<string>(),
+        undefined
+      );
+      if (!coldScope) throw new Error("Missing cold questions scope");
+      const recovered = await wake.execute(next, { sources: [coldScope] });
+      expect(recovered.sources.questions).toMatchObject({ ok: true, count: 0 });
+      expect(recovered.work.map((work) => work.item)).toEqual([item]);
+      expect(wake.records.find(({ type }) => type === "found")).toMatchObject({
+        item,
+        found_by: "waiting_read",
+        source_observed_at: received,
+      });
+      expect(wake.records.find(({ id }) => id === recovered.wake)?.source_checkpoints).toContain(
+        checkpoint?.id
+      );
+    });
+  }
+);
+
+test("the wake reports an unknown kind query with no unfiltered retry or off kind request", async () => {
+  await withReceiptConfig(async (config) => {
+    const wake = fixture(config);
+    const requests: string[] = [];
+    const sources = createDispatchKindSources(async (_, path) => {
+      requests.push(path);
+      throw new Error("HTTP 400 QUERY_KEY_UNKNOWN: kind");
+    }).map((source) =>
+      scopeSource(
+        source,
+        config,
+        () => [],
+        async () => new Set(),
+        undefined
+      )
+    );
+    const result = await wake.execute(at, {
+      sources: sources.filter((source): source is WakeScope => source !== undefined),
+    });
+    expect(requests).toEqual(["/api/v2/asks?state=open&waiting_on=me&kind=question&limit=200"]);
+    expect(result.sources.questions).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("HTTP 400 QUERY_KEY_UNKNOWN"),
+    });
+    expect(result.sources.approvals).toBeUndefined();
+    expect(result.work).toEqual([]);
+  });
+});
+
+test("a concurrent gap page can persist an observation after the waiting checkpoint fails", async () => {
+  const scope: WakeScope = {
+    kind: "questions",
+    mode: () => "shadow",
+    waiting: async () => empty,
+    full: async () => empty,
+  };
+  const { promise: firstWrite, reject } = Promise.withResolvers<WakeEntry>();
+  const { promise: writeStarted, resolve: startWrite } = Promise.withResolvers<void>();
+  const records: WakeEntry[] = [];
+  let writes = 0;
+  const state = new WakeState({
+    now: new Date(at),
+    records,
+    sources: [scope],
+    alwaysAsk: [],
+    append: async (fields) => {
+      writes++;
+      if (writes === 1) {
+        startWrite();
+        return firstWrite;
+      }
+      const stored = { ...fields, id: "saved-gap", at };
+      records.push(stored);
+      return stored;
+    },
+    report: async () => {
+      throw new Error("Unexpected report");
+    },
+  });
+  const checkpoints = new WakeSourceCheckpoints(state);
+  const rows = [{ item, project: "PROBE", revision: 1, arrived: start }];
+  const waiting = checkpoints
+    .save(scope, "waiting_read", at, rows)
+    .catch((error: unknown) => error);
+  await writeStarted;
+  const gap = checkpoints.save(scope, "gap", received, rows);
+  reject(new Error("The waiting checkpoint append failed"));
+  expect(await waiting).toMatchObject({ message: "The waiting checkpoint append failed" });
+  await gap;
+  expect(checkpoints.ids).toEqual(["saved-gap"]);
+  expect(records).toMatchObject([{ observations: { path: "gap", items: rows } }]);
+});
 
 test("sends one closure notice and records all 18 items under the original source outage", async () => {
   await withReceiptConfig(async (config) => {
@@ -188,7 +369,9 @@ test.each([
               waiting: () =>
                 readDispatchInbox(
                   async (_config, path) => {
-                    expect(path).toBe("/api/v2/asks?state=open&waiting_on=me&limit=200");
+                    expect(path).toBe(
+                      "/api/v2/asks?state=open&waiting_on=me&kind=question&limit=200"
+                    );
                     reads++;
                     clock = received;
                     if (!partial) throw new Error(cause);
@@ -231,7 +414,7 @@ test.each([
 
       const sourceFailure = partial
         ? cause
-        : `/api/v2/asks?state=open&waiting_on=me&limit=200: ${cause}`;
+        : `/api/v2/asks?state=open&waiting_on=me&kind=question&limit=200: ${cause}`;
       const notice = {
         type: "source_unreadable",
         kind: "questions",

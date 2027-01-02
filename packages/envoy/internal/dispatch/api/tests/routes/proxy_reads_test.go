@@ -5,6 +5,7 @@ package routes_test
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,6 +15,9 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -122,21 +126,41 @@ func TestProjectDocumentAskEventKeepsOriginalAssigneeAndSlug(t *testing.T) {
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	apitest.CreateInteractionIssue(t, handler, "LIVE", "Set up the project", "Issue content")
 	document := testserver.CreateProjectDocument(t, handler, "LIVE", "Release notes", "Unpublished notes")
-	opened := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/asks", map[string]any{
-		"question": "Can we publish these notes?", "actor": apitest.SessionActor(),
-	})
-	apitest.RequireTaken(t, "open a project document question", opened, http.StatusCreated)
-	ask := apitest.DecodeBody[struct {
-		OpenedEventID int64 `json:"opened_event_id"`
-	}](t, opened)
+	question, err := askroutes.NewAskOf(askroutes.CreateAskInput{
+		Kind: "question", Question: "Can we publish these notes?",
+	}, true)
+	if err != nil {
+		t.Fatalf("build the project document question: %v", err)
+	}
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v2/asks", nil)
+	request.Header.Set("Authorization", "Bearer agent-token")
+	request = testserver.WithAdmittedCaller(t, served, request)
+	caller, human, admitted := core.AdmittedCallerOf(request)
+	if !admitted {
+		t.Fatal("the session caller was not admitted")
+	}
+	actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	writer, _, err := served.ResolveRecordedActor(request, caller, human, &actor)
+	if err != nil {
+		t.Fatalf("resolve the question's session writer: %v", err)
+	}
+	conversations := conversationkit.Of(served.Server)
+	question.Owner = conversations.AskOwner(core.DocumentOwner(document.ID)).Owner
+	question.Sent = &actor
+	opened, err := conversations.AskUses().Open(request.Context(), question, writer, nil,
+		conversationkit.KeepOpenedAsk(core.RecoveryHandle[core.AskRecovery]{}))
+	if err != nil {
+		t.Fatalf("open the project document question: %v", err)
+	}
+	served.PublishAt(request.Context(), opened.CommittedAt, opened.Events...)
 	apitest.RequireTaken(t, "change the project default after opening the document question",
 		apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v1/projects/LIVE/default-assignee",
 			map[string]string{"assignee": "bob"}, "alice"), http.StatusOK)
 	testserver.SettleServed(t, served)
-	if ask.OpenedEventID <= 0 {
-		t.Fatalf("created document question has no event id: %s", opened.Body)
+	if opened.Ask.OpenedEventID == nil || *opened.Ask.OpenedEventID <= 0 {
+		t.Fatalf("created document question %s has no event id", opened.Ask.ID)
 	}
-	path := "/api/v2/events/" + strconv.FormatInt(ask.OpenedEventID, 10) + "?assignee=me&kind=ask&project=LIVE"
+	path := "/api/v2/events/" + strconv.FormatInt(*opened.Ask.OpenedEventID, 10) + "?assignee=me&kind=ask&project=LIVE"
 	detail := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
 	apitest.RequireTaken(t, "read the document question event as the original project default", detail, http.StatusOK)
 	got := apitest.DecodeBody[struct {

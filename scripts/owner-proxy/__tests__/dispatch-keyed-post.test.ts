@@ -133,7 +133,12 @@ async function fixture(options: FixtureOptions, check: (fixture: Fixture) => Pro
       },
     };
     const send = proxyDispatchKeyedPost(proxyOptions);
-    const post: DispatchKeyedPost = (request) => send({ login: credential, ...request });
+    const post: DispatchKeyedPost = (request) =>
+      send({
+        login: credential,
+        beforeSpawn: () => appendFile(hooks, "request\n", { flush: true }),
+        ...request,
+      });
     await check({
       post,
       readLogin: () => readDispatchProxyLogin(proxyOptions),
@@ -405,6 +410,25 @@ test("invalid or unselected targets, keys and saved bodies never start the proxy
     ).rejects.toThrow();
     expect(existsSync(hooks)).toBe(false);
     expect(existsSync(socketLog)).toBe(false);
+  });
+});
+
+test.each([
+  [comments, raw],
+  ["/api/v2/asks", '{"issue":"LAB-4","question":"Proceed?"}'],
+  [
+    "/api/v2/deliveries/11111111-1111-4111-8111-111111111111:session:socket-session/attempts",
+    '{"delivery":"aside"}',
+  ],
+])("a keyed POST to %s requires a durable start callback", async (path, body) => {
+  await fixture({}, async ({ post, requests }) => {
+    const sent = await post({ path, key, body, beforeSpawn: undefined }).then(
+      () => true,
+      () => false
+    );
+    const wire = existsSync(requests) ? await readFile(requests, "utf8") : "";
+    expect(wire).not.toContain('"method":"POST"');
+    expect(sent).toBe(false);
   });
 });
 

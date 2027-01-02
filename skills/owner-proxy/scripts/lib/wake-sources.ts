@@ -101,26 +101,26 @@ export function startSourceReads(
     readObservations.add(receipt.kind, receipt.at, receipt.requests ?? []);
   }
   const firstReads = new Map<string, { path: Discovery; at: string }>();
-  for (const { scope, item, path, at } of observations) {
+  const remember = ({ scope, item, path, at }: SourceObservation) => {
     const key = observationKey(scope.kind, item);
     const previous = firstReads.get(key);
     if (!previous || at < previous.at) firstReads.set(key, { path, at });
-  }
+  };
+  for (const observation of observations) remember(observation);
   const legacyDispatch = process.env.OWNER_PROXY_SHADOW_DISPATCH_ORIGIN !== undefined;
   const deferredReads: (() => void)[] = [];
   const observe = async (scope: WakeScope, path: SourceReadPath) => {
     const { read: response } = scopedRead(
       scope,
-      await readPopulation(state.runtime, scope, path, history)
+      await readPopulation(state.runtime, scope, path, history, async (items, at, startedAt) => {
+        for (const item of await checkpoints.save(scope, path, at, items, startedAt))
+          remember({ scope, path, item, at });
+      })
     );
     const { result, at } = response;
     readObservations.add(scope.kind, at, response.requests ?? []);
     if (result.ok) {
-      for (const item of result.items) {
-        const key = observationKey(scope.kind, item);
-        const previous = firstReads.get(key);
-        if (!previous || at < previous.at) firstReads.set(key, { path, at });
-      }
+      for (const item of result.items) remember({ scope, path, item, at });
     }
     await checkpoints.capture(scope, path, response);
     return response;

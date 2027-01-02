@@ -86,7 +86,7 @@ function brokerReply(cmd, env) {
       return [0, '{"items":[],"next":null}\\n'];
     case "/api/v2/events/43?assignee=me&kind=ask&project=EXAMPLE":
       return fixtureBody(dir, "event-detail");
-    case "/api/v2/asks?state=open&waiting_on=me&limit=200&project=EXAMPLE":
+    case "/api/v2/asks?state=open&waiting_on=me&kind=question&limit=200&project=EXAMPLE":
       return [0, '{"items":[],"total":0,"limit":200,"offset":0}\\n'];
     default:
       return [94, ""];

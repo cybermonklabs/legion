@@ -236,7 +236,7 @@ async function probe(
         return { body: { items: receipts, total: receipts.length, next: null } };
       if (route === "/auth/whoami") return { body: { event_head: "0" } };
       if (route === "/api/v2/events?after=0&limit=1000") return { body: { items: [], next: null } };
-      if (route === "/api/v2/asks?state=open&waiting_on=me&limit=200")
+      if (route === "/api/v2/asks?state=open&waiting_on=me&kind=question&limit=200")
         return { body: { items: [], total: 0, limit: 200, offset: 0 } };
       if (route === dayRead && failReadBack) {
         readBackFailures++;

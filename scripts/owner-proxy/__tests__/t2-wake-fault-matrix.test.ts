@@ -28,7 +28,6 @@ const approvalDocument = {
   version: 2,
   requested_version: 2,
 };
-const inboxPath = "/api/v2/asks?state=open&waiting_on=me&limit=200&project=PROBE";
 const owner = { email: "owner@example.org", github: "owner" };
 const ref = (id: string) => `dispatch://PROBE-1/ask/${id}`;
 const scope: SourceScope = {
@@ -115,6 +114,7 @@ function faultResponse(fault: Fault, body: unknown): MatrixResponse | null {
 }
 
 async function assertSourceFault(operation: Operation, kind: WireKind, fault: Fault) {
+  const inboxPath = `/api/v2/asks?state=open&waiting_on=me&kind=${kind}&limit=200&project=PROBE`;
   const isEvent = operation === "event index" || operation === "event detail";
   const otherKind = kind === "approval" ? "question" : "approval";
   const detailQuery = {

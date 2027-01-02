@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { captureEnvironment } from "@legion/test-fixtures/environment";
 import type { WorkItem } from "../../../skills/owner-proxy/scripts/kinds/registry.ts";
 import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import { writeDispatchPackets } from "../../../skills/owner-proxy/scripts/lib/dispatch-packets.ts";
@@ -575,3 +576,168 @@ test.each([
     await expectUnreadablePacket(prepareDispatchPackets(work, config, read), work, opened, reason);
   }
 );
+
+async function withOwnerApprovalBroker(command: string, run: (log: string) => Promise<void>) {
+  const directory = await mkdtemp(join(tmpdir(), "owner-proxy-approval-broker-"));
+  const log = join(directory, "reads");
+  const restore = captureEnvironment(["PATH", "DISPATCH_URL"]);
+  try {
+    await writeFile(
+      join(directory, "agent-secrets"),
+      `#!/bin/sh
+[ "$1" = READER=DISPATCH_TOKEN ] || exit 91
+while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done
+[ "$1" = -- ] && [ "$2" = dispatch ] || exit 92
+shift 2
+[ "$#" -eq 5 ] && [ "$1" = api ] && [ "$2" = --expect-owner ] && [ "$3" = 'owner@example.org' ] && [ "$4" = --path ] || exit 93
+printf '%s\\n' "$5" >> '${log}'
+${command}
+`,
+      { mode: 0o700 }
+    );
+    process.env.PATH = `${directory}:${process.env.PATH}`;
+    process.env.DISPATCH_URL = "http://127.0.0.1:1";
+    await run(log);
+  } finally {
+    restore();
+    await rm(directory, { force: true, recursive: true });
+  }
+}
+
+const ownerApprovalArrival = "2026-12-29T09:00:00Z";
+const ownerApprovalCut = "2026-12-29T09:01:02.123456Z";
+
+test.each([
+  ["accepts one exact receipt", [`Left out at ${ownerApprovalCut}: nothing`], undefined],
+  ["rejects a missing receipt", [], "did not confirm the evidence cutoff"],
+  [
+    "rejects a receipt one microsecond off",
+    ["Left out at 2026-12-29T09:01:02.123457Z: nothing"],
+    "did not confirm the evidence cutoff",
+  ],
+  [
+    "rejects two receipts",
+    [
+      `Left out at ${ownerApprovalCut}: nothing`,
+      "Left out at 2026-12-29T09:01:02.123457Z: nothing",
+    ],
+    "did not confirm the evidence cutoff",
+  ],
+  [
+    "rejects a repeated receipt at the same cut",
+    [`Left out at ${ownerApprovalCut}: nothing`, `Left out at ${ownerApprovalCut}: nothing`],
+    "did not confirm the evidence cutoff",
+  ],
+  [
+    "rejects an omitted event payload even when JSON still has it",
+    [`Left out at ${ownerApprovalCut}: /items/0/payload`],
+    "Dispatch left out /items/*/payload",
+  ],
+] as const)("the owner approval packet %s", async (_, receipts, reason) => {
+  const issue = "TEST-1";
+  const id = "dd644a53-7d4d-44ed-bf53-6dee0a80bcd0";
+  const artifact = "dd644a53-7d4d-44ed-bf53-6dee0a80bcd1";
+  const document = { artifact_id: artifact, name: "notes.md", version: 2, requested_version: 2 };
+  const work = {
+    kind: "approvals",
+    item: `dispatch://${issue}/ask/${id}`,
+    project: "TEST",
+    mode: "shadow",
+    revision: { documents: [{ artifact_id: artifact, version: 2 }] },
+    arrived: ownerApprovalArrival,
+    revision_arrived: ownerApprovalCut,
+    request_seq: 42,
+    free_at: ownerApprovalCut,
+    entry_id: "found-approval",
+    reason: "changed",
+  } satisfies WorkItem;
+  const approval = {
+    id,
+    issue_key: issue,
+    artifact_id: null,
+    kind: "approval",
+    state: "open",
+    created_at: ownerApprovalArrival,
+    question: "Approve the revised notes?",
+    approval: { documents: [document] },
+  };
+  const eventPage = {
+    items: [
+      {
+        id: 1001,
+        seq: 42,
+        issue_key: issue,
+        artifact_id: null,
+        type: "ask.handed_back",
+        created_at: ownerApprovalCut,
+        payload: approval,
+      },
+    ],
+    next: null,
+  };
+  const approvalPath = `/api/v2/asks/${id}`;
+  const eventsPath =
+    "/api/v2/events?issue=TEST-1&sort=-id&types=ask.opened%2Cask.handed_back%2Cask.edited%2Cask.asked_of";
+  const dated = encodeURIComponent(ownerApprovalCut);
+  const before = "2026-12-29T09:01:02.123455Z";
+  const prior = encodeURIComponent(before);
+  const emptyComments = { items: [], total: 0, next: null };
+  const text = "The exact version approved for consideration.";
+  await withOwnerApprovalBroker(
+    `case "$5" in
+  '${approvalPath}') printf '%s\\n' '${JSON.stringify(approval)}' ;;
+  '${approvalPath}?as_of=${dated}')
+    printf '%s\\n' '${JSON.stringify(approval)}'
+    printf '%s\\n' 'Left out at ${ownerApprovalCut}: nothing' >&2 ;;
+  '${eventsPath}') printf '%s\\n' '${JSON.stringify(eventPage)}' ;;
+  '${eventsPath}&as_of=${dated}')
+    printf '%s\\n' '${JSON.stringify(eventPage)}'
+    ${receipts.map((receipt) => `printf '%s\\n' '${receipt}' >&2`).join("\n    ")}
+    ;;
+  '/api/v2/issues/${issue}?as_of=${prior}')
+    printf '%s\\n' '{"key":"TEST-1","title":"Notes"}'
+    printf '%s\\n' 'Left out at ${before}: nothing' >&2 ;;
+  '/api/v2/artifacts/${artifact}/versions/2?as_of=${dated}')
+    printf '%s\\n' '${JSON.stringify({ number: 2, markdown: text })}'
+    printf '%s\\n' 'Left out at ${ownerApprovalCut}: nothing' >&2 ;;
+  '/api/v2/comments?issue=${issue}&as_of=${prior}')
+    printf '%s\\n' '${JSON.stringify(emptyComments)}'
+    printf '%s\\n' 'Left out at ${before}: nothing' >&2 ;;
+  '/api/v2/comments?issue=${issue}') printf '%s\\n' '${JSON.stringify(emptyComments)}' ;;
+  *) printf 'Unexpected Dispatch read %s\\n' "$5" >&2; exit 94 ;;
+esac`,
+    async (log) => {
+      const packet = await prepareDispatchPackets(work, {
+        path: log,
+        owner: { email: "owner@example.org" },
+        credentials: { dispatch: { read: "READER" }, grant_ttl: 60_000 },
+      } as ProxyConfig);
+      try {
+        const paths = (await Bun.file(log).text()).trim().split("\n");
+        expect(paths).toContain(`${eventsPath}&as_of=${dated}`);
+        const sealed = await Bun.file(join(packet, "facts.json")).json();
+        expect(sealed.item).toMatchObject({
+          arrived: ownerApprovalCut,
+          request_seq: 42,
+          evidence_at: before,
+        });
+        if (reason === undefined) {
+          expect(sealed.facts.cannotRead).toBeUndefined();
+          expect(sealed.facts.evidence).toContainEqual({
+            link: `dispatch://${issue}/artifact/${artifact}@v2`,
+            text,
+          });
+        } else {
+          expect(sealed.facts.cannotRead).toContain(reason);
+          expect(sealed.facts.evidence).toEqual([]);
+          expect(await Bun.file(join(packet, "argument.json")).json()).toMatchObject({
+            argument: "",
+            entries: [],
+          });
+        }
+      } finally {
+        await rm(packet, { force: true, recursive: true });
+      }
+    }
+  );
+});

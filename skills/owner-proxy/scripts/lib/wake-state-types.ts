@@ -9,6 +9,7 @@ import type {
   SourceEvent,
   SourceReadObservation,
   SourceResult,
+  SourceScope,
 } from "../kinds/registry.ts";
 import type { Mode, ProxyConfig } from "./config.ts";
 import type { ProxyFailure, ReportAttempt, ReportProgress } from "./failure-report.ts";
@@ -39,7 +40,8 @@ type ObserveRead = (observation: SourceReadObservation) => void;
 type ReadPopulation = (
   continuation?: JsonValue,
   observe?: ObserveRead,
-  namedContinuations?: SourceContinuations
+  namedContinuations?: SourceContinuations,
+  checkpointPage?: SourceScope["checkpointPage"]
 ) => Promise<SourceResult>;
 
 interface BoundNamedRead extends Pick<NamedSourceRead, "item" | "matchesItem" | "projectScope"> {

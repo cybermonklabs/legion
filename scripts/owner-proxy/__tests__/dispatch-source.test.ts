@@ -38,11 +38,53 @@ const approval = {
   last_reply: null,
 };
 
-const inbox = "/api/v2/asks?state=open&waiting_on=me&limit=200&project=LIVE&project=OTHER";
+const inbox =
+  "/api/v2/asks?state=open&waiting_on=me&kind=approval&limit=200&project=LIVE&project=OTHER";
 
 function inboxPage(items: readonly unknown[]) {
   return { items, total: items.length, limit: 200, offset: 0 };
 }
+
+test.each([
+  ["approval", 0, approval],
+  ["question", 1, { ...approval, kind: "question" }],
+] as const)(
+  "the %s wake reads only its kind and refuses a mismatched row",
+  async (kind, index, row) => {
+    const path = `/api/v2/asks?state=open&waiting_on=me&kind=${kind}&limit=200&project=LIVE&project=OTHER`;
+    const calls: string[] = [];
+    const sources = createDispatchKindSources(async (_, request) => {
+      calls.push(request);
+      const wrongKind = kind === "approval" ? { ...question, last_reply: null } : approval;
+      return inboxPage([calls.length === 1 ? row : wrongKind]);
+    });
+    expect(await sources[index].readWaiting(scope)).toMatchObject({ ok: true, count: 1 });
+    expect(await sources[index].readFull(scope)).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("outside the requested kind"),
+    });
+    expect(calls).toEqual([path, path]);
+  }
+);
+
+test.each(["approval", "question"] as const)(
+  "a %s kind rejected by the current server never retries without the filter",
+  async (kind) => {
+    const calls: string[] = [];
+    const [approvals, questions] = createDispatchKindSources(async (_, path) => {
+      calls.push(path);
+      throw new Error("HTTP 400 QUERY_KEY_UNKNOWN: kind");
+    });
+    const result = await (kind === "approval" ? approvals : questions).readWaiting({
+      config: scope.config,
+    });
+    expect(result).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("QUERY_KEY_UNKNOWN"),
+    });
+    expect(calls).toEqual([`/api/v2/asks?state=open&waiting_on=me&kind=${kind}&limit=200`]);
+  }
+);
 
 test("the waiting and full approval reads scope the Inbox and agree on a sorted document revision", async () => {
   const requests: string[] = [];
@@ -151,7 +193,7 @@ test("question reads preserve the document reference and replaced answer in even
   const [, source] = createDispatchKindSources(async (_config, path) => {
     requests.push(path);
     switch (path) {
-      case inbox:
+      case "/api/v2/asks?state=open&waiting_on=me&kind=question&limit=200&project=LIVE&project=OTHER":
         return inboxPage([{ ...question, last_reply: null }]);
       case `/api/v2/events/42?${questionScope}`:
         return {

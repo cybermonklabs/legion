@@ -32,7 +32,7 @@ const config = {
 } as ProxyConfig;
 const id = "3fb428e2-f3d7-481d-a0b3-112793c84b83";
 const at = "2026-12-29T10:00:00Z";
-const inbox = "/api/v2/asks?state=open&waiting_on=me&limit=200";
+const inbox = "/api/v2/asks?state=open&waiting_on=me&kind=question&limit=200";
 const page = "/api/v2/events?after=40&limit=1000";
 const ask = { id, kind: "question", issue_key: "LIVE-1", created_at: at, edited_at: null };
 const liveAsk = { ...ask, state: "open", waiting_on: "human", waiting_on_person: email };

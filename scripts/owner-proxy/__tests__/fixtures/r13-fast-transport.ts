@@ -115,18 +115,65 @@ async function keyedWorker(
   };
 }
 
-export function installWakeProbeDispatchTransport(): void {
+async function sessionArtifact(
+  [scope, issue, nameFlag, name, pathFlag, file, ...rest]: readonly string[],
+  env: NodeJS.ProcessEnv,
+  signal: AbortSignal
+) {
+  const origin = isolatedReportOrigin(env);
+  if (
+    !origin ||
+    scope !== "--issue" ||
+    !issue ||
+    nameFlag !== "--name" ||
+    !name ||
+    pathFlag !== "--path" ||
+    !file ||
+    basename(file) !== "content.md" ||
+    rest.length ||
+    env.DISPATCH_TOKEN_BROKER !== "1" ||
+    !env.OMP_SESSION_ID ||
+    env.DISPATCH_TOKEN ||
+    env.DISPATCH_TOKEN_FILE ||
+    env.DISPATCH_BROKER_TOKEN_FILE ||
+    env.OWNER_PROXY_DISPATCH_GRANT_ALIAS
+  ) {
+    return { code: 86, stdout: "", stderr: "Expected a named session artifact upload\n" };
+  }
+  const response = await fetch(`${origin}/api/v2/issues/${issue}/artifacts`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      name,
+      content: await Bun.file(file).text(),
+      actor: { kind: "session", id: env.OMP_SESSION_ID },
+    }),
+    signal,
+  });
+  const body = await response.json();
+  return {
+    code: response.ok ? 0 : 1,
+    stdout: response.ok ? JSON.stringify(body) : `${body.code}: ${body.error}\n`,
+    stderr: "",
+  };
+}
+
+export function installWakeProbeDispatchTransport(
+  observeBroker?: (command: readonly string[]) => void
+): void {
   const spawn = Bun.spawn;
   Bun.spawn = ((...args: unknown[]) => {
     const options = args[0] as DispatchSpawnOptions | undefined;
     const command = options?.cmd;
     if (!command) return Reflect.apply(spawn, Bun, args);
     const [bin, mode] = command;
+    if (bin === "agent-secrets") observeBroker?.(command);
     const separator = command.indexOf("--");
     const worker = separator < 0 ? undefined : basename(command[separator + 2] ?? "");
     const proxy = bin === "dispatch" && mode === "proxy" && worker === "dispatch-keyed-post.ts";
     const broker = bin === "agent-secrets" && worker === "dispatch-keyed-artifact.ts";
-    if (!proxy && !broker && !(bin === "dispatch" && mode === "api")) {
+    const sessionUpload = bin === "dispatch" && mode === "artifact";
+    if (!proxy && !broker && !sessionUpload && !(bin === "dispatch" && mode === "api")) {
       return Reflect.apply(spawn, Bun, args);
     }
     const abort = new AbortController();
@@ -136,7 +183,9 @@ export function installWakeProbeDispatchTransport(): void {
     const result = (
       proxy || broker
         ? keyedWorker(command.slice(separator + 3), broker, env, readInput, abort.signal)
-        : dispatchApi(command.slice(1), env.DISPATCH_URL, readInput, abort.signal)
+        : sessionUpload
+          ? sessionArtifact(command.slice(2), env, abort.signal)
+          : dispatchApi(command.slice(1), env.DISPATCH_URL, readInput, abort.signal)
     ).catch((error: unknown) => ({ code: 86, stdout: "", stderr: `${error}\n` }));
     return {
       exited: result.then(({ code }) => code),

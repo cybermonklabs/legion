@@ -22,6 +22,7 @@ export interface DispatchAskRow extends Record<string, unknown> {
 
 export interface DispatchWaitingAsksQuery {
   waitingOn: string;
+  kind?: DispatchAskRow["kind"];
   project?: readonly string[];
   limit?: number;
   asOf?: string;
@@ -42,6 +43,7 @@ export interface DispatchWaitingAsks<T = DispatchAskRow> {
 export interface DispatchWaitingAsksRead<T> {
   decode?: (row: DispatchAskRow, headers: Headers) => T;
   onInvalidRow?: (error: unknown) => void;
+  onPage?: (page: DispatchWaitingAsksPage<T>, hasMore: boolean) => Promise<void>;
 }
 
 function decodeAsk(value: unknown): DispatchAskRow {
@@ -86,12 +88,13 @@ function decodeAsk(value: unknown): DispatchAskRow {
 
 export async function listWaitingAsks<T = DispatchAskRow>(
   get: DispatchListGet,
-  { waitingOn, project, limit = 200, asOf }: DispatchWaitingAsksQuery,
+  { waitingOn, kind, project, limit = 200, asOf }: DispatchWaitingAsksQuery,
   options?: DispatchWaitingAsksRead<T>
 ): Promise<DispatchWaitingAsks<T>> {
   const query = new URLSearchParams({
     state: "open",
     waiting_on: waitingOn,
+    ...(kind !== undefined && { kind }),
     limit: String(limit),
   });
   for (const key of project ?? []) query.append("project", key);
@@ -129,6 +132,8 @@ export async function listWaitingAsks<T = DispatchAskRow>(
           checkWakeDeadline();
           try {
             const row = decodeAsk(value);
+            if (kind !== undefined && row.kind !== kind)
+              throw new Error("Dispatch Inbox returned an item outside the requested kind");
             items.push(options?.decode ? options.decode(row, headers) : (row as T));
           } catch (error) {
             if (!options?.onInvalidRow || error instanceof WakeDeadlineExceeded) throw error;
@@ -138,9 +143,11 @@ export async function listWaitingAsks<T = DispatchAskRow>(
         return { total: page.total, count: page.items.length, items };
       }
     );
-    pages.push({ path, items: response.value.items, headers: response.headers });
     total = response.value.total;
     offset += response.value.count;
+    const page = { path, items: response.value.items, headers: response.headers };
+    await options?.onPage?.(page, offset < total);
+    pages.push(page);
   } while (offset < total);
   return { total, items: pages.flatMap(({ items }) => items), pages };
 }

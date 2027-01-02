@@ -37,6 +37,7 @@ const makeDirectory = temporaryDirectories("owner-proxy-r13", {
 });
 
 const wake = `
+import { appendFileSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { parentPort } from "node:worker_threads";
 import { installWakeProbeDispatchTransport } from ${JSON.stringify(transport)};
@@ -51,7 +52,10 @@ import { openLedger } from ${JSON.stringify(`${scripts}lib/ledger.ts`)};
 import { runReportPath } from ${JSON.stringify(`${scripts}lib/run-report-file.ts`)};
 import { checkWakeDeadline } from ${JSON.stringify(`${scripts}lib/wake-deadline.ts`)};
 import { runWake } from ${JSON.stringify(`${scripts}lib/wake-engine.ts`)};
-installWakeProbeDispatchTransport();
+const brokerLog = process.env.FIXTURE_BROKER_LOG;
+installWakeProbeDispatchTransport(brokerLog ? (command) => {
+  appendFileSync(brokerLog, JSON.stringify(command) + "\\n");
+} : undefined);
 const config = loadConfig(process.env.FIXTURE_CONFIG);
 const now = new Date(process.env.FIXTURE_AT);
 Date.now = () => now.getTime();
@@ -205,6 +209,7 @@ interface FixtureOptions {
     | "document content"
     | "persistent document content"
     | "lost part response"
+    | "unreadable saved artifact history"
     | "old document replay refused"
     | "document refused";
   ledger?: string;
@@ -212,6 +217,7 @@ interface FixtureOptions {
   documentByteLimit?: number;
   loseFirstMovedNotice?: boolean;
   loseFirstMovedNoticeRead?: boolean;
+  shadowOnly?: boolean;
 }
 interface Judgment {
   item: string;
@@ -260,9 +266,10 @@ async function fixture(reportTo: string | undefined, options: FixtureOptions): P
   const calls: Call[] = [];
   const logicalKeys = new WeakMap<Call, string>();
   const documents = new Map<string, { id: string; name: string; content: unknown }>();
-  const versions = new Map<string, { content: unknown }>();
+  const versions = new Map<string, { content: unknown; sessionAuthored: boolean }>();
   let versionReads = 0;
   let documentReads = 0;
+  let missingDocumentReads = 0;
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -271,19 +278,29 @@ async function fixture(reportTo: string | undefined, options: FixtureOptions): P
       const body =
         request.method === "POST" ? ((await request.json()) as Record<string, unknown>) : {};
       const comment = url.pathname === "/api/v2/comments";
-      const artifact = url.pathname === "/api/v2/artifacts";
+      const namedIssue = /^\/api\/v2\/issues\/([^/]+)\/artifacts$/.exec(url.pathname)?.[1];
+      const artifact = Boolean(namedIssue) || url.pathname === "/api/v2/artifacts";
       const issue =
-        comment && request.method === "POST" ? body.issue : url.searchParams.get("issue");
+        comment && request.method === "POST"
+          ? body.issue
+          : (namedIssue ?? url.searchParams.get("issue"));
       const slug = url.searchParams.get("slug");
       const path =
         (comment || artifact) && typeof issue === "string"
-          ? `${url.pathname}?issue=${issue}${slug === null ? "" : `&slug=${encodeURIComponent(slug)}`}`
+          ? `${artifact ? "/api/v2/artifacts" : url.pathname}?issue=${issue}${slug === null ? "" : `&slug=${encodeURIComponent(slug)}`}`
           : url.pathname + url.search;
       const key = request.headers.get("Idempotency-Key");
       const call = { method: request.method, path, key, body };
       if (request.method === "POST") {
-        expect(key).toMatch(wireKey);
-        expect(url.pathname + url.search).toBe(comment ? "/api/v2/comments" : path);
+        const endpoint = comment ? "/api/v2/comments" : path;
+        if (namedIssue) {
+          expect(key).toBeNull();
+          expect(url.search).toBe("");
+          expect(body.actor).toEqual({ kind: "session", id: session });
+        } else {
+          expect(key).toMatch(wireKey);
+          expect(url.pathname + url.search).toBe(endpoint);
+        }
         const journal = join(
           directory,
           "state",
@@ -295,9 +312,15 @@ async function fixture(reportTo: string | undefined, options: FixtureOptions): P
           .trim()
           .split("\n")
           .map((line) => JSON.parse(line));
-        const prepared = rows
-          .filter((row) => row.requestKey === key || row.next?.requestKey === key)
-          .at(-1);
+        const prepared = rows.findLast((row) => {
+          const attempt = row.next ?? row;
+          return namedIssue
+            ? attempt.keyed === false &&
+                attempt.path === endpoint &&
+                attempt.body?.name === body.name &&
+                attempt.body?.content === body.content
+            : attempt.requestKey === key;
+        });
         const logical = prepared?.next?.logicalKey ?? prepared?.key;
         expect(logical).toMatch(/^owner-proxy:[a-f0-9]{64}$/);
         if (typeof logical === "string") logicalKeys.set(call, logical);
@@ -305,7 +328,8 @@ async function fixture(reportTo: string | undefined, options: FixtureOptions): P
           expect.objectContaining({
             type: "dispatch_create_started",
             key: logical,
-            endpoint: url.pathname + url.search,
+            endpoint,
+            ...(namedIssue && { keyed: false }),
           })
         );
       }
@@ -315,12 +339,18 @@ async function fixture(reportTo: string | undefined, options: FixtureOptions): P
       const original = calls.find(({ method }) => method === "POST");
       if ([artifactPath, nextArtifactPath].includes(path) && request.method === "POST") {
         if (options.fault === "document refused") {
-          return Response.json({ code: "CAP_EXCEEDED" }, { status: 413 });
+          return Response.json(
+            { code: "CAP_EXCEEDED", error: "document too large to store" },
+            { status: 413 }
+          );
         }
         if (options.fault === "old document replay refused" && path === artifactPath) {
           return original === calls.at(-1)
             ? Response.json({ error: "Lost response" }, { status: 502 })
-            : Response.json({ code: "CAP_EXCEEDED" }, { status: 413 });
+            : Response.json(
+                { code: "CAP_EXCEEDED", error: "document too large to store" },
+                { status: 413 }
+              );
         }
         if (typeof body.content === "string" && body.content.includes("\0")) {
           return Response.json({ code: "NUL_CHARACTER" }, { status: 400 });
@@ -340,7 +370,10 @@ async function fixture(reportTo: string | undefined, options: FixtureOptions): P
         const id = documents.size ? `full-list-${documents.size + 1}` : "full-list";
         const document = { id, name: body.name, content: body.content };
         documents.set(documentPath, document);
-        versions.set(`/api/v2/artifacts/${id}/versions/1`, document);
+        versions.set(`/api/v2/artifacts/${id}/versions/1`, {
+          content: document.content,
+          sessionAuthored: Boolean(namedIssue),
+        });
         if (options.fault === "lost part response" && documents.size === 1) {
           return Response.json({ error: "Lost response" }, { status: 502 });
         }
@@ -356,15 +389,17 @@ async function fixture(reportTo: string | undefined, options: FixtureOptions): P
             (first && options.fault === "document content")
               ? "A different list"
               : version.content,
-          authors: [
-            {
-              id: session,
-              kind: "session",
-              proven: true,
-              ...(first &&
-                options.fault === "document author" && { act: { token_id: "other-token" } }),
-            },
-          ],
+          authors: version.sessionAuthored
+            ? [
+                {
+                  id: session,
+                  kind: "session",
+                  proven: true,
+                  ...(first &&
+                    options.fault === "document author" && { act: { token_id: "other-token" } }),
+                },
+              ]
+            : [{ id: "owner@example.org", kind: "user", act: { session, session_proven: true } }],
         });
       }
       const document = documents.get(path);
@@ -384,7 +419,12 @@ async function fixture(reportTo: string | undefined, options: FixtureOptions): P
           },
         ]);
       }
-      if (request.method === "GET" && artifact && slug !== null) return page();
+      if (request.method === "GET" && artifact && slug !== null) {
+        if (options.fault === "unreadable saved artifact history" && ++missingDocumentReads === 2) {
+          return Response.json({ error: "Lost read" }, { status: 502 });
+        }
+        return page();
+      }
       if (
         options.fault === "known commit" &&
         request.method === "GET" &&
@@ -487,16 +527,28 @@ async function fixture(reportTo: string | undefined, options: FixtureOptions): P
   const monitoringPreload = join(directory, "monitoring.ts");
   const configuration = {
     owner: { email: "owner@example.org", github: "example-owner" },
-    credentials: { dispatch: { write: "REPORT_WRITER" }, grant_ttl: "1m" },
+    credentials: {
+      dispatch: options.shadowOnly
+        ? { read: "REPORT_READER", write: "REPORT_WRITER" }
+        : { write: "REPORT_WRITER" },
+      grant_ttl: "1m",
+    },
     ledger: ledgerPath,
     model: "fixture",
     report_to: reportTo,
     report_ceiling: options.ceiling,
-    kinds: { approvals: "off", questions: "off", code_owner_reviews: "off", deployments: "off" },
+    kinds: {
+      approvals: "off",
+      questions: options.shadowOnly ? "shadow" : "off",
+      code_owner_reviews: "off",
+      deployments: "off",
+    },
     projects: { WRONG: { kinds: { questions: "off" } } },
   };
   await writeFile(config, JSON.stringify(configuration));
   await writeFile(probe, wake);
+  const brokerLog = options.shadowOnly ? join(directory, "broker.jsonl") : undefined;
+  if (brokerLog) await writeFile(brokerLog, "");
   await writeFile(
     monitoringPreload,
     `import { installMonitoringStartFixture } from ${JSON.stringify(monitoring)};
@@ -515,6 +567,7 @@ installMonitoringStartFixture("REPORTS-10", ${JSON.stringify(join(directory, "ma
     XDG_STATE_HOME: state,
     OMP_SESSION_ID: session,
     FIXTURE_CONFIG: config,
+    FIXTURE_BROKER_LOG: brokerLog,
     FIXTURE_BUN: process.execPath,
     FIXTURE_DISPATCH_SCRIPT: transport,
     OWNER_PROXY_DOWNTIME_ISSUE: "REPORTS-10",
@@ -855,6 +908,171 @@ test.each([16_000, 16_001])(
   }
 );
 
+test("R13 writes a shadow-only full list as the session without an owner write grant", async () => {
+  await withFixture(
+    "dispatch://REPORTS-8",
+    async (rig) => {
+      const item = "dispatch://ITEM-100/ask/shadow-full-list";
+      const message = `The shadow verdict needs a full list. ${"🙂".repeat(16_001)}`;
+      await rig.coldWake([{ type: "cannot_judge", kind: "questions", item, message }]);
+      const brokerLog = await readFile(join(rig.directory, "broker.jsonl"), "utf8");
+      expect(brokerLog).not.toContain("REPORT_WRITER");
+      const posts = rig.calls.filter(({ method }) => method === "POST");
+      expect(posts.map(({ path, key }) => ({ path, key }))).toEqual([
+        { path: artifactPath, key: null },
+        { path: commentPath, key: expect.stringMatching(wireKey) },
+      ]);
+      const slug = String(posts[0]?.body.name).replace(/\.md$/, "-md");
+      expect(posts[1]?.body.body).toContain(`Full list: dispatch://REPORTS-8/artifact/${slug}@v1`);
+      const version = await fetch(`${rig.origin}${versionPath}`);
+      expect(version.status).toBe(200);
+      const receipt = await version.json();
+      expect(receipt).toMatchObject({
+        number: 1,
+        authors: [{ kind: "session", id: session, proven: true }],
+      });
+      expect(receipt.markdown).toContain(item);
+      expect(receipt.markdown).toContain("The shadow verdict needs a full list.");
+      expect(receipt.markdown.match(/🙂/gu)).toHaveLength(16_001);
+    },
+    { ceiling: 1, shadowOnly: true }
+  );
+});
+
+test.each(["a proved receipt", "authoritative absence after expiry"] as const)(
+  "R13 reconciles a saved owner-keyed full list with %s",
+  async (outcome) => {
+    await withFixture(
+      "dispatch://REPORTS-8",
+      async (rig) => {
+        const item = "dispatch://ITEM-100/ask/saved-owner-full-list";
+        const message = "🙂".repeat(16_001);
+        await rig.wake(
+          [{ type: "cannot_judge", kind: "questions", item, message }],
+          0,
+          "before-first-post"
+        );
+        expect(rig.calls).toEqual([]);
+        const state = join(rig.directory, "state", "legion", "owner-proxy");
+        const [plan] = (await readFile(join(state, "reports.jsonl.failure-causes.jsonl"), "utf8"))
+          .trimEnd()
+          .split("\n")
+          .map((line) => JSON.parse(line));
+        const { key, name, content, slug } = plan.notices[0].fullList;
+        const journal = join(state, "reports.jsonl.dispatch-creates.jsonl");
+        const identity = { origin: rig.origin, key, path: artifactPath };
+        const requestKey = crypto.randomUUID();
+        const login = JSON.stringify({
+          kind: "user",
+          person: "owner@example.org",
+          session: null,
+          service: null,
+          grantAlias: "REPORT_WRITER",
+        });
+        const savedRows = [
+          {
+            ...identity,
+            type: "dispatch_create_attempt",
+            session,
+            requestKey,
+            body: { name, content },
+          },
+          {
+            ...identity,
+            type: "dispatch_create_started",
+            login,
+            at: Date.parse(time),
+            endpoint: artifactPath,
+          },
+        ];
+        await writeFile(journal, `${savedRows.map((row) => JSON.stringify(row)).join("\n")}\n`, {
+          mode: 0o600,
+        });
+
+        const receiptPath = `${artifactPath}&slug=${slug}`;
+        if (outcome === "a proved receipt") {
+          const stored = await fetch(rig.origin + artifactPath, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "Idempotency-Key": requestKey },
+            body: JSON.stringify({ name, content, actor: { kind: "session", id: session } }),
+          });
+          expect(stored.status).toBe(201);
+          await rig.coldWake([], 5);
+          expect(rig.calls.slice(1).map(({ method, path }) => [method, path])).toEqual([
+            ["GET", receiptPath],
+            ["GET", versionPath],
+            ["POST", commentPath],
+          ]);
+          expect(rig.calls.at(-1)?.body.body).toContain(
+            `Full list: dispatch://REPORTS-8/artifact/${slug}@v1`
+          );
+          expect(await readFile(join(rig.directory, "broker.jsonl"), "utf8")).not.toContain(
+            "REPORT_WRITER"
+          );
+          return;
+        }
+
+        await rig.wake([], 5);
+        await rig.wake([], 24 * 60 + 5);
+        expect(rig.calls.map(({ method, path }) => [method, path])).toEqual([
+          ["GET", receiptPath],
+          ["GET", receiptPath],
+        ]);
+
+        await rig.coldWake([], 24 * 60 + 10);
+        expect(await readFile(join(rig.directory, "broker.jsonl"), "utf8")).not.toContain(
+          "REPORT_WRITER"
+        );
+        const posts = rig.calls.filter(({ method }) => method === "POST");
+        expect(posts).toMatchObject([
+          {
+            path: artifactPath,
+            key: null,
+            body: { name, content, actor: { kind: "session", id: session } },
+          },
+          {
+            path: commentPath,
+            key: expect.stringMatching(wireKey),
+            body: {
+              body: expect.stringContaining(`Full list: dispatch://REPORTS-8/artifact/${slug}@v1`),
+            },
+          },
+        ]);
+        const next = rig.logicalKey(posts[0]);
+        expect(next).toBeDefined();
+        expect(next).not.toEqual(key);
+        const rows = (await readFile(journal, "utf8"))
+          .trimEnd()
+          .split("\n")
+          .map((line) => JSON.parse(line));
+        expect(rows).toContainEqual(
+          expect.objectContaining({
+            type: "dispatch_create_superseded",
+            key,
+            previousEndpoint: artifactPath,
+            next: expect.objectContaining({
+              path: artifactPath,
+              logicalKey: next,
+              keyed: false,
+              body: { name, content, actor: { kind: "session", id: session } },
+            }),
+          })
+        );
+        const checked = rig.calls.findIndex((call) => call.path === versionPath);
+        expect(checked).toBeGreaterThanOrEqual(0);
+        expect(checked).toBeLessThan(
+          rig.calls.findIndex(({ method, path }) => method === "POST" && path === commentPath)
+        );
+      },
+      {
+        ceiling: 1,
+        fault: outcome === "a proved receipt" ? undefined : "unreadable saved artifact history",
+        shadowOnly: true,
+      }
+    );
+  }
+);
+
 test("R13 links a complete bounded Dispatch list from its one comment", async () => {
   const documentByteLimit = 512;
   const batch = incidents(3, true);
@@ -937,8 +1155,8 @@ test("R13 links a complete bounded Dispatch list from its one comment", async ()
         ({ method, path }) => method === "POST" && path === artifactPath
       );
       expect(documents).toHaveLength(seen.size);
-      expect(new Set(documents.map(({ key }) => key)).size).toBe(seen.size);
-      for (const { key } of documents) expect(key).toMatch(wireKey);
+      expect(new Set(documents.map((call) => rig.logicalKey(call))).size).toBe(seen.size);
+      for (const { key } of documents) expect(key).toBeNull();
       const references = Array.from(
         diagnostic.matchAll(
           /^- (\w+) at .* \(questions (dispatch:\/\/ITEM-\d+\/ask\/fixture)\)$/gm
@@ -1006,7 +1224,7 @@ test("R13 resumes a begun part on the same issue after a temporary file destinat
         { method: "GET", path: `${artifactPath}&slug=${saved.fullList.parts[0].slug}` },
         { method: "GET", path: "/api/v2/artifacts/full-list/versions/1" },
       ]);
-      expect(posts.some(({ key }) => key === begun?.key)).toBe(false);
+      expect(posts.some((call) => rig.logicalKey(call) === rig.logicalKey(begun))).toBe(false);
       expect(
         posts.slice(0, -1).map((call) => ({ ...call, key: rig.logicalKey(call) }))
       ).toMatchObject(
@@ -1066,7 +1284,7 @@ test("R13 starts no new writes on the old issue after a partial document moves",
       ]);
       const documents = posts.filter(({ path }) => path === nextArtifactPath);
       expect(documents.length).toBeGreaterThan(1);
-      expect(documents.every(({ key }) => key !== begun?.key)).toBe(true);
+      expect(documents.every((call) => rig.logicalKey(call) !== rig.logicalKey(begun))).toBe(true);
       expect(documents.find(({ body }) => body.name === begun?.body.name)?.body.content).toBe(
         begun?.body.content
       );
@@ -1144,7 +1362,7 @@ test("R13 starts no new writes on the old issue after a partial document moves",
   );
 });
 
-test("R13 sends at the current issue after the old artifact replay is refused", async () => {
+test("R13 sends at the current issue after readback finds no old artifact", async () => {
   await withFixture(
     "dispatch://REPORTS-8",
     async (rig) => {
@@ -1165,10 +1383,10 @@ test("R13 sends at the current issue after the old artifact replay is refused", 
       await rig.configureReportTo("dispatch://REPORTS-9");
       await rig.coldWake([], 5);
       const recovery = rig.calls.slice(2);
-      expect(recovery.slice(0, 2)).toEqual([firstRead, firstPost]);
-      const newWrites = recovery.slice(2).filter(({ method }) => method === "POST");
+      expect(recovery[0]).toEqual(firstRead);
+      const newWrites = recovery.filter(({ method }) => method === "POST");
       expect(newWrites.map(({ path }) => path)).toEqual([nextArtifactPath, nextPath]);
-      expect(newWrites[0]?.key).not.toBe(firstPost?.key);
+      expect(rig.logicalKey(newWrites[0])).not.toBe(rig.logicalKey(firstPost));
       expect(newWrites[0]?.body.content).toBe(firstPost?.body.content);
       expect(newWrites[1]).toMatchObject({
         key: expect.stringMatching(wireKey),
@@ -1242,14 +1460,14 @@ test.each(["document author", "document content"] as const)(
           ["GET", versionPath],
         ]);
         const [document] = rig.calls;
-        expect(document?.key).toMatch(wireKey);
+        expect(document?.key).toBeNull();
         expect(String(document?.body.content).match(/🙂/gu)).toHaveLength(16_001);
         const records = await rig.ledger.readDays();
         expect(records.filter(({ state }) => state === "delivery_failed")).toMatchObject([
           {
             owner_delivered: false,
             delivery_pending: ["owner"],
-            delivery_errors: [expect.stringContaining("no matching receipt")],
+            delivery_errors: [expect.stringContaining("session artifact command requires history")],
           },
         ]);
         const failureKey = records.find(({ state }) => state === "delivery_failed")?.delivery_key;
@@ -1262,7 +1480,7 @@ test.each(["document author", "document content"] as const)(
         await rig.coldWake(pending, 5);
         const resumed = rig.calls.filter(({ method }) => method === "POST");
         expect(resumed.map(({ path }) => path)).toEqual([artifactPath, nextArtifactPath, nextPath]);
-        expect(resumed[1]?.key).not.toBe(document?.key);
+        expect(rig.logicalKey(resumed[1])).not.toBe(rig.logicalKey(document));
         expect(resumed[1]?.body.content).toBe(document?.body.content);
         expect(rig.logicalKey(resumed[2])).toBe(failureKey);
         const comment = String(resumed[2]?.body.body);

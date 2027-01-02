@@ -1,4 +1,9 @@
-import type { JsonValue, SourceReadObservation, SourceResult } from "../kinds/registry.ts";
+import type {
+  JsonValue,
+  SourceItem,
+  SourceReadObservation,
+  SourceResult,
+} from "../kinds/registry.ts";
 import { asObject } from "./json.ts";
 import { checkWakeDeadline, WakeDeadlineExceeded } from "./wake-deadline.ts";
 import { isJsonValue } from "./wake-source-inputs.ts";
@@ -53,7 +58,8 @@ export async function readPopulation(
   runtime: WakeRuntime,
   scope: WakeScope,
   path: SourceReadPath,
-  history: readonly SourceHistory[]
+  history: readonly SourceHistory[],
+  checkpointPage: (items: readonly SourceItem[], at: string, startedAt: string) => Promise<void>
 ): Promise<SourceRead> {
   checkWakeDeadline();
   const startedAt = (runtime.clock?.() ?? runtime.now).toISOString();
@@ -62,7 +68,12 @@ export async function readPopulation(
   const method = path === "reconcile" ? "full" : "waiting";
   let result: SourceResult;
   try {
-    result = await scope[method](scan, (observation) => requests.push(observation), named);
+    result = await scope[method](
+      scan,
+      (observation) => requests.push(observation),
+      named,
+      (items) => checkpointPage(items, (runtime.clock?.() ?? runtime.now).toISOString(), startedAt)
+    );
   } catch (error) {
     if (error instanceof WakeDeadlineExceeded) throw error;
     result = { ok: false, error: error instanceof Error ? error.message : String(error) };

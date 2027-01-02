@@ -71,7 +71,7 @@ function dispatchReply(cmd, env) {
 
   if (path === "/auth/whoami") return [0, '{"event_head":"42"}'];
   if (path === "/api/v2/events?after=42&limit=1000") return [0, '{"items":[],"next":null}'];
-  if (path !== "/api/v2/asks?state=open&waiting_on=me&limit=200") return [92, ""];
+  if (path !== "/api/v2/asks?state=open&waiting_on=me&kind=" + env.FIXTURE_KIND + "&limit=200") return [92, ""];
 
   if (env.FIXTURE_PHASE === "lost-release" || env.FIXTURE_PHASE === "lost-list") {
     try {
@@ -247,6 +247,7 @@ for (const [loss, kind, project] of [
         DISPATCH_URL: "http://127.0.0.1:1",
         FIXTURE_COMMANDS: commands,
         FIXTURE_DIRECTORY: dir,
+        FIXTURE_KIND: kind === "approvals" ? "approval" : "question",
         FIXTURE_INBOX: JSON.stringify({ items, total: items.length, limit: 200, offset: 0 }),
         FIXTURE_LEDGER: ledgerPath,
       };

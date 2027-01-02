@@ -363,7 +363,7 @@ export async function recordVerifiedDispatchStart(signal?: AbortSignal): Promise
 
 async function withDispatchStartSocket(
   checkDeadline: () => void,
-  recordStart: (() => Promise<void>) | undefined,
+  recordStart: () => Promise<void>,
   launch: (socket: string) => Promise<KeyedCommandResult>
 ): Promise<KeyedCommandResult> {
   const directory = await mkdtemp(join(tmpdir(), "op-start-"));
@@ -374,7 +374,7 @@ async function withDispatchStartSocket(
     const acknowledge = AsyncResource.bind(async () => {
       try {
         checkDeadline();
-        await recordStart?.();
+        await recordStart();
         checkDeadline();
         return new Response(null, { status: 204 });
       } catch {
@@ -430,6 +430,8 @@ export function createDispatchKeyedRuntime({
           throw new Error("Unexpected Dispatch keyed start callback");
         const spawn = async () => {
           checkDeadline();
+          if (admission.requiresVerifiedStart && typeof recordStart !== "function")
+            throw new Error("Dispatch keyed POST requires a durable start callback");
           await beforeSpawn?.();
           const collect = (childEnv: Record<string, string | undefined>) => {
             checkDeadline();
@@ -438,7 +440,7 @@ export function createDispatchKeyedRuntime({
               throw new Error("Invalid Dispatch keyed command timeout");
             return collectProcess(cmd, { ...configured, env: childEnv, timeoutMs });
           };
-          return admission.requiresVerifiedStart
+          return recordStart
             ? withDispatchStartSocket(checkDeadline, recordStart, (socket) =>
                 collect({ ...env, [startSocketEnv]: socket })
               )

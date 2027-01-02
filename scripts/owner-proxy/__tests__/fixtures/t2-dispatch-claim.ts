@@ -88,7 +88,7 @@ const actor = "00000000-0000-0000-0000-000000000001";
 const id = "77792ab5-31e7-4756-b431-083bd4530020";
 const artifact = "843b4aec-2804-42a5-9459-c60603000003";
 const item = "dispatch://EXAMPLE-1/ask/77792ab5-31e7-4756-b431-083bd4530020";
-const inboxPath = "/api/v2/asks?state=open&waiting_on=me&limit=200";
+const inboxPath = `/api/v2/asks?state=open&waiting_on=me&kind=${isApproval ? "approval" : "question"}&limit=200`;
 const askPath = `/api/v2/asks/${id}`;
 const issuePath = "/api/v1/issues/EXAMPLE-1";
 const artifactPath = `/api/v1/artifacts/${artifact}/versions/6`;

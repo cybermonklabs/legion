@@ -93,11 +93,14 @@ export type CreateObservation =
         | "dispatch_create_handoff_absent";
     };
 
-export function isRetiredCreateObservation(type: string): boolean {
+export function canObserveDispatchCreatePredecessor(
+  state: AttemptState | undefined,
+  type: string
+): boolean {
+  if (type === "dispatch_create_handoff_absent") return Boolean(state?.handoffTo);
   return (
-    type === "dispatch_create_confirmed" ||
-    type === "dispatch_create_unknown" ||
-    type === "dispatch_create_handoff_absent"
+    Boolean(state?.handoffTo || state?.handoffStarted) &&
+    (type === "dispatch_create_confirmed" || type === "dispatch_create_unknown")
   );
 }
 
@@ -563,7 +566,7 @@ async function readAttempts(file: FileHandle, store: DispatchCreateStore): Promi
   });
 }
 
-export interface RetiredDispatchHandoff {
+export interface DispatchCreatePredecessor {
   key: string;
   source: AttemptState;
 }
@@ -584,7 +587,8 @@ export interface AttemptState {
   handoffStarted?: boolean;
   handoffTo?: string;
   handoffAbsent?: boolean;
-  retiredHandoff?: RetiredDispatchHandoff;
+  retiredHandoff?: DispatchCreatePredecessor;
+  supersededBeforeExpiry?: DispatchCreatePredecessor;
   supersededBy?: DispatchCreateSuccessor;
 }
 
@@ -604,11 +608,17 @@ export function noticeIssue(endpoint: string, body: Record<string, unknown>): st
 function applyDispatchCreateSupersession(
   paths: Map<string, Map<string, AttemptState>>,
   attempts: Map<string, AttemptState>,
-  row: AttemptIdentity & DispatchCreateSupersession
+  row: AttemptIdentity & DispatchCreateSupersession,
+  appending: boolean
 ) {
   const history = scopedDispatchCreateHistory(paths, row.path, row.key, row.previousPaths);
   const previousKey = savedDispatchCreateResumeKey(row.path, row.key, history);
   const previous = history.get(previousKey);
+  const firstPostAt = previous?.firstPostAt;
+  const legacyStart =
+    !appending && previous?.handoffStarted
+      ? previous.retiredHandoff?.source.firstPostAt
+      : undefined;
   const { body, login, session, requestKey, keyed, ...next } = row.next;
   const actor = asObject(body.actor);
   if (
@@ -616,8 +626,8 @@ function applyDispatchCreateSupersession(
     previous.path !== row.previousPath ||
     previousKey !== row.previousKey ||
     (previous.endpoint ?? previous.path) !== row.previousEndpoint ||
-    previous.firstPostAt === undefined ||
-    row.at - previous.firstPostAt < keyRetentionMs ||
+    firstPostAt === undefined ||
+    row.at - (legacyStart ?? firstPostAt) < keyRetentionMs ||
     previous.request.keyed === false ||
     previous.confirmed ||
     previous.committed ||
@@ -674,13 +684,19 @@ function applyDispatchCreateSupersession(
     login,
     request: { session, requestKey, keyed, body },
     retiredHandoff: previous.retiredHandoff,
+    supersededBeforeExpiry:
+      row.at - firstPostAt < keyRetentionMs ? { key: previousKey, source: previous } : undefined,
   });
   paths.set(row.path, attempts);
 }
 
-function attemptsByPath(rows: readonly AttemptRow[], origin: string) {
+function attemptsByPath(
+  rows: readonly AttemptRow[],
+  origin: string,
+  appendedSupersession?: AttemptIdentity & DispatchCreateSupersession
+) {
   const paths = new Map<string, Map<string, AttemptState>>();
-  const replacementHandoffs = new Map<string, Map<string, RetiredDispatchHandoff>>();
+  const replacementHandoffs = new Map<string, Map<string, DispatchCreatePredecessor>>();
   for (const row of rows) {
     if (row.origin !== origin) continue;
     const attempts = paths.get(row.path) ?? new Map<string, AttemptState>();
@@ -689,11 +705,11 @@ function attemptsByPath(rows: readonly AttemptRow[], origin: string) {
       path: row.path,
       retiredHandoff: handoffs?.get(row.key),
     };
-    const readingRetired = state.handoffTo && isRetiredCreateObservation(row.type);
-    if (state.supersededBy && !readingRetired)
+    const readingPrior = canObserveDispatchCreatePredecessor(state, row.type);
+    if (state.supersededBy && !readingPrior)
       throw new Error("Dispatch create history continued after supersession");
     if (row.type === "dispatch_create_superseded") {
-      applyDispatchCreateSupersession(paths, attempts, row);
+      applyDispatchCreateSupersession(paths, attempts, row, row === appendedSupersession);
       continue;
     }
     if (
@@ -708,7 +724,7 @@ function attemptsByPath(rows: readonly AttemptRow[], origin: string) {
     ) {
       throw new Error("Invalid saved Dispatch create history for the final route");
     }
-    if (state.handoffTo && !readingRetired)
+    if (state.handoffTo && !readingPrior)
       throw new Error("Dispatch create history continued on a retired route");
     if (row.type === "dispatch_create_handoff_absent") {
       if (!state.handoffTo || state.confirmed)
@@ -767,7 +783,7 @@ function attemptsByPath(rows: readonly AttemptRow[], origin: string) {
       if (row.keyed === false) state.login = row.login;
     }
     if (row.type === "dispatch_create_started") {
-      if (state.firstPostAt === undefined) {
+      if (state.firstPostAt === undefined || state.handoffFrom) {
         state.firstPostAt = row.at;
         state.endpoint = row.endpoint;
         state.login = row.login;
@@ -799,7 +815,7 @@ function attemptsByPath(rows: readonly AttemptRow[], origin: string) {
     }
     attempts.set(row.key, state);
     if (state.retiredHandoff) {
-      const replacements = handoffs ?? new Map<string, RetiredDispatchHandoff>();
+      const replacements = handoffs ?? new Map<string, DispatchCreatePredecessor>();
       replacements.set(replacementDispatchCreateKey(row.path, row.key), state.retiredHandoff);
       replacementHandoffs.set(row.path, replacements);
     }
@@ -846,7 +862,7 @@ export async function appendDispatchCreateSupersession(
   store: DispatchCreateStore
 ): Promise<void> {
   const row = { ...identity, ...transition };
-  attemptsByPath([...(await readAttempts(file, store)), row], identity.origin);
+  attemptsByPath([...(await readAttempts(file, store)), row], identity.origin, row);
   await file.writeFile(`${JSON.stringify(row)}\n`);
   await file.sync();
 }

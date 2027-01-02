@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { strict as assert } from "node:assert";
 import { readDispatchInbox } from "../../../skills/owner-proxy/scripts/kinds/dispatch/inbox-source.ts";
+import { createDispatchKindSources } from "../../../skills/owner-proxy/scripts/kinds/dispatch/source.ts";
 import type { SourceScope } from "../../../skills/owner-proxy/scripts/kinds/registry.ts";
 import { observationKey } from "../../../skills/owner-proxy/scripts/lib/wake-checkpoint.ts";
 import { itemKey, WakeState } from "../../../skills/owner-proxy/scripts/lib/wake-state.ts";
@@ -8,7 +9,7 @@ import { listWork } from "../../../skills/owner-proxy/scripts/lib/wake-work.ts";
 
 const at = "2026-12-29T10:00:00Z";
 const replyAt = "2026-12-29T10:01:00.123456Z";
-const route = "/api/v2/asks?state=open&waiting_on=me&limit=200";
+const route = "/api/v2/asks?state=open&waiting_on=me&kind=approval&limit=200";
 const scope = { config: {} as SourceScope["config"] };
 const approval = {
   id: "843b4aec-2804-42a5-9459-c60603000001",
@@ -127,23 +128,20 @@ test("a person replies and the same open approval is handed back at the same doc
   );
 });
 
-test("the final Inbox reads past 200 and only a successful empty page confirms nothing waits", async () => {
+test("the full Inbox read walks past 200 and only a successful empty page confirms nothing waits", async () => {
   const paths: string[] = [];
   const rows = Array.from({ length: 201 }, (_, index) => ({
     ...approval,
     id: `approval-${index}`,
   }));
-  const result = await readDispatchInbox(
-    async (_, path) => {
-      paths.push(path);
-      if (path === route) return { items: rows.slice(0, 200), total: 201, limit: 200, offset: 0 };
-      if (path === `${route}&offset=200`)
-        return { items: rows.slice(200), total: 201, limit: 200, offset: 200 };
-      throw new Error(`Unexpected route: ${path}`);
-    },
-    scope,
-    "approval"
-  );
+  const [approvals] = createDispatchKindSources(async (_, path) => {
+    paths.push(path);
+    if (path === route) return { items: rows.slice(0, 200), total: 201, limit: 200, offset: 0 };
+    if (path === `${route}&offset=200`)
+      return { items: rows.slice(200), total: 201, limit: 200, offset: 200 };
+    throw new Error(`Unexpected route: ${path}`);
+  });
+  const result = await approvals.readFull(scope);
   expect(paths).toEqual([route, `${route}&offset=200`]);
   expect(result).toMatchObject({ ok: true, count: 201 });
   if (!result.ok) throw new Error(result.error);
@@ -164,4 +162,18 @@ test("the final Inbox reads past 200 and only a successful empty page confirms n
       "approval"
     )
   ).toEqual({ ok: false, error: `${route}: response failed` });
+});
+
+test("a short final page leaves a full Inbox read unreadable despite the valid first page", async () => {
+  const [approvals] = createDispatchKindSources(async (_, path) => {
+    if (path === route) return { items: [approval], total: 2, limit: 1, offset: 0 };
+    expect(path).toBe(`${route}&offset=1`);
+    return { items: [], total: 2, limit: 1, offset: 1 };
+  });
+  const result = await approvals.readFull(scope);
+  expect(result).toMatchObject({
+    count: 1,
+    partialError: expect.stringContaining("invalid waiting asks page"),
+  });
+  expect(result.emptyConfirmed).toBeUndefined();
 });

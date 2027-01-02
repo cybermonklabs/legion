@@ -30,7 +30,8 @@ const question = {
   issue_key: "LIVE-2",
   created_at: at,
 };
-const inbox = "/api/v2/asks?state=open&waiting_on=me&limit=200";
+const approvalInbox = "/api/v2/asks?state=open&waiting_on=me&kind=approval&limit=200";
+const questionInbox = "/api/v2/asks?state=open&waiting_on=me&kind=question&limit=200";
 const inboxQuestion = { ...question, last_reply: null };
 
 function inboxPage(items: readonly unknown[] = []) {
@@ -72,6 +73,7 @@ const legacyCases = [
 for (const { name, config, live } of legacyCases) {
   test(`the Inbox filters eligible work and the shadow event guard holds with ${name}`, async () => {
     const calls: string[] = [];
+    const inbox = live === "approvals" ? approvalInbox : questionInbox;
     const fallback = shadowDispatchFallback(
       origin,
       origin,
@@ -81,26 +83,28 @@ for (const { name, config, live } of legacyCases) {
     const read: DispatchRead = async (_config, path) => {
       calls.push(path);
       if (path === inbox) {
-        return inboxPage([
-          { ...inboxQuestion, state: "open", waiting_on: "human" },
-          {
-            ...inboxQuestion,
-            id: ask11,
-            kind: "approval",
-            artifact_id: artifact,
-            approval: { documents: [{ artifact_id: artifact, requested_version: 1 }] },
-            state: "open",
-            waiting_on: "human",
-          },
-          {
-            ...inboxQuestion,
-            id: "a2f7166e-8605-4159-8103-915832754013",
-            project: "OFF",
-            issue_key: "OFF-1",
-            state: "open",
-            waiting_on: "human",
-          },
-        ]);
+        return inboxPage(
+          [
+            { ...inboxQuestion, state: "open", waiting_on: "human" },
+            {
+              ...inboxQuestion,
+              id: ask11,
+              kind: "approval",
+              artifact_id: artifact,
+              approval: { documents: [{ artifact_id: artifact, requested_version: 1 }] },
+              state: "open",
+              waiting_on: "human",
+            },
+            {
+              ...inboxQuestion,
+              id: "a2f7166e-8605-4159-8103-915832754013",
+              project: "OFF",
+              issue_key: "OFF-1",
+              state: "open",
+              waiting_on: "human",
+            },
+          ].filter(({ kind }) => kind === (live === "approvals" ? "approval" : "question"))
+        );
       }
       throw new Error(`Unexpected request ${path}`);
     };
@@ -185,7 +189,7 @@ test.each([
     const requests: string[] = [];
     const [approvals] = createDispatchKindSources(async (_config, path) => {
       requests.push(path);
-      if (path !== inbox) throw new Error(`Unexpected request ${path}`);
+      if (path !== approvalInbox) throw new Error(`Unexpected request ${path}`);
       return inboxPage([
         {
           id: ask12,
@@ -242,7 +246,7 @@ test.each([
       report: async () => ({ ownerDelivered: true, errors: [], pending: [] }),
       alwaysAsk: [],
     });
-    expect(requests).toEqual([inbox]);
+    expect(requests).toEqual([approvalInbox]);
     expect(records.filter((entry) => entry.type === "found")).toHaveLength(1);
     expect(result.work).toMatchObject([
       {
@@ -260,7 +264,7 @@ test("a malformed Inbox row is reported with its valid sibling still queued", as
     if (path === "/api/v2/events?after=10&limit=1000") {
       return eventPage(new URL(path, origin), []);
     }
-    if (path === inbox) {
+    if (path === questionInbox) {
       return inboxPage([{ ...inboxQuestion, id: ask11, created_at: null }, inboxQuestion]);
     }
     throw new Error(`Unexpected request ${path}`);
@@ -283,7 +287,7 @@ for (const fault of ["HTTP 503", "malformed index row"] as const) {
     const indexReads: number[] = [];
     const { execute, records } = replayFixture(async (config, path) => {
       const url = new URL(path, origin);
-      if (path === inbox) return inboxPage();
+      if (path === questionInbox) return inboxPage();
       if (url.pathname === "/api/v2/events") {
         const after = Number(url.searchParams.get("after"));
         indexReads.push(after);
@@ -412,7 +416,7 @@ function slowReplayFixture(lastId: number, delay: ReplayDelay, deadlineMs?: numb
   let recovered = false;
   const { execute, records } = replayFixture(async (config, path) => {
     const url = new URL(path, origin);
-    if (path === inbox) return inboxPage();
+    if (path === questionInbox) return inboxPage();
     if (url.pathname === "/api/v2/events") {
       return eventPage(url, rows, 2);
     }
@@ -524,7 +528,7 @@ for (const newerIsClosed of [true, false]) {
     ].map((row) => ({ ...row, payload: question, project: "LIVE" }));
     const { execute, records } = replayFixture(async (config, path) => {
       const url = new URL(path, origin);
-      if (path === inbox) return inboxPage();
+      if (path === questionInbox) return inboxPage();
       if (url.pathname === "/api/v2/events") {
         return eventPage(url, rows);
       }
@@ -580,7 +584,7 @@ test("bad event metadata only holds replay when event eligibility is undecidable
   const { execute, records } = replayFixture(
     async (config, path) => {
       const url = new URL(path, origin);
-      if (path === inbox) return inboxPage();
+      if (path === questionInbox) return inboxPage();
       if (url.pathname === "/api/v2/events") {
         return eventPage(
           url,
@@ -628,7 +632,7 @@ test("an ask with an omitted payload kind stays pending after an ordinary event"
   const details: string[] = [];
   const { execute, records } = replayFixture(async (_config, path) => {
     const url = new URL(path, origin);
-    if (path === inbox) return inboxPage();
+    if (path === questionInbox) return inboxPage();
     if (url.pathname === "/api/v2/events") {
       return eventPage(url, [
         { id: 11, type: "issue.created", project: "LIVE", payload: { key: "LIVE-3" } },

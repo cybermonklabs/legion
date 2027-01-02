@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -573,6 +573,45 @@ test("an interrupted final POST reopens the persisted handoff without transformi
     })
   ).toMatchObject({ status: "unknown", committed: false, endpoint: finalPath });
   expect(second.sent).toEqual([handoffTransmission]);
+});
+
+test("the final replay clock starts at the first final POST, even after a restart", async () => {
+  const finalStart = Date.now();
+  const originalStart = finalStart - 22 * hour;
+  const oldRoute = "/api/v2/issues/LAB-9/comments";
+  using clock = spyOn(Date, "now").mockReturnValue(finalStart);
+  await seedPrevious({ endpoint: oldRoute, age: 22 * hour });
+  const initial = watchPosts((attempt) => {
+    if (attempt.endpoint === oldRoute) return v2Ended;
+    throw new Error("final response lost");
+  });
+  await expect(
+    recover({
+      ...initial,
+      async readReceipt(attempt) {
+        expect(attempt.endpoint).toBe(oldRoute);
+        expect(attempt.firstPostAt).toBe(originalStart);
+        return "";
+      },
+    })
+  ).rejects.toThrow("final response lost");
+  expect(initial.sent).toEqual([{ ...priorTransmission, endpoint: oldRoute }, handoffTransmission]);
+
+  clock.mockReturnValue(originalStart + 24 * hour);
+  const retry = watchPosts(() => created);
+  const reads: (number | undefined)[] = [];
+  expect(
+    await recover({
+      ...retry,
+      directReceipt,
+      async readReceipt(attempt) {
+        reads.push(attempt.firstPostAt);
+        return "";
+      },
+    })
+  ).toEqual({ status: "sent", receipt: "comment-9", endpoint: finalPath });
+  expect(retry.sent).toEqual([handoffTransmission]);
+  expect(reads).toEqual([finalStart]);
 });
 
 test("after 422 on a handed-off key, authoritative absence permits a fresh final key", async () => {
@@ -1447,6 +1486,99 @@ const newNotice = {
   session: currentActor,
 };
 const successor = { path: newNotice.path, logicalKey: newNotice.logicalKey };
+
+test.each(["prior receipt", "eligible absence", "started successor"])(
+  "a historical early supersession retains its rows with %s",
+  async (resolution) => {
+    const now = Date.now();
+    using clock = spyOn(Date, "now").mockReturnValue(now);
+    await seedHandoff(previousPath, 24 * hour);
+    const saved = await Bun.file(journal).text();
+    const finalStart = now - 2 * hour;
+    const rows = [
+      { origin, path: previousPath, key, type: "dispatch_create_handoff_absent" },
+      {
+        origin,
+        path: finalPath,
+        key,
+        type: "dispatch_create_started",
+        endpoint: finalPath,
+        login,
+        at: finalStart,
+      },
+      {
+        type: "dispatch_create_superseded",
+        origin,
+        path: finalPath,
+        key,
+        previousPaths: [previousPath],
+        previousPath: finalPath,
+        previousKey: key,
+        previousEndpoint: finalPath,
+        at: now,
+        next: { ...newNotice, requestKey: "00000000-0000-4000-8000-000000000027" },
+      },
+    ];
+    if (resolution === "started successor") {
+      rows.push({
+        origin,
+        path: finalPath,
+        key: newNotice.logicalKey,
+        type: "dispatch_create_started",
+        endpoint: finalPath,
+        login: newNotice.login,
+        at: now,
+      });
+    }
+    await writeFile(journal, saved + rows.map((row) => `${JSON.stringify(row)}\n`).join(""));
+    const transport = watchPosts(() => created);
+    const reads: Transmission[] = [];
+    const run = (receipt: string) =>
+      recoverDispatchCreate(
+        finalPath,
+        newNotice.logicalKey,
+        newNotice.body,
+        {
+          ...transport,
+          login: newNotice.login,
+          verifySession,
+          directReceipt,
+          async readReceipt(attempt) {
+            reads.push(transmission(attempt));
+            return receipt;
+          },
+        },
+        store
+      );
+    const sent = {
+      endpoint: finalPath,
+      key: "00000000-0000-4000-8000-000000000027",
+      body: newNotice.body,
+      actor: currentActor,
+    };
+    if (resolution === "started successor") {
+      expect(await run("")).toMatchObject({ status: "sent" });
+      expect(reads).toEqual([sent]);
+      expect(transport.sent).toEqual([sent]);
+      return;
+    }
+    expect(await run("")).toMatchObject({ status: "pending" });
+    expect(transport.sent).toEqual([]);
+    expect(reads).toEqual([handoffTransmission]);
+    if (resolution === "prior receipt") {
+      expect(await run("old-final-comment")).toEqual({
+        status: "sent",
+        receipt: "old-final-comment",
+        endpoint: finalPath,
+      });
+      expect(transport.sent).toEqual([]);
+    } else {
+      clock.mockReturnValue(finalStart + 24 * hour);
+      expect(await run("")).toMatchObject({ status: "sent" });
+      expect(transport.sent).toEqual([sent]);
+    }
+  }
+);
 
 test.each(["old-comment", ""])(
   "a prepared successor checks the original address before using %j",

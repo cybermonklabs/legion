@@ -45,7 +45,7 @@ const ask = {
   waiting_on: "human",
   last_reply: { author: { kind: "user", id: whoami.login }, created_at: replyTime },
 };
-const inbox = "/api/v2/asks?state=open&waiting_on=me&limit=200&project=TEST";
+const inbox = "/api/v2/asks?state=open&waiting_on=me&kind=question&limit=200&project=TEST";
 const inboxPage = { items: [ask], total: 1, limit: 200, offset: 0 };
 const historicalAsk = `/api/v2/asks/${ask.id}?as_of=${encodeURIComponent(sourceTime)}`;
 const empty: SourceResult = { ok: true, count: 0, items: [], emptyConfirmed: true };

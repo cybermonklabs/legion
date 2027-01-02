@@ -8,8 +8,10 @@ import {
   bindSessionArtifactActor,
   type CreateBody,
   type CreateObservation,
+  canObserveDispatchCreatePredecessor,
   canonicalDispatchCreatePath,
   createBodyKind,
+  type DispatchCreatePredecessor,
   type DispatchCreateStore,
   type DispatchCreateSuccessor,
   finalCreateScope,
@@ -20,13 +22,11 @@ import {
   isFinalArtifactWritePath,
   isFinalCreatePath,
   isPreviousCreatePath,
-  isRetiredCreateObservation,
   keyRetentionMs,
   matchesRetiredCreateRoute,
   noticeIssue,
   prepareArtifactSupersession,
   priorReportArtifactCreates,
-  type RetiredDispatchHandoff,
   readDispatchCreatePaths,
   replacementDispatchCreateKey,
   savedDispatchCreateKeys,
@@ -224,7 +224,7 @@ export async function dispatchCreateAttempt(
   _refreshUnstartedComment = false,
   credential: string | { login: string | undefined; keyed: false; session?: string } | undefined,
   store: DispatchCreateStore,
-  readRetired = false
+  readPredecessor = false
 ) {
   const path = canonicalDispatchCreatePath(requestPath);
   if (!isDispatchCreatePath(path) || !key) throw new Error("Invalid Dispatch create path or key");
@@ -248,7 +248,7 @@ export async function dispatchCreateAttempt(
       true,
       async (file) => {
         const state = (await attemptsByKey(file, origin, path, store)).get(key);
-        if (state?.supersededBy && !(state.handoffTo && readRetired))
+        if (state?.supersededBy && !(readPredecessor && (state.handoffTo || state.handoffStarted)))
           throw new Error("The Dispatch create was superseded");
         const preparedLogin = state?.firstPostAt === undefined ? state?.login : undefined;
         const canRebind =
@@ -264,7 +264,7 @@ export async function dispatchCreateAttempt(
           !canRebind
         )
           throw new Error("The Dispatch create login differs from the prepared login");
-        if (state?.handoffTo && !readRetired)
+        if (state?.handoffTo && !readPredecessor)
           throw new Error("The Dispatch create moved to a final route");
         if (!final && state?.firstPostAt === undefined && !state?.confirmed)
           throw new Error("A new Dispatch create requires its final path");
@@ -343,10 +343,10 @@ export async function dispatchCreateAttempt(
       true,
       async (file) => {
         const state = (await attemptsByKey(file, origin, path, store)).get(key);
-        const readingRetired = state?.handoffTo && isRetiredCreateObservation(record.type);
-        if (state?.supersededBy && !readingRetired)
+        const readingPrior = canObserveDispatchCreatePredecessor(state, record.type);
+        if (state?.supersededBy && !readingPrior)
           throw new Error("The Dispatch create was superseded");
-        if (state?.handoffTo && !readingRetired)
+        if (state?.handoffTo && !readingPrior)
           throw new Error("The Dispatch create moved to a final route");
         if (record.type === "dispatch_create_handoff_absent") {
           if (!state?.handoffTo)
@@ -431,6 +431,16 @@ export async function dispatchCreateAttempt(
           const prior = state.retiredHandoff?.source;
           if (prior && (!prior.handoffAbsent || prior.confirmed))
             throw new Error("The retired Dispatch route requires authoritative absence");
+          const predecessor = state.supersededBeforeExpiry?.source;
+          if (
+            state.firstPostAt === undefined &&
+            predecessor &&
+            (predecessor.confirmed || !isDispatchCreateExpired(predecessor.firstPostAt))
+          ) {
+            throw new Error(
+              "The previous final Dispatch key must expire before a successor starts"
+            );
+          }
           const startingHandoff = state.handoffFrom !== undefined && !state.handoffStarted;
           if (state.firstPostAt === undefined || startingHandoff) {
             if (!final) throw new Error("A new Dispatch create requires its final path");
@@ -461,16 +471,12 @@ export async function dispatchCreateAttempt(
   };
 }
 
-async function reconcileRetiredDispatchHandoff(
-  { key, source }: RetiredDispatchHandoff,
-  readReceipt: DispatchCreateRecovery["readReceipt"],
-  readConfirmed: boolean,
+async function loadDispatchCreatePredecessor(
+  { key, source }: DispatchCreatePredecessor,
   store: DispatchCreateStore
 ) {
-  if (source.confirmed && !readConfirmed) return { status: "confirmed" } as const;
-  if (source.handoffAbsent && !source.confirmed) return;
-  if (!source.request) throw new Error("The retired Dispatch create has no saved request");
-  const prior = await dispatchCreateAttempt(
+  if (!source.request) throw new Error("The previous Dispatch create has no saved request");
+  return dispatchCreateAttempt(
     source.path,
     key,
     source.request.body as CreateBody,
@@ -480,6 +486,18 @@ async function reconcileRetiredDispatchHandoff(
     store,
     true
   );
+}
+
+async function reconcileRetiredDispatchHandoff(
+  predecessor: DispatchCreatePredecessor,
+  readReceipt: DispatchCreateRecovery["readReceipt"],
+  readConfirmed: boolean,
+  store: DispatchCreateStore
+) {
+  const { source } = predecessor;
+  if (source.confirmed && !readConfirmed) return { status: "confirmed" } as const;
+  if (source.handoffAbsent && !source.confirmed) return;
+  const prior = await loadDispatchCreatePredecessor(predecessor, store);
   const receipt = await readReceipt(prior);
   if (receipt) {
     await prior.recordConfirmed();
@@ -826,6 +844,14 @@ export async function recoverDispatchCreate(
     const state = saved?.get(resumeKey);
     const supersededBy = saved?.get(logicalKey)?.supersededBy ?? state?.supersededBy;
     if (supersededBy) return { status: "superseded", next: supersededBy };
+    if (state?.supersededBeforeExpiry && state.firstPostAt === undefined) {
+      const prior = await loadDispatchCreatePredecessor(state.supersededBeforeExpiry, store);
+      if (prior.confirmed && !recovery.readConfirmed) return { status: "confirmed" };
+      const found = await readReceipt(prior);
+      if (found.status === "sent" || found.status === "unknown") return found;
+      if (!prior.expired)
+        return { status: "pending", detail: "The previous final Dispatch key has not expired" };
+    }
     if (unkeyed) {
       if (state?.retiredHandoff && !state.confirmed && !state.committed && !state.refusal) {
         const earlier = await reconcileRetiredDispatchHandoff(

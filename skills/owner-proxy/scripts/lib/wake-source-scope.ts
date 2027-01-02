@@ -29,10 +29,13 @@ export function scopeSource(
     mode,
     cap: registration?.cap,
     verdictDueMs: typeof due === "function" ? due(config) : due,
-    waiting: (continuation, observeRead, namedContinuations) =>
-      source.readWaiting({ ...scope, observeRead, namedContinuations }, continuation),
-    full: (continuation, observeRead, namedContinuations) =>
-      source.readFull({ ...scope, observeRead, namedContinuations }, continuation),
+    waiting: (continuation, observeRead, namedContinuations, checkpointPage) =>
+      source.readWaiting(
+        { ...scope, observeRead, namedContinuations, checkpointPage },
+        continuation
+      ),
+    full: (continuation, observeRead, namedContinuations, checkpointPage) =>
+      source.readFull({ ...scope, observeRead, namedContinuations, checkpointPage }, continuation),
     fullFromWaiting: source.fullFromWaiting,
     fromEvent: fromEvent ? (event) => fromEvent(event, scope) : undefined,
     namedRead: namedRead
