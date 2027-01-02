@@ -698,11 +698,11 @@ test("More that stands open takes Assign to me in when the window narrows, and g
 });
 
 // SLOW(>=2s): one question of an agent with a long tmux target seeded, and its card opened at 320 px.
-test("at 320 px a long tmux target in More breaks, and its copy sign stands inside the menu", async ({
+test("at 320 px a long tmux target with no hyphen in More breaks, and its copy sign stands inside the menu", async ({
   page,
 }) => {
   const { key } = await seedQuestion();
-  const tmux = `dispatch-release-candidate-${"planner-".repeat(8)}window:4.7`;
+  const tmux = `dispatch_release_candidate_${"planner_".repeat(8)}window:4.7`;
   const ask = await createAsk(
     key,
     { question: "Should the canary run overnight?" },
