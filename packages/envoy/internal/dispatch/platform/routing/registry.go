@@ -152,6 +152,8 @@ func Alias(r huma.Registry, t, proxy reflect.Type, name string) {
 //   - An enum that can be null lists null, since a value has to be one that its enum lists.
 //   - A field with a closedset tag lists the values of its set, in version 1 only with the tag's
 //     option v1, and takes no null where the field is required.
+//   - The required members stand in the order of the Go fields, as encoding/json writes them. Huma puts
+//     those of an embedded struct last.
 //   - Bytes have the format base64, or the one of their format tag, where Huma states a
 //     contentEncoding.
 //   - A type that states its schema in place (JSONSchemaBytes and InlineJSONSchema, which the route
@@ -172,6 +174,7 @@ func FinishSchemas(r huma.Registry, version int, sets SchemaSets) {
 			of = proxy.(proxied).of
 		}
 		followFields(schema, built, version)
+		inFieldOrder(schema.Required, built)
 		schema.AdditionalProperties = nil
 		switch {
 		case requests[of]:
@@ -233,6 +236,16 @@ func typeSet(types []reflect.Type) map[reflect.Type]bool {
 		set[t] = true
 	}
 	return set
+}
+
+func inFieldOrder(members []string, t reflect.Type) {
+	order := map[string]int{}
+	for index, field := range reflect.VisibleFields(t) {
+		if name, _, _ := strings.Cut(field.Tag.Get("json"), ","); OnWire(field) {
+			order[cmp.Or(name, field.Name)] = index
+		}
+	}
+	slices.SortStableFunc(members, func(left, right string) int { return cmp.Compare(order[left], order[right]) })
 }
 
 func followFields(schema *huma.Schema, t reflect.Type, version int) {

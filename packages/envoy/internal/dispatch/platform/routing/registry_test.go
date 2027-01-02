@@ -126,6 +126,11 @@ type EmbeddedPart struct {
 	Inner string `json:"inner"`
 }
 
+type withEmbeddedFirst struct {
+	EmbeddedPart
+	Own string `json:"own"`
+}
+
 type withEmbeddedPointer struct {
 	*EmbeddedPart
 	Own string `json:"own"`
@@ -140,6 +145,7 @@ type requiredHolder struct {
 	Body     bodyRequired        `json:"body"`
 	Embedded withEmbeddedPointer `json:"embedded"`
 	Held     withEmbeddedValue   `json:"held"`
+	First    withEmbeddedFirst   `json:"first"`
 }
 
 type requestPart struct {
@@ -306,6 +312,7 @@ func TestTheRegistryKeepsTheDocumentsSchemaRules(t *testing.T) {
 		FinishSchemas(registry, 2, SchemaSets{Requests: []reflect.Type{reflect.TypeFor[bodyRequired]()}})
 		requireJSON(t, "an answer's required members", component(t, registry, "AnswerRequired")["required"], `["a", "d"]`)
 		requireJSON(t, "a request body's required members", component(t, registry, "BodyRequired")["required"], `["b"]`)
+		requireJSON(t, "the members after an embedded struct", component(t, registry, "WithEmbeddedFirst")["required"], `["inner", "own"]`)
 		requireJSON(t, "the members beside an embedded pointer", component(t, registry, "WithEmbeddedPointer")["required"], `["own"]`)
 		requireJSON(t, "the members of an embedded struct", component(t, registry, "WithEmbeddedValue")["required"], `["inner"]`)
 

@@ -33,12 +33,12 @@
     }
   },
   "required": [
-    "work_under_no_priority",
-    "priority_work_parked",
     "items",
     "total",
     "limit",
-    "offset"
+    "offset",
+    "work_under_no_priority",
+    "priority_work_parked"
   ],
   "type": "object"
 }

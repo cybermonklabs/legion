@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  `GET /api/v2/schema` is served from one declaration, which the server, its published document and a Go client all read. The answer, the refusals and the headers stay as they were.
+time: 2027-01-02T03:20:00.000000000Z
+custom:
+  Issue: INFRA-10462
