@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Where the blocks and the seconds of a cold migration go, on one PostgreSQL server.
 # run.sh empty: what a file that does nothing costs. run.sh parts: each step and each statement.
+# run.sh both: the same as parts, for this tree (a) and for the tree at RT_SECOND_ROOT (b), in turn on one machine.
 set -euo pipefail
 what=$1
 url=${2:-$LEGION_TEST_PG_DSN}
@@ -13,7 +14,8 @@ if command -v psql >/dev/null; then
   psql "$url" -XAt -c "select version()" -c "select name || '=' || setting from pg_settings where name in ('shared_buffers', 'autovacuum', 'jit', 'shared_preload_libraries', 'fsync', 'full_page_writes', 'synchronous_commit', 'wal_level', 'max_wal_size', 'checkpoint_timeout')"
 fi
 grep -m1 'model name' /proc/cpuinfo || true
-pass() { label=$1; shift; "$out/bin/blockparts" --database-url "$url" --out "$out/csv" --label "$label" "$@"; }
+program=$out/bin/blockparts
+pass() { label=$1; shift; "$program" --database-url "$url" --out "$out/csv" --label "$label" "$@"; }
 plain() { echo "coldmigration $1: $("$out/bin/coldmigration" --database-url "$url" 2>&1 | head -1)"; }
 rights=$'-- This comment has the word grant.\nselect 1;\n'
 case $what in
@@ -47,7 +49,20 @@ case $what in
     pass statements-split-1 --statements --split
     plain 3
     ;;
-  *) echo "run.sh empty|parts" >&2; exit 64 ;;
+  both)
+    (cd "$RT_SECOND_ROOT/packages/envoy" && go build -o "$out/second/" ./internal/dispatch/store/cmd/blockparts)
+    each() {
+      program=$out/bin/blockparts pass "a.$1" "${@:2}"
+      program=$out/second/blockparts pass "b.$1" "${@:2}"
+    }
+    each warm-1
+    for n in 1 2 3 4 5 6 7; do each "time-$n"; done
+    for n in 1 2 3 4 5 6 7; do each "time-split-$n" --split; done
+    for n in 1 2 3; do each "files-$n" --files; done
+    each files-split-1 --files --split
+    each statements-split-1 --statements --split
+    ;;
+  *) echo "run.sh empty|parts|both" >&2; exit 64 ;;
 esac
 echo "@@ csv"
 tar -C "$out" -czf "$out/csv.tar.gz" csv
