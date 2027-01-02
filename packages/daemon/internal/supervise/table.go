@@ -89,7 +89,10 @@ type StreamPromptResult struct {
 	Generation   uint64
 }
 
-type StreamClosed struct{ Claim claim.Token }
+type StreamClosed struct {
+	Claim      claim.Token
+	Generation uint64
+}
 
 type StreamLateRefusal struct {
 	Claim        claim.Token
@@ -1708,9 +1711,10 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 	}
 	recorded := false
 	if r.TurnSequence != 0 && (r.Status == shimwire.PromptStatusCompleted || r.Error != "") {
-		recorded = m.recordTurnOutcome(TurnOutcome{
-			Generation: m.claim.Generation, Sequence: r.TurnSequence, Refused: r.Error != "", Message: r.Error,
-		})
+		o := TurnOutcome{Generation: m.claim.Generation, Sequence: r.TurnSequence, Refused: r.Error != "", Message: r.Error}
+		if recorded = m.recordTurnOutcome(o); recorded {
+			m.noteCapacityRefusal(o, r.HTTPStatus)
+		}
 	}
 	if r.Error != "" {
 		return m.providerErrored(ctx, r)
@@ -1901,6 +1905,21 @@ func bootInterval(m *Machine, ctx context.Context, _ Event) error {
 }
 
 func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
+	if m.deps.LockedOut != nil {
+		locked, endedAgo, ended := m.deps.LockedOut(m.claim.Token, m.claim.Generation)
+		if locked {
+			m.log.Info("supervise: the worker stream refuses this launch while an older generation's connection is bound; its registration deadline is held, charging nothing",
+				"generation", m.claim.Generation)
+			m.armRegistration()
+			return nil
+		}
+		if rest := m.registrationWindow() - endedAgo; ended && rest > 0 {
+			m.log.Info("supervise: the older generation's connection that held this launch's worker stream has closed; its registration deadline runs from that close, charging nothing",
+				"generation", m.claim.Generation, "after", rest)
+			m.arm(TimerRegistration, rest, "")
+			return nil
+		}
+	}
 	never := "never registered"
 	if m.claim.State == StateRegistered {
 		never = "registered and never said it was ready"
@@ -2579,6 +2598,10 @@ func (m *Machine) dropsUpdateTask() bool {
 
 func endPodUpdate(m *Machine, ctx context.Context, ev Event) error {
 	ended := ev.(PodUpdateEnded)
+	if ended.Round != m.claim.UpdateRound && m.waitsOnRoundPod(ended.Round) {
+		m.log.Info(roundEndUnjoinedStartLine, "ended", ended.Round, "round", m.claim.UpdateRound)
+		return m.startAfterPodRound(ctx)
+	}
 	if m.claim.UpdateRound == "" {
 		m.log.Info("supervise: this claim is in no update round; the end posted for it decides nothing")
 		return nil
@@ -2594,6 +2617,16 @@ func endPodUpdate(m *Machine, ctx context.Context, ev Event) error {
 		return err
 	}
 	return m.startAfterPodRound(ctx)
+}
+
+const roundEndUnjoinedStartLine = "supervise: this claim is in no update round of the pod that its start waited for, and that round or that pod is gone; the start goes again"
+
+func (m *Machine) waitsOnRoundPod(round string) bool {
+	if m.awaitsPod == nil {
+		return false
+	}
+	pod := locatorPod(&m.awaitsPod.pod)
+	return pod != "" && PodRound(pod) == round
 }
 
 // startAfterPodRound tries again, as its pod's update round ends, a start that waited for that round, rather

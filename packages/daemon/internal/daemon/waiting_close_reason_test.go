@@ -246,6 +246,12 @@ func TestAWaitingCloseRootReasonSurvivesTheLastStep(t *testing.T) {
 				}); err != nil {
 					t.Fatalf("ask again once Dispatch reports delivery and passed checks: %v", err)
 				}
+				// The engine stamps the new close by the wall clock, and w.now still stands at the retry time of the
+				// outage, which a slow run passes before the close is queued. The runner reads the later of the two
+				// clocks, as the daemon's outbox does.
+				if wall := time.Now().UTC(); wall.After(w.now) {
+					w.now = wall
+				}
 				if again := queuedReasonRows(t, ctx, pool, key); len(again) != 1 || again[0].statusKind != record.CloseStatusRow || again[0].id == original || again[0].body != "" {
 					t.Fatalf("CloseDelivered queued %+v, want a new reasonless close after the architect's refusal notice", again)
 				}

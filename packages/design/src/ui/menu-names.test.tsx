@@ -8,8 +8,6 @@ import {
   MenuPopup,
   MenuRadioGroup,
   MenuRadioItem,
-  MenuSub,
-  MenuSubTrigger,
   MenuTrigger,
 } from "./index";
 
@@ -44,11 +42,6 @@ const ITEMS = {
     <MenuRadioGroup value="one">
       <MenuRadioItem value="one">{words}</MenuRadioItem>
     </MenuRadioGroup>
-  ),
-  "menuitem that opens a menu": (words: string) => (
-    <MenuSub>
-      <MenuSubTrigger>{words}</MenuSubTrigger>
-    </MenuSub>
   ),
 };
 

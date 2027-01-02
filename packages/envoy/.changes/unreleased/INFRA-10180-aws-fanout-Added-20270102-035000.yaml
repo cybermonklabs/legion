@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `aws:Fanout` runs Envoy's fan-out on AWS Fargate. It takes the Envoy `image`, the hub's `natsUrls`,
+  the `natsAudience` of its token, and the cluster, subnets and security group it runs in. Both of its
+  logins present the token of its own ECS task role, whose ARN an operator names in
+  `BROKER_NATS_SERVICES` for `fanout/-/*` and `fanout-answer/-/*`. An alarm tells when no replica runs.
+time: 2027-01-02T03:50:00Z
+custom:
+    Issue: INFRA-10180

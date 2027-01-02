@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 const (
@@ -30,6 +31,12 @@ type startTaskLaunches struct {
 func (l startTaskLaunches) TaskProcessLaunches(_ context.Context, _ claim.Token, generation uint64) ([]store.SavedTaskLaunch, error) {
 	return slices.DeleteFunc(slices.Clone(l.rows), func(row store.SavedTaskLaunch) bool { return row.ProcessGeneration != generation }), l.err
 }
+
+func (startTaskLaunches) ReadClaim(context.Context, claim.Token) (supervise.Claim, bool, error) {
+	return supervise.Claim{}, false, nil
+}
+
+func (startTaskLaunches) IssueTree(context.Context, string) (string, error) { return "", nil }
 
 func (l startTaskLaunches) TaskClaimLaunches(context.Context, claim.Token) ([]store.SavedTaskLaunch, error) {
 	return l.rows, l.err

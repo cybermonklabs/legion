@@ -4,5 +4,8 @@ go_library(
     name = "argumentbytes",
     srcs = ["argumentbytes.go"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store/storetest/argumentbytes",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
 )
