@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test"
 import { readdirSync, readFileSync } from "node:fs"
 import * as fs from "node:fs/promises"
-import { appendFile, mkdir, writeFile } from "node:fs/promises"
+import { appendFile, mkdir, rename, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import {
   type AgentStreamFrame,
@@ -751,7 +751,9 @@ test("a Claude Code host that reads its transcript while a viewer watches sends 
     await live.control(SESSION, watchRequest)
     await until("the lists before the read", () => shown(workFrames(live.nats, SESSION)).subagents)
     const watched = live.nats.published.length - 1
-    await writeFile(join(project, `${SESSION}.jsonl`), claudeRows())
+    const transcript = join(project, `${SESSION}.jsonl`)
+    await writeFile(`${transcript}.whole`, claudeRows())
+    await rename(`${transcript}.whole`, transcript)
     await until(
       "the to-do list after the read",
       () =>
