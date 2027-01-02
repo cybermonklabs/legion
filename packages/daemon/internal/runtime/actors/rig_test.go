@@ -427,17 +427,21 @@ func (g *rig) launch(actor substrate.Actor) {
 	g.launched[actor.UID] = true
 	rolesUp := make(chan struct{})
 	g.rolesUp[actor.UID] = rolesUp
+	prior, reconnects := g.adoptions[actor.UID], g.admit != nil
 	g.mu.Unlock()
+	adoptedRoles := g.adoptedRoles
+	if reconnects && len(prior) > 0 {
+		// A resumed actor's launcher says hello again with the roles of its last adoption, as the launcher's
+		// pool does (poolLink.adoptedRoles): a slot that a later adoption added, as a plan agent's, is among them.
+		adoptedRoles = slices.Sorted(maps.Keys(prior[len(prior)-1].Roles))
+	}
 	token := g.issuer.actorToken(g.t, actor, g.actors.LauncherAudience())
 	conn, refusal := g.hello(shimwire.LauncherHello{Token: token, Sandbox: actor.Name, PodUID: actor.UID, LauncherID: "pid1-" + actor.UID, Actor: true,
-		ActivationUID: actor.ActivationUID, AdoptedRoles: g.adoptedRoles})
+		ActivationUID: actor.ActivationUID, AdoptedRoles: adoptedRoles})
 	if refusal != "" {
 		g.t.Errorf("the actor hello of %s was refused: %s", actor.Name, refusal)
 		return
 	}
-	g.mu.Lock()
-	prior, reconnects := g.adoptions[actor.UID], g.admit != nil
-	g.mu.Unlock()
 	adopted, started := false, map[string]bool{}
 	if reconnects && len(prior) > 0 {
 		// A resumed actor's role launchers are the processes that ran before its suspend: they connect
