@@ -26,9 +26,6 @@ type lostProjectWorld struct {
 
 func replyRow(thread string) string { return inbox.InboxDismissReplyPrefixForTest + thread }
 
-// newLostProjectWorld gives the reader four Reply threads: in the private project, kept, which they
-// muted while they could read it, and open, which they did not; in the public one, public, which
-// they muted, and shown, which waits unread in their Inbox.
 func newLostProjectWorld(t *testing.T) lostProjectWorld {
 	t.Helper()
 	rig := newSeenRig(t)
@@ -45,8 +42,6 @@ func newLostProjectWorld(t *testing.T) lostProjectWorld {
 	return world
 }
 
-// loseTheProject takes the reader off the private project's list, then writes in both private
-// threads, so that each would come back to an Inbox that still read it.
 func (world lostProjectWorld) loseTheProject(t *testing.T) {
 	t.Helper()
 	world.revoke(t)
@@ -55,8 +50,6 @@ func (world lostProjectWorld) loseTheProject(t *testing.T) {
 	}
 }
 
-// forget deletes the reader's rows of the private threads: the reads that follow answer for a
-// reader who never took part in them.
 func (world lostProjectWorld) forget(t *testing.T) {
 	t.Helper()
 	apitest.SeedExec(t, world.database, "forget the reader's threads of the private project",
@@ -81,8 +74,6 @@ func doneRows(t *testing.T, answer *httptest.ResponseRecorder) map[string]bool {
 	return rows
 }
 
-// requireOneRead compares each read of a reader who lost the private project with the same read
-// once the reader has no row of its threads: the two answers must be one, as_of aside.
 func (world lostProjectWorld) requireOneRead(t *testing.T, paths []string) {
 	t.Helper()
 	lost := map[string]string{}
