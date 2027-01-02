@@ -245,7 +245,7 @@ func movesAlso(row Row) bool {
 	case slices.Contains(segments, "asks"), slices.Contains(segments, "claim"), segments[0] == "comments":
 		return true
 	case slices.Contains(segments, "comments"):
-		return call.Body["reply_to"] != nil || call.Body["ask_id"] != nil || call.Body["anchor"] != nil
+		return RepliesTo(call.Path, call.Body) != "" || call.Body["ask_id"] != nil || call.Body["anchor"] != nil
 	case segments[0] == "artifacts", segments[0] == "issues" && len(segments) == 1:
 		return true
 	case segments[0] == "issues" && len(segments) == 3:
@@ -261,7 +261,7 @@ func movesAlso(row Row) bool {
 
 func movedAlso(row Row, now Observation, plan Plan, landings []Landing) bool {
 	later, _ := parseCall(row.Arguments)
-	root, _ := later.Body["reply_to"].(string)
+	root := RepliesTo(later.Path, later.Body)
 	document := pathID(later.Path, "artifacts")
 	landed := func(writes func(earlier Row, landing Landing) bool) bool {
 		return slices.ContainsFunc(landings, func(landing Landing) bool {
@@ -273,7 +273,7 @@ func movedAlso(row Row, now Observation, plan Plan, landings []Landing) bool {
 		return landed(func(earlier Row, _ Landing) bool {
 			call, _ := parseCall(earlier.Arguments)
 			if root != "" {
-				return pathID(call.Path, "comments") == root || call.Body["reply_to"] == root
+				return pathID(call.Path, "comments") == root || RepliesTo(call.Path, call.Body) == root
 			}
 			anchor, _ := call.Body["anchor"].(map[string]any)
 			return pathID(call.Path, "artifacts") == document || anchor["artifact"] == document || anchor["artifact_id"] == document
@@ -350,6 +350,22 @@ func pathID(path, kind string) string {
 	segments := strings.Split(strings.TrimPrefix(path, "/api/v2/"), "/")
 	if at := slices.Index(segments, kind); at >= 0 && at+1 < len(segments) {
 		return segments[at+1]
+	}
+	return ""
+}
+
+// RepliesTo gives the comment that a new comment with body, written at path, replies to, where the
+// comment route reads it: reply_to, or under when it names a comment of the issue at path
+// (dispatch://<issue>/comment/<id>). An under that names another issue or no comment names none.
+func RepliesTo(path string, body map[string]any) string {
+	if root, _ := body["reply_to"].(string); root != "" {
+		return root
+	}
+	under, _ := body["under"].(string)
+	if rest, addressed := strings.CutPrefix(under, "dispatch://"); addressed {
+		if parts, issue := strings.Split(rest, "/"), pathID(path, "issues"); len(parts) == 3 && issue != "" && parts[0] == issue && parts[1] == "comment" {
+			return parts[2]
+		}
 	}
 	return ""
 }
