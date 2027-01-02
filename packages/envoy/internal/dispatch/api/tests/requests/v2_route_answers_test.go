@@ -22,10 +22,25 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
+var credentialDecisionPatterns = map[string]string{
+	http.MethodPut:   "/credential-requests/{id}/state",
+	http.MethodPatch: "/me/credential-requests/{id}",
+}
+
 func TestTheCredentialStateAnswersItsOwnRecordAlone(t *testing.T) {
 	t.Parallel()
+	for method, pattern := range credentialDecisionPatterns {
+		t.Run(method, func(t *testing.T) {
+			t.Parallel()
+			assertAnswersItsOwnRecordAlone(t, method, pattern)
+		})
+	}
+}
+
+func assertAnswersItsOwnRecordAlone(t *testing.T, method, pattern string) {
+	t.Helper()
 	tour := testserver.NewRouteTour(t)
-	route := tour.RequireMounted(t, http.MethodPut, "/credential-requests/{id}/state")
+	route := tour.RequireMounted(t, method, pattern)
 	approve := func(t *testing.T, record string) (int, string) {
 		t.Helper()
 		tour.Secrets.Answer(http.MethodPost, "/v1/credential-requests/"+record+"/approve", http.StatusOK,
@@ -55,8 +70,18 @@ func TestTheCredentialStateAnswersItsOwnRecordAlone(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestTheCredentialStateNoOpAdmitsWhomTheBrokerLetsDecide(t *testing.T) {
 	t.Parallel()
+	for method, pattern := range credentialDecisionPatterns {
+		t.Run(method, func(t *testing.T) {
+			t.Parallel()
+			assertNoOpAdmitsWhomTheBrokerLetsDecide(t, method, pattern)
+		})
+	}
+}
+
+func assertNoOpAdmitsWhomTheBrokerLetsDecide(t *testing.T, method, pattern string) {
+	t.Helper()
 	tour := testserver.NewRouteTour(t)
-	route := tour.RequireMounted(t, http.MethodPut, "/credential-requests/{id}/state")
+	route := tour.RequireMounted(t, method, pattern)
 	service := "legion-daemon"
 	for _, test := range []struct {
 		name, approver string
@@ -105,7 +130,7 @@ func TestTheCredentialStateNoOpAdmitsWhomTheBrokerLetsDecide(t *testing.T) {
 		stored.Approver = apitest.BrokerTestPerson
 		tour.Secrets.Answer(http.MethodPost, "/v1/machine-logins/lookup", http.StatusOK, stored)
 		approve, lookups := "/v1/credential-requests/"+id+"/approve", tour.Secrets.CallsTo(http.MethodPost, "/v1/machine-logins/lookup")
-		response := tour.Serve(caller.Presenting(t, route.Method, "/api/v2/credential-requests/"+id+"/state", token,
+		response := tour.Serve(caller.Presenting(t, route.Method, "/api/v2"+strings.Replace(pattern, "{id}", id, 1), token,
 			map[string]any{"state": "approved", "code": "ABCD-1234"}))
 		testserver.AssertGateRefused(t, "the approval sent again by its approver's broker token", response, model.ScopeApprove, "state approved")
 		if relayed, looked := tour.Secrets.CallsTo(http.MethodPost, approve),

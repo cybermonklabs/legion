@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/ciphercontrol"
 	"github.com/sjawhar/envoy/cipherwire"
+	"github.com/sjawhar/envoy/dispatchops/credentialrequests"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
@@ -19,6 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
+
+const scopesWithoutApprovalMessage = "scopes are what an approval grants: send them with state approved alone"
 
 var scopesWithoutApprovalRefusal = apicode.Refusal{Condition: apicode.ScopesWithoutApproval, Code: apicode.InvalidBody}
 
@@ -80,77 +83,31 @@ func (s *Server) putCredentialRequestStateV2(w http.ResponseWriter, r *http.Requ
 	if !ok {
 		return
 	}
-	id, login := r.PathValue("id"), model.CanonicalLogin(actor.ID)
-	decision, state := cipherwire.DecideRequest{Approver: login}, ""
+	asked := credentialDecision{
+		DecideRequest: cipherwire.DecideRequest{Approver: model.CanonicalLogin(actor.ID)},
+		RecordID:      r.PathValue("id"), Browser: BrokerApproverAtBrowser(r),
+	}
 	switch body := core.V2BodyArm(r).(type) {
 	case credentialRequestApproveV2Input:
-		decision.Code, decision.Scopes, state = body.Code, body.Scopes, body.State
+		asked.Code, asked.Scopes, asked.State = body.Code, body.Scopes, body.State
 	case credentialRequestDenyV2Input:
-		decision.Code, state = body.Code, body.State
+		asked.Code, asked.State = body.Code, body.State
 	case credentialRequestDismissV2Input:
-		state = body.State
+		asked.State = body.State
 	default:
 		s.WriteHandlerError(w, r, fmt.Errorf("PUT %s: the state body was decoded as %T, which no state of a credential request is", r.URL.Path, body))
 		return
 	}
-	if state != "approved" && namesMember(r, "scopes") {
-		core.WriteError(w, r, apicode.InvalidBody, "scopes are what an approval grants: send them with state approved alone")
+	if asked.State != credentialrequests.Approved && namesMember(r, "scopes") {
+		core.WriteError(w, r, apicode.InvalidBody, scopesWithoutApprovalMessage)
 		return
 	}
-	if state == "dismissed" {
-		s.dismissCredentialRequestV2(w, r, client, login)
-		return
-	}
-	browser := BrokerApproverAtBrowser(r)
-	var standing json.RawMessage
-	if decision.Code != nil {
-		record, raw, err := lookupMachineRecord(r.Context(), client, *decision.Code, browser)
-		if err != nil {
-			s.WriteBrokerLookupError(w, r, err)
-			return
-		}
-		switch {
-		case raw == nil || record.RecordID != id:
-		case state == "denied" && record.Service != nil && *record.Service != "":
-			if record.State == state {
-				standing = raw
-			}
-		case decision.Scopes == nil && apiform.ChangesNothing(state, record.State, recordSetter(record, login), login):
-			s.RelayBrokerResponse(w, r, raw, nil)
-			return
-		}
-	}
-	if err := s.BeforeOutsideWrite(r.Context()); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	decided, err := decideCredentialRequest(r.Context(), client, state == "approved", id, decision, browser)
+	said, err := s.settleCredentialRequest(r.Context(), client, asked)
 	if err != nil {
-		var brokerErr *ciphercontrol.RefusedError
-		if standing != nil && errors.As(err, &brokerErr) &&
-			brokerErr.Status == apicode.RecordTerminal.Status() && brokerErr.Refusal.Code == apicode.RecordTerminal.Name() {
-			s.RelayBrokerResponse(w, r, standing, nil)
-			return
-		}
-		s.RelayBrokerRefusalV2(w, r, err, brokercall.Decision)
-		return
-	}
-	core.OutsideWriteMayStand(r.Context())
-	if decision.Code == nil {
-		s.RelayBrokerResponse(w, r, decided, nil)
-		return
-	}
-	record, raw, err := lookupMachineRecord(r.Context(), client, *decision.Code, browser)
-	switch {
-	case err != nil:
 		s.WriteBrokerLookupError(w, r, err)
-	case raw == nil:
-		s.WriteHandlerError(w, r, fmt.Errorf("the secrets broker decided credential request %s and then read no record by its code", id))
-	case record.RecordID != id:
-		s.WriteHandlerError(w, r, fmt.Errorf("the secrets broker decided credential request %s, and its code now reads record %s", id, record.RecordID))
-	default:
-		s.RelayBrokerResponse(w, r, raw, nil)
+		return
 	}
+	s.RelayBrokerResponse(w, r, said, nil)
 }
 
 func namesMember(r *http.Request, name string) bool {
@@ -170,19 +127,6 @@ func decideCredentialRequest(ctx context.Context, client *ciphercontrol.Approver
 	}
 	answer, err := client.Deny(ctx, id, decision, browser)
 	return answer.Body, err
-}
-
-func (s *Server) dismissCredentialRequestV2(w http.ResponseWriter, r *http.Request, client *ciphercontrol.Approver, login string) {
-	if err := s.BeforeOutsideWrite(r.Context()); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	dismissed, err := client.Dismiss(r.Context(), r.PathValue("id"), login)
-	if err != nil {
-		s.RelayBrokerRefusalV2(w, r, err, brokercall.Dismissal)
-		return
-	}
-	s.RelayBrokerResponse(w, r, dismissed.Body, nil)
 }
 
 // brokerCallError is a call of the secrets broker that failed.
