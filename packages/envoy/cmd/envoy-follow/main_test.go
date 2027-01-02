@@ -84,7 +84,7 @@ func TestRun_AWrongStartNamesWhatIsWrongAndConnectsNowhere(t *testing.T) {
 		"a server that cannot be read":  {good, with(serversSetting, "wss://nats.example.com:port"), 2, serversSetting},
 		"no token":                      {good, with(natscred.ServiceTokenFileEnvVar, ""), 2, natscred.ServiceTokenFileEnvVar},
 		"two tokens":                    {good, with(natscred.ServiceGoogleAudienceEnvVar, "envoy"), 2, natscred.ServiceGoogleAudienceEnvVar},
-		"more topics than a list holds": {[]string{"notifications.team." + strings.Repeat("a", native.ListedTopicsMaxBytes), pushes, "--to", here}, wholeEnvironment(), 1, "do not fit"},
+		"more topics than a list holds": {[]string{"notifications.team." + strings.Repeat("a", native.ListedTopicsMaxBytes), pushes, "--to", here}, wholeEnvironment(), 2, "do not fit"},
 	} {
 		var stdout, stderr bytes.Buffer
 		if code := run(over, row.args, environment(row.values), &stdout, &stderr); code != row.code {

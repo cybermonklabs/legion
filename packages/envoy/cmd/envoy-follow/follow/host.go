@@ -135,7 +135,6 @@ func gapOf(missing nativeclient.MissingMail) *nativeclient.SessionGap {
 	gap := native.SessionMailPageGap{GapID: uuid.Must(uuid.NewV7()).String(), Kind: native.SessionMailGapKindLost, OpenStart: missing.Since.IsZero()}
 	if !gap.OpenStart {
 		gap.Since = uint64(missing.Since.UnixMilli())
-		gap.GapID = uuid.NewSHA1(uuid.Nil, fmt.Appendf(nil, "%s %d %d", missing.Project, gap.Since, missing.Until.UnixMilli())).String()
 	}
 	return &nativeclient.SessionGap{Gap: gap}
 }

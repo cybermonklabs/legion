@@ -363,6 +363,29 @@ func unconfirmedGap(t *testing.T, e *envoy) {
 	}
 }
 
+func TestMain_AReaderThatClosesDoesNotEndTheCommand(t *testing.T) {
+	t.Parallel()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"--help"}, {"--from"}} {
+		closed, out, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = closed.Close()
+		command := exec.CommandContext(t.Context(), self, args...)
+		command.Env = append(os.Environ(), childSetting+"=1")
+		command.Stdout, command.Stderr = out, out
+		err = command.Run()
+		_ = out.Close()
+		if !command.ProcessState.Exited() {
+			t.Errorf("%q: the command is ended by %v", args, err)
+		}
+	}
+}
+
 func TestFollow_AStopLongerThanEnvoyKeepsMailIsAGap(t *testing.T) {
 	t.Parallel()
 	e := startEnvoy(t)

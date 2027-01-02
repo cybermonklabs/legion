@@ -157,10 +157,10 @@ func TestTopicList_ATopicWithoutAnyAnswerIsNamed(t *testing.T) {
 func TestTooLong_NamesTheTopicsThatDoNotFit(t *testing.T) {
 	t.Parallel()
 	long := func(c string) string { return "notifications.team." + strings.Repeat(c, 30_000) }
-	if err := tooLong([]string{long("a"), long("b"), pushes}); err != nil {
+	if err := CheckTopics([]string{long("a"), long("b"), pushes}); err != nil {
 		t.Errorf("a list below the limit is refused: %v", err)
 	}
-	err := tooLong([]string{pushes, long("a"), long("b"), long("c"), team})
+	err := CheckTopics([]string{pushes, long("a"), long("b"), long("c"), team})
 	if err == nil {
 		t.Fatal("a list above the limit is taken")
 	}

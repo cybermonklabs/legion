@@ -4,7 +4,8 @@
 // It exits 2 for arguments or settings that it refuses, 1 where it cannot go on, and 0 at SIGTERM or an interrupt.
 //
 // It never waits for whoever reads its output. A parent that does not read it would else hold up the messages and the
-// end at SIGTERM. So a line is left out where a thousand lines wait, and the last ones have a second.
+// end at SIGTERM. So a line is left out where a thousand lines wait, and the last ones have a second. Nor does a parent
+// that closes its end of the output end the command.
 package main
 
 import (
@@ -16,7 +17,9 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/cmd/envoy-follow/follow"
@@ -45,6 +48,7 @@ Settings, from the environment:
 )
 
 func main() {
+	signal.Ignore(syscall.SIGPIPE)
 	ctx, stop := serviceboot.SignalContext(context.Background())
 	stdout, stderr := newLines(os.Stdout, clock.Real()), newLines(os.Stderr, clock.Real())
 	code := run(ctx, os.Args[1:], os.LookupEnv, stdout, stderr)
@@ -88,6 +92,9 @@ func settings(args []string, lookup func(string) (string, bool)) (s follow.Setti
 	}
 	if len(s.Topics) == 0 {
 		return s, nil, errors.New("name at least one topic")
+	}
+	if err := follow.CheckTopics(s.Topics); err != nil {
+		return s, nil, err
 	}
 	if s.To == "" {
 		return s, nil, errors.New("--to is missing: it is the address at which the program takes its messages")

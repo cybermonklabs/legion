@@ -59,7 +59,9 @@ func newTopicList(wants []string) *topicList {
 	return l
 }
 
-func tooLong(topics []string) error {
+// CheckTopics names the topics that do not fit into the one list that Envoy keeps of a program, and is nil where all do.
+func CheckTopics(topics []string) error {
+	topics = newTopicList(topics).wants
 	if native.ListedTopicsSize(topics) <= native.ListedTopicsMaxBytes {
 		return nil
 	}

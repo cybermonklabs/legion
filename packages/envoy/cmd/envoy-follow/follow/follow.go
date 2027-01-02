@@ -94,7 +94,7 @@ func CheckAddress(to string) error {
 // leaves this out.
 func Run(ctx context.Context, s Settings) error {
 	list := newTopicList(s.Topics)
-	if err := errors.Join(CheckAddress(s.To), tooLong(list.wants)); err != nil {
+	if err := errors.Join(CheckAddress(s.To), CheckTopics(s.Topics)); err != nil {
 		return err
 	}
 	f := &follower{Settings: s}

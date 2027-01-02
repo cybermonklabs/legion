@@ -237,28 +237,6 @@ func TestHost_SaysARefusalWhileAnotherTopicWaits(t *testing.T) {
 	})
 }
 
-func TestHost_TheSameMissingMailHasTheSameIdAfterARestart(t *testing.T) {
-	t.Parallel()
-	at := time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC)
-	idOf := func(m nativeclient.MissingMail) string { return gapOf(m).Gap.GapID }
-	first := idOf(nativeclient.MissingMail{Project: "ACME", Since: at, Until: at.Add(time.Hour)})
-	if again := idOf(nativeclient.MissingMail{Project: "ACME", Since: at, Until: at.Add(time.Hour)}); again != first {
-		t.Errorf("the gap is %s, and %s after a restart", first, again)
-	}
-	for what, other := range map[string]nativeclient.MissingMail{
-		"another project": {Project: "OPS", Since: at, Until: at.Add(time.Hour)},
-		"another start":   {Project: "ACME", Since: at.Add(time.Second), Until: at.Add(time.Hour)},
-		"another end":     {Project: "ACME", Since: at, Until: at.Add(2 * time.Hour)},
-	} {
-		if idOf(other) == first {
-			t.Errorf("the gap of %s has the id %s too", what, first)
-		}
-	}
-	if lost := (nativeclient.MissingMail{}); idOf(lost) == idOf(lost) {
-		t.Error("two losses of the record of projects have one id, so a program that keeps what it has handled misses the second")
-	}
-}
-
 func TestHost_AProjectThatBecomesPrivateTakesItsMessagesBack(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		l := newLibrary(t, pushes)
