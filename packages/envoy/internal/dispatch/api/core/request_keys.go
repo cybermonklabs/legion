@@ -31,6 +31,10 @@ type KeyedReplay func(w http.ResponseWriter, r *http.Request, held HeldRequestKe
 type KeyedRoute struct {
 	Replay  KeyedReplay `json:"-" dispatch:"private"`
 	Resumes bool        `json:"-" dispatch:"private"`
+
+	// NeedsPoint is whether the repeat of a success is always answered by Replay.
+	NeedsPoint bool `json:"-" dispatch:"private"`
+
 	// A mode with its own replay must reach its handler to check current authority.
 	Unkeyed                bool                                                             `json:"-" dispatch:"private"`
 	NeverKeyed             bool                                                             `json:"-" dispatch:"private"`
@@ -188,6 +192,8 @@ func (held HeldRequestKey) State(digest string, route KeyedRoute) KeyState {
 		return held.resumedState()
 	case held.Recovery != nil && route.Replay != nil && (held.Status != nil || held.Lapsed):
 		return KeyRecovered
+	case route.NeedsPoint && held.Succeeded():
+		return KeyCommitted
 	case held.Status != nil:
 		return KeyAnswered
 	case !held.Lapsed:

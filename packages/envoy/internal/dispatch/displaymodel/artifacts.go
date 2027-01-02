@@ -41,3 +41,36 @@ type ArtifactV2 struct {
 // CarriesContents reports whether the row holds some of what its document says, and not only facts
 // about the document.
 func (row ArtifactV2) CarriesContents() bool { return row.Markdown != nil || row.Blocks != nil }
+// ArtifactUploadV2 is what an upload stored: the artifact's row as it stands after it, and the version
+// that the upload wrote.
+type ArtifactUploadV2 struct {
+	Artifact ArtifactV2    `json:"artifact"`
+	Version  model.Version `json:"version"`
+}
+
+// EditPreconditionError refuses a write whose precondition names a token that no longer stands. Current
+// is what stands now.
+type EditPreconditionError struct {
+	Code            string                           `json:"code"`
+	Current         EditPreconditionCurrent          `json:"current"`
+	Error           string                           `json:"error"`
+	Mismatches      []model.EditPreconditionMismatch `json:"mismatches"`
+	UnguardedBlocks []model.EditBlockPrecondition    `json:"unguarded_blocks,omitempty"`
+}
+
+// EditPreconditionCurrent is the tokens that stand where a precondition named others, and the version
+// that an upload would have replaced.
+type EditPreconditionCurrent struct {
+	Blocks   []model.EditBlockPrecondition `json:"blocks"`
+	Document string                        `json:"document"`
+	Version  *int                          `json:"version,omitempty"`
+}
+
+// DocumentWriteAdvice is the advice of a write to a document that no issue holds, or that says nothing
+// of its issue.
+type DocumentWriteAdvice struct {
+	*DocumentBlocks
+	*EditBlocks
+	SupersededApproval   *SupersededApproval   `json:"superseded_approval,omitempty"`
+	MovedApprovalRequest *MovedApprovalRequest `json:"moved_approval_request,omitempty"`
+}
