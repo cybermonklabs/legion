@@ -359,7 +359,7 @@ func readStoredEvents(ctx context.Context, q store.Queryer, kind eventRows, log 
 }
 
 type eventReads struct {
-	rows  store.Queryer
+	rows  Queryer
 	posts store.Queryer
 	asks  *asks.Reads
 }
