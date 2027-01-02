@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/settingsfields"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
@@ -42,9 +41,10 @@ const googleIDPart = `[a-z][a-z0-9-]{4,28}[a-z0-9]`
 
 var projectIDPattern = regexp.MustCompile(`^` + googleIDPart + `$`)
 
-var serviceAccountPattern = regexp.MustCompile(`^` + googleIDPart + `@` + googleIDPart + `\.iam\.gserviceaccount\.com$`)
+// IsProjectID reports whether text has the form of a Google Cloud project's id.
+func IsProjectID(text string) bool { return projectIDPattern.MatchString(text) }
 
-var defaultServiceAccountPattern = regexp.MustCompile(`^([0-9]+-compute@developer|` + googleIDPart + `@appspot)\.gserviceaccount\.com$`)
+var serviceAccountPattern = regexp.MustCompile(`^` + googleIDPart + `@` + googleIDPart + `\.iam\.gserviceaccount\.com$`)
 
 var instancePatternChars = regexp.MustCompile(`^[a-z0-9*?\[\]^-]+$`)
 
@@ -219,9 +219,9 @@ func AccountRefusal(setting, text, account string) error {
 	switch {
 	case account != strings.ToLower(account) && serviceAccountPattern.MatchString(strings.ToLower(account)):
 		return fmt.Errorf("%s names a service account with capital letters, got %q: a Google identity token carries the address in lowercase, so write it in lowercase", setting, text)
-	case defaultServiceAccountPattern.MatchString(account):
+	case oidc.IsGoogleDefaultAccount(account):
 		return fmt.Errorf("%s names a project's default service account, got %q: the project's workloads run as it by default, so it proves nothing about which VMs are a service's; name a dedicated account", setting, text)
-	case secrets.IsServiceAgent(account):
+	case oidc.IsGoogleServiceAgent(account):
 		return fmt.Errorf("%s names a Google-managed service agent, got %q: Google's own services run as it, never a VM; name a dedicated account", setting, text)
 	case !serviceAccountPattern.MatchString(account):
 		return fmt.Errorf("%s must name user-managed service accounts, <account id>@<project id>.iam.gserviceaccount.com, got %q", setting, text)

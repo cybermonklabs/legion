@@ -1,0 +1,62 @@
+[
+  {
+    "name": "nothing printed",
+    "line": "!true",
+    "ended": {
+      "output": "",
+      "exitCode": 0,
+      "ended": "exit"
+    },
+    "report": "!true\n\nThe command printed nothing."
+  },
+  {
+    "name": "ordinary output",
+    "line": "! printf hi",
+    "ended": {
+      "output": "hi\n",
+      "exitCode": 0,
+      "ended": "exit"
+    },
+    "report": "! printf hi\n\n```\nhi\n```"
+  },
+  {
+    "name": "a fence in the output",
+    "line": "!cat a.md",
+    "ended": {
+      "output": "```sh\nls\n```\n````\nouter\n````\n",
+      "exitCode": 0,
+      "ended": "exit"
+    },
+    "report": "!cat a.md\n\n`````\n```sh\nls\n```\n````\nouter\n````\n`````"
+  },
+  {
+    "name": "an exit status",
+    "line": "!false",
+    "ended": {
+      "output": "",
+      "exitCode": 1,
+      "ended": "exit"
+    },
+    "report": "!false\n\nThe command printed nothing.\n\nThe command ended with exit status 1."
+  },
+  {
+    "name": "the time ran out",
+    "line": "!sleep 999",
+    "ended": {
+      "output": "a\n",
+      "exitCode": null,
+      "ended": "limit"
+    },
+    "report": "!sleep 999\n\n```\na\n```\n\nThe command was stopped after 120000 ms."
+  },
+  {
+    "name": "the agent ends",
+    "line": "!sleep 9",
+    "ended": {
+      "output": "a\n",
+      "exitCode": null,
+      "ended": "closing"
+    },
+    "report": "!sleep 9\n\n```\na\n```\n\nThe command was stopped."
+  }
+]
