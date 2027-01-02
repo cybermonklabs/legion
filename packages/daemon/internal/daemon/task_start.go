@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -123,8 +124,7 @@ func (s *taskStart) take(ctx context.Context, step taskgraph.StartStep) (over bo
 	case taskgraph.RefusePlacement:
 		return true, s.refusePlacement(ctx)
 	case taskgraph.RefuseRevision:
-		return true, s.w.settleRefusedLaunch(ctx, s.client, s.issue, s.snapshot.Revision, s.slot, s.launch,
-			fmt.Errorf("the workflow names no commit of %s#%d to start at", s.binding.Repository, s.binding.PullRequest))
+		return true, s.refuseRevision(ctx)
 	case taskgraph.RefusePodPlace:
 		return true, fmt.Errorf("task %s is bound to a pod workspace, which the tmux runtime cannot provide", s.slot.Key)
 	case taskgraph.RecordProcess:
@@ -530,7 +530,7 @@ func (s *taskStart) startForMessage(ctx context.Context) error {
 }
 
 func (s *taskStart) refusePlacement(ctx context.Context) error {
-	if owed, moved, err := s.w.taskLaunchOwed(ctx, s.client, s.slot, s.launch); dispatch.Missing(err) || moved || err == nil && !owed {
+	if _, owed, moved, err := s.w.taskLaunchOwed(ctx, s.client, s.slot, s.launch); dispatch.Missing(err) || moved || err == nil && !owed {
 		return nil
 	} else if err != nil {
 		return err
@@ -540,6 +540,34 @@ func (s *taskStart) refusePlacement(ctx context.Context) error {
 	}
 	s.w.deferTaskLaunch(s.launch, s.snapshot.Revision, "Dispatch has not confirmed it", s.bindingErr)
 	return s.w.noticeTaskPlacementRefused(ctx, s.c.Role, s.launch, s.bindingErr)
+}
+
+type taskPullRevisionMissing struct {
+	repository     string
+	pull           int
+	architectIssue string
+}
+
+func (missing taskPullRevisionMissing) Error() string {
+	return fmt.Sprintf("the workflow names no commit of %s#%d to start at", missing.repository, missing.pull)
+}
+
+func (missing taskPullRevisionMissing) stillUnread(snapshot dispatch.WorkflowSnapshot) bool {
+	if missing.architectIssue == "" || identifiedPullHead(snapshot, missing.pull) {
+		return false
+	}
+	return slices.ContainsFunc(snapshot.PullRequests, func(pull dispatch.WorkflowPull) bool {
+		return pull.Number == missing.pull && strings.EqualFold(pull.Repository, missing.repository) &&
+			pull.RepositoryID > 0 && pull.PullID > 0 && pull.Head == ""
+	})
+}
+
+func (s *taskStart) refuseRevision(ctx context.Context) error {
+	missing := taskPullRevisionMissing{repository: s.binding.Repository, pull: s.binding.PullRequest}
+	if s.plannedCheck {
+		missing.architectIssue = cmp.Or(s.attempt.TeamIssue, s.issue)
+	}
+	return s.w.settleRefusedLaunch(ctx, s.client, s.issue, s.snapshot.Revision, s.slot, s.launch, missing)
 }
 
 // confirm asks Dispatch to confirm the launch with the binding of the step's way, and checks that the answer

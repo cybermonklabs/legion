@@ -349,20 +349,20 @@ func taskStartOf(snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskS
 	return supervise.EndsWithIssue
 }
 
-func (w *workflowRuntime) taskLaunchOwed(ctx context.Context, client dispatch.TaskWorkflowClient, sent dispatch.WorkflowTaskSlot, launch store.SavedTaskLaunch) (owed, moved bool, err error) {
-	snapshot, err := client.WorkflowSnapshot(ctx, launch.Issue)
+func (w *workflowRuntime) taskLaunchOwed(ctx context.Context, client dispatch.TaskWorkflowClient, sent dispatch.WorkflowTaskSlot, launch store.SavedTaskLaunch) (snapshot dispatch.WorkflowSnapshot, owed, moved bool, err error) {
+	snapshot, err = client.WorkflowSnapshot(ctx, launch.Issue)
 	if err != nil {
-		return false, false, err
+		return snapshot, false, false, err
 	}
 	attempt, stands, moved := taskLaunchStands(snapshot, sent, launch)
 	switch {
 	case !stands || attempt.TeamIssue == "":
-		return stands, moved, nil
+		return snapshot, stands, moved, nil
 	case attempt.TeamIssue == snapshot.Issue:
-		return ownPlanStands(snapshot, w.dispatchProject, launch.TeamRun), moved, nil
+		return snapshot, ownPlanStands(snapshot, w.dispatchProject, launch.TeamRun), moved, nil
 	}
 	team, err := client.WorkflowSnapshot(ctx, attempt.TeamIssue)
-	return err == nil && holdsOwnPlan(team, w.dispatchProject, launch.TeamRun), moved, err
+	return snapshot, err == nil && holdsOwnPlan(team, w.dispatchProject, launch.TeamRun), moved, err
 }
 
 func (w *workflowRuntime) launchRefused(ctx context.Context, client dispatch.TaskWorkflowClient, issue string, revision int64, sent dispatch.WorkflowTaskSlot, launch store.SavedTaskLaunch, err error) error {
@@ -381,7 +381,7 @@ func (w *workflowRuntime) settleRefusedLaunch(ctx context.Context, client dispat
 	if ending {
 		waiting.Launch, cause = max(launch.Launch, refused.Launch+1), "Dispatch has not ended it"
 	}
-	owed, moved, err := w.taskLaunchOwed(ctx, client, sent, waiting)
+	snapshot, owed, moved, err := w.taskLaunchOwed(ctx, client, sent, waiting)
 	dispatchRefused := errors.As(refusal, new(*dispatch.Error))
 	if dispatch.Missing(err) || moved && dispatchRefused || err == nil && !owed {
 		return nil
@@ -393,7 +393,14 @@ func (w *workflowRuntime) settleRefusedLaunch(ctx context.Context, client dispat
 		return err
 	}
 	w.deferTaskLaunch(refused, revision, cause, errors.Join(refusal, err))
-	return w.custodyRefusals.refused(ctx, launch.Claim, waiting, refusal)
+	custodyErr := w.custodyRefusals.refused(ctx, launch.Claim, waiting, refusal)
+	if missing, ok := refusal.(taskPullRevisionMissing); ok && err == nil && !moved && missing.stillUnread(snapshot) {
+		key := fmt.Sprintf("%s/%s#%d", launch.Attempt, strings.ToLower(missing.repository), missing.pull)
+		return errors.Join(custodyErr, w.noticeTaskLaunchOnce(ctx, missing.architectIssue, "task-pull-revision-missing", key,
+			record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: fmt.Sprintf(
+				"Task %s is waiting because %s. Restore the pull request's repository proof or edit the plan.", launch.Task, missing)}))
+	}
+	return custodyErr
 }
 
 func onlyTaskStartWait(err error) bool {
