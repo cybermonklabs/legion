@@ -157,11 +157,11 @@ func (e *Engine) passMailbox(ctx context.Context, group Group, role rolelease.Ro
 	var untold int
 	if box.Due {
 		end, side := e.mail.Expire, group.Side
-		if side == SideMoving {
-			side = group.From
-		}
 		if !group.StartedAt.IsZero() {
 			end = e.mail.FinishEnds
+		}
+		if side == SideMoving {
+			end, side = e.mail.FinishEnds, group.From
 		}
 		untold, expired = end(ctx, box.Name, e.ender(role, side))
 	}
