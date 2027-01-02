@@ -143,8 +143,9 @@ func (a *Admission) UseCapacityAdmission(begin func() (func(), bool)) {
 }
 
 // BeginCapacityAdmission orders an external admission effect against the shared hold.
+// A nil Admission has no hold, so the effect may go on.
 func (a *Admission) BeginCapacityAdmission() (release func(), ok bool) {
-	if a.capacityBegin == nil {
+	if a == nil || a.capacityBegin == nil {
 		return func() {}, true
 	}
 	return a.capacityBegin()
