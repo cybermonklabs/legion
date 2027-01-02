@@ -36,5 +36,5 @@ revoke execute on function public.document_words_remove() from public;
 
 create trigger artifact_versions_document_words before delete on public.artifact_versions
   for each row when (old.mime is null) execute function public.document_words_remove();
-create trigger artifact_versions_changed_words after update of markdown, search on public.artifact_versions
+create trigger artifact_versions_document_words_changed after update of markdown, search on public.artifact_versions
   for each row when (old.search is not null and old.search is distinct from new.search) execute function public.document_words_remove();

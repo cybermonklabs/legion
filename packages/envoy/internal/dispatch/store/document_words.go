@@ -29,7 +29,7 @@ var documentsWithoutWordRowsQuery = `
 	  from document_search d
 	 where d.search is not null and d.words_version is distinct from d.number and (d.words_version is null) = $1
 	   and d.artifact_id <> all($2::uuid[])
-	   and (select ` + versions.SearchOf("v") + ` is not null from artifact_versions v where v.artifact_id = d.artifact_id and v.number = d.number)
+	   and exists (select from artifact_versions v where v.artifact_id = d.artifact_id and v.number = d.number and ` + versions.SearchOf("v") + ` is not null)
 	 limit $3`
 
 // DocumentsWithoutWordRows reads documents whose newest version has its search words and not its rows in document_words,
