@@ -265,8 +265,8 @@ func WithLogger(logger *slog.Logger) DialOption {
 	return func(o *connectOpts) { o.logger = logger }
 }
 
-// WithStartContext bounds the first connection of Connect and ConnectOwningStream by ctx: once ctx ends,
-// the start dials no more and returns ctx's error.
+// WithStartContext bounds the start of Connect and ConnectOwningStream by ctx: once ctx ends, the start
+// dials no more and returns ctx's error, and the first read of the stream's subjects ends.
 func WithStartContext(ctx context.Context) DialOption {
 	return func(o *connectOpts) { o.startContext = ctx }
 }
@@ -838,7 +838,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		c.AddReconnectHook(c.ensureStreamOn)
 		c.startKeeper(stream, opts.keepInterval)
 	} else {
-		readable = c.readDeployedSubjects(context.Background(), nc, firstStreamSubjectsRead)
+		readable = c.readDeployedSubjects(cmp.Or(opts.startContext, context.Background()), nc, firstStreamSubjectsRead)
 	}
 	if readable {
 		go c.followDeployedSubjects(opts.streamSubjectsRefresh)

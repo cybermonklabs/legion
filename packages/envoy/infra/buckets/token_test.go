@@ -1,6 +1,7 @@
 package buckets
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -226,8 +227,11 @@ func metadataServer(t *testing.T, audience, token string) *atomic.Int64 {
 }
 
 type countingProxy struct {
-	url             string
-	dials, connects atomic.Int64
+	url                          string
+	dials, connects, endedSilent atomic.Int64
+	mu                           sync.Mutex
+	open                         []net.Conn
+	closed                       bool
 }
 
 func startCountingProxy(t *testing.T, target string) *countingProxy {
@@ -237,33 +241,56 @@ func startCountingProxy(t *testing.T, target string) *countingProxy {
 		t.Fatalf("listen for the counting proxy: %v", err)
 	}
 	p := &countingProxy{url: "nats://" + listener.Addr().String()}
-	var open sync.WaitGroup
+	var running sync.WaitGroup
 	t.Cleanup(func() {
 		_ = listener.Close()
-		open.Wait()
+		p.mu.Lock()
+		p.closed = true
+		for _, conn := range p.open {
+			_ = conn.Close()
+		}
+		p.mu.Unlock()
+		running.Wait()
 	})
 	address := strings.TrimPrefix(target, "nats://")
-	open.Go(func() {
+	running.Go(func() {
 		for {
 			client, err := listener.Accept()
 			if err != nil {
 				return
 			}
 			p.dials.Add(1)
-			open.Go(func() { p.relay(t, client, address) })
+			running.Go(func() { p.relay(t, client, address) })
 		}
 	})
 	return p
 }
 
+func (p *countingProxy) hold(conn net.Conn) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		_ = conn.Close()
+		return false
+	}
+	p.open = append(p.open, conn)
+	return true
+}
+
 func (p *countingProxy) relay(t *testing.T, client net.Conn, address string) {
 	defer client.Close()
+	if !p.hold(client) {
+		return
+	}
 	server, err := net.Dial("tcp", address)
 	if err != nil {
 		t.Errorf("the counting proxy could not reach %s: %v", address, err)
 		return
 	}
 	defer server.Close()
+	if !p.hold(server) {
+		return
+	}
 	go func() {
 		_, _ = io.Copy(client, server)
 		_ = client.Close()
@@ -271,6 +298,11 @@ func (p *countingProxy) relay(t *testing.T, client net.Conn, address string) {
 	var seen []byte
 	buf := make([]byte, 32<<10)
 	counted := false
+	defer func() {
+		if !counted {
+			p.endedSilent.Add(1)
+		}
+	}()
 	for {
 		n, err := client.Read(buf)
 		if n > 0 {
@@ -322,6 +354,86 @@ func TestAConnectErrorNamesTheHubWithoutTheURLsPathOrQuery(t *testing.T) {
 	if got.code != 1 || !strings.Contains(got.stderr, "envoy-infra buckets: connect to ws://"+host+": ") {
 		t.Fatalf("create against a port that refuses every dial = %d, want 1 and an error that names ws://%s alone\nstdout: %s\nstderr: %s", got.code, host, got.stdout, got.stderr)
 	}
+}
+
+func TestACreateAgainstAHubThatAdmitsTheLoginAndThenNeverAnswersEndsWithItsContext(t *testing.T) {
+	t.Parallel()
+	url, logins := silentHub(t)
+	file := filepath.Join(t.TempDir(), "token")
+	writeToken(t, file, "buckets-token-"+rand.Text())
+	const bound = 2 * time.Second
+	ctx, cancel := context.WithTimeout(t.Context(), bound)
+	defer cancel()
+	run, client := noProof(t)
+	ended := make(chan createResult, 1)
+	started := time.Now()
+	go func() {
+		var stdout, stderr strings.Builder
+		code := command(ctx, clock.Real(), noCredential, []string{"create", "--nats", url, "--token-file", file, "--bucket", bus.KnownSessionBucket}, &stdout, &stderr, run, client)
+		ended <- createResult{code, stdout.String(), stderr.String()}
+	}()
+	const slack = 10 * time.Second
+	got, ok := testwait.Within(ended, bound+slack)
+	if !ok {
+		t.Fatalf("create against a hub that admits the login and then never answers ran on %s past its %s context", slack, bound)
+	}
+	if n := logins.Load(); n == 0 {
+		t.Fatalf("the hub got no CONNECT, so the run ended before any login (%d after %s)\nstderr: %s", got.code, time.Since(started).Round(time.Millisecond), got.stderr)
+	}
+	if got.code != 1 || got.stdout != "" {
+		t.Fatalf("create against a hub that admits the login and then never answers = %d after %s, want 1\nstdout: %s\nstderr: %s", got.code, time.Since(started).Round(time.Millisecond), got.stdout, got.stderr)
+	}
+}
+
+func silentHub(t *testing.T) (string, *atomic.Int64) {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	var logins atomic.Int64
+	var held sync.Mutex
+	var conns []net.Conn
+	t.Cleanup(func() {
+		_ = listener.Close()
+		held.Lock()
+		defer held.Unlock()
+		for _, conn := range conns {
+			_ = conn.Close()
+		}
+	})
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			held.Lock()
+			conns = append(conns, conn)
+			held.Unlock()
+			go func() {
+				if _, err := io.WriteString(conn, `INFO {"server_id":"silent","server_name":"silent","version":"2.10.0","proto":1,"headers":true,"max_payload":1048576}`+"\r\n"); err != nil {
+					return
+				}
+				lines := bufio.NewReader(conn)
+				for {
+					line, err := lines.ReadString('\n')
+					if err != nil {
+						return
+					}
+					switch {
+					case strings.HasPrefix(line, "CONNECT "):
+						logins.Add(1)
+					case strings.HasPrefix(line, "PING"):
+						if _, err := io.WriteString(conn, "PONG\r\n"); err != nil {
+							return
+						}
+					}
+				}
+			}()
+		}
+	}()
+	return "nats://" + listener.Addr().String(), &logins
 }
 
 func heldListener(t *testing.T) string {
@@ -488,15 +600,26 @@ func TestAServiceTokenIsReadOnlyAfterTheURLIsChecked(t *testing.T) {
 	asked := metadataServer(t, audience, "google-token-"+rand.Text())
 	absent := filepath.Join(t.TempDir(), "absent")
 	for _, flags := range [][]string{{"--token-file", absent}, {"--google-audience", audience}} {
-		t.Run(flags[0], func(t *testing.T) {
-			code, stdout, stderr := runCreateWithin(t, noCredential, append([]string{"create", "--nats", "nats://127.0.0.1:not-a-port", "--bucket", bus.KnownSessionBucket}, flags...)...)
-			if code != 1 || stdout != "" || stderr != unreadableURL+"\n" {
-				t.Fatalf("create with %s and a URL that does not parse = %d, want 1 and only %q\nstdout: %s\nstderr: %s", flags[0], code, unreadableURL, stdout, stderr)
-			}
-		})
+		for _, row := range []struct {
+			name, url string
+			code      int
+			want      string
+		}{
+			{"a URL that does not parse", "nats://127.0.0.1:not-a-port", 1, unreadableURL},
+			{"a URL with no host", "nats://:4222", 2, "envoy-infra buckets: " + flags[0] + " signs in as the buckets service, and the --nats URL names no host, which the NATS client would dial on this machine: give the hub's host"},
+			{"a URL with no scheme and no host", ":4222", 2, "envoy-infra buckets: " + flags[0] + " signs in as the buckets service, and the --nats URL names no host, which the NATS client would dial on this machine: give the hub's host"},
+			{"a WebSocket URL with no host", "ws://:8080/", 2, "envoy-infra buckets: " + flags[0] + " signs in as the buckets service, and the --nats URL names no host, which the NATS client would dial on this machine: give the hub's host"},
+		} {
+			t.Run(flags[0]+" "+row.name, func(t *testing.T) {
+				code, stdout, stderr := runCreateWithin(t, noCredential, append([]string{"create", "--nats", row.url, "--bucket", bus.KnownSessionBucket}, flags...)...)
+				if code != row.code || stdout != "" || stderr != row.want+"\n" {
+					t.Fatalf("create with %s and %s = %d, want %d and only %q\nstdout: %s\nstderr: %s", flags[0], row.name, code, row.code, row.want, stdout, stderr)
+				}
+			})
+		}
 	}
 	if n := asked.Load(); n != 0 {
-		t.Fatalf("the runs with a URL that does not parse asked the metadata server %d times, want none", n)
+		t.Fatalf("the runs with a URL that does not parse or names no host asked the metadata server %d times, want none", n)
 	}
 }
 
@@ -528,11 +651,11 @@ func TestTheServiceTokenFlagsRefuseAnotherIdentity(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			code, stdout, stderr := runCreateWithin(t, row.env, append([]string{"create", "--nats", url}, row.args...)...)
+			if strings.Contains(stdout+stderr, seed) {
+				t.Fatal("the refusal echoes the environment's seed (the output is not shown)")
+			}
 			if code != 2 || stdout != "" || stderr != "envoy-infra buckets: "+row.want+"\n" {
 				t.Fatalf("create with %v = %d, want 2 and only %q\nstdout: %s\nstderr: %s", row.args, code, row.want, stdout, stderr)
-			}
-			if strings.Contains(stderr, seed) {
-				t.Fatalf("the refusal echoes the environment's seed: %s", stderr)
 			}
 		})
 	}
@@ -635,13 +758,13 @@ func TestATokenReadThatFailsSendsNoLoginToAHubThatTakesAnyPassword(t *testing.T)
 	if err := os.Remove(file); err != nil {
 		t.Fatalf("remove the token file: %v", err)
 	}
-	dials := proxy.dials.Load()
+	silent := proxy.endedSilent.Load()
 	if err := nc.Conn.ForceReconnect(); err != nil {
 		t.Fatalf("reconnect: %v", err)
 	}
-	testwait.Until(t, "two more dials of the connection with no token to read", func() (int64, bool) {
-		n := proxy.dials.Load()
-		return n, n >= dials+2
+	testwait.Until(t, "two attempts of the connection with no token to read that ended with no CONNECT", func() (int64, bool) {
+		n := proxy.endedSilent.Load()
+		return n, n >= silent+2
 	})
 	if n := proxy.connects.Load(); n != 1 {
 		t.Fatalf("after the token file was removed the connection sent %d CONNECTs in all, want only the first: a failed read sends no login", n)

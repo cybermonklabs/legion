@@ -278,14 +278,37 @@ func TestReaderEnvRefusesAURLItCannotJoin(t *testing.T) {
 		} {
 			t.Run(name+" "+row.name, func(t *testing.T) {
 				_, err := env(row.urls)
+				require.Error(t, err)
+				if strings.Contains(err.Error(), seed) {
+					t.Fatal("the refusal holds the URL's seed (error not shown)")
+				}
 				var refused *core.InputError
 				require.ErrorAs(t, err, &refused)
 				require.Equal(t, "natsUrls", refused.Input)
 				require.ErrorContains(t, err, row.want)
-				require.NotContains(t, err.Error(), seed)
 			})
 		}
 	}
+}
+
+func TestTheTokenReaderRefusesAURLWithNoHost(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, url string }{
+		{"a NATS URL", "nats://:4222"},
+		{"no scheme", ":4222"},
+		{"a TLS URL", "tls://:4222"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := eventstore.ReaderTokenEnv([]string{"nats://a:4222", row.url}, "store:9000")
+			var refused *core.InputError
+			require.ErrorAs(t, err, &refused)
+			require.Equal(t, "natsUrls", refused.Input)
+			require.ErrorContains(t, err, "natsUrls[1] names no host, which the NATS client would dial on the reader's own machine: give the hub's host")
+		})
+	}
+	_, err := eventstore.ReaderTokenEnv([]string{"nats://a:4222", "b:4222", "tls://c:4222"}, "store:9000")
+	require.NoError(t, err, "control: URLs with a host, one without a scheme")
 }
 
 func readerGrant() testnats.Grant {

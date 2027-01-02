@@ -729,6 +729,9 @@ func serviceReader(ctx context.Context, env func(string) (string, bool), flags *
 	if strings.Contains(natsURL, "@") {
 		return nil, named[0] + " signs in as the buckets service, and the --nats URL carries a user name or password, which the NATS client would present in place of the service's token (not echoed): give the URL without it"
 	}
+	if hostless(natsURL) {
+		return nil, named[0] + " signs in as the buckets service, and the --nats URL names no host, which the NATS client would dial on this machine: give the hub's host"
+	}
 	if named[0] == "--token-file" {
 		if tokenFile == "" {
 			return nil, "--token-file is set but names no file"
@@ -769,6 +772,11 @@ func (f *firstToken) Read() (string, error) {
 		return token, nil
 	}
 	return f.reader.Read()
+}
+
+func hostless(natsURL string) bool {
+	u, err := url.Parse(natsurl.Named([]string{strings.TrimSpace(natsURL)})[0])
+	return err == nil && u.Hostname() == ""
 }
 
 func endpoint(natsURL string) string {

@@ -17,6 +17,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/eventstore"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -91,8 +92,11 @@ func TestRedpandaConnectReadsBothDurablesWithTheTokenReadersConfigurationAndEnvi
 	t.Parallel()
 	binary := redpandaConnect(t)
 	token := "reader-token-" + rand.Text()
-	everything := testnats.Grant{Publish: testnats.GrantRules{Allow: []string{">"}}, Subscribe: testnats.GrantRules{Allow: []string{">"}}}
-	hub := testnats.StartGranted(t, testnats.GrantedUser{User: natscred.ClickHouseUser, Password: token, Grant: everything})
+	grant := core.ClickHousePermissions()
+	hub := testnats.StartGranted(t, testnats.GrantedUser{User: natscred.ClickHouseUser, Password: token, Grant: testnats.Grant{
+		Publish:   testnats.GrantRules{Allow: grant.Publish.Allow, Deny: grant.Publish.Deny},
+		Subscribe: testnats.GrantRules{Allow: grant.Subscribe.Allow, Deny: grant.Subscribe.Deny},
+	}})
 	admin := testnats.Connect(t, hub.AdminURL)
 	t.Cleanup(admin.Close)
 	js, err := admin.JetStream()

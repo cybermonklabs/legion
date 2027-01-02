@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -54,6 +55,40 @@ func TestAServiceLoginWhoseReadFailsSendsNoConnect(t *testing.T) {
 	require.Empty(t, jwt, "control: the check adds no JWT to the CONNECT")
 }
 
+type scriptedReader struct {
+	mu    sync.Mutex
+	reads []func() (string, error)
+}
+
+func (r *scriptedReader) Read() (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	read := r.reads[0]
+	r.reads = r.reads[1:]
+	return read()
+}
+
+func TestAFailedReadOnOneConnectionIsNotClearedByAnotherConnectionsRead(t *testing.T) {
+	t.Parallel()
+	unread := errors.New("the first connection's token cannot be read")
+	option, _ := natscred.Service(&scriptedReader{reads: []func() (string, error){
+		func() (string, error) { return "", unread },
+		func() (string, error) { return "second-connection-token", nil },
+	}})
+	first, second := nats.GetDefaultOptions(), nats.GetDefaultOptions()
+	require.NoError(t, option(&first))
+	require.NoError(t, option(&second))
+
+	_, firstPassword := first.UserInfo()
+	_, secondPassword := second.UserInfo()
+	require.Empty(t, firstPassword)
+	require.Equal(t, "second-connection-token", secondPassword)
+	_, err := first.UserJWT()
+	require.ErrorIs(t, err, unread, "the first connection would send an empty password once the second connection read its token")
+	_, err = second.UserJWT()
+	require.NoError(t, err, "control: the connection whose read succeeded goes on")
+}
+
 func TestAServiceTokenFileSwappedForANamedPipeIsRefusedWithoutAWait(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -88,4 +123,19 @@ func TestAServiceTokenFileSwappedForANamedPipeIsRefusedWithoutAWait(t *testing.T
 	token, err = natscred.ServiceFile(link, "NATS_SERVICE_TOKEN_FILE").Read()
 	require.NoError(t, err, "control: a symbolic link to a regular file, as a projected token is")
 	require.Equal(t, "linked-token", token)
+}
+
+func TestAServiceTokenFileOverSixtyFourKibibytesIsRefused(t *testing.T) {
+	t.Parallel()
+	file := filepath.Join(t.TempDir(), "token")
+	require.NoError(t, os.WriteFile(file, []byte(strings.Repeat("a", 64<<10+1)), 0o600))
+	_, err := natscred.ServiceFile(file, "NATS_SERVICE_TOKEN_FILE").Read()
+	require.Error(t, err)
+	require.True(t, strings.HasSuffix(err.Error(), "holds more than 65536 bytes, more than any platform token"), "the error does not give the bound")
+	require.NotContains(t, err.Error(), "aaaa")
+
+	require.NoError(t, os.WriteFile(file, []byte(strings.Repeat("a", 64<<10)), 0o600))
+	token, err := natscred.ServiceFile(file, "NATS_SERVICE_TOKEN_FILE").Read()
+	require.NoError(t, err, "control: a token of exactly 64 KiB")
+	require.Len(t, token, 64<<10)
 }

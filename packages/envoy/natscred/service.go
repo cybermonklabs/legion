@@ -188,18 +188,25 @@ func RoleStorage(reader TokenReader) (nats.Option, Keeper) {
 
 func serviceCredentialOf(reader TokenReader, user string) (nats.Option, Keeper) {
 	credential := &serviceCredential{user: user, reader: reader, draw: rand.Int64N}
-	return allOf(nats.UserInfoHandler(credential.userInfo), credential.refuseUnread, nats.IgnoreAuthErrorAbort()), credential
+	return allOf(credential.login, nats.IgnoreAuthErrorAbort()), credential
 }
 
-func (c *serviceCredential) refuseUnread(o *nats.Options) error {
-	o.UserJWT = c.unread
+func (c *serviceCredential) login(o *nats.Options) error {
+	var mu sync.Mutex
+	var readErr error
+	o.UserInfo = func() (string, string) {
+		password, err := c.userInfo()
+		mu.Lock()
+		defer mu.Unlock()
+		readErr = err
+		return c.user, password
+	}
+	o.UserJWT = func() (string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return "", readErr
+	}
 	return nil
-}
-
-func (c *serviceCredential) unread() (string, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return "", c.readErr
 }
 
 type serviceCredential struct {
@@ -212,24 +219,19 @@ type serviceCredential struct {
 	mu        sync.Mutex
 	presented map[string]presentation
 	last      string
-	readErr   error
 }
 
 type presentation struct {
 	first, last, expiry time.Time
 }
 
-func (c *serviceCredential) userInfo() (string, string) {
+func (c *serviceCredential) userInfo() (string, error) {
 	token, err := c.reader.Read()
 	if err != nil {
-		token = ""
+		return "", err
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.readErr = err
-	if err != nil {
-		return c.user, ""
-	}
 	now := c.clk().Now()
 	c.last = token
 	for each, held := range c.presented {
@@ -248,7 +250,7 @@ func (c *serviceCredential) userInfo() (string, string) {
 		}
 		c.presented[token] = held
 	}
-	return c.user, token
+	return token, nil
 }
 
 func (c *serviceCredential) presentedFor(since, loggedIn time.Time) string {
@@ -438,8 +440,8 @@ type serviceFile struct {
 
 func (f serviceFile) Read() (string, error) {
 	contents, err := readRegularFile(f.path)
-	if errors.Is(err, errNotRegular) {
-		return "", fmt.Errorf("natscred: the service token file %s, which %s names, %w", f.path, f.setting, errNotRegular)
+	if errors.Is(err, errNotRegular) || errors.Is(err, errTokenTooLarge) {
+		return "", fmt.Errorf("natscred: the service token file %s, which %s names, %w", f.path, f.setting, err)
 	}
 	if err != nil {
 		return "", fmt.Errorf("natscred: %s names a service token file that could not be read: %w", f.setting, redact.File(err))
@@ -452,6 +454,10 @@ func (f serviceFile) Read() (string, error) {
 }
 
 var errNotRegular = errors.New("is no regular file, and a read of anything else, such as a named pipe, can wait without end")
+
+const maxServiceTokenBytes = 64 << 10
+
+var errTokenTooLarge = fmt.Errorf("holds more than %d bytes, more than any platform token", maxServiceTokenBytes)
 
 func readRegularFile(path string) ([]byte, error) {
 	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
@@ -466,7 +472,11 @@ func readRegularFile(path string) ([]byte, error) {
 	if !info.Mode().IsRegular() {
 		return nil, errNotRegular
 	}
-	return io.ReadAll(file)
+	contents, err := io.ReadAll(io.LimitReader(file, maxServiceTokenBytes+1))
+	if err == nil && len(contents) > maxServiceTokenBytes {
+		return nil, errTokenTooLarge
+	}
+	return contents, err
 }
 
 const googleReadTimeout = 10 * time.Second

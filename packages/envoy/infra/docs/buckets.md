@@ -53,27 +53,40 @@ what the command and the restore after `check` send, and nothing more (`buckets.
 This static user lasts until the cutover to the auth service's callout, which replaces it.
 
 Under the callout, the command signs in as the buckets service and holds no seed.
-`--token-file FILE` presents the token that the file holds, as user `service`, and reads the file again at each login,
+`--token-file FILE` presents the token that the file holds, as user `service`, and reads the file again at each later login,
 so a sidecar that renames a renewed token into place, such as an AWS role token writer, keeps it signed in.
 `--google-audience AUDIENCE` presents this machine's Google identity token for that audience instead.
 The auth service decides the grant from the token's account.
-It admits the buckets service only where `BROKER_NATS_SERVICES` lists a `buckets/-/*=<account>` entry for that account,
-which needs a broker release that has the `buckets` service kind;
-an older broker refuses the token, and the command then exits 1 with the server's authorization refusal.
+It admits the buckets service only where `BROKER_NATS_SERVICES` lists a `buckets/-/*=<account>` entry for that account.
+A broker release without the `buckets` service kind refuses to start with such an entry,
+so run a broker release that has the kind, then add the entry, then give the command a token flag.
+Without the entry, the auth service refuses the login, and the command exits 1 with the server's authorization refusal.
+The two flags serve `create` and `check` alone:
+the `nats` CLI, which runs the restore after `check`, reads neither,
+so the restore needs a NATS credential of its own that the hub admits with `buckets.Grant`.
+
 Give one of the two flags, with no NATS credential variable in the environment
-(`NATS_NKEY_SEED_FILE`, `NATS_NKEY_SEED`, `NATS_SERVICE_TOKEN_FILE` or `NATS_SERVICE_GOOGLE_AUDIENCE`), no `--break-glass`
-and no user name or password in the `--nats` URL, which the NATS client would present in place of the token:
+(`NATS_NKEY_SEED_FILE`, `NATS_NKEY_SEED`, `NATS_SERVICE_TOKEN_FILE` or `NATS_SERVICE_GOOGLE_AUDIENCE`) and no `--break-glass`:
 the command refuses a second identity with exit 2 and reads no token.
-It also refuses with exit 2 a `--token-file` that names no regular file, such as a named pipe, whose read can wait without end,
-and it checks the form of the `--nats` URL before it reads a token.
-The first login presents the token that this check read.
-A later login reads the token again; where that read fails, or the file is then no regular file,
+It also refuses with exit 2, before it reads a token or dials:
+a `--nats` URL that holds `@` anywhere, since the NATS client reads what comes before an `@` as a user name and password and presents it in place of the token;
+a `--nats` URL with no host, which the NATS client would dial on this machine;
+and a `--token-file` path that is there and is no regular file, such as a named pipe, whose read can wait without end.
+A `--nats` URL of another form that `natsurl` refuses exits 1, with the same message as without a token flag.
+
+The first login presents the token that the command read for these checks.
+A later login reads the token again.
+Each read opens the file without waiting and refuses a file of more than 64 KiB;
+where the read fails, or the path is then no regular file,
 the command sends the hub no login at all, not one with an empty password, and tries again at the next reconnect.
+A read from a file system that stops answering can still wait.
+
 The token goes to the hub as the NATS password.
-Over `nats://` it crosses the network in clear text,
-so give a `tls://` URL where the hub serves TLS,
-or keep the path on a network that no one else reads, such as the pod network of one cluster or a tailnet.
-Whoever reads the token can sign in as the buckets service until the token expires.
+Over `nats://` it crosses the network in clear text:
+whoever reads that traffic can copy the token and sign in as the buckets service until the token expires.
+The clustered GCP hub and the AWS hub serve TLS only on their WebSocket port, not on port 4222,
+so on those hubs the token crosses the pod network or the VPC in clear text.
+Give a `tls://` URL where the hub serves TLS.
 
 ```sh
 envoy-infra buckets create --nats nats://<hub>:4222 --replicas 3 --token-file /run/envoy/nats-token
