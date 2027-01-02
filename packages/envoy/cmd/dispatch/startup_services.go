@@ -143,6 +143,11 @@ func (startup *startupState) configureRuntime() {
 		slog.Error("dispatch: build Rewrite and Define", "error", err)
 		startup.exitBoot()
 	}
+	askCompare, err := newAskCompare(boot.Writing.AskCompareModel, pacer)
+	if err != nil {
+		slog.Error("dispatch: build the ask comparison", "error", err)
+		startup.exitBoot()
+	}
 	gitHubCalls := startup.countGitHubCalls()
 	startup.gitHubCalls = gitHubCalls
 	gitHubCalls.SetAccumulator(githubrate.NewAccumulator(dispatchGitHubCallers...), false)
@@ -171,10 +176,12 @@ func (startup *startupState) configureRuntime() {
 		App:            appCfg,
 		GitHubRate:     gitHubCalls,
 		AgentStream:    agentStream,
+		AgentRelay:     startup.agentRelay,
 		PostsDepsInput: startup.postsDeps(),
 		Files:          fileStore,
 		Lifetime:       ctx,
 		RewriteDefine:  rewriteDefine,
+		AskCompare:     askCompare,
 		GitHubFacts:    githubfacts.Store{DB: database.Pool},
 	}
 	startup.meaningVectorResidency = searchkit.NewMeaningVectorResidency()

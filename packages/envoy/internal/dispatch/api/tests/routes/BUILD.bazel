@@ -35,6 +35,7 @@ go_test(
         "source_tree",
     ],  # keep
     deps = [
+        "//packages/envoy/acprelay",
         "//packages/envoy/cipheroauth",
         "//packages/envoy/ciphertest",
         "//packages/envoy/ciphertoken",

@@ -828,6 +828,9 @@ func (table keyedTable) inputs(t *testing.T, routes []core.ApiRouteForTest, side
 	t.Helper()
 	steps := map[string][]testserver.TourStep{}
 	for _, step := range table.steps {
+		if step.NeverKept {
+			continue
+		}
 		if step.Status >= http.StatusOK && step.Status < http.StatusMultipleChoices {
 			steps[step.Route()] = append(steps[step.Route()], step)
 		}
