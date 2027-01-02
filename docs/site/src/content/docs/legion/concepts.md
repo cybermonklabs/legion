@@ -271,6 +271,8 @@ For unmerged implementation, publish an archival tag and record the repository, 
 Keep the tag. Dispatch identifies obsolete pull requests for the architect to close.
 Cancellation and manual close create neither delivery nor a check pass. An all-cancelled plan does not run the default.
 
+The daemon sends the architect of the plan a `task-finished` notice when a task of the plan ends `done`, `cancelled` or `stopped`: the issue's own architect while it runs, else the nearest running architect above it, else the root's. The notice names the task and how it ended. Intermediate work within a task sends no `task-finished` notice.
+
 ## Admission and the `legion` label
 
 Legion works only the issues handed to it with the Dispatch label **`legion`** (in any case), so it
@@ -318,6 +320,12 @@ The first path gives no slot back while the issue waits on a person (`awaiting_p
 root whose design gate has never opened.
 Outside the task path, an issue keeps its slot through a declared wait while another of its steps has work.
 When such a declared wait ends, the issue takes a slot again with no free slot needed.
+The second path is the daemon's only where Dispatch has no v2 workflow route, where the parent's plan names no role in
+its tasks (a plan by position), or where the daemon has no task admission: there the parent's phase stops, and it waits
+with no slot and in no line until no child under it is open.
+On the v2 route, for a plan whose tasks name roles, an open child makes no wait for the whole parent.
+A parent that holds a slot keeps it and stays in its phase while its other tasks wait for its children.
+A parent that holds no slot takes none while none of its tasks is ready.
 
 Admission and task readiness read a `blocked_by` link differently: Dispatch's admission check counts a blocker as met
 once its status is `done`, however it closed.
@@ -410,7 +418,8 @@ A child issue needs its own `legion` label, as a root does: a child in `todo` wi
 not admitted, even under an admitted root, because the parent's label does not carry to it. An issue
 under a parent of another project is the top of a tree of its own, and runs in its own project.
 Taking the label off a waiting root takes it out of line; a person or the controller taking it off a
-running tree stops the tree as a move to `backlog` does.
+running tree stops the tree as a move to `backlog` does. The retro of a child that had already closed
+goes on.
 
 A root whose architect asked you a question and now waits only on your answer keeps its slot while
 it waits: once nothing else of its tree runs and the architect has taken the task it was last
@@ -834,7 +843,11 @@ The architect plans new work from the defects and requests Dispatch records.
 ## The goal
 
 A root architect's goal is to deliver the approved spec as fast as possible without compromising its goals.
-The goal opens when the root's [design gate](#the-design-gate) first opens on a person's approval of the spec, the moment its architect is told it now owns the work.
+The goal opens once the root's work has started and a person has approved a version of its spec.
+Admission starts the work when it gives the root a slot, moves it out of `todo` and starts its architect's first turn.
+A person who moves a waiting root to `in_progress` does not start its work: the status write grants no slot, so the goal stays closed until admission starts the root.
+A spec that a person approves while the root works opens the goal when the root's [design gate](#the-design-gate) first opens, the moment its architect is told that the person approved the spec.
+A root whose spec already has an approved version opens its goal when admission starts its work.
 With `gates.design: off` no person approves the spec, so the root has no goal and no goal check.
 Approving a new version changes the goal's spec; writing a draft does not close the goal.
 
@@ -844,15 +857,16 @@ The notice links to the spec, the plan Legion runs and `goal-check.md`, where th
 
 Closing the root ends the timer.
 Parking the root in triage, icebox or backlog, removing its `legion` label, or pausing the project pauses the timer and discards any waiting goal check.
-When the root is eligible again, the next check is one full interval away; a root that returns to `todo` from backlog waits until its design gate opens again.
+When the root is eligible again, the next check is one full interval away.
+A root that returns to `todo` from backlog keeps its approved spec, and its next check is one full interval after admission starts its work again.
 A next change that starts before the root closes leaves its existing check time in place.
 
 ## Checks that read a deployment
 
 A Verification check whose `subject` is `production` or `graph` observes the current deployment of its program.
 Use `dispatch results --issue <KEY>` to identify the deployment recorded in Dispatch and confirm it runs the revision required by the check.
-For verified close of a delivered task plan, the passing result must name the exact delivering merge.
-Outside the task workflow, the deployment must contain the required merge and the result names the deployment commit.
+For verified close of a delivered task plan, the check's pass must stand at the current deployment, as `dispatch results` shows it, and that deployment must be or contain the delivering merge.
+Outside the task workflow, the deployment must run a commit on the compared branch that contains any merge the check requires, and the result names the deployment commit.
 When Dispatch has no deployment for the program, the check reads `unknown` with the reason `no_deploy`, and verified close remains pending.
 A check with no `subject` uses `code` and needs a passing result at a qualifying commit under [the close rules](#the-close).
 A post-merge pass comes from continuous integration (CI), another program, or an agent who made no commit of the change.
@@ -863,7 +877,7 @@ A tester already running a Dispatch production task can finish and report that t
 Dispatch creates no new production tester task at delivery.
 
 If a `Production check of` assignment from the daemon still has an open look, report through `handoff_complete` using the exact `check_opened_at` and `look_id` from the brief.
-Use the result basis the brief names for each check and confirm that the live deployment contains the required merge before recording an observation.
+Use the result basis the brief names for each check and confirm that the live deployment runs a commit on the compared branch that contains any merge the check requires before recording an observation.
 A requirement that is still unobserved is `pending` and closes the daemon check as `not_run`.
 An observed unmet requirement is a `fail`.
 The daemon starts no production look.
@@ -910,9 +924,14 @@ A live retro that has yet to report can stay open indefinitely and keep its agen
 `dispatch steps --issue <KEY>` shows the retro as a run of the issue's retro step.
 
 The retro holds no other issue. The linger of a finished tree ends at its deadline, as it does
-with no retro: Legion hands over each child that waits and closes the rest of the tree. Only the
-retro's agent and its pod stay. When the last retro of a tree past its linger ends, the tree
-closes one hour later, so that a finding the retro sent at its end still wakes the root architect.
+with no retro: Legion hands over each child that waits and closes the rest of the tree.
+A retro that Legion opened itself after the close outlasts that: its agent and its pod stay. When the
+last such retro of a tree past its linger ends, the tree closes one hour later, so that a finding the
+retro sent at its end still wakes the root architect.
+A retro that is a task of the issue's workflow in Dispatch goes on after the close of its issue, and a
+child's also after its root closed, moved to `backlog` or lost its label. It does not outlast the
+linger: one that has yet to report when Legion cleans up the tree is lost. The daemon's log names the
+issue of one that was still queued.
 
 ## Supervision
 

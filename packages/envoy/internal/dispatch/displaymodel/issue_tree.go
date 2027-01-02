@@ -313,7 +313,7 @@ type IssueTreeTuple struct {
 }
 
 // IssueTreeDocument is where a node of a document stands: the document's artifact id and slug,
-// and the node's position in the list GET /api/v1/artifacts/{id}/blocks answers for it.
+// and a position that rises from each block of the document to the next. It has gaps and is no index.
 type IssueTreeDocument struct {
 	ArtifactID string `json:"artifact_id"`
 	Slug       string `json:"slug"`

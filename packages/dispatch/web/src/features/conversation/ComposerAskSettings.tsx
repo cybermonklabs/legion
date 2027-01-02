@@ -1,12 +1,19 @@
-import { Button } from "@legion/design/ui";
+import type { AskUrgency } from "@legion/contracts";
+import { Button, ChoiceChips } from "@legion/design/ui";
 import type { ReactNode } from "react";
-
-import type { AskUrgency } from "../../api/types";
-import { Chip } from "../../components/Chip";
+import { CONTROL } from "../../components/control-names";
 import { refusedFor } from "../../components/held-press";
 import { ASK_URGENCIES_ASCENDING, URGENCY_LABELS } from "../../components/list/urgency-words";
+import { PagePalette } from "../../components/tooltips";
 import { textSecondaryOnSurface } from "../../theme/shell-classes";
 import { ComposerAllowMultiple } from "./ComposerAllowMultiple";
+
+const URGENCIES = ASK_URGENCIES_ASCENDING.map((value) => ({
+  label: URGENCY_LABELS[value],
+  marks: { "data-control": CONTROL.chip },
+  tone: value === "blocking" ? ("danger" as const) : undefined,
+  value,
+}));
 
 export function ComposerAskSettings({
   children,
@@ -31,17 +38,15 @@ export function ComposerAskSettings({
     <div className="min-w-0 space-y-3">
       <fieldset disabled={refusal !== undefined}>
         <legend className={`text-sm font-medium ${textSecondaryOnSurface}`}>Urgency</legend>
-        <div className="mt-1 flex flex-wrap gap-1">
-          {ASK_URGENCIES_ASCENDING.map((value) => (
-            <Chip
-              key={value}
-              onClick={() => onUrgencyChange(value)}
-              selected={urgency === value}
-              tone={value}
-            >
-              {URGENCY_LABELS[value]}
-            </Chip>
-          ))}
+        <div className="mt-1">
+          <PagePalette>
+            <ChoiceChips
+              choices={URGENCIES}
+              onChange={onUrgencyChange}
+              smallOnPhone
+              value={urgency}
+            />
+          </PagePalette>
         </div>
       </fieldset>
       <ComposerAllowMultiple

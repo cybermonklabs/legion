@@ -5,6 +5,7 @@ import { NO_ROUTE_ROLLING_RELEASE_MESSAGE, type StatusChangeEntry } from "@legio
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { onlyAsked } from "../../test/issue-answers";
 import { keyedLayer } from "../../test/keyed-layer";
 import { problemAnswer } from "../../test/route-answers";
 import { bearerCredential } from "../bearer";
@@ -57,8 +58,8 @@ function errorOf(answer: Answer): string {
 }
 
 function movedTo(answer: Answer, status: string): Answer {
-  const issue = answer.body.issue as Record<string, unknown>;
-  const entries = answer.body.changed as StatusChangeEntry[];
+  const issue = answer.body["issue"] as Record<string, unknown>;
+  const entries = answer.body["changed"] as StatusChangeEntry[];
   return {
     status: answer.status,
     body: {
@@ -123,7 +124,7 @@ function summary(row: Row) {
 }
 
 function details(row: Row) {
-  const template = changed.body.issue as Record<string, unknown>;
+  const template = changed.body["issue"] as Record<string, unknown>;
   return {
     ...template,
     key: row.key,
@@ -203,11 +204,11 @@ const server = Bun.serve({
       ) {
         return answer(createAnswer);
       }
-      const written = ACME.find((row) => pathname === `/api/v2/issues/${row.key}`);
-      if (written !== undefined && request.method === "PATCH") {
+      const issue = ACME.find((row) => pathname === `/api/v2/issues/${row.key}`);
+      if (issue !== undefined && request.method === "PATCH") {
         const { include_children, unlink_children, dry_run } = body;
         if (![include_children, unlink_children, dry_run].includes(true)) {
-          return patchAnswer === undefined ? Response.json(details(written)) : answer(patchAnswer);
+          return patchAnswer === undefined ? Response.json(details(issue)) : answer(patchAnswer);
         }
         if (statusChange === "no route") {
           return problemAnswer(404, { code: "NO_ROUTE", error: `no route for PATCH ${pathname}` });
@@ -230,13 +231,16 @@ const server = Bun.serve({
           { status: 201 }
         );
       }
-      const issue = ACME.find((row) => pathname === `/api/v1/issues/${row.key}`);
-      if (issue !== undefined && request.method === "GET") return Response.json(details(issue));
+      if (issue !== undefined && request.method === "GET") {
+        return Response.json(
+          onlyAsked(details(issue), ["artifacts", "children", "open_asks"], searchParams)
+        );
+      }
       if (pathname === `/api/v1/comments/${COMMENT_ID}`) {
         return Response.json({ comment: systemComment, replies: [] });
       }
-      if (pathname === "/api/v1/references") {
-        return Response.json({ node: { kind: "comment", id: COMMENT_ID }, edges: [] });
+      if (pathname === "/api/v2/references") {
+        return Response.json({ node: { kind: "comment", id: COMMENT_ID }, items: [], total: 0 });
       }
       return Response.json({ error: `unexpected ${request.method} ${pathname}` }, { status: 500 });
     },
@@ -318,23 +322,19 @@ function sent(method: string, path: string): Recorded {
   return matching[0] as Recorded;
 }
 
-function made(): string[] {
-  return requests.map((request) => `${request.method} ${request.path}`);
+function requestOrder(): string[] {
+  return requests.map(({ method, path, body }) => {
+    const dryRun = (body as { readonly dry_run?: unknown } | undefined)?.dry_run === true;
+    return `${method} ${path}${dryRun ? " as a dry run" : ""}`;
+  });
 }
 
 describe("dispatch issue-update closes with a reason", () => {
-  const issuePath = "/api/v1/issues/ACME-4";
-  const writePath = "/api/v2/issues/ACME-4";
-  const closePatch = `PATCH ${writePath}`;
+  const issuePath = "/api/v2/issues/ACME-4";
+  const notePost = "POST /api/v2/issues/ACME-4/messages";
+  const closePatch = `PATCH ${issuePath}`;
   const closePreview = `${closePatch} as a dry run`;
   const close = ["issue-update", "--issue", "ACME-4", "--status", "done", "--reason", "Shipped."];
-
-  function requestOrder(): string[] {
-    return requests.map(({ method, path, body }) => {
-      const dryRun = (body as { readonly dry_run?: unknown } | undefined)?.dry_run === true;
-      return `${method} ${path}${dryRun ? " as a dry run" : ""}`;
-    });
-  }
 
   test.each([
     [409, "ISSUE_CHECKS_NOT_PASSING"],
@@ -353,7 +353,7 @@ describe("dispatch issue-update closes with a reason", () => {
       for (const request of preflights) {
         expect(request).toMatchObject({
           method: "PATCH",
-          path: writePath,
+          path: issuePath,
           body: { dry_run: true, status: "done" },
         });
       }
@@ -399,12 +399,7 @@ describe("dispatch issue-update closes with a reason", () => {
 
       const { code, stdout } = await run(close);
 
-      expect(requestOrder()).toEqual([
-        `GET ${issuePath}`,
-        closePreview,
-        "POST /api/v2/issues/ACME-4/messages",
-        closePatch,
-      ]);
+      expect(requestOrder()).toEqual([`GET ${issuePath}`, closePreview, notePost, closePatch]);
       expect(requests[1]?.body).toEqual({
         dry_run: true,
         status: "done",
@@ -417,15 +412,11 @@ describe("dispatch issue-update closes with a reason", () => {
   test("a close whose final PATCH Dispatch keeps answering 503 ISSUE_CHECKS_CHANGED says the reason was posted", async () => {
     const message = "The inputs to the release check keep changing. Try the close again.";
     patchAnswer = { status: 503, body: { code: "ISSUE_CHECKS_CHANGED", error: message } };
-    noteRecipients = dryRun.body.write_recipients;
+    noteRecipients = dryRun.body["write_recipients"];
 
     const { code, stdout } = await runOnRetryClock(close);
 
-    expect(requestOrder().slice(0, 3)).toEqual([
-      `GET ${issuePath}`,
-      closePreview,
-      "POST /api/v2/issues/ACME-4/messages",
-    ]);
+    expect(requestOrder().slice(0, 3)).toEqual([`GET ${issuePath}`, closePreview, notePost]);
     const patches = requests.slice(3);
     expect(patches.length).toBeGreaterThan(1);
     const key = patches[0]?.key;
@@ -433,7 +424,7 @@ describe("dispatch issue-update closes with a reason", () => {
     expect(patches).toEqual(
       patches.map(() => ({
         method: "PATCH",
-        path: writePath,
+        path: issuePath,
         search: "",
         body: expect.not.objectContaining({ dry_run: true }),
         key,
@@ -462,11 +453,7 @@ describe("dispatch issue-update closes with a reason", () => {
 
       const { code, stdout } = await (status === 503 ? runOnRetryClock(close) : run(close));
 
-      expect(requestOrder().slice(0, 3)).toEqual([
-        `GET ${issuePath}`,
-        closePreview,
-        "POST /api/v2/issues/ACME-4/messages",
-      ]);
+      expect(requestOrder().slice(0, 3)).toEqual([`GET ${issuePath}`, closePreview, notePost]);
       const patches = requestOrder().slice(3);
       if (status === 409) expect(patches).toHaveLength(1);
       else expect(patches.length).toBeGreaterThan(1);
@@ -489,7 +476,7 @@ describe("dispatch issue-update closes with a reason", () => {
       status: 409,
       body: { code: "ISSUE_CHECKS_NOT_PASSING", error: message, changed: [] },
     };
-    noteRecipients = dryRun.body.write_recipients;
+    noteRecipients = dryRun.body["write_recipients"];
 
     const { code, stdout } = await run([...close, "--include-children"]);
 
@@ -497,7 +484,7 @@ describe("dispatch issue-update closes with a reason", () => {
       `GET ${issuePath}`,
       "GET /api/v1/issues",
       closePreview,
-      "POST /api/v2/issues/ACME-4/messages",
+      notePost,
       closePatch,
     ]);
     expect(requests[2]?.body).toMatchObject({
@@ -535,7 +522,7 @@ describe("dispatch issue-update closes with a reason", () => {
       `GET ${issuePath}`,
       "GET /api/v1/issues",
       closePreview,
-      "POST /api/v2/issues/ACME-4/messages",
+      notePost,
     ]);
     const closes = requests.slice(4);
     expect(closes.length).toBeGreaterThan(1);
@@ -544,7 +531,7 @@ describe("dispatch issue-update closes with a reason", () => {
     expect(closes).toEqual(
       closes.map(() => ({
         method: "PATCH",
-        path: writePath,
+        path: issuePath,
         search: "",
         body: expect.objectContaining({ status: "done", include_children: true }),
         key,
@@ -572,8 +559,8 @@ describe("dispatch issue-update with an option of the status change", () => {
     ]);
 
     expect(code).toBe(0);
-    expect(made()).toEqual([
-      "GET /api/v1/issues/ACME-4",
+    expect(requestOrder()).toEqual([
+      "GET /api/v2/issues/ACME-4",
       "GET /api/v1/issues",
       "PATCH /api/v2/issues/ACME-4",
     ]);
@@ -612,10 +599,10 @@ describe("dispatch issue-update with an option of the status change", () => {
     ]);
 
     expect(code).toBe(0);
-    expect(made()).toEqual([
-      "GET /api/v1/issues/ACME-4",
+    expect(requestOrder()).toEqual([
+      "GET /api/v2/issues/ACME-4",
       "GET /api/v1/issues",
-      "PATCH /api/v2/issues/ACME-4",
+      "PATCH /api/v2/issues/ACME-4 as a dry run",
       "POST /api/v2/issues/ACME-4/messages",
       "PATCH /api/v2/issues/ACME-4",
     ]);
@@ -654,10 +641,10 @@ describe("dispatch issue-update with an option of the status change", () => {
     ]);
 
     expect(code).toBe(1);
-    expect(made()).toEqual([
-      "GET /api/v1/issues/ACME-4",
+    expect(requestOrder()).toEqual([
+      "GET /api/v2/issues/ACME-4",
       "GET /api/v1/issues",
-      "PATCH /api/v2/issues/ACME-4",
+      "PATCH /api/v2/issues/ACME-4 as a dry run",
     ]);
     expect(statusChanges("ACME-4")).toEqual([
       { status: "done", include_children: true, dry_run: true, actor: expect.anything() },
@@ -682,10 +669,10 @@ describe("dispatch issue-update with an option of the status change", () => {
     ]);
 
     expect(code, stdout).toBe(0);
-    expect(made()).toEqual([
-      "GET /api/v1/issues/ACME-4",
+    expect(requestOrder()).toEqual([
+      "GET /api/v2/issues/ACME-4",
       "GET /api/v1/issues",
-      "PATCH /api/v2/issues/ACME-4",
+      "PATCH /api/v2/issues/ACME-4 as a dry run",
       "POST /api/v2/issues/ACME-4/messages",
       "PATCH /api/v2/issues/ACME-4",
     ]);
@@ -764,7 +751,7 @@ describe("dispatch issue-update with an option of the status change", () => {
     ]);
 
     expect(code).toBe(0);
-    expect(made()).toEqual(["GET /api/v1/issues/ACME-2", "PATCH /api/v2/issues/ACME-2"]);
+    expect(requestOrder()).toEqual(["GET /api/v2/issues/ACME-2", "PATCH /api/v2/issues/ACME-2"]);
     const body = sent("PATCH", "/api/v2/issues/ACME-2").body as Record<string, unknown>;
     expect(Object.keys(body).sort()).toEqual(["actor", "status", "unlink_children"]);
     expect(body).toMatchObject({ status: "in_progress", unlink_children: true });
@@ -894,8 +881,8 @@ describe("dispatch issue-update with an option of the status change", () => {
     expect(error).not.toBeInstanceOf(ToolInputError);
     expect(messageFor(error)).toBe(`NOT_FOUND: ${NO_ROUTE_ROLLING_RELEASE_MESSAGE}`);
     expect(waits).toHaveLength(3);
-    expect(made()).toEqual([
-      "GET /api/v1/issues/ACME-4",
+    expect(requestOrder()).toEqual([
+      "GET /api/v2/issues/ACME-4",
       "GET /api/v1/issues",
       ...Array(4).fill("PATCH /api/v2/issues/ACME-4"),
     ]);
@@ -920,10 +907,10 @@ describe("dispatch issue-update with an option of the status change", () => {
     expect(messageFor(error)).toBe(
       `NOT_FOUND: ${NO_ROUTE_ROLLING_RELEASE_MESSAGE} The status change's dry run did not pass, so the reason was not posted and the close was not sent`
     );
-    expect(made()).toEqual([
-      "GET /api/v1/issues/ACME-4",
+    expect(requestOrder()).toEqual([
+      "GET /api/v2/issues/ACME-4",
       "GET /api/v1/issues",
-      ...Array(4).fill("PATCH /api/v2/issues/ACME-4"),
+      ...Array(4).fill("PATCH /api/v2/issues/ACME-4 as a dry run"),
     ]);
   });
 });

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -134,6 +135,9 @@ func TestARecordThatCannotBeReadIsNotAbsent(t *testing.T) {
 	if record, err := stores.Leases.Read(testwait.Context(t), "nobody"); err != nil || record.Found {
 		t.Errorf("a key that nobody wrote is read as %+v (%v), want none", record, err)
 	}
+	if record, err := stores.Leases.Read(testwait.Context(t), "ACME.reviewer"); !errors.Is(err, rolelease.ErrUnreadable) {
+		t.Errorf("a record in a block that does not open is read as %+v (%v), want %v", record, err, rolelease.ErrUnreadable)
+	}
 	world := storetest.NewWorldOn(time.Now)
 	mine := world.Stores()
 	mine.Leases = stores.Leases
@@ -218,17 +222,22 @@ func TestTheStoresWorkBesideAMemberThatKnowsNoLeader(t *testing.T) {
 	}
 }
 
-// A member that has no Raft node yet names itself as the leader and holds nothing.
-func TestTheStoresDoNotOpenOnAMemberThatIsStillStarting(t *testing.T) {
+// A member that has no Raft node yet names itself as the leader and holds nothing. A server can also give
+// one question the answer to another.
+func TestTheStoresDoNotOpenOnAnAnswerThatIsNotTheStreamsOwn(t *testing.T) {
 	r := start(t)
 	member := testnats.StartStartingMember(t, r.cluster.Servers[0].URL(), bus.Stream)
 	member.Answers(func(bool) bool { return true })
-	stores, end, err := rolestore.Open(testwait.Context(t), askedByAnybody(t, member.URL()), &rolestore.Seen{}, nil, slog.New(slog.DiscardHandler))
-	if err == nil {
-		end()
-	}
-	if !errors.Is(err, bus.ErrNotFromLeader) {
-		t.Errorf("the stores open as %+v (%v), want an error that says that the leader did not answer", stores, err)
+	relay := testnats.StartUnansweredRelayOn(t, r.cluster.Servers[0].URL(), "$JS.API.STREAM.INFO."+bus.Stream)
+	relay.Misdirect(0, math.MaxInt, "$JS.API.STREAM.INFO."+native.RoleMailboxStream)
+	for url, want := range map[string]error{member.URL(): bus.ErrNotFromLeader, relay.URL(): bus.ErrOtherAnswer} {
+		stores, end, err := rolestore.Open(testwait.Context(t), askedByAnybody(t, url), &rolestore.Seen{}, nil, slog.New(slog.DiscardHandler))
+		if err == nil {
+			end()
+		}
+		if !errors.Is(err, want) {
+			t.Errorf("the stores open as %+v (%v), want %v", stores, err, want)
+		}
 	}
 }
 
@@ -295,7 +304,6 @@ func TestAStreamWithoutALeader(t *testing.T) {
 		if _, fails := calls[got.what]; fails && got.err == nil {
 			t.Errorf("%s: it worked without a leader", got.what)
 		}
-		// A call without an answer returns just after its five seconds, and one more try would end just after six.
 		if got.took > 6*time.Second {
 			t.Errorf("%s: without a leader it took %s", got.what, got.took)
 		}

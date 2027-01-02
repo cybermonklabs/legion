@@ -31,9 +31,9 @@ go_library(
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/commitid",
+        "//packages/envoy/eventstoreaccess",
         "//packages/envoy/internal/codesurvival",
-        "//packages/envoy/internal/dispatch/joblogrefusals",
-        "//packages/envoy/internal/dispatch/telemetry",
+        "//packages/envoy/internal/joblogrefusals",
         "//packages/envoy/internal/procgroup",
         "@com_github_google_go_containerregistry//pkg/name",
         "@com_github_google_go_containerregistry//pkg/v1:pkg",
@@ -161,6 +161,7 @@ go_test(
         "codesurvival_stream_test.go",
         "codesurvival_test.go",
         "codesurvival_token_test.go",
+        "eventstore_live_test.go",
         "gitfacts_fixture_test.go",
         "gitfacts_live_test.go",
         "gitfacts_proofs_test.go",
@@ -188,9 +189,8 @@ go_test(
     shards = 3,
     deps = [
         "//packages/envoy/commitid",
+        "//packages/envoy/eventstoreaccess",
         "//packages/envoy/internal/codesurvival",
-        "//packages/envoy/internal/dispatch/telemetry",
-        "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
         "//packages/envoy/internal/procgroup",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testexec",
@@ -240,6 +240,7 @@ LEAN_PART_TOOLCHAIN = {
             anchored(cases),
         ] + (["-test.parallel=2"] if is_reader else []),
         data = (["leanreader/Reader.lean"] if is_reader else []) +
+               ([":leanreader_native"] if name.startswith("leanreader_fixtures_") else []) +
                ([":leanreader_r26_helpers_olean"] if name.startswith("leanreader_toolchain_import") else []),
         shared = True,
         tools = [LEAN_PART_TOOLCHAIN.get(name, "lean_machcsl_r24")] +
@@ -281,6 +282,46 @@ genrule(
 )
 
 # keep
+genrule(
+    name = "leanreader_native",
+    testonly = True,
+    srcs = ["leanreader/Reader.lean"],
+    outs = ["leanreader/reader"],
+    cmd = """
+        set -euo pipefail
+        out="$$PWD/$@"
+        lean="$$PWD/$(execpath //bazel/tools:lean_machcsl_r24)"
+        cc="$$PWD/$(execpath //bazel/tools:zig-cc.sh)"
+        zig="$$PWD/$(execpath //bazel/tools:zig)"
+        sysroot="$${lean%/bin/lean}"
+        work=$$(mktemp -d)
+        trap 'rm -rf "$$work"' EXIT
+        mkdir "$$work/zig"
+        cp -L "$$zig" "$$work/zig/zig"
+        cp -RL "$${zig%/*}/lib" "$$work/zig/"
+        cp "$<" "$$work/Reader.lean"
+        (cd "$$work" && "$$lean" -c Reader.c Reader.lean)
+        LEGION_ZIG="$$work/zig/zig" TEST_TMPDIR="$$work" "$$cc" -O2 -g0 -I "$$sysroot/include" \\
+            -o "$$out" "$$work/Reader.c" -L "$$sysroot/lib/lean" -lLake_shared -lleanshared
+    """,
+    exec_compatible_with = [
+        "@platforms//cpu:x86_64",
+        "@platforms//os:linux",
+    ],
+    target_compatible_with = [
+        "@platforms//cpu:x86_64",
+        "@platforms//os:linux",
+    ],
+    tools = [
+        "//bazel/tools:lean_machcsl_r24",
+        "//bazel/tools:lean_machcsl_r24_toolchain",
+        "//bazel/tools:zig",
+        "//bazel/tools:zig-cc.sh",
+        "//bazel/tools:zig_lib",
+    ],
+)
+
+# keep
 [
     go_test_part(
         name = name,
@@ -296,10 +337,7 @@ genrule(
             "event_jobs_git_facts_containers_test",
         ] else None,
         deadline = 120,
-        services = [
-            "clickhouse_migrated",
-            "nats_event_store",
-        ],
+        services = ["clickhouse_migrated"],
         tags = [
             "resources:memory:1500",
         ],

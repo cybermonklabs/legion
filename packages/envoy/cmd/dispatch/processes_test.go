@@ -232,7 +232,7 @@ func waitForEveryEventPublished(t *testing.T, database *store.Store) {
 	testwait.Until(t, "every event the outbox publishes to carry published_at (the unpublished events last counted)", func() (string, bool) {
 		var unpublished int
 		if err := database.Pool.QueryRow(reading, `
-			select count(*) from events
+			select count(*) from event_delivery
 			where `+unpublishedEventPredicate+`
 		`).Scan(&unpublished); err != nil {
 			return fmt.Sprintf("count unpublished events: %v", err), false

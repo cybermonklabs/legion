@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/catchup/chains"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -220,7 +221,7 @@ func TestAReceiptNamesEveryMailboxThatIsRead(t *testing.T) {
 	receipt := native.SessionReceiptRequest{Places: beside(beside(only(session, own), read, inherited), woken, asleep), Handled: handledAt(own)}
 	want := beside(only(session, own), waits, noPlace)
 	s.confirms(session, receipt, want)
-	s.namesStand(session, []int{1, 2}, waits, read, woken)
+	s.namesStand(session, []int{1}, waits, read, woken)
 	require.Empty(t, s.record(woken).OthersPlace)
 	require.Equal(t, 3, s.fate(Confirmed), "two own copies and the one that was inherited")
 
@@ -231,7 +232,7 @@ func TestAReceiptNamesEveryMailboxThatIsRead(t *testing.T) {
 	require.Equal(t, 3, s.fate(Confirmed))
 	s.advance(time.Minute)
 	s.confirms(session, receipt, want)
-	s.namesStand(session, nil, waits)
+	s.namesStand(session, nil, waits, woken)
 	require.Equal(t, written+1, s.last(recordsStream))
 
 	_, err := s.receiptOf(s.replica, session, fullScope, native.SessionReceiptRequest{MailboxID: "mail-x." + lossValue, Places: only(session, own)})
@@ -313,6 +314,7 @@ func TestARecordWhosePlaceLiesAboveEachCopyIsCounted(t *testing.T) {
 	require.Zero(t, wrong(), "the copy stands, so the row has lost its number")
 
 	s.changeRecord(session, func(record *stores.Session) { record.Place = stores.CopyPosition{Seq: 900, LogSeq: 1} })
+	s.serversSay(900, chains.Single{Found: chains.Nowhere})
 	stands := beside(only(session, native.SessionPlace{Seq: 900, LogID: logIdentity, LogSeq: 1}), replaced, noPlace)
 	s.confirms(session, native.SessionReceiptRequest{Places: only(session, older)}, stands)
 	require.Equal(t, 1, wrong())

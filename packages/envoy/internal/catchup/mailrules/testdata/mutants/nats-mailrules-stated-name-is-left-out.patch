@@ -3,11 +3,11 @@
 # must fail: TestARepeatedRequestCountsNobodyTwice
 --- a/packages/envoy/internal/catchup/mailrules/names.go
 +++ b/packages/envoy/internal/catchup/mailrules/names.go
-@@ -62,7 +62,6 @@
- 		newest = min(newest, name.Since)
- 		name.Since, name.Led = newest, false
- 		add(name)
--		stated[name.Session] = true
- 	}
- 	delete(stated, own)
- 	if len(n.Sessions) < NamesMax {
+@@ -127,7 +127,6 @@
+ 	stated, countedBefore, newest := make(map[string]bool, len(taken)), make(map[string]bool), int64(1<<63-1)
+ 	for _, each := range taken {
+ 		newest = min(newest, each.Since)
+-		stated[each.Session] = true
+ 		counted := each.Stands || len(each.Behind.Sessions) != 0 && slices.ContainsFunc(n.Sessions, func(name Name) bool {
+ 			return name.Session == each.Behind.Sessions[0].Session && name.Since == each.Behind.Sessions[0].Since
+ 		})

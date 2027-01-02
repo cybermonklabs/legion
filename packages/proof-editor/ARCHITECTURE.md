@@ -92,6 +92,7 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
   Every workspace declares those packages with `catalog:`.
 
 - The host can request a reconnect when a document's window gains focus, so a waiting retry or a socket that stopped answering cannot leave a rebuilt document stale.
+  The transport requests the same itself as its page becomes visible, since a tab can come to the front without a window focus.
   The transport keeps ownership of the socket and pending edits: with no socket open or handshaking it dials at once while retries are wanted.
   A focus replaces a socket at once where the time for its handshake or its first message is up, and otherwise when that time ends; a later focus does not put that off, and with no focus this timing replaces nothing.
   The server loads the document before it accepts the socket, and a healthy load can take a minute, so each handshake a focus replaces gives the next one twice its time, up to a bound, until an admission puts the first time back.
@@ -121,6 +122,12 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
   The first wait stays short, because a connection that died without a close looks the same as a slow one.
   A connection that a focus replaced lengthens no later wait.
 
+- A page that has its document also gives up a connection after 30 silent seconds, since even a quiet one hears the echo of its own presence, which it renews every 15 seconds.
+  A browser runs the timers of a hidden page about once a minute, the renewal and the check for silence together, so a hidden page waits three minutes (`HIDDEN_SILENCE_TIMEOUT_MS` in `src/transport.ts`).
+  A hidden page that has sent an edit and has no answer to it keeps the 30 seconds, so the edit goes out again on the next connection.
+  A read-only connection answers no edit, so it has the three minutes, or a kept edit would end each connection there.
+  A page that becomes visible asks its connection one question, and the silence from before does not count.
+
 - The editing session owns a document's typed input, above the editor view (`src/editing-session.ts`):
   a host opens each connection and mounts each view through it, and a view goes only through it, so a teardown cannot drop input the editor has not read.
   Before a view goes, the session has it take that input, an open composition, a DOM change ProseMirror's observer has not read, a paste the editor put off past a composition and a paste whose event carried no clipboard data, caught and not yet read (`src/composition-paste.ts`), among it, through the construction's `saveInputBeforeTeardown` (`src/flush-input.ts`), which reads `EditorView`'s undeclared DOM observer, whose members `tests/flush-input.test.ts` holds.
@@ -142,6 +149,10 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
   A browser with no IndexedDB holds each such edit in the page's memory instead, as a row of its document beside the rows the page types (`keepUnloadRowInMemory`):
   the document's admission sends it as it sends those, a row it cannot apply parks and is listed with the kept rows, and its key goes only as the row does, at the server's answer 1 to a frame that carried it or at the person's Discard.
   An edit the store will not take at that load keeps its key for a later load and shows as not saved on its document's page, with its text to copy, to the login that typed it alone (`showKeptInputNotSaved`), as a store's rows show.
+
+- A host that leaves while an upload of its text is out holds the session (`hold` in `src/editing-session.ts`).
+  The view and the connection then stay open, out of the page, until the last hold is let go, so the answer still reaches the text.
+  What the view draws at the end of the page's body does not leave with the host, so a close that waits shuts the Link box at once (`closeLinkBox`).
 
 - A caret stays behind what stands before it when somebody else writes there, and so does the later end of a selection (`placeOfAnEnd`, `src/caret-through-their-changes.ts`).
   Yjs keeps a place by what stands behind it.

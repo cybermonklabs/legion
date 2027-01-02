@@ -346,7 +346,7 @@ func TestInconclusiveDeliveryKeepsTheExactRecordedMerge(t *testing.T) {
 				apitest.RequireTaken(t, "close after the verified main pass", response, http.StatusOK)
 				apitest.CloseCheckStatus(t, database, issue, "done", true)
 			} else {
-				apitest.CloseCheckRefusal(t, response, http.StatusServiceUnavailable, apitest.CloseCheckUnreadable, "k5 (unknown, read_failed)")
+				apitest.RequireRefused(t, response, http.StatusServiceUnavailable, apitest.CloseCheckUnreadable, "k5 (unknown, read_failed)")
 				apitest.CloseCheckStatus(t, database, issue, "triage", false)
 			}
 		})
@@ -391,7 +391,7 @@ func TestAnUnreadLastSquashKeepsTheRecordedMergeThroughAnIntermediate(t *testing
 			}
 			source := testserver.RecordAfterMerge(t, handler, issue, "k5", "tester", "pass", apitest.BaseMergeCommit)
 			descendant := testserver.RecordAfterMerge(t, handler, issue, "k5", "tester", "pass", apitest.AfterMergeC1)
-			apitest.CloseCheckRefusal(t, requestDeliveryClose(t, handler, issue), http.StatusConflict, apitest.CloseCheckNotPassing, "k5")
+			apitest.RequireRefused(t, requestDeliveryClose(t, handler, issue), http.StatusConflict, apitest.CloseCheckNotPassing, "k5")
 			landed := testserver.RecordAfterMerge(t, handler, issue, "k5", "tester", "pass", apitest.AfterMergeM)
 
 			before := refusals.Load()
@@ -495,7 +495,7 @@ func checkSquashClose(t *testing.T, attributed bool) {
 	apitest.CloseCheckDocument(t, handler, issue, apitest.CiCheckBlock("k5", `when="after_merge"`))
 	apitest.RecordMerge(t, database, repo, 70, issue, branch)
 	early := testserver.RecordAfterMerge(t, handler, issue, "k5", "tester", "pass", apitest.BaseMergeCommit)
-	apitest.CloseCheckRefusal(t, requestDeliveryClose(t, handler, issue), http.StatusConflict, apitest.CloseCheckNotPassing, "k5")
+	apitest.RequireRefused(t, requestDeliveryClose(t, handler, issue), http.StatusConflict, apitest.CloseCheckNotPassing, "k5")
 	apitest.CloseCheckStatus(t, database, issue, "triage", false)
 
 	landed := time.Date(2026, time.November, 20, 13, 0, 0, 0, time.UTC)
@@ -510,7 +510,7 @@ func checkSquashClose(t *testing.T, attributed bool) {
 		t.Fatal(err)
 	}
 	refStatus.Store(http.StatusNotFound)
-	apitest.CloseCheckRefusal(t, requestDeliveryClose(t, handler, issue), http.StatusConflict, apitest.CloseCheckNotPassing, "k5")
+	apitest.RequireRefused(t, requestDeliveryClose(t, handler, issue), http.StatusConflict, apitest.CloseCheckNotPassing, "k5")
 	pass := testserver.RecordAfterMerge(t, handler, issue, "k5", "tester", "pass", apitest.AfterMergeC1)
 	later := landed.Add(time.Hour)
 	if err := delivery.UpsertPullRequestHead(t.Context(), database.Pool, nil, apitest.WithTestPullIDs(delivery.PullRequestHead{
@@ -848,10 +848,10 @@ func TestFailedHeadDiscoveryKeepsTheExactRecordedDeliveryMerge(t *testing.T) {
 					if pass := apitest.CheckOf(t, read, "k5").PassStands; pass.Answer != "unknown" || pass.Reason != "read_failed" {
 						t.Fatalf("after-merge delivery answers %+v, want unknown/read_failed", pass)
 					}
-					apitest.CloseCheckRefusal(t, requestDeliveryClose(t, handler, issue), http.StatusServiceUnavailable, apitest.CloseCheckUnreadable, "k5 (unknown, read_failed)")
+					apitest.RequireRefused(t, requestDeliveryClose(t, handler, issue), http.StatusServiceUnavailable, apitest.CloseCheckUnreadable, "k5 (unknown, read_failed)")
 				} else {
 					apitest.StandsAt(t, read, "k5", unplaced, "the descendant on the only recorded branch", "other_commit", false)
-					apitest.CloseCheckRefusal(t, requestDeliveryClose(t, handler, issue), http.StatusConflict, apitest.CloseCheckNotPassing, "k5")
+					apitest.RequireRefused(t, requestDeliveryClose(t, handler, issue), http.StatusConflict, apitest.CloseCheckNotPassing, "k5")
 				}
 				apitest.CloseCheckStatus(t, database, issue, "triage", false)
 				got := apitest.StandsAt(t, read, "k5", exact, "the exact recorded delivery merge", "at_basis", false)
@@ -905,7 +905,7 @@ func TestAfterMergeUsesTheFinalBaseOfARetargetedPull(t *testing.T) {
 		apitest.StandsAt(t, read, "k5", wrong, "a descendant only on the former base", model.CommitOtherCommit, false)
 		apitest.ComparedNothing(t, read, "k5", model.ReasonNotMerged, model.PassStandsNo)
 	}
-	apitest.CloseCheckRefusal(t, requestDeliveryClose(t, handler, issue), http.StatusConflict, apitest.CloseCheckNotPassing, "k5")
+	apitest.RequireRefused(t, requestDeliveryClose(t, handler, issue), http.StatusConflict, apitest.CloseCheckNotPassing, "k5")
 }
 
 func TestAfterMergeCurrencyUsesTheNewestIntermediateDelivery(t *testing.T) {

@@ -209,21 +209,32 @@ var lookups = [...]string{
 	reply: `
 		left join lateral (` + NewestReply + `) lr on true`,
 	blockDocument:   documentLookup(`ba`, `a.block_artifact_id`),
-	anchorDocument:  documentLookup(`aa`, store.CastableUUID(`a.anchor->>'artifact_id'`)),
-	requestDocument: documentLookup(`pa`, `(a.approval->>'artifact_id')::uuid`),
+	anchorDocument:  writtenDocumentLookup(`aa`, store.CastableUUID(`a.anchor->>'artifact_id'`)),
+	requestDocument: writtenDocumentLookup(`pa`, `(a.approval->>'artifact_id')::uuid`),
 }
 
 func documentLookup(alias, id string) string {
+	return documentWhere(alias, `where ar.id = `+id)
+}
+
+func writtenDocumentLookup(alias, id string) string {
+	return documentWhere(alias, `join (select `+id+` as id offset 0) written on ar.id = written.id`)
+}
+
+func documentWhere(alias, found string) string {
 	return `
 		left join lateral (
 			select ar.id, ar.issue_key, ar.project_key, ar.slug, ar.name, ar.is_primary from artifacts ar
-			where ar.id = ` + id + ` limit 1
+			` + found + ` limit 1
 		) ` + alias + ` on true`
 }
 
 const (
 	ownerProject    = `coalesce(i.project_key, oa.project_key)`
 	documentSession = `oa.session_id`
+
+	ownerAssignee = `(select (select p.default_assignee from projects p where p.key = named_owner.project_key)
+		from (select ` + ownerProject + ` as project_key offset 0) named_owner)`
 )
 
 var owner = []lookup{issue, document}
@@ -274,7 +285,7 @@ var definitions = map[Column]definition{
 	Open:                {sql: OpenOf(`a`)},
 	IssueOpen:           {sql: IssueIsOpen, reads: []lookup{issue}},
 	ProjectKey:          {sql: ownerProject, reads: owner},
-	Person:              {sql: askedOfPerson(`(select p.default_assignee from projects p where p.key = ` + ownerProject + `)`), reads: owner},
+	Person:              {sql: askedOfPerson(ownerAssignee), reads: owner},
 	Turn:                {sql: WhoseTurn, reads: []lookup{reply}},
 	Moved:               {sql: moved},
 	Type: {sql: `case when a.block_id is not null and a.block_artifact_id is not null then 'decision'

@@ -4,8 +4,9 @@ export const HOST_CALLS_MAX = 16;
 export const PUT_OFF_MS = 5_000;
 
 type Place =
-  | { readonly kind: "waiting" | "gone" }
-  | { readonly kind: "put-off"; readonly at: number }
+  | { readonly kind: "waiting" }
+  | { readonly kind: "gone"; readonly leftOut?: Place }
+  | { readonly kind: "put-off"; readonly at: number; readonly old?: boolean }
   | { readonly kind: "open"; readonly call: number; readonly old: boolean };
 
 export interface Named<T> {
@@ -159,9 +160,10 @@ export function takeWord<T>(
     const entries = row.entries.filter((other) => other !== entry);
     return { row: { ...row, entries, answeredAt: now }, taken: { item, index, goes: "ended" } };
   }
-  const isBehindBreak = entry.place.old || row.entries.slice(0, index).some(isGone);
+  const { old } = entry.place;
+  const isBehindBreak = old || row.entries.slice(0, index).some(isGone);
   const entries = row.entries.map((other, at) =>
-    at === index ? { ...entry, place: { kind: "put-off" as const, at: now }, refused } : other
+    at === index ? { ...entry, place: { kind: "put-off" as const, at: now, old }, refused } : other
   );
   return {
     row: { ...row, entries, answeredAt: now, paused: row.pause === "whole-row" },
@@ -215,6 +217,32 @@ export function forgetFrom<T>(row: Row<T>, index: number, which: (item: T) => bo
   });
   return { ...row, entries };
 }
+
+/** @internal A new reading brings these again. What the host has put off on this connection comes from memory where that leaves it out. */
+export function readAgain<T>(row: Row<T>, which: (item: T) => boolean): Row<T> {
+  const entries = row.entries.flatMap((entry): readonly Entry<T>[] => {
+    const { item, place, since } = entry;
+    if (place.kind === "open" || place.kind === "gone" || !which(item)) return [entry];
+    if (place.kind === "waiting" && since === undefined) return [];
+    const isOld = place.kind === "put-off" && place.old === true;
+    return [{ ...entry, place: isOld ? GONE : { kind: "gone", leftOut: place } }];
+  });
+  return { ...row, entries };
+}
+
+/** @internal The new reading has gone over these without bringing them. */
+export function leaveOut<T>(row: Row<T>, which: (entry: Entry<T>) => boolean): Row<T> {
+  const entries = row.entries.flatMap((entry) => {
+    const { place } = entry;
+    if (place.kind !== "gone" || !which(entry)) return [entry];
+    return place.leftOut === undefined ? [] : [{ ...entry, place: place.leftOut }];
+  });
+  return { ...row, entries };
+}
+
+/** @internal It can go to the host without a page that brings it. */
+export const isInMemory = ({ place }: Entry<unknown>): boolean =>
+  place.kind !== "gone" || place.leftOut !== undefined;
 
 export function reached<T>(entries: readonly Entry<T>[]): readonly Entry<T>[] {
   const gone = entries.findIndex(isGone);

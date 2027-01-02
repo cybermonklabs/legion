@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { gapIdOf, hexId } from "../../test/native/hex-id";
 import { Bench, list, start } from "../../test/native/session-judge/cases";
 import { SESSION } from "../../test/native/session-judge/context";
-import { faultsOfOrder } from "../../test/native/session-orders/control-orders";
+import { faultsOfOrder } from "../../test/native/session-orders/faults-of-order";
 
 const orders = [
   {
@@ -34,6 +34,17 @@ const orders = [
     name: "a page of a full record that answers another try says nothing of what the reads owe",
     start: "a refused read whose mail has all come",
     order: "an older mail is answered → mail is answered from a full record → all is healed",
+  },
+  {
+    name: "a full record brings an own loss to a later connection, which sends no list",
+    start: "a connection after another one",
+    order: "a gap is stored → mail is answered from a full record → all is healed",
+  },
+  {
+    name: "a gap that is saved while the repeat for those of a full record waits goes at once",
+    start: "a refused read whose mail has all come",
+    order:
+      "the log and the records are restored → mail is answered from a full record → all is healed",
   },
   {
     name: "the gaps of a full record wait for the first page of another mailbox",

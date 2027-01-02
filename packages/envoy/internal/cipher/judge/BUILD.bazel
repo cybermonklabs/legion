@@ -63,6 +63,7 @@ go_test(
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/roundtrip",
     ],
 )
 
@@ -72,5 +73,5 @@ exports_files(
         "testdata/dispatch-answers.json",
         "testdata/spec-and-ask-answers.json",
     ],
-    visibility = ["//packages/envoy/internal/dispatch/api/tests/rest:__pkg__"],
+    visibility = ["//packages/envoy/internal/dispatch/api/tests/writes:__pkg__"],
 )

@@ -279,48 +279,28 @@ func TestAPlaceOnOtherWordsIsNotTheCommentsWhileItsBlockHoldsTheQuote(t *testing
 	}
 }
 
-func TestTheOtherSettlementsFindTheCommentsPlaceBeforeTheyRepairTheIDs(t *testing.T) {
+func TestTheSettlementBeforeAnIssueClosesFindsTheCommentsPlaceBeforeItRepairsTheIDs(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name   string
-		settle func(context.Context, *Service) error
-	}{
-		{"the settlement before an issue closes", func(ctx context.Context, service *Service) error {
-			return service.SettleIssueDocuments(ctx, "DOC-1")
-		}},
-		{"the backfill of block ids", func(ctx context.Context, service *Service) error {
-			reports, err := service.BackfillBlockIDs(ctx)
-			for _, report := range reports {
-				if err == nil {
-					err = report.Err
-				}
-			}
-			return err
-		}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			service := newOnePlaceService(t)
-			named := newOnePlaceDocument(t, service, onePlaceText, "blue", onePlaceComments...)
-			named.peerEdits(t, copyBlock(1, 0, freshBlockID), copyBlock(3, 5, sameBlockID))
-			doubtful := newOnePlaceDocument(t, service, onePlaceText, "blue", onePlaceComments...)
-			doubtful.peerEdits(t, copyBlock(1, 0, sameBlockID))
-			namedWant := onePlaceWant{drawn: "A blue sky. | Intro. | A [blue] sky. | Other. | Tail. | Other.", quote: "blue"}
-			doubtfulWant := onePlaceWant{drawn: "A [blue] sky. | Intro. | A [blue] sky. | Other. | Tail.", quote: "blue", cleared: true}
-			for _, d := range []*onePlaceDocument{named, doubtful} {
-				waitForLandedAppends(t, service, d.artifactID)
-			}
-			if err := row.settle(context.Background(), service); err != nil {
-				t.Fatalf("%s: %v", row.name, err)
-			}
-			named.require(t, namedWant)
-			doubtful.require(t, doubtfulWant)
-			for _, d := range []*onePlaceDocument{named, doubtful} {
-				d.settle(t)
-			}
-			named.require(t, namedWant)
-			doubtful.require(t, doubtfulWant)
-		})
+	service := newOnePlaceService(t)
+	named := newOnePlaceDocument(t, service, onePlaceText, "blue", onePlaceComments...)
+	named.peerEdits(t, copyBlock(1, 0, freshBlockID), copyBlock(3, 5, sameBlockID))
+	doubtful := newOnePlaceDocument(t, service, onePlaceText, "blue", onePlaceComments...)
+	doubtful.peerEdits(t, copyBlock(1, 0, sameBlockID))
+	namedWant := onePlaceWant{drawn: "A blue sky. | Intro. | A [blue] sky. | Other. | Tail. | Other.", quote: "blue"}
+	doubtfulWant := onePlaceWant{drawn: "A [blue] sky. | Intro. | A [blue] sky. | Other. | Tail.", quote: "blue", cleared: true}
+	for _, d := range []*onePlaceDocument{named, doubtful} {
+		waitForLandedAppends(t, service, d.artifactID)
 	}
+	if err := service.SettleIssueDocuments(context.Background(), "DOC-1"); err != nil {
+		t.Fatalf("settle the issue's documents: %v", err)
+	}
+	named.require(t, namedWant)
+	doubtful.require(t, doubtfulWant)
+	for _, d := range []*onePlaceDocument{named, doubtful} {
+		d.settle(t)
+	}
+	named.require(t, namedWant)
+	doubtful.require(t, doubtfulWant)
 }
 
 func TestAPhraseThatLostTheMarkOfAWordIsStillOnePlace(t *testing.T) {
@@ -794,7 +774,13 @@ func putBlockOf(at int, markdown string) onePlaceEdit {
 func TestABlockWithoutTextBetweenTheSuggestedOnesIsKept(t *testing.T) {
 	t.Parallel()
 	bob := model.Actor{Kind: "user", ID: "bob"}
-	for _, suggestion := range []onePlaceKind{onePlaceReplace, onePlaceDelete} {
+	for _, suggestion := range []struct {
+		onePlaceKind
+		accepted string
+	}{
+		{onePlaceReplace, "Intro. | green | Tail."},
+		{onePlaceDelete, "Intro. |  | Tail."},
+	} {
 		for _, test := range []struct {
 			name, markdown, kind string
 		}{
@@ -814,7 +800,7 @@ func TestABlockWithoutTextBetweenTheSuggestedOnesIsKept(t *testing.T) {
 			for _, settled := range []bool{false, true} {
 				t.Run(fmt.Sprintf("%s, %s, a settlement %t", suggestion.name, test.name, settled), func(t *testing.T) {
 					t.Parallel()
-					d := suggestOver(t, newOnePlaceService(t), "Intro.\n\none\n\ntwo\n\nTail.\n", suggestion, 1, 2)
+					d := suggestOver(t, newOnePlaceService(t), "Intro.\n\none\n\ntwo\n\nTail.\n", suggestion.onePlaceKind, 1, 2)
 					between := putBlockOf(2, test.markdown)
 					if test.markdown == "" {
 						between = writeParagraph(2, "")
@@ -827,6 +813,10 @@ func TestABlockWithoutTextBetweenTheSuggestedOnesIsKept(t *testing.T) {
 						if err := d.accept(bob); err != nil {
 							t.Fatalf("accept over an empty paragraph: %v", err)
 						}
+						d.requireDrawnUntilSettled(t, "after the accept", suggestion.accepted)
+						if text := drawPlaces(liveTree(t, d.service, d.artifactID), "", ""); text != suggestion.accepted {
+							t.Errorf("the accept left the text\n\t%s\nwant\n\t%s", text, suggestion.accepted)
+						}
 						return
 					}
 					d.requireRefusedAccept(t, bob)
@@ -837,7 +827,7 @@ func TestABlockWithoutTextBetweenTheSuggestedOnesIsKept(t *testing.T) {
 			}
 			t.Run(fmt.Sprintf("%s, %s, the reject", suggestion.name, test.name), func(t *testing.T) {
 				t.Parallel()
-				d := suggestOver(t, newOnePlaceService(t), "Intro.\n\none\n\ntwo\n\nTail.\n", suggestion, 1, 2)
+				d := suggestOver(t, newOnePlaceService(t), "Intro.\n\none\n\ntwo\n\nTail.\n", suggestion.onePlaceKind, 1, 2)
 				if test.markdown == "" {
 					d.peerEdits(t, writeParagraph(2, ""))
 				} else {
@@ -853,6 +843,54 @@ func TestABlockWithoutTextBetweenTheSuggestedOnesIsKept(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestThePreviewOfASuggestionRefusesWhatItsAcceptRefuses(t *testing.T) {
+	t.Parallel()
+	service := newOnePlaceService(t)
+	bob := model.Actor{Kind: "user", ID: "bob"}
+	around := func(inline string) func(*testing.T) *onePlaceDocument {
+		return func(t *testing.T) *onePlaceDocument {
+			d := newOnePlaceDocument(t, service, "Intro.\n\nA blue sky.\n\n![a](https://example.com/a.png) and <kbd> and[^1] too.\n\n[^1]: Note.\n", "blue sky", onePlaceReplace)
+			d.peerEdits(t, putBetween(1, "blue", takeInline(inline)))
+			return d
+		}
+	}
+	over := func(between string, blocks ...int) func(*testing.T) *onePlaceDocument {
+		return func(t *testing.T) *onePlaceDocument {
+			return suggestOver(t, service, "Intro.\n\nblue"+between+"sky\n", onePlaceReplace, blocks...)
+		}
+	}
+	for _, row := range []struct {
+		name    string
+		open    func(*testing.T) *onePlaceDocument
+		refused bool
+	}{
+		{"a picture", around("image"), true},
+		{"HTML", around("html"), true},
+		{"a footnote reference", around("footnote_reference"), true},
+		{"a divider", over("\n\n***\n\n", 1, 2), true},
+		{"a paragraph's end", over("\n\n", 1, 2), false},
+		{"a space", over(" ", 1), false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			d := row.open(t)
+			_, after, _, err := service.PreviewSuggestion(t.Context(), d.artifactID, "blue sky", "green", nil)
+			if refused := IsProposalRefusal(err); refused != row.refused || (err != nil && !refused) {
+				t.Fatalf("the preview answered %v and\n%s\nwant a refusal %t", err, after, row.refused)
+			}
+			if row.refused {
+				d.requireRefusedAccept(t, bob)
+				return
+			}
+			if err := d.accept(bob); err != nil {
+				t.Fatalf("accept what the preview showed: %v", err)
+			}
+			if accepted, err := service.Text(t.Context(), d.artifactID); err != nil || accepted != after {
+				t.Errorf("the accept left (%v)\n%s\nwant the preview\n%s", err, accepted, after)
+			}
+		})
 	}
 }
 

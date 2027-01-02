@@ -56,12 +56,6 @@ func TestTheWindowsCoverABlockOnceItsIDIsStored(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
-		{"by the backfill of block IDs", func(t *testing.T, service *Service, document string) {
-			t.Helper()
-			if report := service.backfillBlockIDs(t.Context(), document); report.Err != nil || report.Stamped != 1 {
-				t.Fatalf("the backfill reports %+v, want one block ID stored", report)
-			}
-		}},
 		{"by an edit through the API", func(t *testing.T, service *Service, document string) {
 			t.Helper()
 			if _, err := joinedApplyOps(service, document, []model.EditOp{

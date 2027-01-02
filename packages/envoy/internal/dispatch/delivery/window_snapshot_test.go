@@ -50,16 +50,16 @@ func TestWindowSnapshotConsumesSelectedLayer(t *testing.T) {
 		local.Rank.Priority == nil || *local.Rank.Priority != 1 || local.Rank.BoardRank != "B" {
 		t.Fatalf("selected layer's issue basis = %+v", local.Rank)
 	}
-	if len(local.Approvals) != 1 || local.Approvals[0].ReviewID != 2 {
-		t.Fatalf("selected layer's raw approval = %+v, want stored review ID 2", local.Approvals)
+	if got := local.GitHubReadiness; got == nil || got.Head != localHead || got.Base != base || got.Review != "APPROVED" {
+		t.Fatalf("selected layer's observation = %+v; want approved at %s on %s", got, localHead, base)
 	}
-	h.Approve(2, localHead)
+	h.RequestChanges(2, "alice", localHead)
 	fresh, err := delivery.NewAttributor().LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, h.Clock.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := fresh.PullRequests[1].Approvals; len(got) != 1 || got[0].ReviewID != 3 || got[0].Commit != localHead {
-		t.Fatalf("fresh approval at the same head = %+v, want stored review ID 3", got)
+	if got := fresh.PullRequests[1].GitHubReadiness; got == nil || got.Head != localHead || got.Base != base || got.Review != "CHANGES_REQUESTED" {
+		t.Fatalf("fresh review decision at the same head = %+v; want changes requested at %s on %s", got, localHead, base)
 	}
 }
 
@@ -120,6 +120,7 @@ func TestWindowOnlyReadyPullRequestsHoldConflictingWork(t *testing.T) {
 			h.Approve(2, high)
 			if row.push {
 				high = h.Commit(high, "unreviewed edit", map[string]string{"s.txt": "changed high\n"})
+				h.GitHub.Edit(2, func(p *mergewindowtest.Pull) { p.ReviewDecision = "REVIEW_REQUIRED" })
 				h.Push(2, high)
 			}
 			h.Settle(1, low)

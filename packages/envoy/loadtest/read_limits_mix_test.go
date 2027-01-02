@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 func TestTheReadLimitsMixDrivesEveryReadLimitsRoute(t *testing.T) {
@@ -382,7 +383,7 @@ func TestReadLimitsListenerPopulationFitsTheCensus(t *testing.T) {
 	t.Run("a stopped session follows the stored project key", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			var got []string
-			client := &http.Client{Transport: subscriberTestTransport(func(r *http.Request) (*http.Response, error) {
+			client := &http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 				var body listenerwire.SubscribeRequest
 				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 					return nil, err
@@ -433,10 +434,6 @@ func TestReadLimitsListenerPopulationFitsTheCensus(t *testing.T) {
 		}
 	})
 }
-
-type subscriberTestTransport func(*http.Request) (*http.Response, error)
-
-func (f subscriberTestTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 const (
 	issueSubscriberReads    = "1 cli person GET /api/v2/issues/{key}/subscribers"
@@ -581,7 +578,7 @@ func TestASubscriberLoadStartsOnlyWhereDispatchFindsASubscriber(t *testing.T) {
 		for code, refused := range map[string]bool{"ENVOY_UNAVAILABLE": false, "ENVOY_REFILLING": false, "DATABASE_BUSY": true} {
 			t.Run("503 "+code+" to "+mix.Routes[0].Name, func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
-					a := &api{base: "http://dispatch.example", client: &http.Client{Transport: subscriberTestTransport(func(*http.Request) (*http.Response, error) {
+					a := &api{base: "http://dispatch.example", client: &http.Client{Transport: roundtrip.Func(func(*http.Request) (*http.Response, error) {
 						return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: io.NopCloser(strings.NewReader(`{"code":"` + code + `"}`))}, nil
 					})}}
 					st := &step{lg: lg, pops: []*population{{routes: mix}}}

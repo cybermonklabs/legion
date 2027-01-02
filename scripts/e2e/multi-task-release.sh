@@ -45,14 +45,15 @@
 set -Eeuo pipefail
 
 
+case ${BASH_SOURCE[0]} in */*) e2e_script_dir=${BASH_SOURCE[0]%/*} ;; *) e2e_script_dir=. ;; esac
 # shellcheck source-path=SCRIPTDIR source=lib/subreaper.sh
-. "$(dirname "$0")/lib/subreaper.sh"
+. "$e2e_script_dir/lib/subreaper.sh"
 
 
 
 role_issue=${LEGION_ISSUE:-}
 # shellcheck source-path=SCRIPTDIR source=lib/tmux-deployment.sh
-. "$(dirname "$0")/lib/tmux-deployment.sh"
+. "$e2e_script_dir/lib/tmux-deployment.sh"
 drop_role_environment
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -87,6 +88,7 @@ deployment_tag="legion-e2emt"
 deployment_label="the multi-task release proof (scripts/e2e/multi-task-release.sh)"
 proof_name='multi-task release'
 release_variable=MULTI_TASK_RELEASE_TREE
+linger_hours=72
 issue_m=
 issue_p=
 issue_c1=
@@ -252,7 +254,7 @@ m_plan_needs='{"checks":["left","right"],"checks-accept":["checks-review","check
 m_tasks() {
   local steps workflow
   steps=$(dispatch_steps "$issue_m") || return 1
-  workflow=$(dispatch_get_v2 "issues/$issue_m/workflow") || return 1
+  workflow=$(plan_workflow "$issue_m") || return 1
   plan_tasks "$steps" "$workflow" | jq -c '[.[].task] | sort'
 }
 m_plan_settled() {
@@ -267,7 +269,9 @@ m_plan_taken() {
   architect_ready "$issue_m"
   until_true 2700 "$issue_m's architect to have its plan of nine tasks taken, or refused" m_plan_settled
   steps=$(dispatch_steps "$issue_m" | keep m-plan-taken steps.json)
-  workflow=$(dispatch_get_v2 "issues/$issue_m/workflow" | keep m-plan-taken workflow.json)
+  workflow=$(plan_workflow "$issue_m" | keep m-plan-taken workflow.json)
+  [ "$(jq -r '.workflow_read // empty' <<<"$workflow")" != absent ] ||
+    note "the release under test serves no workflow read of M, which it reads, so no plan of M is in force unless the steps read gives a task a document"
   held=$(plan_tasks "$steps" "$workflow" 2>&1) || fail "Dispatch's reads of M disagree on its plan: $held"
   tasks=$(jq -c '[.[].task] | sort' <<<"$held")
   if [ "$tasks" != "$m_plan_task_ids" ]; then
@@ -524,16 +528,16 @@ p_done_once() {
 
 
 p_tree_closes_at_once() {
-  local state
+  local state changes why
   state=$(daemon_state | keep p-tree-closes-at-once state.json)
-  jq -e --arg p "$issue_p" '.issues[$p] != null' <<<"$state" >/dev/null || fail "the daemon's state holds no record of P"
-  jq -e --arg p "$issue_p" '.issues[$p] | (.lingerUntil // null) == null' <<<"$state" >/dev/null ||
-    fail "P's tree lingers until $(jq -r --arg p "$issue_p" '.issues[$p].lingerUntil' <<<"$state")"
-  jq -e --arg p "$issue_p" '(.issues[$p].treeRuns // false) == false and ((.admission.trees // []) | index($p) | not)' <<<"$state" >/dev/null ||
-    fail "P's tree still runs: treeRuns $(jq -c --arg p "$issue_p" '.issues[$p].treeRuns' <<<"$state"), admission trees $(jq -c '.admission.trees' <<<"$state")"
+  changes=$(dispatch_events "$issue_p" | keep p-tree-closes-at-once events.json | status_changes | keep p-tree-closes-at-once status-changes.json) ||
+    fail "P's event log could not be read"
+  why=$(tree_close_judge "$state" "$changes" "$issue_p" "$(daemon_actor)" "$linger_hours") ||
+    fail "the daemon's state or P's status changes could not be judged"
+  [ -z "$why" ] || fail "$why"
   jq -e --arg p "$issue_p" --arg c1 "$issue_c1" --arg c2 "$issue_c2" '[.issues[$c1].tree, .issues[$c2].tree] == [$p, $p]' <<<"$state" >/dev/null ||
     fail "a child of P left P's tree: $(jq -c --arg c1 "$issue_c1" --arg c2 "$issue_c2" '{c1: .issues[$c1].tree, c2: .issues[$c2].tree}' <<<"$state")"
-  note "P's tree closed at once with no linger, and C1 and C2 stand in it"
+  note "P's tree stopped running at its done and lingers until $(jq -r --arg p "$issue_p" '.issues[$p].lingerUntil' <<<"$state"), $linger_hours hours (linger_hours) from that done, and C1 and C2 stand in it"
 }
 
 person_issue() {

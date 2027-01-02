@@ -1,0 +1,29 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "signkey",
+    srcs = [
+        "signkey.go",
+        "sum.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/fanout/signkey",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/catchup/listentry",
+        "//packages/envoy/listenerwire/native",
+    ],
+)
+
+go_test(
+    name = "signkey_test",
+    size = "small",
+    timeout = "short",
+    srcs = ["signkey_test.go"],
+    deadline = 60,  # keep
+    embed = [":signkey"],
+    deps = [
+        "//packages/envoy/internal/catchup/listentry",
+        "//packages/envoy/internal/fanout/look",
+        "//packages/envoy/listenerwire/native",
+    ],
+)

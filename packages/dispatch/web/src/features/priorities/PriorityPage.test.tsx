@@ -1,5 +1,12 @@
 import { afterEach, beforeAll, expect, jest, setSystemTime, spyOn, test } from "bun:test";
-import { ISSUE_TITLE_MAX } from "@legion/contracts";
+import { ISSUE_TITLE_MAX, type Issue, type IssueSummary } from "@legion/contracts";
+import type {
+  PatchPriorityInput,
+  PrioritiesV2,
+  Priority,
+  PriorityAct,
+  PriorityRow,
+} from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the click below leaves the page with the focus still in the title's field, which user-event has no form for: its click moves the focus first, and the field's blur would write before the page goes.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -25,22 +32,13 @@ import {
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { ApiError, api, priorityPatchRequest } from "../../api/client";
 import { advancesIssuesQuery, prioritiesQuery, priorityHistoryQuery } from "../../api/queries";
-import type {
-  Issue,
-  IssueSummary,
-  PatchPriorityInput,
-  PrioritiesV2,
-  Priority,
-  PriorityAct,
-  PriorityRow,
-} from "../../api/types";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
 import { issuePageOf, pageRequests, readsWhole } from "../project/issue-page-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { SAVE_AFTER_MS } from "./InPlaceField";
 import { PriorityPage } from "./PriorityPage";
 import { PRIORITIES_PATH } from "./priority-routes";
@@ -467,6 +465,17 @@ test("a reader who may not write reads the description in the same editor, read-
   expect(box.getAttribute("contenteditable")).toBe("false");
   expect(box.getAttribute("aria-readonly")).toBe("true");
   expect(patch).not.toHaveBeenCalled();
+});
+
+test("a reader who may not write reads the owner, or that there is none, as text and no button", async () => {
+  const { description, writtenElsewhere } = page("rocq-lean", [], false);
+  await description();
+  const owner = screen.getByText("BET and LINUX controllers");
+  expect(owner.parentElement?.textContent).toBe("Owner BET and LINUX controllers");
+  expect(owner.closest("button")).toBeNull();
+  writtenElsewhere({ owner: "" });
+  expect(screen.getByText("No owner").closest("button")).toBeNull();
+  expect(screen.queryByRole("combobox", { name: "Owner" })).toBeNull();
 });
 
 test("the owner is a chip beside the title, which opens into its field and writes the owner", async () => {

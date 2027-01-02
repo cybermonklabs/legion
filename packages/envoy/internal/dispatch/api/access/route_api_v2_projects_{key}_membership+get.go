@@ -6,12 +6,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/projects/{key}/membership", Caller: core.CallerRule{Kind: core.CallerAccessAccountForAPI},
-		Sight: core.SightPathForAPI, AccessAccountsReach: true,
+		Method: http.MethodGet, Pattern: "/projects/{key}/membership", Caller: routing.Caller{Kind: routing.CallerAccessAccount},
+		Internal: core.InternalAddress{Programs: []core.Program{core.SecretsBroker}},
+		Sight:    routing.SightPath, FullMembersOnly: true, AccessAccountsReach: true,
 		Description: "Read whether the person ?person= names may see the project, with the project's owner, visibility " +
 			"and Slack channels and the person's member kind; with no person, visible is whether the project is public: " +
 			"the membership answer the secrets broker reads. Only a verified service-account token whose subject and " +
@@ -22,8 +24,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Read:     core.ReadNoHistory,
 		Query:    projectAccessAnswerQuery{},
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: model.AccessAnswer{}},
-		Resource: "membership", Kind: core.KindSingletonForAPI,
-		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, core.ProjectMissingRefusal, AccessAccountRefusal},
-		RefusalForm: core.RefusalProblem,
+		Resource: "membership", Kind: routing.KindSingleton,
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.ProjectMissingRefusal, AccessAccountRefusal},
 	}
 })

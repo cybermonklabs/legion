@@ -33,7 +33,11 @@ type dispatchKeptCopies struct {
 
 func dispatchKeptCopiesOf(t *testing.T, count int) dispatchKeptCopies {
 	t.Helper()
-	file := dispatchKeptCopiesFile(t)
+	return readDispatchKeptCopies(t, dispatchKeptCopiesFile(t), count)
+}
+
+func readDispatchKeptCopies(t *testing.T, file string, count int) dispatchKeptCopies {
+	t.Helper()
 	var kept dispatchKeptCopies
 	data, err := os.ReadFile(file)
 	if err == nil {

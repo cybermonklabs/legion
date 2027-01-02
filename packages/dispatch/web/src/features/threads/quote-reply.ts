@@ -9,7 +9,7 @@ import {
   useState,
 } from "react";
 
-import { markHostEdit, replaceInTextareaByOwner } from "../conversation/textarea-edit";
+import { markHostEdit, replaceInTextareaByOwner } from "../../lib/textarea-edit";
 import { placeInView } from "../doc/readers-place";
 import { type KeyBinding, type KeymapScope, takesText, useKeymap } from "../shell/keymap";
 import { selectionMarkdown } from "./selection-markdown";
@@ -45,13 +45,6 @@ export function quoteEdit(current: string, blocks: readonly string[]): QuoteEdit
   const text = `${start === 0 ? "" : "\n\n"}${quote}\n\n`;
   const whole = current.slice(0, start) + text;
   return { end: current.length, quoted: { caret: whole.length, text: whole }, start, text };
-}
-
-export function ownWords(text: string): string {
-  return text
-    .split("\n")
-    .filter((line) => !/^ {0,3}>/.test(line))
-    .join("\n");
 }
 
 interface HandedQuote {

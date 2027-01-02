@@ -1,4 +1,13 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn } from "bun:test";
+import type {
+  Actor,
+  Agent,
+  CommentWithTrees,
+  IssueAskRow,
+  IssueCollaboratorAgent,
+  IssueDetails,
+  MessageRead,
+} from "@legion/contracts";
 import { turn as realTurn } from "@legion/test-fixtures/fake-clock";
 import { QueryClient } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a pasted file has no form in user-event
@@ -7,8 +16,9 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { useLocation } from "react-router-dom";
 import { correction, EDITED_AT, expectReadKept } from "../../__tests__/correction-feed";
-import { jump, realClock } from "../../__tests__/fake-clock";
+import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { lostThenRefused } from "../../__tests__/late-endings";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { untilUploadRefused, uploadLostThenRefused } from "../../__tests__/refused-before-key";
 import { answerRegistry, seedChunk } from "../../__tests__/registry-states";
@@ -19,15 +29,6 @@ import { test } from "../../__tests__/unmounting-test";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, commentBodyRequest, NetworkError } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
-import type {
-  Actor,
-  Agent,
-  CommentWithTrees,
-  IssueAskRow,
-  IssueCollaboratorAgent,
-  IssueDetails,
-  MessageRead,
-} from "../../api/types";
 import { composerNameOf } from "../conversation/composer-names";
 import { heldSends } from "../conversation/held-sends";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
@@ -171,13 +172,21 @@ async function editHoldingFrames(
   }
 }
 
-function kinds(): { kind: string | undefined; name: string | null; pressed: string | null }[] {
+interface DrawnKind {
+  readonly kind: string | undefined;
+  readonly name: string | null;
+  readonly pressed: string | null;
+  readonly words: string | null;
+}
+
+function kinds(): DrawnKind[] {
   return [...composerBox().querySelectorAll<HTMLElement>("[data-composer-kind]")]
     .filter((chip) => chip.closest("[hidden]") === null)
     .map((chip) => ({
       kind: chip.dataset.composerKind,
-      name: chip.querySelector("[data-page-chrome]")?.textContent ?? null,
+      name: chip.getAttribute("aria-label"),
       pressed: chip.getAttribute("aria-pressed"),
+      words: chip.textContent,
     }));
 }
 
@@ -335,8 +344,18 @@ test("the box draws two kinds, and none with a target or on a closed issue", asy
   const page = renderPage();
 
   expect(kinds()).toEqual([
-    { kind: "comment", name: CONTROL_LABELS.composer_comment, pressed: "true" },
-    { kind: "ask", name: CONTROL_LABELS.composer_question, pressed: "false" },
+    {
+      kind: "comment",
+      name: CONTROL_LABELS.composer_comment,
+      pressed: "true",
+      words: `${CONTROL_LABELS.composer_comment_mark} ${CONTROL_LABELS.composer_comment}`,
+    },
+    {
+      kind: "ask",
+      name: CONTROL_LABELS.composer_question,
+      pressed: "false",
+      words: `${CONTROL_LABELS.composer_question_mark} ${CONTROL_LABELS.composer_question}`,
+    },
   ]);
   const send = within(composerBox()).getByRole("button", { name: CONTROL_LABELS.send });
   for (const chip of composerBox().querySelectorAll("[data-composer-kind]")) {
@@ -1860,6 +1879,37 @@ test("a stopped reply let go with the target line's control is sent under a new 
     expect(comment).toEqual({ body: "My reply to bob" });
     expect(bounds?.key).toBeDefined();
     expect(bounds?.key).not.toBe(createComment.mock.calls[0]?.[2]?.key);
+  } finally {
+    realClock();
+  }
+});
+
+test("a reply that lost its answer and was then refused before Dispatch read its key says that it may have been posted, also once it is let go", async () => {
+  const user = userEvent.setup();
+  stub(
+    spyOn(api, "createComment").mockImplementation(
+      lostThenRefused("/api/v1/issues/CORE-1/comments")
+    )
+  );
+  const page = renderPage();
+  await page.press(user, "comment-1", "r");
+  await waitFor(() => expect(writeField()).toHaveFocus());
+  await user.keyboard("My reply to bob");
+
+  jest.useFakeTimers();
+  const clocked = userOnFakeClock();
+  const alert = () => within(composerBox()).getByRole("alert").textContent;
+  try {
+    await clocked.keyboard("{Enter}");
+    await tick(2_000);
+    expect(alert()).toStartWith(
+      `${COMPOSER_ANSWER_WORDS.stopped.doubted} Dispatch's last answer: "This attempt was forbidden".`
+    );
+    await clocked.click(
+      within(composerBox()).getByRole("button", { name: CONTROL_LABELS.write_on_issue })
+    );
+    await tick(0);
+    expect(alert()).toStartWith(COMPOSER_ANSWER_WORDS.stopped.moved.comment.before);
   } finally {
     realClock();
   }

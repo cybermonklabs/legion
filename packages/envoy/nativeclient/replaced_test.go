@@ -220,3 +220,34 @@ func TestFollows_ANameThatNoListCanHoldIsLeftOut(t *testing.T) {
 	r := replaces(t, unanswered("no session", sessionA, me, sessionA)...)
 	r.brings("save no session unknown", "list start, on l1:10, replaces A")
 }
+
+func TestFollows_SU34_NamesThatWaitGoTogetherInOneList(t *testing.T) {
+	t.Parallel()
+	again := func(wait uint64) native.SessionReplaced {
+		return native.SessionReplaced{Status: native.SessionReplacedStatusTryAgain, RetryAfterMs: wait}
+	}
+	r := replaces(t, unanswered(sessionA, sessionB, sessionD)...)
+	r.brings("list start, on l1:10, replaces A B D")
+	r.hears(says(storedList("l1", 11, topicC), map[string]native.SessionReplaced{sessionA: again(5_000), sessionB: again(40_000), sessionD: wordTaken}))
+	r.brings("save l1:11 [c], D taken")
+	r.saves()
+	r.now = r.now.Add(39 * time.Second)
+	r.brings()
+	r.now = r.now.Add(11 * time.Second)
+	r.brings("list on l1:11, replaces A B")
+}
+
+func TestFollows_ATopicGoesBetweenTwoListsWithNamesThatAreRefused(t *testing.T) {
+	t.Parallel()
+	r := replaces(t, ReplacedSession{Session: sessionB}, isTaken(sessionA))
+	r.brings("list start, on l1:10")
+	r.hears(storedList("l1", 11, topicC))
+	r.brings("save l1:11 [c]", "list on l1:11, replaces B")
+	r.saves()
+	followed := r.wishes(topicA, false)
+	r.isRefused(native.SessionCallRefusalUnavailable, 2_000)
+	r.now = r.now.Add(3 * time.Second)
+	r.brings("list add a, on l1:11")
+	r.hears(storedList("l1", 12, topicC, topicA))
+	r.brings("save l1:12 [c a], "+followed, "list on l1:12, replaces B")
+}

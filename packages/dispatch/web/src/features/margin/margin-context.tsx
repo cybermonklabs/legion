@@ -36,7 +36,7 @@ import type {
 } from "../doc/editor";
 import { detailsDialogOpeningFocus } from "../issue-page/reader-acts";
 import { quoteInto } from "../threads/quote-reply";
-import { SendStoppedError } from "../writes/keyed-write";
+import { endedWithoutVerdict } from "../writes/keyed-write";
 import type { MarkPlacement, Thread, ThreadComment } from "./useMarginItems";
 
 export interface DocumentBridge {
@@ -254,7 +254,7 @@ function giveWay(
   store: HeldSends,
   unsent: UnsentDrafts
 ): void {
-  if (refused.refusal instanceof SendStoppedError) {
+  if (endedWithoutVerdict(refused.refusal)) {
     store.setAside(refused.mutationKey, aside);
     return;
   }

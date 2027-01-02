@@ -147,7 +147,7 @@ func apiTablePatterns(t *testing.T) []string {
 	}
 	mux := http.NewServeMux()
 	api.Register(mux, t.Context(), core.Deps{})
-	for call := range internalCalls(t, mux) {
+	for call := range internalRows(t, mux) {
 		patterns = append(patterns, call)
 	}
 	return patterns

@@ -268,9 +268,11 @@ func TestAReplicaSaysWhyALoginIsRefused(t *testing.T) {
 	r.awaitReadyz(t, http.StatusServiceUnavailable, natsgrant.KindCatchupStore+refused, 0)
 }
 
+const recordRead = "$JS.API.DIRECT.GET." + presenceStream + ".$KV." + native.PresenceBucket + "." + native.ReadServiceKey
+
 func TestAReplicaIsReadyOnlyOnceItHasReadTheServicesRecord(t *testing.T) {
 	t.Parallel()
-	read, users := natsgrant.CatchupStore().Publish[1], hubUsers(t, natsgrant.CatchupAnswer())
+	read, users := recordRead, hubUsers(t, natsgrant.CatchupAnswer())
 	noRecord := func(get *natsgo.Msg) {
 		_ = get.RespondMsg(&natsgo.Msg{Header: natsgo.Header{"Status": {"404"}, "Description": {"Message Not Found"}}})
 	}
@@ -368,7 +370,7 @@ func TestAReplicaSaysWhatItsBucketLacks(t *testing.T) {
 		require.Equal(t, 2, said(), "the log says it once for each time that it begins:\n%s", r.logs)
 	}
 
-	_, err = admin.Subscribe(natsgrant.CatchupStore().Publish[1], func(*natsgo.Msg) {})
+	_, err = admin.Subscribe(recordRead, func(*natsgo.Msg) {})
 	require.NoError(t, err)
 	r.awaitReadyz(t, http.StatusServiceUnavailable, "context deadline exceeded", recordAgain)
 }

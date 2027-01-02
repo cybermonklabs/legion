@@ -40,7 +40,7 @@ type Options struct {
 func Serve(w http.ResponseWriter, r *http.Request, o Options, read Source) {
 	stream := http.NewResponseController(w)
 	httpanswer.Declare(w, httpanswer.EventStream)
-	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Content-Type", MediaType)
 	w.Header().Set("Cache-Control", "no-store")
 	// A proxy that buffers the response holds the words back until the run ends.
 	w.Header().Set("X-Accel-Buffering", "no")

@@ -197,26 +197,6 @@ func TestAFinishedKeyFillRunsStepsThatBeginAgain(t *testing.T) {
 	requireKeyFillFinishes(t, "after the steps began again", database, fake, returned)
 }
 
-func TestAnUpgradedDatabasesKeyFillStaysPausedAcrossARestart(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	plantUnkeyedHandoffs(t, database)
-	apitest.SeedExec(t, database, "the schema before the key fill's control",
-		`drop table key_fill_control; delete from schema_migrations where version = 20261229080302`)
-	for _, start := range []string{"after the upgrade", "after a restart"} {
-		if err := database.Migrate(context.Background()); err != nil {
-			t.Fatalf("migrate %s: %v", start, err)
-		}
-		fake := clocktest.New(fillClockStart)
-		returned, stop := startKeyFill(t, database, fake)
-		if ended := keyFillReturned(t, "the fill "+start+" to return, or to wait before it reads the pause again", fake, returned); ended || keyedHandoffs(t, database) != 0 {
-			t.Fatalf("%s the fill returned=%t and gave %d handoffs their key; want it to wait for an operator with none", start, ended, keyedHandoffs(t, database))
-		}
-		requireKeyFillsDone(t, database, start, false)
-		stop()
-	}
-}
-
 func TestANewDatabasesKeyFillNeedsNoOperator(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -315,7 +295,7 @@ func keyFillsFirstWait(t *testing.T, database *store.Store, fake *clocktest.Fake
 		}
 	})
 	var marks, blocks, finished int64
-	if err := database.Pool.QueryRow(t.Context(), `select count(started_at), coalesce(sum(next_block), 0)::bigint, count(done_at) from key_fills`).
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) filter (where started_at is not null and done_at is null), coalesce(sum(next_block), 0)::bigint, count(*) filter (where done_at > started_at) from key_fills`).
 		Scan(&marks, &blocks, &finished); err != nil {
 		t.Fatal(err)
 	}

@@ -79,10 +79,13 @@ func TestConfigCheckNamesEveryUnknownAndRemovedDispatchVariableInOneRun(t *testi
 	t.Parallel()
 	env := map[string]string{
 		"DISPATCH_FOO": "secretvalue", "DISPATCH_PORT_FILE": "secretvalue",
-		"DISPATCH_MERGE_BOT_RETRY_RECORD": "secretvalue",
+		"DISPATCH_MERGE_BOT_RETRY_RECORD":       "secretvalue",
+		"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK":  "secretvalue",
+		"DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID": "secretvalue",
 	}
 	want := []string{
 		"DISPATCH_FOO: unknown", "DISPATCH_PORT_FILE: unknown", "DISPATCH_MERGE_BOT_RETRY_RECORD: unknown",
+		"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK: unknown", "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID: unknown",
 	}
 	for _, row := range removedSettings {
 		env[row.Name] = "secretvalue"
@@ -101,6 +104,7 @@ func TestConfigCheckIgnoresVariablesOutsideTheTable(t *testing.T) {
 		"PATH": "unrelated-path", "KUBERNETES_SERVICE_HOST": "service", "PGPORT": "free",
 		"AWS_REGION": "free", "GOMAXPROCS": "2", "TZ": "free", "ENVOY_UNRELATED": "free",
 		"ENVOY_STREAM_MAX_BYTES": "no longer a byte count", "DISPATCH_MERGE_BOT_CI": "dispatch", "DISPATCH_REVIEWER_APP_ID": "5341243",
+		"DISPATCH_SEARCH_HEDGE_AFTER": "nine",
 	}, 0, "OK")
 }
 
@@ -181,12 +185,11 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_MERGE_BOT_MODES":                   {"invalid-secret", nil},
 	"DISPATCH_MERGE_BOT_GROUP_SIZES":             {"invalid-secret", nil},
 	"DISPATCH_MERGE_BOT_STACKS":                  {"invalid-secret", nil},
+	"DISPATCH_MERGE_BOT_PROFILES":                {"invalid-secret", nil},
 	"DISPATCH_MERGE_WINDOW_CI_GATE":              {"invalid-secret", nil},
 	"DISPATCH_BROKER_URL":                        {"invalid-secret", map[string]string{"DISPATCH_BROKER_PROXY_URL": "https://proxy.example", "DISPATCH_BROKER_CA_FILE": "unread-on-purpose"}},
 	"DISPATCH_BROKER_PROXY_URL":                  {"https://user:secret@proxy.example", map[string]string{"DISPATCH_BROKER_URL": "https://broker.example", "DISPATCH_BROKER_CA_FILE": "unread-on-purpose"}},
 	"DISPATCH_BROKER_CA_FILE":                    {"/nonexistent/invalid-secret.pem", map[string]string{"DISPATCH_BROKER_URL": "https://broker.example", "DISPATCH_BROKER_PROXY_URL": "https://proxy.example"}},
-	"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK":       {"invalid-secret", nil},
-	"DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID":      {"invalid-secret", map[string]string{"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK": "dispatch-approval"}},
 	"DISPATCH_MERGE_GROUP_CANCELS":               {"invalid-secret", nil},
 	"DISPATCH_CANCEL_APP_CLIENT_ID":              {"", map[string]string{"DISPATCH_CANCEL_APP_ID": "4242", "DISPATCH_CANCEL_APP_PEM_B64": "invalid-secret"}},
 	"DISPATCH_CANCEL_APP_ID":                     {"invalid-secret", map[string]string{"DISPATCH_CANCEL_APP_CLIENT_ID": "client", "DISPATCH_CANCEL_APP_PEM_B64": "invalid-secret"}},
@@ -226,7 +229,6 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_PROOF_ORIGINS":                     {"https://example.com/invalid-secret", nil},
 	"DISPATCH_SEARCH_FILL":                       {"invalid-secret", nil},
 	"DISPATCH_FILE_SEARCH":                       {"invalid-secret", nil},
-	"DISPATCH_SEARCH_HEDGE_AFTER":                {"invalid-secret", nil},
 	"DISPATCH_ISSUE_STREAM_BOUND":                {"invalid-secret", nil},
 	"DISPATCH_SEARCH_ADDED_ISSUES":               {"invalid-secret", nil},
 	"DISPATCH_RERANKER":                          {"invalid-secret", nil},
@@ -236,10 +238,14 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_RERANK_EVERY_SEARCH":               {"invalid-secret", nil},
 	"DISPATCH_SEARCH_KEYWORD_LIST":               {"invalid-secret", nil},
 	"DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED":    {"invalid-secret", nil},
+	"DISPATCH_SEARCH_INDEX_JOINS":                {"invalid-secret", nil},
+	"DISPATCH_SEARCH_KEYWORD_MEAN":               {"invalid-secret", nil},
+	"DISPATCH_SEARCH_PAGES_WARM_BYTES":           {"invalid-secret", nil},
 	"DISPATCH_TEXT_TREE_FILL":                    {"invalid-secret", nil},
 	"DISPATCH_MEANING_VECTOR_ARMS":               {"invalid-secret", nil},
 	"DISPATCH_MEANING_SLOTS":                     {"invalid-secret", nil},
 	"DISPATCH_VERSION_PASS":                      {"invalid-secret", nil},
+	"DISPATCH_TABLE_COPIES":                      {"invalid-secret", nil},
 	"DISPATCH_TEXT_FILL_PAUSE_BACKENDS":          {"invalid-secret", nil},
 	"DISPATCH_TEXT_FILL_WAL_BYTES_PER_SECOND":    {"invalid-secret", nil},
 	"DISPATCH_MEANING_FILL_DUTY":                 {"invalid-secret", nil},
@@ -281,6 +287,13 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_REWRITE_DEFINE_MODEL_SCOPE":             {"invalid-secret", anthropicGroup(rewriteDefineModel, nil)},
 	"DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE":          {"invalid-secret", azureGroup(rewriteDefineModel, nil)},
 	"DISPATCH_REWRITE_DEFINE_MODEL_TOKENS_PER_MINUTE": {"invalid-secret", groupWithout(anthropicGroup(rewriteDefineModel, nil), rewriteDefineModel+"TOKENS_PER_MINUTE")},
+	"DISPATCH_ASK_COMPARE_MODEL_KIND":                 {"invalid-secret", nil},
+	"DISPATCH_ASK_COMPARE_MODEL_ENDPOINT":             {"http://outside.example", groupWithout(anthropicGroup(askCompareModel, nil), askCompareModel+"ENDPOINT")},
+	"DISPATCH_ASK_COMPARE_MODEL_DEPLOYMENT":           {"", groupWithout(anthropicGroup(askCompareModel, nil), askCompareModel+"DEPLOYMENT")},
+	"DISPATCH_ASK_COMPARE_MODEL_API_VERSION":          {"invalid-secret", anthropicGroup(askCompareModel, nil)},
+	"DISPATCH_ASK_COMPARE_MODEL_SCOPE":                {"invalid-secret", anthropicGroup(askCompareModel, nil)},
+	"DISPATCH_ASK_COMPARE_MODEL_KEY_FILE":             {"invalid-secret", azureGroup(askCompareModel, nil)},
+	"DISPATCH_ASK_COMPARE_MODEL_TOKENS_PER_MINUTE":    {"invalid-secret", groupWithout(anthropicGroup(askCompareModel, nil), askCompareModel+"TOKENS_PER_MINUTE")},
 	"DISPATCH_COMMAND_BAR_MODEL_KIND":                 {"invalid-secret", nil},
 	"DISPATCH_COMMAND_BAR_MODEL_ENDPOINT":             {"http://outside.example", groupWithout(anthropicGroup(commandBarModel, nil), commandBarModel+"ENDPOINT")},
 	"DISPATCH_COMMAND_BAR_MODEL_DEPLOYMENT":           {"", groupWithout(anthropicGroup(commandBarModel, nil), commandBarModel+"DEPLOYMENT")},
@@ -418,6 +431,12 @@ var configCheckTogetherUnnamed = map[string]configCheckException{
 		"read by an azure group beside no stand-in model, which takes any scope, and refused as set by an anthropic group or beside a stand-in"},
 	"DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE": {[]string{"DISPATCH_REWRITE_DEFINE_MODEL_KIND", "DISPATCH_TEST_MODEL_URL"}, map[string]string{"DISPATCH_REWRITE_DEFINE_MODEL_KIND": "anthropic", "DISPATCH_TEST_MODEL_URL": ""},
 		"read by an anthropic group beside no stand-in model, which reads the file at each call only, and refused as set by an azure group or beside a stand-in"},
+	"DISPATCH_ASK_COMPARE_MODEL_API_VERSION": {[]string{"DISPATCH_ASK_COMPARE_MODEL_KIND"}, map[string]string{"DISPATCH_ASK_COMPARE_MODEL_KIND": "azure"},
+		"read by an azure group, which takes any api-version, and refused as set by an anthropic one"},
+	"DISPATCH_ASK_COMPARE_MODEL_SCOPE": {[]string{"DISPATCH_ASK_COMPARE_MODEL_KIND", "DISPATCH_TEST_MODEL_URL"}, map[string]string{"DISPATCH_ASK_COMPARE_MODEL_KIND": "azure", "DISPATCH_TEST_MODEL_URL": ""},
+		"read by an azure group beside no stand-in model, which takes any scope, and refused as set by an anthropic group or beside a stand-in"},
+	"DISPATCH_ASK_COMPARE_MODEL_KEY_FILE": {[]string{"DISPATCH_ASK_COMPARE_MODEL_KIND", "DISPATCH_TEST_MODEL_URL"}, map[string]string{"DISPATCH_ASK_COMPARE_MODEL_KIND": "anthropic", "DISPATCH_TEST_MODEL_URL": ""},
+		"read by an anthropic group beside no stand-in model, which reads the file at each call only, and refused as set by an azure group or beside a stand-in"},
 	"DISPATCH_SIGNIN_CLIENT_ID": {[]string{"DISPATCH_IDENTITY", "DISPATCH_DEV_SIGNIN"}, map[string]string{"DISPATCH_IDENTITY": "cookie"},
 		"taken by cookie identity without dev sign-in, and refused as set by iap and header identity, and by dev sign-in beside a sign-in issuer"},
 	"DISPATCH_SIGNIN_CLIENT_SECRET": {[]string{"DISPATCH_IDENTITY", "DISPATCH_DEV_SIGNIN"}, map[string]string{"DISPATCH_IDENTITY": "cookie"},
@@ -453,8 +472,8 @@ var configCheckTogetherUnnamed = map[string]configCheckException{
 }
 
 var configCheckSignInGoverning = []string{
-	"DISPATCH_DEV_EMBEDDER", "DISPATCH_EMBEDDER", "DISPATCH_REWRITE_DEFINE_MODEL_KIND", "DISPATCH_TEST_MODELS",
-	"DISPATCH_AZURE_EMBED_KEY", "DISPATCH_AZURE_EMBED_KEY_FILE",
+	"DISPATCH_DEV_EMBEDDER", "DISPATCH_EMBEDDER", "DISPATCH_REWRITE_DEFINE_MODEL_KIND", "DISPATCH_ASK_COMPARE_MODEL_KIND",
+	"DISPATCH_TEST_MODELS", "DISPATCH_AZURE_EMBED_KEY", "DISPATCH_AZURE_EMBED_KEY_FILE",
 }
 
 func configCheckNames(t *testing.T, env map[string]string) map[string]bool {
@@ -1292,8 +1311,14 @@ func TestConfigCheckNamesWhatABootRefusesOnceItsDatabaseIsOpen(t *testing.T) {
 			)
 		}
 	}
+	t.Cleanup(func() {
+		if n := calls.Load(); n != 0 {
+			t.Errorf("commands judging what a boot refuses once its database is open made %d connections, want none", n)
+		}
+	})
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			env := map[string]string{"DATABASE_URL": "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch"}
 			maps.Copy(env, row.set)
 			if len(row.want) == 0 {
@@ -1304,9 +1329,6 @@ func TestConfigCheckNamesWhatABootRefusesOnceItsDatabaseIsOpen(t *testing.T) {
 			env["DISPATCH_FOO"] = "secretvalue"
 			requireReleaseCommandRefusal(t, env, strings.Join(slices.Sorted(slices.Values(append(slices.Clone(row.want), "DISPATCH_FOO: unknown"))), "\n")+"\n")
 		})
-	}
-	if n := calls.Load(); n != 0 {
-		t.Errorf("commands judging what a boot refuses once its database is open made %d connections, want none", n)
 	}
 }
 
@@ -1397,15 +1419,13 @@ func TestConfigCheckNamesOnlyTheInvalidMergeWindowSetting(t *testing.T) {
 	for _, name := range []string{"DISPATCH_MERGE_WINDOW_REPOS", "DISPATCH_MERGE_WINDOW_QUEUE_CAPS", "DISPATCH_MERGE_BOT_MODES", "DISPATCH_MERGE_BOT_GROUP_SIZES", "DISPATCH_MERGE_BOT_STACKS"} {
 		t.Run(name, func(t *testing.T) {
 			env := map[string]string{
-				"DATABASE_URL":                          "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch",
-				"DISPATCH_MERGE_WINDOW_REPOS":           "acme/widgets",
-				"DISPATCH_MERGE_WINDOW_WORKER_URL":      peer.URL,
-				"DISPATCH_MERGE_WINDOW_QUEUE_CAPS":      "acme/widgets=3",
-				"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK":  "dispatch-approval",
-				"DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID": "123456",
-				"DISPATCH_MERGE_BOT_MODES":              "acme/widgets=print",
-				"DISPATCH_MERGE_BOT_GROUP_SIZES":        "acme/widgets=4",
-				"DISPATCH_MERGE_BOT_STACKS":             "acme/widgets",
+				"DATABASE_URL":                     "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch",
+				"DISPATCH_MERGE_WINDOW_REPOS":      "acme/widgets",
+				"DISPATCH_MERGE_WINDOW_WORKER_URL": peer.URL,
+				"DISPATCH_MERGE_WINDOW_QUEUE_CAPS": "acme/widgets=3",
+				"DISPATCH_MERGE_BOT_MODES":         "acme/widgets=print",
+				"DISPATCH_MERGE_BOT_GROUP_SIZES":   "acme/widgets=4",
+				"DISPATCH_MERGE_BOT_STACKS":        "acme/widgets",
 			}
 			env[name] = configCheckCases[name].value
 			requireReleaseCommandRefusal(t, env, name+": invalid\n")
@@ -1423,8 +1443,6 @@ func TestConfigCheckReportsIndependentMergeWindowErrors(t *testing.T) {
 	const (
 		repos = "DISPATCH_MERGE_WINDOW_REPOS"
 		caps  = "DISPATCH_MERGE_WINDOW_QUEUE_CAPS"
-		check = "DISPATCH_MERGE_WINDOW_APPROVAL_CHECK"
-		appID = "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID"
 		modes = "DISPATCH_MERGE_BOT_MODES"
 		sizes = "DISPATCH_MERGE_BOT_GROUP_SIZES"
 		stack = "DISPATCH_MERGE_BOT_STACKS"
@@ -1434,15 +1452,13 @@ func TestConfigCheckReportsIndependentMergeWindowErrors(t *testing.T) {
 		env  map[string]string
 		want []string
 	}{
-		{"an approval check alone", map[string]string{caps: "acme/widgets=3", check: "dispatch-approval"}, []string{appID, check, repos}},
-		{"an approval App id that is no number", map[string]string{caps: "acme/widgets=3", check: "dispatch-approval", appID: "app-1"}, []string{appID, check, repos}},
-		{"a malformed queue cap", map[string]string{caps: configCheckCases[caps].value, check: "dispatch-approval", appID: "123456"}, []string{caps, repos}},
-		{"an entry with no cap after a valid one", map[string]string{caps: "acme/widgets=3,acme/gadgets", check: "dispatch-approval", appID: "123456"}, []string{caps, repos}},
-		{"a cap of zero after a valid one", map[string]string{caps: "acme/widgets=3,acme/gadgets=0", check: "dispatch-approval", appID: "123456"}, []string{caps, repos}},
-		{"a repository capped twice", map[string]string{caps: "acme/widgets=3,ACME/Widgets=4", check: "dispatch-approval", appID: "123456"}, []string{caps, repos}},
-		{"a repository that is no owner/name", map[string]string{caps: "widgets=3", check: "dispatch-approval", appID: "123456"}, []string{caps, repos}},
-		{"a repository of three parts after a valid one", map[string]string{caps: "acme/widgets=3,a/b/c=3", check: "dispatch-approval", appID: "123456"}, []string{caps, repos}},
-		{"an approval check alone beside a list refused for NATS", map[string]string{repos: "acme/widgets", "DISPATCH_NATS_DISABLED": "1", caps: "acme/widgets=3", check: "dispatch-approval"}, []string{appID, check, caps, repos}},
+		{"a malformed queue cap", map[string]string{caps: configCheckCases[caps].value}, []string{caps, repos}},
+		{"an entry with no cap after a valid one", map[string]string{caps: "acme/widgets=3,acme/gadgets"}, []string{caps, repos}},
+		{"a cap of zero after a valid one", map[string]string{caps: "acme/widgets=3,acme/gadgets=0"}, []string{caps, repos}},
+		{"a repository capped twice", map[string]string{caps: "acme/widgets=3,ACME/Widgets=4"}, []string{caps, repos}},
+		{"a repository that is no owner/name", map[string]string{caps: "widgets=3"}, []string{caps, repos}},
+		{"a repository of three parts after a valid one", map[string]string{caps: "acme/widgets=3,a/b/c=3"}, []string{caps, repos}},
+		{"a queue cap beside a list refused for NATS", map[string]string{repos: "acme/widgets", "DISPATCH_NATS_DISABLED": "1", caps: "acme/widgets=3"}, []string{caps, repos}},
 		{"a merge bot mode the bot does not have", map[string]string{modes: "acme/widgets=act"}, []string{modes, repos}},
 		{"a merge bot group size of zero", map[string]string{sizes: "acme/widgets=0"}, []string{sizes, repos}},
 		{"a print mode with no group size", map[string]string{modes: "acme/widgets=print", sizes: ""}, []string{repos}},

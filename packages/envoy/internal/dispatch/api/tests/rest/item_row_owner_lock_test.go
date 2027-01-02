@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/locksteps"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -54,7 +55,7 @@ var itemRowLockTable = []itemRowLockCase{
 	{
 		name:     "the comment resolve route",
 		file:     "internal/dispatch/api/conversations/comment_actions.go",
-		function: "commentActionAs",
+		function: "commentActionUnderSchema",
 		ready:    readyCommentResolve,
 	},
 	{
@@ -71,7 +72,7 @@ var itemRowLockTable = []itemRowLockCase{
 	},
 	{
 		name:     "the mention reply route",
-		file:     "internal/dispatch/api/conversations/comment_delivery.go",
+		file:     "internal/dispatch/api/conversations/comment_delivery_reply.go",
 		function: "answerCommentDelivery",
 		ready:    readyCommentReply,
 	},
@@ -134,12 +135,6 @@ var itemRowLockTable = []itemRowLockCase{
 		file:     "internal/dispatch/api/conversations/message_delivery.go",
 		function: "insertSessionReply",
 		ready:    readySessionReply,
-	},
-	{
-		name:     "the anchor-block backfill",
-		file:     "internal/dispatch/docs/anchor_blocks.go",
-		function: "backfillAnchorBlock",
-		ready:    readyAnchorBlockBackfill,
 	},
 	{
 		name:     "the anchor artifact spelling fill",
@@ -289,7 +284,7 @@ func TestCurrentResolveAndLabelWritesTakeNoReadPhaseIssueRowLock(t *testing.T) {
 					&direct, &rowWait, &commentWritten); err != nil {
 					t.Fatalf("read %s's active wait before releasing its blocker: %v", name, err)
 				}
-				rig := testserver.StoreWriterRig{Database: fixture.Database}
+				rig := locksteps.StoreWriterRig{Database: fixture.Database}
 				held := rig.LocksHeld(t, t.Context(), write.Pid())
 				waits, err := storetest.LockWaitsOf(t.Context(), holder, write.Pid())
 				if err != nil {
@@ -703,92 +698,13 @@ func readySessionReply(t *testing.T) apitest.LockedItemWrite {
 		}, nil)
 }
 
-const (
-	backfillAnchorQuote    = "Target passage"
-	backfillOtherMarkQuote = "Introduction"
-)
-
-func readyAnchorBlockBackfill(t *testing.T) apitest.LockedItemWrite {
-	t.Helper()
-	ctx := context.Background()
-	fixture := testserver.NewItemRowFixture(t, testserver.TestServerOptions{Settle: apitest.PastTheRun}, "Anchor block backfill", "Introduction.\n\nTarget passage.\n")
-	comment := apitest.CreateThreadComment(t, fixture.Handler, fixture.IssueKey, map[string]any{
-		"body":   "Please clarify this.",
-		"anchor": map[string]any{"artifact": "spec", "quote": backfillAnchorQuote},
-	}, "alice")
-	pinned := fixture.AnchorBlockID(t, comment.ID)
-	if pinned == "" {
-		t.Fatal("the anchored comment pinned no block, so the backfill would have nothing to write")
-	}
-	other := apitest.CreateThreadComment(t, fixture.Handler, fixture.IssueKey, map[string]any{
-		"body":   "And this passage.",
-		"anchor": map[string]any{"artifact": "spec", "quote": backfillOtherMarkQuote},
-	}, "alice")
-	var otherMarkID string
-	if err := fixture.Database.Pool.QueryRow(ctx,
-		`select anchor->>'mark_id' from comments where id = $1`, other.ID).Scan(&otherMarkID); err != nil {
-		t.Fatalf("read the mark id of the comment on the first passage: %v", err)
-	}
-	if _, err := fixture.Database.Pool.Exec(ctx,
-		`update comments set anchor = anchor - 'block_id' where id = $1`, comment.ID); err != nil {
-		t.Fatalf("unpin the comment's anchor block: %v", err)
-	}
-
-	service, pid := oneConnectionDocs(t, fixture.Deps)
-	var report docs.AnchorBlockBackfill
-	var backfillErr error
-	return apitest.LockedItemWrite{
-		Database: fixture.Database,
-		Owner:    store.IssueOwner(fixture.IssueKey),
-		Pid:      pid,
-		Writes:   "the comment anchor it pins",
-		Call: func() string {
-			report, backfillErr = service.BackfillAnchorBlocks(ctx)
-			return fmt.Sprintf("%+v with error %v", report, backfillErr)
-		},
-		Meanwhile: func(t *testing.T, holder pgx.Tx) {
-			if _, err := holder.Exec(ctx, `
-				update comments set anchor = jsonb_set(anchor, '{mark_id}', to_jsonb($2::text), true)
-				where id = $1
-			`, comment.ID, otherMarkID); err != nil {
-				t.Fatalf("switch the anchor to the other live mark while the backfill waits: %v", err)
-			}
-		},
-		Wrote: func(t *testing.T) {
-			if backfillErr != nil {
-				t.Fatalf("backfill the anchor blocks once the lock was released: %v", backfillErr)
-			}
-			if report.Comments != 1 {
-				t.Fatalf("the backfill pinned %+v, want the one comment this fixture unpinned", report)
-			}
-			switched := fixture.AnchorBlockID(t, other.ID)
-			if switched == "" {
-				t.Fatal("the comment on the first passage pinned no block, so the row cannot say which mark the backfill read")
-			}
-			if switched == pinned {
-				t.Fatalf("both marks of this row's document lie in block %s, so the row cannot "+
-					"tell the anchor the backfill read under the lock from the one it read before it",
-					switched)
-			}
-			if blockID := fixture.AnchorBlockID(t, comment.ID); blockID != switched {
-				t.Fatalf("the comment's block_id = %q, want %q, the block of the mark the anchor named "+
-					"when the backfill was let through: %q is the block of the mark it named before "+
-					"this test's holder switched it, so the backfill read the anchor before it took the "+
-					"row's owner lock and pinned the block of a mark the row no longer names. Take "+
-					"the owner's lock (refs.LockItemOwner) first and re-read the anchor under it "+
-					"(backfillAnchorBlock).", blockID, switched, pinned)
-			}
-		},
-	}
-}
-
 func readyAnchorArtifactSpellingFill(t *testing.T) apitest.LockedItemWrite {
 	t.Helper()
 	ctx := context.Background()
 	fixture := testserver.NewItemRowFixture(t, testserver.TestServerOptions{Settle: apitest.PastTheRun}, "Anchor artifact spelling fill", "Introduction.\n\nTarget passage.\n")
 	created := apitest.DispatchRequest(t, fixture.Handler, http.MethodPost, "/api/v1/issues/"+fixture.IssueKey+"/asks", map[string]any{
 		"question": "Is this passage right?",
-		"anchor":   map[string]any{"artifact": "spec", "quote": backfillAnchorQuote},
+		"anchor":   map[string]any{"artifact": "spec", "quote": "Target passage"},
 	}, "alice")
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create the anchored ask: status=%d body=%s", created.Code, created.Body.String())

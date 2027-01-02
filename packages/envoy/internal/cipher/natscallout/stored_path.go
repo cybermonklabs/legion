@@ -1,9 +1,11 @@
 package natscallout
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -16,13 +18,31 @@ import (
 	"github.com/sjawhar/envoy/natslayout"
 )
 
-// The hold gate's readReserve keeps both times free after its question to Dispatch.
+// pathLimit and listLimit bound each question about the path and the list, and the hold gate's readReserve keeps
+// both and endLimit free after its question to Dispatch. Only a write that shares its commit waits longer, for
+// as long as the decision has left but for listLimit, where the list is still to come, and answerReserve: a
+// disk that stands still for a moment is no reason to refuse anybody. The answer itself takes far less than
+// answerReserve, but the answers of a whole batch are due at the same moment.
 const (
-	pathLimit = 200 * time.Millisecond
-	listLimit = 200 * time.Millisecond
+	pathLimit     = 200 * time.Millisecond
+	listLimit     = 200 * time.Millisecond
+	answerReserve = 100 * time.Millisecond
 )
 
+// pathTold is the path that a session's token was told. A program that cannot run its session's path is told
+// none, or the stored one beside sessionpath.ProgramTooOld, and keeps the subscribes of legacy.
+func pathTold(answer oauthwire.Introspection) sessionpath.Path {
+	told := sessionpath.LoginOf(answer).Told
+	if told.Problem == sessionpath.ProgramTooOld {
+		return sessionpath.Legacy
+	}
+	return cmp.Or(told.Path, sessionpath.Legacy)
+}
+
 func onStoredPath(ctx context.Context, deps Deps, valid answerDeadline, decision Decision) (Decision, error) {
+	if told := pathTold(valid.answer); deps.LetsIn != nil && !slices.Contains(deps.LetsIn, told) {
+		return Decision{}, pathNotHere(valid.answer.Session, told)
+	}
 	var admission sessionpath.Admission
 	if deps.Paths != nil {
 		var err error
@@ -62,7 +82,7 @@ func onStoredPath(ctx context.Context, deps Deps, valid answerDeadline, decision
 }
 
 func admitPath(ctx context.Context, deps Deps, answer oauthwire.Introspection) (sessionpath.Admission, error) {
-	ctx, cancel := deps.clock().WithTimeout(ctx, pathLimit)
+	ctx, cancel := askTheLoginsDatabase(ctx, deps.clock(), pathLimit, listLimit+answerReserve)
 	defer cancel()
 	admission, refused, err := deps.Paths(ctx, sessionpath.LoginOf(answer))
 	switch {
@@ -78,7 +98,7 @@ func holdList(ctx context.Context, deps Deps, answer oauthwire.Introspection, en
 	if deps.Lists == nil {
 		return "", noRightsNow(answer.Session, errors.New("natscallout: no store of the sessions' lists of projects"))
 	}
-	ctx, cancel := deps.clock().WithTimeout(ctx, listLimit)
+	ctx, cancel := askTheLoginsDatabase(ctx, deps.clock(), listLimit, answerReserve)
 	defer cancel()
 	id, differs, err := deps.Lists(ctx, answer.Session, sessionlist.Of(answer), ends.Sub(deps.now()))
 	switch {
@@ -142,6 +162,12 @@ func noRightsNow(session string, cause error) *Refusal {
 	refused := refuse(labelPathTryAgain, "session path: the stored path is known, but the session cannot be given its rights now")
 	refused.Session = session
 	return refused.because(cause)
+}
+
+func pathNotHere(session string, told sessionpath.Path) *Refusal {
+	refused := refuse(labelPathNotHere, "session path: these servers let in no session on the path "+string(told))
+	refused.Session = session
+	return refused
 }
 
 func pathRefusal(session, code string) *Refusal {

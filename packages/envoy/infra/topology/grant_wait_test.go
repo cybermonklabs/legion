@@ -51,14 +51,6 @@ func lacking(grant natsgrant.Permissions, stream string) natsgrant.Permissions {
 	return grant
 }
 
-// withoutOwnLogin is grant without the request for the login's own account, which the auth service gives
-// only in the exact lists of a grant that has it (natsgrant.IsTopology): it refuses the login under any
-// other list with that request.
-func withoutOwnLogin(grant natsgrant.Permissions) natsgrant.Permissions {
-	grant.Publish = slices.DeleteFunc(slices.Clone(grant.Publish), func(subject string) bool { return subject == natsgrant.LoginSubject })
-	return grant
-}
-
 type grantLog struct {
 	buffer bytes.Buffer
 	on     func(refused string)
@@ -123,9 +115,9 @@ const grantRetry = 10 * time.Second
 
 func newGrantCase(t *testing.T) grantCase {
 	t.Helper()
-	declared := topology.Declared()
+	declared := rowsOn(t, topology.LogServers)
 	c := grantCase{last: declared[len(declared)-1].Name(), full: natsgrant.Topology()}
-	c.short = withoutOwnLogin(lacking(c.full, c.last))
+	c.short = lacking(c.full, c.last)
 	require.Less(t, len(c.short.Publish), len(c.full.Publish), "the grant names no call of the row %s", c.last)
 	return c
 }
@@ -190,13 +182,13 @@ func TestTopologyApplyWaitsForALateGrant(t *testing.T) {
 //nolint:paralleltest // each three-member cluster runs alone in the shared issue pod.
 func TestTopologyApplyKeepsWebhookIntakeOnGrantRetry(t *testing.T) {
 	full := natsgrant.Topology()
-	short := withoutOwnLogin(lacking(full, webhookHandledStream))
+	short := lacking(full, webhookHandledStream)
 	h, file := startGrantHub(t, calloutBinary(t), short)
 	previous := applyWithin(t, h.args("apply"), time.Minute, 0, nil, nil)
 	require.Equal(t, madeLines(), lines(previous.stdout))
 	require.Empty(t, previous.refused)
 	require.Empty(t, previous.waits)
-	h.settle(t, webhookHandledStream)
+	h.settle(t)
 
 	var stdout, stderr bytes.Buffer
 	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("check"), &stdout, &stderr), stderr.String())
@@ -239,7 +231,7 @@ func TestTopologyApplyEndsItsGrantWaitAtTheBound(t *testing.T) {
 //nolint:paralleltest // each three-member cluster runs alone in the shared issue pod.
 func TestTopologyApplyWaitsForAGrantOfItsReplySubscription(t *testing.T) {
 	c := newGrantCase(t)
-	elsewhere := withoutOwnLogin(c.full)
+	elsewhere := c.full
 	elsewhere.Subscribe = []string{natsgrant.ReplyRoot + "._other.>"}
 	h, file := startGrantHub(t, calloutBinary(t), elsewhere)
 	inbox := natsgrant.TopologyInbox + "."

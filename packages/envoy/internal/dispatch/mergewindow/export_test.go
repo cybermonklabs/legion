@@ -39,6 +39,24 @@ func AddBotRefusal(t testing.TB, refusal BotRefusal, holds func(PullRequest) boo
 	t.Cleanup(func() { botRefusals = kept })
 }
 
+// ReplayedPullRequests is how many pull requests the replays of unread facts judged in one pass
+// (window.replayed): each outcome a replay tries judges every pull request of the window, and a
+// replay that reuses the outcomes of another head judges none.
+func ReplayedPullRequests(s Snapshot, a Answers) int {
+	w := newWindow(s)
+	w.evaluate(a)
+	return w.replayed
+}
+
+// FactReads is how many times one pass read the replay facts of a pull request
+// (window.factReads), in the fact lists of the replays and in the probe that finds the heads whose
+// facts can change nothing (barrenHeads).
+func FactReads(s Snapshot, a Answers) int {
+	w := newWindow(s)
+	w.evaluate(a)
+	return w.factReads
+}
+
 // ConfirmedHoldersForTest returns the holders proved beside unread facts in the judgment.
 func ConfirmedHoldersForTest(v PullRequestVerdict) []Holder {
 	return slices.Clone(v.confirmed)
@@ -141,6 +159,53 @@ func Ask(parent context.Context, e *Evaluator, s Snapshot, token string, by time
 	return answers
 }
 
+// Inform is the information phase of a pass of e over s (inform), with token and the pass's
+// deadline by, under a pass context made from parent as judge makes it, and answers what the
+// window then knows and when the phase asks for the next pass, for those tests.
+func Inform(parent context.Context, e *Evaluator, s Snapshot, token string, by time.Time) (Answers, time.Time) {
+	ctx, cancel := e.clock().WithDeadlineCause(parent, by, errPassDeadline)
+	defer cancel()
+	return e.inform(ctx, s.Repo, token, by, newWindow(s), &passCost{}, false)
+}
+
+// Refresh is the information refresh that a pass of e over s runs after it posts (inform), with
+// token, and answers what the window then knows and when the refresh asks for the next pass, for
+// those tests.
+func Refresh(ctx context.Context, e *Evaluator, s Snapshot, token string) (Answers, time.Time) {
+	return e.inform(ctx, s.Repo, token, e.clock().Now().Add(informTimeout), newWindow(s), &passCost{}, true)
+}
+
+// EvaluateInformed is Evaluate with informed as the answers of the pass's information phase
+// (inform), for the tests of what the window shows as information only.
+func EvaluateInformed(s Snapshot, a, informed Answers) Evaluation {
+	w := newWindow(s)
+	w.informed = informed
+	return w.evaluate(a)
+}
+
+// InformationQuestions is each question of the information phase of s, once, subject by subject
+// in the order of their numbers (eachInformation), for those tests.
+func InformationQuestions(s Snapshot) []conflicts.Question {
+	w := newWindow(s)
+	order := make([]int, len(w.prs))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortStableFunc(order, func(a, b int) int { return w.prs[a].Number - w.prs[b].Number })
+	var out []conflicts.Question
+	seen := map[conflicts.Question]bool{}
+	for _, i := range order {
+		for q := range w.eachInformation(i) {
+			c := conflicts.Question{Below: q.key.Below, Head: q.key.Head, Protected: q.key.Protected}
+			if !seen[c] {
+				seen[c] = true
+				out = append(out, c)
+			}
+		}
+	}
+	return out
+}
+
 func SeedConflictAnswers(e *Evaluator, repo, base string, answers Answers) {
 	e.memo(repo, base).answers = answers
 }
@@ -174,7 +239,7 @@ func QuestionsOf(s Snapshot, number int) []conflicts.Question {
 	w := newWindow(s)
 	var out []conflicts.Question
 	for i, p := range w.prs {
-		if p.Number != number {
+		if p.Number != number || !w.subject(i) {
 			continue
 		}
 		for _, q := range w.questions(i) {
@@ -191,15 +256,50 @@ func QuestionsOf(s Snapshot, number int) []conflicts.Question {
 // (relevantFacts), for those tests: a question answered clean leaves the replay, as in
 // evaluateCompletions.
 func ReplayedFacts(s Snapshot, a Answers, number int) []string {
-	w := newWindow(s)
-	x := w.indexCompletions()
-	for i, qs := range x.questions {
-		x.questions[i] = slices.DeleteFunc(qs, func(q question) bool { return a[q.key].Verdict == conflicts.VerdictClean })
-	}
-	inputs, _ := w.relevantFacts(x, []int{w.byNumber(number)}, a, false)
+	_, inputs, _ := replayInputs(s, a, number)
 	var names []string
 	for _, f := range inputs {
 		names = append(names, f.key.name)
 	}
 	return names
+}
+
+// ReplayedStacks is, for each unread stack that the replay of ReplayedFacts tries, each stack in
+// which it tries that stack (stackCompletions), by the fact's name: the number of a stack that is
+// read, or a negative number for a stack in which no pull request is read.
+func ReplayedStacks(s Snapshot, a Answers, number int) map[string][]int {
+	w, inputs, relevant := replayInputs(s, a, number)
+	stacks := w.stackCompletions(inputs, relevant)
+	tried := map[string][]int{}
+	for k, f := range inputs {
+		for _, stack := range stacks[k] {
+			tried[f.key.name] = append(tried[f.key.name], stack.Number)
+		}
+	}
+	return tried
+}
+
+func replayInputs(s Snapshot, a Answers, number int) (*window, []replayFact, []bool) {
+	w := newWindow(s)
+	x, _, _ := w.replayIndex(a)
+	inputs, relevant := w.relevantFacts(x, []int{w.byNumber(number)}, a, false, true)
+	return w, inputs, relevant
+}
+
+// ReplayWalk is the name of each fact the replay of unread facts tries for the pull requests at
+// the head of pull request number of s, read with answers a as evaluateCompletions reads them, and
+// the number of each pull request whose facts the replay reads (relevantFacts), for those tests.
+func ReplayWalk(s Snapshot, a Answers, number int) (facts []string, read []int) {
+	w := newWindow(s)
+	x, _, _ := w.replayIndex(a)
+	inputs, relevant := w.relevantFacts(x, w.atHead[w.prs[w.byNumber(number)].Head], a, false, true)
+	for _, f := range inputs {
+		facts = append(facts, f.key.name)
+	}
+	for i, r := range relevant {
+		if r {
+			read = append(read, w.prs[i].Number)
+		}
+	}
+	return facts, read
 }

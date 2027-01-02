@@ -84,7 +84,10 @@ func theStateRouteTakesTheFiveValuesWhereTheyApplyAndRefusesTheRestOn(t *testing
 	}
 	held := apitest.StateTupleCount(t, rig.Database)
 	for _, asked := range []string{graphstore.StateLive, graphstore.StateProposed, graphstore.StateOvertaken} {
-		apitest.RequireGoneRefused(t, asked+" on the gone lens", routes.WriteStateAs(t, rig.Handler, rig.Issue, lens.Address, asked, "alice"), lens.Address)
+		refused := routes.WriteStateAs(t, rig.Handler, rig.Issue, lens.Address, asked, "alice")
+		t.Run(asked+" on the gone lens", func(t *testing.T) {
+			apitest.RequireGoneRefused(t, refused, lens.Address)
+		})
 	}
 	if after := apitest.StateTupleCount(t, rig.Database); after != held {
 		t.Fatalf("the refused writes on the gone lens moved the state tuples from %d to %d", held, after)
@@ -94,23 +97,23 @@ func theStateRouteTakesTheFiveValuesWhereTheyApplyAndRefusesTheRestOn(t *testing
 		rig.WriteState(rig.Requirement, state)
 		requireNodeState(t, rig.Handler, rig.Requirement, state)
 	}
-	apitest.RequireRefusedNaming(t, "gone on the requirement", routes.WriteStateAs(t, rig.Handler, rig.Issue, rig.Requirement, graphstore.StateGone, "alice"),
+	apitest.RequireRefused(t, routes.WriteStateAs(t, rig.Handler, rig.Issue, rig.Requirement, graphstore.StateGone, "alice"),
 		http.StatusConflict, apicode.NodeStateNotWritable.V1Name(), refs.BlockNodeKind, rig.Requirement, graphstore.StateLive, graphstore.StateGone)
 	requireNodeState(t, rig.Handler, rig.Requirement, graphstore.StateLive)
 	settleRefused := apicode.NodeStateNotWritable
 	if routes.Version == "v2" {
 		settleRefused = apicode.NodeNotProposed
 	}
-	apitest.RequireRefusedNaming(t, "settled on the live requirement through the state route",
+	apitest.RequireRefused(t,
 		routes.WriteStateAs(t, rig.Handler, rig.Issue, rig.Requirement, graphstore.StateSettled, "alice"),
 		http.StatusConflict, settleRefused.V1Name(), refs.BlockNodeKind, rig.Requirement, graphstore.StateLive, graphstore.StateSettled)
 
 	before := apitest.StateTupleCount(t, rig.Database)
-	apitest.RequireRefusedNaming(t, "a word that is no value", routes.WriteStateAs(t, rig.Handler, rig.Issue, rig.Requirement, "propsed", "alice"),
+	apitest.RequireRefused(t, routes.WriteStateAs(t, rig.Handler, rig.Issue, rig.Requirement, "propsed", "alice"),
 		http.StatusBadRequest, "INVALID_ATTRIBUTE_VALUE", append([]string{graphstore.AttributeState, "propsed"}, graphstoretest.NodeStates()...)...)
 	method, path, body := routes.State(rig.Issue, rig.Requirement, "")
 	delete(body, "state")
-	apitest.RequireRefusedNaming(t, "a body that names no state", apitest.DispatchRequest(t, rig.Handler, method, path, body, "alice"),
+	apitest.RequireRefused(t, apitest.DispatchRequest(t, rig.Handler, method, path, body, "alice"),
 		http.StatusBadRequest, "INVALID_ATTRIBUTE_VALUE", append([]string{graphstore.AttributeState}, graphstoretest.NodeStates()...)...)
 	misspelled := apitest.CountRows(t, rig.Database, `select count(*) from graph_tuples where to_id = 'propsed'`)
 	if after := apitest.StateTupleCount(t, rig.Database); misspelled != 0 || after != before {
@@ -186,7 +189,7 @@ func aLensTakenGoneTakesItsFindingsAndRisksGoneOn(t *testing.T, routes apitest.N
 		return node.State
 	}
 
-	lens := premortem("alice's pre-mortem", rig.Post("/lenses", map[string]any{
+	lens := premortem("alice's pre-mortem", rig.PostLens(map[string]any{
 		"on": rig.Spec, "kind": graphstore.LensKindPreMortem, "findings": []string{"The cache holds stale reads."},
 	}, "alice"))
 	finding := lens.Findings[0]
@@ -196,7 +199,7 @@ func aLensTakenGoneTakesItsFindingsAndRisksGoneOn(t *testing.T, routes apitest.N
 
 	before := apitest.StateTupleCount(t, rig.Database)
 	shared := stateAsToken("agent-token", "ses_shared_bearer_01", lens.Address, graphstore.StateGone)
-	sharedRefusal := apitest.RequireRefusedNaming(t, "the shared bearer's gone on alice's lens", shared, http.StatusForbidden, apicode.StateNotPermitted.V1Name(), lens.Address)
+	sharedRefusal := apitest.RequireRefused(t, shared, http.StatusForbidden, apicode.StateNotPermitted.V1Name(), lens.Address)
 	if after := apitest.StateTupleCount(t, rig.Database); after != before {
 		t.Fatalf("the shared bearer's refused gone moved the state tuples from %d to %d", before, after)
 	}
@@ -204,12 +207,12 @@ func aLensTakenGoneTakesItsFindingsAndRisksGoneOn(t *testing.T, routes apitest.N
 	requireNodeState(t, rig.Handler, finding.Address, graphstore.StateLive)
 	requireNodeState(t, rig.Handler, held.Address, graphstore.StateSettled)
 
-	own := premortem("bob's own pre-mortem", asToken(bobToken, bobSession, http.MethodPost, routes.Under(rig.Issue, "/lenses"), map[string]any{
+	own := premortem("bob's own pre-mortem", asToken(bobToken, bobSession, http.MethodPost, routes.Lenses(rig.Issue), map[string]any{
 		"on": rig.Spec, "kind": graphstore.LensKindPreMortem, "findings": []string{"The bill doubles."},
 	}))
 	before = apitest.StateTupleCount(t, rig.Database)
 	refused := stateAsToken(bobToken, bobSession, own.Address, graphstore.StateGone)
-	bobsRefusal := apitest.RequireRefusedNaming(t, "bob's gone on his own lens, holding only his own finding", refused, http.StatusForbidden, apicode.StateNotPermitted.V1Name(), own.Address)
+	bobsRefusal := apitest.RequireRefused(t, refused, http.StatusForbidden, apicode.StateNotPermitted.V1Name(), own.Address)
 	if bobs, sharedBearers := strings.ReplaceAll(bobsRefusal.Error, own.Address, "<lens>"), strings.ReplaceAll(sharedRefusal.Error, lens.Address, "<lens>"); bobs != sharedBearers {
 		t.Fatalf("bob's gone on his own lens is refused %q, and the shared bearer's on alice's %q: want one body once the lens is substituted", bobs, sharedBearers)
 	}
@@ -228,7 +231,7 @@ func aLensTakenGoneTakesItsFindingsAndRisksGoneOn(t *testing.T, routes apitest.N
 		t.Fatalf("bob's own lens reads %s after he marked it overtaken", state)
 	}
 
-	hiding := premortem("alice's pre-mortem holding a risk she reserves for herself", rig.Post("/lenses", map[string]any{
+	hiding := premortem("alice's pre-mortem holding a risk she reserves for herself", rig.PostLens(map[string]any{
 		"on": rig.Spec, "kind": graphstore.LensKindPreMortem, "findings": []string{"The index drifts."},
 	}, "alice"))
 	reserved := rig.Post("/risks", map[string]any{
@@ -282,26 +285,26 @@ func aLensTakenGoneTakesItsFindingsAndRisksGoneOn(t *testing.T, routes apitest.N
 
 	before = apitest.StateTupleCount(t, rig.Database)
 	for _, asked := range []string{graphstore.StateLive, graphstore.StateProposed, graphstore.StateOvertaken} {
-		apitest.RequireGoneRefused(t, asked+" on the gone lens", routes.WriteStateAs(t, rig.Handler, rig.Issue, lens.Address, asked, "alice"), lens.Address)
+		refused := routes.WriteStateAs(t, rig.Handler, rig.Issue, lens.Address, asked, "alice")
+		t.Run(asked+" on the gone lens", func(t *testing.T) {
+			apitest.RequireGoneRefused(t, refused, lens.Address)
+		})
 	}
-	apitest.RequireGoneRefused(t, "proposed on the gone risk", routes.WriteStateAs(t, rig.Handler, rig.Issue, held.Address, graphstore.StateProposed, "alice"), held.Address)
-	apitest.RequireGoneRefused(t, "the settle of the gone risk",
-		routes.SettleAs(t, rig.Handler, rig.Issue, held.Address, "alice"), held.Address)
+	apitest.RequireGoneRefused(t, routes.WriteStateAs(t, rig.Handler, rig.Issue, held.Address, graphstore.StateProposed, "alice"), held.Address)
+	apitest.RequireGoneRefused(t, routes.SettleAs(t, rig.Handler, rig.Issue, held.Address, "alice"), held.Address)
 	if after := apitest.StateTupleCount(t, rig.Database); after != before {
 		t.Fatalf("the refused writes on the gone nodes moved the state tuples from %d to %d", before, after)
 	}
 	lenses, lensTuples := rig.Counts(graphstore.KindLens, graphstore.TuplePartOf)
-	apitest.RequireGoneRefused(t, "a finding added to the gone lens",
-		rig.Post(apitest.NodePath(lens.Address, "findings"), map[string]any{"text": "One more."}, "alice"), lens.Address)
-	apitest.RequireGoneRefused(t, "a risk written under the gone lens", rig.Post("/risks", map[string]any{
+	apitest.RequireGoneRefused(t, rig.Post(apitest.NodePath(lens.Address, "findings"), map[string]any{"text": "One more."}, "alice"), lens.Address)
+	apitest.RequireGoneRefused(t, rig.Post("/risks", map[string]any{
 		"lens": lens.Address, "heading": "Late", "early_warning": "Late", "prevention": "Late",
 	}, "alice"), lens.Address)
-	apitest.RequireGoneRefused(t, "a pointer out of the gone lens", rig.Post(apitest.NodePath(lens.Address, "pointers"), map[string]any{
+	apitest.RequireGoneRefused(t, rig.Post(apitest.NodePath(lens.Address, "pointers"), map[string]any{
 		"kind": graphstore.TupleTriggeredBy, "action": "append", "to": own.Address,
 	}, "alice"), lens.Address)
-	apitest.RequireGoneRefused(t, "a lens invoked on the gone risk",
-		rig.Post("/lenses", map[string]any{"on": held.Address, "kind": "trade-off"}, "alice"), held.Address)
-	apitest.RequireRefusedNaming(t, "a lens triggered by the gone lens", rig.Post("/lenses", map[string]any{
+	apitest.RequireGoneRefused(t, rig.PostLens(map[string]any{"on": held.Address, "kind": "trade-off"}, "alice"), held.Address)
+	apitest.RequireRefused(t, rig.PostLens(map[string]any{
 		"on": rig.Spec, "kind": "trade-off", "triggered_by": lens.Address,
 	}, "alice"), http.StatusNotFound, "NOT_FOUND")
 	if nodes, tuples := rig.Counts(graphstore.KindLens, graphstore.TuplePartOf); nodes != lenses || tuples != lensTuples {
@@ -498,12 +501,12 @@ func aStateWriteKeepsTheCauseOfTheBlockItMovesOn(t *testing.T, routes apitest.No
 		}
 	}
 	history := apitest.StateHistoryOfNode(t, rig.Database, refs.BlockNodeKind, rig.RequirementNode)
-	if len(history) != 1+len(moves) {
-		t.Fatalf("the requirement holds %d state tuples %+v, want the one its first write stated and one for each of %v", len(history), history, moves)
+	if len(history) != len(moves) {
+		t.Fatalf("the requirement holds %d state tuples %+v, want one for each of %v and none for its first write", len(history), history, moves)
 	}
 	for index, state := range moves {
-		if tuple := history[1+index]; tuple.ToID != state || tuple.SourceEvent != graphstore.NoEvent || tuple.Who.ID != "alice" {
-			t.Errorf("state tuple %d of the requirement is %+v, want %s written by alice at no event", 1+index, tuple, state)
+		if tuple := history[index]; tuple.ToID != state || tuple.SourceEvent != graphstore.NoEvent || tuple.Who.ID != "alice" {
+			t.Errorf("state tuple %d of the requirement is %+v, want %s written by alice at no event", index, tuple, state)
 		}
 	}
 
@@ -559,14 +562,16 @@ func theStateRouteRefusesABlockOfACommentInWordsThatAreTrueOn(t *testing.T, rout
 	}
 
 	for _, state := range []string{graphstore.StateProposed, graphstore.StateOvertaken, graphstore.StateLive} {
-		apitest.RequireRefusedNaming(t, state+" on the comment's block", routes.WriteStateAs(t, rig.Handler, rig.Issue, block, state, "alice"),
-			http.StatusConflict, apicode.NodeStateNotWritable.V1Name(), refs.BlockNodeKind, block, graphstore.StateLive, state, graphstore.KindComment)
+		response := routes.WriteStateAs(t, rig.Handler, rig.Issue, block, state, "alice")
+		t.Run(state+" on the comment's block", func(t *testing.T) {
+			apitest.RequireRefused(t, response, http.StatusConflict, apicode.NodeStateNotWritable.V1Name(), refs.BlockNodeKind, block, graphstore.StateLive, state, graphstore.KindComment)
+		})
 	}
 	if afterRows, afterTuples := stored(); afterRows != rows || afterTuples != tuples {
 		t.Fatalf("the refused writes moved the comment's block from %d rows and %d tuples to %d and %d", rows, tuples, afterRows, afterTuples)
 	}
 	requireNodeState(t, rig.Handler, block, graphstore.StateLive)
-	apitest.RequireRefusedNaming(t, "the settle of the comment's block",
+	apitest.RequireRefused(t,
 		routes.SettleAs(t, rig.Handler, rig.Issue, block, "alice"),
 		http.StatusConflict, apicode.NodeNotProposed.V1Name(), refs.BlockNodeKind, block, graphstore.StateLive)
 }

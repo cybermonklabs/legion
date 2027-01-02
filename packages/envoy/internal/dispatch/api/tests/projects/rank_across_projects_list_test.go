@@ -265,10 +265,8 @@ func testCrossRankLists(t *testing.T) {
 			t.Fatalf("%s offset=3 alone: %v of %d, want %v of %d", version, got, offsetTotal, whole[3:], len(whole))
 		}
 	}
-	if refused := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues?sort=rank&as_of=2026-01-01T00:00:00Z", nil, "alice"); refused.Code != http.StatusBadRequest {
-		t.Fatalf("v2 as_of: %d %s, want 400", refused.Code, refused.Body)
-	} else if code, _ := testserver.RefusalOf(t, refused); code != "QUERY_KEY_UNKNOWN" {
-		t.Fatalf("v2 as_of: %s, want QUERY_KEY_UNKNOWN", refused.Body)
+	if early, earlyTotal := crossRankListed(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues?sort=rank&as_of=2026-01-01T00:00:00Z", nil, "alice")); len(early) != 0 || earlyTotal != 0 {
+		t.Fatalf("v2 as_of before the first issue: %v of %d, want no issue", crossRankRowKeys(early), earlyTotal)
 	}
 	if refused := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?order=priority", nil, "alice"); refused.Code != http.StatusBadRequest {
 		t.Fatalf("v1 order=priority: %d %s, want 400", refused.Code, refused.Body)

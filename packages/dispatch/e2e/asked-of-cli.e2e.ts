@@ -107,7 +107,7 @@ test("open-asks names the person each ask waits on, before and after a hand-on",
     const page = await bob.newPage();
     await page.goto(`/issues/${issue.key}`);
     await page.getByRole("tab", { name: "Conversation" }).click();
-    const card = viewPanel(page, "All").getByTestId(`ask-${issueAsk}`);
+    const card = viewPanel(page, "Conversation").getByTestId(`ask-${issueAsk}`);
     const turn = card.getByTestId(`turn-${issueAsk}`);
     await expect(turn).toContainText("Waiting on alice");
     await handTo(card, "bob");

@@ -136,6 +136,33 @@ func TestThePreviousIdentityUsesTheLowerThrough(t *testing.T) {
 	}
 }
 
+func TestOnlyTheNameJustBeforeProvesThatAStoreLostNothing(t *testing.T) {
+	t.Parallel()
+	recovered := map[string]string{"envoy_recovery.before": "log-0", "envoy_recovery.through": "40"}
+	for _, row := range []struct {
+		name     string
+		metadata map[string]string
+		loss     native.FanoutLoss
+		since    string
+		want     bool
+	}{
+		{"fan-out drew a new value and the log stands", nil, native.FanoutLoss{Value: "v3", Before: "v2", Through: 90}, "log-a.v2", true},
+		{"the log was recovered long before that", recovered, native.FanoutLoss{Value: "v3", Before: "v2", Through: 90}, "log-a.v2", true},
+		{"two changes", nil, native.FanoutLoss{Value: "v3", Before: "v2", Through: 90}, "log-a.v1", false},
+		{"no number is right in both", nil, native.FanoutLoss{Value: "v3", Before: "v2"}, "log-a.v2", false},
+		{"the log itself was recovered", recovered, native.FanoutLoss{Value: "v3", Before: "v2", Through: 40}, "log-0.v2", false},
+		{"the first value", nil, native.FanoutLoss{Value: "v1", Through: 90}, "log-a.", false},
+		{"the present name", nil, native.FanoutLoss{Value: "v3", Before: "v2", Through: 90}, "log-a.v3", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			identity := Identity{Name: "log-a." + row.loss.Value, Info: bus.StreamInfo{ID: "log-a"}, Loss: row.loss}
+			identity.Info.Config.Metadata = row.metadata
+			require.Equal(t, row.want, identity.LostNothingSince(row.since))
+		})
+	}
+}
+
 func TestAStoreHasAnotherNameBeforeALoss(t *testing.T) {
 	t.Parallel()
 	at := time.Unix(1_798_240_800, 0)
@@ -152,7 +179,7 @@ func TestAStoreHasAnotherNameBeforeALoss(t *testing.T) {
 		id       string
 		want     string
 	}{
-		{"no_loss_with_a_later_draw", nil, first, at.Add(time.Hour), "log-b", "log-b.v1"},
+		{"no_loss_with_a_later_draw", nil, first, at.Add(time.Hour), "log-b", "log-b."},
 		{"last_entry_after_it", nil, lost(5 * time.Minute), at.Add(10 * time.Minute), "log-b", "log-b.v1"},
 		{"drawn_a_minute_before_it", nil, lost(-10 * time.Minute), at.Add(-time.Minute), "log-b", "log-b.v2"},
 		{"last_entry_before_it_and_drawn_after_it", nil, lost(-5 * time.Minute), at.Add(5 * time.Minute), "log-b", "log-b.v1"},

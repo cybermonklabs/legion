@@ -19,8 +19,31 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func TestAPublishedWriteIsCountedOnceAndFannedOutInOrder(t *testing.T) {
+	t.Parallel()
+	registry, broker := metrics.New(), NewBroker()
+	t.Cleanup(broker.Count(registry, nil))
+	stream, cancel := broker.Subscribe()
+	defer cancel()
+
+	broker.Publish(model.Event{ID: 1, Type: "comment.created"}, model.Event{ID: 2, Type: "comment.edited"}, model.Event{ID: 3, Type: "comment.created"})
+
+	for want := int64(1); want <= 3; want++ {
+		if got := testwait.Receive(t, "the next event of the write", stream); got.ID != want {
+			t.Fatalf("the subscriber got event %d, want %d", got.ID, want)
+		}
+	}
+	text := string(registry.Text(CommittedMetric))
+	for _, sample := range []string{`{type="comment.created"} 2`, `{type="comment.edited"} 1`} {
+		if !strings.Contains(text, CommittedMetric+sample) {
+			t.Errorf("the count of committed events lacks %s:\n%s", sample, text)
+		}
+	}
+}
 
 func TestAnchorRefreshEventsDoNotWakeAgents(t *testing.T) {
 	t.Parallel()
@@ -147,7 +170,7 @@ func TestQuietSeparatesAnAgentsActivityFromBookkeeping(t *testing.T) {
 			quiet: false,
 		},
 		{
-			name:  "a check state of the backlog",
+			name:  "a check state marked quiet",
 			event: model.Event{Type: model.CheckStateChangedEventType, Actor: model.CheckStatesActor, Payload: model.CheckStateChangedEventPayload{Issue: "T-1", Quiet: true}},
 			quiet: true,
 		},
@@ -855,7 +878,7 @@ func TestAppendsOnDifferentIssuesDoNotWaitForEachOther(t *testing.T) {
 			return
 		}
 		defer tx.Rollback(context.Background())
-		backends <- store.BackendPID(tx)
+		backends <- storetest.ConnOf(tx).PgConn().PID()
 		if second, err = broker.Append(writeCtx, tx, issueUpdated("PP-2")); err != nil {
 			written <- err
 			return
@@ -918,7 +941,7 @@ func TestAppendsOnOneOwnerCommitInIDOrder(t *testing.T) {
 			if err != nil {
 				t.Fatalf("begin the second write: %v", err)
 			}
-			secondPID := store.BackendPID(tx)
+			secondPID := storetest.ConnOf(tx).PgConn().PID()
 			written := make(chan error, 1)
 			var second model.Event
 			go func() {
@@ -1361,7 +1384,7 @@ func TestOwnerRunsWriteWhatOneAppendAtATimeWrites(t *testing.T) {
 		rows, err := database.Pool.Query(ctx, `
 			select id, created_at, concat_ws(' ', coalesce(issue_key, '-'), artifact_id is not null, coalesce(project_key, '-'),
 				seq, type, actor, payload, notify, published_at is not null)
-			from events where id > $1 order by id
+			from event_delivery where id > $1 order by id
 		`, before)
 		if err != nil {
 			t.Fatalf("read events: %v", err)
@@ -1418,6 +1441,45 @@ func TestOwnerRunsWriteWhatOneAppendAtATimeWrites(t *testing.T) {
 	one, runs := write(t, false), write(t, true)
 	if !reflect.DeepEqual(runs, one) {
 		t.Fatalf("runs wrote\n%s\nwant what one append at a time writes\n%s", strings.Join(slices.Concat(runs.events, runs.owners, runs.appended), "\n"), strings.Join(slices.Concat(one.events, one.owners, one.appended), "\n"))
+	}
+}
+
+func TestAnEventStoresWhoCausedItBesideItsAuthor(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seedEventOwners(t, database)
+	service := model.Actor{Kind: "system", ID: "service"}
+	carrier := issueUpdated("PP-1")
+	events := []model.Event{
+		model.IssueDeployed.New(carrier, service, model.IssueDeployedEventPayload{Repo: "first"}),
+		model.IssueDeployed.New(carrier, service.After(model.Actor{Kind: "user", ID: "bob"}, model.Actor{Kind: "user", ID: "alice"}), model.IssueDeployedEventPayload{Repo: "second"}),
+	}
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		return store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
+			appends, ignore := NewBroker().OwnerAppends(batch), func(model.Event) {}
+			for _, event := range events {
+				if err := appends.Queue(event, ignore); err != nil {
+					return err
+				}
+			}
+			return appends.QueueRun(events, ignore)
+		})
+	}); err != nil {
+		t.Fatalf("append: %v", err)
+	}
+	rows, err := database.Pool.Query(ctx, `
+		select concat_ws(' ', payload->>'repo', actor, coalesce(caused_by::text, 'nobody')) from events where issue_key = 'PP-1' order by id`)
+	if err != nil {
+		t.Fatalf("read events: %v", err)
+	}
+	stored, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read events: %v", err)
+	}
+	each := []string{`first {"id": "service", "kind": "system"} nobody`, `second {"id": "service", "kind": "system"} {alice,bob}`}
+	if want := slices.Concat(each, each); !slices.Equal(stored, want) {
+		t.Errorf("the events are stored as %q, want %q", stored, want)
 	}
 }
 
@@ -1551,14 +1613,14 @@ func TestSubscriptionRemovedReportIsStoredPublishedAndPlainRequestIsNot(t *testi
 		var isPending bool
 		if err := database.Pool.QueryRow(ctx, `
 			select published_at is null and (payload ->> 'pending') is distinct from 'true'
-			from events where id = $1
+			from event_delivery where id = $1
 		`, id).Scan(&isPending); err != nil {
 			t.Fatalf("read published_at for event %d: %v", id, err)
 		}
 		return isPending
 	}
 	if pending(report.ID) {
-		t.Fatalf("report event %d is pending for the outbox, want published_at set in the insert", report.ID)
+		t.Fatalf("report event %d is pending for the outbox, want it stored as published", report.ID)
 	}
 	for _, id := range []int64{plain.ID, withRequestID.ID, notReported.ID} {
 		if !pending(id) {

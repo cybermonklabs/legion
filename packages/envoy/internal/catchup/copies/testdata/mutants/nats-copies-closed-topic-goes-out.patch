@@ -3,12 +3,12 @@
 # must fail: TestACopyOfAClosedTopicIsWithheld
 --- a/packages/envoy/internal/catchup/copies/judge.go
 +++ b/packages/envoy/internal/catchup/copies/judge.go
-@@ -71,7 +71,7 @@
+@@ -72,7 +72,7 @@
  	frame, _ := copyrules.ReadStoredFrame(subject, []byte(e.Body.Body))
  	copied := visible.CopyOf(frame, first)
  	copied.OriginUnknown, copied.TooLarge = !firstKnown, e.Header.Kind == native.SessionMailCopyKindTooLarge
 -	copied.Projects, copied.ProjectsKnown, copied.TopicClosed = projectsOf(e), true, v.closes(subject)
 +	copied.Projects, copied.ProjectsKnown = projectsOf(e), true
+ 	copied.Login, copied.SourceProjects = e.Body.ProtectedProjects.Login, e.Body.SourceProjects
  	verdict := visible.Judge(v.Reader, v.Private, copied)
  	switch verdict.Answer {
- 	case visible.Whole, visible.Cut:

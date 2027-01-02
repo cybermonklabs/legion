@@ -46,8 +46,7 @@ var ErrOwedIndexBuildHeld = errors.New("another session holds the owed index bui
 // other graph build, a session holds OwedIndexLockKey (for a search index build, by its read
 // before the first drop or build of each index, and for a meaning vector index build, by its read
 // before each build), the index retirement holds its key (for a search or a meaning vector index
-// build), a session holds the key under which a process of the release before this one builds the
-// index migrations it defers (for a search index build), another session builds a partial or expression index, by their
+// build), another session builds a partial or expression index, by their
 // earlier read or their read right before the build's statement, an index waits to be built that
 // goes before the meaning graphs (GraphBuildBudget.OwedFirst), an index build of the owed
 // index's table is in progress, the drop of its leftover was refused or timed out, an index of its
@@ -204,7 +203,6 @@ var (
 	meaningGraphBuildsKey       = indexBuildKey{MeaningGraphBuildsKey, "the meaning graph builds' key (store.MeaningGraphBuildsKey)"}
 	searchIndexBuildKey         = indexBuildKey{SearchIndexLockKey, "the search index build's key (store.SearchIndexLockKey)"}
 	indexRetirementKey          = indexBuildKey{IndexRetirementLockKey, "the index retirement's key (store.IndexRetirementLockKey)"}
-	deferredIndexBuildKey       = indexBuildKey{deferredIndexKey, "the deferred index builds' key of the release before this one (the advisory key INBOXIDX)"}
 )
 
 func indexBuildKeysWhere(ctx context.Context, conn *pgx.Conn, predicate string, keys []indexBuildKey) ([]indexBuildKey, error) {
@@ -279,7 +277,7 @@ var owedIndexOnTable = `left join pg_namespace n on n.nspname = w.schema
 				  and p.relid = t.oid and p.index_relid = i.indexrelid) as building
 		from pg_index i join pg_class c on c.oid = i.indexrelid
 		where i.indrelid = t.oid and c.relname = w.index_name) x on true
-	where not coalesce(x.built, false)`
+	where not coalesce(x.built, false) and t.relkind is distinct from 'v'`
 
 var owedIndexesSQL = `select w.place, m.applied_at, (extract(epoch from now() - m.applied_at) * 1000000)::bigint,
 		coalesce(x.building, false)
@@ -348,13 +346,18 @@ var declaredIndexesSQL = `select w.version, w.schema, w.table_name, w.index_name
 // build before the table's has migrated, it answers no row and no error and creates nothing: only
 // the migration runner creates that table. It leaves out each row whose index the store retires
 // (RetiredIndexes). Version 0 records a search or meaning-vector build's first try rather than a
-// migration (SettleFirstTries). A migration declaration never goes because its index is built, so a
-// hand drop makes it read again. RetireIndexes deletes both kinds for retired indexes.
+// migration (SettleFirstTries). While the set holds the file of a migration, its declaration stays
+// though its index is built, so a hand drop makes it read again. RetireIndexes deletes both kinds
+// for retired indexes.
 func (s *Store) DeclaredIndexes(ctx context.Context) ([]OwedIndex, error) {
 	if stands, err := runnerTableStands(ctx, s.Pool, declarationsTable); err != nil || !stands {
 		return nil, err
 	}
-	rows, err := s.Pool.Query(ctx, declaredIndexesSQL)
+	return s.declaredIndexes(ctx, s.Pool)
+}
+
+func (s *Store) declaredIndexes(ctx context.Context, q Queryer) ([]OwedIndex, error) {
+	rows, err := q.Query(ctx, declaredIndexesSQL)
 	if err != nil {
 		return nil, fmt.Errorf("read the declared index builds: %w", err)
 	}
@@ -401,12 +404,8 @@ type owedOutcome struct {
 // its own (finishIndexBuildSession): the key freed, the connection closed and never given back to
 // the pool, so no pooled session carries the name.
 //
-// It takes the owed indexes in version order, but two before all others. Until check_states_artifact
-// stands, each new document reads all of check_states; its table is small, so its build is short and
-// goes first. Until events_pull_request_finalized stands, the first write of a large repository's
-// default branch can reach its time limit, with that repository's pull request writes waiting
-// behind it. Those last names come after the others in last's order, those two too, so an index
-// whose failure comes back each round holds no later owed index behind it. Before each
+// It takes the owed indexes in version order. Those last names come after the others in last's
+// order, so an index whose failure comes back each round holds no later owed index behind it. Before each
 // index's drop and before its build it reads on its session, in the current database alone, in one
 // statement (readOwedIndexState): whether a session holds SearchIndexLockKey, the meaning vector
 // index build's key or MeaningGraphBuildsKey, which a graph build's backend holds to its end though
@@ -508,17 +507,9 @@ func (s *Store) BuildOwedIndexes(ctx context.Context, leftAlone func(IndexName) 
 	return built, nil
 }
 
-var buildFirst = []int{20261229080206, 20261229114100}
-
 func inBuildOrder(owed []OwedIndex, last []IndexName) []OwedIndex {
 	place := func(index OwedIndex) int {
-		if at := slices.Index(last, index.Name()); at >= 0 {
-			return at + 1
-		}
-		if at := slices.Index(buildFirst, index.Version); at >= 0 {
-			return at - len(buildFirst)
-		}
-		return 0
+		return slices.Index(last, index.Name()) + 1
 	}
 	ordered := slices.Clone(owed)
 	slices.SortStableFunc(ordered, func(a, b OwedIndex) int { return cmp.Compare(place(a), place(b)) })
@@ -734,7 +725,7 @@ func (s *Store) dropOwedLeftover(ctx context.Context, round owedRound, index Owe
 			slog.Info("dispatch: dropping the INVALID index of an owed build", "index", name, "table", table)
 			return nil
 		}}
-	err := round.drop.ExecIndexDrop(ctx, round.conn, drop, nil)
+	err := round.drop.ExecIndexDrop(ctx, round.conn, drop)
 	switch {
 	case err == nil:
 		slog.Info("dispatch: dropped the INVALID index of an owed build", "index", name, "table", table, "took", time.Since(started).Round(time.Millisecond))

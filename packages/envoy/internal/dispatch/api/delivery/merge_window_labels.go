@@ -6,7 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type mergeWindowLabelsV2 struct {
@@ -47,5 +47,5 @@ func (s *Server) getMergeWindowLabels(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, mergeWindowLabelsV2{Writes: writes})
+	routing.WriteJSON(w, http.StatusOK, mergeWindowLabelsV2{Writes: writes})
 }

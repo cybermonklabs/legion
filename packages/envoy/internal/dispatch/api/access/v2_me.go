@@ -10,6 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -19,7 +21,7 @@ var (
 
 var tokenScopesInvalidRefusal = apicode.Refusal{Condition: apicode.TokenScopesInvalid, Code: apicode.TokenScopesInput}
 
-func v2TokenIDs() *core.IdRoute { return &core.IdRoute{Reason: "a personal agent token id"} }
+func v2TokenIDs() *routing.IDRoute { return &routing.IDRoute{Reason: "a personal agent token id"} }
 
 type MeV2 struct {
 	Kind           string   `json:"kind" enum:"user,agent"`
@@ -51,7 +53,7 @@ func (s *Server) GetMeV2(w http.ResponseWriter, r *http.Request) {
 	me.MemberKind = MemberKindOf(viewer, resolved)
 	me.Admin = s.AdminReaches(r, viewer, "")
 	me.Origins = s.Deps.WhoamiOrigins
-	core.WriteJSON(w, http.StatusOK, me)
+	routing.WriteJSON(w, http.StatusOK, me)
 }
 
 func MeOf(r *http.Request, actor model.Actor, human bool) MeV2 {
@@ -90,7 +92,7 @@ func (s *Server) listAgentTokensV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.PageOf(tokens, core.V2Query[agentTokensV2Query](r).PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.PageOf(tokens, core.V2Query[agentTokensV2Query](r).PageQuery))
 }
 
 func (s *Server) createAgentTokenV2(w http.ResponseWriter, r *http.Request) {
@@ -105,8 +107,8 @@ func missingAgentTokenV2(id string) error {
 	return core.Errorf(apicode.AgentTokenNotFound, "you hold no agent token %s", id)
 }
 
-func (s *Server) authorizeStoredAgentTokenV2(w http.ResponseWriter, r *http.Request, _ []byte) bool {
-	return s.authorizeStoredAgentToken(w, r, missingAgentTokenV2(r.PathValue("id")))
+func (s *Server) authorizeStoredAgentTokenV2(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
+	return stored, s.authorizeStoredAgentToken(w, r, missingAgentTokenV2(r.PathValue("id")))
 }
 
 func (s *Server) revokeAgentTokenV2(w http.ResponseWriter, r *http.Request) {
@@ -136,7 +138,7 @@ func noRevocableAgentTokenV2(id string) error {
 
 type tokenRevoke struct {
 	id, by string
-	rule   store.OwnerRule
+	rule   ownerrule.Rule
 	reach  agentTokenReach
 }
 
@@ -157,7 +159,7 @@ func (s *Server) tokenRevokeV2(w http.ResponseWriter, r *http.Request) (tokenRev
 	return tokenRevoke{id: id, by: actor.ID, rule: rule, reach: reach}, true
 }
 
-func (s *Server) tokenRevokeRule(r *http.Request) (store.OwnerRule, agentTokenReach, error) {
+func (s *Server) tokenRevokeRule(r *http.Request) (ownerrule.Rule, agentTokenReach, error) {
 	viewer, err := s.CallerViewer(r)
 	if err != nil {
 		return "", agentTokenReach{}, err
@@ -174,8 +176,8 @@ func (s *Server) tokenRevokeRule(r *http.Request) (store.OwnerRule, agentTokenRe
 	return store.OwnerManagesPersonalTokens, reach, err
 }
 
-func (s *Server) authorizeStoredTokenRevokeV2(w http.ResponseWriter, r *http.Request, _ []byte) bool {
-	return s.authorizeTokenRevokeKeyV2(w, r)
+func (s *Server) authorizeStoredTokenRevokeV2(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
+	return stored, s.authorizeTokenRevokeKeyV2(w, r)
 }
 
 func (s *Server) authorizeTokenRevokeKeyV2(w http.ResponseWriter, r *http.Request) bool {

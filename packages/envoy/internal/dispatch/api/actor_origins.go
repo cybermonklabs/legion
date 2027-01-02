@@ -69,7 +69,7 @@ func (s *server) withoutHiddenOrigins(ctx context.Context, header http.Header, b
 		return nil, err
 	}
 	placed := agents.Placed()
-	if len(placed) == 0 {
+	if len(placed) == 0 && !agents.NameDaemon() {
 		return body, nil
 	}
 	readers, unread := s.hidingReaders(ctx)
@@ -89,6 +89,8 @@ func (s *server) withoutHiddenOrigins(ctx context.Context, header http.Header, b
 	header.Del("Content-Length")
 	return agents.HideOrigins(func(agent contracts.DispatchWorkflowActor) bool {
 		return slices.ContainsFunc(hides, func(hidden func(contracts.DispatchWorkflowActor) bool) bool { return hidden(agent) })
+	}, func(project string) bool {
+		return !slices.ContainsFunc(readers, func(reader model.Viewer) bool { return !core.NamesDaemonTo(reader)(project) })
 	}), nil
 }
 

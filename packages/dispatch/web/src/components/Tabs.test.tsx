@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
+import { TabPanel, Tabs as TabRoot } from "@legion/design/ui";
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 
-import { type TabDefinition, Tabs } from "./Tabs";
+import { type TabDefinition, TabRow, Tabs } from "./Tabs";
 
 const projectTabs = [
   { id: "issues", label: "Issues" },
@@ -106,6 +107,57 @@ test("a counted tab shows the count as a pill and is named `<label> <count>`", (
   }
 });
 
+function CountedTabs({ count, subject }: { count?: number; subject: string }) {
+  return (
+    <Tabs
+      activeTab="issues"
+      ariaLabel="Project"
+      idPrefix="project"
+      onSelect={() => {}}
+      subject={subject}
+      tabs={[
+        { id: "issues", label: "Issues" },
+        count === undefined
+          ? { id: "documents", label: "Documents" }
+          : { count, id: "documents", label: "Documents" },
+      ]}
+    />
+  );
+}
+
+test("a count that goes keeps its room as an invisible pill that is not read, pressed or focused; a count never shown, or shown for another subject, keeps none", async () => {
+  const user = userEvent.setup();
+  const view = render(<CountedTabs count={12} subject="CORE-1" />);
+
+  try {
+    const shown = screen.getByRole("tab", { name: "Documents 12" }).querySelector("span");
+    view.rerender(<CountedTabs subject="CORE-1" />);
+    const documents = screen.getByRole("tab", { name: "Documents" });
+    expect(documents).not.toHaveAttribute("aria-label");
+    expect(documents.textContent).toBe("Documents");
+    const kept = documents.querySelector("span");
+    expect(kept).toHaveAttribute("aria-hidden", "true");
+    expect([...(kept?.classList ?? [])]).toEqual(
+      expect.arrayContaining([...(shown?.classList ?? ["a pill"]), "invisible"])
+    );
+    expect(kept).toHaveAttribute("data-kept", "12");
+    expect(kept?.querySelectorAll("*")).toHaveLength(0);
+    await user.click(kept ?? documents);
+    expect(documents).toHaveFocus();
+
+    view.rerender(<CountedTabs subject="CORE-2" />);
+    expect(screen.getByRole("tab", { name: "Documents" }).querySelector("span")).toBeNull();
+  } finally {
+    view.unmount();
+  }
+  const fresh = render(<CountedTabs subject="CORE-1" />);
+  try {
+    expect(screen.getByRole("tab", { name: "Documents" }).querySelector("span")).toBeNull();
+  } finally {
+    fresh.unmount();
+  }
+});
+
 test("each tab keeps the id and the aria-controls that tie it to a panel drawn outside the tab list", () => {
   const view = render(
     <>
@@ -136,7 +188,45 @@ test("each tab keeps the id and the aria-controls that tie it to a panel drawn o
   }
 });
 
-test("a press on any tab, the selected one too, tells onBeforeTabChange the tab it leaves once, before onSelect", async () => {
+test("a row of tabs stands apart from its panels: the open tab and its panel name each other, and only the open panel is drawn", async () => {
+  const user = userEvent.setup();
+  const view = render(
+    <TabRoot defaultValue="issues">
+      <header>
+        <TabRow
+          ariaLabel="Project"
+          tabs={[
+            { count: 3, id: "issues", label: "Issues" },
+            { id: "documents", label: "Documents" },
+          ]}
+        />
+      </header>
+      <TabPanel id="project-issues-panel" value="issues">
+        Issue rows
+      </TabPanel>
+      <TabPanel id="project-documents-panel" value="documents">
+        Documents of the project
+      </TabPanel>
+    </TabRoot>
+  );
+  const controlled = () =>
+    screen.getAllByRole("tab").map((tab) => tab.getAttribute("aria-controls"));
+
+  try {
+    expect(screen.getByRole("tabpanel", { name: "Issues 3" }).textContent).toBe("Issue rows");
+    expect(controlled()).toEqual(["project-issues-panel", null]);
+    await user.click(screen.getByRole("tab", { name: "Documents" }));
+    expect(
+      screen.getAllByRole("tabpanel", { hidden: true }).map((panel) => panel.textContent)
+    ).toEqual(["Documents of the project"]);
+    expect(screen.getByRole("tabpanel", { name: "Documents" })).toBeTruthy();
+    expect(controlled()).toEqual([null, "project-documents-panel"]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a press on another tab tells onBeforeTabChange the tab it leaves once, before onSelect; a press on the selected tab, by pointer, Enter, Space held down or a script's click, tells neither", async () => {
   const user = userEvent.setup();
   const calls: string[] = [];
   function Pressed() {
@@ -163,14 +253,10 @@ test("a press on any tab, the selected one too, tells onBeforeTabChange the tab 
     expect(calls).toEqual(["leave issues", "select documents"]);
     calls.length = 0;
     await user.click(documents);
-    expect(calls).toEqual(["leave documents", "select documents"]);
-    calls.length = 0;
     await user.keyboard("{Enter}");
-    expect(calls).toEqual(["leave documents", "select documents"]);
-    calls.length = 0;
+    await user.keyboard("[Space>5/]");
     act(() => documents.click());
-    expect(calls).toEqual(["leave documents", "select documents"]);
-    calls.length = 0;
+    expect(calls).toEqual([]);
     await user.keyboard("{ArrowLeft}");
     expect(calls).toEqual([]);
     await user.keyboard("{Enter}");
@@ -283,20 +369,6 @@ test("a press released outside the tab selects nothing, and Enter after it still
     act(() => screen.getByRole("tab", { name: "Plan" }).focus());
     await user.keyboard("{Enter}");
     expect(calls).toEqual(["leave spec", "select plan"]);
-  } finally {
-    view.unmount();
-  }
-});
-
-test("Space held down on the selected tab selects it once", async () => {
-  const user = userEvent.setup();
-  const calls: string[] = [];
-  const view = render(drawIssueTabs("spec", calls));
-
-  try {
-    act(() => screen.getByRole("tab", { name: "Spec" }).focus());
-    await user.keyboard("[Space>5/]");
-    expect(calls).toEqual(["leave spec", "select spec"]);
   } finally {
     view.unmount();
   }

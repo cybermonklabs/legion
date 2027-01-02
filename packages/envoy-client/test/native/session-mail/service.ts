@@ -91,6 +91,7 @@ export class SessionService {
             replacedWords: new Map(),
             emptyLooks: new Map(),
             holds: {},
+            reading: new Map(),
             serial: 0,
             connectionSerial: 0,
             noticeSerial: 0,
@@ -243,7 +244,11 @@ export class SessionService {
   }
 
   store(session: string, message: StoredMessage) {
-    return this.#fanout.store(session, message)?.seq;
+    return this.#fanout.store([session], message)[0]?.seq;
+  }
+
+  storeForAll(sessions: readonly string[], message: StoredMessage): void {
+    this.#fanout.store(sessions, message);
   }
 
   copyAgain(session: string, id: string): bigint {

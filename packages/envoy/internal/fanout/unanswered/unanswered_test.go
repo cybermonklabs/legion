@@ -18,7 +18,7 @@ import (
 func TestOnlyAMissingAnswerIsWaitedOut(t *testing.T) {
 	for _, err := range []error{
 		ErrLimit, nats.ErrNoResponders, jetstream.ErrNoStreamResponse, nats.ErrTimeout, nats.ErrDisconnected, nats.ErrReconnectBufExceeded, bus.ErrNotFromLeader, bus.ErrOtherAnswer,
-		jetstream.ErrInvalidJSAck, jetstream.ErrInvalidJetStreamResponse, jetstream.ErrConsumerCreationResponseEmpty,
+		jetstream.ErrInvalidJSAck, jetstream.ErrInvalidJetStreamResponse, jetstream.ErrConsumerCreationResponseEmpty, jetstream.ErrConsumerResetResponseEmpty,
 		&jetstream.APIError{Code: 503, ErrorCode: 10008}, &jetstream.APIError{Code: 500, ErrorCode: 10009},
 		&nats.APIError{Code: 503, ErrorCode: 10008}, &nats.APIError{Code: 500, ErrorCode: 10009},
 		&jetstream.APIError{Code: 503, ErrorCode: 10023, Description: "insufficient resources"}, &nats.APIError{Code: 503, ErrorCode: 10077, Description: "raft: no leader"},
@@ -30,6 +30,7 @@ func TestOnlyAMissingAnswerIsWaitedOut(t *testing.T) {
 	for _, err := range []error{
 		nil, context.DeadlineExceeded, context.Canceled, nats.ErrConnectionClosed, nats.ErrMsgNotFound, nats.ErrPermissionViolation, jetstream.ErrStreamNotFound,
 		&jetstream.APIError{Code: 400, ErrorCode: 10071}, &nats.APIError{Code: 400, ErrorCode: 10071},
+		&jetstream.APIError{Code: 500, ErrorCode: 10051}, &nats.APIError{Code: 500, ErrorCode: 10051},
 		&jetstream.APIError{Code: 503, ErrorCode: 10077, Description: "maximum bytes exceeded"}, &nats.APIError{Code: 503, ErrorCode: 10077, Description: "maximum messages exceeded"},
 		&jetstream.APIError{Code: 503, ErrorCode: 10077, Description: "maximum messages per subject exceeded"}, &jetstream.APIError{Code: 503, ErrorCode: 10077, Description: "message too large"},
 	} {
@@ -39,15 +40,27 @@ func TestOnlyAMissingAnswerIsWaitedOut(t *testing.T) {
 	}
 }
 
+type answering struct {
+	ack *jetstream.PubAck
+	err error
+}
+
+func (a answering) PublishMsg(context.Context, *nats.Msg, ...jetstream.PublishOpt) (*jetstream.PubAck, error) {
+	return a.ack, a.err
+}
+
 func TestAnAnswerToAnotherWriteIsAMissingAnswer(t *testing.T) {
 	for _, tc := range []struct {
 		stream string
 		seq    uint64
 		own    bool
 	}{{"LOG", 8, true}, {"LOG", 7, false}, {"LOG", 6, false}, {"OTHER", 8, false}} {
-		if err := Acked(&jetstream.PubAck{Stream: tc.stream, Sequence: tc.seq}, "LOG", 7); (err == nil) != tc.own || Is(err) == tc.own {
+		if _, err := Write(t.Context(), answering{ack: &jetstream.PubAck{Stream: tc.stream, Sequence: tc.seq}}, &nats.Msg{}, "LOG", 7, time.Hour); (err == nil) != tc.own || Is(err) == tc.own {
 			t.Errorf("number %d of %s for a write to LOG above 7: %v, want its own answer %t", tc.seq, tc.stream, err, tc.own)
 		}
+	}
+	if _, err := Write(t.Context(), answering{err: nats.ErrNoResponders}, &nats.Msg{}, "LOG", 7, time.Hour); !errors.Is(err, nats.ErrNoResponders) {
+		t.Errorf("a write that nobody takes: %v", err)
 	}
 }
 

@@ -18,9 +18,20 @@ type givenAgain struct {
 	GivenAt   int64  `json:"given_at"`
 }
 
+type lastGivenAgain struct {
+	Result struct {
+		GivenAt int64 `json:"given_at"`
+	} `json:"result"`
+}
+
 type maybeUpTo struct {
 	MailboxID string `json:"mailbox_id"`
 	Seq       uint64 `json:"seq"`
+}
+
+type formerHandled struct {
+	LogID  string `json:"log_id"`
+	LogSeq uint64 `json:"log_seq"`
 }
 
 type unseenCopy struct {
@@ -32,7 +43,7 @@ type unseenCopy struct {
 // Numbers is what record says of the mailbox of session. Each position names its log, also where the stored one leaves
 // it to the record.
 func Numbers(session string, record stores.Session) (mailrules.MailboxNumbers, error) {
-	numbers := mailrules.MailboxNumbers{MailboxID: record.MailboxID, Place: position(record.Place, record.LogID)}
+	numbers := mailrules.MailboxNumbers{MailboxID: record.MailboxID, Place: position(record.Place, record.LogID), MoveLost: record.MoveLost}
 	fail := func(name string, err error) (mailrules.MailboxNumbers, error) {
 		return mailrules.MailboxNumbers{}, unread(name, err)
 	}
@@ -56,12 +67,26 @@ func Numbers(session string, record stores.Session) (mailrules.MailboxNumbers, e
 		}
 		numbers.MaybeUpTo = mailrules.MailboxSeq(stored)
 	}
+	if record.FormerHandled != nil {
+		var stored formerHandled
+		if _, err := jsonobject.DecodeInto(record.FormerHandled, &stored); err != nil {
+			return fail("former_handled", err)
+		}
+		numbers.FormerHandled = mailrules.LogPosition(stored)
+	}
 	if record.GivenAgain != nil {
 		var stored givenAgain
 		if _, err := jsonobject.DecodeInto(record.GivenAgain, &stored); err != nil {
 			return fail("given_again", err)
 		}
 		numbers.GivenAgain = &mailrules.ReplayStretch{Session: session, MailboxID: stored.MailboxID, Next: stored.Next, To: stored.To, Since: stored.Since, GivenAt: stored.GivenAt}
+	}
+	if record.LastGivenAgain != nil {
+		var stored lastGivenAgain
+		if _, err := jsonobject.DecodeInto(record.LastGivenAgain, &stored); err != nil {
+			return fail("last_given_again", err)
+		}
+		numbers.LastEndedGivenAt = stored.Result.GivenAt
 	}
 	gaps, err := stores.DecodeGaps(record.Gaps)
 	if err != nil {
@@ -103,7 +128,7 @@ func Numbers(session string, record stores.Session) (mailrules.MailboxNumbers, e
 // first, or the older numbers would count under it.
 func PutNumbers(record *stores.Session, numbers mailrules.MailboxNumbers) error {
 	out := *record
-	out.MailboxID = numbers.MailboxID
+	out.MailboxID, out.MoveLost = numbers.MailboxID, numbers.MoveLost
 	out.Place = placed(record.Place, numbers.Place, record.LogID)
 	var others *mailrules.Position
 	if numbers.OthersPlace != (mailrules.Position{}) {
@@ -123,6 +148,12 @@ func PutNumbers(record *stores.Session, numbers mailrules.MailboxNumbers) error 
 	if numbers.MaybeUpTo != (mailrules.MailboxSeq{}) {
 		if out.MaybeUpTo, err = putObject(record.MaybeUpTo, maybeUpTo(numbers.MaybeUpTo)); err != nil {
 			return unwritten("maybe_up_to", err)
+		}
+	}
+	out.FormerHandled = nil
+	if numbers.FormerHandled != (mailrules.LogPosition{}) {
+		if out.FormerHandled, err = putObject(record.FormerHandled, formerHandled(numbers.FormerHandled)); err != nil {
+			return unwritten("former_handled", err)
 		}
 	}
 	out.GivenAgain = nil
@@ -160,6 +191,15 @@ func PutNumbers(record *stores.Session, numbers mailrules.MailboxNumbers) error 
 func PutUnfinished(record *stores.Session, names []string) {
 	unfinished, group := mailrules.PutUnfinished(record.Unfinished, leaving(record), names)
 	putLeaving(record, unfinished, group)
+}
+
+// DropUnfinished takes names that their session no longer names out of record.Unfinished. The group of a first look goes
+// too, since its places shift.
+func DropUnfinished(record *stores.Session, names []string) {
+	left := slices.DeleteFunc(slices.Clone(record.Unfinished), func(name string) bool { return slices.Contains(names, name) })
+	if len(left) != len(record.Unfinished) {
+		putLeaving(record, left, nil)
+	}
 }
 
 // LeaveUnfinished takes names out of record.Unfinished by mailrules.LeaveUnfinished, and says whether it has changed

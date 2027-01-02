@@ -3,6 +3,7 @@ package testnatsstream
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -16,6 +17,7 @@ type Settings struct {
 	MaxBytes    int64
 	Environment func(string) (string, bool)
 	RequestWait time.Duration
+	Logger      *slog.Logger
 	GiveUp      time.Time
 }
 
@@ -51,6 +53,9 @@ func Provision(urls []string, s Settings) (natsgo.StreamConfig, error) {
 	}
 	if s.RequestWait != 0 {
 		opts = append(opts, bus.WithRequestWait(s.RequestWait), bus.WithStartHangGuard(s.RequestWait))
+	}
+	if s.Logger != nil {
+		opts = append(opts, bus.WithLogger(s.Logger))
 	}
 	client, err := connect(ctx, urls, opts)
 	if err != nil {

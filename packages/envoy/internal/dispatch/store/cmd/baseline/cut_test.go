@@ -50,7 +50,7 @@ func cutSet(t *testing.T) crafted {
 
 func cutOf(t *testing.T, server, repo, from, release string, cut, version int) (string, error) {
 	t.Helper()
-	text, err := cutBaseline(context.Background(), &testLog{t: t}, cutInputs{server: server, repo: repo, from: from, release: release, cut: cut, version: version, guards: guards, dumped: dumpedBlocks})
+	text, err := cutBaseline(context.Background(), &testLog{t: t}, cutInputs{server: server, repo: repo, from: from, release: release, cut: cut, version: version, lists: shipped})
 	t.Logf("the cut of %s through %d ended with %v", from, cut, err)
 	return text, err
 }
@@ -125,7 +125,7 @@ func TestTheCutWritesTheSameBytesTwice(t *testing.T) {
 	t.Run("session-looking SQL survives the cut", func(t *testing.T) {
 		database := migrated(t, server, set.with(crafted{name: text}))
 		var log strings.Builder
-		o, err := compareHistory(context.Background(), &log, migrated(t, server, set).URL(), migrated(t, server, set).URL(), database.URL(), nil, source, baseline)
+		o, err := compareHistory(context.Background(), &log, migrated(t, server, set).URL(), migrated(t, server, set).URL(), database.URL(), database.URL(), nil, source, baseline, shipped)
 		if err != nil || len(o.findings) > 0 {
 			t.Fatalf("the cut's history comparison answered %v with findings:%s\n%s", err, findingsOf(o.findings), log.String())
 		}

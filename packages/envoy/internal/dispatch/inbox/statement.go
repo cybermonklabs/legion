@@ -78,12 +78,14 @@ type shape struct {
 	mine bool
 	// narrowed is a request that names an issue or an artifact, which reads no agent conversation.
 	narrowed bool
+	checkIns bool
 }
 
 func shapeOf(r Request, which half) shape {
 	return shape{
 		which: which, counting: r.CountsOnly, unread: r.State == StateUnread, trees: r.Trees,
 		mine: waitingOf(r) == any(r.Reader), narrowed: r.Issue != "" || r.Artifact != "",
+		checkIns: r.CheckIns,
 	}
 }
 
@@ -160,7 +162,7 @@ var askTypes = askrows.Judged(askrows.ID, askrows.Type)
 // rankOf is the highest-ranked priority, live now, that the issue issue names advances, its own or
 // inherited (priority_members), as a lateral of three columns: its id, its title and its rank. An
 // inherited one counts for the viewer where a parent that advances it itself is reached through parents
-// the viewer sees, as the v2 issue list counts it (api/core/issue_list_v2.go). Every issue between a
+// the viewer sees, as the v2 issue list counts it (api/issues/lists/issue_list_v2.go). Every issue between a
 // member and the parent it inherits from is a member too, so a priority with no member hidden from the
 // viewer counts without the climb.
 func rankOf(issue string) string {
@@ -276,7 +278,7 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 		// whole Inbox whatever the request narrows. Where the entries are the reader's own asks too
 		// (waiting_on me), or there are no entries, no other person's ask is read.
 		mine := ``
-		if st.counting || sh.mine {
+		if st.counting || sh.mine || sh.checkIns {
 			mine = `
 		  and ` + askrows.WaitsOn(login)
 		}
@@ -293,7 +295,14 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 		where o.person = ` + login + ` and o.turn = 'human'
 		  and (o.snoozed_until is null or o.snoozed_until <= now())
 	)`
-		if !st.counting {
+		if !st.counting && sh.checkIns {
+			ctes += `,
+	ask_entries as (
+		select 'ask'::text as kind, o.id::text as id, o.type, o.at
+		from open_asks o
+		where false
+	)`
+		} else if !st.counting {
 			waitingOn := b.bind(waitingOf) + `::text`
 			ctes += `,
 	ask_entries as (
@@ -323,12 +332,23 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 			if sh.unread {
 				threadRows, agentRoots = inboxsql.MyRepliesUnread, inboxsql.MyAgentUnreadRoots(viewer)
 			}
-			ctes += `,
+			if sh.checkIns {
+				ctes += `,
+	check_in_rows as materialized (` + checkInRows(sh, login, issue, artifactParam, viewer) + `
+	),
+	thread_rows as materialized (
+		select c.thread_id, c.kind, coalesce(c.replied_at, root.created_at) as replied_at
+		from check_in_rows c join comments root on root.id = c.thread_id
+	),`
+			} else {
+				ctes += `,
 	thread_rows as materialized (
 		select u.thread_id, u.kind, u.replied_at
 		` + bindFragment(threadRows, login, issue(), artifactParam()) + `
 		  and ` + inboxsql.ThreadVisible("u.project_key", viewer) + `
-	),
+	),`
+			}
+			ctes += `
 	thread_entries as (
 		select 'thread'::text as kind, t.thread_id::text as id,
 		       coalesce((select a.type from ` + askTypes + ` a where t.kind = 'ask' and a.id = t.thread_id), 'thread') as type,
@@ -336,7 +356,7 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 		from thread_rows t
 	)`
 			entries = `select * from thread_entries`
-			if !sh.narrowed {
+			if !sh.narrowed && !sh.checkIns {
 				ctes += `,
 	agent_rows as materialized (
 		` + bindFragment(agentRoots+inboxsql.MyAgentRowsSelect(viewer), login, rawID(), `null`) + `
@@ -386,7 +406,7 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 		order by e.at desc, e.id desc
 	)`
 	columns := []string{viewer, `array(select row(p.kind, p.id, p.type, p.at) from paged p order by p.at desc, p.id desc)`}
-	var gateKeys string
+	var issueKeys string
 	if asks {
 		askColumns, askCTEs, err := buildAskParts(ctx, &b, login, snoozeColumn, snoozeJoin, atCut)
 		if err != nil {
@@ -394,7 +414,7 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 		}
 		ctes += askCTEs
 		columns = append(columns, askColumns...)
-		gateKeys = `
+		issueKeys = `
 			select a.issue_key from ` + askrows.Judged(askrows.ID, askrows.IssueKey) + ` a where a.id = any(` + pageAsks + `) and a.issue_key is not null`
 	} else {
 		ctes += `,
@@ -405,27 +425,27 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 		select coalesce(array_agg(p.id order by p.at desc, p.id desc), '{}') from paged p where p.kind = 'agent'
 	)`
 		columns = append(columns, nulls(askPartColumns)...)
-		gateKeys = `
-			select null::text as issue_key where false`
-		if !sh.unread {
-			gateKeys = `
-			select u.issue_key from user_threads u
-			where u.login = ` + login + ` and u.thread_id = any(` + pageThreads + `) and u.issue_key is not null`
-		}
+		issueKeys = `
+			select u.issue_key from ` + pageRowsOf(sh, login, "u") + `u.thread_id = any(` + pageThreads + `) and u.issue_key is not null`
 	}
 	ctes += `,
-	gate_keys(keys) as materialized (
-		select coalesce(array_agg(distinct k.issue_key), '{}') from (` + gateKeys + `) k
+	page_issues(keys) as materialized (
+		select coalesce(array_agg(distinct k.issue_key), '{}') from (` + issueKeys + `) k
 	)`
-	keys := `(select keys from gate_keys)`
+	keys := `(select keys from page_issues)::text[]`
+	gateKeys := keys
+	if !asks && sh.unread {
+		gateKeys = `'{}'::text[]`
+	}
 	openRequests := inboxsql.GateOpenAsks
 	if atCut {
 		openRequests = inboxsql.GateOpenAsksAtCut
 	}
 	columns = append(columns,
-		`array(select row(review.*) from (`+bindFragment(inboxsql.GateReviews, keys)+`) review)`,
-		`array(select row(request.*) from (`+bindFragment(openRequests, keys)+`) request)`,
-		`array(select row(version.*) from (`+bindFragment(inboxsql.GateVersions, keys)+`) version)`,
+		`array(select row(review.*) from (`+bindFragment(inboxsql.GateReviews, gateKeys)+`) review)`,
+		`array(select row(request.*) from (`+bindFragment(openRequests, gateKeys)+`) request)`,
+		`array(select row(version.*) from (`+bindFragment(inboxsql.GateVersions, gateKeys)+`) version)`,
+		`array(select row(i.key, i.labels) from issues i where i.key = any(`+keys+`) and cardinality(i.labels) > 0)`,
 	)
 	if asks {
 		columns = append(columns, nulls(threadPartColumns)...)
@@ -443,7 +463,8 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 	)`
 		columns = append(columns, `array(select row(tree.*) from (`+bindFragment(texttrees.ReadStatement,
 			b.bind(func(Request) any { return pmdoc.DisplayTreeVersionNow() }),
-			`array(select t.sum from page_texts t order by t.n)`, `array(select t.mode from page_texts t order by t.n)`)+`) tree)`)
+			`array(select t.sum from page_texts t order by t.n)`, `array(select t.mode from page_texts t order by t.n)`,
+			b.bind(func(r Request) any { return r.Schema.Digest() }))+`) tree)`)
 	} else {
 		columns = append(columns, `null::record[]`)
 	}
@@ -471,7 +492,7 @@ const viewer = `(select arg from request_visibility)`
 // read.go), which the other half answers as null.
 const (
 	askPartColumns    = 11
-	threadPartColumns = 5
+	threadPartColumns = 6
 )
 
 // nulls is n columns that read no record.
@@ -572,7 +593,7 @@ func buildThreadParts(sh shape, login, visibility string) []string {
 				where u.login = ` + login + ` and u.thread_id = any(` + pageThreads + `)
 				  and u.kind = 'ask' and u.last_reply_id = u.thread_id)`
 	agents, titles := `null::record[]`, `null::record[]`
-	if !sh.narrowed {
+	if !sh.narrowed && !sh.checkIns {
 		agents = `array(select row(a.*) from agent_rows a
 				where a.root_id = any(` + pageRoots + `)
 				order by array_position(` + pageRoots + `, a.root_id))`
@@ -584,17 +605,40 @@ func buildThreadParts(sh shape, login, visibility string) []string {
 				with recursive page as (
 					select kept.thread_id, kept.kind, kept.replied_at, kept.dismissed_at, kept.last_reply_id,
 					       kept.issue_key, kept.artifact_id, kept.read_through, kept.project_key, kept.unread, kept.version
-					from user_threads kept
-					where kept.login = ` + login + ` and kept.thread_id = any(` + pageThreads + `)
+					from ` + pageRowsOf(sh, login, "kept") + `kept.thread_id = any(` + pageThreads + `)
 				),` + bindFragment(inboxsql.MyRepliesPageRestFor("$2"), login, visibility) + `
 				order by array_position(` + pageThreads + `, p.thread_id)
 			) listed)`,
 		`array(select row(answer.*) from (` + bindFragment(inboxsql.MyReplyAnswers, answered) + `) answer)`,
-		`array(select row(u.thread_id::text, rank.id, rank.title, rank.rank) from user_threads u ` + rankJoin(false, `u.issue_key`) + `
-				where u.login = ` + login + ` and u.thread_id = any(` + pageThreads + `))`,
+		`array(select row(u.thread_id::text, rank.id, rank.title, rank.rank) from ` + pageRowsJoined(sh, login, "u", rankJoin(false, `u.issue_key`)) +
+			`u.thread_id = any(` + pageThreads + `))`,
 		agents,
 		titles,
+		`array(select row(checked.*) from (` + bindFragment(inboxsql.PageCheckIns, pageThreads) + `) checked)`,
 	}
+}
+
+func checkInRows(sh shape, login string, issue, artifact func() string, viewer string) string {
+	rows := bindFragment(inboxsql.MyCheckInRows, login, issue(), artifact()) + `
+	  and ` + inboxsql.ThreadVisible("u.project_key", viewer)
+	if sh.unread {
+		rows += `
+	  and u.unread`
+	}
+	return rows
+}
+
+func pageRowsOf(sh shape, login, alias string) string {
+	return pageRowsJoined(sh, login, alias, ``)
+}
+
+func pageRowsJoined(sh shape, login, alias, joins string) string {
+	if sh.checkIns {
+		return `check_in_rows ` + alias + joins + `
+				where `
+	}
+	return `user_threads ` + alias + joins + `
+				where ` + alias + `.login = ` + login + ` and `
 }
 
 // rankColumns and rankJoin read an issue's priority rank (rankOf). At a cut they read none: the

@@ -421,6 +421,19 @@ func TestTheKeeperKeepsAnOperatorsRaiseOfTheByteLimitAndRaisesALowerOne(t *testi
 	awaitRestoredLog(t, logs, fmt.Sprintf("max_bytes %d -> %d", lower.MaxBytes, keeperByteLimit))
 }
 
+func watchMarkerLast(t *testing.T, cluster *testnats.Cluster, watcher *nats.Conn, marker string) <-chan *nats.Msg {
+	t.Helper()
+	markers := make(chan *nats.Msg, 1)
+	if _, err := watcher.ChanSubscribe(marker, markers); err != nil {
+		t.Fatalf("watch the marker: %v", err)
+	}
+	if err := watcher.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the watch: %v", err)
+	}
+	cluster.AwaitInterest(t, marker)
+	return markers
+}
+
 func TestTheKeeperRaisesTheBucketsItsProgramNamesBackToTheirCopies(t *testing.T) {
 	t.Parallel()
 	cluster, js := startClusterJetStream(t)
@@ -436,14 +449,7 @@ func TestTheKeeperRaisesTheBucketsItsProgramNamesBackToTheirCopies(t *testing.T)
 		}
 	}
 	const marker = "envoy.keeper.test.missing-bucket-marker"
-	markers := make(chan *nats.Msg, 1)
-	if _, err := watcher.ChanSubscribe(marker, markers); err != nil {
-		t.Fatalf("watch the marker: %v", err)
-	}
-	if err := watcher.FlushWithContext(testnats.Context(t)); err != nil {
-		t.Fatalf("flush the watch: %v", err)
-	}
-	cluster.AwaitInterest(t, marker)
+	markers := watchMarkerLast(t, cluster, watcher, marker)
 
 	client := startOnCluster(t, cluster, WithReplicas(3), WithKeptBuckets(listed, missing), WithKeepInterval(testKeepInterval), WithLogger(logs.logger), heldKeeperStepGuard(t))
 	opened := client.JS()
@@ -534,14 +540,7 @@ func TestAKeeperWithTheDefaultSettingsSendsNoUpdate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("watch stream updates: %v", err)
 	}
-	markers := make(chan *nats.Msg, 1)
-	if _, err := watcher.ChanSubscribe(marker, markers); err != nil {
-		t.Fatalf("watch the marker: %v", err)
-	}
-	if err := watcher.FlushWithContext(testnats.Context(t)); err != nil {
-		t.Fatalf("flush the watch: %v", err)
-	}
-	cluster.AwaitInterest(t, marker)
+	markers := watchMarkerLast(t, cluster, watcher, marker)
 	sent := func() int {
 		n, _, err := updates.Pending()
 		if err != nil {

@@ -1,77 +1,61 @@
 import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
-import { type Context, type RefObject, useContext, useLayoutEffect, useRef, useState } from "react";
+import { type RefObject, useLayoutEffect, useRef } from "react";
 
-import { useReadBound } from "../../api/read-bound";
-import { useHeldSendOutcomes, useHeldSendsUnder } from "../../features/conversation/held-sends";
-import { type AskPress, useInboxWrites } from "../../features/inbox/ask-writes";
-import {
-  INBOX_PANE_SELECTOR,
-  INBOX_THREAD_SEND,
-  inboxThreadSentBy,
-  ROW_ATTRIBUTE,
-  ROW_SELECTOR,
-} from "../../features/inbox/inbox-row";
-import { inboxRowOf } from "../../features/inbox/list-row";
-import {
-  AskAnswerWritesContext,
-  AskClarificationWritesContext,
-  AskDeclineWritesContext,
-  AskReplyWritesContext,
-  type OutstandingAnswerWrites,
-} from "../../features/inbox/outstanding-answers";
-import { type InboxOwnSend, InboxOwnSendContext } from "../../features/inbox/send-form-landing";
 import type { WritePress } from "../focus-place";
+import { ROW_ATTRIBUTE, ROW_SELECTOR } from "./list-types";
 import type { ListRow, PlacedRow } from "./selection-place";
 
-export function useInboxAskForm() {
-  const host = useContext(InboxOwnSendContext);
-  const [inInbox, setInInbox] = useState(false);
-  return {
-    host,
-    inInbox,
-    onAttach: (form: HTMLFormElement) =>
-      setInInbox(form.closest(`${ROW_SELECTOR}, ${INBOX_PANE_SELECTOR}`) !== null),
+export interface SendPress {
+  readonly ask: { readonly id: string };
+}
+
+export interface AskWritesRead {
+  readonly of: (askId: string) => {
+    readonly isError: boolean;
+    readonly isPending: boolean;
+    readonly order?: number | undefined;
+    readonly variables?: SendPress | undefined;
   };
 }
 
-export function askSendReadKey(action: "answer" | "reply" | "review", askId: string) {
-  return ["inbox-ask-send", action, askId] as const;
+export interface ComposerSend {
+  readonly focus?: WritePress | null | undefined;
+  readonly mutationKey: readonly unknown[];
+  readonly status: string;
 }
 
-interface InboxSendHold {
-  readonly pending: boolean;
-  readonly unsettled: string | undefined;
-  readonly writing: boolean;
+export interface ComposerOutcome {
+  readonly kind: string;
+  readonly readBack?: Promise<void> | undefined;
+  readonly send: ComposerSend;
 }
 
-export function useInboxSendHold(
-  writes: Context<OutstandingAnswerWrites | undefined>,
-  action: "answer" | "reply",
-  askId: string
-): InboxSendHold | undefined {
-  const inbox = useContext(writes);
-  const host = useContext(InboxOwnSendContext);
-  const [unsettled, , readHolding] = useReadBound(askSendReadKey(action, askId));
-  if (inbox === undefined) return undefined;
-  const { isPending, variables } = inbox.of(askId);
-  return {
-    pending:
-      isPending || readHolding || (variables !== undefined && host?.settling(variables) === true),
-    unsettled,
-    writing: isPending,
-  };
+export interface RowSend {
+  readonly id: string;
+  readonly kind: "answered" | "ask" | "ask-thread" | "composer";
 }
 
-export function useDrawnThroughOwnAnswer<T>(askId: string, value: T): T {
-  const held = useInboxSendHold(AskAnswerWritesContext, "answer", askId)?.pending === true;
-  const drawn = useRef({ askId, value });
-  if (!held || drawn.current.askId !== askId) drawn.current = { askId, value };
-  return drawn.current.value;
+export interface SendHoldInput<Row> {
+  readonly askWrites: readonly AskWritesRead[];
+  readonly composerSends: readonly ComposerSend[];
+  readonly sendOf: (row: Row) => RowSend | undefined;
+  readonly threadOfSend: (key: readonly unknown[]) => string | undefined;
+}
+
+export interface OwnSendHost {
+  readonly canLand: (form: HTMLFormElement) => boolean;
+  readonly settling: (press: SendPress) => boolean;
+  readonly onAskSendStart: (press: SendPress, takesRow: boolean) => void;
+  readonly onAskSendRefused: (press: SendPress) => void;
+  readonly onAskSendLanded: (press: SendPress, readBack: Promise<void>) => void;
+  readonly onAskSendHandedOn: (press: SendPress) => void;
+  readonly composerHold: (thread: string) => WritePress | undefined;
+  readonly viewStop: () => HTMLElement | null;
 }
 
 interface AskSendMark {
   readonly id: string;
-  readonly press: AskPress | undefined;
+  readonly press: SendPress | undefined;
   readonly through: number;
 }
 
@@ -102,6 +86,7 @@ export function useInboxOwnSend<Row extends ListRow>({
   release,
   renders,
   retained,
+  sendHold: { askWrites, composerSends, sendOf: rowSendOf, threadOfSend },
   shownId,
   threads,
   viewStop,
@@ -113,6 +98,7 @@ export function useInboxOwnSend<Row extends ListRow>({
   release: () => void;
   renders: RefObject<number>;
   retained: () => Row | undefined;
+  sendHold: SendHoldInput<Row>;
   shownId: string | undefined;
   threads: readonly Row[];
   viewStop: () => HTMLElement | null;
@@ -124,14 +110,13 @@ export function useInboxOwnSend<Row extends ListRow>({
   const refusedHere = useRef(new Set<string>());
   const heldPastRead = useRef(new Set<string>());
   const reviewedHere = useRef(new Set<string>());
-  const composerSends = useHeldSendsUnder([INBOX_THREAD_SEND]);
   const thisRender = renders.current;
-  const renderedHost = useRef<InboxOwnSend | null>(null);
-  const committedHost = useRef<InboxOwnSend | null>(null);
+  const renderedHost = useRef<OwnSendHost | null>(null);
+  const committedHost = useRef<OwnSendHost | null>(null);
   useLayoutEffect(() => {
     committedHost.current = renderedHost.current;
   });
-  const keptHost = useRef<{ readonly host: InboxOwnSend; readonly state: string } | null>(null);
+  const keptHost = useRef<{ readonly host: OwnSendHost; readonly state: string } | null>(null);
   const objectIds = useRef({ next: 1, of: new WeakMap<object, number>() });
   const objectId = (value: object | undefined): number => {
     if (value === undefined) return 0;
@@ -143,13 +128,7 @@ export function useInboxOwnSend<Row extends ListRow>({
     ids.of.set(value, id);
     return id;
   };
-  const askWrites = [
-    useInboxWrites(AskAnswerWritesContext),
-    useInboxWrites(AskDeclineWritesContext),
-    useInboxWrites(AskClarificationWritesContext),
-    useInboxWrites(AskReplyWritesContext),
-  ];
-  const markAsk = (id: string, press?: AskPress): AskSendMark => {
+  const markAsk = (id: string, press?: SendPress): AskSendMark => {
     let through = 0;
     for (const writes of askWrites) through = Math.max(through, writes.of(id).order ?? 0);
     return { id, press, through };
@@ -187,7 +166,7 @@ export function useInboxOwnSend<Row extends ListRow>({
   };
   const activeComposer = (id: string) =>
     composerSends.find((send) => {
-      const thread = inboxThreadSentBy(send.mutationKey);
+      const thread = threadOfSend(send.mutationKey);
       return thread !== undefined && composerRows(thread).includes(id);
     });
   const landed = (id: string): boolean => {
@@ -197,49 +176,31 @@ export function useInboxOwnSend<Row extends ListRow>({
   };
   const held = (row: Row): boolean => {
     const id = idOf(row);
-    const inbox = inboxRowOf(row);
-    const askId =
-      inbox === undefined
-        ? undefined
-        : inbox.kind === "ask"
-          ? inbox.ask.id
-          : inbox.kind === "answered"
-            ? inbox.answered.id
-            : inbox.thread.kind === "ask"
-              ? inbox.thread.thread_id
-              : undefined;
+    const rowSend = rowSendOf(row);
+    const askId = rowSend === undefined || rowSend.kind === "composer" ? undefined : rowSend.id;
     if (askId !== undefined && pendingAsks.current.has(askId)) return true;
-    const send =
-      inbox?.kind === "thread" && inbox.thread.kind !== "ask" ? activeComposer(id) : undefined;
+    const send = rowSend?.kind === "composer" ? activeComposer(id) : undefined;
     if (send !== undefined) return send.status !== "refused";
     const mark = sentHere.current.get(id);
     return mark !== undefined && (mark.settledAt === undefined || !readsAdopted);
   };
 
-  const onAskSendStart = (press: AskPress, takesRow: boolean) => {
+  const sends = (row: Row | undefined, kind: RowSend["kind"], id: string): boolean => {
+    const rowSend = row === undefined ? undefined : rowSendOf(row);
+    return rowSend?.kind === kind && rowSend.id === id;
+  };
+  const onAskSendStart = (press: SendPress, takesRow: boolean) => {
     const { id } = press.ask;
     refusedHere.current.delete(id);
     refusedHere.current.delete(askReplyRow(id));
     const subject = retained();
     const rows: string[] = [];
-    const askThread = (row: Row | undefined) => {
-      const inbox = inboxRowOf(row);
-      return (
-        inbox?.kind === "thread" && inbox.thread.kind === "ask" && inbox.thread.thread_id === id
-      );
-    };
-    const subjectRow = inboxRowOf(subject);
-    if (
-      (subjectRow?.kind === "ask" && subjectRow.ask.id === id) ||
-      presented.current.some(({ row }) => idOf(row) === id)
-    ) {
+    const askThread = (row: Row | undefined) => sends(row, "ask-thread", id);
+    if (sends(subject, "ask", id) || presented.current.some(({ row }) => idOf(row) === id)) {
       rows.push(id);
     }
     if (askThread(subject) || threads.some(askThread)) rows.push(askReplyRow(id));
-    const answered = (row: Row | undefined) => {
-      const inbox = inboxRowOf(row);
-      return inbox?.kind === "answered" && inbox.answered.id === id;
-    };
+    const answered = (row: Row | undefined) => sends(row, "answered", id);
     if (
       answered(subject) ||
       threads.some(answered) ||
@@ -259,7 +220,7 @@ export function useInboxOwnSend<Row extends ListRow>({
     }
   };
   const endAskSend = (
-    press: AskPress,
+    press: SendPress,
     settle: (row: string, pending: { ask: AskSendMark; takesRow: boolean }) => void
   ) => {
     const pending = pendingAsks.current.get(press.ask.id);
@@ -271,36 +232,31 @@ export function useInboxOwnSend<Row extends ListRow>({
     }
     release();
   };
-  const onAskSendRefused = (press: AskPress) =>
+  const onAskSendRefused = (press: SendPress) =>
     endAskSend(press, (row) => refusedHere.current.add(row));
-  const onAskSendLanded = (press: AskPress, readBack: Promise<void>) =>
+  const onAskSendLanded = (press: SendPress, readBack: Promise<void>) =>
     endAskSend(press, (row, pending) => markSent(row, readBack, pending.takesRow, pending.ask));
-  const onAskSendHandedOn = (press: AskPress) => {
+  const onAskSendHandedOn = (press: SendPress) => {
     reviewedHere.current.add(press.ask.id);
     endAskSend(press, (row) => reviewedHere.current.add(row));
     release();
   };
 
-  useHeldSendOutcomes((outcome) => {
-    const id = inboxThreadSentBy(outcome.send.mutationKey);
+  const onComposerOutcome = (outcome: ComposerOutcome) => {
+    const id = threadOfSend(outcome.send.mutationKey);
     if (id === undefined) return;
     for (const row of composerRows(id)) heldPastRead.current.delete(row);
     if (outcome.kind !== "landed" || outcome.readBack === undefined) return;
     const { readBack } = outcome;
     const subject = retained();
-    const matches = (row: Row | undefined) => {
-      const inbox = inboxRowOf(row);
-      return (
-        inbox?.kind === "thread" && inbox.thread.kind !== "ask" && inbox.thread.thread_id === id
-      );
-    };
+    const matches = (row: Row | undefined) => sends(row, "composer", id);
     const row = matches(subject)
       ? subject
       : (threads.find(matches) ?? presented.current.find(({ row }) => matches(row))?.row);
     if (row === undefined) return;
     markSent(idOf(row), readBack, false, undefined, outcome.send.focus ?? null);
     release();
-  });
+  };
 
   const ownSendOut = (id: string): boolean | undefined => {
     const askId = askOfRow(id);
@@ -347,6 +303,7 @@ export function useInboxOwnSend<Row extends ListRow>({
     },
     held,
     landed,
+    onComposerOutcome,
     hasNewerPress: (id: string): boolean => {
       const askId = askOfRow(id);
       return !noNewerPress(pendingAsks.current.get(askId)?.ask ?? sentHere.current.get(id)?.ask);
@@ -364,7 +321,7 @@ export function useInboxOwnSend<Row extends ListRow>({
         if (!drawn.has(id)) reviewedHere.current.delete(id);
       }
     },
-    contextFor: (subject: Row | undefined): InboxOwnSend => {
+    contextFor: (subject: Row | undefined): OwnSendHost => {
       const paneId = subject === undefined ? undefined : idOf(subject);
       renderedHost.current = {
         canLand: (form) => {
@@ -404,9 +361,9 @@ export function useInboxOwnSend<Row extends ListRow>({
       const state = [paneId ?? "", ...pending, "|", ...marks, "|", ...reviews].join(" ");
       const kept = keptHost.current;
       if (kept !== null && kept.state === state) return kept.host;
-      const rendered = () => renderedHost.current as InboxOwnSend;
-      const committed = () => (committedHost.current ?? renderedHost.current) as InboxOwnSend;
-      const host: InboxOwnSend = {
+      const rendered = () => renderedHost.current as OwnSendHost;
+      const committed = () => (committedHost.current ?? renderedHost.current) as OwnSendHost;
+      const host: OwnSendHost = {
         canLand: (form) => committed().canLand(form),
         settling: (press) => rendered().settling(press),
         onAskSendStart: (press, takesRow) => committed().onAskSendStart(press, takesRow),

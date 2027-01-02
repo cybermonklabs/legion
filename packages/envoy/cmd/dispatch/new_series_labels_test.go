@@ -228,7 +228,7 @@ func awaitOutbox(t *testing.T, ctx context.Context, process *dispatchProcess, da
 		if err := database.Pool.QueryRow(ctx, `
 			select count(*), count(published_at), count(*) filter (where published_at is null and next_attempt_at is null)
 				+ (select count(*) from delivery_intents where state = 'pending' and attempt_count = 0)
-			from events`).Scan(&written, &published, &untried); err != nil {
+			from event_delivery`).Scan(&written, &published, &untried); err != nil {
 			return err.Error(), false
 		}
 		text := scrapeMetrics(t, process)

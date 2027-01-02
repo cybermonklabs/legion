@@ -2,7 +2,7 @@ import type { SessionList, SessionPlace, SessionReplaced } from "@legion/contrac
 import { type GapWords, hasRoom } from "./gaps";
 import { GONE_MS, ledTo, wayOf } from "./handover-view";
 import type { Ledger } from "./ledger";
-import type { StoredList } from "./types";
+import type { SessionRecord, StoredList } from "./types";
 import type { Look } from "./view";
 
 const MOST_NAMES = 1_000;
@@ -10,6 +10,12 @@ const MOST_ASKERS = 17;
 const TAKEN = { status: "taken" };
 const LATER = { status: "later" };
 const UNKNOWN = { status: "unknown" };
+
+type Reached = NonNullable<SessionRecord["former_handled"]>;
+
+/** @internal A number of another log is no higher and no lower, so it counts as above. */
+const isAbove = (one: Reached | undefined, last: Reached | undefined): one is Reached =>
+  one !== undefined && !(one.log_id === last?.log_id && one.log_seq <= last.log_seq);
 
 /** @internal Writes who gets the mail of a replaced session, and tells each session that had asked for it. */
 export class Handovers {
@@ -126,6 +132,13 @@ export class Handovers {
     );
   }
 
+  /** @internal The session's mail is with another one, and its record has no room to say so once it wakes. */
+  isWakeFull(session: string): boolean {
+    return (
+      this.ledger.current(session)?.handover !== undefined && !this.#haveRoom([session], session)
+    );
+  }
+
   /** @internal The pass over the open looks, which the stand-in makes at each call and not once a minute. */
   look(): void {
     const { state, clock } = this.ledger;
@@ -160,13 +173,16 @@ export class Handovers {
     const handover = this.ledger.current(session)?.handover;
     if (handover === undefined) return this.ledger.write(session, list, prior);
     const to = this.#endOf(session) ?? handover.to;
-    if (!this.#haveRoom([session], session)) return undefined;
+    if (this.isWakeFull(session)) return undefined;
     const written = this.ledger.write(session, list, prior);
     if (written === undefined) return undefined;
     const { looks } = this.ledger.state.records;
     this.ledger.note(session, { kind: "went_to", to, since: handover.since });
     const record = this.ledger.record(session);
     record.woke = true;
+    const former_handled = this.#handledBy(to);
+    if (isAbove(former_handled, record.place) && isAbove(former_handled, record.former_handled))
+      record.former_handled = former_handled;
     delete record.given_again;
     looks.set(session, {
       since: this.ledger.clock.now(),
@@ -174,6 +190,15 @@ export class Handovers {
       former: { reader: to },
     });
     return written;
+  }
+
+  #handledBy(reader: string): SessionRecord["former_handled"] {
+    const { handled, place } = this.ledger.record(reader);
+    const { id } = this.ledger.state.log;
+    return [handled, place]
+      .flatMap((at) => (at?.log_id === id && at.log_seq > 0n ? [at] : []))
+      .map(({ log_id, log_seq }) => ({ log_id, log_seq }))
+      .sort((one, next) => Number(next.log_seq - one.log_seq))[0];
   }
 
   /** @internal The program of the session has ended its presence. */

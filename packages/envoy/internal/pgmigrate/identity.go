@@ -256,9 +256,13 @@ func judge(migrations []Migration, recorded []Recorded) *VersionCheck {
 		byVersion[migrations[i].Version] = &migrations[i]
 	}
 	check := &VersionCheck{Recorded: len(recorded)}
+	newest, _ := NewestBaseline(migrations)
+	gone := CoveredWithoutFile(migrations)
 	for _, row := range recorded {
 		migration, ok := byVersion[row.Version]
 		switch {
+		case !ok && (slices.Contains(gone, row.Version) || row.Version < newest.Version && strings.HasSuffix(row.Identity.Name, baselineFileEnd)):
+			check.Covered++
 		case !ok:
 			check.NoFile = append(check.NoFile, row.Version)
 		case row.Unnamed:
@@ -592,13 +596,15 @@ type VersionCheck struct {
 	Matching  int
 	Backfills []Fix
 	Replaced  []Recorded
+	Covered   int
+	Missing   []int
 	NoFile    []int
 	Pending   []string
 	Refusals  []error
 }
 
 func (c *VersionCheck) OK() bool {
-	return c.Recorded > 0 && len(c.Refusals) == 0 && len(c.NoFile) == 0
+	return c.Recorded > 0 && len(c.Refusals) == 0 && len(c.NoFile) == 0 && len(c.Missing) == 0
 }
 
 func (c *VersionCheck) Write(w io.Writer) {
@@ -607,13 +613,16 @@ func (c *VersionCheck) Write(w io.Writer) {
 		fmt.Fprintln(w, "versions: NOT OK")
 		return
 	}
-	fmt.Fprintf(w, "versions: %s records %d versions: %d record what this build records of their file, %d record no name and are filled from this build's file at the next boot, %d record another identity their file accepts and are left as they are, %d have no file, %d refuse\n",
-		c.Table, c.Recorded, c.Matching, len(c.Backfills), len(c.Replaced), len(c.NoFile), len(c.Refusals))
+	fmt.Fprintf(w, "versions: %s records %d versions: %d record what this build records of their file, %d record no name and are filled from this build's file at the next boot, %d record another identity their file accepts and are left as they are, %d have no file because this build's baseline covers them, %d have no file, %d refuse\n",
+		c.Table, c.Recorded, c.Matching, len(c.Backfills), len(c.Replaced), c.Covered, len(c.NoFile), len(c.Refusals))
 	for _, row := range c.Replaced {
 		fmt.Fprintf(w, "versions: version %d records %s, which its file accepts\n", row.Version, row.Identity)
 	}
 	for _, version := range c.NoFile {
 		fmt.Fprintf(w, "versions: NO FILE version %d: this build has no migration of that version; the database ran one this build does not hold\n", version)
+	}
+	if len(c.Missing) > 0 {
+		fmt.Fprintf(w, "versions: MISSING %v: this build's baseline covers these versions, and this build holds no file of them, so it refuses this database\n", c.Missing)
 	}
 	for _, refusal := range c.Refusals {
 		fmt.Fprintf(w, "versions: REFUSED %v\n", refusal)
@@ -656,11 +665,10 @@ func CheckRecorded(migrations []Migration, recorded []Recorded) *VersionCheck {
 	for _, row := range recorded {
 		versions[row.Version] = true
 	}
-	for _, migration := range migrations {
-		if !versions[migration.Version] {
-			check.Pending = append(check.Pending, migration.Name)
-		}
+	for _, migration := range Unrecorded(migrations, versions) {
+		check.Pending = append(check.Pending, migration.Name)
 	}
+	check.Missing = MissingCovers(migrations, versions)
 	return check
 }
 

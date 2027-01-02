@@ -1,10 +1,11 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
+import type { Agent, Comment, Message, MessageDelivery, MessageRead } from "@legion/contracts";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
+import type { BroadcastCreated, BroadcastRead } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { backdropOf } from "../../__tests__/dialog-backdrop";
 import { movedNote, STOPPED_NOTES } from "../../__tests__/draft-matrix-fixture";
@@ -13,20 +14,13 @@ import { afterFrameAndTasks, holdFrames } from "../../__tests__/frames";
 import { issue } from "../../__tests__/issue-picks";
 import { reloadKeepingWrites, sameKeyRetryWords } from "../../__tests__/kept-sends-harness";
 import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
+import { lostThenRefused } from "../../__tests__/late-endings";
 import { pickNamed } from "../../__tests__/list-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
+import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, agentMessageRequest, api } from "../../api/client";
-import type {
-  Agent,
-  BroadcastCreated,
-  BroadcastRead,
-  Comment,
-  Message,
-  MessageDelivery,
-  MessageRead,
-} from "../../api/types";
 import { useSending } from "../../hooks/useSending";
 import { switchMessageInput } from "../agent-view/use-session-switch";
 import { AgentMessageComposer, agentSendKey } from "../agents/AgentMessageComposer";
@@ -36,11 +30,18 @@ import * as draftPartyReader from "../refs/draft-party-reader";
 import { loadDraftParties } from "../refs/draft-party-reader";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
-import { SEND_DEADLINE_MS, SendExpiredError, SendInterruptedError } from "../writes/keyed-write";
+import {
+  leftOpenBy,
+  SEND_DEADLINE_MS,
+  SendExpiredError,
+  SendInterruptedError,
+  stoppedWriteNote,
+} from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
+import { writesOf } from "../writes/useWrites";
+import { plainWrite } from "../writes/write-kind";
 import { resetWriteStorage } from "../writes/write-storage";
-import { plainWrite, writesOf } from "../writes/write-store";
-import { KEYED_SEND_LATE_TEXT } from "../writes/write-words";
+import { KEYED_SEND_LATE_TEXT, SAME_ADDRESS_SEND_WORDS } from "../writes/write-words";
 import { ComposeDialog } from "./ComposeDialog";
 
 let knownRead: Mock<typeof api.getKnownSessions>;
@@ -549,13 +550,13 @@ test("the first issue send keeps quoted addresses separate from selected recipie
 
 test("an issue comment that waited for its addresses is refused once another account is signed in", async () => {
   const user = userEvent.setup();
+  const reader = await loadDraftParties();
   const dialog = renderDialog();
   dialog.queryClient.setQueryData(["whoami"], { login: "alice" });
   const listIssues = mockIssueList();
   const createComment = spyOn(api, "createComment").mockResolvedValue(
     comment(planner.session_id, "sent", "sent")
   );
-  const reader = await loadDraftParties();
   const loading = Promise.withResolvers<typeof reader>();
   const loaded = spyOn(draftPartyReader, "loadedDraftPartyReader").mockReturnValue(undefined);
   const load = spyOn(draftPartyReader, "loadDraftParties").mockReturnValue(loading.promise);
@@ -762,36 +763,57 @@ test("a refused send gives Send back with its error", async () => {
   }
 });
 
-test("a broadcast refused after a try that got no answer says that it may have been delivered", async () => {
-  const user = userEvent.setup();
-  const answers = [
-    new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" }),
-    new ApiError(403, { code: "FORBIDDEN", error: "not yours" }, undefined, undefined, true),
-  ];
-  const createBroadcast = spyOn(api, "createBroadcast").mockImplementation((input, bounds) => {
-    bounds.sent?.({ body: input, method: "POST", path: "/api/v2/broadcasts" });
-    return Promise.reject(answers.shift());
-  });
-  const dialog = renderDialog();
-  try {
-    await pickRecipients(user, ["Planner", "Reviewer"]);
-    await write(user, "Broadcast message", "Status, please.");
-    const send = screen.getByRole("button", { name: "Send to 2" });
-    act(() => send.focus());
-    jest.useFakeTimers();
-    await userOnFakeClock().keyboard("{Enter}");
-    await tick(2_000);
-    expect(createBroadcast).toHaveBeenCalledTimes(2);
-    expect(screen.getByText(/^Couldn't send/).textContent).toBe(
-      "Couldn't send — not yours. Dispatch has not confirmed your message: it may have been " +
-        "delivered. With a Retry, it can be delivered twice."
+test.each([
+  ["a broadcast", "your message", "delivered"],
+  ["an issue comment", "your comment", "posted"],
+] as const)(
+  "%s to two agents that lost its answer keeps its doubt when Send sends it again unchanged, and an edited one starts without it",
+  async (sent, what, made) => {
+    const user = userEvent.setup();
+    const listIssues = mockIssueList();
+    const createBroadcast = spyOn(api, "createBroadcast").mockImplementation(
+      lostThenRefused("/api/v2/broadcasts")
     );
-  } finally {
-    realClock();
-    createBroadcast.mockRestore();
-    dialog.restore();
+    const createComment = spyOn(api, "createComment").mockImplementation(
+      lostThenRefused("/api/v1/issues/CORE-1/comments")
+    );
+    const calls = (sent === "a broadcast" ? createBroadcast : createComment).mock.calls;
+    await loadDraftParties();
+    const dialog = renderDialog();
+    try {
+      await pickRecipients(user, ["Planner", "Reviewer"]);
+      if (sent === "an issue comment") await pickIssue(user);
+      await write(user, "Broadcast message", "Status, please.");
+      jest.useFakeTimers();
+      const pressSend = async () => {
+        await userOnFakeClock().click(screen.getByRole("button", { name: "Send to 2" }));
+        await tick(2_000);
+      };
+      const doubt =
+        `Dispatch has not confirmed ${what}: it may have been ${made}. ` +
+        `Dispatch's last answer: "${refusedBeforeKey().message}". Sent again, it can be ${made} twice.`;
+      await pressSend();
+      expect(calls).toHaveLength(2);
+      expect(screen.getByText(/^Dispatch has not confirmed/).textContent).toBe(doubt);
+
+      await pressSend();
+      expect(calls).toHaveLength(3);
+      expect(screen.getByText(/^Dispatch has not confirmed/).textContent).toBe(doubt);
+
+      await write(userOnFakeClock(), "Broadcast message", " Now.");
+      await pressSend();
+      expect(calls).toHaveLength(4);
+      expect(screen.getByText(`Couldn't send — ${refusedBeforeKey().message}`)).toBeVisible();
+      expect(screen.queryByText(/^Dispatch has not confirmed/)).not.toBeInTheDocument();
+    } finally {
+      realClock();
+      createBroadcast.mockRestore();
+      createComment.mockRestore();
+      listIssues.mockRestore();
+      dialog.restore();
+    }
   }
-});
+);
 
 test("the focus goes to Done once a broadcast's answer lands", async () => {
   const user = userEvent.setup();
@@ -1414,7 +1436,7 @@ test("Send's hold ends at the write deadline", async () => {
     expect(screen.getByText(KEYED_SEND_LATE_TEXT)).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Stop trying" }));
     await tick(0);
-    expect(screen.getByText(STOPPED_NOTES.message)).toBeTruthy();
+    expect(screen.getByText(stoppedSentAgain("your message", "delivered"))).toBeTruthy();
     expect(
       screen.getByRole("button", { name: "Send to 2" }).getAttribute("aria-disabled")
     ).toBeNull();
@@ -1431,7 +1453,7 @@ test("Send's hold ends at the write deadline", async () => {
     expect(screen.getByText(KEYED_SEND_LATE_TEXT)).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Stop trying" }));
     await tick(0);
-    expect(screen.getByText(STOPPED_NOTES.comment)).toBeTruthy();
+    expect(screen.getByText(stoppedSentAgain("your comment", "posted"))).toBeTruthy();
     expect(screen.getByRole("button", { name: "Send to 2" })).not.toHaveAttribute("aria-disabled");
     expect(screen.getByRole("textbox", { name: "Broadcast message" })).toHaveValue("Status please");
   } finally {
@@ -1777,6 +1799,7 @@ test("a broadcast sent again after Stop trying keeps its key only while it is un
     await tick(0);
     const first = keys[0];
     expect(new Set(keys)).toEqual(new Set([first]));
+    expect(screen.getByText(stoppedSentAgain("your message", "delivered"))).toBeVisible();
 
     keys.length = 0;
     await user.click(screen.getByRole("button", { name: "Send to 2" }));
@@ -1897,6 +1920,13 @@ test.each([
     }
   }
 );
+
+function stoppedSentAgain(what: string, made: string): string {
+  return (
+    `Dispatch has not confirmed ${what}: it may have been ${made}. Sent again within 24 hours of ` +
+    `the first try, it is ${made} only once. After 24 hours, it can be ${made} twice.`
+  );
+}
 
 async function stopCompose(user: UserEvent, kind: keyof typeof STOPPED_NOTES): Promise<void> {
   const pane = within(screen.getByRole("dialog", { name: "New message" }));
@@ -2068,6 +2098,51 @@ test.each([
     realClock();
     listIssues.mockRestore();
     getComment.mockRestore();
+    send.mockRestore();
+  }
+});
+
+test("a Compose message that lost its answer and was then refused before Dispatch read its key stays in doubt through another address and another send", async () => {
+  const send = spyOn(api, "send")
+    .mockImplementation(async (request, bounds) => {
+      bounds.sent?.(request);
+      throw refusedBeforeKey();
+    })
+    .mockImplementationOnce(async (request, bounds) => {
+      bounds.sent?.(request);
+      throw new ApiError(503, { code: "UNAVAILABLE", error: "down" });
+    });
+  const listIssues = mockIssueList();
+  const dialog = renderDialog();
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const pane = within(screen.getByRole("dialog", { name: "New message" }));
+  const doubt = stoppedWriteNote("your message", "delivered", {
+    method: "POST",
+    stopped: leftOpenBy(refusedBeforeKey(), "under-key"),
+  });
+  try {
+    await pickRecipients(user, ["Planner"]);
+    await write(user, "Comment", "Status please");
+    await user.click(pane.getByRole("button", { name: "Send" }));
+    await tick(2_000);
+    expect(pane.getByText(doubt)).toBeVisible();
+
+    await pickIssue(user);
+    expect(pane.getByText(movedNote("message", "as a direct message"))).toBeVisible();
+    await pickIssue(user, "No issue");
+    expect(pane.getByText(doubt)).toBeVisible();
+
+    await user.click(pane.getByRole("button", { name: "Retry" }));
+    await tick(1_000);
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(send.mock.calls[2]?.[1].key).not.toBe(send.mock.calls[0]?.[1].key);
+    expect(pane.getByText(SAME_ADDRESS_SEND_WORDS.lead)).toBeVisible();
+    expect(pane.getByText(SAME_ADDRESS_SEND_WORDS.anew("message"), { exact: false })).toBeVisible();
+  } finally {
+    dialog.restore();
+    realClock();
+    listIssues.mockRestore();
     send.mockRestore();
   }
 });

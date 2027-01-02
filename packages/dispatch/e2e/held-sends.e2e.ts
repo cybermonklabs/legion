@@ -179,7 +179,11 @@ test("a thread's own reply refused after the reader left it past the deadline is
     await refused;
 
     await openThread();
-    await expect(form.getByText(refusedText)).toBeVisible();
+    await expect(
+      form.getByText(
+        `Dispatch has not confirmed your comment: it may have been posted. Dispatch's last answer: "${WRITE_REFUSED.error}".`
+      )
+    ).toBeVisible();
     await expect(field).toHaveValue("Reply past the deadline");
     await expect(field).toBeEnabled();
   } finally {

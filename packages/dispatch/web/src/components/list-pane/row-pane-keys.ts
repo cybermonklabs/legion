@@ -3,6 +3,17 @@ import { loadWholePage } from "../../lib/page-address";
 
 export const ROW_OWNER_SELECTOR = "[data-inbox-owner]";
 
+const IN_DOCUMENT = { inDocument: true } as const;
+
+export function asksForDocument(state: unknown): boolean {
+  return (
+    typeof state === "object" &&
+    state !== null &&
+    "inDocument" in state &&
+    state.inDocument === true
+  );
+}
+
 type Act = Required<Pick<KeyBinding, "run" | "when">>;
 
 export interface RowsBesidePane {
@@ -21,7 +32,7 @@ export interface RowsBesidePane {
   readonly focusedRow: () => HTMLElement | null;
   readonly hand: () => HTMLElement | null;
   readonly hasRows: () => boolean;
-  readonly navigate: (address: string) => void;
+  readonly navigate: (address: string, state: unknown) => void;
   readonly noteScroll: (scroller: HTMLElement) => void;
   readonly openRow: (event: KeyboardEvent, target?: "copy-ref" | "reply") => void;
   readonly opensRow: () => boolean;
@@ -176,7 +187,7 @@ export function rowPaneKeys(page: RowsBesidePane): RowPaneKeys {
       run: () => {
         const address = page.documentAddress();
         if (address !== undefined) {
-          page.navigate(address);
+          page.navigate(address, IN_DOCUMENT);
           return;
         }
         const own = page.ownPage?.();

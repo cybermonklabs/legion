@@ -32,6 +32,7 @@ import {
   publishAgentStreamFrame,
   rebuildThroughResubscribe,
   replyToMessageDelivery,
+  reportHeldMessages,
   setAgentStreamResponder,
 } from "./api";
 import { pickFromList } from "./filters";
@@ -973,6 +974,61 @@ test("the live view says a message that waits for a stopped session is queued", 
   }
 });
 
+const UNREAD_SENDS = [
+  { state: { name: "waiting" }, words: "The agent reads this at its next turn." },
+  {
+    state: { name: "dropped" },
+    words: "A stop came before the agent read this. It goes in again with the agent's next turn.",
+  },
+  {
+    state: { name: "refused", reason: "This agent has no plan mode." },
+    words: "Not sent. This agent has no plan mode.",
+  },
+] as const;
+
+for (const { state, words } of UNREAD_SENDS) {
+  // SLOW(>=2s): a stored message, its row before and after the agent has it, in a fresh live view
+  test(`the live view draws a message that is ${state.name} once, with "${words}", until its row says that it went in`, async ({
+    browser,
+  }) => {
+    await publishAgentStreamFrame(planner.session_id, replay, "replay");
+    const body = `Use the small model ${crypto.randomUUID()}`;
+    const stored = await createAgentMessage(
+      planner.session_id,
+      { body, delivery: "steer" },
+      { login: "alice" }
+    );
+    const at = Date.parse(stored.created_at) + 1_000;
+    const unread = turnFrame(4, "unread", at, "user", body, stored.id);
+    const context = await asUser(browser, "bob");
+    const page = await context.newPage();
+    try {
+      await page.goto(`/agents/${planner.session_id}/live`);
+      const row = sendRow(page, body);
+      await expect(row).toHaveCount(1);
+      await expect(row).not.toContainText(words);
+
+      await publishAgentStreamFrame(planner.session_id, {
+        ...unread,
+        message: { ...(unread.message as object), state: { at, ...state } },
+      });
+      await expect(row).toContainText(words);
+      await expect(row).toContainText("alice");
+      await expect(row).toHaveCount(1);
+      await expect(row.getByRole("button", { name: "Send again" })).toHaveCount(0);
+
+      await publishAgentStreamFrame(
+        planner.session_id,
+        turnFrame(5, "read", at + 1_000, "user", body, stored.id)
+      );
+      await expect(row).not.toContainText(words);
+      await expect(row).toHaveCount(1);
+    } finally {
+      await context.close();
+    }
+  });
+}
+
 test("the page that sent a Send says after 30 seconds that the live session has not accepted it, offers no second Send, and says accepted once it does", async ({
   browser,
 }) => {
@@ -1007,6 +1063,65 @@ test("the page that sent a Send says after 30 seconds that the live session has 
     await expect(row).not.toContainText(NOT_YET_ACCEPTED);
   } finally {
     await context.close();
+  }
+});
+
+// SLOW(>=2s): a Send that waits in a running turn, at a desktop and a phone width
+test("a Send that waits 10 seconds while the session's turn runs says the agent is busy, and after 30 seconds says it waits without the reason once the turn ended", async ({
+  browser,
+}) => {
+  const busy = `${NOT_YET_ACCEPTED}. The agent is busy in a turn`;
+  for (const viewport of [
+    { height: 800, width: 1280 },
+    { height: 844, width: 390 },
+  ]) {
+    await publishAgentStreamFrame(planner.session_id, replay, "replay");
+    const context = await asUser(browser, "alice");
+    const page = await context.newPage();
+    const body = `Start an agent on the cache costs ${crypto.randomUUID()}`;
+    try {
+      await page.setViewportSize(viewport);
+      await page.clock.install();
+      await page.goto(`/agents/${planner.session_id}/live`);
+      const view = frontLiveView(page);
+      await expect(view.getByTestId("agent-message-assistant").first()).toContainText(
+        "Checking the notes."
+      );
+      await publishAgentStreamFrame(planner.session_id, {
+        kind: "turn",
+        running: true,
+        seq: 50,
+        stoppable: true,
+        turnId: "turn-busy",
+        v: 1,
+      });
+      await expect(view.getByRole("button", { exact: true, name: "Stop" })).toBeVisible();
+      await view.getByTestId("agent-composer").locator("textarea").fill(body);
+      await view.getByRole("button", { exact: true, name: "Send" }).click();
+      await expect
+        .poll(async () => (await attemptOf(planner.session_id, body))?.state)
+        .toBe("sent");
+      const row = sendRow(page, body);
+      await expect(row).not.toContainText(NOT_YET_ACCEPTED);
+
+      await page.clock.runFor(10_000);
+      await expect(row).toContainText(busy);
+      await expect(row.getByRole("button", { name: "Send again" })).toHaveCount(0);
+
+      await publishAgentStreamFrame(planner.session_id, {
+        kind: "turn",
+        running: false,
+        seq: 51,
+        stoppable: true,
+        v: 1,
+      });
+      await expect(row).not.toContainText(NOT_YET_ACCEPTED);
+      await page.clock.runFor(20_000);
+      await expect(row).toContainText(NOT_YET_ACCEPTED);
+      await expect(row).not.toContainText(busy);
+    } finally {
+      await context.close();
+    }
   }
 });
 
@@ -1468,6 +1583,35 @@ const CLIENT_EXCUSES = [/Claude Code/i, /Envoy channel/i, /--channels/];
 
 const CLAUDE_THINKING_HIDDEN_TEXT =
   "Claude Code hides what the model thought here: it sends the thinking text only when the terminal session turns on the showThinkingSummaries setting.";
+
+test("the live view says how many messages the session reports as held and why, and drops the line once it holds none", async ({
+  browser,
+}) => {
+  await publishAgentStreamFrame(planner.session_id, replay, "replay");
+  const session = { id: planner.session_id, kind: "session" } as const;
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await page.clock.install();
+    await page.goto(`/agents/${planner.session_id}/live`);
+    const view = frontLiveView(page);
+    await expect(view.getByTestId("agent-message-assistant").first()).toContainText(
+      "Checking the notes."
+    );
+    const line = view.getByTestId("agent-holds-messages");
+    await expect(line).toHaveCount(0);
+
+    await reportHeldMessages(session, 2, "record_unsaved");
+    await nextRegistryPoll(page);
+    await expect(line).toHaveText("2 messages held: the session's record cannot be saved");
+
+    await reportHeldMessages(session, 0);
+    await nextRegistryPoll(page);
+    await expect(line).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+});
 
 test("a session that answers nothing is told what is true of the session, and the view names no client", async ({
   browser,
@@ -2229,6 +2373,7 @@ test("on a phone the live view puts the keyboard away and brings it back with th
     await box.evaluate((input: HTMLTextAreaElement) => input.setSelectionRange(6, 6));
     const hide = frontLiveView(page).getByRole("button", { name: "Hide keyboard" });
     await expect(hide).toBeVisible();
+    await expect(hide.locator("svg")).toHaveAttribute("data-icon", "chevron-down");
     await hide.tap();
     await expect(box).not.toBeFocused();
     await expect(box).toHaveValue(DRAFT);
@@ -2239,7 +2384,9 @@ test("on a phone the live view puts the keyboard away and brings it back with th
     );
     await attachScreen(page, testInfo, "keyboard-put-away");
 
-    await frontLiveView(page).getByRole("button", { name: "Show keyboard" }).tap();
+    const show = frontLiveView(page).getByRole("button", { name: "Show keyboard" });
+    await expect(show.locator("svg")).toHaveAttribute("data-icon", "chevron-up");
+    await show.tap();
     await expect(box).toBeFocused();
     await expect(box).toHaveValue(DRAFT);
     expect(

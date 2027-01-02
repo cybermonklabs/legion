@@ -55,15 +55,9 @@ func NewSuggestionSourceForTest(f core.SuggestionSourceFieldsForTest) *Suggestio
 	return &SuggestionSource{Actor: f.Actor, ArtifactID: f.ArtifactID, AskID: f.AskID, IssueKey: f.IssueKey, Kind: f.Kind}
 }
 
-var NullableTextForTest = NullableText
-
 var ReadBM25ForTest = readBM25
 
-var ReadSearchEngineForTest = ReadSearchEngine
-
 const RelatedCheckAllowanceForTest = relatedCheckAllowance
-
-const RelatedFoundForTest = RelatedFound
 
 type RelatedInputFieldsForTest struct {
 	Embedding     *RelatedEmbedding
@@ -78,25 +72,17 @@ type RelatedInputFieldsForTest struct {
 	Viewer        func(context.Context) (model.Viewer, error)
 }
 
-type RelatedInputForTest = RelatedInput
-
 var RelatedKeywordExcludingQueryForTest = relatedKeywordExcludingQuery
 
 var RelatedKeywordQueryForTest = relatedKeywordQuery
 
 const RelatedMeaningAllowanceForTest = relatedMeaningAllowance
 
-const RelatedNoneForTest = RelatedNone
-
-const RelatedNotMadeForTest = RelatedNotMade
-
 var RelatedQOpenerForTest = relatedQOpener
 
 type RelatedTermForTest = relatedTerm
 
 const RelatedTermLimitForTest = relatedTermLimit
-
-type RelatedTermsForTest = RelatedTerms
 
 var ScanSearchRowsForTest = scanSearchRows
 
@@ -130,17 +116,15 @@ var SearchBM25StatementArgumentsForTest = searchBM25StatementArguments
 
 const SearchBM25WideForTest = searchBM25Wide
 
-const SearchDefaultLimitForTest = SearchDefaultLimit
-
 func SearchEngineConditionsForTest(v *searchEngine) string { return v.conditions }
 
 func SearchEngineRankedForTest(v *searchEngine) string { return v.ranked }
 
+func SearchEngineLeftOutForTest(v *searchEngine) int { return v.leftOut }
+
 var SearchFusedSQLForTest = searchFusedSQL
 
 const SearchFusionKForTest = searchFusionK
-
-var SearchIndexedKindsForTest = SearchIndexedKinds
 
 var SearchKeyFormsForTest = searchKeyForms
 
@@ -149,8 +133,6 @@ var SearchKeywordRankForTest = searchKeywordRank
 var SearchKeywordScanForTest = &searchKeywordScan
 
 var SearchKindsCandidateKindsForTest = SearchKinds.candidateKinds
-
-type SearchKindsForTest = SearchKinds
 
 func SearchKindsStatementsForTest(kinds SearchKinds) *searchStatements {
 	return kinds.statements(SearchKindLists)
@@ -173,7 +155,7 @@ const SearchMeaningSeenParamForTest = searchMeaningSeenParam
 var SearchParametersBm25CountForTest = SearchParameters.bm25Count
 
 func SearchParametersBm25ReadForTest(p SearchParameters, path searchBM25Path) (read string, names bool) {
-	parts := core.SearchWordsAlone
+	parts := SearchWordsAlone
 	if p.Engine != nil {
 		parts = p.Engine.parts()
 	}
@@ -190,7 +172,7 @@ type SearchParametersFieldsForTest struct {
 	Author         string
 	KeywordsOnly   bool
 	Lists          SearchKeywordLists
-	ListDepths     *core.SearchKeywordListDepthsForTest
+	ListDepths     *SearchKeywordListDepthsForTest
 	Kinds          SearchKinds
 	Limit          int
 	MissingIndexes store.SearchIndexSet
@@ -212,9 +194,9 @@ type SearchParametersFieldsForTest struct {
 	Who            model.Actor
 }
 
-type SearchParametersForTest = SearchParameters
-
 func SearchParametersListsForTest(v *SearchParameters) *SearchKeywordLists { return &v.lists }
+
+func SearchParametersLiveMeanForTest(v *SearchParameters) *bool { return &v.liveMean }
 
 func SearchParametersWideRowsForTest(v *SearchParameters) *int { return &v.wideRows }
 
@@ -234,17 +216,11 @@ var SearchQueryArgumentsForTest = searchQueryArguments
 
 var SearchQueryBodyForTest = searchQueryBody
 
-type SearchRecordFiltersForTest = SearchRecordFilters
-
 var SearchScanSettingsForTest = searchScanSettings
 
 const SearchSeenParamForTest = searchSeenParam
 
 const SearchSinceForTest = searchSince
-
-const SearchStatementBoundForTest = SearchStatementBoundForAPI
-
-var SearchStatementEndedForTest = SearchStatementEnded
 
 func SearchStatementsKeywordForTest(v *searchStatements) string { return v.keyword }
 
@@ -258,8 +234,6 @@ func SearchStatementsMeaningSeveralJoinedForTest(v *searchStatements) string {
 	return v.meaningSeveralJoined
 }
 
-type SearchStepForTest = SearchStep
-
 const SearchTotalCapForTest = searchTotalCap
 
 const SearchWebsearchTextForTest = searchWebsearchText
@@ -269,6 +243,3 @@ const SuggestionRelatedCountForTest = suggestionRelatedCount
 const SuggestionSearchDepthForTest = suggestionSearchDepth
 
 var ErrSearchOutOfTimeForTest = errSearchOutOfTime
-
-// What the tests of several subjects borrow of this package's private parts. Each goes when the code it
-// names has a package of its own.

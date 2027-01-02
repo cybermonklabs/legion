@@ -320,8 +320,8 @@ func decodeSubjectsPage(data []byte, stream string) (subjectsPage, error) {
 	if err := json.Unmarshal(data, &page); err != nil {
 		return subjectsPage{}, fmt.Errorf("decode the stream's answer: %w", err)
 	}
-	if page.Type != "io.nats.jetstream.api.v1.stream_info_response" || page.Error == nil && page.Config.Name != stream {
-		return subjectsPage{}, fmt.Errorf("%w: the question for stream %s was answered with %q of %q", ErrOtherAnswer, stream, page.Type, page.Config.Name)
+	if err := RefuseOtherStreamInfo(stream, page.Type, page.Config.Name, page.Error != nil); err != nil {
+		return subjectsPage{}, err
 	}
 	if page.Error != nil {
 		if page.Error.ErrorCode == jetstream.JSErrCodeStreamNotFound {

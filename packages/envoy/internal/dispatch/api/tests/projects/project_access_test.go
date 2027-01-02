@@ -227,7 +227,7 @@ func TestACreateMakesNoRestrictedMemberAProjectsOwner(t *testing.T) {
 			}
 		}
 		apitest.WantAccess(t, create.version+" the restricted member reads the refused project", f.Send(t, http.MethodGet,
-			"/api/v2/projects/"+create.refused+"/access", nil, apitest.AccessRestricted), http.StatusNotFound, apicode.Code{})
+			"/api/v2/projects/"+create.refused+"/access", nil, apitest.AccessRestricted), http.StatusNotFound, apicode.ProjectNotFound)
 
 		apitest.WantAccess(t, create.version+" a create naming a full member", send(create.kept, apitest.AccessOwner), http.StatusCreated, apicode.Code{})
 		var owner string
@@ -602,7 +602,7 @@ func TestAnAdminReachesEveryProjectsAccessRecordAndNoneOfItsContent(t *testing.T
 		t.Errorf("the administrator read %+v, want HIDDEN private and owned by %s", record, apitest.AccessOwner)
 	}
 	apitest.WantAccess(t, "the administrator reads HIDDEN's issue", f.Send(t, http.MethodGet, "/api/v2/issues/"+issue, nil, apitest.AccessAdmin),
-		http.StatusNotFound, apicode.Code{})
+		http.StatusNotFound, apicode.IssueNotFound)
 
 	apitest.WantAccess(t, "a full member reads HIDDEN's access", f.Send(t, http.MethodGet, "/api/v2/projects/HIDDEN/access", nil, apitest.AccessFull),
 		http.StatusNotFound, apicode.ProjectNotFound)
@@ -616,7 +616,7 @@ func TestAnAdminReachesEveryProjectsAccessRecordAndNoneOfItsContent(t *testing.T
 		t.Errorf("HIDDEN's access changes name %v, want the administrator's last", changers)
 	}
 	apitest.WantAccess(t, "the administrator reads HIDDEN's issue after the transfer", f.Send(t, http.MethodGet, "/api/v2/issues/"+issue, nil, apitest.AccessAdmin),
-		http.StatusNotFound, apicode.Code{})
+		http.StatusNotFound, apicode.IssueNotFound)
 }
 
 // An administrator's agent credential is held to its own list of projects, as an owner's is: a
@@ -747,7 +747,7 @@ func TestAProjectScopedTokenChangesNoAccess(t *testing.T) {
 // other issues by that one project: a status change's cascade, and the children a 409
 // FOREIGN_CHILD_OPEN lists. The member is listed on BRK and on OTHER, both public, and its token
 // names BRK alone. Two things hold it there, each alone enough: the credential those checks build
-// is restricted (api's listedCredential sets Restricted from the viewer's member kind, so its list
+// is restricted (api's ListedCredential sets Restricted from the viewer's member kind, so its list
 // narrows every project), and Resolve narrows a restricted member's viewer to its credential's
 // list, which both places read beside the credential (the cascade's left-out rule, seenByViewer).
 // So:

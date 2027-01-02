@@ -59,14 +59,14 @@ var shadows = [...]shadow{
 	{Table: "workflow_run_launches", Definition: noRowAtAnyCut("workflow_run_launches")},
 	{Table: "workflow_tuples", Definition: noRowAtAnyCut("workflow_tuples")},
 	{Table: "workflow_nodes", Definition: noRowAtAnyCut("workflow_nodes")},
-	// A read at a cut takes no fact off a tuple. It takes each ask's answer state off the asks
-	// shadow, which names no ask node (asksShadow's node_kind, which says why the tuples cannot
-	// give that state), so a statement that reads an ask's node behind its row's node_kind reads no
-	// tuple at a cut; and no other read at a cut reads the store. With no row here, that holds of
-	// every statement that names graph_tuples at a cut, a later one that reads a tuple included: it
-	// reads no tuple, never the present store. A statement that names public.graph_tuples reads the
-	// present store outside the shadows.
-	{Table: "graph_tuples", Definition: noRowAtAnyCut("graph_tuples")},
+	// A read at a cut can take the facts of priorities off the tuples, and no other. No read does so yet:
+	// each takes them off priority_tuples. It takes each ask's
+	// answer state off the asks shadow, which names no ask node (asksShadow's node_kind, which says why
+	// the tuples cannot give that state), so a statement that reads an ask's node behind its row's
+	// node_kind reads no tuple at a cut. A statement that names graph_tuples at a cut for a fact of any
+	// other kind, a later one included, reads no tuple, never the present store. A statement that names
+	// public.graph_tuples reads the present store outside the shadows.
+	{Table: "graph_tuples", Definition: graphTuplesShadow},
 }
 
 const cutSentinel = "\x00cut\x00"
@@ -121,19 +121,20 @@ func templateOf(s shadow) shadowTemplate {
 //     that its accepted suggestion named (renameAcceptedVersion, api/comment_delete.go). A post
 //     deleted after the cut reads at the cut as deleted, with no part of its body (decision 14),
 //     so the version reads renamed at the cut too, as the present read gives it.
+//   - artifact_versions.search: where a version was stored without its search words,
+//     store.FillVersionWords writes them, made from the version's own text.
 //   - artifact_versions.markdown: the version pass's demotion (versions.DemoteStatement) sets it
 //     null where it stores the version's text as a delta in artifact_version_forms. A delta changes
 //     no version's text, which the accessor reads the same from either form, so the row as it
 //     stands reads right at the cut too.
 //
-// One writer changes a row with no record of when. The boot fill (docs.FillReviewContentHashes)
-// writes artifact_reviews.content_sha256, and its source backfill, into a review written before
-// reviews held them, appends no event, and no record gives the time it ran. So a review the fill
-// pinned reads here with its pin at every cut, though it may have held none then. The shadow
-// still gives the row as it stands, and a past-time answer leaves out the hash and the source of
-// a review whose source is backfill and names both absent (reason E, the api package's
-// approvalAtTheCut). The insert's own trigger writes every other pin, which the review held from
-// its insert.
+// One kind of value has no record of when it was written: artifact_reviews.content_sha256 of a
+// review whose content_sha256_source is backfill, which took its hash after its insert, with no
+// event and no record of the time. So such a review reads here with its pin at every cut, though
+// it may have held none then. The shadow still gives the row as it stands, and a past-time answer
+// leaves out the hash and the source of a review whose source is backfill and names both absent
+// (reason E, the api package's approvalAtTheCut). The insert's own trigger writes every other pin,
+// which the review held from its insert.
 func createdByTheCut(table string) func(cut string) string {
 	return func(cut string) string {
 		return "select * from public." + table + " where created_at <= " + cut
@@ -307,7 +308,7 @@ func shadowList(cut Cut, named *[len(shadows)]bool) string {
 		if length > 0 {
 			length += len(",\n")
 		}
-		template := &shadowTemplates[index]
+		template := cut.template(index)
 		length += template.length + (len(template.parts)-1)*len(literal)
 	}
 	var list strings.Builder
@@ -319,7 +320,7 @@ func shadowList(cut Cut, named *[len(shadows)]bool) string {
 		if list.Len() > 0 {
 			list.WriteString(",\n")
 		}
-		parts := shadowTemplates[index].parts
+		parts := cut.template(index).parts
 		list.WriteString(parts[0])
 		for _, part := range parts[1:] {
 			list.WriteString(literal)

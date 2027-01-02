@@ -216,14 +216,14 @@ func TestDeliveryRankOrderRefusesBadInput(t *testing.T) {
 			t.Run(version+"/"+test.name, func(t *testing.T) {
 				request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(test.body))
 				request.Header.Set("Content-Type", "application/json")
-				apitest.AssertRankRouteRefusal(t, rig.Serve(apitest.WithPerson(request, apitest.BrokerTestPerson)), http.StatusBadRequest, test.code)
+				apitest.RequireRefused(t, rig.Serve(apitest.WithPerson(request, apitest.BrokerTestPerson)), http.StatusBadRequest, test.code)
 			})
 		}
 		valid := issues.DeliveryRankOrderRequestForTest{Issues: []string{issue}}
-		apitest.AssertRankRouteRefusal(t, rig.Serve(apitest.BrokerRequest(t, http.MethodPost, path, valid, "", "")), http.StatusUnauthorized, "NO_IDENTITY")
-		apitest.AssertRankRouteRefusal(t, rig.AsPerson(t, http.MethodPost, path, issues.DeliveryRankOrderRequestForTest{Issues: tooMany}), http.StatusBadRequest, "CAP_EXCEEDED")
+		apitest.RequireRefused(t, rig.Serve(apitest.BrokerRequest(t, http.MethodPost, path, valid, "", "")), http.StatusUnauthorized, "NO_IDENTITY")
+		apitest.RequireRefused(t, rig.AsPerson(t, http.MethodPost, path, issues.DeliveryRankOrderRequestForTest{Issues: tooMany}), http.StatusBadRequest, "CAP_EXCEEDED")
 		duplicate := rig.Send(t, apitest.ScopedToken, http.MethodPost, path, issues.DeliveryRankOrderRequestForTest{Issues: []string{hidden, hidden}})
-		apitest.AssertRankRouteRefusal(t, duplicate, http.StatusBadRequest, "INVALID_BODY")
+		apitest.RequireRefused(t, duplicate, http.StatusBadRequest, "INVALID_BODY")
 		if strings.Contains(duplicate.Body.String(), hidden) {
 			t.Fatalf("%s: the duplicate refusal names the private issue: %s", version, duplicate.Body.String())
 		}

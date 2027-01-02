@@ -8,7 +8,7 @@ import { pressOnDefinedWords, selectionToDefine } from "./define-press";
 import type { MarkAction, SelectionBarActionKind } from "./dispatch-marks";
 import { createFrameRead } from "./frame-read";
 import { coordsOutsideFolds } from "./outliner-folds";
-import { activateQuoteTouch, documentQuoteRange } from "./quote-selection";
+import { activateOnTouch, documentQuoteRange } from "./quote-selection";
 import { createRecordMark, placementOf, removeRecordMark } from "./record-mark-retype";
 import { oneRun, quoteOf, selectedText, severalCells, type TextRanges } from "./selected-text";
 
@@ -469,8 +469,7 @@ class ActionBarController {
         event.preventDefault();
         event.stopPropagation();
       });
-      button.addEventListener(
-        "click",
+      const press =
         typeof action === "function"
           ? action
           : () => {
@@ -480,8 +479,11 @@ class ActionBarController {
                   ? this.lastRange
                   : selectedText(this.view.state)
               );
-            }
-      );
+            };
+      button.addEventListener("click", press);
+      button.addEventListener("touchend", (event) => activateOnTouch(event, button, press), {
+        passive: false,
+      });
       return button;
     };
 
@@ -499,15 +501,7 @@ class ActionBarController {
         this.hideBar();
         quote(this.view, range);
       };
-      const button = makeButton("Quote reply", quoteSelection);
-      button.addEventListener(
-        "touchend",
-        (event) => activateQuoteTouch(event, button, quoteSelection),
-        {
-          passive: false,
-        }
-      );
-      this.quoteButton = button;
+      this.quoteButton = makeButton("Quote reply", quoteSelection);
       const shortcut = document.createElement("kbd");
       shortcut.textContent = "q";
       shortcut.setAttribute("aria-hidden", "true");

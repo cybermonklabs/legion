@@ -10,6 +10,7 @@ import {
 import { join, resolve } from "node:path"
 import { legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
+import { pathGrant } from "@legion/envoy-client/test/native-modules"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
 import { cipherTokenResponse, unregisteredPodResponse } from "@legion/test-fixtures/cipher-exchange"
@@ -48,6 +49,7 @@ import { afterKill, runStops, type Stop, stopEach, throwFirst } from "./cleanup-
 import type { NativeSettings } from "./codex-native-entry"
 import { NativeLink } from "./codex-native-link"
 import { queueAppServer, queuedCalls } from "./codex-queue-standin"
+import type { TokenRequest } from "./codex-record-fixture"
 import { FakeNatsServer } from "./fake-nats-server"
 import { type Collected, collected } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
@@ -152,6 +154,12 @@ function standbysOf(pid: number, started: string): Owned[] {
   })
 }
 
+interface PathBroker {
+  readonly nativeUrl: string
+  readonly onNative: string
+  readonly trades: TokenRequest[]
+}
+
 interface CodexServices {
   readonly ENVOY_NATS_URL: string
   readonly ENVOY_URL: string
@@ -183,13 +191,13 @@ async function startSharedAppServer(
     readonly projectedTokenContents?: string
     readonly dispatch?: (request: Request) => Promise<Response>
     readonly native?: NativeSettings
-    readonly trades?: URLSearchParams[]
+    readonly paths?: PathBroker
   } = {},
 ) {
   const root = makeDirectory()
   const podSession = options.podSession
-  const { trades } = options
-  const signsIn = podSession !== undefined || options.native !== undefined || trades !== undefined
+  const { paths } = options
+  const signsIn = podSession !== undefined || options.native !== undefined || paths !== undefined
   const hub = new FakeNatsServer({
     host: loopbackHost(),
     ...(signsIn ? { nonce: "pod-nonce" } : {}),
@@ -216,9 +224,13 @@ async function startSharedAppServer(
       if (options.native !== undefined && url.pathname === "/v1/oauth/token") {
         return cipherTokenResponse(fixtureSecret("cipher"), 900, { credential_id: "shared" })
       }
-      if (trades !== undefined && url.pathname === "/v1/oauth/token") {
-        trades.push(new URLSearchParams(await request.text()))
-        return cipherTokenResponse(fixtureSecret("cipher"), 900, { envoy_path: "native" })
+      if (paths !== undefined && url.pathname === "/v1/oauth/token") {
+        const form = new URLSearchParams(await request.text())
+        const session = form.get("session")
+        const trade = { session, paths: form.get("envoy_paths"), token: fixtureSecret("cipher") }
+        paths.trades.push(trade)
+        const envoy_path = session === paths.onNative ? "native" : "legacy"
+        return Response.json(pathGrant(trade.token, trade.paths === null ? {} : { envoy_path }))
       }
       const proved =
         tradedSession !== null &&
@@ -356,6 +368,8 @@ async function startSharedAppServer(
     : {}
   const services: CodexServices = {
     ENVOY_NATS_URL: hub.url,
+    ...(options.native === undefined ? {} : { ENVOY_NATIVE_NATS_URL: hub.url }),
+    ...(paths === undefined ? {} : { ENVOY_NATIVE_NATS_URL: paths.nativeUrl }),
     ENVOY_URL: listener.url.origin,
     ...(options.dispatch === undefined
       ? {}

@@ -48,6 +48,10 @@ func (w *workflowRuntime) terminalUnapplied(ctx context.Context, c supervise.Cla
 }
 
 func (w *workflowRuntime) claimDurableState(c supervise.Claim, state supervise.ClaimState) {
+	if w.taskIssues != nil && state == supervise.StateIdle && c.ServedEntry > 0 &&
+		claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
+		w.readAdmittedTask(c.Issue)
+	}
 	if w.agentRuns != nil && (supervise.ClaimOver(&c) || !c.ProcessEndedAt().IsZero() ||
 		c.Locator == nil && c.State == supervise.StateQueued) {
 		w.agentRuns.Forgot(c.Token, !supervise.ClaimOver(&c) && c.Locator != nil && !supervise.IsGone(state))
@@ -251,7 +255,10 @@ func (w *workflowRuntime) queueArchitectFailure(ctx context.Context, tx pgx.Tx, 
 	if err != nil {
 		return err
 	}
-	return w.records.Enqueue(ctx, tx, row)
+	if err := w.records.Enqueue(ctx, tx, row); err != nil || deaths || !claim.IsTreeRoot(c.Issue, c.Tree) {
+		return err
+	}
+	return w.tellRootArchitectCannotStart(ctx, tx, c)
 }
 
 func architectFailingNotice(c supervise.Claim, limits supervise.Limits) record.Notice {

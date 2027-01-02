@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 const forwardedForRefusal = "Dispatch reads the address of a caller behind a trusted proxy from the second-to-last entry of one X-Forwarded-For line, " +
@@ -17,7 +18,7 @@ func (r *router) resolveClientAddress(next http.Handler) http.Handler {
 		address, err := auth.ResolveForwardedAddress(req, r.ctx.trustedProxies)
 		if err != nil {
 			accesslog.Refused(w, req, addressWords(), func(w http.ResponseWriter, req *http.Request) {
-				apirefusal.Write(w, req, routeRefusalForm(req), apicode.ForwardedForInvalid, forwardedForRefusal)
+				apirefusal.Write(w, req, routing.FormOfPath(req), apicode.ForwardedForInvalid, forwardedForRefusal)
 			}, r.ctx.apiDeps.Shares)
 			return
 		}

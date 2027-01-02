@@ -725,7 +725,7 @@ A different observation cannot answer the disposition check.
 	hold := func(reason string) {
 		t.Helper()
 		reply := close()
-		apitest.CloseCheckRefusal(t, reply, http.StatusConflict, apitest.CloseCheckNotPassing, reason)
+		apitest.RequireRefused(t, reply, http.StatusConflict, apitest.CloseCheckNotPassing, reason)
 		apitest.CloseCheckStatus(t, rig.Database, issue, "triage", false)
 		t.Logf("close refused: %d %s", reply.Code, reason)
 	}

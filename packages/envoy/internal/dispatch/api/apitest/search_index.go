@@ -128,7 +128,7 @@ func NewSearchPlanTree(t testing.TB, plan json.RawMessage) SearchPlanTree {
 func (tree SearchPlanTree) RelationOf(t *testing.T, at int, catalog *PlanIndexCatalog) string {
 	t.Helper()
 	node := tree.Nodes[at]
-	if node.FunctionName == SearchTextsNearest {
+	if ComparesTexts(node) {
 		return "embeddings"
 	}
 	if node.Relation == "" && node.Index != "" {
@@ -177,9 +177,18 @@ func (tree SearchPlanTree) kindsArms() ([]int, bool) {
 	return nil, false
 }
 
-const SearchTextsNearest = "search_texts_nearest"
+const (
+	SearchTextsNearest = "search_texts_nearest"
+	SearchTextsCopied  = "search_texts_copied"
+)
 
-var embeddingsKind = regexp.MustCompile(`(?:kind = |^(?:public\.)?` + SearchTextsNearest + `\(.*?)'([a-z_]+)'`)
+// ComparesTexts tells whether node calls a function that compares the texts of a kind with the query, by their
+// full vectors or by their copies.
+func ComparesTexts(node explaintest.Node) bool {
+	return node.FunctionName == SearchTextsNearest || node.FunctionName == SearchTextsCopied
+}
+
+var embeddingsKind = regexp.MustCompile(`(?:kind = |^(?:public\.)?(?:` + SearchTextsNearest + `|` + SearchTextsCopied + `)\(.*?)'([a-z_]+)'`)
 
 func (tree SearchPlanTree) MeaningArms(t *testing.T, catalog *PlanIndexCatalog) (map[string][]int, bool) {
 	t.Helper()
@@ -396,8 +405,15 @@ func ExplainedSessions(t *testing.T, database *store.Store, notice pgconn.Notice
 
 func ExplainedStore(t *testing.T, ctx context.Context, database *store.Store, notice pgconn.NoticeHandler, settings ...string) *store.Store {
 	t.Helper()
+	return ExplainedStoreOf(t, database, 1, notice, settings...)
+}
+
+// ExplainedStoreOf is database on a pool of at most connections connections, which send notice the plan of
+// each statement that they run.
+func ExplainedStoreOf(t *testing.T, database *store.Store, connections int32, notice pgconn.NoticeHandler, settings ...string) *store.Store {
+	t.Helper()
 	return storetest.Reopened(t, database, func(config *pgxpool.Config) {
-		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+		config.MaxConns, config.MinConns, config.MinIdleConns = connections, 0, 0
 		config.ConnConfig.OnNotice = notice
 		afterConnect := config.AfterConnect
 		config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
@@ -458,6 +474,11 @@ func FillMeaningVectors(t testing.TB, ctx context.Context, database *store.Store
 			return
 		}
 	}
+}
+
+func MarkMeaningVectorsFillDone(t testing.TB, database *store.Store) {
+	t.Helper()
+	SeedExec(t, database, "the meaning vector fill done", `update meaning_vectors_fill set done = true, paused = false, backup_ref = 'test'`)
 }
 
 var WalkTwinPartition = regexp.MustCompile(`^meaning_vectors_p_([a-z0-9_]+)$`)

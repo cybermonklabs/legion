@@ -95,13 +95,13 @@ func servedRoutePatterns(t *testing.T, mux *routing.RecordingMux) map[string]boo
 			table[route.Method+" "+route.Path] = true
 		}
 	}
-	for call := range internalCalls(t, mux) {
+	for call := range internalRows(t, mux) {
 		table[call] = true
 	}
 	return table
 }
 
-func internalCalls(t *testing.T, mux http.Handler) map[string]string {
+func internalRows(t *testing.T, mux http.Handler) map[string]string {
 	t.Helper()
 	response := httptest.NewRecorder()
 	mux.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://dispatch.test"+requestkit.OpenAPIInternalPath, nil))

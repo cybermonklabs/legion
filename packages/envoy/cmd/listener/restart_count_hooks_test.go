@@ -112,18 +112,32 @@ func restartUpdateRows() []restartRow {
 		{name: "the consumer goes between the two updates of the relay's restart", want: []countedRestart{{reason: lost, raises: true}}, play: func(t *testing.T, r *restartRig) {
 			r.startsWhile(t, true, func() { r.vanishes(t) })
 		}},
+		{name: "the consumer goes between the resume record and the delete of the relay's restart", only: consumernames.ModeFixed, want: []countedRestart{{reason: lost, raises: true}}, play: func(t *testing.T, r *restartRig) {
+			r.holdsMessage(t)
+			consumers, did := r.deps.consumers.consumers, false
+			consumers.SetRecordFault(func(string) error {
+				consumers.SetRecordFault(nil)
+				r.vanishes(t)
+				did = true
+				return nil
+			})
+			r.starts(t)
+			if !did {
+				t.Fatal("the plant did not take: the restart wrote no resume record")
+			}
+		}},
 		{name: "another process makes the consumer again before the relay's restart updates its filter", only: consumernames.ModeFixed, want: []countedRestart{{reason: other}}, play: func(t *testing.T, r *restartRig) {
 			r.follows(t, heldAdded)
 			r.startsAtFilterUpdate(t, func() { r.madeAgainElsewhere(t, 0) })
 			requireNow(t, r, other)
 		}},
 		{name: "the consumer is gone at an update of the relay's restart, which then loses its connection, and another process makes the consumer", only: consumernames.ModeFixed, want: []countedRestart{{reason: lost}}, play: func(t *testing.T, r *restartRig) {
-			r.makesElsewhere(t, r.goneAtItsDelete(t), 0)
+			r.makesElsewhere(t, r.goneBeforeItsDelete(t), 0)
 			r.starts(t)
 			requireNow(t, r, lost)
 		}},
 		{name: "the consumer is gone at an update of the relay's restart, which then loses its connection, and nobody makes it", only: consumernames.ModeFixed, want: []countedRestart{{reason: lost, raises: true}}, play: func(t *testing.T, r *restartRig) {
-			gone := r.goneAtItsDelete(t)
+			gone := r.goneBeforeItsDelete(t)
 			_, missed := storeAs(t, r.relayRig, landedCreateSession, "missed-")
 			r.createsAfterFloor(t, gone, missed)
 			requireNow(t, r, lost)
@@ -423,7 +437,9 @@ func (r *restartRig) requests(t *testing.T, waiting bool) {
 // topic and confirms everything, or nothing. The answer to the restart's update describes that consumer,
 // and the restart goes on with it: it starts after its floor, also where that is lower, and reads nothing
 // again, though every later read is refused here. Where a pull request waits there it makes the consumer
-// again, after all that the other process has confirmed, since nothing there awaits an answer. The relay
+// again, after all that the other process has confirmed, since nothing there awaits an answer. It then
+// reads once more, after its resume record: the server deletes by name alone, and the session can have
+// got another consumer by then. The relay
 // then puts the newest topics on it at once. Controls: a restart that goes
 // on with what it first read names the deleted consumer and its floor, and one that keeps the higher
 // floor starts too late.
@@ -468,10 +484,23 @@ func TestARestartGoesOnWithTheConsumerThatAnotherProcessMadeAgain(t *testing.T) 
 				before, consumers := r.info(t), r.deps.consumers.consumers
 				var made time.Time
 				var floor uint64
+				var reads int
+				var recorded bool
 				makesAgain := func() {
 					made, floor = r.madeAgainAndConfirmed(t, before, row.waits, row.lower)
+					if row.waits {
+						consumers.SetRecordFault(func(string) error {
+							consumers.SetRecordFault(nil)
+							recorded = true
+							return nil
+						})
+					}
 					if !row.relay {
 						consumers.SetInfoFault(func(string) error {
+							reads++
+							if recorded && reads == 1 {
+								return nil
+							}
 							return errors.New("the restart read the consumer again")
 						})
 					}
@@ -498,6 +527,9 @@ func TestARestartGoesOnWithTheConsumerThatAnotherProcessMadeAgain(t *testing.T) 
 					consumers.SetInfoFault(nil)
 					if err != nil {
 						t.Fatalf("the restart: %v", err)
+					}
+					if row.waits && reads != 1 {
+						t.Errorf("the restart read the consumer %d times after the answer that describes it, want once, between its resume record and its delete", reads)
 					}
 				}
 				if made.IsZero() {
@@ -694,8 +726,8 @@ type failedRestartRow struct {
 // this process or of another, still delivers every message. With fresh names it does so also where the
 // other process confirmed all that it took, since the failed restart had saved its start. The test reads
 // the old consumer by its name, since a read of the session's consumer gives the open one up. A delete
-// that gets no answer has no row: it loses the first message (docs/architecture.md). Control: a
-// correction after every failed restart.
+// that gets no answer has no row here: it loses the first message, and the session is told of a gap
+// (TestAFilterThatLostATopicTellsAGap). Control: a correction after every failed restart.
 func TestTheRestartAfterAFailedOneLosesNoMessage(t *testing.T) {
 	t.Parallel()
 	fixed, fresh := consumernames.ModeFixed, consumernames.ModeFresh
@@ -1325,7 +1357,7 @@ func TestASessionLeavesTheGaugeOnceARestartFindsItsConsumer(t *testing.T) {
 	requireCounts(t, r.met, outcomeCounts{sessionsWithoutConsumerMetric: 0, consumerMissingMetric: missing + 1})
 }
 
-func (r *restartRig) goneAtItsDelete(t *testing.T) *jetstream.ConsumerInfo {
+func (r *restartRig) goneBeforeItsDelete(t *testing.T) *jetstream.ConsumerInfo {
 	t.Helper()
 	r.follows(t, heldAdded)
 	r.starts(t)
@@ -1336,13 +1368,15 @@ func (r *restartRig) goneAtItsDelete(t *testing.T) *jetstream.ConsumerInfo {
 	consumers.SetUpdateFault(func(string) error {
 		consumers.SetUpdateFault(nil)
 		r.vanishes(t)
-		consumers.SetDeleteSendFault(func(string) error { return bus.ErrRequestLostWithConnection })
+		consumers.SetInfoFault(func(string) error {
+			consumers.SetInfoFault(nil)
+			return bus.ErrRequestLostWithConnection
+		})
 		return nil
 	})
 	if failed := r.restart(t); failed.pull != nil || !failed.start.CreatedAt.IsZero() {
 		t.Fatalf("the plant did not take: the restart that lost its connection = %+v", failed)
 	}
-	consumers.SetDeleteSendFault(nil)
 	return gone
 }
 

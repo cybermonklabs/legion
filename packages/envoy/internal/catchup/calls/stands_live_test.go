@@ -11,11 +11,8 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
-	"github.com/sjawhar/envoy/internal/catchup/topics"
-	"github.com/sjawhar/envoy/internal/kvpublish"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -97,9 +94,7 @@ func TestAClosedTopicIsTakenOffBeforeTheAnswer(t *testing.T) {
 	}
 	mark := marks(session)
 
-	synced := "$KV." + bus.PrivateProjectsBucket + "." + bus.PrivateProjectsSyncedKey
-	require.NoError(t, kvpublish.Delete(testnats.Context(t), r.admin, synced, testnats.LastSequence(t, r.admin, bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey)))
-	r.advance(topics.PrivateFor + time.Second)
+	r.unfinishesList()
 	unread := r.stands(session)
 	require.Equal(t, list.ListSeq, *unread.ListSeq, "what cannot be read closes nothing")
 	require.Empty(t, unread.TakenOff)
@@ -123,7 +118,7 @@ func TestAClosedTopicIsTakenOffBeforeTheAnswer(t *testing.T) {
 	relay.Arm(100)
 	marks(stopped)
 	stops := r.startReplica(relay.URL())
-	_, err := stops.calls.MailStands(r.context(), stops.conn, stopped)
+	_, _, err := stops.calls.MailStands(r.context(), stops.conn, stopped)
 	var again *lists.TryAgain
 	require.ErrorAs(t, err, &again)
 	writing := r.copy(stopped).Writing
@@ -257,7 +252,7 @@ func TestAReplacedSessionWithoutACopyHasNoListOnlyOnceItWasLookedFor(t *testing.
 	stood := r.copy(replaced)
 	waits := func(why string) {
 		t.Helper()
-		_, err := r.calls.MailStands(r.context(), r.conn, session)
+		_, _, err := r.calls.MailStands(r.context(), r.conn, session)
 		var again *lists.TryAgain
 		require.ErrorAs(t, err, &again, why)
 	}
@@ -301,7 +296,7 @@ func TestAReplacedSessionWithoutACopyHasNoListOnlyOnceItWasLookedFor(t *testing.
 	held := network.Withhold("", "duty.lists")
 	answer := make(chan error, 1)
 	go func() {
-		_, err := reads.calls.MailStands(r.context(), reads.conn, session)
+		_, _, err := reads.calls.MailStands(r.context(), reads.conn, session)
 		answer <- err
 	}()
 	testwait.Receive(t, "the replica to stand still after it has found no copy", held.Held())
@@ -323,7 +318,7 @@ func TestOnlyARenewalLetsAHeartbeatPass(t *testing.T) {
 			require.Equal(t, list.ListSeq, *r.stands(session).ListSeq)
 			continue
 		}
-		_, err := r.calls.MailStands(r.context(), r.conn, session)
+		_, _, err := r.calls.MailStands(r.context(), r.conn, session)
 		var again *lists.TryAgain
 		require.ErrorAs(t, err, &again)
 	}
@@ -338,7 +333,7 @@ func TestATopicThatClosesDuringARenewalIsNotToldAsFollowed(t *testing.T) {
 	list := r.signIn(session, ownTopic, publicTopic)
 	r.listsPrivate("BETA")
 	r.beginsToWrite(session, list, lists.Renewal)
-	_, err := r.calls.MailStands(r.context(), r.conn, session)
+	_, _, err := r.calls.MailStands(r.context(), r.conn, session)
 	var again *lists.TryAgain
 	require.ErrorAs(t, err, &again)
 
@@ -417,7 +412,7 @@ func TestAHeartbeatThatCannotReadAReplacedSessionHasNoAnswer(t *testing.T) {
 	require.Empty(t, r.found)
 	waits()
 	r.put(recordsBucket+"list."+replaced, []byte("{}"))
-	_, err := r.calls.MailStands(r.context(), r.conn, session)
+	_, _, err := r.calls.MailStands(r.context(), r.conn, session)
 	var again *lists.TryAgain
 	require.ErrorAs(t, err, &again)
 	require.Equal(t, []lists.Case{ReplacedUnread}, r.found, "it lasts until somebody puts the value right, so an operator has to hear of it")

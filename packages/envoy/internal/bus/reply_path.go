@@ -152,8 +152,7 @@ type probeSub interface {
 func SharedInbox() string { return nats.NewInbox() }
 
 // DialReplyPath connects the outbox's own connection under inbox, with
-// nats.PermissionErrOnSubscribe in the client's connection settings, so every redial carries it,
-// and gives observe each acknowledged send's round trip (Client.ObserveAcknowledgedSends).
+// nats.PermissionErrOnSubscribe in the client's connection settings, so every redial carries it.
 //
 // Under an inbox beneath _INBOX. (SharedInbox) a session can answer a send in the stream's place,
 // and a fast batch takes any message on its inbox as the stream's answer, so every window of such a
@@ -169,7 +168,7 @@ func SharedInbox() string { return nats.NewInbox() }
 // it returns once nats.go has reported its first failed try, ReplyNotSubscribed with nothing settled.
 // It asks nats.go for no state of the connection, since each try in the background holds nats.go's lock
 // until the try ends.
-func DialReplyPath(urls []string, inbox string, observe func(time.Duration), opts ...ConnectOption) (*ReplyPath, error) {
+func DialReplyPath(urls []string, inbox string, opts ...ConnectOption) (*ReplyPath, error) {
 	if inbox == "" || strings.HasPrefix(nats.InboxPrefix, inbox) {
 		return nil, fmt.Errorf("bus: the reply path's inbox %q is not one of its own", inbox)
 	}
@@ -186,7 +185,6 @@ func DialReplyPath(urls []string, inbox string, observe func(time.Duration), opt
 		rp.cancel()
 		return nil, err
 	}
-	client.ObserveAcknowledgedSends(observe)
 	rp.client = client
 	rp.start(clientReplyConn{client: client})
 	rp.awaitFirstProbe()

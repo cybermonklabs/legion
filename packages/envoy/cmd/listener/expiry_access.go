@@ -24,11 +24,11 @@ func (m *sessionRelays) expiryCheckedAccessFacts(sessionID, origin string, frame
 	if errors.Is(err, frameprojects.ErrProtectedProjectsUnread) {
 		return factsForNobody(err)
 	}
-	facts := session.ExpiryAccessFacts{Projects: slices.Compact(slices.Sorted(slices.Values(named))), Asks: &session.ExpiryAsks{}}
+	facts := session.ExpiryAccessFacts{Projects: slices.Compact(slices.Sorted(slices.Values(named))), Login: copied.Login, Asks: &session.ExpiryAsks{}}
 	if name != nil {
 		others := slices.DeleteFunc(facts.Projects, func(project string) bool { return project == name.Project })
 		facts.PrivateRecord, facts.Projects = true, append([]string{name.Project}, others...)
-		facts.EdgeRules = []session.ExpiryAccessRule{{Project: name.Project}}
+		facts.EdgeRules = append([]session.ExpiryAccessRule{{Project: name.Project}}, edgeLoginRules(copied.Login)...)
 	} else {
 		event, place := edgeFrameRules(scope, m.cfg.repositoryRenames.CanonicalTopic)
 		facts.EdgeRules, facts.OriginFamily = slices.Concat(event, place), string(copied.OriginFamily())
@@ -124,7 +124,7 @@ func (m *sessionRelays) expiryVerdict(sessionID string, facts session.ExpiryAcce
 			return edgeRulesVerdict(m.repositories, projects, facts.EdgeRules)
 		})
 	}
-	if m.private == nil && !facts.PrivateRecord {
+	if m.private == nil && !facts.PrivateRecord && facts.Login == "" {
 		return framePasses()
 	}
 	return privateAnswerVerdict(visible.JudgeRecorded(privateReader(sessionID, m.privateScope(sessionID)), m.private.visibilityList(), facts.Recorded()))

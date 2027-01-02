@@ -63,7 +63,7 @@ func (c baseConn) PlanTxStatement(ctx context.Context, tx pgx.Tx, bound time.Dur
 	if _, err := opened.Exec(ctx, plansForAnyArgument, milliseconds(bound)); err != nil {
 		return nil, err
 	}
-	sent, err := opened.record(ctx, sql, args)
+	_, _, sent, err := opened.record(ctx, sql, args)
 	if err != nil {
 		return nil, err
 	}
@@ -106,7 +106,7 @@ func (p *PlannedStatement) Query(ctx context.Context, bound time.Duration, value
 	for at, number := range p.open {
 		p.args[number-1] = values[at]
 	}
-	sent, err := p.tx.record(ctx, p.sql, p.args)
+	_, _, sent, err := p.tx.record(ctx, p.sql, p.args)
 	if err != nil {
 		return nil, err
 	}
@@ -119,7 +119,7 @@ func (p *PlannedStatement) Query(ctx context.Context, bound time.Duration, value
 		p.trace(ctx, pgx.TraceQueryEndData{Err: err})
 		return nil, err
 	}
-	return refusingRows(&tracedRows{Rows: rows, conn: p.conn(), end: func(tag pgconn.CommandTag, err error) {
+	return p.tx.state.attempt.rows(&tracedRows{Rows: rows, conn: p.conn(), end: func(tag pgconn.CommandTag, err error) {
 		p.trace(ctx, pgx.TraceQueryEndData{CommandTag: tag, Err: err})
 	}}), nil
 }

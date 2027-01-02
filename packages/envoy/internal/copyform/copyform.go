@@ -23,7 +23,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/copyrules"
@@ -120,14 +119,18 @@ func (f Form) Whole() (Copy, error) {
 	if err != nil {
 		return Copy{}, err
 	}
-	return f.copyOf(text, f.envelope)
+	return f.copyOf(text, f.envelope, nil)
 }
 
 // Cut is the copy for a reader who may see of the message only text, its envelope without what is hidden
 // from that reader. Whether it is too large goes by text alone, and so do the keys of mentions and the
 // word in place of the text, its number of bytes too: the reader learns from none of them that something
 // is hidden, nor how long it is.
-func (f Form) Cut(text []byte) (Copy, error) {
+//
+// sources are the projects that the text speaks of and does not name (visible.Verdict.SourceProjects). A copy
+// holds them beside its text, for whoever judges it again. It holds none where they are too many, and none
+// beside a word.
+func (f Form) Cut(text []byte, sources []string) (Copy, error) {
 	text, err := withoutGithubBody(text)
 	if err != nil {
 		return Copy{}, err
@@ -136,7 +139,10 @@ func (f Form) Cut(text []byte) (Copy, error) {
 	if err != nil {
 		return Copy{}, err
 	}
-	return f.copyOf(text, envelope)
+	if len(sources) > native.CopySourceProjectsMax {
+		sources = nil
+	}
+	return f.copyOf(text, envelope, sources)
 }
 
 func decodeEnvelope(text []byte) (contracts.Envelope, error) {
@@ -148,17 +154,17 @@ func decodeEnvelope(text []byte) (contracts.Envelope, error) {
 	return envelope, nil
 }
 
-func (f Form) copyOf(text []byte, envelope contracts.Envelope) (Copy, error) {
+func (f Form) copyOf(text []byte, envelope contracts.Envelope, sources []string) (Copy, error) {
 	size, tooLarge := copyrules.FinishedText(text)
 	if tooLarge {
 		return f.word(text, size, envelope)
 	}
-	return f.encode(native.SessionMailCopyKindMessage, string(text), envelope.MentionDedupeKeys)
+	return f.encode(native.SessionMailCopyKindMessage, string(text), envelope.MentionDedupeKeys, sources)
 }
 
-func (f Form) encode(kind, text string, mentions map[string]string) (Copy, error) {
+func (f Form) encode(kind, text string, mentions map[string]string, sources []string) (Copy, error) {
 	body := f.common
-	body.Body, body.MentionDedupeKeys = text, mentions
+	body.Body, body.MentionDedupeKeys, body.SourceProjects = text, mentions, sources
 	encoded, err := body.Encode(kind)
 	if err != nil && len(body.MentionDedupeKeys) > 0 {
 		body.MentionDedupeKeys = map[string]string{}
@@ -170,15 +176,22 @@ func (f Form) encode(kind, text string, mentions map[string]string) (Copy, error
 	return Copy{Kind: kind, Body: body, Encoded: encoded}, nil
 }
 
+// publishersWithLanes is in the order in which publisherOf asks: legion-daemon stands before dispatch,
+// which may use the lane of GitHub's rate reports too, and the first of the two gets that lane.
+var publishersWithLanes = [...]string{
+	native.CopyPublisherLegionDaemon,
+	native.CopyPublisherDispatch, native.CopyPublisherGithub, native.CopyPublisherProgram,
+	native.CopyPublisherSlack, native.CopyPublisherWhatsapp, native.CopyPublisherGhostwispr,
+}
+
 func publisherOf(subject string) string {
 	subject = contracts.PublicForm(subject)
+	for _, publisher := range publishersWithLanes {
+		if native.PublisherSourceAllowed(publisher, subject) {
+			return publisher
+		}
+	}
 	switch {
-	case strings.HasPrefix(subject, contracts.GithubRateTopicPrefix):
-		return native.CopyPublisherLegionDaemon
-	case native.PublisherSourceAllowed(native.CopyPublisherDispatch, subject):
-		return native.CopyPublisherDispatch
-	case native.PublisherSourceAllowed(native.CopyPublisherGithub, subject):
-		return native.CopyPublisherGithub
 	case copyrules.OnEnvoyLane(subject):
 		return native.CopyPublisherEnvoy
 	case native.ParseAgentInputSubject(subject).Class != native.AgentInputOutside:

@@ -86,8 +86,12 @@ func sessionsAnswered(t *testing.T, database *store.Store, ids ...int64) []strin
 	if err != nil {
 		t.Fatalf("read whom the events reach: %v", err)
 	}
+	return sessionsNamed(answered)
+}
+
+func sessionsNamed(answers []model.WriteEventDestinations) []string {
 	var named []string
-	for _, answer := range answered {
+	for _, answer := range answers {
 		for _, recipient := range answer.Items {
 			if recipient.Kind == "session" {
 				named = append(named, recipient.ID)
@@ -161,8 +165,19 @@ func TestAFollowersCopyLeavesOnlyWhileItsPersonMaySeeTheProject(t *testing.T) {
 			if reached := sessionsReached(publisher, event.ID); !slices.Equal(reached, want) {
 				t.Errorf("the reply reached %q, want %q", reached, want)
 			}
-			if answered := sessionsAnswered(t, database, event.ID); !slices.Equal(answered, want) {
+			answers, err := SelectWriteDestinations(t.Context(), t.Context, Deps{Store: database}, []int64{event.ID})
+			if err != nil {
+				t.Fatalf("read whom the reply reaches: %v", err)
+			}
+			if answered := sessionsNamed(answers); !slices.Equal(answered, want) {
 				t.Errorf("the reply's writer is told %q, want %q", answered, want)
+			}
+			missed := ""
+			if test.questions > 0 {
+				missed = "TT"
+			}
+			if got := answers[0].MissedProject; got != missed {
+				t.Errorf("the answer says that some person may not see %q, want %q", got, missed)
 			}
 			if readEventRow(t, database, event.ID).publishedAt == nil {
 				t.Error("the reply stays unpublished")
@@ -265,7 +280,7 @@ func TestAQuestionThatFailsHoldsTheCopiesItWasAskedForAlone(t *testing.T) {
 		t.Errorf("the public project's comment reached %q, want its route", reached)
 	}
 
-	execAll(t, database, `update events set next_attempt_at = now() + interval '1 hour' where published_at is null`)
+	execAll(t, database, `update event_delivery_state set next_attempt_at = now() + interval '1 hour' where published_at is null`)
 	questions.fail = false
 	later := reply(second)
 	scan()
@@ -273,7 +288,7 @@ func TestAQuestionThatFailsHoldsTheCopiesItWasAskedForAlone(t *testing.T) {
 		t.Errorf("a later reply in another thread reached %q, want the session that waits for no earlier one alone", reached)
 	}
 
-	execAll(t, database, `delete from project_access where principal = 'outsider'`, `update events set next_attempt_at = now() where published_at is null`)
+	execAll(t, database, `delete from project_access where principal = 'outsider'`, `update event_delivery_state set next_attempt_at = now() where published_at is null`)
 	scan()
 	for _, event := range []model.Event{held, next} {
 		if reached := sessionsReached(publisher, event.ID); !slices.Equal(reached, []string{"of-a-member"}) {
@@ -309,7 +324,7 @@ func TestARecordedRecipientGetsItsCopyOnlyWhileItsPersonMaySeeTheProject(t *test
 			comments := map[int64]string{}
 			write := func(recorded ...string) int64 {
 				comment := seedThreadComment(t, database, "T-1", "", alice, nil)
-				event := appendCommentEvent(t, database, events.NewBroker(), "comment.created", alice, model.Comment{ID: comment}).ID
+				event := appendCommentEvent(t, database, events.NewBroker().LeaveRecipients(), "comment.created", alice, model.Comment{ID: comment}).ID
 				var rows []storetest.RecipientRow
 				for index, session := range recorded {
 					rows = append(rows, storetest.RecipientRow{Kind: model.RecipientKindSession, Addressee: session,
@@ -342,7 +357,7 @@ func TestARecordedRecipientGetsItsCopyOnlyWhileItsPersonMaySeeTheProject(t *test
 					t.Errorf("the events reached %q though nothing says who may see them", reached)
 				}
 				questions.fail = false
-				execAll(t, database, `update events set next_attempt_at = now() where published_at is null`)
+				execAll(t, database, `update event_delivery_state set next_attempt_at = now() where published_at is null`)
 				scan()
 			}
 

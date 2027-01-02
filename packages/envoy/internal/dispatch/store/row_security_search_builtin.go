@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import "fmt"
@@ -7,23 +9,6 @@ const builtinCandidatesHeader = `-- Where keyword search ranks with PostgreSQL's
 `
 
 const builtinCandidatesArguments = "text, text, tsquery, text[], text[], text, text, timestamptz, timestamptz, jsonb"
-
-// BuiltinSearchWords is the common table expression that holds each word of $1, a question's words, as a query of its
-// own. BuiltinSearchScore reads it.
-const BuiltinSearchWords = `builtin_words as materialized (
-  select array_agg(('''' || replace(replace(word, '\', '\\'), '''', '''''') || '''')::tsquery) as each
-    from unnest(tsvector_to_array(to_tsvector('english', $1))) word)`
-
-const builtinSearchAnyWord = `replace(plainto_tsquery('english', $1)::text, ' & ', ' | ')::tsquery`
-
-// BuiltinSearchScore renders the two columns that order a vector in the built-in ranking, each the lower the better:
-// how many of the words of $1 it holds, then PostgreSQL's own rank.
-func BuiltinSearchScore(vector string) string {
-	return `-(select count(*) from unnest((select each from builtin_words)) word where ` + vector + ` @@ word)::float8 as first,
-            -ts_rank(` + vector + `, ` + builtinSearchAnyWord + `)::float8 as second`
-}
-
-const searchVectorByteLimit = 1 << 20
 
 const builtinNameFits = `(case
   when pg_column_size(w.search) + pg_column_size(w.name) - 3 * (length(w.search) + length(w.name)) < %[1]d then true
@@ -70,7 +55,7 @@ end
 $$;
 revoke all on function public.dispatch_search_builtin_candidates(%[4]s) from public;
 grant execute on function public.dispatch_search_builtin_candidates(%[4]s) to dispatch_app;
-`, BuiltinSearchWords, BuiltinSearchScore("v.search"), fmt.Sprintf(builtinNameFits, searchVectorByteLimit), builtinCandidatesArguments)
+`, BuiltinSearchWords, BuiltinSearchScore("v.search"), fmt.Sprintf(builtinNameFits, SearchVectorByteLimit), builtinCandidatesArguments)
 }
 
 // RowSecuritySearchBuiltinDownSQL drops what RowSecuritySearchBuiltinSQL creates.

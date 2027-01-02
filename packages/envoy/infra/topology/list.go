@@ -38,6 +38,7 @@ func list(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet(program, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	asJSON := flags.Bool("json", false, "print the table as JSON")
+	set := flags.String("set", todaySet, "the set of servers whose rows to print: today, native or one")
 	webhookIntake := flags.Bool("webhook-intake", false, "include the webhook repeat guard's bucket")
 	usage := func(problem string) int {
 		stderrf(stderr, "%s: %s\n", program, problem)
@@ -57,7 +58,23 @@ func list(args []string, stdout, stderr io.Writer) int {
 	if !*asJSON {
 		return usage("--json is required: list prints JSON alone")
 	}
-	data, err := listingJSON(selectedStores(*webhookIntake))
+	if !isSet(*set) {
+		return usage(setRefusal)
+	}
+	if *webhookIntake && *set == nativeSet {
+		return usage(wrongSet(*set, "KV_"+topology.WebhookHandledBucket))
+	}
+	rows, _, err := divideRows(*set, topology.Declared())
+	if err != nil {
+		stderrf(stderr, "%s: %v\n", program, err)
+		return 1
+	}
+	readers, err := readersOn(*set)
+	if err != nil {
+		stderrf(stderr, "%s: %v\n", program, err)
+		return 1
+	}
+	data, err := listingJSON(selectedStores(rows, *webhookIntake), readers)
 	if err != nil {
 		stderrf(stderr, "%s: %v\n", program, err)
 		return 1
@@ -69,7 +86,7 @@ func list(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func listingJSON(rows []topology.Store) ([]byte, error) {
+func listingJSON(rows []topology.Store, readers []topology.FixedReader) ([]byte, error) {
 	out := listing{
 		FileStore: reconcile.FileStore(rows),
 		Stores:    make([]listedStore, 0, len(rows)),
@@ -95,10 +112,7 @@ func listingJSON(rows []topology.Store) ([]byte, error) {
 			Subjects: append(make([]string, 0, len(config.Subjects)), config.Subjects...),
 		})
 	}
-	for _, reader := range topology.FixedReaders() {
-		if slices.ContainsFunc(rows, func(row topology.Store) bool { return row.Name() == reader.Stream }) {
-			continue
-		}
+	for _, reader := range readers {
 		at := slices.IndexFunc(out.Readers, func(listed listedReaders) bool { return listed.Stream == reader.Stream })
 		if at < 0 {
 			at = len(out.Readers)

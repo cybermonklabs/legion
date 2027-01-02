@@ -1,22 +1,21 @@
+import type { DecisionResponse, RecordResponse } from "@legion/contracts";
 import { signInScopes } from "@legion/contracts/dispatch-api-constants";
 import { Button, Field, Input } from "@legion/design/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useId, useState } from "react";
-
 import { api, apiErrorMessage, credentialDenialRequest } from "../../api/client";
-import type { DecisionResponse, RecordResponse } from "../../api/types";
 import { armHeldClick, refusedFor } from "../../components/held-press";
 import { PageTitle } from "../../components/PageHeader";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { textMutedOnCanvas } from "../../theme/classes";
-import { dangerText, pressClearance, textPrimaryOnCanvas } from "../../theme/shell-classes";
 import {
   BOX_SIGN_IN_APPROVE,
   signInScopeStartsTicked,
   signInScopesText,
-} from "../settings/dispatch-scope-choices";
+} from "../../lib/dispatch-scope-choices";
+import { textMutedOnCanvas } from "../../theme/classes";
+import { dangerText, pressClearance, textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { doubtedNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { CredentialDecisionButtons } from "./CredentialDecisionButtons";
 import { CredentialRecordFacts } from "./CredentialRecordFacts";
@@ -250,11 +249,12 @@ export function MachineLoginPage(): ReactNode {
         </form>
         {lookup.isError ? (
           <p className={dangerText} id={lookupErrorId}>
-            {lookup.error instanceof SendStoppedError
-              ? stoppedWriteNote("the lookup of that code", "made", {
-                  anew: "Look up sends the code in the field as a new lookup.",
-                })
-              : apiErrorMessage(lookup.error, "Could not look up that code.")}
+            {doubtedNote(
+              lookup.error,
+              "the lookup of that code",
+              "made",
+              "Look up sends the code in the field as a new lookup."
+            ) ?? apiErrorMessage(lookup.error, "Could not look up that code.")}
           </p>
         ) : null}
         {view === undefined ? null : (

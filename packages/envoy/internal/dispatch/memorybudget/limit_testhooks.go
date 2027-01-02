@@ -5,7 +5,8 @@ package memorybudget
 import (
 	"fmt"
 	"os"
-	"strconv"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // LimitEnv, set in a testhooks build, is the memory limit in bytes that Limit reports in place of
@@ -18,8 +19,8 @@ func limitForTest() (int64, bool) {
 	if !set {
 		return 0, false
 	}
-	limit, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil || limit <= 0 {
+	limit, read := text.Digits(raw)
+	if !read || limit == 0 {
 		panic(fmt.Sprintf("%s=%q: want a positive number of bytes", LimitEnv, raw))
 	}
 	return limit, true

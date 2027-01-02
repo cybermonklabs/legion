@@ -148,7 +148,7 @@ func requireAnnouncedBuildLists(t *testing.T, database *store.Store, commits ...
 		t.Fatalf("server_build_announcements holds %d rows, want %d naming %v: %+v", len(read), len(commits), commits, read)
 	}
 	want := refs.TupleKinds()
-	emits := []string{"step.recorded", "plan.recorded"}
+	emits := []string{"step.recorded", "plan.recorded", "milestone.recorded"}
 	fields := []string{"handoff.recorded:waits_for", "result.recorded:request_id", "result.recorded:attempt_id", "result.recorded:ran"}
 	for i, row := range read {
 		if row.commit != commits[i] {
@@ -159,7 +159,7 @@ func requireAnnouncedBuildLists(t *testing.T, database *store.Store, commits ...
 				i, row.commit, row.kinds, want)
 		}
 		if !slices.Equal(row.emits, emits) {
-			t.Errorf("announcement %d, of %s, lists the emits %v; want %v, the events this build publishes for step and plan writes",
+			t.Errorf("announcement %d, of %s, lists the emits %v; want %v, the events this build publishes for step, plan and milestone writes",
 				i, row.commit, row.emits, emits)
 		}
 		if !slices.Equal(row.fields, fields) {
@@ -256,9 +256,11 @@ func writeDashboardBuild(t *testing.T, name string) dashboardBuild {
 	return build
 }
 
-func startOnBuild(t *testing.T, database string, build dashboardBuild) *dispatchProcess {
+func startOnBuild(t *testing.T, database, natsURL string, build dashboardBuild) *dispatchProcess {
 	t.Helper()
-	process := startDispatchProcessWith(t, database, dispatchOptions{SigningKey: multiprocessSigningKey, Env: map[string]string{"DISPATCH_WEB_DIST": build.dir}})
+	process := startDispatchProcessWith(t, database, dispatchOptions{
+		NATSURL: natsURL, SkipProvision: true, SigningKey: multiprocessSigningKey, Env: map[string]string{"DISPATCH_WEB_DIST": build.dir},
+	})
 	process.waitHealthy(t)
 	return process
 }
@@ -286,8 +288,9 @@ func TestDashboardServesEveryFileOfEitherBuildFromBothProcesses(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	database := (&dispatchPair{database: storetest.Open(t)}).databaseURL(t)
+	_, natsURL := multiprocessNATS(t)
 	builds := []dashboardBuild{writeDashboardBuild(t, "a"), writeDashboardBuild(t, "b")}
-	processes := []*dispatchProcess{startOnBuild(t, database, builds[0]), startOnBuild(t, database, builds[1])}
+	processes := []*dispatchProcess{startOnBuild(t, database, natsURL, builds[0]), startOnBuild(t, database, natsURL, builds[1])}
 
 	for i, process := range processes {
 		for j, build := range builds {
@@ -304,9 +307,10 @@ func TestDashboardServesABurstOfTheOtherBuildsFiles(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	database := (&dispatchPair{database: storetest.Open(t)}).databaseURL(t)
+	_, natsURL := multiprocessNATS(t)
 	a := writeDashboardBuild(t, "a")
-	startOnBuild(t, database, a)
-	b := startOnBuild(t, database, writeDashboardBuild(t, "b"))
+	startOnBuild(t, database, natsURL, a)
+	b := startOnBuild(t, database, natsURL, writeDashboardBuild(t, "b"))
 	paths := slices.Sorted(maps.Keys(a.assets))
 
 	const burst = 200
@@ -341,8 +345,9 @@ func TestDashboardRestartOnTheSameBuildWritesNoAssetBytes(t *testing.T) {
 	ctx := context.Background()
 	pair := &dispatchPair{database: storetest.Open(t)}
 	database := pair.databaseURL(t)
+	_, natsURL := multiprocessNATS(t)
 	build := writeDashboardBuild(t, "a")
-	first := startOnBuild(t, database, build)
+	first := startOnBuild(t, database, natsURL, build)
 	if !first.loggedLine(logLine("dispatch: published dashboard assets", "assets", strconv.Itoa(len(build.assets)), "written", strconv.Itoa(len(build.assets)))) {
 		t.Fatalf("the first boot did not write every one of the build's %d files:\n%s", len(build.assets), first.Output.String())
 	}
@@ -364,7 +369,7 @@ func TestDashboardRestartOnTheSameBuildWritesNoAssetBytes(t *testing.T) {
 	first.Terminate(t)
 	first.WaitExit(t, "SIGTERM")
 
-	restarted := startOnBuild(t, database, build)
+	restarted := startOnBuild(t, database, natsURL, build)
 
 	if !restarted.loggedLine(logLine("dispatch: published dashboard assets", "assets", strconv.Itoa(len(build.assets)), "written", "0")) {
 		t.Errorf("the restart wrote asset bytes, want none:\n%s", restarted.Output.String())
@@ -401,9 +406,10 @@ func TestDashboardBuildsAnswersTheBuildsTheLiveProcessesServe(t *testing.T) {
 	pair := &dispatchPair{database: storetest.Open(t)}
 	database := pair.databaseURL(t)
 	const entryA, entryB = "/assets/index-a.js", "/assets/index-b.js"
+	_, natsURL := multiprocessNATS(t)
 	buildB := writeDashboardBuild(t, "b")
-	a := startOnBuild(t, database, writeDashboardBuild(t, "a"))
-	b := startOnBuild(t, database, buildB)
+	a := startOnBuild(t, database, natsURL, writeDashboardBuild(t, "a"))
+	b := startOnBuild(t, database, natsURL, buildB)
 
 	for _, process := range []struct {
 		name    string

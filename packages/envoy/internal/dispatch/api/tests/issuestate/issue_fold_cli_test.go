@@ -18,11 +18,12 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestatetest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -35,7 +36,7 @@ func TestDispatchCLIFoldReplay(t *testing.T) {
 		t.Parallel()
 		fixture := newIssueFoldCLI(t)
 		fixture.requireCloseCount(t, 0)
-		before := childStatusSnapshotOf(t, fixture.rig, fixture.child)
+		before := issuestatetest.ChildStatusSnapshotOf(t, fixture.rig, fixture.child)
 
 		run, patches := fixture.fold(t, 0, false)
 		closed := fixture.close.Events(t, "issue.closed")
@@ -46,7 +47,7 @@ func TestDispatchCLIFoldReplay(t *testing.T) {
 		if !strings.Contains(output, "--expected-sequence") || !strings.Contains(output, "last_seq") || !strings.Contains(output, "same") {
 			t.Fatalf("fold without --expected-sequence: %s; want instructions to take last_seq from the child's read and reuse the same sequence on a retry", run)
 		}
-		requireChildStatusUnchanged(t, fixture.rig, before, fixture.child)
+		issuestatetest.RequireChildStatusUnchanged(t, fixture.rig, before, fixture.child)
 	})
 
 	t.Run("lost reply and stale replay", func(t *testing.T) {
@@ -63,14 +64,14 @@ func TestDispatchCLIFoldReplay(t *testing.T) {
 		fixture.requireCloseCount(t, 1)
 		fixture.requireFoldMark(t, sequence)
 		fixture.ExpireKey(t, dropped[0].key)
-		closed := childStatusSnapshotOf(t, fixture.rig, fixture.child)
+		closed := issuestatetest.ChildStatusSnapshotOf(t, fixture.rig, fixture.child)
 
 		retry, replay := fixture.fold(t, sequence, false)
 		if retry.Code != 0 || len(replay) != 1 || replay[0].status != http.StatusOK {
 			t.Fatalf("repeat the same fold after its reply was lost: real PATCH responses %+v, CLI %s", replay, retry)
 		}
 		fixture.requireCloseCount(t, 1)
-		requireChildStatusUnchanged(t, fixture.rig, closed, fixture.child)
+		issuestatetest.RequireChildStatusUnchanged(t, fixture.rig, closed, fixture.child)
 
 		testserver.SetChildStatusAsPerson(t, fixture.rig, fixture.child, "testing")
 		freshSequence := apitest.IssueLastSeq(t, fixture.rig.Database, fixture.child)
@@ -83,7 +84,7 @@ func TestDispatchCLIFoldReplay(t *testing.T) {
 		}
 		fixture.requireCloseCount(t, 2)
 		fixture.requireFoldMark(t, freshSequence)
-		refolded := childStatusSnapshotOf(t, fixture.rig, fixture.child)
+		refolded := issuestatetest.ChildStatusSnapshotOf(t, fixture.rig, fixture.child)
 		fixture.ExpireKey(t, replay[0].key)
 
 		stale, refused := fixture.fold(t, sequence, false)
@@ -95,7 +96,7 @@ func TestDispatchCLIFoldReplay(t *testing.T) {
 			t.Fatalf("stale PATCH answered 409 %q; want ISSUE_CHANGED", refused[0].body)
 		}
 		fixture.requireCloseCount(t, 2)
-		requireChildStatusUnchanged(t, fixture.rig, refolded, fixture.child)
+		issuestatetest.RequireChildStatusUnchanged(t, fixture.rig, refolded, fixture.child)
 	})
 }
 
@@ -123,9 +124,9 @@ func newIssueFoldCLI(t *testing.T) *issueFoldCLI {
 	fixture.server = httptest.NewUnstartedServer(http.HandlerFunc(fixture.Serve))
 	t.Cleanup(fixture.server.Close)
 	origin := "http://" + fixture.server.Listener.Addr().String()
-	rig := childStatusRigOn(t, testserver.TestServerOptions{ServedOrigins: []string{origin}})
+	rig := testserver.ChildStatusRigOn(t, testserver.TestServerOptions{ServedOrigins: []string{origin}})
 	fixture.rig = rig
-	parent := newFoldParentAtTesting(t, rig, apitest.ChildStatusArchitect)
+	parent := issuestatetest.NewFoldParentAtTesting(t, rig, apitest.ChildStatusArchitect)
 	fixture.child = rig.Issue(t, nil, parent, "testing")
 	fixture.target = rig.Issue(t, nil, "", "in_progress")
 	fixture.close = testserver.CloseRig{RouteTour: &testserver.RouteTour{Database: rig.Database, Served: rig.Served}, Issue: fixture.child}

@@ -1,11 +1,10 @@
+import type { DisplayTree, SearchResultKind } from "@legion/contracts";
 import { mentionName } from "@legion/contracts/dispatch-mention-sign";
 import type {
   DispatchWriting,
   DispatchWritingBoxRow,
 } from "@legion/contracts/dispatch-writing-boxes";
-
 import { AGENT_LIST_REFILLING } from "../../api/client";
-import type { DisplayTree, SearchResultKind } from "../../api/types";
 import { issueNumber, issueProject } from "../../lib/issue-key";
 import { partyLink } from "./party-mention";
 import type { AgentStateWords } from "./SessionName";

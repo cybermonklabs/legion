@@ -46,6 +46,7 @@ func newRoot(stdout, stderr io.Writer, ws workspaceProcess) *cobra.Command {
 		newReopenedReportCommand(stdout, own),
 		newTreeWaitsCommand(stdout),
 		newProjectCommand(stdout, own),
+		newActorCommand(stdout, own),
 		clicmd.Group(&cobra.Command{Use: "sessions", Short: "copy recorded session files into Oh My Pi's session database (runtime.kubernetes.session_store postgres)"},
 			newSessionsImportCommand(stdout, own),
 		),

@@ -1506,7 +1506,7 @@ func TestHelperProvision(t *testing.T) {
 	t.Parallel()
 	role := os.Getenv(helperRoleEnv)
 	if role == "" {
-		t.Skip("the child process of the rows of task_copy_test.go that start processes")
+		t.Fatal("the child process of the rows of task_copy_test.go that start processes")
 	}
 	env := merge(os.Environ(), fixtureenv.Home(os.Getenv(helperHomeEnv)))
 	env = merge(env, []string{"JJ_USER=Legion test", "JJ_EMAIL=legion-test@example.invalid"})

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -13,6 +15,8 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -53,78 +57,106 @@ const (
 	servedRule            = `false = any(array[public.dispatch_rule_is_false(p.polqual), public.dispatch_rule_is_false(p.polwithcheck)])`
 )
 
+const requestRoleStateSQL = `
+	select 'relation ' || c.relname || ' ' || array(select held::text from unnest(c.relacl) held where held::text ~ '^dispatch_(app|open)=' order by 1)::text
+	from pg_catalog.pg_class c where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p', 'v', 'm', 'S')
+	union all
+	select 'column ' || c.relname || '.' || a.attname || ' ' || array(select held::text from unnest(a.attacl) held where held::text ~ '^dispatch_(app|open)=' order by 1)::text
+	from pg_catalog.pg_attribute a join pg_catalog.pg_class c on c.oid = a.attrelid
+	where c.relnamespace = 'public'::regnamespace and a.attacl::text ~ '[{,]dispatch_(app|open)=' and not a.attisdropped
+	union all
+	select 'function ' || p.oid::regprocedure || ' ' || array(select held::text from unnest(p.proacl) held where held::text ~ '^dispatch_(app|open)=' order by 1)::text
+	from pg_catalog.pg_proc p where p.pronamespace = 'public'::regnamespace
+	union all
+	select format('policy %s on %s for %s to %s using (%s) check (%s)', rule.polname, rule.polrelid::regclass, rule.polcmd,
+		array(select role::regrole::text from unnest(rule.polroles) role order by 1), pg_get_expr(rule.polqual, rule.polrelid), pg_get_expr(rule.polwithcheck, rule.polrelid))
+	from pg_catalog.pg_policy rule join pg_catalog.pg_class c on c.oid = rule.polrelid where c.relnamespace = 'public'::regnamespace`
+
 const keepRolesApart = `create or replace function public.dispatch_equal_request_roles() returns void language sql as 'select'`
 
+const roleFilesInAPart = 60
+
 // TestTheRolesOfARequestHaveTheSameRightsAfterEachMigration: a server of the release before may work as dispatch_open while
-// the files of a later one run, so each file has to leave the roles equal.
+// the files of a later one run, so each file has to leave the roles equal. A new database makes them equal once, after its
+// last file, so that has to leave the same rights. The files run in parts side by side: each part starts from a database that
+// made the roles equal once, and the part before it has to end with the rights of that start.
 func TestTheRolesOfARequestHaveTheSameRightsAfterEachMigration(t *testing.T) {
 	t.Parallel()
-	firstDifference := func(t *testing.T, change string) (file string, differences []string) {
-		t.Helper()
-		before := migrationBefore(t, openRoleMigration)
-		database := openMigratedTestStore(t, before)
-		migrations := shippedMigrations(t)
-		if _, err := database.prepareVersionTable(t.Context(), migrations); err != nil {
-			t.Fatal(err)
-		}
-		for _, migration := range migrations {
-			if migration.Version <= before {
-				continue
-			}
-			if err := database.applyMigration(t.Context(), migrations, migration); err != nil {
-				t.Fatalf("apply %s: %v", migration.Name, err)
-			}
-			if differences := readNames(t, database.Pool, roleDifferencesSQL); len(differences) != 0 {
-				return migration.Name, differences
-			}
-			if migration.Version == openRoleMigration && change != "" {
-				changeRow(t, database, change)
-			}
-		}
-		return "", nil
-	}
 	t.Run("as the runner applies them", func(t *testing.T) {
 		t.Parallel()
-		if file, differences := firstDifference(t, ""); file != "" {
-			t.Errorf("after %s: %s", file, strings.Join(differences, "; "))
+		before := migrationBefore(t, openRoleMigration)
+		migrations := shippedMigrations(t)
+		first := slices.IndexFunc(migrations, func(migration pgmigrate.Migration) bool { return migration.Version > before })
+		parts := slices.Collect(slices.Chunk(migrations[first:], roleFilesInAPart))
+		once, each := make([][]string, len(parts)+1), make([][]string, len(parts))
+		t.Run("in parts", func(t *testing.T) {
+			for index, part := range parts {
+				t.Run(part[0].Name, func(t *testing.T) {
+					t.Parallel()
+					database := openMigratedTestStore(t, before)
+					if index > 0 {
+						if _, err := database.applyPending(t.Context(), migrations, pgmigratetest.Through(migrations, migrationBefore(t, part[0].Version))); err != nil {
+							t.Fatal(err)
+						}
+						once[index] = readNames(t, database.Pool, requestRoleStateSQL)
+					}
+					if _, err := database.prepareVersionTable(t.Context(), migrations); err != nil {
+						t.Fatal(err)
+					}
+					for _, migration := range part {
+						if err := database.applyMigration(t.Context(), migrations, migration); err != nil {
+							t.Fatalf("apply %s: %v", migration.Name, err)
+						}
+						if differences := readNames(t, database.Pool, roleDifferencesSQL); len(differences) != 0 {
+							t.Fatalf("after %s: %s", migration.Name, strings.Join(differences, "; "))
+						}
+					}
+					each[index] = readNames(t, database.Pool, requestRoleStateSQL)
+				})
+			}
+		})
+		if t.Failed() {
+			return
+		}
+		once[len(parts)] = readNames(t, openTestStore(t).Pool, requestRoleStateSQL)
+		for index, part := range parts {
+			if found := roleStateDifferences(once[index+1], each[index]); len(found) != 0 {
+				t.Errorf("after %s: %d differences:\n%s", part[len(part)-1].Name, len(found), strings.Join(found, "\n"))
+			}
 		}
 	})
 	t.Run("control: nothing makes the rights equal", func(t *testing.T) {
 		t.Parallel()
-		if file, _ := firstDifference(t, keepRolesApart); file == "" {
+		database := openTestStore(t)
+		makesEqual := readNames(t, database.Pool, equalRolesFunctionSQL)[0]
+		changeRow(t, database, keepRolesApart)
+		if err := applyLaterFile(t, database, "20991231000001_later_right", `revoke insert on public.comments from dispatch_app`); err != nil {
+			t.Fatal(err)
+		}
+		if len(readNames(t, database.Pool, roleDifferencesSQL)) == 0 {
 			t.Error("the roles stay equal without the function that makes them so, so the comparison sees nothing")
+		}
+		apart := readNames(t, database.Pool, requestRoleStateSQL)
+		changeRow(t, database, makesEqual)
+		changeRow(t, database, `select public.dispatch_equal_request_roles()`)
+		if len(roleStateDifferences(readNames(t, database.Pool, requestRoleStateSQL), apart)) == 0 {
+			t.Error("the rights are the same without the call, so the comparison of two databases sees nothing")
 		}
 	})
 }
 
-// TestAPartitionThatAServerMakesHasTheSameRightsForBothRoles: a server makes a partition long after the last run.
-func TestAPartitionThatAServerMakesHasTheSameRightsForBothRoles(t *testing.T) {
-	t.Parallel()
-	database := openTestStore(t)
-	closeTheLaterTables(t, database)
-	seedContentProjects(t, database)
-	ensure(t, database, 603)
-	if err := database.EnsureMeaningVectorPartitions(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	made := append(readNames(t, database.Pool, `select public.meaning_vectors_partition_name(key) from projects where key = 'SEEDA'`), "text_trees_v603")
-	closed := closedRelations(t, database.Pool)
-	for _, name := range made {
-		if !slices.Contains(closed, name) {
-			t.Errorf("%s is not closed to requests as its table is", name)
+func roleStateDifferences(once, each []string) (found []string) {
+	for _, state := range once {
+		if _, held := slices.BinarySearch(each, state); !held {
+			found = append(found, "only after one call: "+state)
 		}
 	}
-	if faults := closedRelationFaults(t, database.Pool); len(faults) != 0 {
-		t.Errorf("a request keeps %q", faults)
+	for _, state := range each {
+		if _, held := slices.BinarySearch(once, state); !held {
+			found = append(found, "only after a call for each file: "+state)
+		}
 	}
-	changeRow(t, database, `create table public.later_by_hand (id bigserial)`)
-	if differences := readNames(t, database.Pool, roleDifferencesSQL); len(differences) != 0 {
-		t.Errorf("after a server made partitions and a table: %s", strings.Join(differences, "; "))
-	}
-	changeRow(t, database, `grant select on public.text_trees_v603 to dispatch_open`)
-	if got, want := readNames(t, database.Pool, roleDifferencesSQL), []string{"the roles differ on text_trees_v603/SELECT"}; !slices.Equal(got, want) {
-		t.Errorf("control: with a right on one partition the comparison finds %q, want %q", got, want)
-	}
+	return found
 }
 
 func applyLaterFile(t *testing.T, database *Store, name, sql string) error {
@@ -192,7 +224,7 @@ func TestARightOnAClosedTableOpensItForNobody(t *testing.T) {
 	if err := applyLaterFile(t, database, "20991231000001_later_right", mistake); err != nil {
 		t.Fatalf("the right on a closed table stops the run: %v", err)
 	}
-	if rows, err := rowsOf("row_security_switch", `select`); !ReadSQLState(err).Is("42501") {
+	if rows, err := rowsOf("row_security_switch", `select`); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 		t.Errorf("after the run dispatch_open reads %d rows of the closed table (%v), want SQLSTATE 42501", rows, err)
 	}
 	contentWant(t, database, `select count(*)::text from pg_policy where polrelid = 'public.row_security_switch'::regclass and polname = 'dispatch_open_role'`, "0")
@@ -247,7 +279,7 @@ func TestTheOpenRoleReadsNoTableThatShowsARequestNoRow(t *testing.T) {
 				}
 				return tx.QueryRow(t.Context(), `select count(*) from public.`+c.table).Scan(&rows)
 			})
-			if err != nil && !ReadSQLState(err).Is("42501") {
+			if err != nil && !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 				t.Fatal(err)
 			}
 			if rows != c.rows {

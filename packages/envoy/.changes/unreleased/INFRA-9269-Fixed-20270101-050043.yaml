@@ -1,0 +1,5 @@
+kind: Fixed
+body: Dispatch restarts the write-advice count when it records a check-in reminder for that session on that issue.
+time: 2027-01-01T05:00:43.679967763Z
+custom:
+    Issue: INFRA-9269

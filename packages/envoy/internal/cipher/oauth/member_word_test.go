@@ -28,7 +28,6 @@ const outsider = "eve@" + otherPersonDomain
 type memberTrade struct {
 	*exchangeFixture
 	narrowingTrade
-	renew string
 }
 
 type memberRow struct {
@@ -106,13 +105,6 @@ var memberRows = []memberRow{
 	{name: "machine-under-a-programs-name", kind: projectaccess.MemberRestricted, trade: underAMachinesName(google.GoogleEntry{
 		Account: "example-other-fleet@example-project.iam.gserviceaccount.com", Service: "example-other-fleet",
 	}), rights: authorityRow{scope: "person", projects: noProjects, connects: true, onBehalfOf: "service:" + signInFleet, principal: "service:" + signInFleet}, member: "full"},
-	{name: "actor", kind: projectaccess.MemberFull, trade: func(t *testing.T, adjust func(*oauth.Config)) memberTrade {
-		f, key := pilotFixtureWith(t, adjust, nil), newKey(t)
-		binding := registerPilot(t, f, key, 1)
-		return memberTrade{exchangeFixture: f.exchangeFixture, renew: "/actor-bindings/" + binding.ID + "/renew", narrowingTrade: narrowingTrade{
-			form: exchangeForm(f.machineToken(t, signInMachine, machineAudience, true), oauthwire.SubjectTokenTypeGoogle, pilotSession), key: key, session: pilotSession}}
-	}, rights: authorityRow{scope: "named", projects: oneProject, owner: pilotOwner, binding: "1", connects: true, onBehalfOf: itsPerson, principal: namedPrincipal},
-		noWord: "it is an actor's token, whose renewal cannot ask for the word"},
 	{name: "no-dispatch", noDispatch: true, trade: podOfPerson(person),
 		rights: authorityRow{scope: "named", projects: oneProject, connects: true, onBehalfOf: itsPerson, principal: namedPrincipal}, member: "full"},
 	{name: "no-dispatch-and-no-domain", noDispatch: true, noDomain: true, trade: podOfPerson(person),
@@ -173,10 +165,6 @@ func TestTheRightsSayWhoIsLimited(t *testing.T) {
 			want.member = row.member
 			made.requireOneAuthority(t, made.key, made.session, made.tradeAnswer(t, made.narrowingTrade, ""), want)
 			requireKindsAsked(t, access, row.kindsAsked)
-			if made.renew != "" {
-				renewed := made.answered(t, made.renew, nil, http.Header{"Dpop": {dpopProof(t, made.key, made.url+made.renew)}})
-				made.requireOneAuthority(t, made.key, made.session, renewed, want)
-			}
 		})
 	}
 }
@@ -185,7 +173,7 @@ func TestTheRightsSayWhoIsLimited(t *testing.T) {
 func TestARequestThatGetsNoWordIsLoggedWithTheReason(t *testing.T) {
 	const line = "broker: a token request asked for the word member and gets none, so its session counts as limited"
 	for _, row := range memberRows {
-		if row.noWord == "" {
+		if row.noWord == "" && row.name != "full" {
 			continue
 		}
 		t.Run(row.name, func(t *testing.T) {
@@ -206,6 +194,12 @@ func TestARequestThatGetsNoWordIsLoggedWithTheReason(t *testing.T) {
 			}
 			made.tradeAnswer(t, made.narrowingTrade, "")
 			lines := logs.lines(line)
+			if row.noWord == "" {
+				if len(lines) != 0 {
+					t.Fatalf("a request that gets the word %s wrote %q, want no line", row.member, lines)
+				}
+				return
+			}
 			if len(lines) != 1 || !strings.HasSuffix(lines[0], fmt.Sprintf("level=INFO msg=%q session=%s reason=%q", line, made.session, row.noWord)) {
 				t.Fatalf("the request that asks wrote %q, want one line with the session %s and the reason %q alone", lines, made.session, row.noWord)
 			}
@@ -363,15 +357,15 @@ func TestAPodAndAMachineLoginTradeTwoHoursIntoADispatchOutage(t *testing.T) {
 
 //nolint:paralleltest // logtest.SetDefault
 func TestNoRefusalForAnUnreadKindLogsThePerson(t *testing.T) {
-	closed := httptest.NewServer(http.NotFoundHandler())
-	closed.Close()
+	unanswered := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }))
+	t.Cleanup(unanswered.Close)
 	dispatches := []struct {
 		name     string
 		dispatch func(*testing.T) projectaccess.Access
 		says     string
 	}{
 		{"no-answer", func(*testing.T) projectaccess.Access {
-			return projectaccess.New(closed.URL, projectaccesstest.StaticAccount("token"), nil)
+			return projectaccess.New(unanswered.URL, projectaccesstest.StaticAccount("token"), nil)
 		}, "the broker could not ask Dispatch"},
 		{"no-answer-and-no-kept-kind", func(t *testing.T) projectaccess.Access {
 			dispatch := newHoldDispatch(t, nil)

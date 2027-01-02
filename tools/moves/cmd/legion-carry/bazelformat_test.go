@@ -66,6 +66,10 @@ func newNative(t *testing.T) *nativeCheckout {
 		}
 		if code, _, stderr := c.bazel("clean", "--expunge"); code != 0 {
 			t.Errorf("bazel clean --expunge in the test's checkout: exit %d\n%s", code, stderr)
+			if code, _, stderr := c.bazel("shutdown"); code != 0 {
+				t.Errorf("bazel shutdown in the test's checkout: exit %d\n%s", code, stderr)
+			}
+			nativeClockWritable(t, c.outputBase)
 		}
 	})
 	return c

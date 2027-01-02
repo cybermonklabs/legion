@@ -42,6 +42,7 @@ const (
 	DefaultSignInIssuer = "https://accounts.google.com"
 
 	IdentityKubernetes    = "kubernetes"
+	IdentityOIDC          = "oidc"
 	IdentityMetadata      = "metadata"
 	IdentityPool          = "pool"
 	IdentityGitHubActions = "github-actions"
@@ -109,6 +110,12 @@ func MachineIdentity(getenv func(string) string) (Source, error) {
 			return nil, err
 		}
 		return NewProjectedToken(path), nil
+	case IdentityOIDC:
+		path, err := required(getenv, MachineTokenFileVar, kind)
+		if err != nil {
+			return nil, err
+		}
+		return NewOIDCToken(path), nil
 	case IdentityMetadata:
 		audience, err := required(getenv, MachineAudienceVar, kind)
 		if err != nil {
@@ -156,11 +163,11 @@ func MachineIdentity(getenv func(string) string) (Source, error) {
 	case IdentityTokenFile:
 		return nil, errTokenFileTrade
 	case identityDeviceLogin:
-		return nil, fmt.Errorf("%s=%s is a device login, which only the TypeScript client of the Dispatch and Envoy plugins trades and no Go tool does; unset it for this command, or name %s, %s, %s or %s",
-			IdentityVar, identityDeviceLogin, IdentityKubernetes, IdentityMetadata, IdentityPool, IdentityGitHubActions)
+		return nil, fmt.Errorf("%s=%s is a device login, which only the TypeScript client of the Dispatch and Envoy plugins trades and no Go tool does; unset it for this command, or name %s, %s, %s, %s or %s",
+			IdentityVar, identityDeviceLogin, IdentityKubernetes, IdentityOIDC, IdentityMetadata, IdentityPool, IdentityGitHubActions)
 	default:
-		return nil, fmt.Errorf("%s names no identity this machine can prove; it takes %s, %s, %s or %s",
-			IdentityVar, IdentityKubernetes, IdentityMetadata, IdentityPool, IdentityGitHubActions)
+		return nil, fmt.Errorf("%s names no identity this machine can prove; it takes %s, %s, %s, %s or %s",
+			IdentityVar, IdentityKubernetes, IdentityOIDC, IdentityMetadata, IdentityPool, IdentityGitHubActions)
 	}
 }
 
@@ -170,7 +177,7 @@ func MachineKey(getenv func(string) string) (*ecdsa.PrivateKey, error) {
 	if kind == IdentityTokenFile && dir == "" {
 		return nil, fmt.Errorf("%s is required by %s=%s", KeyDirVar, IdentityVar, kind)
 	}
-	if kind != IdentityTokenFile && (kind != IdentityKubernetes || dir == "") {
+	if kind != IdentityTokenFile && ((kind != IdentityKubernetes && kind != IdentityOIDC) || dir == "") {
 		return ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	}
 	data, err := os.ReadFile(filepath.Join(dir, RoleKeyFile))

@@ -4,6 +4,7 @@ package state
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -148,20 +149,26 @@ func TestAStoredWriteWhoseAnswerIsLostIsSettledByItsNextTry(t *testing.T) {
 			if err != nil || taken.Outcome != Stored {
 				t.Fatalf("take the slice: %+v, %v", taken, err)
 			}
-			s.js = &lostAnswer{JetStream: s.js}
+			s.js = &lostAnswer{JetStream: s.js, lose: nats.ErrTimeout}
 			if answer, err := c.write(ctx, s, owner, 0); err == nil || answer.Outcome != Unknown {
 				t.Fatalf("a write whose answer is lost: %+v, %v", answer, err)
 			}
 			stored := lastOfBucket(t, js)
-			if name == "end" {
-				stored++
-			}
+			last := stored
 			answer, err := c.write(ctx, s, owner, 0)
-			if err != nil || answer.Outcome != Stored || answer.Seq != stored || lastOfBucket(t, js) != stored {
-				t.Fatalf("the same write again: %+v, %v, and the bucket's last number is %d; want %d", answer, err, lastOfBucket(t, js), stored)
+			if errors.Is(err, ErrOwnerRenewalNeeded) {
+				var renewal Answer
+				if owner, renewal, err = s.RenewOwner(ctx, 0, owner); err != nil || renewal.Outcome != Stored {
+					t.Fatalf("renew the claim: %+v, %v", renewal, err)
+				}
+				last = renewal.Seq
+				answer, err = c.write(ctx, s, owner, 0)
 			}
-			if answer, err := c.next(ctx, s, owner, stored); err != nil || answer.Outcome != Stored || answer.Seq != stored+1 {
-				t.Fatalf("another write of the key after it: %+v, %v; want number %d", answer, err, stored+1)
+			if err != nil || answer.Outcome != Stored || answer.Seq != stored || lastOfBucket(t, js) != last {
+				t.Fatalf("the same write again: %+v, %v, and the bucket's last number is %d; want %d and %d", answer, err, lastOfBucket(t, js), stored, last)
+			}
+			if answer, err := c.next(ctx, s, owner, stored); err != nil || answer.Outcome != Stored || answer.Seq != last+1 {
+				t.Fatalf("another write of the key after it: %+v, %v; want number %d", answer, err, last+1)
 			}
 		})
 	}
@@ -187,7 +194,11 @@ func TestAnOwnersRewriteIsMadeAfterOneWhoseAnswerWasLost(t *testing.T) {
 			if err != nil || taken.Outcome != Stored {
 				t.Fatalf("take the slice: %+v, %v", taken, err)
 			}
-			s.js = &lostAnswer{JetStream: direct, lost: !lost}
+			answering := &lostAnswer{JetStream: direct}
+			if lost {
+				answering.lose = nats.ErrTimeout
+			}
+			s.js = answering
 			if _, answer, err := s.TakeOwner(ctx, 3, "own", first.Revision); lost != (err != nil) {
 				t.Fatalf("the first rewrite: %+v, %v", answer, err)
 			}

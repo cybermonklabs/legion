@@ -365,9 +365,7 @@ func (r *readings) decide() {
 	prepared := len(parts) == 0 || r.prepareScopes()
 	r.tracePreparation(prepared, preparationShare, preparationShare-r.a.left)
 	slices.SortStableFunc(parts, func(x, y *readingPart) int { return len(x.live) + len(x.next) - len(y.live) - len(y.next) })
-	if r.reversesParts() {
-		slices.Reverse(parts)
-	}
+	parts = r.afterPartOrder(parts)
 	for at, part := range parts {
 		share := r.a.left / (len(parts) - at)
 		left := share

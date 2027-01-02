@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var conversationSuperseded = `exists (select from graph_tuples s
@@ -72,7 +73,7 @@ var conversationSupersessions = `with recursive every_mark as materialized (
 		select t.to_id::timestamptz as at ` + answerTuple("m.head_id", graphstore.TupleAnsweredAt, "t.asserted and t.seq > m.seq order by t.seq limit 1") + `
 	) next on true
 	left join lateral (
-		select t.to_id, t.who ` + answerTuple("m.head_id", graphstore.TupleAnsweredBy, "t.asserted and t.seq < m.seq order by t.seq desc limit 1") + `
+		select t.to_id, ` + store.TupleWriterSQL("t") + ` as who ` + answerTuple("m.head_id", graphstore.TupleAnsweredBy, "t.asserted and t.seq < m.seq order by t.seq desc limit 1") + `
 	) giver on true
 	where m.of_answer
 ), branch(mark, kind, id) as (

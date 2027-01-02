@@ -21,6 +21,12 @@ var errIntentLeftToLaterRelease = errors.New("delivery intent relay: a later rel
 
 var errIntentSettledUnsent = errors.New("delivery intent relay: settled without a send")
 
+const eventAwaitsSendWindow = "dispatch outbox: event waits for its post's send window"
+
+type sendWindowWait struct{ text string }
+
+func (e sendWindowWait) Error() string { return e.text }
+
 // relayIntentDestination relays one intent destination inside an event batch (sendChains): it
 // checks the hold's deadline first, then relays the intent with turn - its turn on its chain
 // (model.SendTurn), nil where no turn applies - in a goroutine (relayWithTurn) answering on a
@@ -33,6 +39,7 @@ func relayIntentDestination(
 	holder uuid.UUID,
 	intent model.DeliveryIntent,
 	turn *model.SendTurn,
+	relayedAt *time.Time,
 ) <-chan error {
 	if deps.Intents == nil {
 		turn.Release(false)
@@ -45,6 +52,7 @@ func relayIntentDestination(
 		}
 		deps.holdDeadline = hold.Deadline
 	}
+	deps.relayed = func(at time.Time) { *relayedAt = at }
 	answer := make(chan error, 1)
 	go func() {
 		if hold != nil && !time.Now().Before(hold.Deadline()) {
@@ -69,6 +77,8 @@ func relayIntentDestination(
 		switch {
 		case outcome.LeftToLaterRelease:
 			failure = errIntentLeftToLaterRelease
+		case outcome.SendWindowPassed:
+			failure = sendWindowWait{text: outcome.Error}
 		case outcome.AwaitsRoleService:
 			failure = roleServiceWait{text: outcome.Error}
 		case !outcome.Retry:
@@ -88,7 +98,7 @@ func relayIntentDestination(
 // by side, on two chains or on one, never trip ErrNestedAcquire. Once the relay returns it
 // releases turn: as sent where the relay settled the intent, as not sent otherwise, which stops
 // every turn behind it. A relay that sent hands its turn on itself before its settle (api's
-// relayIntent), and this release then does nothing; every other turn is released here, a relay's
+// RelayIntent), and this release then does nothing; every other turn is released here, a relay's
 // that returned without reaching the API's relay among them - cmd/dispatch's, before the API
 // server registered - whose turn would otherwise hold every relay behind it until its context
 // ends.
@@ -180,9 +190,16 @@ func intentFence(deps Deps, holder uuid.UUID, intent model.DeliveryIntent) model
 		fence.OnDelivered = func(destination string) {
 			switch destination {
 			case sendSession, sendRoleForward, sendRoleKept:
-				deps.observeSend(destination, *intent.EventCreatedAt, deps.now())
+				now := deps.now()
+				if deps.relayed != nil {
+					deps.relayed(now)
+				}
+				deps.observeSend(destination, *intent.EventCreatedAt, now)
 			}
 		}
+	}
+	if deps.relayed != nil {
+		fence.OnTakenByRoleService = func() { deps.relayed(time.Time{}) }
 	}
 	deps.armAfterIntentSend(&fence, intent)
 	if holder != uuid.Nil {

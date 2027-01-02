@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 type markRead struct {
@@ -405,6 +406,27 @@ func TestACorrectedAnswerKeepsItsBranchAndAMarkedOneStartsANewBranch(t *testing.
 	}
 	if tree.nodes[early].Superseded != nil || node.Superseded != nil {
 		t.Errorf("the question and what stood under it before its first answer read superseded, want the marks to take only the answers")
+	}
+}
+
+func TestASupersededAnswerNamesTheAgentThatPassedItOnWhereItsEventAloneHoldsTheWriter(t *testing.T) {
+	t.Parallel()
+	rig := newSupersessionRig(t)
+	question := rig.ask("One file for each part?", rig.top, "")
+	apitest.WantStatus(t, "an agent passes alice's answer on", apitest.AgentRequest(t, rig.handler, http.MethodPost,
+		"/api/v1/asks/"+idOf(question)+"/answer", map[string]any{
+			"selected": []string{"Yes"}, "expected_edited_at": nil,
+			"actor": map[string]any{"kind": "session", "id": apitest.ActingSession},
+		}, testserver.PersonalTokenOwnedBy(t, rig.database, "alice", model.ScopePerson, model.ScopeApprove)), http.StatusOK)
+	rig.write("alice marks the answer and agrees", "alice", markOp(question, "of", "answer"), map[string]any{"op": "settle", "node": "op:1"})
+	storetest.LeaveWritersToEvents(t, rig.database, graphstore.TupleAnsweredBy)
+
+	answers := rig.read("bob").nodes[question].SupersededAnswers
+	if len(answers) != 1 {
+		t.Fatalf("the question reads %d superseded answers, want 1: %+v", len(answers), answers)
+	}
+	if by := answers[0].By; by.Kind != "user" || by.ID != "alice" || by.Act == nil || by.Act.Session != apitest.ActingSession {
+		t.Errorf("the superseded answer is given by %s %s, acting %+v, want alice through the session %s", by.Kind, by.ID, by.Act, apitest.ActingSession)
 	}
 }
 

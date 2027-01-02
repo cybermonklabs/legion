@@ -148,8 +148,8 @@ func normalizedKeptCopies(t *testing.T, eventIDs []int64, entry keptCopiesEntry)
 
 var keptForwardRows = map[string]bool{"immediate=false": false, "immediate=true": true}
 
-// TestEachKeptCopiesFileIsWrittenByATestOfThisPackage fails on a file whose test is gone. Each file stands beside the
-// function of its test, so a deleted test stops the build until its line goes too.
+// TestEachKeptCopiesFileIsWrittenByATestOfThisPackage fails on a file that no test in writers writes. Each file stands
+// beside the function of its test, so a deleted test stops the build until its line goes too.
 func TestEachKeptCopiesFileIsWrittenByATestOfThisPackage(t *testing.T) {
 	t.Parallel()
 	writers := map[string]func(*testing.T){
@@ -169,7 +169,8 @@ func TestEachKeptCopiesFileIsWrittenByATestOfThisPackage(t *testing.T) {
 	}
 	for _, file := range files {
 		if writers[file.Name()] == nil {
-			t.Errorf("no test here writes %s/%s: delete it, and the listener's test that reads it", keptCopiesDirectory, file.Name())
+			t.Errorf("writers names no test that writes %s/%s: add the test that does, or, if that test is gone, delete the file and the listener's test that reads it",
+				keptCopiesDirectory, file.Name())
 		}
 	}
 }

@@ -47,6 +47,15 @@ var followerScope = native.CanonicalScope{Scope: native.RoleScopePublic, Project
 
 func mailStores(t *testing.T, log, mail *hub) {
 	t.Helper()
+	emptyStores(t, log, mail)
+	for store, stream := range map[string]string{native.FanoutLossStoreLog: "log-a", native.FanoutLossStoreMailboxes: "mail-a"} {
+		mail.putFanout(t, lossKey(t, store), native.FanoutLoss{Value: lossValue, At: 1, StreamID: stream}.Encode)
+	}
+	mail.fanoutPasses(t, 0)
+}
+
+func emptyStores(t *testing.T, log, mail *hub) {
+	t.Helper()
 	files := func(name string, perSubject int64, subjects ...string) natsgo.StreamConfig {
 		return natsgo.StreamConfig{Name: name, Subjects: subjects, Storage: natsgo.FileStorage, Replicas: 3, MaxMsgsPerSubject: perSubject}
 	}
@@ -67,10 +76,6 @@ func mailStores(t *testing.T, log, mail *hub) {
 		made.on.store.AwaitStreamApplied(t, "$G", made.config.Name)
 		made.on.store.AwaitInterest(t, strings.TrimSuffix(made.config.Subjects[0], ">")+"settled")
 	}
-	for store, stream := range map[string]string{native.FanoutLossStoreLog: "log-a", native.FanoutLossStoreMailboxes: "mail-a"} {
-		mail.putFanout(t, lossKey(t, store), native.FanoutLoss{Value: lossValue, At: 1, StreamID: stream}.Encode)
-	}
-	mail.fanoutPasses(t, 0)
 	_, err := kvpublish.Update(testnats.Context(t), log.admin, "$KV."+bus.PrivateProjectsBucket+"."+bus.PrivateProjectsSyncedKey, []byte("2026-12-30T00:00:00Z"), 0)
 	require.NoError(t, err)
 }
@@ -163,8 +168,9 @@ func (h *hub) follow(t *testing.T, session, to string, newest uint64) {
 func startWithoutDuties(t *testing.T, url string) *replica {
 	t.Helper()
 	c := clocktest.New(time.Now())
-	r := &replica{clock: c, waits: &waits{Fake: c, open: map[*wait]time.Time{}}, logs: &logtest.Buffer{}, token: tokenFile(t, serviceToken), ended: make(chan error, 1)}
+	r := &replica{clock: c, list: clocktest.New(time.Now()), waits: &waits{Fake: c, open: map[*wait]time.Time{}}, logs: &logtest.Buffer{}, token: tokenFile(t, serviceToken), ended: make(chan error, 1)}
 	r.service = catchup.New(catchup.Values{NATSURLs: strings.Split(url, ","), TokenFile: r.token}, slog.New(slog.NewJSONHandler(r.logs, nil)), r.waits)
+	r.service.ListPrivateBy(r.list)
 	r.service.KeepDutiesBy(func(ctx context.Context, _ duties.Settings, _ string, _ duties.Work) { <-ctx.Done() })
 	ctx, end := context.WithCancel(context.Background())
 	r.end = end

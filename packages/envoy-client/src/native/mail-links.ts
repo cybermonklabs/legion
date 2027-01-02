@@ -5,6 +5,7 @@ import {
 } from "@legion/contracts/envoy-native";
 import type { NatsConnection } from "@nats-io/nats-core";
 import { LoggableError } from "../errors";
+import { NatsListHeldError } from "../nats-connection";
 import { type NativeClock, systemClock } from "./clock";
 import { MailAgentStream } from "./mail-agent-stream";
 import type { PathNeed, SignedIn, SignIn } from "./mail-connection";
@@ -45,7 +46,7 @@ type Mail = Pick<
   NativeMail,
   "up" | "heartbeatUp" | "down" | "rightsEnd" | "rights" | "noRights" | "push"
 > &
-  Partial<Pick<NativeMail, "live" | "written" | "pathUnknown" | "oldPath">>;
+  Partial<Pick<NativeMail, "live" | "written" | "signInRefused" | "pathUnknown" | "oldPath">>;
 
 export class MailLinks implements SessionMailWire {
   readonly #options: MailLinksOptions;
@@ -60,6 +61,7 @@ export class MailLinks implements SessionMailWire {
   #connecting = false;
   #changed = false;
   #rightsEnded = false;
+  #isRefused = false;
   #isDown = false;
   readonly #unknownTold = new Set<string>();
   #isOver = false;
@@ -197,14 +199,19 @@ export class MailLinks implements SessionMailWire {
         if (signedIn !== undefined) this.#close(signedIn.connection);
         if (this.#isOver) break;
         this.#changed = true;
-        if (error instanceof OtherPathError) await this.#waitForPath(error);
-        else {
-          this.#warn("the session has no connection for its roles, and dials again", error);
-          await this.#dial.pause();
-        }
+        await this.#pauseAfter(error);
       }
     }
     this.#connecting = false;
+  }
+
+  #pauseAfter(error: unknown): Promise<void> {
+    if (error instanceof OtherPathError) return this.#waitForPath(error);
+    this.#warn("the session has no connection for its roles, and dials again", error);
+    if (!(error instanceof NatsListHeldError)) return this.#dial.pause();
+    if (!this.#isRefused) this.#mail?.signInRefused?.(error.listDiffers);
+    this.#isRefused = true;
+    return this.#dial.pauseAfterRefusal();
   }
 
   async #waitForPath(error: OtherPathError): Promise<void> {
@@ -219,7 +226,7 @@ export class MailLinks implements SessionMailWire {
       this.#unknownTold.add(path.reason);
       this.#mail?.pathUnknown?.(path.reason);
     }
-    await this.#dial.pauseForPath();
+    await this.#dial.pauseAfterRefusal();
   }
 
   #otherPath(ofToken: SignedIn["otherPath"]): OtherPath | undefined {
@@ -277,9 +284,10 @@ export class MailLinks implements SessionMailWire {
     const isKept = link !== undefined || follow !== undefined;
     this.#current = isKept ? current : undefined;
     this.#rightsEnded = false;
+    this.#isRefused = false;
     this.#isDown = false;
     this.#unknownTold.clear();
-    this.#dial.pathKnown();
+    this.#dial.accepted();
     this.#stream.listen();
     this.#tellMail(before, current);
     if (before !== undefined) this.#leave(before);

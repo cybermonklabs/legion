@@ -85,6 +85,7 @@ export interface AgentHistory {
   readonly pendingGap: PendingGap | undefined;
   readonly predecessors?: Readonly<Record<string, string>>;
   readonly recordAfterCursor?: Readonly<Record<string, string>>;
+  readonly replayAsked?: true;
   readonly replayEarlier:
     | {
         readonly cursor: HistoryCursor | null;
@@ -636,8 +637,12 @@ export function acceptHistoryReplay(
       gaps,
       loadingGap: undefined,
       pendingGap,
+      replayAsked: undefined,
       replayEarlier,
-      run: undefined,
+      run:
+        history.replayAsked && typeof earlier === "string"
+          ? { next: earlier, pressed: true, read: new Set(), retry: false, top: false }
+          : undefined,
       top,
       ...(records.links !== undefined && { predecessors: records.links }),
       recordAfterCursor: withRecordAfter(
@@ -683,6 +688,10 @@ function directTop(top: HistoryTop): PageableTop | undefined {
       : undefined;
 }
 
+export function isLauncherLog(conversation: string | undefined): boolean {
+  return conversation?.startsWith("log:") === true;
+}
+
 export function rowsSince(
   history: AgentHistory,
   messages: readonly AgentStreamMessage[],
@@ -691,7 +700,9 @@ export function rowsSince(
 ): number | undefined {
   if (history.beforeReplay !== undefined || history.pendingGap !== undefined) return undefined;
   const first = conversation === `session:${sessionID}`;
-  if (!first && conversation?.startsWith("reset:") !== true) return undefined;
+  if (!first && !isLauncherLog(conversation) && conversation?.startsWith("reset:") !== true) {
+    return undefined;
+  }
   let since: number | undefined =
     first && history.top.kind === "start" ? Number.NEGATIVE_INFINITY : undefined;
   if (since === undefined) {
@@ -846,7 +857,8 @@ export function acceptHistoryPage(
   read: HistoryPageRead,
   frames: readonly unknown[],
   earlier: EarlierCursor,
-  replay: number
+  replay: number,
+  supported?: boolean
 ): HistoryTranscript {
   const merged = mergeHistory(conversation, frames);
   const addedTurns = merged.messages !== conversation.messages;
@@ -911,11 +923,12 @@ export function acceptHistoryPage(
   filled = withoutProvenGaps(filled, records.links);
   let { top } = history;
   const direct = directTop(top);
+  const end = { kind: supported === false ? "unsupported" : "start" } as const;
   if (reachesFirst && exhausted) {
-    top = { kind: "start" };
+    top = end;
   } else if (read.kind === "top") {
     top = exhausted
-      ? { kind: "start" }
+      ? end
       : next === undefined
         ? topAt("error", cursor, replay)
         : topAt("page", next, replay);

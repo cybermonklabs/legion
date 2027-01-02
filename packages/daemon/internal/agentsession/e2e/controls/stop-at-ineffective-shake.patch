@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/driver/model.go
++++ b/packages/daemon/internal/agentsession/driver/model.go
+@@ -540,7 +540,7 @@ func (c *compaction) choose(ctx context.Context, run func(context.Context, event
+ 			if ctx.Err() != nil {
+ 				break
+ 			}
+-			continue
++			break
+ 		}
+ 		after := base + size(items)
+ 		if min := minimum(method); min > 0 && before-after < min {

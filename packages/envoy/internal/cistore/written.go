@@ -55,11 +55,6 @@ type writtenRecords struct {
 	fifo []string
 }
 
-// checkWritten, where set, is handed each state a write takes from writtenRecords in place of
-// decoding the bytes, and each row the store's copy takes, with the decode it saves. The package's
-// tests set it to fail on any difference; it is nil in a build that runs no such check.
-var checkWritten func(key string, taken any, decode func() (any, error))
-
 var utf8Replacement = []byte(string(utf8.RuneError))
 
 // keep keeps the record that a write of key is about to put. The store's copy can be handed that

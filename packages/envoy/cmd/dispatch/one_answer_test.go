@@ -23,6 +23,7 @@ import (
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -268,10 +269,11 @@ func askNodeHolds(t *testing.T, ctx context.Context, database *pgx.Conn, askID s
 	held := map[string]graphstore.Tuple{}
 	for rows.Next() {
 		var tuple graphstore.Tuple
-		if err := rows.Scan(&tuple.Kind, &tuple.ToKind, &tuple.ToID, &tuple.SourceEvent); err != nil {
+		var name string
+		if err := rows.Scan(&name, &tuple.ToKind, &tuple.ToID, &tuple.SourceEvent); err != nil {
 			t.Fatalf("read a tuple of the node of ask %s: %v", askID, err)
 		}
-		held[tuple.Kind] = tuple
+		held[name] = graphseedtest.Named(name, tuple)
 	}
 	return held
 }
@@ -618,6 +620,9 @@ func requireV2ReadsOfTheAnswerReadTheNode(t *testing.T, ctx context.Context, p *
 		"GET /api/v2/issues/{key}?include=open_asks":                detail.OpenAsks,
 		"GET /api/v2/issues/{key}/decisions?include=open_questions": decisions.OpenQuestions,
 	} {
+		if open == nil {
+			t.Errorf("%s: %s answers no list of asks", c.what, reader)
+		}
 		if slices.ContainsFunc(open, func(ask v2Ask) bool { return ask.ID == c.own }) {
 			t.Errorf("%s: %s lists ask %s, whose node holds it answered", c.what, reader, c.own)
 		}

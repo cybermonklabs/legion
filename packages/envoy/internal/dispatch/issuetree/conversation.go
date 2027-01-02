@@ -78,10 +78,12 @@ func conversationRetracted(resolution string) string {
 
 func conversationWithdrawn(alias string) string {
 	return `coalesce((select s.to_id = '` + graphstore.StateGone + `' and ` + graphstore.SameWriterSQL(alias+`.made_by`, `s.who`) + `
-		from graph_tuples s
-		where s.from_kind = ` + alias + `.kind and s.from_id = ` + alias + `.id and s.kind = '` + graphstore.AttributeState + `'
-			and s.to_kind = '` + graphstore.KindValue + `'
-		order by s.seq desc limit 1), false)`
+		from (
+			select s.to_id, ` + store.TupleWriterSQL("s") + ` as who from graph_tuples s
+			where s.from_kind = ` + alias + `.kind and s.from_id = ` + alias + `.id and s.kind = '` + graphstore.AttributeState + `'
+				and s.to_kind = '` + graphstore.KindValue + `'
+			order by s.seq desc limit 1
+		) s), false)`
 }
 
 func conversationPost(kind, id, of string) string {
@@ -244,7 +246,7 @@ var conversationBodies = `select k.position, k.kind, k.id,
 	left join ` + askrows.Judged(askrows.ID, askrows.Question, askrows.Author, askrows.CreatedAt, askrows.Kind,
 	askrows.RowState, askrows.RowAnswer, askrows.NodeAnswer, askrows.FirstAnsweredAtText, askrows.Resolution) + ` a on a.id = (case when k.kind = 'ask' then k.id end)::uuid
 	left join lateral (
-		select s.who, s.at from graph_tuples s
+		select ` + store.TupleWriterSQL("s") + ` as who, s.at from graph_tuples s
 		where n.state = '` + graphstore.StateGone + `' and s.from_kind = n.kind and s.from_id = n.id
 			and s.kind = '` + graphstore.AttributeState + `' and s.to_kind = '` + graphstore.KindValue + `'
 		order by s.seq desc limit 1

@@ -31,7 +31,7 @@ export function documentQuoteRange(editor: HTMLElement): Range | undefined {
   return range;
 }
 
-export function activateQuoteTouch(
+export function activateOnTouch(
   event: TouchEvent,
   button: HTMLButtonElement,
   activate: () => void

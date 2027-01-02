@@ -8,7 +8,6 @@ import (
 	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
 
-	"github.com/sjawhar/envoy/infra/accountgate"
 	"github.com/sjawhar/envoy/infra/internal/accountgatetest"
 	command "github.com/sjawhar/envoy/infra/topology"
 	"github.com/sjawhar/envoy/natsproof"
@@ -16,7 +15,7 @@ import (
 )
 
 func (s *stack) makesStores(hash, list string) {
-	s.stores = &accountgate.StoresJob{Namespace: accountgatetest.Namespace, Name: "example-stores", Image: accountgatetest.StoresImage, Hash: hash}
+	s.stores = accountgatetest.StoresJob(hash)
 	s.StoresList = list
 }
 
@@ -31,7 +30,7 @@ func TestAccountGateReadersOfAStoreToComeFailTheDeploy(t *testing.T) {
 	s.AddReader("example-reader-of-project-7", "example-later.machine-9")
 	s.makesStores("first", before)
 	s.requireCompared(text)
-	s.storesJob("first", batchv1.JobComplete)
+	s.MakeStores(s.stores, batchv1.JobComplete)
 	s.requireNothing(text)
 
 	for store, list := range map[string]string{
@@ -47,13 +46,15 @@ func TestAccountGateReadersOfAStoreToComeFailTheDeploy(t *testing.T) {
 	s.requireCompared(text)
 }
 
-// A release names one of its stores only to the one who asks for it, since not each hub has that store. The
-// deploy asks for it: a reader that the store would take fails the deploy.
-func TestAccountGateReadersOfAStoreThatIsListedOnlyOnRequest(t *testing.T) {
+// A release names some of its stores only to the one who asks for them, since not each hub has them: that of
+// the webhook intake, and those of the other servers where a deployment has two sets. The deploy asks for all
+// of them: a reader that one of them would take fails the deploy.
+func TestAccountGateReadersOfStoresThatAreListedOnlyOnRequest(t *testing.T) {
 	t.Parallel()
 	s := newStack(t)
 	text := s.File(accountgatetest.Accounts)
 	s.AddReader("example-reader-of-project-7", "$KV."+topology.WebhookHandledBucket+".machine-9")
+	s.AddReader("example-reader-of-project-8", "$KV."+topology.SessionRecordsBucket+".machine-9")
 	s.makesStores("first", "")
 	s.BeforeJob = func(job *batchv1.Job, _ io.Writer) {
 		_, words, _ := strings.Cut(job.Spec.Template.Spec.InitContainers[0].Command[2], "envoy-infra topology ")
@@ -62,7 +63,9 @@ func TestAccountGateReadersOfAStoreThatIsListedOnlyOnRequest(t *testing.T) {
 		require.Zero(t, command.Command(t.Context(), strings.Fields(words), &list, &stderr), stderr.String())
 		s.StoresList = list.String()
 	}
-	s.requireRefused(text, `store "KV_`+topology.WebhookHandledBucket+`" of account "EXAMPLE_USERS": 1, of which 1 only after the deploy`)
+	s.requireRefused(text,
+		`store "KV_`+topology.WebhookHandledBucket+`" of account "EXAMPLE_USERS": 1, of which 1 only after the deploy`,
+		`store "KV_`+topology.SessionRecordsBucket+`" of account "EXAMPLE_USERS": 1, of which 1 only after the deploy`)
 }
 
 // A stack without a Job that makes stores has no list. Its listeners make the stream of the notifications, in
@@ -90,6 +93,7 @@ func TestAccountGateReadersNeedTheListOfTheStores(t *testing.T) {
 		{`{"stores": [{"name": "EXAMPLE_KEPT"}]}`, older},
 		{`{"stores": [{"name": "EXAMPLE_KEPT", "subjects": null}]}`, older},
 		{`{"stores": [{"name": "EXAMPLE_KEPT", "subjects": ["example-kept.>"]}, {"name": "EXAMPLE_READ"}]}`, older},
+		{`{"stores": [{"subjects": ["example-kept.>"]}]}`, older},
 		{`{"stores": []}`, none},
 		{`{"stores": [{"name": "EXAMPLE_KEPT", "subjects"`, none},
 		{"", none},

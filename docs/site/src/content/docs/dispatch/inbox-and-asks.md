@@ -59,14 +59,25 @@ What the right column shows follows the row:
   to answer in, then the document the block sits in. The column opens at the card's head.
   In the card head's **More** (⋯), **Skip to the answer** brings the first option into view and
   puts the keyboard focus on it, and **Show in the document** brings the block itself into view.
-- A request to approve a document opens as a card: the request, its conversation, then that
-  document's latest version, with **Approve** and **Request changes** in the card's foot, which
-  stays at the bottom of the column.
+- A request to approve a document opens as a card: the request, then that document's latest
+  version. Its replies stand in the card's foot, which stays at the bottom of the column, above
+  the note box, **Approve** and **Request changes**.
 - A question anchored on a quote, and a question on no document, open as the card described in
   [Answering an ask](#answering-an-ask).
-- A thread opens whole, every message in it, with the box to reply in the card's foot, which stays
-  at the bottom of the column. A thread anchored in a document opens inside that document, under
-  the text it is anchored to, and its reply box stands in that same foot.
+- A thread opens with its first message in the card and its replies in the card's foot, which
+  stays at the bottom of the column, above the box to reply. A thread anchored in a document opens
+  inside that document, under the text it is anchored to, and its replies and reply box stand in
+  that same foot.
+
+In the reading column, in an item opened on a phone and in an issue's Threads tab, one line stands
+between an item's replies and its box. It shows the number of replies, and while they are folded,
+who wrote the newest one, when, and its first words; press it to open or fold them. An item opens
+with its replies open when the item and the rest of the foot leave at least 35 % of the column's
+height free, and folded otherwise. When you open or fold them yourself, they stay that way for
+that item, also after you go to another item and come back, until you reload the page or sign
+out. Open replies take at most half of the column's height and scroll inside it. After you send a
+reply, they open at it, and the item comes back open. Under **Oldest first**, replies that arrive
+while you type in the box leave the open replies where they stand.
 
 The Inbox selects its first row when it opens.
 Click a row to select it, or press `j` or `k`.
@@ -156,18 +167,26 @@ The choice is in the address, as `?section=needs-you`; it draws no chip, and **F
 count it. The switch is not shown in [Done](#done) or while the list is narrowed to one agent's
 asks, and choosing either of those takes **Blocked on you** off.
 
-**Filter**, after the switch, narrows the list by the same five fields: Priority, Urgency, Type,
-Project and Assignee. Each opens a list you can search, and every value in it carries how many
-rows it holds, counted inside what the other four fields have already narrowed — so a value that
+**Filter**, after the switch, narrows the list by six fields: Priority, Urgency, Type, Project,
+Labels and Assignee. Each opens a list you can search, and every value in it carries how many
+rows it holds, counted inside what the other fields have already narrowed — so a value that
 reads 3 has three rows behind it unless the search text hides them, and one that reads 0 has none:
 picked alone in its field, it leaves the list empty.
 
-Type offers four choices: Question, Decision, Approval and Threads. An ask's thread keeps its
-ask type after the answer. **Threads** includes comment threads, messages on issues and direct
+Type offers five choices: Question, Decision, Approval, Threads and Check-ins. An ask's thread
+keeps its ask type after the answer. **Check-ins** holds the comment threads that carry a
+check-in; **Threads** holds the other comment threads, messages on issues and direct
 conversations with agents.
 
+**Labels** lists the labels of the issues in the list, and keeps the rows whose issue carries
+every label you pick, compared without regard to case, as the project List and Board do
+([Labels](/legion/dispatch/issues-and-projects/#labels)). A row with no issue, such as a
+conversation with an agent, carries no label. Beside each label, the count is the rows that
+carry it and every label already picked. The address holds each pick as its own `label=`.
+[Done](#done) has no Labels field yet, and a `label=` in its address hides nothing there.
+
 When the Inbox page's bar is at least 640 px wide, the values you pick appear as chips after **Filter · N**, and a **+N more** chip holds any that do not fit.
-Use **Clear filters**, the × beside **Filter** on the wide bar, to remove all five field filters and any agent narrowing at once.
+Use **Clear filters**, the × beside **Filter** on the wide bar, to remove all six field filters and any agent narrowing at once.
 It leaves the search text, sort, grouping, view and switch as they are.
 Below 640 px, and in the drawer at every width, the chips leave the bar, **Filter** shows their count on its icon, and **Clear filters** moves into **More** (in **Inbox options** on a phone).
 At any width, open **Filter** to see every chip and remove one at a time with its ×.
@@ -327,6 +346,7 @@ A reply you write here goes exactly where one written on the thread's own page g
 Reading a thread marks it read and leaves its row in place.
 **Mark all read**, in the bar's **More** (⋯) or in **Inbox options** on a phone, marks every thread the filtered list shows.
 With **Threads** selected under **Type**, it leaves every ask's thread unread.
+It is not offered while **Labels** narrows the list: the mark it sends names no labels, so it would mark threads the list does not show.
 The marks change at once.
 If the server refuses the request, the marks come back and the line under the bar says `Nothing was marked read.`
 A reply that arrived after the list loaded stays unread.
@@ -395,20 +415,21 @@ Under those two lines the row has its own line of controls:
   From 1024 px the card opens in the right column. Below 1024 px the row opens in place of the
   list. In the drawer the card opens in the row.
   After **Save answer** the row stays where it was and reads **Answer changed**.
-- Where Dispatch takes no change, the reason stands in its place: `An approval can't be changed`, `Closed, so it can't be changed`, `Open again: answer it from the Inbox`, or `Changed since` when a later answer replaced yours.
+- Where Dispatch takes no change, the reason stands in its place: `An approval request's answer can't be changed`, `Closed, so it can't be changed`, `Open again: answer it from the Inbox`, or `Changed since` when a later answer replaced yours.
 
 A row of an ask you only replied on has neither control.
 On the row you are on, `a` presses **Agree** and `r` presses **Change answer**, and `Tab` reaches both.
 
 The right column of an answered ask holds the ask's card. Its head band names the issue or document the ask belongs to, with **Move to Inbox** while its thread is dismissed, and its **More** (⋯) holds **Open page**, which goes to the ask's own page, and **Copy reference**.
-**Change answer** stands under your answer in the card.
+The card says your answer in one band under the question: who answered and what, such as `You approved`, `You chose Ship` or `You chose 2 of 4`, with the chosen option's instruction and your note under it. When you chose several options, they stand in the band as a list. The time and **Change answer** stand at the right of the first line, or on the band's last line when the card is narrow. Under the band, **Not chosen** heads the other options, each with its instruction. While the card shows your answer, its head band says no Approved, Changes requested or Answered.
 **Agree** and then **Your answers and replies** come last in the card, above its foot; the second lists every answer and reply you gave on the ask, newest first.
+The card leaves that list out when it would only repeat the result: one current answer, which the card shows, and which no agent gave through a token of yours that holds `approve`.
 While the ask's thread is dismissed, the column shows that thread, as the Inbox shows an ask's thread: the card with its replies, and for a decision block's ask, the document under the card.
 **Change answer** puts the card's form there until you save or cancel.
 Each answer and reply shows what you picked and wrote, or your reply, who made it and when.
 The ask's current answer reads `current`, an answer you replaced since reads **Changed since**, also after the ask was closed or opened again, and the answer your mark is on reads **✓ Agreed**.
 
-In the drawer an answered ask is the ask's card, with **Change answer** under your answer, **Agree** and **Your answers and replies** at its end, and **Open page** in its head's **More** (⋯).
+In the drawer an answered ask is the ask's card, with **Change answer** after the time in its result, **Agree** and **Your answers and replies** at its end, and **Open page** in its head's **More** (⋯).
 While its thread is dismissed, the card shows the thread in place of the ask's card, with **Move to Inbox** in its head band, **Open page** in its **More** (⋯), and **Mark read** at its foot.
 
 In Done, **Filter** has one more field, **Answered by**: **An agent, through your token** keeps the asks whose newest answer an agent gave through a token of yours that holds `approve`, and **You** keeps the rest.
@@ -644,8 +665,10 @@ An ask's replies read in the order you chose in **View → Thread order**: **Old
 default, or **Newest first**. That order is the same for every thread in Dispatch — the Inbox,
 the margin, a document's ask block, the Conversation tab — and the reply box sits next to the
 newest message, so it is under the root in **Newest first** and at the end in **Oldest first**.
-In the Inbox's reading column the reply box stays in the card's foot in either order. On an Inbox
-card with two or more replies, the button beside **N replies** switches the order too.
+In the Inbox's reading column, in an item opened on a phone and in an issue's Threads tab, the
+replies stand above the reply box in either order, and the foot has no order button. On a card
+elsewhere, such as in the Inbox drawer, with two or more replies, the button beside **N replies**
+switches the order too.
 
 The root and the two newest replies always show. Older ones fold behind **Show N earlier
 replies**, and **Show fewer replies** folds them back; a reply you have not read never folds.
@@ -710,6 +733,11 @@ changed between the version you approved and the one you are asked to approve, w
 block left out of both, so you read what changed outside the questions put to you. A first
 request, on a document nobody has approved, shows neither.
 
+Once you answer, the card in the Inbox, the Threads pane, the drawer and Done says the result in one
+band, such as `You approved` beside `spec.md v2 and verification.md v1` and the time, with each
+document a link to that version, and the reason inside it when you requested changes. Both choices
+and their instructions stay under the band, with a tick on yours. The question stays where it was.
+
 Answering the request is the same review as the **Approve** and **Request changes** buttons on the
 document itself. [Documents](/legion/dispatch/documents/#approvals) covers approval states and what
 a later version does to an approval.
@@ -743,13 +771,13 @@ updates as sessions follow and leave.
 ## Opening the Inbox as a drawer
 
 You don't have to leave a page to answer an ask. The `i` key opens the Inbox as a drawer over
-whatever page you're on, and so does a header button, which differs by screen width:
+whatever page you're on, and so does a **Peek** button, whose place differs by screen width:
 
-- **On a phone or a narrow window**, the sidebar collapses into a top header whose **Inbox**
-  badge (or **Inbox N**, once something is waiting) opens the drawer instead of navigating.
-- **On a wide screen**, the sidebar's **Inbox** link still navigates to the Inbox page and keeps
-  its own count; a separate **Peek** button beside it, with no count of its own, opens the drawer
-  instead.
+- **On a phone or a narrow window**, the sidebar collapses into a top header. **Peek** stands there
+  beside the **Inbox** badge (or **Inbox N**, once something is waiting), which opens the Inbox page.
+- **On a wide screen**, the sidebar's **Inbox** link still navigates to the Inbox page and shows
+  its own count. Point at it or focus it, and a **Peek** button takes the count's place; it opens
+  the drawer instead. On a touch screen **Peek** always shows beside the count.
 
 The drawer holds no second column at any width: every row is a card. The actions are the same:
 answer, ask back, snooze, read a thread or open a row
