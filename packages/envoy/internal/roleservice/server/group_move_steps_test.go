@@ -383,6 +383,7 @@ func (b *moveBench) runs(t *testing.T, m *rolemove.Mover, stops func(rolemove.De
 		}
 		if d.Cause != "" {
 			t.Logf("the mover to the %s: %s", m.State.Goal, d.Cause)
+			require.False(t, d.Alarm, "the mover to the %s raises an alarm: %s", m.State.Goal, d.Cause)
 		}
 		wait := time.Until(d.Until)
 		if m.State.Step == rolemove.StepAhead && (wait > 0 || len(d.Actions) > 0) {
