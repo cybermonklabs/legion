@@ -10,12 +10,15 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/roundtrip"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -43,12 +46,13 @@ func (r *reasonedCloseIssueReader) IssueRow(ctx context.Context, key string) (di
 func TestTaskSnapshotLeavesAReasonedCloseToItsOutbox(t *testing.T) {
 	t.Parallel()
 	const (
-		project = "LEGION"
-		repo    = "acme/widgets"
-		commit  = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-		task    = "document"
-		worker  = "session-document-worker"
-		reason  = "The verified document resolves the issue."
+		project     = "LEGION"
+		repo        = "acme/widgets"
+		commit      = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		task        = "document"
+		worker      = "session-document-worker"
+		reason      = "The verified document resolves the issue."
+		olderReason = "An earlier generation of the issue asked for this close."
 	)
 	github := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
 		var answer string
@@ -90,26 +94,33 @@ func TestTaskSnapshotLeavesAReasonedCloseToItsOutbox(t *testing.T) {
 	dispatchCallAs(t, board.base, http.MethodPut, "/api/v1/projects/"+project+"/default-repository",
 		map[string]string{"repo": repo}, nil, asPerson)
 	cfg := config.Config{Project: project, DispatchURL: board.base, DispatchTokenBroker: true}
-	projectClient := daemonDispatchClient(cfg, signedScratchDaemonTransport(t, project, nil), "", quietLogger())
+	projectClient := daemonDispatchClient(cfg, signedScratchDaemonTransport(t, project, nil), "")
 	if err := projectClient.PutGatedSteps(t.Context(), project, []string{"criteria"}); err != nil {
 		t.Fatalf("fixture: require approval of Verification: %v", err)
 	}
 	st := openOutboxStore(t, isolatedOutboxPool(t))
 	pool := st.Pool()
 	records := record.NewStore()
-	locks := &issuelock.Locks{}
-	engine := workflow.New(records, workflow.Config{Project: project, Repositories: testRepositories, Linger: time.Hour, IssueLocks: locks}, quietLogger(), workflowtest.Core)
 
 	for slotIndex, tc := range []struct {
-		name   string
-		queued bool
+		name            string
+		queued          bool
+		queuedUnderLock bool
+		olderGeneration bool
+		staleBasis      bool
+		checkPending    bool
 	}{
 		{name: "direct_only"},
 		{name: "architect_close_waits", queued: true},
+		{name: "architect_close_queued_while_the_snapshot_waits_on_the_issue_lock", queuedUnderLock: true},
+		{name: "close_row_of_an_older_generation_holds_nothing", olderGeneration: true},
+		{name: "close_on_a_stale_basis_is_refused", staleBasis: true},
+		{name: "close_with_a_check_pending_is_refused", checkPending: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const architect = "session-document-architect"
 			ctx := t.Context()
+			architectClose := tc.queued || tc.queuedUnderLock
 			var created scratchIssue
 			dispatchCallAs(t, board.base, http.MethodPost, "/api/v1/issues",
 				map[string]any{"project": project, "title": "Verify document Close " + tc.name, "labels": []string{"legion"}}, &created, asPerson)
@@ -131,7 +142,7 @@ func TestTaskSnapshotLeavesAReasonedCloseToItsOutbox(t *testing.T) {
 
 			var posts []dispatch.CloseRequest
 			closePath := "/api/v2/issues/" + issue + "/close"
-			wire := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			wire := roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 				if req.Method == http.MethodPost && req.URL.Path == closePath {
 					if !strings.HasPrefix(req.Header.Get("Authorization"), "DPoP ") || req.Header.Get("DPoP") == "" {
 						t.Error("Close reached the wire without the daemon's signed credentials")
@@ -150,7 +161,7 @@ func TestTaskSnapshotLeavesAReasonedCloseToItsOutbox(t *testing.T) {
 				return http.DefaultTransport.RoundTrip(req)
 			})
 			signed := signedScratchDaemonTransport(t, project, wire)
-			client := daemonDispatchClient(cfg, signed, "", quietLogger())
+			client := daemonDispatchClient(cfg, signed, "")
 			read := func() dispatch.WorkflowSnapshot {
 				t.Helper()
 				snapshot, err := client.WorkflowSnapshot(ctx, issue)
@@ -206,19 +217,21 @@ func TestTaskSnapshotLeavesAReasonedCloseToItsOutbox(t *testing.T) {
 			}
 			workerToken := sharedScratchBroker().mint(worker, project, false, keyThumbprint(t, workerKey))
 			workerTransport := &signedNoticeTransport{token: workerToken, next: cipherclient.NewDPoPTransport(workerKey, http.DefaultTransport)}
-			workerClient := daemonDispatchClient(cfg, workerTransport, "", quietLogger())
+			workerClient := daemonDispatchClient(cfg, workerTransport, "")
 			receipt, err := workerClient.SubmitRunReport(ctx, issue, grant.Attempt, report.Submission{
 				Launch: 1, BindingID: binding, Facts: report.Facts{Summary: "The document was verified.", Verdict: "pass", Commit: commit, Body: "{}"},
 			})
 			if err != nil || !receipt.ForLaunch(issue, grant.Attempt, 1, worker) || receipt.Status != report.Accepted {
 				t.Fatalf("fixture: Dispatch did not accept the document report: %+v, %v", receipt, err)
 			}
-			status, body := dispatchAnswerWith(t, board.base, http.MethodPost, "/api/v1/issues/"+issue+"/results", map[string]any{
-				"check": "document-check", "verdict": "pass", "commit": commit,
-				"actor": map[string]string{"kind": "session", "id": worker}, "negative_control": "The same document check fails with the document removed.",
-			}, bearing(board.token))
-			if status != http.StatusCreated {
-				t.Fatalf("fixture: record the document check = HTTP %d %s", status, body)
+			if !tc.checkPending {
+				status, body := dispatchAnswerWith(t, board.base, http.MethodPost, "/api/v1/issues/"+issue+"/results", map[string]any{
+					"check": "document-check", "verdict": "pass", "commit": commit,
+					"actor": map[string]string{"kind": "session", "id": worker}, "negative_control": "The same document check fails with the document removed.",
+				}, bearing(board.token))
+				if status != http.StatusCreated {
+					t.Fatalf("fixture: record the document check = HTTP %d %s", status, body)
+				}
 			}
 			snapshot := read()
 			if !snapshot.Open || !snapshot.Labeled || snapshot.Status != "in_progress" || snapshot.Plan == nil ||
@@ -232,44 +245,52 @@ func TestTaskSnapshotLeavesAReasonedCloseToItsOutbox(t *testing.T) {
 				t.Fatalf("fixture: Dispatch did not project the standing document result: slot %+v, attempts %+v", settled, snapshot.Attempts)
 			}
 			var basis struct {
-				State    string            `json:"state"`
-				Revision int64             `json:"revision"`
-				Blockers []json.RawMessage `json:"blockers"`
+				State    string `json:"state"`
+				Revision int64  `json:"revision"`
+				Blockers []struct {
+					Rule string `json:"rule"`
+				} `json:"blockers"`
 			}
-			status, body = dispatchAnswerWithClient(t, &http.Client{Transport: signed}, board.base, http.MethodGet, closePath, nil, func(*http.Request) {})
-			if err := json.Unmarshal(body, &basis); status != http.StatusOK || err != nil || basis.State != "open" ||
-				basis.Revision != snapshot.Revision || basis.Blockers == nil || len(basis.Blockers) != 0 {
-				t.Fatalf("fixture: verified Close must be available at workflow revision %d: HTTP %d %s (%v)", snapshot.Revision, status, body, err)
+			status, body := dispatchAnswerWithClient(t, &http.Client{Transport: signed}, board.base, http.MethodGet, closePath, nil, func(*http.Request) {})
+			err = json.Unmarshal(body, &basis)
+			rules := []string{}
+			for _, blocker := range basis.Blockers {
+				rules = append(rules, blocker.Rule)
+			}
+			wantRules := []string{}
+			if tc.checkPending {
+				wantRules = []string{"CLOSE_CHECK_PENDING"}
+			}
+			if status != http.StatusOK || err != nil || basis.State != "open" || basis.Revision != snapshot.Revision ||
+				basis.Blockers == nil || !slices.Equal(rules, wantRules) {
+				t.Fatalf("fixture: Dispatch's close basis at workflow revision %d = HTTP %d %s (%v), want open with blockers %q",
+					snapshot.Revision, status, body, err, wantRules)
 			}
 
+			waits := make(chan string, 1)
+			locks := &issuelock.Locks{Waiting: func(issue string) {
+				select {
+				case waits <- issue:
+				default:
+				}
+			}}
+			engine := workflow.New(records, workflow.Config{Project: project, Repositories: testRepositories, Linger: time.Hour, IssueLocks: locks}, quietLogger(), workflowtest.Core)
+			generation := 1
+			if tc.olderGeneration {
+				generation = 2
+			}
 			if _, err := pool.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, dispatch_status, rank, last_dispatch_seq)
-				values ($1, $1, 'LEGION', $1, 'admitted', 1, 'in_progress', 'in_progress', 'A', $2)`, issue, snapshot.Revision); err != nil {
+				values ($1, $1, 'LEGION', $1, 'admitted', $3, 'in_progress', 'in_progress', 'A', $2)`, issue, snapshot.Revision, generation); err != nil {
 				t.Fatalf("fixture: record the admitted issue: %v", err)
 			}
 			if _, err := pool.Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, $2, now())`, issue, slotIndex); err != nil {
 				t.Fatalf("fixture: record the admission slot: %v", err)
 			}
-			namespace := uuid.NewSHA1(uuid.NameSpaceOID, []byte("legion-close-request"))
-			wantRevision := snapshot.Revision
-			wantRequest := uuid.NewSHA1(namespace, fmt.Appendf(nil, "task/%s/%d", issue, snapshot.Revision)).String()
-			var rowID int64
-			if tc.queued {
-				fact := intake.CloseRoot{Issue: issue, Reason: reason}
-				unlock := locks.Accept(issue)
-				result, err := intake.ApplyFact(ctx, pool, "api", "architect-document-close", fact, engine)
-				unlock()
-				if err != nil || result.Refusal != nil {
-					t.Fatalf("fixture: enqueue architect close_root: refusal %v, error %v", result.Refusal, err)
+			t.Cleanup(func() {
+				if _, err := pool.Exec(context.Background(), `delete from outbox where issue = $1`, issue); err != nil {
+					t.Errorf("clear the outbox rows of %s: %v", issue, err)
 				}
-				wantsOneCloseRow(t, pool, issue, "in_progress")
-				var queuedReason string
-				if err := pool.QueryRow(ctx, `select id, payload->>'reason' from outbox where issue = $1 and kind = 'dispatch_status'`, issue).Scan(&rowID, &queuedReason); err != nil || queuedReason != fact.Message() || rowID <= 0 {
-					t.Fatalf("fixture: queued row %d with reason %q, error %v", rowID, queuedReason, err)
-				}
-			} else if got := statusRowsOf(t, pool, issue); got != 0 {
-				t.Fatalf("fixture: direct-only issue starts with %d status rows", got)
-			}
-
+			})
 			outboxReader := &reasonedCloseIssueReader{Client: client}
 			runner := &outbox{dispatchProject: project, pool: pool, records: records, dispatch: outboxReader,
 				requestClose: client.RequestClose, closeState: client.ReadCloseState, now: time.Now, log: quietLogger(),
@@ -279,10 +300,94 @@ func TestTaskSnapshotLeavesAReasonedCloseToItsOutbox(t *testing.T) {
 				dispatch: client, dispatchProject: project, projectID: "legion", log: quietLogger(), now: time.Now,
 				issueLocks:   locks,
 				requestClose: client.RequestClose}
-			if err := w.applyTaskSnapshot(ctx, snapshot, client, nil); err != nil {
+			notices := func() []string {
+				t.Helper()
+				rows, err := pool.Query(ctx, `select coalesce(payload->>'kind', '') || ': ' || coalesce(payload->>'reason', '') from outbox
+					where issue = $1 and kind = $2 order by id`, issue, record.OutboxKindNotice)
+				if err != nil {
+					t.Fatalf("read the notices of %s: %v", issue, err)
+				}
+				told, err := pgx.CollectRows(rows, pgx.RowTo[string])
+				if err != nil {
+					t.Fatalf("read the notices of %s: %v", issue, err)
+				}
+				return told
+			}
+
+			namespace := uuid.NewSHA1(uuid.NameSpaceOID, []byte("legion-close-request"))
+			directClose := func(revision int64) dispatch.CloseRequest {
+				return dispatch.CloseRequest{
+					RequestID:        uuid.NewSHA1(namespace, fmt.Appendf(nil, "task/%s/%d", issue, revision)).String(),
+					ExpectedRevision: revision,
+				}
+			}
+			var rowID int64
+			queueArchitectClose := func() {
+				t.Helper()
+				result, err := intake.ApplyFact(ctx, pool, "api", "architect-document-close-"+issue, intake.CloseRoot{Issue: issue, Reason: reason}, engine)
+				if err != nil || result.Refusal != nil {
+					t.Fatalf("fixture: enqueue architect close_root: refusal %v, error %v", result.Refusal, err)
+				}
+				wantsOneCloseRow(t, pool, issue, "in_progress")
+				var queuedReason string
+				if err := pool.QueryRow(ctx, `select id, payload->>'reason' from outbox where issue = $1 and kind = 'dispatch_status'`, issue).Scan(&rowID, &queuedReason); err != nil ||
+					queuedReason != "Closed at its architect's request: "+reason || rowID <= 0 {
+					t.Fatalf("fixture: queued row %d with reason %q, error %v", rowID, queuedReason, err)
+				}
+			}
+			switch {
+			case tc.queued:
+				unlock := locks.Accept(issue)
+				queueArchitectClose()
+				unlock()
+			case tc.olderGeneration:
+				enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, record.CloseRequest("in_progress", olderReason, 1), time.Now()))
+				if got := statusRowsOf(t, pool, issue); got != 1 {
+					t.Fatalf("fixture: the older generation queued %d close rows, want one", got)
+				}
+			default:
+				if got := statusRowsOf(t, pool, issue); got != 0 {
+					t.Fatalf("fixture: the issue starts with %d status rows", got)
+				}
+			}
+			if tc.staleBasis {
+				dispatchCallAs(t, board.base, http.MethodPatch, "/api/v1/issues/"+issue,
+					map[string]any{"title": "Verify document Close after its basis moved"}, nil, asPerson)
+			}
+
+			if tc.queuedUnderLock {
+				release := sync.OnceFunc(locks.Accept(issue))
+				defer release()
+				applied := make(chan error, 1)
+				go func() { applied <- w.applyTaskSnapshot(ctx, snapshot, client, nil) }()
+				select {
+				case err := <-applied:
+					t.Fatalf("applyTaskSnapshot returned %v while the architect's acceptance held %s, want it to wait on the issue lock", err, issue)
+				case waited := <-waits:
+					if waited != issue {
+						t.Fatalf("the issue locks saw a wait on %s, want %s", waited, issue)
+					}
+				case <-time.After(time.Minute):
+					t.Fatal("applyTaskSnapshot neither waited on the issue lock nor returned within a minute")
+				}
+				queueArchitectClose()
+				release()
+				select {
+				case err := <-applied:
+					if err != nil {
+						t.Fatalf("applyTaskSnapshot: %v", err)
+					}
+				case <-time.After(time.Minute):
+					t.Fatal("applyTaskSnapshot did not return within a minute of the acceptance's release")
+				}
+			} else if err := w.applyTaskSnapshot(ctx, snapshot, client, nil); err != nil {
 				t.Fatalf("applyTaskSnapshot: %v", err)
 			}
-			if tc.queued {
+
+			wantPosts := []dispatch.CloseRequest{directClose(snapshot.Revision)}
+			wantStatus, wantStatusRows := "done", 0
+			switch {
+			case architectClose:
 				if len(posts) != 0 {
 					t.Errorf("applyTaskSnapshot POSTed Close before draining the architect's outbox: %+v", posts)
 				}
@@ -290,41 +395,63 @@ func TestTaskSnapshotLeavesAReasonedCloseToItsOutbox(t *testing.T) {
 					t.Errorf("Dispatch status before draining = %q, want in_progress", got)
 				}
 				wantsOneCloseRow(t, pool, issue, "in_progress")
-			} else {
-				if want := []dispatch.CloseRequest{{RequestID: wantRequest, ExpectedRevision: snapshot.Revision}}; !slices.Equal(posts, want) {
-					t.Errorf("direct-only reconcile sent %+v before any outbox run, want %+v", posts, want)
+				if err := runner.RunOnce(ctx); err != nil {
+					t.Fatalf("run Close outbox: %v", err)
 				}
+				if outboxReader.revision < snapshot.Revision {
+					t.Fatalf("outbox read issue revision %d after workflow snapshot %d", outboxReader.revision, snapshot.Revision)
+				}
+				wantPosts = []dispatch.CloseRequest{{
+					RequestID:        uuid.NewSHA1(namespace, fmt.Appendf(nil, "%s/%s/%d/%d", project, issue, rowID, outboxReader.revision)).String(),
+					ExpectedRevision: outboxReader.revision,
+				}}
 				if got := statusRowsOf(t, pool, issue); got != 0 {
-					t.Fatalf("direct-only reconcile yielded %d status rows, want zero", got)
+					t.Errorf("after running Close, %d status rows remain, want zero", got)
 				}
-			}
-			if err := runner.RunOnce(ctx); err != nil {
-				t.Fatalf("run Close outbox: %v", err)
-			}
-			if tc.queued {
-				wantRevision = outboxReader.revision
-				if wantRevision < snapshot.Revision {
-					t.Fatalf("outbox read issue revision %d after workflow snapshot %d", wantRevision, snapshot.Revision)
+				if err := runner.RunOnce(ctx); err != nil {
+					t.Fatalf("run reason comment outbox: %v", err)
 				}
-				wantRequest = uuid.NewSHA1(namespace, fmt.Appendf(nil, "%s/%s/%d/%d", project, issue, rowID, wantRevision)).String()
+			case tc.staleBasis:
+				if !slices.Equal(posts, wantPosts) {
+					t.Fatalf("the close on the stale basis sent %+v, want %+v", posts, wantPosts)
+				}
+				if got := dispatchStatusOf(t, board.base, board.token, issue); got != "in_progress" {
+					t.Fatalf("Dispatch status after a close on a stale basis = %q, want in_progress", got)
+				}
+				if told := notices(); len(told) != 0 {
+					t.Errorf("a close on a stale basis told the architect %q, want nothing", told)
+				}
+				fresh := read()
+				if fresh.Revision <= snapshot.Revision {
+					t.Fatalf("fixture: the title edit left the workflow at revision %d, want past %d", fresh.Revision, snapshot.Revision)
+				}
+				if err := w.applyTaskSnapshot(ctx, fresh, client, nil); err != nil {
+					t.Fatalf("applyTaskSnapshot at the current basis: %v", err)
+				}
+				wantPosts = append(wantPosts, directClose(fresh.Revision))
+			case tc.checkPending:
+				wantStatus = "in_progress"
+				if told := notices(); len(told) != 1 || !strings.HasPrefix(told[0], "close-refused: ") || !strings.Contains(told[0], "CLOSE_CHECK_PENDING") {
+					t.Errorf("the architect's notices = %q, want one close-refused notice that names CLOSE_CHECK_PENDING", told)
+				}
+			case tc.olderGeneration:
+				wantStatusRows = 1
 			}
-			if got := statusRowsOf(t, pool, issue); got != 0 {
-				t.Errorf("after running Close, %d status rows remain, want zero", got)
+			if !slices.Equal(posts, wantPosts) {
+				t.Errorf("signed Close POSTs = %+v, want %+v", posts, wantPosts)
 			}
-			if err := runner.RunOnce(ctx); err != nil {
-				t.Fatalf("run reason comment outbox: %v", err)
+			if got := statusRowsOf(t, pool, issue); got != wantStatusRows {
+				t.Errorf("status rows at the end = %d, want %d", got, wantStatusRows)
 			}
-			if want := []dispatch.CloseRequest{{RequestID: wantRequest, ExpectedRevision: wantRevision}}; !slices.Equal(posts, want) {
-				t.Errorf("signed Close POSTs = %+v, want %+v", posts, want)
-			}
-			if got := dispatchStatusOf(t, board.base, board.token, issue); got != "done" {
-				t.Errorf("Dispatch status = %q, want done", got)
+			if got := dispatchStatusOf(t, board.base, board.token, issue); got != wantStatus {
+				t.Errorf("Dispatch status = %q, want %s", got, wantStatus)
 			}
 
 			events, err := client.EventsAfter(ctx, issue, snapshot.Revision)
 			if err != nil {
 				t.Fatalf("read the exact issue events after workflow revision %d: %v", snapshot.Revision, err)
 			}
+			wantRequest := wantPosts[len(wantPosts)-1].RequestID
 			var closed, comments int
 			var closedSeq int64
 			for _, raw := range events {
@@ -348,8 +475,8 @@ func TestTaskSnapshotLeavesAReasonedCloseToItsOutbox(t *testing.T) {
 				if err := json.Unmarshal(raw, &event); err != nil {
 					t.Fatalf("decode event: %v", err)
 				}
-				switch {
-				case event.Type == "issue.closed":
+				switch event.Type {
+				case "issue.closed":
 					closed++
 					closedSeq = event.Seq
 					mark := event.Payload.Close
@@ -357,21 +484,24 @@ func TestTaskSnapshotLeavesAReasonedCloseToItsOutbox(t *testing.T) {
 						mark.RequestID != wantRequest || event.Actor.ID != "legion-daemon:LEGION" || !event.Actor.Proven {
 						t.Errorf("issue.closed = %s, want the verified daemon Close under request %s", raw, wantRequest)
 					}
-				case event.Type == "comment.created" && strings.Contains(event.Payload.Body, reason):
+				case "comment.created":
 					comments++
-					wantBody := fmt.Sprintf("%s\n\n<!-- legion-outbox:%d -->", (intake.CloseRoot{Issue: issue, Reason: reason}).Message(), rowID)
-					if event.IssueKey != issue || event.Actor.ID != "legion-daemon:LEGION" || !event.Actor.Proven ||
+					wantBody := fmt.Sprintf("Closed at its architect's request: %s\n\n<!-- legion-outbox:%d -->", reason, rowID)
+					if !architectClose || event.IssueKey != issue || event.Actor.ID != "legion-daemon:LEGION" || !event.Actor.Proven ||
 						closedSeq <= snapshot.Revision || event.Seq <= closedSeq || event.Payload.Body != wantBody {
-						t.Errorf("reason comment = %s, want the architect's original row %d after its Close event", raw, rowID)
+						t.Errorf("comment = %s, want only the architect's reason from row %d after its Close event", raw, rowID)
 					}
 				}
 			}
-			wantComments := 0
-			if tc.queued {
+			wantClosed, wantComments := 1, 0
+			if tc.checkPending {
+				wantClosed = 0
+			}
+			if architectClose {
 				wantComments = 1
 			}
-			if closed != 1 || comments != wantComments {
-				t.Errorf("read %d issue.closed events and %d reason comments, want 1 and %d", closed, comments, wantComments)
+			if closed != wantClosed || comments != wantComments {
+				t.Errorf("read %d issue.closed events and %d comments, want %d and %d", closed, comments, wantClosed, wantComments)
 			}
 		})
 	}
