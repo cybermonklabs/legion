@@ -3,6 +3,7 @@ package bus
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 
 	"github.com/nats-io/nats.go"
 
@@ -52,7 +53,7 @@ func askOnce(ctx context.Context, conn *nats.Conn, prefix string, request *nats.
 	if err != nil {
 		return nil, Reconnecting(err)
 	}
-	defer func() { _ = replies.Unsubscribe() }()
+	defer endReplies(replies)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -60,8 +61,16 @@ func askOnce(ctx context.Context, conn *nats.Conn, prefix string, request *nats.
 	if err := conn.PublishMsg(request); err != nil {
 		return nil, Reconnecting(err)
 	}
+	beforeOwnReplyReadForTest(request.Subject)
 	for {
 		message, err := replies.NextMsgWithContext(ctx)
+		if err != nil && !errors.Is(err, nats.ErrNoResponders) {
+			queued, refused := readyReply(replies)
+			if queued == nil && refused == nil {
+				return nil, err
+			}
+			message, err = queued, refused
+		}
 		if err != nil {
 			return nil, err
 		}

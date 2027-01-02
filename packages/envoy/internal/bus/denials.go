@@ -693,14 +693,15 @@ func definiteCall[T any](ctx context.Context, owner *Client, call func(context.C
 	if err != nil {
 		return none, fmt.Errorf("%w: %w", errNoDefiniteAnswer, err)
 	}
-	defer closeDefiniteWithin(ctx, owner, nc)
+	defer func() { go owner.closeDefiniteForTest(nc) }()
 	type answer struct {
 		value T
 		err   error
 	}
+	reading := &definiteInbox{began: make(chan struct{})}
 	answered := make(chan answer, 1)
 	go func() {
-		value, err := call(ctx, nc)
+		value, err := call(context.WithValue(ctx, definiteInboxKey{}, reading), nc)
 		answered <- answer{value: value, err: err}
 	}()
 	settle := func(got answer) (T, error) {
@@ -720,10 +721,8 @@ func definiteCall[T any](ctx context.Context, owner *Client, call func(context.C
 	case got := <-answered:
 		return settle(got)
 	case <-ctx.Done():
-		select {
-		case got := <-answered:
+		if got, ok := afterItsRead(answered, reading); ok {
 			return settle(got)
-		default:
 		}
 		return none, fmt.Errorf("%w: %w", errNoDefiniteAnswer, context.Cause(ctx))
 	case <-refused:
@@ -747,12 +746,10 @@ func definiteCall[T any](ctx context.Context, owner *Client, call func(context.C
 				}
 			case <-ctx.Done():
 				owner.definiteRefusedWakeForTest(wokenByBudget)
-				select {
-				case got := <-calls:
+				if got, ok := afterItsRead(calls, reading); ok {
 					if answeredBeside(got.err) || errors.Is(got.err, ErrPublishDenied) {
 						return got.value, got.err
 					}
-				default:
 				}
 				select {
 				case denial := <-flushed:
@@ -768,15 +765,34 @@ func definiteCall[T any](ctx context.Context, owner *Client, call func(context.C
 	}
 }
 
-func closeDefiniteWithin(ctx context.Context, owner *Client, nc *nats.Conn) {
-	closed := make(chan struct{})
-	go func() {
-		owner.closeDefiniteForTest(nc)
-		close(closed)
-	}()
+type definiteInbox struct {
+	began chan struct{}
+	once  sync.Once
+}
+
+type definiteInboxKey struct{}
+
+func definiteInboxBegins(ctx context.Context) {
+	if reading, ok := ctx.Value(definiteInboxKey{}).(*definiteInbox); ok {
+		reading.once.Do(func() { close(reading.began) })
+	}
+}
+
+func afterItsRead[T any](answered <-chan T, reading *definiteInbox) (T, bool) {
+	var none T
+	if answered == nil {
+		return none, false
+	}
 	select {
-	case <-closed:
-	case <-ctx.Done():
+	case got := <-answered:
+		return got, true
+	default:
+	}
+	select {
+	case <-reading.began:
+		return <-answered, true
+	default:
+		return none, false
 	}
 }
 
@@ -909,13 +925,19 @@ func askAdmitted(ctx context.Context, nc *nats.Conn, msg *nats.Msg, prefix reply
 			return nil, deniedPublishError(subject, last)
 		}
 	}
+	definiteInboxBegins(ctx)
+	beforeDefiniteInboxReadForTest(msg.Subject, replies)
 	for {
 		answer, err := replies.NextMsgWithContext(ctx)
-		if errors.Is(err, nats.ErrNoResponders) {
-			return nil, err
+		if err != nil && !errors.Is(err, nats.ErrNoResponders) {
+			queued, refused := readyReply(replies)
+			if queued == nil && refused == nil {
+				return nil, fmt.Errorf("%w: %w", errNoDefiniteAnswer, err)
+			}
+			answer, err = queued, refused
 		}
 		if err != nil {
-			return nil, fmt.Errorf("%w: %w", errNoDefiniteAnswer, err)
+			return nil, err
 		}
 		if answer.Subject == reply {
 			read()

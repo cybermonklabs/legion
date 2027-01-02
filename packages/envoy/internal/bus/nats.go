@@ -2951,7 +2951,7 @@ func (c *Client) startStoredForward(ctx context.Context, subject string, item co
 		}
 		err = outcomeBeside(sent, err)
 		sent.close()
-		endReplies(replies, false)
+		endReplies(replies)
 		return nil, err
 	}
 	return pending, nil
@@ -2974,8 +2974,7 @@ type PendingForward struct {
 }
 
 func (f *PendingForward) Wait() (StoredAck, error) {
-	replied := false
-	defer func() { endReplies(f.replies, replied && lifeCurrent(f.watch.life)) }()
+	defer endReplies(f.replies)
 	defer f.sent.close()
 	deadlineCtx := f.ctx
 	if deadlineCtx == nil {
@@ -3030,7 +3029,6 @@ func (f *PendingForward) Wait() (StoredAck, error) {
 		}
 		if err != nil {
 			if errors.Is(err, nats.ErrNoResponders) {
-				replied = true
 				return StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, err)
 			}
 			return StoredAck{}, err
@@ -3038,12 +3036,10 @@ func (f *PendingForward) Wait() (StoredAck, error) {
 		ack, ok := readPublishAcknowledgement(response.Data)
 		if !ok {
 			if ack.Stream != "" && ack.Duplicate {
-				replied = true
 				return StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, ErrDuplicateWithoutSequence)
 			}
 			continue
 		}
-		replied = true
 		if ack.Error != nil {
 			return StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, duplicateInProcess(ack.Error))
 		}

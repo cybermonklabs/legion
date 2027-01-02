@@ -20,6 +20,10 @@ func beforeHeldStateRead(*nats.Conn) {}
 
 func beforeDefiniteRepliesDropForTest(string) {}
 
+func beforeDefiniteInboxReadForTest(string, *nats.Subscription) {}
+
+func beforeOwnReplyReadForTest(string) {}
+
 type testHooks struct{}
 
 func (testHooks) ofClient() clientTestHooks { return clientTestHooks{} }
@@ -85,6 +89,8 @@ func (*clientTestHooks) closedHookForTest() {}
 func (*clientTestHooks) beforeSubjectsKeptForTest() {}
 
 func (*clientTestHooks) forwardWaitBoundForTest(context.Context) {}
+
+func (*clientTestHooks) beforeStoredReadSelectForTest(context.Context, func() bool) {}
 
 func (*Client) afterPublishTransportForTest(string, bool) {}
 

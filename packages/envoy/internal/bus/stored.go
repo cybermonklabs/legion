@@ -807,17 +807,23 @@ func readStoredAt[T any](ctx context.Context, c *Client, request any) (*T, error
 		}
 		answers <- answer{reply: reply, err: err}
 	}()
+	c.beforeStoredReadSelectForTest(ctx, func() bool { return len(answers) > 0 })
+	var got answer
 	select {
+	case got = <-answers:
 	case <-ctx.Done():
-		return nil, ctx.Err()
-	case answer := <-answers:
-		if answer.err != nil {
-			return nil, answer.err
+		select {
+		case got = <-answers:
+		default:
+			return nil, ctx.Err()
 		}
-		message, err := readStoredMessage[T](Stream, answer.reply.Data)
-		eventline.APIError("readStoredAt", "STREAM.MSG.GET", err)
-		return message, err
 	}
+	if got.err != nil {
+		return nil, got.err
+	}
+	message, err := readStoredMessage[T](Stream, got.reply.Data)
+	eventline.APIError("readStoredAt", "STREAM.MSG.GET", err)
+	return message, err
 }
 
 func sentUnanswered(sent context.Context, err error) bool {
@@ -1372,8 +1378,7 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 	if err != nil {
 		return nil, c.refusedAtSend(msg.Subject, err)
 	}
-	replied := false
-	defer func() { endReplies(replies, replied && lifeCurrent(life)) }()
+	defer endReplies(replies)
 	request := &nats.Msg{Subject: msg.Subject, Reply: inbox, Header: msg.Header, Data: msg.Data}
 	for wait := again; ; wait *= 2 {
 		var wentOut bool
@@ -1386,7 +1391,6 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 		}
 		if err != nil {
 			if reply, refused := readyReply(replies); reply != nil || refused != nil {
-				replied = reply != nil
 				return reply, refused
 			}
 			if !errors.Is(err, ErrPublishUnconfirmed) || errors.Is(err, ErrPublishUncertain) {
@@ -1396,7 +1400,6 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 		reply, unanswered, waitErr := c.nextReply(requestCtx, replies, wait)
 		if heard := uncertainThatEnded(ctx); waitErr != nil && heard != nil {
 			if reply, refused := readyReply(replies); reply != nil || refused != nil {
-				replied = reply != nil
 				return reply, refused
 			}
 			return nil, heard
@@ -1410,6 +1413,9 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 			if errors.Is(waitErr, nats.ErrNoResponders) {
 				return nil, waitErr
 			}
+			if reply, refused := readyReply(replies); reply != nil || refused != nil {
+				return reply, refused
+			}
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return nil, maybeSent{cmp.Or(err, ctxErr)}
 			}
@@ -1421,7 +1427,6 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 				return nil, cmp.Or(err, fmt.Errorf("bus: request to %q: %w", msg.Subject, lost))
 			}
 		}
-		replied = true
 		return reply, nil
 	}
 }
@@ -1495,7 +1500,7 @@ func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, request *na
 	}
 	// The unsubscribe needs nats.go's connection lock, which another write can hold for seconds, and an
 	// answer that has arrived does not wait for it.
-	defer endReplies(subscription, false)
+	defer endReplies(subscription)
 	err = publish(requestCtx, request)
 	if err != nil {
 		select {

@@ -17,6 +17,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -273,10 +274,37 @@ func TestADefiniteCallReturnsWithinItsBudgetWhileItsCloseIsHeld(t *testing.T) {
 	case <-time.After(budget + slack):
 		t.Fatalf("the definite call has not returned %s after its %s budget began while its connection's close is held", budget+slack, budget)
 	}
+	testwait.Receive(t, "the definite call to close its connection, so the row holds a close", closing)
+}
+
+func TestADefiniteCallHandsOutItsAnswerWhileItsCloseIsHeld(t *testing.T) {
+	t.Parallel()
+	const budget, guard = time.Minute, 10 * time.Second
+	client := connectRefused(t, refusingGrant())
+	closing, release := make(chan struct{}, 1), make(chan struct{})
+	defer close(release)
+	hold := func(*nats.Conn) {
+		closing <- struct{}{}
+		<-release
+	}
+	client.definiteClose.Store(&hold)
+	ctx, cancel := context.WithTimeout(t.Context(), budget)
+	defer cancel()
+	answered := make(chan error, 1)
+	go func() {
+		_, err := client.definiteRequest(ctx, &nats.Msg{Subject: hiddenSubject}, nil)
+		answered <- err
+	}()
+	testwait.Receive(t, "the close of the connection for a definite answer to be held", closing)
+	timer := time.NewTimer(guard)
+	defer timer.Stop()
 	select {
-	case <-closing:
-	default:
-		t.Fatal("the definite call never closed its connection, so the row held no close")
+	case err := <-answered:
+		if !errors.Is(err, ErrPublishDenied) {
+			t.Fatalf("the definite request to %s, which the grant refuses, = %v, want ErrPublishDenied", hiddenSubject, err)
+		}
+	case <-timer.C:
+		t.Fatalf("the definite call held its known answer for %s after its connection's close began, while the close was held, with its %s budget not yet spent", guard, budget)
 	}
 }
 

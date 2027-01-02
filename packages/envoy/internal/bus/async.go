@@ -630,7 +630,8 @@ const requestReplies = 4
 //     stayed current, an error wrapping ErrNotAcknowledged, and ErrPublishUnconfirmed with the
 //     flush's own reason when the flush failed or could not confirm the publish.
 //
-// Its inbox is unsubscribed once the outcome is decided.
+// Its inbox is unsubscribed once the outcome is decided, in the background: the unsubscribe needs
+// nats.go's connection lock, which another write can hold, and the outcome does not wait for it.
 func (w *window) Request(subject string, item contracts.Envelope, opts RequestOptions) <-chan error {
 	return w.answered(w.request(subject, item, opts))
 }
@@ -679,12 +680,12 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 	w.afterRequestDeadlineSetForTest(deadline)
 	before, err := w.observeToSend(deadline)
 	if err != nil {
-		endReplies(inboxSub, false)
+		endReplies(inboxSub)
 		return nil, unsentBy(err)
 	}
 	written, err := w.admit()
 	if err != nil {
-		endReplies(inboxSub, false)
+		endReplies(inboxSub)
 		return nil, unsentBy(err)
 	}
 	sent := openArmedOn(w.conn, subjectIs(subject))
@@ -693,13 +694,12 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 	written()
 	if err != nil {
 		sent.close()
-		endReplies(inboxSub, false)
+		endReplies(inboxSub)
 		return w.publishFailed(err, msg)
 	}
 	var read time.Time
 	settle := func() (answer error) {
-		replied := false
-		defer func() { endReplies(inboxSub, replied && w.current()) }()
+		defer endReplies(inboxSub)
 		defer sent.close()
 		defer func() {
 			if answer == nil {
@@ -822,7 +822,6 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 				read = w.client.windowClock.Now()
 				admitted = admitted || noRespondersReply(reply)
 				if settled, err := requestOutcome(subject, reply); settled {
-					replied = true
 					return err
 				}
 				if admitted && definite != nil {

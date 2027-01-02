@@ -331,7 +331,7 @@ func (p *NotificationPull) requestOnConnection(requestCtx context.Context, op st
 	if err != nil {
 		return nil, err
 	}
-	defer endReplies(sub, false)
+	defer endReplies(sub)
 	subject := consumerAPI(op, p.name)
 	return refusedByContext(client, requestCtx, conn, func() []string { return []string{subject} }, func(sendCtx context.Context) (*nats.Msg, error) {
 		if sendCtx.Err() != nil {
@@ -359,6 +359,14 @@ func nextNotificationReply(ctx context.Context, replies <-chan *nats.Msg, heartb
 			}
 		case <-wait.Done():
 			cancel()
+			select {
+			case msg := <-replies:
+				if status, _ := pullStatus(msg); status != pullStatusHeartbeat {
+					return msg, nil
+				}
+				continue
+			default:
+			}
 			if cause := context.Cause(ctx); cause != nil {
 				return nil, cause
 			}

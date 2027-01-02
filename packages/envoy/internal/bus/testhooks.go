@@ -79,6 +79,22 @@ func beforeDefiniteRepliesDropForTest(subject string) {
 	}
 }
 
+var definiteInboxRead atomic.Pointer[func(subject string, replies *nats.Subscription)]
+
+func beforeDefiniteInboxReadForTest(subject string, replies *nats.Subscription) {
+	if read := definiteInboxRead.Load(); read != nil {
+		(*read)(subject, replies)
+	}
+}
+
+var ownReplyRead atomic.Pointer[func(subject string)]
+
+func beforeOwnReplyReadForTest(subject string) {
+	if read := ownReplyRead.Load(); read != nil {
+		(*read)(subject)
+	}
+}
+
 type testHooks struct {
 	lifeEndGate           func()
 	afterInstall          func(*nats.Conn)
@@ -119,6 +135,7 @@ type clientTestHooks struct {
 	definiteRefusedSelect  atomic.Pointer[func(context.Context, func() bool)]
 	definiteRefusedWake    atomic.Pointer[func(refusedWake)]
 	forwardWaitBound       atomic.Pointer[func(bounded context.Context)]
+	storedReadSelect       atomic.Pointer[func(ctx context.Context, answered func() bool)]
 }
 
 // WithAfterPublishTransport calls after with each topic's transport once a publish has chosen it.
@@ -313,6 +330,12 @@ func (h *clientTestHooks) beforeSubjectsKeptForTest() { calledForTest(h.beforeSu
 func (h *clientTestHooks) forwardWaitBoundForTest(bounded context.Context) {
 	if bound := h.forwardWaitBound.Load(); bound != nil {
 		(*bound)(bounded)
+	}
+}
+
+func (h *clientTestHooks) beforeStoredReadSelectForTest(ctx context.Context, answered func() bool) {
+	if hook := h.storedReadSelect.Load(); hook != nil {
+		(*hook)(ctx, answered)
 	}
 }
 

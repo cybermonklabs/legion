@@ -526,11 +526,7 @@ func subscribedWithin(ctx context.Context, subscribe func() (*nats.Subscription,
 	return sub, true, err
 }
 
-func endReplies(sub *nats.Subscription, replied bool) {
-	if replied {
-		_ = sub.Unsubscribe()
-		return
-	}
+func endReplies(sub *nats.Subscription) {
 	go func() { _ = sub.Unsubscribe() }()
 }
 
