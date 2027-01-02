@@ -5,7 +5,8 @@ body: |-
   hour over the hour), the peak, the agent hours, the agents at work in the last three hours by
   role, and the merges, closes and asks of the issue in the window; and, in `hours.scope`, the same
   agent figures for the whole scope, each session counted once. An issue with no agent data has
-  null figures beside the reason `no_agent_data`, never 0. The window may now be eight days long.
+  null figures beside the reason `no_agent_data`, never 0; a private project has every agent
+  figure null beside `private_project`. The window may now be eight days long.
   The event store's migrations grant `legion_dispatch_reader` `SELECT` on the store's view
   `events.activity_issue_hours_public`, and on nothing else.
 time: 2027-01-02T07:52:00Z

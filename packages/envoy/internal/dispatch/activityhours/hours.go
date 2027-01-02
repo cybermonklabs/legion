@@ -3,8 +3,12 @@
 // the agents at work now by role, and the events the chart's strip draws; and the same agent
 // figures for the whole scope, each session counted once.
 //
-// The agent figures come from one read of the store's hour rows of span sessions
-// (activity.HoursStore), for every issue of the scope at once. The agents at once in an hour are
+// The agent figures come from the store's hour rows of span sessions (activity.HoursStore), read
+// for at most 400 issues and 24 hours at a time, so that each read stays inside the store's limits
+// on rows and bytes, with the scope checked again between reads. A private project's chart reads
+// nothing there: the store gives the hours of public projects alone, so each agent figure is null
+// beside the reason private_project. Each (session, hour) counts once in an issue and once in the
+// scope. The agents at once in an hour are
 // the work time of the hour (activity.WorkStates) divided by the hour; the hour that holds the
 // request's clock is divided by its part before that clock. An issue with no hour row has each
 // agent figure null beside the reason no_agent_data, never 0. The issues, their states and the
@@ -27,6 +31,11 @@ import (
 )
 
 const hour = time.Hour
+
+const (
+	issuesPerRead = 400
+	hoursPerRead  = 24
+)
 
 // Reader is the reader of view=hours over store. A nil store is a deployment with no telemetry
 // reader: every agent figure is then null beside the reason not_configured.
@@ -93,16 +102,22 @@ type session struct {
 type tally struct {
 	work     []int64
 	held     bool
+	counted  map[sessionHour]bool
 	sessions map[string]session
 	roles    map[string]int64
 }
 
 func newTally(count int) *tally {
-	return &tally{work: make([]int64, count), sessions: map[string]session{}, roles: map[string]int64{}}
+	return &tally{work: make([]int64, count), counted: map[sessionHour]bool{}, sessions: map[string]session{}, roles: map[string]int64{}}
 }
 
 func (t *tally) add(c chart, index int, row activity.IssueHour) {
 	t.held = true
+	key := sessionHour{row.SessionID, index}
+	if t.counted[key] {
+		return
+	}
+	t.counted[key] = true
 	work := row.WorkMs()
 	t.work[index] += work
 	t.roles[row.WorkerRole] += work
@@ -210,7 +225,6 @@ type tallies struct {
 
 func tallyRows(c chart, rows []activity.IssueHour) tallies {
 	out := tallies{issues: map[string]*tally{}, scope: newTally(c.count)}
-	counted := map[sessionHour]bool{}
 	for _, row := range rows {
 		index, ok := c.index(row.Hour)
 		if !ok {
@@ -222,10 +236,7 @@ func tallyRows(c chart, rows []activity.IssueHour) tallies {
 			out.issues[row.IssueKey] = issue
 		}
 		issue.add(c, index, row)
-		if key := (sessionHour{row.SessionID, index}); !counted[key] {
-			counted[key] = true
-			out.scope.add(c, index, row)
-		}
+		out.scope.add(c, index, row)
 		if at := row.PublishedAt.UTC(); out.through == nil || at.After(*out.through) {
 			out.through = &at
 		}
@@ -244,15 +255,26 @@ func readHours(ctx context.Context, read activity.Read, store activity.HoursStor
 		telemetry = activity.Telemetry{State: activity.TelemetryNotConfigured, Note: &note}
 		unknown = activity.NewUnknown(activity.ReasonNotConfigured, "the deployment sets no telemetry reader")
 	case c.count > 0 && len(read.Scope.Issues) > 0:
-		found, err := store.IssueHours(ctx, read.Scope, read.Scope.Issues, activity.Window{From: read.Request.Window.From, To: c.cut})
+		private, err := projectPrivate(ctx, read)
 		if err != nil {
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return activity.Page[activity.IssueRow]{}, errors.Join(ctxErr, err)
-			}
-			note := "The store refused the read of the hour rows: " + err.Error()
+			return activity.Page[activity.IssueRow]{}, err
+		}
+		if private {
+			note := "The chart shows no agent figure, because the project is private."
+			telemetry = activity.Telemetry{State: activity.TelemetryNotConfigured, Note: &note}
+			unknown = activity.NewUnknown(activity.ReasonPrivateProject, "the store gives no agent figure of a private project")
+			break
+		}
+		found, err := readStore(ctx, read, store, c)
+		var refused *storeRefusal
+		switch {
+		case errors.As(err, &refused):
+			note := "The store refused the read of the hour rows: " + refused.err.Error()
 			telemetry = activity.Telemetry{State: activity.TelemetryFailed, Note: &note}
 			unknown = activity.NewUnknown(activity.ReasonStoreRefused, "the store refused the read of the hour rows")
-		} else {
+		case err != nil:
+			return activity.Page[activity.IssueRow]{}, err
+		default:
 			rows = found
 		}
 	}
@@ -295,7 +317,55 @@ func readHours(ctx context.Context, read activity.Read, store activity.HoursStor
 }
 
 func open(state string) bool {
-	return state != "done" && state != "canceled" && state != "cancelled"
+	return state != "done"
+}
+
+type storeRefusal struct{ err error }
+
+func (r *storeRefusal) Error() string { return r.err.Error() }
+
+func readStore(ctx context.Context, read activity.Read, store activity.HoursStore, c chart) ([]activity.IssueHour, error) {
+	var rows []activity.IssueHour
+	reads := 0
+	for start := 0; start < len(read.Scope.Issues); start += issuesPerRead {
+		issues := read.Scope.Issues[start:min(start+issuesPerRead, len(read.Scope.Issues))]
+		for first := 0; first < c.count; first += hoursPerRead {
+			if reads > 0 {
+				if _, err := read.Recheck(ctx); err != nil {
+					return nil, err
+				}
+			}
+			reads++
+			window := activity.Window{From: c.start(first), To: c.cut}
+			if end := c.start(first + hoursPerRead); end.Before(c.cut) {
+				window.To = end
+			}
+			if first == 0 {
+				window.From = read.Request.Window.From
+			}
+			found, err := store.IssueHours(ctx, read.Scope, issues, window)
+			if err != nil {
+				if ctxErr := ctx.Err(); ctxErr != nil {
+					return nil, errors.Join(ctxErr, err)
+				}
+				return nil, &storeRefusal{err: err}
+			}
+			rows = append(rows, found...)
+		}
+	}
+	return rows, nil
+}
+
+func projectPrivate(ctx context.Context, read activity.Read) (bool, error) {
+	rows, err := read.DB.Query(ctx, `select visibility = 'private' from projects where key = $1`, read.Scope.Project)
+	if err != nil {
+		return false, fmt.Errorf("read the visibility of project %s: %w", read.Scope.Project, err)
+	}
+	private, err := pgx.CollectExactlyOneRow(rows, pgx.RowTo[bool])
+	if err != nil {
+		return false, fmt.Errorf("read the visibility of project %s: %w", read.Scope.Project, err)
+	}
+	return private, nil
 }
 
 func answerRows(c chart, issues []issueFacts, counted tallies, marks map[string][]activity.HoursMark,

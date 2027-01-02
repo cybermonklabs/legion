@@ -9,6 +9,10 @@ import (
 // hour row for in the window: the figure is null, never 0.
 const ReasonNoAgentData = "no_agent_data"
 
+// ReasonPrivateProject is the reason of every agent figure of a private project's chart: the
+// store's view gives the hours of public projects alone.
+const ReasonPrivateProject = "private_project"
+
 // HoursNowSpan is how far back from the chart's cut the agents at work now are counted: every hour
 // that touches the last HoursNowSpan before the cut.
 const HoursNowSpan = 3 * time.Hour
