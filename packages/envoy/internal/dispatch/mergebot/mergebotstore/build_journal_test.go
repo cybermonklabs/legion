@@ -176,10 +176,10 @@ func TestUnfinishedBuildIntentsListTheRunsANewProcessWatches(t *testing.T) {
 		return mergebot.BuildEvent{Repo: g.Repo, Staging: g.ID, Push: push, Kind: mergebot.BuildJobIntent, Job: token + "-plan", Token: token, Role: mergebot.BuildRolePlan}
 	}
 	appendAged(t, p, intent(flight, 1, "decided"), "1 hour")
+	appendAged(t, p, intent(landed, 2, "ended"), "1 hour")
 	for _, e := range []mergebot.BuildEvent{
 		{Repo: flight.Repo, Staging: flight.ID, Push: 1, Kind: mergebot.BuildResult, Result: "none"},
 		intent(flight, 2, "in-flight"),
-		intent(landed, 2, "ended"),
 		intent(landed, mainRun.Push, "main"),
 	} {
 		if err := s.AppendBuildEvent(ctx, e); err != nil {

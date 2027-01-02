@@ -29,12 +29,12 @@ const appendBuildEventSQL = `insert into merge_bot_build_journal(repo,staging,pu
 // holds the row (transition's FOR UPDATE), so the end's check of the journal either sees the start
 // or comes before it (stagingProgressMatches). A Job's intent and its create take the row the same
 // way, and under it the store refuses them (mergebot.ErrBuildRunEnded), writing nothing, where the
-// push's lost work is stored or a newer push replaced it: a loss at the test limit
-// (ObserveUnendedTest) either reads them or comes before them, and no Job of an ended run starts
-// beside the next push's. A result of a staging in flight takes the row FOR NO KEY UPDATE, so a
-// loss either reads it or comes before it, and two results are written one after the other. A
-// main build's events, whose push comes after the staging's last, are never refused, and where its
-// staging ended they wait for nothing.
+// push's lost work is stored, a newer push replaced it, or the staging ended: a loss at the test
+// limit (ObserveUnendedTest) either reads them or comes before them, and no Job of an ended run
+// starts beside the next push's or after its staging. A result of a staging in flight takes the
+// row FOR NO KEY UPDATE, so a loss either reads it or comes before it, and two results are written
+// one after the other. A main build's events, whose push comes after the staging's last, are never
+// refused, and where its staging ended they wait for nothing.
 func (s *Store) AppendBuildEvent(ctx context.Context, e mergebot.BuildEvent) error {
 	payload, err := json.Marshal(e)
 	if err != nil {
@@ -60,14 +60,15 @@ func (s *Store) AppendBuildEvent(ctx context.Context, e mergebot.BuildEvent) err
 	}
 	if lock != "" {
 		return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-			took, err := lockInFlightStaging(ctx, tx, e.Repo, e.Staging, lock)
-			if err != nil {
+			if _, err := lockInFlightStaging(ctx, tx, e.Repo, e.Staging, lock); err != nil {
 				return err
 			}
-			if took && launch {
+			if launch {
 				var ended bool
 				if err := tx.QueryRow(ctx, `select exists(select from merge_bot_staging_pushes p where p.repo=$1 and p.staging=$2 and p.n>$3)
-					or exists(select from merge_bot_staging_cancels c where c.repo=$1 and c.staging=$2 and c.n=$3)`,
+					or exists(select from merge_bot_staging_cancels c where c.repo=$1 and c.staging=$2 and c.n=$3)
+					or exists(select from merge_bot_stagings s join merge_bot_staging_pushes p on (p.repo,p.staging)=(s.repo,s.id)
+						where s.repo=$1 and s.id=$2 and s.ended_at is not null and p.n=$3)`,
 					e.Repo, e.Staging, e.Push).Scan(&ended); err != nil {
 					return err
 				}

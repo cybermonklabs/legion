@@ -745,9 +745,10 @@ lock of the store holds the build service back. A Job that is only intended or c
 started. This rule does not end a started build whose reads fail.
 
 A test that started has a test limit, which the bot checks only after a pass that failed: a pass
-whose reads answer ends no test. A GitHub run that the bot has not observed complete, bound or
-not, has **6 hours 30 minutes** from its push's stored send time: 30 minutes to bind, then the
-6 hours after which GitHub stops a job on its own runners. A build's limit is the latest of three
+whose reads answer ends no test. A GitHub run bound to its push that the bot has not observed
+complete has **6 hours 30 minutes** from its push's stored send time: 30 minutes to bind, then the
+6 hours after which GitHub stops a job on its own runners. A push whose run is still unbound
+30 minutes after its send ends its staging as stalled before that. A build's limit is the latest of three
 times. The first is counted from the send: for the plan Job and then for the part Jobs, the
 admission limit, the deadline and two end graces, and then 30 minutes for the verdict,
 2 × (`admit_limit` + `deadline` + 2 × `end_grace`) + 30 minutes, **9 hours 30 minutes** at the
@@ -778,8 +779,11 @@ that no bot read or acted on within 30 minutes stays the push's result, and the 
 result, a start of a Job or a read written while the loss holds the staging's row comes after the
 lost work, and the store then refuses the push's verdict. A Job's intent and its create take the
 staging's row too, and the store refuses both, writing nothing, where the push's lost work is
-stored or a newer push replaced it: a bot that read the push before the loss starts no Job of it,
-and deletes a Job whose create it made before its refused write. After the loss commits, the bot
+stored, a newer push replaced it, or the staging ended, as the third run with no result or a
+stalled end ends it: a bot that read the push before starts no Job of it, and deletes a Job whose
+create it made before its refused write. A main build, whose push comes after the staging's last,
+is not refused. A Job whose refused create's delete fails has no record in the journal, and stops
+at its own deadline once it runs. After the loss commits, the bot
 reads the push's journal again and deletes each Job of it that the manager still runs, so a Job
 created between its first read and the loss's commit is deleted with the others. A bot with no
 build tester deletes no Job, and neither does a bot whose reads of the journal both failed, though

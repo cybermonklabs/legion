@@ -151,8 +151,8 @@ func (e BuildEvent) MarshalJSON() ([]byte, error) {
 var ErrBuildJobIntentExists = errors.New("the plan or part already has a build job intent")
 
 // ErrBuildRunEnded is a Job intent or create that the journal refused because its push's run
-// ended while its staging is in flight: the push's lost work is stored, or a newer push replaced
-// it. A Job of that push would run beside the next push's.
+// ended: the push's lost work is stored, a newer push replaced it, or its staging ended. A Job of
+// that push would run beside the next push's, or after its staging.
 var ErrBuildRunEnded = errors.New("build service: the push's run ended, so no Job of it starts")
 
 // BuildJournal is the build-service tester's journal.
