@@ -476,7 +476,7 @@ import {
   withoutFollowed,
 } from "../src/borrowed-follows";
 import { CARD_DELIVERED_ENTRY, CardAges, readCardTimesAhead } from "../src/card-age";
-import { cardBytes, cardForm, fitCard, saveWholeCard } from "../src/card-room";
+import { STUB_BYTES, saveWholeCard } from "../src/card-room";
 import {
   CardWake,
   cardWakeRecord,
@@ -2572,12 +2572,15 @@ function keepWholeCard(
   text: string
 ): string | undefined {
   try {
-    return saveWholeCard(
+    const file = saveWholeCard(
       join(tmpdir(), "envoy-cards"),
       sessionID,
       identity.eventId ?? createHash("sha256").update(text).digest("hex"),
       text
     );
+    return Buffer.byteLength(JSON.stringify(file)) <= STUB_BYTES / 2
+      ? file
+      : `envoy-cards/${basename(dirname(file))}/${basename(file)} under the system temporary directory`;
   } catch (error) {
     logger.warn("envoy: a cut card could not be saved whole", {
       sessionID,
@@ -2637,7 +2640,7 @@ function installCards(
     identity: HandledIdentity,
     dispatchMessageId: string | undefined,
     tag: string | undefined
-  ): void => {
+  ): void | Promise<void> => {
     const known = {
       ...ledgerIdentity({
         event_id: identity.eventId,
@@ -2666,12 +2669,7 @@ function installCards(
       details: { ...known, ...details },
       ...(tag === undefined ? {} : { tag }),
     };
-    void Promise.resolve(pi.sendMessage(message, options)).catch((error: unknown) =>
-      logger.warn("envoy: Oh My Pi refused an Envoy card after it took it", {
-        eventID: identity.eventId,
-        error: messageFor(error),
-      })
-    );
+    return pi.sendMessage(message, options);
   };
 
   const hostSettled = (): boolean => {
@@ -2797,15 +2795,15 @@ function installUnwrittenFrames(
   const postKeyed = stopNoticePoster();
   const unwritten = new UnwrittenFrames({
     sessionID: () => vars.sessionID,
-    hostIsOn: (card) => hostSessionID() === card,
+    hostIsOn: (card) => !vars.shuttingDown && hostSessionID() === card,
     settled: hostSettled,
     scheduleHandBack: (run) => {
       const context = vars.activeSessionContext;
       if (vars.shuttingDown || !envoy.enabled || context === undefined) return undefined;
       return countedInterval(context, run, envoy.heartbeatMs);
     },
-    admitsTurns: () => !scope.admission.closed,
-    recordsAnswer: () => recordsFor({ vars, session: vars.sessionID })?.answering() !== false,
+    admitsTurns: () => !vars.shuttingDown && !scope.admission.closed,
+    recordsAnswer: () => recordsFor({ vars, session: vars.sessionID })?.answering() === true,
     handCard,
     cardNotShown,
     handNotice: (notice) =>
@@ -5557,7 +5555,11 @@ function installDelivery(
         claim,
         rendered.delivery,
         isUserTurnCandidate(rendered),
-        held === undefined || !takesCardsBack(vars) ? undefined : handedTurn(held, "card")
+        {
+          topic: envelope?.topic ?? publicForm(relayed.subject),
+          turn: held === undefined || !takesCardsBack(vars) ? undefined : handedTurn(held, "card"),
+          isCurrent: () => relayOpen(owner),
+        }
       );
     };
     const untilAnswering = (): Promise<void> =>
@@ -11994,18 +11996,12 @@ function installSubagentRelays(
   const subagentInbox = new SubagentInbox({
     context: () => vars.subagentContext,
     open: () => !vars.shuttingDown,
+    keepWhole: (identity, text) => keepWholeCard(logger, identity.sessionId, identity, text),
     send: (content, details) =>
       pi.sendMessage(
         {
           customType: ENVOY_MESSAGE,
-          content: fitCard(content, cardForm(cardBytes(content)), (text) =>
-            keepWholeCard(
-              logger,
-              details.subagentIdentity.sessionId,
-              details.subagentIdentity,
-              text
-            )
-          ),
+          content,
           display: true,
           details,
         },
@@ -12027,7 +12023,8 @@ function installSubagentRelays(
         await subagentInbox.deliver(
           identity,
           rendered.content,
-          direct && { mayBeRepeat: direct.mayBeRepeat === true }
+          direct && { mayBeRepeat: direct.mayBeRepeat === true },
+          frame.subject
         );
         if (rendered.envelope !== undefined && !vars.shuttingDown) noteInbox(rendered.envelope);
       } catch (error) {

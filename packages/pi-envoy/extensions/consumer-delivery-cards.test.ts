@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { legacyDispatchIssueSubject } from "@legion/contracts";
 import { until } from "@legion/test-fixtures/wait";
 import type { logger } from "@oh-my-pi/pi-utils";
+import { decode } from "@toon-format/toon";
 import { REPLAY_DELIVERED_ENTRY } from "../src/missed-messages";
 import { AGENT, bootConsumer, peer, SESSION } from "../test/consumer-delivery-session";
 import {
@@ -282,11 +283,19 @@ describe("consumer delivery", () => {
           );
 
           expect(session.replies(inbox)).toEqual(["received", "done"]);
-          const shown = session.cards("evt-deep").map((card) => card.content);
-          expect(shown).toEqual([expect.stringContaining(`\n  message: "{\\"a\\":{\\"a\\":`)]);
-          const stub = String(shown[0]);
+          const shown = session.cards("evt-deep");
+          expect(shown).toHaveLength(1);
+          const stub = String(shown[0]?.content);
           expect(Buffer.byteLength(stub)).toBeLessThanOrEqual(2_048);
-          const kept = /the whole card is in (\S+)\]$/.exec(stub)?.[1];
+          const { envoy } = decode(stub) as {
+            envoy: { id: string; topic: string; preview: string; note: string };
+          };
+          expect(envoy).toMatchObject({
+            id: "evt-deep",
+            topic: AGENT,
+            preview: expect.stringContaining(`\n  message: "{\\"a\\":{\\"a\\":`),
+          });
+          const kept = /the whole card is in (.+)\]$/.exec(envoy.note)?.[1];
           expect(kept).toBeDefined();
           expect(readFileSync(kept ?? "", "utf8")).toContain(
             `\n  message: ${JSON.stringify(nested)}`

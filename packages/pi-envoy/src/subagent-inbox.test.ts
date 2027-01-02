@@ -1,10 +1,14 @@
 import { expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { HandledIdentity } from "@legion/envoy-client/host/identity";
 import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity";
-import type { SessionContext } from "@legion/pi-shared/pi-types";
+import type { PiApi, SessionContext } from "@legion/pi-shared/pi-types";
 import { onPassClock, settle } from "../test/extension-harness";
+import { saveWholeCard } from "./card-room";
 import { ChildRefusedError, childRefusalOf } from "./ended-subagent-mail";
-import { SubagentInbox } from "./subagent-inbox";
+import { SubagentInbox, showSubagentNotice } from "./subagent-inbox";
 
 const identity: HandledIdentity = {
   sessionId: "ses_parent",
@@ -20,10 +24,15 @@ const FIRST = { mayBeRepeat: false };
 
 function fixture(
   save?: () => Promise<void>,
-  host: { readonly queues?: boolean; readonly sends?: () => void | Promise<void> } = {}
+  host: {
+    readonly queues?: boolean;
+    readonly sends?: () => void | Promise<void>;
+    readonly keepWhole?: (identity: HandledIdentity, text: string) => string | undefined;
+  } = {}
 ) {
   const entries: unknown[] = [];
   const sent: string[] = [];
+  const handed: HandledIdentity[] = [];
   const notices: string[] = [];
   const logs: string[] = [];
   const queued: (() => void)[] = [];
@@ -45,9 +54,11 @@ function fixture(
   inbox = new SubagentInbox({
     context: () => context,
     open: () => true,
+    keepWhole: host.keepWhole ?? (() => "saved-card.txt"),
     send(content, details) {
       const words = typeof content === "string" ? content : JSON.stringify(content);
       sent.push(words);
+      handed.push(details.subagentIdentity);
       const message = { customType: "envoy-message", content, details };
       const show = () => {
         entries.push({ type: "custom_message", ...message });
@@ -64,10 +75,11 @@ function fixture(
     inbox,
     entries,
     sent,
+    handed,
     notices,
     logs,
-    showQueued: () => {
-      for (const show of queued.splice(0)) show();
+    showQueued: (count = queued.length) => {
+      for (const show of queued.splice(0, count)) show();
     },
     says: (stopReason: string) => {
       const message = { role: "assistant", stopReason };
@@ -76,6 +88,205 @@ function fixture(
     },
   };
 }
+
+const event = (index: number): HandledIdentity => ({
+  sessionId: "ses_child",
+  source: ["github", "program", "dispatch-repair"][index % 3] ?? "github",
+  eventId: `event-${index}`,
+});
+
+const eventCard = (index: number): string => `${index}\n`.padEnd(60_000, "a");
+
+function deliverBurst(inbox: SubagentInbox) {
+  return Promise.allSettled(
+    Array.from({ length: 100 }, (_, index) =>
+      inbox.deliver(event(index), eventCard(index), undefined, "notifications.github.checks")
+    )
+  );
+}
+
+test("a busy child receives at most 131072 bytes from 100 event cards before its first save", async () => {
+  const child = fixture(async () => undefined, { queues: true });
+  const deliveries = deliverBurst(child.inbox);
+  try {
+    await settle();
+    expect(
+      child.sent.reduce((bytes, text) => bytes + Buffer.byteLength(text), 0)
+    ).toBeLessThanOrEqual(131_072);
+    expect(child.sent[0]).toBe(eventCard(0));
+    expect(child.sent[1]).toContain("id: event-1");
+    expect(child.sent[1]).toContain("topic: notifications.github.checks");
+    expect(child.sent[1]).toContain("saved-card.txt");
+    expect(Buffer.byteLength(child.sent[1] ?? "")).toBeLessThanOrEqual(2_048);
+    expect(child.sent.length).toBeLessThan(100);
+  } finally {
+    await child.inbox.close();
+    await deliveries;
+  }
+});
+
+test("a legacy child that gives no receipt still reserves room until it writes", async () => {
+  const child = fixture(undefined, { queues: true, sends: () => undefined });
+  let settled = false;
+  const deliveries = deliverBurst(child.inbox).then((results) => {
+    settled = true;
+    return results;
+  });
+  try {
+    await settle();
+    expect(child.sent.length).toBeLessThan(100);
+    expect(settled).toBe(false);
+    const handedBeforeWrite = child.sent.length;
+    child.showQueued();
+    await settle();
+    expect(child.sent.length).toBeGreaterThan(handedBeforeWrite);
+    for (let index = 0; index < 100 && child.entries.length < 100; index += 1) {
+      child.showQueued();
+      await settle();
+    }
+    expect(child.sent).toHaveLength(100);
+    expect((await deliveries).every((delivery) => delivery.status === "fulfilled")).toBe(true);
+  } finally {
+    await child.inbox.close();
+    await deliveries;
+  }
+});
+
+test("each event card is handed in order once as the child saves its backlog", async () => {
+  const confirmed = Promise.withResolvers<void>();
+  const child = fixture(() => confirmed.promise, { queues: true });
+  const deliveries = deliverBurst(child.inbox);
+  try {
+    await settle();
+    const handedBeforeSave = child.sent.length;
+    expect(handedBeforeSave).toBeLessThan(100);
+    child.showQueued(1);
+    await settle();
+    expect(child.sent).toHaveLength(handedBeforeSave);
+    confirmed.resolve();
+    await settle();
+    expect(child.sent.length).toBeGreaterThan(handedBeforeSave);
+    for (let index = 0; index < 100; index += 1) {
+      child.showQueued();
+      await settle();
+    }
+    expect(child.handed.map(({ eventId }) => eventId)).toEqual(
+      Array.from({ length: 100 }, (_, index) => `event-${index}`)
+    );
+    expect(await deliveries).toEqual(
+      Array.from({ length: 100 }, () => ({ status: "fulfilled", value: undefined }))
+    );
+  } finally {
+    confirmed.resolve();
+    await child.inbox.close();
+    await deliveries;
+  }
+});
+
+test("agent mail and a direct reply bypass an event burst and use the child's remaining room", async () => {
+  const child = fixture(async () => undefined, { queues: true });
+  const burst = deliverBurst(child.inbox);
+  await settle();
+  const agentMail = "m".repeat(65_536);
+  const reply = "direct reply";
+  const later = "later event";
+  const deliveries = Promise.allSettled([
+    child.inbox.deliver(identity, agentMail),
+    child.inbox.deliver(event(100), reply, FIRST),
+    child.inbox.deliver(event(101), later),
+  ]);
+  try {
+    await settle();
+    expect(child.sent).toContain(agentMail);
+    expect(child.sent).toContain(reply);
+    expect(child.sent.includes(later)).toBe(false);
+    const handed = child.sent.length;
+    child.showQueued(1);
+    await settle();
+    expect(child.sent).toHaveLength(handed);
+  } finally {
+    await child.inbox.close();
+    await Promise.all([burst, deliveries]);
+  }
+});
+
+test("large cards from people go whole while event cards wait for room", async () => {
+  const child = fixture(async () => undefined, { queues: true });
+  const burst = deliverBurst(child.inbox);
+  await settle();
+  const people: HandledIdentity[] = ["dispatch", "human", "slack", "whatsapp", "ghostwispr"].map(
+    (source, index) => ({ ...event(100 + index), source })
+  );
+  people.push({
+    ...event(105),
+    person: { resource: "message", id: "person", target: "ses_child", attempt: 1, mode: "aside" },
+  });
+  const cards = people.map((person) => ({
+    person,
+    words: `${person.source} card\n`.padEnd(65_537, "p"),
+  }));
+  const deliveries = Promise.allSettled(
+    cards.map(({ person, words }) => child.inbox.deliver(person, words))
+  );
+  try {
+    await settle();
+    const cutOrWaiting = cards
+      .filter(({ words }) => !child.sent.includes(words))
+      .map(({ person }) => person.source);
+    expect(cutOrWaiting).toEqual([]);
+  } finally {
+    await child.inbox.close();
+    await Promise.all([burst, deliveries]);
+  }
+});
+
+test("a lone oversized event has a stub, its original identity, and a complete saved card", async () => {
+  const root = mkdtempSync(join(tmpdir(), "subagent-card-"));
+  let saved = "";
+  const child = fixture(async () => undefined, {
+    queues: true,
+    keepWhole: (identity, text) => {
+      saved = saveWholeCard(root, identity.sessionId, identity.eventId ?? "event", text);
+      return saved;
+    },
+  });
+  const key = { ...event(0), sourceEventId: "upstream-check", publicationDigest: "check-1" };
+  const original = "Check report ✅\n".padEnd(65_537, "x");
+  const delivery = Promise.allSettled([
+    child.inbox.deliver(key, original, undefined, "notifications.github.checks"),
+  ]);
+  try {
+    await settle();
+    expect(child.sent).toHaveLength(1);
+    const stub = child.sent[0] ?? "";
+    expect(Buffer.byteLength(stub)).toBeLessThanOrEqual(2_048);
+    expect(stub).toContain(`the whole card is in ${saved}`);
+    expect(child.handed).toEqual([key]);
+    expect(await Bun.file(saved).text()).toBe(original);
+    expect(await Promise.race([delivery, "pending"])).toBe("pending");
+    child.showQueued();
+    expect(await delivery).toEqual([{ status: "fulfilled", value: undefined }]);
+  } finally {
+    await child.inbox.close();
+    await delivery;
+    rmSync(root, { recursive: true });
+  }
+});
+
+test("a large notice is handed to a busy child as a stub", () => {
+  const sent: Parameters<PiApi["sendMessage"]>[] = [];
+  const sendMessage: PiApi["sendMessage"] = (...args) => {
+    sent.push(args);
+  };
+  const original = "Envoy notice\n".padEnd(65_537, "n");
+  showSubagentNotice({ sendMessage }, { isIdle: () => false }, original);
+  expect(sent).toHaveLength(1);
+  const [message, options] = sent[0] ?? [];
+  const words = message !== undefined && "content" in message ? String(message.content) : "";
+  expect(Buffer.byteLength(words)).toBeLessThanOrEqual(2_048);
+  expect(words).toContain("[envoy: card cut");
+  expect(options).toEqual({ deliverAs: "aside", triggerTurn: false });
+});
 
 for (const failure of ["refused", "hung"] as const) {
   test(`one subagent hold stops later mail and tells only that conversation (${failure})`, () =>

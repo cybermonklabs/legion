@@ -1,3 +1,6 @@
+import { randomUUID } from "node:crypto";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
   type HandledIdentity,
@@ -12,6 +15,15 @@ import { LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
 import type { ContentBlock, PiApi, SessionContext } from "@legion/pi-shared/pi-types";
 import { stringField } from "@legion/pi-shared/read-once";
 import { confirmSessionSave } from "@legion/pi-shared/subagent-session";
+import {
+  cardBytes,
+  cardForm,
+  eventCardForm,
+  fitCard,
+  isEventCardIdentity,
+  isPersonCardIdentity,
+  saveWholeCard,
+} from "./card-room";
 import { ChildRefusedError, MOST_COPIES, subagentMailKey } from "./ended-subagent-mail";
 import { cardIdentity } from "./host-records";
 import { ENVOY_MESSAGE, withRepeatNote } from "./missed-messages";
@@ -66,12 +78,14 @@ interface PendingMail {
   handed: boolean;
   saved: boolean;
   needsAnswer: boolean;
+  unwrittenBytes: number;
   saving?: Promise<void>;
 }
 
 interface InboxHost {
   context(): SessionContext | undefined;
   open(): boolean;
+  keepWhole?(identity: HandledIdentity, text: string): string | undefined;
   send(
     content: string | readonly ContentBlock[],
     details: { readonly subagentDelivery: string; readonly subagentIdentity: HandledIdentity }
@@ -82,12 +96,23 @@ interface InboxHost {
 
 export function showSubagentNotice(
   pi: Pick<PiApi, "sendMessage">,
-  context: Pick<SessionContext, "isIdle"> | undefined,
+  context:
+    | (Pick<SessionContext, "isIdle"> & Partial<Pick<SessionContext, "sessionManager">>)
+    | undefined,
   content: string
 ): void {
   const isWorking = context?.isIdle?.() === false;
+  const words = fitCard(content, cardForm(cardBytes(content)), (text) => {
+    const sessionID = context?.sessionManager?.getSessionId();
+    if (sessionID === undefined) return undefined;
+    try {
+      return saveWholeCard(join(tmpdir(), "envoy-cards"), sessionID, randomUUID(), text);
+    } catch {
+      return undefined;
+    }
+  });
   void pi.sendMessage(
-    { customType: ENVOY_MESSAGE, content, display: true, details: LOCAL_ENVOY_NOTICE },
+    { customType: ENVOY_MESSAGE, content: words, display: true, details: LOCAL_ENVOY_NOTICE },
     { deliverAs: isWorking ? "aside" : "steer", triggerTurn: false }
   );
 }
@@ -99,6 +124,9 @@ export class SubagentInbox {
   readonly #hold: StoreHold;
   readonly #outage: RecordsOutage;
   readonly #closed = new AbortController();
+  #eventTail = Promise.resolve();
+  #room = Promise.withResolvers<void>();
+  #unwrittenBytes = 0;
   #loggedFallback = false;
 
   constructor(host: InboxHost) {
@@ -115,7 +143,8 @@ export class SubagentInbox {
   async deliver(
     identity: HandledIdentity,
     content: string | readonly ContentBlock[],
-    direct?: { readonly mayBeRepeat: boolean }
+    direct?: { readonly mayBeRepeat: boolean },
+    topic?: string
   ): Promise<void> {
     const key = subagentMailKey(identity);
     if (this.#pending.has(key)) throw new ChildRefusedError("at-work");
@@ -132,52 +161,40 @@ export class SubagentInbox {
       handed: false,
       saved: false,
       needsAnswer: direct !== undefined,
+      unwrittenBytes: 0,
     };
     void pending.settled.promise.catch(() => undefined);
     this.#pending.set(key, pending);
     this.#outage.waits(pending.settled.promise);
+    const isEvent = direct === undefined && isEventCardIdentity(identity);
+    const eventTurn = isEvent ? Promise.withResolvers<void>() : undefined;
+    const earlierEvent = this.#eventTail;
+    if (eventTurn !== undefined) this.#eventTail = eventTurn.promise;
     try {
-      const earlier = [...this.#pending.values()].flatMap((mail) =>
-        mail !== pending && mail.saving !== undefined ? [mail.saving] : []
-      );
-      await this.#until(Promise.all(earlier));
-      if (this.#hold.waiting()) {
-        await this.#hold.ask(
-          () => this.#save(context, pending.host),
-          (work) => this.#until(work)
+      try {
+        const earlier = [...this.#pending.values()].flatMap((mail) =>
+          mail !== pending && mail.saving !== undefined ? [mail.saving] : []
         );
-        if (pending.ended.signal.aborted) throw pending.ended.signal.reason;
-      }
-      if (!this.#host.open()) throw new Error("the task subagent is closed");
-      const entries = context.sessionManager.getEntries();
-      const copies = linesOf(entries, identity).length;
-      if (answered(entries, identity)) {
-        pending.needsAnswer = false;
-        this.#savePending(pending);
-      } else if (pending.needsAnswer && copies >= MOST_COPIES) {
-        pending.settled.reject(new ChildRefusedError("had-twice"));
-      } else {
-        const repeat = direct?.mayBeRepeat === true || copies > 0;
-        const words = repeat ? withRepeatNote(content) : content;
-        pending.handed = true;
-        const sending = this.#host.send(words, {
-          subagentDelivery: key,
-          subagentIdentity: identity,
+        if (eventTurn !== undefined) await earlierEvent;
+        await this.#until(Promise.all(earlier));
+        await this.#place(pending, {
+          key,
+          content,
+          isEvent,
+          mayBeRepeat: direct?.mayBeRepeat === true,
+          topic,
         });
-        if (sending === undefined && context.sessionManager.flushSyncThenConfirm === undefined) {
-          this.#fallback();
-          pending.saved = true;
-          this.#settle(pending);
-        } else if (sending !== undefined) {
-          void sending.catch((error: unknown) => {
-            if (pending.saving === undefined) pending.settled.reject(error);
-          });
-        }
+      } finally {
+        eventTurn?.resolve();
       }
       await pending.settled.promise;
       this.#handled.push(identity);
+    } catch (error) {
+      pending.settled.reject(error);
+      throw error;
     } finally {
       this.#pending.delete(key);
+      this.#freeRoom(pending);
     }
   }
 
@@ -232,6 +249,88 @@ export class SubagentInbox {
     );
   }
 
+  async #place(
+    pending: PendingMail,
+    {
+      key,
+      content,
+      isEvent,
+      mayBeRepeat,
+      topic,
+    }: {
+      readonly key: string;
+      readonly content: string | readonly ContentBlock[];
+      readonly isEvent: boolean;
+      readonly mayBeRepeat: boolean;
+      readonly topic: string | undefined;
+    }
+  ): Promise<void> {
+    const { context, identity } = pending;
+    for (;;) {
+      if (this.#hold.waiting()) {
+        await this.#hold.ask(
+          () => this.#save(context, pending.host),
+          (work) => this.#until(work)
+        );
+      }
+      pending.ended.signal.throwIfAborted();
+      if (!this.#host.open()) throw new Error("the task subagent is closed");
+      if (pending.saving !== undefined) return;
+      const entries = context.sessionManager.getEntries();
+      const copies = linesOf(entries, identity).length;
+      if (answered(entries, identity)) {
+        pending.needsAnswer = false;
+        this.#savePending(pending);
+        return;
+      }
+      if (pending.needsAnswer && copies >= MOST_COPIES) {
+        throw new ChildRefusedError("had-twice");
+      }
+      const words = mayBeRepeat || copies > 0 ? withRepeatNote(content) : content;
+      const bytes = cardBytes(words);
+      const form = isEvent ? eventCardForm(bytes, this.#unwrittenBytes) : cardForm(bytes);
+      if (form === undefined) {
+        await this.#until(this.#room.promise);
+        continue;
+      }
+      const fitted = isPersonCardIdentity(identity)
+        ? words
+        : fitCard(words, form, (text) => this.#host.keepWhole?.(identity, text), {
+            eventId: identity.eventId,
+            topic,
+          });
+      this.#send(pending, key, fitted);
+      return;
+    }
+  }
+
+  #send(pending: PendingMail, key: string, content: string | readonly ContentBlock[]): void {
+    pending.handed = true;
+    pending.unwrittenBytes = cardBytes(content);
+    this.#unwrittenBytes += pending.unwrittenBytes;
+    const sending = this.#host.send(content, {
+      subagentDelivery: key,
+      subagentIdentity: pending.identity,
+    });
+    if (
+      sending === undefined &&
+      pending.context.sessionManager.flushSyncThenConfirm === undefined
+    ) {
+      this.#fallback();
+    }
+    void sending?.catch((error: unknown) => {
+      if (pending.saving === undefined) pending.settled.reject(error);
+    });
+  }
+
+  #freeRoom(pending: PendingMail): void {
+    if (pending.unwrittenBytes === 0) return;
+    this.#unwrittenBytes -= pending.unwrittenBytes;
+    pending.unwrittenBytes = 0;
+    this.#room.resolve();
+    this.#room = Promise.withResolvers<void>();
+  }
+
   #fallback(): void {
     if (this.#loggedFallback) return;
     this.#loggedFallback = true;
@@ -280,6 +379,7 @@ export class SubagentInbox {
         if (final.kind === "unavailable") throw new Error(final.reason);
       }
       pending.saved = true;
+      this.#freeRoom(pending);
       this.#settle(pending);
     })();
     void pending.saving.catch((error: unknown) => {

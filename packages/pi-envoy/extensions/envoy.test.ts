@@ -25662,15 +25662,6 @@ describe("envoy OMP extension", () => {
       restoredEntries?: readonly unknown[]
     ) => {
       const fixture = createPi();
-      await envoyExtension(
-        sendMessage === undefined
-          ? fixture.pi
-          : {
-              ...fixture.pi,
-              sendMessage: (message, options) =>
-                sendMessage(message.content, message.details, options),
-            }
-      );
       const initial = sessionWithTranscript(id, file, heartbeats);
       const context =
         restoredEntries === undefined
@@ -25683,6 +25674,28 @@ describe("envoy OMP extension", () => {
                 getEntries: () => [...restoredEntries, ...fixture.entries],
               },
             };
+      if (sendMessage === undefined) {
+        const send = fixture.pi.sendMessage;
+        const sendWithWrite: TestPi["sendMessage"] = (message, options) => {
+          send(message, options);
+          if (message.details?.subagentIdentity !== undefined) {
+            void fixture.handlers.get("message_end")?.(
+              { message: { role: "custom", ...message } },
+              context
+            );
+          }
+        };
+        Object.assign(fixture.pi, { sendMessage: sendWithWrite });
+      }
+      await envoyExtension(
+        sendMessage === undefined
+          ? fixture.pi
+          : {
+              ...fixture.pi,
+              sendMessage: (message, options) =>
+                sendMessage(message.content, message.details, options),
+            }
+      );
       await fixture.handlers.get("session_start")?.({}, context);
       return { ...fixture, context };
     };
