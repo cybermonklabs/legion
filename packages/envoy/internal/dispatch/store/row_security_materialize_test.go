@@ -59,6 +59,7 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		{"20270101090000_messages_reach_unseen_agents", RowSecurityUnseenReadersSQL, RowSecurityUnseenReadersDownSQL},
 		{checkInEventsMigration, RowSecurityCheckInEventsSQL, RowSecurityCheckInEventsDownSQL},
 		{"20270101125500_insert_pass", RowSecurityInsertPassSQL, RowSecurityInsertPassDownSQL},
+		{"20270102062101_text_editions_keys", RowSecurityTextEditionsSQL, RowSecurityTextEditionsDownSQL},
 		{milestoneEventsMigration, RowSecurityMilestoneEventsSQL, RowSecurityMilestoneEventsDownSQL},
 		{commentWrittenEventsMigration, RowSecurityCommentWrittenSQL, RowSecurityCommentWrittenDownSQL},
 	} {

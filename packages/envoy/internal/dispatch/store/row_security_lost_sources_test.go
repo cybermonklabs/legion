@@ -57,6 +57,15 @@ var lostSources = map[string]struct {
 			{"artifact", lostItem, "issue", "OPEN-900", NobodyTarget}, {"invented_later_kind", "later", "issue", "OPEN-900", NobodyTarget},
 		},
 	},
+	"text_links": {
+		insert: `insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at) values ($1, $2, '', 'mentions', $3, $4, now())
+			on conflict do nothing`,
+		sources: []lostSource{
+			{"artifact", linkingDocument, "issue", "OPEN-900", ""}, {"ask", linkingAsk, "issue", "OPEN-900", ""},
+			{"comment", linkingPost, "issue", "OPEN-900", ""}, {"artifact", lostItem, "issue", "OPEN-900", NobodyTarget},
+			{"ask", lostItem, "issue", "OPEN-900", EveryProjectTarget}, {"comment", lostItem, "issue", "OPEN-900", EveryProjectTarget},
+		},
+	},
 }
 
 // TestARowWhoseSourceNobodyFindsKeepsItsWordsClosed: a row takes its project from the item that it starts at. Without that

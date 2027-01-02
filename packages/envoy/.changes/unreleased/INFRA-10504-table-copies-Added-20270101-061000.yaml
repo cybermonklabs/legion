@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `DISPATCH_TABLE_COPIES=off`, read once at boot, starts none of the jobs that copy the rows of an old table into a new one and compare the two. A process with the `worker` role then logs `dispatch: table copy deferred` once for each such job. The default is `on`. The new table `table_copies` holds how far each copy is, and `table_copy_open` names each item that the new table does not have right yet.
+time: 2027-01-01T06:10:00Z
+custom:
+  Issue: INFRA-10504

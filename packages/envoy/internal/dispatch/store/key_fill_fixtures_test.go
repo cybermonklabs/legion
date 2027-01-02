@@ -292,6 +292,8 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 		fixture.row = map[string]string{"body": keyFillWords}
 		fixture.dearest = map[string]string{"in_reply_to": keyFillSource("messages", "1"), "replies_to_quote": `'quoted words'`, "target": `'session:catalog-session'`}
 		fixture.sources = 2
+	case "text_editions":
+		fixture.row = map[string]string{"place": `1000000 + n`}
 	case "item_person_mentions", "session_owners":
 		fixture.row = map[string]string{"login": `'fill-' || n`}
 	case "delivery_intents":

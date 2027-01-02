@@ -4,10 +4,12 @@ package testserver
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -16,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/filltest"
@@ -53,6 +56,20 @@ func (rig *ReleaseOneRig) PassEachJob(t *testing.T) {
 		t.Errorf("the keyword fill: %v", err)
 	}
 	apitest.DrainSearchItems(t, ctx, rig.Database)
+	quiet := slog.New(slog.DiscardHandler)
+	for name, copier := range map[string]store.TableCopier{refs.TextLinksCopy: refs.NewTextLinks(quiet), refs.TextEditionsCopy: &refs.TextEditions{}} {
+		job := rig.Database.NewTableCopyJob(name, copier, quiet, clock.Real(), 0)
+		for more := true; more; {
+			var err error
+			if more, err = job.Step(ctx); err != nil {
+				t.Fatalf("the job of %s: %v", name, err)
+			}
+		}
+		var copied, compared bool
+		if err := rig.Database.Pool.QueryRow(ctx, `select copied_at is not null, compared_at is not null from table_copies where copy = $1`, name).Scan(&copied, &compared); err != nil || !copied || !compared {
+			t.Errorf("the job of %s filled the table: %t, and found both places equal: %t (%v)", name, copied, compared, err)
+		}
+	}
 }
 
 // SearchByMeaningVectors embeds what the rig's database holds, turns the arms that read meaning_vectors on and runs each search by

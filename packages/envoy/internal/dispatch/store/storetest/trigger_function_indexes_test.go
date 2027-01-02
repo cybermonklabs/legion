@@ -18,6 +18,7 @@ type triggerWholeRead struct{ table, function, reason, bound string }
 // triggerTextsMadeAtRunTime gives each trigger function that makes a statement's text when it runs the reason why that
 // statement reads no table whole. Such a text has no plan before.
 var triggerTextsMadeAtRunTime = map[string]string{
+	"text_editions_follow_comment":  "it asks by the comment whether a row is owed, where that table still exists",
 	"search_text_versions_inserted": "it updates each row by its whole primary key",
 }
 
