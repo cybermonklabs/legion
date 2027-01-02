@@ -135,7 +135,7 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 	} else {
 		r = newOwnerStepsRig(t, proof, board, 1, project, func(r *ownerStepsRig) {
 			if paused {
-				r.tune = func(o *overrides) { o.podLoadSettle = tasksRigLoadSettle }
+				r.tune = func(o *overrides) { o.clock, o.podLoadSettle = nil, tasksRigLoadSettle }
 			}
 		})
 	}
