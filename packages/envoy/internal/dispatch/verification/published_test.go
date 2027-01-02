@@ -1,13 +1,37 @@
 package verification
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+// Published is the one rule of whether the writer's Dispatch verification run is posted at a head
+// of repo (the SQL function verification_published). It answers the conclusion and the decision
+// revision of the confirmed run there. Posted is true while the run's GitHub App and repository
+// match the recorded scope and no mark is owed for the head or the current owners of its open pull
+// requests. A success is also owed while a mark for a former owner invalidates a decision it used.
+// Where no confirmed run stands at the head it answers "", 0 and false.
+func Published(ctx context.Context, q store.Queryer, repo, head string) (conclusion string, revision int64, posted bool, err error) {
+	err = q.QueryRow(ctx, `select conclusion, revision, posted from verification_published($1, $2)`, repo, head).
+		Scan(&conclusion, &revision, &posted)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", 0, false, nil
+	}
+	if err != nil {
+		return "", 0, false, fmt.Errorf("read the Dispatch verification run at %s %s: %w", repo, head, err)
+	}
+	return conclusion, revision, posted, nil
+}
 
 const publishedRepo = "acme/widgets"
 
-// postRun stores a Dispatch verification run at head as the check publisher records it.
 func (r *owedRig) postRun(t *testing.T, repo, head, check, conclusion string, revision int64, confirmed bool) {
 	t.Helper()
 	if _, err := r.db.Pool.Exec(t.Context(), `insert into check_run_verdicts
@@ -18,8 +42,6 @@ func (r *owedRig) postRun(t *testing.T, repo, head, check, conclusion string, re
 	}
 }
 
-// writerScope records the scope of a writer of App 42, the App postRun posts as, on publishedRepo:
-// Published answers posted only for a run that writer keeps.
 func (r *owedRig) writerScope(t *testing.T) {
 	t.Helper()
 	r.exec(t, `insert into verification_writer_scope (app_id, repos) values (42, '{acme/widgets}')`)
@@ -45,6 +67,7 @@ func (r *owedRig) published(t *testing.T, repo, head string) publishedAnswer {
 // lower-case name, and nothing where the run is unconfirmed, of another check, or absent. The
 // writer's scope names the run's App and repository.
 func TestPublishedAnswersTheConfirmedConclusion(t *testing.T) {
+	t.Parallel()
 	r := newOwedRig(t)
 	r.writerScope(t)
 	if got := r.published(t, publishedRepo, owedHeadA); got != (publishedAnswer{}) {
@@ -74,6 +97,7 @@ func TestPublishedAnswersTheConfirmedConclusion(t *testing.T) {
 // another issue, or of an issue whose pull request at the head is closed, leaves it posted. The
 // writer's scope names the run's App and repository.
 func TestPublishedAnswersNotPostedWhileTheIssueIsOwed(t *testing.T) {
+	t.Parallel()
 	r := newOwedRig(t)
 	r.writerScope(t)
 	for _, sql := range []string{
@@ -116,6 +140,7 @@ func TestPublishedAnswersNotPostedWhileTheIssueIsOwed(t *testing.T) {
 // the conclusion, the decision revision, the GitHub App and the time the run was posted, beside
 // posted. The writer's scope names the run's App and repository.
 func TestVerificationPublishedGivesTheRunIdAppAndCompletionTime(t *testing.T) {
+	t.Parallel()
 	r := newOwedRig(t)
 	r.writerScope(t)
 	r.postRun(t, publishedRepo, owedHeadA, "Dispatch verification", "success", 9, true)
@@ -137,5 +162,16 @@ func TestVerificationPublishedGivesTheRunIdAppAndCompletionTime(t *testing.T) {
 		t.Fatalf("verification_published answers run %d, %s, revision %d, app %d, completed %s, posted %t;"+
 			" want run 77, success, revision 9, app 42, completed %s, posted true",
 			runID, conclusion, revision, app, completed, posted, want)
+	}
+}
+
+func TestPublishedReadsTheWritersCanonicalRepositoryRow(t *testing.T) {
+	t.Parallel()
+	r := newOwedRig(t)
+	r.writerScope(t)
+	r.postRun(t, "Acme/Widgets", owedHeadA, "Dispatch verification", "success", 2, true)
+	r.postRun(t, "acme/widgets", owedHeadA, "Dispatch verification", "failure", 5, true)
+	if got := r.published(t, "Acme/Widgets", owedHeadA); got != (publishedAnswer{"failure", 5, true}) {
+		t.Fatalf("Published read %+v, want the failure at revision 5 under the canonical repository name", got)
 	}
 }
