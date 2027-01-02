@@ -154,6 +154,7 @@ var Order = []string{
 	DeliverySessionGroups.Name,
 	DeliveryChangeLog.Name,
 	LegionObservations.Name,
+	SearchWordChanges.Name,
 	SearchItems.Name,
 	RecipientsCatchUp.Name,
 	GitHubSnippetCache.Name,

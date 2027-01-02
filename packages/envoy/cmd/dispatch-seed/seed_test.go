@@ -534,6 +534,27 @@ func TestSeedWithoutMigratingBuildsNoSearchIndex(t *testing.T) {
 	}
 }
 
+// TestSeedWithoutMigratingFillsASchemaWithoutTheSearchWordChanges: the schema of a release before
+// migration 20270102060000 has no table search_word_changes and no pass over it, since its triggers
+// write the totals themselves. Seed with Migrate false, as --no-migrate runs it, ends there too.
+func TestSeedWithoutMigratingFillsASchemaWithoutTheSearchWordChanges(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	for _, statement := range []string{
+		`create or replace function public.search_word_counts_add(p_project_keys text[], p_searches tsvector[], p_signs integer[]) returns void language sql as 'select'`,
+		`drop function public.search_word_changes_apply(integer)`,
+		`drop table public.search_word_changes`,
+	} {
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("make the schema, %s: %v", statement, err)
+		}
+	}
+	if err := Seed(ctx, Options{DatabaseURL: databaseURLOf(t, database), Sizes: newSizes(pairScale), Out: io.Discard}); err != nil {
+		t.Errorf("Seed without migrating: %v", err)
+	}
+}
+
 func TestSeedReplyPlansInheritTheirOwnersAndAskThreads(t *testing.T) {
 	t.Parallel()
 	s := newSizes(testScale)
@@ -896,7 +917,7 @@ const documentSearchOwed = `
 
 func assertNoOwedWork(t *testing.T, database *store.Store, staleCounts string) {
 	t.Helper()
-	var blocks, grammar, items, excerpts, documentSearchRows, stale, staleDocuments, search int
+	var blocks, grammar, items, excerpts, documentSearchRows, stale, staleDocuments, search, words int
 	if err := database.Pool.QueryRow(context.Background(), owedWorkCounts).
 		Scan(&blocks, &grammar, &items, &excerpts); err != nil {
 		t.Fatalf("count the owed work: %v", err)
@@ -909,6 +930,9 @@ func assertNoOwedWork(t *testing.T, database *store.Store, staleCounts string) {
 	}
 	if err := database.Pool.QueryRow(context.Background(), searchItemsOwed).Scan(&search); err != nil {
 		t.Fatalf("count the items owed a search table row: %v", err)
+	}
+	if err := database.Pool.QueryRow(context.Background(), searchWordChangesOpen).Scan(&words); err != nil {
+		t.Fatalf("count the open changes of the search word counts: %v", err)
 	}
 	waiting, err := database.VersionsWithoutWords(context.Background())
 	if err != nil {
@@ -927,6 +951,7 @@ func assertNoOwedWork(t *testing.T, database *store.Store, staleCounts string) {
 		{"mentions whose excerpt is older than their document's latest version and would be owed again", stale},
 		{"documents holding a mention whose excerpt freshness is behind their latest version", staleDocuments},
 		{"items owed a search table row", search},
+		{"open changes of the search word counts", words},
 	} {
 		if count.value != 0 {
 			t.Errorf("%s: %d, want 0", count.label, count.value)

@@ -132,7 +132,7 @@ var (
 	aLength      = Rule{Name: "a Content-Length", Why: "the two differ by as many bytes as the two bodies do, or one side states none, since only the other's body fits in the server's write buffer of 2048 bytes"}
 	aSettleMark  = Rule{Name: "which transaction clears a settlement's mark", ByRequest: true, Why: "a save marks its document and the settlement clears the mark, in the save's transaction or in a later one, by which of them " +
 		"gets to the document first. Every write of the mark is compared with its values, and so is whether each save's own transaction marks its document; a mark cleared before its save is a difference"}
-	aSplitBatch = Rule{Name: "how many batches of the search index wrote a row", ByRequest: true, Why: "a batch, which is a transaction that takes rows off " + indexQueue + ", takes what the queue holds when it starts, so the items of one request " +
+	aSplitBatch = Rule{Name: "how many batches of the search index wrote a row", ByRequest: true, Why: "a batch, which is a transaction that takes rows off " + indexQueue + " or " + countsQueue + ", takes what the queue holds when it starts, so the items of one request " +
 		"go in one batch or in several. The row is compared as the last batch left it, and every write that another transaction made of it as a write of any table is"}
 	aLoneTime = Rule{Name: "a time's fraction, shown by one reading of a clock", Why: "one side wrote it to thousandths or millionths of a second where the other wrote more digits. A reading of the finer form ends in " +
 		"three zeros once in a thousand, and all times made from it with it, so a place where that side's times come from one reading does not show whether it writes fewer digits: compare it by hand"}

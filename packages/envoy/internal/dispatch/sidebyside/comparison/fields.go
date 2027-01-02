@@ -156,9 +156,12 @@ var firstUseTables = map[string]string{
 	"search_upkeep_window_slots": "whether the write is the first to take the slot, which follows from the slot's number",
 }
 
-const indexQueue = "search_items_queue"
+const (
+	indexQueue  = "search_items_queue"
+	countsQueue = "search_word_changes"
+)
 
-var batchedTables = map[string]bool{"search_items": true, "search_word_counts": true, "search_word_projects": true}
+var batchedTables = map[string]bool{"search_items": true, countsQueue: true, "search_word_counts": true, "search_word_projects": true}
 
 var leftOutColumnMembers = map[string]map[string]string{
 	"ask_rewrites.calls":   {"elapsed_ms": measured, "queued_ms": measured},

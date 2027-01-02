@@ -31,6 +31,7 @@ var rowSecurityClosedLater = map[string]string{
 	"search_items_bm25_terms":     "the keyword search reads it",
 	"search_items_queue":          "the check for near copies reads there which items the search index still owes a read",
 	"search_items_unwritten":      "the keyword search reads it",
+	"search_word_changes":         "a request may still delete from search_items, and the trigger there leaves the words that it takes off",
 	"search_word_counts":          "a request may still delete from search_items, and the trigger there takes the words off",
 	"search_word_projects":        "a request may still delete from search_items, and the trigger there takes the words off",
 	"text_trees":                  "the pages that show a text read its parsed tree there",

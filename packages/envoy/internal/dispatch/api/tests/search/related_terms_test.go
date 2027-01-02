@@ -21,10 +21,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -572,6 +574,83 @@ func TestRelatedTermsAreTheKeptCountsLessTheCheckedIssuesRows(t *testing.T) {
 	require("once the worker took the retitle", source, others)
 }
 
+func writeSearchItemsWithoutThePass(t *testing.T, ctx context.Context, database *store.Store) {
+	t.Helper()
+	storetest.MakeVersionWords(t, database)
+	for more := true; more; {
+		var err error
+		if _, more, _, err = database.TryDrainSearchItemsQueue(ctx, versions.HeadForm); err != nil {
+			t.Fatalf("write the items as the worker does: %v", err)
+		}
+	}
+}
+
+// TestTheRelatedCheckOffersAnItemBeforeThePassCountsItsWords: the related-item check offers an item
+// once the worker has written it, while the changes of its words still wait for the pass that adds
+// them to the totals. The totals hold none of the item's words, and the check drops a word that no
+// item holds. A word of a deleted comment counts for the items that still hold it. The pass changes
+// neither the check's pick nor the near-copy gate's. The new words come with an edit and with
+// comments, since a create runs the check, which adds the open changes where no worker runs.
+func TestTheRelatedCheckOffersAnItemBeforeThePassCountsItsWords(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	handler, database, srv := relatedTermsServer(t)
+	apitest.CreateSuggestionProject(t, handler, "FRESH")
+	apitest.CreateSearchIssue(t, handler, "FRESH", "Sextant mirror polishing", "")
+	const title = "Astrolabe drift spoils the mooring"
+	filed := apitest.CreateSearchIssue(t, handler, "FRESH", "Harbour notes", "")
+	retitleIssue(t, handler, filed, title)
+	deleted := apitest.SearchComment(t, handler, filed, "alice", "The quokka sat beside a gannet.")
+	apitest.SearchComment(t, handler, filed, "alice", "A gannet came back.")
+	writeSearchItemsWithoutThePass(t, ctx, database)
+	apitest.WantStatus(t, "delete a comment", apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v1/comments/"+deleted, nil, "alice"), http.StatusOK)
+	writeSearchItemsWithoutThePass(t, ctx, database)
+	var open, counted int
+	if err := database.Pool.QueryRow(ctx, `
+		select (select count(*) from search_word_changes where project_key = 'FRESH'),
+		       (select count(*) from search_word_counts where project_key = 'FRESH' and word = any('{astrolab,drift,spoil,moor,quokka,gannet}'))`).
+		Scan(&open, &counted); err != nil {
+		t.Fatal(err)
+	}
+	if open == 0 || counted != 0 {
+		t.Fatalf("FRESH has %d open changes and %d of the new words in the totals, want every new word in an open change alone", open, counted)
+	}
+	const text = title + " quokka gannet"
+	picks := func() [2]searchkit.RelatedTerms {
+		t.Helper()
+		return [2]searchkit.RelatedTerms{
+			pickIn(t, srv, "FRESH", text, searchkit.RelatedExclusion{}, searchkit.DropUnheldTermsForTest),
+			pickIn(t, srv, "FRESH", text, searchkit.RelatedExclusion{}, searchkit.PriceUnheldTerms),
+		}
+	}
+	before := picks()
+	for _, word := range []string{"astrolab", "gannet"} {
+		if term, picked := pickedTerm(before[0], word); !picked || term.DF != 1 {
+			t.Errorf("before the pass the check picks %+v, want %s at df 1", before[0].Terms, word)
+		}
+	}
+	if term, picked := pickedTerm(before[0], "quokka"); picked {
+		t.Errorf("before the pass the check picks quokka at df %d, want it dropped: only a deleted comment held it", term.DF)
+	}
+	if items := wordedRows(t, database, "FRESH"); before[0].Items != items {
+		t.Errorf("before the pass the check counts %d items, want %d", before[0].Items, items)
+	}
+	offered := apitest.CrossRouteSuggestions(t, "the check before the pass", apitest.DispatchRequest(t, handler, http.MethodPost,
+		"/api/v1/projects/FRESH/related", map[string]any{"title": title, "keywords_only": true}, "alice"))
+	if !slices.ContainsFunc(offered.Related, func(related displaymodel.WriteSuggestion) bool { return related.Kind == "issue" && related.ID == filed }) {
+		t.Errorf("before the pass the check offers %+v, want %s", offered.Related, filed)
+	}
+	if err := database.ApplySearchWordChanges(ctx); err != nil {
+		t.Fatalf("add the changes of the word counts: %v", err)
+	}
+	for index, after := range picks() {
+		if !slices.Equal(before[index].Terms, after.Terms) || before[index].Items != after.Items {
+			t.Errorf("%s picks %+v over %d items before the pass and %+v over %d after it, want the same",
+				[]string{"the check", "the gate"}[index], before[index].Terms, before[index].Items, after.Terms, after.Items)
+		}
+	}
+}
+
 // TestRelatedTermsCountAMovedPostOnce: a pick reads a moved post's comment alone. Six posts that the
 // base wrote as messages say "fathom" on one issue, so the check and the gate pick it at df 6. With
 // the rows of the six messages beside their comments', which the base's worker wrote before this
@@ -580,6 +659,16 @@ func TestRelatedTermsAreTheKeptCountsLessTheCheckedIssuesRows(t *testing.T) {
 // base's worker writes the rows again.
 func TestRelatedTermsCountAMovedPostOnce(t *testing.T) {
 	t.Parallel()
+	for name, passes := range map[string]bool{"each pick after a pass": true, "no pass at all": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			requireAMovedPostCountsOnce(t, passes)
+		})
+	}
+}
+
+func requireAMovedPostCountsOnce(t *testing.T, passes bool) {
+	t.Helper()
 	ctx := context.Background()
 	handler, database, srv := relatedTermsServer(t)
 	apitest.CreateSuggestionProject(t, handler, "MOVED")
@@ -589,10 +678,15 @@ func TestRelatedTermsCountAMovedPostOnce(t *testing.T) {
 	for index := range posts {
 		baseIssueMessage(t, database, home, "alice", fmt.Sprintf("The fathom reading of buoy %d.", index))
 	}
-	apitest.DrainSearchItems(t, ctx, database)
+	writeSearchItemsWithoutThePass(t, ctx, database)
 	const text = "fathom gannet soundings"
 	picks := func() [3]searchkit.RelatedTerms {
 		t.Helper()
+		if passes {
+			if err := database.ApplySearchWordChanges(ctx); err != nil {
+				t.Fatalf("add the changes of the word counts: %v", err)
+			}
+		}
 		return [3]searchkit.RelatedTerms{
 			pickIn(t, srv, "MOVED", text, searchkit.RelatedExclusion{}, searchkit.DropUnheldTermsForTest),
 			pickIn(t, srv, "MOVED", text, searchkit.RelatedExclusion{}, searchkit.PriceUnheldTerms),
@@ -643,6 +737,10 @@ func TestRelatedTermsCountAMovedPostOnce(t *testing.T) {
 		t.Errorf("the base's worker wrote %d rows of messages after the release pass, want none", rows)
 	}
 	require("after the base's worker wrote again")
+	if err := database.ApplySearchWordChanges(ctx); err != nil {
+		t.Fatalf("add the changes of the word counts: %v", err)
+	}
+	require("once a pass has added every open change")
 }
 
 // TestRelatedTermsReadNothingOfAProjectTheReaderMayNotRead: a reader who may not read the project
@@ -744,8 +842,8 @@ func statementsOf(trace *apitest.StatementTrace) []string {
 	return sent
 }
 
-// TestOnlyAListedProjectsCountRunsUnderTheCountsOwnLimit: the kept counts of a project off the list
-// answer a pick, which sends no live count and sets no limit of its own.
+// TestOnlyAListedProjectsCountRunsUnderTheCountsOwnLimit: the kept counts of a project off the list,
+// once a pass has added its changes, answer a pick, which sends no live count and sets no limit of its own.
 func TestOnlyAListedProjectsCountRunsUnderTheCountsOwnLimit(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -815,21 +913,56 @@ func TestALargeListedProjectIsCountedUpToTenMatchBudgets(t *testing.T) {
 // TestACutCountKeepsTheWordsItReached: the live count reads the title's words first and then the
 // longest first. The words that it reached before its limit keep their counts. The near-copy gate prices
 // each other word as a common one, after them. The related-item check leaves them out, and takes three of
-// them where it has no other word.
+// them where it has no other word. A listed project is counted so, and so is one whose open changes add
+// more items than its totals hold, as while an import runs.
 func TestACutCountKeepsTheWordsItReached(t *testing.T) {
 	t.Parallel()
+	t.Run("a listed project", func(t *testing.T) {
+		t.Parallel()
+		requireACutCountKeepsTheWordsItReached(t, func(t *testing.T, ctx context.Context, handler http.Handler, database *store.Store, titles []string) {
+			t.Helper()
+			for _, title := range titles {
+				apitest.CreateSearchIssue(t, handler, "REACHED", title, "")
+			}
+			apitest.DrainSearchItems(t, ctx, database)
+			if err := database.RecountSearchWordCounts(ctx, "REACHED"); err != nil {
+				t.Fatalf("list REACHED for a recount: %v", err)
+			}
+		})
+	})
+	t.Run("a project whose open changes add more items than its totals hold", func(t *testing.T) {
+		t.Parallel()
+		requireACutCountKeepsTheWordsItReached(t, func(t *testing.T, ctx context.Context, _ http.Handler, database *store.Store, titles []string) {
+			t.Helper()
+			for _, title := range append([]string{"Harbour"}, titles...) {
+				apitest.SeedExec(t, database, "write the item "+title, seedRelatedItemsSQL, "REACHED", title, 1)
+				if title == "Harbour" {
+					if err := database.ApplySearchWordChanges(ctx); err != nil {
+						t.Fatalf("add the changes of the first item: %v", err)
+					}
+				}
+			}
+			var kept, open int
+			if err := database.Pool.QueryRow(ctx, `
+				select (select items from search_word_projects where project_key = 'REACHED' and not listed),
+				       (select sum(items) from search_word_changes where project_key = 'REACHED')`).Scan(&kept, &open); err != nil {
+				t.Fatalf("read REACHED's items in the totals and in the open changes: %v", err)
+			}
+			if kept != 1 || open != len(titles) {
+				t.Fatalf("REACHED has %d items in its totals and %d in open changes, want 1 and %d", kept, open, len(titles))
+			}
+		})
+	})
+}
+
+func requireACutCountKeepsTheWordsItReached(t *testing.T, write func(*testing.T, context.Context, http.Handler, *store.Store, []string)) {
+	t.Helper()
 	ctx := context.Background()
 	handler, database, _, srv := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		Store: apitest.ReopenForCutCounts(t, storetest.Open(t)),
 	})
 	apitest.CreateSuggestionProject(t, handler, "REACHED")
-	for _, title := range []string{"Quokka ledger", "Quokka tide", "Lighthouse ale"} {
-		apitest.CreateSearchIssue(t, handler, "REACHED", title, "")
-	}
-	apitest.DrainSearchItems(t, ctx, database)
-	if err := database.RecountSearchWordCounts(ctx, "REACHED"); err != nil {
-		t.Fatalf("list REACHED for a recount: %v", err)
-	}
+	write(t, ctx, handler, database, []string{"Quokka ledger", "Quokka tide", "Lighthouse ale"})
 	const title, text = "Quokka tide", "Quokka tide at the lighthouse with ale"
 	require := func(cutAt string, drop bool, want ...string) {
 		t.Helper()

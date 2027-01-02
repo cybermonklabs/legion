@@ -621,10 +621,37 @@ PostgreSQL keeps the statistics of an expression with the index, so a new index 
 The builder runs `ANALYZE` on `search_items` while an index on an expression has no statistics: before it swaps the names, and at the end of each pass for an index that an earlier release left without them.
 It passes over the `bm25` indexes: no search compares the value of their expression, and an `ANALYZE` before their swap would prolong the refusal above.
 
+**The changes of the search word counts wait in rows of their own.**
+The triggers on `search_items` and the walk call `search_word_counts_add`, which adds one row of `search_word_changes` for each project that a statement changes, and touches no total.
+`search_word_changes_apply` adds such rows to the totals in `search_word_counts` and `search_word_projects` and deletes them (migration `20270102060000_search_word_changes`).
+The worker calls it in a loop of its own beside the search items worker, so no text waits for it, and `Store.DrainSearchItemsQueue` calls it after it took rows.
+Until that pass, about ten seconds, the count of a word that the totals already hold is off by the open rows; a word that they do not hold yet is counted in `search_items` itself (`relatedTermSetSQL`), so a new item is found by its new words at once.
+For a reader who does not see every project, the term picker adds the open rows themselves to the totals (`relatedTermShownSetSQL`), so each of its counts is exact.
+`Store.ApplySearchWordChanges` adds every row that was open as it began, by the rows' ids.
+It does not go by their age, because the build of a seeded test database runs PostgreSQL with a clock that stands still.
+Do not add changes to the totals in a writer's own transaction: a frequent word's total then gets a new version with each batch, PostgreSQL can remove none of them while any transaction holds an old snapshot, such as a dump or a build of an index, and each later batch reads through all of them.
+Whatever passes, walks, recounts or takes a project off the list takes the lock `dispatch-search-word-changes`.
+An ordinary pass takes it alone.
+The walk, a recount and a pass that finds a count below zero take the search items lock second, so that they wait for a pass without holding up the writers.
+While no worker of this release runs, the open rows gather and the totals stand still, and so they do after a rollback to a release from before the pass.
+On the way back to such a release, go in this order:
+
+1. Roll the image back, and wait until no process of this release runs, since each of them needs the table.
+2. Run the down file soon after.
+   It adds every open row, puts the old function back and drops the table.
+   It works beside the release before, whose writers wait for its lock and then use the old function.
+   It gives up where it does not get the lock in 500 ms; then run it again.
+   It holds up new text while it adds the open rows, so the fewer have gathered, the shorter it takes.
+3. Only then run `envoy-dispatch recount-search-words`, if a count needs it.
+   The release before knows no open rows, so before the down file its recount leaves them, and the down file adds them to the recounted totals a second time.
+
+The age of the oldest row (`added_at`) says whether the pass keeps up: it passes ten seconds by little.
+A pass that would take a count below zero lists its project for a recount and does not fail, so that a wrong count never stops the worker.
+
 **A search word count that is too high logs nothing.**
-A `relists` above 0 in `search_word_projects` says that a statement once found a count below zero, which a write made without the triggers causes; nothing resets it, so only its growth is news.
+A `relists` above 0 in `search_word_projects` says that a pass once found a count below zero, which a write made without the triggers causes; nothing resets it, so only its growth is news.
 `envoy-dispatch recount-search-words <KEY>` lists one project for a recount by hand.
-Before a release that reads the counts for the first time, and after a restore or a repair by hand, run this query, which answers one row for each count that differs from its rows in a project off the list, and recount each project it names:
+Before a release that reads the counts for the first time, and after a restore or a repair by hand, run this query, which answers one row for each count that, together with the changes still open, differs from its rows in a project off the list, and recount each project it names:
 
 ```sql
 begin transaction isolation level repeatable read, read only;
@@ -638,10 +665,19 @@ with rows as (
   union all
   select r.project_key, w.word, count(*) from rows r cross join lateral unnest(tsvector_to_array(r.search)) w (word)
    group by r.project_key, w.word
-), kept as (
-  select project_key, '' as word, items from search_word_projects where not listed and items <> 0
+), held as (
+  select project_key, '' as word, items from search_word_projects
   union all
-  select c.project_key, c.word, c.items from search_word_counts c left join search_word_projects p using (project_key) where p.listed is not true
+  select project_key, word, items from search_word_counts
+  union all
+  select project_key, '' as word, items from search_word_changes
+  union all
+  select c.project_key, u.word, u.change from search_word_changes c cross join lateral unnest(c.words, c.changes) as u (word, change)
+), kept as (
+  select h.project_key, h.word, sum(h.items) as items from held h
+   where not exists (select from search_word_projects p where p.project_key = h.project_key and p.listed)
+   group by h.project_key, h.word
+  having sum(h.items) <> 0
 )
 select project_key, word, o.items as rows_hold, k.items as kept
   from owed o full join kept k using (project_key, word)

@@ -253,11 +253,21 @@ const owedWork = `
 func awaitNothingOwed(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
+	var addsWordsLater bool
+	if err := database.Pool.QueryRow(ctx, `select to_regclass('public.search_word_changes') is not null`).Scan(&addsWordsLater); err != nil {
+		t.Fatalf("look for the table of the changed word counts: %v", err)
+	}
 	wakeTwoBuildBlockIndexUntil(t, database, "every pass the writes started to have run (what is still owed)", func() (string, bool) {
 		var counts [9]int
 		if err := database.Pool.QueryRow(ctx, owedWork).Scan(&counts[0], &counts[1], &counts[2], &counts[3], &counts[4],
 			&counts[5], &counts[6], &counts[7], &counts[8]); err != nil {
 			t.Fatalf("count the owed work: %v", err)
+		}
+		words := 0
+		if addsWordsLater {
+			if err := database.Pool.QueryRow(ctx, `select count(*) from search_word_changes`).Scan(&words); err != nil {
+				t.Fatalf("count the changes of the word counts: %v", err)
+			}
 		}
 		if counts[8] != 0 {
 			if _, err := database.Pool.Exec(ctx, `
@@ -279,10 +289,10 @@ func awaitNothingOwed(t *testing.T, database *store.Store) {
 			windows += len(items)
 		}
 		reading := fmt.Sprintf("%d settlements, %d documents' block indexes, %d bodies' grammar passes, %d items' block indexes, "+
-			"%d mentions' excerpts, %d stale excerpts, %d search table rows, %d documents' reference forms, "+
+			"%d mentions' excerpts, %d stale excerpts, %d search table rows, %d changes of word counts, %d documents' reference forms, "+
 			"%d edit notices due, and windows of at least %d owners", counts[0], counts[1], counts[2], counts[3], counts[4],
-			counts[5], counts[6], counts[7], counts[8], windows)
-		return reading, counts == [9]int{} && windows == 0
+			counts[5], counts[6], words, counts[7], counts[8], windows)
+		return reading, counts == [9]int{} && windows == 0 && words == 0
 	})
 }
 

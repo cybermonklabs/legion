@@ -403,7 +403,7 @@ func TestTheSearchIndexsRowsAreComparedAsItsLastBatchLeavesThem(t *testing.T) {
 	t.Parallel()
 	const counts, items = "search_word_counts", "search_items"
 	shapes := map[string]Table{counts: {Name: counts, Key: []string{"project_key", "word"}}, items: {Name: items, Key: []string{"kind", "id"}},
-		indexQueue: {Name: indexQueue, Key: []string{"kind", "item_id"}}}
+		indexQueue: {Name: indexQueue, Key: []string{"kind", "item_id"}}, countsQueue: {Name: countsQueue, Key: []string{"id"}}}
 	first := func(items int) Change {
 		return Change{Table: counts, Op: "INSERT", New: row("project_key", "ACME", "word", "east", "items", items)}
 	}
@@ -426,7 +426,13 @@ func TestTheSearchIndexsRowsAreComparedAsItsLastBatchLeavesThem(t *testing.T) {
 		}
 		return made(xact, writes...)
 	}
-	const ofCounts, ofItems = "table search_word_counts", "table search_items"
+	left := func(id, items int) Change {
+		return Change{Table: countsQueue, Op: "INSERT", New: row("id", id, "project_key", "ACME", "items", items)}
+	}
+	added := func(id, items int) Change {
+		return Change{Table: countsQueue, Op: "DELETE", Old: row("id", id, "project_key", "ACME", "items", items)}
+	}
+	const ofCounts, ofItems, ofChanges = "table search_word_counts", "table search_items", "table search_word_changes"
 	for name, tc := range map[string]struct {
 		base, head []Change
 		want       []string
@@ -435,6 +441,10 @@ func TestTheSearchIndexsRowsAreComparedAsItsLastBatchLeavesThem(t *testing.T) {
 	}{
 		"in one batch and in two": {base: batch("7", "a b", first(3)), head: slices.Concat(batch("8", "a", first(2)), batch("9", "b", again(2, 3))),
 			stepped: []Rewrite{{Table: counts, Base: 1, Head: 2}}, named: []string{ofCounts}},
+		"in one batch and in two, whose counts a pass adds once and twice": {
+			base:    slices.Concat(batch("7", "a b", left(1, 3)), made("8", first(3), added(1, 3))),
+			head:    slices.Concat(batch("9", "a", left(1, 2)), made("10", first(2), added(1, 2)), batch("11", "b", left(2, 1)), made("12", again(2, 3), added(2, 1))),
+			stepped: []Rewrite{{Table: counts, Base: 1, Head: 2}, {Table: countsQueue, Head: 2}}, named: []string{ofChanges, ofCounts}},
 		"in two batches that undo each other": {base: batch("7", "a b"), head: slices.Concat(batch("8", "a", again(3, 2)), batch("9", "b", again(2, 3))),
 			stepped: []Rewrite{{Table: counts, Head: 2}}, named: []string{ofCounts}},
 		"in two batches that count another word": {base: batch("7", "a b", first(3)), head: slices.Concat(batch("8", "a", first(2)), batch("9", "b", again(2, 4))),

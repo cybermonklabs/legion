@@ -104,6 +104,7 @@ var writtenAgain = map[string]string{
 	"function dispatch_stamp_search_record":                          "the first one leaves a search that read an issue key directly to the readers of every project, and 20270101164657 stamps each such record again",
 	"function search_coverage_artifact_versions_refresh":             "the first one goes on writing the older counts once search upkeep has switched, and nothing reads those from then on",
 	"function search_document_text":                                  "the first one leaves part of an ask in the text that search indexes, and a stored item takes the later one when its text is next saved",
+	"function search_word_counts_add":                                "the first one adds what a statement changed to the totals at once, and the later one leaves it as a row that a pass adds, so the totals and those rows together are the same",
 	"function owe_workflow_task_readiness":                           "both owe the same rows, and the later one only reads fewer to find them",
 	"function session_clause_visible":                                "the first ones take a row that only a migration made for a record of a session, and read the listener's list of its projects, and no row keeps what they answered",
 	"function dispatch_session_content_visible":                      "the first one passes a limited member an agent that somebody else signed in with too, and no row keeps what it answered",

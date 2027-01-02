@@ -50,8 +50,9 @@
 // How often, and in which order, one transaction writes a row is no difference where at its end every
 // row, the events with their order and the answer are the same. The report lists each such row. Two rules
 // reach past one transaction, and the report names each request where one was used. The batches of the
-// search index, which are the transactions that take rows off search_items_queue, count as one for the rows
-// they write in search_items, search_word_counts and search_word_projects. And a settlement clears the mark
+// search index, which are the transactions that take rows off search_items_queue or search_word_changes,
+// count as one for the rows they write in search_items, search_word_changes, search_word_counts and
+// search_word_projects. And a settlement clears the mark
 // of a save in the save's own transaction or in a later one.
 //
 // --database-url is a Postgres server's URL whose login may create databases, by default

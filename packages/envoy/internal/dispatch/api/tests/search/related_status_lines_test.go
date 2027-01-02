@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -233,6 +234,177 @@ func TestTheHiddenTextOfAStatusLineChangesNoCountOrPick(t *testing.T) {
 	}
 }
 
+// TestAHiddenLineChangesNoCountOrPickWhileAChangeWaits: two databases differ only in the status name on
+// a hidden line of a status comment in BRK, which holds "issue" in the first. The totals hold the word
+// counts of the state before one change, and the change waits for the pass that adds it: a visible item
+// with the word beside the old line, a new line beside such an item, a line deleted, and a line
+// edited. The reader who does not see the line's project gets the same counts and the same picks from
+// both databases, and the count of the visible items alone. That holds with as many open changes as the
+// exact count reads, with one more, where the words are counted live, and after the pass. The control
+// is the project's owner, who counts the word in one more item while the first database has the line.
+func TestAHiddenLineChangesNoCountOrPickWhileAChangeWaits(t *testing.T) {
+	t.Parallel()
+	const title, text, issue, apart = "Lantern issue", "The lantern issue rota", "issu", "review"
+	lexemes := []string{"lantern", issue, "rota"}
+	home := apitest.BrokerTestProject
+	line := func(hidden, status string) string {
+		return "Dispatch moved the children below.\n\n- " + hidden + " moved from `" + status + "` to `done`"
+	}
+	for _, change := range []struct {
+		name        string
+		lineBefore  bool
+		visible     int
+		ownerBefore int
+		ownerAfter  int
+		make        func(t *testing.T, w statusLinesWorld, status string)
+	}{
+		{"a new visible item beside an old hidden line", true, 1, 1, 1, func(t *testing.T, w statusLinesWorld, _ string) {
+			apitest.SeedExec(t, w.rig.Database, "write a visible item", seedRelatedItemsSQL, home, title, 1)
+		}},
+		{"a new hidden line beside a visible item", false, 1, 0, 1, func(t *testing.T, w statusLinesWorld, status string) {
+			testserver.StoreLegacyStatusComment(t, w.rig, w.parent, line(w.hidden, status))
+		}},
+		{"a hidden line deleted", true, 0, 1, 0, func(t *testing.T, w statusLinesWorld, _ string) {
+			apitest.SeedExec(t, w.rig.Database, "delete the status comment",
+				`update comments set body = '', suggestion = null, deleted_at = now() where issue_key = $1`, w.parent)
+		}},
+		{"a hidden line edited", true, 0, 1, 0, func(t *testing.T, w statusLinesWorld, _ string) {
+			apitest.SeedExec(t, w.rig.Database, "edit the status comment",
+				`update comments set body = $2, search = search_vector('', search_text($2)) where issue_key = $1`, w.parent, line(w.hidden, "waiting"))
+		}},
+	} {
+		t.Run(change.name, func(t *testing.T) {
+			t.Parallel()
+			type answer struct {
+				owner, outsider map[string]int
+				picks           string
+			}
+			stages := []string{"before the change", "before the pass", "before the pass, with as many open changes as the exact count reads", "before the pass, with one more", "after the pass"}
+			var answers [2][]answer
+			for index, status := range []string{"issue-review", apart} {
+				trace := &apitest.StatementTrace{}
+				w := newStatusLinesWorld(t, testserver.TestServerOptions{Tracer: trace}, apitest.PrivateTestProject, func(hidden, _ string) string {
+					if change.lineBefore {
+						return line(hidden, status)
+					}
+					return line(hidden, apart)
+				})
+				if !change.lineBefore {
+					w.rig.Issue(t, home, title, nil)
+				}
+				w.settle(t, false)
+				readers := w.readers(t)
+				ask := func(wantLive bool) {
+					t.Helper()
+					before := len(statementsOf(trace))
+					answers[index] = append(answers[index], answer{
+						owner: w.counts(t, readers[statusLinesOwner], lexemes), outsider: w.counts(t, readers[statusLinesOutsider], lexemes),
+						picks: w.picks(t, readers[statusLinesOutsider], title, text),
+					})
+					if live := slices.Contains(statementsOf(trace)[before:], searchkit.RelatedTermShownCountsSQLForTest); live != wantLive {
+						t.Errorf("%s the words were counted live = %t, want %t", stages[len(answers[index])-1], live, wantLive)
+					}
+				}
+				open := func(upTo int) {
+					t.Helper()
+					var rows int
+					if err := w.rig.Database.Pool.QueryRow(t.Context(), `select count(*) from search_word_changes where project_key = $1`, home).Scan(&rows); err != nil {
+						t.Fatalf("count the open changes: %v", err)
+					}
+					if rows == 0 {
+						t.Fatal("no change waits for the pass")
+					}
+					apitest.SeedExec(t, w.rig.Database, "leave more changes open", `
+						insert into search_word_changes (project_key, items, removed, words, changes)
+						select $1, 0, 0, '{}', '{}' from generate_series(1, $2::int)`, home, max(upTo-rows, 0))
+				}
+				ask(false)
+				change.make(t, w, status)
+				writeSearchItemsWithoutThePass(t, t.Context(), w.rig.Database)
+				open(0)
+				ask(false)
+				open(searchkit.RelatedOpenChangesMaxForTest)
+				ask(false)
+				open(searchkit.RelatedOpenChangesMaxForTest + 1)
+				ask(true)
+				if err := w.rig.Database.ApplySearchWordChanges(t.Context()); err != nil {
+					t.Fatalf("add the open changes to the totals: %v", err)
+				}
+				ask(false)
+			}
+			for stage, name := range stages {
+				first, second := answers[0][stage], answers[1][stage]
+				more, visible := change.ownerAfter, change.visible
+				if stage == 0 {
+					more = change.ownerBefore
+					if change.lineBefore {
+						visible = 0
+					}
+				}
+				if first.owner[issue] != second.owner[issue]+more {
+					t.Errorf("%s the owner counts %q in %d items and in %d, want %d more in the database whose line holds it", name, issue, first.owner[issue], second.owner[issue], more)
+				}
+				for index, got := range []answer{first, second} {
+					if got.outsider[issue] != visible {
+						t.Errorf("%s, in database %d, the reader who does not see the line counts %q in %d items, want the %d visible", name, index+1, issue, got.outsider[issue], visible)
+					}
+				}
+				for _, lexeme := range lexemes {
+					if first.outsider[lexeme] != second.outsider[lexeme] {
+						t.Errorf("%s the reader who does not see the line counts %q in %d items and in %d, want one count", name, lexeme, first.outsider[lexeme], second.outsider[lexeme])
+					}
+				}
+				if first.picks != second.picks {
+					t.Errorf("%s the reader who does not see the line picks\n%s\nand\n%s\nwant one pick", name, first.picks, second.picks)
+				}
+				if stage > 0 && first.picks != answers[0][len(stages)-1].picks {
+					t.Errorf("%s the reader who does not see the line picks\n%s\nand after the pass\n%s\nwant one pick", name, first.picks, answers[0][len(stages)-1].picks)
+				}
+			}
+		})
+	}
+}
+
+// TestAWordThatTheCheckedIssueJustTookCountsForTheOtherItem: the totals hold a word for one other item.
+// The checked issue takes the word in a retitle, which waits for the pass. A count that leaves the issue
+// out still has the other item, for each reader. Where the other items that hold a word are one more
+// than the match budget, the checked issue's own row brings their count back into it for none.
+func TestAWordThatTheCheckedIssueJustTookCountsForTheOtherItem(t *testing.T) {
+	t.Parallel()
+	w := newStatusLinesWorld(t, testserver.TestServerOptions{}, apitest.PrivateTestProject, func(hidden, _ string) string {
+		return "Dispatch moved the children below.\n\n- " + hidden + " moved from `review` to `done`"
+	})
+	home := apitest.BrokerTestProject
+	w.rig.Issue(t, home, "Astrolabe drift", nil)
+	checked := w.rig.Issue(t, home, "Harbour notes", nil)
+	apitest.SeedExec(t, w.rig.Database, "write items for the totals", seedRelatedItemsSQL, home, "ballast", searchkit.RelatedMatchBudgetForTest+100)
+	w.settle(t, false)
+	if err := w.rig.Database.ApplySearchWordChanges(t.Context()); err != nil {
+		t.Fatalf("add the items' changes to the totals: %v", err)
+	}
+	apitest.SeedExec(t, w.rig.Database, "retitle the checked issue", `update issues set title = 'Astrolabe quokka' where key = $1`, checked)
+	writeSearchItemsWithoutThePass(t, t.Context(), w.rig.Database)
+	apitest.SeedExec(t, w.rig.Database, "write other items with a new word", seedRelatedItemsSQL, home, "quokka", searchkit.RelatedMatchBudgetForTest+1)
+	exclude := *searchkit.NewRelatedExclusionForTest(core.RelatedExclusionFieldsForTest{IssueKey: checked})
+	require := func(when string) {
+		t.Helper()
+		for name, viewer := range w.readers(t) {
+			_, df, err := searchkit.ReadRelatedTermCountsForTest(t.Context(), w.rig.Database.Pool, home, []string{"astrolab", "quokka"}, exclude, viewer)
+			if err != nil {
+				t.Fatalf("count for %s: %v", name, err)
+			}
+			if df["astrolab"] != 1 || df["quokka"] != searchkit.RelatedMatchBudgetForTest+1 {
+				t.Errorf("%s, without the checked issue %s counts %v, want astrolab in 1 item and quokka in %d", when, name, df, searchkit.RelatedMatchBudgetForTest+1)
+			}
+		}
+	}
+	require("before the pass")
+	if err := w.rig.Database.ApplySearchWordChanges(t.Context()); err != nil {
+		t.Fatalf("add the open changes to the totals: %v", err)
+	}
+	require("after the pass")
+}
+
 // TestTheTermsStepReadsOnlyTheStatusLinesThatHoldAPickedWordAndAHiddenKey: BRK holds 3,000 items that
 // hold the text's words and three sets of status comments: 40 name an issue of PRIV beside a rare word,
 // 160 name an issue of PRIV without it, and 160 name an issue of BRK beside it. The server sends the
@@ -264,6 +436,9 @@ func TestTheTermsStepReadsOnlyTheStatusLinesThatHoldAPickedWordAndAHiddenKey(t *
 	w.settle(t, false)
 	home := apitest.BrokerTestProject
 	apitest.SeedExec(t, w.rig.Database, "write the project's other items", seedRelatedItemsSQL, home, "harbour lantern rota", items)
+	if err := w.rig.Database.ApplySearchWordChanges(t.Context()); err != nil {
+		t.Fatalf("add the items' words to the totals: %v", err)
+	}
 	apitest.SeedExec(t, w.rig.Database, "read the statistics", `analyze search_items, comments, search_word_counts`)
 	texts := map[string][]string{
 		"a word the hidden lines hold":  {"harbour", "lantern", "rota", "vexmarrow"},

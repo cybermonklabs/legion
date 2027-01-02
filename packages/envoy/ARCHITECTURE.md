@@ -5748,10 +5748,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Without that answer a listener there could not know that there is none, and every role would hear "try again".
   A listener's calls to the role service and the answers cross no account, since both sign in to `CLIENTS`.
 
-- The search word counts the term picker reads (`search_word_counts` and `search_word_projects`, migration `20261219040000`) are kept per project, and rest on three facts.
+- The search word counts the term picker reads (`search_word_counts` and `search_word_projects`, migration `20261219040000`, and the open changes in `search_word_changes`, migration `20270102060000`) are kept per project, and rest on three facts.
   A row of a project is readable by exactly the readers of the project, apart from a node reserved for its author, which no kind of `search_items` takes: `internal/dispatch/access/items.go` reduces each owned row, document and message to the project test, and no access is per document.
-  For each project that is not on the counts' not-filled list, the counts equal an aggregate of its `search_items` rows at every commit, since statement triggers on `search_items` keep them in the transaction of each statement that writes it, whichever build or step runs it.
-  The counts follow a write when the search items worker takes it, and lag it until then: they weigh the words a check searches by, and the number of a project's items chooses how a search reads its one keyword list (`keywordListPath`), and a word that stands in enough of them gives that list's search its total (`searchTotalFilledSQL`), so no answer names or returns an item from them.
+  For each project that is not on the counts' not-filled list, the totals and the project's open changes together equal an aggregate of its `search_items` rows at every commit, since statement triggers on `search_items` add one row of changes in the transaction of each statement that writes it, whichever build or step runs it.
   Every writer of an item's text or `project_key` takes `lockSearchItemsQuery`, and none runs in a person's or an agent's write.
   The row security triggers of documents, comments, asks and messages, and the key fill, write an item's access columns alone, without that lock, and the counts do not change with them; the triggers do so in the write that moves the row.
   So a batch of the worker can wait for an item that such a write holds until the server's limit ends the batch, and what the worker does with the item after that passes over a row that another transaction holds.
@@ -5761,6 +5760,20 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   `TestEachItemClausePassesAProjectRowByItsProjectAlone` (`internal/dispatch/access`) fails an item clause that tests a row of a project by anything but its project.
   A change that admits a visibility that splits a project's readers for a node kind that a meaning graph or the word counts hold keeps such rows out of them in the same pull request.
   Until it does, `api.Register` refuses to start the server and names each index, node kind and visibility that splits a project's readers (`IndexesSplittingReaders`, `internal/dispatch/api/core/requestkit/split_readers.go`).
+
+- The totals of the search word counts alone equal the aggregate of the project's rows once the worker has added the open changes to them (`public.search_word_changes_apply`): no write touches a total, because a total that every batch updates keeps all its old versions while any transaction holds an old snapshot, and each later update then reads through them.
+  What the term picker takes off a total, the rows of the checked issue and the hidden lines of status comments, it reads as they stand now.
+  For a reader who does not see every project it therefore adds the project's open changes to the totals in the same statement (`relatedTermShownSetSQL`): each count is exact, and a hidden line changes none, whether it is new, edited or deleted.
+  That read grows with the open changes, so above 200 of them (`relatedOpenChangesMax`) the picker counts every word live, without the hidden lines and within the bound of a project that is not filled (`RelatedCountBound`).
+  The limit is a number of changes and not of their words, since the words of a hidden line must not choose the way of the count.
+  For a reader who sees every project (`relatedTermSetSQL`), while a project has an open change, the picker counts a word in `search_items` itself where the total holds no more than the checked issue's own rows, so that no check takes the word of a new item for one that no other item holds.
+  Where the open changes add more items than the totals hold, it counts every word live for such a reader too, since a frequent word that the totals lack costs far more.
+  Any other count of theirs can be too high or too low by the changes that are still open.
+  No total is too high by more than the sum of `removed` over the project's open changes, and `searchTotalFilledSQL`, which must not take a word for more rows than it has, takes that sum off.
+  The counts follow a write when the search items worker takes it, and a total follows it with the next pass: they weigh the words a check searches by, and the number of a project's items chooses how a search reads its one keyword list (`keywordListPath`), and a word that stands in enough of them gives that list's search its total (`searchTotalFilledSQL`), so no answer names or returns an item from them.
+  Whatever adds changes to the totals or sets a project's totals back takes the pass's lock (`dispatch-search-word-changes`), and an ordinary pass takes it alone.
+  The walk, a recount and a pass that finds a count below zero take the search items lock too, and the pass's lock first.
+  A recount deletes the project's open changes in the same transaction: a pass that had read them would otherwise count the same rows a second time.
 
 - With `DISPATCH_MEANING_VECTOR_ARMS` on and the `meaning_vectors` fill done, the meaning arms of a search, of the related-item check and of its cross-project leg read only the rows of `meaning_vectors` of the projects that their reader may read (`meaningVectorReadProjects`), and walk only graphs of one project and one kind (`store.MeaningGraphKinds`), so a row the reader may not read changes no meaning result.
   The default partition holds the vectors of several projects, each private project's among them: no arm walks it, and each exact read of it names the project keys.

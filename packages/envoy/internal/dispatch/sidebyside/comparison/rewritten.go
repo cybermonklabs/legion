@@ -118,7 +118,7 @@ type indexBatches map[string]bool
 func batchesIn(changes []Change) indexBatches {
 	batches := indexBatches{}
 	for _, written := range changes {
-		if written.Table == indexQueue && written.Op == "DELETE" {
+		if (written.Table == indexQueue || written.Table == countsQueue) && written.Op == "DELETE" {
 			batches[written.Xact] = true
 		}
 	}

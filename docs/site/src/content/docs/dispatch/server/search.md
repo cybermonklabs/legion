@@ -138,7 +138,8 @@ A search that names kinds takes the best 100 of each kind, with no cut at 300.
 A search without a word to rank by, such as `-ferry`, takes the newest 100 of each kind in place of the best, and keeps the newest 300 of those where it names no kinds.
 A search that names all five kinds is read as one that names none.
 The number of rows holds only projects that the reader may read, so that rows of other projects do not choose the way of reading.
-It is the sum of `search_word_projects.items` over those projects, which the triggers of `search_items` keep in each write's own transaction.
+It is the sum of `search_word_projects.items` over those projects.
+The triggers of `search_items` record each write's change of it in the write's own transaction, and a pass of the worker adds these changes about ten seconds later.
 While one of the projects waits for a recount (`listed`), the search counts the rows themselves, those without a word too, so the way can differ from the one after the recount.
 A scan reads more rows than the list keeps, because the index scores a row by rounded numbers.
 Every row whose score lies near the last place is scored exactly before the cut, within a margin that covers how far the index's score may lie from the exact one (`SearchKeywordListUnseen`).
@@ -155,10 +156,10 @@ So the scan reads the hundred rows, those that score as the last one does, and t
 The scan over every kind reads on to 1,001 rows instead, or to its end, because it also counts them.
 It reads 350 rows (`searchKeywordListShort`) where the total is known before it: where one word of the search stands in more than 1,000 rows, the total is "1,000 or more" whatever the other words hold.
 The search asks the kept word counts for that (`search_word_counts`, `searchTotalFilledSQL`), over the projects that the reader may read and the search asks for.
-Those counts can be too high by three sorts of row: one that waits for the search items worker, a deleted document, whose row stays in `search_items`, and a status comment, whose stored words can name an issue that the reader may not see.
+Those counts can be too high by four sorts of row: one that waits for the search items worker, one that a write took out or wrote anew since the last pass over the counts' changes (`search_word_changes.removed`), a deleted document, whose row stays in `search_items`, and a status comment that holds the word, whose stored words can name an issue that the reader may not see.
 So the search first counts the rows of these sorts in the same projects, and the word must stand in more than 1,000 rows besides all of them.
 For a reader who sees every row, it counts the waiting rows and the deleted documents of every project, which costs less.
-Where there are more than 1,000 such rows (`searchKeywordListUnsure`), no total is known and the scan reads to 1,001.
+Where there are more than 1,000 rows of the other three sorts (`searchKeywordListUnsure`), no total is known and the scan reads to 1,001.
 While a project's counts are being filled they are too low, never too high, so they can only send the scan to 1,001.
 `DISPATCH_SEARCH_KEYWORD_MEAN=live` changes neither scan: the index's mean length chooses the rows of the list, and the live mean only orders them.
 Both scans give the same list, and no row that the reader may not read chooses between them.
@@ -927,7 +928,14 @@ The related-item check prefers open-issue owners in its own project's list becau
 
 Near the edge of a time window, or after the write of an offer row failed, `other_project_offers` can differ from what the window's checks show, because offer rows and check rows are written separately and only check rows are retried.
 The related-item and near-copy checks build the text whose terms they score with `search_document_text`, as the stored document vectors are now built, so that the two compare like with like.
-Both weigh a word by the counts kept on `search_items` (`search_word_counts`), which follow a write when the search items worker takes it; a project that the counts' walk has not filled yet is counted live, which costs far more.
+Both weigh a word by the counts kept on `search_items` (`search_word_counts`).
+A write is added to those counts about ten seconds after the search items worker made it.
+For a reader who does not see every project, a check adds the writes that still wait to the counts itself, so its counts are exact, and a line that the reader may not see changes none of them.
+For a reader who sees every project, a word that the counts hold for no item but the checked one is counted in `search_items` itself while a write waits.
+So each check finds an item by its new words as soon as the worker has written it.
+The other counts of a reader who sees every project follow the write with that delay, which can also move a near-copy score across the limit at which a create is refused.
+A project that the counts' walk has not filled yet is counted live, which costs far more.
+So is one with more than 200 waiting writes, for a reader who does not see every project, and one whose waiting writes add more items than the counts hold, such as a project in its first seconds, for a reader who sees every project.
 For a reader who does not see every row, a line of a status comment about an issue of a project that the reader does not see counts as a missing line, in the kept counts and in the live count alike: the count takes the status comment's words from its text without its hidden parts (`StatusCommentCountedSQL`), and the words that stand in for those parts count nowhere.
 It reads the text again only for a status comment that holds a picked word and a word of a hidden project's key, or any picked word where a hidden project's key makes no word; the server and a reader who sees every row send the statements without this step.
 It reads the keys of the projects that the reader does not see as the tables' owner, under the rule that resolves what a caller sees, because the row policies hide such a project from a request, and the count takes the keys as parameters.

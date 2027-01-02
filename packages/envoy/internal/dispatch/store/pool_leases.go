@@ -85,7 +85,9 @@ import (
 // The search items worker (search.RunSearchItemsWorker) is not among them: each of its batches holds
 // the lease search-items-worker for its own transaction alone (duty.TryTransactionLease,
 // TryDrainSearchItemsQueue), on the shared pool's connection that runs the batch, so it takes no
-// connection here, and a process whose try finds it held ends its pass. Nor is the search index
+// connection here, and a process whose try finds it held ends its pass. Its second loop, the pass of
+// the search word changes, holds the lease search-word-changes in the same way
+// (TryApplySearchWordChanges). Nor is the search index
 // compaction (search.RunSearchIndexCompaction), each of whose steps holds the lease
 // search-index-compaction in the same way (CompactSearchIndex), and each of whose looks for a
 // session that waits for a step the lease search-index-compaction-end

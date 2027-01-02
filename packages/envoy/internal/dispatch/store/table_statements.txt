@@ -423,6 +423,7 @@ search_upkeep_state duty | since when the new upkeep of the search runs, and how
 search_upkeep_switched duty | that the new upkeep of the search was switched on once
 search_upkeep_window_ages view | since when each piece of text with present meaning numbers stands, and the model of those numbers, to find the oldest of another model | from embeddings, embedding_queue
 search_upkeep_window_slots duty | a row for each hash number of an item, which every writer of that item's search rows changes first, so that no two of them work on one item at once
+search_word_changes duty | each change of how many items of a project hold a word that the kept numbers have not taken in | nearest search_word_counts: each write would change the row of a frequent word there, whose old versions stay while any transaction holds an old snapshot
 search_word_counts view | how many items of a project hold a word | from search_items
 search_word_projects view | how many items each project has in the word search, and how far their listing is | from search_items
 server_build_announcements event | each build that all running server processes came to serve, as told to its clients

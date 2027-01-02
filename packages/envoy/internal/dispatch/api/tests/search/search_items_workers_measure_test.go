@@ -251,7 +251,7 @@ func (w *measuredSearchWorker) start(t *testing.T) {
 
 func (w *measuredSearchWorker) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	w.sending(conn)
-	if strings.Contains(data.SQL, "pg_try_advisory_xact_lock") {
+	if triesSearchItemsWorkerLease(data.SQL, data.Args) {
 		w.tries.Add(1)
 	}
 	return context.WithValue(ctx, measuredSearchStatement{}, data.SQL)

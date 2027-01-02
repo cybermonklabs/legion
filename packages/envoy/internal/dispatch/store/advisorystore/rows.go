@@ -150,7 +150,7 @@ var Rows = []*Row{
 	&ProjectArtifacts, &DocumentRoom, &DutyLease, &SearchCoverageCounts, &SearchCoverageIssue, &FilesBackfill, &PriorityRank,
 	&ProcessRegistry, &BuildAnnounce, &Migration, &DeliveryChangeLog,
 	&WorkflowTaskAttemptKeysFill,
-	&LegionObservations, &SearchItems, &SearchIndexBuild, &RepositoryDefaultBranch, &PullRequestLinkRead, &PullRequestHeadIdentity, &MergeWindowPostBudget, &PriorityMembers,
+	&LegionObservations, &SearchWordChanges, &SearchItems, &SearchIndexBuild, &RepositoryDefaultBranch, &PullRequestLinkRead, &PullRequestHeadIdentity, &MergeWindowPostBudget, &PriorityMembers,
 	&PersonNodesSession, &PersonNodesPerson,
 	&MeaningVectorIndexBuild, &MeaningGraphBuilds, &MeaningVectorPartition, &TextTreePartition, &MeaningVectorsOwner, &CommandBarItem, &GitHubSnippetCache, &MergeBotStagingStart,
 	&SessionMoves, &CILaneControls, &CILoss, &GitHubSendAllowances, &MergeWindowBase, &MergeWindowReadinessCheck, &PushWaits, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &OwedIndexBuild, &BacklinkCountsExpansion, &BacklinkCountsAsk,
@@ -185,6 +185,7 @@ var SQLFunctions = map[string][]*Row{
 	"qualified_need_reader_floor":              {&DeploymentIssueDependencies},
 	"qualified_need_track_legacy_instance":     {&DeploymentIssueDependencies},
 	"search_coverage_issue_refresh":            {&SearchCoverageIssue},
+	"search_word_changes_apply":                {&SearchWordChanges, &SearchItems},
 	"session_owners_row_security_stamp":        {&SessionFirstUse},
 	"write_suggestions_row_security_stamp":     {&SessionFirstUse},
 }

@@ -443,6 +443,9 @@ func TestTheReleasePassLeavesNoRowOfAMessageInSearchItems(t *testing.T) {
 	}
 	counted := func(when, want string) {
 		t.Helper()
+		if err := database.ApplySearchWordChanges(ctx); err != nil {
+			t.Fatalf("%s: add the changes of the word counts: %v", when, err)
+		}
 		if got := queryOne[string](t, ctx, database, "MOVED's word counts", `
 			select (select count(*) from search_items where kind = 'message') || ' rows, ' ||
 				coalesce((select items from search_word_projects where project_key = 'MOVED'), 0) || ' counted' ||

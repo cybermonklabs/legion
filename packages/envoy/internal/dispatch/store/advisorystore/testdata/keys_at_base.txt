@@ -214,3 +214,5 @@ github-send-allowances|exclusive|transaction|share=commit-pulls:4711|advisory|41
 # captured at c67bbc91ab6a (standalone SQL capture on an isolated database)
 person-nodes-session|exclusive|transaction|value=fixture-session|advisory|2788006724|43|2|ExclusiveLock
 person-nodes-person|exclusive|transaction|value=alice|advisory|302767787|125|2|ExclusiveLock
+# captured at 6a21339c (internal/dispatch/store/migrations/20270102060000_search_word_changes.up.sql)
+search-word-changes|exclusive|transaction||advisory|1217435094|0|2|ExclusiveLock
