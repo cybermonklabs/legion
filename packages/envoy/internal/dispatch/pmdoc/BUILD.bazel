@@ -164,6 +164,7 @@ go_library(
         "refusals.go",
         "removal.go",
         "render.go",
+        "render_trial.go",
         "render_html_line.go",
         "render_inline.go",
         "render_inline_testhooks.go",
