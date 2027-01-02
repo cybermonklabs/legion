@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/oldlog"
 	"github.com/sjawhar/envoy/internal/fanout/records"
 	"github.com/sjawhar/envoy/internal/fanout/route"
+	"github.com/sjawhar/envoy/internal/fanout/slice"
 	"github.com/sjawhar/envoy/internal/fanout/state"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -92,8 +93,12 @@ func TestLiveARestoredRecordGivesWayToTheNewestEntryOfTheLog(t *testing.T) {
 	if err != nil || !slices.Equal(got, want) {
 		t.Errorf("with records from a backup the slice starts from %v %v, want %v", got, err, want)
 	}
+	log, err := r.reader.Ancestry(r.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, name := range []string{session, unrowed, unrecorded, replaced} {
-		if recorded, err := r.reader.Recorded(r.ctx, name); err != nil || len(recorded) != 1 || recorded[0].Entry.Seq != r.of[name][2].Seq || recorded[0].LogID != r.logID {
+		if recorded, err := r.reader.Recorded(r.ctx, name, log); err != nil || len(recorded) != 1 || recorded[0].Entry.Seq != r.of[name][2].Seq || recorded[0].LogID != r.logID {
 			t.Errorf("a walk back starts for %s from %+v %v, want the log's newest entry %d", name, recorded, err, r.of[name][2].Seq)
 		}
 	}
@@ -164,23 +169,28 @@ func (r *rig) replacedAfterTheBackup(session, by string) {
 
 func (r *rig) places(at uint64) {
 	r.t.Helper()
+	for of := range native.FanoutSlices {
+		r.placeOf(of, at)
+	}
+}
+
+func (r *rig) placeOf(of int, at uint64) {
+	r.t.Helper()
 	mailboxes, err := r.js.StreamInfo(native.MailboxStream, nats.Context(r.ctx))
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	for slice := range native.FanoutSlices {
-		key, err := native.FanoutPlaceKey(slice)
-		if err != nil {
-			r.t.Fatal(err)
-		}
-		place := native.FanoutPlace{LogID: r.logID, LogSeq: at, LogAt: 1, Began: &native.FanoutBegan{LogID: r.logID}, MailboxID: mailboxes.Config.Metadata[bus.StreamIDMetadataKey] + "." + strings.Repeat("1", 32)}
-		body, err := place.Encode()
-		if err != nil {
-			r.t.Fatal(err)
-		}
-		if _, err := r.js.Publish("$KV."+native.FanoutBucket+"."+key, body, nats.Context(r.ctx)); err != nil {
-			r.t.Fatal(err)
-		}
+	key, err := native.FanoutPlaceKey(of)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	place := native.FanoutPlace{LogID: r.logID, LogSeq: at, LogAt: 1, Began: &native.FanoutBegan{LogID: r.logID}, MailboxID: mailboxes.Config.Metadata[bus.StreamIDMetadataKey] + "." + strings.Repeat("1", 32)}
+	body, err := place.Encode()
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if _, err := r.js.Publish("$KV."+native.FanoutBucket+"."+key, body, nats.Context(r.ctx)); err != nil {
+		r.t.Fatal(err)
 	}
 }
 
@@ -381,5 +391,58 @@ func TestLiveAHandoverBelowEveryPlaceIsFoundForASessionThatIsBehind(t *testing.T
 	r.comparisonEnds()
 	if found, entries, err := starts(r.cfg); err != nil || !found {
 		t.Errorf("after the comparison the session that is still behind starts from %+v %v, want the handover of %s too, which has come back since", entries, err, replaced)
+	}
+}
+
+// The first slice of a process that starts after a recovery looks for the handovers of all of them, and a slice that
+// starts later can go back further.
+func TestLiveASliceThatGoesBackFurtherThanTheFirstFindsItsHandover(t *testing.T) {
+	r, own, others := newRig(t), named(3, true), named(4, true)
+	reader, replaced, other := own(), others(), others()
+	for _, session := range []string{replaced, reader} {
+		r.list(session)
+		r.write(session, "earlier", *r.of[session][0])
+	}
+	r.replacedAfterTheBackup(replaced, reader)
+	further := r.list(other)
+	r.list(replaced)
+	at := r.list(other)
+	r.places(at)
+	r.renewLog(at)
+	cfg := r.cfg
+	cfg.Handovers = records.NewHandovers()
+	starts := func(of int, place uint64) []slice.StoredList {
+		r.placeOf(of, place)
+		lists, err := records.New(cfg).Entries(r.ctx, of, r.logID, place)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return lists
+	}
+	starts(topology.FanoutSliceOf(replaced), at)
+	lists := starts(topology.FanoutSliceOf(reader), further)
+	if !slices.ContainsFunc(lists, func(l slice.StoredList) bool { return l.Entry.Session == replaced && l.Entry.Successor == reader }) {
+		t.Errorf("the slice of %s goes back to message %d and starts from %+v, want the handover of %s to it too", reader, further, lists, replaced)
+	}
+}
+
+// Mailboxes with a new identity give the log a new loss value, and a record names the one under which it was written.
+func TestLiveAListStaysFoundUnderTheSecondNewLossValueOfTheLog(t *testing.T) {
+	r, own, others := newRig(t), named(3, true), named(4, true)
+	session, other := own(), others()
+	list := r.list(session)
+	r.write(session, "", *r.of[session][0])
+	r.row(session)
+	last := r.list(other)
+	for values := range 3 {
+		lists, err := r.reader.Entries(r.ctx, 3, r.logID, last)
+		if err != nil || !slices.ContainsFunc(lists, func(l slice.StoredList) bool { return l.Entry.Session == session && l.Entry.Seq == list }) {
+			t.Errorf("after %d new values the slice starts from %+v %v, want the list %d of %s", values, lists, err, list, session)
+		}
+		entries, err := oldlog.NewWalker(r.reader).At(r.ctx, session, native.FanoutBehind{LogID: r.logID, LogSeq: last})
+		if err != nil || !slices.ContainsFunc(entries, func(e route.ListEntry) bool { return e.Session == session && e.OwnSeq == list }) {
+			t.Errorf("after %d new values a mark of %s goes by %+v %v, want the list %d", values, session, entries, err, list)
+		}
+		r.renewLog(last)
 	}
 }

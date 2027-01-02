@@ -439,18 +439,24 @@ func TestALostLogKeyGoesByTheMessageThatThePlacesName(t *testing.T) {
 		before    string
 		through   uint64
 		throughAt time.Time
-		renewed   bool
+		// older is the log's stream in the newest copy of the mailboxes before, where these have a new identity.
+		older string
 	}{
-		{"the_same_message", streamBefore, stands, rig.storedAt(bus.Stream, stands), true, "", stands, rig.storedAt(bus.Stream, stands), false},
-		{"the_same_message_under_the_first_value", "", stands, rig.storedAt(bus.Stream, stands), true, "", stands, rig.storedAt(bus.Stream, stands), false},
-		{"ended_by_its_age", streamBefore, aged, time.Now().Add(-73 * time.Hour), true, lossBefore, 0, time.Time{}, false},
-		{"another_message", streamBefore, stands, old, false, kept, 0, time.Time{}, false},
-		{"no_message", streamBefore, stands + 10, old, false, kept, 0, time.Time{}, false},
-		{"the_same_message_where_the_mailboxes_alone_were_lost", streamBefore, stands, rig.storedAt(bus.Stream, stands), true, lossBefore, stands, rig.storedAt(bus.Stream, stands), true},
+		{"the_same_message", streamBefore, stands, rig.storedAt(bus.Stream, stands), true, "", stands, rig.storedAt(bus.Stream, stands), ""},
+		{"the_same_message_under_the_first_value", "", stands, rig.storedAt(bus.Stream, stands), true, "", stands, rig.storedAt(bus.Stream, stands), ""},
+		{"ended_by_its_age", streamBefore, aged, time.Now().Add(-73 * time.Hour), true, lossBefore, 0, time.Time{}, ""},
+		{"another_message", streamBefore, stands, old, false, kept, 0, time.Time{}, ""},
+		{"no_message", streamBefore, stands + 10, old, false, kept, 0, time.Time{}, ""},
+		{"the_same_message_where_both_stores_were_lost", streamBefore, stands, rig.storedAt(bus.Stream, stands), true, "", stands, rig.storedAt(bus.Stream, stands), streamBefore},
+		{"the_same_message_where_the_mailboxes_alone_were_lost", streamBefore, stands, rig.storedAt(bus.Stream, stands), true, lossBefore, stands, rig.storedAt(bus.Stream, stands), rig.stores.Log.Now.Stream},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			rig.in(t)
-			if c.renewed {
+			if c.older != "" {
+				recovered = rig.storedAs(rig.foreign(), native.CopyHeader{
+					MailboxID: identity, LogID: look.Identity{Stream: c.older, Loss: lossBefore}.String(), LogSeq: 1, LogTime: 1, ListSeq: 1,
+					MessageID: messageID, Kind: native.SessionMailCopyKindMessage, Change: 1,
+				})
 				mailboxes := &lossOf{info: logread.Info{LogID: rig.stores.Mailboxes.Now.Stream}}
 				kept = (&losses{mailboxes: mailboxes}).renewal(lossBefore)
 				logID = look.Identity{Stream: rig.stores.Log.Now.Stream, Loss: kept}.String()

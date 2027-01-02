@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/loss.go b/packages/envoy/internal/fanout/slice/loss.go
 --- a/packages/envoy/internal/fanout/slice/loss.go
 +++ b/packages/envoy/internal/fanout/slice/loss.go
-@@ -88,16 +88,17 @@
+@@ -89,16 +89,17 @@
  func (*logLoss) Error() string { return "slice: the log lost messages and has no new identity yet" }
  
  func settleLosses(ctx context.Context, cfg Config, d Takeover) (Stores, error) {
@@ -21,7 +21,7 @@ diff --git a/packages/envoy/internal/fanout/slice/loss.go b/packages/envoy/inter
  			stores := Stores{Log: l.log.under(l.log.key), Mailboxes: l.mailboxes.under(l.mailboxes.key)}
  			stores.Resume, err = l.resume(ctx, stores)
  			return stores, err
-@@ -111,6 +112,7 @@
+@@ -112,6 +113,7 @@
  		if err := l.write(ctx, s, next); err != nil {
  			return Stores{}, err
  		}
@@ -29,12 +29,12 @@ diff --git a/packages/envoy/internal/fanout/slice/loss.go b/packages/envoy/inter
  	}
  }
  
-@@ -245,7 +247,7 @@
- // under it. The one before it shares that only where the log lost nothing between the two: else another message can
- // stand at a number that counts under it.
- func (l *losses) next(ctx context.Context, s *lossOf) (native.FanoutLoss, error) {
--	next := native.FanoutLoss{Value: id.New(), Before: s.key.Value, StreamID: s.info.LogID}
-+	next := native.FanoutLoss{Value: id.New(), Before: s.key.Value, StreamID: cmp.Or(s.key.StreamID, s.info.LogID)}
+@@ -254,7 +256,7 @@
  	if s.missing {
- 		next.Before = s.older
+ 		before = s.older
+ 	}
+-	next := native.FanoutLoss{Value: id.New(), Before: before.Loss, StreamID: s.info.LogID}
++	next := native.FanoutLoss{Value: id.New(), Before: before.Loss, StreamID: cmp.Or(s.key.StreamID, s.info.LogID)}
+ 	if s == l.log && l.renewed {
+ 		next.Value = l.renewal(next.Before)
  	}

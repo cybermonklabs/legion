@@ -281,7 +281,7 @@ A row of an earlier log comes under the present one as a whole, with the mailbox
 
 - A log number above the last one that both logs have becomes that one, the row counts as a gap, and its time is the gap's own or else that of the newest entry.
 - The removal's number is lowered to the same limit, and where the log is read again from a lower number, to that one.
-- The note of a move's start goes if its list's number is above both, since that list can be written back at another number and the messages before it are then owed.
+- The note of a move's start goes if its list's number is above the lower of the two, since that list can be written back at another number and the messages before it are then owed.
 - Under an unknown log the row keeps no number and no note.
 
 A mark of an unknown log stands at the log's first message: after two recoveries nothing says where that session's mail begins, and the pass judges each message by the session's own copies.
@@ -332,7 +332,8 @@ A place without a message, or a recovery without that time, proves nothing, and 
 A lost `loss.log` key is rebuilt with the value that the newest copy names.
 While the leader lists an entry above that copy and does not give it out, no lost key is rebuilt, and `Take` ends with `ErrLossUnproven`.
 Before that, the owner compares the highest number that the eight places name under this value.
-The same message there gives `through` and `at`, and `before` is the value that the newest copy of the stream before the recovery names.
+The same message there gives `through` and `at`.
+`before` is the value that the newest copy of the mailboxes before the recovery names, and only where the mailboxes alone were recovered: that copy names the log's present stream, and the present value is the one that new mailboxes give the log.
 Without such a copy `before` is empty, and the proven number stands all the same.
 Another message or none means that the log has lost its end since, so the key gets a new value, and the next owner keeps it although the newest copy still names the one before.
 A message that has ended by its age gives `through` 0.
@@ -346,7 +347,8 @@ Each position in the log then belongs to an earlier identity, and that sends the
 The log keeps its `envoy_stream_id`, and `loss.log.through` is its last number.
 This value is a hash of the value before it and of the mailboxes' identity, so each owner finds the same one and no second one is drawn.
 `Take` writes it before the mailboxes' value and reads the two keys in the other order, so nobody sees the mailboxes' new value without it.
-Before that, `Take` looks whether the log lost messages too: whether a note of it stands, or its leader lacks the highest number that a place names.
+Before that, `Take` looks whether the log lost messages too.
+It did where a note of it stands, where another message stands at `loss.log.through`, and where its leader lacks the highest number that a place or the newest standing copy names.
 Then `Take` leaves a note and draws neither value until the log has its own new identity, since a new value would end the note.
 
 ## A recovery

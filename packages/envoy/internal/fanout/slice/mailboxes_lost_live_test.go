@@ -130,22 +130,48 @@ func TestASliceThatWasBehindMakesTheLostCopiesOfOlderMessagesAgain(t *testing.T)
 	r.untilCopied(session, want[4])
 	r.passed(other)
 	behind.stop()
-	stands := r.copies(session)[2].seq
-	for _, c := range r.copies(session)[3:] {
-		r.drop(native.MailboxStream, c.seq)
+	r.goesOnWithoutTheCopiesAfter(session, r.copies(session)[2].seq, margin, want)
+}
+
+func TestASliceThatWasUpToDateMakesTheCopiesLostWithinTheMarginAgain(t *testing.T) {
+	const margin = 2 * time.Second
+	r := newRig(t)
+	r.servedOnce(1)
+	session := r.name(0)
+	want := sourcesOf(r.copies(session))
+	testwait.Pause(margin + 100*time.Millisecond)
+
+	run := r.served(r.take("up to date"), nil)
+	run.begin()
+	for _, text := range []string{"one", "two", "three"} {
+		want = append(want, r.mail(session, text))
+		r.untilCopied(session, want[len(want)-1])
+	}
+	run.stop()
+	r.goesOnWithoutTheCopiesAfter(session, r.copies(session)[1].seq, margin, want)
+}
+
+// goesOnWithoutTheCopiesAfter takes session's copies after stands away, recovers the mailboxes there and requires that
+// the next owner brings back each message of want once.
+func (r *rig) goesOnWithoutTheCopiesAfter(session string, stands uint64, margin time.Duration, want []uint64) {
+	r.t.Helper()
+	for _, c := range r.copies(session) {
+		if c.seq > stands {
+			r.drop(native.MailboxStream, c.seq)
+		}
 	}
 	r.recovered(native.MailboxStream, stands)
 
 	start, err := Take(r.ctx, Config{Slice: r.slice, RecordsID: fanouttest.FixtureRecordsID, RetryEvery: 20 * time.Millisecond, LossMargin: margin}, r.takeover("after the recovery"))
 	if err != nil {
-		t.Fatal(err)
+		r.t.Fatal(err)
 	}
 	r.goOnUnder(start)
 	r.served(start, nil).begin()
 	want = append(want, r.mail(session, "after the recovery"))
-	r.untilCopied(session, want[5])
+	r.untilCopied(session, want[len(want)-1])
 	if got := sourcesOf(r.copies(session)); !slices.Equal(got, want) {
-		t.Errorf("the mailbox holds copies of %v, want %v: each that the recovery lost again, also of a message from long before it", got, want)
+		r.t.Errorf("the mailbox holds copies of %v, want %v: each that the recovery lost again, also of a message from long before it", got, want)
 	}
 }
 
@@ -169,9 +195,9 @@ func TestOnlyASliceThatWasBehindGoesBackToItsOwnCopy(t *testing.T) {
 		}, 0},
 		{"copies of old messages", func() { r.namedAs(r.name(0), 50, old); r.namedAs(r.name(1), 40, old) }, 50},
 		{"such copies below one of another slice", func() { r.namedAs(r.foreign(), 95, now) }, 50},
-		{"a copy of an old message under the log's earlier identity", func() {
+		{"an old message too large to copy, under the log's earlier identity", func() {
 			r.storedAs(r.name(0), native.CopyHeader{
-				MailboxID: r.mailboxID, LogSeq: 70, LogID: earlier, ListSeq: 1, MessageID: messageID, Kind: native.SessionMailCopyKindMessage, LogTime: old.UnixNano(), Change: 1,
+				MailboxID: r.mailboxID, LogSeq: 70, LogID: earlier, ListSeq: 1, MessageID: messageID, Kind: native.SessionMailCopyKindTooLarge, LogTime: old.UnixNano(), Change: 1,
 			})
 		}, 60},
 		{"a copy of a new message, and then one of a session that alone was behind", func() {

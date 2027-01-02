@@ -27,8 +27,9 @@ func (r *rig) firstSince(at time.Time) uint64 {
 
 func TestARecoveryDrawsBothValuesAndMakesLostCopiesAgain(t *testing.T) {
 	rig := newRig(t)
+	rig.mail(rig.foreign(), "has ended")
 	session, waits, waitsLonger, kept := rig.name(0), rig.name(1), rig.name(2), rig.name(3)
-	rig.list(session)
+	oldest := rig.list(session)
 	waitsList := rig.list(waits)
 	longerList := rig.list(waitsLonger)
 	keptList := rig.list(kept)
@@ -67,6 +68,7 @@ func TestARecoveryDrawsBothValuesAndMakesLostCopiesAgain(t *testing.T) {
 	for _, c := range copies[2:] {
 		rig.drop(native.MailboxStream, c.seq)
 	}
+	rig.endLogBelow(oldest)
 	rig.recovered(bus.Stream, last)
 	rig.recovered(native.MailboxStream, copies[2].seq)
 	writes := rig.watch(">")
@@ -117,8 +119,8 @@ func TestARecoveryDrawsBothValuesAndMakesLostCopiesAgain(t *testing.T) {
 		t.Fatalf("a mark at the old number %d is told as message %d of %s, want the resume point %d", last, at.LogSeq, at.LogID, resume)
 	}
 	for name, gaps := range map[string][]string{waitsLonger: {native.FanoutGapStoodStill}, kept: nil} {
-		if at := told[name]; at.LogSeq != 1 || at.LogID != rig.logID {
-			t.Errorf("a mark of a log that the present one does not name is told as message %d of %s, want the log's first", at.LogSeq, at.LogID)
+		if at := told[name]; at.LogSeq != oldest || at.LogID != rig.logID {
+			t.Errorf("a mark of a log that the present one does not name is told as message %d of %s, want %d, the first that stands", at.LogSeq, at.LogID, oldest)
 		}
 		var got []string
 		for _, c := range rig.copies(name) {

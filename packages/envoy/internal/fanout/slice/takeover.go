@@ -258,16 +258,24 @@ func (s *Start) lookAtLimit(ctx context.Context, judge Look) (*native.FanoutSign
 		(start.Seq > log.LossThrough || start.Seq == log.LossThrough && start.Seq == s.Place.LogSeq) {
 		return nil, nil
 	}
-	stands, verdict, err := judge.Limit(ctx, log.LossThrough, log.At)
+	stands, sign, err := log.atLimit(ctx, judge)
+	s.limit = stands
+	return sign, err
+}
+
+// atLimit compares the last number that the log's loss value has proved. It gives the message that stands there, or the
+// note of a loss.
+func (s Store) atLimit(ctx context.Context, judge Look) (*look.Known, *native.FanoutSign, error) {
+	stands, verdict, err := judge.Limit(ctx, s.LossThrough, s.At)
 	switch {
 	case err != nil:
-		return nil, err
+		return nil, nil, err
 	case verdict == look.Sign:
-		return signAt(look.Known{LogID: log.ID(), Seq: log.LossThrough, StoredAt: log.At.UnixNano()}, ""), nil
+		return nil, signAt(look.Known{LogID: s.ID(), Seq: s.LossThrough, StoredAt: s.At.UnixNano()}, ""), nil
 	case verdict == look.NoLoss:
-		s.limit = &stands
+		return &stands, nil, nil
 	}
-	return nil, nil
+	return nil, nil, nil
 }
 
 func (s *Start) dropEarlierStays() {
@@ -287,9 +295,9 @@ func (s *Start) dropEarlierStays() {
 	}
 }
 
-// oweUnderUnknownLog owes the gap to each session whose mark counts under a log that the present one does not name, as
-// after two recoveries. Such a mark goes on at the log's first message, by the lists that stand there. Where the log
-// still holds everything from the marked message on, nothing is missing.
+// oweUnderUnknownLog sends each mark that counts under a log that the present one does not name, as after two
+// recoveries, to the log's first message, by the lists that stand there. Its session is owed the gap, unless the log
+// still holds everything from the marked message on.
 func (s *Start) oweUnderUnknownLog(ctx context.Context, d Takeover) error {
 	var first *route.Message
 	for session, mark := range s.Behind {
@@ -306,13 +314,14 @@ func (s *Start) oweUnderUnknownLog(ctx context.Context, d Takeover) error {
 			if err != nil {
 				return err
 			}
+			m.Seq = max(log.first, 1)
 			first = &m
 		}
-		if first.StoredAt != 0 && mark.LogAt >= first.StoredAt {
-			continue
+		if first.StoredAt == 0 || mark.LogAt < first.StoredAt {
+			since := (&behind{mark: mark, written: s.markWritten[session]}).owedSince().Since
+			mark.OwesSince = min(cmp.Or(mark.OwesSince, since), since)
 		}
-		since := (&behind{mark: mark, written: s.markWritten[session]}).owedSince().Since
-		mark.OwesSince = min(cmp.Or(mark.OwesSince, since), since)
+		mark.LogID, mark.LogSeq, mark.LogAt = s.Stores.Log.ID(), first.Seq, first.StoredAt
 		s.Behind[session] = mark
 	}
 	return nil

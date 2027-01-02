@@ -69,13 +69,14 @@ type lossOf struct {
 	through  uint64
 	last     time.Time
 	now      string
-	older    string
+	older    look.Identity
 }
 
 type losses struct {
 	cfg            Config
 	d              Takeover
 	log, mailboxes *lossOf
+	newest         look.Known
 	copies, unread bool
 	renewed        bool
 }
@@ -152,6 +153,7 @@ func readLosses(ctx context.Context, cfg Config, d Takeover) (*losses, error) {
 // renewal is the log's loss value under the mailboxes' present identity, behind the value before. Mailboxes with a new
 // identity give the log a new value also where the log lost nothing, and every position in the log then counts as one
 // of an earlier identity, which is how the slices go back to what the mailboxes lost. Every owner finds the same value.
+// The log gets it in a recovery of both stores too, so alone it does not show that the log lost nothing.
 func (l *losses) renewal(before string) string {
 	return id.Keyed("the log's loss value under the mailboxes " + l.mailboxes.info.LogID + " after " + before)
 }
@@ -201,12 +203,15 @@ func (l *losses) readCopies(ctx context.Context) error {
 		if err != nil {
 			continue
 		}
+		if l.newest.Seq == 0 && ofMessage(header.Kind) {
+			l.newest = look.Known{LogID: header.LogID, Seq: header.LogSeq, StoredAt: header.LogTime}
+		}
 		mailbox, _ := look.ParseIdentity(header.MailboxID)
 		log, _ := look.ParseIdentity(header.LogID)
 		switch {
 		case mailbox.Stream != m.info.LogID:
-			if m.older == "" {
-				m.older, l.log.older = mailbox.Loss, log.Loss
+			if m.older == (look.Identity{}) {
+				m.older, l.log.older = mailbox, log
 			}
 			if m.before == "" || m.now != "" || seq <= m.through {
 				return nil
@@ -216,7 +221,7 @@ func (l *losses) readCopies(ctx context.Context) error {
 			if log.Stream == l.log.info.LogID {
 				l.log.now = log.Loss
 			}
-			if m.before == "" || m.older != "" {
+			if m.before == "" || m.older != (look.Identity{}) {
 				return nil
 			}
 			seq = min(seq, m.through+1)
@@ -242,13 +247,14 @@ func (l *losses) write(ctx context.Context, s *lossOf, next native.FanoutLoss) e
 }
 
 // next is the value that the key of s gets. A value that the copies name counts as good up to the highest number proven
-// under it. The one before it shares that only where the log lost nothing between the two: else another message can
-// stand at a number that counts under it.
+// under it. The one before it shares that only where the log lost nothing between the two, so where the mailboxes alone
+// got a new identity and the log's stream kept its own: else another message can stand at a number that counts under it.
 func (l *losses) next(ctx context.Context, s *lossOf) (native.FanoutLoss, error) {
-	next := native.FanoutLoss{Value: id.New(), Before: s.key.Value, StreamID: s.info.LogID}
+	before := look.Identity{Stream: s.key.StreamID, Loss: s.key.Value}
 	if s.missing {
-		next.Before = s.older
+		before = s.older
 	}
+	next := native.FanoutLoss{Value: id.New(), Before: before.Loss, StreamID: s.info.LogID}
 	if s == l.log && l.renewed {
 		next.Value = l.renewal(next.Before)
 	}
@@ -263,7 +269,7 @@ func (l *losses) next(ctx context.Context, s *lossOf) (native.FanoutLoss, error)
 		case err != nil:
 			return next, err
 		case verdict == look.NoLoss:
-			if s.now != l.renewal(next.Before) {
+			if before.Stream != s.info.LogID || s.now != l.renewal(before.Loss) {
 				next.Before = ""
 			}
 			next.Value, next.Through, next.At = s.now, highest.Seq, millis(highest.StoredAt)
@@ -298,33 +304,46 @@ func (l *losses) next(ctx context.Context, s *lossOf) (native.FanoutLoss, error)
 	return next, err
 }
 
+// logWhole compares the log with what still names a message of it, before a new loss value hides a loss: the number
+// that the loss value has proved, and the highest one that the places and the newest standing copy name. The places can
+// all stand below the other two: after an earlier recovery, and where an owner ended between its copy and its place.
 func (l *losses) logWhole(ctx context.Context, s *lossOf) error {
-	now := s.under(s.key).Now
-	noted, err := l.earliestSign(ctx, now.String())
+	log := s.under(s.key)
+	noted, err := l.earliestSign(ctx, log.ID())
 	switch {
 	case err != nil:
 		return err
 	case noted != 0:
 		return &logLoss{}
 	}
-	highest, verdict, err := l.proven(ctx, now)
+	if log.LossThrough != 0 {
+		switch _, sign, err := log.atLimit(ctx, l.d.Look(Stores{Log: log})); {
+		case err != nil:
+			return err
+		case sign != nil:
+			return &logLoss{sign: sign}
+		}
+	}
+	highest, verdict, err := l.proven(ctx, log.Now, l.newest)
 	if err == nil && verdict == look.Sign {
 		return &logLoss{sign: signAt(highest, "")}
 	}
 	return err
 }
 
-// proven compares the highest number that the places name under the log's identity id.
-func (l *losses) proven(ctx context.Context, id look.Identity) (highest look.Known, verdict look.Verdict, err error) {
-	err = l.places(ctx, func(place native.FanoutPlace) {
-		for _, known := range []look.Known{
-			{LogID: place.LogID, Seq: place.LogSeq, StoredAt: place.LogAt},
-			{LogID: place.NamedLogID, Seq: place.NamedSeq, StoredAt: place.NamedAt},
-		} {
-			if known.LogID == id.String() && known.Seq > highest.Seq && known.StoredAt > 0 {
-				highest = known
-			}
+// proven compares the highest number that the places, or one of others, name under the log's identity id.
+func (l *losses) proven(ctx context.Context, id look.Identity, others ...look.Known) (highest look.Known, verdict look.Verdict, err error) {
+	take := func(known look.Known) {
+		if known.LogID == id.String() && known.Seq > highest.Seq && known.StoredAt > 0 {
+			highest = known
 		}
+	}
+	for _, known := range others {
+		take(known)
+	}
+	err = l.places(ctx, func(place native.FanoutPlace) {
+		take(look.Known{LogID: place.LogID, Seq: place.LogSeq, StoredAt: place.LogAt})
+		take(look.Known{LogID: place.NamedLogID, Seq: place.NamedSeq, StoredAt: place.NamedAt})
 	})
 	if err != nil || highest.Seq == 0 {
 		return highest, look.Uncounted, err
@@ -487,7 +506,7 @@ func (l *losses) behindAt(ctx context.Context, stores Stores) (uint64, error) {
 	found := false
 	for _, raw := range own[:min(len(own), wholeCopies)] {
 		header, err := native.ParseCopyHeader(raw.Header)
-		if err != nil || header.Kind != native.SessionMailCopyKindMessage {
+		if err != nil || !ofMessage(header.Kind) {
 			continue
 		}
 		log, _ := look.ParseIdentity(header.LogID)

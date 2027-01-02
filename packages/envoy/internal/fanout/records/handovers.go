@@ -70,7 +70,7 @@ func (h *Handovers) leading(ctx context.Context, r *Reader) (map[string][]string
 	if h.of == of {
 		return h.leads, nil
 	}
-	floor, err := r.lowestRead(ctx)
+	floor, err := r.lowestRead(ctx, log.Now)
 	if err != nil {
 		return nil, err
 	}
@@ -137,21 +137,19 @@ func (r *Reader) ledTo(ctx context.Context, session string, floor uint64) (to []
 
 // lowestRead is the number of the log down to which a list still counts for mail that a slice has yet to route: the
 // lowest place at which one starts, or the number below the lowest mark of a session that is behind. It is 0 where a
-// slice has no place, and where a place or a mark cannot be read or names a log that the present one does not know. A
+// slice has no place, and where a place or a mark cannot be read or is not one of the log's present identity: a slice
+// that has yet to start after a recovery can go back further than its place says, and all slices share the answer. A
 // mark that is written later lies above the places of now.
-func (r *Reader) lowestRead(ctx context.Context) (uint64, error) {
-	log, err := r.Ancestry(ctx)
-	if err != nil {
-		return 0, err
-	}
+func (r *Reader) lowestRead(ctx context.Context, log look.Identity) (uint64, error) {
 	var mu sync.Mutex
 	lowest := uint64(math.MaxUint64)
 	take := func(logID string, seq uint64) {
-		of, _ := look.ParseIdentity(logID)
-		through, _ := log.Bound(of)
+		if logID != log.String() {
+			seq = 0
+		}
 		mu.Lock()
 		defer mu.Unlock()
-		lowest = min(lowest, seq, through)
+		lowest = min(lowest, seq)
 	}
 	gets, at := errgroup.WithContext(ctx)
 	gets.SetLimit(sessionReads)
