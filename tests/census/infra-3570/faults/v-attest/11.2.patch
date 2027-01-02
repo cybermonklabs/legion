@@ -1,0 +1,15 @@
+Fault: A running dependent with one unchecked input keeps the pass of its old output after that input is returned, so its old report completes the current work.
+Expect: D's old report cannot complete the current work: attempt [0-9a-f-]+ holds the report .*standing true
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_standing.go b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+index 426c680b647c..02361e12f9ce 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_standing.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+@@ -190,7 +190,7 @@ func (w *TaskWorkflow) attemptPassStands(a *TaskAttempt) bool {
+ 	if _, merge, production := w.ProductionMerge(a); production {
+ 		return merge != "" && merge == a.Report.Commit
+ 	}
+-	return w.InputsCurrent(a) && !w.missingMergeCheckHead(a)
++	return (w.InputsCurrent(a) || len(a.Inputs) == 1 && !a.Inputs[0].Attests) && !w.missingMergeCheckHead(a)
+ }
+ 
+ // TaskSourceRepository resolves the repository Dispatch requires for Take and launch.
