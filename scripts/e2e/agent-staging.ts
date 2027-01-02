@@ -1931,7 +1931,11 @@ async function selfTest() {
       );
     same("a commit on the disk", await search(sha, [checkout]), "held");
     same("a commit that is gone", await search("0".repeat(40), [checkout]), "absent");
-    same("a disk without a repository", await search(sha, [join(checkout, "one/none")]), "not read");
+    same(
+      "a disk without a repository",
+      await search(sha, [join(checkout, "one/none")]),
+      "not read"
+    );
     const object = join(checkout, "one/two/.git/objects", sha.slice(0, 2), sha.slice(2));
     rmSync(object);
     writeFileSync(object, "no object");
