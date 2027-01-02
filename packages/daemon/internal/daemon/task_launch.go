@@ -1450,11 +1450,11 @@ func attestedTaskRevision(snapshot dispatch.WorkflowSnapshot, check dispatch.Wor
 
 func (w *workflowRuntime) importedQueuedTaskDelivery(ctx context.Context, issue, attempt string) (store.LegacyTaskDelivery, error) {
 	imported, stage, err := w.importedTaskAttempt(ctx, issue, attempt)
-	if err != nil || imported == nil || len(imported.Launches) != 0 {
+	if err != nil || imported == nil || imported.Report != nil || len(imported.Launches) != 0 {
 		return store.LegacyTaskDelivery{}, err
 	}
-	var source store.LegacyTaskSource
-	if err := json.Unmarshal(stage.Legacy, &source); err != nil {
+	source, err := decodeTaskImportSource(issue, stage)
+	if err != nil {
 		return store.LegacyTaskDelivery{}, err
 	}
 	queued, err := source.QueuedTaskRuns(issue)
