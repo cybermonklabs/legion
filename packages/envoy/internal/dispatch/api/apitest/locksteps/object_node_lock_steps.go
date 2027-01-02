@@ -1,6 +1,6 @@
 //go:build testhooks
 
-package testserver
+package locksteps
 
 import (
 	"context"
@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
@@ -130,7 +131,7 @@ func (r *StoreWriterRig) SessionReply() apitest.StoreWriter {
 			parent = apitest.CreateIssueMessage(t, r.Handler, r.Issue, map[string]any{
 				"body": "Does the reply take the lock order?", "target": "session:s1", "delivery": "steer",
 			}, "alice").ID
-			RelaySeededIntents(t, r.Served, r.Database, parent)
+			testserver.RelaySeededIntents(t, r.Served, r.Database, parent)
 			answered := parent
 			return apitest.StoreWriterRun{Write: func() error {
 				return apitest.StatusOrError(apitest.BearerRequest(t, r.call, http.MethodPost, "/api/v1/messages/"+answered+"/reply", map[string]any{
