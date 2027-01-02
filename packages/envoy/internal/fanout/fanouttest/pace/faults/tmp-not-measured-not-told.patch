@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/fanouttest/pace/result.go
++++ b/packages/envoy/internal/fanout/fanouttest/pace/result.go
+@@ -607,7 +607,7 @@
+ 		line("NO TIME BAR: this says nothing of the %s within which a copy has to come, nor of any other time, since %s. It says whether each copy came, once and under its session's rights.", fanouttest.CopyWithin, a.NoTimeBar)
+ 	}
+ 	line("pace %s (expected: %s): %s, %d sets, quiet copies judged %v, %s to %s of the day", strings.ToUpper(r.Outcome), r.Expected, a.Name, a.Sets, a.JudgeQuiet, r.From.Format(time.RFC3339), r.End.Format(time.RFC3339))
+-	if r.StoresOnly {
++	if false {
+ 		r.storesSummary(line)
+ 		return b.String() + reasons(r)
+ 	}
