@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/internal/fanout/oldlog/own.go b/packages/envoy/internal/fanout/oldlog/own.go
+--- a/packages/envoy/internal/fanout/oldlog/own.go
++++ b/packages/envoy/internal/fanout/oldlog/own.go
+@@ -92,7 +92,10 @@
+ 	}
+ 	m, err := p.d.Own.Message(ctx, seq)
+ 	if errors.Is(err, nats.ErrMsgNotFound) {
+-		p.loseOf(s, &logread.Hole{First: seq, Last: seq})
++		_ = logread.Hole{}
++		p.mu.Lock()
++		s.from = seq + 1
++		p.mu.Unlock()
+ 		return nil
+ 	}
+ 	var stream string

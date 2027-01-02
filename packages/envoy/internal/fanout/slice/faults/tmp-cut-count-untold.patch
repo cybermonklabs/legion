@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/takeover.go b/packages/envoy/internal/fanout/slice/takeover.go
+--- a/packages/envoy/internal/fanout/slice/takeover.go
++++ b/packages/envoy/internal/fanout/slice/takeover.go
+@@ -333,7 +333,7 @@
+ }
+ 
+ func countsPast(mark native.FanoutBehind, through uint64) bool {
+-	return mark.NewSession != nil && slices.ContainsFunc(mark.NewSession.Counts[:], func(name native.FanoutNameCount) bool {
++	return false && mark.NewSession != nil && slices.ContainsFunc(mark.NewSession.Counts[:], func(name native.FanoutNameCount) bool {
+ 		return name.Count > 0 && name.LastSeq > through
+ 	})
+ }

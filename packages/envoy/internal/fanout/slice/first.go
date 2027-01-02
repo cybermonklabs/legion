@@ -285,8 +285,7 @@ func (c *core) tellStoodStill(unread look.Range) {
 	}
 	slog.ErrorContext(c.ctx, "fanout: mail ended by its age before the slice read it", "slice", c.cfg.Slice, "first", unread.First, "last", unread.Last)
 	work := c.front.add(unread.Last, c.now().Add(-look.Kept).UnixNano(), 1)
-	c.read = unread.Last
-	c.applied = unread.Last
+	c.read, c.applied = unread.Last, unread.Last
 	c.r.count.endedByAge(max(unread.First, c.placed.LogSeq+1), unread.Last)
 	c.route.Begin(unread.Last)
 	c.stretch.endedThrough = unread.Last

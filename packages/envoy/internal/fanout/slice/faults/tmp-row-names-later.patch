@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/starting.go b/packages/envoy/internal/fanout/slice/starting.go
+--- a/packages/envoy/internal/fanout/slice/starting.go
++++ b/packages/envoy/internal/fanout/slice/starting.go
+@@ -247,7 +247,7 @@
+ 
+ func (s *session) startsBelowRow() bool {
+ 	st := s.starting()
+-	return st != nil && !st.marked && s.row.List != nil && s.row.List.LogSeq > st.list.ownSeq()
++	return false && st != nil
+ }
+ 
+ func (c *core) gapAtStart(s *session, gap native.FanoutGap, told func()) {
