@@ -29,11 +29,12 @@ import {
   railHoverBg,
   railText,
 } from "../../theme/shell-classes";
-import { DOCKED_DRAWER_HEIGHT } from "../issue-page/DrawerDock";
 import {
   DETAILS_ATTRIBUTE,
+  DOCKED_DRAWER_HEIGHT,
   DOCKED_DRAWER_QUERY,
   type MarginDrawer,
+  takeOpeningControl,
 } from "../issue-page/margin-slot";
 import { useDetailsFocusKeeper } from "./details-focus-keeper";
 import { MarginSheet, type MarginSheetModel } from "./MarginSheet";
@@ -274,6 +275,8 @@ function DetailsDrawer({
   }, [dock, holder]);
   useDetailsFocusKeeper(box, open);
   useColumnSide(box, open && !isPhoneViewport);
+  const dockedNow = useRef(docked);
+  dockedNow.current = docked;
   const setOpenNow = useRef(setOpen);
   setOpenNow.current = setOpen;
   const pageNow = useRef(page);
@@ -310,13 +313,15 @@ function DetailsDrawer({
   const opener = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
     const leavesFocus = pageNow.current?.takesLeaveFocus() === true;
+    const openingControl = takeOpeningControl(pageNow.current);
     if (!open || isPhoneViewport) return;
     const drawerBox = box.current;
     const active = document.activeElement;
     opener.current =
-      active instanceof HTMLElement && active !== document.body && !drawerBox?.contains(active)
+      openingControl ??
+      (active instanceof HTMLElement && active !== document.body && !drawerBox?.contains(active)
         ? active
-        : null;
+        : null);
     if (!leavesFocus && openedByCallNow.current !== false) {
       closeButton.current?.focus({ preventScroll: true });
     }
@@ -324,6 +329,8 @@ function DetailsDrawer({
       if (inputMethodKey(event)) return;
       if (event.key !== "Escape" || event.defaultPrevented) return;
       const target = event.target;
+      if (dockedNow.current && !(target instanceof Node && box.current?.contains(target) === true))
+        return;
       const field =
         target instanceof HTMLElement &&
         (target.isContentEditable ||
@@ -344,9 +351,14 @@ function DetailsDrawer({
       document.removeEventListener("keydown", closeOnEscape);
       const focus = document.activeElement;
       const lost = focus === null || focus === document.body || drawerBox?.contains(focus) === true;
-      if (lost && opener.current?.isConnected === true) {
-        opener.current.focus({ preventScroll: true });
-      }
+      if (!lost) return;
+      const back =
+        opener.current === null
+          ? document.querySelector<HTMLElement>(`button[${DETAILS_ATTRIBUTE}]`)
+          : opener.current.isConnected
+            ? opener.current
+            : null;
+      back?.focus({ preventScroll: true });
     };
   }, [isPhoneViewport, open]);
   useCloseOnLink(box, phoneOpen, () => setOpen(false, "reader"));
@@ -400,8 +412,8 @@ function DetailsDrawer({
                 {page.words.details}
               </h2>
               <PaletteScope name="page">
-                <TooltipsOff>
-                  <div className="flex shrink-0">
+                <div className="flex shrink-0">
+                  <TooltipsOff>
                     <TextButton
                       data-testid="details-close"
                       onClick={() => setOpen(false, "reader")}
@@ -410,8 +422,8 @@ function DetailsDrawer({
                     >
                       {page.words.close}
                     </TextButton>
-                  </div>
-                </TooltipsOff>
+                  </TooltipsOff>
+                </div>
               </PaletteScope>
             </div>
           )}
