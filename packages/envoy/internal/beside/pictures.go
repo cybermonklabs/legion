@@ -3,8 +3,11 @@ package beside
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -30,14 +33,7 @@ func (l *link) pictures(ctx context.Context, body string) []acp.ContentBlock {
 	left := picturesMostBytes
 	links := pictureLink.FindAllStringSubmatch(body, picturesMost+1)
 	for _, found := range links[:min(len(links), picturesMost)] {
-		holder := "projects/"
-		switch {
-		case found[1] != "":
-			holder = "agents/"
-		case issueKey.MatchString(found[2]):
-			holder = "issues/"
-		}
-		raw, err := l.fetch(ctx, http.MethodGet, l.DispatchURL+"/api/v1/"+holder+found[2]+"/artifacts/"+found[3]+"/versions/"+found[4], nil)
+		raw, err := l.picture(ctx, found[1] != "", found[2], found[3], found[4])
 		kind := http.DetectContentType(raw)
 		if err != nil || !strings.HasPrefix(kind, "image/") || len(raw) > pictureMostBytes || len(raw) > left {
 			l.Log.Warn("a picture of a person's message was left out", "bytes", len(raw), "kind", kind, "error", err)
@@ -51,4 +47,36 @@ func (l *link) pictures(ctx context.Context, body string) []acp.ContentBlock {
 		blocks = append(blocks, acp.TextBlock(fmt.Sprintf("(Only the first %d pictures were loaded. The links of the others are in the text.)", picturesMost)))
 	}
 	return blocks
+}
+
+func (l *link) picture(ctx context.Context, agent bool, holder, slug, version string) ([]byte, error) {
+	query := url.Values{"slug": {slug}}
+	owners := "projects"
+	switch {
+	case agent:
+		owners = "agents"
+	case issueKey.MatchString(holder):
+		owners = "issues"
+	default:
+		query.Set("issue", "none")
+	}
+	raw, err := l.fetch(ctx, http.MethodGet, l.DispatchURL+"/api/v2/"+owners+"/"+url.PathEscape(holder)+"/artifacts?"+query.Encode(), nil)
+	if err != nil {
+		return nil, err
+	}
+	var page struct {
+		Items []struct {
+			ID   string `json:"id"`
+			Slug string `json:"slug"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &page); err != nil {
+		return nil, err
+	}
+	for _, one := range page.Items {
+		if one.Slug == slug && one.ID != "" {
+			return l.fetch(ctx, http.MethodGet, l.DispatchURL+"/api/v2/artifacts/"+url.PathEscape(one.ID)+"/versions/"+version, nil)
+		}
+	}
+	return nil, errors.New("no artifact " + slug + " is listed for " + holder)
 }

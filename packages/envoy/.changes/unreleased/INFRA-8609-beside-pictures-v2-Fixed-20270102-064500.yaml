@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  `envoy-agent` reads the pictures of a person's message at Dispatch's /api/v2: it finds the artifact
+  in its holder's list by slug (an issue, a project with `issue=none`, or an agent session) and reads
+  the version by the artifact's id. It read them at /api/v1, which Dispatch serves until 4 January at
+  24:00Z; after that time an agent got only the line that the picture could not be loaded.
+time: 2027-01-02T06:45:00Z
+custom:
+  Issue: INFRA-8609-beside-pictures-v2
