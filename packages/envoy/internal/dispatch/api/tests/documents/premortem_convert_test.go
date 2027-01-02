@@ -484,7 +484,7 @@ func TestThePremortemRouteCountsItsRetirementsEventOnceItCommits(t *testing.T) {
 // commit the retirement's event has them as every other write's has.
 func TestTheRetirementOfAConvertedPremortemRecordsItsRecipientsAtTheCommit(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewPremortemRigOn(t, testserver.TestServerOptions{RecipientsAtCommit: true})
+	rig := testserver.NewPremortemRigOn(t, testserver.TestServerOptions{})
 	testserver.AwaitSettledDocuments(t, rig.Database)
 	w := &testserver.AtCommitWorld{Handler: rig.Handler, Database: rig.Database, Deps: rig.Deps}
 	w.Route(t, rig.Issue, "session:"+apitest.AtCommitRouted)

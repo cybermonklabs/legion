@@ -76,10 +76,10 @@ func seedEmptyProject(t *testing.T, rig *testserver.BrokerTokenRig) apitest.Proj
 //   - every GET row is read at HIDDEN's rows and at visible ones as the readers who do not see
 //     HIDDEN: the outsider and the restricted member, who are not on its list; the member's agent
 //     for SEEN, their agent whose token lists no project and their personal token; the shared
-//     token, which has no person; and the outsider's agent whose token names HIDDEN, although its
-//     person does not see it. No answer holds a planted word, an id or a key of HIDDEN beyond what
-//     the call itself sent, none is an error where the member gets an answer, and none differs from
-//     the answer at names that nobody holds;
+//     token, which has no person; the outsider's agent whose token names HIDDEN, although its
+//     person does not see it; and the daemon of a project that nobody holds. No answer holds a
+//     planted word, an id or a key of HIDDEN beyond what the call itself sent, none is an error
+//     where the member gets an answer, and none differs from the answer at names that nobody holds;
 //   - a GET row proves this only where the member gets a planted word or a planted id from it.
 //     Every other row stands in sightBlindExempt with its reason: it reads no row of a project, or
 //     the test named there covers it. sightKinds names the kinds of hidden entry that a list gives
@@ -94,12 +94,26 @@ func seedEmptyProject(t *testing.T, rig *testserver.BrokerTokenRig) apitest.Proj
 //     stands in sightRefusedSteps, and a write that no step sends in sightUnsentWrites. Writes on
 //     HIDDEN itself are refused, an agent's too whose token names HIDDEN while its person does not
 //     see it. A direct message to an agent of HIDDEN is taken as one to an id that nobody holds is,
-//     and its sender sees no answer.
+//     and its sender sees no answer;
+//   - a GET call that shows the member a row of HIDDEN is sent again as HIDDEN's own daemon, whose
+//     person does not see HIDDEN. Each planted word, id and key of HIDDEN stands in the daemon's
+//     answer as often as in the member's, or sightDaemonExempt names the route. So the walk sees
+//     that one of two rows with the same words is missing, and does not see it of a row that holds
+//     no planted word, id or key. Where the daemon's answer holds less, both are asked again, and
+//     what was missing counts as missing unless both answers then hold it. The results that a
+//     write of part 3 records are read again in the same way, and by the daemon of a project that
+//     nobody holds too. Not compared are the caller's own rows; direct texts and broadcasts, which
+//     their own sessions and people read; and a call that the route's caller rule refuses the
+//     daemon, or a scope that the route declares for that call, or its handler alone
+//     (sightScopedByTheHandler), or that only the session it names may send. Where this leaves
+//     nothing of a route to compare, sightNeverCompared names the route and says why. A name that
+//     stands in one of these three tables without need fails, unless its route has ended, and so does
+//     a part that compares no call.
 //
 // Reads go out with the headers of the web app, which bring a second copy of every text as a tree.
 // Writes on visible things go out as the member, the outsider, the restricted member and the agent
-// for SEEN; the personal token, the agent without a list and the shared token write nothing there
-// yet.
+// for SEEN; the personal token, the agent without a list, the shared token and the daemons write
+// nothing there yet.
 //
 // A service account is answered as in production, where the server lists accounts: one that is on
 // no list gets the same 401 from every row, and sightListedRoutes says what one on a list gets of
@@ -142,9 +156,10 @@ func seedEmptyProject(t *testing.T, rig *testserver.BrokerTokenRig) apitest.Proj
 // The walk has two forms. In the ordinary one a leak without a line fails, and a line without its
 // leak is printed as GONE and fails nothing, as is a decided field or an echo that lets nothing
 // through any more. What a table or a step says of a row that the server no longer mounts is printed
-// as UNMOUNTED, unless that row alone showed the member a planted word: then the walk fails. With
-// DISPATCH_SIGHT_WALK=strict in the environment every leak fails, the known ones too, and so does
-// a decided field or an echo that the part asked for in vain, and whatever is UNMOUNTED. Both print
+// as UNMOUNTED, unless that row alone showed the member a planted word, or a table of what the daemon
+// is shown names the row and its route has not ended: then the walk fails. With
+// DISPATCH_SIGHT_WALK=strict in the environment every leak fails, the known ones too, and so does a
+// decided field or an echo that the part asked for in vain, and whatever is UNMOUNTED. Both print
 // DECIDED for each decided field, with the number of readers that it let through.
 //
 // The route list deals the rows to sightWalkParts parts, the longest by a table. All writes of one
@@ -196,6 +211,10 @@ func sightWalkTests() []func(*testing.T) {
 }
 
 const sightWorkflowRow = "GET /api/v2/issues/{key}/workflow"
+
+func sightTestHook(route core.ApiRouteForTest) bool {
+	return strings.Contains(route.Pattern, "~test") || strings.Contains(route.Pattern, "/_test")
+}
 
 const (
 	sightHiddenMilestone  = "Evaluation for the hidden issue"
@@ -379,6 +398,19 @@ func holdSightWalkIn(t *testing.T, world sightWorld) {
 			}
 		}
 	}
+	ended := sightEndedRoutes(t)
+	for _, table := range []map[string]string{sightDaemonExempt, sightNeverCompared, sightScopedByTheHandler} {
+		gone, unknown := sightNamesOfNoRow(slices.Sorted(maps.Keys(table)), ended, func(name string) bool {
+			route, held := w.routes[name]
+			return held && sightReadAsTheDaemon(route)
+		})
+		for _, name := range gone {
+			w.judge.unmounted("sightDaemonExempt, sightNeverCompared or sightScopedByTheHandler names " + name)
+		}
+		for _, name := range unknown {
+			t.Errorf("sightDaemonExempt, sightNeverCompared or sightScopedByTheHandler names %s, which is no GET row that the walk reads as HIDDEN's own daemon", name)
+		}
+	}
 	for name, route := range w.routes {
 		_, listed := sightListedRoutes[name]
 		if opens := core.CallerKindFactsOfForTest(route.Caller.Kind).Services != core.ServiceListNoneForTest; opens != listed {
@@ -397,7 +429,11 @@ func holdSightWalkIn(t *testing.T, world sightWorld) {
 				t.Errorf("sightShownAt places %q %s, want after the writes of a part from 1 to %d", word, after, sightWalkParts)
 			}
 		}
-		if _, held := w.routes[home]; !held {
+		gone, unknown := sightNamesOfNoRow([]string{home}, ended, func(name string) bool { _, held := w.routes[name]; return held })
+		if len(gone) > 0 {
+			w.judge.unmounted("sightShownAt names " + home + " for " + word)
+		}
+		if len(unknown) > 0 {
 			t.Errorf("sightShownAt names %s for %q, which the server does not mount", home, word)
 		}
 	}
@@ -421,7 +457,7 @@ func holdSightWalkIn(t *testing.T, world sightWorld) {
 			continue
 		}
 		w.walked, w.last = walked+hooks, name
-		if strings.Contains(route.Pattern, "~test") || strings.Contains(route.Pattern, "/_test") {
+		if sightTestHook(route) {
 			hooks++
 			continue
 		}
@@ -524,6 +560,13 @@ func holdSightWalkIn(t *testing.T, world sightWorld) {
 			part+1, sightWalkParts, reportRows, reportReads, runReportRowsHere)
 	}
 	t.Logf("part %d of %d walked %d rows and left out %d test hooks", part+1, sightWalkParts, walked, hooks)
+	if world == sightWhilePublic {
+		return
+	}
+	if w.compared == 0 {
+		t.Errorf("part %d of %d compared no call that shows the member a row of HIDDEN with what HIDDEN's own daemon is shown", part+1, sightWalkParts)
+	}
+	t.Logf("part %d of %d compared %d calls with what HIDDEN's own daemon is shown", part+1, sightWalkParts, w.compared)
 }
 
 func logRowSecurity(t *testing.T, tour *testserver.RouteTour) {

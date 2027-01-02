@@ -34,6 +34,7 @@ import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
 import { useUserPreference } from "../../hooks/userPreference";
 import { copyText } from "../../lib/clipboard";
 import { firstLoadTrigger, startFirstLoad } from "../../lib/first-load";
+import { type IssueStatus, issueStatuses } from "../../lib/issue-status";
 import { usePageAddress } from "../../lib/page-address";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import { card, textSecondaryOnSurface } from "../../theme/shell-classes";
@@ -58,8 +59,6 @@ import {
 import {
   type BoardColumn,
   dropTarget,
-  type IssueStatus,
-  issueStatuses,
   laneDropTarget,
   laneFromKey,
   laneKey,

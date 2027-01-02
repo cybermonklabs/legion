@@ -163,7 +163,7 @@ for (const [withinIssue, named] of [
   ["CORE-1", false],
   ["CORE-2", true],
 ] as const) {
-  test(`an answered question's thread within ${withinIssue} holds its status until its read lands, then ${named ? "names" : "does not name"} its issue`, async () => {
+  test(`an answered question's thread within ${withinIssue} holds its status until its read lands, then shows the issue's status with no end word and ${named ? "names" : "does not name"} its issue`, async () => {
     const ask = answeredAsk({ id: "ask-1", issue_key: "CORE-1" });
     const read = Promise.withResolvers<Awaited<ReturnType<typeof api.getAsk>>>();
     restores.push(
@@ -193,7 +193,14 @@ for (const [withinIssue, named] of [
     expect(status()).toBeNull();
 
     read.resolve({ ask, replies: [] } as unknown as Awaited<ReturnType<typeof api.getAsk>>);
-    await waitFor(() => expect(status()?.textContent).toContain("Answered"));
+    await waitFor(() =>
+      expect(status()?.querySelector("[data-status-glyph]")).toHaveAttribute(
+        "data-status-glyph",
+        "todo"
+      )
+    );
+    expect(status()?.querySelector("[data-ask-state]") ?? null).toBeNull();
+    expect(status()?.textContent).not.toContain("Answered");
     expect(container.querySelector("[data-ask-head-issue]") !== null).toBe(named);
   });
 }
