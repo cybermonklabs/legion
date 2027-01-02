@@ -669,15 +669,16 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 		s.SettleNotices = requestkit.NewSettleNotices()
 		deps.Notices.Handle(model.DeliverySettledChannel, s.SettleNotices.Settled)
 		deps.Notices.OnConnected(s.SettleNotices.Connected)
-		invalidate := func(string) { s.SocketAccess.Invalidate() }
-		deps.Notices.Handle(store.AccessChangedChannel, invalidate)
-		s.AccessWake = deps.Notices.Wake(store.AccessChangedChannel)
-		// A tie any process writes may make a session another person's, so the sessions this
-		// process remembers tying are tied again on their next proof (sessionRecords).
-		deps.Notices.Handle(events.SessionAccessChannel, func(string) {
+		// A tie any process writes may make a session another person's, and a change of a person's
+		// kind may close one to a credential that used it, so the sessions this process remembers
+		// are recorded again on their next use (sessionRecords).
+		invalidate := func(string) {
 			s.SocketAccess.Invalidate()
 			s.SessionRecords.Forget()
-		})
+		}
+		deps.Notices.Handle(store.AccessChangedChannel, invalidate)
+		s.AccessWake = deps.Notices.Wake(store.AccessChangedChannel)
+		deps.Notices.Handle(events.SessionAccessChannel, invalidate)
 		deps.Notices.OnConnected(s.SocketAccess.Invalidate)
 		deps.Notices.OnConnected(s.SessionRecords.Forget)
 	}

@@ -2305,8 +2305,8 @@ The six share one module, which pins their dependency versions, and one image; t
   The layers in front of it, the one that keeps an `Idempotency-Key` among them, and the server's work for no single caller stay on the system pool (`Deps.Store`).
   So do two reads of what the caller may see: the router's before the handler, and `ViewerAfterWait`'s after a wait.
   A handler that reads it in its own transaction (`SnapshotViewerOf`) reads it on that transaction's pool.
-  So does the question whether the session that a personal token names belongs to another person (`ActingPersonFrom`), which a handler asks with its caller.
-  Its statement asks a function that runs as the tables' owner (`dispatch_session_of_another`), so either pool gives the same answer.
+  So does the question whether the session that a personal token names is closed to the token's person (`ActingPersonFrom`), which a handler asks with its caller.
+  Its statement asks a function that runs as the tables' owner (`dispatch_session_closed_to`), so either pool gives the same answer.
   No access check leaves the server when a route moves, because the policies hold a request only while row security is on or a person is limited, and a project can turn private before that.
   Where a row that the caller may not see decides what the route does, the handler reads that row as the tables' owner, under an owner rule that each calling route declares (`store.AsOwnerIn`): under the policies a hidden row looks like a missing one.
   A route whose sight class answers a limited member has moved, or sets `FullMembersOnly`, or has an empty file in `internal/dispatch/api/testdata/owner-pool-routes/` (`TestEachRouteRunsOnTheRequestPoolOrIsListed`).

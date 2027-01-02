@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -371,6 +372,8 @@ func TestATokenIsRefusedWhereTheBrokerDoesNotSayWhoHoldsItsSession(t *testing.T)
 // which announces the tie on events.SessionAccessChannel. This process then forgets what it
 // remembered, so alice's next proof here ties the session to her again, and her personal token
 // names it. A process that kept remembering would skip that tie, and the session would stay bob's.
+// It forgets them too once somebody's access changes, since a limited member's agent is closed to
+// others.
 func TestATieAnotherProcessWroteMakesThisOneTieAgain(t *testing.T) {
 	t.Parallel()
 	p := newSessionPersonRigOn(t, testserver.TestServerOptions{Relay: true})
@@ -396,6 +399,15 @@ func TestATieAnotherProcessWroteMakesThisOneTieAgain(t *testing.T) {
 	})
 	p.proves(t, "alice", p.caller, p.token)
 	apitest.WantStatus(t, "alice's token names the session her broker token proved last, here", p.commentAs(t, alice.Token, apitest.BrokerTestSession), http.StatusCreated)
+
+	testwait.Eventually(t, "this process remembers the session again", func() bool {
+		p.proves(t, "alice", p.caller, p.token)
+		return remembered()
+	})
+	apitest.NotifyChannel(t, p.rig.Database, store.AccessChangedChannel, "")
+	testwait.Eventually(t, "this process forgets the sessions it remembers, once somebody's access changes", func() bool {
+		return !remembered()
+	})
 }
 
 // TestATieWrittenAcrossAForgetIsNotRemembered: a proof ties its session under the person's lock and

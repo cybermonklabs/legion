@@ -198,6 +198,7 @@ func TestAnAgentThatOnlyALimitedMembersTokenNamedReadsAsOneThatDoesNotRun(t *tes
 	if _, err := rig.Database.Pool.Exec(t.Context(), `insert into session_titles (session_id, title, titled_at) values ($1, 'Quiet work', now())`, used); err != nil {
 		t.Fatalf("record the agent's title: %v", err)
 	}
+	apitest.RequireSessionOfAnotherPersonRefused(t, "the limited member's token claims an issue as the agent that bob used", claim(rig.public, used, token))
 	if got, _, _ := told(used, bobsToken); got[dave][2] != "false" || got[bob][2] != "true" {
 		t.Errorf("the title of an agent that bob used first: on the limited member's page %s, and on bob's %s; want it on bob's alone", got[dave][2], got[bob][2])
 	}

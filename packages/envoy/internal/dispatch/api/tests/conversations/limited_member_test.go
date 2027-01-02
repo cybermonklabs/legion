@@ -1179,8 +1179,9 @@ func TestATokenThatNamesAnAgentTakesNoAgentWhereALimitedMemberIsConcerned(t *tes
 		testserver.SeedMember(t, database, deps, limited, "restricted", "TEST")
 	}
 	tokens := map[string]string{
-		"alice": apitest.MintPersonalToken(t, handler, "alice", "alice's machine", []string{}).Token,
-		"dave":  apitest.MintPersonalToken(t, handler, "dave", "dave's machine", []string{}).Token,
+		"alice":  apitest.MintPersonalToken(t, handler, "alice", "alice's machine", []string{}).Token,
+		"dave":   apitest.MintPersonalToken(t, handler, "dave", "dave's machine", []string{}).Token,
+		"nobody": "agent-token",
 	}
 	for _, limited := range []string{bob, carol} {
 		tokens[limited] = apitest.MintListingToken(t, handler, limited, limited+"'s machine", []string{"TEST"})
@@ -1218,6 +1219,11 @@ func TestATokenThatNamesAnAgentTakesNoAgentWhereALimitedMemberIsConcerned(t *tes
 			}
 		}
 		apitest.WantStatus(t, used.by+" names "+used.session+" again", write(used.by, used.session), http.StatusCreated)
+	}
+	before := stored("carols-agent")
+	apitest.RequireSessionOfAnotherPersonRefused(t, "the shared token writes as carol's agent", write("nobody", "carols-agent"))
+	if after := stored("carols-agent"); after != before {
+		t.Errorf("after the shared token's request, carol's agent holds %q, want %q as before", after, before)
 	}
 	apitest.WantStatus(t, "alice reads the answers of her own agent", answers("alice", "alices-agent"), http.StatusOK)
 	routed := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"route": "session:alices-agent"}, bob)
