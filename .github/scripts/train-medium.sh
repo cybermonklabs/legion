@@ -98,5 +98,8 @@ done
 build_code=0
 "$bazel" "${bazel_startup[@]}" test "${build_args[@]}" --test_tag_filters=train-medium-builds-first-and-runs-no-test \
   "${labels[@]}" || build_code=$?
-printf 'Train medium build first: exit %s\n' "$build_code" >&2
+printf 'Train medium build first: exit %s; 4 means every label built and no test ran\n' "$build_code" >&2
+if ((build_code == 8)); then
+  exit 8
+fi
 exec "$bazel" "${bazel_startup[@]}" test "${test_args[@]}" "--build_event_json_file=$work/bep.json" "${labels[@]}"

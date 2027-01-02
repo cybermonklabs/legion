@@ -693,9 +693,11 @@ class TrainMediumShellTest(unittest.TestCase):
 
     def test_the_batch_builds_its_labels_before_it_runs_their_tests(self):
         build_only = '--test_tag_filters=train-medium-builds-first-and-runs-no-test'
-        for args in (('--record', 'WORK'), ('--replay', 'WORK', LABEL), ()):
+        other = '//pkg:go_test_shard_3'
+        for args, labels in ((('--record', 'WORK'), [LABEL]), (('--replay', 'WORK', LABEL, other), [LABEL, other]),
+                             ((), [LABEL])):
             with self.subTest(mode=args[:1]):
-                result, work, calls = self.shell_run(*args)
+                result, _, calls = self.shell_run(*args)
                 self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
                 (_, first, build), (_, second, test) = calls[-2:]
                 self.assertEqual((first, second), ('test', 'test'))
@@ -708,15 +710,19 @@ class TrainMediumShellTest(unittest.TestCase):
                 self.assertEqual([argument for argument in build if argument.startswith(event_options)], [])
                 self.assertEqual([argument for argument in build if argument != build_only],
                                  [argument for argument in test if argument not in events])
-                self.assertEqual([argument for argument in test if argument.startswith('//')], [LABEL])
-                self.assertIn('Train medium build first: exit 4\n', result.stderr)
+                self.assertEqual([argument for argument in test if argument.startswith('//')], labels)
+                self.assertIn('Train medium build first: exit 4;', result.stderr)
 
     def test_the_tests_run_even_when_building_them_first_fails(self):
         result, _, calls = self.shell_run('--replay', 'WORK', LABEL, env={'FAKE_BUILD_EXIT': '1'})
         self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
         self.assertEqual([command for _, command, _ in calls], ['info', 'test', 'test'])
-        self.assertIn('Train medium build first: exit 1\n', result.stderr)
+        self.assertIn('Train medium build first: exit 1;', result.stderr)
 
+    def test_an_interrupt_while_building_first_stops_the_batch(self):
+        result, _, calls = self.shell_run('--replay', 'WORK', LABEL, env={'FAKE_BUILD_EXIT': '8'})
+        self.assertEqual(result.returncode, 8, (result.stdout, result.stderr))
+        self.assertEqual([command for _, command, _ in calls], ['info', 'test'])
 
 
 if __name__ == '__main__':
