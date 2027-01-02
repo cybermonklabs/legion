@@ -428,6 +428,41 @@ func TestEvaluatorReplacesOnlyTheLegacyUnreadSuccessDuringRetention(t *testing.T
 	}
 }
 
+// A head that waits for facts keeps its posted run, unless that run is a give-way: the give-way's
+// title names a read date that a later complete read made false. The give-way is action_required,
+// as the wait is, so the plan patches it to the wait, and the head does not count as waiting.
+//
+// Fails where a waiting head keeps every posted run: the give-way plans no patch.
+func TestEvaluatorPatchesAGiveWayRunToItsHeadsWait(t *testing.T) {
+	t.Parallel()
+	const fact = "the merge bot's groups"
+	for _, tc := range []struct {
+		name, conclusion, title string
+		patched                 bool
+	}{
+		{name: "give_way", conclusion: "action_required", title: gaveWayPrefix + "GitHub not read since 2026-12-07T23:36:13Z", patched: true},
+		{name: "not_judged", conclusion: "action_required", title: notJudgedPrefix + "#1 waits for its required checks"},
+		{name: "held", conclusion: "failure", title: heldPrefix + "#2"},
+		{name: "free", conclusion: "success", title: "No ready pull request of higher delivery rank conflicts with #1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			v := HeadVerdict{Head: "head", Conclusion: "action_required", Title: notJudgedPrefix + "#1 waits for " + fact, Summary: "#1 waits for " + fact,
+				PullRequests: []PullRequestVerdict{{Number: 1, Kind: NotJudged, Unread: []string{fact}}}, waitsFor: []string{fact}}
+			rows := map[string]verdictRow{v.Head: {id: 17, conclusion: tc.conclusion, title: tc.title, summary: summarySHA("before"), confirmed: true}}
+			creates, patches, _, _, waiting := planPosts([]HeadVerdict{v}, rows, nil, nil)
+			switch {
+			case len(creates) != 0:
+				t.Fatalf("the plan creates %+v, want no new run at a waiting head", creates)
+			case !tc.patched && (len(patches) != 0 || waiting != 1):
+				t.Fatalf("the plan patches %+v and counts %d waiting, want the run %q kept while the head waits", patches, waiting, tc.title)
+			case tc.patched && (len(patches) != 1 || patches[0].verdict.Title != v.Title || waiting != 0):
+				t.Fatalf("the plan patches %+v and counts %d waiting, want the give-way patched to %q", patches, waiting, v.Title)
+			}
+		})
+	}
+}
+
 // TestEvaluatorGivesAnUnreadQueueWaitTheFullWriteAllowance checks that a failure which told its
 // pull request to wait for the queue or for a lower layer is replaced within the full write
 // allowance once the window cannot judge it, and any other failure within half of it.

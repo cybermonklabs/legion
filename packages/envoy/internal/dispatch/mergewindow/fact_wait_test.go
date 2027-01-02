@@ -288,6 +288,56 @@ func TestRepositoryReadGapPublishesActionRequiredUntilRecovery(t *testing.T) {
 	}
 }
 
+// A head that gave way while GitHub was not read, and after the next complete read waits for one
+// missing fact, shows that wait in place of its give-way run: the give-way names a read date the
+// complete read made false. The wait's run is a check write like any other, so the check-write
+// budget holds it back until a slot frees. On 2027-01-02 theorem-labs/agent-infra kept "Could not
+// judge: GitHub not read since 2026-12-07T23:36:13Z" on 457 waiting heads for up to 13 minutes
+// after a complete read.
+//
+// Fails where a head that waits for facts keeps whatever run is posted: the give-way stays, and
+// the pass with the budget spent asks to run again only at the fact's bound.
+func TestAWaitingHeadReplacesItsGiveWayRunWithinTheCheckWriteBudget(t *testing.T) {
+	t.Parallel()
+	r := factWaitRig(t)
+	w := &writes{h: r.h}
+	r.issue("ACME-1", "ACME", 1, "0010")
+	head := r.open(1, "ACME-1", true, "s.txt")
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	lastRead := now.Add(-mergewindow.GitHubReadBound - time.Second)
+	r.h.Reconcile()
+	r.h.Exec(`update merge_window_repositories set read_at = $2 where repo = $1`, mergewindowtest.Repo, lastRead)
+	r.h.Clock.Set(now)
+	r.h.Pass()
+	gaveWay := r.requireRun(t, "the read gap", head, "action_required", "Could not judge: GitHub not read since "+lastRead.Format(time.RFC3339))
+	w.since()
+
+	r.h.Evaluator.Bot = botWithNoFacts{r.h.Evaluator.Bot}
+	r.h.Exec(`insert into merge_window_post_attempts (installation, attempted_at)
+		select 'installation:1', $1 from generate_series(1, $2)`, now, mergewindow.PostsPerMinute)
+	r.h.Exec(`update merge_window_repositories set read_at = $1`, now)
+	due := r.h.Pass()
+	r.requireNotJudged(t, "after a complete read", 1, "the merge bot's groups")
+	w.require(t, "after a complete read, with the minute's budget spent")
+	if kept := r.requireRun(t, "with the minute's budget spent", head, "action_required", gaveWay.Title); kept.ID != gaveWay.ID {
+		t.Fatalf("with the budget spent the head's run changed from %+v to %+v", gaveWay, kept)
+	}
+	if want := now.Add(time.Minute); due.IsZero() || due.After(want) {
+		t.Errorf("the pass with the budget spent asks to run again at %s, want no later than %s, when the budget frees", due, want)
+		due = want
+	}
+
+	r.h.Clock.Set(due.Add(time.Microsecond))
+	r.h.Exec(`update merge_window_repositories set read_at = $1`, r.h.Clock.Now())
+	r.h.Pass()
+	r.requireNotJudged(t, "once the budget frees", 1, "the merge bot's groups")
+	w.require(t, "once the budget frees", patch(head))
+	shown := r.requireRun(t, "once the budget frees", head, "action_required", "Not judged: #1 waits for the merge bot's groups")
+	if shown.ID != gaveWay.ID {
+		t.Errorf("the wait's run is %d, want the give-way run %d with a new title: both are action_required", shown.ID, gaveWay.ID)
+	}
+}
+
 // A repository read GitHub refuses leaves read_at where it was, so once GitHubReadBound passes the
 // window replaces the held and free settlements of both pull requests with action_required runs
 // that name the last read, and the next complete read publishes new judgments after them, which
