@@ -18,20 +18,38 @@ export type Drawn = Record<
   { readonly at: number[]; readonly boxes: { x: number; y: number }[] }
 >;
 
+const QUIET_MS = 1000;
+type QuietWaiters = Map<number, (elapsed: number) => void>;
+const quietWaiters = new WeakMap<Page, QuietWaiters>();
+let nextQuietRequest = 0;
+
 export async function watchParts(
   page: Page,
   parts: Readonly<Record<string, string>>
 ): Promise<void> {
-  await page.addInitScript((parts) => {
+  if (!quietWaiters.has(page)) {
+    const waiters: QuietWaiters = new Map();
+    await page.exposeFunction("reportCardPartsQuiet", (request: number, elapsed: number) => {
+      waiters.get(request)?.(elapsed);
+    });
+    quietWaiters.set(page, waiters);
+  }
+  const observe = ({ selectors, quietMs }: { selectors: typeof parts; quietMs: number }) => {
     const drawn: Record<string, { at: number[]; boxes: { x: number; y: number }[] }> = {};
     let changed = 0;
     Reflect.set(window, "cardParts", () => ({ changed, drawn, now: performance.now() }));
+    const awaitingQuiet = new Set<number>();
+    Reflect.set(window, "requestCardPartsQuiet", (request: number) => {
+      const elapsed = performance.now() - changed;
+      if (elapsed <= quietMs) awaitingQuiet.add(request);
+      return elapsed;
+    });
     const read = () => {
       const root =
         document.querySelector('[data-testid="inbox-reading-view"]') ??
         document.querySelector('[data-testid="inbox-pane"]');
       if (root !== null) {
-        for (const [part, css] of Object.entries(parts)) {
+        for (const [part, css] of Object.entries(selectors)) {
           const seen = new Map<string, number>();
           for (const node of root.querySelectorAll<HTMLElement>(css)) {
             const box = node.getBoundingClientRect();
@@ -57,10 +75,22 @@ export async function watchParts(
           }
         }
       }
+      if (awaitingQuiet.size > 0) {
+        const elapsed = performance.now() - changed;
+        if (elapsed > quietMs) {
+          const report = Reflect.get(window, "reportCardPartsQuiet") as (
+            request: number,
+            age: number
+          ) => Promise<void>;
+          for (const request of awaitingQuiet) void report(request, elapsed).catch(() => {});
+          awaitingQuiet.clear();
+        }
+      }
       requestAnimationFrame(read);
     };
     requestAnimationFrame(read);
-  }, parts);
+  };
+  await page.addInitScript(observe, { selectors: parts, quietMs: QUIET_MS });
 }
 
 export function drawnParts(page: Page): Promise<Drawn> {
@@ -72,17 +102,30 @@ export function drawnParts(page: Page): Promise<Drawn> {
 
 export async function settledParts(page: Page, what: string): Promise<Drawn> {
   await page.waitForLoadState("networkidle");
-  await expect
-    .poll(
-      () =>
-        page.evaluate(() => {
-          const read = Reflect.get(window, "cardParts") as () => { changed: number; now: number };
-          const { changed, now } = read();
-          return now - changed;
-        }),
-      { message: `${what}: a second with nothing redrawn`, timeout: 20_000 }
-    )
-    .toBeGreaterThan(1000);
+  const waiters = quietWaiters.get(page);
+  if (!waiters) throw new Error("Start the card parts recorder before waiting for it to settle.");
+  const request = nextQuietRequest++;
+  const settled = new Promise<number>((resolve) => waiters.set(request, resolve));
+  let sampled = false;
+  try {
+    await expect
+      .poll(
+        () => {
+          if (sampled) return settled;
+          sampled = true;
+          return page.evaluate((id) => {
+            const sample = Reflect.get(window, "requestCardPartsQuiet") as (
+              request: number
+            ) => number;
+            return sample(id);
+          }, request);
+        },
+        { message: `${what}: a second with nothing redrawn`, timeout: 20_000 }
+      )
+      .toBeGreaterThan(QUIET_MS);
+  } finally {
+    waiters.delete(request);
+  }
   return drawnParts(page);
 }
 
