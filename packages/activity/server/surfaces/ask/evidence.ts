@@ -585,7 +585,7 @@ export function dispatchEvidence(
   const links: Link[] = [];
   for (const row of rows) {
     const href = dispatchLink(origin, row.issueKey, row.href);
-    if (!href || links.some((link) => link.href === href)) continue;
+    if (!href || links.some((link) => "href" in link && link.href === href)) continue;
     const label = statusEventKinds.includes(row.kind)
       ? `${row.issueKey} changed to ${newStatus(row)}`
       : `${row.issueKey}: ${row.label === row.kind ? (eventWords[row.kind] ?? row.kind) : row.label}`;
