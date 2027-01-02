@@ -23,7 +23,7 @@ import { watchLiveSockets } from "./live-socket-watch";
 import { expectClearPresses } from "./press-areas";
 import { sql } from "./psql";
 import { navigateInApp } from "./sends";
-import { expect, type Locator, type Page, type Response, test } from "./test";
+import { expect, type Locator, NO_SERVER_STATE, type Page, type Response, test } from "./test";
 import { asUser } from "./users";
 
 const runDay = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
@@ -1123,10 +1123,8 @@ test("Late Steps reveal the first cell when the reader stays on t2 @phone", asyn
 
 const liveViews = process.env.LEGION_E2E_WORKFLOW_VIEWS;
 if (liveViews !== undefined) {
-  test.describe("real daemon workflow views", () => {
+  test.describe("real daemon workflow views", { annotation: NO_SERVER_STATE }, () => {
     test.use({
-      // biome-ignore lint/correctness/noEmptyPattern: the override takes no fixture.
-      freshDatabase: async ({}, use) => use(undefined),
       signedIn: false,
       extraHTTPHeaders: { "X-Dispatch-User": "smoke" },
     });
@@ -1269,6 +1267,20 @@ if (liveViews !== undefined) {
         fullPage: true,
         path: testInfo.outputPath("child-verification.png"),
       });
+      for (const [side, page, issue, task] of [
+        ["parent", parent, fixture.parent, fixture.parentTask],
+        ["child", child, fixture.child, fixture.work],
+      ] as const) {
+        await page.goto(`/issues/${issue}/steps?task=${task}`);
+        await expect(page).toHaveURL(new RegExp(`/issues/${issue}/plan\\?task=${task}$`));
+        await expect(
+          viewPanel(page, "Plan").getByRole("table", { name: `Steps of task ${fixture.work}` })
+        ).toBeVisible();
+        await page.screenshot({
+          fullPage: true,
+          path: testInfo.outputPath(`${side}-old-steps.png`),
+        });
+      }
       expect(errors).toEqual([]);
     });
   });
