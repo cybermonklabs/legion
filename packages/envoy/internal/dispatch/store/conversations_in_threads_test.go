@@ -117,11 +117,10 @@ const (
 func TestALateReplyMovesTheTimeBack(t *testing.T) {
 	t.Parallel()
 	for name, late := range map[string]struct {
-		before, at, dismissed string
-		unread                bool
+		before, at, dismissed, unread string
 	}{
-		"between two that were read":            {at: "2026-12-01 10:30Z", dismissed: "-", unread: true},
-		"at the time of the last that was read": {at: "2026-12-01 12:00Z", dismissed: "-", unread: true},
+		"between two that were read":            {at: "2026-12-01 10:30Z", dismissed: "-", unread: "10:30 11:00 12:00"},
+		"at the time of the last that was read": {at: "2026-12-01 12:00Z", dismissed: "-", unread: "12:00 12:00"},
 		"control: no trigger moves the time": {
 			before: `alter table comments disable trigger user_agent_comment_thread_dismissed_clear`, at: "2026-12-01 10:30Z", dismissed: "02",
 		},
@@ -148,22 +147,18 @@ func TestALateReplyMovesTheTimeBack(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			var reply string
-			if err := tx.QueryRow(ctx, replyOfTheAgent, root, late.at).Scan(&reply); err != nil {
+			if _, err := tx.Exec(ctx, replyOfTheAgent, root, late.at); err != nil {
 				t.Fatal(err)
 			}
 			if err := tx.Commit(ctx); err != nil {
 				t.Fatal(err)
 			}
 
-			want := []string{}
-			if late.unread {
-				want = []string{reply}
-			}
-			if unread := queryOne[[]string](t, ctx, database, "the unread replies", `
-				select coalesce(array_agg(reply.id::text), '{}') from comments reply join user_threads held on held.thread_id = reply.reply_to and held.login = 'alice'
-				where reply.reply_to = $1 and reply.created_at > held.read_through`, root); !slices.Equal(unread, want) {
-				t.Errorf("the unread replies are %q, want %q", unread, want)
+			if unread := queryOne[string](t, ctx, database, "the unread replies", `
+				select coalesce(string_agg(to_char(reply.created_at at time zone 'UTC', 'HH24:MI'), ' ' order by reply.created_at), '')
+				from comments reply join user_threads held on held.thread_id = reply.reply_to and held.login = 'alice'
+				where reply.reply_to = $1 and reply.created_at > held.read_through`, root); unread != late.unread {
+				t.Errorf("the unread replies are of %q, want %q", unread, late.unread)
 			}
 			if dismissed := queryOne[string](t, ctx, database, "the dismissal",
 				`select coalesce(to_char(dismissed_at at time zone 'UTC', 'DD'), '-') from user_threads where thread_id = $1`, root); dismissed != late.dismissed {

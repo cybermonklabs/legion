@@ -4,13 +4,14 @@ package store
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 )
 
 // TestASessionsReplyEndsADismissalThatItsWriterCannotSee: the rows that a write derives follow from
-// the row that it saves, and not from what its writer can see.
+// the row that it saves, and not from what its writer can see. Nobody sees a row that has no keys yet.
 func TestASessionsReplyEndsADismissalThatItsWriterCannotSee(t *testing.T) {
 	t.Parallel()
 	const (
@@ -31,6 +32,11 @@ func TestASessionsReplyEndsADismissalThatItsWriterCannotSee(t *testing.T) {
 				values ($1, 'replier', '{"kind":"user","id":"alice"}', 'Which form?')`, question)
 			contentExec(t, database, `insert into user_threads (login, thread_id, kind, agent_session_id, read_through, dismissed_at)
 				values ('alice', $1, 'comment', 'replier', now(), now())`, question)
+			if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+				return inReplicaRole(t.Context(), tx, `update user_threads set `+strings.Join(RowSecurityClasses.KeyColumns("user_threads"), " = null, ")+` = null`)
+			}); err != nil {
+				t.Fatal(err)
+			}
 			if test.rights != "" {
 				changeRow(t, database, test.rights)
 			}

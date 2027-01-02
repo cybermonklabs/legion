@@ -4,6 +4,7 @@ package conversations_test
 
 import (
 	"net/http"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"

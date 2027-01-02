@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -115,7 +116,15 @@ func TestTheMoveOfSnoozesStopsAtOneThatItCannotMove(t *testing.T) {
 	database := store.OpenMigratedTestStoreForTest(t, storetest.MigrationBefore(t, snoozesInThreadsVersion))
 	seedSnoozedQuestions(t, database)
 	snoozeExec(t, database, `insert into user_ask_snooze (login, ask_id, snoozed_until) values ('bob', $1, now())`, snoozedAlone)
-	snoozeExec(t, database, `begin; set local session_replication_role = replica; delete from asks where id = '`+snoozedAlone+`'; commit`)
+	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(t.Context(), `set local session_replication_role = replica`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(t.Context(), `delete from asks where id = $1`, snoozedAlone)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 	err := storetest.MigrateThrough(t.Context(), database, snoozesInThreadsVersion)
 	if err == nil || !strings.Contains(err.Error(), "user_threads does not hold the snoozes of user_ask_snooze") {
 		t.Fatalf("the migration of a snooze on a question that is gone ends with %v, want it stopped", err)

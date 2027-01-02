@@ -303,7 +303,7 @@ func TestAnAgentFindsNoConversationWhoseAnswersItMayNotRead(t *testing.T) {
 	for _, asker := range mayNotRead {
 		markByID(asker.caller, asker.conversation, true)
 		markAll(asker.caller, "/api/v1/me/inbox/dismiss", map[string]any{"dismiss_through": now, "restore": true, "kind": []string{"agent"}})
-		if !marks("user_threads", "dismissed_at is not null and thread_id", asker.conversation.root) {
+		if _, dismissed := marked(asker.conversation); !dismissed {
 			t.Errorf("%s has taken back the dismissal of a conversation whose answers it may not read", asker.name)
 		}
 	}

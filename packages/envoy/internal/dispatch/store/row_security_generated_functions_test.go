@@ -316,13 +316,6 @@ func generatedStatements(t *testing.T) []string {
 		},
 		RowSecurityMilestoneEventsSQL,
 		RowSecurityCommentActTablesSQL,
-		func() (string, error) { return RowSecurityLeavingSQL(RowSecurityClasses[threadFollows].Leaving) },
-		func() (string, error) { return RowSecurityLeavingSQL(RowSecurityClasses["user_agent_read"].Leaving) },
-		func() (string, error) { return RowSecurityLeavingSQL(RowSecurityClasses[askSnoozes].Leaving) },
-		func() (string, error) { return RowSecurityLeavingSQL(dismissedConversationsLeave) },
-		func() (string, error) {
-			return RowSecurityLeavingSQL(RowSecurityClasses["user_agent_reply_read"].Leaving)
-		},
 	} {
 		text, err := render()
 		if err != nil {
@@ -346,8 +339,14 @@ func generatedStatements(t *testing.T) []string {
 			}
 		}
 	}
+	gone := []string{"answer_agreements"}
+	for name, table := range droppedTables {
+		if table.Leaving != "" {
+			gone = append(gone, name)
+		}
+	}
 	statements = slices.DeleteFunc(statements, func(statement string) bool {
-		return strings.Contains(statement, "answer_agreements_row_security_stamp")
+		return slices.ContainsFunc(gone, func(table string) bool { return strings.Contains(statement, table+"_row_security_stamp") })
 	})
 	for _, function := range onePlanFunctions {
 		statements = append(statements, "alter function public."+function+onePlanSettings)
