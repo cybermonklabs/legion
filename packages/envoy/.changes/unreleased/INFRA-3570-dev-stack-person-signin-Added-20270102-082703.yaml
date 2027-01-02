@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `dev-stack.sh --person-signin <issuer.json>` signs people in to the stack's Dispatch at a real
+  OpenID Connect issuer, the one that `packages/dispatch/e2e/test-person/start-issuer.sh` starts,
+  in place of the dev sign-in route: the route answers 404, and the printed sign-in address is
+  `$DISPATCH_URL/auth/start`. It refuses `--approve` and `--without-dispatch`. Without the option
+  the stack is unchanged.
+time: 2027-01-02T08:27:03Z
+custom:
+  Issue: INFRA-3570
