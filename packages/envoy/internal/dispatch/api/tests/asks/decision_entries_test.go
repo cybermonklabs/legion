@@ -1041,9 +1041,9 @@ func TestAnAnsweredAskWhoseBlockIdABlockOfAnotherTypeTookNamesNoDocument(t *test
 	apitest.UploadAs(t, handler, issue.Key, "asks.md", ":::decision{#a1 shaped=\"dispatch://"+issue.Key+"/spec#b-r1\"}\nWe take plain HTTP.\n:::\n\nOther.\n", "alice")
 	apitest.SettleIssue(t, documents, issue.Key)
 	marks := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/decisions?view=spec-marks", nil, "alice")
-	for read, entries := range map[string][]issues.DecisionEntryForTest{
+	for read, entries := range map[string][]nodes.DecisionEntryForTest{
 		"the decisions":         testserver.ReadEntries(t, handler, issue.Key),
-		"the marks of the spec": apitest.DecodeBody[issues.IssueDecisionsForTest](t, marks).Entries,
+		"the marks of the spec": apitest.DecodeBody[nodes.IssueDecisionsForTest](t, marks).Entries,
 	} {
 		if decision := testserver.RequireEntry(t, entries, "the decision", refs.BlockNodeKind+":"+asks.Address("a1")); len(decision.Shaped) != 1 {
 			t.Errorf("%s answer the decision that took the ask's block id as %s, want its one shaped link", read, apitest.AsJSON(t, decision))
@@ -1208,14 +1208,14 @@ func TestNoDecisionReadListsALinkOfWhichOnlyTheFactStands(t *testing.T) {
 	apitest.AgentUploadAs(t, handler, issue.Key, "choices.md", ":::decision{#d1 shaped=\"dispatch://"+issue.Key+"/spec#b-r1\" from_ask=\"dispatch://"+
 		issue.Key+"/ask/"+ask+"\"}\nUse REST.\n:::\n", nil)
 	node := issue.Key + "/choices-md#d1"
-	read := func(query string) []issues.DecisionEntryForTest {
+	read := func(query string) []nodes.DecisionEntryForTest {
 		t.Helper()
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/decisions"+query, nil, "alice")
 		if response.Code != http.StatusOK {
 			t.Fatalf("read the decisions%s: %d %s", query, response.Code, response.Body)
 		}
-		return slices.DeleteFunc(apitest.DecodeBody[issues.IssueDecisionsForTest](t, response).Entries,
-			func(entry issues.DecisionEntryForTest) bool {
+		return slices.DeleteFunc(apitest.DecodeBody[nodes.IssueDecisionsForTest](t, response).Entries,
+			func(entry nodes.DecisionEntryForTest) bool {
 				return testserver.EntryKey(entry) != refs.BlockNodeKind+":"+node
 			})
 	}
