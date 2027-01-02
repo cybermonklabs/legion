@@ -208,6 +208,9 @@ func TestTheLaterReadsOfACallTakeTheFirstAnswer(t *testing.T) {
 				require.Equal(t, int64(1), member.asked(t, conn), "read %d of %s", n+1, call)
 			}
 		}
+		_, err := bus.ReadExactValue(testnats.Context(t), bus.JetStreamAPI{Requests: sharedValues{store}}, recordsStream, 7)
+		require.ErrorIs(t, err, bus.ErrNoLeaderAnswered)
+		require.Greater(t, member.asked(t, conn), int64(1), "a reading that other calls share, after %s", call)
 	}
 }
 

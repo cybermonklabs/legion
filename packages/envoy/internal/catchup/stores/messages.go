@@ -72,6 +72,9 @@ func (s *Store) ReadList(ctx context.Context, session string) (MessageReading, e
 
 func (s *Store) readNewest(ctx context.Context, stream, subject string) (MessageReading, error) {
 	value, after, err := settledRead(ctx, s, stream, func(api bus.JetStreamAPI, _ bus.StreamInfo) (readFacts[bus.StreamValue], error) {
+		if sharedByCalls(subject) {
+			api.Requests = sharedValues{s}
+		}
 		value, err := bus.LastValue(ctx, api, stream, subject, "catchup")
 		return readFacts[bus.StreamValue]{value: value, last: value.Seq}, err
 	})

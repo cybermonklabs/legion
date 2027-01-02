@@ -163,6 +163,10 @@ The six share one module, which pins their dependency versions, and one image; t
   A question beyond that number is given up after its second, so its place always comes free and lost questions cannot keep the other calls out.
   A read for a page of mail waits for a place as long as its call has time, and every other read for a second.
   The store of the CI events is asked for its values alone, since the login may not ask for that store's state.
+  Fan-out's loss values and the places of its slices are the same for many sessions, so the calls of one kind share the readings of each of these keys, and each reading takes one place of that kind.
+  A call takes only a reading that began after it asked, never the one under way, as for a store's state: so a page still has the place from before its row, a loss value from before the state of its store, and the last loss value from behind its last copy.
+  A reading ends once nobody waits for it, or with the connection that it uses, and a call on another connection then asks anew.
+  Each kind has readings of its own, since one for the whole replica would let a kind without a free place hold up all others.
   A `mail` is answered within 4.5 seconds of its arrival, before its session asks again, so that no replica works for a question that nobody hears any more.
   One that has not begun when 2 seconds are left begins nothing, and each step of a page ends early enough for the one after it: first the names of the replaced sessions, then the walks over their copies, then all other reads.
   A `mail` or a `receipt` that a crowd has kept back, and a page whose time ended before all was read, come again after 1 to 2 seconds; the 5 to 30 seconds are for old mail that its reader was asked for, for a right, for a server build that is refused, and for what no repeat brings nearer, such as lists that were not compared yet.

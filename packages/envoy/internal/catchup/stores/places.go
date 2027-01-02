@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"sync"
 	"time"
+
+	"github.com/nats-io/nats.go"
 )
 
 // Kind identifies API reads with their own fixed capacity.
@@ -46,7 +48,8 @@ var ErrNoPlace = errors.New("stores: no request place became free in time")
 // A question for a stored value that has no answer after a second gives its place back and stays open. Each kind has as
 // many such open questions as places, and a question beyond them is given up. So a kind has at most two open questions
 // for each of its places, and lost ones never keep the others out. The questions for a stream's state that calls share
-// need no place: each kind has one for each stream at a time, which is sent again each second until its answer.
+// need no place: each kind has one for each stream at a time, which is sent again each second until its answer. Those for
+// fan-out's loss values and the places of its slices are shared as well, each in one place for all calls of its kind.
 type Places struct {
 	// Log hears once when a store has fallen silent and once when its leader answers again. It can be nil.
 	Log *slog.Logger
@@ -57,6 +60,7 @@ type Places struct {
 	otherWrites  chan struct{}
 	snapshotMu   sync.Mutex
 	snapshots    map[string]*storeSnapshots
+	values       map[valueQuestion]*flights[*nats.Msg]
 }
 
 // Place is held until the request ends. Release must be called exactly once.

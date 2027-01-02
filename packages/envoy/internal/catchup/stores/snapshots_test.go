@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -128,6 +129,66 @@ func TestOneHundredReadsShareTheirLeaderSnapshots(t *testing.T) {
 		require.Empty(t, api.infos)
 		require.Empty(t, api.gets)
 	})
+}
+
+func TestCallsShareAReadingOfAFanoutValueThatBeganAfterTheyAsked(t *testing.T) {
+	t.Parallel()
+	const loss = `{"value":"11111111111111111111111111111111","before":"","through":"0","at":"1798240800000","stream_id":"log-a"}`
+	const place = `{"log_id":"log-a","log_seq":"10","log_at":"12","mailbox_id":"mail-a","mailbox_seq":"91","named_seq":"81","named_log_id":"log-a","named_at":"13","empty_at":"14"}`
+	for _, shared := range []struct {
+		key, body string
+		read      func(ctx context.Context, s *Store) (BucketReading, error)
+	}{
+		{"loss.log", loss, func(ctx context.Context, s *Store) (BucketReading, error) {
+			reading, _, err := s.ReadFanoutLoss(ctx, "log")
+			return reading, err
+		}},
+		{"place.4", place, func(ctx context.Context, s *Store) (BucketReading, error) {
+			reading, _, err := s.ReadFanoutPlace(ctx, 4)
+			return reading, err
+		}},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			api, places := newSnapshotAPI(), NewPlaces()
+			asks := func() (seq <-chan uint64) {
+				got := make(chan uint64, 1)
+				go func() {
+					reading, err := shared.read(t.Context(), snapshotStore(api, places))
+					assert.NoError(t, err)
+					got <- reading.Value.Seq
+				}()
+				synctest.Wait()
+				return got
+			}
+			tellsStates := func() {
+				for synctest.Wait(); len(api.infos) != 0; synctest.Wait() {
+					(<-api.infos).answer <- snapshotAnswer{body: []byte(fanoutInfo)}
+				}
+			}
+			value := func(seq uint64) snapshotAnswer {
+				body, err := json.Marshal(map[string]any{"message": map[string]any{"subject": "$KV.envoy_fanout." + shared.key, "seq": seq, "data": []byte(shared.body)}})
+				require.NoError(t, err)
+				return snapshotAnswer{body: body}
+			}
+			gone, leaves := context.WithCancel(t.Context())
+			go func() { _, _ = shared.read(gone, snapshotStore(api, places)) }()
+			tellsStates()
+			require.Len(t, api.gets, 1)
+			<-api.gets
+			leaves()
+			first := asks()
+			require.Len(t, api.gets, 1, "the reading of a call that has gone holds up the next one")
+			running := <-api.gets
+			second, third := asks(), asks()
+			require.Empty(t, api.gets, "a second reading beside the one under way")
+			running.answer <- value(7)
+			tellsStates()
+			require.Len(t, api.gets, 1)
+			(<-api.gets).answer <- value(8)
+			tellsStates()
+			require.Equal(t, []uint64{7, 8, 8}, []uint64{<-first, <-second, <-third}, shared.key)
+		})
+	}
 }
 
 func TestEveryOldReadDetectsAStoreRemadeDuringTheBatch(t *testing.T) {

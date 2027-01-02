@@ -35,7 +35,8 @@ type Store struct {
 //
 // asks belongs to one call, or to one pass of a duty: once one of its reads of a message has asked for a whole
 // second and no server that leads the stream answered, its later ones take the first answer. With asks that
-// live longer, they would do so for good. A stream's state goes by what Places remembers of the stream.
+// live longer, they would do so for good. A stream's state goes by what Places remembers of the stream, and a reading that
+// calls share has LeaderAsks of its own, so that none of them goes by what another has met.
 func New(conns Conns, places *Places, kind Kind, asks *bus.LeaderAsks) (*Store, error) {
 	if err := conns.check(); err != nil {
 		return nil, err

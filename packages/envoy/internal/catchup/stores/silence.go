@@ -106,7 +106,7 @@ func (s *Store) readStored(ctx context.Context, conn *nats.Conn, stream, subject
 		question, giveUp := context.WithCancel(open)
 		go func() {
 			defer giveUp()
-			reply, err := s.asks.Request(question, "STREAM.MSG.GET", func(ctx context.Context) (*nats.Msg, error) {
+			reply, err := s.asksOf(question).Request(question, "STREAM.MSG.GET", func(ctx context.Context) (*nats.Msg, error) {
 				reply, err := bus.RequestConfirmedOnConn(ctx, conn, subject, data)
 				if err == nil {
 					heard.Store(true)

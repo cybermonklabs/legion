@@ -6,7 +6,8 @@ body: |-
   seconds, with a page or with a wait of 1 to 2 seconds, and a question whose turn does not come in
   2.5 seconds costs no reading. A question that the crowd kept back comes again after 1 to 2 seconds,
   where it could wait for up to 30. A session that has replaced many others gets their mail in parts
-  where the stores are slow.
+  where the stores are slow. Questions that come at one time share the values that are the same for
+  all sessions.
 time: 2027-01-02T14:00:00Z
 custom:
     Issue: INFRA-8632

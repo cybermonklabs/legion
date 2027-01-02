@@ -16,12 +16,12 @@
 @@ -114,7 +114,7 @@
  }
  
- func (s *Store) queueSnapshot(ctx context.Context, stream string, state *storeSnapshots) *snapshotFlight {
--	of := &state.kinds[s.kind]
-+	of := &state.kinds[0]
- 	if of.next == nil {
- 		of.next = &snapshotFlight{done: make(chan struct{}), store: s, ctx: context.WithoutCancel(ctx)}
- 		if !of.running {
+ func (s *Store) queueSnapshot(ctx context.Context, stream string, state *storeSnapshots) *flight[bus.StreamInfo] {
+-	of := &state.kinds[s.kind].flights
++	of := &state.kinds[0].flights
+ 	return queue(ctx, s, of, func(_ context.Context, flight *flight[bus.StreamInfo]) (bus.StreamInfo, error) {
+ 		info, err := s.places.askState(stream, of, flight)
+ 		if err == nil {
 @@ -234,7 +234,7 @@
  
  func (s *Store) askIndex(ctx context.Context, conn *nats.Conn, stream, subject string, body []byte) (*nats.Msg, error) {

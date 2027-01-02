@@ -3,6 +3,7 @@ package stores
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
@@ -30,7 +31,14 @@ func (s *Store) ReadFanoutRow(ctx context.Context, session string) (BucketReadin
 	return readFanoutValue(ctx, s, key, err, native.DecodeFanoutRow)
 }
 
-// ReadFanoutPlace retains the log and mailbox positions as separate stored facts.
+const fanoutKeys = "$KV." + native.FanoutBucket + "."
+
+func sharedByCalls(subject string) bool {
+	return strings.HasPrefix(subject, fanoutKeys+"loss.") || strings.HasPrefix(subject, fanoutKeys+"place.")
+}
+
+// ReadFanoutPlace retains the log and mailbox positions as separate stored facts. The calls of one kind that ask at one
+// time share a reading, which began after each of them had asked.
 func (s *Store) ReadFanoutPlace(ctx context.Context, slice int) (BucketReading, native.FanoutPlace, error) {
 	key, err := native.FanoutPlaceKey(slice)
 	return readFanoutValue(ctx, s, key, err, native.DecodeFanoutPlace)
@@ -57,7 +65,8 @@ func (s *Store) ReadFanoutSign(ctx context.Context, slice int) (BucketReading, n
 	return readFanoutValue(ctx, s, key, err, native.DecodeFanoutSign)
 }
 
-// ReadFanoutLoss returns the loss chain and recovery cut of the log or mailboxes unchanged.
+// ReadFanoutLoss returns the loss chain and recovery cut of the log or mailboxes unchanged. Its reading is shared as that
+// of ReadFanoutPlace.
 func (s *Store) ReadFanoutLoss(ctx context.Context, store string) (BucketReading, native.FanoutLoss, error) {
 	key, err := native.FanoutLossKey(store)
 	return readFanoutValue(ctx, s, key, err, native.DecodeFanoutLoss)
