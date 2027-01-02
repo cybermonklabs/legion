@@ -5,7 +5,7 @@
 **Change:**
 - The daemon reads the order in which its issues start from `GET /api/internal/projects/{key}/work`. It no longer calls `rank-order` or `POST …/delivery-rank`.
 - Where Dispatch can read no order, the same answer holds the ranks of the open issues, and the daemon orders its line by them. It did not start before with such an answer; now it does. The `rank:` line of `legion state` names the code and the reason of Dispatch.
-- Where an issue of the line is one whose rank Dispatch left unread, the line keeps the order that the daemon has stored, and the issue stays in it.
+- Where Dispatch leaves the rank of one issue of the line unread, the daemon takes no rank for that line, as it does today: the line keeps the places that it has without a newer rank, and the issue stays in it.
 - The daemon reads the tasks of other projects' issues that its teams hold from `GET /api/internal/projects/{key}/held-tasks`. A 404 there is a read that failed. Before, the daemon took it for an empty list.
 - `legion rank-readers` lists the projects and reads the block of each from `GET /api/internal/projects/{key}/admission-block`. Only `404 ADMISSION_BLOCK_NOT_FOUND` means that a project has no block. Any other refusal is `UNKNOWN`, exit 3. What it prints and its exit codes stay as they are.
 
@@ -35,7 +35,7 @@ Chain: this stands on #22664 (`legion/INFRA-10582.project-calls` at `0ee247d0253
 | The order, its absence and each answer that the daemon cannot use | `internal/dispatch/client_test.go` |
 | No 404 is an empty list of held tasks, or a project with no work | `internal/dispatch/client_test.go`, `internal/daemon/rank_order_read_test.go`, `internal/daemon/task_outside_test.go` |
 | The daemon starts, and orders its line, while Dispatch can read no order | `internal/daemon/boot_rank_order_test.go`, `internal/daemon/unread_rank_order_test.go`, `internal/admit/rank_test.go` |
-| A line with an issue whose rank is unread keeps its order | `internal/daemon/unread_rank_order_test.go` `TestALineWithAnIssueWhoseRankIsUnreadKeepsItsOrder` |
+| A line with an issue whose rank is unread keeps its places, after an order and after ranks | `internal/daemon/unread_rank_order_test.go` `TestALineWithAnIssueWhoseRankIsUnreadKeepsItsPlaces` |
 | `legion rank-readers`: each answer, each refusal, a redirect and a token that Dispatch repeats | `cmd/legion/rank_readers_test.go` |
 
 @@RUNS@@
