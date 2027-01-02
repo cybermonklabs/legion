@@ -15,8 +15,11 @@ import {
   type ListenerModel,
 } from "@legion/envoy-client/test/listener-model";
 import { claimEnvoyRole, subscribeLegionNotice } from "@legion/pi-shared/role-claim-bridge";
-import { restoreEnvironment } from "@legion/test-fixtures/environment";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { captureEnvironment, restoreEnvironment } from "@legion/test-fixtures/environment";
+import {
+  temporaryDirectories,
+  temporaryDirectory,
+} from "@legion/test-fixtures/temporary-directories";
 import { BORROWED_FOLLOWS_ENTRY } from "../src/borrowed-follows";
 import { RecordLoopSlice } from "../src/host-records";
 import type { EnvoyModule } from "../test/envoy-module";
@@ -41,7 +44,18 @@ import { recordEntry } from "../test/stored-records";
 
 mockScheduledFileSystem();
 mockScheduledTimers();
-const entry: EnvoyModule = await import("./envoy.ts?harness-rows");
+const home = temporaryDirectory("harness-rows-home");
+const restoreEntryLoad = captureEnvironment([
+  "HOME",
+  "XDG_CONFIG_HOME",
+  "OMP_PROFILE",
+  "ENVOY_CONFIG_FILE",
+]);
+process.env.HOME = home;
+delete process.env.XDG_CONFIG_HOME;
+delete process.env.OMP_PROFILE;
+delete process.env.ENVOY_CONFIG_FILE;
+const entry: EnvoyModule = await import("./envoy.ts?harness-rows").finally(restoreEntryLoad);
 
 useExtensionHarness();
 restoreEnvironment(["ENVOY_ROLE_TOPICS", "ENVOY_ASKED_FILE"]);
