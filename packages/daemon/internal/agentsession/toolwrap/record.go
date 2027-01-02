@@ -14,7 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/sjawhar/legion/daemon/internal/fault/faultcore"
 )
 
 // State is where a call's record stands. The executor writes a starting record before the fenced
@@ -171,8 +171,8 @@ func GroupGone(pgid int) bool {
 	if pgid <= 1 {
 		return true
 	}
-	f := fault.ProcKillError(syscall.Kill(-pgid, 0))
-	return f != nil && f.Class == fault.Gone
+	f := faultcore.ProcKillError(syscall.Kill(-pgid, 0))
+	return f != nil && f.Class == faultcore.Gone
 }
 
 // StopGroup signals the process group pgid with SIGTERM, then SIGKILL if it has not gone

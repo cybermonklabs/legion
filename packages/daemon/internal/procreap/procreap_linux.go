@@ -10,7 +10,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/sjawhar/legion/daemon/internal/fault/faultcore"
 	"golang.org/x/sys/unix"
 )
 
@@ -131,7 +131,7 @@ func descendantsIn(read map[int]Descendant, self int) []Descendant {
 func SignalDescendant(self, pid, steps int, sig syscall.Signal) error {
 	fd, err := unix.PidfdOpen(pid, 0)
 	if err != nil {
-		if f := fault.ProcError(fault.ProcSignal, err); f != nil && f.Class != fault.Gone {
+		if f := faultcore.ProcError(faultcore.ProcSignal, err); f != nil && f.Class != faultcore.Gone {
 			return fmt.Errorf("open role process %d: %w", pid, f.Err)
 		}
 		return nil
@@ -140,7 +140,7 @@ func SignalDescendant(self, pid, steps int, sig syscall.Signal) error {
 	if !descends("/proc", pid, self, steps) {
 		return nil
 	}
-	if f := fault.ProcError(fault.ProcSignal, unix.PidfdSendSignal(fd, sig, nil, 0)); f != nil && f.Class != fault.Gone {
+	if f := faultcore.ProcError(faultcore.ProcSignal, unix.PidfdSendSignal(fd, sig, nil, 0)); f != nil && f.Class != faultcore.Gone {
 		return fmt.Errorf("signal role process %d: %w", pid, f.Err)
 	}
 	return nil
@@ -187,7 +187,7 @@ func ReapDescendants(self int) (bool, error) {
 	for _, process := range listed {
 		if process.Parent == self && !process.Live {
 			_, err := syscall.Wait4(process.PID, nil, syscall.WNOHANG, nil)
-			if f := fault.ProcDescendantWaitError(err); f != nil && f.Class != fault.Gone {
+			if f := faultcore.ProcDescendantWaitError(err); f != nil && f.Class != faultcore.Gone {
 				return false, fmt.Errorf("reap role process %d: %w", process.PID, f.Err)
 			}
 		}

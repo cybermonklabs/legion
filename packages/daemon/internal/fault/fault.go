@@ -2,62 +2,36 @@ package fault
 
 import (
 	"cmp"
-	"fmt"
 	"slices"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/fault/faultcore"
 )
 
-type Class uint8
+// A classified failure's types live in package faultcore, with the policy for process calls, so
+// the programs that start once per tool call classify those calls without linking the service
+// clients this package's other policies import.
+type (
+	Class      = faultcore.Class
+	Boundary   = faultcore.Boundary
+	Op         = faultcore.Op
+	Error      = faultcore.Error
+	Recipient  = faultcore.Recipient
+	KnownError = faultcore.KnownError
+	Operation  = faultcore.Operation
+)
 
 const (
-	Transient Class = iota + 1
-	Permanent
-	CallerFault
-	Gone
+	Transient   = faultcore.Transient
+	Permanent   = faultcore.Permanent
+	CallerFault = faultcore.CallerFault
+	Gone        = faultcore.Gone
 )
 
-func (c Class) String() string {
-	switch c {
-	case Transient:
-		return "transient"
-	case Permanent:
-		return "permanent"
-	case CallerFault:
-		return "caller_fault"
-	case Gone:
-		return "gone"
-	}
-	return ""
-}
-
-type Boundary string
-
-type Op string
-
-type Error struct {
-	Boundary Boundary
-	Op       Op
-	Class    Class
-	Code     string
-	Err      error
-}
-
-func (e *Error) Label() string {
-	return fmt.Sprintf("%s/%s: %s (%s)", e.Boundary, e.Op, e.Class, e.Code)
-}
-
-func (e *Error) Error() string {
-	return fmt.Sprintf("%s: %v", e.Label(), e.Err)
-}
-
-func (e *Error) Unwrap() error { return e.Err }
-
-func (e Error) RecognizedTransient() bool { return e.Class == Transient && e.Code != UnknownCode }
-
-const UnknownCode = "unknown"
+const UnknownCode = faultcore.UnknownCode
 
 func Unknown(boundary Boundary, op Op, err error) *Error {
-	return &Error{Boundary: boundary, Op: op, Class: Transient, Code: UnknownCode, Err: err}
+	return faultcore.Unknown(boundary, op, err)
 }
 
 const BackoffMost = time.Second << backoffDoublings
@@ -72,25 +46,11 @@ func BackoffUpTo(attempt int, most time.Duration) time.Duration {
 	return min(time.Second<<min(max(attempt, 0), 32), most)
 }
 
-type Recipient string
-
 const (
-	Architect  Recipient = "architect"
-	Controller Recipient = "controller"
-	Log        Recipient = "log"
+	Architect  = faultcore.Architect
+	Controller = faultcore.Controller
+	Log        = faultcore.Log
 )
-
-type KnownError struct {
-	Input string
-	Class Class
-}
-
-type Operation struct {
-	Boundary  Boundary
-	Op        Op
-	Recipient Recipient
-	Known     []KnownError
-}
 
 type rule[T any] struct {
 	input    string
@@ -149,7 +109,7 @@ func classifyRuleValue[T any](boundary Boundary, op Op, err error, r *rule[T], i
 	if r.codeFrom != nil {
 		code = cmp.Or(r.codeFrom(input), UnknownCode)
 	}
-	return Error{boundary, op, r.class, code, err}
+	return Error{Boundary: boundary, Op: op, Class: r.class, Code: code, Err: err}
 }
 
 func ruleOperations[T any](boundary Boundary, rows []ruleRow[T]) []Operation {
@@ -158,10 +118,10 @@ func ruleOperations[T any](boundary Boundary, rows []ruleRow[T]) []Operation {
 		known := make([]KnownError, 0, len(row.rules))
 		for _, r := range row.rules {
 			if r.class != 0 {
-				known = append(known, KnownError{r.input, r.class})
+				known = append(known, KnownError{Input: r.input, Class: r.class})
 			}
 		}
-		ops[i] = Operation{boundary, row.op, row.recipient, known}
+		ops[i] = Operation{Boundary: boundary, Op: row.op, Recipient: row.recipient, Known: known}
 	}
 	return ops
 }

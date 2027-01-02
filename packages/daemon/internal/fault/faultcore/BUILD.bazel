@@ -1,0 +1,11 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "faultcore",
+    srcs = [
+        "faultcore.go",
+        "proc.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/fault/faultcore",
+    visibility = ["//packages/daemon:__subpackages__"],
+)
