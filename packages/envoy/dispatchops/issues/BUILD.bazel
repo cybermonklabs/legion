@@ -1,0 +1,25 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "issues",
+    srcs = [
+        "change.go",
+        "issues.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/dispatchops/issues",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/api/core/conversationkit",
+        "//packages/envoy/internal/dispatch/api/core/documentkit",
+        "//packages/envoy/internal/dispatch/api/core/legionkit",
+        "//packages/envoy/internal/dispatch/api/issues/issuekit",
+        "//packages/envoy/internal/dispatch/displaymodel",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/platform/routing",
+        "//packages/envoy/internal/dispatch/workflowstore",
+        "@com_github_danielgtaylor_huma_v2//:huma",
+    ],
+)

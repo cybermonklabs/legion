@@ -277,6 +277,12 @@ func ReadIssueWrite(ctx context.Context, q core.Queryer, call core.IssueWriteCal
 }
 
 func (s *Server) writeIssueAttempt(ctx context.Context, call core.IssueWriteCall) (IssueWriteResult, error) {
+	if call.Gates != nil {
+		if err := RefuseDesignGateWriter(ctx, s.Database(), call.Writer, call.Key); err != nil {
+			return IssueWriteResult{}, err
+		}
+		core.MarkReadCheckPassed(ctx)
+	}
 	read, err := ReadIssueWrite(ctx, s.Database(), call)
 	if err != nil {
 		return IssueWriteResult{}, err
@@ -1696,7 +1702,7 @@ func (w *issueWrite) commitAndPublish(ctx context.Context) (*IssueWriteResult, e
 			issue := w.change.after
 			issue.LastSeq = appendedIssueLastSeq(key, w.changing.appended)
 			ProjectWrittenIssue(ctx, tx, &issue)
-			reply, err := json.Marshal(displaymodel.WithAdvice(core.IssuePatchAnswer{Issue: issue, NeedsChange: w.decided.needsChange, AdmissionChecked: true}, w.prepared.advice))
+			reply, err := json.Marshal(displaymodel.WithAdvice(w.admissionAnswer(ctx, issue), w.prepared.advice))
 			if err != nil {
 				return fmt.Errorf("encode the checked admission reply: %w", err)
 			}

@@ -6,12 +6,14 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgerrcode"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestatetest"
@@ -389,6 +391,56 @@ func TestAnExactFoldRetryAnswersTheClosedChildAfterItsTargetIsHidden(t *testing.
 		t.Fatalf("the exact retry answered %+v, want the closed child %s", issue, child)
 	}
 	issuestatetest.RequireChildStatusUnchanged(t, rig, closed, child)
+}
+
+// The repeat of a fold, and of a state write on the folded child, builds its close for the caller as it is then.
+func TestARepeatOfAFoldTellsNothingOfATargetItsCallerLostSightOf(t *testing.T) {
+	t.Parallel()
+	rig := testserver.ChildStatusRig(t)
+	parent := issuestatetest.NewFoldParentAtTesting(t, rig, apitest.ChildStatusArchitect)
+	child := rig.Issue(t, nil, parent, "testing")
+	caller := testserver.NewBrokerCaller(t)
+	architect := apitest.LiveNamedToken(caller.Jkt)
+	architect.Session = apitest.ChildStatusArchitect
+	rig.Broker.Says("the architect's token", architect)
+	owner := apitest.LegionCredential{Send: func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder {
+		request := caller.Presenting(t, method, path, "the architect's token", body)
+		if method != http.MethodGet {
+			request.Header.Set(contracts.IdempotencyKeyHeader, method+" of "+child)
+		}
+		return rig.Serve(request)
+	}}
+	const reason = "Keep the remaining verification in the receiving project."
+	carrier, fold := foldIntoAReadableProject(t, rig, owner, child, reason)
+	address, done := "/api/v2/issues/"+child, map[string]any{"state": "done"}
+	apitest.RequireTaken(t, "the state of the folded child", owner.Send(t, http.MethodPut, apitest.IssueStatePath(child), done), http.StatusOK)
+	repeats := func(sees bool) {
+		t.Helper()
+		for what, repeat := range map[string]*httptest.ResponseRecorder{
+			"the fold":                      owner.Send(t, http.MethodPatch, address, fold),
+			"the state of the folded child": owner.Send(t, http.MethodPut, apitest.IssueStatePath(child), done),
+		} {
+			apitest.RequireTaken(t, "the repeat of "+what, repeat, http.StatusOK)
+			closed, _ := apitest.DecodeBody[map[string]any](t, repeat)["close"].(map[string]any)
+			_, target := closed["folded_into"]
+			if !apitest.Replayed(repeat) || closed["disposition"] != "cancelled" || target != sees || (closed["reason"] == reason) != sees ||
+				sees && closed["folded_into"] != carrier || strings.Contains(repeat.Body.String(), carrier) != sees {
+				t.Errorf("the repeat of %s answers %s (replayed %v), want the target and the reason: %t", what, repeat.Body, apitest.Replayed(repeat), sees)
+			}
+		}
+	}
+	repeats(true)
+	for _, method := range []string{http.MethodPatch, http.MethodPut} {
+		var kept []byte
+		if err := rig.Database.Pool.QueryRow(t.Context(), `select response from request_keys where idempotency_key = $1`, method+" of "+child).Scan(&kept); err != nil {
+			t.Fatalf("read the kept answer of the %s: %v", method, err)
+		}
+		if strings.Contains(string(kept), `"close":`) || !strings.Contains(string(kept), child) {
+			t.Errorf("the kept answer of the %s is %s, want %s without its close", method, kept, child)
+		}
+	}
+	hideFoldTarget(t, rig, owner, carrier)
+	repeats(false)
 }
 
 // A child folded into a readable issue, then reopened, is not folded again into the
