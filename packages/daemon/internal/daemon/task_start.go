@@ -632,7 +632,7 @@ func (s *taskStart) bindText(ctx context.Context, step taskgraph.StartStep) (del
 		roleType = string(s.served.def.Type)
 	}
 	text, err := renderTaskLaunchBrief(s.snapshot, s.attempt, launch, s.confirmed,
-		taskTextOptions{CommentReviews: w.outbox.supervisor.deps.CommentReviews, TaskByCommand: step.ByCommand, ServesAs: s.served.typeServes, RoleType: roleType, Branch: branch})
+		taskTextOptions{CommentReviews: w.outbox.supervisor.deps.CommentReviews, TaskByCommand: step.ByCommand, ServesAs: s.served.typeServes, RoleType: roleType, Runs: s.c.Role, Branch: branch})
 	if err != nil {
 		return delivery, false, err
 	}

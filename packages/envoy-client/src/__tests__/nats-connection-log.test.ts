@@ -5,7 +5,7 @@ import { settled, until } from "@legion/test-fixtures/wait";
 import { errors, nkeys } from "@nats-io/nats-core";
 import { connect } from "@nats-io/transport-node";
 import { LoggableError, natsFailureReason } from "../errors";
-import { natsDialedAddress, natsDialFailure, natsServersForLog } from "../nats-connection";
+import { natsDialFailure, natsServersForLog } from "../nats-connection";
 import { holdNatsTimers } from "./held-nats-timers";
 
 const userinfo = (...parts: string[]) => `${parts.join(":")}@`;
@@ -403,19 +403,5 @@ describe("natsServersForLog", () => {
     expect(natsServersForLog("envoy.natsUrls in /home/u/envoy.json", 2)).toBe(
       "the 2 servers envoy.natsUrls in /home/u/envoy.json names"
     );
-  });
-});
-
-describe("natsDialedAddress", () => {
-  test("is the host and port nats.js itself dials", () => {
-    expect(natsDialedAddress(`nats://${userinfo("u", "12345")}nats.example:4222`)).toEqual({
-      host: "nats.example",
-      port: 12345,
-    });
-    expect(natsDialedAddress("nats://Host.Example:4222")).toEqual({
-      host: "host.example",
-      port: 4222,
-    });
-    expect(natsDialedAddress("nats://host:99999")).toBeUndefined();
   });
 });
