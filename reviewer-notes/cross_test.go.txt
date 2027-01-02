@@ -1,0 +1,75 @@
+package statements
+
+import (
+	"slices"
+	"strings"
+	"testing"
+)
+
+var schemaTypes = map[string]string{
+	"ask": "ask", "attribute": "attribute", "block": "block", "callout": "block", "check": "check", "comment": "comment",
+	"component": "component", "conclusion": "block", "constraint": "constraint", "criterion": "block", "decision": "block",
+	"delivery_attempt": "delivery_attempt", "document": "artifact", "document version": "document version",
+	"interaction": "interaction", "issue": "issue", "lens": "lens", "lens_kind": "lens_kind", "message": "message",
+	"page": "page", "person": "person", "plan_role": "block", "plan_task": "block", "reading": "block",
+	"requirement": "requirement", "result": "result", "risk": "risk", "role": "role", "session": "session",
+	"supersession": "supersession", "supertag": "supertag",
+	"priority": "priority", "step": "step", "plan": "plan", "milestone": "milestone", "attestation": "attestation",
+	"attestation_run": "attestation_run", "pull_request_attestation": "pull_request_attestation",
+}
+
+var noType = []string{"ask_block", "comment_block", "handoff", "lens_block", "message_block", "project"}
+
+func TestReviewerCross(t *testing.T) {
+	names := []string{"artifact"}
+	for _, line := range Lines(kindsText) {
+		fields := strings.Split(line, "|")
+		head := strings.TrimSpace(fields[0])
+		if name, ok := strings.CutPrefix(head[:strings.LastIndexByte(head, ' ')], "node/"); ok {
+			names = append(names, name)
+		}
+	}
+	known := append([]string{"artifact"}, noType...)
+	for name := range schemaTypes {
+		known = append(known, name)
+	}
+	slices.Sort(names)
+	slices.Sort(known)
+	if !slices.Equal(names, known) {
+		t.Errorf("names of the file %v\nnames I know %v", names, known)
+	}
+	isKind := func(name string) bool {
+		if slices.Contains(noType, name) {
+			return true
+		}
+		for _, kind := range schemaTypes {
+			if kind == name {
+				return true
+			}
+		}
+		return false
+	}
+	var kinds, types, pairs int
+	compare := func(what string, found Kinds, want bool) bool {
+		got := len(KindRefusals(found)) == 0
+		if got != want {
+			t.Errorf("%s: passes %t, want %t", what, got, want)
+		}
+		return got
+	}
+	for _, name := range names {
+		if compare("kind alone "+name, Kinds{Ends: []string{name}}, isKind(name)) {
+			kinds++
+		}
+		if compare("type alone "+name, Kinds{Types: []string{name}}, schemaTypes[name] != "") {
+			types++
+		}
+		for _, nodeType := range names {
+			want := schemaTypes[nodeType] == name || nodeType == name && slices.Contains(noType, name)
+			if compare("pair "+name+" / "+nodeType, Kinds{Nodes: []Node{{Kind: name, Type: nodeType}}}, want) {
+				pairs++
+			}
+		}
+	}
+	t.Logf("names %d, kinds alone %d, types alone %d, pairs %d", len(names), kinds, types, pairs)
+}

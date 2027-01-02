@@ -1,0 +1,47 @@
+**Read:** the whole change. First at `2fd7369f` (base `941d5d03`, 114 files), then what changed to `080682f0`: the earlier three merges of `main` by their remerge diffs (`e0a4f339`; `95cf19c1be`, empty; `080682f0`, two test files that `main` deleted, and three commands of #21450 that stood on `main` before the rule), every edit of `318427c7`, the 11 files of `39e75998`, the repair `ad2545a8eb`, and the merge `f2ca7e07` by its remerge diff (five conflicts, two fixtures and one sentence of `kinds.txt`). Last, `ae7b48aefe` (one test) and the merge `0b3b0c794c` by its remerge diff (one conflict, in `table_statements.txt`). Against `main`, the rest of the change is line for line what I read at `f2ca7e07`. Then the merges `5c0d2cf8cd` and `44751639d5`, each by its remerge diff: what `main` brought needed a line for the kind `milestone`, a first sentence and a nearest command for `dispatch_milestone`, and invented names in the race test of the repeat key, in two tests of `store` and in the helper `plant`. Last, the merge `82786131a8` by its remerge diff: two conflicts, in `ci-required.py` (`main` deleted `TYPECHECK`, and the entry of `envoy-client` keeps only its own test) and in the blocklist of `depguard.yml`. Then the merge `337196dfa7`, against a prepared commit that I read first (`81e8e1970b`): #21280 made seven kinds types of the schema, so their lines have `kind <their own name>`; the list `closedSupertags` stays deleted; the test of a type with the name of a kind takes `handoff`; and a node that a new test of the copy leaves is `invented_kind`.
+Applied from the base at 42f7e921e8: AGENTS.md, ARCHITECTURE.md, CONTRIBUTING.md, packages/envoy/AGENTS.md, packages/envoy/ARCHITECTURE.md, packages/envoy/cmd/dispatch/AGENTS.md, packages/contracts/AGENTS.md, packages/claude-envoy/AGENTS.md, packages/pi-envoy/AGENTS.md
+
+**Requirements, each read in the code by me**
+- R1: each kind, type and link has one line in `statements/kinds.txt`; a command, the first sentence of its description; a command without a declaration, its entry in `COMMANDS_OUTSIDE_THE_SPECS`. `dispatch --help` prints the whole sentence. A kind, a type and the end of a link are compared each with its own sort, so none passes under the name of another.
+- R2: `Set.Refusals`. The rules of the tables moved there from `store`. One was lost in the move (`nearest :`), and it is back with a case. The exception for `replaces` holds for commands without a declaration too.
+- R4: `store/README.md`, "Merging two tables"; `packages/envoy/ARCHITECTURE.md`, "One thing has one record, one kind and one command".
+
+**The guide "Merging two tables", repaired before this approval.** I did not approve `337196dfa7`, because who followed the guide there could lose a value or meet an error. reviewer-2 found the first two faults; I had missed them. All three are repaired, and I ran the guide's own SQL at `f6d43cb8aa` through its three releases on PostgreSQL: 25 of 25 checks pass.
+- A value that a trigger of old sets before an insert was lost in both tables. Step 5 now takes it from the row that it made in old.
+- The same for a trigger that runs after the insert and changes its own row, as `delivery_pull_requests_mirror` does. Step 5 reads the row again, and the trigger of step 4 sorts first by name.
+- In the second release, a foreign key of old with no action refused the delete of a parent. That release now drops such keys.
+
+Control: with each repair taken out, the check for its fault fails. A default that new lacks, and a row whose kind is null, are repaired and have a control too.
+
+**Checks:** c-kinds, c-merge-guide: tester-2 at 337196dfa7.
+**Departures:** the rare deadlock that is left (about one write in 7,000 under constant moves of one parent) is stated and explained in [the guide's document on INFRA-10496](dispatch://INFRA-10496/artifact/merging-two-tables-md), and the README says it. The cost of the read at the end of a test (4.2 percent) is accepted on the plan task's thread.
+**Threads:** none.
+**Tests at this head.** <CI AND POD AT HEAD>
+At `82786131a8`, the head before it, `ci` passed (run 53239490142: all 1,056 test targets, with `go_vet_linux`, `go_vet_darwin` and every type check), and implementer-2 reports 228 of 228 large tests on the build cluster (run record `legion/20270102T030425Z-82786131a84c-ea6a`). From there to this head, the merge itself edits four files, all of them tests or `kinds.txt`.
+**Deep review (security included):** four passes; the last at `f2ca7e07`: CHANGES, for four points. I checked each against the spec and the code, and none blocks: two are points 13 and 14 below, and one is repaired at `ae7b48aefe` (the rollback of a control). The last is a row of a type that a test alone plants, which is no type of the product, as the limit in R1 says. What came after `f2ca7e07` I read myself. Security: no new exposure.
+**Structure audit:** four passes; the last at `f2ca7e07`: APPROVE, no structure finding. `statements` now imports `internal/contracts/keyshape`, a generated leaf that depguard and the component note allow and that `packages/envoy/ARCHITECTURE.md` asks for.
+
+**Repaired since my first read:** three ways to borrow a name in `readKinds`; `statements` in revive's `arguments`; `kindstest` in the store's component note; `replaces` in `sharedJobs`; `nearest :`; the type of a comment's block in three tests; the arm of the view that took a link's kind for an end; the form of an issue key; a new type of node with the name of a kind that is no type (`ad2545a8eb`), which I had missed and the architect found.
+
+**Smaller, for the issue's next change**
+1. The first-sentence rule stands in Go and in TypeScript, and no test compares the two. `gen-go-tools.ts` could write the sentence into the generated Go.
+2. The rules for a command without a declaration stand inside two `test()` bodies of `dispatch-command.test.ts`: a file of their own.
+3. The words of a line's form stand in `kinds.go` and in `table_statements_test.go`, though `readLine` owns the form.
+4. `read(path, text, kinds bool)`: a list of the allowed parts instead of a mode.
+5. `kindstest.Tables` gives no columns, and the SQL reads them off the table's name.
+6. Three controls repeat `TestTheFileOfTheStandingNamesNeverChanges`.
+7. `closedSupertags` also failed for a declared type whose row is gone. Nothing says that now by name; the writes of that type are refused. A test of `graphstore` could compare its declared types with the rows.
+8. `case … when 'artifact' then 'document' …` is copied into 11 SQL statements in 10 files, and three test helpers (`refs/author_private_reads_test.go`, `refs/scope_evidence_test.go`, `api/tests/search/search_items_worker_test.go`) choose the type of a document by themselves. `graphstore/graphseedtest` could give the type of a kind, as a string.
+9. `statements.go` tells the author to give `node/artifact` the part `until`, but that name has no line.
+10. `kinds.txt:39` says that only `nearest` can name a kind that only the lines of its types give. The code takes it after `from` and `into` too.
+11. `store/type_statements_test.go:106`: where an arm takes the kind of a link from `refs.to_kind`, the refusal says that no test reads the kinds there. One does, as the kind of an end. And no case takes the kind of an end from a `kind` column.
+12. `issuetree/source_selection_test.go:671` stores a document with the type `artifact`. Its transaction is rolled back, so nothing fails today.
+13. `graphstore/kinds_test.go` gives the declared types as pairs alone. Given as `Types` too, a type that only the code declares could not take the name of a kind like `handoff`. `graphstore.Write` refuses such a type without a row of the schema, and the test of the schema refuses that row, so nothing gets through today.
+14. `kindstest` takes a node with an empty type for a link. No program writes an empty type.
+15. `TestOnlyTheKindsAndTypesOfTodayStand` panics on a line with no concept, which `readLine` reports well. It can take `Name` and `Kind` from `read`.
+16. `packages/envoy/ARCHITECTURE.md` and `docs/testing/a-database-a-go-test-creates.md` leave out that a kind with no type in the schema is the type of its own nodes, as `project` is. The head of `kinds.txt` says it.
+
+**My own run at `337196dfa7`,** in the pod, with the rule's package alone and the names written out by hand: 37 kinds alone, 38 types alone and 44 pairs pass, and every other combination of the 45 names is refused. Control: at `82786131a8` the same test fails for the seven types of #21280.
+
+**With `main`:** I ran the tests that `main` brought and that write nodes or links, each on this change joined with the `main` that held them: `agreements` (16 tests of `store`, and the packages `agreements` and `graphcensus`), and for #21280 `row_keys_test.go` of `store` and the 19 tests of `graphstore` on the copy, on a changed node and on the kinds, at `81e8e1970b`. They pass. Before the repair, two tests failed there as they should: one left the kind `of-no-type`, and ours inserted the type `step`. This head has no conflict with `main` at `81d7283f35`.
+**Body of the pull request:** <CHECK AT HEAD>. I checked its facts in the code: 13 lines of `kinds.txt` have an end, 38 say `kind <kind>`, `dispatch_milestone` alone sets `nearest`, and since `0b3b0c794c` the change differs only in the places that the body names. The results of the large runs in it are those of this head.
