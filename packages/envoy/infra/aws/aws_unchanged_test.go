@@ -93,7 +93,7 @@ func TestAWSStacksRenderAsBefore(t *testing.T) {
 	} {
 		t.Run(stack, func(t *testing.T) {
 			render := unchangedRender(t, children(t))
-			golden := filepath.Join("aws-unchanged", stack+".json")
+			golden := filepath.Join("aws-unchanged", stack+".golden")
 			if *updateUnchanged {
 				path := filepath.Join("testdata", golden)
 				require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
