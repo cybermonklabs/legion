@@ -14,7 +14,6 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/going/agentwire"
-	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
@@ -432,10 +431,10 @@ func listedRecords(ctx context.Context, lookups Lookups, list goingapi.Operation
 		}
 		return true, json.Unmarshal(body, into)
 	}
-	paged := question.ListOf(list, path, query)
+	paged := lookups.ListOf(list, path, query)
 	if list.After != "" && id != "" {
 		paged.Limit = recordsFound
-		record, held, whole, err := question.FindListed(ctx, read, paged, id)
+		record, held, whole, err := lookups.FindListed(ctx, read, paged, id)
 		if !held {
 			return nil, nil, whole, err
 		}
@@ -445,7 +444,7 @@ func listedRecords(ctx context.Context, lookups Lookups, list goingapi.Operation
 		return slices.ContainsFunc(list.Query, func(parameter goingapi.Parameter) bool { return parameter.Name == name })
 	}
 	if list.After != "" || takes("limit") && takes("offset") {
-		records, whole, err := question.ReadList(ctx, read, paged)
+		records, whole, err := lookups.ReadList(ctx, read, paged)
 		return records, nil, whole, err
 	}
 	if len(query) != 0 {

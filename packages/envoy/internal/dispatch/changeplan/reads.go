@@ -69,7 +69,7 @@ func (s answerSource) Projects(context.Context) ([]string, bool, error) {
 // ReadPeople reads every page of the people of Dispatch through read (question.ReadList), up to
 // peoplePages of usersRead, and whether it read them all.
 func ReadPeople(ctx context.Context, read func(ctx context.Context, path string, into any) (bool, error)) ([]Person, bool, error) {
-	users, whole, err := question.ReadList(ctx, read, question.PagedList[listedUser]{Path: usersPath, Limit: usersRead, Pages: peoplePages,
+	users, whole, err := question.ReadList(ctx, read, goingapi.PagedList[listedUser]{Path: usersPath, Limit: usersRead, Pages: peoplePages,
 		Key: func(user listedUser) string { return strings.ToLower(user.Login) }})
 	people := make([]Person, 0, len(users))
 	for _, user := range users {
