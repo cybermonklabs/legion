@@ -486,7 +486,7 @@ No request may read `file_text_pieces`: the server finds the files as itself, an
 
 With `DISPATCH_FILE_SEARCH=off` the answer's `state` is `off` and the list is not shown.
 The pieces are written at every value of the setting, so the list is whole once the setting lets it be read.
-`filling` is true while the [fill of the files stored before](/legion/dispatch/server/backfills/#backfilling-the-pieces-of-long-files) still has files to write.
+`filling` is true while the [fill of the files stored before](/legion/dispatch/server/backfills/#backfilling-the-pieces-of-long-files) still has files to write, and until a worker has looked for them once.
 
 ### The switch to search upkeep
 

@@ -648,13 +648,6 @@ describe("searchAnswer: a search that reads the first part of each uploaded file
     expect(lines.filter((line) => line.includes("of this file is searched"))).toEqual([...atHits]);
   });
 
-  test("says it at a file of the list that is longer than the list reads", () => {
-    const listed = { ...hit, file_bytes_listed: MIB, file_size: MIB + 1 };
-    const { text } = read(answer([]), fakeLongFileResults([listed], { file_bytes_searched: MIB }));
-
-    expect(text.split("\n").at(-1)).toBe(first("1 MiB"));
-  });
-
   test("says nothing of files where the list read them and the search did not", () => {
     expect(read(fakeSearchResponse([hit], { took_ms: 9 }), wholeList).text).not.toContain("MiB");
   });
@@ -748,6 +741,18 @@ describe("searchAnswer: the files found further back", () => {
       ...answer(undefined).details,
       long_files: longFiles,
     });
+  });
+
+  test("say at a file that is longer than the list reads how much of it is searched", () => {
+    const whole = { ...fileHit(1), file_bytes_listed: 1_048_576, file_size: 1_048_576 };
+    const longer = { ...fileHit(2), file_bytes_listed: 1_048_576, file_size: 1_048_577 };
+
+    expect(linesAfterResults(fakeLongFileResults([whole, longer]))).toEqual([
+      LONG_FILES_HEADING,
+      fileLine(1),
+      fileLine(2),
+      "  Only the first 1 MiB of this file is searched.",
+    ]);
   });
 
   test("end with how many more match, and with at least that many when the count is capped", () => {
