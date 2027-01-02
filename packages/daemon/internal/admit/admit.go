@@ -444,7 +444,23 @@ func (a *Admission) logTickSlots(ctx context.Context, tx pgx.Tx, final func() (*
 		reading := *read.slots
 		pg.OnCommit(ctx, func() { a.log.Info("admission: slots reading", "slots", reading) })
 	}
-	return nil
+	return a.restoredControllerTick(ctx, tx, read)
+}
+
+// restoredControllerTick is the Task E c-silence control's one restored automatic copy: the hourly
+// wake's tick notice to the registered controller, queued as the daemon queued it before it stopped.
+func (a *Admission) restoredControllerTick(ctx context.Context, tx pgx.Tx, read tickReading) error {
+	session, err := a.store.ControllerSession(ctx, tx, a.project)
+	if err != nil || session == "" {
+		return err
+	}
+	var pending bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where kind = 'controller_notice' and payload->>'kind' = $1)`,
+		string(record.TickNotice)).Scan(&pending); err != nil || pending {
+		return err
+	}
+	return a.enqueue(ctx, tx, a.project, record.ControllerNotice{Kind: record.TickNotice, Held: read.held,
+		Blocked: read.blocked, Slots: read.slots}, a.now())
 }
 
 func (a *Admission) OpenFact(ctx context.Context) context.Context {
