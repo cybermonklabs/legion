@@ -384,20 +384,131 @@ func TestADefiniteWindowAcknowledgementIsHandedOutBeforeItsReplySubscriptionEnds
 	}
 }
 
+var definiteInboxesHeld sync.Map
+
+var holdingDefiniteInboxes = sync.OnceFunc(func() {
+	read := func(subject string, replies *nats.Subscription) {
+		if hold, ok := definiteInboxesHeld.Load(subject); ok {
+			hold.(func(*nats.Subscription))(replies)
+		}
+	}
+	definiteInboxRead.Store(&read)
+})
+
+func holdDefiniteInboxRead(t *testing.T, subject string) (reading <-chan *nats.Subscription, release func()) {
+	holdingDefiniteInboxes()
+	reached, released := make(chan *nats.Subscription, 1), make(chan struct{})
+	release = sync.OnceFunc(func() { close(released) })
+	t.Cleanup(release)
+	definiteInboxesHeld.Store(subject, func(replies *nats.Subscription) {
+		select {
+		case reached <- replies:
+		default:
+		}
+		<-released
+	})
+	t.Cleanup(func() { definiteInboxesHeld.Delete(subject) })
+	return reached, release
+}
+
+func TestADefiniteWindowAcknowledgementQueuedBeforeItsBudgetEndsIsKept(t *testing.T) {
+	t.Parallel()
+	for i, row := range []heardSend{heardWindowRequest(), heardWindowPublish()} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			item := internalBatchOf(fmt.Sprintf("T-R12-read-%d", i), "read", 1)[0]
+			reading, releaseRead := holdDefiniteInboxRead(t, item.Topic)
+			window := clocktest.New(time.Date(2027, 1, 1, 9, 0, 0, 0, time.UTC))
+			flushes := make(chan struct{})
+			releaseFlush := sync.OnceFunc(func() { close(flushes) })
+			t.Cleanup(releaseFlush)
+			w, proxy := pinnedThroughProxy(t, WithWindowClock(window), WithBeforeRequestFlush(func() { <-flushes }))
+			held := proxy.WithholdPublishAck(Stream, 1)
+			defer held.Release()
+			budgets := make(chan time.Time, 1)
+			dialIn := func(ctx context.Context) {
+				budget, _ := ctx.Deadline()
+				select {
+				case budgets <- budget:
+				default:
+				}
+			}
+			w.client.definiteDialIn.Store(&dialIn)
+			hear, answer := row.start(t, w, item, 2*time.Second)
+			testwait.Receive(t, "the stream's acknowledgement of "+row.name+" to be held", held.Held())
+			held.Drop()
+			hear()
+			releaseFlush()
+			budget := testwait.Receive(t, "the repeat for a definite answer to begin its dial", budgets)
+			replies := testwait.Receive(t, "the definite answer's read of its isolated inbox to be held", reading)
+			testwait.Eventually(t, "the definite answer's acknowledgement to be queued in its isolated inbox", func() bool {
+				queued, _, err := replies.Pending()
+				return err == nil && queued > 0
+			})
+			if queuedAt := time.Now(); !queuedAt.Before(budget) {
+				t.Fatalf("control: the definite answer's acknowledgement was queued at %v, not before its budget ended at %v", queuedAt, budget)
+			}
+			window.Advance(7 * time.Second)
+			read := window.Now()
+			testwait.Eventually(t, "the budget of the definite answer to end while its read is held", func() bool { return time.Now().After(budget) })
+			releaseRead()
+			if err := testwait.Receive(t, "the answer of "+row.name, answer); err != nil {
+				t.Fatalf("%s that heard a refusal of its subject answered %v, want the definite answer's acknowledgement, which was queued in its isolated inbox before its budget ended", row.name, err)
+			}
+			if got := w.AcknowledgedAt(answer); !got.Equal(read) {
+				t.Fatalf("%s has the time %v, want %v, when the bus read the definite answer that was queued before its budget ended", row.name, got, read)
+			}
+		})
+	}
+}
+
 func TestAStoredForwardKeepsTheAcknowledgementQueuedBeforeItsDeadline(t *testing.T) {
 	t.Parallel()
-	w, _ := pinnedThroughProxy(t)
-	item := internalBatchOf("T-R11-late-wait", "late-wait", 1)[0]
-	pending, err := w.client.StartRequestStoredTo(item.Topic, item, StoredMsgID(item), time.Second, Keep{})
-	if err != nil {
-		t.Fatalf("control: the forward answered %v at its send, want it pending", err)
-	}
-	testwait.Eventually(t, "the stream's acknowledgement to reach the forward's inbox and the forward's deadline to pass", func() bool {
-		queued, _, err := pending.replies.Pending()
-		return err == nil && queued > 0 && time.Now().After(pending.deadline)
+	t.Run("read after its deadline", func(t *testing.T) {
+		t.Parallel()
+		w, _ := pinnedThroughProxy(t)
+		item := internalBatchOf("T-R11-late-wait", "late-wait", 1)[0]
+		pending, err := w.client.StartRequestStoredTo(item.Topic, item, StoredMsgID(item), time.Second, Keep{})
+		if err != nil {
+			t.Fatalf("control: the forward answered %v at its send, want it pending", err)
+		}
+		testwait.Eventually(t, "the stream's acknowledgement to reach the forward's inbox and the forward's deadline to pass", func() bool {
+			queued, _, err := pending.replies.Pending()
+			return err == nil && queued > 0 && time.Now().After(pending.deadline)
+		})
+		ack, err := pending.Wait()
+		if err != nil || ack.Sequence != 1 {
+			t.Fatalf("a stored forward whose acknowledgement reached its inbox before its deadline answered %+v, %v to a Wait after the deadline, want the acknowledgement in its inbox", ack, err)
+		}
 	})
-	ack, err := pending.Wait()
-	if err != nil || ack.Sequence != 1 {
-		t.Fatalf("a stored forward whose acknowledgement reached its inbox before its deadline answered %+v, %v to a Wait after the deadline, want the acknowledgement in its inbox", ack, err)
-	}
+	t.Run("read after its deadline while a write holds its connection", func(t *testing.T) {
+		t.Parallel()
+		w, _ := pinnedThroughProxy(t)
+		item := internalBatchOf("T-R12-held-wait", "held-wait", 1)[0]
+		pending, err := w.client.StartRequestStoredTo(item.Topic, item, StoredMsgID(item), 3*time.Second, Keep{})
+		if err != nil {
+			t.Fatalf("control: the forward answered %v at its send, want it pending", err)
+		}
+		testwait.Eventually(t, "the stream's acknowledgement to reach the forward's inbox", func() bool {
+			queued, _, err := pending.replies.Pending()
+			return err == nil && queued > 0
+		})
+		if queuedAt := time.Now(); !queuedAt.Before(pending.deadline) {
+			t.Fatalf("control: the stream's acknowledgement reached the forward's inbox at %v, not before its deadline %v", queuedAt, pending.deadline)
+		}
+		conn := pending.watch.conn
+		release := testnats.StartHandshakeHold(t, testnats.URL(t)).HoldWriteLockUnfrozen(t, conn)
+		testwait.Eventually(t, "the forward's deadline to pass while a write holds its connection", func() bool { return time.Now().After(pending.deadline) })
+		var ack StoredAck
+		call := startHeldCall(func() error {
+			var err error
+			ack, err = pending.Wait()
+			return err
+		})
+		err = answeredWhileHeld(t, conn, "a Wait after the deadline of a forward whose acknowledgement was queued before it", call)
+		release()
+		if err != nil || ack.Sequence != 1 {
+			t.Fatalf("a stored forward whose acknowledgement reached its inbox before its deadline answered %+v, %v to a Wait after the deadline while a write held its connection, want the acknowledgement before the write let the connection go", ack, err)
+		}
+	})
 }

@@ -606,3 +606,18 @@ func TestANotificationPullWhoseNextTheServerRefusesEndsBeforeItsExpiry(t *testin
 		t.Fatalf("a pull whose MSG.NEXT the server refuses ended after %s, want its refusal well before the pull's %s expiry", took, expires)
 	}
 }
+
+func TestANotificationReplyQueuedWhenItsSendEndedIsRead(t *testing.T) {
+	t.Parallel()
+	const tries = 64
+	for try := range tries {
+		ctx, cancel := context.WithCancelCause(context.Background())
+		cancel(errors.New("the send's context ended"))
+		replies := make(chan *nats.Msg, 1)
+		replies <- &nats.Msg{Subject: ciPullTestSubject, Data: []byte("notification")}
+		msg, err := nextNotificationReply(ctx, replies, 0)
+		if err != nil || msg == nil || string(msg.Data) != "notification" {
+			t.Fatalf("try %d of %d: a notification reply queued when its send's context ended was read as %v, %v, want the queued notification", try+1, tries, msg, err)
+		}
+	}
+}

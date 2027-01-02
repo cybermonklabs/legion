@@ -167,3 +167,31 @@ func TestAReadByNumberThatHeardARefusalIsNotSentAgain(t *testing.T) {
 		t.Fatalf("a read by number that heard a refusal of its subject dialed %d connections for a definite answer, want none", len(dials))
 	}
 }
+
+func TestAReadByNumberKeepsTheAnswerQueuedBeforeItsCallerEnded(t *testing.T) {
+	t.Parallel()
+	const reads = 40
+	owner, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, WithReplicas(1))...)
+	if err != nil {
+		t.Fatalf("connect owning the stream: %v", err)
+	}
+	t.Cleanup(owner.Close)
+	stored, err := owner.JS().Publish("notifications.agent.ses_queued_read", []byte(`{"n":1}`))
+	if err != nil {
+		t.Fatalf("store the message to read: %v", err)
+	}
+	client := serverClient(t, testnats.URL(t), WithStreamSubjectsRefresh(time.Hour))
+	for read := range reads {
+		ctx, cancel := context.WithCancel(testwait.Context(t))
+		queued := func(_ context.Context, answered func() bool) {
+			testwait.Eventually(t, "the read's answer to be queued before its caller ends", answered)
+			cancel()
+		}
+		client.storedReadSelect.Store(&queued)
+		_, err := client.StoredMessageExists(ctx, stored.Sequence)
+		cancel()
+		if err != nil {
+			t.Fatalf("read %d of %d: a read by number whose answer was queued before its caller ended answered %v, want the queued answer", read+1, reads, err)
+		}
+	}
+}
