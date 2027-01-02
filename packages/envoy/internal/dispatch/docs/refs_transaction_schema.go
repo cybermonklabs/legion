@@ -38,7 +38,7 @@ func (s *Service) beginIndexTransaction(ctx context.Context) (pgx.Tx, error) {
 
 func (s *Service) reindexOwed(ctx context.Context, source refs.Owed) (bool, error) {
 	indexed, err := underIndexSchema(ctx, func(ctx context.Context) (bool, error) {
-		return refs.ReindexOwed(ctx, s.beginIndexTransaction, s.texts, source, s.origins)
+		return refs.ReindexOwed(ctx, s.beginIndexTransaction, source, s.origins)
 	})
 	if errors.Is(err, errIndexSchemaOvertaken) {
 		return false, nil
@@ -48,7 +48,7 @@ func (s *Service) reindexOwed(ctx context.Context, source refs.Owed) (bool, erro
 
 func (s *Service) indexOwedItemBlocks(ctx context.Context, item refs.OwedItemBlock) (bool, error) {
 	indexed, err := underIndexSchema(ctx, func(ctx context.Context) (bool, error) {
-		return refs.IndexOwedItemBlocks(ctx, s.beginIndexTransaction, s.texts, item, s.origins)
+		return refs.IndexOwedItemBlocks(ctx, s.beginIndexTransaction, item, s.origins)
 	})
 	if errors.Is(err, errIndexSchemaOvertaken) {
 		return false, nil
@@ -64,6 +64,6 @@ func (s *Service) seedOneSourceBatch(ctx context.Context, limit int) (refs.OneSo
 
 func (s *Service) reindexScopeSource(ctx context.Context, kind, id string, change refs.ScopeChange) (bool, error) {
 	return underIndexSchema(ctx, func(ctx context.Context) (bool, error) {
-		return refs.ReindexScopeSource(ctx, s.store.Pool, s.beginIndexTransaction, s.texts, kind, id, s.origins, change)
+		return refs.ReindexScopeSource(ctx, s.store.Pool, s.beginIndexTransaction, kind, id, s.origins, change)
 	})
 }

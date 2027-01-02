@@ -1,16 +1,12 @@
 package refs
 
 import (
-	"context"
-	"errors"
 	"fmt"
 	"reflect"
 	"strings"
 	"testing"
 	"unsafe"
 
-	"github.com/sjawhar/envoy/internal/dispatch/doctext"
-	"github.com/sjawhar/envoy/internal/dispatch/doctext/doctexttest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -61,7 +57,7 @@ func TestACachedVersionsQuestionBlocksHoldNoByteOfItsMarkdown(t *testing.T) {
 	}
 
 	cache := NewQuestionBlocksCache()
-	answered, err := cache.versionBlocks(t.Context(), "doc", 1, 1, &markdown, true, nil)
+	answered, err := cache.versionBlocks("doc", 1, 1, &markdown, true, nil)
 	if err != nil {
 		t.Fatalf("read the version's blocks: %v", err)
 	}
@@ -82,37 +78,5 @@ func TestACachedVersionsQuestionBlocksHoldNoByteOfItsMarkdown(t *testing.T) {
 				t.Errorf("the cache keeps %q of block %s inside the markdown it was parsed from", value, block.ID)
 			}
 		}
-	}
-}
-
-func TestTheQuestionsOfAVersionAreThoseThatTheCodecFinds(t *testing.T) {
-	t.Parallel()
-	failure := doctext.ErrUnavailable
-	cache := NewQuestionBlocksCache().ReadingWith(doctext.NewTexts(doctexttest.Codec{
-		PlacesFunc: func(_ context.Context, pieces []doctext.Piece) ([]doctext.Places, error) {
-			if failure != nil {
-				return nil, failure
-			}
-			places := make([]doctext.Places, len(pieces))
-			for index := range places {
-				places[index].Questions = []pmdoc.QuestionBlock{{ID: "of-the-codec"}}
-			}
-			return places, nil
-		},
-	}))
-	markdown := ":::ask{#q1}\nWhich region goes first?\n:::\n"
-	if blocks, err := cache.versionBlocks(t.Context(), "doc", 1, 1, &markdown, true, nil); !errors.Is(err, doctext.ErrNoAnswer) {
-		t.Fatalf("without an answer the version reads as %#v, %v; want ErrNoAnswer", blocks, err)
-	}
-	if _, _, held := cache.snapshot("doc", pmdoc.ServedSchema()); len(held) != 0 {
-		t.Fatalf("without an answer the cache holds %#v, want nothing", held)
-	}
-	failure = nil
-	blocks, err := cache.versionBlocks(t.Context(), "doc", 1, 1, &markdown, true, nil)
-	if err != nil || len(blocks) != 1 || blocks[0].ID != "of-the-codec" {
-		t.Fatalf("the version reads as %#v, %v; want the question that the codec finds", blocks, err)
-	}
-	if _, _, held := cache.snapshot("doc", pmdoc.ServedSchema()); !reflect.DeepEqual(held[1].blocks, blocks) {
-		t.Fatalf("the cache holds %#v, want what the codec found, %#v", held, blocks)
 	}
 }

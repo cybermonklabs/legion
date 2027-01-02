@@ -12,12 +12,6 @@ type CodeRange struct {
 	Block bool
 }
 
-// LinkRange is an inline link or a picture in a body: it opens at Open, its words end at the `]` at
-// Words, and it closes before Close.
-type LinkRange struct {
-	Open, Words, Close int
-}
-
 type container struct {
 	quote    bool
 	colons   int

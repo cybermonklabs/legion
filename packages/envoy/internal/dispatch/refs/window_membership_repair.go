@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -211,7 +210,7 @@ func RefuseWindowMembership(ctx context.Context, exec Execer, kind, id, reason s
 // Debt settlement shares the owner's lock and the successful window write's transaction.
 //
 // kept for one release: window-membership-repair
-func RepairItemWindowMembership(ctx context.Context, tx pgx.Tx, texts *doctext.Texts, kind ItemKind, id string) (bool, error) {
+func RepairItemWindowMembership(ctx context.Context, tx pgx.Tx, kind ItemKind, id string) (bool, error) {
 	if kind == ItemMessage {
 		return true, SettleWindowMembership(ctx, tx, string(kind), id)
 	}
@@ -238,7 +237,7 @@ func RepairItemWindowMembership(ctx context.Context, tx pgx.Tx, texts *doctext.T
 	if !ready {
 		return false, markItemBlocksOwed(ctx, tx, kind, tables, id)
 	}
-	written, err := WriteItemWindows(ctx, tx, texts, kind, id)
+	written, err := WriteItemWindows(ctx, tx, kind, id)
 	if err != nil || !written {
 		return false, err
 	}

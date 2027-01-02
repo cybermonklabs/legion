@@ -10,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -38,19 +37,19 @@ type DirectionSummary struct {
 // conversation's own rule. A direct post counts as no reference of the issue, so none is among the
 // incoming links, and none that the issue names has AlsoReferences.
 // Its statements must read one snapshot.
-func ClosureSummary(ctx context.Context, q store.Queryer, who model.Actor, issueKey string, seen func(project string) bool, mentions int, origins text.Origins, reads *doctext.DisplayReads) (out, in DirectionSummary, err error) {
-	return summarizeClosure(ctx, q, who, issueKey, seen, timedClosureLinks, mentions, origins, reads)
+func ClosureSummary(ctx context.Context, q store.Queryer, who model.Actor, issueKey string, seen func(project string) bool, mentions int, origins text.Origins) (out, in DirectionSummary, err error) {
+	return summarizeClosure(ctx, q, who, issueKey, seen, timedClosureLinks, mentions, origins)
 }
 
 // ClosureDeliberate is ClosureSummary over the links other than mentions alone. So a node that both
 // kinds of link join to issueKey has here the kinds, the Via, the AlsoReferences and the direction
 // of the links other than mentions.
-func ClosureDeliberate(ctx context.Context, q store.Queryer, who model.Actor, issueKey string, seen func(project string) bool, origins text.Origins, reads *doctext.DisplayReads) (out, in []SummaryLink, err error) {
-	outgoing, incoming, err := summarizeClosure(ctx, q, who, issueKey, seen, deliberateClosureLinks, 0, origins, reads)
+func ClosureDeliberate(ctx context.Context, q store.Queryer, who model.Actor, issueKey string, seen func(project string) bool, origins text.Origins) (out, in []SummaryLink, err error) {
+	outgoing, incoming, err := summarizeClosure(ctx, q, who, issueKey, seen, deliberateClosureLinks, 0, origins)
 	return outgoing.Deliberate, incoming.Deliberate, err
 }
 
-func summarizeClosure(ctx context.Context, q store.Queryer, who model.Actor, issueKey string, seen func(project string) bool, links closureStatements, mentions int, origins text.Origins, reads *doctext.DisplayReads) (out, in DirectionSummary, err error) {
+func summarizeClosure(ctx context.Context, q store.Queryer, who model.Actor, issueKey string, seen func(project string) bool, links closureStatements, mentions int, origins text.Origins) (out, in DirectionSummary, err error) {
 	tagged := taggedQueryer{q}
 	outgoing, incoming, err := splitClosure(ctx, tagged, who, issueKey, seen, links)
 	if err != nil {
@@ -59,7 +58,7 @@ func summarizeClosure(ctx context.Context, q store.Queryer, who model.Actor, iss
 	lists := [...][]summaryLink{
 		outgoing.deliberate, outgoing.page(0, mentions), incoming.deliberate, incoming.page(0, mentions),
 	}
-	named, err := loadSummaryLinks(ctx, tagged, who, slices.Concat(lists[:]...), origins, reads)
+	named, err := loadSummaryLinks(ctx, tagged, who, slices.Concat(lists[:]...), origins)
 	if err != nil {
 		return out, in, err
 	}
@@ -76,7 +75,7 @@ func summarizeClosure(ctx context.Context, q store.Queryer, who model.Actor, iss
 // ClosureMentions is limit mentions from offset on of one direction of ClosureSummary, in its
 // order, and how many mentions that direction has. It loads only the nodes it answers, and its
 // statements must read one snapshot.
-func ClosureMentions(ctx context.Context, q store.Queryer, who model.Actor, issueKey string, seen func(project string) bool, incoming bool, offset, limit int, origins text.Origins, reads *doctext.DisplayReads) ([]SummaryLink, int, error) {
+func ClosureMentions(ctx context.Context, q store.Queryer, who model.Actor, issueKey string, seen func(project string) bool, incoming bool, offset, limit int, origins text.Origins) ([]SummaryLink, int, error) {
 	tagged := taggedQueryer{q}
 	list, into, err := splitClosure(ctx, tagged, who, issueKey, seen, timedClosureLinks)
 	if err != nil {
@@ -85,7 +84,7 @@ func ClosureMentions(ctx context.Context, q store.Queryer, who model.Actor, issu
 	if incoming {
 		list = into
 	}
-	links, err := loadSummaryLinks(ctx, tagged, who, list.page(offset, limit), origins, reads)
+	links, err := loadSummaryLinks(ctx, tagged, who, list.page(offset, limit), origins)
 	return links, len(list.mentions), err
 }
 
@@ -191,7 +190,7 @@ func (l *nodeLoad) identify(nodes map[[2]string]nodeIdentity) error {
 	return nil
 }
 
-func loadSummaryLinks(ctx context.Context, q store.Queryer, who model.Actor, links []summaryLink, origins text.Origins, reads *doctext.DisplayReads) ([]SummaryLink, error) {
+func loadSummaryLinks(ctx context.Context, q store.Queryer, who model.Actor, links []summaryLink, origins text.Origins) ([]SummaryLink, error) {
 	lookups := make([]edgeRow, len(links))
 	for index, link := range links {
 		lookups[index] = edgeRow{otherKind: link.lookup[0], otherID: link.lookup[1]}
@@ -200,14 +199,13 @@ func loadSummaryLinks(ctx context.Context, q store.Queryer, who model.Actor, lin
 	if err != nil {
 		return nil, err
 	}
-	names := nodeNamesByKey(ctx, reads, nodes, origins)
 	loaded := make([]SummaryLink, len(links))
 	for index, link := range links {
 		node, found := nodes[link.lookup]
 		if !found {
 			return nil, fmt.Errorf("refs: the %s %s was listed and did not load in the same snapshot", link.lookup[0], link.lookup[1])
 		}
-		loaded[index] = SummaryLink{ReferenceLink: link.named(node, names[link.lookup]), AlsoReferences: link.alsoReferences}
+		loaded[index] = SummaryLink{ReferenceLink: link.named(node, origins), AlsoReferences: link.alsoReferences}
 	}
 	return loaded, nil
 }

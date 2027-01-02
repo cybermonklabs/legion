@@ -78,7 +78,7 @@ const WindowRunes = longestWholeReferenceRunes + 1
 // past it, so it counts as crossing the cut (windowSpans).
 //
 // value is read from the start of the text it opens: a byte order mark it starts with is dropped
-// before its links, its code and its bare candidates are read (LinkRanges, text.CodeRanges,
+// before its links, its code and its bare candidates are read (linkRanges, text.CodeRanges,
 // mentionStart), as the browser's reader drops it, so the cut keeps whole what that reader draws.
 // The head is still a cut of value, the mark's bytes included, and a head of the mark alone is a
 // head of nothing, which the cut by length stands in for as it does at the start of a text without
@@ -87,20 +87,6 @@ const WindowRunes = longestWholeReferenceRunes + 1
 // The dashboard's headRefs (`packages/dispatch/web/src/features/refs/head-refs.ts`) cuts the
 // same way, and text's `testdata/head-refs.json` is the table both copies are held to.
 func HeadRefs(value string, limit int, ellipsis string, origins text.Origins) string {
-	window, over := headWindowOf(value, limit, ellipsis)
-	if !over {
-		return value
-	}
-	return keptHead(window, ellipsis, origins) + ellipsis
-}
-
-type headWindow struct {
-	text       string
-	truncated  bool
-	cut, floor int
-}
-
-func headWindowOf(value string, limit int, ellipsis string) (headWindow, bool) {
 	keep := max(limit-utf8.RuneCountInString(ellipsis), 0)
 	cut, window, count, walked := 0, len(value), 0, 0
 	over := false
@@ -120,17 +106,17 @@ func headWindowOf(value string, limit int, ellipsis string) (headWindow, bool) {
 	}
 	afterHeadRead(walked)
 	if !over {
-		return headWindow{}, false
+		return value
 	}
 	_, mark := text.WithoutLeadingMark(value)
-	return headWindow{text: value[:window], truncated: window < len(value), cut: cut, floor: mark}, true
+	return keptHead(value[:window], window < len(value), cut, mark, ellipsis, origins) + ellipsis
 }
 
 // HeadRefsOfPiece is HeadRefs of piece, a text cut from inside another and read alone - a block's
 // text - which reads a U+FEFF the piece starts with as its first character rather than as a byte
 // order mark: the head counts it, holds it, and keeps whole the references the piece holds read
 // with it there, as it does every other character. HeadRefs reads value as a whole text, dropping
-// one mark it starts with before its readers (LinkRanges, text.CodeRanges, mentionStart) read the
+// one mark it starts with before its readers (linkRanges, text.CodeRanges, mentionStart) read the
 // rest.
 //
 // A piece that does not start with the mark is read alike by both, and is HeadRefs' own cut. One
@@ -156,26 +142,26 @@ func HeadRefsOfPiece(piece string, limit int, ellipsis string, origins text.Orig
 // cut by length with what it leaves open closed (closeCut). Floor is where a whole head's text
 // starts, past the byte order mark value may start with (text.WithoutLeadingMark), and the first
 // byte of a link's words where those words are cut to leave room for the rest of the link.
-func headOf(marks markReader, window string, truncated bool, cut, floor int, ellipsis string, origins text.Origins) string {
-	written := cutReferences(marks, window, origins)
+func headOf(window string, truncated bool, cut, floor int, ellipsis string, origins text.Origins) string {
+	written := cutReferences(window, origins)
 	afterHeadRead(len(window))
 	if truncated {
 		written = slices.DeleteFunc(written, func(reference cutReference) bool {
 			return reference.end >= len(window)
 		})
 	}
-	spans := windowSpans(marks, window, truncated)
-	if end := headEnd(marks, window, written, spans, cut, ellipsis, origins); end > floor {
+	spans := windowSpans(window, truncated)
+	if end := headEnd(window, written, spans, cut, ellipsis, origins); end > floor {
 		return window[:end]
 	}
-	return closeCut(marks, window, written, spans, cut, floor, origins)
+	return closeCut(window, written, spans, cut, floor, origins)
 }
 
 // headEnd is where the head of window cut at cut ends (HeadRefs): cut moved back past every
 // reference written and every code span in spans that crosses it, and past every reference the
 // head with the ellipsis after it reads otherwise than the text does, less the whitespace before
 // it but the one a reference ends at. Each move is back, so it ends; at 0 it leaves nothing.
-func headEnd(marks markReader, window string, written []cutReference, spans []text.CodeRange, cut int, ellipsis string, origins text.Origins) int {
+func headEnd(window string, written []cutReference, spans []text.CodeRange, cut int, ellipsis string, origins text.Origins) int {
 	head := cut
 	for head > 0 {
 		back := head
@@ -189,7 +175,7 @@ func headEnd(marks markReader, window string, written []cutReference, spans []te
 				back = min(back, span.Start)
 			}
 		}
-		read := cutReferences(marks, window[:head]+ellipsis, origins)
+		read := cutReferences(window[:head]+ellipsis, origins)
 		for _, reference := range read {
 			if reference.start < head && !slices.Contains(written, reference) {
 				back = min(back, reference.start)
@@ -222,8 +208,8 @@ func headEnd(marks markReader, window string, written []cutReference, spans []te
 // what it holds as the text does: the inline link or picture around a reference the cut is in
 // (closeLink), or else the code span it is in (closeSpan). Where it is in neither, or in a link it
 // cannot close and in no span, it is window[:cut].
-func closeCut(marks markReader, window string, written []cutReference, spans []text.CodeRange, cut, floor int, origins text.Origins) string {
-	if head, closed := closeLink(marks, window, written, cut, floor, origins); closed {
+func closeCut(window string, written []cutReference, spans []text.CodeRange, cut, floor int, origins text.Origins) string {
+	if head, closed := closeLink(window, written, cut, floor, origins); closed {
 		return head
 	}
 	for _, span := range spans {
@@ -241,21 +227,21 @@ func closeCut(marks markReader, window string, written []cutReference, spans []t
 // its `)`, all of it within the runes of window[:cut]. It closes nothing where no such link holds
 // the cut, where the rest of the link leaves no room for a word, or where the head would not read
 // as that link - a bracket the cut words leave open, or a backslash they end in, reads otherwise.
-func closeLink(marks markReader, window string, written []cutReference, cut, floor int, origins text.Origins) (string, bool) {
-	for _, link := range marks.links(window) {
-		if link.Open < floor || link.Open >= cut || cut >= link.Close {
+func closeLink(window string, written []cutReference, cut, floor int, origins text.Origins) (string, bool) {
+	for _, link := range linkRanges(window) {
+		if link.open < floor || link.open >= cut || cut >= link.close {
 			continue
 		}
 		if !slices.ContainsFunc(written, func(reference cutReference) bool {
-			return reference.start == link.Open && reference.end == link.Close
+			return reference.start == link.open && reference.end == link.close
 		}) {
 			return "", false
 		}
-		words := link.Open + 1
-		if window[link.Open] == '!' {
+		words := link.open + 1
+		if window[link.open] == '!' {
 			words++
 		}
-		rest := window[link.Words:link.Close]
+		rest := window[link.words:link.close]
 		room := utf8.RuneCountInString(window[:cut]) - utf8.RuneCountInString(window[:words]) -
 			utf8.RuneCountInString(rest)
 		if room <= 0 {
@@ -266,9 +252,9 @@ func closeLink(marks markReader, window string, written []cutReference, cut, flo
 			_, size := utf8.DecodeRuneInString(window[wordsCut:])
 			wordsCut += size
 		}
-		head := headOf(marks, window[:link.Words], false, wordsCut, words, "", origins) + rest
-		if !slices.ContainsFunc(marks.links(head), func(read text.LinkRange) bool {
-			return read.Open == link.Open && read.Close == len(head)
+		head := headOf(window[:link.words], false, wordsCut, words, "", origins) + rest
+		if !slices.ContainsFunc(linkRanges(head), func(read linkRange) bool {
+			return read.open == link.open && read.close == len(head)
 		}) {
 			return "", false
 		}
@@ -312,7 +298,7 @@ func closeSpan(window string, span text.CodeRange, cut int) string {
 // Either crosses every cut after its start. A span the window opens in an earlier paragraph is
 // closed by none, and one the window opens after such a span is inside it, so the line closes
 // neither.
-func windowSpans(marks markReader, window string, truncated bool) []text.CodeRange {
+func windowSpans(window string, truncated bool) []text.CodeRange {
 	if !strings.Contains(window, "`") {
 		return nil
 	}
@@ -320,7 +306,7 @@ func windowSpans(marks markReader, window string, truncated bool) []text.CodeRan
 	if truncated {
 		read += closingLine(window)
 	}
-	return slices.DeleteFunc(marks.code(read), func(code text.CodeRange) bool {
+	return slices.DeleteFunc(text.CodeRanges(read), func(code text.CodeRange) bool {
 		return code.Block || code.Start >= len(window)
 	})
 }
@@ -356,17 +342,6 @@ func closingLine(window string) string {
 	return line.String()
 }
 
-type markReader interface {
-	code(body string) []text.CodeRange
-	links(body string) []text.LinkRange
-}
-
-type goMarks struct{}
-
-func (goMarks) code(body string) []text.CodeRange { return text.CodeRanges(body) }
-
-func (goMarks) links(body string) []text.LinkRange { return LinkRanges(body) }
-
 type cutReference struct {
 	start, end int
 	ref        text.Ref
@@ -377,18 +352,18 @@ type cutReference struct {
 // origins (text.SpanReference, text.LocateSpan), a URL of anywhere else left out, and each bare key and
 // `#id` Mentions would ask about (bareCandidates), whether or not it names anything, since a cut
 // that splits one changes what the text says. Each is widened over the inline link or picture
-// that holds it (LinkRanges). A span that is a link's address is read as text.ExtractAt reads it too,
+// that holds it (linkRanges). A span that is a link's address is read as text.ExtractAt reads it too,
 // not as the link parser's destination: text.SpanReference ends it at the link's own `)` and drops the
 // punctuation a sentence leaves on it, so `[w](dispatch://CORE-1.)` names CORE-1 and a cut in it
 // moves back to the link's `[`, where the destination `dispatch://CORE-1.` would name nothing.
-func cutReferences(marks markReader, body string, origins text.Origins) []cutReference {
+func cutReferences(body string, origins text.Origins) []cutReference {
 	spans := text.ReferenceSpans(body)
-	links := marks.links(body)
+	links := linkRanges(body)
 	var found []cutReference
 	add := func(start, end int, ref text.Ref) {
 		for _, link := range links {
-			if link.Open <= start && start < link.Close {
-				start, end = link.Open, link.Close
+			if link.open <= start && start < link.close {
+				start, end = link.open, link.close
 				break
 			}
 		}
@@ -415,7 +390,11 @@ func cutReferences(marks markReader, body string, origins text.Origins) []cutRef
 	return found
 }
 
-// LinkRanges is every inline link and picture body writes, in the order they open, as goldmark
+type linkRange struct {
+	open, words, close int
+}
+
+// linkRanges is every inline link and picture body writes, in the order they open, as goldmark
 // reads CommonMark's links: a title, an address in angle brackets, balanced brackets in the words,
 // words over a line break, a backslash escape and no link inside another, all of it the parser's.
 // goldmark records where a link opens (ast.Node.Pos) but not where it closes, so its link parser
@@ -425,21 +404,21 @@ func cutReferences(marks markReader, body string, origins text.Origins) []cutRef
 // goldmark would read as the first line's first character, so the line behind it opens the block
 // it opens at the text's start - indented code holding no link, a reference definition a later
 // `[words]` links to - and each range is an offset into body as given, the mark's three bytes on.
-func LinkRanges(body string) []text.LinkRange {
+func linkRanges(body string) []linkRange {
 	if !strings.Contains(body, "[") {
 		return nil
 	}
 	unmarked, mark := text.WithoutLeadingMark(body)
-	var ranges []text.LinkRange
+	var ranges []linkRange
 	context := parser.NewContext()
 	context.Set(linkRangesKey, &ranges)
 	linkReader.Parse(markdowntext.NewReader([]byte(unmarked)), parser.WithContext(context))
-	slices.SortFunc(ranges, func(left, right text.LinkRange) int { return left.Open - right.Open })
+	slices.SortFunc(ranges, func(left, right linkRange) int { return left.open - right.open })
 	if mark > 0 {
 		for index := range ranges {
-			ranges[index].Open += mark
-			ranges[index].Words += mark
-			ranges[index].Close += mark
+			ranges[index].open += mark
+			ranges[index].words += mark
+			ranges[index].close += mark
 		}
 	}
 	return ranges
@@ -491,13 +470,13 @@ func (p rangedLinkParser) Parse(parent ast.Node, block markdowntext.Reader, pc p
 	default:
 		return node
 	}
-	ranges, held := pc.Get(linkRangesKey).(*[]text.LinkRange)
+	ranges, held := pc.Get(linkRangesKey).(*[]linkRange)
 	if !held {
 		return node
 	}
 	_, after := block.Position()
 	closed := bytes.LastIndexByte(block.Source()[:after.Start], closer) + 1
-	*ranges = append(*ranges, text.LinkRange{Open: node.Pos(), Words: at.Start, Close: closed})
+	*ranges = append(*ranges, linkRange{open: node.Pos(), words: at.Start, close: closed})
 	return node
 }
 

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
+	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -162,7 +163,7 @@ func (s *Server) ValidateAndWriteComment(w http.ResponseWriter, r *http.Request,
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := s.CheckBody(r.Context(), "body", input.Body); err != nil {
+	if err := core.BlockBoundError(itemblocks.Check("body", input.Body)); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}

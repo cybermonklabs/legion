@@ -551,7 +551,7 @@ func TestReferencedByIncludesArtifactSources(t *testing.T) {
 		t.Fatalf("commit fixture: %v", err)
 	}
 
-	got, err := ReferencedBy(ctx, database.Pool, model.ServerReader, d2RefKey, text.Origins{}, nil)
+	got, err := ReferencedBy(ctx, database.Pool, model.ServerReader, d2RefKey, text.Origins{})
 	if err != nil {
 		t.Fatalf("read artifact sources: %v", err)
 	}
@@ -576,7 +576,7 @@ func TestReferencedByListsAnAskCitingFromItsParts(t *testing.T) {
 	writeAskAnswer(t, tx, &ask, "bob", []string{"gRPC"}, "Ship it, as dispatch://"+refKey+" says.")
 	indexAskPartsAt(t, tx, ask, 1)
 
-	got, err := ReferencedBy(ctx, tx, model.ServerReader, refKey, text.Origins{}, nil)
+	got, err := ReferencedBy(ctx, tx, model.ServerReader, refKey, text.Origins{})
 	if err != nil {
 		t.Fatalf("read the citers of %s: %v", refKey, err)
 	}

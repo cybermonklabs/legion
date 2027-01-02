@@ -156,7 +156,7 @@ func (w *world) answered(e earlierAsk) string {
 		w.Fatal(err)
 	}
 	writes := writequeue.New(tx, writequeue.Hooks{})
-	opened, event, err := asks.Open(ctx, asks.NewUnsent(writes, text.Origins{}, nil), lock, ask)
+	opened, event, err := asks.Open(ctx, asks.NewUnsent(writes, text.Origins{}), lock, ask)
 	if err != nil {
 		w.Fatal(err)
 	}

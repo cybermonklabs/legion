@@ -17,7 +17,6 @@ func hashesOf(texts ...string) []string {
 func TestPlaceFindsTheBlocksABodyWasStoredWith(t *testing.T) {
 	underParagraph := "Results:\n| a |\n|---|\n| 1 |\n\nDone."
 	long := "| a |\n|---|" + strings.Repeat("\n| 1 |", 200)
-	endless := "| a |\n|---|" + strings.Repeat("\n| 1 |", 2*placeWork/hashWork)
 	for _, test := range []struct {
 		name, body string
 		stored     []string
@@ -36,9 +35,6 @@ func TestPlaceFindsTheBlocksABodyWasStoredWith(t *testing.T) {
 		{"a mark before a definition", "\ufeff[1]: /u\n\nSee.", []string{"See."}, nil},
 		{"nothing but a mark", "\ufeff\n", nil, nil},
 		{"nothing but a definition", "[1]: /u\n", nil, nil},
-		{"nothing but a definition, on a line without an end", "[1]: /u", nil, nil},
-		{"nothing but definitions under a mark", "\ufeff\n[1]: /u\n[2]:\n/v", nil, nil},
-		{"each kind of start, in a long text", "\ufeff\n[1]: /u\nSee [a][1]:\n" + endless, []string{"See [a][1]:", endless}, nil},
 		{"the same text two times", "a\n\na\n\na", []string{"a", "a", "a"}, nil},
 		{"line feeds stored from a body of carriage returns", "- a\r\n- b\r\n\r\nLast.\r\n", []string{"- a\n- b", "Last."}, []string{"- a\r\n- b", "Last."}},
 		{"carriage returns stored before an edit", "- a\n- b\n\nLast.", []string{"- a\r\n- b", "Last."}, []string{"- a\n- b", "Last."}},
@@ -81,20 +77,30 @@ func TestPlaceRefusesBlocksThatAreNotTheBodys(t *testing.T) {
 	}
 }
 
-func FuzzPlaceFindsWhatSplitReadsAtItsFirstTry(f *testing.F) {
+func FuzzPlaceFindsWhatSplitReadsWithoutALimit(f *testing.F) {
 	for _, body := range []string{
-		"", "\f", "a\n\nb", "[1]: /u\n\n[a][1]", "a\r\n\r\n- b\r\n- c", "a\rb\r\rc", "\ufeff# H\n\nx", "P\n| a |\n|---|\n| 1 |", "<div>\n  x  \n</div>\n\n  y", "```\n\n```\n\nz",
+		"", "\f", "a\n\nb", "[1]: /u\n\n[a][1]", "a\r\n\r\n- b\r\n- c", "a\rb\r\rc", "\ufeff# H\n\nx", "\ufeff\nx", "P\n| a |\n|---|\n| 1 |", "<div>\n  x  \n</div>\n\n  y", "```\n\n```\n\nz",
 	} {
 		f.Add(body)
 	}
 	f.Fuzz(func(t *testing.T, body string) {
 		var hashes []string
 		var want []Span
-		for _, block := range splitOf(t, body) {
+		for _, block := range Split(body) {
 			hashes, want = append(hashes, block.Hash), append(want, Span{From: block.From, To: block.To})
 		}
-		if spans, ok := placeFrom(body, 0, hashes); !ok || !slices.Equal(spans, want) {
-			t.Errorf("placeFrom(%q) = %v, %v, want %v", body, spans, ok, want)
+		starts := firstLines(body)[:1]
+		if strings.HasPrefix(body, "\ufeff") {
+			starts = firstLines(body)[:2]
 		}
+		for _, start := range starts {
+			if spans, ok := placeFrom(body, start, hashes); ok {
+				if !slices.Equal(spans, want) {
+					t.Errorf("placeFrom(%q, %d) = %v, want %v", body, start, spans, want)
+				}
+				return
+			}
+		}
+		t.Errorf("no block of %q is found from %v, want %v", body, starts, want)
 	})
 }

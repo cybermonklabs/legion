@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
-	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -88,11 +87,10 @@ func (l *Ledger) openQueue(tx pgx.Tx) {
 
 func (l *Ledger) openQueueWith(writes *writequeue.Writes) {
 	var origins text.Origins
-	var texts *doctext.Texts
 	if l.service != nil {
-		origins, texts = l.service.origins, l.service.texts
+		origins = l.service.origins
 	}
-	l.writes, l.Asks = writes, asks.NewUnsent(writes, origins, texts)
+	l.writes, l.Asks = writes, asks.NewUnsent(writes, origins)
 }
 
 func (l *Ledger) Queue(step writequeue.Step) error { return l.writes.Queue(step) }

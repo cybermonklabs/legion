@@ -62,15 +62,17 @@ func TestSplitReadsLoneCREndingsWithoutMovingStoredBytes(t *testing.T) {
 			}
 			if row.refused {
 				for _, text := range []string{row.body, lineFeeds} {
-					if _, err := pmdoc.Parse(text); err == nil {
-						t.Fatalf("pmdoc.Parse(%q) takes the text that this row needs refused", text)
+					_, parseErr := pmdoc.Parse(text)
+					_, _, startsErr := pmdoc.ParseWithSourceStarts(text)
+					if parseErr == nil || startsErr == nil {
+						t.Fatalf("pmdoc.Parse(%q) = %v and pmdoc.ParseWithSourceStarts = %v, want both to refuse the text", text, parseErr, startsErr)
 					}
 				}
 			}
-			if got := storedCuts(splitOf(t, row.body)); !reflect.DeepEqual(got, row.want) {
+			if got := storedCuts(Split(row.body)); !reflect.DeepEqual(got, row.want) {
 				t.Errorf("Split(%q)\n got: %#v\nwant: %#v", row.body, got, row.want)
 			}
-			if got := storedCuts(splitOf(t, lineFeeds)); !reflect.DeepEqual(got, wantLineFeeds) {
+			if got := storedCuts(Split(lineFeeds)); !reflect.DeepEqual(got, wantLineFeeds) {
 				t.Errorf("Split(%q), the line-feed reading\n got: %#v\nwant: %#v", lineFeeds, got, wantLineFeeds)
 			}
 		})

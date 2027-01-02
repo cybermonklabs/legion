@@ -1,7 +1,0 @@
-kind: Added
-body: |-
-  The server setting `DISPATCH_EDITOR_CODE` takes `on` and `off`, and is off when unset.
-  Leave it unset: a server of this release refuses to start with `on`, since its build does not hold the document editor's code yet.
-time: 2027-01-02T05:00:00Z
-custom:
-  Issue: INFRA-8402

@@ -42,7 +42,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
@@ -1465,25 +1464,22 @@ func (s *Server) CallerHoldsScope(r *http.Request, scope string) bool {
 	return ok && actor.Credential.Holds(scope)
 }
 
-// CheckBody refuses a body that breaks a rule of its blocks (itemblocks.Check), under the code of
-// that rule: CAP_EXCEEDED for a bound, which itemblocks.CapExceeded and itemblocks.CountExceeded
-// name, and DECISION_BLOCK_IN_BODY for a body that holds an ask block. Any other error is that of a
-// body that nothing could read. Every route that checks a body calls it, so no two word one refusal
-// differently.
-func (s *Server) CheckBody(ctx context.Context, field, body string) error {
-	err := itemblocks.Check(ctx, s.Deps.Texts, field, body)
-	var decision *itemblocks.DecisionBlock
-	var long *itemblocks.CapExceeded
-	var many *itemblocks.CountExceeded
-	switch {
-	case errors.As(err, &decision):
-		return Errorf(apicode.DecisionBlockInBody, "%s", err)
-	case errors.As(err, &long), errors.As(err, &many):
-		return Errorf(apicode.CapExceeded, "%s", err)
-	case err != nil:
-		return err
+// blockBoundError is what a route answers an itemblocks.Check with: nil where the body broke no
+// rule, else the refusal the typed error words, under the code that rule is refused by. A bound
+// broken (itemblocks.CapExceeded names the block, itemblocks.CountExceeded the count) carries
+// CAP_EXCEEDED, the code every cap refusal carries; a body holding an ask block
+// (itemblocks.DecisionBlock) carries DECISION_BLOCK_IN_BODY, since what it is refused for is
+// what it holds rather than how long it is. Every route that checks a body calls this one
+// helper, so a route added later cannot word the same refusal differently.
+func BlockBoundError(err error) *apicode.Refused {
+	if err == nil {
+		return nil
 	}
-	return refs.ReadBodyAhead(ctx, s.Deps.Texts, body, s.Deps.Origins)
+	var decision *itemblocks.DecisionBlock
+	if errors.As(err, &decision) {
+		return Errorf(apicode.DecisionBlockInBody, "%s", err)
+	}
+	return Errorf(apicode.CapExceeded, "%s", err)
 }
 
 func CapExceeded(w http.ResponseWriter, r *http.Request, field string, length, limit int) {

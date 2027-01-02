@@ -80,7 +80,7 @@ func (s *Server) settleCheckDefects(ctx context.Context, issue string, checks []
 				"Its fix is the next change of this issue: a task whose fixes_defect is `%s`, which starts once every current task is done.",
 			failed.CheckBlockID, defect, commit, defect)})
 	}
-	events, err := legionkit.AppendTaskNotices(bounded, tx, s.Deps.Events, s.Deps.Texts, issue, legionkit.TaskWorkflowActor, notices)
+	events, err := legionkit.AppendTaskNotices(bounded, tx, s.Deps.Events, issue, legionkit.TaskWorkflowActor, notices)
 	if err != nil {
 		return err
 	}

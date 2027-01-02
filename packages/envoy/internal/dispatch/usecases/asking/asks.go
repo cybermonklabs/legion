@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks/compare"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -29,7 +28,6 @@ type Asks struct {
 	Questions refs.QuestionSources
 	Events    *events.Broker
 	Origins   text.Origins
-	Texts     *doctext.Texts
 	Server    Server
 }
 
@@ -145,25 +143,6 @@ type Written struct {
 	Sent *model.Actor
 }
 
-func (a *Asks) readHeldAhead(ctx context.Context, askID string, write func(words *model.Ask)) error {
-	if !a.Texts.ByEditor() {
-		return nil
-	}
-	var words model.Ask
-	if err := a.Reads.Snapshot(ctx, func(tx store.Tx) (err error) {
-		words, err = refs.AskWords(ctx, tx, askID)
-		return err
-	}); err != nil {
-		return err
-	}
-	write(&words)
-	return a.readAhead(ctx, words)
-}
-
-func (a *Asks) readAhead(ctx context.Context, words model.Ask) error {
-	return refs.ReadAskAhead(ctx, a.Texts, words, a.Origins)
-}
-
 func (a *Asks) withDocuments(
 	ctx context.Context, hold, back func(context.Context, store.Tx) error, write func(ctx context.Context, tx store.Tx, ledger *docs.Ledger) error,
 ) (committed time.Time, err error) {
@@ -193,7 +172,7 @@ func (a *Asks) withoutDocuments(
 	defer tx.Rollback(ctx)
 	writes := writequeue.New(tx, writequeue.Hooks{})
 	defer writes.Discard()
-	if err := write(tx, writes, asks.NewUnsent(writes, a.Origins, a.Texts)); err != nil {
+	if err := write(tx, writes, asks.NewUnsent(writes, a.Origins)); err != nil {
 		return time.Time{}, err
 	}
 	if err := writes.CommitReading(ctx, back); err != nil {

@@ -387,7 +387,7 @@ func TestAReadThatSeesEveryRowBindsNoAccessRule(t *testing.T) {
 				return err
 			},
 			"Closure of " + accessIssue: func(q *recordingQueryer) error {
-				_, err := Closure(ctx, q, who, accessIssue, text.Origins{}, nil)
+				_, err := Closure(ctx, q, who, accessIssue, text.Origins{})
 				return err
 			},
 			"ShortCardSourcesReadable": func(q *recordingQueryer) error {

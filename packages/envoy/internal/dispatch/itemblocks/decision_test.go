@@ -79,11 +79,7 @@ func TestCheckRefusesADecisionBlockWhereverItStands(t *testing.T) {
 				t.Fatalf("Check = %+v, want field %q, position %d, type %q",
 					decision, "body", test.position, test.blockType)
 			}
-			doc, err := pmdoc.Parse(test.body)
-			if err != nil {
-				t.Fatalf("parse the body: %v", err)
-			}
-			if blocks := splitOf(t, test.body); len(blocks) != len(doc.Children) {
+			if blocks, doc := split(test.body); doc == nil || len(blocks) != len(doc.Children) {
 				t.Fatalf("the body splits into %d blocks and parses into %d top-level nodes, want the two to agree",
 					len(blocks), len(doc.Children))
 			}
@@ -128,8 +124,8 @@ func TestCheckRefusesABodyOverABoundForTheBound(t *testing.T) {
 	if !errors.As(err, &capExceeded) {
 		t.Fatalf("Check returned %T, want *CapExceeded", err)
 	}
-	if _, err := pmdoc.Parse(overTheBlock); err != nil {
-		t.Fatalf("the body over the block bound did not parse, so its refusal shows no order: %v", err)
+	if _, doc := split(overTheBlock); doc == nil {
+		t.Fatal("the body over the block bound did not parse, so its refusal shows no order")
 	}
 
 	overTheCount := ":::ask{urgency=\"med\"}\nWhich transport should we expose?\n:::\n\n" +
@@ -157,21 +153,21 @@ func BenchmarkCheck(b *testing.B) {
 	} {
 		b.Run(body.name+"/one parse", func(b *testing.B) {
 			for b.Loop() {
-				if _, err := pmdoc.Parse(body.text); err != nil {
+				if _, _, err := pmdoc.ParseWithSourceStarts(body.text); err != nil {
 					b.Fatal(err)
 				}
 			}
 		})
 		b.Run(body.name+"/Check", func(b *testing.B) {
 			for b.Loop() {
-				_ = Check(b.Context(), nil, "body", body.text)
+				Check("body", body.text)
 			}
 		})
 	}
-	if err := Check(b.Context(), nil, "body", benchmarkBody(theAsk)); err == nil {
+	if err := Check("body", benchmarkBody(theAsk)); err == nil {
 		b.Fatal("the body holding an ask block passed")
 	}
-	if err := Check(b.Context(), nil, "body", benchmarkBody(theQuestion)); err != nil {
+	if err := Check("body", benchmarkBody(theQuestion)); err != nil {
 		b.Fatalf("the clean body was refused: %v", err)
 	}
 }

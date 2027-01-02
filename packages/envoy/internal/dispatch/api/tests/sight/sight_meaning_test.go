@@ -45,7 +45,7 @@ func writeSightWindows(t *testing.T, database *store.Store, kind refs.ItemKind) 
 	}
 	for _, id := range owed {
 		if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
-			_, err := refs.WriteItemWindows(t.Context(), tx, nil, kind, id)
+			_, err := refs.WriteItemWindows(t.Context(), tx, kind, id)
 			return err
 		}); err != nil {
 			t.Fatalf("write the windows of %s %s: %v", kind, id, err)

@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"time"
 )
@@ -325,7 +324,6 @@ func (s *Server) ReadPersonNodes(ctx context.Context, caller, credential model.A
 		return PersonNodes{}, false, err
 	}
 	defer rows.Close()
-	var titles []mentions.Cut
 	for rows.Next() {
 		var row PersonNode
 		var body string
@@ -338,8 +336,7 @@ func (s *Server) ReadPersonNodes(ctx context.Context, caller, credential model.A
 			return PersonNodes{}, false, err
 		}
 		row.State, row.Visibility = refs.StoredStateAndVisibility(stored)
-		title := refs.FirstLineCut(body, personNodeTitleRunes)
-		titles, row.TitlePiece = append(titles, title), title.Piece
+		row.Title, row.TitlePiece = refs.FirstLineWithin(body, s.Deps.Origins, personNodeTitleRunes)
 		row.CreatedAt = row.CreatedAt.UTC()
 		if editedAt != nil {
 			edited := editedAt.UTC()
@@ -356,16 +353,7 @@ func (s *Server) ReadPersonNodes(ctx context.Context, caller, credential model.A
 		}
 		response.Rows = append(response.Rows, row)
 	}
-	if err := rows.Err(); err != nil {
-		return PersonNodes{}, false, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return PersonNodes{}, false, err
-	}
-	for index, title := range s.Deps.Display.ForAnswer().Heads(ctx, titles, s.Deps.Origins) {
-		response.Rows[index].Title = title
-	}
-	return response, true, nil
+	return response, true, rows.Err()
 }
 
 func (s *Server) seenSessionsOfPerson(ctx context.Context, tx pgx.Tx, login string, viewer model.Viewer) ([]string, error) {

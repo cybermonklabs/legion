@@ -10,12 +10,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
 
 // resolvedNode is a graph node with the text an excerpt is cut from: a block's is its stored
@@ -46,47 +44,22 @@ type resolvedNode struct {
 	uncutBlock   bool
 }
 
-func (n resolvedNode) nameCut() (cut mentions.Cut, whole bool) {
+// name is the words shown for the node in place of its text: its own text's first excerptRunes
+// runes, cut where no reference crosses the cut (itemExcerpt; origins are the server's, whose
+// dashboard URLs are references). A block's text is its stored excerpt, already cut by
+// BlockExcerpt. A finding's is its whole text, read from the store, which holds no excerpt of it,
+// so it is cut here, at the read, to a block excerpt's length, as the whole text it is
+// (findingExcerpt).
+func (n resolvedNode) name(origins text.Origins) string {
 	switch {
 	case n.Kind == graphstore.KindLensBlock:
-		return findingCut(n.text), false
+		return findingExcerpt(n.text, origins)
 	case n.uncutBlock:
-		return BlockCut(n.text), false
+		return BlockExcerpt(n.text, origins)
 	case n.BlockID != "":
-		return mentions.Cut{}, true
+		return n.text
 	}
-	return ItemCut(n.text), false
-}
-
-func nodeNames(ctx context.Context, reads *doctext.DisplayReads, nodes []resolvedNode, origins text.Origins) []string {
-	names := make([]string, len(nodes))
-	var cuts []mentions.Cut
-	var of []int
-	for index, node := range nodes {
-		cut, whole := node.nameCut()
-		if whole {
-			names[index] = node.text
-			continue
-		}
-		cuts, of = append(cuts, cut), append(of, index)
-	}
-	for at, head := range reads.Heads(ctx, cuts, origins) {
-		names[of[at]] = head
-	}
-	return names
-}
-
-func nodeNamesByKey(ctx context.Context, reads *doctext.DisplayReads, nodes map[[2]string]resolvedNode, origins text.Origins) map[[2]string]string {
-	keys := slices.SortedFunc(maps.Keys(nodes), func(left, right [2]string) int { return slices.Compare(left[:], right[:]) })
-	listed := make([]resolvedNode, len(keys))
-	for index, key := range keys {
-		listed[index] = nodes[key]
-	}
-	names := make(map[[2]string]string, len(keys))
-	for index, name := range nodeNames(ctx, reads, listed, origins) {
-		names[keys[index]] = name
-	}
-	return names
+	return ItemExcerpt(n.text, origins)
 }
 
 func resolveNodes(ctx context.Context, q store.Queryer, who model.Actor, byRefKey bool, scopes nodeScopes, rows []edgeRow) (map[[2]string]resolvedNode, error) {

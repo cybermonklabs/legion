@@ -3,13 +3,11 @@ package refs
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -32,7 +30,6 @@ type sourceReads struct {
 	issues    map[string]bool
 	questions mentions.Questions
 	asked     bool
-	texts     *doctext.Texts
 	pending   *PendingDocument
 }
 
@@ -54,12 +51,6 @@ func NewReaderInScope(ctx context.Context, q store.Queryer, writer model.Actor, 
 
 func (r *Reader) Origins() text.Origins {
 	return r.origins
-}
-
-// ReadingWith is r for a source whose text texts reads (Reader.Read).
-func (r *Reader) ReadingWith(texts *doctext.Texts) *Reader {
-	r.source.texts = texts
-	return r
 }
 
 func (r *Reader) writtenBy(writer model.Actor) *Reader {
@@ -89,46 +80,22 @@ func (r *Reader) Mentions(body string) []text.Located {
 	return text.Indexed(located)
 }
 
-// Read is the references that the index of a source holds of its text body, or of a part of it. Its
-// error is that of the code that reads the text, so the caller stores nothing.
-func (r *Reader) Read(body string) ([]text.Located, error) {
-	located, err := mentions.MentionsByCode(body, r.origins, r, r.source.texts.Code(r.ctx, body))
-	if err == nil && r.kind == "artifact" && writesAnswers(body, located) {
-		var places []doctext.Places
-		if places, err = r.source.texts.Places(r.ctx, doctext.Whole, body); err == nil {
-			located = outsideAnswers(located, places[0].Answers)
-		}
-	}
-	if err != nil {
-		return nil, fmt.Errorf("read the references of %s %s: %w", r.kind, r.id, err)
-	}
-	return text.Indexed(located), nil
-}
-
 // DocumentIndexed is the mentions of a document's markdown that its index holds: located, less
 // each written inside the `selected` or `answer` value of an ask block's opening line
 // (pmdoc.AnswerAttributeSpans). Those two values are a copy of a person's answer that a version
 // written while a build that kept an answered ask's words in its opener served keeps, and the ask
 // is that answer's one source (AskIndexedText), so the document reads no reference in either.
 //
-// Reader.Mentions of a document source answers it, Reader.Read with the answers that the codec finds,
-// and the seed, which writes a document's edges
+// Reader.Mentions of a document source answers it, and the seed, which writes a document's edges
 // itself, reads the same through it (cmd/dispatch-seed). It costs the block scan of the markdown
 // only where the markdown holds a `:::` line, which opens an ask block, and an `answer=` or a
 // `selected=`, which an opener needs to record a range.
 func DocumentIndexed(markdown string, located []text.Located) []text.Located {
-	if !writesAnswers(markdown, located) {
+	if len(located) == 0 || !strings.Contains(markdown, ":::") ||
+		!strings.Contains(markdown, "answer=") && !strings.Contains(markdown, "selected=") {
 		return located
 	}
-	return outsideAnswers(located, pmdoc.AnswerAttributeSpans(markdown))
-}
-
-func writesAnswers(markdown string, located []text.Located) bool {
-	return len(located) > 0 && strings.Contains(markdown, ":::") &&
-		(strings.Contains(markdown, "answer=") || strings.Contains(markdown, "selected="))
-}
-
-func outsideAnswers(located []text.Located, spans []pmdoc.AnswerSpan) []text.Located {
+	spans := pmdoc.AnswerAttributeSpans(markdown)
 	if len(spans) == 0 {
 		return located
 	}
@@ -205,11 +172,7 @@ func (r *Reader) Questions() (mentions.Questions, error) {
 	if document == "" {
 		return mentions.Questions{}, nil
 	}
-	questions, err := questionMap(r.ctx, r.q, document, defaultQuestionBlocksCache.ReadingWith(source.texts))
-	if errors.Is(err, doctext.ErrNoAnswer) {
-		source.asked = false
-		return mentions.Questions{}, err
-	}
+	questions, err := questionMap(r.ctx, r.q, document, defaultQuestionBlocksCache)
 	if err != nil {
 		r.failed("read the question blocks a text's `#id` names", err)
 		return mentions.Questions{}, nil

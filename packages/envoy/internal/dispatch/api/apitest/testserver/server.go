@@ -359,7 +359,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	documentService := docs.New(apitest.DocsTestServiceDeps(options.DocsTestOptions, docs.Deps{
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Clock: options.DocumentClock, Identity: socketIdentity,
 		Origins: origins, Logger: logs, SafeDeleteHooks: safeDeleteHooks,
-		Metrics: options.Metrics, Text: options.Text,
+		Metrics: options.Metrics,
 	}))
 	if leaveOwed {
 		documentService.LeaveOwedSettlementsAtStopForTest()

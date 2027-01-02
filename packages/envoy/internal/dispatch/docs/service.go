@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
-	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -89,7 +88,6 @@ type Deps struct {
 	Events                 *events.Broker
 	Identity               identity.Identity
 	Origins                text.Origins
-	Text                   doctext.Codec
 	Settle                 time.Duration
 	MarkWait               time.Duration
 	UnrecordedMarkTTL      time.Duration
@@ -157,8 +155,6 @@ type Service struct {
 	events              *events.Broker
 	identity            identity.Identity
 	origins             text.Origins
-	codec               doctext.Codec
-	texts               *doctext.Texts
 	formGate            atomic.Pointer[FormGate]
 	settle              time.Duration
 	resumePeriod        time.Duration
@@ -351,9 +347,6 @@ func New(deps Deps) *Service {
 	if deps.Events == nil {
 		deps.Events = events.NewBroker()
 	}
-	if deps.Text == nil {
-		deps.Text = doctext.Go()
-	}
 	roomIdleClock := deps.RoomIdleClock
 	if roomIdleClock == nil {
 		roomIdleClock = clock.Real()
@@ -392,8 +385,6 @@ func New(deps Deps) *Service {
 		events:            deps.Events,
 		identity:          deps.Identity,
 		origins:           deps.Origins,
-		codec:             deps.Text,
-		texts:             doctext.NewTexts(deps.Text),
 		settle:            settle,
 		blockBatchSize:    blockBatchSize,
 		blockPassRun:      defaultBlockPassRun,
@@ -537,13 +528,6 @@ func New(deps Deps) *Service {
 
 	return service
 }
-
-// Codec is the code that s reads and writes Markdown with.
-func (s *Service) Codec() doctext.Codec { return s.codec }
-
-// Texts reads comments, questions and messages with that code. The process has this one, so what a
-// write read before its transaction is known inside it.
-func (s *Service) Texts() *doctext.Texts { return s.texts }
 
 func socketWriteTimeout(end clock.Deadline, production time.Duration) time.Duration {
 	span, bounded := end.Within(clock.Real(), production)

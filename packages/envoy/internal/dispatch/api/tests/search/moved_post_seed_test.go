@@ -55,7 +55,7 @@ func baseIssueMessage(t *testing.T, database *store.Store, issueKey, login, body
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the base's block index of message %s: %v", message.ID, err)
 	}
-	if indexed, err := refs.IndexOwedItemBlocks(ctx, database.Pool.Begin, nil, refs.OwedItemBlock{Kind: refs.ItemComment, ID: message.ID}, apitest.TestOrigins); err != nil || !indexed {
+	if indexed, err := refs.IndexOwedItemBlocks(ctx, database.Pool.Begin, refs.OwedItemBlock{Kind: refs.ItemComment, ID: message.ID}, apitest.TestOrigins); err != nil || !indexed {
 		t.Fatalf("index the comment of base message %s: indexed=%t err=%v", message.ID, indexed, err)
 	}
 	var moved bool

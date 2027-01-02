@@ -19,14 +19,13 @@ const placeWork, hashWork = 16 << 20, 512
 // follows a block is in the text of that block. Above the first block two things can stand that are
 // in no block: a byte order mark, and definitions. So each line after one that starts with `[`, up
 // to a blank line, can be the first line too. Those without `]:` and those with it are tried in
-// turn, since the first line that is no definition is most often the first one without. The end of
-// body is tried after them: a body of definitions alone has no block. ok is false where the hashes
-// are not those of body's blocks, or finding them takes more work than placeWork. A try costs the
-// size of body, and hashWork for each of its lines. So each start of a small text gets its try, and
-// of a large one, in bytes or in lines, at least the first of each kind.
+// turn, since the first line that is no definition is most often the first one without. ok is false
+// where the hashes are not those of body's blocks, or finding them takes more work than placeWork:
+// in a text of up to about 170 lines each such line gets its try, and in a longer one not the last
+// ones.
 func Place(body string, hashes []string) (spans []Span, ok bool) {
 	lines := strings.Count(body, "\n") + strings.Count(body, "\r") + 1
-	tries := 4 + placeWork/(len(body)+lines*hashWork)
+	tries := 3 + placeWork/(len(body)+lines*hashWork)
 	for try, from := range firstLines(body) {
 		if try == tries {
 			break
@@ -92,11 +91,8 @@ func startsUnderDefinitions(body string, from int) []int {
 		from = lineOfWords(body, from)
 		definition = definition || strings.HasPrefix(strings.TrimLeft(body[from:], " \t"), "[")
 		ending := strings.IndexAny(body[from:], "\r\n")
-		if !definition {
+		if !definition || ending < 0 {
 			return starts
-		}
-		if ending < 0 {
-			return append(starts, len(body))
 		}
 		from += ending
 		next := strings.TrimLeft(strings.TrimPrefix(strings.TrimPrefix(body[from:], "\r"), "\n"), " \t")

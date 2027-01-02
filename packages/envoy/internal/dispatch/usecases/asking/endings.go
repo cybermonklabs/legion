@@ -65,11 +65,6 @@ func (a *Asks) answer(ctx context.Context, askID string, answer Answer, who mode
 	var written Written
 	var appended []*model.Event
 	var dismissed Dismissal
-	if err := a.readHeldAhead(ctx, askID, func(words *model.Ask) {
-		words.Answer = &model.AskAnswer{Selected: answer.Selected, Text: answer.Text}
-	}); err != nil {
-		return Written{}, err
-	}
 	named := answer.Named(a.Origins)
 	var lock store.OwnerLock
 	committed, err := a.withDocuments(ctx, a.holding(askID, ToChange, &lock), a.readingBack(read, &written.Ask.ID), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {

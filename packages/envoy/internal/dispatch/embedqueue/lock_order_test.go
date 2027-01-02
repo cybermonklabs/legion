@@ -165,7 +165,7 @@ func seedDeletedPost(t *testing.T, database *store.Store, kind refs.ItemKind, id
 		if err != nil {
 			return err
 		}
-		indexing, err := refs.PlanItemIndex(context.Background(), nil, index, kind, id, lockOrderPost, text.Origins{}, time.Now(), nil, nil)
+		indexing, err := refs.PlanItemIndex(index, kind, id, lockOrderPost, text.Origins{}, time.Now(), nil, nil)
 		if err != nil {
 			return err
 		}
@@ -175,7 +175,7 @@ func seedDeletedPost(t *testing.T, database *store.Store, kind refs.ItemKind, id
 		}); err != nil {
 			return err
 		}
-		written, err := refs.WriteItemWindows(context.Background(), tx, nil, kind, id)
+		written, err := refs.WriteItemWindows(context.Background(), tx, kind, id)
 		if err == nil && !written {
 			err = errors.New("the post has no windows")
 		}
