@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
+	"regexp"
 	"net/url"
 	"slices"
 	"strings"
@@ -898,8 +900,27 @@ type routeLayer struct {
 	reads   credentialLayer
 }
 
+var endedForThePage = regexp.MustCompile(`^/(comments|messages|broadcasts)(/|$)|/(comments|messages|deliveries)(/|$)`)
+
 func routeLayerTable() []routeLayer {
 	return []routeLayer{
+		{applies: func(route core.ApiRoute) bool {
+			return route.Version != core.ApiV2 && endedForThePage.MatchString(route.Pattern)
+		}, wrap: func(_ *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+			return func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Sec-Fetch-Site") == "" {
+					next(w, r)
+					return
+				}
+				if log, err := os.OpenFile("/work/out/ended-for-the-page.txt", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
+					fmt.Fprintf(log, "ENDED-FOR-THE-PAGE %s /api/v1%s from %s\n", route.Method, route.Pattern, r.Referer())
+					_ = log.Close()
+				}
+				core.WriteError(w, r, apicode.APIV1Ended, "GET /api/v2 lists the routes that took its place")
+			}
+		}, judge: func(s *server, arg0 apicontext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
+			return requestkit.Of(s.Server).JudgesNothing(arg0, arg1, arg2, arg3, arg4)
+		}},
 		{applies: everyRoute, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 			if !route.OnRequestPool {
 				return s.OffRequestPool(next)
