@@ -1,0 +1,431 @@
+{
+  "connections_per_process": 141,
+  "table": [
+    {
+      "name": "shared",
+      "roles": "all",
+      "configurable": true,
+      "setting": "DISPATCH_POOL_SIZE_SHARED",
+      "default": 48,
+      "floor": 5
+    },
+    {
+      "name": "health",
+      "roles": "all",
+      "configurable": false,
+      "setting": "",
+      "default": 1,
+      "floor": 0
+    },
+    {
+      "name": "health retirement",
+      "roles": "all",
+      "configurable": false,
+      "setting": "",
+      "default": 1,
+      "floor": 0
+    },
+    {
+      "name": "registry",
+      "roles": "all",
+      "configurable": false,
+      "setting": "",
+      "default": 1,
+      "floor": 0
+    },
+    {
+      "name": "event horizon",
+      "roles": "api,worker",
+      "configurable": true,
+      "setting": "DISPATCH_POOL_SIZE_EVENT_HORIZON",
+      "default": 2,
+      "floor": 1
+    },
+    {
+      "name": "event wakes",
+      "roles": "all",
+      "configurable": false,
+      "setting": "",
+      "default": 1,
+      "floor": 0
+    },
+    {
+      "name": "rooms",
+      "roles": "all",
+      "configurable": true,
+      "setting": "DISPATCH_POOL_SIZE_ROOMS",
+      "default": 4,
+      "floor": 1
+    },
+    {
+      "name": "room appends",
+      "roles": "all",
+      "configurable": true,
+      "setting": "DISPATCH_POOL_SIZE_ROOM_APPENDS",
+      "default": 8,
+      "floor": 1
+    },
+    {
+      "name": "compaction",
+      "roles": "all",
+      "configurable": true,
+      "setting": "DISPATCH_POOL_SIZE_COMPACTION",
+      "default": 2,
+      "floor": 1
+    },
+    {
+      "name": "lease",
+      "roles": "all",
+      "configurable": true,
+      "setting": "DISPATCH_POOL_SIZE_LEASES",
+      "default": 51,
+      "floor": 0
+    },
+    {
+      "name": "outbox",
+      "roles": "worker",
+      "configurable": true,
+      "setting": "DISPATCH_POOL_SIZE_OUTBOX",
+      "default": 2,
+      "floor": 2
+    },
+    {
+      "name": "delivery relay",
+      "roles": "worker",
+      "configurable": false,
+      "setting": "",
+      "default": 4,
+      "floor": 0
+    },
+    {
+      "name": "display tree fill",
+      "roles": "worker",
+      "configurable": true,
+      "setting": "DISPATCH_POOL_SIZE_TEXT_TREES",
+      "default": 2,
+      "floor": 1
+    },
+    {
+      "name": "GitHub bulk GraphQL",
+      "roles": "worker",
+      "configurable": false,
+      "setting": "",
+      "default": 4,
+      "floor": 0
+    },
+    {
+      "name": "GitHub targeted GraphQL",
+      "roles": "api,worker",
+      "configurable": false,
+      "setting": "",
+      "default": 4,
+      "floor": 0
+    },
+    {
+      "name": "document checks",
+      "roles": "all",
+      "configurable": false,
+      "setting": "",
+      "default": 3,
+      "floor": 0
+    },
+    {
+      "name": "HNSW freeze",
+      "roles": "worker",
+      "configurable": false,
+      "setting": "",
+      "default": 1,
+      "floor": 0
+    },
+    {
+      "name": "background index builds",
+      "roles": "worker",
+      "configurable": false,
+      "setting": "",
+      "default": 6,
+      "floor": 0
+    },
+    {
+      "name": "listener: hub",
+      "roles": "all",
+      "configurable": false,
+      "setting": "",
+      "default": 1,
+      "floor": 0
+    },
+    {
+      "name": "listener: outbox LISTEN",
+      "roles": "worker",
+      "configurable": false,
+      "setting": "",
+      "default": 1,
+      "floor": 0
+    }
+  ],
+  "roles": {
+    "all": {
+      "defaults": {
+        "DISPATCH_POOL_SIZE_COMPACTION": 2,
+        "DISPATCH_POOL_SIZE_EVENT_HORIZON": 2,
+        "DISPATCH_POOL_SIZE_LEASES": 51,
+        "DISPATCH_POOL_SIZE_OUTBOX": 2,
+        "DISPATCH_POOL_SIZE_ROOMS": 4,
+        "DISPATCH_POOL_SIZE_ROOM_APPENDS": 8,
+        "DISPATCH_POOL_SIZE_SHARED": 48,
+        "DISPATCH_POOL_SIZE_TEXT_TREES": 2
+      },
+      "floors": {
+        "DISPATCH_POOL_SIZE_COMPACTION": 1,
+        "DISPATCH_POOL_SIZE_EVENT_HORIZON": 1,
+        "DISPATCH_POOL_SIZE_LEASES": 51,
+        "DISPATCH_POOL_SIZE_OUTBOX": 2,
+        "DISPATCH_POOL_SIZE_ROOMS": 1,
+        "DISPATCH_POOL_SIZE_ROOM_APPENDS": 1,
+        "DISPATCH_POOL_SIZE_SHARED": 11,
+        "DISPATCH_POOL_SIZE_TEXT_TREES": 1
+      }
+    },
+    "api": {
+      "defaults": {
+        "DISPATCH_POOL_SIZE_COMPACTION": 2,
+        "DISPATCH_POOL_SIZE_EVENT_HORIZON": 2,
+        "DISPATCH_POOL_SIZE_LEASES": 0,
+        "DISPATCH_POOL_SIZE_OUTBOX": 2,
+        "DISPATCH_POOL_SIZE_ROOMS": 4,
+        "DISPATCH_POOL_SIZE_ROOM_APPENDS": 8,
+        "DISPATCH_POOL_SIZE_SHARED": 48,
+        "DISPATCH_POOL_SIZE_TEXT_TREES": 2
+      },
+      "floors": {
+        "DISPATCH_POOL_SIZE_COMPACTION": 1,
+        "DISPATCH_POOL_SIZE_EVENT_HORIZON": 1,
+        "DISPATCH_POOL_SIZE_LEASES": 0,
+        "DISPATCH_POOL_SIZE_OUTBOX": 2,
+        "DISPATCH_POOL_SIZE_ROOMS": 1,
+        "DISPATCH_POOL_SIZE_ROOM_APPENDS": 1,
+        "DISPATCH_POOL_SIZE_SHARED": 5,
+        "DISPATCH_POOL_SIZE_TEXT_TREES": 1
+      }
+    },
+    "api,rooms": {
+      "defaults": {
+        "DISPATCH_POOL_SIZE_COMPACTION": 2,
+        "DISPATCH_POOL_SIZE_EVENT_HORIZON": 2,
+        "DISPATCH_POOL_SIZE_LEASES": 0,
+        "DISPATCH_POOL_SIZE_OUTBOX": 2,
+        "DISPATCH_POOL_SIZE_ROOMS": 4,
+        "DISPATCH_POOL_SIZE_ROOM_APPENDS": 8,
+        "DISPATCH_POOL_SIZE_SHARED": 48,
+        "DISPATCH_POOL_SIZE_TEXT_TREES": 2
+      },
+      "floors": {
+        "DISPATCH_POOL_SIZE_COMPACTION": 1,
+        "DISPATCH_POOL_SIZE_EVENT_HORIZON": 1,
+        "DISPATCH_POOL_SIZE_LEASES": 0,
+        "DISPATCH_POOL_SIZE_OUTBOX": 2,
+        "DISPATCH_POOL_SIZE_ROOMS": 1,
+        "DISPATCH_POOL_SIZE_ROOM_APPENDS": 1,
+        "DISPATCH_POOL_SIZE_SHARED": 5,
+        "DISPATCH_POOL_SIZE_TEXT_TREES": 1
+      }
+    },
+    "api,worker": {
+      "defaults": {
+        "DISPATCH_POOL_SIZE_COMPACTION": 2,
+        "DISPATCH_POOL_SIZE_EVENT_HORIZON": 2,
+        "DISPATCH_POOL_SIZE_LEASES": 51,
+        "DISPATCH_POOL_SIZE_OUTBOX": 2,
+        "DISPATCH_POOL_SIZE_ROOMS": 4,
+        "DISPATCH_POOL_SIZE_ROOM_APPENDS": 8,
+        "DISPATCH_POOL_SIZE_SHARED": 48,
+        "DISPATCH_POOL_SIZE_TEXT_TREES": 2
+      },
+      "floors": {
+        "DISPATCH_POOL_SIZE_COMPACTION": 1,
+        "DISPATCH_POOL_SIZE_EVENT_HORIZON": 1,
+        "DISPATCH_POOL_SIZE_LEASES": 51,
+        "DISPATCH_POOL_SIZE_OUTBOX": 2,
+        "DISPATCH_POOL_SIZE_ROOMS": 1,
+        "DISPATCH_POOL_SIZE_ROOM_APPENDS": 1,
+        "DISPATCH_POOL_SIZE_SHARED": 11,
+        "DISPATCH_POOL_SIZE_TEXT_TREES": 1
+      }
+    },
+    "rooms": {
+      "defaults": {
+        "DISPATCH_POOL_SIZE_COMPACTION": 2,
+        "DISPATCH_POOL_SIZE_EVENT_HORIZON": 2,
+        "DISPATCH_POOL_SIZE_LEASES": 0,
+        "DISPATCH_POOL_SIZE_OUTBOX": 2,
+        "DISPATCH_POOL_SIZE_ROOMS": 4,
+        "DISPATCH_POOL_SIZE_ROOM_APPENDS": 8,
+        "DISPATCH_POOL_SIZE_SHARED": 48,
+        "DISPATCH_POOL_SIZE_TEXT_TREES": 2
+      },
+      "floors": {
+        "DISPATCH_POOL_SIZE_COMPACTION": 1,
+        "DISPATCH_POOL_SIZE_EVENT_HORIZON": 1,
+        "DISPATCH_POOL_SIZE_LEASES": 0,
+        "DISPATCH_POOL_SIZE_OUTBOX": 2,
+        "DISPATCH_POOL_SIZE_ROOMS": 1,
+        "DISPATCH_POOL_SIZE_ROOM_APPENDS": 1,
+        "DISPATCH_POOL_SIZE_SHARED": 5,
+        "DISPATCH_POOL_SIZE_TEXT_TREES": 1
+      }
+    },
+    "rooms,worker": {
+      "defaults": {
+        "DISPATCH_POOL_SIZE_COMPACTION": 2,
+        "DISPATCH_POOL_SIZE_EVENT_HORIZON": 2,
+        "DISPATCH_POOL_SIZE_LEASES": 51,
+        "DISPATCH_POOL_SIZE_OUTBOX": 2,
+        "DISPATCH_POOL_SIZE_ROOMS": 4,
+        "DISPATCH_POOL_SIZE_ROOM_APPENDS": 8,
+        "DISPATCH_POOL_SIZE_SHARED": 48,
+        "DISPATCH_POOL_SIZE_TEXT_TREES": 2
+      },
+      "floors": {
+        "DISPATCH_POOL_SIZE_COMPACTION": 1,
+        "DISPATCH_POOL_SIZE_EVENT_HORIZON": 1,
+        "DISPATCH_POOL_SIZE_LEASES": 51,
+        "DISPATCH_POOL_SIZE_OUTBOX": 2,
+        "DISPATCH_POOL_SIZE_ROOMS": 1,
+        "DISPATCH_POOL_SIZE_ROOM_APPENDS": 1,
+        "DISPATCH_POOL_SIZE_SHARED": 11,
+        "DISPATCH_POOL_SIZE_TEXT_TREES": 1
+      }
+    },
+    "worker": {
+      "defaults": {
+        "DISPATCH_POOL_SIZE_COMPACTION": 2,
+        "DISPATCH_POOL_SIZE_EVENT_HORIZON": 2,
+        "DISPATCH_POOL_SIZE_LEASES": 51,
+        "DISPATCH_POOL_SIZE_OUTBOX": 2,
+        "DISPATCH_POOL_SIZE_ROOMS": 4,
+        "DISPATCH_POOL_SIZE_ROOM_APPENDS": 8,
+        "DISPATCH_POOL_SIZE_SHARED": 48,
+        "DISPATCH_POOL_SIZE_TEXT_TREES": 2
+      },
+      "floors": {
+        "DISPATCH_POOL_SIZE_COMPACTION": 1,
+        "DISPATCH_POOL_SIZE_EVENT_HORIZON": 1,
+        "DISPATCH_POOL_SIZE_LEASES": 51,
+        "DISPATCH_POOL_SIZE_OUTBOX": 2,
+        "DISPATCH_POOL_SIZE_ROOMS": 1,
+        "DISPATCH_POOL_SIZE_ROOM_APPENDS": 1,
+        "DISPATCH_POOL_SIZE_SHARED": 11,
+        "DISPATCH_POOL_SIZE_TEXT_TREES": 1
+      }
+    }
+  },
+  "connections": {
+    "all": 141,
+    "all DISPATCH_POOL_SIZE_COMPACTION=1": 140,
+    "all DISPATCH_POOL_SIZE_COMPACTION=3": 142,
+    "all DISPATCH_POOL_SIZE_EVENT_HORIZON=1": 140,
+    "all DISPATCH_POOL_SIZE_EVENT_HORIZON=3": 142,
+    "all DISPATCH_POOL_SIZE_LEASES=51": 141,
+    "all DISPATCH_POOL_SIZE_LEASES=52": 142,
+    "all DISPATCH_POOL_SIZE_OUTBOX=2": 141,
+    "all DISPATCH_POOL_SIZE_OUTBOX=3": 142,
+    "all DISPATCH_POOL_SIZE_ROOMS=1": 138,
+    "all DISPATCH_POOL_SIZE_ROOMS=5": 142,
+    "all DISPATCH_POOL_SIZE_ROOM_APPENDS=1": 134,
+    "all DISPATCH_POOL_SIZE_ROOM_APPENDS=9": 142,
+    "all DISPATCH_POOL_SIZE_SHARED=11": 104,
+    "all DISPATCH_POOL_SIZE_SHARED=49": 142,
+    "all DISPATCH_POOL_SIZE_SHARED=52": 145,
+    "all DISPATCH_POOL_SIZE_TEXT_TREES=1": 140,
+    "all DISPATCH_POOL_SIZE_TEXT_TREES=3": 142,
+    "api": 76,
+    "api DISPATCH_POOL_SIZE_COMPACTION=1": 75,
+    "api DISPATCH_POOL_SIZE_COMPACTION=3": 77,
+    "api DISPATCH_POOL_SIZE_EVENT_HORIZON=1": 75,
+    "api DISPATCH_POOL_SIZE_EVENT_HORIZON=3": 77,
+    "api DISPATCH_POOL_SIZE_LEASES=0": 76,
+    "api DISPATCH_POOL_SIZE_LEASES=1": 77,
+    "api DISPATCH_POOL_SIZE_ROOMS=1": 73,
+    "api DISPATCH_POOL_SIZE_ROOMS=5": 77,
+    "api DISPATCH_POOL_SIZE_ROOM_APPENDS=1": 69,
+    "api DISPATCH_POOL_SIZE_ROOM_APPENDS=9": 77,
+    "api DISPATCH_POOL_SIZE_SHARED=49": 77,
+    "api DISPATCH_POOL_SIZE_SHARED=5": 33,
+    "api,rooms": 76,
+    "api,rooms DISPATCH_POOL_SIZE_COMPACTION=1": 75,
+    "api,rooms DISPATCH_POOL_SIZE_COMPACTION=3": 77,
+    "api,rooms DISPATCH_POOL_SIZE_EVENT_HORIZON=1": 75,
+    "api,rooms DISPATCH_POOL_SIZE_EVENT_HORIZON=3": 77,
+    "api,rooms DISPATCH_POOL_SIZE_LEASES=0": 76,
+    "api,rooms DISPATCH_POOL_SIZE_LEASES=1": 77,
+    "api,rooms DISPATCH_POOL_SIZE_ROOMS=1": 73,
+    "api,rooms DISPATCH_POOL_SIZE_ROOMS=5": 77,
+    "api,rooms DISPATCH_POOL_SIZE_ROOM_APPENDS=1": 69,
+    "api,rooms DISPATCH_POOL_SIZE_ROOM_APPENDS=9": 77,
+    "api,rooms DISPATCH_POOL_SIZE_SHARED=49": 77,
+    "api,rooms DISPATCH_POOL_SIZE_SHARED=5": 33,
+    "api,worker": 141,
+    "api,worker DISPATCH_POOL_SIZE_COMPACTION=1": 140,
+    "api,worker DISPATCH_POOL_SIZE_COMPACTION=3": 142,
+    "api,worker DISPATCH_POOL_SIZE_EVENT_HORIZON=1": 140,
+    "api,worker DISPATCH_POOL_SIZE_EVENT_HORIZON=3": 142,
+    "api,worker DISPATCH_POOL_SIZE_LEASES=51": 141,
+    "api,worker DISPATCH_POOL_SIZE_LEASES=52": 142,
+    "api,worker DISPATCH_POOL_SIZE_OUTBOX=2": 141,
+    "api,worker DISPATCH_POOL_SIZE_OUTBOX=3": 142,
+    "api,worker DISPATCH_POOL_SIZE_ROOMS=1": 138,
+    "api,worker DISPATCH_POOL_SIZE_ROOMS=5": 142,
+    "api,worker DISPATCH_POOL_SIZE_ROOM_APPENDS=1": 134,
+    "api,worker DISPATCH_POOL_SIZE_ROOM_APPENDS=9": 142,
+    "api,worker DISPATCH_POOL_SIZE_SHARED=11": 104,
+    "api,worker DISPATCH_POOL_SIZE_SHARED=49": 142,
+    "api,worker DISPATCH_POOL_SIZE_TEXT_TREES=1": 140,
+    "api,worker DISPATCH_POOL_SIZE_TEXT_TREES=3": 142,
+    "rooms": 70,
+    "rooms DISPATCH_POOL_SIZE_COMPACTION=1": 69,
+    "rooms DISPATCH_POOL_SIZE_COMPACTION=3": 71,
+    "rooms DISPATCH_POOL_SIZE_LEASES=0": 70,
+    "rooms DISPATCH_POOL_SIZE_LEASES=1": 71,
+    "rooms DISPATCH_POOL_SIZE_ROOMS=1": 67,
+    "rooms DISPATCH_POOL_SIZE_ROOMS=5": 71,
+    "rooms DISPATCH_POOL_SIZE_ROOM_APPENDS=1": 63,
+    "rooms DISPATCH_POOL_SIZE_ROOM_APPENDS=9": 71,
+    "rooms DISPATCH_POOL_SIZE_SHARED=49": 71,
+    "rooms DISPATCH_POOL_SIZE_SHARED=5": 27,
+    "rooms,worker": 141,
+    "rooms,worker DISPATCH_POOL_SIZE_COMPACTION=1": 140,
+    "rooms,worker DISPATCH_POOL_SIZE_COMPACTION=3": 142,
+    "rooms,worker DISPATCH_POOL_SIZE_EVENT_HORIZON=1": 140,
+    "rooms,worker DISPATCH_POOL_SIZE_EVENT_HORIZON=3": 142,
+    "rooms,worker DISPATCH_POOL_SIZE_LEASES=51": 141,
+    "rooms,worker DISPATCH_POOL_SIZE_LEASES=52": 142,
+    "rooms,worker DISPATCH_POOL_SIZE_OUTBOX=2": 141,
+    "rooms,worker DISPATCH_POOL_SIZE_OUTBOX=3": 142,
+    "rooms,worker DISPATCH_POOL_SIZE_ROOMS=1": 138,
+    "rooms,worker DISPATCH_POOL_SIZE_ROOMS=5": 142,
+    "rooms,worker DISPATCH_POOL_SIZE_ROOM_APPENDS=1": 134,
+    "rooms,worker DISPATCH_POOL_SIZE_ROOM_APPENDS=9": 142,
+    "rooms,worker DISPATCH_POOL_SIZE_SHARED=11": 104,
+    "rooms,worker DISPATCH_POOL_SIZE_SHARED=49": 142,
+    "rooms,worker DISPATCH_POOL_SIZE_TEXT_TREES=1": 140,
+    "rooms,worker DISPATCH_POOL_SIZE_TEXT_TREES=3": 142,
+    "worker": 141,
+    "worker DISPATCH_POOL_SIZE_COMPACTION=1": 140,
+    "worker DISPATCH_POOL_SIZE_COMPACTION=3": 142,
+    "worker DISPATCH_POOL_SIZE_COMPACTION=3 DISPATCH_POOL_SIZE_EVENT_HORIZON=3 DISPATCH_POOL_SIZE_LEASES=52 DISPATCH_POOL_SIZE_OUTBOX=3 DISPATCH_POOL_SIZE_ROOMS=5 DISPATCH_POOL_SIZE_ROOM_APPENDS=9 DISPATCH_POOL_SIZE_SHARED=16 DISPATCH_POOL_SIZE_TEXT_TREES=3": 116,
+    "worker DISPATCH_POOL_SIZE_EVENT_HORIZON=1": 140,
+    "worker DISPATCH_POOL_SIZE_EVENT_HORIZON=3": 142,
+    "worker DISPATCH_POOL_SIZE_LEASES=51": 141,
+    "worker DISPATCH_POOL_SIZE_LEASES=52": 142,
+    "worker DISPATCH_POOL_SIZE_OUTBOX=2": 141,
+    "worker DISPATCH_POOL_SIZE_OUTBOX=3": 142,
+    "worker DISPATCH_POOL_SIZE_ROOMS=1": 138,
+    "worker DISPATCH_POOL_SIZE_ROOMS=5": 142,
+    "worker DISPATCH_POOL_SIZE_ROOM_APPENDS=1": 134,
+    "worker DISPATCH_POOL_SIZE_ROOM_APPENDS=9": 142,
+    "worker DISPATCH_POOL_SIZE_SHARED=11": 104,
+    "worker DISPATCH_POOL_SIZE_SHARED=16": 109,
+    "worker DISPATCH_POOL_SIZE_SHARED=49": 142,
+    "worker DISPATCH_POOL_SIZE_TEXT_TREES=1": 140,
+    "worker DISPATCH_POOL_SIZE_TEXT_TREES=3": 142
+  }
+}

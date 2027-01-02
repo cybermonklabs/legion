@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/dispatchsettings/roles"
 	"github.com/sjawhar/envoy/dispatchsettings/roles/rolestest"
 	"github.com/sjawhar/envoy/infra/gcp"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const perPod = gcp.DispatchConnectionsPerPod
@@ -172,7 +171,7 @@ func TestDispatchPreviewsEachRoleEntrysConnectionBudget(t *testing.T) {
 }
 
 // Each of the two migrate Jobs runs the api entry's container, whose start check counts both
-// beside the entry's pods at the entry's own demand per pod (store.ConnectionsFor), so preview
+// beside the entry's pods at the entry's own demand per pod, so preview
 // counts them at that demand too, above dispatchConnectionsPerPod or below it: a roles.server that
 // holds the pods and the Jobs at that demand is taken and renders on the entry's pods and on the
 // Job, and one connection less is refused, naming the entry's pods and the Jobs.
@@ -192,11 +191,7 @@ func TestDispatchPreviewCountsTheMigrateJobAtTheAPIEntrysDemand(t *testing.T) {
 		{"demand below perPod one short", []string{"rooms", "api"}, rolestest.Of(roles.API, roles.Rooms), nil, false, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			var sizes store.PoolSizes
-			if row.sizes != nil {
-				sizes.Shared = row.sizes.Shared
-			}
-			demand := store.ConnectionsFor(row.mask, sizes)
+			demand := gcp.ReadDispatchServerPools(t).Demand(t, row.mask, row.sizes)
 			require.Equal(t, row.above, demand > perPod, "the api entry's demand %d against perPod %d", demand, perPod)
 			args := dispatchRoleArgs()
 			args.MigrateStep = true
@@ -421,8 +416,9 @@ func TestTheConnectionBudgetCountsTheOldPodsOfAScaleDown(t *testing.T) {
 // registers, naming the field.
 func TestTheConnectionBudgetCountsEachRoleEntrysOldPods(t *testing.T) {
 	t.Parallel()
-	apiDemand := store.ConnectionsFor(rolestest.Of(roles.API, roles.Rooms), store.PoolSizes{})
-	workerDemand := store.ConnectionsFor(rolestest.Of(roles.Worker), store.PoolSizes{})
+	server := gcp.ReadDispatchServerPools(t)
+	apiDemand := server.Demand(t, rolestest.Of(roles.API, roles.Rooms), nil)
+	workerDemand := server.Demand(t, rolestest.Of(roles.Worker), nil)
 	for _, row := range []struct {
 		name                   string
 		previous               map[string]int

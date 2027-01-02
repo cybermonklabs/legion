@@ -14,47 +14,42 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchsettings/roles"
 	"github.com/sjawhar/envoy/dispatchsettings/roles/rolestest"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func TestDispatchConnectionsPerPodIsTheServers(t *testing.T) {
 	t.Parallel()
-	require.Equal(t, store.ConnectionsPerProcess, dispatchConnectionsPerPod,
+	server := ReadDispatchServerPools(t)
+	require.Equal(t, server.ConnectionsPerProcess, dispatchConnectionsPerPod,
 		"dispatchConnectionsPerPod must be envoy-dispatch's store.ConnectionsPerProcess")
-	server := store.PoolTable()
-	require.Len(t, dispatchPoolTable, len(server))
+	require.Len(t, dispatchPoolTable, len(server.Table))
 	for i, row := range &dispatchPoolTable {
-		want := server[i]
+		want := server.Table[i]
 		require.Equal(t, want.Name, row.name, "pool row %d", i)
-		require.Equal(t, want.Roles, row.roles, row.name)
+		require.Equal(t, want.Roles, row.roles.String(), row.name)
 		require.Equal(t, want.Configurable, row.configurable, row.name)
 		require.Equal(t, want.Setting, row.setting, row.name)
 		require.Equal(t, want.Default, row.defaultSize, row.name)
 		require.Equal(t, want.Floor, row.floor, row.name)
 	}
-
-	for _, word := range []string{"api", "rooms", "worker", "api,rooms", "api,worker", "rooms,worker", "all"} {
+	require.Len(t, server.Roles, int(roles.All), "one entry for each set of roles")
+	for word, want := range server.Roles {
 		mask, err := roles.Parse(word)
 		require.NoError(t, err)
-		require.Equal(t, store.LeaseCallersFor(mask), leaseCallersFor(mask), word)
-		require.Equal(t, store.ConnectionsFor(mask, store.PoolSizes{}), dispatchRoleDemand(mask, nil), word)
-		for i, row := range &dispatchPoolTable {
-			require.Equal(t, server[i].FloorFor(mask), row.floorFor(mask), "%s floor for %s", row.name, word)
-			require.Equal(t, server[i].DefaultFor(mask), row.defaultFor(mask), "%s default for %s", row.name, word)
-		}
-		t.Run(word, func(t *testing.T) {
-			for i, row := range &dispatchPoolTable {
-				if !row.configurable || mask&row.roles == 0 {
-					continue
-				}
-				t.Run(row.setting, func(t *testing.T) {
-					size := server[i].DefaultFor(mask) + 1
-					var sizes DispatchPoolSizesArgs
-					*row.field(&sizes) = &size
-					require.Equal(t, store.ConnectionsFor(mask, store.PoolSizes(sizes)), dispatchRoleDemand(mask, &sizes))
-				})
+		require.Equal(t, want.Defaults[dispatchLeasePoolSetting], leaseCallersFor(mask), word)
+		for _, row := range &dispatchPoolTable {
+			defaultSize, floor := row.defaultSize, row.floor
+			if row.configurable {
+				defaultSize, floor = want.Defaults[row.setting], want.Floors[row.setting]
 			}
-		})
+			require.Equal(t, floor, row.floorFor(mask), "%s floor for %s", row.name, word)
+			require.Equal(t, defaultSize, row.defaultFor(mask), "%s default for %s", row.name, word)
+		}
+	}
+	require.NotEmpty(t, server.Connections)
+	for key, want := range server.Connections {
+		mask, sizes := dispatchPoolsCase(t, key)
+		require.Equal(t, want, dispatchRoleDemand(mask, sizes), key)
+		require.Equal(t, want, server.Demand(t, mask, sizes), key)
 	}
 }
 
@@ -74,7 +69,8 @@ func TestTheREADMEsConnectionBaselineFitsCurrentAndRollback(t *testing.T) {
 	const replicas, pods = 2, 5
 	bridgeReleaseConnections := map[string]int{"64.4.0": 144, "65.7.0": 145, "65.8.0": 145, "65.9.0": 145, "66.1.0": 144}
 	const today = 800 - 171 - postgresReservedConnections
-	perProcess := max(store.ConnectionsPerProcess, slices.Max(slices.Collect(maps.Values(bridgeReleaseConnections))))
+	serverPerProcess := ReadDispatchServerPools(t).ConnectionsPerProcess
+	perProcess := max(serverPerProcess, slices.Max(slices.Collect(maps.Values(bridgeReleaseConnections))))
 
 	block := regexp.MustCompile("(?s)```yaml\n(connectionBudget:\n.*?)```").FindStringSubmatch(text)
 	require.NotNil(t, block, "infra/docs/gcp-dispatch-inputs.md has no ```yaml block of connectionBudget")
@@ -122,7 +118,7 @@ func TestTheREADMEsConnectionBaselineFitsCurrentAndRollback(t *testing.T) {
 	got = budgets[settings.hostname]
 	require.Equal(t, pods+2, got.processes, "infra/docs/gcp-dispatch-inputs.md says the two migrate Jobs are a sixth and a seventh process; the roll holds %d", got.processes)
 	require.Equal(t, server+2*perProcess, got.budget)
-	minimum := (pods + 2) * store.ConnectionsPerProcess
+	minimum := (pods + 2) * serverPerProcess
 	withJobs.Roles[dispatchServerRole] = minimum - 1
 	_, err = newDispatchConnectionBudget(&withJobs, settings)
 	require.ErrorContains(t, err, fmt.Sprintf("raise roles.server to at least %d", minimum))
@@ -136,7 +132,7 @@ func TestTheMigrateJobsConnectionsCountInTheBudget(t *testing.T) {
 		want int
 	}{
 		{"off", false, 0},
-		{"on", true, store.ConnectionsPerProcess},
+		{"on", true, ReadDispatchServerPools(t).ConnectionsPerProcess},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			s, err := newDispatchSettings(&DispatchArgs{

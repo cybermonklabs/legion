@@ -1,0 +1,13 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+go_test(
+    name = "deploymentpools_test",
+    size = "small",
+    srcs = ["deploymentpools_test.go"],
+    data = ["//packages/envoy/infra/gcp:testdata/dispatch-pools.json"],  # keep
+    deps = [
+        "//packages/envoy/dispatchsettings/roles",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/testcheckout",
+    ],
+)

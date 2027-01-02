@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -178,7 +177,7 @@ func TestDispatchFencesTheIngressOfAnEntryThatServesNoAPI(t *testing.T) {
 func TestDispatchRefusesARolesInputThatBreaksARule(t *testing.T) {
 	t.Parallel()
 	seed, _ := testnats.User(t)
-	workerLeases := store.LeaseCallersFor(rolestest.Of(roles.Worker))
+	workerLeases := gcp.ReadDispatchServerPools(t).Roles["worker"].Defaults["DISPATCH_POOL_SIZE_LEASES"]
 	for _, row := range []struct {
 		name, want string
 		change     func(*gcp.DispatchArgs)
@@ -338,10 +337,11 @@ func TestDispatchRefusesARolesInputThatBreaksARule(t *testing.T) {
 
 func TestDispatchCountsEachEntrysPodsAtOneTime(t *testing.T) {
 	t.Parallel()
-	apiRooms := store.ConnectionsFor(rolestest.Of(roles.API, roles.Rooms), store.PoolSizes{})
-	worker := store.ConnectionsFor(rolestest.Of(roles.Worker), store.PoolSizes{})
-	all := store.ConnectionsFor(roles.All, store.PoolSizes{})
-	workerSharing16 := store.ConnectionsFor(rolestest.Of(roles.Worker), store.PoolSizes{Shared: pulumi.IntRef(16)})
+	server := gcp.ReadDispatchServerPools(t)
+	apiRooms := server.Demand(t, rolestest.Of(roles.API, roles.Rooms), nil)
+	worker := server.Demand(t, rolestest.Of(roles.Worker), nil)
+	all := server.Demand(t, roles.All, nil)
+	workerSharing16 := server.Demand(t, rolestest.Of(roles.Worker), &gcp.DispatchPoolSizesArgs{Shared: pulumi.IntRef(16)})
 	for _, row := range []struct {
 		name   string
 		change func(*gcp.DispatchArgs)
@@ -422,7 +422,8 @@ func TestDispatchRollsAndCountsAnEntryByItsMaxSurge(t *testing.T) {
 			args.Roles[0].MaxSurge = row.maxSurge
 			args.Roles[1].MaxSurge = pulumi.IntRef(3)
 			const workerPods = 4
-			apiDemand, workerDemand := store.ConnectionsFor(rolestest.Of(roles.API, roles.Rooms), store.PoolSizes{}), store.ConnectionsFor(rolestest.Of(roles.Worker), store.PoolSizes{})
+			server := gcp.ReadDispatchServerPools(t)
+			apiDemand, workerDemand := server.Demand(t, rolestest.Of(roles.API, roles.Rooms), nil), server.Demand(t, rolestest.Of(roles.Worker), nil)
 			api, worker := row.pods*apiDemand, workerPods*workerDemand
 			args.ConnectionBudget = &gcp.DispatchConnectionBudgetArgs{
 				MaxConnections: api + worker + 3,
@@ -494,7 +495,7 @@ func TestTheMigrateJobRunsTheAPIEntrysPodBeforeEveryEntry(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, terms, 2)
 	api, worker := terms[0], terms[1]
-	apiDemand := store.ConnectionsFor(rolestest.Of(roles.API, roles.Rooms), store.PoolSizes{})
+	apiDemand := gcp.ReadDispatchServerPools(t).Demand(t, rolestest.Of(roles.API, roles.Rooms), nil)
 	require.Equal(t, apiDemand, api.ConnectionsPerPod, "the api entry's demand per pod")
 	require.Equal(t, apiDemand, api.MigrateJobConnections, "the Jobs count beside the api entry, at its demand per pod")
 	require.Zero(t, worker.MigrateJobConnections, "the Jobs count beside no other entry")
@@ -653,12 +654,11 @@ func TestEveryKubernetesChildWaitsForTheNamespaceTheComponentCreates(t *testing.
 	}
 }
 
-func workerPoolSizeOverrides() map[string]int {
+func workerPoolSizeOverrides(t *testing.T) map[string]int {
+	t.Helper()
 	sizes := map[string]int{}
-	for _, row := range store.PoolTable() {
-		if row.Configurable {
-			sizes[row.Setting] = row.DefaultFor(rolestest.Of(roles.Worker)) + 1
-		}
+	for setting, size := range gcp.ReadDispatchServerPools(t).Roles["worker"].Defaults {
+		sizes[setting] = size + 1
 	}
 	sizes["DISPATCH_POOL_SIZE_SHARED"] = 16
 	return sizes
@@ -669,7 +669,7 @@ func TestDispatchRendersAnEntrysPoolSizes(t *testing.T) {
 	mask := rolestest.Of(roles.Worker)
 	settings := gcp.DispatchPoolSettings()
 	require.Len(t, settings, 8)
-	overrides := workerPoolSizeOverrides()
+	overrides := workerPoolSizeOverrides(t)
 	check := func(t *testing.T, sizes *gcp.DispatchPoolSizesArgs, want map[string]string) {
 		t.Helper()
 		args := dispatchRoleArgs()
@@ -696,15 +696,11 @@ func TestDispatchRendersAnEntrysPoolSizes(t *testing.T) {
 			}
 		}
 		require.Equal(t, wantOrder, order)
-		var serverSizes store.PoolSizes
-		if sizes != nil {
-			serverSizes = store.PoolSizes(*sizes)
-		}
 		terms, _, err := gcp.DispatchRoleConnections(args)
 		require.NoError(t, err)
 		require.Len(t, terms, 2)
 		require.Equal(t, gcp.DispatchRoleConnectionTerm{
-			Name: roleDispatchWorker, PodsAtOneTime: 4, ConnectionsPerPod: store.ConnectionsFor(mask, serverSizes),
+			Name: roleDispatchWorker, PodsAtOneTime: 4, ConnectionsPerPod: gcp.ReadDispatchServerPools(t).Demand(t, mask, sizes),
 		}, terms[1])
 	}
 	t.Run("defaults render no overrides", func(t *testing.T) { check(t, nil, nil) })

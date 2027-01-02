@@ -171,7 +171,7 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 			budget.PreviousReplicas = map[string]int{"server": 1}
 			return connectionBudgetArgs(2, false, budget)
 		}, []string{"DISPATCH_CONNECTION_BUDGET", "DISPATCH_CONNECTION_PROCESSES"}},
-		{"role entries with every pool size", dispatchRoleArgsWithEveryPoolSize, append([]string{"DISPATCH_ROLES"}, dispatchPoolSettingNames()...)},
+		{"role entries with every pool size", func() *gcp.DispatchArgs { return dispatchRoleArgsWithEveryPoolSize(t) }, append([]string{"DISPATCH_ROLES"}, dispatchPoolSettingNames()...)},
 		{"Azure answerer of the legacy chat branch", dispatchArgsWith(func(a *gcp.DispatchArgs) {
 			setAzureSignIn(a)
 			a.AzureChatEndpoint = pulumi.String("https://example.services.ai.azure.com/models")
@@ -338,9 +338,10 @@ func setMigrateStep(args *gcp.DispatchArgs) {
 	args.MigrateStep, args.MigrateDeadlineSeconds = true, pulumi.IntRef(300)
 }
 
-func dispatchRoleArgsWithEveryPoolSize() *gcp.DispatchArgs {
+func dispatchRoleArgsWithEveryPoolSize(t *testing.T) *gcp.DispatchArgs {
+	t.Helper()
 	args := dispatchRoleArgs()
-	overrides := workerPoolSizeOverrides()
+	overrides := workerPoolSizeOverrides(t)
 	sizes := &gcp.DispatchPoolSizesArgs{}
 	for _, setting := range gcp.DispatchPoolSettings() {
 		size := overrides[setting.Setting]

@@ -219,6 +219,7 @@ go_test(
         "dispatch_network_test.go",
         "dispatch_own_reply_inbox_test.go",
         "dispatch_parent_status_rule_test.go",
+        "dispatch_pools_test.go",
         "dispatch_public_origin_test.go",
         "dispatch_rbac_security_group_test.go",
         "dispatch_regional_network_test.go",
@@ -315,7 +316,6 @@ go_test(
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/intake/receiver",
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/testnats",
@@ -330,6 +330,7 @@ go_test(
         "//packages/envoy/testexec",
         "//packages/envoy/testgo",
         "@com_github_go_jose_go_jose_v4//:go-jose",
+        "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_nats_io_jwt_v2//:jwt",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_server_v2//conf",
@@ -475,6 +476,12 @@ exports_files(
     visibility = [
         "//packages/envoy/cmd/dispatch:__pkg__",
     ],
+)
+
+# keep
+exports_files(
+    ["testdata/dispatch-pools.json"],
+    visibility = ["//packages/envoy/internal/dispatch/store/deploymentpools:__pkg__"],
 )
 
 # keep
