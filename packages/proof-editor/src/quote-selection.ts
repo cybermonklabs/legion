@@ -1,3 +1,36 @@
+const TEXT_NODE = 3;
+
+const SHOW_TEXT = 4;
+
+function holdsText(range: Range): boolean {
+  const { endContainer, endOffset, startContainer, startOffset } = range;
+  const walker = startContainer.ownerDocument?.createTreeWalker(
+    range.commonAncestorContainer,
+    SHOW_TEXT
+  );
+  if (walker === undefined) return range.toString().trim() !== "";
+  let node: Node | null;
+  const after =
+    startContainer.nodeType === TEXT_NODE ? startContainer : startContainer.childNodes[startOffset];
+  if (after?.nodeType === TEXT_NODE) {
+    node = after;
+    walker.currentNode = after;
+  } else {
+    let before: Node = after ?? startContainer;
+    if (after === undefined) while (before.lastChild !== null) before = before.lastChild;
+    walker.currentNode = before;
+    node = walker.nextNode();
+  }
+  for (; node !== null; node = walker.nextNode()) {
+    if (node !== startContainer && range.comparePoint(node, 0) > 0) return false;
+    const text = node.nodeValue ?? "";
+    const from = node === startContainer ? startOffset : 0;
+    const to = node === endContainer ? endOffset : text.length;
+    if (/\S/.test(text.slice(from, to))) return true;
+  }
+  return false;
+}
+
 export function documentQuoteRange(editor: HTMLElement): Range | undefined {
   const selection = editor.ownerDocument.getSelection();
   if (selection === null || selection.rangeCount !== 1 || selection.isCollapsed) return undefined;
@@ -11,7 +44,7 @@ export function documentQuoteRange(editor: HTMLElement): Range | undefined {
     startHost?.closest(".ProseMirror") !== editor ||
     endHost?.closest(".ProseMirror") !== editor ||
     startHost.closest("[contenteditable]") !== endHost.closest("[contenteditable]") ||
-    range.toString().trim() === ""
+    !holdsText(range)
   ) {
     return undefined;
   }

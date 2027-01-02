@@ -226,7 +226,7 @@ function blockElement(node: Node): string {
     case "blockquote":
       return "blockquote";
     case "table":
-      return "table, .tableWrapper";
+      return "table, .tableWrapper, [data-markdown-table-frame]";
     case "code_block":
       return "pre, .proof-code-block";
     case "hr":
