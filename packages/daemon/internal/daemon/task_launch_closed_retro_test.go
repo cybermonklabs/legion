@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -188,6 +189,58 @@ func TestARetroQueuedWhenItsIssueClosesStarts(t *testing.T) {
 		testwait.Receive(t, "the first roster to read the closed issue", read)
 		if spawns, launch := p.rt.CallsOf("Spawn"), p.launch(); len(spawns) != 1 || launch.Launch != 1 || launch.ProcessGeneration == 0 {
 			t.Fatalf("the restarted daemon started %d processes for launch %+v, want the retro's one", len(spawns), launch)
+		}
+	})
+	t.Run("once Dispatch shows its root closed again after a session's todo took the pod", func(t *testing.T) {
+		t.Parallel()
+		p := newRetroRig(t, "")
+		p.asChildOf(closedRetroRoot)
+		exec := func(statement string) {
+			if _, err := p.st.Pool().Exec(p.ctx, statement, p.issue); err != nil {
+				t.Fatal(err)
+			}
+		}
+		exec(`update issues set tree = key where key = $1`)
+		p.dispatch.change(func() { p.dispatch.refuse = func(report.Binding) error { return staleLaunch } })
+		p.deliverSettled()
+		p.takeTheVerifiedClose()
+		p.dispatch.change(func() { p.dispatch.refuse = func(report.Binding) error { return nil } })
+		p.runTheClosesStops()
+		spawned := func() int {
+			shown, err := p.dispatch.WorkflowSnapshot(p.ctx, p.issue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			team := p.launch().TeamRun
+			local, err := p.w.readTaskIssueFacts(p.ctx, shown, team)
+			if err != nil {
+				t.Fatal(err)
+			}
+			facts, slots, _ := taskGraphInputs(shown, local, team, time.Now())
+			for _, action := range taskgraph.Decide(facts) {
+				if action.Kind != taskgraph.Launch {
+					continue
+				}
+				if err := p.w.launchSelectedTask(p.ctx, shown, slots[action.Task]); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return len(p.rt.CallsOf("Spawn"))
+		}
+		p.dispatch.change(func() { p.dispatch.snapshot.Open, p.dispatch.snapshot.Status = true, "todo" })
+		if processes := spawned(); processes != 0 {
+			t.Fatalf("the waiting retro started %d processes while Dispatch shows its closed root at todo, want none", processes)
+		}
+		exec(`delete from outbox where issue = $1`)
+		p.rt.ScriptIssuePod(p.issue, releasedPodUID)
+		p.w.idleStore, p.w.idleRuntime = p.st, &releaseRuntime{Runtime: p.rt, sandboxName: "the-pod-of-the-issue"}
+		p.w.idlePass(p.ctx)
+		if suspensions := p.runTheClosesStops(); suspensions != 1 {
+			t.Fatalf("the pass over the pod of the closed root wrote %d suspensions, want one", suspensions)
+		}
+		p.closeTheIssueInDispatch()
+		if processes := spawned(); processes != 1 {
+			t.Fatalf("the waiting retro started %d processes once Dispatch shows its root closed again, want one", processes)
 		}
 	})
 }
