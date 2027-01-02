@@ -27,12 +27,11 @@ var Read = routing.Declare(Operations, routing.Operation[ReadInput, Answer]{
 			"for a credential without the person scope, and push for every caller that is not a person's browser.",
 	},
 	Policy: routing.Policy{
-		Caller:        routing.Caller{Kind: routing.CallerSignedIn},
-		Sight:         routing.SightFiltered,
-		OwnerRules:    []ownerrule.Rule{ownerrule.ReadsNewIssueSettings},
-		OnRequestPool: true,
-		Read:          routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
-		Refusals:      []apicode.Refusal{inputInvalid},
+		Caller:     routing.Caller{Kind: routing.CallerSignedIn},
+		Sight:      routing.SightFiltered,
+		OwnerRules: []ownerrule.Rule{ownerrule.ReadsNewIssueSettings},
+		Read:       routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
+		Refusals:   []apicode.Refusal{inputInvalid},
 	},
 })
 
@@ -46,7 +45,7 @@ var Change = routing.Declare(Operations, routing.Operation[ChangeInput, Answer]{
 			"the same Idempotency-Key answers them as they are then.",
 	},
 	Policy: routing.Policy{
-		Caller:     routing.Caller{Kind: routing.CallerSettings},
+		Caller:     routing.Caller{Kind: routing.CallerSignedIn},
 		Sight:      routing.SightOpenOnly,
 		Scope:      routing.ScopeDeployment,
 		OwnerRules: []ownerrule.Rule{ownerrule.ReadsNewIssueSettings, ownerrule.WritesNewIssueSettings},

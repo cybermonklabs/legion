@@ -20,7 +20,7 @@ func SettingsOperations(server func() *core.Server) []routing.Binding {
 	handle := settingsHandlers{server}
 	return []routing.Binding{
 		routing.Bind(settings.Read, handle.read, routing.Hooks{}),
-		routing.Bind(settings.Change, handle.change, routing.Hooks{AuthorizeStoredSuccess: handle.repeat}),
+		routing.Bind(settings.Change, handle.change, routing.Hooks{}),
 	}
 }
 
