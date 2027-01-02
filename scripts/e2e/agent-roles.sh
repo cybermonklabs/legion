@@ -1580,7 +1580,7 @@ drive_questions() {
 drive_same_conversation() {
   local word=amber-$RANDOM$RANDOM question='Which word did I ask you to remember? Answer with the word alone, and use no tool.' log session token
   keep_text .word "$word" && keep_text .question "$question"
-  begin talk || return 0
+  begin open-task || return 0
   join_agent || return 0
   say implementer "Remember this word, I ask for it later: $word. Write it nowhere, and answer with OK." 1800 || return 0
   keep .told "$(of implementer --arg word "$word" 'any(.lines[]; .kind == "user" and (.text | contains($word)))')"
@@ -1663,7 +1663,7 @@ drive_model_errors() {
   replicas=$(cluster get "deployment/$AGENT_ROLES_DAEMON" --output jsonpath='{.spec.replicas}' </dev/null) && [ "$replicas" -gt 0 ] &&
     daemon_pods=$(cluster get "deployment/$AGENT_ROLES_DAEMON" --output json </dev/null | jq -er '.spec.selector.matchLabels | to_entries | map("\(.key)=\(.value)") | join(",")') ||
     lack "nobody can read the Deployment of the daemon" || return 0
-  begin talk || return 0
+  begin open-task || return 0
   join_agent || return 0
   undo+=(model_again daemon_again)
   for each in plain daemon-down pod-restart; do run_errors "$each" || return 0; done
