@@ -874,7 +874,7 @@ func acquireAtOnce(ctx, acquireCtx context.Context, pool *pgxpool.Pool) (*pgxpoo
 	if err != nil {
 		return nil, err
 	}
-	// The counter also includes other callers. Refresh when any wait overlaps
+	// The counter also includes other callers. Give the connection back when any wait overlaps
 	// this acquisition. Health pings and scheduling delays do not increment it.
 	if pool.Stat().EmptyAcquireCount() != waited {
 		conn.Release()
