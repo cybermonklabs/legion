@@ -798,13 +798,12 @@ An own pull request merged before `merging` also keeps those steps.
 An initial code-free root whose work merges through its children still uses its existing empty-commit/pull-request procedure.
 An old pull request approval certifies no changed external evidence.
 
-A next change that opens no pull request can end when every reason it carries is resolved.
-Every reason, including a withdrawn report, still requires a counted verification-results read of the active change's generation.
-The read that created the change belongs to the prior generation and cannot end it.
-A read queued before the change can supply that fresh read if it starts after the change begins.
-A read already in progress when the change begins keeps its earlier generation and cannot end the change.
-Withdrawing a reason of an active change requests that read immediately, without waiting for an unrelated result event.
-A parked change stays parked: neither a withdrawal nor an already-queued read restarts it or requests a new read or work.
+A next change that opens no pull request ends when the owner withdraws the last reason it carries.
+Legion has no verification-results read of its own, so no read is needed before that end.
+Where the change opened no pull request of its own and is neither parked nor stopped, the withdrawal ends it at once: Legion ends every task of the change and returns the issue to `verifying` at the same generation.
+Legion then asks Dispatch for the verified close of that generation; a later generation of the issue drops that request.
+Dispatch's close conditions judge the checks at that close, so a check with no standing pass keeps the issue open.
+A parked change stays parked: a withdrawal neither restarts it nor requests a close or new work.
 
 A change started by a failure from the daemon's former production check needs a corrective pull request, because the daemon no longer starts assessments of the retained merge.
 That check keeps its recorded outcome, and Dispatch judges the applicable Verification checks at the corrective delivery.
