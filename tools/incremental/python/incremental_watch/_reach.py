@@ -113,6 +113,14 @@ class _Asked:
 class _Handed(Things):
     """Only which things there are. What they hold can change, and is not compared."""
 
+    def _in_many(self, value: Any, kind: type) -> list[Any]:
+        found = super()._in_many(value, kind)
+        if value and not found:  # the names of a module, or of a text that `exec` ran
+            module = sys.modules.get(str(value.get("__name__")))
+            if not _is_module(module) or names_in(module) is not value:
+                raise TooMuchError
+        return found
+
     def _content(self, value: Any, kind: type) -> object:
         return None
 

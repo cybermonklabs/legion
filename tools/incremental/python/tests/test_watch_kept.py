@@ -1630,7 +1630,9 @@ HANDED = {
     "ask([[reads.Table]])": True,
     "ask([[sys.modules['puts_it'].hidden]])": True,
     "ask([functools.partial(print, reads.text)])": True,
+    "ask([{'__builtins__': {}, 'it': reads.text}])": True,  # as `exec` leaves it
     "ask([*map(float, range(300_000))])": True,  # nobody looks at so much
+    "ask([vars(functools)])": False,
     "ask(1)": False,
     "ask([[1, 'a text', {'a': (sys, print, str)}]] * 2000)": False,
 }
