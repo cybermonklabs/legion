@@ -68,13 +68,6 @@ func Open(ctx context.Context, options Options) (*Login, error) {
 	}
 	login := &Login{Database: database, Metrics: measured, options: options, Paths: NewPaths(pathPool, database.Schema, nats.SessionPaths, nats.ServerNames != nil, measured)}
 	login.Paths.Store.PoolReadsByKey = pathPool != database.Pool
-	if !nats.Enabled() {
-		if _, err := options.Fallback.Pool.Exec(ctx, `create table if not exists public.session_lists (session text primary key, id text not null, access text not null,
-			projects text[] not null, identity text not null, ends_at timestamptz not null, stamp uuid not null default gen_random_uuid())`); err != nil {
-			return nil, err
-		}
-		login.Paths.Lists.Pool, login.Paths.Lists.Schema = options.Fallback.Pool, "public"
-	}
 	if nats.Enabled() && nats.ServerNames != nil {
 		login.Ends, err = database.OpenPool("the ended pods and accounts", EndsPoolSize, ends.Store{Schema: database.Schema}.PrepareIsEnded)
 		if err != nil {

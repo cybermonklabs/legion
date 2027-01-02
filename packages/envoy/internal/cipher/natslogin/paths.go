@@ -64,7 +64,7 @@ func PrepareSignIn(schema string) func(context.Context, *pgx.Conn) error {
 		if err := (sessionpath.Store{Schema: schema}).PrepareAdmit(ctx, conn); err != nil {
 			return err
 		}
-		return sessionlist.Store{Schema: schema}.PrepareHold(ctx, conn)
+		return nil
 	}
 }
 
