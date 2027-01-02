@@ -132,7 +132,7 @@ async function seedTitles(): Promise<Seeded> {
     written.set(text, { ask: ask.id, reply: reply.id, thread: root.id });
   }
   const answers = await listMyAnswers({ limit: 50 });
-  expect(new Map((answers.rows ?? []).map((row) => [row.ask_id, row.question]))).toEqual(
+  expect(new Map((answers.items ?? []).map((row) => [row.ask_id, row.question]))).toEqual(
     new Map([...written].map(([text, where]) => [where.ask, text]))
   );
   return { comment: anchored.id, missing, world, written };
