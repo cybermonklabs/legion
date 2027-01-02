@@ -1572,7 +1572,9 @@
 #       hour; without it the step takes those of --edit-documents. Such a step runs after the prewarm steps, and
 #       not at all where one of them was cut. A headroom step does not run where the runner holds the file
 #       /work/steps/leave-out-headroom-F as it would start; the file's text is the reason, and shape.json's
-#       left_out_steps gives {step, skip_reason}.
+#       left_out_steps gives {step, skip_reason}. The measured step waits before its load, once its servers'
+#       graphs are in memory and its search texts are ready, where the runner then holds the file
+#       /work/steps/hold-load: until the file /work/steps/start-load is there, and for 25 minutes at most.
 #       The measured step also records what one of Dispatch's database sessions takes of the instance's
 #       memory, and only looks: loadgen connection-memory-states counts Dispatch's sessions by pool once,
 #       as the drain starts, and connection-memory-states.json holds that count, the drain until the
@@ -2783,6 +2785,7 @@ ROUND_TRIP_AFTER_FILE=round-trip-after.json
 LATE_JOBS_BEFORE_FILE=late-jobs-before.json
 KEYWORD_PARTS_BEFORE_FILE=keyword-parts-before.json KEYWORD_PARTS_AFTER_FILE=keyword-parts-after.json
 ROUND_TRIP_STEP="" SHAPE_READ_FILES=()
+LOAD_HOLD_STEP="" LOAD_HOLD_SECONDS=1500 LOAD_HOLD_POLL_SECONDS=10
 AFTER_HOUR_STEP="" AFTER_HOUR_BOUND_S="" AFTER_HOUR_SEEN=" " AFTER_HOUR_STREAM_PIDS=() AFTER_HOUR_PODS='[]' AFTER_HOUR_LOST="" AFTER_HOUR_RC=""
 SHAPE_PAUSE_START_S=""
 REPLAY_DRAINED_AT="" REPLAY_STOPPING_AT="" REPLAY_STOPPED_AT="" REPLAY_KILLED_POD="" REPLAY_KILLED_AT=""
@@ -11045,6 +11048,7 @@ replay_mix_run() {
     [ "$search_prepare_rc" = 0 ] || die "replay-mix $name: loadgen search-prepare ended with $search_prepare_rc, so no load was started"
     while IFS= read -r line; do note "replay-mix $name: search text before any load: ${line#*search text before any load: }"; done < <(grep -F 'search text before any load: ' "$dir/search-prepare-$name.log" || true)
   fi
+  [ "$name" != "$LOAD_HOLD_STEP" ] || shape_load_hold
   [ -n "${OPT[background-multiple]:-}" ] || replay_fixed_calculation "$name" "$dir" before window
   [ -n "${OPT[background-multiple]:-}" ] || replay_start_tables "$name"
   REPLAY_WARMUP_FROM=""

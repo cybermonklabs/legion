@@ -505,7 +505,7 @@ shape_run() {
   shape_warmup_plan
   REPLAY_STEP_FILES=("$RUN_DIR/instance.json") REPLAY_NEIGHBOUR_PROFILE=${OPT[neighbour-profile]:-}
   [ -n "$REPLAY_BASE_BUILD" ] || REPLAY_GRAPHS_WARM=deadline AFTER_HOUR_STEP=shape
-  CONNECTION_MEMORY_STEP=shape ROUND_TRIP_STEP=shape
+  CONNECTION_MEMORY_STEP=shape ROUND_TRIP_STEP=shape LOAD_HOLD_STEP=shape
   [ -z "$SWAP_BYTES" ] || printf '%s\n' "$SWAP_BYTES" >"$RUN_DIR/$HUB_STORE_RESERVE" || die "shape: writing $RUN_DIR/$HUB_STORE_RESERVE failed"
   REPLAY_STARTED_AT="" warmup=${OPT[warmup]-}
   OPT[warmup]=${SHAPE_CACHE_WARMUP_SECONDS}s REPLAY_WARMUP_MIN=${SHAPE_WARMUP_S}s REPLAY_WARMUP_END_FILE=$SHAPE_WARMUP_END_FILE
@@ -1273,6 +1273,25 @@ shape_round_trip() {
   # shellcheck disable=SC2016 # jq's interpolation
   shape_reading "$file" '"\(.times) calls of SELECT 1 on one open connection (\(.route)) '"$when"' took \(.median_ms * 1000 | round / 1000) ms at the median and \(.p95_ms * 1000 | round / 1000) ms at p95"' \
     "$login" server-round-trip -route "$route"
+}
+
+# shape_load_hold leaves the copy's servers without load for a reading whose result decides on the campaign's other runs.
+# It ends by itself, since the Job has to carry the run through when nobody answers.
+shape_load_hold() {
+  kube_read exec "$RUNNER_POD" -c runner -- test -e /work/steps/hold-load 2>/dev/null || return 0
+  local start ended_by="$LOAD_HOLD_SECONDS s are over" left=$LOAD_HOLD_SECONDS ended
+  start=$(now)
+  note "shape: the load waits, for at most $LOAD_HOLD_SECONDS s, until the runner holds /work/steps/start-load: kubectl -n $NS exec $RUNNER_POD -c runner -- touch /work/steps/start-load"
+  while ((left > 0)); do
+    if kube_read exec "$RUNNER_POD" -c runner -- test -e /work/steps/start-load 2>/dev/null; then
+      ended_by="/work/steps/start-load is there"
+      break
+    fi
+    if ended=$(runner_ended); then die "shape: the runner pod $RUNNER_POD ended ($ended) while the load waited"; fi
+    sleep "$((left < LOAD_HOLD_POLL_SECONDS ? left : LOAD_HOLD_POLL_SECONDS))"
+    left=$((LOAD_HOLD_SECONDS - ($(now) - start)))
+  done
+  note "shape: the load waited for $(($(now) - start)) s and goes on: $ended_by"
 }
 
 shape_keyword_parts() {
