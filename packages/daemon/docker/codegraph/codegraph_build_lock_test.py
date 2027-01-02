@@ -66,21 +66,28 @@ for arg do
 		;;
 	esac
 done
-# One -- ends the options, and the command follows it. install builds the working directory's index with its init flag.
+# One -- ends the options, and the command follows it. install builds the working directory's index with its init flag,
+# unless it returns first: its action handles --print-config with a value other than "" (the last one given), then
+# --refresh, before it reads the flag.
 [ "${1-}" != "--" ] || shift
 if [ "${1-}" = install ]; then
 	init=
+	refresh=
+	printconfig=
 	shift
 	while [ $# -gt 0 ]; do
 		case $1 in
 		--init | -i | -yi | -iy | -it) init=1 ;;
+		--refresh) refresh=1 ;;
+		--print-config=*) printconfig=${1#--print-config=} ;;
+		--print-config) printconfig=${2-} ;;
 		esac
 		case $1 in
 		-t | -l | -yl | -it | --target | --location | --print-config) shift ;;
 		esac
 		[ $# -eq 0 ] || shift
 	done
-	[ -n "$init" ] || exit 0
+	[ -n "$init" ] && [ -z "$refresh" ] && [ -z "$printconfig" ] || exit 0
 	set -- init "$PWD"
 fi
 case $1 in
@@ -1336,7 +1343,9 @@ class TheImagesCodegraphReadsItsCommandLine(unittest.TestCase):
         waits for the pod's build lock; install without it builds nothing and runs at once. commander, CodeGraph's
         parser, takes the argument after -t, -l, --target, --location and --print-config as their value, whatever it
         is, and -t or -l takes the rest of a group of one-letter flags (commander 14.0.3, as CodeGraph 1.6.4 ships it,
-        reads install -t -h -i as the target -h with init, and install -tpi as the target pi with none)."""
+        reads install -t -h -i as the target -h with init, and install -tpi as the target pi with none). install's
+        action returns for --print-config with a value other than "", and for --refresh, before it reads its init flag
+        (bin/codegraph.js), so with either it builds nothing and runs at once, whatever its flags."""
         for flags, builds in (
             (["-i"], True),
             (["--init"], True),
@@ -1346,10 +1355,18 @@ class TheImagesCodegraphReadsItsCommandLine(unittest.TestCase):
             (["-t", "-h", "-i"], True),
             (["--target", "-h", "--init"], True),
             (["-t", "--", "-i"], True),
+            (["-i", "--print-config", ""], True),
+            (["--print-config", "claude", "--print-config=", "-i"], True),
+            (["--target", "--refresh", "-i"], True),
+            (["-l", "--print-config", "-i"], True),
             (["-tpi"], False),
             (["-t", "-i"], False),
             (["-yl", "-i"], False),
             (["--print-config", "-i"], False),
+            (["--init", "--refresh"], False),
+            (["--refresh", "-yi"], False),
+            (["-i", "--print-config", "claude"], False),
+            (["--print-config=claude", "--init"], False),
             (["-y"], False),
         ):
             args = ["install", *flags]

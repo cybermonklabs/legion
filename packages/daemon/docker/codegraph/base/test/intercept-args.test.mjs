@@ -63,6 +63,28 @@ test("reads install's init flag in every spelling, and the arguments that swallo
   for (const [rest, want] of cases) assert.equal(hasInit(rest), want, rest.join(" ") || "(none)");
 });
 
+test("install runs no init with --refresh or a --print-config value, which its action handles before its init flag", () => {
+  // bin/codegraph.js's install action: `if (opts.printConfig) { ...; return; }`, then `if (opts.refresh) { ...; return; }`,
+  // and only then `if (opts.init)`. commander keeps an option's last value, and `if (opts.printConfig)` reads the value
+  // "" as false.
+  const cases = [
+    [["--init", "--refresh"], false],
+    [["--refresh", "-yi"], false],
+    [["-i", "--print-config", "claude"], false],
+    [["--print-config=claude", "--init"], false],
+    [["--print-config", "--refresh", "-i"], false],
+    [["--print-config", "", "--print-config", "claude", "-i"], false],
+    [["-i", "--print-config", ""], true],
+    [["--print-config=", "-i"], true],
+    [["--print-config", "claude", "--print-config", "", "-i"], true],
+    // An option's value is not an option.
+    [["--target", "--refresh", "-i"], true],
+    [["-t", "--refresh", "-i"], true],
+    [["-l", "--print-config", "-i"], true],
+  ];
+  for (const [rest, want] of cases) assert.equal(hasInit(rest), want, rest.join(" ") || "(none)");
+});
+
 test("strips install's init flag and leaves the arguments that feed the other options", () => {
   const cases = [
     [["-i"], []],

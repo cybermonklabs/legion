@@ -88,34 +88,46 @@ export function pathOf(rest) {
 }
 
 // install's arguments as commander reads them (the launcher's flags()), past the color flags that CodeGraph drops:
-// { init, without }. init: whether they hold its init flag (-i, alone or in a group of one-letter flags, or --init);
-// without: the same arguments with the flag and the color flags taken out. --target, --location, --print-config, and a
-// group that ends in t or l, take the next argument as their value, whatever it is; in a group, t or l takes the rest
-// of the group. After a -- that no option takes, every argument is an operand.
+// { init, without }. init: whether install runs its init: they hold its init flag (-i, alone or in a group of one-letter
+// flags, or --init), and neither --refresh nor a --print-config whose last value is not "", since bin/codegraph.js's
+// install action returns for each of those before it reads the flag. without: the same arguments with the flag and the
+// color flags taken out. --target, --location, --print-config, and a group that ends in t or l, take the next argument
+// as their value, whatever it is (--print-config=VALUE, the same value); in a group, t or l takes the rest of the group.
+// After a -- that no option takes, every argument is an operand.
 export function installFlags(rest) {
   const words = rest.filter((arg) => !COLOR.has(arg));
   const without = [];
   let init = false;
-  let value = false;
+  let refresh = false;
+  let printConfig = "";
+  // The option whose value the next argument is, or null.
+  let value = null;
   for (let i = 0; i < words.length; i++) {
     const arg = words[i];
     if (value) {
+      if (value === "--print-config") printConfig = arg;
       without.push(arg);
-      value = false;
+      value = null;
     } else if (arg === "--") {
       without.push(...words.slice(i));
       break;
     } else if (arg === "--init") {
       init = true;
+    } else if (arg === "--refresh") {
+      refresh = true;
+      without.push(arg);
+    } else if (arg.startsWith("--print-config=")) {
+      printConfig = arg.slice("--print-config=".length);
+      without.push(arg);
     } else if (arg === "--target" || arg === "--location" || arg === "--print-config") {
       without.push(arg);
-      value = true;
+      value = arg;
     } else if (arg.length > 1 && arg[0] === "-" && arg[1] !== "-") {
       let kept = "";
       for (let j = 1; j < arg.length; j++) {
         if (arg[j] === "t" || arg[j] === "l") {
           kept += arg.slice(j);
-          value = j === arg.length - 1;
+          value = j === arg.length - 1 ? `-${arg[j]}` : null;
           break;
         }
         if (arg[j] === "i") init = true;
@@ -126,7 +138,7 @@ export function installFlags(rest) {
       without.push(arg);
     }
   }
-  return { init, without };
+  return { init: init && !refresh && printConfig === "", without };
 }
 
 export function hasInit(rest) {

@@ -13,7 +13,8 @@
 # the argument after an option of install that needs a value as that value, whatever it is: after --target,
 # --location, --print-config, and a group of one-letter flags that ends in -t or -l. So install -t -h -i and
 # install -t -- -i run init, and neither -h nor -- counts there. In a group, -t or -l takes the rest of the group:
-# install -tpi sets the target pi and runs no init.
+# install -tpi sets the target pi and runs no init. install's action returns for --print-config with a value other
+# than "" (the last one given), and for --refresh, before it reads its init flag, so with either install runs no init.
 # On an image with codegraph-base (INFRA-6812), the build lock runs codegraph-base's intercept in place of the CLI for
 # init, index and install with its init flag. Under the lock, intercept decides whether codegraph-base lists the
 # checkout, reading the lists again from the buckets when the local ones do not name it. In a listed checkout no full
@@ -32,12 +33,16 @@ while [ -L "$self" ]; do
 	esac
 done
 libexec=$(cd -- "$(dirname -- "$self")/../libexec" && pwd) || exit 127
-# flags ARG reads ARG as commander reads it for install: it sets init for the init flag, and value when the next
-# argument is the value of an option.
+# flags ARG reads ARG as commander reads it for install: it sets init for the init flag, refresh for --refresh,
+# printconfig for --print-config=VALUE, and value when the next argument is the value of an option (print-config when
+# it is --print-config's).
 flags() {
 	case $1 in
 	--init) init=1 ;;
-	--target | --location | --print-config) value=1 ;;
+	--refresh) refresh=1 ;;
+	--print-config) value=print-config ;;
+	--print-config=*) printconfig=${1#--print-config=} ;;
+	--target | --location) value=1 ;;
 	--*) ;;
 	-?*)
 		group=${1#-}
@@ -73,6 +78,8 @@ done
 subcommand=
 ended=
 init=
+refresh=
+printconfig=
 value=
 for arg do
 	if [ -z "$subcommand" ]; then
@@ -95,6 +102,7 @@ for arg do
 	--color | --no-color) continue ;;
 	esac
 	if [ -n "$value" ]; then
+		[ "$value" != print-config ] || printconfig=$arg
 		value=
 		continue
 	fi
@@ -105,7 +113,10 @@ for arg do
 done
 case $subcommand in
 init | index) action=$subcommand ;;
-install) action=${init:+init} ;;
+install)
+	action=${init:+init}
+	[ -z "$refresh$printconfig" ] || action=
+	;;
 *) action= ;;
 esac
 base=$libexec/codegraph-base/codegraph-base
