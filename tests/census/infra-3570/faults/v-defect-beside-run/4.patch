@@ -1,7 +1,7 @@
-Fault: the next change is held only while an agent takes a turn (a current attempt whose launch runs outside a declared wait), so it starts while Y waits and W needs Y
-Expect: while Y waits and W needs Y.* fix(-1)? is ready true
+Fault: the next change is held only while an agent takes a turn (a current attempt whose launch runs outside a declared wait), so its fix is taken and launched while Y waits and W needs Y
+Expect: the next change started while Y waits and W needs Y, with no agent taking a turn: the take answered 200 and the launch 200, and Dispatch holds the fix.s attempt "[0-9a-f-]+"|while Y waits and W needs Y the next change.s fix-1 is ready true
 diff --git a/packages/envoy/internal/dispatch/workflowstore/task_snapshot.go b/packages/envoy/internal/dispatch/workflowstore/task_snapshot.go
-index ed1a483ebe9..921f7da356c 100644
+index ed1a483ebe9e..921f7da356c8 100644
 --- a/packages/envoy/internal/dispatch/workflowstore/task_snapshot.go
 +++ b/packages/envoy/internal/dispatch/workflowstore/task_snapshot.go
 @@ -166,3 +166,9 @@ func readTaskWorkflow(ctx context.Context, q store.Queryer, issue string, record
