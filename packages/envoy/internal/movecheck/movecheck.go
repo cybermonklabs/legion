@@ -52,15 +52,16 @@ type Build struct {
 }
 
 // Found is what the servers said. Connections are those on the servers of the notification log, and ConnectionsErr says why
-// they are not all. Sessions is the store of the known sessions there. Strays are the role service's own stores there, on a
-// stack where they belong on other servers, and none on a stack with one set of servers. Rule is the one that says which
-// build may hold the stores of a move.
+// they are not all. Sessions is the store of the known sessions there, and Private the list of the private projects. Strays
+// are the role service's own stores there, on a stack where they belong on other servers, and none on a stack with one set of
+// servers. Rule is the one that says which build may hold the stores of a move.
 type Found struct {
 	Builds         []Build
 	Rule           natsversion.HubRule
 	Connections    []natscensus.Connection
 	ConnectionsErr error
 	Sessions       Store
+	Private        Store
 	Strays         []Store
 }
 
@@ -71,13 +72,14 @@ const listenerName = "envoy-listener"
 
 // Obstacles is everything that keeps a group from going to the role service, one sentence each, and nothing where it may go.
 func Obstacles(found Found) []string {
-	return slices.Concat(Doubts(found), strays(found.Strays), sessions(found.Sessions))
+	return slices.Concat(Doubts(found), strays(found.Strays), needed(found.Sessions, "The role service needs it to tell a known session from a wrong one"))
 }
 
 // Doubts is what also counts for a group that goes back to the listeners. It keeps none from that, but whoever moves it has to
 // know.
 func Doubts(found Found) []string {
-	return slices.Concat(builds(found.Rule, found.Builds), listeners(found.Connections, found.ConnectionsErr))
+	return slices.Concat(builds(found.Rule, found.Builds), listeners(found.Connections, found.ConnectionsErr),
+		needed(found.Private, "Without it nobody knows which projects are private, and the notice that a message ended unread can miss its sender"))
 }
 
 // OnlySilence says that nothing but missing answers can keep a group from going to the role service. A server that starts anew
@@ -89,8 +91,10 @@ func OnlySilence(found Found) bool {
 		why = append(why, listeners(found.Connections, found.ConnectionsErr)...)
 	}
 	why = append(why, strays(slices.DeleteFunc(slices.Clone(found.Strays), func(s Store) bool { return s.State == StoreUnknown }))...)
-	if found.Sessions.State != StoreUnknown && found.Sessions.State != StoreLeaderless {
-		why = append(why, sessions(found.Sessions)...)
+	for _, s := range []Store{found.Sessions, found.Private} {
+		if s.State == StoreAbsent || s.State == StoreForbidden {
+			return false
+		}
 	}
 	return len(why) == 0
 }
@@ -166,12 +170,12 @@ func strays(stores []Store) []string {
 	return why
 }
 
-func sessions(s Store) []string {
+func needed(s Store, why string) []string {
 	switch s.State {
 	case StoreReady:
 		return nil
 	case StoreAbsent:
-		return []string{fmt.Sprintf("the store %s does not exist. The role service needs it to tell a known session from a wrong one. Make it first", s.Name)}
+		return []string{fmt.Sprintf("the store %s does not exist. %s. Make it first", s.Name, why)}
 	case StoreLeaderless:
 		return []string{fmt.Sprintf("the store %s has no leader. Wait until its servers have one again", s.Name)}
 	}
@@ -187,5 +191,8 @@ func unsaid(s Store) string {
 
 func infoSubject(stream string) string { return "$JS.API.STREAM.INFO." + stream }
 
-// SessionStore is the stream of the store of the known sessions.
-const SessionStore = "KV_" + bus.KnownSessionBucket
+// SessionStore is the stream of the store of the known sessions, and PrivateStore that of the list of the private projects.
+const (
+	SessionStore = "KV_" + bus.KnownSessionBucket
+	PrivateStore = "KV_" + bus.PrivateProjectsBucket
+)

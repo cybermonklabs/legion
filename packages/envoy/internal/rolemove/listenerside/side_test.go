@@ -579,8 +579,8 @@ func TestAMessageOfDispatchStopsAStackWithoutDispatch(t *testing.T) {
 	sent.Source, sent.SourceSession, sent.SourceEventID = "dispatch", "", "7"
 	kept := f.keep(sent)
 	read := f.readToItsEnd()
-	if read.State != rolemove.ReadUnknown || !strings.Contains(read.Cause, fmt.Sprintf("message %d on %s", kept, bus.KeptRoleSubject(reviewer.Key()))) || len(read.Messages) != 0 {
-		t.Errorf("the reading gives %d (%s) with %d messages, want a side that is not read and the message's name", read.State, read.Cause, len(read.Messages))
+	if read.State != rolemove.ReadUnknown || !strings.Contains(read.Cause, fmt.Sprintf("message %d on %s", kept, bus.KeptRoleSubject(reviewer.Key()))) || !strings.Contains(read.Cause, "ENVOY_DISPATCH_IDENTITY") || len(read.Messages) != 0 {
+		t.Errorf("the reading gives %d (%s) with %d messages, want a side that is not read, the message's name and the setting's", read.State, read.Cause, len(read.Messages))
 	}
 	options := rolemove.SideOptions{Group: contracts.CutoffSmall, Public: f.side.public, Now: f.side.now}
 	if _, err := New(t.Context(), f.client, options); err != nil {
@@ -645,6 +645,31 @@ func TestThePersonOfAHolderIsTheOneThatWasRecordedLast(t *testing.T) {
 	f.register("ses_holder", "third")
 	if got, want := person(f.read()), rolelease.PrincipalDigest(ciphertoken.IdentityPrincipal("third")); got != want {
 		t.Errorf("before a stop the holder's person is %q, want %q", got, want)
+	}
+}
+
+func TestASideNeedsTheKnownSessionsOnlyToRead(t *testing.T) {
+	f := start(t)
+	f.store(claimSubjects+reviewer.Key(), "", nil, []byte(`{"holder_session_id":"ses_holder"}`))
+	stream := "KV_" + bus.KnownSessionBucket
+	made, err := f.js.StreamInfo(stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.js.DeleteStream(stream); err != nil {
+		t.Fatal(err)
+	}
+	f.side = f.newSide()
+	if read := f.readToItsEnd(); read.State != rolemove.ReadMissing || !strings.Contains(read.Cause, stream) {
+		t.Errorf("without the known sessions the reading gives %d (%s), want a missing store and its name", read.State, read.Cause)
+	}
+	if _, err := f.js.AddStream(&made.Config); err != nil {
+		t.Fatal(err)
+	}
+	f.register("ses_holder", "who")
+	read := f.read()
+	if len(read.Holders) != 1 || read.Holders[0].Lease.Holder.Principal != rolelease.PrincipalDigest(ciphertoken.IdentityPrincipal("who")) {
+		t.Errorf("once the store is there the holders read as %+v, want one with its person", read.Holders)
 	}
 }
 

@@ -19,6 +19,7 @@ go_test(
     srcs = ["atleader_test.go"],
     embed = [":atleader"],
     deps = [
+        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/rolemove",
         "@com_github_nats_io_nats_go//:nats_go",
     ],

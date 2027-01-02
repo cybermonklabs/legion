@@ -45,6 +45,8 @@ const (
 	// FailureCutoffBusy refuses a write while another one on the same cutoff is still on its way. The same write can go
 	// out again a few milliseconds later. A cutoff that has changed refuses without a name.
 	FailureCutoffBusy WriteFailure = "cutoff_busy"
+	// FailureNoRight refuses a write that the servers do not allow to this login. Nothing was stored.
+	FailureNoRight WriteFailure = "no_right"
 )
 
 // WriteResult is the answer to one write. Revision is the sequence that the store gave it. Cause says in words why it was

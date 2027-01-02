@@ -5,6 +5,7 @@ PROGRAM = [
     "TestTheBuiltCommandGoesOnAfterEachLostConnection",
     "TestTheBuiltCommandMovesAGroupThereAndBack",
     "TestTheBuiltCommandNamesALeaderThatSaysNothing",
+    "TestTheBuiltCommandNamesAStoreThatIsMissing",
     "TestTheBuiltCommandSignsInAgainAfterARefusedToken",
 ]
 
@@ -34,6 +35,7 @@ go_library(
         "//packages/envoy/internal/rolestore",
         "//packages/envoy/internal/serviceboot",
         "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
         "//packages/envoy/rolelease",
         "@com_github_nats_io_nats_go//:nats_go",
@@ -74,6 +76,7 @@ go_test(
         "main_test.go",
         "move_anew_test.go",
         "move_ends_test.go",
+        "move_open_test.go",
         "move_program_test.go",
         "move_test.go",
     ],

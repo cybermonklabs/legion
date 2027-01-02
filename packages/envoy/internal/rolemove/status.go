@@ -15,9 +15,10 @@ type StoreStatus struct {
 }
 
 // Status is what a person sees of a move. Messages and Holders are not on the receiving side yet, as far as both sides
-// were read: a side without an answer is named in Unread. Difference says in words why the sides cannot be taken for
-// equal, and is empty if nothing but those messages and holders is missing. Where no move is under way, it says what waits
-// unread on the side that does not serve, so that a move has to be started again.
+// were read: a side without an answer is named in Unread. Once the receiving side serves, it has each holder, and what the
+// holders still differ in is the release on the side that the group left. Difference says in words why the sides cannot be
+// taken for equal, and is empty if nothing but those messages and holders is missing. Where no move is under way, it says what
+// waits unread on the side that does not serve, so that a move has to be started again.
 type Status struct {
 	Stores     [2]StoreStatus
 	StartedAt  time.Time
@@ -62,7 +63,10 @@ func StatusOf(group string, notes NotesRead, sides [2]SideRead) Status {
 		m.Number -= 2
 	}
 	diff := m.compare()
-	s.Messages, s.Holders = len(diff.copies), len(diff.holders)
+	s.Messages = len(diff.copies)
+	if g.Side != g.Goal {
+		s.Holders = len(diff.holders)
+	}
 	for _, why := range []string{sentences(m.unfit()), m.missing(m.Leaving), diff.order} {
 		if why != "" {
 			s.Difference = why

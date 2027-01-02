@@ -112,7 +112,7 @@ func (w *World) write(a rolemove.Action, judge func() rolemove.WriteResult) role
 	case Busy:
 		return rolemove.WriteResult{State: rolemove.WriteRefused, Failure: rolemove.FailureCutoffBusy, Cause: "last sequence by subject mismatch"}
 	case Refused:
-		return refused("the mover has no right to this write")
+		return rolemove.WriteResult{State: rolemove.WriteRefused, Failure: rolemove.FailureNoRight, Cause: "the mover has no right to this write"}
 	}
 	return rolemove.WriteResult{State: rolemove.WriteUnknown, Cause: "no answer"}
 }

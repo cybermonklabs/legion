@@ -139,8 +139,7 @@ func (s *moveStack) start(args ...string) *cmdtest.Process {
 func (s *moveStack) ends(process *cmdtest.Process) ended {
 	s.Helper()
 	process.WaitExit(s.T, "its last line")
-	said := slices.DeleteFunc(strings.SplitAfter(process.Output.String(), "\n"), func(line string) bool { return strings.HasPrefix(line, `{"time":`) })
-	return read(s.T, process.Cmd.ProcessState.ExitCode(), strings.Join(said, ""), process.Output.String())
+	return read(s.T, process.Cmd.ProcessState.ExitCode(), process.Output.String(), process.Output.String())
 }
 
 func (s *moveStack) shows(want standing) {

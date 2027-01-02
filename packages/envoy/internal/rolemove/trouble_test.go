@@ -264,6 +264,21 @@ func TestAStoreThatRefusesAWriteEachTimeEndsTheMover(t *testing.T) {
 	}
 }
 
+// TestALoginWithoutTheRightToTheRecordIsNoOtherMover has the first write of a start refused by the servers' rules.
+func TestALoginWithoutTheRightToTheRecordIsNoOtherMover(t *testing.T) {
+	t.Parallel()
+	s := served(t, rolelease.SideListener, 2)
+	s.w.Fate = func(a rolemove.Action) rolemovetest.Fate {
+		if a.Kind == rolemove.ActionNote {
+			return rolemovetest.Refused
+		}
+		return rolemovetest.Arrives
+	}
+	s.ends(s.start(rolelease.SideService), rolemove.EndBlocked, bus.RoleGroupsBucket, "role-move", "no right")
+	s.w.Fate = nil
+	s.stays(rolelease.SideListener)
+}
+
 // TestAWriteWithoutAnAnswerGoesOutAgainAfterAPause has one kind of write lost eight times. That ends no move.
 func TestAWriteWithoutAnAnswerGoesOutAgainAfterAPause(t *testing.T) {
 	t.Parallel()

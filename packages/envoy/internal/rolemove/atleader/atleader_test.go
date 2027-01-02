@@ -2,12 +2,14 @@ package atleader
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/rolemove"
 )
 
@@ -18,6 +20,25 @@ func silent(ctx context.Context, _ *nats.Msg) (*nats.Msg, error) {
 
 func answers(text string) Request {
 	return func(context.Context, *nats.Msg) (*nats.Msg, error) { return &nats.Msg{Data: []byte(text)}, nil }
+}
+
+func TestOnlyTheServersWordMakesARefusalAMissingRight(t *testing.T) {
+	for name, row := range map[string]struct {
+		of   Request
+		want rolemove.WriteResult
+	}{
+		"a denied write": {func(context.Context, *nats.Msg) (*nats.Msg, error) {
+			return nil, fmt.Errorf("a: %w", bus.ErrPublishDenied)
+		}, rolemove.WriteResult{State: rolemove.WriteRefused, Failure: rolemove.FailureNoRight}},
+		"a value that another one wrote":  {answers(`{"error":{"code":400,"err_code":10071,"description":"wrong last sequence: 7"}}`), rolemove.WriteResult{State: rolemove.WriteRefused}},
+		"a message that is too large":     {func(context.Context, *nats.Msg) (*nats.Msg, error) { return nil, bus.ErrTooLarge }, rolemove.WriteResult{State: rolemove.WriteRefused}},
+		"a write that nobody answers for": {func(context.Context, *nats.Msg) (*nats.Msg, error) { return nil, nats.ErrTimeout }, rolemove.WriteResult{}},
+	} {
+		got := row.of.Write(t.Context(), &nats.Msg{Subject: "a"})
+		if got.State != row.want.State || got.Failure != row.want.Failure {
+			t.Errorf("%s: %+v, want %+v", name, got, row.want)
+		}
+	}
 }
 
 // TestALeaderThatSaysNothingIsGivenUp has callers whose own time is far longer, as that of a mover is.

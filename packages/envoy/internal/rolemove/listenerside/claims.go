@@ -165,7 +165,7 @@ func (k *knownRead) catchUp(ctx context.Context, again bool) error {
 	if again || k.last == 0 {
 		state, err := k.from.state(ctx)
 		if err != nil {
-			return err
+			return fmt.Errorf("the store %s cannot be read, and only it says which person is behind a session that holds a role: %w", k.from.stream, err)
 		}
 		k.last, k.said = state.Last, map[string]registered{}
 		return nil

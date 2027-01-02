@@ -242,7 +242,9 @@ func (r Request) write(ctx context.Context, message *nats.Msg, answer any) (role
 	case err == nil:
 	case errors.Is(err, nats.ErrNoResponders):
 		return Refused("no stream takes " + message.Subject), false
-	case bus.RequestUnsent(err), errors.Is(err, bus.ErrPublishDenied), errors.Is(err, bus.ErrTooLarge):
+	case errors.Is(err, bus.ErrPublishDenied):
+		return rolemove.WriteResult{State: rolemove.WriteRefused, Failure: rolemove.FailureNoRight, Cause: "not stored: " + err.Error()}, false
+	case bus.RequestUnsent(err), errors.Is(err, bus.ErrTooLarge):
 		return Refused("not stored: " + err.Error()), false
 	default:
 		return unknown(err.Error()), false

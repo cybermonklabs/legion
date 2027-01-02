@@ -37,6 +37,8 @@ func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer) 
 		case changeGroup:
 			return runChangeGroup(ctx, args[1:], environ, stdout, stderr)
 		case moveGroup:
+			logger = slog.New(slog.NewJSONHandler(stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
+			slog.SetDefault(logger)
 			return runMove(ctx, args[1:], environ, stdout, stderr, moveReach{builds: movecheck.ReadBuilds, open: openMove(logger)})
 		}
 	}

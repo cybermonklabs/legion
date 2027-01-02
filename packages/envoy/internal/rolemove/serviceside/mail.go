@@ -129,7 +129,7 @@ func (s *Side) message(f atleader.Found, role rolelease.Role, id string) (m role
 		return m, true, fmt.Errorf("the copy %s for the role %s: %w", id, role.Key(), err)
 	}
 	if record.From.Kind == rolelease.CallerDispatch && s.dispatch == "" {
-		return m, true, fmt.Errorf("the copy %s for the role %s is from Dispatch, and the options say that this stack has none", id, role.Key())
+		return m, true, fmt.Errorf("the copy %s for the role %s is from Dispatch, and ENVOY_DISPATCH_IDENTITY says that this stack has none. Correct that setting", id, role.Key())
 	}
 	m = rolemove.Message{Role: role, First: f.At, Record: record, StoredID: id, Subject: f.Subject, Sequence: f.Seq, At: f.At, Frame: f.Data}
 	if millis, err := strconv.ParseInt(f.Header.Get(bus.KeptSinceHeader), 10, 64); err == nil && millis > 0 {

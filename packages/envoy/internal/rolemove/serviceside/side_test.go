@@ -561,7 +561,7 @@ func TestAMessageOfDispatchNeedsItsName(t *testing.T) {
 	f.done("the copy", f.side.WriteCopy(t.Context(), rolemove.CopyWrite{Cutoff: f.cut(mailAt, 7, 0), Message: m}))
 	f.owes(f.read(), "item")
 	f.side = f.newSide("")
-	f.unread("a stack without Dispatch", rolemove.ReadUnknown, "is from Dispatch, and the options say that this stack has none")
+	f.unread("a stack without Dispatch", rolemove.ReadUnknown, "ENVOY_DISPATCH_IDENTITY")
 }
 
 func (f *fixture) letters(subject string) (letters []contracts.Envelope) {
