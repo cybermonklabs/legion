@@ -3,6 +3,7 @@ package e2e
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -1062,6 +1063,9 @@ func (r *rig) diagPreload(n int) func() {
 			d := procs1[class] - procs0[class]
 			t.Logf("DIAG cpu %-34s %8.2fs over the preload, %6.2f ms a session", class, d, 1000*d/float64(max(len(turns["turn.total"]), 1)))
 		}
+		for _, name := range []string{"legion-toolreap", "legion-toolwrap"} {
+			diagExecCost(t, name, binary(t, name))
+		}
 		names := slices.Sorted(maps.Keys(turns))
 		for _, name := range names {
 			diagSummary(t, "client", name, turns[name])
@@ -1103,6 +1107,50 @@ func (r *rig) diagPreload(n int) func() {
 		for _, name := range slices.Sorted(maps.Keys(counts)) {
 			diagSummary(t, "count(ms=1)", name, counts[name])
 		}
+	}
+}
+
+// diagExecCost runs a binary with no arguments twenty times, so it starts, runs its package
+// initializers, refuses its empty command line and exits, and reports its CPU and the slowest
+// initializers from GODEBUG=inittrace=1. DIAGNOSTIC ONLY, never merge.
+func diagExecCost(t *testing.T, name, path string) {
+	t.Helper()
+	const runs = 20
+	var cpu, wall, inits time.Duration
+	slowest := map[string]float64{}
+	for range runs {
+		var stderr bytes.Buffer
+		cmd := exec.Command(path)
+		cmd.Env = []string{"GODEBUG=inittrace=1"}
+		cmd.Stderr = &stderr
+		began := time.Now()
+		_ = cmd.Run()
+		wall += time.Since(began)
+		if cmd.ProcessState == nil {
+			t.Logf("DIAG exec %s: did not start", name)
+			return
+		}
+		cpu += cmd.ProcessState.UserTime() + cmd.ProcessState.SystemTime()
+		for line := range strings.SplitSeq(stderr.String(), "\n") {
+			fields := strings.Fields(line)
+			// init <pkg> @<t> ms, <clock> ms clock, <bytes> bytes, <allocs> allocs
+			if len(fields) < 6 || fields[0] != "init" {
+				continue
+			}
+			ms, err := strconv.ParseFloat(fields[4], 64)
+			if err != nil {
+				continue
+			}
+			inits += time.Duration(ms * float64(time.Millisecond))
+			slowest[fields[1]] += ms / runs
+		}
+	}
+	t.Logf("DIAG exec %s: cpu %.2f ms, wall %.2f ms, package init %.2f ms a run (%d runs)", name,
+		float64(cpu.Microseconds())/1000/runs, float64(wall.Microseconds())/1000/runs, float64(inits.Microseconds())/1000/runs, runs)
+	pkgs := slices.Collect(maps.Keys(slowest))
+	slices.SortFunc(pkgs, func(a, b string) int { return cmp.Compare(slowest[b], slowest[a]) })
+	for _, pkg := range pkgs[:min(12, len(pkgs))] {
+		t.Logf("DIAG exec %s init %-60s %.3f ms", name, pkg, slowest[pkg])
 	}
 }
 
