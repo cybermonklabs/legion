@@ -12,7 +12,11 @@ func TestAnIssueEventHoldsBlockedByAlone(t *testing.T) {
 		{},
 		{BlockedBy: []string{"CORE-2"}, Needs: []string{"CORE-2"}},
 	} {
-		encoded, err := json.Marshal(NewIssueEventPayload(issue, ReferenceChanges{}))
+		payload := NewIssueEventPayload(issue, ReferenceChanges{})
+		if payload.Issue.Needs != nil {
+			t.Fatalf("the payload's issue holds needs %v, which the event does not send", payload.Issue.Needs)
+		}
+		encoded, err := json.Marshal(payload)
 		if err != nil {
 			t.Fatal(err)
 		}

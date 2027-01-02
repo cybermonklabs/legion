@@ -231,7 +231,10 @@ type ForcedCreate struct {
 // NewIssueEventPayload builds the payload of an `issue.*` event. A write that indexes no text
 // (a patch, a close) passes an empty ReferenceChanges.
 func NewIssueEventPayload(issue Issue, changes ReferenceChanges) IssueEventPayload {
-	NormalizeIssueDependencies(&issue.BlockedBy, &issue.Needs)
+	if issue.BlockedBy == nil {
+		issue.BlockedBy = []string{}
+	}
+	issue.Needs = nil
 	return IssueEventPayload{
 		Issue:                   issue,
 		ReferenceChangesPayload: NewReferenceChangesPayload(changes),

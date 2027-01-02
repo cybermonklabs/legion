@@ -57,6 +57,7 @@ import {
   graphSectionLines,
   inboundWords,
   referenceLines,
+  relatesIssues,
 } from "./render-graph";
 
 function componentsLine(components: IssueComponents, asOf: string | undefined): string {
@@ -431,11 +432,8 @@ function referenceSections(
     typeof incoming === "string"
       ? []
       : (incoming.edges ?? []).filter((edge) => SET_ON_PURPOSE_EDGES_IN.includes(edge.kind));
-  const structuralIn = edgesIn.filter(
-    ({ kind, node }) => node.kind === "issue" && (kind === "part_of" || kind === "needs")
-  );
   const outgoingEdges = typeof outgoing === "string" ? [] : (outgoing.edges ?? []);
-  const elsewhere = [...outgoingEdges, ...structuralIn];
+  const elsewhere = [...outgoingEdges, ...edgesIn.filter(relatesIssues)];
   const saidElsewhere = ({ node, kinds }: ReferenceRow) => {
     const edges = elsewhere.filter((edge) => graphNodeKey(edge.node) === graphNodeKey(node));
     return (

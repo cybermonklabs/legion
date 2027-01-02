@@ -15,7 +15,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Read:  core.ReadNoHistoryNoted("Writes nothing itself. With an after position, readReferences waits on the event horizon; the observation may persist event_horizon through writePersisted on its own context, as with since on /api/v1. For a caller that sent Dispatch-Trees: 1, the document of each text of a document's block that calls a footnote, whose bytes stand at two or more starts in its outermost container's text, two of which write different prefixes, or whose placement in that text passed the request's budget of placement work, is read through the document service, whose cold read may queue a compaction (DocsCompactionNote)."),
 		Description: "Edges of one node in the reference graph: to=<dispatch ref> its backlinks or from=<dispatch ref> its " +
 			"links, exactly one (400 INVALID_REFERENCE); kind=<kind>,<kind>... keeps those edge kinds, and a kind this build " +
-			"does not emit is listed in unknown_kinds beside the page rather than refused. Each edge comes once. " +
+			"does not emit is listed in unknown_kinds beside the page rather than refused; a kind of commas alone names none, which is " +
+			"400 INVALID_REFERENCE. Each edge comes once. " +
 			"needs joins an issue to one it waits on, and a component to one it depends on; part_of joins an issue to its " +
 			"parent, and a document to its issue; and replies_to joins a reply to the comment or the ask that it " +
 			"replies to directly, which is its one edge. The names that /api/v1 has for these (blocked_by, depends_on, child_of, attached_to, answers) " +

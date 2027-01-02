@@ -248,6 +248,11 @@ func TestEachVersionNamesALinkOnce(t *testing.T) {
 			t.Errorf("count the rows of %s with kind=%s: status=%d body=%s, want %d", tc.node, tc.kinds, response.Code, response.Body.String(), len(tc.v2))
 		}
 	}
+	for _, kinds := range []string{",", " , "} {
+		target := "/api/v2/references?" + url.Values{"to": {"dispatch://" + links.parent.Key}, "kind": {kinds}}.Encode()
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+		apitest.RequireRefusal(t, "GET "+target, response, "INVALID_REFERENCE", "kind names no edge")
+	}
 	for key, want := range map[string]int{links.parent.Key: 2, links.child.Key: 1, links.blocker.Key: 2} {
 		apitest.RequireIssueBacklinkCount(t, handler, key, want)
 	}

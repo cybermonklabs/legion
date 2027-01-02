@@ -19,6 +19,15 @@ func refuseOlderEdgeNames(asked []string) error {
 	return nil
 }
 
+// refuseUnnamedEdges refuses a kind=, that names no edge: an answer with no edges would say that the
+// node has none.
+func refuseUnnamedEdges(known, unknown []string) error {
+	if len(known) > 0 || len(unknown) == 0 || slices.ContainsFunc(unknown, func(kind string) bool { return kind != "" }) {
+		return nil
+	}
+	return core.Errorf(apicode.InvalidReference, "kind names no edge: ask for kind=<kind>,<kind>, or leave kind out for the edges of every kind")
+}
+
 func edgeKindsToRead(asked []string) []string {
 	kinds := slices.Clone(asked)
 	for _, edge := range blockwire.RenamedEdges {

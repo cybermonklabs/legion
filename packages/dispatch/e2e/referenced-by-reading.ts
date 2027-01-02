@@ -1,7 +1,6 @@
 import { parseArgs } from "node:util";
 
 import type { GraphEdge } from "@legion/contracts";
-import { edgeCase } from "../web/src/features/refs/edge-names";
 import {
   citesFromIssueConversation,
   edgesBySource,
@@ -9,6 +8,7 @@ import {
 } from "../web/src/features/refs/referenced-by-keys";
 import { drawnKinds, drawsEdge } from "../web/src/features/refs/referenced-by-kinds";
 import { issueProject } from "../web/src/lib/issue-key";
+import { asTheWholeReadNames } from "./page-links";
 import { median } from "./shard-split";
 import { parseServerLine } from "./tools/excerpt-log-lines";
 
@@ -250,10 +250,9 @@ interface PageShape {
 }
 
 function pageShape(items: readonly GraphEdge[], sources: unknown, more: boolean): PageShape {
-  const named = items.map((edge) => ({ ...edge, kind: edgeCase(edge.kind, edge.node.kind) }));
   return {
-    labels: named.map((edge) => `${edge.kind}:${edge.node.kind}:${edge.node.id}`),
-    shape: canonical({ items: named, more, sources }),
+    labels: items.map((edge) => `${edge.kind}:${edge.node.kind}:${edge.node.id}`),
+    shape: canonical({ items, more, sources }),
   };
 }
 
@@ -571,7 +570,11 @@ function takePage(read: Read): (body: unknown) => void {
     ) {
       throw new Error("the page holds no items, sources or more");
     }
-    read.page = pageShape(readEdges(body.items, "the page"), body.sources, body.more);
+    read.page = pageShape(
+      asTheWholeReadNames(readEdges(body.items, "the page")),
+      body.sources,
+      body.more
+    );
   };
 }
 

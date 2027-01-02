@@ -21374,7 +21374,7 @@ describe("executeDispatchTool", () => {
       [["owned_by", "mentions"], "owns,mentions from"],
       [[], ""],
     ] as const)("the inbound kinds %p read %p", (kinds, words) => {
-      expect(inboundWords(kinds)).toBe(words);
+      expect(inboundWords(kinds, "issue")).toBe(words);
     });
 
     test("a needs of a component prints its kind from either end, and an edge with no kind as before", () => {

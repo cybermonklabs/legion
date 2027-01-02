@@ -18,6 +18,14 @@ func IssueField(word string) string {
 	return word
 }
 
+// EventField is the name that an issue's events give field: they keep blocked_by for needs.
+func EventField(field string) string {
+	if field == needsField {
+		return keptNeedsField
+	}
+	return field
+}
+
 func inIssueFields(observed json.RawMessage) json.RawMessage {
 	var held map[string]json.RawMessage
 	if json.Unmarshal(observed, &held) != nil {

@@ -60,6 +60,10 @@ func (s *Server) listReferencesV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	if err := refuseUnnamedEdges(edgeQuery.Kinds, unknownKinds); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	if query.Within {
 		if err := readWithin(&edgeQuery, query, ref); err != nil {
 			s.WriteHandlerError(w, r, err)
