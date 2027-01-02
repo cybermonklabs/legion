@@ -2078,8 +2078,8 @@ func (c *campaign) movesAfterClones(cp *campaignCopy) bool {
 	return s.Derive != nil && (s.Derive.AfterClones || s.OnWord)
 }
 
-// waitsForClones is whether a move that the table puts after the clones has to wait for one: a move holds
-// the prepared copy until its end, for hours in which no run could be cloned from it.
+// waitsForClones is whether a move that the table puts after the clones has to wait for one: a move's own clone holds
+// the prepared copy, for hours on a slow day, and no run could be cloned from it meanwhile.
 func (c *campaign) waitsForClones(ctx context.Context, d *campaignDump, cp *campaignCopy) (bool, error) {
 	if !c.movesAfterClones(cp) {
 		return false, nil
@@ -5328,11 +5328,21 @@ func (c *campaign) cloning(ctx context.Context, source string) (bool, error) {
 			continue
 		}
 		runner, err := c.kube.Status(ctx, j.Name+campaignRunnerJob)
-		if err != nil || runner.State == jobAbsent {
+		if err != nil || (runner.State == jobAbsent && !c.moveCloned(ctx, j)) {
 			return true, err
 		}
 	}
 	return false, nil
+}
+
+// moveCloned is whether a move's own clone stands: the hours in which the move then changes that clone leave its source
+// free for the next one. A log that can't be read shows no clone, so the source stays held until the move's servers start.
+func (c *campaign) moveCloned(ctx context.Context, j *campaignJob) bool {
+	if j.Role != campaignRoleDerive {
+		return false
+	}
+	log, err := c.kube.Log(ctx, j.Name)
+	return err == nil && strings.Contains(log, campaignRoleDerive+": scratch instance "+c.st.Config.InstancePrefix)
 }
 
 const campaignRunnerJob = "-runner"
