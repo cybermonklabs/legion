@@ -579,3 +579,26 @@ func TestAnUnlabelledChildWhoseWorkflowMovesOnDuringTheRelistIsReadAgain(t *test
 		t.Fatalf("the daemon listed the project %d times after the relist; want the child admitted again by its own read", listed)
 	}
 }
+
+func TestAnUnlabelledChildReadmitsAfterItsOrderedReplayWriteIsRefused(t *testing.T) {
+	t.Parallel()
+	r := newRelistChildRig(t)
+	r.await(t, "a second refused generation-3 write during the ordered replay", 10*time.Second, func() bool {
+		return r.tries(t) >= 2
+	})
+	before := readIssue(t, r.st.Pool(), r.moved)
+	if before == nil || before.Generation != 2 || before.LastDispatchSeq != 3 || before.Status != record.DoneStatus {
+		t.Fatalf("the refused replay of Todo 4 left %+v, want a done child at generation 2 and revision 3", before)
+	}
+	t.Logf("before lifting the refusal, the child is done at generation 2 and revision 3 after %d refused writes", r.tries(t))
+	r.refuseNoMore(t)
+	r.await(t, "Todo 4 readmits the child after the refusal is lifted", 20*time.Second, func() bool {
+		got := readIssue(t, r.st.Pool(), r.moved)
+		return got != nil && got.Generation == 3 && got.Status == "todo"
+	})
+	got := readIssue(t, r.st.Pool(), r.moved)
+	if got.TodoMoveSeq != 4 || got.ReadmittedSeq != 4 || got.LastDispatchSeq != 4 {
+		t.Fatalf("the recovered replay recorded move %d, readmission %d and cursor %d, want Todo 4 in all three", got.TodoMoveSeq, got.ReadmittedSeq, got.LastDispatchSeq)
+	}
+	r.state(t)
+}
