@@ -312,8 +312,8 @@ const ClientBackend = `(a.backend_type = 'client backend' or a.backend_type is n
 //     begins to write between the two. An index build that is not concurrent counts, since its
 //     transaction can write too, and so does one whose command PostgreSQL hides from the reader.
 //
-// So passing over them misses no event below the keyword table's reach, no event that the recipients'
-// catch-up has to update, and no write that search upkeep has to mark. The keyword fill's load signal
+// So passing over them misses no event below the keyword table's reach, and no write that search
+// upkeep has to mark. The keyword fill's load signal
 // needs it for another reason: a pause as long as a build would leave every search at a recent past
 // time refused.
 //
@@ -344,13 +344,10 @@ var WritingClientBackend = ClientBackend + `
 
 // textVersionsOpenWritersQuery reads, over the other backends of this database that can write an
 // event, the oldest start of a transaction whose start it can read, and the virtual transaction ids
-// of those whose start it cannot read, of $2 alone where that is not null. $1 is the privilege on
-// public.events that makes a writer: INSERT for the keyword table's reach, whose fill reads each
-// event its insert wrote (ComputeTextVersionsReach), and UPDATE for the recipients' catch-up pass,
-// whose events a publish updates (CatchUpRecipients). oldestOpenWriter runs it.
+// of those whose start it cannot read, of $1 alone where that is not null. oldestOpenWriter runs it.
 //
-// A backend can write an event when its login is a superuser, or is a member of a role with the
-// privilege on public.events (its login included: SET ROLE works for a member whatever INHERIT
+// A backend can write an event when its login is a superuser, or is a member of a role that may
+// insert into public.events (its login included: SET ROLE works for a member whatever INHERIT
 // says, which has_table_privilege on the login alone misses for a NOINHERIT member), or when its
 // usesysid names a role this query cannot resolve. Only client backends that may write a row are
 // read (WritingClientBackend). A client backend is one that Postgres shows as such, and, to a role
@@ -368,13 +365,13 @@ var WritingClientBackend = ClientBackend + `
 // `is distinct from`, since a hidden row's state is null.
 var textVersionsOpenWritersQuery = `
 with writers as materialized (
-       select r.oid from pg_roles r where has_table_privilege(r.oid, 'public.events', $1)),
+       select r.oid from pg_roles r where has_table_privilege(r.oid, 'public.events', 'INSERT')),
      in_transaction as materialized (
        select l.pid, l.virtualxid from pg_locks l
         where l.locktype = 'virtualxid' and l.mode = 'ExclusiveLock' and l.granted)
 select min(a.xact_start) filter (where a.backend_type = 'client backend'),
        array_agg(t.virtualxid) filter (where a.xact_start is null and a.state is distinct from 'idle'
-         and t.pid is not null and ($2::text[] is null or t.virtualxid = any($2)))
+         and t.pid is not null and ($1::text[] is null or t.virtualxid = any($1)))
   from pg_stat_activity a
   left join pg_roles u on u.oid = a.usesysid
   left join in_transaction t on t.pid = a.pid
@@ -390,13 +387,13 @@ var openWriterPauses = [...]time.Duration{time.Millisecond, 20 * time.Millisecon
 func oldestOpenWriter(ctx context.Context, q interface {
 	Queryer
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
-}, privilege string) (oldest *time.Time, hidden bool, err error) {
+}) (oldest *time.Time, hidden bool, err error) {
 	var unstarted []string
 	for look := 0; ; look++ {
 		if _, err := q.Exec(ctx, `select pg_stat_clear_snapshot()`); err != nil {
 			return nil, false, fmt.Errorf("clear the activity snapshot: %w", err)
 		}
-		if err := q.QueryRow(ctx, textVersionsOpenWritersQuery, privilege, unstarted).Scan(&oldest, &unstarted); err != nil {
+		if err := q.QueryRow(ctx, textVersionsOpenWritersQuery, unstarted).Scan(&oldest, &unstarted); err != nil {
 			return nil, false, fmt.Errorf("read the open transactions: %w", err)
 		}
 		if len(unstarted) == 0 || look == len(openWriterPauses) {
@@ -447,8 +444,7 @@ const textVersionsReachMargin = time.Second
 //     and the cursor is at or below the newest id (textVersionsStartQuery). Otherwise no value
 //     is computed, and no later step runs.
 //  2. A, the oldest xact_start of another backend of this database that can write an event, and
-//     whether one is in a transaction whose start cannot be read (oldestOpenWriter, with the
-//     privilege INSERT). A transaction that is just beginning or ending shows no start either, for
+//     whether one is in a transaction whose start cannot be read (oldestOpenWriter). A transaction that is just beginning or ending shows no start either, for
 //     a moment. So while one shows none the step looks again, at most twice, and counts only a
 //     transaction that shows none at each look. The last look gives A. Each look first clears the
 //     transaction's copy of pg_stat_activity, which would show the same moment again.
@@ -483,7 +479,7 @@ func ComputeTextVersionsReach(ctx context.Context, tx pgx.Tx, cursor int64, marg
 	if !near {
 		return time.Time{}, false, nil
 	}
-	oldestOpen, hidden, err := oldestOpenWriter(ctx, tx, "INSERT")
+	oldestOpen, hidden, err := oldestOpenWriter(ctx, tx)
 	if err != nil {
 		return time.Time{}, false, fmt.Errorf("compute the keyword table's reach: %w", err)
 	}

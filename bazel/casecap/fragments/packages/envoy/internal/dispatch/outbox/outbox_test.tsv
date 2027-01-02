@@ -52,7 +52,6 @@
 ["TestAPublishedEventIsWrittenOnce"]	300
 ["TestAQuietAskResolutionReachesOnlyItsIssuesTopic"]	300
 ["TestARecordFromAProcessThatLostTheHoldWritesNoBackOff"]	300
-["TestARecordOfAKeptDeliverysEndIsPrunedOnceItIsPastItsRetention"]	300
 ["TestARecordRowInFlightIsNotReadTwice"]	300
 ["TestARecordRowOfAnotherTypeHasNoEnvelope"]	300
 ["TestARecordShapedEventOfAnotherTypeIsNotARecord"]	300
@@ -135,7 +134,6 @@
 ["TestCommentPayloadSuppressesResolvedRouteAndAuthorSessions"]	300
 ["TestCommentRouteSuppressionAppliesOnlyToTheCreationRoute"]	300
 ["TestCommentRouteSuppressionFollowsTheResolvedHolder"]	300
-["TestDeliveredToIsAPointFactTheFenceDoesNotDrop"]	300
 ["TestEnvelopePayloadStatesWhetherTheEventIsQuiet"]	300
 ["TestEveryDenialNamesItsDestination"]	300
 ["TestNoEventEnvelopeSaysAnythingAboutAReply"]	300

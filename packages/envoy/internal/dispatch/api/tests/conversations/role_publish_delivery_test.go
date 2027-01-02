@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -336,8 +337,7 @@ func TestTheFirstHolderOfARoleMayReplyToWhatWasKeptForIt(t *testing.T) {
 // attempt reads queued, names no session, and holds the relay's queued receipt. The holder's reply
 // pins the holder on the attempt and moves it to sent in its own transaction, so that transaction
 // commits the attempt's sent receipt naming the holder, with the actor a reply's receipt of a
-// pending attempt carries: the post's author (alice). The outbox writes the link delivered_to under
-// that receipt, but for an attempt that the holder refused before: there the answer itself wrote it.
+// pending attempt carries: the post's author (alice).
 func TestAHoldersReplyToWhatWasKeptForItsRoleCommitsTheSentReceiptNamingIt(t *testing.T) {
 	t.Parallel()
 	const holder = "first-reviewer"
@@ -374,18 +374,16 @@ func TestAHoldersReplyToWhatWasKeptForItsRoleCommitsTheSentReceiptNamingIt(t *te
 		}
 		return response
 	}
-	requireOneLink := func(t *testing.T, postID, cause string) {
+	requireReached := func(t *testing.T, postID string) {
 		t.Helper()
 		apitest.AwaitPublished(t, database, postID)
-		var links string
-		if err := database.Pool.QueryRow(t.Context(), `
-			select coalesce(string_agg(t.to_id || ' by ' || e.type, ', ' order by t.seq), '')
-			from graph_tuples t left join events e on e.id = t.source_event
-			where t.from_kind = 'comment' and t.from_id = $1 and t.kind = 'delivered_to' and t.to_kind = 'session'`, postID).Scan(&links); err != nil {
-			t.Fatalf("read the links of %s: %v", postID, err)
+		var reached []string
+		if err := database.Pool.QueryRow(t.Context(),
+			`select coalesce(array_agg(distinct session_id), '{}') from comment_reached_sessions where comment_id = $1`, postID).Scan(&reached); err != nil {
+			t.Fatalf("read the sessions that %s reached: %v", postID, err)
 		}
-		if want := holder + " by " + cause; links != want {
-			t.Fatalf("the links from %s to sessions are %q, want %q", postID, links, want)
+		if !slices.Equal(reached, []string{holder}) {
+			t.Fatalf("%s reached %q by its records, want %s alone", postID, reached, holder)
 		}
 	}
 
@@ -396,14 +394,14 @@ func TestAHoldersReplyToWhatWasKeptForItsRoleCommitsTheSentReceiptNamingIt(t *te
 		requireReplyReceipts(t, database, message.ID, reply, kept, replyReceipt{
 			state: model.DeliveryStateSent, sessionID: holder, replyID: reply, actor: "user:alice", inReplyCommit: true,
 		})
-		requireOneLink(t, message.ID, "comment.delivery")
+		requireReached(t, message.ID)
 	})
 	t.Run("the mention", func(t *testing.T) {
 		answer := apitest.DecodeBody[roleRouteCommentReply](t, reply(t, mention, http.StatusCreated, map[string]any{"body": "I hold it now."})).ID
 		requireReplyReceipts(t, database, mention, answer, kept, replyReceipt{
 			state: model.DeliveryStateSent, sessionID: holder, replyID: answer, actor: "user:alice", inReplyCommit: true,
 		})
-		requireOneLink(t, mention, "comment.delivery")
+		requireReached(t, mention)
 	})
 	t.Run("the mention that the holder refused first", func(t *testing.T) {
 		reply(t, refusedMention, http.StatusOK, map[string]any{"error": "No active model."})
@@ -411,7 +409,7 @@ func TestAHoldersReplyToWhatWasKeptForItsRoleCommitsTheSentReceiptNamingIt(t *te
 		requireReplyReceipts(t, database, refusedMention, answer, kept,
 			replyReceipt{state: "failed", sessionID: holder, actor: "session:" + holder},
 			replyReceipt{state: model.DeliveryStateSent, sessionID: holder, replyID: answer, actor: "user:alice", inReplyCommit: true})
-		requireOneLink(t, refusedMention, "comment.answered")
+		requireReached(t, refusedMention)
 	})
 }
 

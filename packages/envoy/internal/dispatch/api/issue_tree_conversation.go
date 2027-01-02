@@ -14,10 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/attempts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 
-	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -120,7 +120,7 @@ func (s *server) issueConversationPage(r *http.Request, tx pgx.Tx, key string, s
 
 const newestFailedMentionsSQL = `
 	select newest.* from (
-		select distinct on (comment_id, target) ` + inboxsql.CommentDeliveryColumns + `
+		select distinct on (comment_id, target) ` + attempts.Columns + `
 		from comment_deliveries
 		where comment_id = any($1::uuid[])
 		order by comment_id, target, attempt desc
@@ -151,7 +151,7 @@ func addFailedMentions(ctx context.Context, tx pgx.Tx, nodes []displaymodel.Issu
 	viewer, _ := core.ViewerFrom(ctx)
 	failed := map[string][]model.CommentDelivery{}
 	for rows.Next() {
-		attempt, err := conversationkit.ScanCommentDelivery(rows)
+		attempt, err := attempts.Scan(rows)
 		if err != nil {
 			rows.Close()
 			return err

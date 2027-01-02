@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/lists"
@@ -124,7 +123,7 @@ func deleteUnlistedRecipients(ctx context.Context, pool *store.Pool) {
 	var deleted int64
 	if err := core.RunSweep(ctx, "unlisted recipients", func() (err error) {
 		cut := false
-		deleted, err = store.DeleteUnlistedRecipients(ctx, pool, time.Now().Add(-contracts.IdempotencyKeyTTL-time.Hour), func() bool {
+		deleted, err = store.DeleteUnlistedRecipients(ctx, pool, time.Now().Add(-store.RecipientsKept), func() bool {
 			cut = core.SweepStopped(ctx)
 			return cut
 		})

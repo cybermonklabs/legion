@@ -335,44 +335,25 @@ func TestAnUnreadableMentionPastItsDayFreesTheSessionsOwnCopy(t *testing.T) {
 	requireOnlySent(t, rig, named, next)
 }
 
-// Another sender's claim keeps both the attempt and its intent pending, since that sender may
-// still settle them. They end once the claim has lapsed.
-func TestAnUnreadableAttemptAnotherSenderHoldsEndsOnceItsClaimLapses(t *testing.T) {
+// Only the holder of the publisher's hold sends, so the claim that a stopped sender left on an attempt that no build can
+// read keeps it from no end.
+func TestAnUnreadableAttemptWithTheClaimOfAStoppedSenderEnds(t *testing.T) {
 	t.Parallel()
 	const named = "s-named"
 	rig := newRelayRig(t, newStandInListener(t, map[string]string{named: answersStored}, nil))
 	comment := mentionOn(t, rig, "/api/v1/issues/"+relayIssue+"/comments", "The first.", named)
 	intent := requireCommittedIntents(t, rig.database, comment, 1)[0]
 	execOne(t, rig, "leave a resolver that no build decodes", unreadableResolver, comment)
-	execOne(t, rig, "claim the attempt as another sender", `update comment_deliveries set claimed_at = now() where comment_id = $1`, comment)
+	execOne(t, rig, "give the stopped sender a claim of this moment", `update comment_deliveries set claimed_at = now() where comment_id = $1`, comment)
 	ageIntent(t, rig.database, intent.ID, model.IntentMaxRetryAge)
 
-	outbox, _ := rig.runRelay(t, nil)
+	rig.runRelay(t, nil)
 
-	waitFor(t, "a try that could not decode the held attempt's comment", func() bool {
-		var failure *string
-		if err := rig.database.Pool.QueryRow(context.Background(), `select publish_error from event_delivery where id = $1`, *intent.EventID).Scan(&failure); err != nil {
-			t.Fatalf("read the failure of the comment's event: %v", err)
-		}
-		return strings.Contains(columnText(failure), "cannot unmarshal number")
-	})
-	if held := intentByID(t, rig.database, intent.ID); held.State != model.IntentPending {
-		t.Fatalf("the intent of an attempt that another sender holds reads %+v, want pending", held)
-	}
-	if held := commentAttempt(t, rig.database, comment, "session:"+named, 1); held.state != model.DeliveryStatePending || held.claimedAt == nil {
-		t.Fatalf("the attempt that another sender holds reads %+v, want pending with its claim", held)
-	}
-
-	execOne(t, rig, "let the claim lapse",
-		`update comment_deliveries set claimed_at = claimed_at - interval '1 hour' where comment_id = $1`, comment)
-	dueIntent(t, rig.database, intent.ID)
-	outbox.signalIntents()
-
-	if settled := awaitIntentSettled(t, rig.database, intent.ID); settled.State != model.IntentFailed {
-		t.Fatalf("the intent settled as %+v once the claim had lapsed, want failed", settled)
+	if settled := awaitIntentSettled(t, rig.database, intent.ID); settled.State != model.IntentFailed || !strings.Contains(columnText(settled.LastError), "cannot unmarshal number") {
+		t.Fatalf("the intent settled as %+v, want failed with what no build decodes", settled)
 	}
 	if ended := commentAttempt(t, rig.database, comment, "session:"+named, 1); ended.state != model.DeliveryStateFailed {
-		t.Fatalf("the attempt reads %+v once the claim had lapsed, want failed", ended)
+		t.Fatalf("the attempt reads %+v, want failed", ended)
 	}
 }
 

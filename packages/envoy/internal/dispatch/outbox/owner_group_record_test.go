@@ -559,7 +559,7 @@ func TestARefusedRecordHoldsBackNoOtherOwnerOfItsGroup(t *testing.T) {
 func TestARefusedOwnersSessionCopiesAloneAreKeptAsLate(t *testing.T) {
 	t.Parallel()
 	group := newOwnerGroup(t, 3, &countingPublisher{})
-	group.deps.late = &lateCopies{store: group.database, kept: map[lateCopyKey]lateCopy{}}
+	group.deps.late = &lateCopies{store: group.database, kept: map[lateCopyKey]string{}}
 	if _, err := group.database.Pool.Exec(t.Context(), `update issues set route = 'session:s-' || number`); err != nil {
 		t.Fatal(err)
 	}

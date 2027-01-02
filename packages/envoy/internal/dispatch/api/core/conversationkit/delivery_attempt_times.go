@@ -42,8 +42,8 @@ func TimedCommentAttempt(ctx context.Context, q core.Queryer, attempt model.Comm
 
 // firstTryThatSentSQL leaves out a first try that an intent's claim wrote and no send followed. The
 // reason alone does not tell: an older build also ends a mention that it tried, and whose Retry the
-// session then took, "not sent:", but each failed try counts in attempt_count.
-const firstTryThatSentSQL = `case when last_error like 'not sent:%' and attempt_count = 0 then null else first_tried_at end`
+// session then took, "not sent:", but each failed try counts in send_tries.
+const firstTryThatSentSQL = `case when send_last_error like 'not sent:%' and send_tries = 0 then null else send_first_tried_at end`
 
 type failedAttemptTimes struct{ firstTriedAt, stoppedAt *time.Time }
 
@@ -92,16 +92,14 @@ func failedCommentAttempts(comments []model.Comment) []FailedAttempt {
 }
 
 const failedAttemptTimesSQL = `
-		select post_id::text, target, attempt, min(` + firstTryThatSentSQL + `), max(settled_at)
-		from delivery_intents
-		where post_kind = any($1::text[]) and post_id = any($2::uuid[]) and state = any($3::text[])
-		  and ($4::timestamptz is null or settled_at <= $4)
-		group by post_id, target, attempt
+		select comment_id::text, target, attempt, ` + firstTryThatSentSQL + `, send_ended_at
+		from public.comment_deliveries
+		where comment_id = any($1::uuid[]) and send_outcome = any($2::text[])
+		  and ($3::timestamptz is null or send_ended_at <= $3)
 	`
 
 func failedAttemptTimesQuery(ctx context.Context, posts []string) (string, []any) {
-	return failedAttemptTimesSQL,
-		[]any{model.IntentPostKinds, posts, []string{model.IntentFailed, model.IntentRefused}, MentionCut(ctx)}
+	return failedAttemptTimesSQL, []any{posts, []string{model.IntentFailed, model.IntentRefused}, MentionCut(ctx)}
 }
 
 func scanFailedAttemptTimes(rows pgx.Rows) (map[failedAttemptKey]failedAttemptTimes, error) {
