@@ -42,7 +42,7 @@ func TestAnEditOfABusyIssueCountsFromItsArrivalWhetherItsDocumentIsOpenOrNot(t *
 			var waiting []*turnCall
 			for index := range limits.Requests {
 				waiting = append(waiting, process.send(t, turnEdit(id, turnParagraph(index))))
-				if places := process.awaitPlaces(t, "the edit to wait somewhere", waiting...); places.InMemory != index+1 {
+				if places := process.awaitOffTheDatabase(t, "the edit to wait", waiting...); places.InMemory != index+1 {
 					t.Errorf("behind a writer of their issue, of %d edits %s; want all in memory", index+1, places)
 				}
 				testwait.Eventually(t, "the edit to count among those that wait", func() bool {

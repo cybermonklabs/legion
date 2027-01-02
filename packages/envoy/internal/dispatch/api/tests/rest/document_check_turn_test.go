@@ -93,7 +93,7 @@ func TestAMessageIsAnsweredWhileTheTextOfEarlierWritesIsChecked(t *testing.T) {
 			written := "new " + turnParagraph(0)
 			check, release := process.sendWhileReadsHang(t, issue.PrimaryArtifactID, writes[0], written)
 			later := process.sendAll(t, append(writes[1:], turnReplace(issue.PrimaryArtifactID, written, "gone")))
-			if places := process.awaitPlaces(t, "the later writes of the document to wait", later...); places.InMemory != len(later) {
+			if places := process.awaitOffTheDatabase(t, "the later writes of the document to wait", later...); places.InMemory != len(later) {
 				t.Errorf("while the text of an earlier write is checked, of %d later writes of the document %s; want all in memory", len(later), places)
 			}
 			process.requireAnswered(t, process.send(t, turnMessage(issue.Key, "the message")), "while the text is checked")
@@ -179,7 +179,7 @@ func TestEachWriteThatChangesADocumentWaitsForItsCheckWithNoConnection(t *testin
 	check, release := process.sendWhileReadsHang(t, document, turnReplace(document, turnParagraph(0), "checked"), "checked")
 	checkRemoved, releaseRemoved := process.sendWhileReadsHang(t, removed, turnReplace(removed, turnParagraph(0), "checked"), "checked")
 	waiting := process.sendAll(t, writes)
-	if places := process.awaitPlaces(t, "each write of the document to wait", waiting...); places.InMemory != len(waiting) {
+	if places := process.awaitOffTheDatabase(t, "each write of the document to wait", waiting...); places.InMemory != len(waiting) {
 		t.Errorf("while the documents' texts are checked, of %d writes that change one %s; want all in memory", len(waiting), places)
 	}
 	for _, write := range []turnRequest{
