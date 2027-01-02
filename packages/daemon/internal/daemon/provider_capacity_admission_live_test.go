@@ -30,14 +30,16 @@ type capacityGrantBoard struct {
 	keys    []string
 	arrived chan struct{}
 	answer  chan struct{}
+	release func()
 	client  *dispatch.HTTPClient
 }
 
 func newCapacityGrantBoard(t *testing.T, blocks bool) *capacityGrantBoard {
 	t.Helper()
 	b := &capacityGrantBoard{arrived: make(chan struct{}, 8), answer: make(chan struct{})}
+	b.release = sync.OnceFunc(func() { close(b.answer) })
 	if !blocks {
-		close(b.answer)
+		b.release()
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		key := req.Header.Get(dispatch.IdempotencyKeyHeader)
@@ -52,6 +54,7 @@ func newCapacityGrantBoard(t *testing.T, blocks bool) *capacityGrantBoard {
 		fmt.Fprintf(w, `{"key":%q,"status":"in_progress","last_seq":2,"labels":["legion"],"admission_checked":true}`, issue)
 	}))
 	t.Cleanup(server.Close)
+	t.Cleanup(b.release)
 	b.client = dispatch.New(server.URL, api.DaemonAPIVersion(), nil)
 	return b
 }
@@ -89,7 +92,7 @@ func TestAProviderCapacityHoldTakesEffectOnlyAfterTheCheckedDispatchGrantInFligh
 		t.Fatalf("while the checked grant of %s waited for Dispatch's answer, the hold was in effect: %+v; want it to wait for the answer",
 			reservation.Issue, hold)
 	}
-	close(board.answer)
+	board.release()
 	if got := testwait.Receive(t, "the answer of the checked grant", answered); got.err != nil || got.revision != 2 {
 		t.Fatalf("the checked grant in flight answered revision %d and error %v; want revision 2", got.revision, got.err)
 	}
