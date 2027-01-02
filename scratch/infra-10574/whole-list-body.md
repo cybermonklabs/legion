@@ -38,12 +38,11 @@ This merges after production serves #22747, not only after #22747 is on `main`: 
 | | the same 20 runs without the last part of the repair (news that arrives while nothing draws the link) | red: 14 of 20 fail, the link is plain text |
 | | 600 ordinary runs of the same row | 600 pass. In 7 of them the first read got 404, and each got the block with a later read |
 | | 150 ordinary runs without the repair | red: 4 fail, and those are the 4 whose read got 404 |
-
 | browser tests | the 25 files that read or answer a comment list, in Chromium, iPhone size, WebKit and Firefox, against a real server | 657 and 5 pass, none fails |
 | | the changed test files in their old form, with the new page | red: 15 fail |
 | rows that replay a recording | all | 176 pass |
 | unit tests | the whole web suite; `packages/contracts`; `e2e/fake`, `e2e/stub` and `scripts` | 25,248, 5,007 and 743 pass, none fails |
-| Go | `internal/dispatch/api/tests/rest` and `tests/delivery`, `internal/dispatch/accesslog`, `internal/contracts` | @@GO@@ |
+| Go | `internal/dispatch/api/tests/rest` and `tests/delivery`, `internal/dispatch/accesslog`, `internal/contracts` | pass |
 | types and lint | `bun run typecheck`, `bunx biome check` | clean |
 | the page with the old addresses switched off | 138 browser test files on `55337f18cd2a`, this change joined with #22806. The server answers `410` to each browser call to an old address of comments, messages, deliveries or broadcasts. | 2,779 pass, 22 fail; none of the 22 is a page of the new build that needs an old address |
 
@@ -61,7 +60,7 @@ The 22 rows of the last line:
 | outline of an issue with 15,916 comments | 2,980, the same | 3,332 ms | 3,200 ms |
 | the same, 50 ms added to each call | 2,980, the same | 4,475 ms | 4,465 ms |
 | conversation of that issue | 11,362, the same | 41,179 ms | 41,203 ms |
-| the same, 50 ms added to each call | @@CONV50@@ |
+| the same, 50 ms added to each call | 11,362, the same | 45,931 ms | 45,239 ms |
 | its threads beside the outline | 20, the same | 438 ms | 432 ms |
 | its Threads tab | 20, the same | 679 ms | 677 ms |
 | outline of a small issue | 53, the same | 438 ms | 440 ms |
@@ -74,7 +73,7 @@ The 22 rows of the last line:
 | thread in the Inbox | 81, the same | 687 ms, then 695 ms | 702 ms, then 701 ms |
 | thread of a document in the Inbox | 51, the same | 924 ms | 930 ms |
 
-Control: @@CONTROL@@
+Control: a new page that reads only the first 5,000 comments draws 1,942 of the 2,980 rows on the long outline, and the comparison fails.
 
 ## Not proven
 
