@@ -53,7 +53,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"planned, each step the plan gives the task, its place from 1, its role or role:key, and its state among the runs of the plan's " +
 			"own generation: not started, running, or the result of its newest run. " +
 			"attestations holds the attestations as GET /api/v2/issues/{key}/attestations answers them. " +
-			"holders is each session that holds a role of the issue, as the Legion daemon last published them: " + issueRoleHoldersText +
+			"holders is each session that holds a role of the issue, as the Legion daemon last published them: " + seenIssueRoleHoldersText +
 			", two sessions of one role among them, each {role, session, claim, works_step, recorded_at}, by role then session. A reader that " +
 			"wants one session of a role takes the one with works_step, then the newest recorded_at, then the greatest session. " +
 			"holders_revision is the revision that PUT /api/v2/issues/{key}/role-holder-set takes as expected_revision. " +

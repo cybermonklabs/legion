@@ -102,6 +102,8 @@ routes.CreateAskInput anchor.occurrence none
 routes.CreateAskInput anchor.quote none
 routes.CreateAskInput anchor.source_snapshot none
 routes.CreateAskInput asked_of none
+routes.CreateAskInput comparison none
+routes.CreateAskInput force none
 routes.CreateAskInput kind none
 routes.CreateAskInput multiple none
 routes.CreateAskInput options[].description none
@@ -110,6 +112,7 @@ routes.CreateAskInput options[].label none
 routes.CreateAskInput question none
 routes.CreateAskInput responds_to issue
 routes.CreateAskInput under issue
+routes.CreateAskInput unread none
 routes.CreateAskInput urgency none
 routes.DeclineAskInput actor.act.agent none
 routes.DeclineAskInput actor.act.run none

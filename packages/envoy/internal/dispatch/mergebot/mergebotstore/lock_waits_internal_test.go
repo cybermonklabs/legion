@@ -2,8 +2,10 @@ package mergebotstore
 
 import (
 	"context"
+	"errors"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
@@ -44,6 +46,17 @@ func TestTheStagingLocksWaitPastTheRolesDefault(t *testing.T) {
 			return err
 		}
 	}
+	endHolds := func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `select from merge_bot_stagings where repo='example/merge' and id=$1 for update`, staging)
+		return err
+	}
+	buildWrite := func(ctx context.Context, tx pgx.Tx) error {
+		took, err := lockInFlightStaging(ctx, tx, "example/merge", uuid.MustParse(staging), rowLockKeyShare)
+		if err == nil && !took {
+			return errors.New("the take found no staging in flight")
+		}
+		return err
+	}
 	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
 		{Name: "a repository's staging starts (advisorystore.LockMergeBotStagingStart)", Hold: starts, Wait: starts},
 		{Name: "a confirmed merge's staging row (lockMergeStaging)", Hold: confirm, Wait: confirm},
@@ -53,5 +66,6 @@ func TestTheStagingLocksWaitPastTheRolesDefault(t *testing.T) {
 			Wait: func(ctx context.Context, tx pgx.Tx) error {
 				return holdOperatorStopFences(ctx, tx, []string{"example/standing"})
 			}},
+		{Name: "a build start's or read stamp's staging row, which a stalled end holds (lockInFlightStaging, key share)", Hold: endHolds, Wait: buildWrite},
 	})
 }

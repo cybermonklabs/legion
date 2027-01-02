@@ -38,6 +38,7 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
     }),
   issueTreeViewPage: (client) => client.issueTreeViewPage("DSP-1", "plan", "next-page"),
   resolveIssue: (client) => client.resolveIssue("owner/repo#1", AT),
+  outsideDeadline: (client) => client.outsideDeadline(() => client.whoami()),
   listIssuePage: (client) => client.listIssuePage({}, { limit: 1, offset: 0 }, AT),
   listAllIssues: (client) => client.listAllIssues({}, AT),
   projectIssues: (client) => client.projectIssues("DSP", "todo"),
@@ -62,7 +63,7 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   related: (client) => client.related("DSP", { title: "A title", text: "Some text." }),
   deliveryRankAcross: (client) => client.deliveryRankAcross({ issues: ["DSP-1"] }),
   deliveryRank: (client) => client.deliveryRank("DSP", { returned: [], starting: ["DSP-1"] }),
-  getIssue: (client) => client.getIssue("DSP-1", AT),
+  getIssue: (client) => client.getIssue("DSP-1", [], AT),
   updateIssue: (client) => client.updateIssue("DSP-1", { status: "testing", actor }),
   closeIssue: (client) =>
     client.closeIssue("DSP-1", {
@@ -76,9 +77,21 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
     client.dryRunStatusChange("DSP-1", { status: "done", include_children: true, actor }),
   claimIssue: (client) => client.claimIssue("DSP-1", { actor }),
   releaseIssueClaim: (client) => client.releaseIssueClaim("DSP-1", { actor }),
+  listMilestones: (client) => client.listMilestones("DSP-1"),
+  putMilestone: (client) =>
+    client.putMilestone("DSP-1", "first-eval", { actor, name: "First evaluation" }),
+  removeMilestone: (client) => client.removeMilestone("DSP-1", "first-eval", { actor }),
   getIssueEvents: (client) => client.getIssueEvents("DSP-1", 0, 200, AT),
-  read: (client) => client.read("DSP-1", {}, AT),
+  read: (client) => client.read("DSP-1", [], {}, AT),
   ask: (client) => client.ask("DSP-1", { question: "Which?", actor } as never),
+  compareAsk: (client) => {
+    const { signal } = new AbortController();
+    const ask = { question: "Which?", actor } as never;
+    return Promise.allSettled([
+      client.compareAsk({ kind: "issue", issue: "DSP-1" }, ask, signal),
+      client.compareAsk({ kind: "document", id: "artifact-1" }, ask, signal),
+    ]);
+  },
   openAsks: (client) => client.openAsks("session-1", undefined, AT),
   openAsksForProject: (client) => client.openAsksForProject("DSP", AT),
   priorities: (client) => client.priorities(["DSP"]),

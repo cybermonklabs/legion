@@ -86,6 +86,11 @@ export function openLinkBox(view: EditorView, range: LinkRange): boolean {
   return true;
 }
 
+export function closeLinkBox(view: EditorView): void {
+  if (view.isDestroyed || !linkBoxKey.getState(view.state)) return;
+  view.dispatch(view.state.tr.setMeta(linkBoxKey, null).setMeta("addToHistory", false));
+}
+
 function linkBox(view: EditorView) {
   const form = createPopup(document, { room: "form", tag: "form" });
   form.classList.add("proof-link-box");
@@ -108,9 +113,7 @@ function linkBox(view: EditorView) {
     if (!open) return;
     open = false;
     form.remove();
-    if (!view.isDestroyed && linkBoxKey.getState(view.state)) {
-      view.dispatch(view.state.tr.setMeta(linkBoxKey, null).setMeta("addToHistory", false));
-    }
+    closeLinkBox(view);
     if (restore && !view.isDestroyed) view.focus();
   }
   form.addEventListener("submit", (event) => {

@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -258,15 +259,14 @@ func timeKeysOf(query reflect.Type) []string {
 // time of its request back would have no body.
 func TestEachListRefusesATimeThatNoJSONAnswerHolds(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	apitest.CreateReferenceAPIProject(t, handler, "CORE")
 	issue := apitest.CreateReferenceAPIIssue(t, handler, "CORE")
-	routes := api.ServerRoutesForTest(api.NewServerForTest(core.ServerFieldsForTest{}))
 	hoursAgo := func(hours int) string {
 		return time.Now().UTC().Add(-time.Duration(hours) * time.Hour).Format(time.RFC3339)
 	}
 	lists := 0
-	for _, route := range requestkit.ServedAtForTest(core.ApiV2ForTest, routes) {
+	for _, route := range requestkit.ServedAtForTest(core.ApiV2ForTest, testserver.ServedRoutes(served)) {
 		if route.Method != http.MethodGet || !route.Decoded() || route.Query == nil {
 			continue
 		}

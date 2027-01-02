@@ -36,6 +36,7 @@ import { dispatch_merge_bot_staging } from "./dispatch_merge_bot_staging";
 import { dispatch_merge_bot_stop } from "./dispatch_merge_bot_stop";
 import { dispatch_merge_bot_stops } from "./dispatch_merge_bot_stops";
 import { dispatch_message } from "./dispatch_message";
+import { dispatch_milestone } from "./dispatch_milestone";
 import { dispatch_next_issue } from "./dispatch_next_issue";
 import { dispatch_open_asks } from "./dispatch_open_asks";
 import { dispatch_parent_approve } from "./dispatch_parent_approve";
@@ -129,6 +130,7 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(
       dispatch_merge_bot_stop(),
       dispatch_merge_bot_resume(),
       dispatch_merge_bot_stops(),
+      dispatch_milestone(),
       dispatch_results(),
       dispatch_artifact(),
       dispatch_artifact_delete(),

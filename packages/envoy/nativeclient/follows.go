@@ -132,8 +132,8 @@ type followNews struct {
 const endPauseMost = time.Second
 
 type followLimits struct {
-	putOff, repeat, repeatMost, stalled time.Duration
-	spread                              func(time.Duration) time.Duration
+	putOff, repeat, repeatList, repeatMost, stalled time.Duration
+	spread                                          func(time.Duration) time.Duration
 }
 
 type followWait struct {
@@ -176,6 +176,8 @@ type followSent struct {
 	other   string
 	passive bool
 	isOwed  bool
+
+	onceAnswered time.Time
 }
 
 type follows struct {
@@ -563,14 +565,18 @@ func (f *follows) request(now time.Time) *native.SessionListRequest {
 		f.call.tries = f.restateTries
 		f.restateTries++
 	}
+	tries := f.call.tries
 	f.call.goes(f.calls, now, f.limits.repeat, f.limits.repeatMost, f.limits.spread)
+	onceAnswered, state := f.call.at, f.state()
+	if state != listEnds {
+		f.call.at = now.Add(f.limits.spread(doubled(f.limits.repeatList, tries, f.limits.repeatMost)))
+	}
 	r := &native.SessionListRequest{RequestID: callID(f.calls)}
 	hadNames := f.sent.request.Replaces != nil && !f.sent.start
-	f.sent = followSent{saves: f.saves, base: f.base(), context: f.context, at: now, passive: f.isPassive()}
+	f.sent = followSent{saves: f.saves, base: f.base(), context: f.context, at: now, onceAnswered: onceAnswered, passive: f.isPassive()}
 	if f.foreignRights() {
 		f.sent.other = f.rights.context
 	}
-	state := f.state()
 	if state == listEnds {
 		if !f.lingers {
 			f.call.at = now.Add(f.endPause)
@@ -640,6 +646,9 @@ func (f *follows) answered(number uint64, a *native.SessionCallAnswer[native.Ses
 	f.sent = f.tries[at]
 	f.tries = slices.Delete(f.tries, at, at+1)
 	isNewest := f.call.ends(number)
+	if isNewest && f.sent.onceAnswered.Before(f.call.at) {
+		f.call.at = f.call.earliest(f.sent.onceAnswered)
+	}
 	defer f.endsWhatIsThrough(now)
 	if a != nil && a.Result != nil && a.Result.Status == native.SessionListStatusEnded && f.sent.request.End == "" {
 		a = nil
@@ -687,7 +696,7 @@ func (f *follows) answered(number uint64, a *native.SessionCallAnswer[native.Ses
 			f.tries = others
 		}
 		return
-	case f.sent.stale && a.Refusal.Code != native.SessionCallRefusalUnavailable:
+	case f.sent.stale && !(isNewest && a.Refusal.Code == native.SessionCallRefusalUnavailable):
 		return
 	case a.Refusal == nil:
 		f.answers++
