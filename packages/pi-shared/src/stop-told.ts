@@ -173,15 +173,6 @@ export function stopOutcome(
     : undefined;
 }
 
-export async function readStopOutcome(
-  dispatch: DispatchSource,
-  sessionId: string,
-  attempt: Attempt
-): Promise<StopOutcome | undefined> {
-  const shown = await readAttempt(dispatch, sessionId, attempt);
-  return shown === undefined ? undefined : stopOutcome(shown, sessionId, attempt);
-}
-
 export async function findAnswer(
   dispatch: DispatchSource,
   sessionId: string,

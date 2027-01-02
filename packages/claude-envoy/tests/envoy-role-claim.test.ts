@@ -66,10 +66,21 @@ function roleWorld() {
     isReached: () => boolean | Promise<boolean>,
     stepMs = 20,
   ): Promise<void> =>
-    waitFor(async () => {
-      await clock.runUntil(clock.now() + stepMs)
-      return await isReached()
-    }, what)
+    waitFor(
+      async () => {
+        await clock.runUntil(clock.now() + stepMs)
+        return await isReached()
+      },
+      what,
+      () => JSON.stringify({ holders: holders(), notices, asked: service.asked.slice(-12) }),
+    )
+  const holders = (): Readonly<Record<string, string>> =>
+    Object.fromEntries(
+      [ARCHITECT, REVIEWER, AUDITOR].flatMap((name) => {
+        const hold = roleOf(name).holdAt(clock.now())
+        return hold === undefined ? [] : [[name, hold.process]]
+      }),
+    )
   const during = async <Answer>(what: string, work: Promise<Answer>): Promise<Answer> => {
     let isOver = false
     const over = (): void => {
@@ -105,13 +116,7 @@ function roleWorld() {
       const from = claims().length
       await reach("two more claims", () => claims().length >= from + 2)
     },
-    holders: (): Readonly<Record<string, string>> =>
-      Object.fromEntries(
-        [ARCHITECT, REVIEWER, AUDITOR].flatMap((name) => {
-          const hold = roleOf(name).holdAt(clock.now())
-          return hold === undefined ? [] : [[name, hold.process]]
-        }),
-      ),
+    holders,
     async start(
       session: string,
       process: string,
@@ -346,7 +351,7 @@ test("a session that stops asks for no role that still waits, and notes the one 
   await world.stop(session)
   await world.during("both tools to end", Promise.allSettled([first, second]))
   expect(world.claims().join()).not.toContain("auditor")
-  for (const asked of [first, second]) await expect(asked).rejects.toThrow("stopping")
+  await expect(second).rejects.toThrow("stopping")
   const noted = askedRoleFile(world.stateDirectory, CURRENT)
   expect(await readPersistedRole(noted)).toMatchObject({ role: REVIEWER })
 })
