@@ -3,7 +3,7 @@
 # must fail: TestFrozenListChangeUsesExpiryWithoutAFalseProof
 --- a/packages/envoy/internal/cipher/natslogin/cut.go
 +++ b/packages/envoy/internal/cipher/natslogin/cut.go
-@@ -202,7 +202,7 @@
+@@ -206,7 +206,7 @@
  	if l.ends.OtherServers || len(report.Unnamed) > 0 || slices.ContainsFunc(l.sets, func(set cutSet) bool { return set.unasked(report) }) {
  		return nil
  	}

@@ -5,16 +5,21 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/ends"
 	"github.com/sjawhar/envoy/internal/cipher/natslogin"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -75,6 +80,19 @@ func (c *endedRightsCopy) takeRows(t *testing.T) []string {
 	return written
 }
 
+func (c *endedRightsCopy) takeNotes(t *testing.T) []string {
+	t.Helper()
+	rows, err := c.ends.Pool.Query(t.Context(), `delete from nats_cut_looks returning part`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return parts
+}
+
 func TestACopyingWritesTheRowsOfAnEndedToken(t *testing.T) {
 	t.Parallel()
 	c := newCopyForTest(t)
@@ -103,8 +121,11 @@ func TestACopyingWritesTheRowsOfAnEndedToken(t *testing.T) {
 		{"after that", `select`, false, nil, nil},
 	} {
 		c.exec(t, step.change)
-		if err := c.writeEnded(t.Context()); (err != nil) != step.fails {
+		if err := c.copyEnds(t.Context()); (err != nil) != step.fails {
 			t.Errorf("%s the copying ends with %v, want an error: %t", step.when, err, step.fails)
+		}
+		if parts := c.takeNotes(t); slices.Equal(parts, []string{"copy"}) == step.fails {
+			t.Errorf("%s the parts %q of the cut are told as done, want the copying: %t", step.when, parts, !step.fails)
 		}
 		if written := c.takeRows(t); !slices.Equal(written, step.written) {
 			t.Errorf("%s the rows %q are written, want %q", step.when, written, step.written)
@@ -154,11 +175,74 @@ func TestABacklogOfRevokedRightsHoldsUpNoEnd(t *testing.T) {
 	}
 }
 
+// TestALookGoesOnWithoutTheNames has no server at the hub's address: a look is done once it has asked what it can.
+func TestALookGoesOnWithoutTheNames(t *testing.T) {
+	t.Parallel()
+	st := storetest.Open(t)
+	login, err := natslogin.Open(t.Context(), natslogin.Options{
+		NATS:     config.NATSCallout{URLs: []string{"nats://127.0.0.1:1"}, ServerNames: []string{"n1"}, PathPoolSize: 1, ServiceTokenFile: writeTempFile(t, "nats-token", nil)},
+		Fallback: st, Registry: metrics.New(), Log: slog.Default(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(login.Close)
+	if err := login.Database.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	c, err := openEndedRightsCopy(login, oauthstore.New(st.Pool))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.close)
+	cut, err := natslogin.NewCut(natslogin.CutOptions{Login: login})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.exec(t, `alter table access_losses rename to away`)
+	c.exec(t, `insert into nats_cuts (kind, record, cause) values ('path', 'stands', 'a test')`)
+	if c.copyEnds(t.Context()) == nil {
+		t.Error("a copying that cannot read the names ends without an error")
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	var running sync.WaitGroup
+	t.Cleanup(running.Wait)
+	t.Cleanup(stop)
+	running.Go(func() { cut.Run(ctx) })
+	running.Go(func() { c.run(ctx, login.Database.Ready()) })
+	done := func(what, condition string) {
+		t.Helper()
+		testwait.Until(t, what, func() (done, holds bool) {
+			if err := c.ends.Pool.QueryRow(t.Context(), `select exists (select from nats_cut_looks, nats_cuts where `+condition+`)`).Scan(&done); err != nil {
+				t.Fatal(err)
+			}
+			return done, done
+		})
+	}
+	done("a look to be done with the end that stood while the names cannot be read", `part = 'hub' and done_at > found_at`)
+	if parts := c.takeNotes(t); !slices.Equal(parts, []string{"hub"}) {
+		t.Errorf("while the names cannot be read the parts %q of the cut are told as done, want the look alone", parts)
+	}
+	c.exec(t, `alter table away rename to access_losses`)
+	done("the copying to be done once the names can be read", `part = 'copy'`)
+}
+
+type countedTries struct {
+	clock.Clock
+	begun atomic.Int64
+}
+
+func (c *countedTries) WithTimeout(ctx context.Context, limit time.Duration) (context.Context, context.CancelFunc) {
+	c.begun.Add(1)
+	return c.Clock.WithTimeout(ctx, limit)
+}
+
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
-func TestACopyingThatHangsLeavesTimeForTheLookAndSaysSoOnce(t *testing.T) {
+func TestACopyingThatHangsIsGivenUpAndSaysSoOnce(t *testing.T) {
 	for _, table := range []string{"access_losses", "ended_rights"} {
 		t.Run(table, func(t *testing.T) {
-			c := newCopyForTest(t)
+			c, tries := newCopyForTest(t), &countedTries{Clock: clock.Real()}
+			c.clock = tries
 			var logged logtest.Buffer
 			logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 			c.lose(t, "one")
@@ -170,29 +254,27 @@ func TestACopyingThatHangsLeavesTimeForTheLookAndSaysSoOnce(t *testing.T) {
 			if _, err := hanging.Exec(t.Context(), `lock table `+table+` in access exclusive mode`); err != nil {
 				t.Fatal(err)
 			}
-			inALook := func() (failed error) {
-				t.Helper()
-				ctx, cancel := c.clock.WithTimeout(t.Context(), natslogin.LookLate)
-				defer cancel()
-				failed = c.copyEnds(ctx)
-				if ctx.Err() != nil {
-					t.Errorf("a copying took the whole time of its look: %v", failed)
-				}
-				return failed
-			}
-			for range 2 {
-				if inALook() == nil {
-					t.Errorf("a copying that cannot read %s ends without an error", table)
-				}
-			}
+			ctx, stop := context.WithCancel(t.Context())
+			defer stop()
+			ready, ended := make(chan struct{}), make(chan struct{})
+			close(ready)
+			go func() {
+				defer close(ended)
+				c.run(ctx, ready)
+			}()
+			testwait.Until(t, "a third copying after two that hung", func() (int64, bool) {
+				begun := tries.begun.Load()
+				return begun, begun >= 3
+			})
 			if err := hanging.Rollback(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			for range 2 {
-				if err := inALook(); err != nil {
-					t.Errorf("once %s can be read a copying ends with %v", table, err)
-				}
-			}
+			testwait.Until(t, "the copying to go on", func() (string, bool) {
+				lines := logged.String()
+				return lines, strings.Contains(lines, "are cut again")
+			})
+			stop()
+			testwait.Receive(t, "the copying to end", ended)
 			if written, want := c.takeRows(t), []string{"token one access_lost"}; !slices.Equal(written, want) {
 				t.Errorf("once %s can be read the rows %q are written, want %q", table, written, want)
 			}

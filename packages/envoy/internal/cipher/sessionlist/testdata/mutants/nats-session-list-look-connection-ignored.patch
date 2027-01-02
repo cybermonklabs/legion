@@ -6,7 +6,7 @@
 # must fail: TestPresentOrRenewedFirstListBlocksAReplacement/on/the-first-stays-connected/websocket
 --- a/packages/envoy/internal/cipher/natslogin/cut.go
 +++ b/packages/envoy/internal/cipher/natslogin/cut.go
-@@ -182,7 +182,7 @@
+@@ -186,7 +186,7 @@
  	}
  	present, absent := map[string]bool{}, map[question][]string{}
  	for _, reply := range report.Replies {

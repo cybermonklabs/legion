@@ -1,16 +1,18 @@
-# nats-loss-look-without-names-is-done: a look that did not get the names counts as done, so no alarm tells that connections stay.
-# package: ./internal/cipher/natslogin/
+# nats-loss-look-without-names-is-done: a copying that did not get the names writes its note all the same, so no alarm tells that connections stay.
+# package: ./cmd/cipherd/
+# must fail: TestACopyingWritesTheRowsOfAnEndedToken
 # must fail: TestALookGoesOnWithoutTheNames
---- a/packages/envoy/internal/cipher/natslogin/cut.go
-+++ b/packages/envoy/internal/cipher/natslogin/cut.go
-@@ -126,9 +126,7 @@
- 		}
- 	}
- 	l.logLists(listsErr)
--	if endsErr != nil {
--		return nil
+--- a/packages/envoy/cmd/cipherd/ended_rights_copy.go
++++ b/packages/envoy/cmd/cipherd/ended_rights_copy.go
+@@ -71,10 +71,7 @@
+ func (c *endedRightsCopy) copyEnds(ctx context.Context) error {
+ 	ctx, cancel := c.clock.WithTimeout(ctx, copyLate)
+ 	defer cancel()
+-	if err := c.writeEnded(ctx); err != nil {
+-		return err
 -	}
-+	_ = endsErr
- 	return l.ends.Looked(ctx, hubPart)
+-	return c.ends.Looked(ctx, ends.PartCopy)
++	return errors.Join(c.writeEnded(ctx), c.ends.Looked(ctx, ends.PartCopy))
  }
  
+ // writeEnded writes the end of each token that a loss of access ended and of each right that was revoked.

@@ -3,12 +3,12 @@
 # must fail: TestTodaysServersAloneFinishNothing/one_process
 --- a/packages/envoy/internal/cipher/natslogin/cut.go
 +++ b/packages/envoy/internal/cipher/natslogin/cut.go
-@@ -350,7 +350,7 @@
+@@ -351,7 +351,7 @@
  	login, cfg := options.Login, options.Login.options.NATS
  	schema := login.Database.Schema
  	looks := &cutLooks{
--		copyEnds: options.CopyEnds, ends: ends.Store{Pool: login.Ends, Schema: schema, OtherServers: cfg.NativeURLs != nil && cfg.NativeServerNames == nil},
-+		copyEnds: options.CopyEnds, ends: ends.Store{Pool: login.Ends, Schema: schema},
+-		ends:  ends.Store{Pool: login.Ends, Schema: schema, OtherServers: cfg.NativeURLs != nil && cfg.NativeServerNames == nil},
++		ends:  ends.Store{Pool: login.Ends, Schema: schema},
  		lists: sessionlist.Store{Pool: login.Ends, Schema: schema}, clock: clock.Real(), metrics: newCutMetrics(login.options.Registry),
  	}
  	cut := &Cut{looks: looks, login: login.Database}

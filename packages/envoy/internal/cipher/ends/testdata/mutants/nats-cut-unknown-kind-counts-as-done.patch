@@ -3,7 +3,7 @@
 # must fail: TestAnEndOfAKindThatNoConnectionCarriesStaysOpen
 --- a/packages/envoy/internal/cipher/natslogin/cut.go
 +++ b/packages/envoy/internal/cipher/natslogin/cut.go
-@@ -137,7 +137,7 @@
+@@ -141,7 +141,7 @@
  	counted := map[int64]bool{}
  	for _, row := range open {
  		switch {

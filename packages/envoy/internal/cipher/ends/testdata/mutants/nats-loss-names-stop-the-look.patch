@@ -1,15 +1,15 @@
-# nats-loss-names-stop-the-look: a look ends where the broker's own database does not give the names, so the rows that stand are asked about no more.
+# nats-loss-names-stop-the-look: a look asks the hub about nothing while the copying is late, so the rows that stand are cut no more.
 # package: ./internal/cipher/natslogin/
-# must fail: TestALookGoesOnWithoutTheNames
+# must fail: TestACopyingThatStandsStillIsSeen
 --- a/packages/envoy/internal/cipher/natslogin/cut.go
 +++ b/packages/envoy/internal/cipher/natslogin/cut.go
-@@ -110,6 +110,9 @@
- 		l.metrics.late.Inc([2]string{"part", hubPart})
+@@ -115,6 +115,9 @@
+ 		}
+ 		if since > LookLate {
+ 			l.metrics.late.Inc([2]string{"part", part})
++			if part == ends.PartCopy {
++				return nil
++			}
+ 		}
  	}
- 	endsErr := l.copyEnds(ctx)
-+	if endsErr != nil {
-+		return endsErr
-+	}
  	open, err := l.ends.Open(ctx)
- 	if err != nil {
- 		return err

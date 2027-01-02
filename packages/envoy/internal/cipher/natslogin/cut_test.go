@@ -6,6 +6,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -43,7 +44,7 @@ func newLooksRig(t *testing.T) *looksRig {
 	}
 	r := &looksRig{registry: metrics.New(), states: map[string]closer.State{}}
 	r.cutLooks = &cutLooks{
-		copyEnds: func(context.Context) error { return nil }, ends: ends.Store{Pool: st.Pool, Schema: schema}, lists: sessionlist.Store{Pool: st.Pool, Schema: schema, Looks: true},
+		ends: ends.Store{Pool: st.Pool, Schema: schema}, lists: sessionlist.Store{Pool: st.Pool, Schema: schema, Looks: true},
 		clock: clock.Real(), metrics: newCutMetrics(r.registry), overdue: map[int64]bool{},
 		label: func(kind, id string) string { return "label-of-" + kind + "-" + id },
 		sets: []cutSet{{servers: []string{"n1", "n2"}, ask: func(_ context.Context, rows []closer.Row, inquiries ...closer.Inquiry) (closer.Report, error) {
@@ -127,7 +128,7 @@ func cutSeries(more map[string]string) map[string]string {
 	series := map[string]string{
 		`overdue_total{reason="server_silent"}`: "0", `overdue_total{reason="server_unnamed"}`: "0", `overdue_total{reason="connection_stays"}`: "0",
 		`overdue_total{reason="kind_unknown"}`: "0",
-		`looks_late_total{part="hub"}`:         "0", "unlabelled_total": "0",
+		`looks_late_total{part="hub"}`:         "0", `looks_late_total{part="copy"}`: "0", "unlabelled_total": "0",
 	}
 	maps.Copy(series, more)
 	return series
@@ -301,41 +302,53 @@ func TestACutGoesOnWhileTheLooksForAnotherListFail(t *testing.T) {
 	if len(r.asked) != 1 {
 		t.Errorf("two looks asked the hub %d times about a row that the first one finished, want one time", len(r.asked))
 	}
-	if last, _, err := r.ends.LastLook(t.Context(), hubPart); err != nil || last.IsZero() {
-		t.Errorf("the last look is told as %s (%v), want its time", last, err)
+	if r.lastDone(t, "hub").IsZero() {
+		t.Error("two looks that cut are not told as done")
 	}
 }
 
-func TestALookAsksAtOnceAboutTheEndsThatItHadCopied(t *testing.T) {
-	t.Parallel()
-	r := newLooksRig(t)
-	var copied int64
-	r.copyEnds = func(context.Context) error {
-		copied = r.write(t, "copied", 0, closer.Finished)
-		return nil
+func (r *looksRig) lastDone(t *testing.T, part string) time.Time {
+	t.Helper()
+	at, _, err := r.ends.LastLook(t.Context(), part)
+	if err != nil {
+		t.Fatal(err)
 	}
-	r.looks(t, 1)
-	if len(r.asked) != 1 || len(r.asked[0]) != 1 || r.asked[0][0].Number != copied {
-		t.Errorf("the look asked the hub about %v, want the row %d that was copied in it", r.asked, copied)
+	return at
+}
+
+func (r *looksRig) copied(t *testing.T, ago time.Duration) {
+	t.Helper()
+	r.exec(t, `insert into nats_cut_looks (part, done_at) values ('copy', clock_timestamp() - $1::interval) on conflict (part) do update set done_at = excluded.done_at`, ago)
+}
+
+func (r *looksRig) requireGauge(t *testing.T, when, part, begins string) {
+	t.Helper()
+	if gauge := string(r.registry.Text("broker_nats_cut_last_look_timestamp_seconds")); !strings.Contains(gauge, `{part="`+part+`"} `+begins) {
+		t.Errorf("%s the gauge of the last look is %q, want a sample of %s that begins with %s", when, gauge, part, begins)
 	}
 }
 
-func TestALookGoesOnWithoutTheNames(t *testing.T) {
+// TestACopyingThatStandsStillIsSeen looks alone, as a second program does beside a broker that copies no more.
+func TestACopyingThatStandsStillIsSeen(t *testing.T) {
 	t.Parallel()
 	r := newLooksRig(t)
-	r.copyEnds = func(context.Context) error { return errors.New("the names of the ended tokens cannot be read") }
-	r.write(t, "gone", 0, closer.Finished)
+	r.write(t, "before", 0, closer.Finished)
 	r.looks(t, 2)
-	if len(r.asked) != 1 || len(r.asked[0]) != 1 || r.asked[0][0].Label != "label-of-path-gone" {
-		t.Errorf("two looks asked the hub about %v, want one time about the row that stood", r.asked)
+	r.requireSeries(t, "before any copying", cutSeries(nil))
+	r.requireGauge(t, "before any copying", "copy", "0\n")
+	r.requireGauge(t, "before any copying", "hub", "1")
+
+	r.copied(t, 5*time.Second)
+	stopped := r.lastDone(t, "copy")
+	r.write(t, "after", 0, closer.Finished)
+	r.looks(t, 2)
+	r.requireSeries(t, "after two looks, 5 seconds after the last copying", cutSeries(map[string]string{`looks_late_total{part="copy"}`: "2"}))
+	r.requireGauge(t, "5 seconds after the last copying", "copy", strconv.FormatInt(stopped.Unix(), 10)+"\n")
+	if at := r.lastDone(t, "copy"); !at.Equal(stopped) {
+		t.Errorf("after two looks the last copying is told as %s, want %s, when it was", at, stopped)
 	}
-	if last, _, err := r.ends.LastLook(t.Context(), hubPart); err != nil || !last.IsZero() {
-		t.Errorf("the last whole look is told as %s (%v), want none", last, err)
-	}
-	r.copyEnds = func(context.Context) error { return nil }
-	r.looks(t, 1)
-	if last, _, err := r.ends.LastLook(t.Context(), hubPart); err != nil || last.IsZero() {
-		t.Errorf("once the names can be read the last look is told as %s (%v), want its time", last, err)
+	if len(r.asked) != 2 {
+		t.Errorf("four looks without a copying asked the hub %d times about two rows that it finished at once, want one time each", len(r.asked))
 	}
 }
 
@@ -503,35 +516,29 @@ func TestLoginExpiryCannotFinishACutWithASilentServer(t *testing.T) {
 func TestALookThatComesLateIsCountedAndOnlyAWholeLookIsDone(t *testing.T) {
 	t.Parallel()
 	r := newLooksRig(t)
-	ago := func(span time.Duration) {
-		r.exec(t, `update nats_cut_looks set done_at = clock_timestamp() - $1::interval`, span)
-	}
-	last := func() time.Time {
-		at, _, err := r.ends.LastLook(t.Context(), hubPart)
-		if err != nil {
-			t.Fatal(err)
+	r.looks(t, 1)
+	want := cutSeries(nil)
+	r.requireSeries(t, "after the very first look", want)
+	r.copied(t, 0)
+	for _, part := range []string{"hub", "copy"} {
+		for _, step := range []struct {
+			ago  time.Duration
+			late string
+		}{{3 * time.Second, "0"}, {5 * time.Second, "1"}, {0, "1"}} {
+			r.exec(t, `update nats_cut_looks set done_at = clock_timestamp() - case when part = $1 then $2::interval else interval '0' end`, part, step.ago)
+			r.looks(t, 1)
+			want[`looks_late_total{part="`+part+`"}`] = step.late
+			r.requireSeries(t, step.ago.String()+" after the last "+part, want)
 		}
-		return at
 	}
-	r.looks(t, 1)
-	r.requireSeries(t, "after the very first look", cutSeries(nil))
-	ago(3 * time.Second)
-	r.looks(t, 1)
-	r.requireSeries(t, "3 seconds after the last look", cutSeries(nil))
-	ago(5 * time.Second)
-	r.looks(t, 1)
-	late := cutSeries(map[string]string{`looks_late_total{part="hub"}`: "1"})
-	r.requireSeries(t, "5 seconds after the last look", late)
-	r.looks(t, 1)
-	r.requireSeries(t, "right after it", late)
 
-	done := last()
+	done := r.lastDone(t, "hub")
 	r.failed = errors.New("the look was given up")
 	r.write(t, "stays", time.Second, closer.ConnectionStays)
 	if err := r.look(t.Context()); !errors.Is(err, r.failed) {
 		t.Fatalf("a look that is given up ends with %v, want %v", err, r.failed)
 	}
-	if at := last(); !at.Equal(done) {
+	if at := r.lastDone(t, "hub"); !at.Equal(done) {
 		t.Errorf("a look that was given up counts as done at %s, and the last whole one was at %s", at, done)
 	}
 	r.failed = nil
@@ -539,14 +546,12 @@ func TestALookThatComesLateIsCountedAndOnlyAWholeLookIsDone(t *testing.T) {
 	if err := r.look(t.Context()); err == nil {
 		t.Error("a look that cannot read its rows ends without an error")
 	}
-	if at := last(); !at.Equal(done) {
+	if at := r.lastDone(t, "hub"); !at.Equal(done) {
 		t.Errorf("a look without its rows counts as done at %s, and the last whole one was at %s", at, done)
 	}
 	r.exec(t, `alter table away_nats_cuts rename to nats_cuts`)
 	r.looks(t, 2)
-	if gauge := string(r.registry.Text("broker_nats_cut_last_look_timestamp_seconds")); !strings.Contains(gauge, `{part="hub"} 1`) {
-		t.Errorf("the gauge of the last look is %q, want its time", gauge)
-	}
+	r.requireGauge(t, "after another look", "hub", "1")
 }
 
 func TestTheBrokersSweepDeletesThePathsThatWereCutADayAgo(t *testing.T) {

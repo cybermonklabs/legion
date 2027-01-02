@@ -15,14 +15,18 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 )
 
+// A copying begins every copyEvery. One that hangs is given up after copyLate, so that an end that the next one
+// copies still has its connections cut within ten seconds.
 const (
-	// lostNamesLate leaves the most of a look for the hub while the broker's own database hangs.
-	lostNamesLate = time.Second
+	copyEvery = time.Second
+	copyLate  = 2 * time.Second
 
 	rightsAtOnce = 10_000
-	rightsLate   = lostNamesLate / 4
+	rightsLate   = copyLate / 4
 )
 
+// endedRightsCopy copies the ends that stand in the broker's own database into the login's, where the looks of each
+// program read them (natslogin.Cut).
 type endedRightsCopy struct {
 	rights  *oauthstore.Store
 	ends    ends.Store
@@ -30,23 +34,54 @@ type endedRightsCopy struct {
 	failing bool
 }
 
-func newEndedRightsCopy(login *natslogin.Login, rights *oauthstore.Store) *endedRightsCopy {
-	return &endedRightsCopy{rights: rights, ends: ends.Store{Pool: login.Ends, Schema: login.Database.Schema}, clock: clock.Real()}
+// openEndedRightsCopy opens a connection of the copying's own, which close ends. A portion of rights stays locked over
+// one of the broker's pool until its rows stand, and where the login has no other database they would be written over
+// that same pool.
+func openEndedRightsCopy(login *natslogin.Login, rights *oauthstore.Store) (*endedRightsCopy, error) {
+	pool, err := login.Database.OpenPool("the copying of ended rights", 1, func(context.Context, *pgx.Conn) error { return nil })
+	if err != nil {
+		return nil, err
+	}
+	return &endedRightsCopy{rights: rights, ends: ends.Store{Pool: pool, Schema: login.Database.Schema}, clock: clock.Real()}, nil
 }
 
+func (c *endedRightsCopy) close() { c.ends.Pool.Close() }
+
+// run copies every copyEvery until ctx ends, from the moment at which ready says that the login's tables are there.
+func (c *endedRightsCopy) run(ctx context.Context, ready <-chan struct{}) {
+	select {
+	case <-ready:
+	case <-ctx.Done():
+		return
+	}
+	for {
+		next := c.clock.Now().Add(copyEvery)
+		err := c.copyEnds(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+		c.logEnded(err)
+		if c.clock.Sleep(ctx, next.Sub(c.clock.Now())) != nil {
+			return
+		}
+	}
+}
+
+// copyEnds notes that the copying is done only where nothing failed.
 func (c *endedRightsCopy) copyEnds(ctx context.Context) error {
-	err := c.writeEnded(ctx)
-	c.logEnded(err)
-	return err
+	ctx, cancel := c.clock.WithTimeout(ctx, copyLate)
+	defer cancel()
+	if err := c.writeEnded(ctx); err != nil {
+		return err
+	}
+	return c.ends.Looked(ctx, ends.PartCopy)
 }
 
 // writeEnded writes the end of each token that a loss of access ended and of each right that was revoked.
-// It forgets them only after that, so a process that stops in between leaves them to the next look, and a
+// It forgets them only after that, so a process that stops in between leaves them to the next copying, and a
 // row that stands two times does no harm. Of a large backlog of rights it writes the newest first, in
-// portions that each stay written, and leaves to the next looks what does not fit into rightsLate.
+// portions that each stay written, and leaves to the next copyings what does not fit into rightsLate.
 func (c *endedRightsCopy) writeEnded(ctx context.Context) error {
-	ctx, cancel := c.clock.WithTimeout(ctx, lostNamesLate)
-	defer cancel()
 	rightsErr := c.writeRevoked(ctx)
 	return errors.Join(rightsErr, c.writeLost(ctx))
 }

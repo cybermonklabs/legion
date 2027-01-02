@@ -24,8 +24,8 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// The times of the cut: a look begins every LookEvery and has LookLate, which is also how long after one is done
-// the next one counts as late, and a row that is open RowOverdue after its find counts as overdue.
+// The times of the cut: a look begins every LookEvery and has LookLate, which is also how long after a part of the
+// cut was done it counts as late, and a row that is open RowOverdue after its find counts as overdue.
 const (
 	LookEvery  = 2 * time.Second
 	LookLate   = 4 * time.Second
@@ -40,15 +40,14 @@ const (
 	CutAsksTodaysAlone = "broker: the login that cuts NATS connections asks today's servers alone, so each ended right stays open until no login from before its end can be left on the new ones"
 )
 
-const (
-	hubPart = "hub"
+const kindUnknown = "kind_unknown"
 
-	kindUnknown = "kind_unknown"
-)
+// parts are those of which each look reads when they were last done, whichever process does them.
+var parts = []string{ends.PartHub, ends.PartCopy}
 
 type cutMetrics struct {
 	overdue, late, unlabelled *metrics.Counter
-	lastLook                  atomic.Int64
+	lastDone                  map[string]*atomic.Int64
 }
 
 func newCutMetrics(registry *metrics.Registry) *cutMetrics {
@@ -59,21 +58,29 @@ func newCutMetrics(registry *metrics.Registry) *cutMetrics {
 				"server_unnamed (a server answered that its set's setting does not name), connection_stays (a connection was still listed) and "+
 				"kind_unknown (a newer release wrote the end, and this one does not know what it ends)."),
 		late: registry.NewCounter("broker_nats_cut_looks_late_total",
-			"Looks for the connections of ended rights that began more than 4 seconds after any auth process was last done with one, by part: hub (the ends are read, and the hub's servers are asked)."),
+			"Looks for the connections of ended rights that began more than 4 seconds after any auth process was last done with a part of the cut, by part: "+
+				"hub (the ends are read, and the hub's servers are asked) and copy (the broker copies the ends of its own database to where a look reads them)."),
 		unlabelled: registry.NewCounter("broker_nats_cut_unlabelled_total",
 			"Connections of a session or of a service that carried no label at the hub, so that nothing told whose they were, and that were asked to end with the first ended right."),
+		lastDone: map[string]*atomic.Int64{},
 	}
 	for _, reason := range []closer.State{closer.ServerSilent, closer.ServerUnnamed, closer.ConnectionStays} {
 		m.overdue.Declare([2]string{"reason", string(reason)})
 	}
 	m.overdue.Declare([2]string{"reason", kindUnknown})
-	part := [2]string{"part", hubPart}
-	m.late.Declare(part)
+	for _, part := range parts {
+		m.late.Declare([2]string{"part", part})
+		m.lastDone[part] = &atomic.Int64{}
+	}
 	m.unlabelled.Declare()
 	registry.NewGaugeSetFunc("broker_nats_cut_last_look_timestamp_seconds",
-		"When any auth process was last done with a look for the connections of ended rights, by part (hub), as this process last read it; 0 until it has read one.",
+		"When any auth process was last done with a part of the cut of ended rights, by part (hub, copy), as this process last read it; 0 until it has read one.",
 		func() []metrics.GaugeSample {
-			return []metrics.GaugeSample{{Labels: [][2]string{part}, Value: m.lastLook.Load()}}
+			samples := make([]metrics.GaugeSample, len(parts))
+			for i, part := range parts {
+				samples[i] = metrics.GaugeSample{Labels: [][2]string{{"part", part}}, Value: m.lastDone[part].Load()}
+			}
+			return samples
 		})
 	return m
 }
@@ -85,7 +92,6 @@ type cutSet struct {
 }
 
 type cutLooks struct {
-	copyEnds     func(context.Context) error
 	ends         ends.Store
 	lists        sessionlist.Store
 	sets         []cutSet
@@ -99,17 +105,18 @@ type cutLooks struct {
 }
 
 func (l *cutLooks) look(ctx context.Context) error {
-	last, since, err := l.ends.LastLook(ctx, hubPart)
-	if err != nil {
-		return err
+	for _, part := range parts {
+		last, since, err := l.ends.LastLook(ctx, part)
+		if err != nil {
+			return err
+		}
+		if !last.IsZero() {
+			l.metrics.lastDone[part].Store(last.Unix())
+		}
+		if since > LookLate {
+			l.metrics.late.Inc([2]string{"part", part})
+		}
 	}
-	if !last.IsZero() {
-		l.metrics.lastLook.Store(last.Unix())
-	}
-	if since > LookLate {
-		l.metrics.late.Inc([2]string{"part", hubPart})
-	}
-	endsErr := l.copyEnds(ctx)
 	open, err := l.ends.Open(ctx)
 	if err != nil {
 		return err
@@ -126,10 +133,7 @@ func (l *cutLooks) look(ctx context.Context) error {
 		}
 	}
 	l.logLists(listsErr)
-	if endsErr != nil {
-		return nil
-	}
-	return l.ends.Looked(ctx, hubPart)
+	return l.ends.Looked(ctx, ends.PartHub)
 }
 
 func (l *cutLooks) withoutUnknown(open []ends.Row) []ends.Row {
@@ -333,9 +337,6 @@ func (l *cutLooks) tell(cut closer.Cut) {
 // CutOptions are what the cut of one program works with.
 type CutOptions struct {
 	Login *Login
-	// CopyEnds writes the ends that stand in another database into the login's. Each look calls it first, and
-	// goes on without it where it fails, but is then not done.
-	CopyEnds func(context.Context) error
 }
 
 // Cut ends the connections at the hub whose right has ended.
@@ -350,7 +351,7 @@ func NewCut(options CutOptions) (*Cut, error) {
 	login, cfg := options.Login, options.Login.options.NATS
 	schema := login.Database.Schema
 	looks := &cutLooks{
-		copyEnds: options.CopyEnds, ends: ends.Store{Pool: login.Ends, Schema: schema, OtherServers: cfg.NativeURLs != nil && cfg.NativeServerNames == nil},
+		ends:  ends.Store{Pool: login.Ends, Schema: schema, OtherServers: cfg.NativeURLs != nil && cfg.NativeServerNames == nil},
 		lists: sessionlist.Store{Pool: login.Ends, Schema: schema}, clock: clock.Real(), metrics: newCutMetrics(login.options.Registry),
 	}
 	cut := &Cut{looks: looks, login: login.Database}

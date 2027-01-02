@@ -1,0 +1,14 @@
+# nats-loss-hub-note-stands-for-the-copying: a look tells the copying as done too, so a copying that stands still is seen by nobody while another program looks.
+# package: ./internal/cipher/natslogin/
+# must fail: TestACopyingThatStandsStillIsSeen
+--- a/packages/envoy/internal/cipher/natslogin/cut.go
++++ b/packages/envoy/internal/cipher/natslogin/cut.go
+@@ -133,7 +133,7 @@
+ 		}
+ 	}
+ 	l.logLists(listsErr)
+-	return l.ends.Looked(ctx, ends.PartHub)
++	return errors.Join(l.ends.Looked(ctx, ends.PartHub), l.ends.Looked(ctx, ends.PartCopy))
+ }
+ 
+ func (l *cutLooks) withoutUnknown(open []ends.Row) []ends.Row {

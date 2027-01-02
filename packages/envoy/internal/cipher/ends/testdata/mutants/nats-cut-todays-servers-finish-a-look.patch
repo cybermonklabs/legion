@@ -3,7 +3,7 @@
 # must fail: TestTodaysServersAloneFinishNothing/one_process
 --- a/packages/envoy/internal/cipher/natslogin/cut.go
 +++ b/packages/envoy/internal/cipher/natslogin/cut.go
-@@ -199,7 +199,7 @@
+@@ -203,7 +203,7 @@
  			return err
  		}
  	}
