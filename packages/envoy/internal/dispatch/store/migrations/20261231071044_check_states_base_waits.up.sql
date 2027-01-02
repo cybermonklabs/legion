@@ -124,6 +124,9 @@ begin
       where o.issue_key = p_issue order by w.mark loop
     perform check_states_wake_base_wait(parked);
   end loop;
+  if exists (select from check_states_owed where issue_key = p_issue and due_at <= clock_timestamp()) then
+    perform check_states_owe(p_issue);
+  end if;
 end $$;
 
 create function check_states_pull_base_moved() returns trigger
