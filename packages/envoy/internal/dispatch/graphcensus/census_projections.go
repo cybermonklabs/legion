@@ -289,8 +289,7 @@ var projections = []projection{{
 		"graph_ties' followed_by: the row side is every followed_by edge graph_ties answers out of an ask node"+
 			" not gone, read node by node, as the triple of that node, followed_by and its session, against every"+
 			" followed_by an ask node not gone states now, an edge graph_ties answers from an unmarked row aside",
-		followerRowUnmarked, `
-		select count(*) from ask_followers f where octet_length(f.session_id) > `+addressBound, graphstore.KindAsk),
+		followerRowUnmarked, followerPastBound, graphstore.KindAsk),
 	edgeProjection("ask_parent"+edgeSuffix, graphstore.TupleOwnedBy,
 		"graph_ties' half of an ask's placement, its owned_by: the row side is every owned_by edge graph_ties"+
 			" answers out of an ask node not gone, read node by node, as the triple of that node, owned_by and the"+
