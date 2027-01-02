@@ -820,6 +820,21 @@ func retryRows() []permitRow {
 		reads: []agentsockettest.Answer{envoyopstest.SocketSession(ownerA, ""), {Drop: true}, envoyopstest.SocketSession(ownerB, "")},
 		do:    followTopics(teamTopic), want: permitWant{exit: 1, code: "SESSION_CHANGED"},
 	})
+	shut := envoyopstest.SocketSession(ownerA, "")
+	shut.Shut = true
+	rows = append(rows, permitRow{id: "B38/local", kind: kindProgram,
+		reads: []agentsockettest.Answer{envoyopstest.SocketSession(ownerA, ""), shut, envoyopstest.SocketSession(ownerA, "")},
+		do:    followTopics(teamTopic), want: permitWant{exit: 0, local: 1},
+		check: func(t *testing.T, c *run) {
+			if reads := len(c.r.SocketRequests("/session")); reads != 3 {
+				t.Errorf("%d session reads; want three: the pin, the connection whose POST failed before a byte, and a fresh read before the second attempt", reads)
+			}
+		},
+	})
+	rows = append(rows, permitRow{id: "B39/local-zero-byte-post", kind: kindProgram,
+		reads: []agentsockettest.Answer{envoyopstest.SocketSession(ownerA, ""), shut, envoyopstest.SocketSession(ownerB, "")},
+		do:    followTopics(teamTopic), want: permitWant{exit: 1, code: "SESSION_CHANGED"},
+	})
 	dropFirst := func(c *run) {
 		c.r.Listener.Script(http.MethodPost, "/v1/messages/send", listenerclienttest.Answer{Drop: true}, listenerclienttest.Answer{Receipt: true})
 	}
