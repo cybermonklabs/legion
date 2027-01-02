@@ -441,6 +441,42 @@ func TestStagingAResumedRecoveryKeepsItsFirstCheckWait(t *testing.T) {
 	}
 }
 
+// A started test that the bot ends as lost at its limit keeps the bot's check wait with its lost
+// work, as each other lost work does: the wait configured when the bot stored it (Bot.CheckWait),
+// though the bot did not wait for a listed check there. Here the wait is 4 minutes, not the default
+// CheckWait, for a GitHub run whose reads fail and for a build that no bot can read.
+func TestStagingAnUnendedTestKeepsTheBotsCheckWait(t *testing.T) {
+	t.Parallel()
+	t.Run("github", func(t *testing.T) {
+		t.Parallel()
+		r := newStagingRig(t)
+		r.b.CheckWait = 4 * time.Minute
+		r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "in_progress"}}
+		// The push that runs again has listed checks that have not ended, so it waits.
+		r.g.jobs[200] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "in_progress"}}
+		r.step(t)
+		s := r.first(t)
+		r.b.StagingGitHub = &failingRunReads{StagingReads: r.g, failing: true, reads: map[int64]int{}}
+		r.ageSend(t, s, 1, "6 hours 31 minutes")
+		r.step(t)
+		wantRanAgain(t, r, unendedRunWork, mergebot.PushOutsideCancel)
+		if got := r.first(t).Pushes[0].CancelCheckWait; got == nil || *got != 4*time.Minute {
+			t.Errorf("the lost run's push reads check wait %s; want the bot's 4m0s", checkWaitText(got))
+		}
+	})
+	t.Run("build", func(t *testing.T) {
+		t.Parallel()
+		r, s := startedLongAgoBuildRig(t, nil, noBuildTester, "9 hours 30 minutes")
+		r.b.CheckWait = 4 * time.Minute
+		r.ageSend(t, s, 1, "9 hours 31 minutes")
+		r.step(t)
+		wantRanAgain(t, r, mergebot.BuildServiceWork, mergebot.PushRunsAgain)
+		if got := r.first(t).Pushes[0].CancelCheckWait; got == nil || *got != 4*time.Minute {
+			t.Errorf("the lost build's push reads check wait %s; want the bot's 4m0s", checkWaitText(got))
+		}
+	})
+}
+
 // The landing's read of the checks at the staging commit keeps the checks of the push that passed,
 // as the staging's judgment did (spec R21): an end of another App's check that the first push left
 // there, which the second push's pass did not count, does not stop the landing.
