@@ -107,8 +107,6 @@ func startPrograms(t *testing.T) *programs {
 	return startProgramsOn(t, 1, firstServer)
 }
 
-// startProgramsOn starts the programs on a hub whose stores have that many copies. hub makes the addresses that
-// each program gets out of those of the servers.
 func startProgramsOn(t *testing.T, copies int, hub func(servers []string) string) *programs {
 	t.Helper()
 	p := startHubOn(t, roles.GroupListener, copies, hub)
@@ -888,7 +886,6 @@ func (p *programs) bothRoutes(t *testing.T) {
 			require.Equal(t, http.StatusAccepted, status, "%s", body)
 			var answer listenerwire.PublishResponse
 			require.NoError(t, json.Unmarshal(body, &answer))
-			// The route names a stored message's source to its source session alone, and Dispatch has none.
 			if as != nil {
 				require.Equal(t, item.Source, answer.Source, "the route knows the session's own message: %s", body)
 			}
@@ -1022,7 +1019,6 @@ func (p *programs) daemonWithoutALiveHolder(t *testing.T) {
 				before := p.lastSequence(t)
 				answer := p.daemon.send(t, item)
 				for _, message := range p.storedAfter(t, before) {
-					// The listener asks for the role's pod to be woken on each refusal, in the same stream.
 					require.True(t, bus.IsLegionWakeSubject(message.Subject), "a refused send stored a message on %s, and its answer was %+v", message.Subject, answer)
 				}
 				require.Equal(t, want, answer)
@@ -1031,8 +1027,6 @@ func (p *programs) daemonWithoutALiveHolder(t *testing.T) {
 	}
 }
 
-// Two listeners of one machine run, and only one of them holds the machine's delivery lease. The hub gives each
-// send to either, so the standby answers some as it is, and all of them once the other has stopped.
 func (p *programs) standby(t *testing.T) {
 	becomes := func(listener *listenertest.Listener, role string) {
 		t.Helper()
@@ -1117,10 +1111,6 @@ func (p *programs) whoHoldsARole(t *testing.T) {
 	}
 }
 
-// besideDispatch starts a listener with the settings that gcp:Dispatch gives its own (infra/gcp,
-// dispatchListenerEnv) and has Dispatch send through it. Sessions register at the stack's other listener,
-// as this one's grant holds no call on a session's consumer. Its two reapers run all the while, so that
-// a call of theirs that the hub refuses fails the test too.
 func (p *programs) besideDispatch(t *testing.T) {
 	beside := *p
 	beside.listener = listenertest.Start(t, listenertest.Options{
