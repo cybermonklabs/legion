@@ -307,6 +307,16 @@ func TestEachPageOfTheDocumentsOfTextsNamesEveryText(t *testing.T) {
 	if !slices.Equal(seen, documents) {
 		t.Errorf("the pages hold %q, want each document once, the oldest first: %q", seen, documents)
 	}
+	query = "include=text,questions&limit=1&" + textsNamed(named[:2]...)
+	for page := range 2 {
+		answer := apitest.DecodeBody[documentsOfTexts](t, rig.get(t, "bob", query))
+		if len(answer.Items) != 1 || answer.Items[0].Markdown == nil || answer.Items[0].Questions == nil || (answer.Next == nil) != (page == 1) {
+			t.Fatalf("with include=text,questions, page %d is %+v, want one document with its text and its questions", page, answer)
+		}
+		if answer.Next != nil {
+			_, query, _ = strings.Cut(*answer.Next, "?")
+		}
+	}
 	if all := rig.questions(t, "bob", named...); len(all.Items) != 30 {
 		t.Errorf("without limit: %d documents, want all 30: questions hold a page to no fewer rows", len(all.Items))
 	}
