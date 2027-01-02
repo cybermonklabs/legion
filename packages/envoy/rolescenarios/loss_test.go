@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
@@ -15,7 +16,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
+	"github.com/sjawhar/envoy/topology"
 )
+
+const lossWait = 30 * time.Second
 
 type loss struct {
 	*rig
@@ -49,6 +53,7 @@ func (l loss) holdsAgain(before uint64) {
 	if got := l.running.release(native.RoleReleaseModeRelease); got != native.RoleEndResultClaimAgain {
 		l.t.Errorf("a release under the lost epoch hears %s, want that it has to claim again", got)
 	}
+	l.clock.Pass(lossWait)
 	if l.running.holds(); l.running.epoch <= before {
 		l.t.Errorf("the running agent's epoch is %d, want one above %d", l.running.epoch, before)
 	}
@@ -120,6 +125,41 @@ func TestEachRoleStoreIsLostAlone(t *testing.T) {
 			t.Error("the running agent does not hear of the gap")
 		}
 	})
+	for what, ends := range map[string]bool{
+		"the leases, right after a heartbeat":                                     false,
+		"the leases, right after a heartbeat, and a message ends before the next": true,
+	} {
+		t.Run(what, func(t *testing.T) {
+			t.Parallel()
+			l := newRig(t).twoRoles()
+			if ends {
+				l.clock.Pass(72*time.Hour - lossWait)
+				l.running.holds()
+			}
+			l.running.beat()
+			epoch := l.running.epoch
+			l.lose("KV_" + bus.RoleLeasesBucket)
+			at := l.clock.Now()
+			lost := roles.Group{Side: service, LeasesLostAt: at.UTC().Truncate(time.Millisecond)}
+			l.serve(lost, lost)
+			if ends {
+				l.clock.Pass(lossWait + 15*time.Second)
+				l.awaitWholePass()
+				if n := l.inMailbox(); n != 0 {
+					t.Errorf("%d copies are left after 72 hours", n)
+				}
+			}
+			l.clock.Pass(contracts.SessionHeartbeat - l.clock.Now().Sub(at))
+			l.running.beat()
+			if got := l.running.asks(); got.Result != native.LeaseResultNoLease {
+				t.Errorf("the running agent asks who holds its role and hears %+v, want no lease", got)
+			}
+			got := l.running.claim(native.RoleClaimModeSoft)
+			if took := l.clock.Now().Sub(at); got.Result != native.RoleClaimResultHeld || l.running.epoch <= epoch || took > 100*time.Second {
+				t.Errorf("the running agent claims %v after the loss, with epoch %d before it, and hears %+v", took, epoch, got)
+			}
+		})
+	}
 	t.Run("the outcomes", func(t *testing.T) {
 		t.Parallel()
 		l := newRig(t).twoRoles()
@@ -135,7 +175,9 @@ func TestEachRoleStoreIsLostAlone(t *testing.T) {
 	t.Run("the mailboxes", func(t *testing.T) {
 		t.Parallel()
 		l := newRig(t).twoRoles()
-		l.lose(native.RoleMailboxStream)
+		for n := range topology.RoleMailStreams {
+			l.lose(n.Name())
+		}
 		restored := roles.Group{Side: service, RestoredAt: l.clock.Now().UTC().Truncate(time.Millisecond)}
 		l.serve(restored, restored)
 		l.clock.Pass(11 * time.Second)
@@ -149,15 +191,19 @@ func TestEachRoleStoreIsLostAlone(t *testing.T) {
 		l.running.handles()
 		l.handlesAll(false)
 	})
-	t.Run("the mailboxes, set back to an hour ago", func(t *testing.T) {
+	t.Run("one stream of the mailboxes, set back to an hour ago", func(t *testing.T) {
 		t.Parallel()
 		l := newRig(t).twoRoles()
-		old := l.copyOf(native.RoleMailboxStream)
+		mail := topology.RoleMailStreamOf(l.running.role.Project, l.running.role.Name)
+		if mail == topology.RoleMailStreamOf(l.stopped.role.Project, l.stopped.role.Name) {
+			t.Fatal("the mail of the stopped agent lies in the same stream")
+		}
+		old := l.copyOf(mail.Name())
 		l.clock.Pass(time.Hour)
 		l.running.beat()
 		l.running.handles()
 		l.send(l.sender, l.running.role, "stored since", "stored since")
-		l.setBack(native.RoleMailboxStream, old)
+		l.setBack(mail.Name(), old)
 		if got := l.send(l.sender, l.running.role, "stored since", "stored since"); got.Outcome != rolelease.SendDelivered {
 			t.Errorf("the send whose copy went with the store hears %+v on its next try", got)
 		}
@@ -170,7 +216,7 @@ func TestEachRoleStoreIsLostAlone(t *testing.T) {
 			t.Error("the stopped agent does not hear of the gap")
 		}
 	})
-	t.Run("the links and the keys of suspended roles", func(t *testing.T) {
+	t.Run("the links", func(t *testing.T) {
 		t.Parallel()
 		l := newRig(t).twoRoles()
 		l.other.holds()
@@ -181,7 +227,7 @@ func TestEachRoleStoreIsLostAlone(t *testing.T) {
 		l.takesOver("ses_last", "ses_next")
 		l.handlesAll(true)
 	})
-	t.Run("the links and the keys of suspended roles, set back to an hour ago", func(t *testing.T) {
+	t.Run("the links, set back to an hour ago", func(t *testing.T) {
 		t.Parallel()
 		l := newRig(t).twoRoles()
 		l.other.holds()
@@ -216,7 +262,7 @@ func TestEachRoleStoreIsLostAlone(t *testing.T) {
 	})
 }
 
-// The service has taken the roles over from the listener.
+// The service has taken the roles over from the listener, and nobody writes the records of the groups again.
 func TestARoleGoesOnWithOneStoreOfTheGroups(t *testing.T) {
 	t.Parallel()
 	stores := []string{"KV_" + bus.RoleGroupsBucket, "KV_" + bus.RoleGroupsCopyBucket}
@@ -254,19 +300,13 @@ func TestARoleGoesOnWithOneStoreOfTheGroups(t *testing.T) {
 					}
 				}
 			}
-			same := func(when string) {
-				t.Helper()
-				r.serve(groupOf(service), groupOf(service))
-				r.pass()
-				differ(when, "0")
-			}
-			same("both stores hold the records")
+			r.pass()
+			differ("both stores are there", "0")
 
 			rolestoretest.SetBack(t, r.cluster, r.admin, stream, old)
 			goesOn("one store is set back to the listener")
 			r.pass()
-			differ("one store is set back to the listener", "1")
-			same("both hold the records again")
+			differ("after a pass", "0")
 
 			rolestoretest.Delete(t, r.admin, stream)
 			goesOn("one store is away")
@@ -276,11 +316,8 @@ func TestARoleGoesOnWithOneStoreOfTheGroups(t *testing.T) {
 			differ("one store is away", "1")
 
 			rolestoretest.Make(t, r.cluster, r.admin, rolestoretest.Configs()[stream])
-			goesOn("one store was made again and is empty")
 			r.pass()
-			differ("one store was made again and is empty", "1")
-			same("the new one has the records too")
-
+			differ("the store was made again and a pass came", "0")
 			rolestoretest.Delete(t, r.admin, stores[1-i])
 			goesOn("the other store is away")
 		})
@@ -373,6 +410,7 @@ func replaces(session string) func(*native.RoleClaimRequest) {
 func TestASuccessorKnowsTheWholeChain(t *testing.T) {
 	t.Parallel()
 	t.Run("a claim that replaces no session of its own", opensNoChain)
+	t.Run("a session that signs in for another principal", startsAChainAnew)
 	r := newRig(t)
 	a, b, c, stranger := r.agent("ses_a"), r.agent("ses_b"), r.agent("ses_c"), r.agentOf(somebodyElse, "ses_stranger")
 	a.holds()
@@ -459,6 +497,26 @@ func opensNoChain(t *testing.T) {
 		}
 		if got := claim.by.release(native.RoleReleaseModeRelease); got != native.RoleEndResultDone {
 			t.Fatalf("the release hears %s", got)
+		}
+	}
+}
+
+func startsAChainAnew(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	for _, turn := range []struct {
+		person, replaced, role string
+	}{{lovelace, "ses_a", "reviewer"}, {somebodyElse, "ses_c", "planner"}} {
+		former, session := r.agentOf(turn.person, turn.replaced), r.agentOf(turn.person, "ses_b")
+		former.role = rolelease.Role{Project: "ACME", Name: turn.role}
+		session.role = former.role
+		former.holds()
+		session.beat()
+		if got := session.claim(native.RoleClaimModeSoft, replaces(turn.replaced)); got.Result != native.RoleClaimResultHeld {
+			t.Fatalf("ses_b takes the place of %s and hears %+v", turn.replaced, got)
+		}
+		if got := r.chainOf("ses_b"); !slices.Equal(got, []string{turn.replaced}) {
+			t.Errorf("after it replaced %s, the chain of ses_b names %q, want that one alone", turn.replaced, got)
 		}
 	}
 }
