@@ -75,7 +75,7 @@ func (op Operation[I, O]) Facts() OperationFacts {
 		Ref: op.Ref(), Module: op.module, Huma: op.Huma, Policy: op.Policy, Defaults: op.defaults, Query: op.Query, Body: op.Body,
 		Answers: op.Answers, Generated: op.generated,
 		Register: func(api huma.API, registered huma.Operation) {
-			huma.Register(api, registered, func(context.Context, *I) (*O, error) { return nil, nil })
+			huma.Register(api, registered, func(context.Context, *struct{}) (*O, error) { return nil, nil })
 		},
 	}
 }

@@ -61,6 +61,14 @@ type One struct {
 	Body *ActorInput
 }
 
+// Actor is who the body says acts, and nil where it says nothing or there is no body.
+func (one *One) Actor() *model.Actor {
+	if one.Body == nil {
+		return nil
+	}
+	return one.Body.Actor
+}
+
 // ActorInput is a body whose only member is who acts.
 type ActorInput struct {
 	Actor *model.Actor `json:"actor"`
