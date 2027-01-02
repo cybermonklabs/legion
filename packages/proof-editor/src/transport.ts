@@ -15,6 +15,8 @@ import type { Awareness } from "y-protocols/awareness";
 import type { Doc } from "yjs";
 
 import { showUnsavedInput } from "./editing-session";
+import { type LostWordsWatch, watchLostWords } from "./lost-words";
+import { forgetAnsweredWords, keepLostWords, keepsLetter } from "./lost-words-store";
 import { openPendingEdits } from "./pending-edits";
 import type { RowWriter } from "./pending-rows";
 import {
@@ -42,11 +44,11 @@ export function showKeptInputNotSaved(rows: readonly UnloadRow[], login: string 
 
 export { type KeptEntry, keptEntries, watchDocument } from "./kept-text";
 export { openPendingEdits } from "./pending-edits";
-export {
-  type PendingEdits,
-  type PendingKey,
-  type RestoredEdit,
-  type RowWriter,
+export type {
+  PendingEdits,
+  PendingKey,
+  RestoredEdit,
+  RowWriter,
 } from "./pending-rows";
 export {
   type PendingState,
@@ -185,6 +187,7 @@ export function createDocumentConnection({
   callbacks,
 }: DocumentConnectionOptions): DocumentConnection {
   let sync: PendingSync | undefined;
+  let lostWords: LostWordsWatch | undefined;
   const doc = createProofDoc({ gcFilter: () => sync?.mayCollect() ?? true });
   let destroyed = false;
   let announced = false;
@@ -241,6 +244,7 @@ export function createDocumentConnection({
           messageReconnectTimeout: answerTimeoutMs,
         });
         sync?.socketOpened();
+        lostWords?.socketOpened();
       });
       this.addEventListener("message", () => {
         if (isCurrent()) {
@@ -353,7 +357,9 @@ export function createDocumentConnection({
     },
     onMessage: ({ event }) => {
       if (event.data instanceof ArrayBuffer) {
-        void sync?.frameReceived(new Uint8Array(event.data));
+        const frame = new Uint8Array(event.data);
+        lostWords?.frameReceived(frame);
+        void sync?.frameReceived(frame);
       }
     },
     onStateless: ({ payload }) => {
@@ -394,10 +400,19 @@ export function createDocumentConnection({
     throw new Error("Dispatch document provider did not create awareness.");
   }
   const unsavedListeners = new Set<() => void>();
+  lostWords = watchLostWords({
+    doc,
+    isKept: (client, clock) => keepsLetter(artifactId, client, clock),
+    onLost: (lost) => keepLostWords(artifactId, callbacks.writer.login, lost),
+    remoteOrigin: provider,
+    unconfirmed: () => sync?.unanswered() ?? [],
+  });
   sync = startPendingSync({
     artifactId,
     doc,
+    lostWords,
     onChange: (state) => {
+      if (state.count === 0 && state.kept === 0) forgetAnsweredWords(artifactId);
       callbacks.onPending(state);
       for (const listener of [...unsavedListeners]) listener();
     },
@@ -425,6 +440,7 @@ export function createDocumentConnection({
       globalThis.document?.removeEventListener("visibilitychange", testOnceShown);
       clearFocusTimer();
       sync?.destroy();
+      lostWords?.destroy();
       provider.destroy();
       websocket.destroy();
       doc.destroy();

@@ -865,7 +865,7 @@ func TestEveryRemoteApplyOfARoomIsJudgedOrNot(t *testing.T) {
 					t.Fatal(e)
 				}
 			case "catch-up batch":
-				_, open, e := s.applyRemoteBatch(room, live, u, nil, 0)
+				_, open, e := s.applyRemoteBatch(room, live, u, nil, 0, nil)
 				if e != nil || !open {
 					t.Fatalf("catch-up batch: open=%t err=%v", open, e)
 				}

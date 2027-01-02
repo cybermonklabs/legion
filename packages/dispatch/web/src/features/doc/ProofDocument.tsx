@@ -138,6 +138,7 @@ import { useFollowedHash } from "./followed-hash";
 import { HeldKeysLine, type TextIs } from "./HeldKeysLine";
 import type { Highlight } from "./highlight";
 import { useKeptServedAsks } from "./kept-served-asks";
+import { LostWords } from "./LostWords";
 import { cursorLeftIn, returnToTheCursor } from "./left-cursor";
 import {
   liveTextQueryOptions,
@@ -1502,6 +1503,15 @@ export function ProofDocument({
       ) : null}
       {quoteRefusal === undefined ? null : <p role="status">{quoteRefusal}</p>}
       <UnsavedInput artifactId={artifact.id} />
+      <LostWords
+        artifactId={artifact.id}
+        login={user.login}
+        putBack={
+          page && !isClosed && !schemaReadOnly && editorHandle !== undefined
+            ? (words) => editorHandle.putBackWords(words)
+            : undefined
+        }
+      />
       <HeldKeysLine held={heldKeys} text={textIs} />
       {removedAdmission === undefined ? null : (
         <div className="space-y-3" data-testid="removed-document">

@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  A document page shows you the words that you typed in a paragraph which an agent deleted or rewrote before it had seen them, with Copy, Put back and Dismiss. It also shows words that you typed while the page was offline, and it shows them again after the page is loaded again, until you put them back or dismiss them.
+time: 2027-01-02T07:15:00Z
+custom:
+  Issue: INFRA-7430

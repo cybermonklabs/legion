@@ -272,6 +272,7 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 		r.instance.delivery.committed.Store(r.seq)
 		r.instance.noteCommit(txn, view)
 	}
+	noteUnseenLetters(txn, view)
 	note := &commitNote{seq: r.seq}
 	moved := false
 	fragment := r.fragment
@@ -820,6 +821,7 @@ func blocksWithAsks(live *crdt.Doc, tree *pmdoc.Node) []roomBlock {
 }
 
 func (r *roomRendering) arm(live *crdt.Doc) {
+	live.SetCommitFacts(true)
 	live.SetCommitNote(r.note)
 }
 

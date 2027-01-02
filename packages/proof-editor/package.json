@@ -103,6 +103,11 @@
       "bun": "./src/editing-session.ts",
       "default": "./src/editing-session.ts"
     },
+    "./lost-words": {
+      "types": "./src/lost-words-store.ts",
+      "bun": "./src/lost-words-store.ts",
+      "default": "./src/lost-words-store.ts"
+    },
     "./unload-fallback": {
       "types": "./src/unload-fallback.ts",
       "bun": "./src/unload-fallback.ts",
