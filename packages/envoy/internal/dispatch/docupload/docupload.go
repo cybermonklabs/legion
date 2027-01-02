@@ -31,7 +31,7 @@ type Reading struct {
 	Alike   [][]byte
 	kept    []*pmdoc.Node
 	unlinks bool
-	held    bool
+	held    []heldAsk
 }
 
 // Refusal is why no document holds the text that was read, or nil. question says that a question of a
@@ -226,7 +226,7 @@ func (r *reader) read(ctx context.Context, a asked, partly bool) (out Reading, f
 
 func (r *reader) staysInWhole(out Reading, text string) []alike {
 	whole := out.Whole
-	if whole == nil || out.held || whole.Refused != nil || len(whole.Broken) > 0 || whole.Written != nil && !whole.Written.Same {
+	if whole == nil || len(out.held) > 0 || whole.Refused != nil || len(whole.Broken) > 0 || whole.Written != nil && !whole.Written.Same {
 		return nil
 	}
 	s := &stretch{in: r.top, to: len(r.top.blocks), text: text, blocks: whole.Blocks, sent: whole.Starts}
@@ -261,17 +261,10 @@ func (r *reader) whole(ctx context.Context, text, why string) (Reading, error) {
 		return Reading{}, err
 	}
 	whole := &readings[0]
-	for _, ask := range held {
-		ask.putBack(whole)
+	if err := putBack(ctx, r.codec, held, whole); err != nil {
+		return Reading{}, err
 	}
-	if len(held) > 0 && whole.Written != nil {
-		counted, err := r.codec.Read(ctx, []doctext.Piece{{Markdown: whole.Written.Markdown, Source: doctext.Stored, Place: doctext.Whole}})
-		if err != nil {
-			return Reading{}, err
-		}
-		whole.Written.Counts = counted[0].Counts
-	}
-	return Reading{Whole: whole, Why: why, held: len(held) > 0}, nil
+	return Reading{Whole: whole, Why: why, held: held}, nil
 }
 
 type level struct {

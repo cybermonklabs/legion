@@ -21,6 +21,7 @@ type Document struct {
 	Stands  *pmdoc.StandIns
 	Changes []doctext.Change
 	whole   bool
+	held    []heldAsk
 	renamed map[string]string
 }
 
@@ -40,14 +41,18 @@ func (d Document) Rendered(ctx context.Context, codec doctext.Codec, stored *pmd
 		}
 		return d.laidOut(codec, stored.Schema, *written)
 	}
-	writings, err := codec.Write(ctx, []doctext.Run{{Blocks: d.Tree.Children, Place: doctext.Whole}})
+	blocks := withStandIns(d.Tree.Children, d.held)
+	writings, err := codec.Write(ctx, []doctext.Run{{Blocks: blocks, Place: doctext.Whole}})
 	if err != nil {
 		return nil, err
 	}
 	if writings[0].Refused != nil {
 		return nil, writings[0].Refused
 	}
-	return d.laidOut(codec, stored.Schema, writings[0])
+	if err := putBack(ctx, codec, d.held, &doctext.Reading{Blocks: blocks, Written: &writings[0]}); err != nil {
+		return nil, err
+	}
+	return d.laidOut(codec, stored.Schema, *withIDs(writings[0], d.Tree.Children))
 }
 
 func (d Document) withNewIDs(stored *pmdoc.RenderedDocument) *pmdoc.RenderedDocument {
@@ -155,7 +160,7 @@ func (r Reading) Document(stored *pmdoc.RenderedDocument, live *pmdoc.Node) (Doc
 		return Document{}, err
 	}
 	pmdoc.StripServerOwnedAttrs(tree)
-	out := Document{Tree: tree, Stands: stands, whole: r.Whole != nil, renamed: map[string]string{}}
+	out := Document{Tree: tree, Stands: stands, whole: r.Whole != nil, held: r.held, renamed: map[string]string{}}
 	var before [][]*pmdoc.Node
 	for index, change := range changes {
 		first := places[index]

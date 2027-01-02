@@ -195,6 +195,36 @@ func TestAnUploadReadsItsWholeTextWhereTheStoredOneIsUnsure(t *testing.T) {
 	}
 }
 
+func TestAnUploadKeepsAnAnsweredQuestionThatCannotBeRead(t *testing.T) {
+	t.Parallel()
+	const opener = `:::ask{#a1 urgency="med" multiple="false" state=`
+	tree := storedText(t, "Intro.\n\n"+opener+"\"open\"}\nShould we ship?\n:::\n\nLast.\n").Tree
+	ask := tree.Children[1]
+	ask.Attrs.Block["state"] = "answered"
+	ask.Attrs.Block["answered_by"] = "alice"
+	ask.Children = append(ask.Children, &pmdoc.Node{
+		Type:     "code_block",
+		Attrs:    pmdoc.Attrs{BlockID: pmdoc.Some("c1"), Core: pmdoc.CodeBlockAttrs{Language: pmdoc.Null[string]()}},
+		Children: []*pmdoc.Node{{Type: "text", Text: "a line\nand one"}},
+	})
+	stored := laidOut(t, tree)
+	stored.Layout = stored.Layout.WithReading(pmdoc.TextReading{})
+	if !strings.Contains(stored.Markdown, "answered_by") {
+		t.Fatalf("the stored text %q does not say who answered", stored.Markdown)
+	}
+	reading, err := docupload.Read(t.Context(), doctext.Go(), stored, strings.Replace(stored.Markdown, "Intro.", "Introduction.", 1), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := made(t, doctext.Go(), stored, reading)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "Introduction.\n\n" + opener + "\"open\"}\nShould we ship?\n\n```\na line\nand one\n```\n:::\n\nLast.\n"; got.Markdown != want {
+		t.Errorf("stores %q, want %q", got.Markdown, want)
+	}
+}
+
 func TestAChangeInsideATypedBlockReadsTheBlocksBesideItAlone(t *testing.T) {
 	t.Parallel()
 	var inside []string

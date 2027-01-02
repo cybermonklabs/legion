@@ -1,12 +1,16 @@
 package docupload
 
 import (
+	"context"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
+
+const standIn = "z"
 
 type heldAsk struct {
 	block   *pmdoc.Node
@@ -37,7 +41,7 @@ func (r *reader) withoutBrokenAsks(text string) (string, []heldAsk) {
 			return true
 		}
 		held = append(held, heldAsk{block: block, prefix: prefix, inside: lines[first:last], offsets: r.offsetsIn(block, start+first, start+last)})
-		text = text[:at+first] + prefix + "z\n" + text[at+last:]
+		text = text[:at+first] + prefix + standIn + "\n" + text[at+last:]
 		return false
 	})
 	return text[1 : len(text)-1], held
@@ -79,6 +83,39 @@ func (r *reader) linesOf(block *pmdoc.Node) (string, int, bool) {
 	return "", 0, false
 }
 
+func putBack(ctx context.Context, codec doctext.Codec, held []heldAsk, whole *doctext.Reading) error {
+	for _, ask := range held {
+		ask.putBack(whole)
+	}
+	if len(held) == 0 || whole.Written == nil {
+		return nil
+	}
+	counted, err := codec.Read(ctx, []doctext.Piece{{Markdown: whole.Written.Markdown, Source: doctext.Stored, Place: doctext.Whole}})
+	if err != nil {
+		return err
+	}
+	whole.Written.Counts = counted[0].Counts
+	return nil
+}
+
+func withStandIns(blocks []*pmdoc.Node, held []heldAsk) []*pmdoc.Node {
+	if len(held) == 0 {
+		return blocks
+	}
+	document := (&pmdoc.Node{Type: "doc", Children: blocks}).Clone()
+	pmdoc.Walk(document, func(block *pmdoc.Node) bool {
+		stands := slices.ContainsFunc(held, func(ask heldAsk) bool { return ask.block.Type == block.Type && ask.block.ID() == block.ID() })
+		if stands && len(block.Children) > 0 {
+			block.Children = []*pmdoc.Node{{
+				Type: "paragraph", Attrs: pmdoc.Attrs{BlockID: block.Children[0].Attrs.BlockID},
+				Children: []*pmdoc.Node{{Type: "text", Text: standIn}},
+			}}
+		}
+		return !stands
+	})
+	return document.Children
+}
+
 func (a heldAsk) putBack(reading *doctext.Reading) {
 	path := ""
 	var place func(blocks []*pmdoc.Node, above string)
@@ -103,7 +140,7 @@ func (a heldAsk) putBack(reading *doctext.Reading) {
 	}
 	at := named + strings.IndexByte(written.Markdown[named:], '\n') + 1
 	line, rest, _ := strings.Cut(written.Markdown[at:], "\n")
-	prefix, isStandIn := strings.CutSuffix(line, "z")
+	prefix, isStandIn := strings.CutSuffix(line, standIn)
 	if !isStandIn {
 		return
 	}
