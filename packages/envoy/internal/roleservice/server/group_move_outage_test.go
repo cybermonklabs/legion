@@ -160,6 +160,14 @@ func (p *programs) movesWithoutALeader(t *testing.T, stops func(leader string, a
 			p.awaitReady(t, "the role service", p.serviceURL)
 			p.awaitReady(t, "the listener", p.listener.URL)
 			p.awaitReady(t, "the second listener", b.second.listener.URL)
+			for _, listener := range []*programs{p, b.second} {
+				for _, role := range []string{b.here.role, b.there.role} {
+					testwait.Until(t, "a listener to say again who holds "+role, func() (string, bool) {
+						status, body := listener.lookup(t, role)
+						return fmt.Sprintf("%d %s", status, body), status == http.StatusOK
+					})
+				}
+			}
 		}
 	}, at...)
 }
