@@ -14,6 +14,7 @@ type RouteForm = {
   readOn?: ReadOn;
   trees?: boolean;
   header?: string;
+  body?: Page;
   varies?: string[];
   vectorArms?: boolean;
 };
@@ -25,6 +26,7 @@ type ItemRead = {
   readOn?: ReadOn;
   past?: boolean;
   header?: string;
+  body?: Page;
   varies?: string[];
   vectorArms?: boolean;
 };
@@ -237,7 +239,10 @@ const itemReads: Record<string, ItemRead[]> = {
       query: "project={id}&include=thread&limit=10",
       varies: ["as_of"],
     },
-    { route: "GET /api/v1/projects/{id}/related", query: "text=The%20first%20requirement" },
+    {
+      route: "POST /api/v2/projects/{id}/related-searches",
+      body: { text: "The first requirement" },
+    },
     { route: "GET /api/v2/projects/{id}/artifacts", query: "include=text,blocks&limit=10" },
     { route: "GET /api/v1/projects/{id}/artifacts" },
     { route: "GET /api/v1/people/alice@example.com/nodes" },
@@ -354,7 +359,7 @@ for (const [kind, reads] of Object.entries(cfg.mode === "compare" ? {} : itemRea
       const asked = query === undefined ? route : `${route}?${query}`;
       const name = read.vectorArms ? `${asked} by vector arms` : asked;
       const path = asked
-        .replace("GET ", "")
+        .replace(/^[A-Z]+ /, "")
         .replace("{issue}", item.issue ?? "")
         .replaceAll("{id}", kind === "pairs" ? item.id : encodeURIComponent(item.id));
       requests.push({ ...read, route: name, form: item.label, path });
@@ -453,10 +458,16 @@ async function read(base: string, reader: Reader, req: RouteForm): Promise<Answe
     ...reader.headers,
     ...(req.trees ? { "Dispatch-Trees": "1" } : {}),
     ...(req.vectorArms ? { "Dispatch-Meaning-Vector-Arms": "on" } : {}),
+    ...(req.body ? { "Content-Type": "application/json", Origin: base } : {}),
   };
+  const sent = req.body ? { method: "POST", body: JSON.stringify(req.body) } : {};
   let answered = "";
   for (let page = 1; ; page++) {
-    const res = await fetch(url, { headers, signal: AbortSignal.timeout(cfg.timeoutMs) });
+    const res = await fetch(url, {
+      ...sent,
+      headers,
+      signal: AbortSignal.timeout(cfg.timeoutMs),
+    });
     let body = await res.text();
     for (const field of req.varies ?? []) {
       body = body.replace(new RegExp(`"${field}":("[^"]*"|[^,}]*)`), `"${field}":null`);
