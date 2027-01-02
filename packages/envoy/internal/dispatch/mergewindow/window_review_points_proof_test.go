@@ -35,11 +35,12 @@ func TestWindowReviewPointsPostedProof(t *testing.T) {
 		{name: "5_running_without_a_limit", bottom: 3, middle: 4, bothOlder: true, running: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			for _, control := range []bool{true, false} {
-				mode := "scenario"
-				if control {
-					mode = "control"
-				}
+			modes := []string{"control", "scenario"}
+			if row.highMiddle {
+				modes = append(modes, "upper_conflict_unanswered")
+			}
+			for _, mode := range modes {
+				control := mode == "control"
 				t.Run(mode, func(t *testing.T) {
 					r := factWaitRig(t)
 					h := r.h
@@ -54,13 +55,17 @@ func TestWindowReviewPointsPostedProof(t *testing.T) {
 					r.issue(issue(2), "ACME", 1, "A")
 					r.issue(issue(row.bottom), "ACME", 1, "Y")
 					r.issue(issue(row.middle), "ACME", 1, middleRank)
-					subject := r.open(1, issue(1), true, "s.txt")
+					subjectFiles := []string{"s.txt"}
+					if row.highMiddle {
+						subjectFiles = append(subjectFiles, "t.txt")
+					}
+					subject := r.open(1, issue(1), true, subjectFiles...)
 					bottomOld := h.Commit(r.base, "old bottom", map[string]string{"bottom.txt": "old bottom\n"})
 					bottom := h.Commit(bottomOld, "bottom", map[string]string{"bottom.txt": "bottom\n"})
 					middleOld := h.Commit(bottom, "old middle", map[string]string{"middle.txt": "old middle\n"})
 					middleFiles := map[string]string{"middle.txt": "middle\n"}
 					if row.highMiddle {
-						middleFiles["s.txt"] = "middle conflicts\n"
+						middleFiles["t.txt"] = "middle conflicts\n"
 					}
 					middle := h.Commit(middleOld, "middle", middleFiles)
 					upper := h.Commit(middle, "upper", map[string]string{"s.txt": "upper conflicts\n"})
@@ -132,6 +137,16 @@ func TestWindowReviewPointsPostedProof(t *testing.T) {
 					}
 
 					assertWindowReviewProofConflicts(t, r, subject, upper, middle, bottom, row.highMiddle)
+					if mode == "upper_conflict_unanswered" {
+						h.Evaluator.Worker = workerWithoutAnswersOn(t, h.Evaluator.Worker, upper)
+					}
+					var lastQueueRead time.Time
+					if err := h.Store.Pool.QueryRow(t.Context(),
+						`select greatest($2::timestamptz, max(read_at)) from merge_bot_queue_reads where repo=$1`,
+						mergewindowtest.Repo, h.Clock.Now()).Scan(&lastQueueRead); err != nil {
+						t.Fatalf("read the last recorded queue observation: %v", err)
+					}
+					h.Clock.Set(lastQueueRead.Add(time.Microsecond))
 					refresh := func() {
 						now := h.Clock.Now()
 						h.Exec(`update merge_window_repositories set read_at=$2 where repo=$1`, mergewindowtest.Repo, now)
@@ -140,11 +155,9 @@ func TestWindowReviewPointsPostedProof(t *testing.T) {
 					}
 					refresh()
 					h.Pass()
-					if !row.running || control {
-						h.Clock.Advance(mergewindow.GitHubReadBound + time.Second)
-						refresh()
-						h.Pass()
-					}
+					h.Clock.Advance(mergewindow.GitHubReadBound + time.Second)
+					refresh()
+					h.Pass()
 					run, posted := h.GitHub.LatestCheckRun(subject)
 					var line string
 					for _, text := range strings.Split(run.Summary, "\n") {
