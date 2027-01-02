@@ -1,56 +1,29 @@
 ---
 title: Delivery
-description: What Dispatch records of merges and deploys, the live socket, and the merge window.
+description: What Dispatch takes from GitHub, the live socket, and the merge window.
 sidebar:
   order: 7
 ---
 
-Dispatch records how work reaches production: every merge, deploy and failed run, kept from what
-GitHub reports.
-It keeps this record only in a deployment that has stored delivery settings.
-They name the deploy repository, its workflows, its production jobs, and whose merged pull requests count.
-No page and no `dispatch config` setting shows or changes them.
-Dispatch has no page that shows this record. An old `/delivery` address opens the Inbox, and an old
-`/projects/<KEY>/delivery` or `/projects/<KEY>/pipeline` address opens the project's **Issues** tab.
+Dispatch stores each pull request, its state and its issue from GitHub's events, and the CI runs and jobs of a commit from GitHub's CI events.
+It stores a deploy only when the deployer reports it, with `dispatch deploy` or `POST /api/v2/deploys`; no workflow run counts as a deploy by itself.
+It has no page of merges and deploys.
+An old `/delivery` address opens the Inbox, and an old `/projects/<KEY>/delivery` or `/projects/<KEY>/pipeline` address opens the project's **Issues** tab.
 
-## What Dispatch records
+## What Dispatch takes from GitHub
 
-Dispatch records merges and deploy runs from GitHub webhook deliveries.
+Dispatch reads pull requests, pushes, checks and merge groups from GitHub webhook deliveries.
 The [redelivery sweep](/legion/dispatch/server/webhook-redelivery/) requests failed deliveries again while GitHub keeps them.
 A delivery whose facts cannot be stored goes back to NATS, or is kept in the database, as [the rule of the GitHub intake](/legion/dispatch/server/background-loops/#the-github-intake) says.
-The five-minute reconcile does the work of each kept delivery: a pull request's event, a push, a settlement of a pull request's checks, or a deploy run.
-Only a deploy run and a merge's row of this record need the settings, so without settings the reconcile does the rest, and a kept deploy run waits.
-While the settings cannot be read, or the App has no access to the deploy repository, the reconcile stores the head of each kept pull request's event, and a merge waits for its row of this record.
-A merge of the deploy repository by a population author that has neither the `task` nor the `non-task` label is saved at once when only the label is missing.
-If its head row cannot be stored either, the delivery goes back to NATS first.
+The five-minute reconcile does the work of each kept delivery: a pull request's event, a push, or a settlement of a pull request's checks.
 An event that the merge window cannot apply is parked, for a repair that reads from GitHub what it names, only once the rest of its delivery has its last answer: if another part goes back, nothing is parked.
 If the park fails, the delivery goes back too, however often it has come.
-The reconcile retries an unlabeled merge until it has one of the labels, and stores it when the label is `non-task`.
 For failures other than GitHub rate limits, reconcile increases the delay between saved-delivery attempts, up to an hour.
 Rate-limited attempts wait twice the reconcile interval without increasing the failure count.
 A failed saved delivery does not mark the reconcile failed.
 Dispatch gives a saved delivery up when an attempt shows that nothing can apply it, or when it is 28 days old, and [logs and counts](/legion/dispatch/server/metrics/#github-events-that-were-not-applied) each one.
-The reconcile does not search for merges or list deploy runs.
-With `DISPATCH_NATS_DISABLED=1`, Dispatch receives no deliveries, so it finds no new merges or deploy runs.
-Dispatch does not count a merge delivery superseded by a reopen with a later GitHub `updated_at`, even if the reopen arrives first.
-
-Dispatch stores the jobs of a deploy run when the run ends, so a deploy shows then and not when its production job finishes.
-
-A deploy run on `main` that concluded with success and holds no production job of the settings
-never counts as a deploy, and neither does one whose production job lacks the production apply step
-that the settings name. Each reconcile pass logs a warning for such a run of the last 28 days,
-once for each run and configuration, from five minutes after the run completed. A renamed production
-job shows there first.
-
-A deploy is a run of the deploy workflow on `main` whose production job succeeded: a job that the
-stored delivery settings name as one (a renamed job has its old and new names there) and, when they
-name a production apply step, one whose step of that name succeeded too, so a run that stood down
-without applying is no deploy.
-
-A pull request is deployed by the first deploy of its repository, recorded and deployed at or after
-the merge, whose commit holds the merge commit. Dispatch asks GitHub once for each pair of a deploy
-and a merge, and keeps the answer, so a pull request merged just before a deploy can wait for its
-deploy for up to a few reconcile passes. A rollback deploys no pull request again.
+The reconcile does not search for merges.
+With `DISPATCH_NATS_DISABLED=1`, Dispatch receives no deliveries, so it finds no new merges.
 
 ## The live socket
 

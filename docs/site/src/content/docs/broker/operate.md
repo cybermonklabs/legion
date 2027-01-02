@@ -2100,7 +2100,7 @@ the writes that belong to the deployment rather than to one project and need no 
 priorities (`POST /api/v2/priorities`, `PATCH` and `DELETE /api/v2/priorities/{id}`, and under
 `/api/v1` the `POST` and the `PATCH`), and a new project with its default
 assignee (`POST /api/v1/projects`). These tokens do not hold the scope `settings`, so Dispatch refuses
-them (`403 OAUTH_SCOPE_REQUIRED`) the delivery settings (`PUT /api/v2/settings/delivery`), a
+them (`403 OAUTH_SCOPE_REQUIRED`) a
 project's Legion daemon URL (`PUT` and `DELETE /api/v1/projects/{key}/legion/daemon`), and its default
 repository (`PATCH /api/v2/projects/{key}` with `default_repository`). The broker refuses to start on an
 entry that names a project and no person: an entry that names a project names its person, so no
