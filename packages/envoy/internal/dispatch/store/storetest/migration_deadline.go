@@ -14,6 +14,7 @@ import (
 
 func withTestDeadline(t testing.TB, database *store.Store) *store.Store {
 	setLockingDeadline(database, clock.DeadlineAt(testwait.GiveUpAt(t)))
+	lengthenFirstTryWait(database)
 	return database
 }
 

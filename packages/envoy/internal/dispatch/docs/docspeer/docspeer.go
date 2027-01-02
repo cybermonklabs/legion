@@ -237,7 +237,7 @@ func (p *Peer) WaitForAwareness(within time.Duration, holds func(map[uint64]json
 			if final := p.AwarenessStates(); holds(final) {
 				return nil
 			}
-			return fmt.Errorf("the peer's connection closed before its awareness states held what was awaited; they hold %s", DescribeStates(p.AwarenessStates()))
+			return fmt.Errorf("%s before its awareness states held what was awaited; they hold %s", p.Ending(), DescribeStates(p.AwarenessStates()))
 		case <-deadline.C:
 			return fmt.Errorf("the peer's awareness states did not hold what was awaited within %v; they hold %s", within, DescribeStates(p.AwarenessStates()))
 		}

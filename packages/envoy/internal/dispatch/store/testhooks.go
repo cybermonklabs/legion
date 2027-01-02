@@ -72,6 +72,10 @@ func CountedArgumentBytesForTest(arg any) int {
 
 func (s *Store) SetLockingDeadlineForTest(d clock.Deadline) { s.locking.Deadline = d }
 
+func (s *Store) SetMeaningGraphFirstTryWaitForTest(wait time.Duration) {
+	s.meaningGraphFirstTryWait = wait
+}
+
 func (s *Store) SetClockForTest(c clock.Clock) { s.locking.Clock = c }
 
 func (r retiredIndex) unique() bool { return strings.HasPrefix(r.definition, "CREATE UNIQUE ") }

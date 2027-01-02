@@ -8,3 +8,5 @@ import (
 )
 
 func setLockingDeadline(*store.Store, clock.Deadline) {}
+
+func lengthenFirstTryWait(*store.Store) {}

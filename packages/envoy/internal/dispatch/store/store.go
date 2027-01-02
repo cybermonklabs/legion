@@ -59,6 +59,7 @@ type storeSettings struct {
 	FileSearch                 FileSearch
 	searchIndexStepTimeout     time.Duration
 	searchIndexStepLockTimeout time.Duration
+	meaningGraphFirstTryWait   time.Duration
 	locking                    pgmigrate.Locking
 	budget                     time.Duration
 	owedIndexBuildTimeout      time.Duration

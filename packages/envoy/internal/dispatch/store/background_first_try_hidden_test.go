@@ -204,6 +204,7 @@ func TestAFirstTryThatGetsNoConnectionDoesNotCallItsProjectBusy(t *testing.T) {
 	t.Parallel()
 	p, free := partitionAwaitingItsGraph(t)
 	free()
+	p.db.meaningGraphFirstTryWait = meaningGraphFirstTryWait
 	stat := p.db.Pool.Stat()
 	for range stat.MaxConns() - stat.AcquiredConns() {
 		held, err := p.db.Pool.Acquire(t.Context())

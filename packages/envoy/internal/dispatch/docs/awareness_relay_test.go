@@ -402,9 +402,13 @@ func TestArrivalsAtTheAwarenessRecordBoundRefuseNewClientsAndKeepKnownChanges(t 
 	}
 }
 
+// TestAwarenessClientsThatLeaveFreeTheRoomsBoundAtOnce: the flood's clients fill both rooms before
+// they leave. They then leave in more frames at once than peerWriteQueueFrames, so task B's write
+// queue here holds one for each client of the bound.
 func TestAwarenessClientsThatLeaveFreeTheRoomsBoundAtOnce(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
+	pair.taskB.srv.PeerWriteQueueSize = 2 * maxAwarenessClientsPerRoom
 	runAwareness(t, pair.taskA)
 	runAwareness(t, pair.taskB)
 	alice := pair.openReader(t, pair.serverA, "alice")
@@ -420,6 +424,13 @@ func TestAwarenessClientsThatLeaveFreeTheRoomsBoundAtOnce(t *testing.T) {
 	}
 	waitFor(t, roomWait(t), "task A's relay to be sending the bound's clients of the frame", func() bool {
 		return relayedClients(pair.taskA, pair.artifactID) == maxAwarenessClientsPerRoom
+	})
+	waitFor(t, roomWait(t), "task B's room to hold the bound's clients of the frame", func() bool {
+		held, err := pair.taskB.heldAwarenessClients(pair.artifactID)
+		if err != nil {
+			t.Fatalf("read the awareness task B's room holds: %v", err)
+		}
+		return held == maxAwarenessClientsPerRoom
 	})
 	if err := aw.ApplyUpdate(awarenessStates(1, flood, 1, "null"), "a peer of task A"); err != nil {
 		t.Fatalf("take the frame's %d awareness clients away: %v", flood, err)

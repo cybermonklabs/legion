@@ -82,6 +82,7 @@ func letSitIdle(t testing.TB, s *Store) *Store {
 
 func withTestDeadline(t testing.TB, s *Store) *Store {
 	s.locking.Deadline = testDeadline(t)
+	s.meaningGraphFirstTryWait = time.Minute
 	return s
 }
 

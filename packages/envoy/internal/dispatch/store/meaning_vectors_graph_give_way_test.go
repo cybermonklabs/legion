@@ -18,6 +18,27 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+type graphPassAnswer struct {
+	Built []string
+	Err   error
+}
+
+func answerOfGraphPass(pass func() ([]string, error)) <-chan graphPassAnswer {
+	answered := make(chan graphPassAnswer, 1)
+	go func() {
+		built, err := pass()
+		answered <- graphPassAnswer{built, err}
+	}()
+	return answered
+}
+
+func awaitGraphBehindSnapshot(t *testing.T, database *Store, graph MeaningGraphBuild, answered <-chan graphPassAnswer) int32 {
+	t.Helper()
+	return testwait.UntilBeforeAnswer(t, graph.Index.Index+" to wait for the held snapshot", "the pass", answered, func() (int32, bool) {
+		return indexBuildInPhase(t, database, graph.Index.Index, "waiting for old snapshots")
+	})
+}
+
 // TestAMigrationCancelsTheGraphInItsWayAndNoOther: two graphs of two partitions build at once,
 // each in its last wait, behind a snapshot that a session of the test's own holds, and a third waits
 // for their memory. A migration of the first graph's table applies inside the runner's bounds. That
@@ -35,24 +56,16 @@ func TestAMigrationCancelsTheGraphInItsWayAndNoOther(t *testing.T) {
 		return database.runMeaningGraphBuilds(ctx, GraphBuildBudget{MemoryBytes: 1000 << 20, CPUs: 2, lockTimeout: time.Minute}, awaiting(inTheWay, beside, waiting))
 	}
 	release, _ := holdSnapshot(t, database)
-	type answer struct {
-		built []string
-		err   error
-	}
-	answered := make(chan answer, 1)
-	go func() {
-		built, err := pass()
-		answered <- answer{built, err}
-	}()
-	awaitIndexBuildPhase(t, database, inTheWay.Index.Index, "waiting for old snapshots")
-	awaitIndexBuildPhase(t, database, beside.Index.Index, "waiting for old snapshots")
+	answered := answerOfGraphPass(pass)
+	awaitGraphBehindSnapshot(t, database, inTheWay, answered)
+	awaitGraphBehindSnapshot(t, database, beside, answered)
 	migrateBesideOtherTask(t, database, "alter table gw_in_the_way add column give_way_test integer")
 	if err := release(); err != nil {
 		t.Fatal(err)
 	}
 	got := testwait.Receive(t, "the pass to end after the give-way", answered)
-	if !errors.Is(got.err, ErrIndexBuildGaveWay) || !slices.Equal(got.built, []string{beside.Index.Index}) {
-		t.Fatalf("the pass built %v and answered %v, want %s built and the give-way", got.built, got.err, beside.Index.Index)
+	if !errors.Is(got.Err, ErrIndexBuildGaveWay) || !slices.Equal(got.Built, []string{beside.Index.Index}) {
+		t.Fatalf("the pass built %v and answered %v, want %s built and the give-way", got.Built, got.Err, beside.Index.Index)
 	}
 	if oid, _ := graphIndex(t, ctx, database, waiting); oid != 0 {
 		t.Errorf("%s started after a graph of its pass gave way", waiting.Index.Index)
@@ -112,17 +125,18 @@ func TestNoGraphStartsAfterAGraphOfItsPassGaveWay(t *testing.T) {
 				config.MaxConns, config.ConnConfig.Tracer = 12, gate
 			})
 			release, _ := holdSnapshot(t, database)
-			type answer struct {
-				built []string
-				err   error
-			}
-			answered := make(chan answer, 1)
-			go func() {
-				built, err := held.runMeaningGraphBuilds(ctx, budget, awaiting(first, second, third))
-				answered <- answer{built, err}
-			}()
-			testwait.Receive(t, "the second graph's launch to reach its hold", gate.arrived)
-			pid := awaitIndexBuildPhase(t, database, first.Index.Index, "waiting for old snapshots")
+			answered := answerOfGraphPass(func() ([]string, error) {
+				return held.runMeaningGraphBuilds(ctx, budget, awaiting(first, second, third))
+			})
+			testwait.UntilBeforeAnswer(t, "the second graph's launch to reach its hold", "the pass", answered, func() (bool, bool) {
+				select {
+				case <-gate.arrived:
+					return true, true
+				default:
+					return false, false
+				}
+			})
+			pid := awaitGraphBehindSnapshot(t, database, first, answered)
 			migrateBesideOtherTask(t, database, "alter table gw_first add column give_way_test integer")
 			waitForGoneBackend(t, database, pid, "the first graph's session has not ended")
 			if err := release(); err != nil {
@@ -130,8 +144,8 @@ func TestNoGraphStartsAfterAGraphOfItsPassGaveWay(t *testing.T) {
 			}
 			gate.open()
 			got := testwait.Receive(t, "the pass to end after the give-way", answered)
-			if !errors.Is(got.err, ErrIndexBuildGaveWay) || !ReadSQLState(got.err).Is(pgerrcode.QueryCanceled) || len(got.built) != 0 {
-				t.Errorf("the pass built %v and answered %v, want nothing built and the give-way with SQLSTATE 57014", got.built, got.err)
+			if !errors.Is(got.Err, ErrIndexBuildGaveWay) || !ReadSQLState(got.Err).Is(pgerrcode.QueryCanceled) || len(got.Built) != 0 {
+				t.Errorf("the pass built %v and answered %v, want nothing built and the give-way with SQLSTATE 57014", got.Built, got.Err)
 			}
 			if after, _ := graphIndex(t, ctx, database, second); after != before {
 				t.Errorf("%s is index %d after the give-way, want it as it was, %d", second.Index.Index, after, before)
