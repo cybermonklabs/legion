@@ -19,6 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/resource"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -151,6 +153,13 @@ func (h *Routes) ListV2(r *http.Request, in *askops.ListInput) (AskListV2, error
 		}
 		list.Show.Held = place.Held
 	}
+	paged, err := pageByCreation(r.Context(), in, list.Filter)
+	if err != nil {
+		return AskListV2{}, err
+	}
+	if paged != nil {
+		list.Filter.Behind = paged.Behind
+	}
 	if in.Source != "" {
 		source, err := h.source(r.Context(), caller, in.Source)
 		if err != nil {
@@ -188,12 +197,56 @@ func (h *Routes) ListV2(r *http.Request, in *askops.ListInput) (AskListV2, error
 	answer := AskListV2{Count: listed.Total, WaitingOnHuman: listed.OnHuman, WaitingOnAgent: listed.OnAgent, AsOf: apiform.Timestamp(listed.AsOf)}
 	if list.Source == nil {
 		answer.Page = routing.NewPage(rows, listed.Total, in.Query())
+		if paged != nil {
+			answer.Next, err = nextPage(*paged, in.Offset, listed)
+		}
 	} else {
 		fillQuestions(&answer, rows, listed)
 		answer.Page = routing.PageOf(answer.Items, in.Query())
 		answer.Count = answer.Total
 	}
-	return answer, nil
+	return answer, err
+}
+
+var oldestFirst, newestFirst = resource.PagedBy(asks.ByCreation), resource.PagedBy(asks.ByCreation.Reversed())
+
+func pageByCreation(ctx context.Context, in *askops.ListInput, filter asks.Filter) (*resource.PlacePage, error) {
+	if !filter.Created || in.Source != "" {
+		if in.PageToken.Set {
+			return nil, apicode.Refuse(apicode.InvalidQuery, "page_token: only a list in the order of created_at goes on behind a place; send sort=created_at, or page by offset")
+		}
+		return nil, nil
+	}
+	paging := oldestFirst
+	if filter.Descending {
+		paging = newestFirst
+	}
+	request, given := routing.RequestOf(ctx)
+	if !given {
+		return nil, errors.New("the list of asks has no request to open its page for")
+	}
+	opened, err := request.OpenPage(nil, paging.Orders()[0], in.Limit)
+	if err != nil {
+		return nil, err
+	}
+	page, err := paging.Open(opened)
+	return &page, err
+}
+
+func nextPage(page resource.PlacePage, offset int, listed asking.Listed) (*askops.NextPage, error) {
+	places := make([]keyset.Place, 0, len(listed.Asks)+1)
+	for _, ask := range listed.Asks {
+		id, err := uuid.Parse(ask.ID)
+		if err != nil {
+			return nil, fmt.Errorf("read the place of ask %s: %w", ask.ID, err)
+		}
+		places = append(places, keyset.Place{keyset.IntegerValue(ask.CreatedAt.UnixMicro()), keyset.UUIDValue(id)})
+	}
+	if listed.Rest > offset+len(listed.Asks) {
+		places = append(places, nil)
+	}
+	_, next := keyset.Cut(page.Page, places, func(place keyset.Place) keyset.Place { return place })
+	return &askops.NextPage{Address: next}, nil
 }
 
 func refusePlace(in *askops.ListInput) error {

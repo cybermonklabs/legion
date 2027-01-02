@@ -1,7 +1,9 @@
 package asks
 
 import (
+	"encoding/json"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -39,6 +41,7 @@ var List = routing.Declare(Operations, routing.Operation[ListInput, ListAnswer]{
 			"INVALID_QUERY). " + RowText + " sort=priority (the issue's priority, unset last, then whose " +
 			"turn it is, the person's before the agent's, then the latest activity, newest first) or created_at (oldest " +
 			"first), each reversed after a -; without sort the list is in the order of priority, and under issue= or artifact= in that of created_at. limit 1 to 200 (default 50), and 1 to 20 (default 20) with include=thread, and offset; " +
+			"in the order of created_at the answer has next, the address of the page behind its last ask, to be sent as it stands, and null on the last page (its page_token is 400 INVALID_QUERY in the other orders); " +
 			"{items, total, limit, offset, count, " +
 			"waiting_on_human, waiting_on_agent, as_of}: count the rows the filters keep, as total does (under source=, " +
 			"one per question block, so an ask two blocks hold counts twice), waiting_on_human and waiting_on_agent " +
@@ -50,6 +53,7 @@ var List = routing.Declare(Operations, routing.Operation[ListInput, ListAnswer]{
 	},
 	Policy: routing.Policy{
 		Resource: "asks", Kind: routing.KindCollection, Key: "{id}", Versions: routing.OnlyV2,
+		OwnPage:    func(url.Values) bool { return true },
 		TimeFields: []string{"created_at"}, CrossProject: true,
 		Caller: routing.Caller{Kind: routing.CallerSignedIn},
 		Sight:  routing.SightFiltered,
@@ -77,6 +81,9 @@ var List = routing.Declare(Operations, routing.Operation[ListInput, ListAnswer]{
 			{Condition: apicode.FormNotServedAtACut, Code: apicode.AsOfNotServed},
 			{Condition: apicode.QuestionSourceWithoutDocument, Code: apicode.NotFound},
 			{Condition: apicode.AskListSourceMalformed, Code: apicode.InvalidQuery},
+			{Condition: apicode.PageTokenUnreadable, Code: apicode.PageTokenInvalid},
+			{Condition: apicode.ContinuationOfOtherFilters, Code: apicode.PageTokenFilters},
+			{Condition: apicode.OffsetBesideContinuation, Code: apicode.PageTokenOffset},
 			{Condition: apicode.IssueMissing, Code: apicode.IssueNotFound},
 			{Condition: apicode.DocumentMissing, Code: apicode.ArtifactNotFound},
 			{Condition: apicode.DocumentOfConversation, Code: apicode.ArtifactAgentOwned},
@@ -90,6 +97,7 @@ type ListInput struct {
 	routing.PastTime
 	Limit         int                         `query:"limit" minimum:"1" maximum:"200" default:"50"`
 	Offset        int                         `query:"offset" minimum:"0" default:"0"`
+	PageToken     routing.Optional[string]    `query:"page_token"`
 	State         string                      `query:"state" closedset:"ask_state_or_all"`
 	Issue         string                      `query:"issue"`
 	Artifact      string                      `query:"artifact"`
@@ -114,9 +122,28 @@ type ListAnswer struct{ Body AskListV2 }
 // AskListV2 is a page of asks, with how many wait on whom.
 type AskListV2 struct {
 	dispatchwire.Page[displaymodel.AskV2]
-	Count          int     `json:"count"`
-	WaitingOnHuman int     `json:"waiting_on_human"`
-	WaitingOnAgent int     `json:"waiting_on_agent"`
-	AsOf           string  `json:"as_of"`
-	Document       *string `json:"document,omitempty"`
+	Next           *NextPage `json:"next,omitempty"`
+	Count          int       `json:"count"`
+	WaitingOnHuman int       `json:"waiting_on_human"`
+	WaitingOnAgent int       `json:"waiting_on_agent"`
+	AsOf           string    `json:"as_of"`
+	Document       *string   `json:"document,omitempty"`
+}
+
+// NextPage is the address of the next page, or null on the last one. A list that is paged by an offset
+// alone has no such member.
+type NextPage struct{ Address *string }
+
+// MarshalJSON writes the address or null.
+func (next NextPage) MarshalJSON() ([]byte, error) { return json.Marshal(next.Address) }
+
+// UnmarshalJSON reads what MarshalJSON writes.
+func (next *NextPage) UnmarshalJSON(data []byte) error { return json.Unmarshal(data, &next.Address) }
+
+// Schema is that of an address or null.
+func (NextPage) Schema(huma.Registry) *huma.Schema {
+	return &huma.Schema{
+		Type: huma.TypeString, Nullable: true,
+		Description: "The address of the next page, to be sent as it stands, or null on the last one. It is there where the list is in the order of created_at.",
+	}
 }
