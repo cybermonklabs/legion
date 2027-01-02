@@ -1373,6 +1373,7 @@ shape_later_steps() {
   if [ -z "$REPLAY_VOID$REPLAY_LATE" ] && ((${#PREWARM_LIST[@]} > 0)); then shape_prewarm; fi
   ((${#other[@]} > 0)) && [ -z "$REPLAY_VOID$REPLAY_LATE${PREWARM_CUT_WHY:-}" ] || return 0
   REPLAY_GRAPHS_WARM=$graphs
+  shape_run_setting
   shape_headroom "${other[@]}"
   REPLAY_GRAPHS_WARM=""
 }
@@ -1509,6 +1510,21 @@ shape_store_short() {
       | select(.need > .room)] | first // empty
     | "the hub'"'"'s store left cannot hold the step prewarm-\($id): \(.pod)'"'"'s growth so far writes \(.need) bytes over its \($s) s, and \(.room | floor) bytes are left below the store watch'"'"'s \($pct)% stop line"' \
     "$readings" 2>/dev/null
+}
+
+# The hours after the restart steps are measured with the run's own settings. A setting that only the steps give, such as
+# their prewarm sessions, stays, since the run's --dispatch-env holds no value to go back to.
+shape_run_setting() {
+  local pairs=() kept=() pair
+  [ -n "$PREWARM_SET" ] || return 0
+  IFS=, read -r -a pairs <<<"$PREWARM_SET"
+  for pair in "${pairs[@]}"; do
+    state_is ".dispatch_env // {} | has(\"${pair%%=*}\")" || kept+=("$pair")
+  done
+  ((${#kept[@]} < ${#pairs[@]})) || return 0
+  note "shape: the hours after the restart steps take the run's own settings again"
+  PREWARM_SETTING[run]=$(IFS=,; printf '%s' "${kept[*]-}")
+  shape_prewarm_setting run
 }
 
 shape_prewarm_setting() {
