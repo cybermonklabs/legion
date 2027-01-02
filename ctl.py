@@ -1,0 +1,6 @@
+H="packages/claude-envoy/src/claude-mail-harness.ts"; R="packages/claude-envoy/src/claude-host-records.ts"; T="packages/claude-envoy/tests/claude-native-mail.test.ts"
+def ed(f,a,b):
+    s=open(f).read(); assert s.count(a)==1,(f,s.count(a),a); open(f,"w").write(s.replace(a,b))
+ed(H,"    const isHeld = held !== undefined\n","    const isHeld = held !== undefined\n    console.error(\"DBG held\", identity.eventId, held?.slice(0, 200), message?.lines)\n")
+ed(R,"      if (held.length === 0) return { kind: \"absent\" }\n      const view = await records.read(binding)\n      if (view.kind !== \"found\") return view\n      const found =\n        personRow(view.value, held","      console.error(\"DBG find\", snapshot.value.held.length, held.length)\n      if (held.length === 0) return { kind: \"absent\" }\n      const view = await records.read(binding)\n      if (view.kind !== \"found\") return view\n      const found =\n        personRow(view.value, held")
+ed(T,"  if (notes > 0) await until(\"the note\"","  await new Promise((resolve) => setTimeout(resolve, 2000))\n  console.error(\"DBG transcript\", await readFile(machine.transcript(SESSION), \"utf8\"))\n  console.error(\"DBG ends\", JSON.stringify(await machine.completions()))\n  if (notes > 0) await until(\"the note\"")
