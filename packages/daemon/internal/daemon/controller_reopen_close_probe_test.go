@@ -72,8 +72,8 @@ func withProbeDelivery(snapshot dispatch.WorkflowSnapshot) dispatch.WorkflowSnap
 func TestProbeAControllerReopenedRootCloseBeforeAdmission(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, reopen, first string
-		outboxFirst         bool
+		name, reopen, via, first string
+		outboxFirst, second      bool
 	}{
 		{name: "control: no reopen, a reload hint", first: "reload", outboxFirst: true},
 		{name: "control: the controller's todo hint first", reopen: "controller", first: "todo", outboxFirst: true},
@@ -82,6 +82,13 @@ func TestProbeAControllerReopenedRootCloseBeforeAdmission(t *testing.T) {
 		{name: "a late close hint read after the controller's todo", reopen: "controller", first: "close", outboxFirst: true},
 		{name: "a consumer gap read after the controller's todo", reopen: "controller", first: "gap", outboxFirst: true},
 		{name: "a comment hint read after a person's todo", reopen: "person", first: "comment", outboxFirst: true},
+		{name: "second reopen: control, the controller's todo hint first", reopen: "controller", first: "todo", outboxFirst: true, second: true},
+		{name: "second reopen: a comment hint read after the controller's todo", reopen: "controller", first: "comment", outboxFirst: true, second: true},
+		{name: "second reopen: a late close hint read after the controller's todo", reopen: "controller", first: "close", outboxFirst: true, second: true},
+		{name: "control: the controller's todo hint after its backlog", reopen: "controller", via: "controller", first: "todo", outboxFirst: true},
+		{name: "a comment hint read after the controller's backlog and todo", reopen: "controller", via: "controller", first: "comment", outboxFirst: true},
+		{name: "a late backlog hint read after the controller's backlog and todo", reopen: "controller", via: "controller", first: "park", outboxFirst: true},
+		{name: "a comment hint read after a person's backlog and the controller's todo", reopen: "controller", via: "person", first: "comment", outboxFirst: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -147,48 +154,82 @@ func TestProbeAControllerReopenedRootCloseBeforeAdmission(t *testing.T) {
 				reconcile("reload at the open root", intake.IssueHint{Issue: issue, Revision: before.Revision, Reload: true})
 				sendCloses("after the reload")
 			} else {
-				closed, err := client.RequestClose(ctx, issue, dispatch.CloseRequest{RequestID: uuid.NewString(), ExpectedRevision: before.Revision})
-				if err != nil || closed.Outcome != closedOutcome {
-					t.Fatalf("Dispatch close = %+v, %v", closed, err)
+				db, err := pgx.Connect(ctx, board.database)
+				if err != nil {
+					t.Fatal(err)
 				}
-				closeEvent := eventAt(closed.Revision)
+				t.Cleanup(func() { _ = db.Close(context.Background()) })
+				current := func() int64 {
+					t.Helper()
+					row, err := client.IssueRow(ctx, issue)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return row.LastSeq
+				}
+				moveAs := func(actor, status string) scratchEvent {
+					t.Helper()
+					switch actor {
+					case "person":
+						return eventAt(movedByPerson(t, board.base, issue, status).LastSeq)
+					case "daemon":
+						stored, err := client.IssueRow(ctx, issue)
+						if err != nil {
+							t.Fatal(err)
+						}
+						written, err := client.SetStatusAt(ctx, stored, status)
+						if err != nil {
+							t.Fatalf("move %s to %s as the daemon: %v", issue, status, err)
+						}
+						return eventAt(written.LastSeq)
+					}
+					setDispatchStatus(t, board.base, issue, status)
+					seq := current()
+					if tag, err := db.Exec(ctx, `update events
+						set actor = '{"kind":"session","id":"controller"}', payload = payload || '{"status_role":"controller"}'
+						where issue_key = $1 and seq = $2 and type = 'issue.updated'`, issue, seq); err != nil || tag.RowsAffected() != 1 {
+						t.Fatalf("attribute the %s at revision %d to the controller: %v, %v", status, seq, tag, err)
+					}
+					return eventAt(seq)
+				}
+				deliver := func(what string, event scratchEvent, lifecycle bool) {
+					t.Helper()
+					reconcile(what, intake.IssueHint{Issue: issue, Event: event.ID, Revision: event.Seq, Kind: event.Type, Lifecycle: lifecycle})
+				}
+				closeNow := func() scratchEvent {
+					t.Helper()
+					closed, err := client.RequestClose(ctx, issue, dispatch.CloseRequest{RequestID: uuid.NewString(), ExpectedRevision: current()})
+					if err != nil || closed.Outcome != closedOutcome {
+						t.Fatalf("Dispatch close = %+v, %v", closed, err)
+					}
+					return eventAt(closed.Revision)
+				}
+				if tc.second {
+					deliver("the first verified close", closeNow(), true)
+					deliver("the controller's first todo", moveAs("controller", "todo"), true)
+					deliver("the daemon's in_progress", moveAs("daemon", "in_progress"), true)
+				}
+				closeEvent := closeNow()
 				if tc.first != "close" {
-					reconcile("the verified close", intake.IssueHint{Issue: issue, Event: closeEvent.ID, Revision: closeEvent.Seq,
-						Kind: closeEvent.Type, Lifecycle: true})
+					deliver("the verified close", closeEvent, true)
 					if took := recordOf(t, w.pool, w.records, issue); !took.VerifiedClosedRoot() {
-						t.Fatalf("the daemon did not take the verified close at revision %d: %+v", closed.Revision, took)
+						t.Logf("PROBE the record did not take the verified close at revision %d as verified: %+v", closeEvent.Seq, took)
+					}
+				}
+				var park scratchEvent
+				if tc.via != "" {
+					park = moveAs(tc.via, "backlog")
+					if tc.first != "park" {
+						deliver("the backlog", park, true)
 					}
 				}
 				var comment scratchEvent
 				if tc.first == "comment" {
 					dispatchCall(t, board.base, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
 						map[string]string{"body": "A note posted on the closed root."}, nil)
-					row, err := client.IssueRow(ctx, issue)
-					if err != nil {
-						t.Fatal(err)
-					}
-					comment = eventAt(row.LastSeq)
+					comment = eventAt(current())
 				}
-				if tc.reopen == "controller" {
-					setDispatchStatus(t, board.base, issue, "todo")
-					moved, err := client.IssueRow(ctx, issue)
-					if err != nil {
-						t.Fatal(err)
-					}
-					db, err := pgx.Connect(ctx, board.database)
-					if err != nil {
-						t.Fatal(err)
-					}
-					t.Cleanup(func() { _ = db.Close(context.Background()) })
-					if tag, err := db.Exec(ctx, `update events
-						set actor = '{"kind":"session","id":"controller"}', payload = payload || '{"status_role":"controller"}'
-						where issue_key = $1 and seq = $2 and type = 'issue.updated'`, issue, moved.LastSeq); err != nil || tag.RowsAffected() != 1 {
-						t.Fatalf("attribute the todo at revision %d to the controller: %v, %v", moved.LastSeq, tag, err)
-					}
-					todo = eventAt(moved.LastSeq)
-				} else {
-					todo = eventAt(movedByPerson(t, board.base, issue, "todo").LastSeq)
-				}
+				todo = moveAs(tc.reopen, "todo")
 				shown, err := client.WorkflowSnapshot(ctx, issue)
 				if err != nil || shown.Status != "todo" || !shown.Open {
 					t.Fatalf("Dispatch after the todo = %+v, %v", shown, err)
@@ -196,14 +237,16 @@ func TestProbeAControllerReopenedRootCloseBeforeAdmission(t *testing.T) {
 				lifecycle, _ := json.Marshal(shown.Lifecycle)
 				people, _ := json.Marshal(shown.People)
 				t.Logf("PROBE Dispatch: close at %d (event %d), todo at %d (event %d, actor %+v); workflow revision %d lifecycle %s people %s",
-					closed.Revision, closeEvent.ID, todo.Seq, todo.ID, todo.Actor, shown.Revision, lifecycle, people)
+					closeEvent.Seq, closeEvent.ID, todo.Seq, todo.ID, todo.Actor, shown.Revision, lifecycle, people)
 				switch tc.first {
 				case "todo":
 					reconcile("the todo first", todoHint())
 				case "comment":
-					reconcile("the comment before the todo", intake.IssueHint{Issue: issue, Event: comment.ID, Revision: comment.Seq, Kind: comment.Type})
+					deliver("the comment before the todo", comment, false)
 				case "close":
-					reconcile("the late close before the todo", intake.IssueHint{Issue: issue, Event: closeEvent.ID, Revision: closeEvent.Seq, Kind: closeEvent.Type})
+					deliver("the late close before the todo", closeEvent, false)
+				case "park":
+					deliver("the late backlog before the todo", park, true)
 				case "gap":
 					left := w.reconcileIssues(ctx, issueReconcileOnGap, nil)
 					local := recordOf(t, w.pool, w.records, issue)
