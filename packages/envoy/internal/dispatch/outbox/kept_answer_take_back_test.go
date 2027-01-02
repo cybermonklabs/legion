@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
@@ -180,6 +181,30 @@ func requireKeptAnswerTakeBack(t *testing.T, late, lostAck bool) {
 	}
 	readNotices()
 	if got := copies(former, withdrawn.ID); got != 1 {
-		t.Fatalf("the take-back reached the former holder %d times, want once", got)
+		t.Fatalf("the take-back reached the former holder %d times, want once (recorded answer holder: %q)",
+			got, roleHolders(t, rig.database, answered.ID)[role])
+	}
+
+	notices := storedOn(t, rig.client, bus.KeptAnswerForwardSubject)
+	if len(notices) != 1 {
+		t.Fatalf("the kept answer has %d forward notices, want one", len(notices))
+	}
+	replayed, err := rig.client.PublishRetained(ctx, bus.KeptAnswerForwardSubject, notices[0].Data, "replayed-kept-answer-notice")
+	if err != nil || replayed.Sequence <= notices[0].Sequence {
+		t.Fatalf("store the identical receipt at a different sequence: %+v (%v)", replayed, err)
+	}
+	readNotices()
+	var cursor uint64
+	var holders []string
+	if err := rig.database.Pool.QueryRow(ctx, `select answer_forward_sequence from outbox_kept_expiry_cursor`).Scan(&cursor); err != nil || cursor != replayed.Sequence {
+		t.Fatalf("the receipt cursor is %d (%v), want the replay's sequence %d", cursor, err, replayed.Sequence)
+	}
+	if err := rig.database.Pool.QueryRow(ctx, `
+		select holders from event_recipients where event_id = $1 and addressee_kind = 'role' and addressee = $2
+	`, answered.ID, role).Scan(&holders); err != nil || !slices.Equal(holders, []string{former}) {
+		t.Fatalf("replaying the receipt recorded holders %v (%v), want [%s]", holders, err, former)
+	}
+	if got := copies(former, withdrawn.ID); got != 1 {
+		t.Fatalf("after replaying the receipt, the former holder has %d take-back copies, want once", got)
 	}
 }

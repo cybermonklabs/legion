@@ -43,7 +43,15 @@ func (o *Outbox) passKeptExpiries(ctx context.Context, hold fence) (full, failed
 	keepFull, keepFailed := o.keepExpiredCopiesAgain(ctx, hold)
 	postFull, postFailed := o.postUndeliveredNotes(ctx, hold)
 	pruneFailed := o.pruneKeptDeliveryExpiries(ctx, hold)
-	return readFull || endsFull || keepFull || postFull, readFailed || endsFailed || keepFailed || postFailed || pruneFailed
+	answerFull, answerErr := o.passKeptAnswerForwards(ctx, hold)
+	takeBackFull, takeBackErr := o.sendLateTakeBacks(ctx, hold)
+	err := errors.Join(answerErr, takeBackErr)
+	failed = err != nil && !errors.Is(err, errNotTheHolder) && !lostToContextEnd(ctx, err)
+	if failed {
+		slog.Error("dispatch outbox: settle kept answer forwards and take-backs", "error", err)
+	}
+	return readFull || endsFull || keepFull || postFull || answerFull || takeBackFull,
+		readFailed || endsFailed || keepFailed || postFailed || pruneFailed || failed
 }
 
 const recordedKeptEndsQuery = `

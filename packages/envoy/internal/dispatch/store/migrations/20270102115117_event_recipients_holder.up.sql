@@ -1,25 +1,52 @@
 -- 20270102115117_event_recipients_holder.up.sql
 --
--- event_recipients.holder is the session that an event's copy for a role reached: the holder the outbox
--- forwarded it to, or the one the role service named (recordBatch). Only a role's row has one, and only
--- where the copy reached a session; it is null for a copy kept for the role's next holder, skipped, not
--- reached, or reached before this release. The first record that names a session keeps it.
+-- event_recipients.holders records every session acknowledged for a role's copy of an event:
+-- a direct role forward, the role service's answer, or a verified forward from a kept lane.
+-- A take-back of an answer reaches those sessions as well as the role.
 --
--- A take-back of an answer reaches this session as well as the role, whoever holds the role by then
--- (recipients.AnswerReached). Where the row names no session, the take-back goes to the role alone, as
--- it did before this release.
---
--- Expand only: a column with no default, which rewrites no row. A build before this one names the columns
--- that it writes and reads none of this one, so rolling back past this migration is an image rollback alone.
+-- Expand only: the new columns have no defaults and the new tables start empty.
+-- The previous build can run on this schema, so rollback needs only the previous image.
 set local lock_timeout = '500ms';
 
-alter table public.event_recipients add column holder text;
+alter table public.event_recipients add column holders text[];
+
+alter table public.outbox_kept_expiry_cursor
+    add column answer_forward_sequence bigint,
+    add column answer_forward_stream_id text;
+
+-- The notice survives advancing the stream cursor when the forward is still unconfirmed.
+create table public.outbox_kept_answer_forwards (
+    stream_id text not null,
+    sequence bigint not null,
+    noticed_at timestamptz not null,
+    notice jsonb not null,
+    next_read_at timestamptz not null default now(),
+    primary key (stream_id, sequence)
+);
+
+create table public.outbox_answer_take_backs (
+    event_id bigint not null,
+    session_id text not null,
+    next_send_at timestamptz not null default now(),
+    primary key (event_id, session_id)
+);
+
+alter table public.outbox_kept_answer_forwards enable row level security;
+alter table public.outbox_answer_take_backs enable row level security;
+create policy dispatch_row_security on public.outbox_kept_answer_forwards to dispatch_app using (false) with check (false);
+create policy dispatch_row_security on public.outbox_answer_take_backs to dispatch_app using (false) with check (false);
+create policy dispatch_other_roles on public.outbox_kept_answer_forwards
+    using (not (select public.dispatch_request_role() or current_user = 'dispatch_open'));
+create policy dispatch_other_roles on public.outbox_answer_take_backs
+    using (not (select public.dispatch_request_role() or current_user = 'dispatch_open'));
+revoke all on public.outbox_kept_answer_forwards, public.outbox_answer_take_backs from public, dispatch_app, dispatch_open;
 
 do $$
 begin
   if not exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
     return;
   end if;
-  grant select (holder) on public.event_recipients to dispatch_reader;
+  grant select (holders) on public.event_recipients to dispatch_reader;
+  revoke all on public.outbox_kept_answer_forwards, public.outbox_answer_take_backs from dispatch_reader;
 end
 $$;

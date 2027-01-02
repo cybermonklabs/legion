@@ -52,6 +52,7 @@ go_library(
         "hub_build.go",
         "intake.go",
         "keeper.go",
+        "kept_answer_forward.go",
         "kept_duplicate.go",
         "kept_expiry.go",
         "kept_identity.go",

@@ -5,6 +5,11 @@
 -- time alone, as it did before this release.
 set local lock_timeout = '500ms';
 
-alter table public.event_recipients drop column holder;
+drop table public.outbox_answer_take_backs;
+drop table public.outbox_kept_answer_forwards;
+alter table public.outbox_kept_expiry_cursor
+    drop column answer_forward_sequence,
+    drop column answer_forward_stream_id;
+alter table public.event_recipients drop column holders;
 
 delete from schema_migrations where version = 20270102115117;

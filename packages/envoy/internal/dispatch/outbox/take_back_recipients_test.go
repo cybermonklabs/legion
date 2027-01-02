@@ -278,7 +278,7 @@ func TestATakeBackReachesTheSessionThatHadTheAnswerThroughARoleThatMovedSince(t 
 				t.Fatalf("control: the answer's roles forwarded %#v, want %#v", got, wantAnswer)
 			}
 			if written.unrecorded {
-				if _, err := database.Pool.Exec(context.Background(), `update event_recipients set holder = null where event_id = $1`, answered.ID); err != nil {
+				if _, err := database.Pool.Exec(context.Background(), `update event_recipients set holders = null where event_id = $1`, answered.ID); err != nil {
 					t.Fatalf("forget the sessions the answer's roles reached: %v", err)
 				}
 			}
@@ -318,12 +318,11 @@ func TestATakeBackReachesTheSessionThatHadTheAnswerThroughARoleThatMovedSince(t 
 	}
 }
 
-// roleHolders is, for each role row of the event, the session that the row names as the one its copy
-// reached (event_recipients.holder), empty where it names none.
+// roleHolders reads the first recorded session per role for fixtures that deliver to one holder.
 func roleHolders(t *testing.T, database *store.Store, eventID int64) map[string]string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select addressee, coalesce(holder, '') from event_recipients where event_id = $1 and addressee_kind = 'role'
+		select addressee, coalesce(holders[1], '') from event_recipients where event_id = $1 and addressee_kind = 'role'
 	`, eventID)
 	if err != nil {
 		t.Fatalf("read the role rows of event %d: %v", eventID, err)

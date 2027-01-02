@@ -148,9 +148,11 @@ type Outbox struct {
 	unended         duty.ReplacedHold
 	// keptStream is the stream's identity as the expiry pass last took it (readKeptExpiries). Only
 	// the goroutine that runs the pass reads and writes it.
-	keptStream keptStreamRead
-	unsent     *oldestUnsent
-	backlog    *backlog
+	keptStream         keptStreamRead
+	keptAnswerStream   keptStreamRead
+	keptAnswerForwards keptAnswerForwardReader
+	unsent             *oldestUnsent
+	backlog            *backlog
 	// keptDeliveriesPrunedAt is when the expiry pass last pruned kept_delivery_expiries
 	// (pruneKeptDeliveryExpiries), zero before its first prune. Only the goroutine that runs the
 	// pass reads and writes it.
@@ -189,6 +191,7 @@ func New(deps Deps) *Outbox {
 	if deps.Clock != nil {
 		o.clock = deps.Clock
 	}
+	o.keptAnswerForwards, _ = deps.KeptLanes.(keptAnswerForwardReader)
 	if deps.KeptLanes != nil {
 		o.deps.KeptLanes = boundedKeptLanes{reader: deps.KeptLanes, clock: &o.clock}
 	}

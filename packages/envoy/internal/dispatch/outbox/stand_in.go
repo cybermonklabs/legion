@@ -24,6 +24,10 @@ func routedEnvelope(send *chainSend) contracts.Envelope {
 	}
 	protected := send.event.protected
 	if session, toSession := subjectnames.AgentSession(send.dest.subject); toSession {
+		if model.WithdrawnAnswerOf(send.event.event) != nil {
+			// Direct, late and role copies of a take-back share one storage identity per session.
+			routed.DedupeKey = contracts.RoleForwardDedupeKey(routed, session)
+		}
 		protected = protected.For(session)
 		if send.event.replacesLimited && protected.Login == nil {
 			routed.Payload = model.WithoutPreviousAnswer(routed.Payload)

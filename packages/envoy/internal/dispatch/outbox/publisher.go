@@ -1486,10 +1486,11 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 			where s.recorded
 		), recipients as (
 			insert into event_recipients as held (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at, follows_thread,
-				first_tried_at, last_try_reason, first_try_unknown, holder)
+				first_tried_at, last_try_reason, first_try_unknown, holders)
 			select e.id, r.kind, r.addressee, r.reason, r.place,
 			       `+model.PersonWordsSQL("e")+`, false, e.created_at, r.follows_thread,
-			       now() - make_interval(secs => r.tried_ago), nullif(r.try_reason, ''), r.first_try_unknown, nullif(r.holder, '')
+			       now() - make_interval(secs => r.tried_ago), nullif(r.try_reason, ''), r.first_try_unknown,
+			       case when r.holder <> '' then array[r.holder] end
 			from recipient r
 			join events e on e.id = r.id
 			where r.tried_ago is not null or r.id in (select event_id from recorded)
@@ -1504,7 +1505,8 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 					else excluded.last_try_reason
 				end,
 				open_try_at = nullif(held.open_try_at, $34),
-				holder = coalesce(held.holder, excluded.holder)
+				holders = case when excluded.holders is null or excluded.holders[1] = any(held.holders)
+					then held.holders else coalesce(held.holders, '{}'::text[]) || excluded.holders end
 			where excluded.first_tried_at is not null or held.open_try_at = $34
 		)`+arms+`
 		select mine, (select array_agg(event_id) from recorded where closed),

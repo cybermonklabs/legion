@@ -251,6 +251,8 @@ go_library(
         "intents_claims.go",
         "intents_copy.go",
         "intents_relay.go",
+        "kept_answer_forwards.go",
+        "kept_answer_take_backs.go",
         "lane_batch.go",
         "lanes.go",
         "late_copies.go",
