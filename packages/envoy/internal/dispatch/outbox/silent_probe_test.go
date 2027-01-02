@@ -378,7 +378,7 @@ func TestAHolderWhoseConnectionIsReplacedWhileItsProbeIsOutKeepsTheHold(t *testi
 	close(publisher.changed)
 	outbox.wake <- struct{}{}
 	testwait.Until(t, "the new connection's wake to be spent on a read beside the batch", func() (int, bool) {
-		reads := len(tracer.Matching(readBatchSQL))
+		reads := len(tracer.Matching(readBatchDueSQL))
 		return reads, reads == 2
 	})
 	fail()

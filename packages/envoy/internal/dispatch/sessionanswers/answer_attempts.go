@@ -236,8 +236,10 @@ func receiptTarget(receipt string) string {
 // whose predicate the check implies, and reads every entry of that index for each ask. row_answer
 // is the row's own answer beside it, whose act scan lays on the node's answer; it is null on every
 // other arm.
-var queries = statementsOf(func(reader readerFlags) string { return presentQuery(reader, "", sourceFilter{}) })
+var queries = statementsOf(func(reader readerFlags) string { return presentQuery(reader, "", sourceFilter{}, true) })
 
 // asOfQueries are queries as of the position whose event id is $4 (itemSources), which ListAsOf reads
 // at the position it hands out, $5 being the posts that receipts after it name (movedPostsQuery).
-var asOfQueries = statementsOf(func(reader readerFlags) string { return presentQuery(reader, "$4", asOfFilter) })
+var asOfQueries = loginStatementsOf(func(reader readerFlags, checkLogin bool) string {
+	return presentQuery(reader, "$4", asOfFilter, checkLogin)
+})

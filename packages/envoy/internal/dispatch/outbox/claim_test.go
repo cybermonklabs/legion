@@ -40,6 +40,24 @@ func TestReadingABatchWritesNoRow(t *testing.T) {
 	if written != 0 {
 		t.Fatalf("%d events had their retry state written by a read", written)
 	}
+	if _, err := database.Pool.Exec(ctx, `update event_delivery_state
+		set next_attempt_at = now() + interval '1 hour' where id = any($1::bigint[])`, seeded); err != nil {
+		t.Fatalf("back off all the seeded events: %v", err)
+	}
+	var backedOff int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from event_delivery_outstanding
+		where next_attempt_at > now()`).Scan(&backedOff); err != nil || backedOff != len(seeded) {
+		t.Fatalf("expected %d live backed-off rows, got %d, error %v", len(seeded), backedOff, err)
+	}
+	trace := &storetest.StatementArgsRecorder{}
+	deps.Store = tracedStore(t, database, trace)
+	pending, stopped, excluded, err := readBatch(ctx, deps, holder)
+	if err != nil || stopped || excluded || len(pending) != 0 {
+		t.Fatalf("read a backed-off queue: %d events, stopped=%t excluded=%t error=%v", len(pending), stopped, excluded, err)
+	}
+	if projected := len(trace.Matching(readBatchSQL)); projected != 0 {
+		t.Errorf("the queue with every event backed off ran %d full projections, want none", projected)
+	}
 }
 
 func TestAPendingEventIsNeverRead(t *testing.T) {

@@ -123,8 +123,18 @@ func fromMicroseconds(us int64) time.Time {
 // The times are of events on an issue or a file alone (readableEvent). Whether an unsent event is a
 // person's of the five types is a column of unsent and not a test of its read: as a test it implies
 // the predicate of events_person_words_with_declines, and the planner can then read that index whole.
-var positionQuery = `
-	with ` + access.LimitedPeopleCTE + `
+var (
+	positionQuery                   = positionQueryOf(true)
+	positionWithoutLoginFilterQuery = positionQueryOf(false)
+)
+
+func positionQueryOf(checkLogin bool) string {
+	prefix := ""
+	if checkLogin {
+		prefix = "\n\twith " + access.LimitedPeopleCTE
+	}
+	readable := readableEvent("$3", checkLogin)
+	return prefix + `
 	select coalesce(p.id, 0), p.created_at, least(u.unpublished, c.uncaught, n.uncursored)
 	from (select 1) one
 	left join lateral (
@@ -145,7 +155,7 @@ var positionQuery = `
 		)
 		select e.created_at as unpublished
 		from (select * from unsent where person_words order by created_at offset 0) e
-		where ` + readableEvent("$3") + `
+		where ` + readable + `
 		order by e.created_at limit 1
 	) u on true
 	cross join lateral (
@@ -158,7 +168,7 @@ var positionQuery = `
 		where ` + personWords + `
 		  and d.published_at is not null and e.id <= $1
 		  and d.published_at >= f.event_from and e.created_at >= f.event_from
-		  and ` + readableEvent("$3") + `
+		  and ` + readable + `
 	) c
 	left join lateral (
 		select e.created_at as uncursored
@@ -169,9 +179,10 @@ var positionQuery = `
 		where not exists (select from event_recipients_catch_up)
 		  and ` + personWords + `
 		  and d.published_at is not null and e.id <= $1
-		  and d.created_at >= f.event_from and ` + readableEvent("$3") + `
+		  and d.created_at >= f.event_from and ` + readable + `
 		order by d.created_at limit 1
 	) n on true`
+}
 
 // readableEvent is the SQL predicate, on the event e, that e has an owner whose posts the viewer
 // viewer may read, as the list judges a post (readablePost): the viewer sees the project of e's
@@ -180,15 +191,20 @@ var positionQuery = `
 // agent's login gets its item (loginJoin). It is false of an event with no owner, as a direct post's is,
 // whoever may read the post (readableComment): the outbox sends such an event to nobody, so no
 // row of it is written after its commit and a cursor that waited for it would wait for nothing.
-func readableEvent(viewer string) string {
+func readableEvent(viewer string, checkLogin bool) string {
 	project, session := "coalesce(e.project_key, ei.project_key, ea.project_key)", "ea.session_id"
+	var shown, login, loginVisible string
+	if checkLogin {
+		shown = access.ShownJoin(askrows.EventAskersSQL("null"))
+		login = loginJoin(askrows.EventWriterLoginsSQL+` || `+access.OthersLoginsSQL(`shown.authors`, viewer+`::jsonb->>'session'`), project, viewer)
+		loginVisible = " and not_for_login.hides is null"
+	}
 	return `exists (
 			select from (select 1) one
 			left join issues ei on ei.key = e.issue_key
 			left join artifacts ea on ea.id = e.artifact_id
-			` + access.ShownJoin(askrows.EventAskersSQL("null")) + outOfSightJoin(project, session, viewer) +
-		loginJoin(askrows.EventWriterLoginsSQL+` || `+access.OthersLoginsSQL(`shown.authors`, viewer+`::jsonb->>'session'`), project, viewer) + `
-			where ` + access.ConversationFilePostClause(project, session, viewer) + ` and out_of_sight.hides is null and not_for_login.hides is null)`
+			` + shown + outOfSightJoin(project, session, viewer) + login + `
+			where ` + access.ConversationFilePostClause(project, session, viewer) + ` and out_of_sight.hides is null` + loginVisible + `)`
 }
 
 // PositionAt is the position at horizon, an event id at or below which every event is final (api's
@@ -200,7 +216,12 @@ func readableEvent(viewer string) string {
 func PositionAt(ctx context.Context, db queryRower, viewer model.Viewer, horizon int64, floor time.Time) (Position, error) {
 	var position Position
 	var createdAt, unsettled *time.Time
-	if err := db.QueryRow(ctx, positionQuery, horizon, floor, access.VisibilityArgument(viewer)).Scan(&position.ID, &createdAt, &unsettled); err != nil {
+	statement := positionQuery
+	// A nil login-project list is JSON null, which access.LoginClause allows for every event.
+	if viewer.LoginProjects == nil {
+		statement = positionWithoutLoginFilterQuery
+	}
+	if err := db.QueryRow(ctx, statement, horizon, floor, access.VisibilityArgument(viewer)).Scan(&position.ID, &createdAt, &unsettled); err != nil {
 		return Position{}, fmt.Errorf("read the answers position at event %d: %w", horizon, err)
 	}
 	if createdAt != nil {
@@ -383,9 +404,9 @@ var touchedFilter = sourceFilter{
 // touchedSources is the sources of the queries held to the touched items, as of the position $7:
 // $1 the session, $2 the window's start, and $3 to $5 the touched items (touchedEvents,
 // touchedFilter). Its S1 is the touched events that reached the session.
-func touchedSources(reader readerFlags) string {
+func touchedSources(reader readerFlags, checkLogin bool) string {
 	return `
-	with ` + access.LimitedPeopleCTE + `, touched_events as materialized (
+	with ` + loginCTE(checkLogin) + `touched_events as materialized (
 		` + touchedEvents + `
 	), reached_by_destination as (
 		select type, id, resolution from touched_events where reached
@@ -395,8 +416,8 @@ func touchedSources(reader readerFlags) string {
 // renderStatement renders the touched items the session's list holds as of the position $7 with
 // the window's start $2, as the queries render the list: every row they would read for a touched
 // item, and no other.
-func renderStatement(reader readerFlags) string {
-	return touchedSources(reader) + itemRows("$6", false, reader, "$7") + itemOrder
+func renderStatement(reader readerFlags, checkLogin bool) string {
+	return touchedSources(reader, checkLogin) + itemRows("$6", false, reader, "$7", checkLogin) + itemOrder
 }
 
 // reachStatement lists, by kind and id, the touched items the session's list held as of the
@@ -413,24 +434,24 @@ func renderStatement(reader readerFlags) string {
 // post that the list gives in another kind since is one it no longer holds in the first. A reached
 // item the caller may read, but the list as of the next position does not hold, is one it no
 // longer holds (Changes).
-func reachStatement(reader readerFlags) string {
+func reachStatement(reader readerFlags, checkLogin bool) string {
 	asked := askedBy("$6")
 	askedAbove := `(select ` + asked + ` from ` + askrows.Judged(askrows.ID, askrows.Author, askrows.EditedAt) + ` a where a.id = c.ask_id)`
-	return touchedSources(reader) + `
+	return touchedSources(reader, checkLogin) + `
 	select 'answer' as kind, x.id
 	from answer_ids x join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.Author, askrows.EditedAt) + ` a on a.id::text = x.id` +
-		postOwnerJoins("a", access.WriterLoginsSQL(answeredBy("x.answer_by"), asked), "$6", false) + `
-	where x.answer_at::timestamptz >= $2 and ` + readablePost("$6", false) + `
+		postOwnerJoins("a", access.WriterLoginsSQL(answeredBy("x.answer_by"), asked), "$6", false, checkLogin) + `
+	where x.answer_at::timestamptz >= $2 and ` + readablePost("$6", false, checkLogin) + `
 	union all
 	select 'declined', x.id
 	from decline_ids x join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.Author, askrows.EditedAt) + ` a on a.id::text = x.id` +
-		postOwnerJoins("a", access.WriterLoginsSQL("x.resolution->'actor'", asked), "$6", false) + `
-	where (x.resolution->>'at')::timestamptz >= $2 and ` + readablePost("$6", false) + `
+		postOwnerJoins("a", access.WriterLoginsSQL("x.resolution->'actor'", asked), "$6", false, checkLogin) + `
+	where (x.resolution->>'at')::timestamptz >= $2 and ` + readablePost("$6", false, checkLogin) + `
 	union all
 	select ` + postKind(reader, "$7") + `, c.id::text
 	from comment_ids x
 	full join failed_receipt_ids s on s.id = x.id
-	` + commentOf("coalesce(x.id, s.id)", false) + postOwnerJoins("c", access.WriterLoginsSQL("c.author", askedAbove), "$6", false) + `
+	` + commentOf("coalesce(x.id, s.id)", false) + postOwnerJoins("c", access.WriterLoginsSQL("c.author", askedAbove), "$6", false, checkLogin) + `
 	where c.author->>'kind' = 'user' and c.created_at >= $2
 	  and (x.id is not null or exists (
 		select from comment_deliveries d
@@ -438,12 +459,12 @@ func reachStatement(reader readerFlags) string {
 		  and ` + failedCommandAt("c.id::text", "d.target", "d.attempt::text", "d.command_outcome_at", "$7") + `
 		  and c.direct_session_id = $1 and c.broadcast_id is null
 		  and not (c.author ? 'act') and ` + model.CommandHeadSQL("c.body") + ` is not null))
-	  and ` + readableComment("$6", false)
+	  and ` + readableComment("$6", false, checkLogin)
 }
 
 var (
-	renderQueries = statementsOf(renderStatement)
-	reachQueries  = statementsOf(reachStatement)
+	renderQueries = loginStatementsOf(renderStatement)
+	reachQueries  = loginStatementsOf(reachStatement)
 )
 
 // Changes is session's after read: what changed in its answers since the read that took the position
@@ -610,7 +631,7 @@ func readTouched(ctx context.Context, tx pgx.Tx, viewer model.Viewer, session st
 // for the values. With the generic plan a connection plans each statement once. That plan reads
 // the touched items by their ids (TestAnAfterReadRendersTheTouchedItemsByTheirIDs).
 func renderTouched(ctx context.Context, tx pgx.Tx, viewer model.Viewer, session string, touched touchedItems, after, next int64, floor time.Time, reader readerFlags) ([]model.SessionAnswer, []model.SessionAnswerRef, error) {
-	render, reach := renderQueries.of(reader), reachQueries.of(reader)
+	render, reach := renderQueries.forViewer(reader, viewer), reachQueries.forViewer(reader, viewer)
 	arguments := func(start any, position int64) []any {
 		return []any{
 			session, start,

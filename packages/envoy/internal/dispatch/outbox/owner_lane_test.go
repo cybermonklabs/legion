@@ -241,7 +241,7 @@ func TestAStoppedScanGivesBackTheWakeOfABatchThatReadPastAHeldOwner(t *testing.T
 
 	outbox.wake <- struct{}{}
 	testwait.Until(t, "the second batch to read beside the first", func() (int, bool) {
-		reads := len(tracer.Matching(readBatchSQL))
+		reads := len(tracer.Matching(readBatchDueSQL))
 		return reads, reads == 2
 	})
 	replace()
