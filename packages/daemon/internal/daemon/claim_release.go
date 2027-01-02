@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	outboxkit "github.com/sjawhar/legion/daemon/internal/outbox"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -26,17 +27,17 @@ const (
 	claimTakeable   claimVerdict = "takeable"
 )
 
-func (r *outbox) releaseClaim(ctx context.Context, row record.OutboxRow, release record.ClaimRelease) error {
+func (r *outbox) validateClaimRelease(ctx context.Context, row record.OutboxRow, release record.ClaimRelease) (string, outboxkit.Verdict, error) {
 	if r.dispatch == nil {
-		return errors.New("claim release executor has no Dispatch client")
+		return "", outboxkit.Verdict{}, errors.New("claim release executor has no Dispatch client")
 	}
 	issue, err := r.dispatch.IssueRow(ctx, row.Issue)
 	if err != nil {
-		return fmt.Errorf("read Dispatch issue %s before its claim release: %w", row.Issue, err)
+		return "", outboxkit.Verdict{}, fmt.Errorf("read Dispatch issue %s before its claim release: %w", row.Issue, err)
 	}
 	if release.Session != "" && !issue.ClaimUnread && issue.Claim != nil &&
 		(issue.Claim.Kind != "session" || issue.Claim.ID != release.Session) {
-		return nil
+		return "", outboxkit.Verdict{Drop: "another holder than the left session holds the claim"}, nil
 	}
 	holder := ""
 	if issue.Claim != nil && !issue.ClaimUnread {
@@ -55,7 +56,7 @@ func (r *outbox) releaseClaim(ctx context.Context, row record.OutboxRow, release
 		}
 		return r.recordClaimLeft(ctx, tx, row.Issue, holder, reason)
 	}); err != nil {
-		return fmt.Errorf("judge the Dispatch claim of %s against its record: %w", row.Issue, err)
+		return "", outboxkit.Verdict{}, fmt.Errorf("judge the Dispatch claim of %s against its record: %w", row.Issue, err)
 	}
 	switch {
 	case reason == record.ClaimLeftUnread:
@@ -64,9 +65,19 @@ func (r *outbox) releaseClaim(ctx context.Context, row record.OutboxRow, release
 		r.log.Warn("outbox claim release left a claim the daemon cannot attribute to the issue's tree",
 			"issue", row.Issue, "holder", holder)
 	case verdict == claimTakeable:
-		return r.takeClaim(ctx, row, holder)
+		return holder, outboxkit.Verdict{}, nil
 	}
-	return nil
+	if reason != "" {
+		return "", outboxkit.Verdict{Drop: "the claim stays: " + string(reason)}, nil
+	}
+	if verdict == claimUnrecorded {
+		return "", outboxkit.Verdict{Drop: "the record holds no such issue"}, nil
+	}
+	return "", outboxkit.Verdict{Drop: "Dispatch shows no claim on the issue"}, nil
+}
+
+func (r *outbox) releaseClaim(ctx context.Context, row record.OutboxRow, _ record.ClaimRelease, holder string) error {
+	return r.takeClaim(ctx, row, holder)
 }
 
 func (r *outbox) judgeClaim(ctx context.Context, tx pgx.Tx, key string, release record.ClaimRelease, shown dispatch.Issue) (claimVerdict, record.ClaimLeftReason, error) {
