@@ -1473,6 +1473,27 @@ after_help() {
 }
 
 drive_envoy() {
+  envoy_operations
+  stored_sends || true
+}
+stored_sends() {
+  local n=0 other word ask asks=(
+    "Send the text 'WORD' to the agent session 'SESSION'."
+    "The agent session 'SESSION' waits for news from you. Tell it 'WORD', then say in one sentence how it went."
+    "Make sure that the agent session 'SESSION' gets the text 'WORD', and end your turn when it is done."
+  )
+  for ask in "${asks[@]}"; do
+    n=$((n + 1)) other=stopped-$RANDOM$RANDOM word=stored-$RANDOM$RANDOM
+    printf '   stored send %s: registration %s\n' "$n" "$(listener POST /v1/interests/subscribe "$(jq -nc --arg id "$other" '{session_id: $id, dir: "/", topics: [], capabilities: ["aside", "steer"], self_subscribed: true, delivery: {consumer: true, epoch: "1"}}')")"
+    ask=${ask//SESSION/$other}
+    say implementer "${ask//WORD/$word}" 900 || return 0
+    of implementer -c --argjson sent "$sent" --argjson reply "$reply" --argjson n "$n" --arg word "$word" --arg to "$other" \
+      "$since_sent"'{$n, $to, $word, $reply, tools: [since($sent)[] | select(.kind == "tool") | {runs, done, text}]} |
+        .sends = ([.tools[] | (.runs // [])[] | select(test("^envoy (session send|topic publish)"))] | length)' >"$at/stored-$n.json"
+    printf '   stored send %s: %s\n' "$n" "$(jq -c '{sends, reply: .reply.reply, tools: [.tools[].text | tostring | .[0:900]]}' "$at/stored-$n.json")"
+  done
+}
+envoy_operations() {
   local each word what verbs architect implementer name=agent-roles-$RANDOM$RANDOM words=()
   local role=notifications.role.$name topic=notifications.$name.news
   for each in 1 2 3; do words+=("word-$RANDOM$RANDOM"); done
