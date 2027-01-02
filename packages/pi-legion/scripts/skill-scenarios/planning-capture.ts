@@ -105,11 +105,7 @@ function carriedBodyReads(read: CapturedRead | undefined): string[] {
   return events.data.flatMap((event) => {
     if (!bodyWasCut(event.payload)) return [];
     const item = carriedItem({ ...event, issue_key: event.issue_key ?? null });
-    if (item === undefined) return [];
-    if (item.resource === "comment") return [cliRoute(["api", "v1", "comments", item.id])];
-    return item.issueKey === null
-      ? []
-      : [cliRoute(["api", "v1", "issues", item.issueKey, "messages", item.id])];
+    return item === undefined ? [] : [cliRoute(["api", "v1", "comments", item.id])];
   });
 }
 

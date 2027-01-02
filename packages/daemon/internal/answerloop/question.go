@@ -545,8 +545,6 @@ func (l *Loop) post(ctx context.Context, q store.AnswerQuestion, origin Origin) 
 
 func (l *Loop) postOnDispatch(ctx context.Context, q store.AnswerQuestion, origin Origin, body string) error {
 	switch origin.Kind {
-	case KindMessage:
-		return l.cfg.Dispatch.ReplyToMessage(ctx, origin.MessageID, origin.Target, origin.Attempt, q.Session, body)
 	case KindMention:
 		if origin.Direct {
 			return l.cfg.Dispatch.ReplyToDirectPost(ctx, origin.CommentID, origin.Target, origin.Attempt, q.Session, body)
@@ -596,8 +594,6 @@ func withinEvent(text, mark string) string {
 
 func (l *Loop) toolPlace(ctx context.Context, q store.AnswerQuestion, o Origin) dispatchtool.Place {
 	switch o.Kind {
-	case KindMessage:
-		return dispatchtool.Place{Comments: []string{o.MessageID}}
 	case KindEnvoy:
 		return dispatchtool.Place{Session: o.Sender}
 	case KindMention, KindAskReply, KindThreadReply:

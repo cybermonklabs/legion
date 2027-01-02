@@ -57,8 +57,8 @@ func (s *Server) writeDirectPost(w http.ResponseWriter, r *http.Request, actor m
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if input.Urgency != nil && !conversationkit.ValidMessageUrgency(*input.Urgency) {
-		core.WriteError(w, r, apicode.InvalidComment, "urgency must be one of low, med, high, blocking")
+	if err := input.urgencyRefusal(); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	ctx, known, err := s.MayWriteToAgent(r.Context(), w, session)
@@ -143,6 +143,13 @@ func (s *Server) directPostAsItsWriterSees(ctx context.Context, w http.ResponseW
 		comment.Deliveries = core.AttemptsAsCommitted(comment.Deliveries)
 	}
 	return comment, unseen, nil
+}
+
+func (input directPostInput) urgencyRefusal() error {
+	if input.Urgency == nil || conversationkit.ValidMessageUrgency(*input.Urgency) {
+		return nil
+	}
+	return core.Errorf(apicode.InvalidComment, "urgency must be one of low, med, high, blocking")
 }
 
 func (input directPostInput) Comment() core.CommentInput {

@@ -29,7 +29,6 @@ import {
   type ResolvedArtifact,
   stringArg,
 } from "./context";
-import { resolveMessageArgument } from "./conversation";
 import { conversationViewRead } from "./conversation-view";
 import {
   approvalLine,
@@ -41,13 +40,13 @@ import {
 import {
   DocumentNotFoundError,
   dispatchAnswered,
+  refuseMissingComment,
   refuseMissingOfRef,
-  refuseMissingPost,
   throughPostCorrections,
 } from "./failures";
 import { mentionsViewRead } from "./mentions-view";
 import { planViewRead } from "./plan-view";
-import { messageIdOf, refOwnerName, refTarget, refuseItemOffRef, resolveIdPrefix } from "./refs";
+import { refOwnerName, refTarget, refuseItemOffRef, resolveIdPrefix } from "./refs";
 import {
   askPartNoun,
   blockLines,
@@ -76,7 +75,6 @@ import {
   askSummary,
   commentSummary,
   commentsSummary,
-  messageSummary,
   optionText,
   postHistorySummary,
 } from "./render-item";
@@ -101,10 +99,8 @@ export async function readCommand(
     resolveDocument,
     issue,
     configUrl,
-    hostSession,
     reading: { cut },
   } = context;
-  const message = optionalString(args, "message");
   const history = optionalBoolean(args, "history") === true;
   const view = optionalString(args, "view");
   if (view === "plan") return planViewRead(client, issue());
@@ -115,36 +111,13 @@ export async function readCommand(
     for (const address of pictures.shown) shown?.add(address);
     return pictures.images.length === 0 ? {} : { images: pictures.images };
   };
-  if (message !== undefined) {
-    if (!sessionId) throw new Error("host session id is required for dispatch read --message");
-    const thread = await client.getMessageThread(messageIdOf(message) as string, sessionId, cut);
-    const issueKey = thread.message.issue_key;
-    const [pictures, graph] = await Promise.all([
-      picturesOf(datedBodies([thread.message, ...(thread.replies ?? [])])),
-      issueKey === null
-        ? []
-        : graphSections(
-            client,
-            dispatchChildRef(dispatchIssueRef(issueKey), "message", thread.message.id),
-            cut
-          ),
-    ]);
-    return {
-      text: messageSummary(thread, [...pictures.lines, ...graph], cut?.asOf),
-      details: {
-        message: thread.message.id,
-        ...(issueKey === null ? {} : { issue: issueKey }),
-      },
-      ...showImages(pictures),
-    };
-  }
   const comment = optionalString(args, "comment");
   if (comment !== undefined) {
     const id = normalizeUUID(comment) as string;
     const thread = await client
       .getComment(id, cut, undefined, sessionId || undefined)
       .catch((error: unknown) => {
-        throw refuseMissingPost(error, { kind: "comment", id });
+        throw refuseMissingComment(error, id);
       });
     const owner = await ownerOfComment(client, thread.comment, cut);
     const ownerRef =
@@ -182,12 +155,10 @@ export async function readCommand(
     if (item === undefined || (item.kind !== "comment" && item.kind !== "message")) {
       return "";
     }
-    const deleted = await (item.kind === "comment"
-      ? client.getComment(item.id, cut).then((read) => read.comment.deleted_at)
-      : ref.owner.kind === "issue"
-        ? client.getMessage(ref.owner.issue, item.id, cut).then((read) => read.message.deleted_at)
-        : Promise.resolve(undefined)
-    ).catch(() => undefined);
+    const deleted = await client
+      .getComment(item.id, cut)
+      .then((read) => read.comment.deleted_at)
+      .catch(() => undefined);
     return deleted == null ? "" : ` This ${item.kind} is deleted.`;
   };
   if (ownerArguments.ref?.kind === "ask") {
@@ -228,7 +199,7 @@ export async function readCommand(
       ...showImages(pictures),
     };
   }
-  if (ownerArguments.ref?.kind === "comment") {
+  if (ownerArguments.ref?.kind === "comment" || ownerArguments.ref?.kind === "message") {
     const ref = ownerArguments.ref;
     const id = await resolveIdPrefix(input.tool, "comment", ref.id, refOwnerName(ref), async () =>
       ref.owner.kind === "issue"
@@ -257,7 +228,6 @@ export async function readCommand(
     if (history) {
       return {
         text: postHistorySummary(
-          "Comment",
           commentRef,
           id,
           await throughPostCorrections(configUrl, client.commentHistory(id, cut))
@@ -278,61 +248,6 @@ export async function readCommand(
         ref.owner.kind === "project"
           ? { project: ref.owner.project }
           : { issue: comment.comment.issue_key },
-      ...showImages(pictures),
-    };
-  }
-  if (ownerArguments.ref?.kind === "message") {
-    if (ownerArguments.ref.owner.kind !== "issue") {
-      throw new Error("message references are issue-scoped");
-    }
-    const messageIssue = ownerArguments.ref.owner.issue;
-    if (history) {
-      const id = await resolveMessageArgument(
-        input.tool,
-        "ref",
-        stringArg(args, "ref"),
-        client,
-        hostSession,
-        cut
-      );
-      return {
-        text: postHistorySummary(
-          "Message",
-          dispatchChildRef(dispatchIssueRef(messageIssue), "message", id),
-          id,
-          await throughPostCorrections(
-            configUrl,
-            client.messageHistory(id, hostSession === "" ? undefined : hostSession, cut)
-          )
-        ),
-        details: { issue: messageIssue, message: id },
-      };
-    }
-    const named = ownerArguments.ref;
-    const messageRead = await client
-      .getMessage(messageIssue, named.id, cut)
-      .catch(async (error: unknown) => {
-        throw await refuseMissingOfRef(
-          error,
-          "message",
-          named.id,
-          { kind: "issue", issue: messageIssue },
-          messageIssue,
-          () => client.getIssue(messageIssue, [], cut)
-        );
-      });
-    const messageRef = dispatchChildRef(
-      dispatchIssueRef(ownerArguments.ref.owner.issue),
-      "message",
-      ownerArguments.ref.id
-    );
-    const [pictures, graph] = await Promise.all([
-      picturesOf(datedBodies([messageRead.message, ...(messageRead.replies ?? [])])),
-      graphSections(client, messageRef, cut),
-    ]);
-    return {
-      text: messageSummary(messageRead, [...pictures.lines, ...graph], cut?.asOf),
-      details: { issue: messageRead.message.issue_key },
       ...showImages(pictures),
     };
   }
@@ -514,7 +429,7 @@ async function blockAtCut(
   ref: ParsedDispatchRef,
   cut: ReadCut
 ): Promise<DispatchToolResult> {
-  const { client, resolveDocument } = context;
+  const { args, client, input, resolveDocument } = context;
   const blockID = ref.block ?? "";
   const missing = (clause = "") =>
     new Error(`No block ${blockID} in ${ref.holder} at ${cut.asOf}.${clause}`);
@@ -551,14 +466,15 @@ async function blockAtCut(
       noun
     );
   } else {
-    const post =
-      item.kind === "comment"
-        ? (await client.getComment(item.id, cut).catch(orMissing)).comment
-        : (
-            await client
-              .getMessage(ref.owner.kind === "issue" ? ref.owner.issue : "", item.id, cut)
-              .catch(orMissing)
-          ).message;
+    const post = (await client.getComment(item.id, cut).catch(orMissing)).comment;
+    await refuseItemOffRef(
+      input.tool,
+      "comment",
+      ref,
+      stringArg(args, "ref"),
+      post,
+      async () => (await resolveDocument(ref.owner, ref.artifact)).artifact.id
+    );
     if (post.deleted_at != null) throw missing(` This ${item.kind} is deleted.`);
     cut.leave(LEFT_OUT.postBlock);
     const body: string | undefined = post.body;

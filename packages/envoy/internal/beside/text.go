@@ -38,7 +38,6 @@ type dispatchEvent struct {
 			Text     string   `json:"text"`
 		} `json:"answer"`
 		Author      dispatchActor `json:"author"`
-		Target      string        `json:"target"`
 		IssueKey    *string       `json:"issue_key"`
 		BroadcastID *string       `json:"broadcast_id"`
 		Direct      string        `json:"direct_session_id"`
@@ -89,17 +88,12 @@ func readDispatchEvent(payload string) dispatchEvent {
 
 func (e dispatchEvent) personsMessage() bool {
 	p := e.Payload
-	direct := e.Type == "message.created" || e.Type == "comment.created" && p.Direct != ""
-	return direct && e.Delivery != nil && p.ID != "" && p.Author.Kind == "user"
+	return e.Type == "comment.created" && p.Direct != "" && e.Delivery != nil && p.ID != "" && p.Author.Kind == "user"
 }
 
 func (e dispatchEvent) byPersonFor(session string, handedOver bool) bool {
 	p := e.Payload
-	to := p.Direct
-	if target, named := strings.CutPrefix(p.Target, "session:"); named {
-		to = target
-	}
-	return (to == session || handedOver && to != "") && p.IssueKey == nil && p.BroadcastID == nil && p.Author.Kind == "user" && p.Author.ID != "" && p.Author.Act == nil
+	return (p.Direct == session || handedOver) && p.IssueKey == nil && p.BroadcastID == nil && p.Author.Kind == "user" && p.Author.ID != "" && p.Author.Act == nil
 }
 
 func handedOver(e listenerwire.Envelope) bool {
@@ -121,10 +115,8 @@ func (e dispatchEvent) cut() bool { return e.Payload.Truncated || e.Payload.Omit
 
 func (e dispatchEvent) read() string {
 	switch p := e.Payload; {
-	case e.Type == "comment.created":
+	case e.Type == "comment.created", e.Type == "message.created":
 		return "dispatch read --comment " + p.ID
-	case e.Type == "message.created":
-		return "dispatch read --message " + p.ID
 	case strings.HasPrefix(e.Type, "ask.") && p.ID != "" && e.IssueKey != nil:
 		return "dispatch read --ref dispatch://" + *e.IssueKey + "/ask/" + p.ID
 	case e.IssueKey != nil:
@@ -213,9 +205,9 @@ func cardText(e listenerwire.Envelope, topic string) string {
 			line("summary", e.PayloadSummary)
 		}
 	} else {
-		what, issue := event.Type, ""
+		what := event.Type
 		if event.IssueKey != nil {
-			what, issue = what+" on "+*event.IssueKey, " --issue "+*event.IssueKey
+			what += " on " + *event.IssueKey
 		}
 		if event.Actor.ID != "" {
 			what += " by " + event.Actor.String()
@@ -230,8 +222,6 @@ func cardText(e listenerwire.Envelope, topic string) string {
 				line("question", p.AskQuestion)
 				reply = "dispatch comment --reply-to-ask " + *p.AskID + " --body-file <file>"
 			}
-		case event.Type == "message.created":
-			reply = "dispatch message" + issue + " --in-reply-to " + p.ID + " --body-file <file>"
 		case strings.HasPrefix(event.Type, "ask.") && p.ID != "":
 			reply = "dispatch comment --reply-to-ask " + p.ID + " --body-file <file>"
 			if event.Type == "ask.answered" && p.Answer != nil {

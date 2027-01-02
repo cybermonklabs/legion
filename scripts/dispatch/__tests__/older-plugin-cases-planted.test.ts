@@ -71,12 +71,10 @@ gate.describe("the count over planted posts", () => {
     expect(beforeWithoutTheRelease).toEqual(before);
   });
 
-  test("prints the day after the release beside the day before it", async () => {
-    const shown = [
-      { sessionId: "s-copy", post: "a comment with a copy, a refused copy and an edit" },
-      { sessionId: "s-comment", post: "a comment of the day before" },
-      { sessionId: "s-message", post: "a message of the day before, with a Retry" },
-    ];
+  async function runScript(
+    args: readonly string[],
+    shown: readonly { readonly sessionId: string; readonly post: string; readonly at: string }[]
+  ): Promise<{ code: number; stdout: string; stderr: string }> {
     const lines = (rows: readonly object[]) =>
       rows.map((row) => `${JSON.stringify(row)}\n`).join("");
     const times = { startedAt: null, endedAt: null, openCallAt: null };
@@ -87,9 +85,9 @@ gate.describe("the count over planted posts", () => {
     await writeFile(
       cards,
       lines(
-        shown.map(({ sessionId, post }) => ({
+        shown.map(({ sessionId, post, at }) => ({
           sessionId,
-          at: `${DAY_AFTER}T11:01:00.000Z`,
+          at,
           role: "custom:envoy-message",
           text: `envoy:\n  dispatch:\n    type: comment.created\n    payload:\n      id: ${commentId(post)}`,
         }))
@@ -100,28 +98,35 @@ gate.describe("the count over planted posts", () => {
       `#!/bin/sh\ncase "$(cat)" in *sessions_latest*) cat '${heads}' ;; *) cat '${cards}' ;; esac\n`,
       { mode: 0o755 }
     );
-    const lists = join(scratch, "sessions.json");
-    await writeFile(lists, "[]");
-    const child = Bun.spawn(
-      [
-        ...[process.execPath, SCRIPT, "--release-at", RELEASE_AT, "--day", DAY_AFTER],
-        ...["--sessions-attached", lists],
-      ],
-      {
-        env: {
-          ...process.env,
-          PATH: `${scratch}:${process.env.PATH}`,
-          [DATABASE_VARIABLE]: database.url,
-        },
-        stdout: "pipe",
-        stderr: "pipe",
-      }
-    );
+    const child = Bun.spawn([process.execPath, SCRIPT, "--release-at", RELEASE_AT, ...args], {
+      env: {
+        ...process.env,
+        PATH: `${scratch}:${process.env.PATH}`,
+        [DATABASE_VARIABLE]: database.url,
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
     const [stdout, stderr, code] = await Promise.all([
       new Response(child.stdout).text(),
       new Response(child.stderr).text(),
       child.exited,
     ]);
+    return { code, stdout, stderr };
+  }
+
+  test("prints the day after the release beside the day before it", async () => {
+    const lists = join(scratch, "sessions.json");
+    await writeFile(lists, "[]");
+    const at = `${DAY_AFTER}T11:01:00.000Z`;
+    const { code, stdout, stderr } = await runScript(
+      ["--day", DAY_AFTER, "--sessions-attached", lists],
+      [
+        { sessionId: "s-copy", post: "a comment with a copy, a refused copy and an edit", at },
+        { sessionId: "s-comment", post: "a comment of the day before", at },
+        { sessionId: "s-message", post: "a message of the day before, with a Retry", at },
+      ]
+    );
     expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
     expect(stdout).toContain(
       `After the release: ${RELEASE_AT} to 2026-12-29T00:00:00.000Z, 5 comments sent to a session.`
@@ -130,5 +135,16 @@ gate.describe("the count over planted posts", () => {
       `Before the release: ${DAY_BEFORE}T00:00:00.000Z to 2026-12-26T00:00:00.000Z, 3 comments sent to a session.`
     );
     expect(stdout).toContain("| Shown once | 1 / 2 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | 1 / 2 |");
+  });
+
+  test("a day that holds no comment is an error, and a day with comments and no case is not", async () => {
+    const empty = await runScript(["--day", "2026-12-23"], []);
+    expect({ code: empty.code, stdout: empty.stdout }).toEqual({ code: 1, stdout: "" });
+    expect(empty.stderr).toContain("2026-12-23T00:00:00.000Z");
+    expect(empty.stderr).toContain(DATABASE_VARIABLE);
+
+    const noCase = await runScript(["--day", DAY_BEFORE], []);
+    expect({ code: noCase.code, stderr: noCase.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(noCase.stdout).toContain("3 comments sent to a session.");
   });
 });

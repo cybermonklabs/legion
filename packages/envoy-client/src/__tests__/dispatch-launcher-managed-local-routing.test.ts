@@ -13,7 +13,7 @@ import { WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 afterEach(() => cleanupAll());
 
-const MESSAGE_ID = "00000000-0000-0000-0000-000000000001";
+const COMMENT_ID = "00000000-0000-0000-0000-000000000001";
 
 function launcherWithSession(dir: string, session: string) {
   return mockLauncherSocket(dir, (kind) => {
@@ -67,16 +67,16 @@ describe("managed command routing", () => {
         fetch(request) {
           const url = new URL(request.url);
           const path = url.pathname;
-          if (path === `/api/v1/messages/${MESSAGE_ID}`) {
+          if (path === `/api/v1/comments/${COMMENT_ID}`) {
             sessions.push(url.searchParams.get("session"));
             return Response.json({
-              message: {
-                id: MESSAGE_ID,
+              comment: {
+                id: COMMENT_ID,
                 issue_key: null,
                 author: { kind: "human", id: "h" },
                 body: `![shot.png](${picture})`,
                 target: null,
-                in_reply_to: null,
+                reply_to: null,
                 deliveries: [],
                 created_at: "2026-10-08T00:00:00Z",
               },
@@ -98,10 +98,10 @@ describe("managed command routing", () => {
             downloads++;
             return new Response(png, { headers: { "Content-Type": "image/png" } });
           }
-          if (path === "/api/v2/issues/DSP-1/messages" && request.method === "POST")
+          if (path === "/api/v2/issues/DSP-1/comments" && request.method === "POST")
             return Response.json(
               {
-                id: "message-1",
+                id: "comment-1",
                 issue_key: "DSP-1",
                 advice: {
                   issue_status: "in_progress",
@@ -131,10 +131,10 @@ describe("managed command routing", () => {
           DISPATCH_STATE_DIR: dir,
           PATH: process.env["PATH"] ?? "",
         };
-        const read = ["read", "--message", MESSAGE_ID];
+        const read = ["read", "--comment", COMMENT_ID];
         const first = await spawnDispatch(read, env);
         const second = await spawnDispatch(read, env);
-        const write = await spawnDispatch(["message", "--issue", "DSP-1", "--body", "hello"], env);
+        const write = await spawnDispatch(["comment", "--issue", "DSP-1", "--body", "hello"], env);
         expect([first.code, second.code, write.code]).toEqual([0, 0, 0]);
         expect(sessions).toEqual([launcher, launcher]);
         expect(interests).toEqual([`/v1/interests/${native}`]);
@@ -144,7 +144,7 @@ describe("managed command routing", () => {
             .trim()
             .split("\n")
             .map((line) => JSON.parse(line).tool)
-        ).toEqual(["dispatch_read", "dispatch_read", "dispatch_message"]);
+        ).toEqual(["dispatch_read", "dispatch_read", "dispatch_comment"]);
         if (native !== launcher) expect(existsSync(join(dir, "sessions", launcher))).toBe(false);
         expect(first.stdout).toContain("- picture: " + local + "/");
         expect(second.stdout).toContain("shown earlier this session");

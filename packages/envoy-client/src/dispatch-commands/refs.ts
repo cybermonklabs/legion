@@ -4,8 +4,6 @@ import {
   dispatchChildRef,
   dispatchDocumentRef,
   dispatchIssueRef,
-  type ItemKind,
-  type Owner,
   type ParsedDispatchRef,
   parseDispatchRef,
 } from "../dispatch-owner";
@@ -19,48 +17,12 @@ export const answerAskIdProblem =
 export const commentIdProblem =
   "comment must be a bare comment id - a whole uuid, or a prefix of at least 8 hex characters - " +
   "or a dispatch://.../comment/<id> reference";
-export const messageIdProblem =
-  "in_reply_to must be a full message id (uuid), a dispatch://KEY/message/<id> reference, or a block of one (dispatch://KEY/message/<id>#b-<block id>)";
-
 export function askIdOf(ask: string): string {
   return ask.startsWith("dispatch://") ? (parseDispatchRef(ask)?.id ?? ask) : ask;
 }
 
 export function askId(args: ToolArguments): string {
   return askIdOf(stringArg(args, "ask"));
-}
-
-export function messageIdOf(value: string): string | undefined {
-  const id = value.startsWith("dispatch://")
-    ? (() => {
-        const reference = parseDispatchRef(value);
-        return reference?.kind === "message" ? reference.id : undefined;
-      })()
-    : value;
-  return id === undefined ? undefined : normalizeUUID(id);
-}
-
-export const messageArgumentProblem = (argument: "message" | "ref"): string =>
-  `${argument} must be a full message id (uuid) or a dispatch://KEY/message/<id> reference`;
-
-export type IssueMessageRef = ParsedDispatchRef & {
-  readonly owner: Extract<Owner, { kind: "issue" }>;
-};
-
-export function messageArgumentId(
-  value: string
-): { readonly id: string; readonly ref?: IssueMessageRef } | undefined {
-  if (!value.startsWith("dispatch://")) {
-    const bare = normalizeUUID(value);
-    return bare === undefined ? undefined : { id: bare };
-  }
-  const ref = parseDispatchRef(value);
-  if (ref?.kind !== "message") return undefined;
-  const full = normalizeUUID(ref.id);
-  const owner = ref.owner;
-  if (owner.kind !== "issue") return full === undefined ? undefined : { id: full };
-  if (full === undefined && !isIdPrefix(ref.id)) return undefined;
-  return { id: full ?? ref.id, ref: { ...ref, owner } };
 }
 
 type ItemBlockRef = ParsedDispatchRef & {
@@ -92,8 +54,8 @@ function article(kind: string): string {
 }
 
 export function replyBlockProblem(
-  field: "reply_to" | "in_reply_to" | "reply_to_ask",
-  kind: ItemKind,
+  field: "reply_to" | "reply_to_ask",
+  kind: "ask" | "comment",
   value: string
 ): string | undefined {
   if (!value.startsWith("dispatch://") || !value.includes("#b-")) return undefined;
@@ -108,7 +70,7 @@ export function replyBlockProblem(
       other === "comment"
         ? `; answer it with ${commandLine("dispatch_comment", { reply_to: value })}`
         : other === "message"
-          ? `; answer it with ${commandLine("dispatch_message", { in_reply_to: value })}`
+          ? `; answer it with ${commandLine("dispatch_comment", { reply_to: value.replace("/message/", "/comment/") })}`
           : other === "ask"
             ? `; answer it with ${commandLine("dispatch_comment", { reply_to_ask: value })}`
             : "";
@@ -125,11 +87,18 @@ export function replyBlockProblem(
   return undefined;
 }
 
+export function messageRefProblem(value: string): string | undefined {
+  return parseDispatchRef(value)?.kind === "message"
+    ? `${value} names a message, which is a comment with the same id now; name it ${value.replace("/message/", "/comment/")}`
+    : undefined;
+}
+
 export function replyToProblem(value: string): string | undefined {
   const problem = replyBlockProblem("reply_to", "comment", value);
   if (problem !== undefined) return problem;
   if (!value.startsWith("dispatch://") || commentRefOf(value) !== undefined) return undefined;
   return (
+    messageRefProblem(value) ??
     itemRefProblem(value) ??
     "reply_to must be a comment id (a whole uuid, or a unique start of at least 8 hex characters), " +
       "a dispatch://KEY/comment/<id> or dispatch://PROJECT/artifact/<document>/comment/<id> reference, " +
@@ -154,7 +123,7 @@ interface RefItem {
 
 export async function refuseItemOffRef(
   tool: string,
-  kind: "ask" | "comment" | "message",
+  kind: "ask" | "comment",
   ref: ParsedDispatchRef,
   refText: string,
   item: RefItem,
@@ -177,9 +146,7 @@ export async function refuseItemOffRef(
   }
   const where =
     item.issue_key === null
-      ? kind === "message"
-        ? "no issue: it is a message of a direct conversation"
-        : "another document"
+      ? "another document"
       : `${item.issue_key}; name it dispatch://${item.issue_key}/${kind}/${item.id}`;
   throw new ToolInputError(tool, [
     `${refText} names ${kind} ${item.id} on ${refOwnerName(ref)}, but it is on ${where}`,
@@ -192,7 +159,7 @@ export interface PrefixCandidates<Item> {
 
 export async function resolveIdPrefix<Item extends { readonly id: string }>(
   tool: string,
-  kind: "ask" | "comment" | "message",
+  kind: "ask" | "comment",
   id: string,
   ownerName: string,
   list: () => Promise<readonly Item[]>,
@@ -230,17 +197,6 @@ export async function resolveIdPrefix<Item extends { readonly id: string }>(
 export interface ReplyTarget {
   readonly id: string;
   readonly block?: string;
-}
-
-export function messageInReplyTo(args: ToolArguments): ReplyTarget | undefined {
-  const inReplyTo = optionalString(args, "in_reply_to");
-  if (inReplyTo === undefined) return undefined;
-  const block = itemBlockOf(inReplyTo);
-  if (block !== undefined && block.item.kind !== "message") return undefined;
-  const id = messageIdOf(block?.item.id ?? inReplyTo);
-  return id === undefined
-    ? undefined
-    : { id, ...(block === undefined ? {} : { block: block.block }) };
 }
 
 export function itemReplyTo(

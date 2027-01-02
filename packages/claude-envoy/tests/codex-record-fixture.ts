@@ -58,12 +58,7 @@ import {
   takeCall,
 } from "./codex-queue-standin"
 import { codexRecordOutage } from "./codex-record-outage"
-import {
-  ISSUE_MESSAGE_TOPIC,
-  issueMessageFrame,
-  personPostFrame,
-  personSendFrame,
-} from "./dispatch-frames"
+import { ISSUE_MESSAGE_TOPIC, issueMessageFrame, personPostFrame } from "./dispatch-frames"
 import { FakeNatsServer } from "./fake-nats-server"
 import { type Collected, collected } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
@@ -345,7 +340,6 @@ export interface RelayedFrame {
 
 export interface PersonOptions {
   readonly attempt?: number
-  readonly post?: boolean
   readonly mode?: "steer" | "aside" | "btw"
   readonly stored?: string
   readonly editedAt?: string
@@ -1458,33 +1452,21 @@ spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
         payload: issueMessageFrame({ eventId, messageId: crypto.randomUUID(), body: words }),
       }),
       person: (messageId: string, words: string, options: PersonOptions = {}): RelayedFrame => {
-        const {
-          attempt = 1,
-          post = false,
-          mode = "steer",
-          stored = words,
-          editedAt,
-          issuedAt,
-        } = options
+        const { attempt = 1, mode = "steer", stored = words, editedAt, issuedAt } = options
         const payload = (body: string, isCut: boolean): string => {
           const copy = attempt === 1 ? messageId : `${messageId}-${attempt}`
           const eventId = `event-${copy}${editedAt === undefined ? "" : "-edited"}`
-          const frame = {
+          return personPostFrame({
             session: session(),
             eventId,
+            postId: messageId,
             body,
             isCut,
             attempt,
             mode,
             ...(issuedAt === undefined ? {} : { issuedAt }),
-          }
-          return post
-            ? personPostFrame({
-                ...frame,
-                postId: messageId,
-                ...(editedAt === undefined ? {} : { editedAt, dedupeKey: eventId }),
-              })
-            : personSendFrame({ ...frame, messageId })
+            ...(editedAt === undefined ? {} : { editedAt, dedupeKey: eventId }),
+          })
         }
         dispatch.stores(payload(stored, false))
         return {

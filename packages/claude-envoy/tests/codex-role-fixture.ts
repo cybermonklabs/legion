@@ -59,6 +59,7 @@ import { FakeNats, optionsWithRecords } from "./channel-session-harness"
 import { codexDelivery, managedHandoffs, takesOf } from "./codex-delivery-options"
 import { codexWrites, inputRows } from "./codex-record-fixture"
 import { recordedTakes } from "./codex-recorded-takes"
+import { personPost } from "./dispatch-frames"
 import { collected } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
@@ -525,14 +526,14 @@ async function checkNativePhaseWait(
   const dispatchToken = fixtureSecret("dispatch")
   const acceptDispatchMessage = keyedLayer(async (request: Request) => {
     if (
-      request.method !== "POST" ||
+      request.method !== "PUT" ||
       request.headers.get("Authorization") !== `Bearer ${dispatchToken}`
     ) {
       return new Response(null, { status: 403 })
     }
     accepts.push(await request.json())
     return Response.json({
-      message_id: dispatchMessageId,
+      comment_id: dispatchMessageId,
       body: dispatchAcceptedBody,
       delivery: "steer",
     })
@@ -543,7 +544,7 @@ async function checkNativePhaseWait(
     hostname: loopbackHost(),
     async fetch(request) {
       switch (new URL(request.url).pathname) {
-        case `/api/v1/messages/${dispatchMessageId}/deliveries/1/accept`:
+        case `/api/v2/comments/${dispatchMessageId}/deliveries/1/state`:
           return acceptDispatchMessage(request)
         case "/fixture/hook-stdout":
           hookAtStdout.resolve()
@@ -994,24 +995,15 @@ Database.prototype.run = function (query, ...args) {
                 dedupe_key: `agent.${threadId}.${dispatchMessageId}:steer`,
                 issued_at: issuedAt,
                 payload_summary: relayBody,
-                payload: JSON.stringify({
-                  event: {
-                    actor,
-                    issue_key: null,
-                    payload: {
-                      author: actor,
-                      body: relayBody,
-                      created_at: new Date(issuedAt).toISOString(),
-                      deliveries: [],
-                      id: dispatchMessageId,
-                      in_reply_to: null,
-                      issue_key: null,
-                      target: `session:${threadId}`,
-                    },
-                    type: "message.created",
-                  },
-                  delivery: { attempt: 1, mode: "steer" },
-                }),
+                payload: JSON.stringify(
+                  personPost({
+                    session: threadId,
+                    postId: dispatchMessageId,
+                    body: relayBody,
+                    mode: "steer",
+                    author: actor,
+                  }),
+                ),
                 trace_id: "fixture-dispatch-send-trace",
               }),
             })

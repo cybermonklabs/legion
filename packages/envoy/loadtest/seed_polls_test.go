@@ -162,9 +162,8 @@ func TestPollsSeedReadsBackWhatALandedWriteMade(t *testing.T) {
 	lists := map[string][]map[string]any{
 		"/api/v2/issues/LGA-1/comments": {{"id": "other", "body": "Another comment."},
 			{"id": "root", "body": "Polls reply chain 001 root (depth 1) on LGA-1."},
-			{"id": "reply", "body": "Polls reply chain 001 step 1/1 on LGA-1."}},
-		"/api/v2/issues/LGA-1/asks":     {{"id": "other", "question": "Another question?"}, {"id": "ask", "question": question}},
-		"/api/v2/issues/LGA-1/messages": {{"id": "other", "body": "Another message."}, {"id": "msg", "body": message}},
+			{"id": "reply", "body": "Polls reply chain 001 step 1/1 on LGA-1."}, {"id": "msg", "body": message}},
+		"/api/v2/issues/LGA-1/asks": {{"id": "other", "question": "Another question?"}, {"id": "ask", "question": question}},
 	}
 	for path, rows := range lists {
 		for n := range 230 {

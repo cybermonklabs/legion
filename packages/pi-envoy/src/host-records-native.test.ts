@@ -21,6 +21,7 @@ import { envoyPluginInterface } from "@legion/pi-shared/interface";
 import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { lateCopy } from "@legion/test-fixtures/late-message";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
 import {
@@ -711,15 +712,16 @@ describe("mail on the native path", () => {
   );
 
   test.each([
-    { first: "was handled", change: "a later edit time", isBusy: false, post: false },
-    { first: "waits in a busy turn", change: "a later edit time", isBusy: true, post: false },
-    { first: "was handled", change: "another recipient", isBusy: false, post: true },
+    { first: "was handled", change: "a later edit time", isBusy: false },
+    { first: "waits in a busy turn", change: "a later edit time", isBusy: true },
+    { first: "was handled", change: "another recipient", isBusy: false },
   ])(
     "a frame that names a person's message that $first, with $change, is a card and no second turn",
-    async ({ isBusy, post }) =>
+    async ({ isBusy, change }) =>
       await inRow(async () => {
-        const { host, envoy } = await start(`changed-frame-${isBusy}-${post}`);
-        const raw = personMail({ body: WORDS, post });
+        const isForAnother = change === "another recipient";
+        const { host, envoy } = await start(`changed-frame-${isBusy}-${isForAnother}`);
+        const raw = personMail({ body: WORDS });
         host.dispatch.stores(raw);
         if (isBusy) await host.startTurn();
         const first = envoy.library.give("m-1", raw);
@@ -732,8 +734,8 @@ describe("mail on the native path", () => {
 
         const body = "words of the later frame";
         const editedAt = new Date(Date.now() + 1_000).toISOString();
-        const changed = post
-          ? personMail({ body, post, event: "later" })
+        const changed = isForAnother
+          ? personMail({ body, event: "later" })
               .replaceAll(`session:${RECORDED_SESSION}`, "session:ses_other")
               .replace(`agent.${RECORDED_SESSION}.`, "agent.ses_other.")
           : personMail({ body, editedAt, event: "later" });
@@ -1662,11 +1664,13 @@ describe("a move from the relay to the native path", () => {
   ] as const;
   test.each(
     (["native", "relay"] as const).flatMap((next) =>
-      runsAcrossTheMove.map((work) => ({ ...work, next }))
+      runsAcrossTheMove.flatMap((work) =>
+        ["in time", "late"].map((comes) => ({ ...work, next, comes }))
+      )
     )
   )(
-    "$kind that runs as the path moves to the $next path is done once and has one answer",
-    async ({ kind, mail, reports, next }) =>
+    "$kind that runs as the path moves to the $next path, and comes again there $comes, is done once and has one answer",
+    async ({ kind, mail, reports, next, comes }) =>
       await inRow(async () => {
         const cwd = workDirectory();
         const runs = join(cwd, "runs");
@@ -1676,7 +1680,7 @@ describe("a move from the relay to the native path", () => {
           await finished.promise;
         };
         const envoy = new StandInEnvoy(next === "native" ? "legacy" : "native");
-        const label = `${kind.replaceAll(" ", "-")}-to-${next}`;
+        const label = `${kind.replaceAll(" ", "-")}-to-${next}-${comes.replace(" ", "-")}`;
         const { host } = await start(label, envoy, {
           cwd,
           runEphemeralTurn: async () => {
@@ -1711,10 +1715,11 @@ describe("a move from the relay to the native path", () => {
         }
 
         let isAnswered = false;
-        const inbox = next === "relay" ? host.relay(1, raw) : undefined;
+        const again = comes === "late" ? lateCopy(raw) : raw;
+        const inbox = next === "relay" ? host.relay(1, again) : undefined;
         const word = (
           inbox === undefined
-            ? envoy.library.give("m-1", raw)
+            ? envoy.library.give("m-1", again)
             : settlement(host, inbox).then(() => host.settled(inbox).join())
         ).finally(() => {
           isAnswered = true;
@@ -1925,7 +1930,7 @@ describe("a move from the relay to the native path", () => {
           await host.endTurn();
           await settle();
         }
-        const accept = isDispatchSlow ? holdRequest(host.dispatch, "/accept") : undefined;
+        const accept = isDispatchSlow ? holdRequest(host.dispatch, "/state") : undefined;
         const word = envoy.library.give("m-1", personMail({ body: WORDS, mode }));
         await settleUntil(() => host.typed.length > 1 || accept?.isAsked() === true);
         if (isBusy) await host.endTurn();
@@ -1942,7 +1947,7 @@ describe("a move from the relay to the native path", () => {
     "a Stop after Oh My Pi wrote a message that had waited as the path moved does not say that it did not run",
     inRow(async () => {
       const { host, envoy, raw } = await queuedAtTheMove("stopped-after-the-move");
-      const accept = holdRequest(host.dispatch, "/accept");
+      const accept = holdRequest(host.dispatch, "/state");
       const word = envoy.library.give("m-1", raw);
       await settle();
       await host.step();

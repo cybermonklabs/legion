@@ -36,7 +36,7 @@ func mustDispatchShapes(text string) map[string]*jsonShape {
 		panic(fmt.Sprintf("contracts: the Dispatch frame schema does not read: %v", err))
 	}
 	shapes := map[string]*jsonShape{}
-	for _, name := range []string{"event", "messageDelivery", "commentDelivery", "messagePayload", "commentPayload"} {
+	for _, name := range []string{"event", "commentDelivery", "commentPayload"} {
 		raw, ok := document.Defs[name]
 		if !ok {
 			panic("contracts: the Dispatch frame schema has no $defs." + name)
@@ -236,15 +236,8 @@ func DispatchPayloadIsEvent(payload []byte) bool {
 	if !eventIsObject || !dispatchShapes["event"].holds(event) {
 		return false
 	}
-	comment := dispatchShapes["commentDelivery"].holds(frame["delivery"])
-	message := !comment && dispatchShapes["messageDelivery"].holds(frame["delivery"])
-	switch event["type"] {
-	case "message.created":
-		return message && dispatchShapes["messagePayload"].holds(event["payload"])
-	case "comment.created":
-		return comment && dispatchShapes["commentPayload"].holds(event["payload"])
-	}
-	return false
+	return event["type"] != "comment.created" ||
+		dispatchShapes["commentDelivery"].holds(frame["delivery"]) && dispatchShapes["commentPayload"].holds(event["payload"])
 }
 
 func holdsPrototypeKey(value any) bool {

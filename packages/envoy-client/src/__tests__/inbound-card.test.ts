@@ -199,7 +199,6 @@ describe("readInboundCard", () => {
       from: "dispatch",
       words: { text: "Reply with the single word fromweb and nothing else." },
     });
-    expect(read?.words?.line).toBeGreaterThan(12);
     expect(lineOf(text, read?.words?.line)).toBe(
       "      body: Reply with the single word fromweb and nothing else."
     );

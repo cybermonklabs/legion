@@ -37,19 +37,16 @@ cd packages/pi-envoy/scripts && MODE=btw DISPATCH_SMOKE_ISSUE=CORE-1 ./smoke-btw
 
 Set `MODE=btw` (the default) for an ephemeral reply, or `MODE=steer` to prove the primary-turn
 delivery path. `ENVOY_URL` defaults to `http://127.0.0.1:9020` and `OMP_BIN` defaults to `omp`.
-`DISPATCH_SMOKE_ISSUE` names the open issue that will receive the smoke card.
+`DISPATCH_SMOKE_ISSUE` names the open issue that will receive the smoke comment.
 
 The script requires live Envoy, Dispatch, and model credentials; it is never a fake-listener test or
-a CI step. A 404 from the targeted message path prints `SKIP` and exits zero, meaning the server does
-not support targeted messages. A `400 ACTOR_KIND` on a bearer run prints `SKIP` too, meaning
-the server requires a human-authenticated targeted message; use a compatible server or pass
-`DISPATCH_AUTH_HEADER`.
+a CI step.
 
 ### Exit codes
 
 | Code | Meaning |
 |------|---------|
-| 0 | `PASS:` delivery, correlated reply, and teardown verified; or `SKIP:` server lacks this smoke path. |
+| 0 | `PASS:` delivery, correlated reply, and teardown verified. |
 | 1 | Any assertion failed — see the `FAIL:` line for which one, plus a captured pane or HTTP status. |
 
 ## smoke-role-takeover.sh
