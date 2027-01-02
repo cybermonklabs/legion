@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/callerheadertest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -39,7 +40,7 @@ import (
 func TestV1OpenAPIDocumentDeclaresNoInvocationHandling(t *testing.T) {
 	t.Parallel()
 	var document map[string]any
-	if err := json.Unmarshal(testserver.RenderOpenAPI(t, core.ApiV1ForTest), &document); err != nil {
+	if err := json.Unmarshal(testserver.RenderOpenAPI(t, apptest.RenderedOpenAPI, core.ApiV1ForTest), &document); err != nil {
 		t.Fatal(err)
 	}
 	if declaration, present := document["x-dispatch-invocations"]; present {
@@ -49,7 +50,7 @@ func TestV1OpenAPIDocumentDeclaresNoInvocationHandling(t *testing.T) {
 
 func TestInvocationDeclarationChangesOnlyTheServedDocument(t *testing.T) {
 	t.Parallel()
-	rendered, err := testserver.RenderedOpenAPI()
+	rendered, err := apptest.RenderedOpenAPI()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +63,7 @@ func TestInvocationDeclarationChangesOnlyTheServedDocument(t *testing.T) {
 	var documents [2]map[string]any
 	for index, declared := range []bool{false, true} {
 		mux := http.NewServeMux()
-		api.Register(mux, t.Context(), core.Deps{TestHooks: core.TestHooks{Enabled: true}, InvocationsDeclared: declared})
+		app.MountAPI(mux, t.Context(), core.Deps{TestHooks: core.TestHooks{Enabled: true}, InvocationsDeclared: declared})
 		for coding, encoding := range encodings {
 			response := testserver.ReadServedOpenAPI(t, mux, "", encoding)
 			answers[index][coding] = response
@@ -138,7 +139,7 @@ func TestInvocationDeclarationChangesOnlyTheServedDocument(t *testing.T) {
 	if !reflect.DeepEqual(documents[0], documents[1]) {
 		t.Error("the declaration changed a document member other than x-dispatch-invocations")
 	}
-	files, err := api.RenderOpenAPI()
+	files, err := app.RenderOpenAPI()
 	if err != nil {
 		t.Fatal(err)
 	}
