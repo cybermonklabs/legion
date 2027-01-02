@@ -211,7 +211,13 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 - A client that may write can also change the agent itself through that socket, and the runner does this for every program.
   A `!` command (`shell.go`) runs beside the program, with its directory and its environment, also during a turn, one at a time and for at most 120 seconds.
   Only a person runs one: a connection for many writers that names an agent, Legion or nobody as the writer is refused.
-  As each command of the launcher for the role, it has a home layer of its own in memory: it does not see what the agent wrote elsewhere in its home, and what it writes there goes with it.
+  The agent's own role-init starts it when the launcher asks (`launcher/homecommand_linux.go`), so it sees and changes the agent's own home, while each other command of the launcher for the role has a home layer of its own in memory.
+  It shares the agent's namespaces, except the user namespace, so the command and the agent see and can signal each other's processes.
+  A parent process of its own ends all its processes when its shell ends, at the limit, when the agent ends, and when the launcher is gone.
+  When the agent kills or stops that parent, role-init knows the rest by its user namespace and ends it, and the answer says that the end is not known.
+  Under gVisor, which does not name the parent of a user namespace, a process that the command had put into another one then lives until the agent ends.
+  An answer says `limit` or `closing` only when that parent saw all of them end, or the agent ended.
+  A command that fails after role-init has begun to end the role is told as `closing`, because the SIGTERM of that end gives a command a failing status too.
   Its ID is on the disk before it starts, in `shell.jsonl` beside the journal, so it never runs twice, and one whose end a restart hid says so.
   The next prompt begins with what ran and what came out, and the clients do not see that as words of the person.
 

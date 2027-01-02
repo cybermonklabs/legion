@@ -5,6 +5,7 @@ package launcher
 import (
 	"context"
 	"errors"
+	"net"
 	"os"
 	"os/exec"
 	"syscall"
@@ -17,6 +18,15 @@ func applyRoleNamespace(*syscall.SysProcAttr, bool) error { return errRoleNamesp
 func roleNamespaceAttr(bool) (*syscall.SysProcAttr, error) { return nil, errRoleNamespacesNeedLinux }
 
 func roleInit(context.Context, RoleInitConfig) error { return errRoleNamespacesNeedLinux }
+
+func rolePair() (*net.UnixConn, *os.File, error) { return nil, nil, errRoleNamespacesNeedLinux }
+
+func (m *manager) runInHome(context.Context, roleCommand, *child) error {
+	return errRoleNamespacesNeedLinux
+}
+
+// HomeCommand needs Linux.
+func HomeCommand() error { return errRoleNamespacesNeedLinux }
 
 func enterRoleUserNamespace(int) func(*syscall.SysProcAttr) { return func(*syscall.SysProcAttr) {} }
 
