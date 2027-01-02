@@ -1,4 +1,4 @@
-import type { MessageWithTrees } from "../../../web/src/api/types";
+import type { MessageWithTrees } from "@legion/contracts";
 import { answers, type Endpoint } from "../endpoint";
 import { agentConversation, sessionMessage } from "../endpoints/agent-messages";
 import { agentEndpoints, agentStates } from "../endpoints/agents";

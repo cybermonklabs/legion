@@ -3,9 +3,9 @@ import {
   CHECK_CI_CASES_ENDED,
   CHECK_CI_CASES_NOT_ENDED,
   DELETED_POST_DELIVERY_ERROR,
+  type DispatchEvent,
 } from "@legion/contracts";
 import { issue } from "../../__tests__/issue-picks";
-import type { DispatchEvent } from "../../api/types";
 import { activityDescription, buildActivityItems } from "../activity/activity-model";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { WHOLE_TEXT } from "../refs/task-comments";

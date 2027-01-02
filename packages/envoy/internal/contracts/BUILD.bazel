@@ -67,6 +67,7 @@ go_test(
         "ci_reference_test.go",
         "ci_repair_test.go",
         "ci_unattributed_test.go",
+        "comment_relay_key_test.go",
         "decode_fault_test.go",
         "dedupe_test.go",
         "dispatch_actor_json_test.go",

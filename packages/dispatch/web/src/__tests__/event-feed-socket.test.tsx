@@ -53,6 +53,7 @@ import {
   RESTART_RECONNECT_MS,
   snapshotFrame,
 } from "./live-socket-harness";
+import { asInboxAnswers } from "./network";
 
 let sockets: FakeLiveSockets;
 const clients: QueryClient[] = [];
@@ -1362,7 +1363,7 @@ test("returning to an aged Inbox reads rows whose project access changed while h
     changeFocus(true);
     await advance(500);
     expect(read).toHaveBeenCalledTimes(1);
-    expect(observer.getCurrentResult().data).toEqual([row]);
+    expect(observer.getCurrentResult().data).toEqual(asInboxAnswers([row]));
   } finally {
     stop();
     read.mockRestore();
@@ -1432,7 +1433,7 @@ test("an event during the Inbox GET gets one trailing read after the quiet windo
     expect(observer.getCurrentResult().data).toEqual([]);
     await advance(100);
     expect(read).toHaveBeenCalledTimes(2);
-    expect(observer.getCurrentResult().data).toEqual([row]);
+    expect(observer.getCurrentResult().data).toEqual(asInboxAnswers([row]));
     await advance(MIN_REFETCH_INTERVAL_MS * 2);
     expect(read).toHaveBeenCalledTimes(2);
   } finally {
