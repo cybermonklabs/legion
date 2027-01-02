@@ -49,13 +49,7 @@ type tableShape struct {
 // the restarts. Each first run does, unless the shape's later_steps names the kinds that do; a rerun and a
 // ladder's run count as first runs there.
 func (s tableShape) takesLaterSteps(kind shapeRunKind) bool {
-	switch {
-	case len(s.LaterSteps) == 0:
-		return kind.firstSteps()
-	case kind.firstSteps():
-		kind = shapeKindFirst
-	}
-	return slices.Contains(s.LaterSteps, kind)
+	return kind.firstSteps()
 }
 
 // longestRun is the kind of run that holds an instance of the shape for the longest time.
