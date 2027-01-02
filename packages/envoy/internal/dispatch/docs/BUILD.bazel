@@ -770,6 +770,7 @@ go_test(
         "open_repair_hooks_test.go",
         "outlived_fork_test.go",
         "own_text_link_whole_find_test.go",
+        "owner_lock_waiters_hooks_test.go",
         "owner_moves_test.go",
         "page_drop_test.go",
         "page_update_check_bench_test.go",
@@ -1141,7 +1142,7 @@ go_test(
     race = "on",  # keep
     race_memory_limit_kb = 8388608,  # keep
     services = ["postgres_dispatch"],  # keep
-    shards = 56,  # keep
+    shards = 55,  # keep
     tags = [
         "resources:memory:3900",
     ],  # keep

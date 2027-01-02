@@ -3,6 +3,7 @@ package routes
 import (
 	"context"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -158,6 +159,10 @@ var addressWords = sync.OnceValue(func() *logform.Words {
 	patterns := text.PagePatterns()
 	for _, route := range api.DeclaredRoutes() {
 		patterns = append(patterns, route.Pattern)
+	}
+	for route := range EndedV2Routes {
+		_, pattern, _ := strings.Cut(route, " ")
+		patterns = append(patterns, pattern)
 	}
 	return logform.WordsOf(patterns...)
 })
