@@ -1,3 +1,4 @@
+import type { UpdateIssueInput } from "@legion/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { flushSync } from "react-dom";
@@ -6,7 +7,6 @@ import { mergeIssue } from "../../api/issue-cache";
 import { everyAdvancesIssue, issueListingQuery } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
-import type { UpdateIssueInput } from "../../api/types";
 import {
   actionWriteBegins,
   holdHandOff,

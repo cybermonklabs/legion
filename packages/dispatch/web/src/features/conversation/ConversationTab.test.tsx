@@ -10,7 +10,26 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import type { CommentThreadPage } from "@legion/contracts";
+import type {
+  Actor,
+  Agent,
+  Artifact,
+  Ask,
+  Comment,
+  CommentDelivery,
+  CommentThreadPage,
+  DispatchEvent,
+  DisplayTree,
+  Handoff,
+  IssueAskRow,
+  IssueAskThreadRow,
+  IssueReferenceSummary,
+  Message,
+  MessageDelivery,
+  MessageRead,
+  UserIssueState,
+  UserState,
+} from "@legion/contracts";
 import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts/dispatch-api-constants";
 import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
 import {
@@ -69,25 +88,7 @@ import { oneTaskNotifications } from "../../api/notify-scheduler";
 import { askThreadQuery, userStateQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
 import { backgroundRead, readContext, readingAs } from "../../api/read-purpose";
-import type {
-  Actor,
-  Agent,
-  Artifact,
-  Ask,
-  Comment,
-  CommentDelivery,
-  DispatchEvent,
-  DisplayTree,
-  Handoff,
-  IssueAskRow,
-  IssueAskThreadRow,
-  IssueReferenceSummary,
-  Message,
-  MessageDelivery,
-  MessageRead,
-  UserIssueState,
-  UserState,
-} from "../../api/types";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { messageDeliveryFields, momentOnPage } from "../agents/delivery-fixture";
 import { useDocumentQuoteReply } from "../doc/document-quote";
@@ -102,7 +103,6 @@ import { DESKTOP_WIDTH, PHONE_WIDTH, specArtifact, stubViewport } from "../margi
 import { LOST_ACCEPT_WORDS } from "../margin/useCommentActionQueue";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import * as postBody from "../refs/PostBody";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import { seedUnread } from "../threads/replies-fixture";
 import { writesOf } from "../writes/useWrites";
 import { ConversationTab } from "./ConversationTab";
@@ -582,6 +582,7 @@ test.each([
   const user = userEvent.setup();
   const stub = stubLists({ messages: [thread(message("message-1", { body: "Agent message" }))] });
   const client = quoteViewerClient();
+  client.setQueryData(userStateQuery().queryKey, { "CORE-1": issueState() });
   const oldDraft = "Draft intended for the agent";
   const quote = "> Change the audit order\n>\n> [Source document](dispatch://CORE-1/spec)\n\n";
   const quotedDraft = pending ? quote + quote : quote;
@@ -1095,11 +1096,11 @@ test("a mention's delivery line links its session only once the delivery found i
       }),
     ],
   });
-  const known = stubKnownSessions(async (sessions) => ({
-    sessions: sessions
+  const known = stubKnownSessions(async (sessions) =>
+    sessions
       .filter((session) => session === "recorded")
-      .map((session) => ({ session_id: session, title: null })),
-  }));
+      .map((session) => ({ session_id: session, title: null }))
+  );
   const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
   try {
     const list = await screen.findByRole("list", { name: "Mention deliveries" });
@@ -1138,11 +1139,11 @@ test("a delivery line links a session Dispatch has a record of while the agent l
     ],
   });
   answerRegistry(new Error("the listener is down"));
-  const known = stubKnownSessions(async (sessions) => ({
-    sessions: sessions
+  const known = stubKnownSessions(async (sessions) =>
+    sessions
       .filter((session) => session === "recorded")
-      .map((session) => ({ session_id: session, title: null })),
-  }));
+      .map((session) => ({ session_id: session, title: null }))
+  );
   const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
   try {
     const list = await screen.findByRole("list", { name: "Mention deliveries" });
@@ -1599,6 +1600,7 @@ test("showing a hidden Conversation after losing handoff access reads only the n
     const ask = id === near.id ? near : far;
     return { ask, ...ask.thread };
   });
+  const getMyState = spyOn(api, "getMyState").mockResolvedValue({ "CORE-1": issueState() });
   const client = newQueryClient();
   setPageHidden(true);
   const view = render(tab({ "CORE-1": issueState() }, true, client));
@@ -1637,6 +1639,7 @@ test("showing a hidden Conversation after losing handoff access reads only the n
     view.unmount();
     client.clear();
     setPageHidden(false);
+    getMyState.mockRestore();
     getAsk.mockRestore();
     stub.restore();
     viewport.restore();
