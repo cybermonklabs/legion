@@ -33,6 +33,6 @@ func TestPackagesWithoutTestsAreCompiled(t *testing.T) {
 	h.write("lib/new/new.go", "package new\n")
 	h.expect("a package more", unitUntested)
 	h.write("lib/new/new_test.go", "package new\n\nimport \"testing\"\n\nfunc TestNew(t *testing.T) {}\n")
-	h.expect("it has a test now, and of the others there is a result from before", "program m/lib/new", "m/lib/new TestNew")
+	h.expect("it has a test now, and the directory of another one holds more than when there was a result for the others", unitUntested, "program m/lib/new", "m/lib/new TestNew")
 	h.expect("no edit, once more")
 }
