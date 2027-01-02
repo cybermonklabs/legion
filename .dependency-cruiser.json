@@ -24,6 +24,10 @@
         "path": "^packages/dispatch/web/src/features/",
         "pathNot": [
           "^packages/dispatch/web/src/features/$1/",
+          "^packages/dispatch/web/src/features/activity-shell/ActivityShell\\.tsx$",
+          "^packages/dispatch/web/src/features/activity-shell/ClaimNote\\.tsx$",
+          "^packages/dispatch/web/src/features/activity-shell/activity-address\\.ts$",
+          "^packages/dispatch/web/src/features/activity-shell/activity-claims\\.ts$",
           "^packages/dispatch/web/src/features/activity/ActivityLine\\.tsx$",
           "^packages/dispatch/web/src/features/activity/ActivityTab\\.tsx$",
           "^packages/dispatch/web/src/features/activity/EventBody\\.tsx$",

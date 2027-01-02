@@ -180,6 +180,13 @@ export const ROUTES = [
     markdown: true,
   },
   {
+    id: "activity",
+    paths: ["/activity"],
+    module: "features/activity-stuck/ActivityStuckPage.tsx",
+    component: "ActivityStuckPage",
+    load: "lazy",
+  },
+  {
     id: "not-found",
     paths: ["*"],
     module: "features/shell/NotFoundPage.tsx",
