@@ -177,6 +177,7 @@ func (t *policyProxyTransport) RoundTrip(req *http.Request) (*http.Response, err
 		return t.Transport.RoundTrip(req)
 	}
 	retry := cipherclient.NewPolicyRetry()
+	// arch: sends id=dispatch-broker-github in="Dispatch server" to="Secrets broker" via="HTTP or HTTPS, and an HTTP proxy (forward or CONNECT)" crosses="GitHub credential profile requests and GitHub calls carried by Airlock" direction="two-way" when="DISPATCH_MERGE_BOT_MODES or DISPATCH_MERGE_WINDOW_CI_GATE"
 	resp, err := t.Transport.RoundTrip(req)
 	after, stale := proxyPolicyStale(resp, err)
 	if !stale {

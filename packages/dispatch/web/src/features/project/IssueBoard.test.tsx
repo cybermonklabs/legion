@@ -58,6 +58,9 @@ import { DispatchQueryClient } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
 import { backgroundRead, readingAs } from "../../api/read-purpose";
 import { pressLive, pressOfWrite } from "../../components/focus-place";
+import { KeymapProvider } from "../../components/KeymapProvider";
+import { appKeymap } from "../../hooks/keymap";
+import { useDialog } from "../../hooks/useDialog";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { issueStatuses } from "../../lib/issue-status";
 import { runningAgent } from "../credentials/agent-fixture";
@@ -70,9 +73,6 @@ import {
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { agentsQuery } from "../refs/agent-registry-data";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { appKeymap } from "../shell/keymap";
-import { useDialog } from "../shell/useDialog";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { staleBoardMessage, useBoardMoves } from "./board-moves";
 import { IssueBoard } from "./IssueBoard";
@@ -657,10 +657,12 @@ test("board cards show the unread dot when events are newer than the viewer's la
     const board = await screen.findByRole("region", { name: "Project board" });
     const unread = within(board).getByRole("article", { name: "CORE-2 Ship the work" });
     await waitFor(() => {
-      expect(unread.querySelector('[title="Unread"]')).not.toBeNull();
+      expect(within(unread).getByRole("img", { name: "Unread" }).getAttribute("title")).toBe(
+        "Unread"
+      );
     });
     const read = within(board).getByRole("article", { name: "CORE-1 Plan the work" });
-    expect(read.querySelector('[title="Unread"]')).toBeNull();
+    expect(within(read).queryByRole("img", { name: "Unread" })).toBeNull();
   } finally {
     cleanup();
   }

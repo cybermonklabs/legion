@@ -247,15 +247,6 @@ func (r *Reads) FollowersUnchecked(ctx context.Context, askID string) ([]model.A
 	return FollowersUnchecked(ctx, r.db, askID)
 }
 
-// FollowersOfHeldUnchecked is FollowersUnchecked for an ask that may not be there. It fails with
-// ErrNone then.
-func (r *Reads) FollowersOfHeldUnchecked(ctx context.Context, askID string) ([]model.AskFollower, error) {
-	if _, err := FactsUnchecked(ctx, r.db, askID); err != nil {
-		return nil, err
-	}
-	return r.FollowersUnchecked(ctx, askID)
-}
-
 // QueueFollowersUnchecked is FollowersUnchecked in a batch.
 func QueueFollowersUnchecked(b *pgx.Batch, askID string, followers *[]model.AskFollower) {
 	b.Queue(followersOfEachStatement, []string{askID}).Query(func(found pgx.Rows) (err error) {

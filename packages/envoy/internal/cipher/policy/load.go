@@ -250,8 +250,6 @@ const (
 	ReasonOneLiveTokenMalformed = "one-live-token-malformed"
 	// ReasonOneLiveTokenType is a one-live-token tag on a type other than google-service-account.
 	ReasonOneLiveTokenType = "one-live-token-type"
-	// ReasonOneLiveTokenTier is a one-live-token secret without human approval.
-	ReasonOneLiveTokenTier = "one-live-token-tier"
 	// ReasonOneLiveTokenBinding is a one-live-token secret with no configured account.
 	ReasonOneLiveTokenBinding = "one-live-token-binding"
 	// ReasonOneLiveTokenProxy is a one-live-token secret or profile served behind the proxy.
@@ -671,6 +669,7 @@ func (l Loader) list(ctx context.Context) ([]secretstore.Listing, bool, error) {
 	if held, ok := l.Store.(secretstore.HeldLister); ok {
 		return held.ListHeld(ctx, l.Configuration.Prefix, secretstore.ReadOptions{})
 	}
+	// arch: sends id=broker-secretstores-read in="Secrets broker" to="Other outside services" via="AWS Secrets Manager HTTPS API, Google Secret Manager gRPC, or 1Password SDK" crosses="Secret inventory, current values, version metadata and annotations" direction="two-way"
 	listings, err := l.Store.List(ctx, l.Configuration.Prefix, secretstore.ReadOptions{})
 	return listings, false, err
 }
@@ -1056,8 +1055,6 @@ func oneLiveTokenTag(s *Secret, tags map[string]string) string {
 			return ReasonOneLiveTokenMalformed
 		case s.Type() != TypeGoogleServiceAccount:
 			return ReasonOneLiveTokenType
-		case tags[TagTier] != TierHuman:
-			return ReasonOneLiveTokenTier
 		case proxied || narrowed:
 			return ReasonOneLiveTokenProxy
 		}

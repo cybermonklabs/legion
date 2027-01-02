@@ -541,6 +541,11 @@
       "effect": "adds"
     },
     {
+      "name": "claim_boot_tokens",
+      "sha256": "8582cb4428e1eecce880e28bdb71cd47fd0b1a2eb665bd65364911f675e8a3b6",
+      "effect": "adds"
+    },
+    {
       "name": "issue_links_seq",
       "sha256": "bd12a5ecfcfce292b27a1ad1f3b5814cf191896da551a6c75582bdf59ba4b4cb",
       "effect": "adds"

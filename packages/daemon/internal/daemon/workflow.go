@@ -554,26 +554,7 @@ func (w *workflowRuntime) reconcileListingWithOptions(parent context.Context, is
 					continue
 				}
 				fact.TodoMoveSeq = moved
-				if change != nil {
-					fact.DaemonActor = change.DaemonActor
-					fact.CancelledCloseSeq = change.CancelledCloseSeq
-					fact.FoldedCloseSeq = change.FoldedCloseSeq
-					if change.Actor.Person() {
-						fact.StatusMoveSeq, fact.PersonActor = change.Seq, change.Person()
-					}
-					if change.Actor.Kind == "session" && !change.DaemonActor {
-						fact.ActorSession, fact.StatusRole, fact.ManagingParentPark = change.Actor.ID, change.StatusRole, change.ManagingParentPark
-						if change.Parks {
-							fact.StatusMoveSeq = change.Seq
-						}
-					}
-					if change.Requester != "" {
-						fact.Requester, fact.StatusMoveSeq = change.Requester, change.Seq
-					}
-					if change.Parks {
-						fact.ParkSeq = change.Seq
-					}
-				}
+				attributeListedChange(&fact, change)
 			}
 		case labelledTriageRoot:
 			fact.LabelSetter, err = w.labelSetter(ctx, summary.Key)
@@ -661,6 +642,30 @@ func (w *workflowRuntime) reconcileListingWithOptions(parent context.Context, is
 	return refused, leftOut, nil
 }
 
+func attributeListedChange(fact *intake.DispatchIssue, change *intake.StatusChange) {
+	if change == nil {
+		return
+	}
+	fact.DaemonActor = change.DaemonActor
+	fact.CancelledCloseSeq = change.CancelledCloseSeq
+	fact.FoldedCloseSeq = change.FoldedCloseSeq
+	if change.Actor.Person() {
+		fact.StatusMoveSeq, fact.PersonActor = change.Seq, change.Person()
+	}
+	if change.Actor.Kind == "session" && !change.DaemonActor {
+		fact.ActorSession, fact.StatusRole, fact.ManagingParentPark = change.Actor.ID, change.StatusRole, change.ManagingParentPark
+		if change.Parks {
+			fact.StatusMoveSeq = change.Seq
+		}
+	}
+	if change.Requester != "" {
+		fact.Requester, fact.StatusMoveSeq = change.Requester, change.Seq
+	}
+	if change.Parks {
+		fact.ParkSeq = change.Seq
+	}
+}
+
 const recoveryMirrorBatchSize = 1024
 
 func (w *workflowRuntime) stageRecoveryListing(ctx context.Context, summaries []dispatch.IssueSummary) (int64, error) {
@@ -738,10 +743,12 @@ func (w *workflowRuntime) discardInterruptedRecovery(ctx context.Context) error 
 }
 
 // admitAtBoot runs admission and reads the committed rank order, then records link debt and
-// discards any interrupted recovery in separate boot steps. A temporary store failure in either
-// step retries that step without listing Dispatch again. Boot waits for the discard because a
-// generation left preparing would stay so for the life of the daemon. The rows of every retired
-// generation then leave in bounded batches. A failed batch is owed to the refresher.
+// discards any interrupted recovery in separate boot steps. The listing retries on an
+// unreachable Dispatch or NO_ROUTE. A temporary store failure in either later step retries
+// that step without listing again. Boot waits for the discard because a generation left
+// preparing would stay so for the life of the daemon. Retired generations leave in bounded
+// batches, folding published rows into the base tables and deleting discarded rows. A failed
+// batch is owed to the refresher.
 func (w *workflowRuntime) admitAtBoot(probing context.Context, log *slog.Logger, bound time.Duration) error {
 	var listed []dispatch.IssueSummary
 	admitListing := func(ctx context.Context) error {
@@ -750,7 +757,9 @@ func (w *workflowRuntime) admitAtBoot(probing context.Context, log *slog.Logger,
 		return err
 	}
 	if err := bootprobe.Run(probing, "list Dispatch issues for admission", readinessRetry, log,
-		readinessAttempt(admitListing, bound, dispatch.Unreachable)); err != nil {
+		readinessAttempt(admitListing, bound, func(err error) bool {
+			return dispatch.Unreachable(err) || dispatch.NoRouteAtV2(err)
+		})); err != nil {
 		return err
 	}
 	noteLinks := func(ctx context.Context) error { return w.noteListedLinksOwed(ctx, listed) }

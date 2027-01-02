@@ -93,7 +93,7 @@ func stoppedTimelineCheckStore(t *testing.T) (*telemetrytest.Store, []timelineCh
 	admin := store.Client(telemetrytest.Admin)
 	started := time.Now()
 	for _, command := range []string{"STOP", "WAIT"} {
-		for _, view := range []string{timelineRefresh, timelineReconcile, ciRefresh, ciDue} {
+		for _, view := range []string{timelineRefresh, timelineReconcile, ciRefresh, ciPartsRefresh, ciDue} {
 			statement := "SYSTEM " + command + " VIEW events." + view
 			if err := admin.Exec(t.Context(), statement); err != nil {
 				t.Fatalf("%s: %v", statement, err)
@@ -108,8 +108,8 @@ func stoppedTimelineCheckStore(t *testing.T) (*telemetrytest.Store, []timelineCh
 func requireTimelineCheckViewsStopped(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
 	got := store.Query(t, telemetrytest.Admin, "SELECT view, status FROM system.view_refreshes WHERE database = 'events' "+
-		"AND view IN ('"+timelineRefresh+"', '"+timelineReconcile+"', '"+ciRefresh+"', '"+ciDue+"') ORDER BY view")
-	const want = "issue_ci_rows_refresh\tDisabled\nissue_timeline_rows_refresh\tDisabled\n" +
+		"AND view IN ('"+timelineRefresh+"', '"+timelineReconcile+"', '"+ciRefresh+"', '"+ciPartsRefresh+"', '"+ciDue+"') ORDER BY view")
+	const want = "issue_ci_parts_refresh\tDisabled\nissue_ci_rows_refresh\tDisabled\nissue_timeline_rows_refresh\tDisabled\n" +
 		"timeline_changes_ci_due\tDisabled\ntimeline_changes_reconcile\tDisabled"
 	t.Logf("the held timeline refresh inventory:\n%s", got)
 	if got != want {

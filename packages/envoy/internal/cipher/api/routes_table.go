@@ -447,9 +447,9 @@ func operatorAuth(h func(*server, http.ResponseWriter, *http.Request, string)) r
 // the address, the query or the body of the request is judged, so its caller learns nothing of them.
 // A token whose check reached no verdict because its issuer could not be read is no refusal: 503
 // issuer_unavailable with Retry-After. A token of a pod or an account that the operator has ended is
-// 403 service_ended, and 503 try_again with Retry-After while that cannot be read. Every route of the class spends its source address's
-// DefaultAccountLimit bucket first (authenticate). The handler is given the caller's account, which
-// the change it makes is recorded under, and whether it is the operator.
+// 403 service_ended, and 503 try_again with Retry-After while that cannot be read. Every route of the
+// class spends its source address's DefaultSessionPathLimit bucket first (authenticate). The handler is
+// given the caller's account, which the change it makes is recorded under, and whether it is the operator.
 func sessionMoveAuth(h func(*server, http.ResponseWriter, *http.Request, pathCaller)) routeHandler {
 	return routeHandler{auth: authSessionMove, serve: func(s *server, w http.ResponseWriter, r *http.Request, who caller) {
 		h(s, w, r, who.path)
@@ -1125,8 +1125,8 @@ func routes() []apiRoute {
 		{http.MethodPut, "/v1/nats-hold/cutover", operatorAuth((*server).putNATSHoldCutover)},
 		// List every family's cutover row, each with its signature.
 		{http.MethodGet, "/v1/nats-hold/cutover", operatorAuth((*server).readNATSHoldCutovers)},
-		// End one pod of a service, or every token of one Google service account up to now, on every route of
-		// the broker and at the NATS hub. The broker's database takes the end first, and after it, in
+		// End one pod of a service, or every token of one Google service account or AWS role up to now, on every
+		// route of the broker and at the NATS hub. The broker's database takes the end first, and after it, in
 		// transactions of their own, the end of the machine
 		// logins that came from it and of the enrollments that run in the pod, or of the sessions that the
 		// account's logins enrolled. The login's database takes it
@@ -1139,9 +1139,10 @@ func routes() []apiRoute {
 		// panes that an ended account registered, which go on. The other pods of the service go on. The same
 		// request again answers the pod's first end, and ends an
 		// account's newer tokens too; both cut once more. A Kubernetes account is 400 kubernetes_account, since
-		// its good pods would stay out with the bad one until each has a new token. A body that names both or
-		// neither, no reason, a pod by its name or an account that no setting could name is 400 bad_request. A
-		// broker that cuts no connection stores the end for its routes alone and answers 409 cut_off, and the
+		// its good pods would stay out with the bad one until each has a new token. An AWS role is taken, and its
+		// good tasks do stay out so, since its token names no task that could end alone. A body that names both or
+		// neither, no reason, a pod by its name or an account that no setting could name is 400 bad_request, and so
+		// is an AWS role at a broker without BROKER_NATS_AWS_AUDIENCE. A broker that cuts no connection stores the end for its routes alone and answers 409 cut_off, and the
 		// operator sends the request again once it cuts them, for an account only within two hours.
 		{http.MethodPost, natsEndsRoute, operatorAuth((*server).endNATSService)},
 		// Read one session's mail path: the path the broker stores for it, legacy or native, none

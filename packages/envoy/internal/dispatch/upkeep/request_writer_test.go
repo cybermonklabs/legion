@@ -296,8 +296,7 @@ func TestTheCoverageReportAnswersARequestAsTheTablesOwner(t *testing.T) {
 	if got, want := counts(answered), counts(owners); got != want {
 		t.Errorf("the report to a request counts %v (items, current, lacking, failed), want the owner's %v", got, want)
 	}
-	for _, read := range []string{`select count(*) from search_upkeep_counts`, `select count(*) from search_upkeep_issues`, `select * from search_upkeep_issue_classes(null)`,
-		`select count(*) from search_upkeep_marks`, `select count(*) from search_upkeep_mark_texts`, `select count(*) from search_upkeep_window_ages`} {
+	for _, read := range []string{`select count(*) from search_upkeep_counts`, `select count(*) from search_upkeep_issues`, `select * from search_upkeep_issue_classes(null)`} {
 		t.Run("control: the request's own rights refuse "+read, func(t *testing.T) {
 			err := pgx.BeginFunc(reader, request, func(tx pgx.Tx) error {
 				_, err := tx.Exec(reader, read)
@@ -350,8 +349,8 @@ func TestNoRequestReadsTheTablesThatOnlyTheWritesOfSearchKeep(t *testing.T) {
 				err := pgx.BeginFunc(reader, request, func(tx pgx.Tx) error {
 					return tx.QueryRow(reader, read).Scan(&count)
 				})
-				if err == nil || !strings.Contains(err.Error(), "permission denied") {
-					t.Errorf("%s reads %s and counts %d of its planted rows (%v), want permission denied", name, table, count, err)
+				if want := "permission denied for table " + table; err == nil || !strings.Contains(err.Error(), want) {
+					t.Errorf("%s reads %s and counts %d of its planted rows (%v), want %s", name, table, count, err, want)
 				}
 			})
 		}

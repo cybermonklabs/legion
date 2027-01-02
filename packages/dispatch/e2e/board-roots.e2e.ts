@@ -55,7 +55,7 @@ async function seedRootsBoard(sent: SentRequest[]): Promise<RootsBoard> {
     return harnessCall(
       sent,
       "harness",
-      { body: input, method: "POST", path: "/api/v1/issues" },
+      { body: input, method: "POST", path: "/api/v2/issues" },
       () => createIssue(input)
     );
   };

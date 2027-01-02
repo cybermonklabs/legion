@@ -1,0 +1,47 @@
+{
+  "id": "20270102042000-dispatch-outbox-publisher-split",
+  "kind": "file_split",
+  "sources": ["packages/envoy/internal/dispatch/outbox/publisher.go"],
+  "destinations": [
+    "packages/envoy/internal/dispatch/outbox/author_routes.go",
+    "packages/envoy/internal/dispatch/outbox/destinations.go",
+    "packages/envoy/internal/dispatch/outbox/outcomes.go",
+    "packages/envoy/internal/dispatch/outbox/payloads.go",
+    "packages/envoy/internal/dispatch/outbox/task_wake_targets.go"
+  ],
+  "splitter": [
+    "go",
+    "run",
+    "split.go",
+    "common.go",
+    "-local",
+    "github.com/sjawhar/envoy",
+    "table",
+    "packages/envoy/internal/dispatch/outbox/publisher.go"
+  ],
+  "joiner": [
+    "go",
+    "run",
+    "join.go",
+    "common.go",
+    "-local",
+    "github.com/sjawhar/envoy",
+    "table",
+    "packages/envoy/internal/dispatch/outbox/publisher.go"
+  ],
+  "reads": [
+    "packages/envoy/internal/dispatch/outbox/publisher.go",
+    "packages/envoy/internal/dispatch/outbox/BUILD.bazel"
+  ],
+  "writes": [
+    "packages/envoy/internal/dispatch/outbox/publisher.go",
+    "packages/envoy/internal/dispatch/outbox/author_routes.go",
+    "packages/envoy/internal/dispatch/outbox/destinations.go",
+    "packages/envoy/internal/dispatch/outbox/outcomes.go",
+    "packages/envoy/internal/dispatch/outbox/payloads.go",
+    "packages/envoy/internal/dispatch/outbox/task_wake_targets.go",
+    "packages/envoy/internal/dispatch/outbox/BUILD.bazel"
+  ],
+  "patches": ["diffs/build.diff"],
+  "patches_base": "18b283ff099cdb06a54104cfc7af10721701e17c"
+}

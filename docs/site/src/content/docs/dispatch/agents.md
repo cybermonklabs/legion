@@ -199,9 +199,8 @@ On a Claude Code session, one that waits for the turn in progress or for an answ
 replies after ten seconds that it is still running, and its output follows in another reply.
 On a Codex CLI session, a Send or Aside that starts with `/` is not run, and the reply says so:
 Codex runs only the commands typed at its own terminal.
-On an Oh My Pi session that supports shell input, a Send or Aside that starts with `!`
+On any session that supports shell input, a Send or Aside that starts with `!`
 runs the rest of the line as a [shell command](#the-live-view).
-Through the Claude Code bridge, a line that starts with `!` reaches the session as text.
 Watch any of these results in the [live view](#the-live-view).
 
 A picture in your message reaches an Oh My Pi session and a Claude Code session in a Legion pane.
@@ -267,6 +266,10 @@ gets it exactly once.
 After a send, Dispatch opens that broadcast's page. It lists every recipient, whether the message
 was delivered, and each reply. A recipient whose delivery failed has a retry. The **Broadcasts**
 link at the top of the Agents page lists earlier broadcasts.
+
+Each recipient gets its copy as a direct post: a post of that agent's own conversation with you,
+which names the broadcast. The agent answers it as it answers any post you send it, and its answer
+is the reply this page shows under that recipient.
 
 ## Unread replies
 
@@ -454,35 +457,31 @@ If a different row holds focus, it keeps focus.
   BTW offers no commands.
   In every mode the list also offers the delivery modes the session takes. Picking one sets
   **Send as** and writes nothing into the message.
-- On an Oh My Pi session that supports shell input, start a **Send** or an **Aside** with `!`
-  to run the rest of the line as a shell command.
-  Dispatch does not run a `!` line itself: a session that does not support shell input gets the
-  line as text.
-  Oh My Pi uses the shell and environment it gives its own commands, in the session's working directory.
-  A few things differ from typing the same `!` line into Oh My Pi's own window.
-  None of your own shell setup runs before your command: no login profile, no `~/.bashrc`, no
-  file `BASH_ENV` or `ENV` names and no `~/.zshenv`.
-  So an alias or a function defined in any of them is not found, and none of them prints a
-  banner or changes the directory your command answers from.
-  A zsh still reads the system-wide `/etc/zshenv`, which nothing can turn off.
-  A repository's `.envrc` is not loaded, and Oh My Pi's own `shellPath` setting does not apply.
-  `cd` moves only that one command: each runs in a process of its own, so nothing one command
-  leaves behind reaches the next.
-  The command gets no terminal, and nothing is sent to its standard input.
-  The mark is one `!`, so `!!ls` runs `!ls`, and the agent always reads what a command printed,
-  where Oh My Pi's own `!!` keeps it from the agent.
-  A `!` with nothing after it is no command and reaches the agent as the message it is.
-  What it printed appears in the conversation as your own message, is posted as the reply to your
-  message, and is given to the agent to read at its next turn; it starts no turn.
-  If the session moves to another conversation (`/new`, `/resume`) while the command runs, the
-  agent is not given it, so the other conversation never reads output that is not its own.
-  If it moved before the command started, the command is not run at all and the reply says so, so
-  nothing of it runs in the other conversation.
-  One command runs for a session at a time, and a second while one is running is answered naming
-  the command it is waiting on.
-  A command is stopped after two minutes with what it printed kept, and output longer than 8,000
-  characters is cut, with a line saying so.
-  A **BTW** runs nothing: the session answers it.
+- In an Oh My Pi, Claude Code or Codex terminal session, start a **Send** or an **Aside** with `!`
+  to run a shell command in the session's working directory.
+  The command can run while the agent is busy. It does not start a model turn.
+  If Legion started the agent, the program that launched it runs shell commands.
+  Older workers and sessions without shell support pass the line to the agent as text.
+  Dispatch itself never runs the command.
+  Oh My Pi uses the environment it gives its own commands. Claude Code uses the parent process's
+  environment. Codex uses the environment of the local app server that opened the thread.
+  If that environment is unavailable, the plugin refuses the command.
+  The shell skips your login profile, `~/.bashrc`, files named by `BASH_ENV` or `ENV`, and
+  `~/.zshenv`. A zsh shell still reads the system-wide `/etc/zshenv`.
+  The command does not load the repository's `.envrc` or use the `shellPath` setting in Oh My Pi.
+  Each command runs in a separate process with no terminal or standard input.
+  A `cd` affects only that command.
+  The first `!` marks the command, so `!!ls` runs `!ls`. A second `!` does not hide the output
+  from the agent. A bare `!` reaches the agent as text.
+  You get the output as a reply. The agent receives it in the original conversation.
+  In Codex, the next prompt or tool call in that thread can read it, even after you leave and
+  return. A different conversation never gets the output.
+  If you switch conversations before the command starts, the reply says the command did not run.
+  If the session closes while it runs, the reply tells you the agent missed the output.
+  Only one shell command can run per session at a time. If you send another, the reply names
+  the running command. After two minutes the session stops the command and its child processes
+  and returns the output so far. The reply marks output cut at 8,000 characters.
+  A **BTW** runs nothing. The session answers it.
 - **Send** works while the agent is in the middle of a turn, and while earlier messages of yours
   are still on their way or were refused. Each press sends at once, as its own message, and the
   session takes it as its mode says ([Send, Aside, and BTW](#send-aside-and-btw)). **Enter** sends

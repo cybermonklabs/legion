@@ -1,12 +1,12 @@
 diff --git a/packages/envoy/internal/fanout/route/apply.go b/packages/envoy/internal/fanout/route/apply.go
 --- a/packages/envoy/internal/fanout/route/apply.go
 +++ b/packages/envoy/internal/fanout/route/apply.go
-@@ -37,7 +37,7 @@
- 		delete(s.recipients, id)
+@@ -38,7 +38,7 @@
+ 	if refusal != "" {
+ 		return Verdict{Forged: refusal}, nil
  	}
- 	s.order, s.held = s.order[:0], Counts{}
--	if !s.addDirect(m, &verdict) && !closed {
-+	if !s.addDirect(m, &verdict) {
+-	if !direct && !closed {
++	if !direct {
  		s.addTopics(m)
  	}
  	slices.Sort(s.order)

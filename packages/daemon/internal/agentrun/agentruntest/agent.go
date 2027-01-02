@@ -43,7 +43,11 @@ const Model = "claude-scripted-1"
 // mode with session/set_mode says nothing of the current mode. With InAnswer the settings after a change
 // of the mode with session/set_config_option come in the answer only, as when Claude Code answers before it
 // reports the mode. Copies offers session/fork, and is called for each prompt to a copy and with an empty
-// Prompt before the answer to session/fork. With Empty, a turn that
+// Prompt before the answer to session/fork. With CopyMeta, that offer and its answer have this _meta, and a copy ends
+// with session/close alone, as with Oh My Pi 19. Rewinds offers _session/rewind to a client that asks for cursors, and is called for each one that comes while no turn
+// runs. It can give a reason or an error in the agent's place. As with Claude Code the first prompt of the
+// conversation has no cursor, a prompt that the turn did not show cannot be taken back, and what was taken
+// back stays in the file. With Empty, a turn that
 // the agent starts itself begins with an empty result before its first request, as when two jobs ended at once.
 // Local are commands that the agent answers itself, as Claude Code 2.1.355 does /context and /usage: with no request to
 // the model, a result with num_turns 0, and the text of the answer once more from the adapter. A message that comes into
@@ -68,6 +72,8 @@ type Agent struct {
 	Settings  map[string]string
 	InAnswer  bool
 	Copies    func(*Copy)
+	CopyMeta  map[string]any
+	Rewinds   func(cursor string) (reason string, refusal *acp.RequestError)
 	Empty     bool
 	Local     []string
 
@@ -93,11 +99,12 @@ func (r Request) Text() string {
 
 // Copy is a copy of the conversation that session/fork made, or a subagent's session of one. Settings are
 // the values that the answer to session/fork has: those of the conversation, and those that the request
-// sets. Agent.Copies can change them.
+// sets. Meta is the _meta of that answer. Agent.Copies can change both.
 type Copy struct {
 	ID       string
 	Prompt   string
 	Settings map[string]string
+	Meta     map[string]any
 
 	live *live
 }
@@ -308,6 +315,7 @@ type live struct {
 	store       store
 	total       float64
 	compactions bool
+	cursors     bool
 	set         map[string]string
 	turn        *Turn
 	idle        chan struct{}
@@ -471,8 +479,10 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 		Client struct {
 			Session struct {
 				Compaction *struct{} `json:"compaction"`
+				Cursors    *struct{} `json:"cursors"`
 			} `json:"session"`
 		} `json:"clientCapabilities"`
+		Cursor string `json:"cursorId"`
 	}
 	if err := json.Unmarshal(params, &asked); err != nil {
 		l.refuse(id, &acp.RequestError{Code: -32602, Message: err.Error()})
@@ -485,6 +495,7 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 	case acp.AgentMethodInitialize:
 		l.mu.Lock()
 		l.compactions = asked.Client.Session.Compaction != nil
+		l.cursors = l.agent.Rewinds != nil && asked.Client.Session.Cursors != nil
 		l.mu.Unlock()
 		initialized := map[string]any{
 			"protocolVersion": 1,
@@ -497,8 +508,12 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 			"authMethods": []any{},
 		}
 		if l.agent.Copies != nil {
-			initialized["agentCapabilities"].(map[string]any)["sessionCapabilities"].(map[string]any)["fork"] = map[string]any{}
-			initialized["agentCapabilities"].(map[string]any)["sessionCapabilities"].(map[string]any)["delete"] = map[string]any{}
+			session := initialized["agentCapabilities"].(map[string]any)["sessionCapabilities"].(map[string]any)
+			if l.agent.CopyMeta == nil {
+				session["fork"], session["delete"] = map[string]any{}, map[string]any{}
+			} else {
+				session["fork"] = map[string]any{"_meta": l.agent.CopyMeta}
+			}
 		}
 		meta := map[string]any{}
 		if !l.agent.Unchanged {
@@ -554,19 +569,22 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 	case acp.AgentMethodSessionSetMode:
 		l.change(id, method, params)
 	case acp.AgentMethodSessionFork:
-		copied := &Copy{ID: uuid.NewString(), Settings: l.values(), live: l}
+		copied := &Copy{ID: uuid.NewString(), Settings: l.values(), Meta: l.agent.CopyMeta, live: l}
 		for _, first := range asked.Settings {
 			copied.Settings[first.Option] = first.Value
 		}
 		l.agent.Copies(copied)
 		answer := map[string]any{"sessionId": copied.ID, "configOptions": optionsOf(copied.Settings)}
+		if copied.Meta != nil {
+			answer["_meta"] = copied.Meta
+		}
 		if mode, set := copied.Settings["mode"]; set {
 			answer["modes"] = map[string]any{"currentModeId": mode, "availableModes": []any{
 				map[string]any{"id": mode, "name": "Now"}, map[string]any{"id": "plan", "name": "Plan"},
 			}}
 		}
 		l.reply(id, answer)
-	case acp.AgentMethodSessionDelete:
+	case acp.AgentMethodSessionDelete, acp.AgentMethodSessionClose:
 		l.reply(id, map[string]any{})
 	case acp.AgentMethodSessionPrompt:
 		if l.store.conversation != asked.Session {
@@ -616,9 +634,58 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 			l.refuse(id, &acp.RequestError{Code: -32601, Message: "Method not found: " + method})
 			return
 		}
-		l.steer(id, l.name(asked.Meta), asked.Prompt)
+		if l.agent.Steered == nil {
+			l.steer(id, l.name(asked.Meta), asked.Prompt)
+			return
+		}
+		l.turns.Go(func() { l.steer(id, l.name(asked.Meta), asked.Prompt) })
+	case legionacp.MethodRewind:
+		l.rewind(id, asked.Cursor)
 	default:
 		l.refuse(id, &acp.RequestError{Code: -32601, Message: "Method not found: " + method})
+	}
+}
+
+func (l *live) rewind(id json.RawMessage, cursor string) {
+	busy := func() bool {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		return l.turn != nil
+	}
+	if busy() {
+		l.reply(id, legionacp.RewindResult{Reason: "busy"})
+		return
+	}
+	reason, refusal := l.agent.Rewinds(cursor)
+	if busy() {
+		reason = "busy"
+	}
+	rows, _ := l.store.rows()
+	message := strings.TrimPrefix(cursor, "before:")
+	switch {
+	case refusal != nil:
+		l.refuse(id, refusal)
+	case reason != "":
+		l.reply(id, legionacp.RewindResult{Reason: reason})
+	case !slices.ContainsFunc(rows, func(row row) bool { return row.ID == message }):
+		l.refuse(id, &acp.RequestError{Code: -32602, Message: "Invalid params: Cursor " + cursor + " is not a rewind position"})
+	default:
+		l.store.write(map[string]any{"type": "rewound", "from": message})
+		l.reply(id, legionacp.RewindResult{Rewound: true})
+	}
+}
+
+func (l *live) cursor(message string, anchor map[string]any) {
+	l.mu.Lock()
+	reads := l.cursors
+	l.mu.Unlock()
+	rows, _ := l.store.rows()
+	first := slices.IndexFunc(rows, func(row row) bool { return row.Type == "assistant" || row.ID == message })
+	if reads && first >= 0 && rows[first].ID != message {
+		l.update(map[string]any{
+			"sessionUpdate": "cursor_update", "cursorId": "before:" + message,
+			"capabilities": map[string]any{"fork": map[string]any{}, "rewind": map[string]any{}}, "anchor": anchor,
+		})
 	}
 }
 
@@ -635,6 +702,7 @@ func (l *live) replay(row row) {
 				l.update(map[string]any{"sessionUpdate": "user_message_chunk", "messageId": row.ID, "content": acp.TextBlock(part.Text)})
 			}
 		}
+		l.cursor(row.ID, map[string]any{"type": "user_message", "messageId": row.ID, "position": "before"})
 	case row.Attachment.Type == "queued_command":
 		l.update(map[string]any{"sessionUpdate": "user_message_chunk", "messageId": row.Attachment.ID, "content": acp.TextBlock(textOf(row.Attachment.Prompt))})
 	case row.Type == "user":
@@ -758,6 +826,7 @@ func (t *Turn) run(play func(*Turn) Outcome) {
 		if t.Prompt != nil {
 			t.live.raw(map[string]any{"type": "command_lifecycle", "command_uuid": t.id, "state": "queued"})
 			t.live.raw(map[string]any{"type": "command_lifecycle", "command_uuid": t.id, "state": "started"})
+			t.live.cursor(t.id, map[string]any{"type": "agent_message", "messageId": "the one before", "position": "after"})
 		}
 		if t.Prompt == nil && t.live.agent.Empty {
 			t.live.raw(map[string]any{

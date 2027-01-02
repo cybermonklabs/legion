@@ -17,3 +17,6 @@ The backfill leaves a `missing` block as it is where its row already names a nod
 An `orphaned` line prints no cure: the object pass clears a document's where its issue still stands, and nothing clears another kind's.
 A `differs` finding needs a person to compare the row and node: no command changes the project or the parties that a node names.
 A row with an empty or whitespace-containing party has no command cure because the store refuses that party.
+A moved post's comment row that names no node, one the bridge made from a message and which carries `comments.moved`, is no difference until the block-index tick's comment pass states its node.
+The report counts such rows apart, on `census: store kind=comment moved_rows=<n>` and `census: project moved kind=comment rows=<n>`, and `person` and `session` read no writer off them.
+A comment row that names no node and carries no such mark stays a difference.

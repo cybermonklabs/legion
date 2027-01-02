@@ -59,6 +59,8 @@ const erasedHeaders: Record<string, true> = {
   "content-length": true,
   cookie: true,
   date: true,
+  "dispatch-web-browser": true,
+  "dispatch-web-tab": true,
   host: true,
   origin: true,
   "idempotency-key": true,
@@ -318,7 +320,7 @@ export function retargeted(text: string, origin: string): Har {
   return har;
 }
 
-export const READS_ROUTE = "/api/v1/reference-reads";
+export const READS_ROUTE = "/api/v2/reference-reads";
 
 export interface ReplayedAnswer {
   readonly body: string;

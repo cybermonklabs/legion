@@ -1066,6 +1066,7 @@ _CLUSTER_DATA = glob(
     "open-docs-2026-11-30.json",
     "parser-flags.sh",
     ":common_scripts",
+    "//packages/envoy/infra/internal/natschart:nats-2.15.1.tgz",
     "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",
     "//scripts/e2e/lib:reads_envoy_loadtest",
     "//scripts/e2e/lib:target_go",

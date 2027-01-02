@@ -148,6 +148,7 @@ func (a *ordinaryGradeHTTPAttempt) githubResponse(req *http.Request, transport h
 	// step names the read by its path alone: a query of the API can carry a cursor, never a
 	// secret, but the path is all an operator needs.
 	step := "read GitHub's " + req.URL.Path
+	// arch: sends id=broker-github-artifacts in="Secrets broker" to="GitHub" via="HTTPS GitHub REST, and signed HTTPS downloads from Actions storage" crosses="Repository activity, workflow runs, job logs and artifact archives for ordinary grades" direction="two-way" when="BROKER_ORDINARY_GRADE_CONFIG_FILE"
 	resp, transportErr := transport.RoundTrip(req)
 	if resp != nil && resp.Body != nil {
 		defer func() {
