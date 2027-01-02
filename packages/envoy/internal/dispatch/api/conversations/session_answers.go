@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
@@ -83,7 +84,7 @@ func (s *Server) refuseAnswersOfAnotherPerson(ctx context.Context, caller model.
 	}
 	holdsPerson, personal := caller.Credential.Holds(model.ScopePerson), core.HoldsPersonalToken(caller)
 	if !holdsPerson && core.NamesDaemonSession(session) {
-		if err := s.RefuseNamedConversationSession(ctx, s.Database(), caller, session); err != nil {
+		if err := s.RefuseNamedConversationSession(ctx, s.StoreOf(ctx).Pool, caller, session); err != nil {
 			return false, err
 		}
 	}
@@ -93,7 +94,7 @@ func (s *Server) refuseAnswersOfAnotherPerson(ctx context.Context, caller model.
 	}
 	var refusal error
 	if !holdsPerson || personal && !access.SeesEveryRow(viewer) {
-		refusal = s.RefuseNamedConversationSession(ctx, s.Database(), caller, session)
+		refusal = s.RefuseNamedConversationSession(ctx, s.StoreOf(ctx).Pool, caller, session)
 		if refusal != nil && !core.RefusesAnotherPerson(refusal) {
 			return false, refusal
 		}
@@ -105,7 +106,7 @@ func (s *Server) refuseAnswersOfAnotherPerson(ctx context.Context, caller model.
 	if refusal == nil && !personal {
 		judge = sessionanswers.Unfound
 	}
-	if hidden, err = judge(ctx, s.Deps.Store.Pool, viewer, session); err != nil || hidden {
+	if hidden, err = judge(ctx, s.StoreOf(ctx).Pool, viewer, session); err != nil || hidden {
 		return hidden, err
 	}
 	return false, refusal
@@ -116,7 +117,7 @@ func (s *Server) refuseAnswersOfAnotherPerson(ctx context.Context, caller model.
 // of them came first, at its admission, and a project that the caller gained between the two would be
 // neither in the list at the horizon nor in an event that a later after read walks.
 func (s *Server) answersCursorViewer(r *http.Request, caller model.Actor) (*http.Request, model.Viewer, error) {
-	ctx, viewer, err := core.SnapshotViewerOf(core.WithRequestViewer(r.Context(), caller), s.Deps.Store.Pool)
+	ctx, viewer, err := core.SnapshotViewerOf(core.WithRequestViewer(r.Context(), caller), s.StoreOf(r.Context()).Pool)
 	if err != nil {
 		return r, model.Viewer{}, err
 	}
@@ -131,7 +132,11 @@ func (s *Server) answersCursorViewer(r *http.Request, caller model.Actor) (*http
 // project since. It is judged again by the rule of that admission (refuseAnswersOfAnotherPerson), so a
 // session without a record answers a cursor as a hidden one does.
 func (s *Server) cursorMayPass(ctx context.Context, caller model.Actor, viewer model.Viewer, session string, hidden bool, horizon int64) (bool, error) {
-	losses, err := access.LossesSince(ctx, s.Deps.Store.Pool, viewer, horizon)
+	var losses access.Losses
+	err := store.AsOwnerIn(ctx, s.StoreOf(ctx).Pool, store.OwnerReadsSessionAnswers, func(q store.Queryer) (err error) {
+		losses, err = access.LossesSince(ctx, q, viewer, horizon)
+		return err
+	})
 	if err != nil || viewer.Open && len(losses.Hidings) > 0 {
 		return false, err
 	}
@@ -142,7 +147,7 @@ func (s *Server) cursorMayPass(ctx context.Context, caller model.Actor, viewer m
 	if core.HoldsPersonalToken(caller) {
 		judge = sessionanswers.OutOfSight
 	}
-	return judge(ctx, s.Deps.Store.Pool, viewer, session)
+	return judge(ctx, s.StoreOf(ctx).Pool, viewer, session)
 }
 
 // recordAnswersRead records a read of session's answers as a use of it. Its callers have checked the
@@ -233,21 +238,21 @@ func (s *Server) ListSessionAnswers(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case proven && !listed:
-		position, err := sessionanswers.PositionAt(r.Context(), s.Deps.Store.Pool, viewer, horizon, now.Add(-sessionAnswersOldest))
+		position, err := sessionanswers.PositionAt(r.Context(), s.StoreOf(r.Context()).Pool, viewer, horizon, now.Add(-sessionAnswersOldest))
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
 		cursor = position.Cursor()
 	case proven:
-		position, read, err := sessionanswers.ListAsOf(r.Context(), s.Deps.Store.Pool, viewer, session, horizon, since, now.Add(-sessionAnswersOldest), commandOutcomes, targetedComments)
+		position, read, err := sessionanswers.ListAsOf(r.Context(), s.StoreOf(r.Context()).Pool, viewer, session, horizon, since, now.Add(-sessionAnswersOldest), commandOutcomes, targetedComments)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
 		cursor, items = position.Cursor(), read
 	case listed:
-		if items, err = sessionanswers.List(r.Context(), s.Deps.Store.Pool, viewer, session, since, commandOutcomes, targetedComments); err != nil {
+		if items, err = sessionanswers.List(r.Context(), s.StoreOf(r.Context()).Pool, viewer, session, since, commandOutcomes, targetedComments); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -343,7 +348,7 @@ func (s *Server) listSessionAnswerChanges(w http.ResponseWriter, r *http.Request
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	change, err := sessionanswers.Changes(r.Context(), s.Deps.Store.Pool, viewer, session, hidden, after, horizon, since, commandOutcomes, targetedComments)
+	change, err := sessionanswers.Changes(r.Context(), s.StoreOf(r.Context()).Pool, viewer, session, hidden, after, horizon, since, commandOutcomes, targetedComments)
 	if errors.Is(err, sessionanswers.ErrCursorStale) {
 		core.WriteError(w, r, apicode.AnswersCursorStale, sessionAnswersCursorRecovery)
 		return

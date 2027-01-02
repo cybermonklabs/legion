@@ -3,6 +3,7 @@ package access
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 
@@ -12,27 +13,76 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
+
+const limitedMembersKnownText = "A limited member gets a row for each of their own agents, also for one without a record, and for no other. " +
+	"For one that only a token made in Dispatch named, title is the newest title that its own writes gave it, null where they gave none."
 
 type knownSessions struct {
 	Sessions []KnownSession `json:"sessions"`
 }
 
 func (s *Server) seenKnownSessionsOf(ctx context.Context, w http.ResponseWriter, asked []string) ([]KnownSession, error) {
-	known, err := s.KnownSessionsOf(ctx, asked)
-	if err != nil || len(known) == 0 {
-		return known, err
-	}
-	ids := make([]string, len(known))
-	for index, session := range known {
-		ids[index] = session.SessionID
-	}
-	_, visibility, err := s.AgentRosterVisibility(ctx, w, ids, nil)
+	ids, err := knownSessionIDs(asked)
 	if err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(known, func(session KnownSession) bool { return !visibility.Seen[session.SessionID] }), nil
+	known, err := s.KnownSessions(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	recorded := make(map[string]*string, len(known))
+	for _, session := range known {
+		recorded[session.SessionID] = session.Title
+	}
+	viewer, err := s.RequestViewer(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if viewer.Open {
+		ids = slices.DeleteFunc(ids, func(id string) bool {
+			_, is := recorded[id]
+			return !is
+		})
+	}
+	ctx, visibility, err := s.AgentRosterVisibility(ctx, w, ids, nil)
+	if err != nil {
+		return nil, err
+	}
+	named, err := s.onlyNamedSessions(ctx, ids, visibility)
+	if err != nil {
+		return nil, err
+	}
+	titles, err := s.SeenSessionTitles(ctx, s.StoreOf(ctx).Pool, slices.Collect(maps.Keys(named)))
+	if err != nil {
+		return nil, fmt.Errorf("read the titles of sessions that do not run: %w", err)
+	}
+	sessions := make([]KnownSession, 0, len(ids))
+	for _, id := range ids {
+		title := recorded[id]
+		if !visibility.Seen[id] {
+			if !named[id] {
+				continue
+			}
+			title = nil
+			if stamped, is := titles[id]; is {
+				title = &stamped
+			}
+		}
+		sessions = append(sessions, KnownSession{SessionID: id, Title: title})
+	}
+	return sessions, nil
+}
+
+func (s *Server) onlyNamedSessions(ctx context.Context, ids []string, visibility core.RosterVisibility) (map[string]bool, error) {
+	viewer, err := s.RequestViewer(ctx)
+	if err != nil || viewer.Open {
+		return nil, err
+	}
+	unseen := slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return visibility.Seen[id] })
+	return s.ProjectVisibleSessions(ctx, s.StoreOf(ctx).Pool, unseen, viewer)
 }
 
 func (s *Server) listKnownSessions(w http.ResponseWriter, r *http.Request) {
@@ -94,18 +144,21 @@ func (s *Server) recordedSessions(ctx context.Context, ids []string) ([]string, 
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	rows, err := s.Deps.Store.Pool.Query(ctx, recordedSessionsStatement, ids)
-	if err != nil {
-		return nil, fmt.Errorf("query which sessions left a record: %w", err)
-	}
-	recorded, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
+	var recorded []string
+	if err := store.AsOwnerIn(ctx, s.StoreOf(ctx).Pool, store.OwnerFindsKnownSessions, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, recordedSessionsStatement, ids)
+		if err != nil {
+			return err
+		}
+		recorded, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	}); err != nil {
 		return nil, fmt.Errorf("read which sessions left a record: %w", err)
 	}
 	return recorded, nil
 }
 
-func (s *Server) KnownSessionsOf(ctx context.Context, asked []string) ([]KnownSession, error) {
+func knownSessionIDs(asked []string) ([]string, error) {
 	switch {
 	case len(asked) == 0:
 		return nil, core.Errorf(apicode.InvalidQuery,
@@ -131,24 +184,19 @@ func (s *Server) KnownSessionsOf(ctx context.Context, asked []string) ([]KnownSe
 			ids = append(ids, id)
 		}
 	}
-
-	return s.KnownSessions(ctx, ids)
+	return ids, nil
 }
 
-// KnownSessions reads the supplied IDs after their caller validates them.
-func (s *Server) KnownSessions(ctx context.Context, ids []string) ([]KnownSession, error) {
-	rows, err := s.Deps.Store.Pool.Query(ctx, knownSessionsStatement, ids)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	sessions := []KnownSession{}
-	for rows.Next() {
-		var session KnownSession
-		if err := rows.Scan(&session.SessionID, &session.Title); err != nil {
-			return nil, err
+// KnownSessions reads the supplied IDs after their caller validates them. Its caller leaves out the sessions that the reader
+// does not see.
+func (s *Server) KnownSessions(ctx context.Context, ids []string) (sessions []KnownSession, err error) {
+	err = store.AsOwnerIn(ctx, s.StoreOf(ctx).Pool, store.OwnerFindsKnownSessions, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, knownSessionsStatement, ids)
+		if err != nil {
+			return err
 		}
-		sessions = append(sessions, session)
-	}
-	return sessions, rows.Err()
+		sessions, err = pgx.CollectRows(rows, pgx.RowToStructByPos[KnownSession])
+		return err
+	})
+	return sessions, err
 }

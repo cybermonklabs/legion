@@ -245,8 +245,6 @@ func eventKeyExceptions() []indexException {
 // policies, with the tables that it loses it in. Only a test sends one as store.RequestRole: no server works under the
 // policies before these statements read as the owner. The change that moves one there takes it out of this list.
 var statementsBeforeTheOwnerReads = map[string][]string{
-	"internal/dispatch/api/access.(*Server).agentLastActivity":     {"events"},
-	"internal/dispatch/api/access.(*Server).agentOpenAskCounts":    {"asks"},
 	"internal/dispatch/api/issues.(*Server).ReadIssueParts":        {"artifacts", "events", "projects", "workflow_run_launches", "workflow_run_reports"},
 	"internal/dispatch/api/issues/lists.scanIssuePageV2":           {"events", "workflow_run_launches", "workflow_run_reports"},
 	"internal/dispatch/api/search.(*Server).readSearchRecordItems": {"search_records"},
@@ -257,8 +255,6 @@ var statementsBeforeTheOwnerReads = map[string][]string{
 	"internal/dispatch/goingrun.Create":                            {"issues", "projects"},
 	"internal/dispatch/issuetree.(*StoreSource).conversationNodes": {"artifacts", "asks", "comments", "messages"},
 	"internal/dispatch/refs.writeWindows":                          {"embeddings"},
-	"internal/dispatch/sessionanswers.PositionAt":                  {"asks", "events", "session_owners"},
-	"internal/dispatch/sessionanswers.list":                        {"asks", "comments", "events", "session_owners"},
 	"internal/dispatch/workflowstore.readTaskWorkflowFacts":        {"artifact_reviews"},
 
 	"internal/dispatch/api/core/checkkit.ReadVerificationApproval":                 {"artifact_reviews"},

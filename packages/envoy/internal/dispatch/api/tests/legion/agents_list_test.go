@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -778,47 +779,79 @@ func TestTheAgentsListCountsNoAskOfAHiddenProject(t *testing.T) {
 	}
 }
 
-func TestOpenAsksOfTheAgentsReadsCountAsTheOtherCountsOfAsksDo(t *testing.T) {
+// TestTheAgentsReadsTallyWhatTheirReaderMayRead holds the open asks and the last activity of an agent to what its reader may read. Who
+// does not see HIDDEN gets the time of the agent's newest event that they may read, not that of its later message to an agent of
+// HIDDEN, nor that of an event on SEEN's issue which a credential of HIDDEN wrote. An agent that wrote nothing else has none.
+func TestTheAgentsReadsTallyWhatTheirReaderMayRead(t *testing.T) {
 	t.Parallel()
-	const session = "session-of-SEEN-0001"
-	listener, _ := apitest.SessionsListener(t, `[{"session_id":"`+session+`","title":"seen","machine_id":"example-listener","last_seen":200}]`)
+	const session, onlyHidden = "session-of-SEEN-0001", "session-of-SEEN-0002"
+	listener, _ := apitest.SessionsListener(t, `[
+		{"session_id":"`+session+`","title":"seen","machine_id":"example-listener","last_seen":200},
+		{"session_id":"`+onlyHidden+`","title":"seen too","machine_id":"example-listener","last_seen":100}]`)
 	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener}), func(f *routedrives.SightFixture) {
-		apitest.SeedExec(t, f.Rig.Database, "place the session in SEEN", `insert into session_projects (session_id, project_key) values ($1, $2)`, session, apitest.SightSeen)
+		apitest.SeedExec(t, f.Rig.Database, "place the sessions in SEEN", `insert into session_projects (session_id, project_key) values ($1, $3), ($2, $3)`,
+			session, onlyHidden, apitest.SightSeen)
 	})
 	for _, issue := range []string{f.Seen.Issue, f.Hidden.Issue} {
 		apitest.SeedExec(t, f.Rig.Database, "an ask on "+issue, `insert into asks (issue_key, author, question)
 			values ($1, jsonb_build_object('kind', 'session', 'id', $2::text), 'Which way?')`, issue, session)
 	}
+	first := time.Date(2026, time.September, 13, 12, 0, 0, 0, time.UTC)
+	for hours, project := range []string{apitest.SightSeen, apitest.SightHidden} {
+		apitest.InsertEventRow(t, f.Rig.Database, f.Seen.Issue, "comment.created", `{"kind":"session","id":"`+session+`","project":"`+project+`"}`, `{}`,
+			first.Add(time.Duration(hours)*time.Hour))
+	}
+	last := first.Add(2 * time.Hour)
+	for _, writer := range []string{session, onlyHidden} {
+		var post string
+		if err := f.Rig.Database.Pool.QueryRow(t.Context(), `insert into comments (direct_session_id, author, body)
+			values ($1, jsonb_build_object('kind', 'session', 'id', $2::text), 'Soon.') returning id::text`, apitest.SightHiddenSession, writer).Scan(&post); err != nil {
+			t.Fatalf("%s writes to the hidden agent: %v", writer, err)
+		}
+		apitest.SeedExec(t, f.Rig.Database, "the event of "+writer+"'s message", `insert into events (seq, type, actor, payload, notify, created_at)
+			values (0, 'comment.created', jsonb_build_object('kind', 'session', 'id', $1::text), jsonb_build_object('id', $2::text, 'direct_session_id', $3::text), false, $4)`,
+			writer, post, apitest.SightHiddenSession, last)
+	}
 	boundToSeen := f.Rig.AgentOf(t, apitest.SightControl, apitest.SightSeen)
 	type agent struct {
-		SessionID string `json:"session_id"`
-		OpenAsks  int    `json:"open_asks"`
+		SessionID    string `json:"session_id"`
+		OpenAsks     int    `json:"open_asks"`
+		LastActivity string `json:"last_activity"`
 	}
-	for _, reader := range []struct {
+	ofBoth := []agent{{session, 2, last.Format(time.RFC3339)}, {onlyHidden, 0, last.Format(time.RFC3339)}}
+	ofOne := []agent{{session, 1, first.Format(time.RFC3339)}, {onlyHidden, 0, ""}}
+	readers := []struct {
 		who  string
 		get  func(path string) *httptest.ResponseRecorder
-		want int
+		want []agent
 	}{
 		{"a member of both projects", func(path string) *httptest.ResponseRecorder {
 			return apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, path, nil, apitest.SightControl)
-		}, 2},
+		}, ofBoth},
 		{"a member of one", func(path string) *httptest.ResponseRecorder {
 			return apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, path, nil, apitest.SightOutsider)
-		}, 1},
-		{"an agent of one", func(path string) *httptest.ResponseRecorder { return boundToSeen(http.MethodGet, path, nil) }, 1},
-	} {
-		want := []agent{{session, reader.want}}
-		for _, path := range []string{"/api/v2/agents", "/api/v2/agents?ids=" + session} {
-			answer := apitest.WantStatus(t, reader.who+" reads "+path, reader.get(path), http.StatusOK)
-			if page := apitest.DecodeBody[core.PageForTest[agent]](t, answer); !slices.Equal(page.Items, want) {
-				t.Errorf("%s reads %v from GET %s, want %v", reader.who, page.Items, path, want)
+		}, ofOne},
+		{"an agent of one", func(path string) *httptest.ResponseRecorder { return boundToSeen(http.MethodGet, path, nil) }, ofOne},
+	}
+	check := func(while string) {
+		t.Helper()
+		for _, reader := range readers {
+			who := while + ", " + reader.who
+			for _, path := range []string{"/api/v2/agents", "/api/v2/agents?ids=" + session + "," + onlyHidden} {
+				answer := apitest.WantStatus(t, who+" reads "+path, reader.get(path), http.StatusOK)
+				if page := apitest.DecodeBody[core.PageForTest[agent]](t, answer); !slices.Equal(page.Items, reader.want) {
+					t.Errorf("%s reads %v from GET %s, want %v", who, page.Items, path, reader.want)
+				}
+			}
+			answer := apitest.WantStatus(t, who+" reads /api/v1/agents", reader.get("/api/v1/agents"), http.StatusOK)
+			if rows := apitest.DecodeBody[[]agent](t, answer); !slices.Equal(rows, reader.want) {
+				t.Errorf("%s reads %v from GET /api/v1/agents, want %v", who, rows, reader.want)
 			}
 		}
-		answer := apitest.WantStatus(t, reader.who+" reads /api/v1/agents", reader.get("/api/v1/agents"), http.StatusOK)
-		if rows := apitest.DecodeBody[[]agent](t, answer); !slices.Equal(rows, want) {
-			t.Errorf("%s reads %v from GET /api/v1/agents, want %v", reader.who, rows, want)
-		}
 	}
+	check("while row security is off")
+	storetest.TurnRowSecurityOn(t, f.Rig.Database)
+	check("while row security is on")
 }
 
 func TestNobodyButAPersonReadsTheAskCountsOfTheAgentsList(t *testing.T) {

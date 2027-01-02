@@ -8,17 +8,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/agents/states", Caller: routing.Caller{Kind: routing.CallerSignedIn},
-		Sight: routing.SightOpenOnly,
-		Read:  s.DeclaredRead("GET /api/v1/agents"),
+		Sight: routing.SightFiltered, OwnerRules: []store.OwnerRule{store.OwnerTalliesSeenAgents},
+		Read: s.DeclaredRead("GET /api/v1/agents"),
 		Description: fmt.Sprintf("The state of each session a page draws, from the copy of the Envoy listener's session "+
 			"list that GET /api/v1/agents and GET /api/v2/agents list, at most 5 s old: each session whose id an id "+
 			"parameter names and the session that holds each role a role parameter names (a role's claim names one "+
-			"session), each once, ordered by session_id, and only sessions the caller may read. "+core.AgentRosterScope+" "+
+			"session), each once, ordered by session_id, and only sessions the caller may read. "+limitedMembersAgentsText+" "+core.AgentRosterScope+" "+
 			"id and role each repeat, 1 to %d values in all. Each item "+
 			"holds session_id, title, dir, machine_id, host (machine_id where the listener names no host), "+
 			"machine_label where the session's registration named one, roles, "+

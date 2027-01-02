@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -63,22 +64,33 @@ func TestTheAgentsLastActivityReadsEventsThroughTheSessionActorIndex(t *testing.
 	if unkeyed := explaintest.ScansWithoutIndexCond(t, plan); len(unkeyed) > 0 {
 		t.Errorf("the last activity reads %v, which no index serves:\n%s", unkeyed, plan)
 	}
-	const index = "events_session_actor_created_at_idx"
-	explaintest.NewIndexKeys(database.Pool).RequireIndexKeyed(t, plan, index, "the last activity", explaintest.CondRequired)
-
-	root, raw := apitest.AnalyzePlan(t, database, apiaccess.AgentLastActivityQueryForTest, agentActivitySessions)
-	read := 0
-	for _, node := range root.EveryNode() {
-		if node.IndexName != index {
-			continue
+	requireOneEventASession := func(what, query string, arguments ...any) {
+		t.Helper()
+		const index = "events_session_actor_created_at_idx"
+		plan := apitest.PlanWithoutSeqScans(t, database, query, arguments...)
+		explaintest.NewIndexKeys(database.Pool).RequireIndexKeyed(t, plan, index, what, explaintest.CondRequired)
+		root, raw := apitest.AnalyzePlan(t, database, query, arguments...)
+		read := 0
+		for _, node := range root.EveryNode() {
+			if node.IndexName != index {
+				continue
+			}
+			read++
+			if node.Loops != float64(len(agentActivitySessions)) || node.Rows > 1 {
+				t.Errorf("%s reads events %v times for %d sessions, %v rows each; want one read a session of one row:\n%s",
+					what, node.Loops, len(agentActivitySessions), node.Rows, raw)
+			}
 		}
-		read++
-		if node.Loops != float64(len(agentActivitySessions)) || node.Rows > 1 {
-			t.Errorf("the last activity reads events %v times for %d sessions, %v rows each; want one read a session of one row:\n%s",
-				node.Loops, len(agentActivitySessions), node.Rows, raw)
+		if read != 1 {
+			t.Errorf("%s reads events through %s %d times; want the lateral's one read:\n%s", what, index, read, raw)
 		}
 	}
-	if read != 1 {
-		t.Errorf("the last activity reads events through %s %d times; want the lateral's one read:\n%s", index, read, raw)
+	requireOneEventASession("the last activity", apiaccess.AgentLastActivityQueryForTest, agentActivitySessions)
+	reader := model.Actor{Kind: "user", ID: "alice", Credential: &model.Credential{Scopes: model.Scopes}}
+	query, arguments, err := apiaccess.SeenAgentLastActivityQueryForTest(
+		core.WithHeldViewer(context.Background(), model.Viewer{Person: "alice", Open: true, AnyPrivate: true}), reader, agentActivitySessions)
+	if err != nil {
+		t.Fatalf("write the last activity that a reader sees: %v", err)
 	}
+	requireOneEventASession("the last activity that a reader sees", query, arguments...)
 }

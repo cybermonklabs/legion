@@ -13,7 +13,9 @@ type AgentFrameWireForTest = agentFrameWire
 
 var AgentFrameWirePrepareForTest = (*agentFrameWire).prepare
 
-const AgentLastActivityQueryForTest = agentLastActivityQuery
+var AgentLastActivityQueryForTest = agentLastActivityQuery
+
+var SeenAgentLastActivityQueryForTest = seenAgentLastActivityQuery
 
 var AgentOpenAsksQueryForTest = agentOpenAsksQuery
 

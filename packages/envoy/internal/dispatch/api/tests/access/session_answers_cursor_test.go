@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -333,6 +334,37 @@ func TestAProjectGainedWhileAnAnswersReadWaitsForItsHorizonIsNotMissed(t *testin
 				t.Fatalf("the full read that bob was named during lists %+v with cursor %q, want comment %s and a cursor", full.Items, full.Cursor, comment)
 			}
 		})
+	}
+}
+
+// TestALimitedMemberGetsNoAnswerOfAProjectThatTheyLeaveWhileTheirReadWaits takes the member off the project's list while the read
+// of their own agent's answers waits for the event log's horizon.
+func TestALimitedMemberGetsNoAnswerOfAProjectThatTheyLeaveWhileTheirReadWaits(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.Now())
+	f := newAnswersFixtureOn(t, fake)
+	comment := commentOfAPrivateProject(t, f)
+	testserver.SeedMember(t, f.Database, f.Deps, "bob@example.com", "restricted", "ANS")
+	apitest.SeedExec(t, f.Database, "sign the agent in for bob", `insert into session_owners (session_id, login) values ($1, 'bob@example.com')`, apitest.AnswersSession)
+	before := apitest.DecodeBody[displaymodel.SessionAnswersResponse](t, apitest.WantStatus(t, "bob's read of his agent's answers", answersReadBy(t, f, "bob@example.com", ""), http.StatusOK))
+	if len(before.Items) != 1 || before.Items[0].ID != comment {
+		t.Fatalf("bob's read while he is on the list lists %+v, want comment %s", before.Items, comment)
+	}
+
+	release := apitest.HoldEventWrite(t, f.Database)
+	testserver.SeedMember(t, f.Database, f.Deps, "carol@example.com", "full", "ANS")
+	fake.Advance(time.Millisecond)
+	due := fake.Now().Add(core.ReferencesSinceWaitForTest)
+	answered := apitest.StartResultRequest(f.Handler, bobsRead(t, "/api/v1/agents/"+apitest.AnswersSession+"/answers", "").WithContext(testwait.Context(t)))
+	fake.AwaitArmedAt(t, "bob's read to wait for the event log's horizon", due)
+	apitest.AccessWrite(t, f.Database, "take bob off the project's list", func(tx pgx.Tx) error {
+		_, _, err := access.RemovePrincipal(t.Context(), tx, f.Deps.Events, "ANS", access.PrincipalPerson, "bob@example.com", model.BrowserActor("alice"))
+		return err
+	})
+	release()
+	response := apitest.WantStatus(t, "the read that bob left the project during", answerBefore(t, fake, due, answered), http.StatusOK)
+	if after := apitest.DecodeBody[displaymodel.SessionAnswersResponse](t, response); len(after.Items) != 0 {
+		t.Errorf("the read that bob left the project during lists %+v, want nothing", after.Items)
 	}
 }
 
