@@ -293,7 +293,8 @@ func (n *taskwayNotices) tellLauncher(ctx context.Context, token claim.Token, ru
 	if !ok || state.session != row.Session {
 		return
 	}
-	if err == nil || errors.Is(err, runtime.ErrOrderNotTaken) {
+	var refusal *shimwire.LauncherOrderError
+	if err == nil || errors.Is(err, runtime.ErrOrderNotTaken) || errors.As(err, &refusal) && refusal.Code == shimwire.OrderStale {
 		state.launcherTold = true
 		return
 	}
