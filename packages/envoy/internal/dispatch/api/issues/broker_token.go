@@ -35,7 +35,7 @@ func (s *Server) RecheckBrokerWriter(r *http.Request, prior model.Actor) error {
 }
 
 // HoldJudgeToQueries refuses a request of the Dispatch judge whose query is none of admission's
-// Queries, or is one that decode refuses. decode is the route's own /api/v2 decoder, so the query
+// Queries beside its Varies, or is one that decode refuses. decode is the route's own /api/v2 decoder, so the query
 // is judged as the handler reads it.
 func (s *Server) HoldJudgeToQueries(admission *routing.JudgeAdmission, decode func(*http.Request) (*http.Request, error), next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -46,9 +46,7 @@ func (s *Server) HoldJudgeToQueries(admission *routing.JudgeAdmission, decode fu
 		timed := core.AuthTimeOf(r.Context())
 		timed.Start()
 		decoded, err := decode(r)
-		admitted := err == nil && slices.ContainsFunc(admission.Queries, func(query url.Values) bool {
-			return maps.EqualFunc(query, V2QueryValues(decoded), slices.Equal)
-		})
+		admitted := err == nil && judgeMaySend(admission, V2QueryValues(decoded))
 		timed.Stop()
 		if !admitted {
 			core.NoteLimitedCaller(r)
@@ -57,4 +55,17 @@ func (s *Server) HoldJudgeToQueries(admission *routing.JudgeAdmission, decode fu
 		}
 		next(w, r)
 	}
+}
+
+func judgeMaySend(admission *routing.JudgeAdmission, sent url.Values) bool {
+	rest := maps.Clone(sent)
+	for _, key := range admission.Varies {
+		if values := rest[key]; len(values) != 1 || values[0] == "" {
+			return false
+		}
+		delete(rest, key)
+	}
+	return slices.ContainsFunc(admission.Queries, func(query url.Values) bool {
+		return maps.EqualFunc(query, rest, slices.Equal)
+	})
 }

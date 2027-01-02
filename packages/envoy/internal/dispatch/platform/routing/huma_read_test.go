@@ -318,11 +318,11 @@ func (filters *ExclusiveFilters) Resolve(huma.Context) []error {
 	return nil
 }
 
-type OwnerKeys struct {
+type KeysOfOneOwner struct {
 	Project string `query:"project"`
 }
 
-func (keys *OwnerKeys) Resolve(ctx huma.Context) []error {
+func (keys *KeysOfOneOwner) Resolve(ctx huma.Context) []error {
 	request, ok := RequestOf(ctx.Context())
 	if !ok || keys.Project != "" && request.Version != 2 {
 		return []error{errors.New("no request")}
@@ -337,7 +337,7 @@ func TestEachResolveOfAnInputRuns(t *testing.T) {
 	type input struct {
 		Chain
 		ExclusiveFilters
-		OwnerKeys
+		KeysOfOneOwner
 	}
 	var seen input
 	handler := serveRead(t, false, Bind(Operation[input, struct{}]{Huma: huma.Operation{Method: http.MethodPost, Path: "/resolved"}, Policy: Policy{Versions: OnlyV2}},
@@ -364,7 +364,7 @@ func (*coveringInput) Resolve(huma.Context) []error { return nil }
 type EmbeddedFilters struct{ ExclusiveFilters }
 
 type promotedInput struct {
-	OwnerKeys
+	KeysOfOneOwner
 	EmbeddedFilters
 }
 
@@ -423,7 +423,7 @@ func TestAnInputThatNoReaderCouldReadWholeIsRefused(t *testing.T) {
 	for name, said := range map[string]string{
 		"two embedded structs that each have a Resolve": refusal(declares[struct {
 			ExclusiveFilters
-			OwnerKeys
+			KeysOfOneOwner
 		}]("/a")),
 		"one embedded struct that has one": refusal(declares[EmbeddedFilters]("/a")),
 	} {
