@@ -261,9 +261,7 @@ func CheckEnvoyLoginSettings(names []string) error {
 }
 
 var envoyLoginWritten = map[string]string{
-	"BROKER_AWS_OIDC_ISSUER":          "awsOidcIssuer, and only on AWS",
 	"BROKER_NATIVE_NATS_URLS":         "nativeNatsUrls",
-	"BROKER_NATS_AWS_AUDIENCE":        "natsAudience, and only on AWS",
 	"BROKER_NATS_ISSUER_SEED_FILE":    envoyLoginFromTheSecret,
 	"BROKER_NATS_K8S_AUDIENCE":        "natsAudience, and only on Kubernetes",
 	"BROKER_NATS_LOGIN_DATABASE_URL":  "the address of the login's database",
@@ -290,10 +288,7 @@ func requiredLoginSetting(name string) error {
 }
 
 func (c EnvoyLoginConfig) database() EnvoyLoginSetting {
-	setting := EnvoyLoginSetting{Name: "BROKER_NATS_LOGIN_DATABASE_URL", Value: c.DatabaseURL}
-	if c.DatabaseURL == "" {
-		setting.SecretEntry = envoyLoginDatabaseEntry
-	}
+	setting := EnvoyLoginSetting{Name: "BROKER_NATS_LOGIN_DATABASE_URL", SecretEntry: envoyLoginDatabaseEntry}
 	return setting
 }
 
@@ -308,24 +303,12 @@ func (t EnvoyLoginHubTokens) audience() string {
 }
 
 func (t EnvoyLoginHubTokens) settings() []EnvoyLoginSetting {
-	if t.AWS != nil {
-		return []EnvoyLoginSetting{
-			{Name: "BROKER_NATS_AWS_AUDIENCE", Value: t.AWS.Audience},
-			{Name: "BROKER_AWS_OIDC_ISSUER", Value: t.AWS.Issuer},
-		}
-	}
 	return []EnvoyLoginSetting{{Name: "BROKER_NATS_K8S_AUDIENCE", Value: t.audience()}}
 }
 
 func (t EnvoyLoginHubTokens) check() error {
-	if (t.Kubernetes == nil) == (t.AWS == nil) {
-		return InputErrorf("natsAudience", "natsAudience is the audience of one platform's tokens: give those of Kubernetes or those of AWS")
-	}
 	if err := checkLoginAudience("natsAudience", t.audience()); err != nil {
 		return err
-	}
-	if t.AWS != nil {
-		return checkLoginAddress("awsOidcIssuer", t.AWS.Issuer)
 	}
 	return nil
 }
@@ -348,9 +331,6 @@ func (c EnvoyLoginConfig) seededInput() (string, bool) {
 		{"name", c.Name}, {"image", c.Image}, {"natsAudience", c.HubTokens.audience()}, {"databaseUrl", c.DatabaseURL}, {"databaseId", c.DatabaseID},
 		{"authCallout.issuer", c.AuthCallout.Issuer}, {"authCallout.xkey", c.AuthCallout.XKey}, {"authCallout.serviceUser", c.AuthCallout.ServiceUser},
 		{"loginUser.name", c.LoginUser.Name}, {"loginUser.nkey", c.LoginUser.NKey},
-	}
-	if s := c.HubTokens.AWS; s != nil {
-		fields = append(fields, field{"awsOidcIssuer", s.Issuer})
 	}
 	if c.CPU != nil {
 		fields = append(fields, field{"cpu", *c.CPU})
@@ -387,9 +367,6 @@ func (c EnvoyLoginConfig) check() error {
 		return InputErrorf("replicas", "replicas %d must be between 1 and %d: each copy keeps connections of its own open at the login's database", *c.Replicas, envoyLoginMaxReplicas)
 	}
 	if err := c.HubTokens.check(); err != nil {
-		return err
-	}
-	if err := checkLoginDatabase(c.DatabaseURL); err != nil {
 		return err
 	}
 	switch {
@@ -469,21 +446,6 @@ func checkLoginAddress(input, address string) error {
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" || parsed.User != nil ||
 		strings.ContainsAny(address, "?#") || holdsSpace(address) {
 		return InputErrorf(input, "%s must be an http or https address without a credential, a query or a fragment (not echoed)", input)
-	}
-	return nil
-}
-
-func checkLoginDatabase(address string) error {
-	if address == "" {
-		return nil
-	}
-	parsed, err := url.Parse(address)
-	if err != nil || (parsed.Scheme != "postgres" && parsed.Scheme != "postgresql") || parsed.Hostname() == "" || holdsSpace(address) {
-		return InputErrorf("databaseUrl", "databaseUrl must be a postgres:// address with a host (not echoed)")
-	}
-	_, password := parsed.User.Password()
-	if query := parsed.Query(); password || query.Has("password") || query.Has("sslpassword") {
-		return InputErrorf("databaseUrl", "databaseUrl holds a password (not echoed): put such an address in the Secret's entry %s", envoyLoginDatabaseEntry)
 	}
 	return nil
 }
