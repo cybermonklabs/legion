@@ -160,6 +160,57 @@ func TestBothBuildsShareOneDecisionOnAccess(t *testing.T) {
 	}
 }
 
+// TestTheOlderFormsChangeOfARepositoryClearsItsFiles stores a file, lets an earlier build store an
+// answer with a repository id and perhaps one without, and then lets this build answer.
+func TestTheOlderFormsChangeOfARepositoryClearsItsFiles(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		undecided bool
+		learned   int64
+		refused   string
+		held      bool
+		now       int64
+	}{
+		{name: "another repository", learned: 8, now: 1},
+		{name: "another repository, then none by the older form", learned: 8, refused: olderFormDecides, now: 1},
+		{name: "another repository, then none by the later form", learned: 8, refused: laterFormDecides, now: 1},
+		{name: "a first repository beside a stored file", undecided: true, learned: 8, now: 1},
+		{name: "the same repository", learned: 7, held: true},
+		{name: "the same repository, then none by the older form", learned: 7, refused: olderFormDecides, held: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			reads := newOverlappingReads(t)
+			first := reads.claim(t, "old.go")
+			first.StartedAt = decisionsStart
+			reads.publish(t, first, "old.go", 0, Private)
+			if row.undecided {
+				exec(t, reads.database, `update github_repository_generations set repository_id = null, visibility_repository_id = null,
+					visibility = null, visibility_generation = null, visibility_checked_at = null`)
+				exec(t, reads.database, `delete from github_repository_visibility`)
+			}
+			earlierBuildPublishes(t, reads.database, olderFormDecides, reads.repository, storedDecision{row.learned, Private, 0, time.Second})
+			if row.refused != "" {
+				earlierBuildPublishes(t, reads.database, row.refused, reads.repository, storedDecision{0, "", row.now, 2 * time.Second})
+			}
+			authority, err := Authority(t.Context(), reads.database.Pool, reads.repository, Reader{})
+			if err != nil || authority.Generation != row.now || authority.RepositoryID != row.learned {
+				t.Errorf("the earlier build leaves the name at generation %d of repository %d, %v, want %d of %d",
+					authority.Generation, authority.RepositoryID, err, row.now, row.learned)
+			}
+			next := reads.of(row.learned)
+			next.publish(t, next.claim(t, "new.go"), "new.go", authority.Generation, Public)
+			for path, want := range map[string]bool{"old.go": row.held, "new.go": true} {
+				file, held, err := FileForNobody(t.Context(), reads.database.Pool, reads.repository, reads.commit, path)
+				if err != nil || held != want || held && file.RepositoryID != row.learned {
+					t.Errorf("%s is held %t for repository %d, %v, want %t for %d", path, held, file.RepositoryID, err, want, row.learned)
+				}
+			}
+		})
+	}
+}
+
 // TestTheDecisionsOnAccessMoveToTheRepositoryRow migrates a database that holds each form of a
 // stored decision.
 func TestTheDecisionsOnAccessMoveToTheRepositoryRow(t *testing.T) {
@@ -215,44 +266,4 @@ func asJSON(t *testing.T, value any) string {
 		t.Fatal(err)
 	}
 	return string(text)
-}
-
-// TestTheHooksAgeADecisionInItsRow ages a decision by each hook that names one, and a repository
-// that has none.
-func TestTheHooksAgeADecisionInItsRow(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	exec(t, database, `insert into github_repository_generations (repository) values ('acme/public'), ('acme/refused'), ('acme/undecided')`)
-	thisBuildPublishes(t, database, "acme/public", storedDecision{31, Public, 0, 0})
-	thisBuildPublishes(t, database, "acme/refused", storedDecision{0, "", 0, 0})
-	for _, tc := range []struct {
-		kind, repository string
-		ages             bool
-	}{
-		{"denial", "acme/public", false},
-		{"visibility", "acme/public", true},
-		{"denial", "acme/refused", true},
-		{"visibility", "acme/refused", true},
-		{"visibility", "acme/undecided", false},
-		{"denial", "acme/undecided", false},
-	} {
-		before, held, err := AuthorityForTest(t.Context(), database.Pool, "visibility", tc.repository, 0)
-		if err != nil || held != (tc.repository != "acme/undecided") {
-			t.Fatalf("the decision of %s is held: %t %v", tc.repository, held, err)
-		}
-		var aged bool
-		if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) (err error) {
-			aged, err = AgeForTest(t.Context(), tx, Aging{Kind: tc.kind, Repository: tc.repository, AgeMS: new((2 * time.Hour).Milliseconds())})
-			return err
-		}); err != nil {
-			t.Fatalf("age the %s of %s: %v", tc.kind, tc.repository, err)
-		}
-		after, _, err := AuthorityForTest(t.Context(), database.Pool, "visibility", tc.repository, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if moved := !after.ValidatedAt.Equal(before.ValidatedAt); aged != tc.ages || moved != tc.ages {
-			t.Errorf("age the %s of %s: a row %t, its time moved %t, want %t", tc.kind, tc.repository, aged, moved, tc.ages)
-		}
-	}
 }

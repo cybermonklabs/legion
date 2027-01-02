@@ -43,6 +43,7 @@ go_test(
         "helpers_test.go",
         "link_flow_test.go",
         "lock_waits_test.go",
+        "one_decision_hooks_test.go",
         "one_decision_test.go",
         "snippets_owner_test.go",
         "snippets_private_answer_test.go",

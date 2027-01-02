@@ -172,9 +172,9 @@ type Publication struct {
 // always ends the evidence, and the stored files of the name go, so that each stored file is of the
 // repository whose id is stored. The first id of a name that has stored files and no stored visibility
 // counts as another one, because nobody can say whose files they are. An answer without an id leaves
-// the stored id as it is. An installation event of GitHub names a repository by its id alone, so until
-// an answer with the new id stands, repository_id is null and an event of any repository ends the
-// evidence. visibility_repository_id names the new repository at once.
+// visibility_repository_id as it is. An installation event of GitHub names a repository by its id
+// alone, so repository_id is null, and an event of any repository ends the evidence, until an answer
+// with an id stands. visibility_repository_id names a new repository at once.
 //
 // Publish locks the repository's generation before the claim's row. The row of a lost claim belongs to
 // the read that took over, which deletes it at the end of its own Publish, so in the other order the
