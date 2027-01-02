@@ -11,15 +11,16 @@ import { type Json, Refusal, record, until } from "./host-records-runtime";
 const LOG = "ENVOY_NOTIFICATIONS";
 const MAIL = "ENVOY_MAILBOXES";
 const ROUNDS = 8;
-/** The sender writes its next message this long after the log has taken the one before: close together around the stop, and then less so. */
-const DENSE_MS = 10;
-const SPARSE_MS = 120;
+/** The sender writes its next message this long after the log has taken the one before: close together around the stop, and then less so. A set pace holds for the whole round. */
+const PACE_MS = Number(process.env.HOST_RECORDS_SENDS_EVERY_MS ?? 0);
+const DENSE_MS = PACE_MS || 10;
+const SPARSE_MS = PACE_MS || 120;
 const BEFORE_THE_STOP_MS = 1_500;
 const IS_AWAY_MS = 10_000;
 const GOES_ON_MS = 3_000;
 const SHOWN_MS = 240_000;
 const LOOK_EVERY_MS = 400;
-const STORED_WHILE_AWAY_MIN = 10;
+const STORED_WHILE_AWAY_MIN = PACE_MS > 100 ? 4 : 10;
 const TAKES_NOTHING_MS = 120_000;
 /** Longer than the longest time after which a path gives a message again whose answer was lost. */
 const LATE_COPIES_MS = 100_000;
