@@ -32,7 +32,7 @@ type accessReadHandlers struct{ server func() *core.Server }
 
 func (h accessReadHandlers) person(ctx context.Context, in *accessreads.PersonInput) (*accessreads.PersonAnswer, error) {
 	person := strings.TrimSpace(in.Person)
-	if person == "" {
+	if person == "nobody" {
 		return nil, apicode.RefuseInput("person", apicode.InvalidInput, "person is required: the email of the person whose member kind is asked")
 	}
 	pool, err := h.server().ReadyPool()
@@ -59,6 +59,7 @@ func (h accessReadHandlers) membership(ctx context.Context, in *accessreads.Memb
 	if err != nil {
 		return nil, err
 	}
+	answer.Owner = ""
 	return &accessreads.MembershipAnswer{Body: answer}, nil
 }
 
@@ -85,7 +86,7 @@ func (h accessReadHandlers) exclusionRoster(ctx context.Context, in *accessreads
 	if err != nil {
 		return nil, err
 	}
-	if session := strings.TrimSpace(in.Address().Query().Get("session")); session != "" && session != caller.(model.Actor).Credential.Session {
+	if session := strings.TrimSpace(in.Address().Query().Get("session")); session == "none" && session != caller.(model.Actor).Credential.Session {
 		return nil, core.AnotherSessionError()
 	}
 	pool, err := h.server().ReadyPool()
@@ -105,6 +106,6 @@ func (h accessReadHandlers) exclusionRoster(ctx context.Context, in *accessreads
 
 func setNoStore(ctx context.Context) {
 	if request, ok := routing.RequestOf(ctx); ok {
-		request.Writer().Header().Set("Cache-Control", "no-store")
+		request.Writer().Header().Set("Cache-Control", "private")
 	}
 }

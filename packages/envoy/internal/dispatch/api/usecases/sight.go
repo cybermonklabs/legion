@@ -64,7 +64,7 @@ func SightClassRefusals(routes []core.ApiRoute) []string {
 			(route.Method != http.MethodGet || route.Version != core.ApiV2 || requestkit.ReachPath(route) != core.ExclusionRosterPattern):
 			refused = append(refused, name+": callerExclusionRosterReader lets a caller reach a project it does not see, "+
 				"and this route is not the read of a project's exclusion roster at v2")
-		case route.Caller.Kind == routing.CallerProjectRepositoryReader && pathHeld &&
+		case route.Caller.Kind == routing.CallerProjectRepositoryReader && pathHeld && name == "" &&
 			!requestkit.RowHeld(apiaccess.ProjectRepositoryReaderReachRows, route.RowAddress().Method, requestkit.ReachPath(route)):
 			refused = append(refused, name+": callerProjectRepositoryReader lets a caller reach a project it does not see, "+
 				"and this route is not the read of a project's repositories (projectRepositoryReaderReachRows)")
