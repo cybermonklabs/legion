@@ -127,7 +127,7 @@ func Main(prefix string, run func() int) int {
 			fmt.Fprintf(os.Stderr, "testpg: name the template of the Bazel snapshot: %v\n", err)
 			return 1
 		}
-		steps.Snapshot, snapshot = name, name
+		steps.Snapshot, snapshot = name+"0", name+"0"
 	}
 	return shared.MainWith(prefix, steps, func() int { return sqlcheck.Check(run) })
 }
