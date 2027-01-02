@@ -20,4 +20,4 @@ The two runs of an architect need a project where the architect is in `acp_roles
 The script watches for 150 seconds after the notice, and until no start came for 2 minutes, within 25 minutes.
 The daemon waits at most 64 seconds between two starts, and after `launch_failure_limit` failures it makes the next one when the oldest of them is an hour old.
 Where a daemon goes on before that, the script watches until 150 seconds after twice the limit, where a second notice would come.
-It says UNKNOWN when no message about the issue came through the door of Envoy, when the pod was replaced, when nobody was told and fewer starts than the limit were ended, or when the daemon still started the agent at the end of the watch and fewer than twice the limit were ended.
+It says UNKNOWN when no message about the issue came through the door of Envoy, when the pod was replaced, when a notice has no answer of Envoy yet, when nobody was told and fewer starts than the limit were ended, or when the daemon still started the agent at the end of the watch and fewer than twice the limit were ended.
