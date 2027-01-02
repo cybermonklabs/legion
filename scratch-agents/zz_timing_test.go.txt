@@ -1,0 +1,105 @@
+//go:build testhooks
+
+package inbox
+
+import (
+	"os"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/listseed"
+)
+
+func TestMain(m *testing.M) { storetest.Main(m) }
+
+func TestZZDump(t *testing.T) {
+	dir := os.Getenv("ZZ_DIR")
+	for name, text := range map[string]string{"every": everyUserAgentStates, "seen": seenUserAgentStates} {
+		if err := os.WriteFile(dir+"/old-"+name+".sql", []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestZZTiming(t *testing.T) {
+	dir := os.Getenv("ZZ_DIR")
+	read := func(name string) string {
+		text, err := os.ReadFile(dir + "/old-" + name + ".sql")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(text)
+	}
+	db := storetest.Open(t)
+	pooled, err := db.Pool.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pooled.Release()
+	conn := pooled.Conn()
+	if _, err := conn.Exec(t.Context(), "set statement_timeout = 0"); err != nil {
+		t.Fatal(err)
+	}
+	sizes := listseed.TestSizes()
+	sizes.Sessions, sizes.SessionEvents, sizes.Asks, sizes.IssueComments, sizes.IssueEvents, sizes.DocumentComments = 10000, 20, 40, 60, 20, 20
+	few := sizes.People[2]
+	many := few
+	many.Threads, many.ThreadSessions = 10000, 10000
+	sizes.People = []listseed.Person{few, many}
+	corpus, err := listseed.Seed(t.Context(), conn, sizes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	login := corpus.People[1].Login
+	exec := func(sql string, args ...any) {
+		if _, err := conn.Exec(t.Context(), sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	viewer := access.VisibilityArgument(model.Viewer{Person: login, Sees: []string{listseed.ListsProject, listseed.SecondProject}})
+	for _, fill := range []string{"seeded marks", "three marks on each agent"} {
+		if fill != "seeded marks" {
+			exec(`insert into user_agents (login, session_id, read_through, cleared_before, pinned_at)
+				select $1, s, '2026-01-02Z', '2026-01-01Z', '2026-01-03Z' from unnest($2::text[]) s
+				on conflict (login, session_id) do update set read_through = excluded.read_through, cleared_before = excluded.cleared_before, pinned_at = excluded.pinned_at`, login, corpus.People[1].Sessions)
+		}
+		exec("vacuum analyze user_agents, user_agent_read, user_agent_state, user_agent_pin, messages, user_agent_reply_read")
+		for _, shape := range []struct {
+			name, before, after string
+			args                []any
+		}{
+			{"no private project", read("every"), everyUserAgentStates, core.UnreadDirectRepliesArgs(login, nil)},
+			{"a private project", read("seen"), seenUserAgentStates, append(core.UnreadDirectRepliesArgs(login, nil), viewer)},
+		} {
+			times := map[string][]time.Duration{}
+			counts := map[string]int{}
+			for range 21 {
+				for side, sql := range map[string]string{"main": shape.before, "new": shape.after} {
+					start := time.Now()
+					rows, err := conn.Query(t.Context(), sql, shape.args...)
+					if err != nil {
+						t.Fatal(err)
+					}
+					n := 0
+					for rows.Next() {
+						n++
+					}
+					if err := rows.Err(); err != nil {
+						t.Fatal(err)
+					}
+					times[side], counts[side] = append(times[side], time.Since(start)), n
+				}
+			}
+			for _, side := range []string{"main", "new"} {
+				kept := times[side][1:]
+				slices.Sort(kept)
+				t.Logf("%s, %s, %s: rows %d, least %v, median %v, most %v", fill, shape.name, side, counts[side], kept[0], kept[10], kept[19])
+			}
+		}
+	}
+}
