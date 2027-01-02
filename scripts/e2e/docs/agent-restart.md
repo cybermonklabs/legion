@@ -68,7 +68,7 @@ In `daemon-stops` the daemon is down, in `daemon-rollout` a new daemon takes its
 The same agent process must work on in the same pod with the same launch, its command must go on without a pause of more than 10 seconds, and a message that was sent during the fault must reach it.
 In `daemon-stops` and `daemon-cut` the message must reach it before the fault ends.
 In `pod-ends` the pod is deleted.
-The agent must go on with the same task in the same conversation on a new pod, and the first request to its model must say that a turn was interrupted and name the command that had no result.
+The agent must go on with the same task in the same conversation on a new pod, and the first request to its model must say that a turn was interrupted and name the command that had no result, unless the conversation shows that command as cancelled.
 The case does not show the other groups of the check `c-daemon-restart`; [`agent-recovery.sh`](agent-recovery.md) does, and its guide names those that have no script yet.
 
 Every case but `save-failure` needs `--program omp` or `--program claude-code`, because only their conversations can be read.
