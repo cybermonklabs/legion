@@ -39,13 +39,14 @@ func TestEachReaderReadsTheOneTableOfNames(t *testing.T) {
 		if got := subjectnames.OldForm(name.Subject); got != name.OldForm {
 			t.Errorf("OldForm(%q) = %q, want %q", name.Subject, got, name.OldForm)
 		}
-		var session, claim *string
+		var session, stored, claim *string
 		if err := database.Pool.QueryRow(t.Context(),
-			`select `+subjectnames.AgentSessionSQL("$1::text")+`, `+subjectnames.RoleClaimSQL("$1::text"), name.Subject,
-		).Scan(&session, &claim); err != nil {
+			`select `+subjectnames.AgentSessionSQL("$1::text")+`, subject_session($1::text), `+subjectnames.RoleClaimSQL("$1::text"), name.Subject,
+		).Scan(&session, &stored, &claim); err != nil {
 			t.Fatalf("read %q in SQL: %v", name.Subject, err)
 		}
 		requireNamed(t, "AgentSessionSQL", name.Subject, session, name.Session)
+		requireNamed(t, "the function subject_session", name.Subject, stored, name.Session)
 		requireNamed(t, "RoleClaimSQL", name.Subject, claim, name.Claim)
 	}
 }
