@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -47,6 +48,28 @@ func BeginKeyFillsAgain(ctx context.Context, tx pgx.Tx) ([]string, error) {
 
 // KeyFillsLeft says what the key fill has still to do, a step that only another release knows and a repair mark included.
 func KeyFillsLeft(ctx context.Context, q Queryer) ([]string, error) { return keyFillsLeft(ctx, q) }
+
+// KeyFillsLeftOf says what the key fill has still to do before every row of tables has the keys that it keeps. A row takes
+// them from its sources, and those from theirs, so the steps of all these tables count, and the release pass of the moved
+// posts where it writes to one of them. Nobody knows which table a step of another release fills.
+func KeyFillsLeftOf(ctx context.Context, q Queryer, tables []string) (left []string, err error) {
+	reached := map[string]bool{}
+	var reach func([]string)
+	reach = func(names []string) {
+		for _, name := range names {
+			if !reached[name] {
+				reached[name] = true
+				reach(RowSecurityClasses.takesKeysFrom(name))
+			}
+		}
+	}
+	reach(tables)
+	moved := reached["comments"] || reached["comment_deliveries"]
+	if err := q.QueryRow(ctx, `select `+keyFillStepsOpen, keyFillStepsOver(slices.Collect(maps.Keys(reached))), keyFillSteps(), MovedPostWritersStep, moved).Scan(&left); err != nil {
+		return nil, fmt.Errorf("read whether the key fill is done with %s: %w", strings.Join(tables, ", "), ProgressRowGone(ErrKeyFillsGone, err))
+	}
+	return left, nil
+}
 
 // KeyFillStepsToBeginAgain names the steps of the key fill that begin again once a server has run that records no session's
 // use: they add an agent's project to its words in somebody else's item.

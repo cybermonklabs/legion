@@ -3,8 +3,12 @@
 package store
 
 import (
+	"bytes"
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"slices"
@@ -935,5 +939,165 @@ func TestTheKeyCountNamesATableThatItDoesNotKnow(t *testing.T) {
 	changeRow(t, database, `create table new_and_plain (id bigint primary key, note text)`)
 	if got, want := named(), slices.Sorted(slices.Values(append(slices.Clone(before), "new_and_keyed"))); !slices.Equal(slices.Sorted(slices.Values(got)), want) {
 		t.Errorf("with a new table the count names %q, want also new_and_keyed and not new_and_plain", got)
+	}
+}
+
+// TestANamedTableIsCountedOnceItsKeysStay takes the keys from every row and fills them step by step. As soon as
+// KeyFillsLeftOf lets a table be counted, its rows have the keys that they have after the whole fill. The count itself is asked
+// where another table's step was the last that the table waited for.
+func TestANamedTableIsCountedOnceItsKeysStay(t *testing.T) {
+	t.Parallel()
+	catalog := openOldCatalog(t)
+	if err := pgx.BeginFunc(t.Context(), catalog.database.Pool, func(tx pgx.Tx) error {
+		return inReplicaRole(t.Context(), tx, append(catalog.takeEveryKey(), `delete from public.key_fills`)...)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	conn := keyCountConn(t, catalog.database)
+	keysOf := func(name string) string {
+		t.Helper()
+		var keys []json.RawMessage
+		if read := catalog.read(t, conn, name).keys; read != "" {
+			if err := json.Unmarshal([]byte(read), &keys); err != nil {
+				t.Fatal(err)
+			}
+		}
+		slices.SortFunc(keys, func(a, b json.RawMessage) int { return bytes.Compare(a, b) })
+		return fmt.Sprintf("%s", keys)
+	}
+	type judgement struct {
+		after, keys string
+		count       *KeyCount
+	}
+	early, waits := map[string]judgement{}, map[string][]string{}
+	for _, name := range catalog.tables {
+		waits[name] = nil
+	}
+	for _, fill := range rowSecurityKeyFills() {
+		step := cmp.Or(fill.progress, fill.table)
+		if err := catalog.database.fillKeys(t.Context(), discardLog, RowSecurityClasses, []keyFill{fill}); err != nil {
+			t.Fatal(err)
+		}
+		for name, left := range waits {
+			if left != nil && !slices.Contains(left, "the key fill of "+step+" has not ended") {
+				continue
+			}
+			left, err := KeyFillsLeftOf(t.Context(), conn, []string{name})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if waits[name] = left; len(left) == 0 {
+				first := judgement{after: step, keys: keysOf(name)}
+				if fill.table != name {
+					count := faultCount(t, conn, name)
+					first.count = &count
+				}
+				early[name] = first
+				delete(waits, name)
+			}
+		}
+	}
+	for name, left := range waits {
+		t.Errorf("%s cannot be counted after the whole fill, because of %q", name, left)
+	}
+	asked := 0
+	for name, first := range early {
+		if last := keysOf(name); last != first.keys {
+			t.Errorf("%s could be counted after the step %s, and the fill has changed its keys since:\n%s\nthen\n%s", name, first.after, first.keys, last)
+		}
+		if first.count == nil {
+			continue
+		}
+		asked++
+		if last := faultCount(t, conn, name).Found(); last != first.count.Found() {
+			t.Errorf("%s was counted after the step %s with %s, and after the whole fill with %s", name, first.after, first.count.Found(), last)
+		}
+	}
+	if asked == 0 {
+		t.Error("no table waits for another table's step, so nothing shows that the count is right then")
+	}
+}
+
+func TestANamedTableWaitsForTheStepsOfItsKeys(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	changeRow(t, database, `delete from key_fills`)
+	for _, c := range []struct {
+		name, left string
+		tables     []string
+		want       []string
+	}{
+		{"every step", "table_name is not null", []string{"projects"}, []string{"the key fill of projects has not ended", "the key fill of a_later_step, a step of another release, has not ended"}},
+		{"another table's step", "table_name = 'comments'", []string{"issues", "issue_links"}, nil},
+		{"its own step", "table_name = 'issue_links'", []string{"issues", "issue_links"}, []string{"the key fill of issue_links has not ended"}},
+		{"the step of its source", "table_name = 'issues'", []string{"issue_links"}, []string{"the key fill of issues has not ended"}},
+		{"the release pass of the moved posts", "table_name = 'moved_post_writers'", []string{"issue_links"}, nil},
+		{"the release pass that writes to its source", "table_name = 'moved_post_writers'", []string{"comment_blocks", "issue_links"}, []string{"the release pass moved-post-writers-copy left something open (moved_post_writers in key_fills), and the next release runs it again"}},
+		{"a step that only another release knows", "table_name = 'a_later_step'", []string{"issue_links"}, []string{"the key fill of a_later_step, a step of another release, has not ended"}},
+	} {
+		if err := database.NameKeyFillSteps(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		changeRow(t, database, `update key_fill_control set paused = true`)
+		changeRow(t, database, `insert into key_fills (table_name) values ('a_later_step'), ('moved_post_writers') on conflict (table_name) do nothing`)
+		changeRow(t, database, `update key_fills set started_at = now(), done_at = case when `+c.left+` then null else now() end`)
+		if left, err := KeyFillsLeftOf(t.Context(), database.Pool, c.tables); err != nil || !slices.Equal(left, c.want) {
+			t.Errorf("before %s has ended, %q wait for %q (%v), want %q", c.name, c.tables, left, err, c.want)
+		}
+	}
+}
+
+// withoutRuleYet names the tables that need keys by their class and have no active rule, by what ends that.
+// It stops further ones: a name only ever leaves it.
+var withoutRuleYet = map[string][]string{
+	"https://github.com/cybermonklabs/legion/pull/17900 brings their keys": {
+		"graph_nodes", "graph_tuples", "issue_resolved", "merge_window_stack_lending", "message_block_refs",
+		"priority_members", "pull_request_heads", "repo_projects",
+	},
+	"they become views": {
+		"priority_nodes", "priority_tuples", "workflow_nodes", "workflow_tuples",
+	},
+	"they are deleted": {
+		"ask_block_refs", "block_refs", "comment_block_refs", "delivery_changes",
+		"delivery_pull_requests", "delivery_run_jobs", "delivery_run_warnings", "delivery_runs",
+		"delivery_session_group_members", "merge_bot_pull_request_claims", "pull_request_former_heads", "refs",
+	},
+	"they become the server's own, closed to requests": {
+		"branch_commits", "ci_check_map_heads", "ci_check_maps", "ci_check_runs", "ci_check_suites",
+		"ci_commit_statuses", "ci_workflow_jobs", "ci_workflow_runs", "commit_holds", "commit_pull_reads", "deploys",
+		"merge_bot_build_journal", "merge_bot_first_readiness", "merge_bot_groups", "merge_bot_merges",
+		"merge_bot_outcomes", "merge_bot_queue_reads", "merge_bot_run_causes", "merge_bot_staging_cancels",
+		"merge_bot_staging_left", "merge_bot_staging_pushes", "merge_bot_stagings", "merge_bot_target_report_chunks",
+		"merge_bot_tells", "merge_bot_tree_checks", "merge_window_code_owners", "merge_window_events",
+		"merge_window_label_writes", "merge_window_merge_groups", "merge_window_repositories",
+		"pull_request_event_window_checks", "pull_request_link_reads", "pull_request_reviews",
+		"pull_request_window_check_first_reads", "pull_request_window_checks", "pull_request_window_facts",
+		"pull_request_window_files",
+	},
+}
+
+// TestANewTableBringsTheRuleOfItsKeys: beside a table whose keys nobody can judge the key count ends with 1, and row security
+// stays off.
+func TestANewTableBringsTheRuleOfItsKeys(t *testing.T) {
+	t.Parallel()
+	judged := KeyCountTables()
+	var without, waiting []string
+	for _, name := range slices.Sorted(maps.Keys(RowSecurityClasses)) {
+		if table := RowSecurityClasses[name]; table.Keyed() && !table.View && table.PartitionOf == "" && !slices.Contains(judged, name) {
+			without = append(without, name)
+		}
+	}
+	for end, tables := range withoutRuleYet {
+		waiting = append(waiting, tables...)
+		for _, table := range tables {
+			if !slices.Contains(without, table) {
+				t.Errorf("%s has its rule now, or its class needs none any more: take its name off withoutRuleYet in this same change (it stands there because %s)", table, end)
+			}
+		}
+	}
+	for _, table := range without {
+		if !slices.Contains(waiting, table) {
+			t.Errorf("%s needs keys and has no active rule. Either bring its keys: their columns, a step of the key fill and its triggers. Or say in its class why the table is the server's own: RowSecurityServer, with Holds", table)
+		}
 	}
 }
