@@ -13,6 +13,7 @@ import { createElement, type ReactNode } from "react";
 import { disarm } from "../../__tests__/armed-press";
 import { onFakeClock, settle } from "../../__tests__/fake-clock";
 import {
+  type KeptTab,
   keptTab,
   keyMinted,
   pressedLongAgo,
@@ -36,9 +37,8 @@ import {
   SendInterruptedError,
   SendStoppedError,
 } from "../writes/keyed-write";
-import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
+import { KEPT_SEND_RESUME_MS, type KeptState } from "../writes/write-storage";
 import { editBlocks } from "./block-spans";
-import { composerNameOf } from "./composer-names";
 import {
   composerSend,
   type HeldSend,
@@ -370,39 +370,36 @@ test("a send that lands, with or without its answer, refreshes its session", asy
   }
 });
 
-test("a held reply sent from the Inbox refreshes the thread's root read after its composer left", async () => {
-  const client = signedIn();
-  const { held } = heldOf(keptTab(), client);
-  const answer = Promise.withResolvers<never>();
-  const send = spyOn(api, "createComment").mockReturnValue(answer.promise);
-  const observer = new QueryObserver(client, {
-    queryKey: commentQuery("root").queryKey,
-    initialData: ["Root"],
-    queryFn: async () => ["Root", "My reply"],
-    staleTime: Number.POSITIVE_INFINITY,
-  });
-  const stop = observer.subscribe(() => {});
-  const key = [INBOX_THREAD_SEND, "root"];
-  try {
-    held.send(key, {
-      ...request,
-      replyTo: {
-        actor: { id: "bob", kind: "user" },
-        excerpt: "",
-        id: "root",
-        parentKind: "comment",
-      },
+for (const kind of ["comment", "message"] as const) {
+  test(`a held ${kind} reply sent from the Inbox refreshes the thread's root read after its composer left`, async () => {
+    const client = signedIn();
+    const { held } = heldOf(keptTab(), client);
+    const answer = Promise.withResolvers<never>();
+    const send = spyOn(api, "createComment").mockReturnValue(answer.promise);
+    const observer = new QueryObserver(client, {
+      queryKey: commentQuery("root").queryKey,
+      initialData: ["Root"],
+      queryFn: async () => ["Root", "My reply"],
+      staleTime: Number.POSITIVE_INFINITY,
     });
-    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
-    answer.resolve({} as never);
-    await waitFor(() => expect(held.get(key)).toBeUndefined());
-    expect(observer.getCurrentResult().data).toEqual(["Root", "My reply"]);
-  } finally {
-    stop();
-    send.mockRestore();
-    client.clear();
-  }
-});
+    const stop = observer.subscribe(() => {});
+    const key = [INBOX_THREAD_SEND, "root"];
+    try {
+      held.send(key, {
+        ...request,
+        replyTo: { actor: { id: "bob", kind: "user" }, excerpt: "", id: "root", parentKind: kind },
+      });
+      await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+      answer.resolve({} as never);
+      await waitFor(() => expect(held.get(key)).toBeUndefined());
+      expect(observer.getCurrentResult().data).toEqual(["Root", "My reply"]);
+    } finally {
+      stop();
+      send.mockRestore();
+      client.clear();
+    }
+  });
+}
 
 test("a send to a session lands with its press and the read of its conversation", async () => {
   const client = signedIn();
@@ -489,7 +486,7 @@ test("a reply to a thread is kept and resumed whole", async () => {
       excerpt: "Can this ship?",
       id: "message-9",
       mentions: [{ target: "session:planner-session", title: "Planner" }],
-      parentKind: "comment",
+      parentKind: "message",
       thread: { delivery: "btw", target: "session:planner-session" },
       to: "alice",
     },
@@ -1353,6 +1350,49 @@ test("a send re-pressed under its key sends nothing under it after a reload", as
   });
 });
 
+function keptByBaseTab(
+  tab: KeptTab,
+  sent: SentRequest,
+  mutationKey: MutationKey,
+  {
+    carried,
+    longAgo = false,
+    request = null,
+    state = { status: "sending" },
+  }: {
+    readonly carried: "POST" | null;
+    readonly longAgo?: boolean;
+    readonly request?: { body: unknown; method: "POST"; path: string } | null;
+    readonly state?: KeptState;
+  }
+): void {
+  const { anchor: _anchor, edit: _edit, ...rest } = sent;
+  tab.storage.setItem(
+    `dispatch.write:${sent.sendKey}`,
+    JSON.stringify({
+      carried,
+      detail: {
+        draft: { ask: sent.ask, draft: sent.draft },
+        mutationKey,
+        request: { ...rest, asWritten: true, edit: null },
+      },
+      key: sent.sendKey,
+      keyed: true,
+      kind: "composer",
+      label: "Message",
+      login: "alice",
+      made: "delivered",
+      presentation: "composer",
+      pressedAt: longAgo ? Date.now() - KEPT_SEND_RESUME_MS - 1 : Date.now(),
+      request,
+      sent: request !== null && carried !== null,
+      state,
+      target: sent.owner.kind === "session" ? `session:${sent.owner.sessionId}` : null,
+      version: 1,
+    })
+  );
+}
+
 function requestsSent() {
   const sent: { body: unknown; key: string; path: string }[] = [];
   const send = spyOn(api, "send").mockImplementation((request, bounds) => {
@@ -1363,80 +1403,157 @@ function requestsSent() {
   return { send, sent };
 }
 
-test("a kept reply to a message comes back with its text, as a reply to the comment", async () => {
-  const replyTo = {
-    actor: { id: "planner-session", kind: "session", origin: { session_title: "Planner" } },
-    excerpt: "Shipped.",
-    id: "message-9",
-    parentKind: "message",
-    thread: { delivery: "btw", target: "session:planner-session" },
-  } as const;
-  const asked = { ...replyTo, parentKind: "comment" } as const;
-  const { ask, kind, owner, plainDelivery } = request;
-  const draft = { body: "Is it in?", replacement: "" };
-  const name: MutationKey = ["conversation-composer", "CORE-1"];
+const BASE_MESSAGE_PATH = "/api/v1/agents/planner-session/messages";
+const BASE_MESSAGE_BODY = { body: "Status please", delivery: "steer" };
+
+test("a base tab's kept message whose key carried a request resumes on its message route as it went out, and one whose key carried nothing goes on the direct-post route", async () => {
+  const { send, sent } = requestsSent();
+  const went = keptTab();
+  const waited = keptTab();
+  try {
+    keptByBaseTab(went, agentSend, agentKey, {
+      carried: "POST",
+      request: { body: BASE_MESSAGE_BODY, method: "POST", path: BASE_MESSAGE_PATH },
+    });
+    heldOf(went).writes.resume("alice");
+    await settle();
+    expect(sent).toEqual([{ body: BASE_MESSAGE_BODY, key: "send-1", path: BASE_MESSAGE_PATH }]);
+
+    sent.length = 0;
+    keptByBaseTab(waited, agentSend, agentKey, {
+      carried: null,
+      request: { body: BASE_MESSAGE_BODY, method: "POST", path: BASE_MESSAGE_PATH },
+      state: { status: "queued" },
+    });
+    heldOf(waited).writes.resume("alice");
+    await settle();
+    expect(sent).toEqual([
+      {
+        body: { body: "Status please", delivery: "steer" },
+        key: "send-1",
+        path: "/api/v2/agents/planner-session/comments",
+      },
+    ]);
+  } finally {
+    send.mockRestore();
+    went.close();
+    waited.close();
+  }
+});
+
+test("a base tab's Retry kept with nothing sent under a key that carried a message goes on the message route rebuilt from its record", async () => {
   const { send, sent } = requestsSent();
   const tab = keptTab();
-  tab.storage.setItem(
-    "dispatch.write:send-reply",
-    JSON.stringify({
-      carried: null,
-      detail: {
-        draft: { ask, draft },
-        mutationKey: name,
-        request: {
-          ask,
-          draft,
-          edit: null,
-          kind,
-          owner,
-          plainDelivery,
-          replyTo,
-          sendKey: "send-reply",
-        },
-      },
-      key: "send-reply",
-      keyed: true,
-      kind: "composer",
-      label: "Message",
-      login: "alice",
-      made: "delivered",
-      presentation: "composer",
-      pressedAt: Date.now() - KEPT_SEND_RESUME_MS - 1,
-      request: null,
-      sent: false,
-      state: { status: "queued" },
-      target: null,
-      version: 1,
-    })
-  );
-  const away = `dispatch.draft:away:${composerNameOf(name)}`;
-  window.sessionStorage.setItem(
-    away,
-    JSON.stringify({
-      login: "alice",
-      text: JSON.stringify([{ draft, owner, replyTo }]),
-      version: 1,
-    })
-  );
-  const unsent = unsentDraftsOf(signedIn());
   try {
+    keptByBaseTab(tab, agentSend, agentKey, { carried: "POST", state: { status: "queued" } });
+    heldOf(tab).writes.resume("alice");
+    await settle();
+    expect(sent).toEqual([{ body: BASE_MESSAGE_BODY, key: "send-1", path: BASE_MESSAGE_PATH }]);
+  } finally {
+    send.mockRestore();
+    tab.close();
+  }
+});
+
+test("a base tab's message kept past the resume window comes back not confirmed, and its Retry goes on its message route under its key", async () => {
+  const { send, sent } = requestsSent();
+  const tab = keptTab();
+  try {
+    keptByBaseTab(tab, agentSend, agentKey, {
+      carried: "POST",
+      longAgo: true,
+      request: { body: BASE_MESSAGE_BODY, method: "POST", path: BASE_MESSAGE_PATH },
+    });
     const { held, writes } = heldOf(tab);
     writes.resume("alice");
     await settle();
-    expect(held.get(name)).toMatchObject({
-      draft: { draft },
-      request: { replyTo: asked },
-      status: "refused",
-    });
+    const resumed = held.get(agentKey);
+    expect(resumed?.status === "refused" && resumed.refusal).toBeInstanceOf(SendStoppedError);
+    expect(sent).toEqual([]);
 
-    retryHeld(held, name);
+    retryHeld(held, agentKey);
+    await settle();
+    expect(sent).toEqual([{ body: BASE_MESSAGE_BODY, key: "send-1", path: BASE_MESSAGE_PATH }]);
+  } finally {
+    send.mockRestore();
+    tab.close();
+  }
+});
+
+test("a base tab's message that first went out as a direct post goes on the direct-post route again on Retry", async () => {
+  const { send, sent } = requestsSent();
+  const tab = keptTab();
+  const direct = {
+    body: BASE_MESSAGE_BODY,
+    key: "send-1",
+    path: "/api/v2/agents/planner-session/comments",
+  };
+  try {
+    keptByBaseTab(tab, agentSend, agentKey, {
+      carried: null,
+      request: { body: BASE_MESSAGE_BODY, method: "POST", path: BASE_MESSAGE_PATH },
+      state: { status: "queued" },
+    });
+    heldOf(tab).writes.resume("alice");
+    await settle();
+    expect(sent).toEqual([direct]);
+
+    pressedLongAgo(tab, "send-1");
+    const { held, writes } = heldOf(tab);
+    writes.resume("alice");
+    await settle();
+    retryHeld(held, agentKey);
+    await settle();
+    expect(sent).toEqual([direct, direct]);
+  } finally {
+    send.mockRestore();
+    tab.close();
+  }
+});
+
+test("a base tab's kept message reply goes on the message route where its key carried one, and else as a comment reply that mentions the thread's target", async () => {
+  const reply: SentRequest = {
+    ...request,
+    draft: { body: "/aside Is it in?", replacement: "" },
+    replyTo: {
+      actor: { id: "planner-session", kind: "session", origin: { session_title: "Planner" } },
+      excerpt: "Shipped.",
+      id: "message-9",
+      parentKind: "message",
+      thread: { delivery: "btw", target: "session:planner-session" },
+    },
+    sendKey: "send-reply",
+  };
+  const name: MutationKey = ["conversation-composer", "CORE-1"];
+  const { send, sent } = requestsSent();
+  const carried = keptTab();
+  const unsent = keptTab();
+  try {
+    keptByBaseTab(carried, reply, name, { carried: "POST", state: { status: "queued" } });
+    heldOf(carried).writes.resume("alice");
     await settle();
     expect(sent).toEqual([
       {
         body: {
           body: "Is it in?",
-          delivery: "btw",
+          delivery: "aside",
+          in_reply_to: "message-9",
+          target: "session:planner-session",
+        },
+        key: "send-reply",
+        path: "/api/v1/issues/CORE-1/messages",
+      },
+    ]);
+
+    sent.length = 0;
+    keptByBaseTab(unsent, reply, name, { carried: null, state: { status: "queued" } });
+    heldOf(unsent).writes.resume("alice");
+    await settle();
+    expect(sent).toEqual([
+      {
+        body: {
+          body: "Is it in?",
+          delivery: "aside",
           mentions: [{ target: "session:planner-session" }],
           reply_to: "message-9",
         },
@@ -1444,13 +1561,10 @@ test("a kept reply to a message comes back with its text, as a reply to the comm
         path: "/api/v1/issues/CORE-1/comments",
       },
     ]);
-
-    unsent.signedIn("alice");
-    expect(unsent.readAway(composerNameOf(name), asked)).toEqual({ draft, owner, replyTo: asked });
   } finally {
-    window.sessionStorage.removeItem(away);
     send.mockRestore();
-    tab.close();
+    carried.close();
+    unsent.close();
   }
 });
 

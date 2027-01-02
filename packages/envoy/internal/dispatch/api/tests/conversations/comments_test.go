@@ -601,6 +601,51 @@ func TestCreateCommentSeparatesMalformedAndWrongOwnerThreadIDs(t *testing.T) {
 	}
 }
 
+// TestAnIssueCommentIgnoresTheMembersThatOnlyAMessageHad: POST /api/v2/issues/{key}/comments stores a
+// comment whose body names in_reply_to or urgency as one that names neither: it answers nothing, and
+// neither its attempts nor its event carry an urgency.
+func TestAnIssueCommentIgnoresTheMembersThatOnlyAMessageHad(t *testing.T) {
+	t.Parallel()
+	live, sent := true, []map[string]any{}
+	listener := apitest.SessionListener(t, &live, &sent)
+	defer listener.Close()
+	handler, database := testserver.NewTargetedMessageHandler(t, listener.URL)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Members of a message", "before")
+	parent := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Which queue?"}, "alice")
+	for _, row := range []struct {
+		member   string
+		attempts int
+		input    map[string]any
+	}{
+		{"in_reply_to", 0, map[string]any{"body": "The second one.", "in_reply_to": parent.ID}},
+		{"urgency", 1, map[string]any{
+			"body": "Can this ship?", "mentions": []map[string]any{{"target": "session:s1"}}, "delivery": "btw", "urgency": "high",
+		}},
+	} {
+		t.Run(row.member, func(t *testing.T) {
+			id := testserver.CreatedID(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", row.input, "alice"))
+			stored := apitest.ReadCommentThread(t, handler, id).Comment
+			if stored.ReplyTo != nil || stored.Answers != nil {
+				t.Errorf("the stored comment answers %q in the thread of %q, want nothing", core.DerefForTest(stored.Answers), core.DerefForTest(stored.ReplyTo))
+			}
+			var urgent int
+			var event string
+			if err := database.Pool.QueryRow(t.Context(), `
+				select (select count(urgency) from comment_deliveries where comment_id = $1::uuid),
+				       (select payload::text from events where type = 'comment.created' and payload ->> 'id' = $1)
+			`, id).Scan(&urgent, &event); err != nil {
+				t.Fatalf("read the comment's attempts and event: %v", err)
+			}
+			if len(stored.Deliveries) != row.attempts || urgent != 0 {
+				t.Errorf("the stored comment has %d attempts, %d of them urgent, want %d and none", len(stored.Deliveries), urgent, row.attempts)
+			}
+			if strings.Contains(event, `"urgency"`) || strings.Contains(event, parent.ID) {
+				t.Errorf("the comment's event carries an urgency or the comment that in_reply_to names: %s", event)
+			}
+		})
+	}
+}
+
 func TestCommentReplyToNumberedAskListsOpenAsks(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)

@@ -151,7 +151,7 @@ export interface ReplyTarget {
   readonly excerpt: string;
   readonly excerptTree?: DisplayTree;
   readonly id: string;
-  readonly parentKind: "ask" | "comment";
+  readonly parentKind: "ask" | "comment" | "message";
   readonly questionDocument?: string | null;
   readonly mentions?: readonly { readonly target: string; readonly title: string }[];
   readonly root?: string;

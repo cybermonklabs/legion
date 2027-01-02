@@ -466,9 +466,15 @@ export interface OutlineLook {
 function isIssueComment(
   owner: ComposerOwner,
   kind: ComposerKind,
-  edit: unknown
+  edit: unknown,
+  replyTo: SentRequest["replyTo"]
 ): owner is Extract<ComposerOwner, { kind: "issue" }> {
-  return owner.kind === "issue" && kind === "comment" && edit === undefined;
+  return (
+    owner.kind === "issue" &&
+    kind === "comment" &&
+    edit === undefined &&
+    replyTo?.parentKind !== "message"
+  );
 }
 
 const ISSUE_COMMENT_ACTION = {
@@ -1125,7 +1131,7 @@ export function MentionComposer({
     outlined,
     sending,
   });
-  const commentAction = isIssueComment(owner, kind, edit ?? outline?.editing)
+  const commentAction = isIssueComment(owner, kind, edit ?? outline?.editing, replyTo)
     ? ISSUE_COMMENT_ACTION
     : undefined;
   const submitPress = usePressCapture(commentAction !== undefined);
@@ -1193,7 +1199,7 @@ export function MentionComposer({
       closePicker();
       const request = sentRequestOf(hosted, refused, composed);
       if (
-        isIssueComment(request.owner, request.kind, request.edit) &&
+        isIssueComment(request.owner, request.kind, request.edit, request.replyTo) &&
         request.sendKey !== prior?.sendKey
       ) {
         registerNamedWrite(request.sendKey, timingPress);
