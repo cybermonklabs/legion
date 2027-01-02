@@ -69,7 +69,7 @@ var relatedOtherProjectsArm = &meaningVectorArmKind{
 		return `coalesce(i.project_key, a.project_key) = v.project_key
      and k.kind = 'question' and k.state = '` + asks.StateAnswered + `'
      and btrim(coalesce(k.answer_text, '')) <> ''
-     and ` + searchPlanNeutral(refs.VisibleKind("ask", "(case when e.id is not null then k.id end)::text", credential))
+     and ` + searchPlanNeutral(refs.VisibleKindGated("ask", "(case when e.id is not null then k.id end)::text", credential))
 	},
 	readable:   searchReadable("v.project_key"),
 	filters:    func(searchWindow) string { return "" },

@@ -96,7 +96,7 @@ func searchBM25FiltersBy(owner string, p searchBM25Params, vector string) string
 		must := searchParam(p.must)
 		filter += "\n     and (" + must + " = '' or " + vector + " @@ " + must + "::tsquery)"
 	}
-	return filter + "\n     and " + refs.VisibleEnd(SearchRowKinds, "s.node_kind", "s.node_id", true, searchParam(p.seen))
+	return filter + "\n     and " + refs.VisibleEndGated(SearchRowKinds, "s.node_kind", "s.node_id", true, searchParam(p.seen))
 }
 
 func searchBM25OwnerFilter(projects searchProjectScope, viewer string) string {
@@ -856,7 +856,7 @@ func searchBM25QueryBody(projects searchProjectScope, window searchWindow, kinds
 }
 
 func searchBM25KeywordCandidates(projects searchProjectScope, window searchWindow, kinds SearchKinds, exclude string, p searchBM25Params) string {
-	return searchBM25Top(p) + searchKindsCTE(searchBM25Legs(projects, window, kinds), exclude, p.seen) + `ranked as (
+	return searchBM25Top(p) + searchKindsCTE(searchBM25Legs(projects, window, kinds), exclude, "", p.seen) + `ranked as (
   select *, row_number() over (partition by kind, list order by own desc, r desc, updated_at desc, id) as pos
     from kinds
 ),
@@ -904,7 +904,7 @@ func searchBM25MeaningCandidates(projects searchProjectScope, window searchWindo
 		}
 	}
 	must := searchParam(p.must)
-	return searchBM25Top(p) + searchKindsCTE(arms.String(), exclude, p.seen) + `ranked as (
+	return searchBM25Top(p) + searchKindsCTE(arms.String(), exclude, "", p.seen) + `ranked as (
   select *, row_number() over (partition by kind, list order by own desc, r desc, updated_at desc, id) as pos
     from kinds k
    where k.list <> 'meaning' or ` + must + ` = ''
