@@ -7,7 +7,6 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
 )
@@ -124,7 +123,7 @@ func TestHorizonARequestThatWaitsForItIsRefusedByWhatItHasDone(t *testing.T) {
 					db, _, _ := waitingHorizonDB()
 					ctx, want := requestOf(t.Context()), waitBounds.First
 					if started {
-						accesslog.TimingOf(ctx).NoteStart()
+						aborttest.Connected(ctx)
 						want = waitBounds.Later
 					}
 					began := time.Now()

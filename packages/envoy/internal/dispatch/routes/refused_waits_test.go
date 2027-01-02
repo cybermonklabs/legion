@@ -155,32 +155,33 @@ func TestARefusedWaitForAConnectionIsAnsweredToTryAgain(t *testing.T) {
 		waits   int
 		answers int
 		page    bool
+		shared  bool
 		open    refusable
 	}{
-		{"the callback records the sign-in", 2, http.StatusFound, true, refusableCallback(func(_ *signInRig, pool *store.Pool, options *AppContextOptions) {
+		{"the callback records the sign-in", 2, http.StatusFound, true, false, refusableCallback(func(_ *signInRig, pool *store.Pool, options *AppContextOptions) {
 			options.People = peoplestore.NewPgPeopleStore(pool, testSigningKey, nil)
 		})},
-		{"the callback ensures the session", 1, http.StatusFound, true, refusableCallback(func(_ *signInRig, pool *store.Pool, options *AppContextOptions) {
+		{"the callback ensures the session", 1, http.StatusFound, true, false, refusableCallback(func(_ *signInRig, pool *store.Pool, options *AppContextOptions) {
 			options.Sessions = peoplestore.NewPgSessionStore(pool)
 		})},
-		{"the callback reads the account it recorded", 1, http.StatusFound, true, refusableCallback(func(rig *signInRig, pool *store.Pool, options *AppContextOptions) {
+		{"the callback reads the account it recorded", 1, http.StatusFound, true, false, refusableCallback(func(rig *signInRig, pool *store.Pool, options *AppContextOptions) {
 			options.People = pooledMemberships{rig.people, pool}
 		})},
-		{"the dev sign-in records the person", 1, http.StatusFound, false, refusableDevSignIn(func(pool *store.Pool) (auth.PeopleStore, auth.SessionStore) {
+		{"the dev sign-in records the person", 1, http.StatusFound, false, false, refusableDevSignIn(func(pool *store.Pool) (auth.PeopleStore, auth.SessionStore) {
 			return peoplestore.NewPgPeopleStore(pool, testSigningKey, nil), &memorySessionStore{generations: map[string]int64{}}
 		})},
-		{"the dev sign-in ensures the session", 1, http.StatusFound, false, refusableDevSignIn(func(pool *store.Pool) (auth.PeopleStore, auth.SessionStore) {
+		{"the dev sign-in ensures the session", 1, http.StatusFound, false, false, refusableDevSignIn(func(pool *store.Pool) (auth.PeopleStore, auth.SessionStore) {
 			return newMemoryPeople(), peoplestore.NewPgSessionStore(pool)
 		})},
-		{"logout", 2, http.StatusOK, false, refusableSignedIn(http.MethodPost, "/auth/logout")},
-		{"whoami", 3, http.StatusOK, false, refusableSignedIn(http.MethodGet, "/auth/whoami")},
-		{"the RUM forward", 2, http.StatusAccepted, false, refusableSignedIn(http.MethodPost, rumForwardPath+rumForwardTarget("/api/v2/rum"))},
-		{"the GitHub proxy", 2, http.StatusServiceUnavailable, false, refusableSignedIn(http.MethodGet, "/api/github/rest/repos/acme/web/pulls/1")},
-		{"a GitHub link starts", 2, http.StatusOK, false, refusableLink(func(_ *testing.T, rig linkCompletionRig) *http.Request {
+		{"logout", 2, http.StatusOK, false, false, refusableSignedIn(http.MethodPost, "/auth/logout")},
+		{"whoami", 3, http.StatusOK, false, false, refusableSignedIn(http.MethodGet, "/auth/whoami")},
+		{"the RUM forward", 2, http.StatusAccepted, false, false, refusableSignedIn(http.MethodPost, rumForwardPath+rumForwardTarget("/api/v2/rum"))},
+		{"the GitHub proxy", 2, http.StatusServiceUnavailable, false, false, refusableSignedIn(http.MethodGet, "/api/github/rest/repos/acme/web/pulls/1")},
+		{"a GitHub link starts", 2, http.StatusOK, false, false, refusableLink(func(_ *testing.T, rig linkCompletionRig) *http.Request {
 			return linkStartRequest(linkOrigin, rig.cookies)
 		})},
-		{"a GitHub link completes", 2, http.StatusOK, false, refusableLink(startedLinkCompletion)},
-		{"a retained asset", 1, http.StatusNotFound, false, refusableAsset},
+		{"a GitHub link completes", 2, http.StatusOK, false, false, refusableLink(startedLinkCompletion)},
+		{"a retained asset", 1, http.StatusNotFound, false, true, refusableAsset},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			handler, next := row.open(t)
@@ -202,7 +203,7 @@ func TestARefusedWaitForAConnectionIsAnsweredToTryAgain(t *testing.T) {
 					return
 				}
 				want := apicode.DatabaseBusy
-				if nth == 1 && !row.page {
+				if (nth == 1 || row.shared) && !row.page {
 					want = apicode.Overloaded
 				}
 				requireTryAgain(t, fmt.Sprintf("wait %d refused", nth), response, want, row.page)
