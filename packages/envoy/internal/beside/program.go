@@ -35,7 +35,7 @@ const (
 	longestReply = 16 << 20
 )
 
-var abilities = []string{"steer"}
+var abilities = []string{"steer", "aside"}
 
 // Settings is what the program knows before it joins the agent. StateDir keeps what must outlive the program, and
 // an empty one keeps nothing. Login is the session's login at Envoy's listener and Dispatch, and at the hub.
