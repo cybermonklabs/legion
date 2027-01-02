@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -203,6 +204,21 @@ func handOverHeld(t *testing.T, rig *crashRig) func() {
 	return func() { skip.Store(false) }
 }
 
+// takeoverCopiesHeld makes each takeover pass of the freed role stop before its first copy until the returned func
+// lets the copies through. A stopped pass keeps its record where it stopped, so the next pass copies the same frame.
+func takeoverCopiesHeld(t *testing.T, rig *crashRig) func() {
+	t.Helper()
+	var held atomic.Bool
+	held.Store(true)
+	setTakeoverFaults(t, rig.cfg(), takeoverFaultSet{beforeCopy: func(role, _ string, _ uint64) error {
+		if role == freedRole && held.Load() {
+			return errors.New("the test holds the takeover's copies")
+		}
+		return nil
+	}})
+	return func() { held.Store(false) }
+}
+
 // TestAHandOverAfterARoleSendUnderTheSameKeyGivesTheNextHolderNoSecondCopy: the former holder did not read a message
 // under a caller's key. Before the hand-over runs, the caller sends the message again and it reaches the next holder.
 // The hand-over then finds the next holder's copy and forwards nothing.
@@ -321,16 +337,22 @@ func TestANoticeKeptForAVacantRoleAfterItsTakeoverReachesTheNextHolderOnce(t *te
 }
 
 // TestANoticeKeptForAVacantRoleBeforeItsTakeoverReachesTheNextHolderOnce is the row above in the other order: the
-// caller's send again under its key is kept before the takeover copies the unread message to the kept lane.
+// caller's send again under its key is kept before the takeover copies the unread message to the kept lane. The
+// takeover pass that the hand-back starts in the background is held until the send is kept, so the order is fixed.
 func TestANoticeKeptForAVacantRoleBeforeItsTakeoverReachesTheNextHolderOnce(t *testing.T) {
 	t.Parallel()
 	rig := newCrashRig(t)
+	copies := takeoverCopiesHeld(t, rig)
 	key, message := "vacant-before-"+id.New(), "a notice under its key "+id.New()
 	first := unreadUnder(t, rig, key, message)
 	again := rig.publishUnder(freedRole, key, message)
 	if again.status != http.StatusAccepted || !again.Kept {
 		t.Fatalf("UNKNOWN: the send again under the key to the vacant role answered %d %s, want it kept", again.status, again.raw)
 	}
+	if kept := rig.kept(freedRole); len(kept) != 1 || kept[0] != again.EventID {
+		t.Fatalf("UNKNOWN: role %s's kept lane holds %v while the takeover's copies are held, want only the kept send %s", freedRole, kept, again.EventID)
+	}
+	copies()
 	rig.sweep(rig.cfg(), freedRole)
 	rig.sweep(rig.cfg(), freedRole)
 	if kept := rig.kept(freedRole); len(kept) != 2 || kept[0] != again.EventID || kept[1] != first.EventID {
