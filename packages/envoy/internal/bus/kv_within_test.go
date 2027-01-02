@@ -394,6 +394,48 @@ func TestKeyValueWithinWithStreamMessageReadsSendsNoDirectGet(t *testing.T) {
 	}
 }
 
+func TestAWriteWithinRefusesACrossedAcknowledgement(t *testing.T) {
+	t.Parallel()
+	const bucket, other = "kv_crossed_write", `{"stream":"OTHER","seq":900000}`
+	uri, kv := leaderReadBucket(t, bucket)
+	put(t, kv.Legacy(), "asked")
+	last := put(t, kv.Legacy(), "asked")
+	relay := testnats.StartUnansweredRelayOn(t, uri, "$KV."+bucket+".asked")
+	through := openThrough(t, relay.URL(), bucket)
+	own := func(revision uint64) string { return fmt.Sprintf(`{"stream":"KV_%s","seq":%d}`, bucket, revision) }
+	update := func() (uint64, error) {
+		return through.UpdateWithin(testwait.Context(t), "asked", []byte("new"), last)
+	}
+	for i, row := range []struct {
+		name, acknowledged string
+		write              func() (uint64, error)
+	}{
+		{"an update, acknowledged at the revision it replaces", own(last), update},
+		{"an update, acknowledged below that revision", own(last - 1), update},
+		{"an update, acknowledged by another stream", other, update},
+		{"a create, acknowledged by another stream", other, func() (uint64, error) {
+			return through.CreateWithin(testwait.Context(t), "asked", []byte("new"))
+		}},
+		{"a put, acknowledged by another stream", other, func() (uint64, error) {
+			return through.PutWithin(testwait.Context(t), "asked", []byte("new"))
+		}},
+		{"a delete, acknowledged by another stream", other, func() (uint64, error) {
+			return 0, through.DeleteWithHeader(testwait.Context(t), "asked", last, nil)
+		}},
+	} {
+		answer := fmt.Sprintf("crossed.write.%d", i)
+		testnats.RespondOn(t, kv.Conn(), answer, row.acknowledged)
+		relay.Misdirect(0, 1, answer)
+		got, err := row.write()
+		if !errors.Is(err, ErrOtherAnswer) || IsCASConflict(err) || got != 0 || relay.Sent() != 1 {
+			t.Errorf("%s: %d, %v after %d sends; want %v after 1", row.name, got, err, relay.Sent(), ErrOtherAnswer)
+		}
+	}
+	if got, err := update(); err != nil || got != last+1 {
+		t.Errorf("the same update with its own acknowledgement gives %d, %v; want %d", got, err, last+1)
+	}
+}
+
 func TestABoundWriteAnsweredAfterTheResendLimitButInsideItsCallersDeadlineIsStored(t *testing.T) {
 	t.Parallel()
 	const bucket = "kv_within_delayed_ack"
