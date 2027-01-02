@@ -120,8 +120,6 @@ go_test(
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/listenerservertest",
-        "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/roundtrip",
         "//packages/envoy/testnatsstream",

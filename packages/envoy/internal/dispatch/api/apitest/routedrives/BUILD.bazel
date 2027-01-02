@@ -69,6 +69,7 @@ go_library(
         "//packages/envoy/internal/dispatch/asks/routes",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/displaymodel",
+        "//packages/envoy/internal/dispatch/envoy/envoytest",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/github/githubtest",
         "//packages/envoy/internal/dispatch/githuboauth",
