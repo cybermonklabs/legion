@@ -102,7 +102,10 @@ func TestLandingConflictExceptionKeepsAnUnreadWindowDecision(t *testing.T) {
 		response := conflicts.Response{}
 		for _, q := range request.Questions {
 			verdict := conflicts.VerdictClean
-			if q.Head == pr.Head {
+			switch {
+			case q.Head == pr.Head && q.Protected == peer.Head:
+				verdict = conflicts.VerdictConflict
+			case q.Head == pr.Head:
 				verdict = conflicts.VerdictChangeConflictsBase
 			}
 			response.Answers = append(response.Answers, conflicts.Answer{Question: q, Verdict: verdict, Method: conflicts.MethodVersion})
