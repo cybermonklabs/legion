@@ -88,8 +88,8 @@ func twoGenerationSourceWith(t *testing.T, passedHead string, ambiguous bool) (s
 	body := fmt.Sprintf(`{
 		"issue":{"repo":%q,"github_repo":%q},
 		"tasks":[
-			{"task":%q,"generation":3,"state":"done","ended_unmerged":true,"passed_head":%q},
-			{"task":%q,"generation":4,"state":"running","ended_unmerged":false,"passed_head":""}
+			{"task":%q,"generation":3,"plan_version":0,"state":"done","ended_unmerged":true,"passed_head":%q},
+			{"task":%q,"generation":4,"plan_version":0,"state":"running","ended_unmerged":false,"passed_head":""}
 		],
 		"runs":[
 			{"task":%q,"kind":"step","place":1,"starts":1,"generation":3,"run":"closed","role":"implementer",
