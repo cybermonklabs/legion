@@ -27,12 +27,12 @@ const CheckResultSelect = core.CheckResultColumnsBeforeObserved + `observed` + c
 // LoadCheckResults are the results of a document's checks by check, those that the request may not see included
 // (store.OwnerJudgesChecks). An answer leaves the hidden ones out.
 func LoadCheckResults(ctx context.Context, q store.Queryer, artifactID string) (map[string][]displaymodel.CheckResult, error) {
-	return loadCheckResults(ctx, q, artifactID, nil, CheckResultSelect, checknodes.Filter{})
+	return loadCheckResults(ctx, q, artifactID, CheckResultSelect, checknodes.Filter{})
 }
 
-func loadCheckResults(ctx context.Context, q store.Queryer, artifactID string, blocks []string, selected string, nodes checknodes.Filter) (results map[string][]displaymodel.CheckResult, err error) {
+func loadCheckResults(ctx context.Context, q store.Queryer, artifactID, selected string, nodes checknodes.Filter) (results map[string][]displaymodel.CheckResult, err error) {
 	err = store.AsOwnerIn(ctx, q, store.OwnerJudgesChecks, func(q store.Queryer) (err error) {
-		results, err = readCheckResults(ctx, q, artifactID, blocks, selected, nodes)
+		results, err = readCheckResults(ctx, q, artifactID, selected, nodes)
 		return err
 	})
 	return results, err
@@ -58,9 +58,9 @@ func LoadResultsOfCheck(ctx context.Context, q store.Queryer, artifactID, blockI
 	return results, err
 }
 
-func readCheckResults(ctx context.Context, q store.Queryer, artifactID string, blocks []string, selected string, nodes checknodes.Filter) (map[string][]displaymodel.CheckResult, error) {
+func readCheckResults(ctx context.Context, q store.Queryer, artifactID, selected string, nodes checknodes.Filter) (map[string][]displaymodel.CheckResult, error) {
 	results, read := map[string][]displaymodel.CheckResult{}, map[string]bool{}
-	for _, lookup := range nodes.Lookups("check_results", artifactID, blocks) {
+	for _, lookup := range nodes.Lookups("check_results", artifactID) {
 		rows, err := q.Query(ctx, selected+`
 			where `+lookup.Where+`
 			order by coalesce(check_results.recorded_at, check_results.created_at) desc, id desc
