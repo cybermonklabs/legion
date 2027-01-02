@@ -152,6 +152,11 @@ func NewCallers(optional func() (any, bool, error), from func(supplied any) (any
 // looked up. The second gets the body of the stored success, before it is answered again, and answers what this
 // caller gets: that body, or a cut of it. An error of either refuses the request, and a nil hook checks nothing.
 //
+// WithholdsStoredSuccess gets the same body before that, and says whether it names something that the caller
+// cannot read now. Where it does, the server answers that the write stands and gives no part of that body, and the
+// write does not run again. An error refuses the request. The server keeps no 4xx answer of an operation with this
+// hook under the key, since a refusal can name the same thing, so a repeat of a refused write runs again.
+//
 // Recovery answers the repeat of a write that was committed and whose answer was lost. A binding without
 // one has such a repeat refused, since the server knows only that the write stands.
 type Hooks struct {
@@ -160,6 +165,7 @@ type Hooks struct {
 	ID                     func(ctx context.Context, viewer any, path PathValues, hole, prefix string) (id string, err error)
 	AuthorizeRequestKey    func(ctx context.Context, request *Request) error
 	AuthorizeStoredSuccess func(ctx context.Context, request *Request, stored []byte) (answer []byte, err error)
+	WithholdsStoredSuccess func(ctx context.Context, request *Request, stored []byte) (withheld bool, err error)
 	Recovery               *Recovery
 }
 
