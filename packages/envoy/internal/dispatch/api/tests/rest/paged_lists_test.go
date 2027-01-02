@@ -144,65 +144,44 @@ var listsPagedByOffsetAlone = []string{
 	"/api/v2/words",
 }
 
-type declaredList struct {
-	address string
-	route   core.ApiRouteForTest
-}
-
-func declaredLists(t *testing.T) map[string]declaredList {
+func declaredLists(t *testing.T) map[string]core.ApiRouteForTest {
 	t.Helper()
 	return listsOf(t, requestkit.ServedAtForTest(core.ApiV2ForTest, api.ServerRoutesForTest(&api.ServerForTest{Server: &core.Server{}})))
 }
 
-func listsOf(t *testing.T, served []core.ApiRouteForTest) map[string]declaredList {
+func listsOf(t *testing.T, served []core.ApiRouteForTest) map[string]core.ApiRouteForTest {
 	t.Helper()
-	lists := map[string]declaredList{}
-	add := func(name, address string, route core.ApiRouteForTest) {
-		if route.Query == nil || !route.Decoded() {
-			return
+	lists := map[string]core.ApiRouteForTest{}
+	for _, route := range served {
+		if route.Method != http.MethodGet || route.Query == nil || !route.Decoded() {
+			continue
 		}
 		query, err := core.CompileV2Query(route.Query)
 		if err != nil {
-			t.Fatalf("GET %s: %v", name, err)
+			t.Fatalf("GET %s: %v", route.Pattern, err)
 		}
 		if _, pages := query.Field("limit"); pages {
-			lists[name] = declaredList{address: address, route: route}
-		}
-	}
-	for _, route := range served {
-		if route.Method != http.MethodGet {
-			continue
-		}
-		if !route.HasCases() {
-			add(route.Pattern, route.Pattern, route)
-			continue
-		}
-		for _, entry := range route.Entries {
-			add(route.Pattern+" "+entry.Name, route.Pattern, entry.Route)
+			lists[route.Pattern] = route
 		}
 	}
 	return lists
 }
 
-func namesOfNoList(named []string, lists map[string]declaredList, ended map[string]string) []string {
-	held := map[string]bool{}
-	for name, list := range lists {
-		held[name], held[list.address] = true, true
-	}
+func namesOfNoList(named []string, lists map[string]core.ApiRouteForTest, ended map[string]string) []string {
 	return slices.DeleteFunc(slices.Clone(named), func(name string) bool {
+		_, held := lists[name]
 		_, over := ended[http.MethodGet+" "+name]
-		return held[name] || over
+		return held || over
 	})
 }
 
-func declaredListFaults(t *testing.T, lists map[string]declaredList, offsetAlone []string, fixtures map[string]func(t *testing.T) pagedList) []string {
+func declaredListFaults(t *testing.T, lists map[string]core.ApiRouteForTest, offsetAlone []string, fixtures map[string]func(t *testing.T) pagedList) []string {
 	t.Helper()
 	var faults []string
 	for _, name := range slices.Sorted(maps.Keys(lists)) {
-		list := lists[name]
-		listed := slices.Contains(offsetAlone, name) || slices.Contains(offsetAlone, list.address)
+		listed := slices.Contains(offsetAlone, name)
 		_, fixture := fixtures[name]
-		switch ordered := len(list.route.Orders) > 0; {
+		switch ordered := len(lists[name].Orders) > 0; {
 		case !ordered && !listed:
 			faults = append(faults, fmt.Sprintf("GET %s takes a limit and declares no order to page it in: give its row Orders, and add its fixture to pagedLists", name))
 		case ordered && listed:
@@ -214,9 +193,9 @@ func declaredListFaults(t *testing.T, lists map[string]declaredList, offsetAlone
 	return faults
 }
 
-// TestEachCaseOfAnAddressIsAListOfItsOwn is the control of listsOf on an address with two cases, of
-// which one declares its orders: each case is named, and is asked for its orders and its fixture by itself.
-func TestEachCaseOfAnAddressIsAListOfItsOwn(t *testing.T) {
+// TestAListIsAskedForItsOrdersAndItsFixture is the control of declaredListFaults on two lists, of
+// which one declares its orders.
+func TestAListIsAskedForItsOrdersAndItsFixture(t *testing.T) {
 	t.Parallel()
 	made := func(pattern string) core.RouteRowForTest {
 		row := testserver.MadeUpRow()
@@ -233,16 +212,13 @@ func TestEachCaseOfAnAddressIsAListOfItsOwn(t *testing.T) {
 		{Name: "moved", Columns: []keyset.Column{{SQL: "made.moved_at", Type: keyset.Time}, {SQL: "made.id", Type: keyset.Text}}},
 		{Name: "made", Fixed: true, Columns: []keyset.Column{{SQL: "made.id", Type: keyset.Text}}},
 	}
-	row := made("/made-up-things")
-	row.Handler, row.By = nil, core.CaseChoice{Sent: []string{"project"}, None: "all"}
-	row.Cases = core.Cases{"all": {Entry: made("/made-up-list")}, "project": {Entry: paged, Path: map[string]string{"key": "project"}}}
-	lists := listsOf(t, requestkit.MountRowForTest(row))
-	const address, all, project = "/api/v2/made-up-things", "/api/v2/made-up-things all", "/api/v2/made-up-things project"
+	lists := listsOf(t, slices.Concat(requestkit.MountRowForTest(made("/made-up-list")), requestkit.MountRowForTest(paged)))
+	const all, project = "/api/v2/made-up-list", "/api/v2/projects/{key}/made-up-list"
 	if got, want := slices.Sorted(maps.Keys(lists)), []string{all, project}; !slices.Equal(got, want) {
-		t.Fatalf("the lists of an address with two cases are %q, want %q", got, want)
+		t.Fatalf("the lists of two rows are %q, want %q", got, want)
 	}
-	if !defaultOrderIsFixed(t, lists[project].route) {
-		t.Errorf("the order of %s without a sort is not the one that its entry names", project)
+	if !defaultOrderIsFixed(t, lists[project]) {
+		t.Errorf("the order of %s without a sort is not the one that its row names", project)
 	}
 	fixtures := map[string]func(t *testing.T) pagedList{project: nil}
 	for _, control := range []struct {
@@ -251,24 +227,21 @@ func TestEachCaseOfAnAddressIsAListOfItsOwn(t *testing.T) {
 		fixtures    map[string]func(t *testing.T) pagedList
 		want        []string
 	}{
-		{"with a fixture for the case that is paged, and the other named", []string{all}, fixtures, nil},
-		{"with the case that is paged without a fixture", []string{all}, nil, []string{"GET " + project + " declares its orders and has no fixture in pagedLists"}},
-		{"with the other case unnamed", nil, fixtures, []string{"GET " + all + " takes a limit and declares no order to page it in: give its row Orders, and add its fixture to pagedLists"}},
-		{"with the address named for both", []string{address}, fixtures, []string{"GET " + project + " declares its orders: remove it from listsPagedByOffsetAlone"}},
+		{"with a fixture for the list that is paged, and the other named", []string{all}, fixtures, nil},
+		{"with the list that is paged without a fixture", []string{all}, nil, []string{"GET " + project + " declares its orders and has no fixture in pagedLists"}},
+		{"with the other list unnamed", nil, fixtures, []string{"GET " + all + " takes a limit and declares no order to page it in: give its row Orders, and add its fixture to pagedLists"}},
+		{"with both lists named", []string{all, project}, fixtures, []string{"GET " + project + " declares its orders: remove it from listsPagedByOffsetAlone"}},
 	} {
 		if got := declaredListFaults(t, lists, control.offsetAlone, control.fixtures); !slices.Equal(got, control.want) {
 			t.Errorf("%s the faults are %q, want %q", control.name, got, control.want)
 		}
-	}
-	if got := namesOfNoList([]string{address, all, address + " issue"}, lists, nil); !slices.Equal(got, []string{address + " issue"}) {
-		t.Errorf("the names of no list are %q, want the case that the address has not", got)
 	}
 }
 
 func TestANameMayOutliveItsListOnlyWhereTheRouteEnded(t *testing.T) {
 	t.Parallel()
 	named := []string{"/api/v2/paints", "/api/v2/brushes", "/api/v2/brushs", "/api/v2/frames"}
-	lists := map[string]declaredList{"/api/v2/paints": {address: "/api/v2/paints"}}
+	lists := map[string]core.ApiRouteForTest{"/api/v2/paints": {}}
 	ended := map[string]string{"GET /api/v2/brushes": routes.NoSuccessor, "POST /api/v2/frames": routes.NoSuccessor}
 	if got, want := namesOfNoList(named, lists, ended), []string{"/api/v2/brushs", "/api/v2/frames"}; !slices.Equal(got, want) {
 		t.Errorf("the names of no list are %q, want %q: a name passes where it is a list or its GET ended", got, want)
@@ -298,8 +271,7 @@ func defaultOrderIsFixed(t *testing.T, route core.ApiRouteForTest) bool {
 }
 
 // TestEachDeclaredListIsReadWholeByItsNextPages holds each list of /api/v2, which is each GET whose
-// decoded query declares limit, and each case of an address with cases, named by the address and the
-// case, since each case has orders of its own. A list that declares its orders is read in each of them, forwards and
+// decoded query declares limit. A list that declares its orders is read in each of them, forwards and
 // backwards, one row to a page, by each page's next as it stands, while its rows join, leave and
 // change between two pages (pageFaults). It offers an order that no change moves, and is read in such
 // an order where the query names none.
@@ -327,7 +299,7 @@ func TestEachDeclaredListIsReadWholeByItsNextPages(t *testing.T) {
 		t.Error(fault)
 	}
 	for _, name := range slices.Sorted(maps.Keys(lists)) {
-		route := lists[name].route
+		route := lists[name]
 		open, fixture := pagedLists[name]
 		if len(route.Orders) == 0 || !fixture {
 			continue

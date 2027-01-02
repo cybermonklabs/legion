@@ -56,7 +56,6 @@ const (
 	AsOfMemberReads               = routing.AsOfMemberReads
 	AsOfNoHistory                 = routing.AsOfNoHistory
 	AsOfUnset                     = routing.AsOfUnset
-	BodyBytes                     = routing.BodyBytes
 	BodyJSON                      = routing.BodyJSON
 	BodyKindUnion                 = routing.BodyKindUnion
 	BodyNone                      = routing.BodyNone

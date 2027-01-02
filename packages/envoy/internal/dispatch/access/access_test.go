@@ -210,10 +210,10 @@ func TestCredentialSeesAgreesWithTheSQLRule(t *testing.T) {
 		for project, isPrivate := range private {
 			got, sql := credential.Sees(project, isPrivate), slices.Contains(viewer.Sees, project)
 			if got != sql {
-				t.Errorf("%s: Credential.Sees(%s) = %t, the SQL rule answers %t", caller.name, project, got, sql)
+				t.Errorf("%s: CredentialCovers of %s = %t, the SQL rule answers %t", caller.name, project, got, sql)
 			}
 			if want := slices.Contains(caller.want.Sees, project); got != want {
-				t.Errorf("%s: Credential.Sees(%s) = %t, the rule says %t", caller.name, project, got, want)
+				t.Errorf("%s: CredentialCovers of %s = %t, the rule says %t", caller.name, project, got, want)
 			}
 		}
 	}
@@ -276,6 +276,7 @@ func TestEverySQLFragmentStartsWithTheMarker(t *testing.T) {
 		"HiddenSessionClause":          HiddenSessionClause("s.id", "$1"),
 		"HiddenSessionOfRequestClause": HiddenSessionOfRequestClause("s.id", "$1"),
 		"SessionLoginClause":           SessionLoginClause("s.id", "$1"),
+		"PersonReachesSessionSQL":      PersonReachesSessionSQL("ci.owner_login", "ci.session_id", "i.project_key"),
 		"UnfoundSessionClause":         UnfoundSessionClause("s.id", "$1"),
 		"PartyClause":                  PartyClause("n.parties", "$1"),
 		"DirectProjectClause":          DirectProjectClause("messages", "m.id::text", "$1"),

@@ -1021,7 +1021,7 @@ Run each command where the server's `DATABASE_URL` is set, with the release that
    - Every server runs a release that notes which projects a run of the command bar read, and keeps back a run without that note.
      An older server gives its author such a run for 7 days, also after they lost a project that it read.
 
-   - Every message server (the listener) runs a release that asks Dispatch's stored privacy answer whether anything is hidden.
+   - Every message server (the listener) runs a release that judges each copy by its field `protected_projects`, the entry that starts with `login:` included.
      An older one knows only the list of private projects, which says nothing of a limited person or of a project that is being made private.
 
    - Every server runs a release that asks `dispatch_session_recorded` whether an agent ever used Dispatch, and no image rollback goes back past it.

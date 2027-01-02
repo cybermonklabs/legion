@@ -156,13 +156,13 @@ func TestAListWhoseOrdersTheV2DecoderCannotPageRefusesToMount(t *testing.T) {
 func TestEachListsRequestLineNamesTheDeclaredKeysOfItsQuery(t *testing.T) {
 	logged := apitest.CaptureLog(t)
 	for _, list := range declaredLists(t) {
-		handler := accesslog.HandlerOn(list.address, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if _, err := api.DecodeV2RequestForTest(r, list.route); err != nil {
+		handler := accesslog.HandlerOn(list.Pattern, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if _, err := api.DecodeV2RequestForTest(r, list); err != nil {
 				w.WriteHeader(http.StatusBadRequest)
 			}
 		}), nil, nil, nil)
-		path := strings.NewReplacer("{", "", "}", "").Replace(list.address)
-		for _, key := range testserver.DeclaredQueryKeys(list.route) {
+		path := strings.NewReplacer("{", "", "}", "").Replace(list.Pattern)
+		for _, key := range testserver.DeclaredQueryKeys(list) {
 			mark := logged.Len()
 			handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, path+"?"+key+"=hush-value&hush-key=1", nil))
 			lines := accesslogtest.Lines(logged.String()[mark:])

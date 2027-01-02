@@ -124,11 +124,11 @@ func TestAHiddenAskWhoseIDPostgresDoesNotReadAnswersAsAMissingOne(t *testing.T) 
 	t.Parallel()
 	s := &api.ServerForTest{Server: &core.Server{}}
 	walked := 0
-	visits := apptest.VisitsOfEntries(t, false, func(route core.ApiRouteForTest) bool {
+	visits := apptest.VisitsOf(t, false, func(route core.ApiRouteForTest) bool {
 		resolve, _ := api.ServerSeenTargetOfForTest(s, route, func(http.ResponseWriter, *http.Request) {})
 		return resolve != nil && strings.Contains(route.Pattern, "{id}")
 	})
-	for _, route := range core.RoutesAndEntries(apptest.Table(false)) {
+	for _, route := range apptest.Table(false) {
 		ran := 0
 		resolve, hidden := api.ServerSeenTargetOfForTest(s, route, func(w http.ResponseWriter, _ *http.Request) {
 			ran++
@@ -264,8 +264,8 @@ func TestEveryRouteThatCreatesACommentOnAnIssueChecksWhoSeesIt(t *testing.T) {
 		_, comment := route.Shape.Response.(conversationkit.CommentWriteResponseForTest)
 		return route.Method == http.MethodPost && strings.Contains(route.Pattern, "/issues/{key}/") && comment
 	}
-	visits := apptest.VisitsOfEntries(t, false, createsIssueComment)
-	for _, route := range core.RoutesAndEntries(apptest.Table(false)) {
+	visits := apptest.VisitsOf(t, false, createsIssueComment)
+	for _, route := range apptest.Table(false) {
 		if !createsIssueComment(route) {
 			continue
 		}

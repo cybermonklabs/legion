@@ -3,15 +3,19 @@
 package routes_test
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -41,18 +45,23 @@ var filteredSights = map[string]string{
 
 func filteredSightFaults(routes []core.ApiRouteForTest, listed map[string]string) []string {
 	var faults []string
-	served := map[string]bool{}
-	for route := range core.AnsweringRoutes(routes) {
+	for _, route := range routes {
 		name := route.Method + " " + route.Pattern
-		if route.Version != core.ApiV2 || route.Sight != core.SightFilteredForAPI || route.AtSecondAddress() || served[name] {
+		if route.Version != core.ApiV2 || route.Sight != core.SightFilteredForAPI || route.AtSecondAddress() {
 			continue
 		}
-		served[name] = true
 		if listed[name] == "" {
 			faults = append(faults, fmt.Sprintf("%s says SightFiltered, so a restricted member may call it: say SightOpenOnly, or say in filteredSights why", name))
 		}
 	}
 	return faults
+}
+
+func composedServer(t *testing.T) *api.ServerForTest {
+	t.Helper()
+	lifetime, end := context.WithCancel(context.Background())
+	t.Cleanup(end)
+	return apptest.RegisterModules(&routing.RecordingMux{}, lifetime, core.Deps{Docs: callerfixture.CallerDocumentService{}})
 }
 
 func TestEachRouteThatAnswersARestrictedMemberSaysWhy(t *testing.T) {

@@ -22,8 +22,6 @@ func composed(t *testing.T, options ...apptest.Option) []core.Route {
 	return routes
 }
 
-func composedWithMadeUpCases() []core.Route { return apptest.Composed(true) }
-
 // TestEachV1RouteNamesAServedSuccessor holds each route that the Link of an /api/v1 answer can name to
 // the routes that a deployment of this build serves.
 func TestEachV1RouteNamesAServedSuccessor(t *testing.T) {
@@ -58,14 +56,14 @@ func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T) {
 	if !testserver.InAProcessWhoseGateKeeps(t, 5*time.Minute, graphstore.KindComment) {
 		return
 	}
-	EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t, composedWithMadeUpCases())
+	EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t, composed(t))
 }
 
 // TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends reads a composed route of kind answers of
 // each API version with a cut token (aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends).
 func TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T) {
 	t.Parallel()
-	ACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t, composedWithMadeUpCases())
+	ACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t, composed(t))
 }
 
 // TestEveryRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken sends each composed

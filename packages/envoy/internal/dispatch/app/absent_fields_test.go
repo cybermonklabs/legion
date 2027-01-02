@@ -28,20 +28,18 @@ func TestTheAbsentFieldsFixtureIsTheDeclarations(t *testing.T) {
 	server := apptest.New(t, apptest.WithoutTestHooks())
 	pointers := map[string][]string{}
 	named := map[core.RouteRef]bool{}
-	for _, composed := range server.Composed {
-		for _, route := range composed.Answering() {
-			fields, ref := route.Policy().AbsentFields, route.Ref()
-			if fields == nil || named[ref] && !ref.Entry {
-				continue
-			}
-			named[ref] = true
-			declared := make([]string, 0, len(fields))
-			for _, field := range fields {
-				declared = append(declared, field.Pointer)
-			}
-			slices.Sort(declared)
-			pointers[route.Key()] = declared
+	for _, route := range server.Composed {
+		fields := route.Policy().AbsentFields
+		if fields == nil || named[route.Ref()] {
+			continue
 		}
+		named[route.Ref()] = true
+		declared := make([]string, 0, len(fields))
+		for _, field := range fields {
+			declared = append(declared, field.Pointer)
+		}
+		slices.Sort(declared)
+		pointers[route.Key()] = declared
 	}
 	encoded, err := json.MarshalIndent(pointers, "", "  ")
 	if err != nil {

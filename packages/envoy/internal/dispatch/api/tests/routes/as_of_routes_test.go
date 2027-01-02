@@ -151,10 +151,8 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 	malformed := []string{core.AsOfParameterForTest + "=" + asOf + "%", core.AsOfParameterForTest + "=%zz", core.AsOfParameterForTest + "=" + asOf + ";x"}
 
 	walked, refused, undeclared, answered := 0, 0, 0, 0
-	table := apptest.ReadOnlyTable()
-	rows := core.RoutesAndEntries(table)
-	visits := apptest.VisitsOfEntries(t, true, apptest.EveryRoute)
-	for _, route := range rows {
+	visits := apptest.VisitsOf(t, true, apptest.EveryRoute)
+	for _, route := range apptest.ReadOnlyTable() {
 		name := route.Method + " " + route.Pattern
 		recorder := &apitest.CutRecorder{}
 		route.Handler = recorder.Handler
@@ -220,8 +218,8 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 		visits.Add(route)
 		walked++
 	}
-	if walked == 0 || walked != len(rows) || len(table) != mounted {
-		t.Fatalf("walked %d of %d rows of %d routes, want every one of the %d routes the server mounts", walked, len(rows), len(table), mounted)
+	if walked == 0 || walked != mounted {
+		t.Fatalf("walked %d rows, want every one of the %d the server mounts", walked, mounted)
 	}
 	t.Logf("walked the table's %d rows (test hooks in): %d refused as_of %s, %d refused it as a key they do not declare, %d ran their handler under the cut",
 		walked, refused, contracts.DispatchAsOfNotServed, undeclared, answered)
@@ -233,7 +231,8 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 // (the same time both times) and a time one second after the database's now() each answer 400
 // INVALID_AS_OF naming as_of, and the handler never runs. So does a query whose as_of pair does
 // not decode, which url.ParseQuery drops: a % that escapes nothing, an escape that is no hex and
-// a semicolon. A time with nine fractional digits is taken rounded down to the microsecond, never
+// a semicolon. So does text that the server could not store, a NUL character or a byte that is no
+// UTF-8, since the gate reads as_of itself. A time with nine fractional digits is taken rounded down to the microsecond, never
 // up into the next second, and the handler runs under that cut.
 func TestAnAnswersRowRefusesAMalformedOrFutureAsOf(t *testing.T) {
 	t.Parallel()
@@ -283,6 +282,8 @@ func TestAnAnswersRowRefusesAMalformedOrFutureAsOf(t *testing.T) {
 		{name: "a percent sign that escapes nothing", query: core.AsOfParameterForTest + "=" + pastText + "%"},
 		{name: "an escape that is no hex", query: core.AsOfParameterForTest + "=%zz"},
 		{name: "a semicolon", query: core.AsOfParameterForTest + "=" + pastText + ";x"},
+		{name: "a NUL character", query: core.AsOfParameterForTest + "=%00"},
+		{name: "a byte that is no UTF-8", query: core.AsOfParameterForTest + "=%ff"},
 		{
 			name:    "nine fractional digits, taken rounded down",
 			values:  []string{past.Format("2006-01-02T15:04:05") + ".999999999Z"},

@@ -74,9 +74,8 @@ func (s *Server) authorityRefusal(ctx context.Context, q core.Queryer, caller mo
 		}
 	}
 	if access.AddressesSessions(route.Body) {
-		method, pattern := route.CalledAddress()
 		for _, session := range requestkit.SessionsAddressedBy(decoded.Body, r) {
-			if err := requestkit.OtherSessionRefusal(provedSession, method, pattern, session); err != nil {
+			if err := requestkit.OtherSessionRefusal(provedSession, route.Method, route.Pattern, session); err != nil {
 				return nil, err
 			}
 		}

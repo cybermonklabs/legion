@@ -31,23 +31,22 @@ func TestAllPublicDeploymentUnchanged(t *testing.T) {
 		world.BrokerSend("the machine login's token", world.Writer),
 		testserver.PersonalSend("a person's token", world.PersonalWriter),
 	}
-	table := apptest.ReadOnlyTable()
 	inClass := func(route core.ApiRouteForTest) bool {
 		return route.OnRequestPool && route.Method == http.MethodGet && !route.AtSecondAddress()
 	}
-	visits := apptest.VisitsOfEntries(t, true, inClass)
+	visits := apptest.VisitsOf(t, true, inClass)
 	testserver.InEachRowSecurityState(t, world.Raw, &roles, nil, func(state testserver.RowSecurityState) {
-		for _, route := range core.RoutesAndEntries(table) {
+		for _, route := range apptest.ReadOnlyTable() {
 			if !inClass(route) {
 				continue
 			}
 			name := apptest.RouteName(route)
 			drive, driven := driveOf(name)
 			if !driven {
-				t.Errorf("%s has no drive in ReadRowDrives, GetWriteDrives or MadeUpDrives", name)
+				t.Errorf("%s has no drive in ReadRowDrives or GetWriteDrives", name)
 				continue
 			}
-			target := world.Fill(t, testserver.DriveAt(t, table, route, drive).Target)
+			target := world.Fill(t, drive.Target)
 			send := func() {
 				for _, sender := range senders {
 					answers := make([]*httptest.ResponseRecorder, 2)

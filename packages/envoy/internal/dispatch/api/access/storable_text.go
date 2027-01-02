@@ -38,7 +38,7 @@ func unstorableKey(raw string) (key string, refusal *apicode.Refused) {
 func (s *Server) RefuseUnstorableParameters(pattern string, handler http.HandlerFunc) http.HandlerFunc {
 	wildcards := routing.PatternWildcards(pattern)
 	return func(w http.ResponseWriter, r *http.Request) {
-		if refusal := UnstorableParameter(r, wildcards); refusal != nil {
+		if _, refusal := unstorableParameter(r, wildcards); refusal != nil {
 			s.WriteHandlerError(w, r, refusal)
 			return
 		}
@@ -57,12 +57,6 @@ func (s *Server) RefuseUnstorableInput(pattern string, handler http.HandlerFunc)
 		}
 		handler(w, r)
 	}
-}
-
-// UnstorableParameter refuses a value of the path or of the query that the database stores no text of.
-func UnstorableParameter(r *http.Request, wildcards []string) *apicode.Refused {
-	_, refusal := unstorableParameter(r, wildcards)
-	return refusal
 }
 
 func unstorableParameter(r *http.Request, wildcards []string) (name string, refusal *apicode.Refused) {

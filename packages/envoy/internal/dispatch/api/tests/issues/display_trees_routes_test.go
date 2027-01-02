@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	apicheckins "github.com/sjawhar/envoy/internal/dispatch/api/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -359,7 +358,7 @@ func plainTextProblems(fields []plainTextField) []string {
 		plain[row][entry.field] = entry
 		unreached[row.String()+"."+entry.field] = true
 	}
-	for _, route := range core.RoutesAndEntries(apptest.Table(false)) {
+	for _, route := range apptest.Table(false) {
 		shape := core.ApiRouteShapeForTest(route)
 		bodies := []any{shape.Response}
 		for _, answer := range shape.Also {
@@ -409,7 +408,7 @@ func TestEachTextOfAReadHasATreeOrAReason(t *testing.T) {
 		judged[reflect.TypeOf(entry.row).String()+"."+entry.field] = true
 	}
 	unjudged := map[string]string{}
-	for _, route := range core.RoutesAndEntries(apptest.Table(false)) {
+	for _, route := range apptest.Table(false) {
 		read := route.Method + " " + route.Pattern
 		if _, posted := storedTextReads[read]; route.Method != http.MethodGet && !posted {
 			continue
@@ -665,11 +664,10 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 		return !route.AtSecondAddress() && (route.Method == http.MethodGet || name == apitest.RelatedRead || name == apitest.RelatedSearchesRead) &&
 			len(storedTextPathsOf(route, index)) > 0
 	}
-	visits := apptest.VisitsOfEntries(t, false, readsStoredText)
+	visits := apptest.VisitsOf(t, false, readsStoredText)
 	routes, reads := 0, 0
-	table := apptest.Table(false)
-	for answering := range core.AnsweringRoutes(table) {
-		route, name := *answering, apptest.RouteName(*answering)
+	for _, route := range apptest.Table(false) {
+		name := apptest.RouteName(route)
 		if !readsStoredText(route) {
 			continue
 		}
@@ -687,23 +685,16 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 				read.also = append(slices.Clone(read.also), drive.StepReportTarget)
 			}
 		}
-		body := read.body
 		fill := func(addresses []string) []string {
 			filled := make([]string, len(addresses))
 			for index, at := range addresses {
-				asked := testserver.AtPublicAddress(t, table, route, at, read.body)
-				filled[index], body = world.Fill(t, asked.Target), asked.Body
+				filled[index] = world.Fill(t, at)
 			}
 			return filled
 		}
 		targets, atTheCut := fill(append([]string{read.target}, read.also...)), fill(read.atTheCut)
-		run := name
-		method, pattern := route.CalledAddress()
-		if method+" "+pattern != name {
-			run += " at " + method + " " + pattern
-		}
-		t.Run(run, func(t *testing.T) {
-			reads += world.DriveStoredText(t, route, targets, atTheCut, body, paths, documents.of(t, pattern), cut)
+		t.Run(name, func(t *testing.T) {
+			reads += world.DriveStoredText(t, route, targets, atTheCut, read.body, paths, documents.of(t, route.Pattern), cut)
 			visits.Add(route)
 		})
 	}

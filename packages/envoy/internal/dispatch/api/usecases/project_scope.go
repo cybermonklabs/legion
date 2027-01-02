@@ -84,17 +84,6 @@ func (s *Server) WithinProjectScope(route core.ApiRoute, handler http.HandlerFun
 	}
 }
 
-// HeldToItsProject reports whether the kind of token holds its write at route to the one project that it names,
-// whatever else its person sees: a token for results at every route, and a delegated one at each that does not state
-// DelegationRead. The scope gate asks the route's Scope and OwnProjectOnly beside it.
-func HeldToItsProject(token *model.Credential, route *core.ApiRoute) bool {
-	return token != nil && token.ResultsOnly || writesByDelegation(token, route)
-}
-
-func writesByDelegation(token *model.Credential, route *core.ApiRoute) bool {
-	return token != nil && token.Delegated && !route.DelegationRead
-}
-
 func (s *Server) projectScopeRefusal(
 	ctx context.Context,
 	q core.Queryer,
@@ -110,14 +99,13 @@ func (s *Server) projectScopeRefusal(
 	switch route.Scope {
 	case routing.ScopeProject:
 	case routing.ScopeDeployment:
-		method, pattern := route.CalledAddress()
 		return core.Errorf(apicode.ProjectScopeDeployment,
 			"this request's credential names %s, and %s %s belongs to the deployment rather than to a project",
-			callerProject.Named(), method, pattern)
+			callerProject.Named(), route.Method, route.Pattern)
 	default:
 		return nil
 	}
-	delegatedWrite := writesByDelegation(token, route)
+	delegatedWrite := token != nil && token.Delegated && !route.DelegationRead
 	resolve, addressed := s.projectResolverFor(*route)
 	if !addressed {
 		return core.OutsideScopeRefusal(callerProject, delegatedWrite)
@@ -127,7 +115,7 @@ func (s *Server) projectScopeRefusal(
 		return fmt.Errorf("read which projects the caller reads: %w", err)
 	}
 	reader := reads
-	reader.Restricted = reads.Restricted || HeldToItsProject(token, route) || route.OwnProjectOnly
+	reader.Restricted = (token != nil && token.ResultsOnly) || reads.Restricted || delegatedWrite || route.OwnProjectOnly
 	credential := callerProject.Credential(reader, token)
 	stop := core.AuthTimeOf(ctx).Span()
 	belongsTo, private, err := resolve(ctx, q, path)

@@ -483,7 +483,7 @@ func accessCaseNamesHidden(statement apitest.SentStatement, names []string) (str
 func (world *accessCaseWorld) handlerReads(t *testing.T, method, pattern string, request *http.Request) (*httptest.ResponseRecorder, []apitest.SentStatement) {
 	t.Helper()
 	name := method + " " + pattern
-	for _, route := range core.RoutesAndEntries(testserver.ServedRoutes(world.Served)) {
+	for _, route := range testserver.ServedRoutes(world.Served) {
 		if route.Method+" "+route.Pattern != name {
 			continue
 		}

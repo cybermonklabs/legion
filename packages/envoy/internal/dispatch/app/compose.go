@@ -26,20 +26,6 @@ type ComposedRoute struct {
 // at.
 func (route ComposedRoute) Key() string { return route.Method() + " " + route.Pattern() }
 
-// Answering is the routes that answer the requests to route by rules of their own: route itself, or
-// the entries of its cases.
-func (route ComposedRoute) Answering() []ComposedRoute {
-	if !route.Route.Route.HasCases() {
-		return []ComposedRoute{route}
-	}
-	answering := make([]ComposedRoute, len(route.Route.Route.Entries))
-	for index, entry := range route.Route.Route.Entries {
-		answering[index] = route
-		answering[index].Route.Route = entry.Route
-	}
-	return answering
-}
-
 // Composition is a module list built for one server: the routes that the modules serve, in the
 // list's order, and the reasons that the server cannot serve them. Mount refuses to start while
 // there is a reason.
@@ -102,9 +88,7 @@ func (c Composition) serverDeps() core.Deps {
 	deps.Routes = routesOf(c.Routes)
 	reads := make(map[string]routing.Read, len(c.Routes))
 	for _, route := range c.Routes {
-		for _, answering := range route.Answering() {
-			reads[answering.Key()] = answering.Policy().Read
-		}
+		reads[route.Key()] = route.Policy().Read
 	}
 	deps.Reads = func(name string) routing.Read { return reads[name] }
 	deps.JoinOpenAPI = func(rendered []byte) ([]byte, error) {
@@ -119,7 +103,7 @@ func (c Composition) serverDeps() core.Deps {
 // leaves its read class or its write scope undecided, a /api/v1 declaration whose approve or
 // delegation policy names a /api/v2 route that no module serves, an operation that a set of
 // humadoc.Sets declares and no module binds, an operation that states an internal address alone, and a
-// served address of a line that no operation of it has. Of a route with cases it judges the entries.
+// served address of a line that no operation of it has.
 func Build(modules []Module, deps core.Deps) Composition {
 	return BuildSets(modules, humadoc.Sets(), deps)
 }
@@ -145,16 +129,10 @@ func BuildSets(modules []Module, sets []*routing.Set, deps core.Deps) Compositio
 		if owner := route.Module(); owner != module {
 			faults = append(faults, fmt.Sprintf("%s: %s is a route of module %s", module, key, owner))
 		}
-		for index, answering := range entry.Answering() {
-			what := key
-			if route.Route.HasCases() {
-				what = fmt.Sprintf("the case %s of %s", route.Route.Entries[index].Name, key)
-			}
-			if !answering.Handled() {
-				faults = append(faults, fmt.Sprintf("%s: %s has no handler", module, what))
-			}
-			faults = append(faults, policyFaults(answering, what)...)
+		if !route.Handled() {
+			faults = append(faults, fmt.Sprintf("%s: %s has no handler", module, key))
 		}
+		faults = append(faults, policyFaults(entry)...)
 		composition.Routes = append(composition.Routes, entry)
 	}
 	for index, module := range modules {
@@ -185,13 +163,13 @@ func BuildSets(modules []Module, sets []*routing.Set, deps core.Deps) Compositio
 	return composition
 }
 
-func policyFaults(route ComposedRoute, what string) []string {
+func policyFaults(route ComposedRoute) []string {
 	policy := route.Policy()
 	switch {
 	case route.Method() == http.MethodGet && (policy.Read == routing.Read{}):
-		return []string{fmt.Sprintf("%s: %s is a GET with no read class", route.Module, what)}
+		return []string{fmt.Sprintf("%s: %s is a GET with no read class", route.Module, route.Key())}
 	case route.Method() != http.MethodGet && policy.Scope == "":
-		return []string{fmt.Sprintf("%s: %s is a write with no write scope", route.Module, what)}
+		return []string{fmt.Sprintf("%s: %s is a write with no write scope", route.Module, route.Key())}
 	}
 	return nil
 }

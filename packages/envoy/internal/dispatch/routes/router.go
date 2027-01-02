@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -62,6 +63,10 @@ func newRouter(ctx *AppContext) *router {
 		patterns := text.PagePatterns()
 		for _, route := range r.declared {
 			patterns = append(patterns, route.Pattern)
+		}
+		for route := range EndedV2Routes {
+			_, pattern, _ := strings.Cut(route, " ")
+			patterns = append(patterns, pattern)
 		}
 		return logform.WordsOf(patterns...)
 	})

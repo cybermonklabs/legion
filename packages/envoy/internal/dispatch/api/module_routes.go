@@ -15,18 +15,14 @@ import (
 
 // Bindings is the routes module api serves on a server built with deps: its rows at each version
 // they are served at and, with Deps.TestHooks on, its test hooks.
-func Bindings(deps core.Deps) []core.Route {
-	return registryRoutes(deps, core.PackageRegistries(), core.ModuleAPI)
-}
+func Bindings(deps core.Deps) []core.Route { return registryRoutes(deps, core.ModuleAPI) }
 
 // V1LegacyBindings is the routes module v1legacy serves: the frozen /api/v1 route files.
-func V1LegacyBindings(deps core.Deps) []core.Route {
-	return registryRoutes(deps, core.PackageRegistries(), core.ModuleV1Legacy)
-}
+func V1LegacyBindings(deps core.Deps) []core.Route { return registryRoutes(deps, core.ModuleV1Legacy) }
 
-func registryRoutes(deps core.Deps, registries core.RouteRegistries, module string) []core.Route {
-	served := &server{Server: &core.Server{Deps: deps, ServerRouteState: core.ServerRouteState{RouteRegistries: registries}}}
-	defaults := registries.Of(module).Defaults
+func registryRoutes(deps core.Deps, module string) []core.Route {
+	served := &server{Server: &core.Server{Deps: deps}}
+	defaults := served.Registries().Of(module).Defaults
 	var routes []core.Route
 	for _, route := range served.tableRoutes() {
 		if route.Ref.Module == module {
