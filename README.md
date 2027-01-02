@@ -37,7 +37,8 @@ The scripts hold no answers of a server and no pictures; each run reads what it 
 | `l15.mjs`, `l15p.mjs` | the room under the pager |
 | `l16.mjs`, `l18.mjs` | a phone held sideways |
 | `l19.mjs`, `l19b.mjs` | the last 7 days; the tabs of another project, `OTHER=<project key>` |
-| `l20.mjs` | taps above, on and below a parent's key |
+| `l20.mjs`, `l22.mjs` | taps above, on and below a parent's key, and on the title's first line over it |
+| `l9n.mjs` | an empty Done whose projects could not be read: an outage, a refusal |
 | `cells.mjs`, `cellsdiff.py`, `engines.sh` | each cell, one engine or build against another |
 
 ## The running server
