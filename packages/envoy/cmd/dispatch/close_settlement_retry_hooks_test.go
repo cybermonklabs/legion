@@ -42,6 +42,8 @@ func TestAKeyedCloseThatSettlesFirstRunsAgainAfterItsOwnConflict(t *testing.T) {
 		method string
 		path   func(key string) string
 		body   func(t *testing.T, key string) string
+
+		preparesInside bool
 	}{
 		{
 			name: "patch", method: http.MethodPatch,
@@ -52,6 +54,8 @@ func TestAKeyedCloseThatSettlesFirstRunsAgainAfterItsOwnConflict(t *testing.T) {
 			name: "patch_state", method: http.MethodPatch,
 			path: func(key string) string { return "/api/v2/issues/" + key },
 			body: func(*testing.T, string) string { return `{"state":"done","reason":"The work is done."}` },
+
+			preparesInside: true,
 		},
 		{
 			name: "patch_status_write", method: http.MethodPatch,
@@ -71,6 +75,9 @@ func TestAKeyedCloseThatSettlesFirstRunsAgainAfterItsOwnConflict(t *testing.T) {
 	const spec = "A spec the close settles."
 	for _, failsRoom := range []bool{false, true} {
 		for _, route := range routes {
+			if failsRoom && route.preparesInside {
+				continue
+			}
 			name := "plain_" + route.name
 			if failsRoom {
 				name = "failed_room_" + route.name

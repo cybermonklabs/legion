@@ -42,24 +42,24 @@ func (s *Server) writeCloseRecord(w http.ResponseWriter, r *http.Request, record
 	})
 }
 
-func closeReasonMessage(ctx context.Context, q core.Queryer, issue string, closed int64) (*string, error) {
-	var message string
+func closeReasonComment(ctx context.Context, q core.Queryer, issue string, closed int64) (*string, error) {
+	var comment string
 	err := q.QueryRow(ctx, `
 		select said.payload->>'id'
 		from events closing
 		join events said on said.issue_key = closing.issue_key and said.created_at = closing.created_at and said.seq > closing.seq
-		join messages on messages.id = (said.payload->>'id')::uuid and messages.deleted_at is null
-		where closing.issue_key = $1 and closing.seq = $2 and said.type = 'message.created'
+		join comments on comments.id = (said.payload->>'id')::uuid and comments.deleted_at is null
+		where closing.issue_key = $1 and closing.seq = $2 and said.type in ('comment.created', 'message.created')
 		  and said.actor->>'kind' = closing.actor->>'kind' and said.actor->>'id' = closing.actor->>'id'
 		order by said.seq limit 1
-	`, issue, closed).Scan(&message)
+	`, issue, closed).Scan(&comment)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read the message that says why %s closed: %w", issue, err)
+		return nil, fmt.Errorf("read the comment that says why %s closed: %w", issue, err)
 	}
-	return &message, nil
+	return &comment, nil
 }
 
 func readNewestCloseRecord(ctx context.Context, q core.Queryer, issue string) (*core.IssueCloseRecord, error) {

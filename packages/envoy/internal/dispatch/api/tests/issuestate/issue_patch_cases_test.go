@@ -283,6 +283,46 @@ func TestTwoClosesByAChangeOfAnIssueAtOnceCloseItOnce(t *testing.T) {
 	}
 }
 
+// The close of an issue names the comment that holds the reason of its change of state, at the change and at a later read.
+func TestACloseNamesTheCommentOfItsReason(t *testing.T) {
+	t.Parallel()
+	w := newIssuePatchWorld(t)
+	type closeState struct {
+		State         string  `json:"state"`
+		ReasonComment *string `json:"reason_comment"`
+	}
+	named := func(id *string) string {
+		if id == nil {
+			return "none"
+		}
+		return *id
+	}
+	for name, body := range map[string]map[string]any{
+		"a reason": {"state": "done", "reason": "The work is done."}, "no reason": {"state": "done"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			issue := w.issue(t, issuePatchCase{})
+			path := "/api/v2/issues/" + issue
+			change := apitest.DecodeBody[struct {
+				Close closeState `json:"close"`
+			}](t, apitest.WantStatus(t, "close "+issue, w.sent(t, w.request(t, http.MethodPatch, path, body)), http.StatusOK)).Close
+			read := apitest.DecodeBody[closeState](t, apitest.WantStatus(t, "read the close of "+issue, w.sent(t, w.request(t, http.MethodGet, path+"/close", nil)), http.StatusOK))
+			var held *string
+			if err := w.Database.Pool.QueryRow(t.Context(), `select min(id::text) from comments where issue_key = $1 and body = $2`, issue, fmt.Sprint(body["reason"])).Scan(&held); err != nil {
+				t.Fatalf("read the reason of %s: %v", issue, err)
+			}
+			if _, given := body["reason"]; given != (held != nil) {
+				t.Fatalf("%s holds the comment %s for the body %v", issue, named(held), body)
+			}
+			for what, state := range map[string]closeState{"the change": change, "a later read": read} {
+				if state.State != "closed" || named(state.ReasonComment) != named(held) {
+					t.Errorf("%s answers the close %q with the comment %s, want closed with %s", what, state.State, named(state.ReasonComment), named(held))
+				}
+			}
+		})
+	}
+}
+
 // The repeat of a change judges again which issues it names, and whether its caller sees the issue at all.
 func TestARepeatedChangeOfAnIssueNamesOnlyWhatItsCallerStillSees(t *testing.T) {
 	t.Parallel()

@@ -260,7 +260,7 @@ type IssueCloseState struct {
 	CloseSequence  int64                        `json:"close_sequence,omitempty" minimum:"1"`
 	FoldedInto     string                       `json:"folded_into,omitempty"`
 	Reason         string                       `json:"reason,omitempty"`
-	ReasonMessage  *string                      `json:"reason_message" doc:"The id of the message that holds the reason given with a change of the state, or null."`
+	ReasonComment  *string                      `json:"reason_comment" doc:"The id of the comment that holds the reason given with a change of the state, or null."`
 	Request        *core.IssueCloseRecord       `json:"request"`
 
 	Verification *issuekit.IssueCloseVerification `json:"verification,omitempty"`
