@@ -651,6 +651,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Dispatch confirms a launch number only once each earlier number of the attempt is retired or sealed, so the daemon first retires each earlier launch that Dispatch holds and seals each number that Dispatch never got.
   Dispatch takes the end of a launch as a checkout mismatch only where the launch has no session and its placement names a revision or is an imported worktree, so the daemon asks for that end first for a launch that no process served, and retires the launch in the ordinary way where Dispatch answers `RUN_REPORT_CONFLICT`.
   The worker can report to Dispatch during a daemon outage.
+  Where the daemon ended after Dispatch confirmed a launch and before it saved the launch's session, and the task then got its report, no start comes back to that launch, so the next look at the issue saves the session that Dispatch holds for the same reservation (`saveReportedSession` in `internal/daemon/task_launch_delivery.go`).
 
 - Conversion stages durable identities before the daemon takes its leader epoch and imports each issue's records into Dispatch as one write.
   The same import can be retried after an interruption.
