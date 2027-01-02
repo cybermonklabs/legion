@@ -1,0 +1,14 @@
+kind: Fixed
+body: >-
+  A worker of an issue's next change gets `legion working-copy --branch <branch> --base <base>
+  --merged-head <head>` again. The change that Dispatch reopens now records the number, the base
+  and the final head of the newest merge of the run it follows before the clear of that run, where
+  it recorded none, so no start named where the change begins. The start of an implementation role
+  names that base and head, or the recorded default branch where the merge names no base, and the
+  outbox gives them to the worker's task, where it gave none. A start owed from the store, which
+  names the branch and the base alone, takes the merged head from the issue's record. The worker's
+  working copy then starts a missing branch, or one still at its last reviewed head, at the base's
+  current head, and merges the base into later unmerged commits.
+time: 2027-01-02T12:22:53Z
+custom:
+  Issue: INFRA-3570-continuation-base

@@ -56,7 +56,19 @@ func taskOfStartRow(row int64, token claim.Token, payload record.SuperviseReques
 	if payload.LevelResume() {
 		task.Entry = 0
 	}
+	if at := payload.StartAt; at != nil && at.MergedHead != "" {
+		task.StartAt = supervise.StartAt(*at)
+	}
 	return task
+}
+
+func startAtOnRecord(at *record.StartAt, issue record.Issue) *record.StartAt {
+	if at == nil || at.MergedHead != "" || !record.OnNextChange(issue) || issue.NextChangeStart.Head == "" {
+		return at
+	}
+	filled := *at
+	filled.MergedHead = issue.NextChangeStart.Head
+	return &filled
 }
 
 // startWords is what a start by command says itself, beside the news: nothing where the agent's task or its catch-up

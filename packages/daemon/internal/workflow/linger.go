@@ -581,6 +581,27 @@ func (e *Engine) heldSnapshotMerge(ctx context.Context, issue record.Issue, snap
 	return snapshot
 }
 
+func (e *Engine) branchStartOf(ctx context.Context, tx pgx.Tx, issue record.Issue) (record.Merge, error) {
+	merges, snapshot, err := e.mergesOfRun(ctx, tx, issue, "the start of a next change")
+	if err != nil {
+		return record.Merge{}, err
+	}
+	var newest *record.PullRequest
+	for _, pr := range merges {
+		if e.sameRepository(pr.Repo, issue.Repo) && (newest == nil || e.mergedAfter(pr, newest, snapshot)) {
+			newest = pr
+		}
+	}
+	if newest != nil {
+		merge := e.mergeOf(issue, *newest)
+		return record.Merge{Number: merge.Number, Base: merge.Base, Head: merge.Head}, nil
+	}
+	if snapshot == nil && issue.Merge.Merged() && (issue.Merge.Repo == "" || e.sameRepository(issue.Merge.Repo, issue.Repo)) {
+		return record.Merge{Number: issue.Merge.Number, Base: issue.Merge.Base, Head: issue.Merge.Head}, nil
+	}
+	return record.Merge{}, nil
+}
+
 func (e *Engine) runStart(ctx context.Context, tx pgx.Tx, issue record.Issue, started time.Time) (time.Time, error) {
 	set, err := e.pullRequestSet(ctx, tx, issue.Key)
 	if err != nil {
