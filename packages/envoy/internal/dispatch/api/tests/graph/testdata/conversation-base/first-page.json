@@ -1,0 +1,5230 @@
+{
+  "issue": "TREE-1",
+  "view": "conversation",
+  "converted": false,
+  "documents": null,
+  "nodes": [
+    {
+      "child_count": 213,
+      "kind": "comment",
+      "id": "<uuid-1>",
+      "supertag": "comment",
+      "role": "tree",
+      "parent": {
+        "kind": "issue",
+        "id": "TREE-1",
+        "supertag": "issue",
+        "first_line": "A conversation tree"
+      },
+      "rank": null,
+      "author": [
+        {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        }
+      ],
+      "state": "live",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:02:00Z",
+      "attributes": {},
+      "text": "Every write keeps its order.",
+      "words_revision": "1"
+    },
+    {
+      "child_count": 0,
+      "kind": "comment",
+      "id": "<uuid-2>",
+      "supertag": "comment",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": null,
+      "author": [
+        {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        }
+      ],
+      "state": "live",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:03:00Z",
+      "attributes": {},
+      "text": "A reply.",
+      "words_revision": "1"
+    },
+    {
+      "child_count": 1,
+      "kind": "requirement",
+      "id": "<uuid-3>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": null,
+      "author": [
+        {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        }
+      ],
+      "state": "settled",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:04:00Z",
+      "attributes": {},
+      "text": "Writes keep their order.",
+      "revision": "2000000000024"
+    },
+    {
+      "child_count": 0,
+      "kind": "check",
+      "id": "<uuid-4>",
+      "supertag": "check",
+      "role": "tree",
+      "parent": {
+        "kind": "requirement",
+        "id": "<uuid-3>",
+        "supertag": "requirement",
+        "first_line": "Writes keep their order."
+      },
+      "rank": null,
+      "author": [
+        {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        }
+      ],
+      "state": "settled",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:05:00Z",
+      "attributes": {
+        "when": "after_merge"
+      },
+      "text": "Two writes read back in order.",
+      "revision": "2000000000033",
+      "serves": [
+        "dispatch://requirement/<uuid-3>"
+      ]
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-5>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": null,
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "rejected",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:06:00Z",
+      "rejected_at": "2026-01-01T09:07:00Z",
+      "rejected_by": {
+        "kind": "user",
+        "id": "alice",
+        "proven": true
+      },
+      "attributes": {},
+      "text": "Reloads keep the order.",
+      "revision": "2000000000043"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-6>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": null,
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 0 keeps its order.",
+      "revision": "2000000000050"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-7>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": null,
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 70 keeps its order.",
+      "revision": "2000000000609"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-8>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": null,
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:10:00Z",
+      "attributes": {},
+      "text": "Write 140 keeps its order.",
+      "revision": "2000000001168"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-9>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-1>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 1 keeps its order.",
+      "revision": "2000000000058"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-10>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-2>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 2 keeps its order.",
+      "revision": "2000000000066"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-11>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-3>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 3 keeps its order.",
+      "revision": "2000000000074"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-12>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-4>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 4 keeps its order.",
+      "revision": "2000000000082"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-13>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-5>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 5 keeps its order.",
+      "revision": "2000000000090"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-14>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-6>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 6 keeps its order.",
+      "revision": "2000000000098"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-15>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-7>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 7 keeps its order.",
+      "revision": "2000000000106"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-16>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-8>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 8 keeps its order.",
+      "revision": "2000000000114"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-17>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-9>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 9 keeps its order.",
+      "revision": "2000000000122"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-18>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-10>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 10 keeps its order.",
+      "revision": "2000000000130"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-19>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-11>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 11 keeps its order.",
+      "revision": "2000000000138"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-20>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-12>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 12 keeps its order.",
+      "revision": "2000000000146"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-21>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-13>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 13 keeps its order.",
+      "revision": "2000000000154"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-22>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-14>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 14 keeps its order.",
+      "revision": "2000000000162"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-23>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-15>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 15 keeps its order.",
+      "revision": "2000000000170"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-24>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-16>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 16 keeps its order.",
+      "revision": "2000000000178"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-25>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-17>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 17 keeps its order.",
+      "revision": "2000000000186"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-26>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-18>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 18 keeps its order.",
+      "revision": "2000000000194"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-27>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-19>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 19 keeps its order.",
+      "revision": "2000000000202"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-28>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-20>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 20 keeps its order.",
+      "revision": "2000000000210"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-29>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-21>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 21 keeps its order.",
+      "revision": "2000000000218"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-30>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-22>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 22 keeps its order.",
+      "revision": "2000000000226"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-31>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-23>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 23 keeps its order.",
+      "revision": "2000000000234"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-32>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-24>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 24 keeps its order.",
+      "revision": "2000000000242"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-33>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-25>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 25 keeps its order.",
+      "revision": "2000000000250"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-34>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-26>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 26 keeps its order.",
+      "revision": "2000000000258"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-35>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-27>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 27 keeps its order.",
+      "revision": "2000000000266"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-36>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-28>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 28 keeps its order.",
+      "revision": "2000000000274"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-37>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-29>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 29 keeps its order.",
+      "revision": "2000000000282"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-38>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-30>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 30 keeps its order.",
+      "revision": "2000000000290"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-39>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-31>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 31 keeps its order.",
+      "revision": "2000000000298"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-40>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-32>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 32 keeps its order.",
+      "revision": "2000000000306"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-41>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-33>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 33 keeps its order.",
+      "revision": "2000000000314"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-42>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-34>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 34 keeps its order.",
+      "revision": "2000000000322"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-43>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-35>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 35 keeps its order.",
+      "revision": "2000000000330"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-44>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-36>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 36 keeps its order.",
+      "revision": "2000000000338"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-45>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-37>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 37 keeps its order.",
+      "revision": "2000000000346"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-46>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-38>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 38 keeps its order.",
+      "revision": "2000000000354"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-47>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-39>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 39 keeps its order.",
+      "revision": "2000000000362"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-48>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-40>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 40 keeps its order.",
+      "revision": "2000000000370"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-49>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-41>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 41 keeps its order.",
+      "revision": "2000000000378"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-50>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-42>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 42 keeps its order.",
+      "revision": "2000000000386"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-51>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-43>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 43 keeps its order.",
+      "revision": "2000000000394"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-52>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-44>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 44 keeps its order.",
+      "revision": "2000000000402"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-53>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-45>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 45 keeps its order.",
+      "revision": "2000000000410"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-54>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-46>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 46 keeps its order.",
+      "revision": "2000000000418"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-55>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-47>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 47 keeps its order.",
+      "revision": "2000000000426"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-56>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-48>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 48 keeps its order.",
+      "revision": "2000000000434"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-57>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-49>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 49 keeps its order.",
+      "revision": "2000000000442"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-58>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-50>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 50 keeps its order.",
+      "revision": "2000000000450"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-59>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-51>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 51 keeps its order.",
+      "revision": "2000000000458"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-60>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-52>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 52 keeps its order.",
+      "revision": "2000000000466"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-61>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-53>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 53 keeps its order.",
+      "revision": "2000000000474"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-62>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-54>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 54 keeps its order.",
+      "revision": "2000000000482"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-63>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-55>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 55 keeps its order.",
+      "revision": "2000000000490"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-64>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-56>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 56 keeps its order.",
+      "revision": "2000000000498"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-65>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-57>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 57 keeps its order.",
+      "revision": "2000000000506"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-66>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-58>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 58 keeps its order.",
+      "revision": "2000000000514"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-67>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-59>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 59 keeps its order.",
+      "revision": "2000000000522"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-68>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-60>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 60 keeps its order.",
+      "revision": "2000000000530"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-69>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-61>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 61 keeps its order.",
+      "revision": "2000000000538"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-70>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-62>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 62 keeps its order.",
+      "revision": "2000000000546"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-71>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-63>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 63 keeps its order.",
+      "revision": "2000000000554"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-72>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-64>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 64 keeps its order.",
+      "revision": "2000000000562"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-73>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-65>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 65 keeps its order.",
+      "revision": "2000000000570"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-74>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-66>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 66 keeps its order.",
+      "revision": "2000000000578"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-75>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-67>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 67 keeps its order.",
+      "revision": "2000000000586"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-76>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-68>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 68 keeps its order.",
+      "revision": "2000000000594"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-77>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-69>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:08:00Z",
+      "attributes": {},
+      "text": "Write 69 keeps its order.",
+      "revision": "2000000000602"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-78>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-70>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 71 keeps its order.",
+      "revision": "2000000000617"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-79>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-71>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 72 keeps its order.",
+      "revision": "2000000000625"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-80>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-72>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 73 keeps its order.",
+      "revision": "2000000000633"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-81>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-73>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 74 keeps its order.",
+      "revision": "2000000000641"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-82>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-74>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 75 keeps its order.",
+      "revision": "2000000000649"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-83>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-75>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 76 keeps its order.",
+      "revision": "2000000000657"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-84>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-76>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 77 keeps its order.",
+      "revision": "2000000000665"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-85>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-77>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 78 keeps its order.",
+      "revision": "2000000000673"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-86>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-78>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 79 keeps its order.",
+      "revision": "2000000000681"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-87>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-79>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 80 keeps its order.",
+      "revision": "2000000000689"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-88>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-80>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 81 keeps its order.",
+      "revision": "2000000000697"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-89>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-81>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 82 keeps its order.",
+      "revision": "2000000000705"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-90>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-82>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 83 keeps its order.",
+      "revision": "2000000000713"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-91>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-83>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 84 keeps its order.",
+      "revision": "2000000000721"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-92>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-84>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 85 keeps its order.",
+      "revision": "2000000000729"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-93>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-85>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 86 keeps its order.",
+      "revision": "2000000000737"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-94>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-86>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 87 keeps its order.",
+      "revision": "2000000000745"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-95>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-87>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 88 keeps its order.",
+      "revision": "2000000000753"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-96>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-88>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 89 keeps its order.",
+      "revision": "2000000000761"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-97>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-89>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 90 keeps its order.",
+      "revision": "2000000000769"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-98>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-90>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 91 keeps its order.",
+      "revision": "2000000000777"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-99>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-91>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 92 keeps its order.",
+      "revision": "2000000000785"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-100>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-92>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 93 keeps its order.",
+      "revision": "2000000000793"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-101>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-93>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 94 keeps its order.",
+      "revision": "2000000000801"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-102>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-94>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 95 keeps its order.",
+      "revision": "2000000000809"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-103>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-95>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 96 keeps its order.",
+      "revision": "2000000000817"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-104>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-96>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 97 keeps its order.",
+      "revision": "2000000000825"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-105>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-97>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 98 keeps its order.",
+      "revision": "2000000000833"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-106>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-98>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 99 keeps its order.",
+      "revision": "2000000000841"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-107>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-99>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 100 keeps its order.",
+      "revision": "2000000000849"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-108>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-100>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 101 keeps its order.",
+      "revision": "2000000000857"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-109>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-101>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 102 keeps its order.",
+      "revision": "2000000000865"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-110>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-102>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 103 keeps its order.",
+      "revision": "2000000000873"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-111>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-103>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 104 keeps its order.",
+      "revision": "2000000000881"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-112>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-104>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 105 keeps its order.",
+      "revision": "2000000000889"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-113>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-105>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 106 keeps its order.",
+      "revision": "2000000000897"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-114>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-106>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 107 keeps its order.",
+      "revision": "2000000000905"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-115>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-107>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 108 keeps its order.",
+      "revision": "2000000000913"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-116>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-108>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 109 keeps its order.",
+      "revision": "2000000000921"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-117>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-109>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 110 keeps its order.",
+      "revision": "2000000000929"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-118>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-110>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 111 keeps its order.",
+      "revision": "2000000000937"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-119>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-111>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 112 keeps its order.",
+      "revision": "2000000000945"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-120>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-112>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 113 keeps its order.",
+      "revision": "2000000000953"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-121>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-113>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 114 keeps its order.",
+      "revision": "2000000000961"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-122>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-114>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 115 keeps its order.",
+      "revision": "2000000000969"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-123>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-115>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 116 keeps its order.",
+      "revision": "2000000000977"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-124>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-116>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 117 keeps its order.",
+      "revision": "2000000000985"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-125>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-117>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 118 keeps its order.",
+      "revision": "2000000000993"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-126>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-118>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 119 keeps its order.",
+      "revision": "2000000001001"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-127>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-119>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 120 keeps its order.",
+      "revision": "2000000001009"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-128>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-120>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 121 keeps its order.",
+      "revision": "2000000001017"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-129>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-121>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 122 keeps its order.",
+      "revision": "2000000001025"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-130>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-122>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 123 keeps its order.",
+      "revision": "2000000001033"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-131>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-123>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 124 keeps its order.",
+      "revision": "2000000001041"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-132>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-124>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 125 keeps its order.",
+      "revision": "2000000001049"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-133>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-125>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 126 keeps its order.",
+      "revision": "2000000001057"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-134>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-126>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 127 keeps its order.",
+      "revision": "2000000001065"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-135>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-127>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 128 keeps its order.",
+      "revision": "2000000001073"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-136>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-128>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 129 keeps its order.",
+      "revision": "2000000001081"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-137>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-129>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 130 keeps its order.",
+      "revision": "2000000001089"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-138>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-130>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 131 keeps its order.",
+      "revision": "2000000001097"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-139>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-131>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 132 keeps its order.",
+      "revision": "2000000001105"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-140>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-132>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 133 keeps its order.",
+      "revision": "2000000001113"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-141>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-133>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 134 keeps its order.",
+      "revision": "2000000001121"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-142>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-134>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 135 keeps its order.",
+      "revision": "2000000001129"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-143>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-135>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 136 keeps its order.",
+      "revision": "2000000001137"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-144>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-136>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 137 keeps its order.",
+      "revision": "2000000001145"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-145>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-137>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 138 keeps its order.",
+      "revision": "2000000001153"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-146>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-138>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:09:00Z",
+      "attributes": {},
+      "text": "Write 139 keeps its order.",
+      "revision": "2000000001161"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-147>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-139>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:10:00Z",
+      "attributes": {},
+      "text": "Write 141 keeps its order.",
+      "revision": "2000000001176"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-148>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-140>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:10:00Z",
+      "attributes": {},
+      "text": "Write 142 keeps its order.",
+      "revision": "2000000001184"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-149>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-141>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:10:00Z",
+      "attributes": {},
+      "text": "Write 143 keeps its order.",
+      "revision": "2000000001192"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-150>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-142>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:10:00Z",
+      "attributes": {},
+      "text": "Write 144 keeps its order.",
+      "revision": "2000000001200"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-151>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-143>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:10:00Z",
+      "attributes": {},
+      "text": "Write 145 keeps its order.",
+      "revision": "2000000001208"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-152>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-144>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:10:00Z",
+      "attributes": {},
+      "text": "Write 146 keeps its order.",
+      "revision": "2000000001216"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-153>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-145>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:10:00Z",
+      "attributes": {},
+      "text": "Write 147 keeps its order.",
+      "revision": "2000000001224"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-154>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-146>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:10:00Z",
+      "attributes": {},
+      "text": "Write 148 keeps its order.",
+      "revision": "2000000001232"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-155>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-147>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:10:00Z",
+      "attributes": {},
+      "text": "Write 149 keeps its order.",
+      "revision": "2000000001240"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-156>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-148>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:10:00Z",
+      "attributes": {},
+      "text": "Write 150 keeps its order.",
+      "revision": "2000000001248"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-157>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-149>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:10:00Z",
+      "attributes": {},
+      "text": "Write 151 keeps its order.",
+      "revision": "2000000001256"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-158>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-150>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:10:00Z",
+      "attributes": {},
+      "text": "Write 152 keeps its order.",
+      "revision": "2000000001264"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-159>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-151>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:10:00Z",
+      "attributes": {},
+      "text": "Write 153 keeps its order.",
+      "revision": "2000000001272"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-160>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-152>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:10:00Z",
+      "attributes": {},
+      "text": "Write 154 keeps its order.",
+      "revision": "2000000001280"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-161>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-153>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:10:00Z",
+      "attributes": {},
+      "text": "Write 155 keeps its order.",
+      "revision": "2000000001288"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-162>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-154>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:10:00Z",
+      "attributes": {},
+      "text": "Write 156 keeps its order.",
+      "revision": "2000000001296"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-163>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-155>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:10:00Z",
+      "attributes": {},
+      "text": "Write 157 keeps its order.",
+      "revision": "2000000001304"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-164>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-156>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:10:00Z",
+      "attributes": {},
+      "text": "Write 158 keeps its order.",
+      "revision": "2000000001312"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-165>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-157>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:10:00Z",
+      "attributes": {},
+      "text": "Write 159 keeps its order.",
+      "revision": "2000000001320"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-166>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-158>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:10:00Z",
+      "attributes": {},
+      "text": "Write 160 keeps its order.",
+      "revision": "2000000001328"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-167>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-159>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:10:00Z",
+      "attributes": {},
+      "text": "Write 161 keeps its order.",
+      "revision": "2000000001336"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-168>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-160>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:10:00Z",
+      "attributes": {},
+      "text": "Write 162 keeps its order.",
+      "revision": "2000000001344"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-169>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-161>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:10:00Z",
+      "attributes": {},
+      "text": "Write 163 keeps its order.",
+      "revision": "2000000001352"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-170>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-162>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:10:00Z",
+      "attributes": {},
+      "text": "Write 164 keeps its order.",
+      "revision": "2000000001360"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-171>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-163>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:10:00Z",
+      "attributes": {},
+      "text": "Write 165 keeps its order.",
+      "revision": "2000000001368"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-172>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-164>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:10:00Z",
+      "attributes": {},
+      "text": "Write 166 keeps its order.",
+      "revision": "2000000001376"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-173>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-165>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:10:00Z",
+      "attributes": {},
+      "text": "Write 167 keeps its order.",
+      "revision": "2000000001384"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-174>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-166>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:10:00Z",
+      "attributes": {},
+      "text": "Write 168 keeps its order.",
+      "revision": "2000000001392"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-175>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-167>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:10:00Z",
+      "attributes": {},
+      "text": "Write 169 keeps its order.",
+      "revision": "2000000001400"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-176>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-168>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:10:00Z",
+      "attributes": {},
+      "text": "Write 170 keeps its order.",
+      "revision": "2000000001408"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-177>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-169>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:10:00Z",
+      "attributes": {},
+      "text": "Write 171 keeps its order.",
+      "revision": "2000000001416"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-178>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-170>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:10:00Z",
+      "attributes": {},
+      "text": "Write 172 keeps its order.",
+      "revision": "2000000001424"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-179>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-171>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:10:00Z",
+      "attributes": {},
+      "text": "Write 173 keeps its order.",
+      "revision": "2000000001432"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-180>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-172>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:10:00Z",
+      "attributes": {},
+      "text": "Write 174 keeps its order.",
+      "revision": "2000000001440"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-181>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-173>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:10:00Z",
+      "attributes": {},
+      "text": "Write 175 keeps its order.",
+      "revision": "2000000001448"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-182>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-174>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:10:00Z",
+      "attributes": {},
+      "text": "Write 176 keeps its order.",
+      "revision": "2000000001456"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-183>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-175>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:10:00Z",
+      "attributes": {},
+      "text": "Write 177 keeps its order.",
+      "revision": "2000000001464"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-184>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-176>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:10:00Z",
+      "attributes": {},
+      "text": "Write 178 keeps its order.",
+      "revision": "2000000001472"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-185>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-177>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:10:00Z",
+      "attributes": {},
+      "text": "Write 179 keeps its order.",
+      "revision": "2000000001480"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-186>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-178>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:10:00Z",
+      "attributes": {},
+      "text": "Write 180 keeps its order.",
+      "revision": "2000000001488"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-187>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-179>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:10:00Z",
+      "attributes": {},
+      "text": "Write 181 keeps its order.",
+      "revision": "2000000001496"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-188>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-180>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:10:00Z",
+      "attributes": {},
+      "text": "Write 182 keeps its order.",
+      "revision": "2000000001504"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-189>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-181>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:10:00Z",
+      "attributes": {},
+      "text": "Write 183 keeps its order.",
+      "revision": "2000000001512"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-190>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-182>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:10:00Z",
+      "attributes": {},
+      "text": "Write 184 keeps its order.",
+      "revision": "2000000001520"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-191>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-183>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:10:00Z",
+      "attributes": {},
+      "text": "Write 185 keeps its order.",
+      "revision": "2000000001528"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-192>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-184>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:10:00Z",
+      "attributes": {},
+      "text": "Write 186 keeps its order.",
+      "revision": "2000000001536"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-193>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-185>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:10:00Z",
+      "attributes": {},
+      "text": "Write 187 keeps its order.",
+      "revision": "2000000001544"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-194>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-186>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:10:00Z",
+      "attributes": {},
+      "text": "Write 188 keeps its order.",
+      "revision": "2000000001552"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-195>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-187>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:10:00Z",
+      "attributes": {},
+      "text": "Write 189 keeps its order.",
+      "revision": "2000000001560"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-196>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-188>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:10:00Z",
+      "attributes": {},
+      "text": "Write 190 keeps its order.",
+      "revision": "2000000001568"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-197>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-189>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:10:00Z",
+      "attributes": {},
+      "text": "Write 191 keeps its order.",
+      "revision": "2000000001576"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-198>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-190>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:10:00Z",
+      "attributes": {},
+      "text": "Write 192 keeps its order.",
+      "revision": "2000000001584"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-199>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-191>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:10:00Z",
+      "attributes": {},
+      "text": "Write 193 keeps its order.",
+      "revision": "2000000001592"
+    },
+    {
+      "child_count": 0,
+      "kind": "requirement",
+      "id": "<uuid-200>",
+      "supertag": "requirement",
+      "role": "tree",
+      "parent": {
+        "kind": "comment",
+        "id": "<uuid-1>",
+        "supertag": "comment",
+        "first_line": "Every write keeps its order."
+      },
+      "rank": "<rank-192>",
+      "author": [
+        {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        }
+      ],
+      "state": "proposed",
+      "visibility": "project",
+      "made_at": "2026-01-01T09:10:00Z",
+      "attributes": {},
+      "text": "Write 194 keeps its order.",
+      "revision": "2000000001600"
+    }
+  ],
+  "document_nodes": [],
+  "tuples": [],
+  "cursor": "{\"Issue\":\"TREE-1\",\"Branch\":\"\",\"Kind\":\"\",\"Reader\":\"e36c022f12860601ddafd8de0fd7e2c8\",\"Source\":\"\",\"Before\":\"\",\"View\":\"conversation\",\"Placement\":2000000001726,\"Node\":{\"kind\":\"requirement\",\"id\":\"<uuid-200>\"}}",
+  "remaining": 17,
+  "comments_before": null,
+  "may_write": true,
+  "may_settle": true
+}
