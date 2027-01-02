@@ -21,6 +21,8 @@ var RunSuggestionOutcomeSweepForTest = runSuggestionOutcomeSweep
 
 const SuggestionOutcomePageForTest = suggestionOutcomePage
 
+var SuggestionOutcomePassForTest = suggestionOutcomePass
+
 var SuggestionOutcomeScheduleForTest = suggestionOutcomeSchedule
 
 func SuggestionScheduleClockForTest(v *suggestionSchedule) *clock.Clock { return &v.clock }

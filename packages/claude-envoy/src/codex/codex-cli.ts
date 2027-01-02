@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process"
 import { randomBytes } from "node:crypto"
-import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs"
+import { closeSync, fsyncSync, mkdirSync, openSync, writeSync } from "node:fs"
 import { lstat, readdir, rename, rm, stat } from "node:fs/promises"
 import { createConnection, type Socket } from "node:net"
 import { dirname, isAbsolute, join } from "node:path"
@@ -8,6 +8,7 @@ import { cutText, tailStart } from "@legion/contracts/text-cut"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import { REPEAT_LINES } from "@legion/envoy-client/host/identity"
 import { z } from "zod"
+import { readProcEnvironment } from "../host-process-env"
 import { readKeptTextSync } from "../kept-file"
 import {
   codexPhaseNewsDirectory,
@@ -33,20 +34,9 @@ export interface CodexCommand {
 export function codexProcessEnv(
   pid: number,
   fallback: Readonly<Record<string, string | undefined>>,
-  read: (path: string) => string = (path) => readFileSync(path, "utf8"),
+  read?: (path: string) => string,
 ): Readonly<Record<string, string | undefined>> {
-  let raw: string
-  try {
-    raw = read(`/proc/${pid}/environ`)
-  } catch {
-    return fallback
-  }
-  const env: Record<string, string> = {}
-  for (const entry of raw.split("\0")) {
-    const equals = entry.indexOf("=")
-    if (equals > 0) env[entry.slice(0, equals)] = entry.slice(equals + 1)
-  }
-  return Object.keys(env).length === 0 ? fallback : env
+  return readProcEnvironment(pid, read) ?? fallback
 }
 
 export function childEnv(command: Pick<CodexCommand, "codexHome" | "env">): Record<string, string> {

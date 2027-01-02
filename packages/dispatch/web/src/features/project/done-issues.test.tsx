@@ -25,11 +25,11 @@ import { eventRefreshTargets, lostConnectionReads } from "../../api/event-refres
 import { projectsQuery } from "../../api/queries";
 import type { DispatchQueryClient } from "../../api/query-client";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { openIssueStatuses } from "../../lib/issue-status";
 import { listed } from "../refs/agent-name-fixture";
 import { AgentRegistryPoller } from "../refs/agent-registry";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import { ProjectPage } from "./ProjectPage";
 
 const VIEW_PREFERENCE = userPreferenceStorageKey("alice", "project.issue-view");
@@ -305,7 +305,7 @@ test("a search says that nothing matches once the read of the agents' names has 
   const answer = Promise.withResolvers<void>();
   answerDoneReads({ issues: [doneIssue(1, { created_by: agentOf(1) })] });
   answerRequests(
-    http.get("/api/v1/agents/states", async () => {
+    http.get("/api/v2/agents/states", async () => {
       await answer.promise;
       return Response.json({ code: "INVALID_QUERY", error: "no names" }, { status: 400 });
     })
