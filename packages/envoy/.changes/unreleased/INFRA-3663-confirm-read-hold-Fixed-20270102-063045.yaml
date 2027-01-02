@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Before an App call goes out, Dispatch reads the GitHub rate limits again where the redelivery
+  watch applied a change since the call's first read. Dispatch now also checks, after that read
+  answers, for a limit the watch carried while the read was out. If it finds one, the call sends
+  nothing. If the watch applied another change during the read, Dispatch reads the rate limits
+  once more. These reads send nothing to GitHub.
+time: 2027-01-02T06:30:45Z
+custom:
+  Issue: INFRA-3663
