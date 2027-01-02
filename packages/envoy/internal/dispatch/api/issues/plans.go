@@ -65,6 +65,20 @@ func planVersionTasks(taskForm bool, tasks []workflowstore.PlanTask) []workflows
 	return tasks
 }
 
+func repeatsSelectedTaskPlan(input core.PlanRecordInput, id string, tasks []workflowstore.PlanTask, held *workflowstore.Plan) bool {
+	parsed, err := uuid.Parse(id)
+	if err != nil || !held.TaskForm() || held.ID != parsed.String() || input.HasDisposition() {
+		return false
+	}
+	input.Tasks = slices.Clone(input.Tasks)
+	for i, bound := range tasks {
+		input.Tasks[i].BlockID = bound.BlockID
+		input.Tasks[i].Workspace = bound.Workspace
+		input.Tasks[i].FixesDefect = bound.FixesDefect
+	}
+	return input.MatchesLegacyPlan(*held)
+}
+
 func (s *Server) putIssuePlan(w http.ResponseWriter, r *http.Request) {
 	input, ok := r.Context().Value(core.AdmittedPlanBodyKey{}).(core.PlanRecordInput)
 	if !ok {
@@ -326,6 +340,10 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 				return
 			}
 			routing.WriteJSON(w, http.StatusOK, core.PlanRecord(*previous))
+			return
+		}
+		if err := workflowstore.ValidateTaskPlanModels(tasks); err != nil && !repeatsSelectedTaskPlan(input, planID, tasks, previous) {
+			core.WriteError(w, r, apicode.PlanInput, err.Error())
 			return
 		}
 		previous.CarryTaskSlotKeys(planID, input.Source, input.Generation, tasks)

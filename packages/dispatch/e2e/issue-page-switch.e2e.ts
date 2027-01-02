@@ -85,7 +85,8 @@ async function expectNewPageAlone(page: Page, issue: Seeded): Promise<void> {
   await expect(newPage.locator("h1"), "the new page draws an h1 beside its title").toHaveCount(1);
   await expect(viewTab(page, "Spec")).toHaveCount(0);
   await expect(newPage.getByRole("tab")).toHaveCount(0);
-  const footSlot = '[data-testid="issue-composer"], [data-outline-end]';
+  const footSlot =
+    '[data-testid="issue-composer"], [data-outline-end], [data-testid="issue-foot-references"]';
   const filled = `[data-issue-header], [data-filter-row], [data-dashboard], [data-testid="issue-contents"], [data-spec-body], ${footSlot}`;
   const header = newPage.locator("[data-issue-header]");
   const row = newPage.locator("[data-filter-row]");
@@ -306,7 +307,12 @@ test("with the setting on, an issue's loading, failure, absence and refused addr
   });
 
   await page.goto(`/issues/${issue.key}`);
-  await expect(newPage.getByText("Loading issue…", { exact: true })).toBeVisible();
+  await expect(
+    page
+      .getByTestId("main-content")
+      .getByRole("status")
+      .filter({ hasText: /^Loading issue…$/ })
+  ).toBeVisible();
   held.resolve();
   await expect(heading).toHaveText(issue.title);
   await expect(page).toHaveTitle(`${issue.key} · ${issue.title} · Dispatch`);

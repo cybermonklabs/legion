@@ -55,6 +55,7 @@ _IMPORTED_TEST_FIXTURES = glob(["fixtures/live/*.json"]) + [
     "fixtures/legion-wake-report/delivery-ready.json",
     "fixtures/my-answers-v1-f0f64168.schema.json",
     "fixtures/my-answers-v1-head.json",
+    "fixtures/own-repo-label.json",
     "fixtures/project-tokens.json",
     "fixtures/references-sections.json",
 ]
@@ -564,6 +565,7 @@ exports_files(
     visibility = [
         "//packages/daemon/internal/notify:__pkg__",
         "//packages/envoy/internal/contracts:__pkg__",
+        "//packages/envoy/internal/dispatch/model:__pkg__",
         "//packages/envoy/internal/store:__pkg__",
     ],
 )
@@ -784,6 +786,7 @@ exports_files(
         "fixtures/ask-reply-recipients.json",
         "fixtures/dispatch-openapi-v2-cli-members.json",
         "fixtures/live/event.json",
+        "fixtures/own-repo-label.json",
         "fixtures/priority-ids.json",
         "fixtures/references-sections.json",
         "fixtures/session-delivery-modes.json",

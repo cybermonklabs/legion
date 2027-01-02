@@ -104,6 +104,7 @@ func listBackfillHeads(ctx context.Context, pool *store.Pool, scope backfillScop
 	for _, h := range candidates {
 		if place, held := places[h.key()]; held {
 			listed[place].issues = append(listed[place].issues, h.issues...)
+			listed[place].mergedAt = h.mergedAt
 			continue
 		}
 		places[h.key()] = len(listed)

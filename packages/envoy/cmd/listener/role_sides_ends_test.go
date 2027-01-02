@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/rolestore"
@@ -116,7 +117,7 @@ func TestEachWayThatGivesRolesUpChangesNoneOfThemWhileTheGroupOfOneMoves(t *test
 			}
 
 			before := rig.heldNow(t)
-			_, _, err := unfollow(testwait.Context(t), rig.deps, listenerwire.InterestsUnfollowRequest{
+			_, _, err := unfollow(testwait.Context(t), rig.deps, logging.New("test"), listenerwire.InterestsUnfollowRequest{
 				RequestID: "row-1", SessionID: sidesHolder, Topics: []string{contracts.RoleTopicPrefix + sidesSmall, contracts.RoleTopicPrefix + sidesRole},
 				Asker: listenerwire.UnfollowAsker{Kind: listenerwire.UnfollowAskerPerson},
 			})
