@@ -53,10 +53,11 @@ func changedSinceID(t *testing.T, body []byte) string {
 }
 
 // TestAnItemThatChangedAfterItsPlanWasShownWaitsForApprovalAgain: the person's plan deletes a comment,
-// renames a document or a priority, rewords an ask, resolves an ask, or closes an issue with an open
-// question. The item changes outside the bar after the plan shows it. The approval of the plan as it
-// was shown writes nothing and releases nothing to a worker: the row shows the item as it is now and
-// waits for approval again, and the approval of that row writes its change once.
+// renames a document or a priority, rewords an ask, resolves an ask, retracts a check result, or
+// closes an issue with an open question. The item changes outside the bar after the plan shows it.
+// The approval of the plan as it was shown writes nothing and releases nothing to a worker: the row
+// shows the item as it is now and waits for approval again, and the approval of that row writes its
+// change once.
 func TestAnItemThatChangedAfterItsPlanWasShownWaitsForApprovalAgain(t *testing.T) {
 	t.Parallel()
 	for name, seed := range map[string]func(t *testing.T, w testserver.CommandWitness, issue string) changedSinceCase{
@@ -215,6 +216,28 @@ func TestAnItemThatChangedAfterItsPlanWasShownWaitsForApprovalAgain(t *testing.T
 					var read struct{ Status string }
 					if err := json.Unmarshal(changedSinceWrite(t, w, "read the issue", http.MethodGet, "/api/v2/issues/"+issue, nil, http.StatusOK), &read); err != nil || read.Status != "done" {
 						t.Errorf("the issue is %q (%v) after the approved close, want done", read.Status, err)
+					}
+				},
+			}
+		},
+		"a_retraction_after_the_same_one_outside_the_bar": func(t *testing.T, w testserver.CommandWitness, issue string) changedSinceCase {
+			apitest.UploadDocument(t, w.Alice, "/api/v1/issues/"+issue, "verification.md", apitest.TwoChecks)
+			id := apitest.RecordResultAsSession(t, w.Handler, issue, "ses-tide-recorder", apitest.ResultBody("k1", "fail", apitest.HeadCommit, nil)).ID
+			path := "/api/v2/results/" + id + "/state"
+			const reason = "The run read last year's tide table."
+			retraction := map[string]any{"state": "retracted", "reason": reason}
+			return changedSinceCase{
+				change: apitest.CommandCall(t, http.MethodPut, path, retraction),
+				edit: func(t *testing.T) {
+					changedSinceWrite(t, w, "retract the result", http.MethodPut, path, retraction, http.StatusOK)
+				},
+				shows: func(row goingplan.Row) bool {
+					var now struct{ Retracted *struct{ Reason string } }
+					return json.Unmarshal(row.Before, &now) == nil && now.Retracted != nil && now.Retracted.Reason == reason
+				},
+				done: func(t *testing.T) {
+					if stored, held := apitest.StoredRetraction(t, w.Db, id); !held || stored.Reason != reason {
+						t.Errorf("the result's retraction is %+v (held %v) after the approved retraction, want the one made outside the bar", stored, held)
 					}
 				},
 			}

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/checks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
@@ -230,6 +231,12 @@ func (b *PlanBackend) read(ctx context.Context, kind, ref string) (json.RawMessa
 		return json.Marshal(struct {
 			Key string `json:"key"`
 		}{key})
+	case "result":
+		result, err := checks.ResultAs(ctx, b.server.Deps.Store.Pool, b.person, ref)
+		if err != nil {
+			return nil, goingPlanPermission(err)
+		}
+		return json.Marshal(result)
 	default:
 		return nil, fmt.Errorf("unknown plan lookup %q", kind)
 	}
