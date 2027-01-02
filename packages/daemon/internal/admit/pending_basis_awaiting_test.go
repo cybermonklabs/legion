@@ -1,12 +1,10 @@
 package admit
 
 import (
-	"context"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -83,69 +81,59 @@ func registeredPendingWhileWaiting(t *testing.T, pool *pgxpool.Pool, admission *
 
 func requestWaitingRoot(t *testing.T) (*pgxpool.Pool, *Admission, string) {
 	t.Helper()
-	const ask = "ask-approval"
 	pool := migratedPool(t)
 	seedSlotted(t, pool, "LEGION-208", "U")
 	seedWaiting(t, pool, "LEGION-300", "V")
 	seedArchitectClaim(t, pool, "LEGION-208", true)
-	seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 3})
-	inTx(t, pool, func(tx pgx.Tx) {
-		records := record.NewStore()
-		if err := records.PutRootAsk(context.Background(), tx, record.RootAsk{Issue: "LEGION-208", Ask: ask, Kind: record.AskApproval,
-			Artifact: "artifact-208", Open: true, Seq: 5, WaitingOn: "human", WaitingOnSeq: 5, ByTree: true}); err != nil {
-			t.Fatalf("record the approval request of LEGION-208: %v", err)
-		}
-		if err := records.Declare(context.Background(), tx, "LEGION-208", record.EventMark{Seq: 5}); err != nil {
-			t.Fatalf("declare the hand-back of LEGION-208: %v", err)
-		}
-	})
+	seedRequestHandBack(t, pool, "LEGION-208", 5)
 	admission := newAdmissionWithGate(t, 1, config.DesignGateRootIssues, nil)
 	tick(t, pool, admission, "tick-1")
 	if root := issue(t, pool, "LEGION-208"); !root.AwaitingPerson() || root.Awaiting.GateVersion != 3 || root.Awaiting.Artifact != "artifact-208" {
 		t.Fatalf("the root = %s (awaiting %+v), want it waiting on its gate at version 3", root.Phase, root.Awaiting)
 	}
-	return pool, admission, ask
+	return pool, admission, "ask-approval"
 }
 
-func waitingRootFor(t *testing.T, ownRequest bool) (*pgxpool.Pool, *Admission, string) {
+func waitingRootFor(t *testing.T, question bool) (*pgxpool.Pool, *Admission, string) {
 	t.Helper()
-	if ownRequest {
-		return requestWaitingRoot(t)
+	pool, admission, ask := requestWaitingRoot(t)
+	if question {
+		seedQuestionWithThePerson(t, pool, "LEGION-208", "ask-q", 4)
 	}
-	pool, admission := waitingRoot(t, config.DesignGateRootIssues)
-	return pool, admission, ""
+	return pool, admission, ask
 }
 
 func TestAPendingBasisMeetsARootWaitingOnAPerson(t *testing.T) {
 	t.Parallel()
 	const ancestorDocument = "the primary document of LEGION-150 (dispatch://LEGION-150/spec)"
 	for _, tc := range []struct {
-		name       string
-		ownRequest bool
-		act        intake.DispatchArtifact
-		by         record.Answer
-		says       []string
-		not        []string
+		name     string
+		question bool
+		act      intake.DispatchArtifact
+		by       record.Answer
+		says     []string
+		not      []string
 	}{
 		{
-			name: "a question of its own, then the person's approval of the ancestor's version", act: ancestorAct(intake.DispatchArtifactApproved, 60, ""),
-			by: record.AnsweredByApproval,
+			name: "a question beside its own approval request, then the person's approval of the ancestor's version", question: true,
+			act: ancestorAct(intake.DispatchArtifactApproved, 60, ""),
+			by:  record.AnsweredByApproval,
 			says: []string{"An ancestor's approval opened the spec step of LEGION-208 at version 3: a person's approval of " + ancestorDocument +
 				" stands for its version 4. No person approved your primary document at that version.", "The step stands open on that approval at version 3", workflow.DesignApprovedWake},
 			not: []string{"was approved", "Do not request approval"},
 		},
 		{
-			name: "a question of its own, then the person's changes request on the ancestor's version",
-			act:  ancestorAct(intake.DispatchArtifactChangesRequested, 61, "name the rollback path"), by: record.AnsweredByChanges,
+			name: "a question beside its own approval request, then the person's changes request on the ancestor's version", question: true,
+			act: ancestorAct(intake.DispatchArtifactChangesRequested, 61, "name the rollback path"), by: record.AnsweredByChanges,
 			says: []string{"The wait of your spec step on an ancestor's approval request ended: user:alice requested changes on version 4 of " +
 				ancestorDocument + `: "name the rollback path".`, "The spec step of LEGION-208 no longer waits on approval request ask-150 of version 4 of " +
 				ancestorDocument, "The step stays closed, registered on the primary document of LEGION-208 (dispatch://LEGION-208/spec) with no basis.",
-				"Still with the person: ask ask-q."},
+				"Still with the person: the approval request for primary document version 3, ask ask-q."},
 			not: []string{"A person requested changes to your", workflow.DesignApprovedWake},
 		},
 		{
-			name: "its own approval request, then the person's changes request on the ancestor's version", ownRequest: true,
-			act: ancestorAct(intake.DispatchArtifactChangesRequested, 61, "name the rollback path"), by: record.AnsweredByChanges,
+			name: "its own approval request, then the person's changes request on the ancestor's version",
+			act:  ancestorAct(intake.DispatchArtifactChangesRequested, 61, "name the rollback path"), by: record.AnsweredByChanges,
 			says: []string{"The wait of your spec step on an ancestor's approval request ended: user:alice requested changes on version 4 of " +
 				ancestorDocument + `: "name the rollback path".`, "The spec step of LEGION-208 no longer waits on approval request ask-150 of version 4 of " +
 				ancestorDocument, "The step stays closed, registered on the primary document of LEGION-208 (dispatch://LEGION-208/spec) with no basis.",
@@ -154,7 +142,7 @@ func TestAPendingBasisMeetsARootWaitingOnAPerson(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			pool, admission, requestAsk := waitingRootFor(t, tc.ownRequest)
+			pool, admission, requestAsk := waitingRootFor(t, tc.question)
 			registeredPendingWhileWaiting(t, pool, admission, requestAsk)
 
 			admission.HoldForCatchUp("LEGION-208")
@@ -201,7 +189,7 @@ func TestAPendingBasisMeetsARootWaitingOnAPerson(t *testing.T) {
 		{name: "its own approval request resolved, the person's approval before the held resume", held: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			pool, admission, ask := waitingRootFor(t, true)
+			pool, admission, ask := requestWaitingRoot(t)
 			registeredPendingWhileWaiting(t, pool, admission, ask)
 			if tc.held {
 				admission.HoldForCatchUp("LEGION-208")

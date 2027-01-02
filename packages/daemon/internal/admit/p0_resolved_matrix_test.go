@@ -437,7 +437,7 @@ func answeredP0Root(t *testing.T, k p0Kind, holds bool) {
 	admission := quiet(t, 2)
 	seedSlottedInPhase(t, pool, testProject, root, "U", phase.Admitted, k.shape)
 	seedArchitectClaim(t, pool, root, true)
-	seedHandBack(t, pool, root, "ask-q", 5)
+	seedRequestHandBack(t, pool, root, 5)
 	p0Holder(t, pool, "LEGION-1", "A", record.P1)
 	want := []string{root, "LEGION-1"}
 	if !holds {
@@ -448,7 +448,7 @@ func answeredP0Root(t *testing.T, k p0Kind, holds bool) {
 	if !issue(t, pool, root).AwaitingPerson() {
 		t.Fatalf("%s does not wait on a person after its hand-back: the row is about an answered root", root)
 	}
-	answerWait(t, pool, root, record.AnsweredByAsk, "ask-q")
+	answerWait(t, pool, root, record.AnsweredByReply, "ask-approval")
 	if !holds {
 		if _, err := pool.Exec(context.Background(), "delete from slots where issue = $1", root); err != nil {
 			t.Fatalf("take the row of %s away: %v", root, err)

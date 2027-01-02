@@ -37,7 +37,6 @@ func TestAResumeStartsEachReleasedChildOnce(t *testing.T) {
 	pool := migratedPool(t)
 	admission := awaitingRig(t, pool, 2)
 	seedReleasedChild(t, pool)
-	seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 3})
 	tick(t, pool, admission, "tick-1")
 	if got := issue(t, pool, "LEGION-208").Phase; got != phase.AwaitingPerson {
 		t.Fatalf("phase = %s, want the root waiting", got)
@@ -66,32 +65,35 @@ func TestAnOpenGateAnswersAQuestionWaitWhateverOpenedIt(t *testing.T) {
 		name   string
 		policy config.DesignGate
 		open   intake.Fact
-		task   string
+		says   []string
 	}{
+		{"an approval recorded after the hand-back, which answers the wait", config.DesignGateRootIssues,
+			intake.DispatchArtifact{Key: "LEGION-208", ArtifactID: "artifact-208", Kind: intake.DispatchArtifactApproved, Version: 3,
+				Mark: record.EventMark{Seq: 6, At: approvedAt}, Actor: alice},
+			[]string{"was approved", workflow.DesignApprovedWake}},
 		{"an approval recorded before the hand-back, applied after it", config.DesignGateRootIssues,
 			intake.DispatchArtifact{Key: "LEGION-208", ArtifactID: "artifact-208", Kind: intake.DispatchArtifactApproved, Version: 3,
 				Mark: record.EventMark{Seq: 4, At: approvedAt}, Actor: alice},
-			"was approved"},
+			[]string{"Your wait on question ask-q of LEGION-208 ended with no answer", "call declare_wait with the legion tool",
+				"Your primary document is approved", workflow.DesignApprovedWake}},
 		{"a registration that reads an approval", config.DesignGateRootIssues,
 			intake.GateRegistered{Issue: "LEGION-208", ArtifactID: "artifact-208", Version: 3, DispatchVersion: 3, ApprovedVersion: 3,
 				ApprovedMark: record.EventMark{Seq: 4, At: approvedAt}, Since: record.EventMark{Seq: 6}},
-			"was approved"},
+			[]string{"Your wait on question ask-q of LEGION-208 ended with no answer", "call declare_wait with the legion tool",
+				"Your primary document is approved", workflow.DesignApprovedWake}},
 		{"a registration with the design gate off", config.DesignGateOff,
 			intake.GateRegistered{Issue: "LEGION-208", ArtifactID: "artifact-208", Version: 3, DispatchVersion: 3, Since: record.EventMark{Seq: 6}},
-			"the design gate is off"},
+			[]string{"Your wait on question ask-q of LEGION-208 ended with no answer", "call declare_wait with the legion tool",
+				"The design gate is open at version 3", workflow.DesignApprovedWake}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			seedSlotted(t, pool, "LEGION-208", "U")
 			seedWaiting(t, pool, "LEGION-300", "V")
 			seedArchitectClaim(t, pool, "LEGION-208", true)
-			seedHandBack(t, pool, "LEGION-208", "ask-q", 5)
 			seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 3})
+			seedLegacyQuestionWait(t, pool, "LEGION-208", "ask-q", 5)
 			admission := newAdmissionWithGate(t, 1, tc.policy, nil)
-			tick(t, pool, admission, "tick-1")
-			if got := issue(t, pool, "LEGION-208").Phase; got != phase.AwaitingPerson {
-				t.Fatalf("phase = %s, want the root waiting on its question", got)
-			}
 			freeTheSlot(t, pool)
 			applyFact(t, pool, admission, "gate-opens", tc.open)
 
@@ -106,8 +108,14 @@ func TestAnOpenGateAnswersAQuestionWaitWhateverOpenedIt(t *testing.T) {
 					resumes = append(resumes, request)
 				}
 			}
-			if len(resumes) != 1 || !strings.Contains(startText(t, pool, "LEGION-208", tc.policy, resumes[0]), tc.task) {
-				t.Fatalf("architect starts = %+v, want one resume naming %q", resumes, tc.task)
+			if len(resumes) != 1 {
+				t.Fatalf("architect starts = %+v, want one resume", resumes)
+			}
+			task := startText(t, pool, "LEGION-208", tc.policy, resumes[0])
+			for _, want := range tc.says {
+				if !strings.Contains(task, want) {
+					t.Errorf("resume %q does not say %q", task, want)
+				}
 			}
 			if told := gateNotices(t, pool, "LEGION-208", "design-approved"); len(told) != 0 {
 				t.Fatalf("design-approved notices = %+v, want the resume task alone to say it", told)
@@ -116,20 +124,15 @@ func TestAnOpenGateAnswersAQuestionWaitWhateverOpenedIt(t *testing.T) {
 	}
 }
 
-func waitingRoot(t *testing.T, policy config.DesignGate) (*pgxpool.Pool, *Admission) {
+func seedGateWait(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
-	pool := migratedPool(t)
 	seedSlotted(t, pool, "LEGION-208", "U")
 	seedWaiting(t, pool, "LEGION-300", "V")
 	seedArchitectClaim(t, pool, "LEGION-208", true)
-	seedHandBack(t, pool, "LEGION-208", "ask-q", 5)
 	seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 3})
-	admission := newAdmissionWithGate(t, 1, policy, nil)
-	tick(t, pool, admission, "tick-1")
-	if got := issue(t, pool, "LEGION-208").Phase; got != phase.AwaitingPerson {
-		t.Fatalf("phase = %s, want the root waiting on its question", got)
-	}
-	return pool, admission
+	root := issue(t, pool, "LEGION-208")
+	root.Phase, root.Awaiting = phase.AwaitingPerson, &record.Awaiting{GateVersion: 3, Artifact: "artifact-208", Since: record.EventMark{Seq: 5}}
+	putIssue(t, pool, root)
 }
 
 func architectResumes(t *testing.T, pool *pgxpool.Pool, policy config.DesignGate) []string {
@@ -164,7 +167,7 @@ func TestARegistrationsChangesReadOnAWaitingRootIsToldOnce(t *testing.T) {
 	t.Parallel()
 	for _, seq := range []int64{7, 0} {
 		t.Run(map[int64]string{7: "sequenced read", 0: "unsequenced read"}[seq], func(t *testing.T) {
-			pool, admission := waitingRoot(t, config.DesignGateRootIssues)
+			pool, admission, _ := requestWaitingRoot(t)
 			admission.HoldForCatchUp("LEGION-208")
 			at := fixedNow.Add(-30 * time.Second)
 			applyFact(t, pool, admission, "register", intake.GateRegistered{Issue: "LEGION-208", ArtifactID: "artifact-208", Version: 3, DispatchVersion: 3,
@@ -218,9 +221,9 @@ func TestAChangesRequestOnAnAnsweredWaitIsNamedByTheResume(t *testing.T) {
 			[]string{"wait no", "revise the primary document"}, []string{workflow.DesignApprovedWake}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			pool, admission := waitingRoot(t, config.DesignGateRootIssues)
+			pool, admission, _ := requestWaitingRoot(t)
 			admission.HoldForCatchUp("LEGION-208")
-			answerWait(t, pool, "LEGION-208", record.AnsweredByAsk, "ask-q")
+			answerWait(t, pool, "LEGION-208", record.AnsweredByReply, "ask-approval")
 			for i, fact := range tc.reviews {
 				applyFact(t, pool, admission, fmt.Sprintf("review-%d", i), fact)
 			}
@@ -249,7 +252,9 @@ func TestAChangesRequestOnAnAnsweredWaitIsNamedByTheResume(t *testing.T) {
 
 func TestTheResumeUnderGateOffSaysNoPersonApproved(t *testing.T) {
 	t.Parallel()
-	pool, admission := waitingRoot(t, config.DesignGateOff)
+	pool := migratedPool(t)
+	seedGateWait(t, pool)
+	admission := newAdmissionWithGate(t, 1, config.DesignGateOff, nil)
 	admission.HoldForCatchUp("LEGION-208")
 	applyFact(t, pool, admission, "changes", intake.DispatchArtifact{Key: "LEGION-208", ArtifactID: "artifact-208",
 		Kind: intake.DispatchArtifactChangesRequested, Version: 3, Reason: "split it", Mark: record.EventMark{Seq: 7, At: fixedNow.Add(-time.Minute)}})
@@ -305,7 +310,7 @@ func TestAnAnsweredRootIsNotReportedAsBlocked(t *testing.T) {
 	pool := migratedPool(t)
 	admission := awaitingRig(t, pool, 1)
 	tick(t, pool, admission, "tick-1")
-	answerWait(t, pool, "LEGION-208", record.AnsweredByAsk, "ask-q")
+	answerWait(t, pool, "LEGION-208", record.AnsweredByReply, "ask-approval")
 	seedMirror(t, pool, "LEGION-208", "in_progress", "LEGION-777")
 	seedMirror(t, pool, "LEGION-777", "in_progress")
 	inTx(t, pool, func(tx pgx.Tx) {
