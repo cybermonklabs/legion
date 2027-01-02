@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, expect, jest, setSystemTime, spyOn, test } from "bun:test";
-import { ISSUE_TITLE_MAX, type Issue, type IssueSummary } from "@legion/contracts";
+import { ISSUE_TITLE_MAX, type Issue } from "@legion/contracts";
 import type {
   PatchPriorityInput,
   PrioritiesV2,
@@ -30,6 +30,7 @@ import {
   PRIORITY_TITLE_CHANGED,
 } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
+import type { IssueSummary } from "../../api/types";
 import { ApiError, api, priorityPatchRequest } from "../../api/client";
 import { advancesIssuesQuery, prioritiesQuery, priorityHistoryQuery } from "../../api/queries";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
@@ -85,7 +86,6 @@ function issue(key: string, advances: string[] = []): IssueSummary {
     rank: key,
     labels: [],
     parent: null,
-    blocked_by: [],
     needs: [],
     assignee: null,
     claim: null,

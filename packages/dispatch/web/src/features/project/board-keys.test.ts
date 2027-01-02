@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import type { IssueSummary } from "@legion/contracts";
+import type { IssueSummary } from "../../api/types";
 import type { IssueStatus } from "../../lib/issue-status";
 import { announceMove, focusTarget, keyboardMove } from "./board-keys";
 import { groupIssuesByStatus } from "./board-model";
@@ -22,7 +22,6 @@ function issue(key: string, status: IssueStatus): IssueSummary {
     open_asks: 0,
     progress: { tasks: null, children: null },
     parent: null,
-    blocked_by: [],
     needs: [],
     primary_artifact_id: "artifact-1",
     assignee: null,

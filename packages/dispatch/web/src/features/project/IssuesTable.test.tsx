@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, describe, expect, jest, spyOn } from "bun:test";
-import type { Agent, Issue, IssueSummary } from "@legion/contracts";
+import type { Agent, Issue } from "@legion/contracts";
 import { ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS } from "@legion/contracts/dispatch-api-constants";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -7,6 +7,7 @@ import { act, render, renderHook, screen, waitFor, within } from "@testing-libra
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ComponentProps, ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
+import type { IssueSummary } from "../../api/types";
 import { appQueryClient } from "../../__tests__/app-query-client";
 import { disarm } from "../../__tests__/armed-press";
 import { controlBar } from "../../__tests__/chips-line";
@@ -65,7 +66,6 @@ function issue(key: string, overrides: Partial<IssueSummary> = {}): IssueSummary
     rank: key,
     labels: [],
     parent: null,
-    blocked_by: [],
     needs: [],
     assignee: null,
     claim: null,

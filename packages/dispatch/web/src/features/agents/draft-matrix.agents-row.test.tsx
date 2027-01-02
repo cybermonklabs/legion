@@ -1,9 +1,10 @@
 import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
-import type { IssueSummary, Message } from "@legion/contracts";
+import type { Message } from "@legion/contracts";
 import { type MutationKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
+import type { IssueSummary } from "../../api/types";
 import {
   BODY,
   endAsAReload,
@@ -63,7 +64,6 @@ const coreIssue: IssueSummary = {
   open_asks: 0,
   progress: { tasks: null, children: null },
   parent: null,
-  blocked_by: [],
   needs: [],
   primary_artifact_id: "artifact-1",
   priority: null,

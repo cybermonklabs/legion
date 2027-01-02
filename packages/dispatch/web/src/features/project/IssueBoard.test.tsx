@@ -1,11 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, jest, spyOn, test } from "bun:test";
-import type {
-  DispatchEvent,
-  Issue,
-  IssueSummary,
-  StatusChangeAnswer,
-  UserState,
-} from "@legion/contracts";
+import type { DispatchEvent, Issue, StatusChangeAnswer, UserState } from "@legion/contracts";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -21,6 +15,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
+import type { IssueSummary } from "../../api/types";
 import { testBoardMoveView } from "../../__tests__/board-move-view";
 import {
   answerBoardReads,
@@ -217,8 +212,7 @@ function issueChange(card: IssueSummary, id: number, field: string): DispatchEve
       components: { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
       created_by: person,
       labels: [...(card.labels ?? [])],
-      blocked_by: [...(card.blocked_by ?? [])],
-      needs: [...(card.needs ?? [])],
+      blocked_by: [...(card.needs ?? [])],
       advances: card.advances === null ? null : [...card.advances],
       external_links: [],
       changed: [field],

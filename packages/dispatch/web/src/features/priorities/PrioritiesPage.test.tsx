@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, expect, mock, spyOn, test } from "bun:test";
-import { ISSUE_TITLE_MAX, type IssueSummary } from "@legion/contracts";
+import { ISSUE_TITLE_MAX } from "@legion/contracts";
 import type { PrioritiesV2, Priority, PriorityRow } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -26,6 +26,7 @@ import {
   PRIORITY_TITLE_CHANGED,
 } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
+import type { IssueSummary } from "../../api/types";
 import { ApiError, api, NetworkError, priorityPatchRequest } from "../../api/client";
 import { prioritiesQuery } from "../../api/queries";
 import { DocumentRuntime } from "../doc/runtime";
@@ -82,7 +83,6 @@ function issue(
     rank: key,
     labels: [],
     parent: null,
-    blocked_by: [],
     needs: [],
     assignee: null,
     claim: null,

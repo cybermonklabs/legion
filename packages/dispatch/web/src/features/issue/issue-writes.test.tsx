@@ -1,10 +1,11 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
-import type { Issue, IssueDetails, IssueSummary } from "@legion/contracts";
+import type { Issue, IssueDetails } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for blur, submit, focus, one edit inside a single act batch, and one pick repeated inside a single act batch
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
+import type { IssueSummary } from "../../api/types";
 import { testBoardMoveView } from "../../__tests__/board-move-view";
 import { realClock } from "../../__tests__/fake-clock";
 import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";

@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import { setImmediate as nextTask } from "node:timers/promises";
-import type { DispatchEvent, IssueSummary } from "@legion/contracts";
+import type { DispatchEvent } from "@legion/contracts";
 import { InfiniteQueryObserver, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import { act, render, renderHook } from "@testing-library/react";
 import { IDBFactory } from "fake-indexeddb";
 import { createElement, type ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
+import type { IssueSummary } from "./types";
 import { quietConsoleError } from "../__tests__/act-warnings";
 import { referencedByPageAt } from "../__tests__/graph-fixture";
 import { installIntersectionObserver } from "../__tests__/intersection-observer";

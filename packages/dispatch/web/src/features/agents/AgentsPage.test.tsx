@@ -13,7 +13,6 @@ import type {
   Agent,
   AgentConversationRead,
   AgentPodRow,
-  IssueSummary,
   Message,
   MessageDelivery,
   MessageDeliveryMode,
@@ -38,6 +37,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
+import type { IssueSummary } from "../../api/types";
 import { pressArms } from "../../__tests__/armed-press";
 import { controlBar } from "../../__tests__/chips-line";
 import { COMPOSITION_MARKS } from "../../__tests__/composition-marks";
@@ -1381,7 +1381,6 @@ const coreIssue: IssueSummary = {
   open_asks: 0,
   progress: { tasks: null, children: null },
   parent: null,
-  blocked_by: [],
   needs: [],
   primary_artifact_id: "artifact-1",
   priority: null,

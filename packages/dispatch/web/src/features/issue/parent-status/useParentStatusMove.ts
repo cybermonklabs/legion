@@ -1,6 +1,5 @@
 import type {
   IssueDetails,
-  IssueSummary,
   ParentStatusConflictIssue,
   StatusChangeAnswer,
   StatusChangeEntry,
@@ -9,6 +8,7 @@ import type {
 import type { ISSUE_STATUS_OPTIONS } from "@legion/contracts/dispatch-tools";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { IssueSummary } from "../../../api/types";
 import {
   ApiError,
   api,

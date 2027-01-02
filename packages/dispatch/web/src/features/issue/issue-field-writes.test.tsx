@@ -4,8 +4,6 @@ import type {
   Issue,
   IssueDetails,
   IssuePriority,
-  IssueSummary,
-  IssueSummaryPage,
   Project,
   UpdateIssueInput,
 } from "@legion/contracts";
@@ -27,6 +25,7 @@ import {
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
+import type { IssueSummary, IssueSummaryPage } from "../../api/types";
 import { testBoardMoveView } from "../../__tests__/board-move-view";
 import { type Commits, drawnPick, recordCommits } from "../../__tests__/commits";
 import { jump, realClock, tick } from "../../__tests__/fake-clock";
@@ -84,7 +83,6 @@ const summary: IssueSummary = {
   advances: [],
   advances_revision: 0,
   assignee: issue.assignee,
-  blocked_by: [],
   needs: [],
   claim: null,
   closed_at: issue.closed_at,

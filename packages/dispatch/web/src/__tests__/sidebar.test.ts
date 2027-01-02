@@ -1,16 +1,12 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import type {
-  CredentialPendingRow,
-  IssueSummary,
-  MyRepliesResponse,
-  Project,
-} from "@legion/contracts";
+import type { CredentialPendingRow, MyRepliesResponse, Project } from "@legion/contracts";
 import type { PrioritiesV2 } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ComponentProps, createElement } from "react";
 import { MemoryRouter } from "react-router-dom";
+import type { IssueSummary } from "../api/types";
 import { ApiError, api } from "../api/client";
 import { issueQuery, myInboxCountQuery, whoAmIQuery } from "../api/queries";
 import { useAgentWorkspace } from "../features/agent-view/agent-workspace";
@@ -65,7 +61,6 @@ function issue(overrides: Partial<IssueSummary> = {}): IssueSummary {
     open_asks: 1,
     progress: { tasks: null, children: null },
     parent: null,
-    blocked_by: [],
     needs: [],
     primary_artifact_id: "artifact-1",
     assignee: null,

@@ -1,8 +1,8 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import type { IssueSummary } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
+import type { IssueSummary } from "../../api/types";
 import { onFakeClock, onRealTurns, tick } from "../../__tests__/fake-clock";
 import { api } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";

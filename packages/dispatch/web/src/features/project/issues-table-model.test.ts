@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import type { IssueSummary } from "@legion/contracts";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
+import type { IssueSummary } from "../../api/types";
 import {
   buildItems,
   clearPicked,
@@ -35,7 +35,6 @@ function issue(key: string, overrides: Partial<IssueSummary> = {}): IssueSummary
     priority_from: null,
     rank: key,
     parent: null,
-    blocked_by: [],
     needs: [],
     assignee: null,
     claim: null,

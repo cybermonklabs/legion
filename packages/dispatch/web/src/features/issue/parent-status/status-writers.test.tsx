@@ -4,7 +4,6 @@ import type {
   IssueChild,
   IssueCoverage,
   IssueDetails,
-  IssueSummary,
   StatusChangeAnswer,
   UpdateIssueInput,
   UserIssueState,
@@ -23,6 +22,7 @@ import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
+import type { IssueSummary } from "../../../api/types";
 import { answerBoardReads, installBoardViewport } from "../../../__tests__/board-reads";
 import { realClock, tick } from "../../../__tests__/fake-clock";
 import { pressHeld } from "../../../__tests__/held-press";

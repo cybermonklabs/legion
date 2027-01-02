@@ -1,11 +1,12 @@
 import { expect, spyOn, test } from "bun:test";
-import type { Issue, IssueDetails, IssueSummary, Project } from "@legion/contracts";
+import type { Issue, IssueDetails, Project } from "@legion/contracts";
 import { GITHUB_REPOSITORY_NAMES } from "@legion/contracts/github-repository-names";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for the focus that arms the lazy read of the project list, which user-event has no form for
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
+import type { IssueSummary } from "../../api/types";
 import {
   type Commits,
   type HeldNotifications,
@@ -63,7 +64,6 @@ const summary: IssueSummary = {
   advances: [],
   advances_revision: 0,
   assignee: null,
-  blocked_by: [],
   needs: [],
   claim: null,
   components: issue.components,

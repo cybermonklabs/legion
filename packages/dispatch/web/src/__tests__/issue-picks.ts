@@ -1,8 +1,9 @@
 import { expect } from "bun:test";
-import type { Issue, IssueDetails, IssueSummary } from "@legion/contracts";
+import type { Issue, IssueDetails } from "@legion/contracts";
 import type { QueryKey } from "@tanstack/react-query";
 import { waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
+import type { IssueSummary } from "../api/types";
 import { DispatchQueryClient } from "../api/query-client";
 import { panelOf } from "./list-picks";
 

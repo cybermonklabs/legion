@@ -1,5 +1,5 @@
 import { beforeAll, expect, jest, test } from "bun:test";
-import type { InboxRow, Issue, IssueDetails, IssuePriority, IssueSummary } from "@legion/contracts";
+import type { InboxRow, Issue, IssueDetails, IssuePriority } from "@legion/contracts";
 import { PRIORITY_SCHEDULING } from "@legion/contracts/dispatch-tools-constants";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for the bare mouse, pointer and touch presses a draggable parent must not see, which user-event has no form for
@@ -7,6 +7,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
+import type { IssueSummary } from "../../api/types";
 import {
   type Commits,
   drawnPick,
@@ -106,7 +107,6 @@ const summary: IssueSummary = {
   open_asks: 0,
   progress: { tasks: null, children: null },
   parent: null,
-  blocked_by: [],
   needs: [],
   primary_artifact_id: "artifact-1",
   assignee: null,

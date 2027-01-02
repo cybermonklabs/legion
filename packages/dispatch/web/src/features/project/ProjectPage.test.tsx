@@ -1,5 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import type { ArchitectureSource, IssueSummary } from "@legion/contracts";
+import type { ArchitectureSource } from "@legion/contracts";
 import { IDEMPOTENCY_KEY_COMMITTED } from "@legion/contracts/dispatch-api-constants";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -14,6 +14,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
+import type { IssueSummary } from "../../api/types";
 import { appQueryClient } from "../../__tests__/app-query-client";
 import { disarm } from "../../__tests__/armed-press";
 import { answerBoardReads, installBoardViewport } from "../../__tests__/board-reads";
@@ -2094,7 +2095,6 @@ function todo(key: string, title: string): IssueSummary {
     advances: [],
     advances_revision: 0,
     assignee: null,
-    blocked_by: [],
     needs: [],
     claim: null,
     closed_at: null,

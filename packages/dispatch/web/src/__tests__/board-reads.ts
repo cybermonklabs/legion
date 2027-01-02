@@ -1,7 +1,8 @@
 import { jest } from "bun:test";
-import type { IssueSummary, UserState } from "@legion/contracts";
+import type { UserState } from "@legion/contracts";
 import { act } from "@testing-library/react";
 import { http } from "msw";
+import type { IssueSummary } from "../api/types";
 import { ApiError } from "../api/client";
 import { type IntersectionControl, installIntersectionObserver } from "./intersection-observer";
 import { answerRequests } from "./network";

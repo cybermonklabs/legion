@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import type { IssueSummary } from "@legion/contracts";
+import type { IssueSummary } from "../../api/types";
 import {
   dropTarget,
   groupIssuesByLane,
@@ -36,7 +36,6 @@ function issue(overrides: Partial<IssueSummary> = {}): IssueSummary {
     rank: "U",
     labels: [],
     parent: null,
-    blocked_by: [],
     needs: [],
     primary_artifact_id: "artifact-1",
     assignee: null,

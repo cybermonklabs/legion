@@ -1,10 +1,11 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
-import type { InboxRow, Issue, IssueDetails, IssueSummary } from "@legion/contracts";
+import type { InboxRow, Issue, IssueDetails } from "@legion/contracts";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for the focus that arms the lazy read of who has signed in, which user-event has no form for
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
+import type { IssueSummary } from "../../api/types";
 import {
   type Commits,
   drawnPick,
@@ -96,7 +97,6 @@ const summary: IssueSummary = {
   open_asks: 0,
   progress: { tasks: null, children: null },
   parent: null,
-  blocked_by: [],
   needs: [],
   primary_artifact_id: "artifact-1",
   priority: null,
