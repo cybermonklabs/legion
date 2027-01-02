@@ -9,6 +9,11 @@
 //               the later tip after that Job published, lists the later tip as the newest entry, whether the order
 //               meets it at the check before its build or at its index compare-and-swap. In the file:// world alone,
 //               since the fake server's pod fetches no source.
+//   stale tip   The completion order of the third review (review 3-2): a Job whose fetch began first fetched the later
+//               tip and published it; a Job whose fetch began after that fetched the old tip, and reaches its index
+//               compare-and-swap last. By the runSequence it is the later Job, but the branch, read again there, names
+//               the later tip: the old tip gets no entry. In both worlds: the fake server's pod reads the branch from a
+//               file the test moves (test/publish-pod.mjs).
 // Each negative control runs its arm against a copy of the tool with the defect the check names (test/mutant.mjs),
 // and the arm must fail there. In the file:// world a pod is `codegraph-base build` as its Job runs it; against the
 // fake server it is test/publish-pod.mjs, the builder's publish, since a build there cannot fetch its source.
@@ -50,12 +55,13 @@ const DEFECTS = {
       from: "return crypto.randomUUID();",
       to: 'return "0000000a-0000-4000-8000-00000000000a";',
     }),
-  // The builder appends without its order check.
+  // The builder appends without its order check: no runSequence comparison and no second read of the branch, so each
+  // build whose commit the newest usable entry does not name appends.
   order: () =>
     mutant({
       file: "lib/build.mjs",
-      from: 'if (newest.runSequence >= runSequence) return { result: "superseded" };',
-      to: "",
+      from: "async function place(index, tip, gone, retip) {",
+      to: 'async function place(index, tip, gone, retip) {\n  if (ordering(index, tip.commit, tip.observedAt, gone)?.result !== "skipped") return { decided: null, runSequence: tip.observedAt };',
     }),
   // The check before the build decides against the index alone: no second read of the branch.
   inverse: () =>
@@ -70,6 +76,14 @@ const DEFECTS = {
       file: "lib/build.mjs",
       from: "({ decided, runSequence } = await place(index, tip, gone, retip));",
       to: "({ decided, runSequence } = await place(index, tip, gone, null));",
+    }),
+  // The branch is read again only when the index already says superseded (the parent implementation): an append by
+  // runSequence above an entry of another commit reads nothing.
+  staleTip: () =>
+    mutant({
+      file: "lib/build.mjs",
+      from: 'if (!retip || usable.length === 0 || decided?.result === "skipped")',
+      to: 'if (!retip || decided?.result !== "superseded")',
     }),
 };
 
@@ -114,8 +128,9 @@ async function generationNames(w, bucket) {
 }
 
 // One builder pod of job: { child, done }, done resolving to { code, signal, json, stderr }. In the file:// world the
-// commit is the one source's main names when the pod fetches it.
-function pod(w, { job, commit, source, pause }) {
+// commit is the one source's main names when the pod fetches it. Against the fake server, branch names a file that
+// holds the commit the branch names now, which the pod reads when it reads the branch again (none: no second read).
+function pod(w, { job, commit, source, pause, branch }) {
   let args;
   let extra = {};
   if (w.kind === "file") {
@@ -156,6 +171,7 @@ function pod(w, { job, commit, source, pause }) {
         tree: hex(40),
         job,
         workdir: tmpdir("cgb-pod."),
+        branch,
       }),
     };
   }
@@ -412,6 +428,71 @@ async function inverseAtPublish(w, seen) {
   await laterTipListed(w, seen, "inverse at publish", newer);
 }
 
+// The completion order of the third review (review 3-2). The first Job takes its time, so its fetch begins first, and
+// stops (file:// world: before its fetch; fake server: after its first object write). The second Job takes its time
+// after that, fetches the old tip, and stops after its first object write. The branch moves on. The first Job goes on,
+// fetches the later tip, and lists it. Then the second Job goes on to its index compare-and-swap.
+async function staleTip(w, seen) {
+  const source = w.kind === "file" ? repo(HISTORY) : null;
+  const older = source ? source.commits[1] : hex(40);
+  const newer = source ? source.commits[2] : hex(40);
+  const branch = source ? null : path.join(tmpdir("cgb-branch."), "main");
+  const moveTo = (commit) =>
+    source
+      ? git(source.dir, "update-ref", "refs/heads/main", commit)
+      : fs.writeFileSync(branch, `${commit}\n`);
+  moveTo(older);
+  const firstPoint = source ? FETCH_PAUSE : PAUSE;
+  const first = pauseAt(firstPoint);
+  const early = pod(w, {
+    job: "cgb-later-tip",
+    commit: newer,
+    source: source?.dir,
+    pause: first,
+    branch,
+  });
+  await reached(first.dir, firstPoint, 30_000);
+  const second = pauseAt(PAUSE);
+  const late = pod(w, {
+    job: "cgb-old-tip",
+    commit: older,
+    source: source?.dir,
+    pause: second,
+    branch,
+  });
+  await reached(second.dir, PAUSE, 30_000);
+  moveTo(newer);
+  release(first.dir, firstPoint);
+  seen.early = await early.done;
+  assert.equal(
+    seen.early.json?.state,
+    "published",
+    `stale tip: CONTROL: the Job whose fetch began first publishes: ${seen.early.stderr}`
+  );
+  if (source)
+    assert.equal(
+      seen.early.json?.commit,
+      newer,
+      "stale tip: CONTROL: the Job whose fetch began first fetched the later tip"
+    );
+  release(second.dir, PAUSE);
+  seen.late = await late.done;
+  assert.equal(seen.late.code, 0, `stale tip: the old tip's Job ends: ${seen.late.stderr}`);
+  for (const bucket of Object.values(BUCKETS)) {
+    const commits = ((await readIndex(w, bucket))?.entries ?? []).map((e) => e.commit);
+    assert.equal(
+      commits.at(-1),
+      newer,
+      `stale tip: the index's newest entry in ${bucket} is the later tip, not the old tip a Job fetched after it: ${JSON.stringify(commits)}`
+    );
+  }
+  assert.equal(
+    seen.late.json?.state,
+    "superseded",
+    "stale tip: the Job that fetched the old tip publishes nothing"
+  );
+}
+
 // Runs arm against lib in a new world, requires it to fail, records its failure, and returns it.
 async function fails(t, kind, lib, arm, pattern) {
   const seen = {};
@@ -467,6 +548,18 @@ for (const kind of ["file", "gcs"]) {
         DEFECTS.order(),
         order,
         /^order: the older commit's Job puts no entry above the newer one/
+      ));
+
+    test("stale tip: a Job whose fetch began after a later tip's Job, and that fetched the old tip, lists nothing above the later tip (review 3-2)", () =>
+      inWorld(kind, REAL, staleTip));
+
+    test("negative control: a branch read only when the index says superseded lets the old tip append above the later tip", (t) =>
+      fails(
+        t,
+        kind,
+        DEFECTS.staleTip(),
+        staleTip,
+        /^stale tip: the index's newest entry in \S+ is the later tip/
       ));
 
     if (kind === "file") {

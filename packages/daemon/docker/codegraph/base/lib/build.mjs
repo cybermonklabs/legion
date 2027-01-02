@@ -293,7 +293,7 @@ function sourceGit(label, args, { broker, repo, genv }) {
 // Fetches the tip of refs/heads/<branch> at depth 1 into dir: { commit, tree, observedAt }. observedAt is the time in
 // milliseconds when the fetch began: the entry's runSequence, which orders builds by when they saw the branch, not by
 // the commit's own time, which can repeat or go back. The start of a fetch does not order what the remote answered two
-// fetches, so a build reads the branch again before it gives its commit nothing for a later entry (place).
+// fetches, so a build reads the branch again before it places its commit against an entry of another commit (place).
 async function fetchTip({ dir, url, branch, broker, repo, env }) {
   const protocol = url.startsWith("file://") ? "file" : "https";
   const genv = sourceGitEnv(env, protocol);
@@ -602,8 +602,8 @@ export async function build(args, env = process.env) {
       "00000000-0000-4000-8000-000000000000"
     ).index;
     // The same decision publish makes again at the compare-and-swap (place): a bucket whose newest usable entry names
-    // this commit is done; one whose newest usable entry came from a later tip fetch gets nothing from this one, unless
-    // the branch read again still names this commit. A usable entry's manifest and database live at the generations it
+    // this commit is done; one whose newest usable entry names another commit gets nothing from this one unless the
+    // branch read again still names this commit. A usable entry's manifest and database live at the generations it
     // names.
     const todo = [];
     for (const region of regions) {
@@ -769,22 +769,26 @@ export function ordering(index, commit, runSequence, gone = new Set()) {
 }
 
 // The place of a build of tip against index, as ordering gives it, and the runSequence of its entry: { decided,
-// runSequence }. Where the newest usable entry names another commit from a tip fetch at or after this build's, the
-// start of the two fetches need not order what the remote answered them (review finding 2), so the branch is read again
-// (retip). A branch that still names this build's commit names it after each entry of index was observed, since each
-// was listed before this read began: the build is the newest observation. Its entry then takes the time the read
-// began, or one more than the highest runSequence of the usable entries when a clock put that later, so that it orders
-// last by runSequence too. A branch that names another commit, or a read that fails, leaves the build superseded.
+// runSequence }. Where the newest usable entry names another commit, the branch is read again (retip) before the build
+// is placed either side of it: the start of two fetches does not order what the remote answered them, either way round
+// (review finding 2, review 3-2). A branch that still names this build's commit names it after each entry of index was
+// observed, since each was listed before this read began: the build is the newest observation, and appends. Its entry
+// takes the time its fetch began when that orders it last by runSequence already; else the time the read began, or one
+// more than the highest runSequence of the usable entries when a clock put that later, so that it orders last by
+// runSequence too. A branch that names another commit, or a read that fails, leaves the build superseded, whatever the
+// runSequence says. With no retip (none given) the index decides alone.
 async function place(index, tip, gone, retip) {
+  const usable = usableEntries(index).filter((entry) => !gone.has(entry.generation));
   const decided = ordering(index, tip.commit, tip.observedAt, gone);
-  if (decided?.result !== "superseded" || !retip) return { decided, runSequence: tip.observedAt };
+  if (!retip || usable.length === 0 || decided?.result === "skipped")
+    return { decided, runSequence: tip.observedAt };
   const again = await retip();
-  if (again?.commit !== tip.commit) return { decided, runSequence: tip.observedAt };
+  if (again?.commit !== tip.commit)
+    return { decided: { result: "superseded" }, runSequence: tip.observedAt };
+  if (!decided) return { decided, runSequence: tip.observedAt };
   const runSequence = Math.max(
     again.readAt,
-    ...usableEntries(index)
-      .filter((entry) => !gone.has(entry.generation))
-      .map((entry) => (entry.runSequence ?? 0) + 1)
+    ...usable.map((entry) => (entry.runSequence ?? 0) + 1)
   );
   return { decided: ordering(index, tip.commit, runSequence, gone), runSequence };
 }
