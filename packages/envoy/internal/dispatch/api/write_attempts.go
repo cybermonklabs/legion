@@ -29,13 +29,6 @@ func registerWriteAttempts(s *server, deps core.Deps) {
 	s.mountConflictHook(deps)
 }
 
-func requestClientOf(ctx context.Context) context.Context {
-	if client, kept := ctx.Value(usecases.RequestClientKey{}).(context.Context); kept {
-		return client
-	}
-	return ctx
-}
-
 // SendAgain is what a person does after a WRITE_CONFLICT that left the request as good as before.
 const SendAgain = "send it again"
 
@@ -49,7 +42,8 @@ func (s *server) writeAttempts(method, pattern, remedy string, decoder *usecases
 	s.WriteConflicts.Declare(route)
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
-		client := requestClientOf(ctx)
+		client := core.RequestClientOf(ctx)
+		_, bar := core.GoingWriteCheck(ctx)
 		until := s.Clock().Now().Add((&apiaccess.Server{Server: s.Server}).KeyedRunLimit())
 		var keyed *core.KeyedAttempts
 		prepared := requestkit.PreparedKeyedRequestOf(r)
@@ -100,7 +94,7 @@ func (s *server) writeAttempts(method, pattern, remedy string, decoder *usecases
 			if lost != nil {
 				s.Log().Error("dispatch: a write cannot run again, because its body was not kept", "route", route[1], "attempt", number, "error", lost)
 			}
-			again := number < core.MaxWriteAttempts && lost == nil && s.AwaitNextWriteAttempt(ctx, client, until, attempt)
+			again := !bar && number < core.MaxWriteAttempts && lost == nil && s.AwaitNextWriteAttempt(ctx, client, until, attempt)
 			traces.Recovered(attempt)
 			if again {
 				s.WriteAttemptsRetried.Inc(route)
@@ -109,7 +103,7 @@ func (s *server) writeAttempts(method, pattern, remedy string, decoder *usecases
 			s.WriteConflicts.Inc(route)
 			if client.Err() != nil {
 				accesslog.MarkClosedByClient(answer.W)
-			} else {
+			} else if !bar {
 				s.logEndedInConflict(route, number, answered.Err)
 			}
 			answer.Reset()

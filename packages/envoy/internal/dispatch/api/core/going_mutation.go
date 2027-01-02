@@ -208,6 +208,8 @@ func WithGoingWriteCheck(ctx context.Context, atCommit store.BeforeCommit) conte
 // which carries no credential of its own, and gives the check its sender handed over. The write takes
 // the check on its own transaction just before it commits, since the credential it stands on can end
 // while it waits for a lock. A sender that handed over none gives nil, and such a write is refused.
+// Such a write runs once: where Postgres ends it for a conflict, it answers WRITE_CONFLICT, and the
+// bar reads its record again before it sends the write again.
 func GoingWriteCheck(ctx context.Context) (atCommit store.BeforeCommit, sent bool) {
 	held, sent := ctx.Value(goingWriteKey{}).(goingWriteCheck)
 	return held.atCommit, sent

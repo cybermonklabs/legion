@@ -577,6 +577,9 @@ func (a *AgentListener) carryOutCall(
 			return none, refusal
 		}
 	}
+	if code == apicode.WriteConflict {
+		a.S.Log().Error(goingTriesEndedInConflict, "run", request.Run, "row", row.Number)
+	}
 	told := GoingAnswerMessage(code, answer)
 	_, editsBlocks := Of(a.S).GoingAPI.EditedDocument(call.Method, call.Path)
 	switch {
