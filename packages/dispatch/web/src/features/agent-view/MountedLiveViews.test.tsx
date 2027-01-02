@@ -8,12 +8,7 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import type {
-  Agent,
-  AgentStreamFrame,
-  MessageRead,
-  UserAgentStates,
-} from "@legion/contracts";
+import type { Agent, AgentStreamFrame, MessageRead, UserAgentStates } from "@legion/contracts";
 import type { AgentInterruptResponse } from "@legion/contracts/dispatch-api-v2";
 import { Dialog, DialogPopup } from "@legion/design/ui";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
