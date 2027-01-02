@@ -20,6 +20,7 @@ import {
   type Selection,
   sessionCutCoverageSources,
   sessionsBeingAddedSource,
+  spanMembershipSource,
   type Window,
 } from "../../../../shared/contract";
 import { issueCoverageGap, issueSnapshotsSource } from "../../../../shared/issue-coverage";
@@ -1067,6 +1068,7 @@ function TimelineView({
           source === "activity buckets" ||
           source === "experiment membership" ||
           source === "legacy trial membership" ||
+          source === spanMembershipSource ||
           source === sessionsBeingAddedSource
       ));
 

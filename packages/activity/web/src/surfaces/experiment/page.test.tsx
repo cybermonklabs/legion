@@ -1151,6 +1151,7 @@ test("the page passes fixed bounds to both routes and uses the bounds from the i
     offset: 0,
     window: available,
     total_unknown: null,
+    sessions_partial: null,
   };
   const asked: URL[] = [];
   const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(
@@ -1799,6 +1800,7 @@ function listOf(items: ListItem[], window: { from: string; to: string }) {
       offset,
       window,
       total_unknown: null,
+      sessions_partial: null,
     });
   };
 }

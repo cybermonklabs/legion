@@ -2962,276 +2962,6 @@
     "experiment": {
       "retained": [
         {
-          "fingerprint": "42583b78e1912c885a0b75aaf8d32c87404343c7543e29de819f5182ed1dbde8",
-          "params": [
-            ["child", ""],
-            ["from", "1746059400000"],
-            ["host", "fixture-clean"],
-            ["issue", ""],
-            ["limit", "20"],
-            ["observedAt", "1746064800000"],
-            ["offset", "0"],
-            ["session", "clean-pending"],
-            ["to", "1746063000000"]
-          ],
-          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":\"present\",\"loading\":1,\"replaced\":0,\"contradicts\":0}\n"
-        },
-        {
-          "fingerprint": "42583b78e1912c885a0b75aaf8d32c87404343c7543e29de819f5182ed1dbde8",
-          "params": [
-            ["child", ""],
-            ["from", "1746059400000"],
-            ["host", "fixture-clean"],
-            ["issue", ""],
-            ["limit", "20"],
-            ["observedAt", "1746064800000"],
-            ["offset", "0"],
-            ["session", "clean-root"],
-            ["to", "1746063000000"]
-          ],
-          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":\"present\",\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
-        },
-        {
-          "fingerprint": "42583b78e1912c885a0b75aaf8d32c87404343c7543e29de819f5182ed1dbde8",
-          "params": [
-            ["child", ""],
-            ["from", "1746059400000"],
-            ["host", "fixture-main"],
-            ["issue", ""],
-            ["limit", "20"],
-            ["observedAt", "1746064800000"],
-            ["offset", "0"],
-            ["session", "absent-root"],
-            ["to", "1746063000000"]
-          ],
-          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":\"absent\",\"loading\":1,\"replaced\":0,\"contradicts\":0}\n"
-        },
-        {
-          "fingerprint": "42583b78e1912c885a0b75aaf8d32c87404343c7543e29de819f5182ed1dbde8",
-          "params": [
-            ["child", ""],
-            ["from", "1746059400000"],
-            ["host", "fixture-main"],
-            ["issue", ""],
-            ["limit", "20"],
-            ["observedAt", "1746064800000"],
-            ["offset", "0"],
-            ["session", "moved-child"],
-            ["to", "1746063000000"]
-          ],
-          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":\"present\",\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
-        },
-        {
-          "fingerprint": "42583b78e1912c885a0b75aaf8d32c87404343c7543e29de819f5182ed1dbde8",
-          "params": [
-            ["child", ""],
-            ["from", "1746059400000"],
-            ["host", "fixture-main"],
-            ["issue", ""],
-            ["limit", "20"],
-            ["observedAt", "1746064800000"],
-            ["offset", "0"],
-            ["session", "new-root"],
-            ["to", "1746063000000"]
-          ],
-          "ndjson": "{\"sessionId\":\"committed-conflict\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"\",\"role\":null,\"total\":1,\"transcript\":\"present\",\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
-        },
-        {
-          "fingerprint": "42583b78e1912c885a0b75aaf8d32c87404343c7543e29de819f5182ed1dbde8",
-          "params": [
-            ["child", ""],
-            ["from", "1746059400000"],
-            ["host", "fixture-main"],
-            ["issue", ""],
-            ["limit", "20"],
-            ["observedAt", "1746064800000"],
-            ["offset", "0"],
-            ["session", "old-root"],
-            ["to", "1746063000000"]
-          ],
-          "ndjson": "{\"sessionId\":\"moved-child\",\"role\":\"tester\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"\",\"role\":null,\"total\":1,\"transcript\":\"present\",\"loading\":1,\"replaced\":0,\"contradicts\":0}\n"
-        },
-        {
-          "fingerprint": "42583b78e1912c885a0b75aaf8d32c87404343c7543e29de819f5182ed1dbde8",
-          "params": [
-            ["child", ""],
-            ["from", "1746059400000"],
-            ["host", "fixture-main"],
-            ["issue", ""],
-            ["limit", "20"],
-            ["observedAt", "1746064800000"],
-            ["offset", "0"],
-            ["session", "paged-root"],
-            ["to", "1746063000000"]
-          ],
-          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":21,\"transcript\":\"present\",\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-01\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-02\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-03\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-04\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-05\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-06\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-07\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-08\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-09\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-10\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-11\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-12\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-13\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-14\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-15\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-16\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-17\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-18\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-19\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-20\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
-        },
-        {
-          "fingerprint": "42583b78e1912c885a0b75aaf8d32c87404343c7543e29de819f5182ed1dbde8",
-          "params": [
-            ["child", ""],
-            ["from", "1746059400000"],
-            ["host", "fixture-main"],
-            ["issue", ""],
-            ["limit", "20"],
-            ["observedAt", "1746064800000"],
-            ["offset", "20"],
-            ["session", "paged-root"],
-            ["to", "1746063000000"]
-          ],
-          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":21,\"transcript\":\"present\",\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-21\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
-        },
-        {
-          "fingerprint": "42583b78e1912c885a0b75aaf8d32c87404343c7543e29de819f5182ed1dbde8",
-          "params": [
-            ["child", ""],
-            ["from", "1746059400000"],
-            ["host", "fixture-main"],
-            ["issue", ""],
-            ["limit", "20"],
-            ["observedAt", "1746064800000"],
-            ["offset", "40"],
-            ["session", "paged-root"],
-            ["to", "1746063000000"]
-          ],
-          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":21,\"transcript\":\"present\",\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
-        },
-        {
-          "fingerprint": "42583b78e1912c885a0b75aaf8d32c87404343c7543e29de819f5182ed1dbde8",
-          "params": [
-            ["child", ""],
-            ["from", "1746059400000"],
-            ["host", "fixture-reset"],
-            ["issue", ""],
-            ["limit", "20"],
-            ["observedAt", "1746064800000"],
-            ["offset", "0"],
-            ["session", "reset-root"],
-            ["to", "1746063000000"]
-          ],
-          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":\"present\",\"loading\":0,\"replaced\":1,\"contradicts\":0}\n"
-        },
-        {
-          "fingerprint": "42583b78e1912c885a0b75aaf8d32c87404343c7543e29de819f5182ed1dbde8",
-          "params": [
-            ["child", "absent-fixture-child"],
-            ["from", "1746059400000"],
-            ["host", "fixture-clean"],
-            ["issue", ""],
-            ["limit", "1"],
-            ["observedAt", "1746064800000"],
-            ["offset", "0"],
-            ["session", "clean-root"],
-            ["to", "1746063000000"]
-          ],
-          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":\"present\",\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
-        },
-        {
-          "fingerprint": "42583b78e1912c885a0b75aaf8d32c87404343c7543e29de819f5182ed1dbde8",
-          "params": [
-            ["child", "absent-fixture-child"],
-            ["from", "1746059400000"],
-            ["host", "fixture-main"],
-            ["issue", ""],
-            ["limit", "1"],
-            ["observedAt", "1746064800000"],
-            ["offset", "0"],
-            ["session", "old-root"],
-            ["to", "1746063000000"]
-          ],
-          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":\"present\",\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
-        },
-        {
-          "fingerprint": "42583b78e1912c885a0b75aaf8d32c87404343c7543e29de819f5182ed1dbde8",
-          "params": [
-            ["child", "absent-fixture-child"],
-            ["from", "1746059400000"],
-            ["host", "fixture-reset"],
-            ["issue", ""],
-            ["limit", "1"],
-            ["observedAt", "1746064800000"],
-            ["offset", "0"],
-            ["session", "reset-root"],
-            ["to", "1746063000000"]
-          ],
-          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":\"present\",\"loading\":0,\"replaced\":1,\"contradicts\":0}\n"
-        },
-        {
-          "fingerprint": "42583b78e1912c885a0b75aaf8d32c87404343c7543e29de819f5182ed1dbde8",
-          "params": [
-            ["child", "committed-conflict"],
-            ["from", "1746059400000"],
-            ["host", "fixture-main"],
-            ["issue", ""],
-            ["limit", "1"],
-            ["observedAt", "1746064800000"],
-            ["offset", "0"],
-            ["session", "old-root"],
-            ["to", "1746063000000"]
-          ],
-          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":\"present\",\"loading\":0,\"replaced\":0,\"contradicts\":1}\n"
-        },
-        {
-          "fingerprint": "42583b78e1912c885a0b75aaf8d32c87404343c7543e29de819f5182ed1dbde8",
-          "params": [
-            ["child", "fresh-clean-child"],
-            ["from", "1746059400000"],
-            ["host", "fixture-clean"],
-            ["issue", ""],
-            ["limit", "1"],
-            ["observedAt", "1746064800000"],
-            ["offset", "0"],
-            ["session", "clean-pending"],
-            ["to", "1746063000000"]
-          ],
-          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":\"present\",\"loading\":1,\"replaced\":0,\"contradicts\":0}\n"
-        },
-        {
-          "fingerprint": "42583b78e1912c885a0b75aaf8d32c87404343c7543e29de819f5182ed1dbde8",
-          "params": [
-            ["child", "moved-child"],
-            ["from", "1746059400000"],
-            ["host", "fixture-main"],
-            ["issue", ""],
-            ["limit", "1"],
-            ["observedAt", "1746064800000"],
-            ["offset", "0"],
-            ["session", "old-root"],
-            ["to", "1746063000000"]
-          ],
-          "ndjson": "{\"sessionId\":\"moved-child\",\"role\":\"tester\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"\",\"role\":null,\"total\":1,\"transcript\":\"present\",\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
-        },
-        {
-          "fingerprint": "42583b78e1912c885a0b75aaf8d32c87404343c7543e29de819f5182ed1dbde8",
-          "params": [
-            ["child", "out-of-window"],
-            ["from", "1746059400000"],
-            ["host", "fixture-main"],
-            ["issue", ""],
-            ["limit", "1"],
-            ["observedAt", "1746064800000"],
-            ["offset", "0"],
-            ["session", "old-root"],
-            ["to", "1746063000000"]
-          ],
-          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":\"present\",\"loading\":0,\"replaced\":0,\"contradicts\":1}\n"
-        },
-        {
-          "fingerprint": "42583b78e1912c885a0b75aaf8d32c87404343c7543e29de819f5182ed1dbde8",
-          "params": [
-            ["child", "rowless-reset"],
-            ["from", "1746059400000"],
-            ["host", "fixture-reset"],
-            ["issue", ""],
-            ["limit", "1"],
-            ["observedAt", "1746064800000"],
-            ["offset", "0"],
-            ["session", "reset-root"],
-            ["to", "1746063000000"]
-          ],
-          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":\"present\",\"loading\":0,\"replaced\":1,\"contradicts\":0}\n"
-        },
-        {
           "fingerprint": "4c77098359aad4d28cac9f2afd7b5520229b4a0d9325acba0723641b04ce3db6",
           "params": [["hosts", "['fixture-clean']"], ["observedAt", "1746064800000"]],
           "ndjson": "{\"host\":\"fixture-clean\",\"starts\":1,\"latest\":\"3\",\"open\":0}\n"
@@ -3286,11 +3016,9 @@
             ["to", "1746063000000"]
           ],
           "ndjson": ""
-        }
-      ],
-      "compacted": [
+        },
         {
-          "fingerprint": "42583b78e1912c885a0b75aaf8d32c87404343c7543e29de819f5182ed1dbde8",
+          "fingerprint": "e3a09bff4f81ea4556d0a163a3fe2ec35ff6df9ec4dd95dea3c7fe88f2943cbb",
           "params": [
             ["child", ""],
             ["from", "1746059400000"],
@@ -3305,7 +3033,7 @@
           "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":\"present\",\"loading\":1,\"replaced\":0,\"contradicts\":0}\n"
         },
         {
-          "fingerprint": "42583b78e1912c885a0b75aaf8d32c87404343c7543e29de819f5182ed1dbde8",
+          "fingerprint": "e3a09bff4f81ea4556d0a163a3fe2ec35ff6df9ec4dd95dea3c7fe88f2943cbb",
           "params": [
             ["child", ""],
             ["from", "1746059400000"],
@@ -3320,7 +3048,7 @@
           "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":\"present\",\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
         },
         {
-          "fingerprint": "42583b78e1912c885a0b75aaf8d32c87404343c7543e29de819f5182ed1dbde8",
+          "fingerprint": "e3a09bff4f81ea4556d0a163a3fe2ec35ff6df9ec4dd95dea3c7fe88f2943cbb",
           "params": [
             ["child", ""],
             ["from", "1746059400000"],
@@ -3332,10 +3060,25 @@
             ["session", "absent-root"],
             ["to", "1746063000000"]
           ],
-          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":\"absent\",\"loading\":1,\"replaced\":1,\"contradicts\":0}\n"
+          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":\"absent\",\"loading\":1,\"replaced\":0,\"contradicts\":0}\n"
         },
         {
-          "fingerprint": "42583b78e1912c885a0b75aaf8d32c87404343c7543e29de819f5182ed1dbde8",
+          "fingerprint": "e3a09bff4f81ea4556d0a163a3fe2ec35ff6df9ec4dd95dea3c7fe88f2943cbb",
+          "params": [
+            ["child", ""],
+            ["from", "1746059400000"],
+            ["host", "fixture-main"],
+            ["issue", ""],
+            ["limit", "20"],
+            ["observedAt", "1746064800000"],
+            ["offset", "0"],
+            ["session", "moved-child"],
+            ["to", "1746063000000"]
+          ],
+          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":\"present\",\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
+        },
+        {
+          "fingerprint": "e3a09bff4f81ea4556d0a163a3fe2ec35ff6df9ec4dd95dea3c7fe88f2943cbb",
           "params": [
             ["child", ""],
             ["from", "1746059400000"],
@@ -3347,10 +3090,10 @@
             ["session", "new-root"],
             ["to", "1746063000000"]
           ],
-          "ndjson": "{\"sessionId\":\"committed-conflict\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"\",\"role\":null,\"total\":1,\"transcript\":\"present\",\"loading\":0,\"replaced\":1,\"contradicts\":0}\n"
+          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":1,\"transcript\":\"present\",\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"committed-conflict\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
         },
         {
-          "fingerprint": "42583b78e1912c885a0b75aaf8d32c87404343c7543e29de819f5182ed1dbde8",
+          "fingerprint": "e3a09bff4f81ea4556d0a163a3fe2ec35ff6df9ec4dd95dea3c7fe88f2943cbb",
           "params": [
             ["child", ""],
             ["from", "1746059400000"],
@@ -3362,10 +3105,10 @@
             ["session", "old-root"],
             ["to", "1746063000000"]
           ],
-          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":\"present\",\"loading\":1,\"replaced\":1,\"contradicts\":0}\n"
+          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":1,\"transcript\":\"present\",\"loading\":1,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"moved-child\",\"role\":\"tester\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
         },
         {
-          "fingerprint": "42583b78e1912c885a0b75aaf8d32c87404343c7543e29de819f5182ed1dbde8",
+          "fingerprint": "e3a09bff4f81ea4556d0a163a3fe2ec35ff6df9ec4dd95dea3c7fe88f2943cbb",
           "params": [
             ["child", ""],
             ["from", "1746059400000"],
@@ -3377,10 +3120,10 @@
             ["session", "paged-root"],
             ["to", "1746063000000"]
           ],
-          "ndjson": "{\"sessionId\":\"page-child-01\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-02\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-03\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-04\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-05\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-06\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-07\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-08\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-09\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-10\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-11\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-12\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-13\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-14\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-15\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-16\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-17\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-18\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-19\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-20\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"\",\"role\":null,\"total\":21,\"transcript\":\"present\",\"loading\":0,\"replaced\":1,\"contradicts\":0}\n"
+          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":21,\"transcript\":\"present\",\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-01\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-02\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-03\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-04\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-05\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-06\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-07\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-08\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-09\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-10\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-11\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-12\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-13\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-14\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-15\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-16\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-17\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-18\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-19\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-20\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
         },
         {
-          "fingerprint": "42583b78e1912c885a0b75aaf8d32c87404343c7543e29de819f5182ed1dbde8",
+          "fingerprint": "e3a09bff4f81ea4556d0a163a3fe2ec35ff6df9ec4dd95dea3c7fe88f2943cbb",
           "params": [
             ["child", ""],
             ["from", "1746059400000"],
@@ -3392,10 +3135,10 @@
             ["session", "paged-root"],
             ["to", "1746063000000"]
           ],
-          "ndjson": "{\"sessionId\":\"page-child-21\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"\",\"role\":null,\"total\":21,\"transcript\":\"present\",\"loading\":0,\"replaced\":1,\"contradicts\":0}\n"
+          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":21,\"transcript\":\"present\",\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-21\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
         },
         {
-          "fingerprint": "42583b78e1912c885a0b75aaf8d32c87404343c7543e29de819f5182ed1dbde8",
+          "fingerprint": "e3a09bff4f81ea4556d0a163a3fe2ec35ff6df9ec4dd95dea3c7fe88f2943cbb",
           "params": [
             ["child", ""],
             ["from", "1746059400000"],
@@ -3407,10 +3150,10 @@
             ["session", "paged-root"],
             ["to", "1746063000000"]
           ],
-          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":21,\"transcript\":\"present\",\"loading\":0,\"replaced\":1,\"contradicts\":0}\n"
+          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":21,\"transcript\":\"present\",\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
         },
         {
-          "fingerprint": "42583b78e1912c885a0b75aaf8d32c87404343c7543e29de819f5182ed1dbde8",
+          "fingerprint": "e3a09bff4f81ea4556d0a163a3fe2ec35ff6df9ec4dd95dea3c7fe88f2943cbb",
           "params": [
             ["child", ""],
             ["from", "1746059400000"],
@@ -3425,7 +3168,7 @@
           "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":\"present\",\"loading\":0,\"replaced\":1,\"contradicts\":0}\n"
         },
         {
-          "fingerprint": "42583b78e1912c885a0b75aaf8d32c87404343c7543e29de819f5182ed1dbde8",
+          "fingerprint": "e3a09bff4f81ea4556d0a163a3fe2ec35ff6df9ec4dd95dea3c7fe88f2943cbb",
           "params": [
             ["child", "absent-fixture-child"],
             ["from", "1746059400000"],
@@ -3440,7 +3183,7 @@
           "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":\"present\",\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
         },
         {
-          "fingerprint": "42583b78e1912c885a0b75aaf8d32c87404343c7543e29de819f5182ed1dbde8",
+          "fingerprint": "e3a09bff4f81ea4556d0a163a3fe2ec35ff6df9ec4dd95dea3c7fe88f2943cbb",
           "params": [
             ["child", "absent-fixture-child"],
             ["from", "1746059400000"],
@@ -3452,10 +3195,10 @@
             ["session", "old-root"],
             ["to", "1746063000000"]
           ],
-          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":\"present\",\"loading\":0,\"replaced\":1,\"contradicts\":0}\n"
+          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":\"present\",\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
         },
         {
-          "fingerprint": "42583b78e1912c885a0b75aaf8d32c87404343c7543e29de819f5182ed1dbde8",
+          "fingerprint": "e3a09bff4f81ea4556d0a163a3fe2ec35ff6df9ec4dd95dea3c7fe88f2943cbb",
           "params": [
             ["child", "absent-fixture-child"],
             ["from", "1746059400000"],
@@ -3470,7 +3213,7 @@
           "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":\"present\",\"loading\":0,\"replaced\":1,\"contradicts\":0}\n"
         },
         {
-          "fingerprint": "42583b78e1912c885a0b75aaf8d32c87404343c7543e29de819f5182ed1dbde8",
+          "fingerprint": "e3a09bff4f81ea4556d0a163a3fe2ec35ff6df9ec4dd95dea3c7fe88f2943cbb",
           "params": [
             ["child", "committed-conflict"],
             ["from", "1746059400000"],
@@ -3482,10 +3225,10 @@
             ["session", "old-root"],
             ["to", "1746063000000"]
           ],
-          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":\"present\",\"loading\":0,\"replaced\":1,\"contradicts\":1}\n"
+          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":\"present\",\"loading\":0,\"replaced\":0,\"contradicts\":1}\n"
         },
         {
-          "fingerprint": "42583b78e1912c885a0b75aaf8d32c87404343c7543e29de819f5182ed1dbde8",
+          "fingerprint": "e3a09bff4f81ea4556d0a163a3fe2ec35ff6df9ec4dd95dea3c7fe88f2943cbb",
           "params": [
             ["child", "fresh-clean-child"],
             ["from", "1746059400000"],
@@ -3500,7 +3243,7 @@
           "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":\"present\",\"loading\":1,\"replaced\":0,\"contradicts\":0}\n"
         },
         {
-          "fingerprint": "42583b78e1912c885a0b75aaf8d32c87404343c7543e29de819f5182ed1dbde8",
+          "fingerprint": "e3a09bff4f81ea4556d0a163a3fe2ec35ff6df9ec4dd95dea3c7fe88f2943cbb",
           "params": [
             ["child", "moved-child"],
             ["from", "1746059400000"],
@@ -3512,10 +3255,10 @@
             ["session", "old-root"],
             ["to", "1746063000000"]
           ],
-          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":\"present\",\"loading\":0,\"replaced\":1,\"contradicts\":0}\n"
+          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":1,\"transcript\":\"present\",\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"moved-child\",\"role\":\"tester\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
         },
         {
-          "fingerprint": "42583b78e1912c885a0b75aaf8d32c87404343c7543e29de819f5182ed1dbde8",
+          "fingerprint": "e3a09bff4f81ea4556d0a163a3fe2ec35ff6df9ec4dd95dea3c7fe88f2943cbb",
           "params": [
             ["child", "out-of-window"],
             ["from", "1746059400000"],
@@ -3527,10 +3270,10 @@
             ["session", "old-root"],
             ["to", "1746063000000"]
           ],
-          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":\"present\",\"loading\":0,\"replaced\":1,\"contradicts\":1}\n"
+          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":\"present\",\"loading\":0,\"replaced\":0,\"contradicts\":1}\n"
         },
         {
-          "fingerprint": "42583b78e1912c885a0b75aaf8d32c87404343c7543e29de819f5182ed1dbde8",
+          "fingerprint": "e3a09bff4f81ea4556d0a163a3fe2ec35ff6df9ec4dd95dea3c7fe88f2943cbb",
           "params": [
             ["child", "rowless-reset"],
             ["from", "1746059400000"],
@@ -3543,7 +3286,9 @@
             ["to", "1746063000000"]
           ],
           "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":\"present\",\"loading\":0,\"replaced\":1,\"contradicts\":0}\n"
-        },
+        }
+      ],
+      "compacted": [
         {
           "fingerprint": "4c77098359aad4d28cac9f2afd7b5520229b4a0d9325acba0723641b04ce3db6",
           "params": [["hosts", "['fixture-clean']"], ["observedAt", "1746064800000"]],
@@ -3587,6 +3332,261 @@
             ["to", "1746063000000"]
           ],
           "ndjson": ""
+        },
+        {
+          "fingerprint": "e3a09bff4f81ea4556d0a163a3fe2ec35ff6df9ec4dd95dea3c7fe88f2943cbb",
+          "params": [
+            ["child", ""],
+            ["from", "1746059400000"],
+            ["host", "fixture-clean"],
+            ["issue", ""],
+            ["limit", "20"],
+            ["observedAt", "1746064800000"],
+            ["offset", "0"],
+            ["session", "clean-pending"],
+            ["to", "1746063000000"]
+          ],
+          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":\"present\",\"loading\":1,\"replaced\":0,\"contradicts\":0}\n"
+        },
+        {
+          "fingerprint": "e3a09bff4f81ea4556d0a163a3fe2ec35ff6df9ec4dd95dea3c7fe88f2943cbb",
+          "params": [
+            ["child", ""],
+            ["from", "1746059400000"],
+            ["host", "fixture-clean"],
+            ["issue", ""],
+            ["limit", "20"],
+            ["observedAt", "1746064800000"],
+            ["offset", "0"],
+            ["session", "clean-root"],
+            ["to", "1746063000000"]
+          ],
+          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":\"present\",\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
+        },
+        {
+          "fingerprint": "e3a09bff4f81ea4556d0a163a3fe2ec35ff6df9ec4dd95dea3c7fe88f2943cbb",
+          "params": [
+            ["child", ""],
+            ["from", "1746059400000"],
+            ["host", "fixture-main"],
+            ["issue", ""],
+            ["limit", "20"],
+            ["observedAt", "1746064800000"],
+            ["offset", "0"],
+            ["session", "absent-root"],
+            ["to", "1746063000000"]
+          ],
+          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":\"absent\",\"loading\":1,\"replaced\":1,\"contradicts\":0}\n"
+        },
+        {
+          "fingerprint": "e3a09bff4f81ea4556d0a163a3fe2ec35ff6df9ec4dd95dea3c7fe88f2943cbb",
+          "params": [
+            ["child", ""],
+            ["from", "1746059400000"],
+            ["host", "fixture-main"],
+            ["issue", ""],
+            ["limit", "20"],
+            ["observedAt", "1746064800000"],
+            ["offset", "0"],
+            ["session", "new-root"],
+            ["to", "1746063000000"]
+          ],
+          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":1,\"transcript\":\"present\",\"loading\":0,\"replaced\":1,\"contradicts\":0}\n{\"sessionId\":\"committed-conflict\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
+        },
+        {
+          "fingerprint": "e3a09bff4f81ea4556d0a163a3fe2ec35ff6df9ec4dd95dea3c7fe88f2943cbb",
+          "params": [
+            ["child", ""],
+            ["from", "1746059400000"],
+            ["host", "fixture-main"],
+            ["issue", ""],
+            ["limit", "20"],
+            ["observedAt", "1746064800000"],
+            ["offset", "0"],
+            ["session", "old-root"],
+            ["to", "1746063000000"]
+          ],
+          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":\"present\",\"loading\":1,\"replaced\":1,\"contradicts\":0}\n"
+        },
+        {
+          "fingerprint": "e3a09bff4f81ea4556d0a163a3fe2ec35ff6df9ec4dd95dea3c7fe88f2943cbb",
+          "params": [
+            ["child", ""],
+            ["from", "1746059400000"],
+            ["host", "fixture-main"],
+            ["issue", ""],
+            ["limit", "20"],
+            ["observedAt", "1746064800000"],
+            ["offset", "0"],
+            ["session", "paged-root"],
+            ["to", "1746063000000"]
+          ],
+          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":21,\"transcript\":\"present\",\"loading\":0,\"replaced\":1,\"contradicts\":0}\n{\"sessionId\":\"page-child-01\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-02\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-03\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-04\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-05\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-06\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-07\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-08\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-09\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-10\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-11\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-12\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-13\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-14\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-15\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-16\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-17\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-18\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-19\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"page-child-20\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
+        },
+        {
+          "fingerprint": "e3a09bff4f81ea4556d0a163a3fe2ec35ff6df9ec4dd95dea3c7fe88f2943cbb",
+          "params": [
+            ["child", ""],
+            ["from", "1746059400000"],
+            ["host", "fixture-main"],
+            ["issue", ""],
+            ["limit", "20"],
+            ["observedAt", "1746064800000"],
+            ["offset", "20"],
+            ["session", "paged-root"],
+            ["to", "1746063000000"]
+          ],
+          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":21,\"transcript\":\"present\",\"loading\":0,\"replaced\":1,\"contradicts\":0}\n{\"sessionId\":\"page-child-21\",\"role\":\"runner\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
+        },
+        {
+          "fingerprint": "e3a09bff4f81ea4556d0a163a3fe2ec35ff6df9ec4dd95dea3c7fe88f2943cbb",
+          "params": [
+            ["child", ""],
+            ["from", "1746059400000"],
+            ["host", "fixture-main"],
+            ["issue", ""],
+            ["limit", "20"],
+            ["observedAt", "1746064800000"],
+            ["offset", "40"],
+            ["session", "paged-root"],
+            ["to", "1746063000000"]
+          ],
+          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":21,\"transcript\":\"present\",\"loading\":0,\"replaced\":1,\"contradicts\":0}\n"
+        },
+        {
+          "fingerprint": "e3a09bff4f81ea4556d0a163a3fe2ec35ff6df9ec4dd95dea3c7fe88f2943cbb",
+          "params": [
+            ["child", ""],
+            ["from", "1746059400000"],
+            ["host", "fixture-reset"],
+            ["issue", ""],
+            ["limit", "20"],
+            ["observedAt", "1746064800000"],
+            ["offset", "0"],
+            ["session", "reset-root"],
+            ["to", "1746063000000"]
+          ],
+          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":\"present\",\"loading\":0,\"replaced\":1,\"contradicts\":0}\n"
+        },
+        {
+          "fingerprint": "e3a09bff4f81ea4556d0a163a3fe2ec35ff6df9ec4dd95dea3c7fe88f2943cbb",
+          "params": [
+            ["child", "absent-fixture-child"],
+            ["from", "1746059400000"],
+            ["host", "fixture-clean"],
+            ["issue", ""],
+            ["limit", "1"],
+            ["observedAt", "1746064800000"],
+            ["offset", "0"],
+            ["session", "clean-root"],
+            ["to", "1746063000000"]
+          ],
+          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":\"present\",\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
+        },
+        {
+          "fingerprint": "e3a09bff4f81ea4556d0a163a3fe2ec35ff6df9ec4dd95dea3c7fe88f2943cbb",
+          "params": [
+            ["child", "absent-fixture-child"],
+            ["from", "1746059400000"],
+            ["host", "fixture-main"],
+            ["issue", ""],
+            ["limit", "1"],
+            ["observedAt", "1746064800000"],
+            ["offset", "0"],
+            ["session", "old-root"],
+            ["to", "1746063000000"]
+          ],
+          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":\"present\",\"loading\":0,\"replaced\":1,\"contradicts\":0}\n"
+        },
+        {
+          "fingerprint": "e3a09bff4f81ea4556d0a163a3fe2ec35ff6df9ec4dd95dea3c7fe88f2943cbb",
+          "params": [
+            ["child", "absent-fixture-child"],
+            ["from", "1746059400000"],
+            ["host", "fixture-reset"],
+            ["issue", ""],
+            ["limit", "1"],
+            ["observedAt", "1746064800000"],
+            ["offset", "0"],
+            ["session", "reset-root"],
+            ["to", "1746063000000"]
+          ],
+          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":\"present\",\"loading\":0,\"replaced\":1,\"contradicts\":0}\n"
+        },
+        {
+          "fingerprint": "e3a09bff4f81ea4556d0a163a3fe2ec35ff6df9ec4dd95dea3c7fe88f2943cbb",
+          "params": [
+            ["child", "committed-conflict"],
+            ["from", "1746059400000"],
+            ["host", "fixture-main"],
+            ["issue", ""],
+            ["limit", "1"],
+            ["observedAt", "1746064800000"],
+            ["offset", "0"],
+            ["session", "old-root"],
+            ["to", "1746063000000"]
+          ],
+          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":\"present\",\"loading\":0,\"replaced\":1,\"contradicts\":1}\n"
+        },
+        {
+          "fingerprint": "e3a09bff4f81ea4556d0a163a3fe2ec35ff6df9ec4dd95dea3c7fe88f2943cbb",
+          "params": [
+            ["child", "fresh-clean-child"],
+            ["from", "1746059400000"],
+            ["host", "fixture-clean"],
+            ["issue", ""],
+            ["limit", "1"],
+            ["observedAt", "1746064800000"],
+            ["offset", "0"],
+            ["session", "clean-pending"],
+            ["to", "1746063000000"]
+          ],
+          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":\"present\",\"loading\":1,\"replaced\":0,\"contradicts\":0}\n"
+        },
+        {
+          "fingerprint": "e3a09bff4f81ea4556d0a163a3fe2ec35ff6df9ec4dd95dea3c7fe88f2943cbb",
+          "params": [
+            ["child", "moved-child"],
+            ["from", "1746059400000"],
+            ["host", "fixture-main"],
+            ["issue", ""],
+            ["limit", "1"],
+            ["observedAt", "1746064800000"],
+            ["offset", "0"],
+            ["session", "old-root"],
+            ["to", "1746063000000"]
+          ],
+          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":\"present\",\"loading\":0,\"replaced\":1,\"contradicts\":0}\n"
+        },
+        {
+          "fingerprint": "e3a09bff4f81ea4556d0a163a3fe2ec35ff6df9ec4dd95dea3c7fe88f2943cbb",
+          "params": [
+            ["child", "out-of-window"],
+            ["from", "1746059400000"],
+            ["host", "fixture-main"],
+            ["issue", ""],
+            ["limit", "1"],
+            ["observedAt", "1746064800000"],
+            ["offset", "0"],
+            ["session", "old-root"],
+            ["to", "1746063000000"]
+          ],
+          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":\"present\",\"loading\":0,\"replaced\":1,\"contradicts\":1}\n"
+        },
+        {
+          "fingerprint": "e3a09bff4f81ea4556d0a163a3fe2ec35ff6df9ec4dd95dea3c7fe88f2943cbb",
+          "params": [
+            ["child", "rowless-reset"],
+            ["from", "1746059400000"],
+            ["host", "fixture-reset"],
+            ["issue", ""],
+            ["limit", "1"],
+            ["observedAt", "1746064800000"],
+            ["offset", "0"],
+            ["session", "reset-root"],
+            ["to", "1746063000000"]
+          ],
+          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":\"present\",\"loading\":0,\"replaced\":1,\"contradicts\":0}\n"
         }
       ]
     },
@@ -3665,7 +3665,7 @@
           "ndjson": ""
         },
         {
-          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
+          "fingerprint": "7f45934c9ba12e100b4a729f65485501e6108306a6318a649fd8f7815e44e708",
           "params": [
             ["child", ""],
             ["from", "1746059400000"],
@@ -3680,7 +3680,7 @@
           "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":null,\"loading\":0,\"replaced\":1,\"contradicts\":0}\n"
         },
         {
-          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
+          "fingerprint": "7f45934c9ba12e100b4a729f65485501e6108306a6318a649fd8f7815e44e708",
           "params": [
             ["child", ""],
             ["from", "1746059400000"],
@@ -3692,10 +3692,10 @@
             ["session", "issue-root"],
             ["to", "1746063000000"]
           ],
-          "ndjson": "{\"sessionId\":\"stable-issue-child\",\"role\":\"reviewer\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"\",\"role\":null,\"total\":1,\"transcript\":null,\"loading\":0,\"replaced\":1,\"contradicts\":0}\n"
+          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":1,\"transcript\":null,\"loading\":0,\"replaced\":1,\"contradicts\":0}\n{\"sessionId\":\"stable-issue-child\",\"role\":\"reviewer\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
         },
         {
-          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
+          "fingerprint": "7f45934c9ba12e100b4a729f65485501e6108306a6318a649fd8f7815e44e708",
           "params": [
             ["child", ""],
             ["from", "1746059400000"],
@@ -3707,10 +3707,10 @@
             ["session", "stable-issue-child"],
             ["to", "1746063000000"]
           ],
-          "ndjson": "{\"sessionId\":\"stable-issue-grandchild\",\"role\":\"reviewer\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"\",\"role\":null,\"total\":1,\"transcript\":null,\"loading\":0,\"replaced\":1,\"contradicts\":0}\n"
+          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":1,\"transcript\":null,\"loading\":0,\"replaced\":1,\"contradicts\":0}\n{\"sessionId\":\"stable-issue-grandchild\",\"role\":\"reviewer\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
         },
         {
-          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
+          "fingerprint": "7f45934c9ba12e100b4a729f65485501e6108306a6318a649fd8f7815e44e708",
           "params": [
             ["child", ""],
             ["from", "1746059400000"],
@@ -3725,7 +3725,7 @@
           "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":1,\"transcript\":null,\"loading\":0,\"replaced\":1,\"contradicts\":0}\n"
         },
         {
-          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
+          "fingerprint": "7f45934c9ba12e100b4a729f65485501e6108306a6318a649fd8f7815e44e708",
           "params": [
             ["child", "absent-fixture-child"],
             ["from", "1746059400000"],
@@ -3740,7 +3740,7 @@
           "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":null,\"loading\":0,\"replaced\":1,\"contradicts\":0}\n"
         },
         {
-          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
+          "fingerprint": "7f45934c9ba12e100b4a729f65485501e6108306a6318a649fd8f7815e44e708",
           "params": [
             ["child", "committed-tombstone"],
             ["from", "1746059400000"],
@@ -3755,7 +3755,7 @@
           "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":null,\"loading\":0,\"replaced\":1,\"contradicts\":1}\n"
         },
         {
-          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
+          "fingerprint": "7f45934c9ba12e100b4a729f65485501e6108306a6318a649fd8f7815e44e708",
           "params": [
             ["child", "issue-at-to"],
             ["from", "1746059400000"],
@@ -3770,7 +3770,7 @@
           "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":null,\"loading\":0,\"replaced\":1,\"contradicts\":1}\n"
         },
         {
-          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
+          "fingerprint": "7f45934c9ba12e100b4a729f65485501e6108306a6318a649fd8f7815e44e708",
           "params": [
             ["child", "issue-conflict"],
             ["from", "1746059400000"],
@@ -3785,7 +3785,7 @@
           "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":null,\"loading\":0,\"replaced\":1,\"contradicts\":1}\n"
         },
         {
-          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
+          "fingerprint": "7f45934c9ba12e100b4a729f65485501e6108306a6318a649fd8f7815e44e708",
           "params": [
             ["child", "issue-moved"],
             ["from", "1746059400000"],
@@ -3800,7 +3800,7 @@
           "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":null,\"loading\":0,\"replaced\":1,\"contradicts\":0}\n"
         },
         {
-          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
+          "fingerprint": "7f45934c9ba12e100b4a729f65485501e6108306a6318a649fd8f7815e44e708",
           "params": [
             ["child", "partial-tombstone"],
             ["from", "1746059400000"],
@@ -3815,7 +3815,7 @@
           "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":null,\"loading\":0,\"replaced\":1,\"contradicts\":0}\n"
         },
         {
-          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
+          "fingerprint": "7f45934c9ba12e100b4a729f65485501e6108306a6318a649fd8f7815e44e708",
           "params": [
             ["child", "stable-issue-child"],
             ["from", "1746059400000"],
@@ -3827,7 +3827,7 @@
             ["session", "issue-root"],
             ["to", "1746063000000"]
           ],
-          "ndjson": "{\"sessionId\":\"stable-issue-child\",\"role\":\"reviewer\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"\",\"role\":null,\"total\":1,\"transcript\":null,\"loading\":0,\"replaced\":1,\"contradicts\":0}\n"
+          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":1,\"transcript\":null,\"loading\":0,\"replaced\":1,\"contradicts\":0}\n{\"sessionId\":\"stable-issue-child\",\"role\":\"reviewer\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
         }
       ],
       "compacted": [
@@ -3904,7 +3904,7 @@
           "ndjson": ""
         },
         {
-          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
+          "fingerprint": "7f45934c9ba12e100b4a729f65485501e6108306a6318a649fd8f7815e44e708",
           "params": [
             ["child", ""],
             ["from", "1746059400000"],
@@ -3919,7 +3919,7 @@
           "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":null,\"loading\":0,\"replaced\":1,\"contradicts\":0}\n"
         },
         {
-          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
+          "fingerprint": "7f45934c9ba12e100b4a729f65485501e6108306a6318a649fd8f7815e44e708",
           "params": [
             ["child", ""],
             ["from", "1746059400000"],
@@ -3931,10 +3931,10 @@
             ["session", "issue-root"],
             ["to", "1746063000000"]
           ],
-          "ndjson": "{\"sessionId\":\"stable-issue-child\",\"role\":\"reviewer\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"\",\"role\":null,\"total\":1,\"transcript\":null,\"loading\":0,\"replaced\":1,\"contradicts\":0}\n"
+          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":1,\"transcript\":null,\"loading\":0,\"replaced\":1,\"contradicts\":0}\n{\"sessionId\":\"stable-issue-child\",\"role\":\"reviewer\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
         },
         {
-          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
+          "fingerprint": "7f45934c9ba12e100b4a729f65485501e6108306a6318a649fd8f7815e44e708",
           "params": [
             ["child", ""],
             ["from", "1746059400000"],
@@ -3946,10 +3946,10 @@
             ["session", "stable-issue-child"],
             ["to", "1746063000000"]
           ],
-          "ndjson": "{\"sessionId\":\"stable-issue-grandchild\",\"role\":\"reviewer\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"\",\"role\":null,\"total\":1,\"transcript\":null,\"loading\":0,\"replaced\":1,\"contradicts\":0}\n"
+          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":1,\"transcript\":null,\"loading\":0,\"replaced\":1,\"contradicts\":0}\n{\"sessionId\":\"stable-issue-grandchild\",\"role\":\"reviewer\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
         },
         {
-          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
+          "fingerprint": "7f45934c9ba12e100b4a729f65485501e6108306a6318a649fd8f7815e44e708",
           "params": [
             ["child", ""],
             ["from", "1746059400000"],
@@ -3964,7 +3964,7 @@
           "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":1,\"transcript\":null,\"loading\":0,\"replaced\":1,\"contradicts\":0}\n"
         },
         {
-          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
+          "fingerprint": "7f45934c9ba12e100b4a729f65485501e6108306a6318a649fd8f7815e44e708",
           "params": [
             ["child", "absent-fixture-child"],
             ["from", "1746059400000"],
@@ -3979,7 +3979,7 @@
           "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":null,\"loading\":0,\"replaced\":1,\"contradicts\":0}\n"
         },
         {
-          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
+          "fingerprint": "7f45934c9ba12e100b4a729f65485501e6108306a6318a649fd8f7815e44e708",
           "params": [
             ["child", "committed-tombstone"],
             ["from", "1746059400000"],
@@ -3994,7 +3994,7 @@
           "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":null,\"loading\":0,\"replaced\":1,\"contradicts\":1}\n"
         },
         {
-          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
+          "fingerprint": "7f45934c9ba12e100b4a729f65485501e6108306a6318a649fd8f7815e44e708",
           "params": [
             ["child", "issue-at-to"],
             ["from", "1746059400000"],
@@ -4009,7 +4009,7 @@
           "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":null,\"loading\":0,\"replaced\":1,\"contradicts\":1}\n"
         },
         {
-          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
+          "fingerprint": "7f45934c9ba12e100b4a729f65485501e6108306a6318a649fd8f7815e44e708",
           "params": [
             ["child", "issue-conflict"],
             ["from", "1746059400000"],
@@ -4024,7 +4024,7 @@
           "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":null,\"loading\":0,\"replaced\":1,\"contradicts\":1}\n"
         },
         {
-          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
+          "fingerprint": "7f45934c9ba12e100b4a729f65485501e6108306a6318a649fd8f7815e44e708",
           "params": [
             ["child", "issue-moved"],
             ["from", "1746059400000"],
@@ -4039,7 +4039,7 @@
           "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":null,\"loading\":0,\"replaced\":1,\"contradicts\":0}\n"
         },
         {
-          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
+          "fingerprint": "7f45934c9ba12e100b4a729f65485501e6108306a6318a649fd8f7815e44e708",
           "params": [
             ["child", "partial-tombstone"],
             ["from", "1746059400000"],
@@ -4054,7 +4054,7 @@
           "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":null,\"loading\":0,\"replaced\":1,\"contradicts\":0}\n"
         },
         {
-          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
+          "fingerprint": "7f45934c9ba12e100b4a729f65485501e6108306a6318a649fd8f7815e44e708",
           "params": [
             ["child", "stable-issue-child"],
             ["from", "1746059400000"],
@@ -4429,7 +4429,7 @@
           "ndjson": ""
         },
         {
-          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
+          "fingerprint": "7f45934c9ba12e100b4a729f65485501e6108306a6318a649fd8f7815e44e708",
           "params": [
             ["child", ""],
             ["from", "1746059400000"],
@@ -4444,7 +4444,7 @@
           "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
         },
         {
-          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
+          "fingerprint": "7f45934c9ba12e100b4a729f65485501e6108306a6318a649fd8f7815e44e708",
           "params": [
             ["child", ""],
             ["from", "1746059400000"],
@@ -4459,7 +4459,7 @@
           "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
         },
         {
-          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
+          "fingerprint": "7f45934c9ba12e100b4a729f65485501e6108306a6318a649fd8f7815e44e708",
           "params": [
             ["child", ""],
             ["from", "1746059400000"],
@@ -4471,10 +4471,10 @@
             ["session", "workflow-moved"],
             ["to", "1746063000000"]
           ],
-          "ndjson": "{\"sessionId\":\"workflow-child\",\"role\":\"reviewer\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"\",\"role\":null,\"total\":1,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
+          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":1,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"workflow-child\",\"role\":\"reviewer\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
         },
         {
-          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
+          "fingerprint": "7f45934c9ba12e100b4a729f65485501e6108306a6318a649fd8f7815e44e708",
           "params": [
             ["child", "workflow-child"],
             ["from", "1746059400000"],
@@ -4489,7 +4489,7 @@
           "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":1,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"workflow-child\",\"role\":\"reviewer\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
         },
         {
-          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
+          "fingerprint": "7f45934c9ba12e100b4a729f65485501e6108306a6318a649fd8f7815e44e708",
           "params": [
             ["child", "workflow-kept-child"],
             ["from", "1746059400000"],
@@ -4501,7 +4501,7 @@
             ["session", "workflow-kept"],
             ["to", "1746063000000"]
           ],
-          "ndjson": "{\"sessionId\":\"workflow-kept-child\",\"role\":\"reviewer\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"\",\"role\":null,\"total\":1,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
+          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":1,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"workflow-kept-child\",\"role\":\"reviewer\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
         }
       ],
       "compacted": [
@@ -4850,7 +4850,7 @@
           "ndjson": ""
         },
         {
-          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
+          "fingerprint": "7f45934c9ba12e100b4a729f65485501e6108306a6318a649fd8f7815e44e708",
           "params": [
             ["child", ""],
             ["from", "1746059400000"],
@@ -4865,7 +4865,7 @@
           "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
         },
         {
-          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
+          "fingerprint": "7f45934c9ba12e100b4a729f65485501e6108306a6318a649fd8f7815e44e708",
           "params": [
             ["child", "workflow-kept-child"],
             ["from", "1746059400000"],
@@ -4949,21 +4949,6 @@
           "ndjson": "{\"host\":\"\",\"sessionId\":\"\",\"role\":null,\"replaced\":0,\"transcriptUnproved\":0}\n"
         },
         {
-          "fingerprint": "42583b78e1912c885a0b75aaf8d32c87404343c7543e29de819f5182ed1dbde8",
-          "params": [
-            ["child", ""],
-            ["from", "1746059400000"],
-            ["host", "fixture-clean"],
-            ["issue", ""],
-            ["limit", "20"],
-            ["observedAt", "1746064800000"],
-            ["offset", "0"],
-            ["session", "clean-root"],
-            ["to", "1746063000000"]
-          ],
-          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":\"present\",\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
-        },
-        {
           "fingerprint": "434bdaf75d6f1e5d65df048767d9f57af8611f02287960d3c41a27bd675338df",
           "params": [
             ["from", "1746059400000"],
@@ -5093,7 +5078,7 @@
           "ndjson": ""
         },
         {
-          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
+          "fingerprint": "7f45934c9ba12e100b4a729f65485501e6108306a6318a649fd8f7815e44e708",
           "params": [
             ["child", ""],
             ["from", "1746059400000"],
@@ -5108,7 +5093,7 @@
           "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":1,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"open-confirmed-child\",\"role\":\"reviewer\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
         },
         {
-          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
+          "fingerprint": "7f45934c9ba12e100b4a729f65485501e6108306a6318a649fd8f7815e44e708",
           "params": [
             ["child", ""],
             ["from", "1746059400000"],
@@ -5123,7 +5108,7 @@
           "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
         },
         {
-          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
+          "fingerprint": "7f45934c9ba12e100b4a729f65485501e6108306a6318a649fd8f7815e44e708",
           "params": [
             ["child", "absent-fixture-child"],
             ["from", "1746059400000"],
@@ -5138,7 +5123,7 @@
           "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
         },
         {
-          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
+          "fingerprint": "7f45934c9ba12e100b4a729f65485501e6108306a6318a649fd8f7815e44e708",
           "params": [
             ["child", "erased-open-child"],
             ["from", "1746059400000"],
@@ -5153,7 +5138,7 @@
           "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
         },
         {
-          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
+          "fingerprint": "7f45934c9ba12e100b4a729f65485501e6108306a6318a649fd8f7815e44e708",
           "params": [
             ["child", "open-conflicting-child"],
             ["from", "1746059400000"],
@@ -5166,6 +5151,21 @@
             ["to", "1746063000000"]
           ],
           "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":1}\n"
+        },
+        {
+          "fingerprint": "e3a09bff4f81ea4556d0a163a3fe2ec35ff6df9ec4dd95dea3c7fe88f2943cbb",
+          "params": [
+            ["child", ""],
+            ["from", "1746059400000"],
+            ["host", "fixture-clean"],
+            ["issue", ""],
+            ["limit", "20"],
+            ["observedAt", "1746064800000"],
+            ["offset", "0"],
+            ["session", "clean-root"],
+            ["to", "1746063000000"]
+          ],
+          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":\"present\",\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
         }
       ],
       "compacted": [
@@ -5235,21 +5235,6 @@
           "ndjson": "{\"host\":\"\",\"sessionId\":\"\",\"role\":null,\"replaced\":0,\"transcriptUnproved\":0}\n"
         },
         {
-          "fingerprint": "42583b78e1912c885a0b75aaf8d32c87404343c7543e29de819f5182ed1dbde8",
-          "params": [
-            ["child", ""],
-            ["from", "1746059400000"],
-            ["host", "fixture-clean"],
-            ["issue", ""],
-            ["limit", "20"],
-            ["observedAt", "1746064800000"],
-            ["offset", "0"],
-            ["session", "clean-root"],
-            ["to", "1746063000000"]
-          ],
-          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":\"present\",\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
-        },
-        {
           "fingerprint": "434bdaf75d6f1e5d65df048767d9f57af8611f02287960d3c41a27bd675338df",
           "params": [
             ["from", "1746059400000"],
@@ -5379,7 +5364,7 @@
           "ndjson": ""
         },
         {
-          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
+          "fingerprint": "7f45934c9ba12e100b4a729f65485501e6108306a6318a649fd8f7815e44e708",
           "params": [
             ["child", ""],
             ["from", "1746059400000"],
@@ -5391,10 +5376,10 @@
             ["session", "open-populated"],
             ["to", "1746063000000"]
           ],
-          "ndjson": "{\"sessionId\":\"open-confirmed-child\",\"role\":\"reviewer\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"\",\"role\":null,\"total\":1,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
+          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":1,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n{\"sessionId\":\"open-confirmed-child\",\"role\":\"reviewer\",\"total\":null,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
         },
         {
-          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
+          "fingerprint": "7f45934c9ba12e100b4a729f65485501e6108306a6318a649fd8f7815e44e708",
           "params": [
             ["child", ""],
             ["from", "1746059400000"],
@@ -5409,7 +5394,7 @@
           "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
         },
         {
-          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
+          "fingerprint": "7f45934c9ba12e100b4a729f65485501e6108306a6318a649fd8f7815e44e708",
           "params": [
             ["child", "absent-fixture-child"],
             ["from", "1746059400000"],
@@ -5424,7 +5409,7 @@
           "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
         },
         {
-          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
+          "fingerprint": "7f45934c9ba12e100b4a729f65485501e6108306a6318a649fd8f7815e44e708",
           "params": [
             ["child", "erased-open-child"],
             ["from", "1746059400000"],
@@ -5439,7 +5424,7 @@
           "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
         },
         {
-          "fingerprint": "91c4dfe7a6d540c61b077b5c72033cac64e3ef877958f491825aff3b7ff28dda",
+          "fingerprint": "7f45934c9ba12e100b4a729f65485501e6108306a6318a649fd8f7815e44e708",
           "params": [
             ["child", "open-conflicting-child"],
             ["from", "1746059400000"],
@@ -5452,6 +5437,21 @@
             ["to", "1746063000000"]
           ],
           "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":null,\"loading\":0,\"replaced\":0,\"contradicts\":1}\n"
+        },
+        {
+          "fingerprint": "e3a09bff4f81ea4556d0a163a3fe2ec35ff6df9ec4dd95dea3c7fe88f2943cbb",
+          "params": [
+            ["child", ""],
+            ["from", "1746059400000"],
+            ["host", "fixture-clean"],
+            ["issue", ""],
+            ["limit", "20"],
+            ["observedAt", "1746064800000"],
+            ["offset", "0"],
+            ["session", "clean-root"],
+            ["to", "1746063000000"]
+          ],
+          "ndjson": "{\"sessionId\":\"\",\"role\":null,\"total\":0,\"transcript\":\"present\",\"loading\":0,\"replaced\":0,\"contradicts\":0}\n"
         }
       ]
     }

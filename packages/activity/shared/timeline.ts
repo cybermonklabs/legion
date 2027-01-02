@@ -122,6 +122,7 @@ const evidence = z.enum([
   "experiment_path",
   "experiment_repository",
   "trial_folder",
+  "experiment_tag",
   "other",
 ]);
 /**
