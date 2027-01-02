@@ -404,7 +404,7 @@ func (s *Server) RunRelatedCheck(
 			// The dispatch command asks again by meaning only where the note opens with a timeout's words.
 			suggestions.SearchNote = relatedKeywordsOnlyNote(RelatedReasonMeaningTimeout, relatedWriteWaits)
 		}
-		record.Reason = reason
+		record.Reason = RelatedReasonMeaningTimeout
 	}
 
 	fillRelatedItems(input, answer.response.Results, suggestions)
