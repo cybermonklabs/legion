@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "brokercall",
+    srcs = [
+        "answers.go",
+        "brokercall.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/brokercall",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/platform/routing",
+    ],
+)
