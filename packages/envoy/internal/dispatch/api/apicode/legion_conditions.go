@@ -51,13 +51,9 @@ var (
 	// FenceEpochInvalid is a raise whose epoch is no integer literal from 1 to 9223372036854775807
 	// (FenceInput).
 	FenceEpochInvalid = Condition{"fence epoch invalid"}
-	// FenceGateHeld is a raise whose wait for a lock outlasted its bound: the gate, held by a
-	// daemon write's transaction or another raise, or the activation lock, held or waited for by a
-	// server process's registration (FenceBusy).
+	// FenceGateHeld is a raise whose wait for the fence's gate, held by a daemon write's
+	// transaction or another raise, outlasted its bound (FenceBusy).
 	FenceGateHeld = Condition{"fence gate held past the raise's bound"}
-	// FenceUncheckedBuildServes is a raise while a server process of a build that does not check
-	// the fence may still serve (FenceNotChecked).
-	FenceUncheckedBuildServes = Condition{"a build that does not check the fence may serve"}
 	// RoleHoldersRevised is a write of an issue's role-holder set whose expected_revision is not
 	// the stored set's revision (RoleHoldersChanged).
 	RoleHoldersRevised = Condition{"role holders revised since the expected revision"}

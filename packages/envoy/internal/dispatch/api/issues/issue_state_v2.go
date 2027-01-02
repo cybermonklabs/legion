@@ -294,11 +294,11 @@ func (run *issueStateRun) open(ctx context.Context, tx pgx.Tx, preparation *issu
 	if opening.read, err = issuekit.ReadStatusChange(ctx, tx, run.key, change); err != nil {
 		return opening, requestkit.IssueStateReadError(run.key, err)
 	}
-	write, err := run.dependencyTrees(ctx, tx, preparation, opening.read)
+	changed, err := run.dependencyTrees(ctx, tx, preparation, opening.read)
 	if err != nil {
 		return opening, err
 	}
-	missed, needed, err := opening.trees.Missing(ctx, write)
+	missed, needed, err := opening.trees.Missing(ctx, changed)
 	if err != nil {
 		return opening, err
 	}
@@ -427,13 +427,13 @@ func (run *issueStateRun) plan(
 
 func (run *issueStateRun) dependencyTrees(
 	ctx context.Context, tx pgx.Tx, preparation *issueStatePreparation, read core.StatusChangeRead,
-) (treelocks.Write, error) {
+) (treelocks.Named, error) {
 	if run.change.DryRun || preparation.reading {
-		return treelocks.Write{}, nil
+		return treelocks.Named{}, nil
 	}
 	steps, _, err := VisibleStatusChangeSteps(ctx, tx, run.writer, read, read.Steps(run.change))
 	if err != nil {
-		return treelocks.Write{}, err
+		return treelocks.Named{}, err
 	}
 	return issuekit.StatusChangeTrees(ctx, tx, steps)
 }
@@ -469,18 +469,18 @@ func (run *issueStateRun) readProvenSessions(
 func (run *issueStateRun) lockDependencies(
 	ctx context.Context, tx pgx.Tx, preparation *issueStatePreparation, read core.StatusChangeRead,
 ) (*treelocks.Trees, core.StatusChangeRead, error) {
-	write, err := run.dependencyTrees(ctx, tx, preparation, read)
-	if err != nil || len(write.Exclusive) == 0 {
+	named, err := run.dependencyTrees(ctx, tx, preparation, read)
+	if err != nil || len(named.Exclusive) == 0 {
 		return treelocks.NoTrees(tx), read, err
 	}
-	write.Again = func(ctx context.Context, tx pgx.Tx) (treelocks.Write, error) {
+	write := treelocks.Write{Named: named, Again: func(ctx context.Context, tx pgx.Tx) (treelocks.Named, error) {
 		again, err := issuekit.ReadStatusChange(ctx, tx, run.key, run.change)
 		if err != nil {
-			return treelocks.Write{}, requestkit.IssueStateReadError(run.key, err)
+			return treelocks.Named{}, requestkit.IssueStateReadError(run.key, err)
 		}
 		read = again
 		return run.dependencyTrees(ctx, tx, preparation, again)
-	}
+	}}
 	trees, err := issuekit.Of(run.server).LockDependencyWrite(ctx, tx, write, apicode.CapExceeded)
 	return trees, read, err
 }

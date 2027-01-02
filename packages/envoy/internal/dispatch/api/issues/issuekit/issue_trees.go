@@ -13,7 +13,7 @@ import (
 )
 
 func createTrees(parent string, blockers []string) treelocks.Write {
-	trees := treelocks.Write{Shared: blockers, Walk: walkBlockers(blockers)}
+	trees := treelocks.Write{Named: treelocks.Named{Shared: blockers}, Creates: true, Walk: walkBlockers(blockers)}
 	switch {
 	case parent == "":
 	case len(blockers) != 0:
@@ -26,20 +26,20 @@ func createTrees(parent string, blockers []string) treelocks.Write {
 
 // PlanTrees are the issue trees of a write of issue's plan, whose walk reads what the plan names.
 func PlanTrees(issue string, walk func(context.Context, pgx.Tx, treelocks.Holder) error) treelocks.Write {
-	return treelocks.Write{Exclusive: []string{issue}, Walk: walk}
+	return treelocks.Write{Named: treelocks.Named{Exclusive: []string{issue}}, Walk: walk}
 }
 
 // StatusChangeTrees are the issue trees of a state write that takes steps. It adds no edge, so it has
 // no walk, and a write that changes no tree names none.
-func StatusChangeTrees(ctx context.Context, q core.Queryer, steps []core.StatusChangeStep) (treelocks.Write, error) {
-	var write treelocks.Write
+func StatusChangeTrees(ctx context.Context, q core.Queryer, steps []core.StatusChangeStep) (treelocks.Named, error) {
+	var named treelocks.Named
 	keys := make([]string, len(steps))
 	for i, step := range steps {
 		keys[i] = step.Key
 	}
 	rows, err := ReadIssueWriteRows(ctx, q, keys)
 	if err != nil {
-		return write, err
+		return named, err
 	}
 	for _, step := range steps {
 		row, found := rows[step.Key]
@@ -48,20 +48,20 @@ func StatusChangeTrees(ctx context.Context, q core.Queryer, steps []core.StatusC
 		}
 		open := row.Status != "done" && !row.Closed
 		if step.Reparent || step.StatusAfter != nil && StatusWriteLocksDependencies(row.Status, open, *step.StatusAfter) {
-			write.Exclusive = append(write.Exclusive, step.Key)
+			named.Exclusive = append(named.Exclusive, step.Key)
 		}
 		if step.Reparent {
-			write.NewRoots = append(write.NewRoots, step.Key)
+			named.NewRoots = append(named.NewRoots, step.Key)
 		}
 	}
-	return write, nil
+	return named, nil
 }
 
 func issueTreesOf(key string, read core.IssueWriteRead, input core.UpdateIssueInput, changesGraph bool) (treelocks.Write, bool) {
 	if !changesGraph && !read.SetsTreeFields() {
-		return treelocks.Write{Shared: []string{key}}, input.CheckAdmission
+		return treelocks.Write{Named: treelocks.Named{Shared: []string{key}}}, input.CheckAdmission
 	}
-	write := treelocks.Write{Exclusive: []string{key}, TreesAlone: !changesGraph && !input.CheckAdmission}
+	write := treelocks.Write{Named: treelocks.Named{Exclusive: []string{key}}}
 	switch {
 	case read.Parent != nil:
 		write.Exclusive = append(write.Exclusive, *read.Parent)

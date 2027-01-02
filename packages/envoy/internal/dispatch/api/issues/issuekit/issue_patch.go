@@ -276,9 +276,6 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call core.IssueWriteCall
 	key, p0 := call.Key, read.P0()
 	readsChecks := read.OrdinaryClose()
 	if readsChecks {
-		if err := ProbeEqualMove(ctx, pool, call); err != nil {
-			return IssueWriteResult{}, err
-		}
 		if err := RefuseP0BeforeSettlement(ctx, pool, call.Writer, key, p0); err != nil {
 			return IssueWriteResult{}, err
 		}

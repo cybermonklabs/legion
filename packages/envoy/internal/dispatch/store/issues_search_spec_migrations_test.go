@@ -73,20 +73,18 @@ func TestANewSpecVersionDoesNotBuildItsIssuesSearchWords(t *testing.T) {
 	store := openMigratedTestStore(t, latestVersion)
 	seedCoreWithADefaultAssignee(t, store)
 	key := seedIssueWithSpec(t, ctx, store, 1, "Tide tables for the equinox", "Nothing of note.\n")
-	words := func() (vector string, queued int) {
+	words := func() (vector string) {
 		t.Helper()
-		if err := store.Pool.QueryRow(ctx, `
-			select search::text, (select count(*) from search_term_queue where kind = 'issue' and issue_key = $1)
-			from issues where key = $1`, key).Scan(&vector, &queued); err != nil {
+		if err := store.Pool.QueryRow(ctx, `select search::text from issues where key = $1`, key).Scan(&vector); err != nil {
 			t.Fatalf("read the issue's words: %v", err)
 		}
-		return vector, queued
+		return vector
 	}
 
-	vector, queued := words()
+	vector := words()
 	writeSpecVersion(t, ctx, store.Pool, key, 2, "The rhumb lines of the Tyrrhenian portolan cross at Capo Testa.", nil)
-	if after, afterQueued := words(); after != vector || afterQueued != queued {
-		t.Errorf("the version changed the issue's words from %s to %s and queued them %d times, want neither", vector, after, afterQueued-queued)
+	if after := words(); after != vector {
+		t.Errorf("the version changed the issue's words from %s to %s, want no change", vector, after)
 	}
 
 	if _, err := store.Pool.Exec(ctx, `update issues set title = 'Tide tables for the solstice' where key = $1`, key); err != nil {

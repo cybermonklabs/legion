@@ -78,6 +78,7 @@ var retiredPayloadMembers = map[reflect.Type][]string{
 	reflect.TypeFor[CommentEventPayload]():               {"suppressed_authors"},
 	reflect.TypeFor[ProjectUpdatedEventPayload]():        {ProjectRankOrderField},
 	reflect.TypeFor[CheckResultSupersededEventPayload](): {"commit_sha"},
+	reflect.TypeFor[ArchitectureSourceEventPayload]():    {"source.enabled"},
 }
 
 func TestEveryEventTypeHasStoredPayloadRecordings(t *testing.T) {
@@ -144,7 +145,17 @@ func TestEveryEventTypeHasStoredPayloadRecordings(t *testing.T) {
 			if slices.Contains(retiredPayloadMembers[shape], name) {
 				continue
 			}
-			if after, exists := roundTrip[name]; !exists || !keepsRecorded(recordedJSON(t, before), recordedJSON(t, after)) {
+			was := recordedJSON(t, before)
+			if object, nested := was.(map[string]any); nested {
+				for _, retired := range retiredPayloadMembers[shape] {
+					member, inner, _ := strings.Cut(retired, ".")
+					if _, held := object[inner]; held && member == name {
+						recordedMembers[shape][retired] = true
+						delete(object, inner)
+					}
+				}
+			}
+			if after, exists := roundTrip[name]; !exists || !keepsRecorded(was, recordedJSON(t, after)) {
 				t.Errorf("%s (%s): declared payload lost or changed stored member %s", path, recorded.Type, name)
 			}
 		}
