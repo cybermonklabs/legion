@@ -202,7 +202,7 @@ func TestAStopEndsAnotherTimeOnlyTheAgentWhoseEndFailed(t *testing.T) {
 	rig.left(1)
 	var left, attempts string
 	testwait.Eventually(t, "the failed end waits for its retry", func() bool {
-		err := rig.pool.QueryRow(t.Context(), "select payload->>'claim', attempts::text from outbox where issue = $1 and lease_until is null", stoppedIssue).Scan(&left, &attempts)
+		err := rig.pool.QueryRow(t.Context(), "select payload->>'claim', attempts::text from outbox where issue = $1 and lease_until is null and attempts > 0", stoppedIssue).Scan(&left, &attempts)
 		return err == nil
 	})
 	if left != string(failing) || attempts != "1" {

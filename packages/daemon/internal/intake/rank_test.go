@@ -72,7 +72,7 @@ func TestAProjectUpdateDecodesAnOrderThatWaitedForItsEvent(t *testing.T) {
 		t.Fatal(err)
 	}
 	event := fmt.Sprintf(`{"id":206,"project":"ACME","seq":6,"type":%q,"payload":%s}`, recorded.Type, recorded.Payload)
-	decoded, err := decodeMessage("notifications.dispatch.project.ACME."+recorded.Type, "ACME", envelopeJSON(t, "dispatch-206", "dispatch", event), nil)
+	decoded, err := decodeMessage("notifications.dispatch.project.ACME."+recorded.Type, "ACME", envelopeJSON(t, "dispatch-206", "dispatch", event))
 	if want := (RankOrder{Project: "ACME", Seq: 6, Revision: 7, Keys: []string{"ACME-1", "ACME-2"}}); err != nil || !reflect.DeepEqual(decoded.Fact, want) {
 		t.Fatalf("decoded %#v, %v; want %#v", decoded.Fact, err, want)
 	}
