@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -171,13 +172,21 @@ func proveLegacyFinalAfterDispatchReceivedTheStepEnd(t *testing.T, holdCount boo
 		countLock.commit(t)
 	} else {
 		event, applied := eventProgressTitle(r, r.key, "Title committed while legacy step read is held")
-		if err := testwait.ReceiveWithin(t, 2*time.Second, "the held-read issue update to apply", "the delivered step read is outside the event path", applied); err != nil {
-			t.Fatal(err)
-		}
-		var receipt bool
-		if err := pool.QueryRow(ctx, `select exists (select 1 from processed_events where source = $1 and event_id = $2)`,
-			event.source, event.id).Scan(&receipt); err != nil || !receipt || request.Err() != nil {
-			t.Fatalf("issue event receipt = %t, read error = %v, request ended = %v", receipt, err, request.Err())
+		what := fmt.Sprintf("%s to apply event %s with title %q, or the held delivered step read to end", event.Key, event.id, event.title)
+		progress := testwait.Until(t, what, func() (heldStepReadProgress, bool) {
+			var progress heldStepReadProgress
+			select {
+			case progress.ApplyError = <-applied:
+				progress.Applied = true
+			default:
+			}
+			progress.ReceiptError = pool.QueryRow(ctx, `select exists (select 1 from processed_events where source = $1 and event_id = $2)`,
+				event.source, event.id).Scan(&progress.Receipt)
+			progress.StepReadEnded = request.Err()
+			return progress, progress.Applied || progress.StepReadEnded != nil
+		})
+		if !progress.Applied || progress.ApplyError != nil || progress.ReceiptError != nil || !progress.Receipt || progress.StepReadEnded != nil {
+			t.Fatalf("the issue event did not apply while the delivered step read was held: %+v", progress)
 		}
 		release()
 	}
@@ -228,4 +237,9 @@ func proveLegacyFinalAfterDispatchReceivedTheStepEnd(t *testing.T, holdCount boo
 	if duplicate := readAmendments(); len(duplicate) != 0 {
 		t.Fatalf("replay queued %d more corrections for %s", len(duplicate), id)
 	}
+}
+
+type heldStepReadProgress struct {
+	Applied, Receipt                        bool
+	ApplyError, ReceiptError, StepReadEnded error
 }
