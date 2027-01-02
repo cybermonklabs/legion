@@ -858,6 +858,10 @@ _DISPATCH_TEST_PARTS = [
         rule = _MERGE_BOT_SMALL_RUNTIME | dict(name = "dispatch_merge_bot_results_test"),
     ),
     dict(
+        cases = ["TestAGreenGroupLandsWhileItsUnrecordedManualCheckHoldsTheVerifiedClose"],
+        rule = _MERGE_BOT_SMALL_RUNTIME | dict(name = "dispatch_merge_bot_group_close_test"),
+    ),
+    dict(
         args = [
             "-test.skip",
             "|".join([
