@@ -1,6 +1,7 @@
-// When prepare takes a base from the pod store: only when the store's record of it names the bucket, the object
-// generations, the raw size and the raw SHA-256 of the entry the bucket index names now (review H4). Else it downloads
-// the entry, with its digest checks.
+// When prepare takes a base from the pod store: only when the store's record of it names the bucket and the entry's
+// whole integrity record as that bucket's index names it now: the object generations, the compressed object's and the
+// manifest's size and SHA-256, and the raw size and SHA-256 (R14; reviews H4 and 1). Else it downloads the entry, with
+// its digest checks.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -8,7 +9,7 @@ import { test } from "node:test";
 import { createFileBackend } from "../lib/file-backend.mjs";
 import { objectNames } from "../lib/model.mjs";
 import { bucketsOf, ENGINE, HISTORY, ID, publish, REPO } from "./flow-helpers.mjs";
-import { checkoutAt, env, repo, run } from "./helpers.mjs";
+import { checkoutAt, env, repo, run, tmpdir } from "./helpers.mjs";
 
 const INDEX = objectNames(REPO, ID, ENGINE, "00000000-0000-4000-8000-000000000000").index;
 
@@ -88,3 +89,56 @@ test("a cached base is not reused from another bucket than the one whose index p
   assert.equal(result.json.bucket, "central");
   assert.equal(result.json.source, "bucket", "the base recorded from west was reused");
 });
+
+// One SHA-256 in hex with its last digit changed.
+const otherDigest = (hex) => `${hex.slice(0, -1)}${hex.endsWith("0") ? "1" : "0"}`;
+
+// One wrong value in the entry that both buckets' indexes name for the stored generation, and the refusal the download
+// gives it in each bucket. The store's copy was recorded under the right values, so it must not stand for the entry:
+// the warm run gives what a cold store gives, the two refusals and check-failed (exit 5).
+for (const [fault, change, reason] of [
+  [
+    "compressed SHA-256",
+    (entry) => {
+      entry.database.sha256 = otherDigest(entry.database.sha256);
+    },
+    "compressed-digest",
+  ],
+  [
+    "compressed size",
+    (entry) => {
+      entry.database.size += 1;
+    },
+    "compressed-digest",
+  ],
+  [
+    "manifest SHA-256",
+    (entry) => {
+      entry.manifest.sha256 = otherDigest(entry.manifest.sha256);
+    },
+    "manifest-digest",
+  ],
+])
+  test(`a cached base is not reused when the bucket index names another ${fault}: prepare refuses it, as a cold store does`, async () => {
+    const { e, dir, commits } = stocked();
+    for (const bucket of ["west", "central"]) await editEntry(e, bucket, change);
+    const cold = run(["prepare", checkoutAt(dir, commits[2])], {
+      ...e,
+      CODEGRAPH_BASES_STORE: tmpdir("cgb-cold-store."),
+    });
+    assert.equal(cold.code, 5, `CONTROL: a cold store refuses the entry: ${cold.stdout}`);
+    const checkout = checkoutAt(dir, commits[2]);
+    const warm = run(["prepare", checkout], e);
+    assert.notEqual(warm.json.source, "store", `the cached base was reused: ${warm.stdout}`);
+    assert.equal(warm.code, 5, warm.stdout);
+    assert.equal(warm.json.state, "check-failed");
+    assert.deepEqual(
+      warm.json.refused.map((r) => [r.bucket, r.reason]),
+      [
+        ["west", reason],
+        ["central", reason],
+      ]
+    );
+    assert.deepEqual(warm.json.refused, cold.json.refused, "the warm run refuses as the cold run");
+    assert.equal(fs.existsSync(path.join(checkout, ".codegraph", "codegraph.db")), false);
+  });

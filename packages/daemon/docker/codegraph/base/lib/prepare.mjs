@@ -385,19 +385,32 @@ async function download({ backend, bucket, repo, engineHash, entry, repoDir }) {
   }
 }
 
+// The fields of an entry's integrity record (R14): each object's name, object generation, size and SHA-256, and the raw
+// database's size and SHA-256.
+const INTEGRITY = [
+  ["manifest", "object"],
+  ["manifest", "objectGeneration"],
+  ["manifest", "size"],
+  ["manifest", "sha256"],
+  ["database", "object"],
+  ["database", "objectGeneration"],
+  ["database", "size"],
+  ["database", "sha256"],
+  ["raw", "size"],
+  ["raw", "sha256"],
+];
+
 // Whether the store's base may stand for entry of bucket (R14): the store's record of it, written when its download
-// passed the digest checks, names that bucket, the entry's object generations, raw size and raw SHA-256, and its
-// database still has that size. Else prepare downloads the entry and checks it again.
+// passed the digest checks, names that bucket and the entry's whole integrity record, and its database still has the
+// raw size. Else prepare downloads the entry and checks it again. The raw database is not hashed again here: its record
+// was written after the download's checks.
 function storedMatches(base, entry, bucket) {
   const record = base.entry ?? {};
-  if (
-    base.bucket !== bucket ||
-    record.manifest?.objectGeneration !== entry.manifest?.objectGeneration ||
-    record.database?.objectGeneration !== entry.database?.objectGeneration ||
-    record.raw?.size !== entry.raw?.size ||
-    record.raw?.sha256 !== entry.raw?.sha256
-  )
-    return false;
+  if (base.bucket !== bucket) return false;
+  for (const [part, field] of INTEGRITY) {
+    const want = entry?.[part]?.[field];
+    if (want === undefined || record[part]?.[field] !== want) return false;
+  }
   try {
     return fs.statSync(base.db).size === entry.raw.size;
   } catch {
