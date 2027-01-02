@@ -2541,8 +2541,10 @@ lane or worker lane (`notifications.legion.<token>.state` or `.worker`). Its key
   the lane. The daemon tries again with its next login, and every 15 minutes.
 - `uncaptured`: the stream `ENVOY_NOTIFICATIONS` does not take the lane's subject. The message stays
   queued until the stream's subjects include it.
-- `too_large`: the message is larger than the NATS server or the stream takes. It stays queued until
-  that limit is raised. A state message also holds back the later ones of the project.
+- `too_large`: the message is larger than the NATS server or the stream takes. The daemon drops it
+  with an ERROR line in its log, and goes on with the lane's next message. Dispatch repairs the loss of
+  a state message, as it reads the whole state of the project at the next one. A worker message that
+  was dropped stays missing from the issue's timeline. Raise the limit to keep such messages.
 
 Each alert is one WARN line of the daemon's log, `legion alert`, with the fields `project`,
 `kind`, `issue` (the project key for an alert about no issue), `role` where the alert names one,

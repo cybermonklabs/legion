@@ -1056,6 +1056,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The first claim of such a row writes a nonce into it, and the message's id ends in that nonce, so the stream keeps one copy of a message that is sent again.
   A state message's id also names the last event that the message holds: a release that cuts the messages elsewhere sends another message, and not one that the stream drops as a repeat.
   Only where the daemon's login may not publish to the lane does the message go by the listener's publish route, since then the stream holds nothing of it.
+  A message that is larger than the stream takes ends its row, because a state message that stayed would hold back every later one of its project.
   Any other failure leaves the row queued, because a message that had no answer can be in the stream.
 
 - An update round opens over an issue pod only while a role waits for a new pod, when the issue's repository was corrected, or when the controller asks with `replace_pod`.

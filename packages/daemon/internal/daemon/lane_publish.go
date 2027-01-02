@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"time"
 
 	"github.com/sjawhar/envoy/publish"
@@ -27,11 +28,16 @@ func (r *outbox) publishLane(ctx context.Context, row record.OutboxRow, id strin
 		if !errors.As(err, &refused) {
 			return err
 		}
-		if refused.Reason != publish.ReasonOutsideGrant {
+		switch refused.Reason {
+		case publish.ReasonOutsideGrant:
+			r.alertLane(ctx, message.Topic, refused, "The daemon sends the lane by the listener's publish route until its NATS login may publish to it.")
+		case publish.ReasonTooLarge:
+			r.alertLane(ctx, message.Topic, refused, "The daemon drops the message, and the lane goes on with the next one.")
+			return fmt.Errorf("publish to %s: %w", message.Topic, notify.ErrMessageRefused{Status: http.StatusRequestEntityTooLarge, Message: refused.Error()})
+		default:
 			r.alertLane(ctx, message.Topic, refused, "The message stays queued, and the daemon sends it again until the stream takes it.")
 			return err
 		}
-		r.alertLane(ctx, message.Topic, refused, "The daemon sends the lane by the listener's publish route until its NATS login may publish to it.")
 	}
 	if r.notices == nil {
 		return fmt.Errorf("outbox row %d has no publisher for %s", row.ID, message.Topic)
