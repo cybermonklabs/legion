@@ -1524,7 +1524,7 @@ func TestAWarmBuildRecordHolds(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // fakeCodegraphBundle changes the process PATH with t.Setenv. warmAsItsOwnProcess is one build as `legion worker-shim host warm-codegraph-run` runs it: a process whose indexed holds nothing.
+//nolint:paralleltest // fakeCodegraphBundle changes the process PATH with t.Setenv. warmAsItsOwnProcess is one build as `legion pane-host warm-codegraph-run` runs it: a process whose indexed holds nothing.
 func TestWarmCodegraphIndexNowRepairsOnceForEachDaemon(t *testing.T) {
 	warmAsItsOwnProcess := func(dir, repairer string) {
 		indexed.Delete(dir)

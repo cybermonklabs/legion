@@ -331,7 +331,7 @@ func TestRelatedTermsRefreshCountsADocumentOnceAtItsLatestVersion(t *testing.T) 
 	t.Parallel()
 	handler, database, _ := relatedTermsServer(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "VERS", "Instruments", "The astrolabe measures altitude.\n")
-	edit := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	edit := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops":   []map[string]string{{"op": "replace", "find": "astrolabe", "with": "sextant"}},
 		"actor": apitest.SessionActor(),
 	})
@@ -345,6 +345,7 @@ func TestRelatedTermsRefreshCountsADocumentOnceAtItsLatestVersion(t *testing.T) 
 		}
 		return versions, versions >= 2
 	})
+	storetest.MakeVersionWords(t, database)
 
 	if items := testserver.RefreshTermStats(t, database, "VERS"); items != 2 {
 		t.Fatalf("items = %d, want 2: the issue and its spec, once", items)
@@ -449,6 +450,7 @@ func TestRelatedTermsTokenizeATextAsADocumentVersionsVectorIsBuilt(t *testing.T)
 	const ask = ":::ask{#x urgency=\"med\" multiple=\"false\"}\nWhich kittiwake?\n\n- REST: Plain HTTP\n- gRPC: Streaming\n:::"
 	document := testserver.CreateProjectDocument(t, handler, "ORDER", "run-notes.md",
 		strings.Repeat("alpha_", 16)+"beta.example.com\n\n"+ask+"\n")
+	storetest.MakeVersionWords(t, database)
 	var markdown string
 	var stored []string
 	var alphas int
@@ -568,6 +570,79 @@ func TestRelatedTermsAreTheKeptCountsLessTheCheckedIssuesRows(t *testing.T) {
 	apitest.DrainSearchItems(t, ctx, database)
 	require("once the worker took the retitle", "", map[string]int{"gizmo": 1, "quixot": 4, "zebu": 1})
 	require("once the worker took the retitle", source, others)
+}
+
+// TestRelatedTermsCountAMovedPostOnce: a pick reads a moved post's comment alone. Six posts that the
+// base wrote as messages say "fathom" on one issue, so the check and the gate pick it at df 6. With
+// the rows of the six messages beside their comments', which the base's worker wrote before this
+// release's trigger stood, the word counts twice, passes the cut for a common word and is dropped.
+// Once the release pass has deleted those rows the picks are as before them, and stay so when the
+// base's worker writes the rows again.
+func TestRelatedTermsCountAMovedPostOnce(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	handler, database, srv := relatedTermsServer(t)
+	apitest.CreateSuggestionProject(t, handler, "MOVED")
+	home := apitest.CreateSearchIssue(t, handler, "MOVED", "Harbour survey", "")
+	apitest.CreateSearchIssue(t, handler, "MOVED", "Gannet census", "")
+	const posts = 6
+	for index := range posts {
+		baseIssueMessage(t, database, home, "alice", fmt.Sprintf("The fathom reading of buoy %d.", index))
+	}
+	apitest.DrainSearchItems(t, ctx, database)
+	const text = "fathom gannet soundings"
+	picks := func() [3]searchkit.RelatedTerms {
+		t.Helper()
+		return [3]searchkit.RelatedTerms{
+			pickIn(t, srv, "MOVED", text, searchkit.RelatedExclusion{}, searchkit.DropUnheldTermsForTest),
+			pickIn(t, srv, "MOVED", text, searchkit.RelatedExclusion{}, searchkit.PriceUnheldTerms),
+			pickIn(t, srv, "MOVED", text, *searchkit.NewRelatedExclusionForTest(core.RelatedExclusionFieldsForTest{IssueKey: home}), searchkit.DropUnheldTermsForTest),
+		}
+	}
+	want := picks()
+	for index, name := range []string{"the check", "the gate"} {
+		if term, picked := pickedTerm(want[index], "fathom"); !picked || term.DF != posts {
+			t.Fatalf("%s picks %+v of posts in their comments' rows alone, want fathom at df %d", name, want[index].Terms, posts)
+		}
+	}
+	write := func(what string) int64 {
+		t.Helper()
+		written, err := database.Pool.Exec(ctx, `
+			insert into search_items (kind, id, project_key, issue_key, author, written_at, node_kind, node_id, name, text, search)
+			select 'message', s.id, s.project_key, s.issue_key, s.author, s.written_at, 'message', s.id, s.name, s.text, s.search
+			  from search_items s join comments c on c.id::text = s.id
+			 where s.kind = 'comment' and c.moved
+			on conflict (kind, id) do update set text = excluded.text, search = excluded.search`)
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		return written.RowsAffected()
+	}
+	apitest.SeedExec(t, database, "stand before this release's trigger", `alter table search_items disable trigger search_items_no_message`)
+	if rows := write("write the messages' rows"); rows != posts {
+		t.Fatalf("the base's worker wrote %d rows of messages, want %d", rows, posts)
+	}
+	apitest.SeedExec(t, database, "stand after this release's trigger", `alter table search_items enable trigger search_items_no_message`)
+	if term, picked := pickedTerm(picks()[0], "fathom"); picked {
+		t.Fatalf("control: with the messages' rows beside the comments' the check picks fathom at df %d, want it dropped as common", term.DF)
+	}
+	apitest.SeedExec(t, database, "a copy that is not done", `update moved_posts_copy set step = '', cursor = null, done = false`)
+	storetest.CopyMovedPosts(t, database)
+	require := func(when string) {
+		t.Helper()
+		got := picks()
+		for index, name := range []string{"the check's pick", "the gate's pick", "the check's pick without the posts' issue"} {
+			if !slices.Equal(got[index].Terms, want[index].Terms) || got[index].Items != want[index].Items {
+				t.Errorf("%s, %s = %+v over %d items, want %+v over %d as from the comments' rows alone",
+					when, name, got[index].Terms, got[index].Items, want[index].Terms, want[index].Items)
+			}
+		}
+	}
+	require("after the release pass")
+	if rows := write("write the messages' rows again"); rows != 0 {
+		t.Errorf("the base's worker wrote %d rows of messages after the release pass, want none", rows)
+	}
+	require("after the base's worker wrote again")
 }
 
 // TestRelatedTermsReadNothingOfAProjectTheReaderMayNotRead: a reader who may not read the project

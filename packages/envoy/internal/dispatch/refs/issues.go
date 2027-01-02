@@ -33,8 +33,8 @@ var issueAncestorsStatement = `select ` + IssueAncestorsTerm(`(select parent_key
 
 func IssueAncestorsTerm(parent string) string {
 	return `(with recursive ancestors as (
-			select p.key, p.parent_key, 1 as depth
-			from issues p where p.key = ` + parent + `
+			select first.key, first.parent_key, 1 as depth
+			from issues first where first.key = ` + parent + `
 			union
 			select n.key, n.parent_key, a.depth + 1
 			from issues n join ancestors a on n.key = a.parent_key

@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/checkins"
@@ -175,8 +176,8 @@ func WithDocumentService(t testing.TB, input api.DepsInput) api.DepsInput {
 type RegisterServer func(mux api.RouteMux, lifetime context.Context, deps core.Deps) *api.ServerForTest
 
 type TestServerOptions struct {
-	// Register is nil for a server of package api's table alone. This package imports no module
-	// list, so a test of the composed routes gives the mount of the composition.
+	// Register is nil for the server that a deployment mounts, app.MountForTest. A test that serves
+	// other routes gives a mount of its own.
 	Register            RegisterServer
 	TestHooks           bool
 	TestHookProcessID   func() string
@@ -187,8 +188,8 @@ type TestServerOptions struct {
 	Store               *store.Store
 	Telemetry           *telemetry.Reader
 	Settle              time.Duration
-	// RecipientsAtCommit is DISPATCH_RECIPIENTS_AT_COMMIT=on.
-	RecipientsAtCommit     bool
+	// RecipientsByLookup is DISPATCH_RECIPIENTS_AT_COMMIT=off.
+	RecipientsByLookup     bool
 	DocumentClock          clock.Clock
 	Identity               identity.Identity
 	IdentityCache          *identity.Cache
@@ -344,8 +345,8 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		database = traced
 	}
 	broker := events.NewBroker()
-	if options.RecipientsAtCommit {
-		broker.RecordRecipients()
+	if options.RecipientsByLookup {
+		broker.LeaveRecipients()
 	}
 	documentPersistence := apitest.DocsTestPersistence(options.DocsTestOptions, database)
 	brokerTokens := identityTestBrokerTokens(options.IdentityTestOptions, database)
@@ -458,7 +459,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	}
 	register := options.Register
 	if register == nil {
-		register = api.RegisterForTest
+		register = app.MountForTest
 	}
 	served := register(apitest.RouteCounting{ServeMux: mux, Own: options.routeRequests}, lifetime, registered)
 	failOnConflict(t, served)
@@ -510,11 +511,11 @@ func WaitBackgroundOf(t testing.TB, served *api.ServerForTest) {
 	})
 }
 
-// registerJoined registers a server on mux with deps for the rest of the test, as Register does on
+// RegisterJoined registers a server on mux with deps for the rest of the test, as app.MountForTest does on
 // the test's context, and waits out its background work at the test's end (waitBackgroundOf).
 func RegisterJoined(t testing.TB, mux api.RouteMux, deps core.Deps) {
 	t.Helper()
-	served := api.RegisterForTest(mux, t.Context(), deps)
+	served := app.MountForTest(mux, t.Context(), deps)
 	testcleanup.Add(t, func() { WaitBackgroundOf(t, served) })
 }
 
