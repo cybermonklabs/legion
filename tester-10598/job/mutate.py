@@ -19,8 +19,10 @@ M=[
 ("M14 the xmin of a row names no run","varying.go",'or m.xmin = " + row + ".xmin)','or false and m.xmin = " + row + ".xmin)'),
 ("M15 no next file ends a run","varying.go",'coalesce((select min(later.applied_at) from public.schema_migrations later where later.applied_at > m.applied_at), " + end + ")','" + end + "'),
 ("M16 no look at comments that no dump holds","cut.go",'		if !slices.Contains(given, comment) {','		if !slices.Contains(given, comment) && false {'),
-("M17 a list entry for an object left is silent when a later file repeats another","left.go",'if repeated[text] {','if len(repeated) > 0 {'),
-("M18 types of a function are not compared","left.go",'bareName(object), ofAnyTypes, bare)','bareName(object), true, bare)'),
+("M17 a list entry for an object left is silent when a later file repeats another","left.go",'if repeated[text] {','if len(repeated) > 0 && text != "" {'),
+("M18 types of a function are not compared","left.go",'bareName(object), ofAnyTypes, bare)','bareName(object), ofAnyTypes || true, bare)'),
+("M19 a sequence that is left gets no line","left.go","'f', 'S')","'f')"),
+("M20 a later REVOKE of a file does not count","left.go","append([]pgmigrate.Migration{{Name: declared, SQL: revoke}}, later...)","append([]pgmigrate.Migration{{Name: declared, SQL: revoke}}, later[:0]...)"),
 ]
 only=sys.argv[1:] 
 RUN='^(TestTheCutWritesTheSameBytesTwice|TestTheComparisonFindsEachControl|TestTheProofFinds.*|TestADeclaredRevoke.*|TestTheLostMigrations.*|TestAClockTime.*|TestTheStatementThatACutPrints.*|TestASetWithout.*|TestACutRunsInEachStateOfMain|TestTheProofCompares.*|TestOneCommandLeaves.*|TestTheProofReads.*)$'
