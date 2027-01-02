@@ -3,6 +3,7 @@ import type { ComponentType, ReactNode } from "react";
 import type { ListMoreValue } from "../../components/ShowMore";
 import type { DashboardPage } from "../dashboard/WaitingList";
 import type { IssueRoute, IssueTab } from "../refs/page-routes";
+import type { VerificationTab } from "../verification/VerificationTab";
 import type { DecisionPartRules } from "./decision-parts";
 import type { IssueTabRowProps } from "./issue-tab-list";
 
@@ -63,6 +64,7 @@ export interface PageFrame {
   readonly Loading?: ComponentType<IssueLoadingProps>;
   readonly OverPanels?: ComponentType<IssueOverPanelsProps>;
   readonly TabRow: ComponentType<IssueTabRowProps>;
+  readonly Verification?: typeof VerificationTab;
   readonly body?: {
     readonly attributes: Readonly<Record<string, string>>;
     readonly className: string;

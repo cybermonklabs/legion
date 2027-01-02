@@ -340,6 +340,7 @@ function IssueDetail({
   Loading,
   OverPanels,
   TabRow,
+  Verification = VerificationTab,
   body,
   contentsInSheet,
   dashboard,
@@ -772,7 +773,7 @@ function IssueDetail({
           ) : null}
         </KeptPanel>
         <RoleDocumentPanel
-          Tab={VerificationTab}
+          Tab={Verification}
           activated={documentsDrawn.verification}
           active={activeTab === "verification"}
           artifact={drawn.verification}
