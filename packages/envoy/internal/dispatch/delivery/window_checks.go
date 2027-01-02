@@ -422,9 +422,7 @@ func windowCheckRulesOf(ctx context.Context, tx pgx.Tx, repo string) (required [
 	if rules, read := ctx.Value(windowCheckRulesKey{}).(windowCheckRules); read && strings.EqualFold(rules.repo, repo) {
 		return rules.required, rules.apps, true, nil
 	}
-	err = tx.QueryRow(ctx, `select w.required_checks, coalesce(w.required_check_apps, '{}'::jsonb) from merge_window_repositories w
-		join repository_default_branches b on b.repo = w.repo and b.default_branch = w.followed_branch
-		where w.repo = $1`, repo).Scan(&required, &apps)
+	err = tx.QueryRow(ctx, `select required_checks, coalesce(required_check_apps, '{}'::jsonb) from merge_window_repositories where repo = $1`, repo).Scan(&required, &apps)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil, false, nil
 	}

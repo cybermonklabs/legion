@@ -185,8 +185,6 @@ begin
   if tg_table_name = 'repository_default_branches' then
     if tg_op = 'UPDATE' then
       if new.default_branch = old.default_branch then return null; end if;
-      insert into workflow_task_readiness_base_tips as held (repo, base_ref, observed_at) values (new.repo, old.default_branch, 'epoch')
-      on conflict (repo, base_ref) do update set observed_at = held.observed_at;
     end if;
     perform owe_workflow_task_readiness(new.repo, 0, case when tg_op = 'INSERT' then new.default_branch else '' end);
   elsif (tg_op = 'INSERT' or new.sha is distinct from old.sha)

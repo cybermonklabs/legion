@@ -463,8 +463,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 	// Before a pull request's first observation (bootstrap) the rules recorded on the repository's
 	// row say which statuses can make a read due, while they are read: a ruleset wake makes them
 	// unread (reviews_read) until the window records the rules GitHub applies now, and until then
-	// the intake keeps every status, as it does where no rules are known. The rules of a branch that
-	// is no longer the default branch are not known either.
+	// the intake keeps every status, as it does where no rules are known.
 	rows, err := tx.Query(ctx, `select f.number, f.head_sha, v.observation, f.github_readiness_fence,
 			proof.verified,
 			case when proof.bootstrap and w.reviews_read then w.required_checks end,
@@ -476,9 +475,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 		) as seen
 		cross join lateral (select case when $5 = '' or $4 in (seen.head, seen.merge_commit)
 			then f.github_readiness end as observation) v
-		left join (merge_window_repositories w
-			join repository_default_branches b on b.repo = w.repo and b.default_branch = w.followed_branch)
-			on $5 <> '' and w.repo = f.repo
+		left join merge_window_repositories w on $5 <> '' and w.repo = f.repo
 		cross join lateral (
 			select coalesce(v.observation->'rules'->>'ref' =
 				workflow_task_readiness_policy_ref(v.observation->>'base_ref', seen.head, f.stack_head, f.stack_base, f.stack_base_ref), false) as verified,
