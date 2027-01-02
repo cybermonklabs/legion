@@ -315,14 +315,6 @@ func (f *fold) userMessage(l line, saved bool) {
 		if saved {
 			f.endPart(l.number - 1)
 		}
-		if unnamed {
-			text := wordsOf(readBlocks(u.Content))
-			if jobs := endedJobs(text); jobs != nil {
-				r = f.jobsEnded(l, text, jobs)
-				r.message, f.writing = u.MessageID, r
-				return
-			}
-		}
 		id := u.Meta.DeliveryID
 		if u.Meta.ActingFor != "" {
 			id = cmp.Or(id, u.MessageID)
