@@ -8,13 +8,17 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/going/question"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -288,6 +292,92 @@ func TestAnApprovedRowReadsItsRecordOnceItHoldsItsRunsWriteLock(t *testing.T) {
 		t.Fatalf("the plan is %s with its row %s showing %s, want it waiting again with the name now", fresh.State, fresh.Rows[0].State, fresh.Rows[0].Before)
 	} else if !fresh.Rows[0].ChangedSinceApproval {
 		t.Errorf("the row that waits again reads %+v, want it marked changed since its approval, so the person reads why it waits", fresh.Rows[0])
+	}
+}
+
+// TestAnApprovedRowWhoseWriteMeetsAnotherReadsItsRecordAgainBeforeItWritesAgain: the first attempt of
+// an approved rename meets another write in the database, and the document changes before the rename
+// is sent again. A document renamed meanwhile keeps that name: the row shows it and waits for approval
+// again. A document whose text alone changed, which the row does not show, is renamed as approved, as
+// is one that did not change: the person sees nothing of the write that met another.
+func TestAnApprovedRowWhoseWriteMeetsAnotherReadsItsRecordAgainBeforeItWritesAgain(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		meanwhile func(t *testing.T, w testserver.CommandWitness, issue, document string)
+		named     string
+		waits     bool
+	}{
+		"the_document_renamed_meanwhile": {func(t *testing.T, w testserver.CommandWitness, _, document string) {
+			changedSinceWrite(t, w, "rename the document after the first attempt of the row's write", http.MethodPatch, document, map[string]any{"name": "harbour-notes.md"}, http.StatusOK)
+		}, "harbour-notes.md", true},
+		"its_text_changed_meanwhile": {func(t *testing.T, w testserver.CommandWitness, issue, _ string) {
+			apitest.AsOfUpload(t, w.Alice, "/api/v1/issues/"+issue, "tide-notes.md", "# Tide notes\n\nHigh water at one.\n")
+		}, "tide-table.md", false},
+		"nothing_changed_meanwhile": {nil, "tide-table.md", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := testserver.NewCommandWitness(t)
+			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
+			document := "/api/v2/artifacts/" + testserver.CreateIssueDocument(t, w.Alice, issue, "tide-notes.md", "# Tide notes\n\nHigh water at noon.\n").ID
+			path, client := w.Propose(t, "rename the tide notes", apitest.CommandCall(t, http.MethodPatch, document, map[string]any{"name": "tide-table.md"}))
+			apitest.RequireCommandStatus(t, "approve the rename", w.Review(t, path, w.ReadPlan(t, path), apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
+			run, step := apitest.ClaimCommandRows(t, client, apitest.RunIDOf(path), []int{0})
+			apitest.ExpectConflict(t)
+			(*api.ServerConflictHookForTest(w.Server)) = &core.WriteConflictHookForTest{}
+			writes := testserver.GoingWritesOf(w.Server)
+			canonical, first, conflicting := writes.Handler(), new(atomic.Bool), http.NewServeMux()
+			armed := make(chan func() []core.WriteAttemptTraceForTest, 1)
+			conflicting.HandleFunc("/", func(rw http.ResponseWriter, r *http.Request) {
+				if first.CompareAndSwap(false, true) {
+					armed <- testserver.RefuseCommits(w.Server, r.Method+" "+r.URL.Path, 1)
+				}
+				canonical.ServeHTTP(rw, r)
+			})
+			writes.Put(conflicting)
+			change := func() {
+				if tc.meanwhile != nil {
+					tc.meanwhile(t, w, issue, document)
+				}
+			}
+			inside := new(atomic.Bool)
+			api.SetServerWriteAttemptWaitForTest(w.Server, func() time.Duration {
+				api.SetServerWriteAttemptWaitForTest(w.Server, nil)
+				inside.Store(true)
+				change()
+				return 0
+			})
+			row := run.Rows[0]
+			call := func() error {
+				_, err := client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
+					Step: step, Call: 1, Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
+				return err
+			}
+			called := call()
+			if attempts := testwait.Receive(t, "the first attempt of the row's write", armed)(); len(attempts) == 0 || attempts[0].CaseID == "" {
+				t.Fatalf("control: the rename ran %+v, want a first attempt that met the armed conflict", attempts)
+			}
+			if !inside.Load() {
+				apitest.RequireAgentCode(t, called, apicode.AgentCallFailed.FrameName())
+				change()
+				called = call()
+			}
+			var read struct{ Name string }
+			if err := json.Unmarshal(changedSinceWrite(t, w, "read the document", http.MethodGet, document, nil, http.StatusOK), &read); err != nil || read.Name != tc.named {
+				t.Fatalf("the document is named %q (%v) after the row's write answered %v, want %q", read.Name, err, called, tc.named)
+			}
+			fresh := w.ReadPlan(t, path)
+			if !tc.waits {
+				if called != nil || fresh.Rows[0].State != "done" || fresh.Rows[0].Reason != "" {
+					t.Fatalf("the row's write answered %v and the row is %s with the reason %q, want the rename written once and the row done", called, fresh.Rows[0].State, fresh.Rows[0].Reason)
+				}
+				return
+			}
+			apitest.RequireAgentCode(t, called, apicode.AgentRowWaits.FrameName())
+			if fresh.State != "waiting" || fresh.Rows[0].State != "waiting" || !changedSinceMember("name", tc.named)(fresh.Rows[0]) {
+				t.Fatalf("the plan is %s with its row %s showing %s, want it waiting again with the name now", fresh.State, fresh.Rows[0].State, fresh.Rows[0].Before)
+			}
+		})
 	}
 }
 

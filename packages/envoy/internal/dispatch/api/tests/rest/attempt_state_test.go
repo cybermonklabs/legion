@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -248,18 +249,21 @@ func TestACommandRowRefusedAfterAConflictKeepsNoEffect(t *testing.T) {
 	apitest.RequireCommandStatus(t, "approve the create", w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
 	run, step := apitest.ClaimCommandRows(t, client, plan.Run, []int{0})
 
-	var other string
-	attempts := refuseOneCommit(t, w.Server, http.MethodPost+" /api/v2/issues", func() {
-		other = w.NewChild(t, title, parent)
-	})
+	attempts := refuseOneCommit(t, w.Server, http.MethodPost+" /api/v2/issues", func() {})
 	row := run.Rows[0]
-	result, err := client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
-		Step: step, Call: 1, Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
-	if err != nil || result.Status != http.StatusConflict {
-		t.Fatalf("the create, whose title another person took after its first commit, answered %d %s, %v, want 409", result.Status, result.Body, err)
+	call := func() (agentwire.CallAnswer, error) {
+		return client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
+			Step: step, Call: 1, Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
 	}
-	if ran := attempts(); len(ran) != 2 {
-		t.Fatalf("the create ran %d times, want 2: %+v", len(ran), ran)
+	_, err := call()
+	apitest.RequireAgentCode(t, err, apicode.AgentCallFailed.FrameName())
+	if ran := attempts(); len(ran) != 1 {
+		t.Fatalf("the first try of the create ran %d times, want once: %+v", len(ran), ran)
+	}
+	other := w.NewChild(t, title, parent)
+	result, err := call()
+	if err != nil || result.Status != http.StatusConflict {
+		t.Fatalf("the create, whose title another person took after its first try, answered %d %s, %v, want 409", result.Status, result.Body, err)
 	}
 	landings, err := goingplan.Landings(t.Context(), w.Db.Pool, plan.Run)
 	if err != nil || len(landings) != 1 {
@@ -299,8 +303,8 @@ func TestAnUndoNamesWhatItsLastAttemptDidToASuggestion(t *testing.T) {
 	res := apitest.ReverseCommand(f.Alice, apitest.CommandBarRuns+"/"+plan.Run)
 
 	apitest.RequireCommandStatus(t, "undo the run", res, http.StatusOK)
-	if ran := attempts(); len(ran) != 2 {
-		t.Fatalf("the rejection ran %d times, want 2: %+v", len(ran), ran)
+	if ran := attempts(); len(ran) != 1 {
+		t.Fatalf("the refused try of the rejection ran %d times, want once, as the Undo sends it again itself: %+v", len(ran), ran)
 	}
 	if suggestion := f.ReadSuggestion(t, id).Suggestion; suggestion == nil || suggestion.Accepted == nil || *suggestion.Accepted {
 		t.Fatalf("the undo left the reopened suggestion %+v, want it rejected", suggestion)

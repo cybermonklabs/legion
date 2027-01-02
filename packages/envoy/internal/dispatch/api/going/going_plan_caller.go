@@ -516,6 +516,9 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 			return none, refusal
 		}
 	}
+	if code == apicode.WriteConflict {
+		a.S.Log().Error(goingTriesEndedInConflict, "run", request.Run, "row", row.Number)
+	}
 	told := GoingAnswerMessage(code, answer)
 	if !named && answer.Status >= 500 {
 		code, told = try.refusal()
