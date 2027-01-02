@@ -40,7 +40,6 @@ func TestATestHookIsServedAtItsTwinUnderV2(t *testing.T) {
 		if atV2.OperationID != test.id {
 			t.Errorf("the hook %s has the ID %s at /api/v2, want %s", test.path, atV2.OperationID, test.id)
 		}
-		facts.ServedBefore = true
 		if at, _ := facts.At(2); at.Reader != ReadByModule {
 			t.Errorf("the decoder reads the request of the hook %s, which its own handler parses", test.path)
 		}
@@ -54,7 +53,7 @@ func composeHooks(t *testing.T, bindings ...Binding) (*http.ServeMux, error) {
 	config.CreateHooks = nil
 	layer := testLayer(nil, func(r *http.Request) *Request { return &Request{PathValue: r.PathValue, Version: 2} }, nil)
 	mux := http.NewServeMux()
-	return mux, Compose(humago.New(mux, config), layer, served(bindings))
+	return mux, Compose(humago.New(mux, config), layer, bindings)
 }
 
 func TestATestHookAnswersItsOwnClientCall(t *testing.T) {

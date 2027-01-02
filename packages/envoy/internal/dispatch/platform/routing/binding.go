@@ -199,21 +199,6 @@ func (binding Binding) WithInputReader(read func(*http.Request) (any, error)) Bi
 	return binding
 }
 
-// AtServedAddress is binding at an address that the server served before the operation took it over
-// (OperationFacts.ServedBefore). The composition says so of it, and its module does not know.
-func (binding Binding) AtServedAddress() Binding {
-	binding.facts.ServedBefore = true
-	return binding
-}
-
-// HumaReadsV2 is binding at a served address, whose /api/v2 requests Huma reads from now on, with the
-// codes of a new address, while the decoder goes on reading those of /api/v1. So an operation of both
-// versions need not wait for the end of /api/v1.
-func (binding Binding) HumaReadsV2() Binding {
-	binding.facts.ServedBefore, binding.facts.HumaReadsV2 = true, true
-	return binding
-}
-
 // Bind binds a typed operation to its handler, which reads only its input and returns its output or an
 // error. The handler does not see who read the input (OperationFacts.Reader).
 func Bind[I, O any](op Operation[I, O], h func(context.Context, *I) (*O, error), hooks Hooks) Binding {
