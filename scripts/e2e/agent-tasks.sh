@@ -603,7 +603,10 @@ case $case in
   *) unknown "case '$case'" ;;
 esac
 [ -n "$program" ] && [ -n "$dir" ] && [ -r "$spec" ] || unknown "--program, --spec-file and --run-dir are needed"
-[ "$program" = claude-code ] || unknown "only the conversations of claude-code can be read, not those of $program"
+case $program in
+  claude-code | omp | codex) ;;
+  *) unknown "only the conversations of claude-code, omp and codex can be read, not those of $program" ;;
+esac
 [ -x "${AGENT_STAGING:-}" ] || unknown "AGENT_STAGING names no executable"
 self_test >/dev/null || unknown "the judges do not see their own faults"
 

@@ -1110,8 +1110,8 @@ esac
 [ -n "$program" ] && [ -n "$dir" ] || unknown "--program and --run-dir are needed"
 if [ -n "$on_staging" ]; then
   case $program in
-    omp | claude-code) ;;
-    *) unknown "the conversation of $program cannot be read, only those of omp and claude-code" ;;
+    omp | claude-code | codex) ;;
+    *) unknown "the conversation of $program cannot be read, only those of omp, claude-code and codex" ;;
   esac
   [ -x "${AGENT_STAGING:-}" ] || unknown "AGENT_STAGING names no executable"
   if [ -z "$spec" ] && [ -n "$only" ]; then
