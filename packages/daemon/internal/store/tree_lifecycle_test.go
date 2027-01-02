@@ -113,6 +113,29 @@ func TestRootArchitectCustodyWaitsForItsLifecycleRow(t *testing.T) {
 	}
 }
 
+// The daemon neither reads nor writes claims.tree_epoch, so a later release can drop the column: on
+// claims without it, a claim is admitted and checked for launch, and the shown claims are read.
+func TestAClaimIsAdmittedAndShownOnClaimsWithNoTreeEpoch(t *testing.T) {
+	t.Parallel()
+	st, ctx := migratedStore(t), t.Context()
+	execAll(t, st, `alter table claims drop column if exists tree_epoch`)
+	openLingeringTree(t, st)
+	bound, err := st.AdmitClaim(ctx, supervise.Claim{Token: claim.Token("legion-legion-legion-208-architect"), Project: "legion",
+		Tree: rootIssue, Issue: rootIssue, Role: claim.RoleArchitect, State: supervise.StateQueued})
+	if err != nil || bound.OperatorTree {
+		t.Fatalf("admit the architect on claims with no tree epoch = %+v, %v; want it in the workflow's tree", bound, err)
+	}
+	if err := st.CheckLaunch(ctx, bound); err != nil {
+		t.Fatalf("launch of the admitted architect = %v, want none", err)
+	}
+	if _, err := st.ShownClaims(ctx, "legion", "LEGION", time.Now().UTC()); err != nil {
+		t.Fatalf("read the shown claims with no tree epoch: %v", err)
+	}
+	if _, _, err := st.ShownClaimsPage(ctx, "legion", "LEGION", time.Now().UTC(), "", ClaimsPageLimit); err != nil {
+		t.Fatalf("read a page of shown claims with no tree epoch: %v", err)
+	}
+}
+
 type countingReleaser struct{ calls int }
 
 func (r *countingReleaser) CleanupTree(context.Context, string) error {

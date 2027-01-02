@@ -14,19 +14,24 @@ func TestTheBootPutsAChildsTaskWorkerIntoItsIssuesTree(t *testing.T) {
 	t.Parallel()
 	const root, child = "LEGION-200", "LEGION-209"
 	for name, tc := range map[string]struct {
-		project string
-		launch  bool
-		ownTree bool
-		want    string
+		project   string
+		launch    bool
+		ownTree   bool
+		want      string
+		dropEpoch bool
 	}{
-		"a worker of a task": {"LEGION", true, false, root},
-		"a worker of a task whose child still has its own tree": {"LEGION", true, true, child},
-		"a worker that no task started":                         {"LEGION", false, false, child},
-		"another project's boot":                                {testProject, true, false, child},
+		"a worker of a task": {"LEGION", true, false, root, false},
+		"a worker of a task whose child still has its own tree": {"LEGION", true, true, child, false},
+		"a worker that no task started":                         {"LEGION", false, false, child, false},
+		"another project's boot":                                {testProject, true, false, child, false},
+		"a worker of a task on claims with no tree epoch":       {"LEGION", true, false, root, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			st, ctx := migratedStore(t), t.Context()
+			if tc.dropEpoch {
+				execAll(t, st, `alter table claims drop column if exists tree_epoch`)
+			}
 			execAll(t, st, `insert into issues (key, project, tree, parent, title, phase, generation, status, rank, last_dispatch_seq) values
 				('LEGION-200', 'LEGION', 'LEGION-200', null, 'Root', 'implementing', 1, 'in_progress', 'A', 1)`,
 				`insert into issues (key, project, tree, parent, title, phase, generation, status, rank, last_dispatch_seq) values
