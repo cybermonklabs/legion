@@ -148,7 +148,7 @@ type Row struct {
 var Rows = []*Row{
 	&OwnerIssue, &OwnerArtifact, &OwnerProject, &SessionOwner, &SessionTie, &MachineLoginApprovals,
 	&AccessGroupName, &SlackChannels, &GroupOwner, &AgentArtifacts, &ProjectIssueDependencies, &LensKind,
-	&DeploymentIssueDependencies, &DependencyTree, &IssueRank, &SpecTerms, &PersonMarks, &TestHook, &StoretestTemplateBuild,
+	&DependencyTree, &IssueRank, &SpecTerms, &PersonMarks, &TestHook, &StoretestTemplateBuild,
 	&StoretestTemplateHold, &StoretestRun, &DashboardAssets, &DeployProgramSet, &DeployProgram, &DeliverySessionGroups,
 	&ProjectCopies,
 	&ProjectArtifacts, &DocumentRoom, &DutyLease, &SearchCoverageCounts, &SearchCoverageIssue, &FilesBackfill, &PriorityRank,
@@ -166,13 +166,11 @@ var Rows = []*Row{
 // SQLFunctions names every live migration function that directly takes an advisory lock.
 var SQLFunctions = map[string][]*Row{
 	"agent_sessions_first_use":                 {&SessionFirstUse},
-	"begin_qualified_need_activation":          {&DeploymentIssueDependencies},
-	"cancel_qualified_need_activation":         {&DeploymentIssueDependencies},
 	"delivery_change_log":                      {&DeliveryChangeLog},
 	"delivery_changes_drain":                   {&DeliveryChangeLog},
+	"dependency_trees_hold":                    {&DependencyTree, &PriorityMembers},
 	"dispatch_lock_going_inputs":               {&SessionFirstUse},
 	"events_row_security_stamp":                {&SessionFirstUse},
-	"finish_qualified_need_activation":         {&DeploymentIssueDependencies},
 	"going_copies_lock":                        {&CommandBarItem},
 	"going_request_sources_row_security_stamp": {&SessionFirstUse},
 	"issue_external_links_item_claims":         {&SourceValue},
@@ -189,8 +187,6 @@ var SQLFunctions = map[string][]*Row{
 	"person_nodes_lock":                        {&PersonNodesSession, &PersonNodesPerson},
 	"priority_members_lock":                    {&PriorityMembers},
 	"priority_members_lock_shared":             {&PriorityMembers},
-	"qualified_need_reader_floor":              {&DeploymentIssueDependencies},
-	"qualified_need_track_legacy_instance":     {&DeploymentIssueDependencies},
 	"search_coverage_issue_refresh":            {&SearchCoverageIssue},
 	"session_owners_row_security_stamp":        {&SessionFirstUse},
 	"settle_pull_request_item_claim_marks":     {&PullRequestLinkRead, &SourceValue},

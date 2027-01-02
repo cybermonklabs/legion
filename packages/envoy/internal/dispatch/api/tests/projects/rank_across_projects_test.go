@@ -290,8 +290,8 @@ func testCrossRankEarlierProcess(t *testing.T) {
 	low, high, other := r.Issue("TT", "A", 4), r.Issue("TT", "G", 5), r.Issue("QQ", "y", 6)
 	var earlier string
 	if err := r.Db.Pool.QueryRow(context.Background(), `insert into server_processes
-		(instance, commit, dashboard_build, signing_keys, owner_lock_protocol, heartbeat_at)
-		values (gen_random_uuid(), 'earlier-build', '', '{}', $1, now() + interval '1 hour') returning instance::text`, store.OwnerLockProtocol).Scan(&earlier); err != nil {
+		(instance, commit, dashboard_build, signing_keys, owner_lock_protocol, heartbeat_at, schema_version)
+		values (gen_random_uuid(), 'earlier-build', '', '{}', $1, now() + interval '1 hour', 25) returning instance::text`, store.OwnerLockProtocol).Scan(&earlier); err != nil {
 		t.Fatal(err)
 	}
 	untouched := r.Written()

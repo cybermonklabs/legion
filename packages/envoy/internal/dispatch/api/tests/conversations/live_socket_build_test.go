@@ -197,7 +197,7 @@ func TestAPagePublishedByTheStepBeforeItServesRetiresNoLivePage(t *testing.T) {
 					assets = []string{"assets/index-staged.js"}
 				}
 				registration, err := processes.Register(ctx, db.Pool, processes.Instance{
-					DashboardBuild: candidate, SigningKeys: []string{"fingerprint"},
+					SchemaVersion: 25, DashboardBuild: candidate, SigningKeys: []string{"fingerprint"},
 				}, func(ctx context.Context, tx pgx.Tx) (bool, error) {
 					return readiness.CheckAssets(ctx, tx, candidate, assets)
 				})

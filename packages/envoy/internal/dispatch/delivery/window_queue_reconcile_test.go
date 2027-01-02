@@ -761,13 +761,18 @@ func TestAQueueReadRecordsTheQueueInOrder(t *testing.T) {
 	posted := func(head, conclusion, title string) {
 		t.Helper()
 		if _, err := r.pool.Exec(t.Context(), `
-			insert into merge_window_verdicts (repo, head_sha, check_run_id, conclusion, title, summary_sha256, posted_at)
-			values ('acme/widgets', $1, 1, $2, $3, '', now())
-			on conflict (repo, head_sha) do update set conclusion = excluded.conclusion, title = excluded.title`, head, conclusion, title); err != nil {
+			insert into check_run_verdicts (repo, head_sha, check_name, check_run_id, conclusion, title, summary_sha256, posted_at)
+			values ('acme/widgets', $1, 'merge-window', 1, $2, $3, '', now())
+			on conflict (repo, head_sha, check_name) do update set conclusion = excluded.conclusion, title = excluded.title`, head, conclusion, title); err != nil {
 			t.Fatal(err)
 		}
 	}
 	posted("head-7", "success", "No ready pull request of higher delivery rank conflicts with #7")
+	if _, err := r.pool.Exec(t.Context(), `
+		insert into check_run_verdicts (repo, head_sha, check_name, check_run_id, conclusion, title, summary_sha256, posted_at)
+		values ('acme/widgets', 'head-7', 'Merge order', 2, 'failure', 'another check, which holds no queue', '', now())`); err != nil {
+		t.Fatal(err)
+	}
 	posted("head-8", "failure", "Held by #7")
 	read := func(step string, entries ...any) []mergewindow.QueueEntry {
 		t.Helper()
@@ -862,8 +867,8 @@ func TestAnEntryTheLastReadHeldKeepsItsHeldMarkBesideANewEntryAtItsHead(t *testi
 		t.Fatalf("the first read recorded %+v, want #7 put in against no held verdict", first)
 	}
 	if _, err := r.pool.Exec(t.Context(), `
-		insert into merge_window_verdicts (repo, head_sha, check_run_id, conclusion, title, summary_sha256, posted_at)
-		values ('acme/widgets', 'head-7', 1, 'failure', '', '', now())`); err != nil {
+		insert into check_run_verdicts (repo, head_sha, check_name, check_run_id, conclusion, title, summary_sha256, posted_at)
+		values ('acme/widgets', 'head-7', 'merge-window', 1, 'failure', '', '', now())`); err != nil {
 		t.Fatal(err)
 	}
 	want := []mergewindow.QueueEntry{

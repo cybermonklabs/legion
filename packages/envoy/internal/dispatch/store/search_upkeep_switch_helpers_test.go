@@ -14,7 +14,7 @@ import (
 
 const (
 	activateUpkeep       = `update search_upkeep_state set marking = true, activated_at = now() where id`
-	registerOlderProcess = `insert into server_processes (instance, commit, owner_lock_protocol) values (gen_random_uuid(), 'earlier', 1)`
+	registerOlderProcess = `insert into server_processes (instance, commit, owner_lock_protocol, schema_version) values (gen_random_uuid(), 'earlier', 1, 25)`
 
 	upkeepSwitched    = `select public.search_upkeep_has_switched()::text`
 	keptTriggersStand = `select public.search_upkeep_kept_triggers_stand()::text`
