@@ -242,7 +242,7 @@ The handler declares another answer kind before header commitment:
 - Each frame of an event stream (the going-request and going-run streams, and the model-draft streams of a Rewrite and a Define) has one 10 s budget, which starts where the frame begins and covers its writes and its flush.
   The stream has no total duration bound, and a pause between its frames cuts nothing.
 
-- Each streamed listing (`GET /api/v1/issues` without a page, and `GET /api/v1/projects/{key}/artifacts`) ends every write at its own bound, counted from the listing's start.
+- The streamed listing, `GET /api/v1/projects/{key}/artifacts`, ends every write at its own bound, counted from the listing's start.
   The bound is 130 s unless `DISPATCH_ISSUE_STREAM_BOUND` sets another.
   The whole-answer budget does not apply to it once it writes; an error it answers before its first write is a whole answer.
 
@@ -294,7 +294,6 @@ A route declares its own bound where its code bounds the work before its answer 
 | `GET /api/v2/agents/pods`, and `GET /api/v2/agents` with `include=pod` | 35 s | before the read of the pods' bindings, and again before the pods' series read |
 | the agents list, `GET /api/v2/agents/states` and the subscribers reads, where the caller's sight of an agent depends on its pod | 35 s | before the read of the pods' bindings |
 | `GET /api/v2/repositories/{owner}/{repo}/snippet` | 35 s | before the refresh of a linked GitHub token that has expired, and again before that refresh's request to GitHub, before the file's read and before each new check of the repository's authority |
-| the streamed issue listing, `GET /api/v1/issues` without a page | its own bound plus 10 s | the start of its own bound; with `pinned=true`, also before the read of who is asking |
 | the streamed document listing, `GET /api/v1/projects/{key}/artifacts` | its own bound plus 10 s | the start of its own bound, after the read of the project |
 
 A route whose answers production's access log showed reaching their header after more than 20 s declares at least twice its longest such time, before its first database read.
@@ -304,7 +303,7 @@ So does `GET /api/v2/issues/{key}/close`, which compares the issue's checks with
 | Read | Declared bound |
 | --- | --- |
 | `GET /api/v1/issues/{key}` and `GET /api/v2/issues/{key}` | 90 s |
-| `GET /api/v1/issues`, `GET /api/v2/issues` and `GET /api/v2/projects/{key}/issues` at a past time | 77 s |
+| `GET /api/v2/issues` and `GET /api/v2/projects/{key}/issues` at a past time | 77 s |
 | `GET /api/v1/issues/{key}/comments` at a past time | 118 s |
 | `GET /api/v1/issues/{key}/results`, `GET /api/v2/issues/{key}/checks` and `GET /api/v2/issues/{key}/close` | 208 s |
 | `GET /api/v1/people/{login}/nodes` and `GET /api/v2/nodes` | 80 s |

@@ -2117,8 +2117,6 @@ This version does none of the work that they finish, and reads what that work wr
    The migration that drops the tables does not check the fills.
    If it has already run on unfinished fills, no release can finish them there: go back to the backup from before that upgrade, with the restore steps below.
    Without the fills, searches, issue lists, priorities, session names and the Legion board leave out or misreport the rows a fill had not reached.
-   `GET /api/v1/issues` answers `500` where an issue it lists has no row in `issue_resolved`, or, once it has written, ends its body before the run of up to 40,000 issues that holds the issue.
-   With `priority=` it leaves that issue out.
 
 4. Run `legion-envoy-v79.6.0` on every server until its one-time work is done.
 
