@@ -633,13 +633,6 @@ const ProjectNotFound = "PROJECT_NOT_FOUND"
 
 func NoRoute(err error) bool {
 	var refusal *Error
-	return errors.As(err, &refusal) && refusal.Status == http.StatusNotFound &&
-		refusal.Code == noRouteCode &&
-		strings.HasPrefix(refusal.Message, noRouteMessagePrefix)
-}
-
-func NoRouteAtV2(err error) bool {
-	var refusal *Error
 	return errors.As(err, &refusal) && refusal.Status == http.StatusNotFound && refusal.Code == noRouteCode
 }
 
@@ -648,10 +641,7 @@ func routeEnded(err error) bool {
 	return errors.As(err, &refusal) && refusal.Status == http.StatusGone
 }
 
-const (
-	noRouteCode          = "NO_ROUTE"
-	noRouteMessagePrefix = "no route for "
-)
+const noRouteCode = "NO_ROUTE"
 
 func PermanentRefusal(err error) (*Error, bool) {
 	var refusal *Error

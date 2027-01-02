@@ -66,7 +66,7 @@ func TestHandoffRecordsAcrossDaemonRestart(t *testing.T) {
 		Merges: new(false), Needs: []string{"test"}, Attests: []string{"test"}}
 	original := r.importHandoffWorker(tester, roleTest, roleReview)
 	reviewSlot := typedPlanSlot(t, readTypedPlan(t, r.taskClient, issue), "review")
-	path := "/api/v2/issues/" + url.PathEscape(issue) + "/tasks/" + url.PathEscape(reviewSlot.Key) + "/take"
+	path := "/api/internal/issues/" + url.PathEscape(issue) + "/tasks/" + url.PathEscape(reviewSlot.Key) + "/take"
 	takePath.Store(&path)
 	r.note("holding the imported reviewer task %s at POST %s", reviewSlot.Key, path)
 	head := r.testPull.head

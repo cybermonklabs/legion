@@ -58,7 +58,7 @@ func TestNativeControllerStatusParksAndResumesAVerifyingChild(t *testing.T) {
 				defer mu.Unlock()
 				w.Header().Set("Content-Type", "application/json")
 				switch {
-				case req.Method == http.MethodGet && req.URL.Path == "/api/v2/issues/"+child+"/workflow":
+				case req.Method == http.MethodGet && req.URL.Path == "/api/internal/issues/"+child+"/workflow":
 					_ = json.NewEncoder(w).Encode(snapshot)
 				case req.Method == http.MethodGet && req.URL.Path == "/api/v2/issues/"+child+"/events" && req.URL.Query().Get("ids") != "":
 					id, err := strconv.ParseInt(req.URL.Query().Get("ids"), 10, 64)

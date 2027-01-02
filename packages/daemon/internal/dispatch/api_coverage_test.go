@@ -260,7 +260,7 @@ func TestEachMethodOfTheClientIsComparedWithDispatchsDocument(t *testing.T) {
 			t.Errorf("documentedCalls does not compare %s with Dispatch's document", method.Name)
 		}
 	}
-	for _, name := range slices.Collect(maps.Keys(documentedCalls)) {
+	for name := range documentedCalls {
 		name, _, _ := strings.Cut(name, " ")
 		if !methods[name] {
 			t.Errorf("the client has no method %s: delete it here", name)
@@ -273,7 +273,7 @@ var pathsOutsideTheClient = map[string]string{
 	"internal/daemon/daemon_credentials.go /api/v2/me":           "the text of a fault names the route of Whoami",
 }
 
-var dispatchPath = regexp.MustCompile("/api/v[12]/[^\\s\"'`?,;)]*")
+var dispatchPath = regexp.MustCompile("/api/(?:v[12]|internal)/[^\\s\"'`?,;)]*")
 
 func joinedText(expr ast.Expr, other func(ast.Expr)) string {
 	switch expr := expr.(type) {
