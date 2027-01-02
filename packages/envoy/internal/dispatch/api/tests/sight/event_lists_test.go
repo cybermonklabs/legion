@@ -712,7 +712,7 @@ func TestEventListsNameNothingOfAHiddenProject(t *testing.T) {
 // the issue's own list keeps: a result that the hidden issue recorded for the visible issue's check, its retraction and its successor,
 // and a pull request whose attribution was decided by a text that names the hidden issue. An outsider, a limited member and an agent on
 // another project get the check and the ids of the results and no other member, one that no rule names included, and the attribution without its reason. An event that reached no holder of a role
-// shows nobody which projects were in it. Controls: a member on the hidden project's list gets each payload as it was written, an agent
+// shows nobody which projects were in it, and a result whose issue does not decode is cut for each of these readers. Controls: a member on the hidden project's list gets each payload as it was written, an agent
 // of theirs on it does too, and everyone gets the visible issue's own result whole.
 func TestAnIssuesEventsKeepWhatAHiddenIssueRecordedToThemselves(t *testing.T) {
 	t.Parallel()
@@ -737,12 +737,14 @@ func TestAnIssuesEventsKeepWhatAHiddenIssueRecordedToThemselves(t *testing.T) {
 		return with(with(check, attempt), map[string]any{"result_id": result, "issue": issue, "verdict": "fail", "role": "tester", "commit_sha": commit})
 	}
 	own := recorded(uuid.NewString(), f.Seen.Issue)
+	undecodable := with(recorded(f.Hidden.Result, f.Hidden.Issue), map[string]any{"issue": []string{f.Hidden.Issue}})
 	undelivered := map[string]any{"event_id": 902, "event_type": "issue.updated", "role": "a-role", "reason": "copy_gone"}
 	rows := []struct {
 		plantedEvent
 		shown map[string]any
 	}{
 		{plantedEvent{kind: "result.recorded", payload: recorded(f.Hidden.Result, f.Hidden.Issue)}, with(check, map[string]any{"result_id": f.Hidden.Result})},
+		{plantedEvent{kind: "result.recorded", payload: undecodable}, with(check, map[string]any{"result_id": f.Hidden.Result})},
 		{plantedEvent{kind: "result.retracted", payload: with(check, map[string]any{"result_id": f.Hidden.Result, "issue": f.Hidden.Issue, "commit_sha": commit, "reason": "Words of the hidden issue"})}, with(check, map[string]any{"result_id": f.Hidden.Result})},
 		{plantedEvent{kind: "result.superseded", payload: with(check, map[string]any{"result_id": f.Hidden.Result, "supersedes": f.Hidden.Result, "commit_sha": commit})},
 			with(check, map[string]any{"result_id": f.Hidden.Result, "supersedes": f.Hidden.Result})},
@@ -767,7 +769,7 @@ func TestAnIssuesEventsKeepWhatAHiddenIssueRecordedToThemselves(t *testing.T) {
 			_, got := eventRows(t, f, path, reader)
 			for index, event := range planted {
 				want := rows[index].shown
-				if sees && event.kind != model.RoleUndeliveredEventType {
+				if _, decodes := event.payload["issue"].([]string); sees && !decodes && event.kind != model.RoleUndeliveredEventType {
 					want = event.payload
 				}
 				var row struct {

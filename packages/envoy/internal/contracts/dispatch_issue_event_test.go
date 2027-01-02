@@ -49,6 +49,11 @@ func TestARedactedDispatchPayloadKeepsTheMemberOrderOfAnUntouchedOne(t *testing.
 			untouched: `{"number":42,"from":null,"to":"PUB-1","source":"title","reason":"PUB-1 mentioned in the title"}`,
 		},
 		{
+			name: "pull request that moved to a hidden issue", kind: "issue.pull_request_attribution_changed",
+			hidden:    `{"number":42,"from":"PUB-1","to":"PRIV-1","source":"title","reason":"PRIV-1 mentioned in the title"}`,
+			untouched: `{"number":42,"from":"PUB-1","to":null,"source":"title"}`,
+		},
+		{
 			name: "pull request whose text names a third issue", kind: "issue.pull_request_attribution_changed",
 			hidden:    `{"number":42,"from":null,"to":"PUB-1","source":"title","reason":"PRIV-1 mentioned in the title"}`,
 			untouched: `{"number":42,"from":null,"to":"PUB-1","source":"title"}`,

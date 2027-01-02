@@ -190,7 +190,7 @@ func (s *Server) deletePriorityV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(r.Context())
-	if err := prioritystore.SetState(r.Context(), tx, id, prioritystore.StateGone, actor, s.Clock().Now().UTC()); err != nil {
+	if err := prioritystore.SetGone(r.Context(), tx, id, actor, s.Clock().Now().UTC()); err != nil {
 		s.RefusePriorityWrite(w, r, id, err)
 		return
 	}

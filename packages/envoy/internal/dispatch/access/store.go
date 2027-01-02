@@ -56,14 +56,11 @@ const memberKindQuery = `select member_kind from people where email = $1`
 // (RemovalOwes), since the person's approve does not wait for the lock and is refused while
 // another holds it; a removal that finds it owes only under the project's lock takes it then
 // without waiting (store.RecordMachineLoginRevocation). Only test builds write groups. PutGroup and
-// DeleteGroup take the group's name and then the projects that a delete sweeps. A write of a project's
-// list that names the group takes the same name before the project (LockForAccessWrite), so a delete of
-// that group and the write are ordered by the name: the delete waits for the write and then sweeps its
-// row, or the write, seeing the delete committed, finds no group. Each advisory lock this package takes
-// itself lifts the session's default statement_timeout while keeping any bound the transaction set of
-// its own, unless that bound equals the default the connection recorded (each through its row of
-// advisorystore), since its holder may rightly hold it past the role's default, and the statements
-// after it run under the bound in force before.
+// DeleteGroup take the group's name and then the projects that a delete sweeps. Each advisory lock
+// this package takes itself lifts the session's default statement_timeout while keeping any bound the
+// transaction set of its own, unless that bound equals the default the connection recorded (each
+// through its row of advisorystore), since its holder may rightly hold it past the role's default, and
+// the statements after it run under the bound in force before.
 
 // LockForAccessWrite takes, in the order above, the locks a write of project key's access takes:
 // the approval lock of removed, the person the write takes off the list (empty for any other
@@ -71,10 +68,9 @@ const memberKindQuery = `select member_kind from people where email = $1`
 // logins (RemovalOwes), then the project's owner lock, the advisory lock every writer of a project
 // takes (store.LockOwner), and never a row lock on projects. It
 // answers the project's owner as tx reads it in the statement after that lock, nil for a project
-// with none, and ErrProjectNotFound for an unknown key. A test build's write of a group on the list
-// takes LockGroupName before it. The record of a removal's machine-login revocation
-// (store.RecordMachineLoginRevocation) takes removed's approval lock itself, at once where this took
-// it, so the removal decides by its own reads under the project's lock whether it owes.
+// with none, and ErrProjectNotFound for an unknown key. The record of a removal's machine-login
+// revocation (store.RecordMachineLoginRevocation) takes removed's approval lock itself, at once where
+// this took it, so the removal decides by its own reads under the project's lock whether it owes.
 func LockForAccessWrite(ctx context.Context, tx pgx.Tx, key, removed string) (*string, error) {
 	if removed != "" {
 		owes, err := RemovalOwes(ctx, tx, key, removed)

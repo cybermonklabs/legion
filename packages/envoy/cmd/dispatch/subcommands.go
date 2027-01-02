@@ -213,10 +213,7 @@ func writeOpenAPIDocument(args []string, stdout, stderr io.Writer) int {
 		if *version != 0 && file.Version != *version {
 			continue
 		}
-		path, fix := *out, "`envoy-dispatch openapi`"
-		if file.Path == api.OpenAPITestHooksDocumentPath {
-			fix = "`go run -tags testhooks ./cmd/dispatch openapi` in packages/envoy"
-		}
+		path, fix := *out, file.WrittenBy
 		if path == "" {
 			found, err := committedOpenAPIPath(file.Path)
 			if err != nil {
