@@ -118,6 +118,8 @@ The server writes "statement" for the kind `requirement` and "accepted" for the 
 | the scope `p0` | "a priority from 1 to 3", "priority 0" | "a priority level from 1 to 3", "priority level P0" |
 | a check run of the merge window | "which waits on it through blocked_by" | "which needs it" |
 | a block that points at a requirement, `ErrBlockPointer` and the form of a block reference | "a requirement of an issue's conversation tree" | "a statement of an issue's conversation tree" |
+| a reference to an agent, a role or a person where a node is needed, `INVALID_REFERENCE` | "{x} names a session, which the reference graph holds no node for" | "{x} names an agent, …" |
+| a pointer of the wrong kind, and a finding under a node that is no lens, `INVALID_POINTER` | "a requirement" | "a statement" |
 | a new version that would lose an approved block | "requirement" | "statement" |
 | a request for a change plan | "priority", "blockers" | "priority level", "the issues they need" |
 | the notes of a change plan | "which issue blocks which"; "{A} blocks {B}"; "“{A}” cannot wait for “{B}”"; "the priority", "a blocker to remove" | "which issue needs which"; "{B} needs {A}"; "“{A}” cannot need “{B}”"; "the priority level", "an issue it no longer needs" |
