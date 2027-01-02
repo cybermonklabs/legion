@@ -105,6 +105,26 @@ func TestClaimStepsUseTheServerClockWithoutMakingLegionRuns(t *testing.T) {
 		read.ClaimTasks[2].ClaimSteps[1].State != "not started" {
 		t.Fatalf("expected the revised claim outline with each recorded state, and no run: %+v", read)
 	}
+	type taskPage struct {
+		Items      []model.StepTask `json:"items"`
+		ClaimTasks []taskView       `json:"claim_tasks"`
+		Total      int              `json:"total"`
+		Limit      int              `json:"limit"`
+		Offset     int              `json:"offset"`
+	}
+	first := apitest.DecodeBody[taskPage](t, apitest.WantStatus(t, "read the first task page",
+		rig.Call(t, http.MethodGet, "/step-tasks?limit=1", person, nil), http.StatusOK))
+	if first.Total != 0 || first.Limit != 1 || first.Offset != 0 || len(first.Items) != 0 ||
+		len(first.ClaimTasks) != 3 || first.ClaimTasks[0].Task != "deliver" ||
+		len(first.ClaimTasks[0].ClaimSteps) != 1 || first.ClaimTasks[0].ClaimSteps[0].StartedAt == nil ||
+		!first.ClaimTasks[0].ClaimSteps[0].StartedAt.Equal(*reopened.Step.StartedAt) {
+		t.Fatalf("only the first page should carry the claim outline, outside the item count: %+v", first)
+	}
+	next := apitest.DecodeBody[taskPage](t, apitest.WantStatus(t, "read a later task page",
+		rig.Call(t, http.MethodGet, "/step-tasks?limit=1&offset=1", person, nil), http.StatusOK))
+	if next.Total != 0 || next.Limit != 1 || len(next.Items) != 0 || next.ClaimTasks != nil {
+		t.Fatalf("a later page should keep the old item count and omit the claim outline: %+v", next)
+	}
 	workflow := apitest.DecodeBody[struct {
 		Plan     *model.PlanRecord
 		Attempts []json.RawMessage

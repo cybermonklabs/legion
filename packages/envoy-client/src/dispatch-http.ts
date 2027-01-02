@@ -146,6 +146,9 @@ import {
   type AskWriteV2,
   type CheckInReminderRecord,
   type CheckInView,
+  type ClaimPlanInput,
+  type ClaimStepChange,
+  type ClaimStepInput,
   type CreatedAskV2,
   type CredentialPendingRow,
   type DeployInput,
@@ -171,6 +174,7 @@ import {
   type PageOfFinishedIssue,
   type PageOfHandoffV2,
   type PageOfReferenceRowV2,
+  type PageOfStepTask,
   type PrioritiesV2,
   type ProjectV2,
   type paths,
@@ -180,6 +184,7 @@ import {
   type ResolveAskStateInput,
   type SchemaRead,
   type SessionCheckInsView,
+  type StepClaimPlan,
   type StepTask,
   type VerifiedCloseRecord,
   type VerifiedCloseRequest,
@@ -3705,15 +3710,45 @@ export class DispatchClient {
     );
   }
 
-  async listSteps(
-    issue: string
-  ): Promise<{ readonly issue: string; readonly tasks: readonly StepTask[] }> {
+  async listSteps(issue: string): Promise<{
+    readonly issue: string;
+    readonly tasks: readonly StepTask[];
+    readonly claim_tasks?: readonly StepTask[];
+  }> {
     const key = await this.#resolveIssue(issue);
-    const tasks = await this.#everyRow<StepTask>(
-      ["api", "v2", "issues", key, "step-tasks"],
-      ({ task }) => task
+    const path = ["api", "v2", "issues", key, "step-tasks"];
+    let claimTasks: readonly StepTask[] | undefined;
+    const tasks = await everyRow<StepTask>(
+      async ({ offset }) => {
+        const page = await this.#listPage<StepTask, PageOfStepTask>(path, {}, offset);
+        if (offset === 0) claimTasks = page.claim_tasks;
+        return page;
+      },
+      ({ task }) => task,
+      listMoved(path)
     );
-    return { issue: key, tasks };
+    return { issue: key, tasks, ...(claimTasks === undefined ? {} : { claim_tasks: claimTasks }) };
+  }
+
+  async saveClaimPlan(issue: string, input: ClaimPlanInput): Promise<StepClaimPlan> {
+    return this.#write(
+      "PUT",
+      ["api", "v2", "issues", await this.#resolveIssue(issue), "claim-plan"],
+      WRITE_ROWS.saveClaimPlan,
+      input
+    );
+  }
+
+  async changeClaimStep(
+    issue: string,
+    task: string,
+    input: ClaimStepInput
+  ): Promise<ClaimStepChange> {
+    return this.#json(
+      "PUT",
+      ["api", "v2", "issues", await this.#resolveIssue(issue), "claim-steps", task, "state"],
+      input
+    );
   }
 
   async listIssueSubscribers(issue: string): Promise<Subscriber[]> {
@@ -3957,8 +3992,12 @@ export class DispatchClient {
     throw new Error(listMoved(path));
   }
 
-  #listPage<T>(path: readonly string[], query: Readonly<Record<string, string>>, offset: number) {
-    return this.#json<ListPage<T>>("GET", path, undefined, { ...query, limit: LIST_PAGE, offset });
+  #listPage<T, Page extends ListPage<T> = ListPage<T>>(
+    path: readonly string[],
+    query: Readonly<Record<string, string>>,
+    offset: number
+  ) {
+    return this.#json<Page>("GET", path, undefined, { ...query, limit: LIST_PAGE, offset });
   }
 
   async specCheckResults(
