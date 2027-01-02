@@ -134,6 +134,7 @@ func (l *Ledger) publishEvents() {
 func (l *Ledger) CommittedAt() time.Time { return l.committedAt }
 
 func (l *Ledger) commitConsuming(ctx context.Context, commit func(context.Context) error) error {
+	ctx = l.withLastBlockCheck(ctx)
 	captures := make([]roomCapture, 0, len(l.versions)+len(l.flushes)+len(l.order))
 	for _, written := range l.versions {
 		captures = append(captures, roomCapture{room: written.artifactID, capture: written.capture})
@@ -203,7 +204,11 @@ func (l *Ledger) commitConsuming(ctx context.Context, commit func(context.Contex
 
 func (l *Ledger) stampingCommit(commit func(context.Context) error) func(context.Context) error {
 	return func(ctx context.Context) error {
-		if err := commit(ctx); err != nil {
+		err := commit(ctx)
+		if l.commitTimed != nil {
+			l.commitTimed()
+		}
+		if err != nil {
 			return err
 		}
 		l.committedAt = l.service.events.CommitReturned()

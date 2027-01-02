@@ -204,6 +204,7 @@ go_library(
         "whole_addresses.go",
         "words.go",
         "work_testhooks.go",
+        "written_blocks.go",
     ],
     embedsrcs = [
         "schema/block-node-types.json",
@@ -467,6 +468,7 @@ go_test(
         "workspace_attribute_test.go",
         "write_back_test.go",
         "writer_spelling_test.go",
+        "written_blocks_test.go",
         "ytext_ranges_test.go",
     ],
     args = [

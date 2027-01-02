@@ -957,6 +957,16 @@ func (s *Service) OnColdForkDecodedForTest(hook func(room string)) {
 	s.commitHooks.afterColdForkDecoded.Store(&hook)
 }
 
+// OnOpenCopyFollowsForTest sets the hook copyOpen runs before it copies the open document for an edit that
+// has no lock yet. nil clears it.
+func (s *Service) OnOpenCopyFollowsForTest(hook func(room string)) {
+	if hook == nil {
+		s.commitHooks.afterOpenCopyFollows.Store(nil)
+		return
+	}
+	s.commitHooks.afterOpenCopyFollows.Store(&hook)
+}
+
 // OnDifferenceTakenForTest sets the hook differenceFrom runs once it has what an edit's copy lacks of
 // the open document, with the size of it. nil clears it.
 func (s *Service) OnDifferenceTakenForTest(hook func(room string, bytes int)) {
@@ -1057,6 +1067,12 @@ func (s *Service) OnWriteStepForTest(hook func(ledger *Ledger)) {
 		return
 	}
 	s.commitHooks.beforeWriteStep.Store(&hook)
+}
+
+// OnAwaitingBlockChangeForTest sets the hook that a write runs each time it starts to wait for the next change of a
+// block that somebody changed before (AwaitChange). Set it while no request runs.
+func (s *Service) OnAwaitingBlockChangeForTest(hook func(room string)) {
+	s.serviceSeams.awaitingBlockChange = hook
 }
 
 var documentRenders atomic.Pointer[renderRecord]

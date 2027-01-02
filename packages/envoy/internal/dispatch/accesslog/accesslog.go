@@ -395,6 +395,7 @@ const (
 	fieldEditLockHeldMS    = "edit_lock_held_ms"
 	fieldEditLoadMS        = "edit_load_ms"
 	fieldEditServersWaitMS = "edit_servers_wait_ms"
+	fieldEditCommitMS      = "edit_commit_ms"
 	fieldEditDocumentOpen  = "edit_document_open"
 	fieldEditHistoryBytes  = "edit_history_bytes"
 	fieldEditOperations    = "edit_operations"

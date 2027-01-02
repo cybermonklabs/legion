@@ -1841,6 +1841,7 @@ func (s *Server) BeginWith(ctx context.Context, options pgx.TxOptions) (pgx.Tx, 
 // request's statements use (StoreOf). Under WithTransactionBound each transaction that it opens has Postgres's limits from
 // before its first lock.
 func (s *Server) BeginInTurn(ctx context.Context, opening func(ctx context.Context, tx pgx.Tx) error) (pgx.Tx, error) {
+	docs.AwaitChange(ctx)
 	pool, err := s.openingPool(ctx)
 	if err != nil {
 		return nil, err
@@ -1861,6 +1862,11 @@ func (s *Server) BeginInTurn(ctx context.Context, opening func(ctx context.Conte
 // BeginInTurnLoading is BeginInTurn for a write that loads something first
 // (store.Pool.BeginInTurnLoading). It sets no bound of WithTransactionBound.
 func (s *Server) BeginInTurnLoading(ctx context.Context, load store.TurnLoad, opening func(ctx context.Context, tx pgx.Tx) error) (pgx.Tx, error) {
+	if docs.AwaitsChange(ctx) {
+		err := load.Load(ctx)
+		docs.AwaitChange(ctx)
+		load.Load = func(context.Context) error { return err }
+	}
 	pool, err := s.openingPool(ctx)
 	if err != nil {
 		return nil, err

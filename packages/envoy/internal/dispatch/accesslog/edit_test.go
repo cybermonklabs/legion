@@ -30,15 +30,43 @@ func TestAnEditKeepsItsFirstObservationAndAddsUpTheTimesOfItsTransactions(t *tes
 				granted := edit.AwaitLock()
 				fake.Advance(7 * time.Millisecond)
 				granted(true)
+				committed := edit.Commit()
 				fake.Advance(5 * time.Millisecond)
+				committed()
 				edit.ReleaseLock()
 			}), fake, nil, nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/edit", nil))
 			got := members(t, line(t, logged))
 			if got["edit_document_open"] != first {
 				t.Errorf("first document observation = %v, want %v", got["edit_document_open"], first)
 			}
+			if got["edit_commit_ms"] != float64(5) {
+				t.Errorf("edit_commit_ms = %v, want the 5 ms of the commit", got["edit_commit_ms"])
+			}
 			if got["edit_lock_wait_ms"] != float64(10) || got["edit_lock_held_ms"] != float64(80) {
 				t.Errorf("three transactions waited %v ms for the lock and held it for %v ms, want 10 and 80", got["edit_lock_wait_ms"], got["edit_lock_held_ms"])
+			}
+		})
+	}
+}
+
+func TestTheEditLineHoldsTheCommitOfTheLastRunAlone(t *testing.T) {
+	for name, commits := range map[string][]time.Duration{"two runs that commit": {3 * time.Millisecond, 5 * time.Millisecond}, "a last run that commits nothing": {3 * time.Millisecond, 0}} {
+		t.Run(name, func(t *testing.T) {
+			logged, fake := capture(t), clocktest.New(time.Time{})
+			HandlerOn("/edit", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				for _, commit := range commits {
+					edit := StartEdit(r.Context())
+					if commit == 0 {
+						continue
+					}
+					committed := edit.Commit()
+					fake.Advance(commit)
+					committed()
+				}
+			}), fake, nil, nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/edit", nil))
+			got, held := members(t, line(t, logged))["edit_commit_ms"]
+			if last := commits[1]; held != (last != 0) || held && got != float64(last.Milliseconds()) {
+				t.Errorf("edit_commit_ms = %v, want the last run's %v", got, last)
 			}
 		})
 	}

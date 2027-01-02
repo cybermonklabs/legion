@@ -166,6 +166,7 @@ type serviceSeams struct {
 	awaitingRetirement          func(room string)
 	awaitingRecovery            func(room string)
 	awaitingLoads               func(room string)
+	awaitingBlockChange         func(room string)
 	bootstrapping               func(room string, state []byte)
 	inServiceTransaction        func(txn *crdt.Transaction)
 	pageCheckJudged             func(crdt.InsertedItem)
@@ -336,6 +337,8 @@ func (h *serviceSeams) runAwaitingRetirement(room string) { runHook(h.awaitingRe
 func (h *serviceSeams) runAwaitingRecovery(room string) { runHook(h.awaitingRecovery, room) }
 
 func (h *serviceSeams) runAwaitingLoads(room string) { runHook(h.awaitingLoads, room) }
+
+func (h *serviceSeams) runAwaitingBlockChange(room string) { runHook(h.awaitingBlockChange, room) }
 
 func (h *serviceSeams) runInServiceTransaction(txn *crdt.Transaction) {
 	runHook(h.inServiceTransaction, txn)

@@ -134,6 +134,14 @@ func WithCommitCheck(ctx context.Context, check func() error) context.Context {
 	return context.WithValue(ctx, commitCheckKey{}, check)
 }
 
+type lastCheckKey struct{}
+
+// WithLastCheck is WithCommitCheck for a check of what the transaction writes. It stands beside that one, which a
+// transaction takes for what it read, and runs just before it.
+func WithLastCheck(ctx context.Context, check func() error) context.Context {
+	return context.WithValue(ctx, lastCheckKey{}, check)
+}
+
 // AsideFromRequest is ctx for a write that a request makes beside what it was asked for, such as the
 // record of a check, what GitHub answered or the settlement of a document before its issue closes.
 // Its transactions take none of the request's steps but the Legion fence's (WithFenceStep), so such a
@@ -343,6 +351,12 @@ func (t *classedTx) Commit(ctx context.Context) error {
 	if err := t.readyToCommit(ctx); err != nil {
 		_ = t.Rollback(ctx)
 		return &CommitNotSentError{Err: err}
+	}
+	if check, held := ctx.Value(lastCheckKey{}).(func() error); held {
+		if err := check(); err != nil {
+			_ = t.Rollback(ctx)
+			return &BeforeCommitError{Err: err}
+		}
 	}
 	if check, held := ctx.Value(commitCheckKey{}).(func() error); held {
 		if err := check(); err != nil {
