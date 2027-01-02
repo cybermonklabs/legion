@@ -495,7 +495,8 @@ either: its connections stay until their logins end, 10 minutes at most.
 **The list of what has ended at a sign-in service** closes connections too.
 `BROKER_NATS_SIGNIN_LIST_URL`, `BROKER_NATS_SIGNIN_LIST_SOURCE` and `BROKER_NATS_SIGNIN_LIST_KEYS` name such a service, its list and the keys that may sign it.
 With them, the broker cuts the connections of each token, credential, sign-in, person and service on the list as above, with the `cause` `signin_list`, and refuses the next sign-in by one of them.
-An end of a registration or of a binding stops the list, since the broker cannot tell which connections are theirs.
+The login supports these five kinds, and each request names them.
+The end of a registration or of a binding comes as the ends of its sign-ins and credentials until the login supports those two kinds.
 No session gets in while the list does not count.
 [The ends at a sign-in service](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/nats-hub.md#the-ends-at-a-sign-in-service) says when that is and how each such stop ends.
 

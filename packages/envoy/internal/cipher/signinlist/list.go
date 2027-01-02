@@ -182,7 +182,7 @@ func (l *List) tell(reply signinends.Reply) {
 		l.counts = false
 		if reply.Unknown > l.unknown {
 			l.metrics.unknown.Add(int64(reply.Unknown - l.unknown))
-			slog.Error(unknownKindMessage, "ends", reply.Unknown)
+			slog.Error(unknownKindMessage, "ends", reply.Unknown, "why", reply.Why)
 		}
 		l.unknown = reply.Unknown
 	}

@@ -48,9 +48,10 @@ var ErrSuperseded = errors.New("signinlist: another copy has applied a newer rep
 
 const person signinends.Kind = "person"
 
-// Kinds are the kinds of records by whose end the login finds a connection. The service also ends registrations and
-// bindings. A token names its registration by other parts than the service does, and no binding, so an end of either
-// is one of an unknown kind and stops the list: stored, it would find nothing, and the connection would stay.
+// Kinds are the kinds of records by whose end the login finds a connection, and each request names them. The service
+// writes a kind only once every program that asks names it. Until then it ends the sign-ins and credentials of a
+// registration or a binding in its place. A token names its registration by other parts than the service does, and no
+// binding, so an end of either would be stored and find nothing, and the connection would stay.
 func Kinds() []signinends.Kind {
 	return []signinends.Kind{"token", "credential", "signin", person, "service"}
 }

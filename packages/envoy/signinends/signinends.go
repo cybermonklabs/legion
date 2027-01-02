@@ -57,7 +57,8 @@ type Step string
 // Doubted says that the list has gone back, contradicts itself or has begun another history. It is stored as a Broken
 // is, and no other stop takes its place. No reply ends it, not even one of a new history: somebody looks at the
 // service, and then has the caller forget its position and each Seen. It goes over once: a Read that starts
-// with it says ErrBroken alone.
+// with it says ErrBroken alone. It goes over before the ends of its reply, since a caller can wait long until the
+// closing of their connections has begun.
 //
 // From a zero Position there is nothing that a Broken or a Doubted could stop, since nobody gets in without a
 // position, and somebody has to be told all the same.
@@ -177,26 +178,20 @@ func (t *turn) hand(ctx context.Context, reply Reply) error {
 }
 
 func (t *turn) tell(ctx context.Context, fault *flaw) error {
-	switch {
-	case !fault.doubt:
+	if !fault.doubt {
 		return t.hand(ctx, Reply{Step: Broken, Why: fault.why})
-	case t.doubted:
-		return nil
 	}
-	if err := t.keep(ctx, fault); err != nil {
-		return err
+	if other := fault.other; other != (Position{}) {
+		fault.other = Position{}
+		if err := t.hand(ctx, Reply{Step: Seen, Position: other}); err != nil {
+			return err
+		}
+	}
+	if t.doubted {
+		return nil
 	}
 	t.doubted = true
 	return t.hand(ctx, Reply{Step: Doubted, Why: fault.why})
-}
-
-func (t *turn) keep(ctx context.Context, fault *flaw) error {
-	if fault == nil || fault.other == (Position{}) {
-		return nil
-	}
-	other := fault.other
-	fault.other = Position{}
-	return t.hand(ctx, Reply{Step: Seen, Position: other})
 }
 
 func (t *turn) fail(ctx context.Context, fault *flaw) error {
@@ -290,7 +285,7 @@ func (t *turn) changes(ctx context.Context, after Position, applies bool) (Chang
 		return changes, seen, err
 	}
 	if ends, _ := storable(changes.Entries); fault.whole && len(ends) > 0 {
-		if err := t.keep(ctx, fault); err != nil {
+		if err := t.tell(ctx, fault); err != nil {
 			return changes, nil, err
 		}
 		return changes, fault, t.hand(ctx, Reply{Step: Whole, History: after.History, Ends: ends})
@@ -341,10 +336,12 @@ func (t *turn) unknown(ctx context.Context, history string, before []Entry, earl
 	known, unstorable := storable(unsupported.Known)
 	ends := slices.Concat(before, known)
 	fault := cmp.Or(seen, t.changed(history, ends), earlier, unstorable)
-	if err := t.keep(ctx, fault); err != nil {
-		return err
+	if fault != nil {
+		if err := t.tell(ctx, fault); err != nil {
+			return err
+		}
 	}
-	if err := t.hand(ctx, Reply{Step: Unknown, History: history, Ends: ends, Unknown: unsupported.Count, Why: unsupported.Error()}); err != nil {
+	if err := t.hand(ctx, Reply{Step: Unknown, History: history, Ends: ends, Unknown: unsupported.Count, Why: clean(unsupported.Error())}); err != nil {
 		return err
 	}
 	if fault != nil {
@@ -446,8 +443,10 @@ func (t *turn) whole(ctx context.Context) (Position, error) {
 		from, more = page.Next, !page.Last
 	}
 	fault := cmp.Or(t.changed(at.History, ends), unstored)
-	if err := t.keep(ctx, fault); err != nil {
-		return Position{}, err
+	if fault != nil {
+		if err := t.tell(ctx, fault); err != nil {
+			return Position{}, err
+		}
 	}
 	if err := t.hand(ctx, Reply{Step: Whole, History: at.History, Ends: ends}); err != nil {
 		return Position{}, err

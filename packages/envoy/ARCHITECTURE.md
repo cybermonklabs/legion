@@ -6139,7 +6139,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A list with a gap after the stored position lets no session in until the process has read the whole list from its first entry and what follows on it, and a further reply has confirmed that.
   That stop is stored, so it outlives a restart.
   A reply that also has ends of an unknown kind has the known ones applied and is such a stop, and neither the position nor the time of the last confirmation moves.
-  Registrations and bindings count as unknown kinds (`signinlist.Kinds`): a token names its registration by other parts than the service and no binding, so an end of one would be stored, confirmed and find no connection.
+  Each request names the five kinds that the login supports (`signinlist.Kinds`): `token`, `credential`, `signin`, `person` and `service`.
+  The end of a registration or of a binding comes as the ends of its sign-ins and credentials until the login supports those two kinds.
+  A token names its registration by other parts than the service and no binding, so an end of either would be stored, confirmed and find no connection.
   The end of a person is stored under the address in lower case, as a connection's label has it, since the service writes the name with its capitals.
   A list that has gone back, contradicts itself or has begun another history is in doubt, and no reply ends that stop.
   Only an operator does, who has looked at the service and runs `envoy-broker clear-signin-doubt`.
@@ -6153,8 +6155,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Before the first applied position, a list that contradicts itself in another way, such as with one entry ID two times, leaves no row.
   Nobody gets in by it, and the log and a counter tell of it, but a process that starts again does not know of it and takes the list once it is right.
   The same transaction finds out whether another process has gone on meanwhile, so a fault that is out of date stops nothing and raises no alarm.
-  An entry that the database refuses puts the list in doubt too, since an end that cannot be stored must not be skipped: one with an ID that is empty or has a zero byte, or with a record's ID of more than 2,048 bytes.
-  The other ends of its reply are applied all the same.
+  An entry that the database refuses puts the list in doubt too, since an end that cannot be stored must not be skipped.
+  The client gives no end of a reply that has an ID which is empty or has a zero byte, or a record's ID of more than 2,048 bytes.
+  Where the ID of an entry has more than 1,024 bytes, the other ends of its reply are applied all the same.
+  A doubt is stored and told before the ends of its reply, since these wait until the cut has reached a server of the hub.
   An end is for good: its row stays when the service begins a new history.
   The row that had its connections cut goes a day after it is finished (`signinlist.Store.Sweep`), found by its cause, while the broker's own rows of a credential or a binding stay.
 
@@ -6162,7 +6166,6 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It is refused where the list has ended a record of it, where that cannot be read, during a stop, and ten minutes after the request of the last confirmation, less two seconds.
   The login of a session that gets in ends with those ten minutes at the latest, so a session that nobody can end any more does not stay.
   A service signs in by a platform's token, so it is refused where the list has ended its account, and does not need a confirmation.
-  The end of a binding on that list finds no connection, since no connection has a label for its binding.
   The end of a registration finds one only where the service writes the registration's ID as the token's record has it.
 
 - `internal/cipher/closer` finds the hub's connections of a record that has ended, by the labels that the auth service gave them, and has their servers end them.

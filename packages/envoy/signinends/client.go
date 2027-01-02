@@ -32,6 +32,9 @@ const MaxRecordID = signinclient.MaxRecordIDBytes
 // index of PostgreSQL takes 2,704 bytes. A longer one puts the list in doubt.
 const MaxPlaceID = 1024
 
+// mostKindsNamed bounds the text of an UnsupportedKindError, which a caller stores and logs.
+const mostKindsNamed = 5
+
 // UnsupportedKindError is a checked reply with Count entries of kinds that the request did not name. Kinds are those
 // kinds, each once, and Known are its other entries. Latest is the position that the reply is signed for. Kinds and
 // Latest are zero where the client does not say them.
@@ -44,7 +47,18 @@ type UnsupportedKindError struct {
 }
 
 func (e *UnsupportedKindError) Error() string {
-	return fmt.Sprintf("the sign-in service ended %d records of a kind that this program does not know", e.Count)
+	text := fmt.Sprintf("the sign-in service ended %d records of a kind that this program does not know", e.Count)
+	for i, kind := range e.Kinds {
+		switch i {
+		case 0:
+			text += fmt.Sprintf(": %.40s", kind)
+		case mostKindsNamed:
+			return text + fmt.Sprintf(", and %d more", len(e.Kinds)-i)
+		default:
+			text += fmt.Sprintf(", %.40s", kind)
+		}
+	}
+	return text
 }
 
 // Client asks the sign-in service and checks the signature of each reply. Changes waits at the service until
