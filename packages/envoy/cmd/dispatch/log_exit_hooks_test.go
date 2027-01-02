@@ -129,9 +129,9 @@ func TestASignalledStopExitsByItsBudgetWithStandardErrorHeld(t *testing.T) {
 				t.Fatalf("Dispatch exited %d after SIGTERM, want 0 from its ordered stop:\n%s", code, p.Output.String())
 			}
 			if row.taken {
-				if exited >= drained {
-					t.Errorf("Dispatch exited %s after SIGTERM, want under %s: standard error took its Log's queue once its own stop had ended:\n%s",
-						exited, drained, p.Output.String())
+				if end := max(drained, stopped+lateExit); exited >= end {
+					t.Errorf("Dispatch exited %s after SIGTERM, want under %s: standard error took its Log's queue once its own stop had ended, %s after SIGTERM:\n%s",
+						exited, end, stopped, p.Output.String())
 				}
 				requireLinesQueuedAt(t, testwait.Receive(t, "the end of Dispatch's standard error", written), eventID, signalled)
 				return
@@ -206,9 +206,13 @@ func requireLinesQueuedAt(t *testing.T, stderr standardError, eventID string, si
 
 const failedStopWrite = 5 * time.Second
 
-// lateFailedExit is how long after the end its stop's causes set a loaded machine may take to end
-// the process. Each row's times put every other end at least a second later than that.
+// lateFailedExit is how long after the end its stop's causes set, or after the stop where that ends
+// later, a loaded machine may take to end the process. Each row's times put every other end at least
+// a second later than that for a stop that ends by the end its causes set. A write counted from the
+// end of the stop ends later than that for every stop.
 const lateFailedExit = 2 * time.Second
+
+const stopAfterRename = 3 * time.Second
 
 // TestAStopAServeFailureBeganEndsItsWriteByTheFailureWithStandardErrorHeld checks that a Serve
 // failure keeps its original drain deadline when SIGTERM arrives during the held rename request.
@@ -252,8 +256,9 @@ func TestAStopAServeFailureBeganEndsItsWriteByTheFailureWithStandardErrorHeld(t 
 			testwait.Receive(t, "Dispatch to exit after its Serve failure and SIGTERM with standard error held", p.Exited)
 			exited := time.Now()
 			out := p.Output.String()
-			if got := testwait.Receive(t, "the rename's answer", answered); got.err != nil || got.status != http.StatusOK {
-				t.Fatalf("the rename the ordered stop waited for answered %d (%v), want 200:\n%s", got.status, got.err, out)
+			renamed := testwait.Receive(t, "the rename's answer", answered)
+			if renamed.err != nil || renamed.status != http.StatusOK {
+				t.Fatalf("the rename the ordered stop waited for answered %d (%v), want 200:\n%s", renamed.status, renamed.err, out)
 			}
 			if code := p.Cmd.ProcessState.ExitCode(); code != 1 {
 				t.Fatalf("Dispatch exited %d, want 1 from the Serve failure its closed socket made:\n%s", code, out)
@@ -265,7 +270,16 @@ func TestAStopAServeFailureBeganEndsItsWriteByTheFailureWithStandardErrorHeld(t 
 			if !p.loggedLine(logLine("dispatch: /metrics ends with the server's listener").at("WARNING")) {
 				t.Errorf("the closed listener did not report its failed metrics handover:\n%s", out)
 			}
-			t.Logf("Dispatch exited %s after its Serve failure and %s after SIGTERM", exited.Sub(failed), exited.Sub(signalled))
+			stops := p.linesMatching(failureLine)
+			if len(stops) != 2 {
+				t.Fatalf("Dispatch logged its Serve failure %d times, want once as it came and once as the stop it began ended:\n%s", len(stops), out)
+			}
+			stopped := lineTime(t, stops[1])
+			t.Logf("after its Serve failure the rename was answered in %s, Dispatch's stop ended in %s and Dispatch exited in %s, %s after SIGTERM",
+				renamed.at.Sub(failed), stopped.Sub(failed), exited.Sub(failed), exited.Sub(signalled))
+			if late := stopped.Sub(renamed.at); late > stopAfterRename {
+				t.Fatalf("Dispatch's stop went on for %s after the rename it waited for, want at most %s:\n%s", late, stopAfterRename, out)
+			}
 			end := failed.Add(failedStopWrite)
 			if kill := signalled.Add(row.grace - 500*time.Millisecond); kill.Before(end) {
 				end = kill
@@ -274,8 +288,11 @@ func TestAStopAServeFailureBeganEndsItsWriteByTheFailureWithStandardErrorHeld(t 
 				t.Fatalf("Dispatch exited %s after its Serve failure, before the end its stop's causes set, %s after it: its Log's drain did not wait on held standard error:\n%s",
 					exited.Sub(failed), end.Sub(failed), out)
 			}
+			if stopped.After(end) {
+				end = stopped
+			}
 			if !exited.Before(end.Add(lateFailedExit)) {
-				t.Fatalf("Dispatch exited %s after its Serve failure, want at most %s after the end its stop's causes set, %s after the failure: its Log's write ran past that end:\n%s",
+				t.Fatalf("Dispatch exited %s after its Serve failure, want at most %s after the later of its stop's end and the end its stop's causes set, %s after the failure: its Log's write ran past that:\n%s",
 					exited.Sub(failed), lateFailedExit, end.Sub(failed), out)
 			}
 			requireStandardErrorStayedHeld(t, stderr)
