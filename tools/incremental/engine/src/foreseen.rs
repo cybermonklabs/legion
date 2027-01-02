@@ -398,7 +398,7 @@ fn removable(dir: &Path) -> Result<(), (PathBuf, io::Error)> {
 }
 
 /// Whether this user may do this with this path, as the kernel says.
-fn access(path: &Path, mode: libc::c_int) -> io::Result<()> {
+pub(crate) fn access(path: &Path, mode: libc::c_int) -> io::Result<()> {
     let path = CString::new(path.as_os_str().as_bytes()).map_err(|_| io::Error::from(ErrorKind::InvalidInput))?;
     let done = unsafe { libc::faccessat(libc::AT_FDCWD, path.as_ptr(), mode, libc::AT_EACCESS) };
     if done == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
