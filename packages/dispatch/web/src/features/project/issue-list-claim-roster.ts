@@ -1,10 +1,9 @@
 import type { IssueClaimHolderState, IssueSummary } from "@legion/contracts";
 import { type QueryKey, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useEffectEvent, useMemo, useRef } from "react";
+import { useEffect, useEffectEvent, useRef } from "react";
 
 import { refreshQueries } from "../../api/query-refresh";
-import { type AgentRegistry, type AgentState, useAgentRegistry } from "../refs/agent-registry";
-import { claimHolders } from "./issue-filters";
+import type { AgentRegistry, AgentState } from "../refs/agent-registry-data";
 
 const HOLDER_STATES: Partial<Record<AgentState, IssueClaimHolderState>> = {
   "not-running": "gone",
@@ -14,11 +13,10 @@ const HOLDER_STATES: Partial<Record<AgentState, IssueClaimHolderState>> = {
 
 export function useIssueListClaimRoster(
   listKey: QueryKey,
-  rows: readonly IssueSummary[]
-): AgentRegistry {
+  rows: readonly IssueSummary[],
+  registry: AgentRegistry
+): void {
   const client = useQueryClient();
-  const holders = useMemo(() => claimHolders(rows), [rows]);
-  const registry = useAgentRegistry({ sessions: holders });
   const asked = useRef(new Map<string, string>());
   const readAgain = useEffectEvent((keys: readonly string[]) => {
     refreshQueries(client, [
@@ -42,5 +40,4 @@ export function useIssueListClaimRoster(
     }
     if (moved.length > 0) readAgain(moved);
   }, [registry, rows]);
-  return registry;
 }

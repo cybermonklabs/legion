@@ -1,5 +1,5 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-// biome-ignore lint/style/noRestrictedImports: the turn of a wheel, the scroll of a list and the press that moves no focus below are events user-event has no form for.
+// biome-ignore lint/style/noRestrictedImports: the turn of a wheel and the press that moves no focus below are events user-event has no form for.
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useEffect, useState } from "react";
@@ -1568,7 +1568,7 @@ test("a list is at its end once its last option is whole in view, with only the 
         scrollHeight: { configurable: true, value: 1_286 },
         scrollTop: { configurable: true, value: 1_000 - below, writable: true },
       });
-      fireEvent.scroll(panel);
+      act(() => void panel.dispatchEvent(new Event("scroll")));
     };
     scrollTo(44);
     expect(ends, "a whole option is still below").toBe(0);

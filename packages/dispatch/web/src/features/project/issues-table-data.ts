@@ -132,7 +132,9 @@ export function useIssueTableItems(
   const label = readsNames ? text.label : actorLabelText;
   const agents = useMemo(() => (readsNames ? agentsOf(all) : []), [all, readsNames]);
   const names = useAgentRegistry({ sessions: agents }, readsNames);
-  const registry = useIssueListClaimRoster(issueListingQuery(listing).queryKey, all);
+  const holders = useMemo(() => claimHolders(all), [all]);
+  const registry = useAgentRegistry({ sessions: holders });
+  useIssueListClaimRoster(issueListingQuery(listing).queryKey, all, registry);
   const allItems = useMemo(
     () =>
       buildItems(

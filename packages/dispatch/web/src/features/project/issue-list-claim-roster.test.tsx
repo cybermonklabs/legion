@@ -10,6 +10,8 @@ import { api } from "../../api/client";
 import { projectIssuesQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import { runningAgent } from "../credentials/agent-fixture";
+import { useAgentRegistry } from "../refs/agent-registry";
+import { claimHolders } from "./issue-filters";
 import { useIssueListClaimRoster } from "./issue-list-claim-roster";
 import { issuePageOf } from "./issue-page-fixture";
 
@@ -56,7 +58,8 @@ test("an agent that ends has its claimed rows read again, once, though no issue 
   const view = renderHook(
     () => {
       const { data = [] } = useQuery(list);
-      useIssueListClaimRoster(list.queryKey, data);
+      const registry = useAgentRegistry({ sessions: claimHolders(data) });
+      useIssueListClaimRoster(list.queryKey, data, registry);
       return data;
     },
     {
