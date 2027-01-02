@@ -792,7 +792,7 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
 These four runs use a seed, not production's data:
 `tenfold --seed` writes the harness's seed into the copy's Postgres pod in place of the restore (`loadgen seed`, `seed-refs` and `seed-finish`, as `cluster.sh seed` does), then copies it at multiple 1 (`--seed-multiple N` for more) with no private project, the seed's creation time its snapshot; the replayed mix is step 1's.
 On a seed, `replay-mix` stages 120 pull requests at the window's start (`loadgen run -attribution-stage 120`);
-delivery reconcile moves them in one transaction of 120 events on one issue.
+delivery reconcile moves them in one pass of 120 events on one issue, which the server commits in portions of 100.
 This needs `--github-fake` and `--merges-per-day`; `loadgen attribution-passes` writes *attribution-passes.json*.
 Each run is one in-cluster `run-job` manifest in `dispatch-scratch`, judged as in step 3.
 The bash array `up_flags` holds step 2's `<up's flags>` without the dump's and `--dispatch-image`, with `--pg-cpu 8 --pg-memory 32Gi --pg-compute-class none`, the file store's flag, `--legion-sample`, `--github-fake sample|0`, its image, and `--webhook-rates` or `--webhook-no-record`.

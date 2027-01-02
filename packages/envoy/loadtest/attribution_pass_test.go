@@ -64,12 +64,13 @@ func databaseNow(t *testing.T, ctx context.Context, pool *store.Pool) time.Time 
 
 // The staging writes stored pull requests that delivery reconcile's next attribution pass moves,
 // every one crediting the one seed issue that comes first among those of no repository (PRH-1, not
-// AAA-1, which holds): the server's own attributor, with a real broker, then commits one
-// transaction of 120 issue.pull_request_attribution_changed events, each moving a staged row from
-// PRH-1 to nobody, all of them PRH-1's, one outbox lane. The reader finds that transaction as one
+// AAA-1, which holds): the server's own attributor, with a real broker, then commits 120
+// issue.pull_request_attribution_changed events in portions, each event moving a staged row from
+// PRH-1 to nobody, all of them PRH-1's, one outbox lane. The reader finds those transactions as one
 // pass of 120 events in its minute of the window, every event a staged row's, its largest lane
-// PRH-1's 120, and no staged row left unchecked. With nothing staged, the same pass commits no
-// event and the reader finds no pass and no staging.
+// PRH-1's 120, and no staged row left unchecked, and as a pass each where no time may lie between
+// two transactions of one. With nothing staged, the same pass commits no event and the reader finds
+// no pass and no staging.
 func TestAStagedBatchIsOnePassOfTheServersAttribution(t *testing.T) {
 	t.Parallel()
 	for _, rows := range []int{120, 0} {
@@ -104,7 +105,7 @@ func TestAStagedBatchIsOnePassOfTheServersAttribution(t *testing.T) {
 			if changed != int64(rows) {
 				t.Errorf("the pass changed %d rows' issue, want %d", changed, rows)
 			}
-			rec, err := readAttributionPasses(ctx, database.Pool, ws, we)
+			rec, err := readAttributionPasses(ctx, database.Pool, ws, we, attributionPassApart)
 			if err != nil {
 				t.Fatalf("read the passes: %v", err)
 			}
@@ -118,7 +119,7 @@ func TestAStagedBatchIsOnePassOfTheServersAttribution(t *testing.T) {
 				return
 			}
 			if len(rec.Passes) != 1 {
-				t.Fatalf("the reader found %d passes (%+v), want the one transaction of the pass", len(rec.Passes), rec.Passes)
+				t.Fatalf("the reader found %d passes (%+v), want the one pass", len(rec.Passes), rec.Passes)
 			}
 			p := rec.Passes[0]
 			if p.Events != rows || p.Staged != rows || p.LargestLane != (attributionLane{Owner: "PRH-1", Events: rows}) || len(p.EventIDs) != rows {
@@ -128,8 +129,22 @@ func TestAStagedBatchIsOnePassOfTheServersAttribution(t *testing.T) {
 				p.Minute.Before(ws) || (p.Minute.Sub(ws)%time.Minute) != 0 {
 				t.Errorf("the pass at %v is named in minute %v, want the window's minute [%v + k min) that holds it", p.CreatedAt, p.Minute, ws)
 			}
-			if s := rec.Staging; s == nil || s.Rows != rows || s.Issue != "PRH-1" || s.Unchecked != 0 || len(s.CheckedAt) != 1 || !s.CheckedAt[0].Equal(p.CreatedAt) {
-				t.Errorf("the staging is %+v, want %d rows crediting PRH-1, none unchecked, all checked by the pass at %v", s, rows, p.CreatedAt)
+			if s := rec.Staging; s == nil || s.Rows != rows || s.Issue != "PRH-1" || s.Unchecked != 0 || len(s.CheckedAt) != p.Transactions || !s.CheckedAt[0].Equal(p.CreatedAt) {
+				t.Errorf("the staging is %+v, want %d rows crediting PRH-1, none unchecked, all checked by the %d transactions of the pass at %v", s, rows, p.Transactions, p.CreatedAt)
+			}
+			each, err := readAttributionPasses(ctx, database.Pool, ws, we, 0)
+			if err != nil {
+				t.Fatalf("read each transaction as a pass: %v", err)
+			}
+			var portions []int64
+			for _, portion := range each.Passes {
+				if portion.Transactions != 1 {
+					t.Errorf("with no time between the transactions of a pass, the pass at %v holds %d of them", portion.CreatedAt, portion.Transactions)
+				}
+				portions = append(portions, portion.EventIDs...)
+			}
+			if len(each.Passes) != p.Transactions || !slices.Equal(portions, p.EventIDs) {
+				t.Errorf("the %d transactions of the pass hold the events %v, want %d transactions with the pass's %v", len(each.Passes), portions, p.Transactions, p.EventIDs)
 			}
 			var uncredited, owners int
 			var ids []int64
@@ -139,11 +154,11 @@ func TestAStagedBatchIsOnePassOfTheServersAttribution(t *testing.T) {
 					count(distinct e.issue_key), array_agg(e.id order by e.id)
 				from events e
 				join delivery_pull_requests pr on pr.repo = e.payload->>'repo' and pr.number = (e.payload->>'number')::int
-				where e.type = 'issue.pull_request_attribution_changed' and e.created_at = $1`, p.CreatedAt).Scan(&uncredited, &owners, &ids); err != nil {
+				where e.type = 'issue.pull_request_attribution_changed' and e.created_at >= $1 and e.created_at < $2`, p.CreatedAt, we).Scan(&uncredited, &owners, &ids); err != nil {
 				t.Fatal(err)
 			}
 			if uncredited != rows || owners != 1 || !slices.Equal(ids, p.EventIDs) {
-				t.Errorf("the pass's transaction holds %d events moving a staged row from the issue its trailer names to nobody, of %d issues, ids %v; want %d of one issue, ids %v", uncredited, owners, ids, rows, p.EventIDs)
+				t.Errorf("the pass's transactions hold %d events moving a staged row from the issue its trailer names to nobody, of %d issues, ids %v; want %d of one issue, ids %v", uncredited, owners, ids, rows, p.EventIDs)
 			}
 			var legion, infra []int
 			if err := database.Pool.QueryRow(ctx, `select array_agg(number order by number) filter (where repo = 'cybermonklabs/legion'),
@@ -231,9 +246,9 @@ func judgedAttribution(t *testing.T, dir string, rec *attributionPassesRecord) [
 }
 
 var (
-	stagedPass = attributionPass{CreatedAt: winStart.Add(4*time.Minute + 2*time.Second), Minute: winStart.Add(4 * time.Minute), Events: 120, Staged: 120,
+	stagedPass = attributionPass{CreatedAt: winStart.Add(4*time.Minute + 2*time.Second), Minute: winStart.Add(4 * time.Minute), Transactions: 2, Events: 120, Staged: 120,
 		LargestLane: attributionLane{Owner: "LGA-1", Events: 120}, EventIDs: idRange(5001, 5120)}
-	lonePass = attributionPass{CreatedAt: winStart.Add(7*time.Minute + 30*time.Second), Minute: winStart.Add(7 * time.Minute), Events: 1,
+	lonePass = attributionPass{CreatedAt: winStart.Add(7*time.Minute + 30*time.Second), Minute: winStart.Add(7 * time.Minute), Transactions: 1, Events: 1,
 		LargestLane: attributionLane{Owner: "LGB-7", Events: 1}, EventIDs: []int64{6000}}
 	attributionWindow = reportWindow{From: winStart, To: winStart.Add(30 * time.Minute)}
 )
@@ -263,7 +278,7 @@ func TestTheAttributionLinesNameTheLoadTestsStagedPass(t *testing.T) {
 	if m.Gated || m.State != measurePass || m.Value == nil || *m.Value != 120 || m.Limit == nil || *m.Limit != 110 || m.Comparison != compareAtLeast {
 		t.Errorf("a 120-event pass's line is %+v, want reported, passing, 120 against at least 110", m)
 	}
-	for _, want := range []string{"staged by the load test", "not production's backlog", "12:04Z: 120 events, 120 of them staged rows'", "12:07Z: 1 event",
+	for _, want := range []string{"staged by the load test", "not production's backlog", "12:04Z: 120 events in 2 transactions, 120 of them staged rows'", "12:07Z: 1 event",
 		"the pass at 12:04Z holds at least 110 events", "120 stored pull requests crediting LGA-1 at 11:59:00Z"} {
 		if !strings.Contains(m.Reason, want) {
 			t.Errorf("the line's reason %q does not say %q", m.Reason, want)

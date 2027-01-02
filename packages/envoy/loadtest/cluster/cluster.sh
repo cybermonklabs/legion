@@ -943,8 +943,8 @@
 #       pass of delivery reconcile's attribution: loadgen run, given -attribution-stage 120 and
 #       production's merge window repositories, writes 120 stored pull requests into the copy as its
 #       window opens, after the warm-up, all crediting one seed issue of no repository, which the
-#       reconcile's next pass, at most five minutes on, moves to nobody inside the window in one
-#       transaction of 120 events, one outbox lane; after the window loadgen attribution-passes
+#       reconcile's next pass, at most five minutes on, moves to nobody inside the window in 120
+#       events, one outbox lane, committed in portions of 100; after the window loadgen attribution-passes
 #       writes <step>/attribution-passes.json, the window's attribution passes and the staging, and
 #       the run names the attribution part (-step-parts). That pass runs only on a copy with
 #       delivery settings and a GitHub App, so a run on a seed with no --merges-per-day or on a copy

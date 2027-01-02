@@ -20,6 +20,7 @@ import (
 
 const (
 	attributionPassFloor  = 110
+	attributionPassApart  = time.Minute
 	attributionLaneFloor  = 100
 	attributionStageTitle = "loadgen run -attribution-stage"
 	attributionPassesFile = "attribution-passes.json"
@@ -56,6 +57,7 @@ type attributionStaging struct {
 type attributionPass struct {
 	CreatedAt         time.Time       `json:"created_at"`
 	Minute            time.Time       `json:"minute"`
+	Transactions      int             `json:"transactions,omitempty"`
 	Events            int             `json:"events"`
 	Staged            int             `json:"staged"`
 	LargestLane       attributionLane `json:"largest_lane"`
@@ -171,15 +173,22 @@ const attributionPassesQuery = `
 		from events e
 			left join delivery_pull_requests s on s.repo = e.payload->>'repo' and s.number = (e.payload->>'number')::int and s.title = $3
 		where e.type = $4 and e.created_at >= $1 and e.created_at < $2
+	), starts as (
+		select created_at, created_at - lag(created_at) over (order by created_at) > make_interval(secs => $5) as apart
+		from moved group by created_at
+	), portions as (
+		select created_at, count(*) filter (where apart) over (order by created_at) as pass from starts
+	), passes as (
+		select m.*, p.pass from moved m join portions p on p.created_at = m.created_at
 	), lanes as (
-		select created_at, owner, count(*) as events from moved group by created_at, owner
+		select pass, owner, count(*) as events from passes group by pass, owner
 	)
-	select m.created_at, count(*)::int, (count(*) filter (where m.staged))::int, array_agg(m.id order by m.id),
-		(select l.owner from lanes l where l.created_at = m.created_at order by l.events desc, l.owner limit 1),
-		(select max(l.events) from lanes l where l.created_at = m.created_at)::int
-	from moved m
-	group by m.created_at
-	order by m.created_at`
+	select min(m.created_at), count(distinct m.created_at)::int, count(*)::int, (count(*) filter (where m.staged))::int, array_agg(m.id order by m.id),
+		(select l.owner from lanes l where l.pass = m.pass order by l.events desc, l.owner limit 1),
+		(select max(l.events) from lanes l where l.pass = m.pass)::int
+	from passes m
+	group by m.pass
+	order by m.pass`
 
 const attributionStagingQuery = `
 	select created_at, count(*)::int, (count(*) filter (where attribution_checked_at is null))::int,
@@ -189,15 +198,15 @@ const attributionStagingQuery = `
 	where title = $1 and created_at = (select max(created_at) from delivery_pull_requests where title = $1)
 	group by created_at`
 
-func readAttributionPasses(ctx context.Context, q store.Queryer, ws, we time.Time) (attributionPassesRecord, error) {
+func readAttributionPasses(ctx context.Context, q store.Queryer, ws, we time.Time, apart time.Duration) (attributionPassesRecord, error) {
 	rec := attributionPassesRecord{Window: reportWindow{From: ws, To: we}, Passes: []attributionPass{}}
-	rows, err := q.Query(ctx, attributionPassesQuery, ws, we, attributionStageTitle, model.IssuePullRequestAttributionChanged.Type())
+	rows, err := q.Query(ctx, attributionPassesQuery, ws, we, attributionStageTitle, model.IssuePullRequestAttributionChanged.Type(), apart.Seconds())
 	if err != nil {
 		return rec, fmt.Errorf("read the attribution passes: %w", err)
 	}
 	rec.Passes, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (attributionPass, error) {
 		var p attributionPass
-		if err := r.Scan(&p.CreatedAt, &p.Events, &p.Staged, &p.EventIDs, &p.LargestLane.Owner, &p.LargestLane.Events); err != nil {
+		if err := r.Scan(&p.CreatedAt, &p.Transactions, &p.Events, &p.Staged, &p.EventIDs, &p.LargestLane.Owner, &p.LargestLane.Events); err != nil {
 			return p, err
 		}
 		p.Minute = ws.Add(p.CreatedAt.Sub(ws).Truncate(time.Minute))
@@ -429,12 +438,15 @@ func attributionPassLine(r attributionPassesRecord, largest *attributionPass, c 
 			if p.Events == 1 {
 				words = fmt.Sprintf("%s: 1 event", attributionMinute(p))
 			}
+			if p.Transactions > 1 {
+				words += fmt.Sprintf(" in %d transactions", p.Transactions)
+			}
 			if p.Staged > 0 {
 				words += fmt.Sprintf(", %d of them staged rows'", p.Staged)
 			}
 			named = append(named, words)
 		}
-		parts = append(parts, "the attribution passes of the window, each one transaction of issue.pull_request_attribution_changed events, by the minute it started in: "+strings.Join(named, "; "))
+		parts = append(parts, "the attribution passes of the window, each the transactions of issue.pull_request_attribution_changed events of which each starts at most "+seconds(attributionPassApart)+" after the one before it, by the minute it started in: "+strings.Join(named, "; "))
 	}
 	if s := r.Staging; s != nil {
 		words := fmt.Sprintf("the load test staged %d stored pull requests crediting %s at %s (loadgen run -attribution-stage), so a pass that moves them is staged by the load test, not production's backlog",
@@ -571,11 +583,13 @@ func runAttributionPasses(args []string) error {
 	step := fs.String("step", "", "the step directory, whose meta.json names the window and into which "+attributionPassesFile+" is written (required)")
 	fs.Usage = func() {
 		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen attribution-passes (-pg <postgres url> | -pg-file <path>) -step <step dir>")
-		_, _ = fmt.Fprintln(fs.Output(), "Writes "+attributionPassesFile+" into the step: every transaction of issue.pull_request_attribution_changed")
-		_, _ = fmt.Fprintln(fs.Output(), "events whose start, the events' created_at, is in the step's window, each with its start, its minute")
-		_, _ = fmt.Fprintln(fs.Output(), "of the window, its events, those that move a row loadgen run -attribution-stage wrote, its largest")
-		_, _ = fmt.Fprintln(fs.Output(), "lane (the most events of one owner) and its event ids; and the latest staging's rows, how many no pass")
-		_, _ = fmt.Fprintln(fs.Output(), "has checked and when passes checked the others.")
+		_, _ = fmt.Fprintln(fs.Output(), "Writes "+attributionPassesFile+" into the step: every attribution pass of the step's window, each with its")
+		_, _ = fmt.Fprintln(fs.Output(), "start, its minute of the window, its transactions, its events, those that move a row loadgen run")
+		_, _ = fmt.Fprintln(fs.Output(), "-attribution-stage wrote, its largest lane (the most events of one owner) and its event ids; and the")
+		_, _ = fmt.Fprintln(fs.Output(), "latest staging's rows, how many no pass has checked and when passes checked the others. The server")
+		_, _ = fmt.Fprintln(fs.Output(), "commits a pass in portions, so the transactions of issue.pull_request_attribution_changed events whose")
+		_, _ = fmt.Fprintf(fs.Output(), "start, the events' created_at, is in the window are one pass while each starts at most %s after the\n", seconds(attributionPassApart))
+		_, _ = fmt.Fprintln(fs.Output(), "one before it. Two passes of the server's delivery reconcile are minutes apart.")
 		fs.PrintDefaults()
 	}
 	if err := parseCommandFlags(fs, args); err != nil {
@@ -610,7 +624,7 @@ func runAttributionPasses(args []string) error {
 		return fmt.Errorf("connect to the copy's database: %w", err)
 	}
 	defer func() { _ = conn.Close(ctx) }()
-	rec, err := readAttributionPasses(ctx, conn, ws, we)
+	rec, err := readAttributionPasses(ctx, conn, ws, we, attributionPassApart)
 	if err != nil {
 		return err
 	}

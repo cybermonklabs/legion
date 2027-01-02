@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"log/slog"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -210,6 +211,9 @@ func openServedDatabase(t *testing.T) *store.Store {
 	if _, err := db.Pool.Exec(t.Context(), "update anchor_artifact_spelling_fill set done = true"); err != nil {
 		t.Fatalf("end the anchors' spelling fill, as a server's boot does where no anchor needs it: %v", err)
 	}
+	if err := db.FillKeys(t.Context(), slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {
+		t.Fatalf("end the key fill, as a server's worker does: %v", err)
+	}
 	for seeded := false; !seeded; {
 		batch, err := refs.SeedOneSourceBatch(t.Context(), db.Pool.Begin, 1000, text.Origins{}, clock.Real())
 		if err != nil {
@@ -234,7 +238,7 @@ func passKeywordFill(t *testing.T, db *store.Store) {
 func TestSeedFinishEndsWithTheCommitTimeTrigger(t *testing.T) {
 	db := openServedDatabase(t)
 	pgFile := credentialFileAt(t, "pg-url", db.Pool.Config().ConnString()+"\n")
-	if err := runSeedFinish([]string{"-pg-file", pgFile, "-timeout", "1m"}); err != nil {
+	if err := runSeedFinish([]string{"-pg-file", pgFile, "-timeout", "20s"}); err != nil {
 		t.Fatalf("seed-finish waited for work that a database with its display trees filled does not owe: %v", err)
 	}
 	var recorder bool
@@ -281,7 +285,7 @@ func TestSeedFinishRunsWithoutTheRolesStatementTimeout(t *testing.T) {
 		t.Fatalf("make the delete of the seed's idempotency keys read its bound: %v", err)
 	}
 	pgFile := credentialFileAt(t, "pg-url", db.Pool.Config().ConnString()+"\n")
-	if err := runSeedFinish([]string{"-pg-file", pgFile, "-timeout", "1m"}); err != nil {
+	if err := runSeedFinish([]string{"-pg-file", pgFile, "-timeout", "20s"}); err != nil {
 		t.Errorf("seed-finish kept the role's statement_timeout on the seed's idempotency keys: %v", err)
 	}
 }
