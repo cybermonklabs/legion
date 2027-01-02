@@ -134,6 +134,22 @@ func TestThePersonApprovesEveryWaitingRowOfThePlanItWasShown(t *testing.T) {
 	}
 }
 
+func TestAPersonWhoLeavesThePlanWaitingReviewsNothingAndReadsNoEvents(t *testing.T) {
+	f, p := newFakeDispatch(t, "do")
+	request := asked(false)
+	request.leave = true
+	d := p.drive(t.Context(), request)
+	if d.Error != "" || d.State != "waiting" || len(d.Rows) != 1 || d.Rows[0] != 3 {
+		t.Fatalf("drove %+v, want a waiting run whose one plan has 3 rows", d)
+	}
+	if reviews := f.bodies["PUT /api/v2/going-runs/run-1/plan-review"]; len(reviews) != 0 {
+		t.Errorf("the person sent %d reviews of a plan it leaves waiting, want none", len(reviews))
+	}
+	if reads := f.bodies["GET /api/v2/going-runs/run-1/events"]; len(reads) != 0 {
+		t.Errorf("the person read the events of a run whose plan waits %d times, want none: they go on until the plan is reviewed", len(reads))
+	}
+}
+
 func TestThePersonRejectsAPlanTheTaskDoesNotWant(t *testing.T) {
 	f, p := newFakeDispatch(t, "do")
 	p.drive(t.Context(), asked(false))
