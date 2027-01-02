@@ -671,7 +671,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		switch {
 		case refused != nil:
 			retainRefusedDirect(item, message.Sequence, refused)
-		case !automatic || record.AutomaticNext == 0:
+		case record.AutomaticNext == 0:
 			if err := attemptCopy(frame, kind, item, message); err != nil {
 				if errors.Is(err, errTakeoverTermOver) {
 					return result, err
