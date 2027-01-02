@@ -1,0 +1,46 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "loginclient",
+    srcs = ["loginclient.go"],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/loginclient",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cipher/loginwire",
+        "//packages/envoy/internal/cipher/sessionlist",
+        "//packages/envoy/internal/cipher/sessionpath",
+        "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/redirects",
+    ],
+)
+
+go_test(
+    name = "loginclient_test",
+    size = "small",
+    srcs = [
+        "loginclient_test.go",
+        "store_test.go",
+    ],
+    services = ["postgres"],  # keep
+    deps = [
+        ":loginclient",
+        "//packages/envoy/internal/cipher/config",
+        "//packages/envoy/internal/cipher/loginwire",
+        "//packages/envoy/internal/cipher/natscallout",
+        "//packages/envoy/internal/cipher/natslogin",
+        "//packages/envoy/internal/cipher/oauth",
+        "//packages/envoy/internal/cipher/sessionlist",
+        "//packages/envoy/internal/cipher/sessionpath",
+        "//packages/envoy/internal/cipher/store/storetest",
+        "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/envoylogin",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/testpool",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
+        "@com_github_stretchr_testify//require",
+    ],
+)

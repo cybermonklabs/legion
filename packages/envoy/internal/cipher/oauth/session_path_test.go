@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -29,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
+	"github.com/sjawhar/envoy/internal/cipher/loginclient"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -36,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -375,6 +378,41 @@ func TestAPathQuestionWithNoAnswerHoldsNoRequestUp(t *testing.T) {
 			t.Errorf("the introspection that asks for the path = %+v, %v; want a live token whose session's path is unknown, with try_again", answer, err)
 		}
 	}
+}
+
+type accountToken string
+
+func (a accountToken) Read() (string, error) { return string(a), nil }
+
+func TestATokenIsGivenWhileTheProgramIsSilent(t *testing.T) {
+	t.Parallel()
+	givesUp := testwait.Context(t)
+	program := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		select {
+		case <-r.Context().Done():
+		case <-givesUp.Done():
+			_, _ = io.WriteString(w, `{"answer":{"path":"native"}}`)
+		}
+	}))
+	t.Cleanup(program.Close)
+	client := loginclient.New(program.URL, accountToken("example-token"), nil, metrics.New(), slog.New(slog.DiscardHandler))
+	f := newExchangeFixture(t, func(c *oauth.Config) {
+		c.Paths.Tell = func(ctx context.Context, r sessionpath.TokenRequest) (sessionpath.Told, error) {
+			if deadline, bounded := ctx.Deadline(); !bounded || time.Until(deadline) > time.Second {
+				t.Errorf("the program has until %v, want a second at most", deadline)
+			}
+			told, err := client.Tell(ctx, r)
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("a program that says nothing = %+v, %v; want the end of the second", told, err)
+			}
+			return told, err
+		}
+	})
+	f.registers(t, account, "pod-uid-1", "implementer-g1")
+	status, body := f.exchange(t, f.podPathForm(t, "pod-uid-1", "implementer-g1", url.Values{"envoy_paths": {"native"}}), newKey(t))
+	accessTokenOf(t, status, body)
+	answersPath(t, body, map[string]any{"envoy_path_problem": "try_again"})
 }
 
 //nolint:paralleltest // it captures the process's default logger.

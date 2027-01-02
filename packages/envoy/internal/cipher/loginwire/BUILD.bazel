@@ -1,0 +1,24 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "loginwire",
+    srcs = ["loginwire.go"],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/loginwire",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cipher/sessionlist",
+        "//packages/envoy/internal/cipher/sessionpath",
+    ],
+)
+
+go_test(
+    name = "loginwire_test",
+    size = "small",
+    srcs = ["loginwire_test.go"],
+    deps = [
+        ":loginwire",
+        "//packages/envoy/internal/cipher/sessionlist",
+        "//packages/envoy/internal/cipher/sessionpath",
+        "@com_github_stretchr_testify//require",
+    ],
+)
