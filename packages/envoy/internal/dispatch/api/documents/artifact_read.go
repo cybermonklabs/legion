@@ -102,7 +102,7 @@ func (s *Server) liveArtifact(r *http.Request, query artifactReadV2Query) (Artif
 	if rows.artifact.Kind == "doc" && (live.Text || live.Blocks) {
 		err = cmp.Or(s.artifactStillSeen(ctx, rows.artifact.ID), err)
 	}
-	return ArtifactReadV2{ArtifactV2: row}, err
+	return ArtifactReadV2{ArtifactV2: row, ProjectDeletion: rows.deletion}, err
 }
 
 func (s *Server) artifactAtVersion(r *http.Request, query artifactReadV2Query) (ArtifactReadV2, error) {
@@ -119,7 +119,7 @@ func (s *Server) artifactAtVersion(r *http.Request, query artifactReadV2Query) (
 	if err != nil {
 		return ArtifactReadV2{}, err
 	}
-	read := ArtifactReadV2{ArtifactV2: row, SelectedVersion: &version}
+	read := ArtifactReadV2{ArtifactV2: row, SelectedVersion: &version, ProjectDeletion: rows.deletion}
 	if text == nil {
 		return read, nil
 	}
@@ -138,6 +138,7 @@ type artifactRows struct {
 	artifact model.Artifact
 	deletes  int64
 	heads    map[string]documentkit.ArtifactHead
+	deletion *model.ProjectDeletion
 }
 
 func (s *Server) readArtifactRows(r *http.Request, beside func(ctx context.Context, q core.Queryer, artifact model.Artifact) error) (ctx context.Context, rows artifactRows, err error) {
@@ -146,6 +147,9 @@ func (s *Server) readArtifactRows(r *http.Request, beside func(ctx context.Conte
 	if err := s.readSeenArtifact(r, &ctx, func(b *pgx.Batch, id string) {
 		queueArtifactRow(b, artifactRowStatement, id, &rows.artifact, &rows.deletes)
 		documentkit.QueueHeads(b, []string{id}, rows.heads)
+		if _, past := asof.CutFrom(r.Context()); !past {
+			access.QueueDeletion(b, `select project_key from artifacts where id = $1`, id, &rows.deletion)
+		}
 	}, func(q core.Queryer, last *pgx.Batch) error {
 		approve = documentkit.QueueHeadApprovals(ctx, last, []*model.Artifact{&rows.artifact}, rows.heads)
 		return beside(ctx, q, rows.artifact)

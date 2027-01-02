@@ -23,6 +23,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"with ranges into the Markdown as this build renders it, which include=text,blocks answers. A version that stores a file or an image has neither. A number that names no version of it is 404 VERSION_NOT_FOUND. " +
 			"include=task_identities, beside include=blocks and version=, adds block_id to plan_task blocks only: the graph address plus @ and " +
 			"the first version of the task's uninterrupted run up to that version. " +
+			core.ProjectDeletionText + " " +
 			"404 ARTIFACT_NOT_FOUND.",
 		Handler:  (&Server{Server: s}).getArtifactV2,
 		Resource: "artifacts", Kind: routing.KindItem, Key: "{id}",

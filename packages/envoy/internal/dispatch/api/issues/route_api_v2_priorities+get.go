@@ -11,8 +11,8 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/priorities", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight: routing.SightOpenOnly,
-		Read:  s.DeclaredRead("GET /api/v1/priorities"),
+		Sight: routing.SightOpenOnly, LeavesOutDeleted: true,
+		Read: s.DeclaredRead("GET /api/v1/priorities"),
 		Description: fmt.Sprintf("The live priorities, in rank order: id, title, description (markdown of any "+
 			"length), owner, rank (its place in the one order), state live, and when and by whom it was made, each "+
 			"beside the work that advances it (work): by_status, the open issues in each lifecycle status, claimed, "+

@@ -11,8 +11,8 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/me/asks/waiting-count", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
-		Sight: routing.SightOpenOnly,
-		Read:  core.ReadNoHistory,
+		Sight: routing.SightOpenOnly, LeavesOutDeleted: true,
+		Read: core.ReadNoHistory,
 		Description: "The number of open asks waiting on the caller (the person scope), by the rule the web app " +
 			"applies to the rows of GET /api/v1/inbox (waitingOnYou): an ask the Inbox lists - open, on an open issue " +
 			"or a project document - whose turn is a person's (waiting_on human), that the caller has not snoozed past " +

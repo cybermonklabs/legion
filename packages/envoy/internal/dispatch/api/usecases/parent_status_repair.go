@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
@@ -43,7 +44,7 @@ func readParentStatusRepairs(ctx context.Context, q core.Queryer, rule core.Pare
 	rows, err := q.Query(ctx, `
 		with recursive up as (
 			select o.key as open_key, o.parent_key as key, 1 as distance
-			from issues o where o.status <> 'done' and o.parent_key is not null
+			from issues o where o.status <> 'done' and o.parent_key is not null and `+access.NotDeletedSQL("o.project_key")+`
 			union all
 			select up.open_key, i.parent_key, up.distance + 1
 			from up join issues i on i.key = up.key

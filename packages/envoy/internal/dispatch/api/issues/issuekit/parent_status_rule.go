@@ -89,6 +89,7 @@ func ReadRuleSubtrees(ctx context.Context, q core.Queryer, roots []string) ([]*p
 		)
 		select distinct on (b.project_key, b.number) b.key, b.title, b.status, b.parent_key, b.project_key, p.visibility = 'private'
 		from below b join projects p on p.key = b.project_key
+		where `+access.NotDeletedSQL("b.project_key")+`
 		order by b.project_key, b.number
 	`, roots, refs.IssueDepthCap)
 	if err != nil {

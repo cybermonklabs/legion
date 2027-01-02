@@ -10,10 +10,11 @@ import (
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
-	Method:  http.MethodGet,
-	Pattern: "/api/v1/search/results",
-	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
-	Sight:   routing.SightFiltered,
+	Method:           http.MethodGet,
+	Pattern:          "/api/v1/search/results",
+	Caller:           routing.Caller{Kind: routing.CallerSignedIn},
+	Sight:            routing.SightFiltered,
+	LeavesOutDeleted: true,
 	Description: searchDescription(searchDeclaresTen) +
 		" In v1 this route declares all ten search parameters. Clients send number_project, status, author, " +
 		"updated_since, and keywords_only here. A build before those parameters returns 404 NOT_FOUND for " +

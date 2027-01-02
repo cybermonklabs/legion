@@ -11,7 +11,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/agents/{session_id}/check-ins", Caller: routing.Caller{Kind: routing.CallerNamedSession, NativeSessionID: true}, Versions: routing.OnlyV2,
-		Sight: routing.SightOwn, Read: core.ReadNoHistory,
+		Sight: routing.SightOwn, LeavesOutDeleted: true, Read: core.ReadNoHistory,
 		Description: "The check-ins that name the session the path names and are not removed, the oldest first: each one's " +
 			"issue_key, thread_id and thread_url (dispatch://<issue_key>/comment/<thread_id>), state (active or paused), " +
 			"issue_open, interval_hours, the check-in's prompt and next_due_at, which is null while the check-in is paused or " +

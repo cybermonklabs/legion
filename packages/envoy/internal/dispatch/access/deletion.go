@@ -56,6 +56,25 @@ func ReadDeletion(ctx context.Context, q store.Queryer, key string) (*model.Proj
 	return nil, err
 }
 
+// QueueDeletion queues on b the read of who deleted the project that projectSQL gives over $1, and when. A project that nobody
+// deleted leaves into as it is.
+func QueueDeletion(b *pgx.Batch, projectSQL, argument string, into **model.ProjectDeletion) {
+	b.Queue(`select d.deleted_at, d.deleted_by from public.project_deletions d where d.project_key = (`+projectSQL+`)`, argument).QueryRow(func(row pgx.Row) error {
+		var deletion model.ProjectDeletion
+		err := row.Scan(&deletion.DeletedAt, &deletion.DeletedBy)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		*into = &deletion
+		return err
+	})
+}
+
+// NotDeletedSQL passes a row of the project that keyExpr names unless the project is deleted.
+func NotDeletedSQL(keyExpr string) string {
+	return `not exists (select from public.project_deletions deleted where deleted.project_key = ` + keyExpr + `)`
+}
+
 // DeleteProject marks project key as deleted by by in tx and appends its project.access_changed. It
 // removes no row of the project. The caller holds the project's owner lock (LockForAccessWrite).
 func DeleteProject(ctx context.Context, tx pgx.Tx, ev *events.Broker, key string, by model.Actor) (model.Event, error) {

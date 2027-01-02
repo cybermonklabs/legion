@@ -44,7 +44,7 @@ type Listed struct {
 // List reads asks. caller is who asks, with the credential that says what they may see.
 func (a *Asks) List(ctx context.Context, caller model.Actor, list List) (Listed, error) {
 	who := caller.Recorded()
-	credential, err := access.CredentialArgument(caller)
+	credential, err := access.CredentialArgumentOf(ctx, caller)
 	if err != nil {
 		return Listed{}, err
 	}

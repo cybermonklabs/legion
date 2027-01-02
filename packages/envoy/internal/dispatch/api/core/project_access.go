@@ -21,6 +21,10 @@ func (s *Server) AdminReaches(r *http.Request, viewer model.Viewer, key string) 
 // DeletionDay is the form in which a refusal says when a project was deleted.
 const DeletionDay = "2 January 2006"
 
+// ProjectDeletionText is what the read of one issue or artifact says about a deleted project.
+const ProjectDeletionText = "project_deletion, {deleted_at, deleted_by}, is who deleted the project of this row and when, left out while the " +
+	"project is not deleted and at a past cut. A deleted project's rows stay readable, and each write to one is 409 PROJECT_DELETED."
+
 // LiveProject refuses a write to project key once a person has deleted the project.
 func LiveProject(ctx context.Context, q Queryer, key string) error {
 	return DeletedProjectRefusal(access.Live(ctx, q, key))

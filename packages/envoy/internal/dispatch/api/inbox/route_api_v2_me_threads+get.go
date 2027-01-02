@@ -13,8 +13,8 @@ var myThreadsPositionRefusal = apicode.Refusal{Condition: apicode.MyThreadsPosit
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/me/threads", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
-		Sight: routing.SightOpenOnly,
-		Read:  s.DeclaredRead("GET /api/v1/me/replies"),
+		Sight: routing.SightOpenOnly, LeavesOutDeleted: true,
+		Read: s.DeclaredRead("GET /api/v1/me/replies"),
 		Description: "The caller's Inbox threads (the person scope), of the kinds kind=<kind>,<kind> names: reply (the " +
 			"default) lists the threads they take part in by writing or being mentioned, in projects they can read. It includes " +
 			"threads somebody else wrote in and, under state=dismissed, threads they dismissed even if nobody else wrote in them, " +

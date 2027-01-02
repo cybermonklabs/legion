@@ -54,13 +54,14 @@ func fragment(name, sql string) string { return Marker + name + " */ " + sql }
 const visibleProjectsMarker = Marker + "VisibleProjectsSQL */ "
 
 // VisibleProjectsSQL answers one caller's viewer in one row: every project it sees as a sorted
-// jsonb array, whether it is a restricted member, whether any project is private, and whether
-// Resolve answers its list as Viewer.Lists. Its parameters are $1 the person (null for a credential that names
+// jsonb array, whether it is a restricted member, whether any project is private, whether
+// Resolve answers its list as Viewer.Lists, and the deleted projects that the read leaves out. Its parameters are $1 the person (null for a credential that names
 // none), $2 whether the credential is a broker token, whose person reads as a full member when no
 // people row holds them (the broker signs in only people of its sign-in domain), $3 whether it is
 // an agent credential rather than a browser, $4 its list of projects (null or empty for none),
-// $5 whether it listed projects and may reach none of them any more, and $6 the project of a Legion
-// daemon's own token (DaemonProject), null for every other credential.
+// $5 whether it listed projects and may reach none of them any more, $6 the project of a Legion
+// daemon's own token (DaemonProject), null for every other credential, and $7 whether the read leaves
+// deleted projects out (WithoutDeleted).
 //
 // A project passes when the person sees it (accessrule.PersonSeesProjectSQL; a credential of no person
 // has no person's limit) and the credential's list covers it. A daemon's own project passes whoever
@@ -79,8 +80,8 @@ const visibleProjectsMarker = Marker + "VisibleProjectsSQL */ "
 // present projects. Resolve's other access tables have no shadows.
 var VisibleProjectsSQL = visibleProjectsMarker + `
 		select resolved.*
-		from (values ($1::text, $2::boolean, $3::boolean, $4::text[], $5::boolean, $6::text))
-			as credential(person, broker, agent, listed, lost, own)
+		from (values ($1::text, $2::boolean, $3::boolean, $4::text[], $5::boolean, $6::text, $7::boolean))
+			as credential(person, broker, agent, listed, lost, own, without_deleted)
 		cross join lateral (` + visibleProjectsForCredential + `) as resolved`
 
 // Both callers bind a typed row as credential so the SQL rule does not depend on parameter numbers.
@@ -113,7 +114,10 @@ var visibleProjectsForCredential = `
 					end)), '[]'::jsonb),
 			viewer.restricted,
 			viewer.private,
-			viewer.listed and (not credential.broker or viewer.private or viewer.restricted)
+			viewer.listed and (not credential.broker or viewer.private or viewer.restricted),
+			case when credential.without_deleted
+				then array(select gone.project_key from public.project_deletions gone order by gone.project_key collate "C")
+				else '{}'::text[] end
 		from viewer
 		left join public.projects p on true
 		group by viewer.person, viewer.member_kind, viewer.restricted, viewer.listed, viewer.lost, viewer.private`
@@ -125,12 +129,12 @@ func ResolveArgumentSQL(parameter string) string {
 		'person', credential.person, 'session', credential.session, 'own_sign_in', not credential.agent,
 		'open', not resolved.restricted, 'all', false, 'sees', resolved.sees, 'private', resolved.private,
 		'lists', case when resolved.keep_list then to_jsonb(credential.listed) else '[]'::jsonb end,
-		'issued', credential.issued,
+		'issued', credential.issued, 'shown', resolved.sees - resolved.gone,
 		'login', case when credential.agent then coalesce(to_jsonb(credential.listed), '[]'::jsonb) end)
 		from jsonb_to_record(` + parameter + `::jsonb)
-			as credential(person text, session text, broker boolean, agent boolean, listed text[], lost boolean, own text, issued text[])
+			as credential(person text, session text, broker boolean, agent boolean, listed text[], lost boolean, own text, issued text[], without_deleted boolean)
 		cross join lateral (` + visibleProjectsMarker + visibleProjectsForCredential + `)
-			as resolved(sees, restricted, private, keep_list))`
+			as resolved(sees, restricted, private, keep_list, gone))`
 }
 
 // RecordedPersonSQL is the visibility argument of what the person of the login loginExpr may see at their own sign-in, for a
@@ -148,21 +152,44 @@ type visibilityCredential struct {
 	Lost    bool     `json:"lost"`
 	Own     *string  `json:"own"`
 	Issued  []string `json:"issued"`
+	// WithoutDeleted is whether the read leaves the deleted projects out. It is the read's, and no fact of the credential.
+	WithoutDeleted bool `json:"without_deleted"`
+}
+
+type withoutDeletedKey struct{}
+
+// WithoutDeleted is ctx of a read that leaves each deleted project out. Every viewer that Resolve answers under it, and every
+// argument of CredentialArgumentOf, has those projects outside what it sees (model.Viewer.Gone), and ProjectClause passes no row of
+// them. A route that lists things of several projects sets it (routing.Policy.LeavesOutDeleted). A read of one thing does not, so an
+// old link still opens.
+func WithoutDeleted(ctx context.Context) context.Context {
+	return context.WithValue(ctx, withoutDeletedKey{}, true)
+}
+
+func leavesOutDeleted(ctx context.Context) bool {
+	leaves, _ := ctx.Value(withoutDeletedKey{}).(bool)
+	return leaves
 }
 
 // CredentialArgument binds the credential facts that ResolveArgumentSQL needs, without deciding access.
 func CredentialArgument(actor model.Actor) ([]byte, error) {
+	return CredentialArgumentOf(context.Background(), actor)
+}
+
+// CredentialArgumentOf is CredentialArgument for a read of ctx, which may leave the deleted projects out (WithoutDeleted).
+func CredentialArgumentOf(ctx context.Context, actor model.Actor) ([]byte, error) {
 	credential, err := visibilityCredentialOf(actor)
 	if err != nil {
 		return nil, err
 	}
+	credential.WithoutDeleted = leavesOutDeleted(ctx)
 	return json.Marshal(credential)
 }
 
 // The clauses below test one row against the viewer a statement binds as jsonb at viewerParam,
 // in the shape of "the visibility argument": {"person", "session", "own_sign_in", "open", "all",
-// "sees", "private", "lists", "issued", "login"}. "all" is the server's own viewer (model.ServerViewer), which passes
-// every clause.
+// "sees", "private", "lists", "issued", "login", "shown"}. "all" is the server's own viewer (model.ServerViewer), which passes
+// every clause. "shown" is "sees" without the deleted projects that the read leaves out, and may be absent where it leaves out none.
 //
 // Each clause answers true or false, never NULL. A viewer that names no person or session, or a
 // row whose key is NULL, makes a comparison NULL; a NULL clause passes no row in a positive WHERE,
@@ -183,19 +210,20 @@ func ViewerFlag(viewerParam, flag string) string {
 func ViewerPerson(viewerParam string) string { return viewerParam + "::jsonb->>'person'" }
 
 // visibilityArgument is the visibility argument's shape: an empty person or session is null, so
-// a comparison with it is null and passes no row, sees and lists are never null, and login is null for
-// a viewer that is no agent.
+// a comparison with it is null and passes no row, sees and lists are never null, login is null for
+// a viewer that is no agent, and shown is absent for a read that leaves out no deleted project.
 type visibilityArgument struct {
-	Person  *string  `json:"person"`
-	Session *string  `json:"session"`
-	SignIn  bool     `json:"own_sign_in"`
-	Open    bool     `json:"open"`
-	All     bool     `json:"all"`
-	Sees    []string `json:"sees"`
-	Private bool     `json:"private"`
-	Lists   []string `json:"lists"`
-	Issued  []string `json:"issued"`
-	Login   []string `json:"login"`
+	Person  *string   `json:"person"`
+	Session *string   `json:"session"`
+	SignIn  bool      `json:"own_sign_in"`
+	Open    bool      `json:"open"`
+	All     bool      `json:"all"`
+	Sees    []string  `json:"sees"`
+	Private bool      `json:"private"`
+	Lists   []string  `json:"lists"`
+	Issued  []string  `json:"issued"`
+	Login   []string  `json:"login"`
+	Shown   *[]string `json:"shown,omitempty"`
 }
 
 // VisibilityArgument is viewer as the visibility argument a statement binds as jsonb for every
@@ -204,10 +232,11 @@ type visibilityArgument struct {
 // sees, whether any project is private, the projects its credential's list names (Viewer.Lists), those
 // that its token was issued for (Viewer.Issued, null where it lost none), and those that an agent's
 // credential lists, whatever Viewer.Lists answers of them (Viewer.LoginProjects, null for a viewer
-// that is no agent, and empty for an agent whose credential lists none).
+// that is no agent, and empty for an agent whose credential lists none). Where the read leaves out a
+// deleted project, sees names that one too, and shown does not.
 func VisibilityArgument(viewer model.Viewer) []byte {
 	argument := visibilityArgument{SignIn: viewer.AtOwnSignIn, Open: viewer.Open, All: viewer.All,
-		Sees: viewer.Sees, Private: viewer.AnyPrivate, Lists: viewer.Lists, Issued: viewer.Issued, Login: viewer.LoginProjects}
+		Sees: viewer.May(), Private: viewer.AnyPrivate, Lists: viewer.Lists, Issued: viewer.Issued, Login: viewer.LoginProjects}
 	if viewer.Person != "" {
 		argument.Person = &viewer.Person
 	}
@@ -219,6 +248,10 @@ func VisibilityArgument(viewer model.Viewer) []byte {
 	}
 	if argument.Lists == nil {
 		argument.Lists = []string{}
+	}
+	if len(viewer.Gone) > 0 {
+		shown := append([]string{}, viewer.Sees...)
+		argument.Shown = &shown
 	}
 	// Strings, booleans and lists of strings: json.Marshal has nothing here to fail on.
 	encoded, _ := json.Marshal(argument)
@@ -235,6 +268,11 @@ func ArgumentViewer(encoded []byte) (model.Viewer, error) {
 		AtOwnSignIn: argument.SignIn, Open: argument.Open, Restricted: !argument.Open, All: argument.All,
 		Sees: argument.Sees, AnyPrivate: argument.Private, Lists: argument.Lists, Issued: argument.Issued, LoginProjects: argument.Login,
 	}
+	if argument.Shown != nil {
+		leaveOut(&viewer, slices.DeleteFunc(slices.Clone(argument.Sees), func(project string) bool {
+			return slices.Contains(*argument.Shown, project)
+		}))
+	}
 	if argument.Person != nil {
 		viewer.Person = *argument.Person
 	}
@@ -242,6 +280,19 @@ func ArgumentViewer(encoded []byte) (model.Viewer, error) {
 		viewer.Session = *argument.Session
 	}
 	return viewer, nil
+}
+
+// leaveOut takes the deleted projects out of what viewer sees, and keeps those of them that it may read as Gone.
+func leaveOut(viewer *model.Viewer, deleted []string) {
+	if len(deleted) == 0 {
+		return
+	}
+	for _, project := range viewer.Sees {
+		if slices.Contains(deleted, project) {
+			viewer.Gone = append(viewer.Gone, project)
+		}
+	}
+	viewer.Sees = slices.DeleteFunc(slices.Clone(viewer.Sees), func(project string) bool { return slices.Contains(deleted, project) })
 }
 
 // KeepArgument keeps the reader that the rows of a statement gave back in VisibilityArgument's form, and none for a statement
@@ -260,29 +311,37 @@ func KeepArgument(ctx context.Context, encoded []byte) error {
 
 // SeesEveryRow reports whether a read for viewer withholds no row, so it binds none of this
 // file's clauses: the server's own viewer (model.ServerViewer), and an open viewer while no project
-// is private, which reads every row as every caller did before projects could be private, whatever
-// its Sees lists.
+// is private and the read leaves out no deleted one, which reads every row as every caller did before
+// projects could be private, whatever its Sees lists.
 func SeesEveryRow(viewer model.Viewer) bool {
-	return viewer.All || viewer.Open && !viewer.AnyPrivate
+	return viewer.All || viewer.Open && !viewer.AnyPrivate && len(viewer.Gone) == 0
 }
 
-// EveryRowSeen is SeesEveryRow of the viewer that viewerParam binds.
+// EveryRowSeen is whether no row is hidden from the viewer that viewerParam binds. Unlike SeesEveryRow it does not ask for the
+// deleted projects that a read leaves out: a rule about agents and conversations asks it, and a deleted project hides neither.
 func EveryRowSeen(viewerParam string) string {
 	return `(` + ViewerFlag(viewerParam, "all") + ` or ` + ViewerFlag(viewerParam, "open") + ` and not ` + ViewerFlag(viewerParam, "private") + `)`
 }
 
-// ProjectClause passes a row of the project projectExpr names when the viewer sees that project.
+// ProjectClause passes a row of the project projectExpr names when the viewer sees that project and the read does not leave it
+// out as a deleted one.
 func ProjectClause(projectExpr, viewerParam string) string {
-	return clause("ProjectClause", fmt.Sprintf(`(%s or (%s::jsonb->'sees') ? (%s))`,
-		ViewerFlag(viewerParam, "all"), viewerParam, projectExpr))
+	return clause("ProjectClause", fmt.Sprintf(`(%s or %s ? (%s))`,
+		ViewerFlag(viewerParam, "all"), shownProjectsSQL(viewerParam), projectExpr))
 }
 
-// EveryProjectClause passes when the supplied viewer sees every present project, independent of
-// the request's row filtering and any as-of shadow. PostgreSQL runs the uncorrelated subquery once
-// per statement.
+// shownProjectsSQL is the projects whose rows a read shows, as jsonb. For a bound argument PostgreSQL folds it to one constant, so a
+// statement is planned as it was while the argument had no "shown".
+func shownProjectsSQL(viewerParam string) string {
+	return `coalesce(` + viewerParam + `::jsonb->'shown', ` + viewerParam + `::jsonb->'sees')`
+}
+
+// EveryProjectClause passes when the supplied viewer sees every present project and the read leaves no
+// deleted one out, independent of the request's row filtering and any as-of shadow. PostgreSQL runs the
+// uncorrelated subquery once per statement.
 func EveryProjectClause(viewerParam string) string {
 	return clause("EveryProjectClause", `(`+ViewerFlag(viewerParam, "all")+` or (select
-		public.dispatch_projects_cover_all(array(select jsonb_array_elements_text(`+viewerParam+`::jsonb->'sees')))))`)
+		public.dispatch_projects_cover_all(array(select jsonb_array_elements_text(`+shownProjectsSQL(viewerParam)+`)))))`)
 }
 
 // HiddenPrivateProjectClause passes when keyExpr names a present private project outside the
@@ -306,7 +365,7 @@ func OpenClause(viewerParam string) string {
 	return clause("OpenClause", ViewerFlag(viewerParam, "open"))
 }
 
-// SeesEveryRowClause is SeesEveryRow of the viewer that viewerParam binds.
+// SeesEveryRowClause is EveryRowSeen as a clause.
 func SeesEveryRowClause(viewerParam string) string {
 	return clause("SeesEveryRowClause", `(`+ViewerFlag(viewerParam, "all")+` or `+ViewerFlag(viewerParam, "open")+` and not `+ViewerFlag(viewerParam, "private")+`)`)
 }
@@ -715,8 +774,9 @@ func Resolve(ctx context.Context, q store.Queryer, actor model.Actor) (model.Vie
 		viewer.Session = *credential.Session
 	}
 	var held bool
-	if err := q.QueryRow(ctx, VisibleProjectsSQL, credential.Person, credential.Broker, credential.Agent, credential.Listed, credential.Lost, credential.Own).
-		Scan(&viewer.Sees, &viewer.Restricted, &viewer.AnyPrivate, &held); err != nil {
+	var deleted []string
+	if err := q.QueryRow(ctx, VisibleProjectsSQL, credential.Person, credential.Broker, credential.Agent, credential.Listed, credential.Lost, credential.Own, leavesOutDeleted(ctx)).
+		Scan(&viewer.Sees, &viewer.Restricted, &viewer.AnyPrivate, &held, &deleted); err != nil {
 		return model.Viewer{}, fmt.Errorf("resolve what the caller sees: %w", err)
 	}
 	if held {
@@ -726,6 +786,7 @@ func Resolve(ctx context.Context, q store.Queryer, actor model.Actor) (model.Vie
 		viewer.LoginProjects = append([]string{}, credential.Listed...)
 	}
 	viewer.Open = !viewer.Restricted
+	leaveOut(&viewer, deleted)
 	return viewer, nil
 }
 
@@ -807,8 +868,8 @@ func RecordedViewer(ctx context.Context, q store.Queryer, recorded model.Actor) 
 		viewer.Session = recorded.ID
 	}
 	var held bool
-	if err := q.QueryRow(ctx, VisibleProjectsSQL, person, false, false, []string(nil), false, nil).
-		Scan(&viewer.Sees, &viewer.Restricted, &viewer.AnyPrivate, &held); err != nil {
+	if err := q.QueryRow(ctx, VisibleProjectsSQL, person, false, false, []string(nil), false, nil, false).
+		Scan(&viewer.Sees, &viewer.Restricted, &viewer.AnyPrivate, &held, nil); err != nil {
 		return model.Viewer{}, fmt.Errorf("resolve what a recorded author sees: %w", err)
 	}
 	viewer.Open = !viewer.Restricted

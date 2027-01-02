@@ -102,6 +102,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"is left out, whichever way it waits. " +
 			"It lists every attributed pull request in any state and each linked GitHub pull request, even without a cached head. " +
 			"Each list is empty when it has no entries." +
+			" " + core.ProjectDeletionText +
 			" A plan task's needs leaves out each need of an issue the caller cannot see, and is null if the plan did not " +
 			"record its dependencies." +
 			" For a Todo child in a listed Legion tree, include=legion also returns start_wait " +
@@ -112,7 +113,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			apiissues.IssueTimelineText +
 			" With exclude=artifacts and no include, the response has the issue fields from PATCH " +
 			"/api/v2/issues/{key}, without artifacts or write advice. With exclude=artifacts and no includes, the " +
-			"handler batches two statements in one round trip: the issue row and its external links. A cancelled issue " +
+			"handler batches three statements in one round trip: the issue row, its external links and its project's deletion. A cancelled issue " +
 			"includes cancelled_close_seq from its latest close event. This read does not query documents, versions, asks, " +
 			"comments or children. If Dispatch-Trees: 1 is set " +
 			"and the components attachment has mode none, the response also has the stored reason tree in " +

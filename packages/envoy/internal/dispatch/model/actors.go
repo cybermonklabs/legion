@@ -250,6 +250,8 @@ var DeliveryRankCutoverActor = Actor{Kind: "system", ID: "delivery-rank-cutover"
 // is false for the viewer of a stored row's author (access.RecordedViewer), whom no request proves.
 // LoginProjects is the list of projects of an agent's or a personal token's credential, also where Lists answers nil: empty
 // where it names none, and nil for every other viewer.
+// Gone is the deleted projects that the viewer may read and that this read leaves out (access.WithoutDeleted), sorted, and nil for
+// every other read. Sees does not name them then. They hide their own rows from a list, and no agent that worked in them (May).
 type Viewer struct {
 	Person, Session string
 	AtOwnSignIn     bool
@@ -261,10 +263,22 @@ type Viewer struct {
 	Lists           []string
 	Issued          []string
 	LoginProjects   []string
+	Gone            []string
 }
 
 // Reads says that the viewer reads the project with the key.
 func (v Viewer) Reads(project string) bool { return v.All || slices.Contains(v.Sees, project) }
+
+// May is every project that the viewer may read, sorted, also the deleted ones that this read leaves out. A rule about agents and
+// conversations asks it in place of Sees.
+func (v Viewer) May() []string {
+	if len(v.Gone) == 0 {
+		return v.Sees
+	}
+	may := slices.Concat(v.Sees, v.Gone)
+	slices.Sort(may)
+	return may
+}
 
 // ServerViewer is the server's own read of content that belongs to one owner, which each of its
 // uses gates per viewer where it leaves the server: it sees every project and every party.

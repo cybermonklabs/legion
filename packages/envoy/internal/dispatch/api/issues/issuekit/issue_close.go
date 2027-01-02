@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 
@@ -426,9 +427,9 @@ func closeAskRule(ctx context.Context, q core.Queryer, key string) ([]string, er
 // children only, for the verified and the reasoned close alike: a done child with an open issue
 // beneath it does not hold its parent's close. Within the parent status rule's projects such a done
 // child is a violation the repair reopens. The stop of a reasoned cancellation still reaches every
-// open descendant through closed ones (issue_stop_fanout.go).
+// open descendant through closed ones (issue_stop_fanout.go). A child of a deleted project holds no close: nobody can close it.
 func OpenChildren(ctx context.Context, q core.Queryer, key string) ([]core.CloseReasonDetail, error) {
-	rows, err := q.Query(ctx, `select key, project_key from issues where parent_key = $1 and status <> 'done' order by key`, key)
+	rows, err := q.Query(ctx, `select key, project_key from issues where parent_key = $1 and status <> 'done' and `+access.NotDeletedSQL("issues.project_key")+` order by key`, key)
 	if err != nil {
 		return nil, fmt.Errorf("read the open children of %s: %w", key, err)
 	}

@@ -14,10 +14,11 @@ import (
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
-	Method:  http.MethodGet,
-	Pattern: "/api/v1/search",
-	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
-	Sight:   routing.SightFiltered,
+	Method:           http.MethodGet,
+	Pattern:          "/api/v1/search",
+	Caller:           routing.Caller{Kind: routing.CallerSignedIn},
+	Sight:            routing.SightFiltered,
+	LeavesOutDeleted: true,
 	Describe: func(s *core.Server) string {
 		slots := s.MeaningSlotCount()
 		return searchDescription(searchDeclaresFour) +

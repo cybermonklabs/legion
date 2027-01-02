@@ -7,7 +7,7 @@ import "encoding/json"
 
 var _ = declareTool(4900, DispatchTool{
 	Name:        "dispatch_project",
-	Description: "Create a project only when a person requests one. On PROJECT_SCOPE_DEPLOYMENT, use a credential that can write deployment settings. Use dispatch issue for work that belongs in an existing project. Derive the key from the name and check dispatch projects before creating it. Dispatch has no command to rename or delete it. If that key is already in use, ask the person for another. On PROJECT_EXISTS after a retry, check whether the first call created it. The result names the saved default assignee.",
+	Description: "Create a project only when a person requests one. On PROJECT_SCOPE_DEPLOYMENT, use a credential that can write deployment settings. Use dispatch issue for work that belongs in an existing project. Derive the key from the name and check dispatch projects before creating it. No route renames it, and only a person can delete it, in Settings. A deleted project keeps its key. If that key is already in use, ask the person for another. On PROJECT_EXISTS after a retry, check whether the first call created it. The result names the saved default assignee.",
 	Arguments: []ToolField{
 		{Name: "key", Kind: ToolFieldString, Required: true, Description: "Project key: an uppercase letter, then 1 to 9 uppercase letters or digits, such as CORE."},
 		{Name: "name", Kind: ToolFieldString, Required: true, Description: "Project name with visible text, at most 80 UTF-16 units.", Max: new(float64(80))},
