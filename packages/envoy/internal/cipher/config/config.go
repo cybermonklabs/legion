@@ -1207,7 +1207,8 @@ type Config struct {
 	// Each broker account needs its own broker-wake/-/* entry. Without one, no broker wake user
 	// is admitted;
 	// jsread is the JetStream reader, whose grant reads every stream's and consumer's names and
-	// infos and no message (natsgrant.JSRead): its entry takes no machine id and refuses -, and a
+	// infos, and of messages only a stored controller feed receipt (natsgrant.JSRead): its entry
+	// takes no machine id and refuses -, and a
 	// deployment lists one for each account its Legion pods run under. On a server with the tag
 	// envoy-layout-native it signs in as jsread-<account word>, once for each account with stores
 	// (natscred.ReaderUserPrefix), and elsewhere as service; proof-frontier reads only
@@ -1295,6 +1296,10 @@ type Config struct {
 	// (natsgrant.SessionWatch): it takes no machine id, requires * and a Kubernetes
 	// ServiceAccount, and a deployment lists one, since two readers of the one durable would each
 	// take a share of the wakes;
+	// cutover-operator, the deployment's one cutover operator, whose grant makes the cutover's
+	// requests to one Dispatch worker and reads their answers (natsgrant.ControllerCutoverOperator):
+	// its entry takes no machine id, requires * and refuses a second entry of its kind, and a release
+	// from before this kind refuses to start on it;
 	// operator, the deployment's one operator identity, whose grant is the writer hold's phase's
 	// and whose token alone writes the hold through /v1/nats-hold, and which may also list and end
 	// any person's sign-ins (/v1/person-signins) and that person's own machine logins

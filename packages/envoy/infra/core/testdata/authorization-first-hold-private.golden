@@ -9,6 +9,8 @@ accounts {
       {"accounts": ["CLIENTS"], "response_type": "stream", "service": "$JS.API.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.ACK.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.FC.>"}
+      {"accounts": ["CLIENTS"], "service": "envoy.dispatch.marked-expiry.v1"}
+      {"accounts": ["CLIENTS"], "response_type": "singleton", "service": "envoy.controller-feed.receipt.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.agent.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.dispatch.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.github.>"}
@@ -29,6 +31,8 @@ accounts {
       {"accounts": ["CLIENTS"], "service": "notifications.envoy.kept.for.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.envoy.kept.cursor.>"}
       {"accounts": ["CLIENTS", "ROLE"], "service": "notifications.envoy.kept.expired.>"}
+      {"accounts": ["CLIENTS"], "service": "notifications.envoy.kept.delivery-permit.>"}
+      {"accounts": ["CLIENTS"], "service": "notifications.envoy.kept.delivery-duplicate.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.envoy.kept.unseen"}
       {"accounts": ["CLIENTS"], "service": "notifications.envoy.resume.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.envoy.takeover.>"}
@@ -251,6 +255,8 @@ accounts {
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.>"}}
       {"service": {"account": "JETSTREAM", "subject": "$JS.ACK.>"}}
       {"service": {"account": "JETSTREAM", "subject": "$JS.FC.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "envoy.dispatch.marked-expiry.v1"}}
+      {"service": {"account": "JETSTREAM", "subject": "envoy.controller-feed.receipt.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.agent.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.dispatch.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.github.>"}}
@@ -271,6 +277,8 @@ accounts {
       {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.kept.for.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.kept.cursor.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.kept.expired.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.kept.delivery-permit.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.kept.delivery-duplicate.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.kept.unseen"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.resume.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.takeover.>"}}

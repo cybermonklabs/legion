@@ -72,6 +72,25 @@ func answersFollowers(t *testing.T, url string, fanout *rigClient) {
 	require.Equal(t, "s1", string(answer.Data))
 }
 
+func asksADispatchWorker(t *testing.T, url string, operator *rigClient) {
+	t.Helper()
+	worker, err := service(t, url, natsgrant.KindDispatch, "", "")
+	require.NoError(t, err)
+	_, err = worker.Subscribe(bus.ControllerProjectionOperatorPrefix+"*", func(m *natsgo.Msg) {
+		_ = m.Respond([]byte("answered " + m.Subject))
+	})
+	require.NoError(t, err)
+	require.NoError(t, worker.Flush())
+	reply := operator.NewInbox()
+	answers, err := operator.SubscribeSync(reply)
+	require.NoError(t, err)
+	subject := bus.ControllerProjectionOperatorPrefix + "install-projection-" + rigDispatch
+	require.NoError(t, operator.PublishRequest(subject, reply, []byte("install")))
+	answer, err := answers.NextMsg(testwait.UntilGiveUp(t))
+	require.NoError(t, err, "no Dispatch worker answered the cutover operator on %s", reply)
+	require.Equal(t, "answered "+subject, string(answer.Data))
+}
+
 const auditDrillDelete = "$JS.API.STREAM.DELETE." + natsgrant.AuditDrillStream
 
 func hearsAnAuditEvent(t *testing.T, store, reader *natsgo.Conn) {
@@ -130,6 +149,8 @@ func TestTheDefaultPlacesEveryUserAsOnMain(t *testing.T) {
 				answered(t, c.Conn, "$SYS.REQ.SERVER.PING.CONNZ", []byte("{}"))
 			case natsgrant.KindRoleService:
 				handsASendToAListener(t, s.url, c)
+			case natsgrant.KindCutoverOperator:
+				asksADispatchWorker(t, s.url, c)
 			case natsgrant.KindBrokerWake:
 				stream := createIn(t, store, "BROKER_WAKE_FIXTURE", "notifications.envoy.brokerwake.*")
 				requireStored(t, c.Conn, stream, "notifications.envoy.brokerwake.s1")
