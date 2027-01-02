@@ -18,6 +18,10 @@ func warmUp(engine *mdengine.Engine, instances, calls int) {
 	if calls == 0 {
 		return
 	}
+	began := time.Now()
+	defer func() {
+		tell("WARM", field{"instances", instances}, field{"calls", calls}, field{"ms", ms(time.Since(began))})
+	}()
 	w := &writer{random: rand.New(rand.NewPCG(10564, 50)), plan: true}
 	markdown, _ := documentAround(w.paragraph(1000), 30<<10, w)
 	s := newSubject(markdown)

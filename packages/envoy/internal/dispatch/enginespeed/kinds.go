@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -64,6 +65,23 @@ var kinds = []kind{
 		}
 		return w.words(4) + " " + marks[0] + strings.Join(words, " ") + marks[1] + " " + w.words(4)
 	}, nil},
+	{"a mark in a link, and the same mark new beside the link, with a bare sign outside", "pieces", func(w *writer) string {
+		mark := []string{"*", "**", "_", "__"}[w.random.IntN(4)]
+		return w.withBareSign(mark, w.beside("["+w.turning(mark, w.phrase())+"](https://example.com/"+w.word()+")"))
+	}, atPhrase(func(w *writer) string {
+		return " " + w.turning([]string{"*", "**", "_", "__"}[w.random.IntN(4)], w.word())
+	})},
+	{"a mark that the file spells otherwise, with a bare sign outside", "pieces", func(w *writer) string {
+		return w.withBareSign([]string{"*", "**", "_", "__", "~~", "~"}[w.random.IntN(6)], w.beside(w.phrase()))
+	}, atPhrase(func(w *writer) string {
+		mark := []string{"*", "**", "_", "__", "~~", "~"}[w.random.IntN(6)]
+		link := func(text string) string { return "[" + text + "](https://example.com/" + w.word() + ")" }
+		inner := []string{link(w.word()), link(w.word()) + " " + w.word(), w.word() + " " + link(w.word()), `"` + w.word() + `"`, "`" + w.word() + "`", "(" + w.word() + ")", w.word(), "~" + w.word()}
+		if w.random.IntN(6) == 0 {
+			return link(mark + w.words(2) + mark)
+		}
+		return []string{"", "", w.word(), "~"}[w.random.IntN(4)] + mark + inner[w.random.IntN(len(inner))] + mark + []string{"", "", w.word()}[w.random.IntN(3)]
+	})},
 	{"words that stand again beside the same sign, once as text and once as a mark", "pieces", func(w *writer) string {
 		marks := [][3]string{{`\*`, "*", "*"}, {`\_`, "_", "_"}, {`\~\~`, "~~", "~~"}, {`\[`, "[", "](https://example.com/" + w.word() + ")"}, {`\*\*`, "**", "**"}}[w.random.IntN(5)]
 		phrase := w.words(1 + w.random.IntN(5))
@@ -116,6 +134,67 @@ func tableWith(cell func(w *writer) string) func(w *writer) string {
 func nested(first, rest string) func(w *writer) string {
 	return func(w *writer) string {
 		return first + strings.ReplaceAll(tableWith((*writer).cell)(w), "\n", "\n"+rest)
+	}
+}
+
+// turning puts a mark around words where its first sign may also close another one.
+func (w *writer) turning(mark, words string) string {
+	return []string{w.word() + mark + words + mark + w.word(), "~" + mark + words + mark, "(" + mark + `"` + words + `"` + mark + ")", `"` + mark + "`" + w.word() + "`" + mark + `"` + words}[w.random.IntN(4)]
+}
+
+// beside puts brackets, quotes, letters or nothing around words.
+func (w *writer) beside(words string) string {
+	around := [][2]string{{"(", ")"}, {`"`, `"`}, {"", ""}, {"~", ""}, {w.word(), ""}, {"", w.word()}}[w.random.IntN(6)]
+	return around[0] + words + around[1]
+}
+
+// withBareSign puts words between others, with one of its signs alone before or after them.
+func (w *writer) withBareSign(mark, words string) string {
+	before, after := w.words(1+w.random.IntN(3))+" "+mark+w.words(1+w.random.IntN(3)), w.words(1+w.random.IntN(3))
+	if w.random.IntN(3) == 0 {
+		before, after = w.words(2+w.random.IntN(3)), w.words(1+w.random.IntN(3))+mark+" "+w.words(2)
+	}
+	text := before + " " + words + " " + after + " " + w.words(1+w.random.IntN(4))
+	return []string{text, text, "- " + text + "\n- " + w.word(), "> " + text}[w.random.IntN(4)]
+}
+
+var phrases = regexp.MustCompile(`mark\d{5} [a-z]+`)
+
+// atPhrase changes the lone words in a block that phrase made, or what stands directly beside them.
+// One time of four it also brings a bare sign somewhere else.
+func atPhrase(by func(w *writer) string) func(w *writer, op string, block *pmdoc.Node, text string) []oneChange {
+	return func(w *writer, op string, block *pmdoc.Node, text string) []oneChange {
+		words := phrases.FindString(text)
+		at, end := strings.Index(text, words), len(text)
+		if words == "" {
+			return nil
+		}
+		if op == "edit blocks" {
+			at = -1
+			for _, p := range paragraphsIn(block, -1) {
+				if place := strings.Index(p.flat, words); place >= 0 {
+					at, end = p.start+p.unitsAt(place), p.start+p.unitsAt(len(p.flat))
+				}
+			}
+			if at < 0 {
+				return nil
+			}
+		}
+		change := oneChange{at, at + len(words), by(w)}
+		if w.random.IntN(3) == 0 {
+			change.From = change.To
+		}
+		if op == "upload blocks" && w.random.IntN(3) == 0 {
+			if closed := strings.IndexByte(text[change.To:], ')'); closed >= 0 {
+				change.From = change.To + closed + 1
+				change.To = change.From
+			}
+		}
+		if w.random.IntN(4) > 0 {
+			return []oneChange{change}
+		}
+		sign := " " + []string{"*", "**", "_", "__"}[w.random.IntN(4)] + w.word()
+		return []oneChange{change, {end, end, sign}}
 	}
 }
 
@@ -174,8 +253,11 @@ func cellEnds(last bool) func(w *writer, op string, block *pmdoc.Node, text stri
 
 // compareKinds compares the changes at each kind of place until enough stretches ended there, with
 // the borders where the search puts them and where they do not belong.
-func compareKinds(engine *mdengine.Engine, count int, seed uint64, show int) {
+func compareKinds(engine *mdengine.Engine, count int, seed uint64, show int, only string) {
 	for index, one := range kinds {
+		if !strings.Contains(one.name, only) {
+			continue
+		}
 		for _, moved := range []bool{false, true} {
 			sum := map[string]int{}
 			for round := uint64(0); sum[one.where] < stretchesEach && round < 20; round++ {

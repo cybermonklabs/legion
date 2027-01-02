@@ -382,6 +382,60 @@ describe("a stretch of a paragraph", () => {
   });
 
   test.each([
+    ["*", "*[iv](https://example.com) e*"],
+    ["*", "*[iv](https://example.com)*"],
+    ["**", "**[iv](https://example.com)**"],
+    ["_", '_"iv"_'],
+    ["__", '__"iv"__'],
+    ["*", '*"iv"*'],
+    ["*", "*`iv`*"],
+  ])(
+    "is taken by the signs of the upload, not by those written for it: a bare %s, %s",
+    (sign, by) => {
+      const text = `one ${sign}two three (five) six`;
+      const { doc } = stored(text);
+      const at = text.indexOf("five");
+      const changes = [{ from: at, to: at + 4, with: by }];
+      const own = stretchOf({ markdown: text, doc }, "three", "six");
+      const signs = { [` ${sign.slice(0, 1)}a`]: 1 };
+      const with_ = (given: Counts) => ({ ...own, inside: { ...own.inside, signs: given } });
+      expect(
+        changeInside("upload", { markdown: text, doc }, with_(signs), changes)
+      ).toBeUndefined();
+      expect(changeInside("upload", { markdown: text, doc }, with_({}), changes)).toBeDefined();
+    }
+  );
+
+  test("may hold a mark as before only if no other stretch of the change brings a sign", () => {
+    const content = [
+      { type: "text", text: " early ~" },
+      { type: "text", text: "road", marks: [{ type: "strong" }] },
+      { type: "text", text: " " },
+    ];
+    const block = { type: "paragraph", content } as DocumentJSON;
+    const own = inside({ markdown: " early \\~**road** ", block });
+    const same = (given: Partial<Inside>) =>
+      answer({ op: "upload", parts: [{ markdown: " a ~**b** ", inside: { ...own, ...given } }] })
+        .same;
+    expect(same({ signs: { " *a": 1 } })).toBe(true);
+    expect(same({ brought: [" *a"] })).toBe(false);
+  });
+
+  test("may not take a mark in a link as proof that the sign outside stays alone", () => {
+    const text = "one \\*two three [mi*dd*le](https://example.com) four five six";
+    const bare = text.replace("\\", "");
+    const { doc } = stored(text);
+    expect(stored(bare).markdown).toBe(text);
+    const at = bare.indexOf("five") + 1;
+    const changes = [{ from: at, to: at + 2, with: "*iv*" }];
+    const own = stretchOf({ markdown: bare, doc }, "three", "six");
+    const signs = { " *a": 1 };
+    const stretch = { ...own, inside: { ...own.inside, signs } };
+    expect(changeWhole("upload", { markdown: bare, doc }, changes)?.markdown).toContain("*two");
+    expect(changeInside("upload", { markdown: bare, doc }, stretch, changes)).toBeUndefined();
+  });
+
+  test.each([
     ["in a bold run", "strong", " one two ", " one road two "],
     ["in a struck run", "strike_through", " one two ", " one road two "],
     ["in an italic run", "emphasis", " one \\*two ", " one road \\*two "],
@@ -404,6 +458,27 @@ describe("a stretch of a paragraph", () => {
       expect(line.childCount).toBe(1);
     }
   });
+
+  test.each([
+    ["strike_through", "upload", " one~~(two)~~three four ", false],
+    ["strike_through", "upload", " one three four ", true],
+    ["emphasis", "edit blocks", "<br> ", false],
+    ["emphasis", "edit blocks", "three ", true],
+  ] as const)(
+    "may not end a run that reaches beyond it on both sides, whose signs it does not see: %s, %s %s",
+    (type, op, by, is) => {
+      const markdown = " one four ";
+      const content = [{ type: "text", text: markdown, marks: [{ type }] }];
+      const block = { type: "paragraph", content } as DocumentJSON;
+      const own = inside({ markdown, block });
+      const changes = [{ from: 6, to: 6, with: by }];
+      const got =
+        op === "upload"
+          ? answer({ op, parts: [{ markdown: by, inside: own }] })
+          : answer({ op, blocks: [{ block, changes, inside: own }] });
+      expect(got.same).toBe(is);
+    }
+  );
 
   test("may begin in plain words and end in a linked run", () => {
     const marks = [{ type: "link", attrs: { href: "https://example.test", title: "a zz" } }];

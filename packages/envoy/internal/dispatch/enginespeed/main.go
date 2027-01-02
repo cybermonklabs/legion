@@ -7,6 +7,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"runtime"
+	"runtime/pprof"
 	"strconv"
 	"strings"
 	"time"
@@ -37,6 +38,8 @@ func main() {
 	table := flag.String("table", "", "the file of uploads for the mode table")
 	shapes := flag.String("shapes", "", "the changes of the mode twin: bytes of the block/of the paragraph/from the first change to the last/changed/places/growth/1 if the number of blocks changed, with commas between them")
 	flag.IntVar(&near, "near", near, "how many bytes may stand between two changed places that are cut as one piece")
+	only := flag.String("kind", "", "words in the names of the kinds to compare, or all")
+	profile := flag.String("profile", "", "the file for a profile of the processor's time, the warm-up included")
 	setting := flag.String("v8", strings.Join(mdengine.V8Flags, ","), "the flags of V8 with a comma between them, or none")
 	flag.Parse()
 	if *mode == "verdict" {
@@ -54,6 +57,12 @@ func main() {
 		}
 	}
 	defer guarded()
+	if *profile != "" {
+		file, err := os.Create(*profile)
+		check(err)
+		check(pprof.StartCPUProfile(file))
+		defer pprof.StopCPUProfile()
+	}
 	if *raw != "" {
 		var err error
 		rawFile, err = os.Create(*raw)
@@ -145,7 +154,7 @@ func main() {
 	case "borders":
 		compareBlocks(engine, *count, *seed, *show, true, nil)
 	case "kinds":
-		compareKinds(engine, *count, *seed, *show)
+		compareKinds(engine, *count, *seed, *show, *only)
 	default:
 		panic("no such mode " + *mode)
 	}

@@ -371,6 +371,7 @@ func askChanged(engine *mdengine.Engine, r request, c *clock) ([]writtenPart, er
 	c.part("request", func() { encoded = encodeRequest(r) })
 	c.size("request bytes", len(encoded))
 	var answered string
+	c.count("calls")
 	c.part("engine", func() {
 		var err error
 		answered, err = engine.Call(c.ctx(), encoded)
@@ -668,7 +669,8 @@ func (w *writer) misplaced(e *edges, text string, change span, upload bool) bool
 // compareBlocks changes generated blocks at any place, inside marks too, and holds what the engine
 // answers from a piece against what it answers from the whole block. Half of the blocks are stored in
 // the Go copy's spelling. If moved, the borders of the windows are put where they do not
-// belong. With only a kind of place, it takes that kind's blocks and changes, and prints no sums.
+// belong. With only a kind of place, it takes that kind's blocks and changes, half of them stored as
+// they were made, and prints no sums.
 func compareBlocks(engine *mdengine.Engine, count int, seed uint64, show int, moved bool, only *kind) map[string]int {
 	holdersFrom, windowsFrom = 1, 1
 	w := &writer{random: rand.New(rand.NewPCG(seed, 11))}
@@ -701,7 +703,9 @@ func compareBlocks(engine *mdengine.Engine, count int, seed uint64, show int, mo
 			continue
 		}
 		text, block, goSpelled := first.text, first.block, w.random.IntN(2) == 0
-		if goSpelled {
+		if only != nil && w.random.IntN(2) == 0 {
+			text, goSpelled = strings.TrimRight(made, "\n"), true
+		} else if goSpelled {
 			spelled := goReader{}.read(text+"\n\n[^note]: z", newClock())
 			if spelled.err != nil || len(spelled.texts) != 2 {
 				continue

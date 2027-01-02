@@ -414,6 +414,7 @@ const SIGNS: Record<string, readonly string[]> = {
 const isMarker = (side: string) => /^[*_~n]$/.test(side);
 
 const sideOf = (char: string) => {
+  if (char.length > 1) return "a";
   if (/\s/.test(char)) return " ";
   if (/\d/.test(char)) return "0";
   if (char === "") return "n";
@@ -446,38 +447,50 @@ const signsOf = (line: ProseMirrorNode) =>
 
 const hasSign = (mark: Mark) => mark.type.name in SIGNS;
 
-interface Closing {
+const isLinked = (node: ProseMirrorNode) => node.marks.some((mark) => mark.type.name === "link");
+
+interface Turning {
   readonly sign: string;
   readonly as: string;
 }
 
-function closingMarks(line: ProseMirrorNode, { starts }: Inside): Closing[] {
-  const nodes = childrenOf(line);
-  return nodes.flatMap((node, at) => {
-    const last = nodes[at - 1];
-    const opened = node.marks.filter(
-      (mark) => hasSign(mark) && !(last && mark.isInSet(last.marks))
-    );
-    const ended = last?.marks.some((mark) => hasSign(mark) && !mark.isInSet(node.marks));
-    const first = starts ? " " : ".";
-    const text = last && !isCode(last) ? sideOf((last.text ?? "").slice(-1)) : at ? "." : first;
-    const before = ended || opened.length > 1 ? "n" : text;
-    const after = isCode(node) ? "." : sideOf((node.text ?? "").slice(0, 1));
-    return opened.flatMap(({ type: { name } }) =>
-      (SIGNS[name] ?? [])
-        .filter((sign) => closes(before + sign + after))
-        .map((sign) => ({ sign, as: name + before + sign + after }))
-    );
+function withoutCode(text: string, line: ProseMirrorNode): string {
+  const codes = childrenOf(line).flatMap((node) => (isCode(node) ? [`\`${node.text}\``] : []));
+  return [...new Set(codes)].reduce((rest, code) => {
+    const around = rest.split(code);
+    const count = codes.filter((one) => one === code).length;
+    return around.length === count + 1 ? around.join("``") : rest;
+  }, text);
+}
+
+function turningSigns(text: string, line: ProseMirrorNode): Turning[] {
+  const own = withoutCode(text, line);
+  return [...own.matchAll(/\\[!-/:-@[-`{-~]|([*_~])\1*/g)].flatMap(({ 0: run, 1: sign, index }) => {
+    if (sign === undefined) return [];
+    const as = sideOf(own[index - 1] ?? " ") + sign + sideOf(own[index + run.length] ?? " ");
+    return opens(as) && closes(as) ? [{ sign, as: run + as }] : [];
   });
 }
 
-function closingBefore(inside: Stretch): Set<string> {
+function turnedBefore(inside: Stretch): Set<string> {
   const text = withBareSigns(inside.markdown);
-  const written = (sign: string) =>
-    ["*", "_", "~"].every((one) => text.includes(one) === (one === sign));
-  return new Set(
-    closingMarks(inside.line, inside).flatMap(({ sign, as }) => (written(sign) ? [as] : []))
-  );
+  const [sign, other] = ["*", "_"].filter((one) => text.includes(one));
+  if (sign === undefined || other !== undefined || text.includes("&")) return new Set();
+  const nodes = childrenOf(inside.line);
+  const marks = nodes.flatMap((node, at) => {
+    const last = nodes[at - 1];
+    const [mark, second] = node.marks.filter(
+      (one) => hasSign(one) && !(last && one.isInSet(last.marks))
+    );
+    const ended = last?.marks.some((one) => !one.isInSet(node.marks));
+    if (mark === undefined || second !== undefined || ended || isLinked(node)) return [];
+    const run = { strong: 2, emphasis: 1 }[mark.type.name] ?? 0;
+    const before = last?.text?.slice(-1);
+    const after = isCode(node) ? "." : node.text?.slice(0, 1);
+    if (run === 0 || !before || !after) return [];
+    return [sign.repeat(run) + sideOf(before) + sign + sideOf(after)];
+  });
+  return new Set(marks);
 }
 
 const escapesOf = (text: string, sign: string) =>
@@ -516,26 +529,33 @@ function standingBare({ signs, slashed = {}, elsewhere = {} }: Inside): string[]
   });
 }
 
+const isAll = (line: ProseMirrorNode, mark: Mark) =>
+  childrenOf(line).every((node) => mark.isInSet(node.marks));
+
 function pairsOutside(
   line: ProseMirrorNode,
   written: string,
   given: string | undefined,
   inside: Stretch
 ): Refusal | undefined {
-  const around = inside.before.nodes.flatMap(({ marks }) => marks.map((mark) => mark.type.name));
-  const outside = [...standingBare(inside), ...(inside.brought ?? [])];
-  const stand = (sign: string) => outside.filter((one) => one[1] === sign);
-  const own = withBareSigns(written);
-  const before = closingBefore(inside);
-  const closing = closingMarks(line, inside).filter(
-    ({ sign, as }) => own.includes(sign) && !before.has(as)
-  );
+  const run = inside.before.nodes.flatMap(({ marks }) => marks);
+  if (run.some((mark) => isAll(inside.line, mark) && !isAll(line, mark))) return "closing sign";
+  const around = run.map((mark) => mark.type.name);
+  const { brought = [] } = inside;
+  const stored = standingBare(inside);
+  const stand = (sign: string, all: readonly string[] = [...stored, ...brought]) =>
+    all.filter((one) => one[1] === sign);
+  const before = turnedBefore(inside);
+  const turning = [written, given ?? ""].flatMap((text) => turningSigns(text, line));
   const ofMark = (marks: readonly string[], sign: string) =>
     marks.some((mark) => SIGNS[mark]?.includes(sign));
-  if (closing.some(({ sign }) => stand(sign).some(opens) || ofMark(around, sign))) {
-    return "closing sign";
-  }
-  if (written.includes(">") && stand("<").some(mayPair)) return "angle";
+  const closing = turning.some(
+    ({ sign, as }) =>
+      stand(sign, brought).some(opens) ||
+      (!before.has(as) && (stand(sign, stored).some(opens) || ofMark(around, sign)))
+  );
+  if (closing) return "closing sign";
+  if (`${written}${given}`.includes(">") && stand("<").some(mayPair)) return "angle";
   if (given === undefined) return undefined;
   if (stand("[").length > 0 && !addressesArePlain(given)) return "address";
   const bare = (sign: string) => escapesOf(bareInWords(written), sign) > escapesOf(given, sign);

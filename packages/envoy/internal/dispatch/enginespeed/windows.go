@@ -701,6 +701,8 @@ func (w *window) count(text string, ascii bool, op string) {
 
 func sideOf(char rune) byte {
 	switch {
+	case char > 0xffff:
+		return 'a'
 	case char >= '0' && char <= '9':
 		return '0'
 	case unicode.IsSpace(char):
