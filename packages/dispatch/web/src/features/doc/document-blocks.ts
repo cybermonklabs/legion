@@ -1,10 +1,13 @@
-import { typedBlockOpening } from "@legion/contracts/dispatch-block-ref";
+import { typedBlockOpeners, typedBlockOpening } from "@legion/contracts/dispatch-block-ref";
 
 import { compiledBlockSchema } from "./schema";
 
 const OPENING_FENCE = /^((?:[ \t]*>)*[ \t]*)((?:[-*+]|\d+[.)])[ \t]+)?(:{3,})ask\{/;
 
-const CODE_FENCE = /^((?:[ \t]*>)*[ \t]*)((?:[-*+]|\d+[.)])[ \t]+)?(`{3,}|~{3,})/;
+const CODE_FENCE =
+  /^((?:[ \t]*>)*[ \t]*)((?:[-*+]|\d+[.)])[ \t]+|\[\^[^\]]+\]:[ \t]+)?(`{3,}|~{3,})/;
+
+const FOOTNOTE_INDENT = 4;
 
 export const BLANK_LINE = /^[ \t>]*$/;
 
@@ -33,8 +36,9 @@ export function closingFenceAfter(lines: readonly string[], start: number): numb
 export function codeFenceEnd(lines: readonly string[], start: number): number | undefined {
   const opening = CODE_FENCE.exec(lines[start]);
   if (opening === null) return undefined;
-  const [, quotePrefix, listMarker = "", fence] = opening;
-  const prefix = quotePrefix + " ".repeat(listMarker.length);
+  const [, quotePrefix, marker = "", fence] = opening;
+  const prefix =
+    quotePrefix + " ".repeat(marker.startsWith("[^") ? FOOTNOTE_INDENT : marker.length);
   const closing = new RegExp(`^ {0,3}${fence[0] === "`" ? "`" : "~"}{${fence.length},}[ \\t]*$`);
   for (let i = start + 1; i < lines.length; i += 1) {
     const line = lines[i];
@@ -42,9 +46,6 @@ export function codeFenceEnd(lines: readonly string[], start: number): number | 
   }
   return lines.length - 1;
 }
-
-const ASK_OPENING =
-  /^((?:[ \t>]|[-*+][ \t]|\d{1,9}[.)][ \t]|\[\^[^\]]+\]:[ \t])*)(:{3,}ask\{.*\})[ \t]*$/;
 
 const ASK_SERVER_ATTRIBUTES: ReadonlySet<string> = new Set(
   compiledBlockSchema.types
@@ -54,24 +55,24 @@ const ASK_SERVER_ATTRIBUTES: ReadonlySet<string> = new Set(
     .map(([name]) => name)
 );
 
-function authoredOpening(line: string): string {
-  const [, prefix = "", opener = ""] = ASK_OPENING.exec(line) ?? [];
+function authoredOpening(opener: string): string {
   const opening = typedBlockOpening(opener);
-  if (opening === undefined) return line;
+  if (opening === undefined) return opener;
   const authored = opening.attributes.flatMap(({ name, text }, index) =>
     ASK_SERVER_ATTRIBUTES.has(name) ? [] : [{ gap: opening.gaps[index], text }]
   );
-  if (authored.length === opening.attributes.length) return line;
+  if (authored.length === opening.attributes.length) return opener;
   const attributes = authored.map(({ gap, text }, index) => (index === 0 ? text : gap + text));
-  return `${prefix}${":".repeat(opening.colons)}${opening.type}{${attributes.join("")}}`;
+  return `${":".repeat(opening.colons)}${opening.type}{${attributes.join("")}}`;
 }
 
 export function withoutAskServerAttributes(markdown: string): string {
   const lines = markdown.split("\n");
-  for (let i = 0; i < lines.length; i += 1) {
-    const codeEnd = codeFenceEnd(lines, i);
-    if (codeEnd === undefined) lines[i] = authoredOpening(lines[i]);
-    else i = codeEnd;
+  for (const { type, opener, line } of typedBlockOpeners(markdown)) {
+    if (type !== "ask") continue;
+    const at = lines[line].lastIndexOf(opener);
+    lines[line] =
+      lines[line].slice(0, at) + authoredOpening(opener) + lines[line].slice(at + opener.length);
   }
   return lines.join("\n");
 }

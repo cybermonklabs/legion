@@ -15,7 +15,7 @@ import {
 } from "@legion/proof-editor/testing";
 
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { askBlockFacts, recordsAnswerState, renderTypedBlock } from "./typed-block-drawing";
+import { askBlockFacts, recordsWholeAnswer, renderTypedBlock } from "./typed-block-drawing";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -471,7 +471,7 @@ test("an ask block of a version records its answer where its own attributes hold
     urgency: "med",
   };
   expect(
-    recordsAnswerState({
+    recordsWholeAnswer({
       ...block,
       answer: "Ship it.",
       answered_at: "2026-11-16T09:00:00Z",
@@ -481,18 +481,18 @@ test("an ask block of a version records its answer where its own attributes hold
     })
   ).toBe(true);
   expect(
-    recordsAnswerState({ ...block, answered_by: "bob", selected: ["Yes"], state: "answered" })
+    recordsWholeAnswer({ ...block, answered_by: "bob", selected: ["Yes"], state: "answered" })
   ).toBe(true);
   expect(
-    recordsAnswerState({
+    recordsWholeAnswer({
       ...block,
       answered_at: "2026-11-16T09:00:00Z",
       answered_by: "bob",
       state: "answered",
     })
   ).toBe(false);
-  expect(recordsAnswerState({ ...block, state: "resolved" })).toBe(true);
-  expect(recordsAnswerState(block)).toBe(false);
+  expect(recordsWholeAnswer({ ...block, state: "resolved" })).toBe(true);
+  expect(recordsWholeAnswer(block)).toBe(false);
 });
 
 const planRoleSchema = new Schema({
