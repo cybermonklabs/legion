@@ -1,0 +1,642 @@
+diff --git a/docs/site/src/content/docs/dispatch/follow-from-a-program.md b/docs/site/src/content/docs/dispatch/follow-from-a-program.md
+index 1942f7bbf0c..fa03cce9885 100644
+--- a/docs/site/src/content/docs/dispatch/follow-from-a-program.md
++++ b/docs/site/src/content/docs/dispatch/follow-from-a-program.md
+@@ -164,16 +164,21 @@ the program keeps refusing one, the command names it in its output.
+ **A message can come twice,** for example when the command stops before Envoy has heard that the message
+ is handled. A program that must not act on it twice keeps the `event_id` of what it has handled.
+ 
+-**A `gap` says: look once at everything that you watch.** It comes at the first start of a new program,
+-after more than 72 hours away, since Envoy keeps messages for that long, and for a single message that
+-cannot be read or whose text Envoy does not have any more.
++**A `gap` says: look once at everything that you watch.** It comes
++
++- at the first start of a new program
++- each time a topic comes onto the program's list, for example with a new version that follows one more
++- after more than 72 hours away, since Envoy keeps messages for that long
++- for a single message that cannot be read or whose text Envoy does not have any more
+ 
+ Two gaps are not told:
+ 
+ - Where a project was private for a time and is public again, the messages of that time do not come. If a topic names
+   that project, start the command again.
+-- While an old and a new copy of the program run together, messages of a topic that only the new one follows can be
+-  missing, or go to the old one. [Run one copy](#run-one-copy) says how to avoid that.
++- Where the command ends after a new topic is on the list, and before the program has taken the `gap` for it, that `gap`
++  does not come at the next start. So a program that adds a topic looks once at what the topic is about when it starts.
++  An old copy that still runs takes the topic off the list once it has noticed that end, and the next start after that
++  brings the `gap`. It notices a normal end within about two minutes, and a kill after about five.
+ 
+ ## What it can follow
+ 
+@@ -191,14 +196,14 @@ way for a topic that you took out still comes.
+ 
+ Run one copy of the program at a time, as `replicas: 1` and `strategy: Recreate` above do. Two copies under one account
+ share one list and one place in it. So of two copies only the one that started last hands on messages. The older one
+-says `a newer copy of this program runs`, and ends with an error after ten minutes.
++says `a newer copy of this program runs`, at its next message or within two minutes, and ends with an error after ten.
+ 
+ **To roll out a new version, start it as you started the old one.** The old copy can stop first, as with `Recreate`: what
+ is sent in between waits for the new copy. Or the new copy can start first: the old one then stops handing on messages by
+ itself, within about ten seconds. In those seconds a message can go to both.
+ 
+-**If the new version follows a topic that the old one does not, let the old copy stop first.** While both run, messages of
+-that topic can be missing, or go to the old version alone. The new version gets no `gap` for them.
++**If the new version follows a topic that the old one does not, let the old copy stop first,** as with `Recreate`. While
++both run, messages of that topic can be missing, or go to the old version alone. The new version gets a `gap` after them.
+ 
+ If the new copy ends within those ten minutes, the old one goes on with its own list of topics. It can hand on again what
+ the new one has handed on already. Where the new copy is killed and cannot say goodbye, that takes five minutes.
+diff --git a/packages/envoy/ARCHITECTURE.md b/packages/envoy/ARCHITECTURE.md
+index 3536bdc4bfc..2e679331c62 100644
+--- a/packages/envoy/ARCHITECTURE.md
++++ b/packages/envoy/ARCHITECTURE.md
+@@ -586,6 +586,10 @@ The six share one module, which pins their dependency versions, and one image; t
+   To Envoy a program is a session with no role: its list of topics, its place in them and its mail lie with fan-out and the read service, and its name begins with `program_`.
+   The command knows Envoy through `nativeclient` alone and holds no rule on topics, so what the read service answers says which topics count.
+   It keeps nothing on a disk, and confirms a message or a gap to Envoy only once the program has answered its POST with a 2xx status.
++  A topic that comes onto the list brings a gap after it, since what was sent on it before, or while another copy had taken it off, did not come.
++  That gap is kept nowhere: a command that ends before the program has taken it hands it on no more.
++  Where the read service asks for the whole list, as at a program's first start, it owes the program a gap itself, and the command adds none.
++  A message of a topic that is not the command's own waits until the list has lost that topic, so that the version that follows it finds it gone and brings its gap.
+   Of two copies of one program only the one that started last works, as the read service's answers to their heartbeats say.
+   The older one confirms nothing and leaves the list of topics alone, since both share one place and one list: what it confirms never reaches the newer one.
+   It goes on once it hears that the newer one has ended, and ends after ten minutes, also while the read service is away.
+diff --git a/packages/envoy/cmd/envoy-follow/envoy_live_test.go b/packages/envoy/cmd/envoy-follow/envoy_live_test.go
+index 8882a6cd4ee..f0d88378d9f 100644
+--- a/packages/envoy/cmd/envoy-follow/envoy_live_test.go
++++ b/packages/envoy/cmd/envoy-follow/envoy_live_test.go
+@@ -67,17 +67,12 @@ func startEnvoy(t *testing.T) *envoy {
+ 		t.Fatal(err)
+ 	}
+ 	e.letsIn(t, keys)
+-	e.stopReading = mailservices.Start(t, e.services(t, clock.Real()), privateProject)
++	_, fanOut := testnatscallout.ServiceToken(t, fanoutAccount, time.Now())
++	_, reads := testnatscallout.ServiceToken(t, readAccount, time.Now())
++	e.stopReading = mailservices.Start(t, mailservices.Settings{Servers: e.urls, Admin: e.admin, FanOutToken: fanOut, ReadToken: reads}, privateProject)
+ 	return e
+ }
+ 
+-func (e *envoy) services(t *testing.T, c clock.Clock) mailservices.Settings {
+-	t.Helper()
+-	_, fanOut := testnatscallout.ServiceToken(t, fanoutAccount, c.Now())
+-	_, reads := testnatscallout.ServiceToken(t, readAccount, c.Now())
+-	return mailservices.Settings{Servers: e.urls, Admin: e.admin, FanOutToken: fanOut, ReadToken: reads}
+-}
+-
+ func accountOf(token string) (string, time.Time, time.Time, error) {
+ 	var claims struct {
+ 		Subject string `json:"sub"`
+@@ -169,7 +164,8 @@ func (e *envoy) passes(t *testing.T, d time.Duration, program string, removed in
+ 		t.Fatal(err)
+ 	}
+ 	later := clocktest.Ahead(clock.Real(), d)
+-	e.stopReading = mailservices.Read(t, e.services(t, later), later)
++	_, token := testnatscallout.ServiceToken(t, readAccount, later.Now())
++	e.stopReading = mailservices.Read(t, e.urls, token, later)
+ }
+ 
+ func (e *envoy) mailOf(t *testing.T, program string) (numbers []uint64) {
+diff --git a/packages/envoy/cmd/envoy-follow/follow/follow.go b/packages/envoy/cmd/envoy-follow/follow/follow.go
+index e1a6e19c686..0bbe186351f 100644
+--- a/packages/envoy/cmd/envoy-follow/follow/follow.go
++++ b/packages/envoy/cmd/envoy-follow/follow/follow.go
+@@ -7,6 +7,18 @@
+ //
+ // It holds no rule on topics: what Envoy answers says which of them count.
+ //
++// Each time a topic of its own comes onto the list, the program gets a gap after it: what was sent on the topic before
++// did not come, also while another copy of the program had taken the topic off. Where Envoy has no list of the program
++// and asks for the whole one, as at the first start, it brings that gap itself. The command's is kept nowhere, so a
++// command that ends before the program has taken it hands it on no more.
++//
++// A message of a topic that is not its own, as the list of another version leaves it, waits until the list no longer
++// holds that topic. Once such a message is confirmed, the version that follows the topic does not get it. So that
++// version has to find the topic off the list and bring its gap. The command hears of another copy's list up to two
++// minutes late, and a message names the list under which it came. So one of a newer list than the command knows waits
++// too, until the answer to the question for a newer copy has brought that list along. A gap passes such a message,
++// since the library says nothing new of the list until the program has taken the gap.
++//
+ // One copy of a program does the work at a time: the one that started last. Each asks Envoy for a newer one before each
+ // POST and before each change of the list, since what an older copy confirmed would never reach the newer one. A copy
+ // that has heard of a newer one hands on nothing until it hears that the newer one has ended, and ends itself after ten
+diff --git a/packages/envoy/cmd/envoy-follow/follow/handover.go b/packages/envoy/cmd/envoy-follow/follow/handover.go
+index 8cf24856f9a..8eeee11c582 100644
+--- a/packages/envoy/cmd/envoy-follow/follow/handover.go
++++ b/packages/envoy/cmd/envoy-follow/follow/handover.go
+@@ -30,6 +30,7 @@ type item struct {
+ 	putOffs                 uint64
+ 	isAlone                 bool
+ 	isOwn                   bool
++	isHeld                  func() bool
+ 	handled                 func()
+ 	putOff                  func() uint64
+ }
+@@ -41,6 +42,8 @@ func (i *item) String() string {
+ 	return i.eventID + " of " + i.topic
+ }
+ 
++func (i *item) waitsForTheList() bool { return i.isHeld != nil && i.isHeld() }
++
+ type handover struct {
+ 	address string
+ 	client  *http.Client
+@@ -83,7 +86,10 @@ func (h *handover) insert(i *item, isNext bool) {
+ 	at := len(h.queue)
+ 	if isNext {
+ 		at = 0
+-		if h.endTry != nil {
++		if h.endTry != nil && h.queue[0].waitsForTheList() {
++			h.endTry()
++			h.endTry = nil
++		} else if h.endTry != nil {
+ 			at = 1
+ 		}
+ 	}
+@@ -178,7 +184,7 @@ func (h *handover) close() {
+ func (h *handover) handOver(ctx context.Context, i *item) (isTaken bool) {
+ 	pause, named := firstPause, time.Time{}
+ 	for tries := 1; ; tries++ {
+-		for !h.mayPost(ctx, i.isOwn) {
++		for !h.mayPost(ctx, i.isOwn) || i.waitsForTheList() {
+ 			if h.clock.Sleep(ctx, askedEvery) != nil {
+ 				return false
+ 			}
+diff --git a/packages/envoy/cmd/envoy-follow/follow/host.go b/packages/envoy/cmd/envoy-follow/follow/host.go
+index d8e7865e9b3..ada097c98b8 100644
+--- a/packages/envoy/cmd/envoy-follow/follow/host.go
++++ b/packages/envoy/cmd/envoy-follow/follow/host.go
+@@ -57,11 +57,10 @@ func (h *host) Give(_ context.Context, given nativeclient.Item, answer func(nati
+ 	i.topic, i.eventID, i.body = bodyOf(given.Mail)
+ 	switch m := given.Mail; {
+ 	case m.Message != nil:
+-		mail := m.Message.Mail
+-		i.project, i.isAlone, i.isOwn = mail.OriginProject, m.Message.GivenAt != 0, h.list.names(mail.OriginSubject)
++		i.isAlone = m.Message.GivenAt != 0
++		h.judges(i, m.Message.Mail)
+ 	case m.Unreadable != nil:
+-		mail := m.Unreadable.Mail
+-		i.project, i.isOwn = mail.OriginProject, h.list.names(mail.OriginSubject)
++		h.judges(i, m.Unreadable.Mail)
+ 	}
+ 	if line := gapLine(given.Mail); line != "" {
+ 		h.say(line)
+@@ -70,9 +69,21 @@ func (h *host) Give(_ context.Context, given nativeclient.Item, answer func(nati
+ 	return nil
+ }
+ 
++func (h *host) judges(i *item, mail native.SessionMailCopy) {
++	i.project = mail.OriginProject
++	if i.isOwn = h.list.names(mail.OriginSubject); i.isOwn {
++		return
++	}
++	i.isHeld = func() bool {
++		h.mu.Lock()
++		defer h.mu.Unlock()
++		return h.list.mayBelongToAnotherCopy(mail)
++	}
++}
++
+ func (h *host) Save(_ context.Context, n nativeclient.SessionNews, stored func(error)) {
+ 	h.mu.Lock()
+-	h.list.takes(n)
++	hasBegun := h.list.takes(n)
+ 	report, isSettled, isEmpty, isDue := h.list.report(h.program), h.list.isSettled(), h.list.isEmpty(), h.list.isDue()
+ 	isNews := isSettled && report != h.shown
+ 	var refusals []string
+@@ -94,6 +105,9 @@ func (h *host) Save(_ context.Context, n nativeclient.SessionNews, stored func(e
+ 	if isSettled && isEmpty {
+ 		h.fails(errNoTopic)
+ 	}
++	if hasBegun && n.Gap == nil {
++		n.Missing = append(slices.Clip(n.Missing), nativeclient.MissingMail{})
++	}
+ 	h.handsOnGaps(n, stored)
+ }
+ 
+@@ -212,7 +226,7 @@ func (h *host) Tell(w nativeclient.Word) {
+ 		h.out.takeBack(w.Project)
+ 		h.say("a project has become private, so its messages do not come any more")
+ 	case nativeclient.WordMailStill:
+-		h.say("Envoy has not answered since " + since + ", so no message comes")
++		h.say("Envoy has not answered since " + since + ", so messages can be late")
+ 	case nativeclient.WordMailMoves:
+ 		h.say("Envoy answers again")
+ 	case nativeclient.WordTopicsWait:
+diff --git a/packages/envoy/cmd/envoy-follow/follow/host_test.go b/packages/envoy/cmd/envoy-follow/follow/host_test.go
+index f2ff0175beb..1273e8e9e89 100644
+--- a/packages/envoy/cmd/envoy-follow/follow/host_test.go
++++ b/packages/envoy/cmd/envoy-follow/follow/host_test.go
+@@ -84,7 +84,7 @@ func (l *library) gives(name string, item nativeclient.Item) {
+ 
+ func messageOf(project, id string) nativeclient.Item {
+ 	return nativeclient.Item{Mail: &nativeclient.SessionItem{Message: &nativeclient.SessionMessage{
+-		Mail: native.SessionMailCopy{OriginProject: project}, Envelope: listenerwire.Envelope{Topic: pushes, EventID: id},
++		Mail: native.SessionMailCopy{OriginProject: project, OriginSubject: "notifications.github.acme.app.push"}, Envelope: listenerwire.Envelope{Topic: pushes, EventID: id},
+ 	}}}
+ }
+ 
+@@ -251,6 +251,154 @@ func TestHost_MailThatCanBeMissingIsAGapOfItsOwn(t *testing.T) {
+ 	})
+ }
+ 
++func TestHost_ATopicThatComesOntoTheListBringsAGapAfterIt(t *testing.T) {
++	for name, row := range map[string]struct {
++		before []nativeclient.SessionNews
++		answer nativeclient.SessionNews
++		want   int
++	}{
++		"an own topic that the list did not hold": {
++			[]nativeclient.SessionNews{{List: listOf(pushes)}}, nativeclient.SessionNews{List: listOf(pushes, team)}, 1,
++		},
++		"one that another copy had taken off": {
++			[]nativeclient.SessionNews{{List: listOf(pushes, team)}, {List: listOf(pushes), TakenOff: []nativeclient.TopicNotice{{Topic: team, Reason: nativeclient.ChangedElsewhere}}}},
++			nativeclient.SessionNews{List: listOf(pushes, team)}, 1,
++		},
++		"one gap for two topics": {
++			[]nativeclient.SessionNews{{List: listOf()}}, nativeclient.SessionNews{List: listOf(pushes, team)}, 1,
++		},
++		"Envoy's own gap beside the topic stands for both": {
++			[]nativeclient.SessionNews{{List: listOf(pushes)}}, nativeclient.SessionNews{List: listOf(pushes, team), Gap: &nativeclient.SessionGap{Gap: native.SessionMailPageGap{GapID: "envoys", OpenStart: true}}}, 1,
++		},
++		"a first start, whose gap Envoy brings with the mail": {
++			[]nativeclient.SessionNews{{ListWasAsked: true}}, nativeclient.SessionNews{List: listOf(pushes, team)}, 0,
++		},
++		"the list as a restart finds it": {nil, nativeclient.SessionNews{List: listOf(pushes, team)}, 0},
++		"the same list once more":        {[]nativeclient.SessionNews{{List: listOf(pushes, team)}}, nativeclient.SessionNews{List: listOf(pushes, team)}, 0},
++		"a topic that only another copy follows": {
++			[]nativeclient.SessionNews{{List: listOf(pushes, team)}}, nativeclient.SessionNews{List: listOf(pushes, team, dropped), TakenOn: []nativeclient.TopicNotice{{Topic: dropped, Reason: nativeclient.ChangedElsewhere}}}, 0,
++		},
++	} {
++		t.Run(name, func(t *testing.T) {
++			synctest.Test(t, func(t *testing.T) {
++				l := newLibrary(t, pushes, team)
++				stored := 0
++				save := func(n nativeclient.SessionNews) {
++					l.host.Save(t.Context(), n, func(err error) {
++						if err != nil {
++							t.Errorf("the library hears %v", err)
++						}
++						stored++
++					})
++					synctest.Wait()
++				}
++				for _, n := range row.before {
++					save(n)
++					if n.ListWasAsked {
++						l.host.WholeList(t.Context(), func([]nativeclient.TopicChange, bool, error) {})
++						synctest.Wait()
++					}
++				}
++				if got := l.bodies(); len(got) != 0 || stored != len(row.before) {
++					t.Fatalf("before the topic is on the list the program gets %q, and %d of %d news are stored", got, stored, len(row.before))
++				}
++				l.answer = func(w http.ResponseWriter, _ *http.Request, n int) {
++					if n == 1 {
++						w.WriteHeader(http.StatusServiceUnavailable)
++					}
++				}
++				save(row.answer)
++				if row.want != 0 && stored != len(row.before) {
++					t.Error("the news are stored though the program has refused the gap")
++				}
++				time.Sleep(time.Minute)
++				synctest.Wait()
++				got := l.bodies()
++				if len(got) != 2*row.want || stored != len(row.before)+1 {
++					t.Fatalf("the program gets %q and %d news are stored, want %d gap, refused once and taken", got, stored, row.want)
++				}
++				if row.want != 0 && (got[0] != got[1] || !strings.Contains(got[0], `"kind":"gap"`)) {
++					t.Errorf("the program gets %q, want the same gap twice", got)
++				}
++			})
++		})
++	}
++}
++
++func TestHost_AMessageOfAnotherTopicWaitsUntilTheListHasLostIt(t *testing.T) {
++	for name, row := range map[string]struct {
++		left  []string
++		names int
++	}{
++		"Envoy takes the topic off":              {[]string{pushes}, 0},
++		"Envoy answers and keeps it on the list": {[]string{pushes, dropped}, 1},
++	} {
++		t.Run(name, func(t *testing.T) {
++			synctest.Test(t, func(t *testing.T) {
++				l := newLibrary(t, pushes)
++				asked := 0
++				l.mu.Lock()
++				l.word = func(time.Duration) (bool, bool) { asked++; return false, true }
++				l.mu.Unlock()
++				at := func(number uint64, topics ...string) *nativeclient.SavedList {
++					return &nativeclient.SavedList{At: nativeclient.ListAt{LogID: "log", ListSeq: number}, Topics: topics}
++				}
++				posts := func(when string, want int) {
++					t.Helper()
++					time.Sleep(time.Minute)
++					if synctest.Wait(); len(l.bodies()) != want {
++						t.Fatalf("%s the program gets %q, want %d messages", when, l.bodies(), want)
++					}
++				}
++				l.gives("own", mailOn("notifications.github.acme.app.push", "e-1"))
++				other := mailOn(dropped, "e-2")
++				other.Mail.Message.Mail.LogID, other.Mail.Message.Mail.ListSeq = "log", 2
++				l.gives("other", other)
++				posts("before the list is known", 1)
++				l.host.Save(t.Context(), nativeclient.SessionNews{List: at(1, pushes)}, func(error) {})
++				asked = 0
++				posts("while the command knows an older list than the message", 1)
++				if asked == 0 {
++					t.Error("the command waits for the newer list and does not ask for it")
++				}
++				l.host.Save(t.Context(), nativeclient.SessionNews{List: at(2, pushes, dropped)}, func(error) {})
++				posts("while the list holds the topic", 1)
++				_, ids := saysOf(l.changes)
++				l.host.Save(t.Context(), nativeclient.SessionNews{List: at(3, row.left...), Answered: ids}, func(error) {})
++				posts("after the answer", 2)
++				l.wantsAnswers("other", "handled")
++				if got := l.said(dropped + "\n    is not in the command: Envoy keeps it"); got != row.names {
++					t.Errorf("the command says %d times that Envoy keeps the topic, want %d", got, row.names)
++				}
++			})
++		})
++	}
++}
++
++func TestHost_AGapPassesAMessageThatWaitsForTheList(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		l := newLibrary(t, pushes)
++		l.host.Save(t.Context(), nativeclient.SessionNews{List: listOf(pushes, dropped)}, func(error) {})
++		l.gives("other", mailOn(dropped, "e-1"))
++		synctest.Wait()
++		stored := false
++		l.host.Save(t.Context(), nativeclient.SessionNews{Missing: []nativeclient.MissingMail{{}, {Since: time.UnixMilli(1)}}}, func(err error) { stored = err == nil })
++		time.Sleep(time.Minute)
++		synctest.Wait()
++		if got := l.bodies(); len(got) != 2 || !stored || strings.Contains(strings.Join(got, ""), "e-1") {
++			t.Fatalf("while the list holds the message's topic the program gets %q, and the news are stored: %v", got, stored)
++		}
++		if got := l.bodies(); !strings.Contains(got[1], `"since":1`) {
++			t.Errorf("the program gets the gaps as %q, want them in their order", got)
++		}
++		_, ids := saysOf(l.changes)
++		l.host.Save(t.Context(), nativeclient.SessionNews{List: listOf(pushes), Answered: ids}, func(error) {})
++		time.Sleep(time.Minute)
++		synctest.Wait()
++		l.wantsAnswers("other", "handled")
++	})
++}
++
+ func TestHost_SaysWhatCountsOnceAndEndsWhereNothingIsLeft(t *testing.T) {
+ 	synctest.Test(t, func(t *testing.T) {
+ 		l := newLibrary(t, pushes, agents)
+diff --git a/packages/envoy/cmd/envoy-follow/follow/newer_test.go b/packages/envoy/cmd/envoy-follow/follow/newer_test.go
+index b2d57359df3..74a8ee03446 100644
+--- a/packages/envoy/cmd/envoy-follow/follow/newer_test.go
++++ b/packages/envoy/cmd/envoy-follow/follow/newer_test.go
+@@ -49,10 +49,12 @@ func TestNewerCopy_WhatACopyHandsOnAfterEachWord(t *testing.T) {
+ 				"a gap in the mail, which has no topic":  {nativeclient.Item{Mail: &nativeclient.SessionItem{Gap: &nativeclient.SessionGap{}}}, 0, run.others},
+ 				"a message that is given a second time":  {again(mailOn(ownPush, "e-1")), 10 * time.Second, run.own},
+ 				"a message of a topic below the own one": {mailOn(ownPush+".main.extra", "e-1"), 10 * time.Second, run.own},
++				"a message of a topic above the own one": {mailOn(strings.TrimSuffix(pushes, ".>"), "e-1"), 0, run.others},
+ 				"a message of an own topic's newer form": {mailOn(newsOfIt, "e-1"), 10 * time.Second, run.own},
+ 			} {
+ 				synctest.Test(t, func(t *testing.T) {
+ 					l := newLibrary(t, pushes, issue)
++					l.host.Save(t.Context(), nativeclient.SessionNews{List: listOf(pushes, issue)}, func(error) {})
+ 					synctest.Wait()
+ 					var asked []time.Duration
+ 					l.mu.Lock()
+diff --git a/packages/envoy/cmd/envoy-follow/follow/topics.go b/packages/envoy/cmd/envoy-follow/follow/topics.go
+index 1bc6b5a2b4e..723ffa18a61 100644
+--- a/packages/envoy/cmd/envoy-follow/follow/topics.go
++++ b/packages/envoy/cmd/envoy-follow/follow/topics.go
+@@ -42,6 +42,8 @@ type topicList struct {
+ 	made      int
+ 	open      map[string]nativeclient.TopicChange
+ 	isKnown   bool
++	isWhole   bool
++	at        nativeclient.ListAt
+ 	followed  []string
+ 	leavesOut map[string][]string
+ 	not       map[string]string
+@@ -77,8 +79,19 @@ func CheckTopics(topics []string) error {
+ }
+ 
+ func (l *topicList) names(subject string) bool {
+-	return slices.ContainsFunc(l.wants, func(topic string) bool {
+-		return slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return contracts.FilterCovers(form, subject) })
++	return slices.ContainsFunc(l.wants, func(topic string) bool { return covers(topic, subject) })
++}
++
++func (l *topicList) mayBelongToAnotherCopy(mail native.SessionMailCopy) bool {
++	isNewer := mail.LogID == l.at.LogID && mail.ListSeq > l.at.ListSeq
++	return !l.isKnown || isNewer || slices.ContainsFunc(l.followed, func(topic string) bool {
++		return !slices.Contains(l.wants, topic) && !l.stays[topic] && covers(topic, mail.OriginSubject)
++	})
++}
++
++func covers(topic, subject string) bool {
++	return slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool {
++		return strings.Count(form, ".") <= strings.Count(subject, ".") && contracts.FilterCovers(form, subject)
+ 	})
+ }
+ 
+@@ -90,7 +103,7 @@ func (l *topicList) change(topic string, ends bool) nativeclient.TopicChange {
+ }
+ 
+ func (l *topicList) whole() (changes []nativeclient.TopicChange) {
+-	l.isKnown = true
++	l.isKnown, l.isWhole = true, true
+ 	clear(l.open)
+ 	for _, topic := range l.wants {
+ 		if l.not[topic] == "" {
+@@ -100,7 +113,8 @@ func (l *topicList) whole() (changes []nativeclient.TopicChange) {
+ 	return changes
+ }
+ 
+-func (l *topicList) takes(n nativeclient.SessionNews) {
++func (l *topicList) takes(n nativeclient.SessionNews) (hasBegun bool) {
++	wasKnown, before := l.isKnown && !l.isWhole, l.followed
+ 	for _, c := range n.Changes {
+ 		l.open[c.ID] = c
+ 	}
+@@ -123,7 +137,8 @@ func (l *topicList) takes(n nativeclient.SessionNews) {
+ 		}
+ 	}
+ 	if n.List != nil {
+-		l.isKnown = true
++		l.isKnown, l.isWhole = true, false
++		l.at = n.List.At
+ 		l.followed, l.leavesOut = slices.Clone(n.List.Topics), maps.Clone(n.List.LeavesOut)
+ 		for topic, reason := range n.List.TakenOff {
+ 			l.not[topic] = wordsFor(notFollowedSince, reason)
+@@ -143,6 +158,9 @@ func (l *topicList) takes(n nativeclient.SessionNews) {
+ 			l.not[c.Topic] = "Envoy does not say why"
+ 		}
+ 	}
++	return wasKnown && slices.ContainsFunc(l.followed, func(topic string) bool {
++		return slices.Contains(l.wants, topic) && !slices.Contains(before, topic)
++	})
+ }
+ 
+ func (l *topicList) lacks() (follows, ends []string) {
+@@ -194,6 +212,9 @@ func (l *topicList) report(name string) string {
+ 	fmt.Fprintf(&out, "following as %s\n", name)
+ 	for _, topic := range l.followed {
+ 		fmt.Fprintf(&out, "  %s\n", topic)
++		if l.stays[topic] {
++			out.WriteString("    is not in the command: Envoy keeps it on the list all the same, so its messages come too\n")
++		}
+ 		if gaps := l.leavesOut[topic]; len(gaps) > 0 {
+ 			said := make([]string, len(gaps))
+ 			for i, gap := range gaps {
+diff --git a/packages/envoy/cmd/envoy-follow/follow/topics_test.go b/packages/envoy/cmd/envoy-follow/follow/topics_test.go
+index ed518be5e0b..66ca7e8d4ce 100644
+--- a/packages/envoy/cmd/envoy-follow/follow/topics_test.go
++++ b/packages/envoy/cmd/envoy-follow/follow/topics_test.go
+@@ -111,8 +111,8 @@ func TestTopicList_ARestartChangesTheServicesListOnce(t *testing.T) {
+ 	}
+ 	wantsReport(t, "after the answer", l, []string{pushes, team}, nil)
+ 	l.takes(nativeclient.SessionNews{
+-		List: listOf(dropped), TakenOff: []nativeclient.TopicNotice{{Topic: pushes, Reason: "changed_elsewhere"}, {Topic: team, Reason: "changed_elsewhere"}},
+-		TakenOn: []nativeclient.TopicNotice{{Topic: dropped, Reason: "changed_elsewhere"}},
++		List: listOf(dropped), TakenOff: []nativeclient.TopicNotice{{Topic: pushes, Reason: nativeclient.ChangedElsewhere}, {Topic: team, Reason: nativeclient.ChangedElsewhere}},
++		TakenOn: []nativeclient.TopicNotice{{Topic: dropped, Reason: nativeclient.ChangedElsewhere}},
+ 	})
+ 	if l.isSettled() || !l.isDue() {
+ 		t.Errorf("after another copy's change the list is settled: %v, and wants a change: %v", l.isSettled(), l.isDue())
+diff --git a/packages/envoy/cmd/envoy-follow/follow_live_test.go b/packages/envoy/cmd/envoy-follow/follow_live_test.go
+index f779fec7478..58aeaaf2b3b 100644
+--- a/packages/envoy/cmd/envoy-follow/follow_live_test.go
++++ b/packages/envoy/cmd/envoy-follow/follow_live_test.go
+@@ -462,6 +462,13 @@ func TestFollow_AnOlderCopyStandsBackWhileANewerOneRuns(t *testing.T) {
+ 		t.Helper()
+ 		p.awaits(t, text, func() bool { return slices.Contains(p.taken("message"), "e-"+text) })
+ 	}
++	hearsOf := func(p *receiver, when string, want int) {
++		t.Helper()
++		p.awaits(t, "a gap for "+when, func() bool { return len(p.taken("gap")) >= want })
++		if got := p.taken("gap"); len(got) != want {
++			t.Errorf("the program gets %d gaps until %s, want %d", len(got), when, want)
++		}
++	}
+ 	older := e.startsFollowing(t, first, ownTopic, oneLess)
+ 	e.comments(t, "ACME", "roll-1")
+ 	gets(first, "roll-1")
+@@ -471,6 +478,7 @@ func TestFollow_AnOlderCopyStandsBackWhileANewerOneRuns(t *testing.T) {
+ 	e.comments(t, "GAMMA", "less-1")
+ 	e.comments(t, "BETA", "more-1")
+ 	gets(second, "more-1")
++	hearsOf(second, "the topic that the older copy does not follow", 1)
+ 	older.says(t, "a newer copy of this program runs")
+ 	for _, text := range []string{"roll-2", "roll-3"} {
+ 		e.comments(t, "ACME", text)
+@@ -499,10 +507,53 @@ func TestFollow_AnOlderCopyStandsBackWhileANewerOneRuns(t *testing.T) {
+ 	e.comments(t, "ACME", "roll-5")
+ 	gets(first, "roll-5")
+ 	gets(first, "less-2")
++	hearsOf(first, "the time in which its own topic was off the list", 2)
+ 	if len(first.of("e-more-2")) != 0 {
+ 		t.Error("the program gets a message of a topic that only the newer copy followed")
+ 	}
+-	older.stops(t)
++
++	e.startsFollowing(t, second, ownTopic, oneMore)
++	e.comments(t, "BETA", "more-3")
++	gets(second, "more-3")
++	hearsOf(second, "the time in which the older copy had taken the topic off", 2)
++	if len(second.of("e-more-2")) != 0 {
++		t.Error("the message that was sent while the topic was off the list has come after all")
++	}
++}
++
++func TestFollow_AGapThatIsNotTakenIsOwedAgainOnceTheOlderCopyHasTheListBack(t *testing.T) {
++	t.Parallel()
++	const ownTopic, oneMore = "notifications.dispatch.issue.ACME.>", "notifications.dispatch.issue.BETA.>"
++	e := startEnvoy(t)
++	first, second := newReceiver(t, "returned"), newReceiver(t, "returned")
++	program := programOf(t, first.account)
++	older := e.startsFollowing(t, first, ownTopic)
++	first.awaits(t, "the gap of its first start", func() bool { return len(first.taken("gap")) > 0 })
++	second.set(func(post) bool { return false }, nil)
++	newer := e.startsFollowing(t, second, ownTopic, oneMore)
++	second.awaits(t, "a gap that it refuses", func() bool { return len(second.gaps()) > 0 })
++	first.set(nil, func(p post) {
++		if p.EventID == "e-more-1" && slices.Contains(e.listOf(t, program), oneMore) {
++			t.Error("the older version gets a message of the newer one's topic while the list holds that topic")
++		}
++	})
++	e.comments(t, "BETA", "more-1")
++	e.comments(t, "ACME", "own-1")
++	older.says(t, "a newer copy of this program runs")
++	newer.stops(t)
++	first.awaits(t, "own-1, which stands behind more-1", func() bool { return slices.Contains(first.taken("message"), "e-own-1") })
++	if got := e.listOf(t, program); !slices.Equal(got, []string{ownTopic}) {
++		t.Errorf("the list is %q once the older copy goes on, want its own", got)
++	}
++
++	second.set(nil, nil)
++	e.startsFollowing(t, second, ownTopic, oneMore)
++	second.awaits(t, "the gap", func() bool { return len(second.taken("gap")) > 0 })
++	e.comments(t, "BETA", "more-2")
++	second.awaits(t, "more-2", func() bool { return slices.Contains(second.taken("message"), "e-more-2") })
++	if gaps := second.taken("gap"); len(gaps) != 1 || slices.Contains(second.taken("message"), "e-more-1") {
++		t.Errorf("the program takes %d gaps and %q, want one gap for more-1", len(gaps), second.taken("message"))
++	}
+ }
+ 
+ func notLetIn(t *testing.T, e *envoy) {
+diff --git a/packages/envoy/internal/testnats/ownmail/mailservices/mailservices.go b/packages/envoy/internal/testnats/ownmail/mailservices/mailservices.go
+index 0230b098212..a6cd8b46da7 100644
+--- a/packages/envoy/internal/testnats/ownmail/mailservices/mailservices.go
++++ b/packages/envoy/internal/testnats/ownmail/mailservices/mailservices.go
+@@ -62,16 +62,16 @@ func Start(t testing.TB, s Settings, private string) (stopReading func()) {
+ 	}
+ 
+ 	ownmail.CompareLists(t, s.Admin)
+-	return Read(t, s, clock.Real())
++	return Read(t, s.Servers, s.ReadToken, clock.Real())
+ }
+ 
+ // Read starts the read service with the clock c, on the stores that Start made, until stop is called or the test ends.
+ // It returns once the service reads old mail, which one that follows another does after 10 seconds: a session that asks
+-// before gets a random wait of up to 30.
+-func Read(t testing.TB, s Settings, c clock.Clock) (stop func()) {
++// before gets a wait of up to 30.
++func Read(t testing.TB, servers []string, tokenFile string, c clock.Clock) (stop func()) {
+ 	t.Helper()
+ 	log := logged(t, "the read service")
+-	reads := catchup.New(catchup.Values{NATSURLs: s.Servers, TokenFile: s.ReadToken, OldMailBytes: 1 << 30}, slog.New(slog.NewJSONHandler(log, nil)), c)
++	reads := catchup.New(catchup.Values{NATSURLs: servers, TokenFile: tokenFile, OldMailBytes: 1 << 30}, slog.New(slog.NewJSONHandler(log, nil)), c)
+ 	stop = ownmail.Run(t, "the read service", reads.Run, reads.Handler())
+ 	logtest.AwaitLogged(t, log, "the read service to read old mail", `"duty":"backlog"`)
+ 	return stop
+diff --git a/packages/envoy/nativeclient/newer.go b/packages/envoy/nativeclient/newer.go
+index 065ce65b433..505e8f81c8c 100644
+--- a/packages/envoy/nativeclient/newer.go
++++ b/packages/envoy/nativeclient/newer.go
+@@ -125,7 +125,7 @@ func (s *Session) hearsOfCopies(answer native.HeartbeatAnswer) {
+ 	s.mu.Unlock()
+ 	switch {
+ 	case is && !was:
+-		s.log.Warn("a newer process of the session runs, so this one has to stand back", "newer_id", id)
++		s.log.Info("a newer process of the session runs, so this one has to stand back", "newer_id", id)
+ 	case was && !is:
+ 		s.log.Info("no newer process of the session runs any more, so this one can go on", "newer_id", id)
+ 	}
+diff --git a/packages/envoy/nativeclient/sessionmail.go b/packages/envoy/nativeclient/sessionmail.go
+index 7646c56ee49..32a0bd94391 100644
+--- a/packages/envoy/nativeclient/sessionmail.go
++++ b/packages/envoy/nativeclient/sessionmail.go
+@@ -91,7 +91,8 @@ type TopicChange struct {
+ }
+ 
+ // ListAt names a list in the service's log and the stay of the session that it belongs to. The host stores it
+-// whole and compares nothing in it. CameBy is 0 for a session that has never moved between the two paths. Write is
++// whole. It compares ListSeq alone, and only with that of a copy of the same LogID: a copy with a higher one came
++// under a newer list. CameBy is 0 for a session that has never moved between the two paths. Write is
+ // empty where the service speaks version 58 of the calls.
+ type ListAt struct {
+ 	LogID   string
