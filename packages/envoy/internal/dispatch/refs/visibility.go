@@ -348,7 +348,7 @@ func VisibleKind(kind, address, param string) string {
 		return "false"
 	}
 	return VisibilityMarker + kind + ` */(` +
-		visibleWhere(`'`+StoredKindOf(kind)+`'`, address, entry.visibility.compares.authorIs(`visible_node`, param)) +
+		visibleWhere(`'`+StoredKindOf(kind)+`'`, store.SearchValue(address), entry.visibility.compares.authorIs(`visible_node`, param)) +
 		` and ` + notStaleOfLiteralKind(kind, address) + `)`
 }
 
@@ -408,7 +408,7 @@ func visibleStoredKind(kind, address, param string) (join, columns, predicate st
 	join = `left join lateral (
 			select ` + StoredRowOf(row) + `, ` + VisibleKindRow(kind, row, param) + ` as seen
 			from graph_nodes ` + row + `
-			where ` + row + `.kind = '` + StoredKindOf(kind) + `' and ` + row + `.id = ` + address + `
+			where ` + row + `.kind = '` + StoredKindOf(kind) + `' and ` + row + `.id = ` + store.SearchValue(address) + `
 			offset 0
 		) ` + alias + ` on true`
 	return join, StoredColumnsOf(alias), `coalesce(` + alias + `.seen, true)`
@@ -468,7 +468,7 @@ func unlikeAbsentRow(kind, alias string) string {
 // It reads `visibility` once, opened by StoredNodeMarker.
 func StoredNodeJoin(kindExpr, address string) (join, columns string) {
 	return `left join lateral (select ` + StoredRowOf(`stored_node`) + ` from graph_nodes stored_node
-		where stored_node.kind = ` + kindExpr + ` and stored_node.id = ` + address + `
+		where stored_node.kind = ` + store.SearchValue(kindExpr) + ` and stored_node.id = ` + store.SearchValue(address) + `
 		offset 0) ` + storedNodeAlias + ` on true`, StoredColumnsOf(storedNodeAlias)
 }
 
@@ -587,7 +587,7 @@ func visibleEnd(kinds NodeKinds, kindExpr, idExpr string, byRefKey bool, param s
 	if kinds.mayBeStanding() {
 		stale = ` and not ` + staleOfKindSQL(kindExpr, idExpr)
 	}
-	visible := visibleWhere(storedKindSQL(kindExpr), address, authorIsOfRow(`visible_node`, param))
+	visible := visibleWhere(store.SearchValue(storedKindSQL(kindExpr)), store.SearchDerived(address), authorIsOfRow(`visible_node`, param))
 	if gated {
 		visible = authorOnlyGate(kindExpr, idExpr, visible)
 	}
@@ -614,7 +614,7 @@ func gatedEnd(kindExpr, idExpr string, byRefKey bool, param string) string {
 // standing kind is not (staleOfKindSQL), as VisibleKind holds one.
 func VisibleNode(kindExpr, idExpr, param string) string {
 	return VisibilityMarker + `the row's own kind */(` + graphstore.AddressKindSQL(kindExpr, idExpr) + ` in (` +
-		registrySQL.kinds + `) and ` + visibleWhere(storedKindSQL(kindExpr), idExpr, authorIsOfRow(`visible_node`, param)) +
+		registrySQL.kinds + `) and ` + visibleWhere(store.SearchValue(storedKindSQL(kindExpr)), store.SearchValue(idExpr), authorIsOfRow(`visible_node`, param)) +
 		` and not ` + staleOfKindSQL(kindExpr, idExpr) + `)`
 }
 
@@ -702,7 +702,7 @@ func unhiddenKind(kind, address, param string) string {
 	}
 	const alias = "hidden_node"
 	return `not exists (select 1 from graph_nodes ` + alias + ` where ` + alias + `.kind = '` + StoredKindOf(kind) + `' and ` +
-		alias + `.id = ` + address + ` and ` + MayBeRefusedRow(kind, alias) + ` and not ` + VisibleKindRow(kind, alias, param) + `)`
+		alias + `.id = ` + store.SearchValue(address) + ` and ` + MayBeRefusedRow(kind, alias) + ` and not ` + VisibleKindRow(kind, alias, param) + ` offset 0)`
 }
 
 // visibleHeldRow is the body both of those render: the row itself says whether the acting
@@ -713,8 +713,9 @@ func visibleHeldRow(alias, authorIs string) string {
 }
 
 // visibleWhere is the body every rendered predicate shares: the store's row for the node, if it
-// holds one, says whether the acting person may see it. authorIs is the comparison of that row's
-// author, visible_node.made_by, with the acting credential that the node's kind states.
+// holds one, says whether the acting person may see it. kindExpr and address come in the form that an
+// index is searched with (store.SearchValue). authorIs is the comparison of that row's author,
+// visible_node.made_by, with the acting credential that the node's kind states.
 //
 // It is a scalar subquery and not an `exists`, so the planner keeps it a sub-plan over the
 // `graph_nodes` primary key rather than flattening it into an anti-join that reads the whole
@@ -732,12 +733,12 @@ func visibilityEvidence(kind, address string) string {
 			  and visible_tuple.kind = '` + graphstore.AttributeVisibility + `' and visible_tuple.to_kind = '` + graphstore.KindValue + `'
 			order by visible_tuple.seq desc
 			limit 1))::text
-		from graph_nodes visible_node where visible_node.kind = '` + StoredKindOf(kind) + `' and visible_node.id = ` + address + `)`
+		from graph_nodes visible_node where visible_node.kind = '` + StoredKindOf(kind) + `' and visible_node.id = ` + store.SearchValue(address) + `)`
 }
 
 func reservedNode(kind, address string) string {
 	return VisibilityMarker + kind + ` */exists(select 1 from graph_nodes visible_node where visible_node.kind = '` +
-		StoredKindOf(kind) + `' and visible_node.id = ` + address + ` and visible_node.visibility = '` + graphstore.VisibilityAuthor + `')`
+		StoredKindOf(kind) + `' and visible_node.id = ` + store.SearchValue(address) + ` and visible_node.visibility = '` + graphstore.VisibilityAuthor + `' offset 0)`
 }
 
 func anyScopeNodeReserved() string {
