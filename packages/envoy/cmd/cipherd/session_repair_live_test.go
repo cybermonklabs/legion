@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/sessionmove"
 	"github.com/sjawhar/envoy/internal/sessionmove/live/livetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -115,17 +116,35 @@ func (l *lostPath) hasItsPath(t *testing.T) {
 	}
 }
 
+type allRun struct {
+	command     *exec.Cmd
+	out, errout bytes.Buffer
+	began       time.Time
+}
+
+func (s *restoreStand) startsAll(t *testing.T) *allRun {
+	t.Helper()
+	r := &allRun{began: time.Now()}
+	r.command = exec.CommandContext(t.Context(), cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-admin", Dir: "../envoy-admin"}),
+		"session", "repair", "--all", "--servers", s.moveStand.hub, "--sign-in-url", s.signIn, "--token-file", s.token, "--operator-token-file", s.operator)
+	r.command.Stdout, r.command.Stderr = &r.out, &r.errout
+	if err := r.command.Start(); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func (r *allRun) end(t *testing.T) (result string, code int, took time.Duration) {
+	t.Helper()
+	_ = r.command.Wait()
+	took = time.Since(r.began)
+	t.Logf("exit %d after %s\n%s%s", r.command.ProcessState.ExitCode(), took, r.errout.String(), r.out.String())
+	return r.out.String(), r.command.ProcessState.ExitCode(), took
+}
+
 func (s *restoreStand) repairsAll(t *testing.T) (result string, code int, took time.Duration) {
 	t.Helper()
-	var out, errout bytes.Buffer
-	command := exec.CommandContext(t.Context(), cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-admin", Dir: "../envoy-admin"}),
-		"session", "repair", "--all", "--servers", s.moveStand.hub, "--sign-in-url", s.signIn, "--token-file", s.token, "--operator-token-file", s.operator)
-	command.Stdout, command.Stderr = &out, &errout
-	began := time.Now()
-	_ = command.Run()
-	took = time.Since(began)
-	t.Logf("exit %d after %s\n%s%s", command.ProcessState.ExitCode(), took, errout.String(), out.String())
-	return out.String(), command.ProcessState.ExitCode(), took
+	return s.startsAll(t).end(t)
 }
 
 func (s *restoreStand) leavesUnanswered(session string) {
@@ -153,15 +172,18 @@ func everySessionGetsItsPath(t *testing.T, older bool) {
 	if !older {
 		s.copyPathTables(t, false)
 	}
-	never, back := s.mover(t, "never moved"), s.mover(t, "goes back")
-	s.at(back.id).KeepsLists(t)
-	newSide := s.at(back.id).NewSide(t, s.log)
+	never, goesBack := s.mover(t, "never moved"), s.loses(t, "goes_back", "native", 1, moveID(6)).movedAtTheSignIn(t).hasARecord(t, s.log)
+	back := s.moverOf(goesBack.login)
+	if _, err := connectTo(t, s.databaseURL).Exec(t.Context(), `update session_path_changes set from_path_ends = now() where session = $1`, back.id); err != nil {
+		t.Fatal(err)
+	}
+	goesBack.hub.KeepsLists(t)
+	newSide := goesBack.hub.NewSide(t, s.log)
 	newSide.SessionRecords(t)
 	newSide.Draws("", 0)
 
 	s.loses(t, "moved_before_the_backup", "native", 1, moveID(1)).movedAtTheSignIn(t).hasARecord(t, s.log)
 	laterWord := s.loses(t, "has_a_later_word", "native", 1, moveID(2)).movedAtTheSignIn(t).hasARecord(t, s.log)
-	back.ends(t, sessionmove.ExitDone, "handed over: native serves "+back.id)
 	if older {
 		s.copyPathTables(t, false)
 		if _, err := connectTo(t, s.databaseURL).Exec(t.Context(), `update backup_of_session_paths set path = 'a-later-word' where session = $1`, laterWord.hub.ID); err != nil {
@@ -185,17 +207,17 @@ func everySessionGetsItsPath(t *testing.T, older bool) {
 	damaged.hub.Put(t, native.TransfersBucket, []byte(livetest.Words))
 	states(damaged, 1, 0, listentry.List{CameBy: &first, From: &listentry.Position{LogID: newSide.LogName(), LogSeq: 1}})
 
-	newSide.Hub = s.at(back.id)
-	list := newSide.States(1, 0, listentry.List{Topics: []string{back.follows}, CameBy: &first, From: &listentry.Position{LogID: newSide.LogName(), LogSeq: back.confirmed}})
+	newSide.Hub = goesBack.hub
+	list := newSide.States(1, 0, listentry.List{Topics: []string{back.follows}, CameBy: &first, From: &listentry.Position{LogID: newSide.LogName(), LogSeq: 1}})
 	newSide.ServesSince(list, back.mail(t, "finished on native"), back.mail(t, "waits for the way back"))
+	newSide.EndsItsList(list, func() {})
 	back.to = "legacy"
 	back.isKilledAtRequest(t, 3, false)
 	record, _ := back.record(t)
 	if record.State != native.TransferOpen || record.Change == nil || record.Change.Side != native.SideLegacy || record.Change.Place != second {
 		t.Fatalf("the killed way back left %+v with %+v", record, record.Change)
 	}
-	newSide.EndsItsList(list, func() {})
-	s.lost = append(s.lost, &lostPath{moveStand: s.moveStand, hub: newSide.Hub, path: "legacy", place: 2, transfer: record.TransferID})
+	goesBack.path, goesBack.place, goesBack.transfer = "legacy", 2, record.TransferID
 
 	s.start(t, []string{restores}, []string{restores})
 	s.copyPathTables(t, true)
@@ -215,14 +237,21 @@ func everySessionGetsItsPath(t *testing.T, older bool) {
 	}
 
 	s.start(t, []string{offersLegacy}, []string{offersLegacy})
-	if result, code, _ := s.repairsAll(t); code != sessionmove.ExitDone || !strings.HasPrefix(result, "repaired: 3 records") || !strings.Contains(result, "Nothing is left.\n") {
-		t.Fatalf("the run once sessions may sign in ended with %d and\n%s", code, result)
-	}
+	run := s.startsAll(t)
+	testwait.Until(t, "the way back to close", func() (native.Transfer, bool) {
+		record, _ := back.record(t)
+		return record, record.State == native.TransferClosed && record.Change.Side == native.SideLegacy && record.Change.Place == second
+	})
+	back.client = listenertest.StartStandIn(t, s.admin, back.id, listenertest.Done)
+	back.servedOnLegacy(t, "waits for the way back")
+	never.mail(t, "after the restore")
+	never.servedOnLegacy(t, "after the restore")
 	for _, l := range s.lost {
 		l.hasItsPath(t)
-		if l.login.pathStand != nil {
-			l.login.requireAdmittedOn(t, l.path)
-		}
+		l.login.requireAdmittedOn(t, l.path)
+	}
+	if result, code, _ := run.end(t); code != sessionmove.ExitDone || !strings.HasPrefix(result, "repaired: 3 records") || !strings.Contains(result, "Nothing is left.\n") {
+		t.Fatalf("the run once sessions may sign in ended with %d and\n%s", code, result)
 	}
 	for _, l := range []*lostPath{byLog, damaged} {
 		record, err := s.recordOf(l.hub.ID)
@@ -230,13 +259,6 @@ func everySessionGetsItsPath(t *testing.T, older bool) {
 			t.Errorf("the record of %s is %+v with %+v, %v", l.hub.ID, record, record.Change, err)
 		}
 	}
-
-	if record, _ := back.record(t); record.State != native.TransferClosed || record.Change.Side != native.SideLegacy || record.Change.Place != second {
-		t.Errorf("the record of the way back is %+v with %+v", record, record.Change)
-	}
-	back.servedOnLegacy(t, "waits for the way back")
-	never.mail(t, "after the restore")
-	never.servedOnLegacy(t, "after the restore")
 }
 
 func (s *restoreStand) recordOf(id string) (native.Transfer, error) {

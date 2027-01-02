@@ -303,7 +303,7 @@ Send the agent a direct message that messages may be missing, with the time of i
 
 A way back that no store names any more can also be lost for a session that the native path serves now.
 No line says so.
-Its agent hears of it from its own program, if its plugin holds that change (INFRA-9352), and only for what happened since its first sign-in with that plugin.
+Its agent hears of it from its own program, if that program notices a change of the path by itself, and only for what happened since its first sign-in with such a program.
 
 These reasons come from a repair alone:
 
@@ -340,13 +340,14 @@ It takes them from the records and from the lists in the log.
 
 3. Run the same command without `--check`, until it says `None left.`
    It ends with 75 each time, also then, since the records still wait.
-   It writes the new links into the open records too, so skip the hub page's own steps for the paths and for those links.
+   It writes the new links into the open records too.
 
    It reads every record and every list before it sets the first path.
    Where it cannot read one, it sets none and names the session: a wrong path could lose mail.
 
-4. Let sessions sign in again, with the offer of `native` taken back:
-   set `BROKER_NATS_SESSION_PROFILES` to `legacy` on every pod of the sign-in service.
+4. Let sessions sign in again one minute after the last request, with the offer of `native` taken back.
+   If Dispatch's database came back older too, the hub's page says what comes before that.
+   Set `BROKER_NATS_SESSION_PROFILES` to `legacy` on every pod of the sign-in service.
    In the same step take out `BROKER_NATS_NATIVE_SESSIONS`, and `BROKER_NATS_NEW_SESSION_PATH`, which is then `legacy`.
    A session that has its path back on `native` stays there.
    Each session without a path starts on the old one.
