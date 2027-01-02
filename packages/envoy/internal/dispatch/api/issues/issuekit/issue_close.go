@@ -485,7 +485,7 @@ func (s *Server) compareChecksAsClose(ctx context.Context, issueKey string, atDe
 	var checks []displaymodel.CheckBlock
 	if inputs.ApprovedVersion != 0 {
 		checks, err = checkkit.ApprovedCheckBlocks(ctx, pool, artifact.ID, inputs.ApprovedVersion, "", nil)
-	} else if projection, err = liveVerification(ctx, s.Deps.Docs, artifact.ID); err == nil {
+	} else if projection, err = checkkit.LiveVerification(ctx, s.Deps.Docs, artifact.ID); err == nil {
 		checks, err = checkkit.ProjectedCheckBlocks(ctx, pool, projection, nil)
 	}
 	if err != nil || len(checks) == 0 {

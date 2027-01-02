@@ -328,29 +328,10 @@ var newestPullRequestHeadAnsweredRead = "with recursive " + answeredHeadsRelatio
 // (answered_heads and answer_places in answeredHeadsRelation), so one learn of N commits costs N
 // times the request's answers.
 func HeadStoredAt(ctx context.Context, q store.Queryer, repoFull, sha, issueKey string, answers HeadAnswers) (stored, unattributed bool, err error) {
-	var row pgx.Row
-	if answers.empty() {
-		row = q.QueryRow(ctx, headStoredAtWriterRead, repoFull, sha, issueKey)
-	} else {
-		row = q.QueryRow(ctx, headStoredAtAnsweredRead, append([]any{repoFull, sha, issueKey}, answers.args()...)...)
-	}
-	if err = row.Scan(&stored, &unattributed); err != nil {
+	heads, err := HeadsStoredAt(ctx, q, [][3]string{{repoFull, sha, issueKey}}, answers)
+	if err != nil {
 		return false, false, fmt.Errorf("read the stored pull request heads of %s at %s: %w", repoFull, sha, err)
 	}
-	return stored, unattributed, nil
+	held := heads[[3]string{repoFull, sha, issueKey}]
+	return held.Stored, held.Unattributed, nil
 }
-
-const headStoredAtQuery = `
-	select count(*) > 0,
-		coalesce(bool_or(not attribution_complete and issue_key is distinct from $3::text), false)
-	from pull_request_heads
-	where lower(repo) = lower($1) and head_sha = $2 and state in ('open', 'merged')`
-
-const headStoredAtWriterRead = storedHeadsWith + headStoredAtQuery
-
-var headStoredAtAnsweredRead = "with recursive " + answeredHeadsRelation(4, headStoredAtAnswers) + "\n" + headStoredAtQuery
-
-const headStoredAtAnswers = `lower(answer.repo) = lower($1) and answer.head_sha = $2
-	or (lower(answer.repo), answer.number) in (` + headsStoredAtCommit + `)`
-
-const headsStoredAtCommit = `select lower(repo), number from public.pull_request_heads where lower(repo) = lower($1) and head_sha = $2`
