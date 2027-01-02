@@ -44,6 +44,7 @@ type pagedList struct {
 }
 
 var pagedLists = map[string]func(t *testing.T) pagedList{
+	"/api/v2/answers": pagedAnswers,
 	"/api/v2/issues": func(t *testing.T) pagedList {
 		list := pagedIssues(t)
 		list.target, list.hidden = "/api/v2/issues?label=paged", "VAULT-1"
@@ -292,6 +293,10 @@ func defaultOrderIsFixed(t *testing.T, route core.ApiRouteForTest) bool {
 	sort, sorts := query.Field("sort")
 	if !sorts {
 		return route.Orders[0].Fixed
+	}
+	if route.HumaReads {
+		// The list requires a sort or chooses one in its handler, so its schema names no default.
+		return !slices.ContainsFunc(route.Orders, func(order keyset.Order) bool { return !order.Fixed })
 	}
 	request, err := api.DecodeV2RequestForTest(httptest.NewRequest(http.MethodGet, "/api/v2/list", nil), route)
 	if err != nil {

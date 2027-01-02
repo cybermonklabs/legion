@@ -38,7 +38,7 @@ var List = routing.Declare(Operations, routing.Operation[ListInput, ListOutput]{
 		Caller: routing.Caller{Kind: routing.CallerSignedIn}, Sight: routing.SightFiltered, Kind: routing.KindCollection, Key: "{id}", Resource: "answers",
 		Versions: routing.OnlyV2, Read: routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory}, CrossProject: true, OnRequestPool: true,
 		List: resource.Bounds, Orders: Oldest.Orders(),
-		Refusals: slices.Concat(Oldest.Refusals(), resource.ListRefusals, []apicode.Refusal{
+		Refusals: slices.Concat(Oldest.Refusals(), []apicode.Refusal{
 			{Condition: apicode.DocumentMissing, Code: apicode.ArtifactNotFound},
 		}),
 	},
