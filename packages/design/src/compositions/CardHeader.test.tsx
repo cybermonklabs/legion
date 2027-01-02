@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { CardHeader, type CardHeaderPlace, type CardHeaderProps } from "./index";
 
 const values = {
@@ -49,6 +49,56 @@ test("CardHeader carries every supplied value", () => {
   const badge = container.querySelector("[data-card-badge-room]");
   expect(badge?.textContent).toContain("Saving");
   expect(container.querySelector("header")?.textContent).not.toContain("Saving");
+});
+
+async function typeOnPriority(key: string, init = {}) {
+  const view = render(<CardHeader {...values} />);
+  const priority = view.getByRole("button", { name: "Priority of CORE-1: P1" });
+  await act(async () => {
+    fireEvent.keyDown(priority, { key, ...init });
+  });
+  return { ...view, priority };
+}
+
+test("the priority's button names the dialog that it opens", async () => {
+  const { priority } = await typeOnPriority("ArrowDown");
+  expect(priority.getAttribute("aria-haspopup")).toBe("dialog");
+  const popup = screen.getByRole("dialog", { name: "Priority" });
+  expect(priority.getAttribute("aria-controls")).toBe(popup.id);
+});
+
+test("a letter typed on the closed priority opens its list with that letter; Space, a shortcut and an input method's key do not", async () => {
+  const { priority, unmount } = await typeOnPriority("3");
+  expect(screen.getByRole("combobox", { name: "Search priorities" })).toHaveProperty("value", "3");
+  expect(screen.getAllByRole("option").map((row) => row.textContent)).toEqual(["P3"]);
+  expect(priority.getAttribute("aria-expanded")).toBe("true");
+  unmount();
+  for (const [key, init] of [
+    [" ", {}],
+    ["p", { ctrlKey: true }],
+    ["p", { metaKey: true }],
+    ["p", { altKey: true }],
+    ["p", { isComposing: true }],
+    ["Tab", {}],
+  ] as const) {
+    const closed = await typeOnPriority(key, init);
+    expect(closed.priority.getAttribute("aria-expanded"), JSON.stringify([key, init])).toBe(
+      "false"
+    );
+    closed.unmount();
+  }
+});
+
+test("the priority list says aloud that nothing matches, in a region that is there before", async () => {
+  await typeOnPriority("ArrowDown");
+  const status = screen.getByRole("status");
+  expect(status.textContent).toBe("");
+  const search = screen.getByRole("combobox", { name: "Search priorities" });
+  fireEvent.change(search, { target: { value: "zzz" } });
+  expect(screen.getByRole("status")).toBe(status);
+  expect(status.textContent).toBe("No priority matches that.");
+  fireEvent.change(search, { target: { value: "P" } });
+  expect(status.textContent).toBe("");
 });
 
 test("the head draws its parts in the card's order, the kind last", () => {

@@ -212,3 +212,6 @@ github-send-allowances|exclusive|transaction|share=commit-pulls:4711|advisory|41
 # captured at c67bbc91ab6a (standalone SQL capture on an isolated database)
 person-nodes-session|exclusive|transaction|value=fixture-session|advisory|2788006724|43|2|ExclusiveLock
 person-nodes-person|exclusive|transaction|value=alice|advisory|302767787|125|2|ExclusiveLock
+# captured at 27891442ab42 (standalone SQL capture on an isolated database)
+source-value|exclusive|transaction|issue=ACME-1|advisory|1397052244|3374959623|2|ExclusiveLock
+source-value|shared|transaction|issue=ACME-1|advisory|1397052244|3374959623|2|ShareLock

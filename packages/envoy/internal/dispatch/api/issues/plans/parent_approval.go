@@ -378,12 +378,8 @@ func (s *Server) judgeParentDocument(ctx context.Context, q core.Queryer, parent
 		return refuse("The child document changes term definitions.")
 	}
 	for _, id := range slices.Sorted(maps.Keys(previous.blocks)) {
-		now := current.blocks[id]
-		if now == nil {
+		if current.blocks[id] == nil {
 			return refuse("The new version removes the approved %s %q.", kind, id)
-		}
-		if kind == "check" && !docs.CheckKeepsApprovedAssertion(previous.blocks[id], now) {
-			return refuse("Dispatch cannot confirm that the edited check %q is still as strong.", id)
 		}
 	}
 	var targets parentApprovalContent

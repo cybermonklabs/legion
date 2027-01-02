@@ -1,0 +1,5 @@
+kind: Fixed
+body: A new pull request head with no `merge-window` run no longer waits for missing facts for longer than 15 minutes in a row when the facts it lacks change from pass to pass; it then gets its `Not judged` run. A head with a posted run keeps it, as before, until one fact has been missing for 15 minutes.
+time: 2027-01-02T07:24:12Z
+custom:
+    Issue: INFRA-7964

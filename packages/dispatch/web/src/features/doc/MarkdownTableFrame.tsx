@@ -1,5 +1,5 @@
 import { Button, Chip } from "@legion/design/ui";
-import type { EditorTableFrame } from "@legion/proof-editor";
+import type { TableFrameHost } from "@legion/proof-editor/table-frame-dom";
 import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ColumnFilter } from "../../components/ColumnFilter";
@@ -37,16 +37,16 @@ const ALL_ROWS = Number.MAX_SAFE_INTEGER;
 const PAGE_SIZES = [25, 50, 100, ALL_ROWS] as const;
 
 interface FrameEntry {
-  readonly frame: EditorTableFrame;
+  readonly frame: TableFrameHost;
   readonly stateKey: string;
 }
 
-type RecordCopyOrder = (frame: EditorTableFrame, order: readonly number[] | undefined) => void;
+type RecordCopyOrder = (frame: TableFrameHost, order: readonly number[] | undefined) => void;
 
 interface FrameProps extends FrameEntry {
   readonly engine: MarkdownEngine;
   readonly stable: boolean;
-  readonly takeSearchFocus: (frame: EditorTableFrame) => boolean;
+  readonly takeSearchFocus: (frame: TableFrameHost) => boolean;
   readonly view: MarkdownTableView;
   readonly views: MarkdownTableViews;
   readonly recordCopyOrder: RecordCopyOrder;
@@ -213,7 +213,14 @@ function MarkdownTableFrame({
                 <Button
                   onClick={() => {
                     setFilter(null);
-                    change((before) => ({ ...EMPTY_VIEW, allRows: before.allRows, open: true }));
+                    change((before) => ({
+                      ...EMPTY_VIEW,
+                      allRows: before.allRows,
+                      columnsOpen: before.columnsOpen,
+                      open: true,
+                      starts: before.starts,
+                      widths: before.widths,
+                    }));
                   }}
                   size="compact"
                 >
@@ -226,7 +233,13 @@ function MarkdownTableFrame({
                   onClick={() => {
                     frame.resting.hidden = false;
                     frame.search.focus({ preventScroll: true });
-                    change((before) => ({ ...EMPTY_VIEW, allRows: before.allRows }));
+                    change((before) => ({
+                      ...EMPTY_VIEW,
+                      allRows: before.allRows,
+                      columnsOpen: before.columnsOpen,
+                      starts: before.starts,
+                      widths: before.widths,
+                    }));
                   }}
                   size="compact"
                 >
@@ -329,11 +342,11 @@ export function MarkdownTableFrames({
 }: {
   readonly frames: readonly FrameEntry[];
   readonly stable: boolean;
-  readonly takeSearchFocus: (frame: EditorTableFrame) => boolean;
+  readonly takeSearchFocus: (frame: TableFrameHost) => boolean;
   readonly views: MarkdownTableViews;
 }): ReactNode {
   const engine = loadedEngine();
-  const copyOrders = useMemo(() => new WeakMap<EditorTableFrame, readonly number[]>(), []);
+  const copyOrders = useMemo(() => new WeakMap<TableFrameHost, readonly number[]>(), []);
   const recordCopyOrder = useMemo<RecordCopyOrder>(
     () => (frame, order) => {
       if (order === undefined) copyOrders.delete(frame);
@@ -362,7 +375,15 @@ export function MarkdownTableFrames({
   return frames.map(({ frame, stateKey }) => {
     const view = views.read(stateKey);
     const modeled = view.open || tableViewActive(view);
-    if (!modeled && view.page === null && frame.node.childCount <= frame.pageSize + 1) return null;
+    if (
+      !modeled &&
+      view.page === null &&
+      view.widths.size === 0 &&
+      !view.columnsOpen &&
+      frame.node.childCount <= frame.pageSize + 1
+    ) {
+      return null;
+    }
     const Frame = modeled ? ModeledTableFrame : MarkdownTableFrame;
     return (
       <Frame

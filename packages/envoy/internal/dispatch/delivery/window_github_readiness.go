@@ -13,7 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
@@ -305,7 +305,7 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 	out := &mergewindow.GitHubReadiness{Head: p.Head, BaseRef: p.BaseRef, Base: base,
 		Review: windowReviewDecision(p.ReviewDecision), Conflict: "UNKNOWN", ReadAt: started,
 		NonCandidate: !repo.candidate(p)}
-	if p.Mergeable != "CONFLICTING" || p.ReadinessBaseOID == base {
+	if !p.conflictAtReadBase() || p.ReadinessBaseOID == base {
 		out.RepositoryID, out.PullID = p.readinessPullIDs()
 	}
 	if p.ReviewRequests != nil {
@@ -331,11 +331,11 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 		out.MergeCommit = merge.OID
 	}
 	switch {
-	case p.Mergeable == "CONFLICTING" || p.Mergeable == "MERGEABLE" && mergeMatches:
+	case p.conflictAtReadBase() || p.Mergeable == "MERGEABLE" && mergeMatches:
 		out.Conflict = p.Mergeable
 	case mergeOfOlderTrunk:
 		out.Conflict, out.Base, out.MergeCommit, out.BaseBehindRead = p.Mergeable, merge.Parents.Nodes[0].OID, merge.OID, true
-	case p.Mergeable == "UNKNOWN":
+	case p.Mergeable == "UNKNOWN" || p.Mergeable == "CONFLICTING":
 		out.MergeabilityPending = true
 	case p.Mergeable == "MERGEABLE":
 		staleBase := mergeRead && merge.Parents.Nodes[0].OID == p.ReadinessBaseOID && merge.Parents.Nodes[1].OID == p.Head
@@ -395,7 +395,7 @@ func (r *WindowReconcile) resolveReadinessRunApps(ctx context.Context, repo wind
 	if err := json.Unmarshal(settlement, &held); err != nil {
 		return fmt.Errorf("decode the window checks of %s#%d at %s: %w", repo.full, number, o.Head, err)
 	}
-	var named []cistore.CheckRunRef
+	var named []cirecord.CheckRunRef
 	for _, run := range held.evidence() {
 		if run.AppID != 0 || !slices.Contains(o.Rules.Required, run.Name) || slices.ContainsFunc(o.HeadChecks.Contexts, func(g mergewindow.GitHubCheckEvidence) bool {
 			return g.Name == run.Name && uint64(g.Run) == run.ID
@@ -416,7 +416,7 @@ func (r *WindowReconcile) resolveReadinessRunApps(ctx context.Context, repo wind
 	return recordWindowRunApps(ctx, r.pool, repo.full, number, o.Head, named)
 }
 
-func (r *WindowReconcile) checkRunApp(ctx context.Context, repo windowRepo, run cistore.CheckRunRef) (uint64, error) {
+func (r *WindowReconcile) checkRunApp(ctx context.Context, repo windowRepo, run cirecord.CheckRunRef) (uint64, error) {
 	token, err := r.github.RepositoryToken(ctx, repo.owner, repo.name)
 	if err != nil {
 		return 0, fmt.Errorf("read the App of check run %d: %w", run.ID, err)
@@ -438,6 +438,18 @@ func (p windowGitHubPull) readinessPullIDs() (int64, int64) {
 		return 0, 0
 	}
 	return repositoryID, pullID
+}
+
+func (p windowGitHubPull) conflictAtReadBase() bool {
+	if p.Mergeable != "CONFLICTING" || p.ReadinessBase == nil || p.ReadinessBase.Target.OID == "" {
+		return false
+	}
+	base := p.ReadinessBase.Target.OID
+	if p.ReadinessBaseOID == base {
+		return true
+	}
+	merge := p.ReadinessMerge.commit
+	return merge != nil && len(merge.Parents.Nodes) == 2 && merge.Parents.Nodes[0].OID == base && merge.Parents.Nodes[1].OID == p.Head
 }
 
 func readinessChecksNotBehind(checks *mergewindow.GitHubReadinessChecks, rules *mergewindow.GitHubReadinessRules, settlement, view []byte) bool {
@@ -466,8 +478,8 @@ func readinessChecksNotBehind(checks *mergewindow.GitHubReadinessChecks, rules *
 	return true
 }
 
-func readinessRecordRuns(settlement, view []byte) ([]cistore.CheckRunRef, error) {
-	var runs []cistore.CheckRunRef
+func readinessRecordRuns(settlement, view []byte) ([]cirecord.CheckRunRef, error) {
+	var runs []cirecord.CheckRunRef
 	if len(settlement) != 0 {
 		held, err := windowSettlementAppRuns(settlement)
 		if err != nil {
@@ -481,7 +493,7 @@ func readinessRecordRuns(settlement, view []byte) ([]cistore.CheckRunRef, error)
 			return nil, err
 		}
 		for _, run := range held.AppRuns {
-			ref := cistore.CheckRunRef{Name: run.Name, ID: uint64(run.ID), AppID: uint64(run.AppID)}
+			ref := cirecord.CheckRunRef{Name: run.Name, ID: uint64(run.ID), AppID: uint64(run.AppID)}
 			if run.Status == string(cievidence.RunCompleted) {
 				ref.Conclusion = run.Conclusion
 			}

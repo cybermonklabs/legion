@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -132,7 +133,7 @@ func (r *doneByChecksRig) makeIssue(issue doneByChecksIssueSpec) madeIssue {
 	if issue.reviewing {
 		status = "needs_review"
 	}
-	r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": status, "labels": []string{"legion"}}, http.StatusOK, &created)
+	r.person(http.MethodPatch, "/api/v2/issues/"+created.Key, map[string]any{"status": status, "labels": []string{"legion"}}, http.StatusOK, &created)
 	r.issues = append(r.issues, walkIssue{key: created.Key, title: issue.title, number: issue.number, retroBefore: issue.reviewing})
 	return madeIssue{createdIssue: created, spec: spec}
 }
@@ -145,10 +146,10 @@ func (r *doneByChecksRig) documents(key string, issue doneByChecksIssueSpec) {
 	}
 	slices.Sort(names)
 	for _, name := range names {
-		r.person(http.MethodPost, "/api/v1/issues/"+key+"/artifacts", map[string]string{"name": name, "content": issue.documents[name]}, http.StatusCreated, nil)
+		r.person(http.MethodPost, "/api/v2/issues/"+key+"/artifacts", map[string]string{"name": name, "content": issue.documents[name]}, http.StatusCreated, nil)
 	}
 	if issue.verification != "" {
-		r.person(http.MethodPost, "/api/v1/issues/"+key+"/artifacts",
+		r.person(http.MethodPost, "/api/v2/issues/"+key+"/artifacts",
 			map[string]string{"name": "verification.md", "content": issue.verification}, http.StatusCreated, nil)
 	}
 }
@@ -334,7 +335,7 @@ func (r *doneByChecksRig) recordCheck(check, verdict, commit string) string {
 	if !ok {
 		t.Fatalf("no tester of %s registered before its result", r.key)
 	}
-	status, answer := r.agent(http.MethodPost, "/api/v1/issues/"+r.key+"/results", map[string]any{
+	status, answer := r.agent(http.MethodPost, "/api/v2/issues/"+r.key+"/results", map[string]any{
 		"actor": map[string]string{"kind": "session", "id": tester.session}, "check": check,
 		"verdict": verdict, "commit": commit, "surface": "cli", "run": "go test ./internal/widgets/", "observed": "the widgets reported " + verdict,
 		"negative_control": "a widget built broken fails go test ./internal/widgets/",
@@ -384,13 +385,11 @@ func (a doneByChecksAnswer) String() string {
 }
 
 func (r *doneByChecksRig) answerOf(check string) (doneByChecksAnswer, error) {
-	var read struct {
-		Checks []json.RawMessage `json:"checks"`
-	}
-	if err := r.personRead("/api/v1/issues/"+r.key+"/results", &read); err != nil {
+	var checks wholeList[json.RawMessage]
+	if err := r.personRead("/api/v2/issues/"+r.key+"/checks?limit=200", &checks); err != nil {
 		return doneByChecksAnswer{}, err
 	}
-	for _, raw := range read.Checks {
+	for _, raw := range checks {
 		var block struct {
 			BlockID string `json:"block_id"`
 		}
@@ -455,8 +454,8 @@ func (r *doneByChecksRig) awaitAttribution() {
 	held := testwait.Holds(stepRecordsWait, time.Second, func() bool {
 		const page = 200
 		for after := 0; ; {
-			var events []attribution
-			if err := r.personRead(fmt.Sprintf("/api/v1/issues/%s/events?after=%d&limit=%d", r.key, after, page), &events); err != nil {
+			var events pageRows[attribution]
+			if err := r.personRead(fmt.Sprintf("/api/v2/issues/%s/events?after=%d&limit=%d", r.key, after, page), &events); err != nil {
 				why = err
 				return false
 			}
@@ -508,8 +507,8 @@ func (r *doneByChecksRig) eventOf(issue string, match func(doneByChecksEvent) bo
 	const page = 200
 	var after int64
 	for {
-		var events []doneByChecksEvent
-		if err := r.personRead(fmt.Sprintf("/api/v1/issues/%s/events?after=%d&limit=%d", issue, after, page), &events); err != nil {
+		var events pageRows[doneByChecksEvent]
+		if err := r.personRead(fmt.Sprintf("/api/v2/issues/%s/events?after=%d&limit=%d", issue, after, page), &events); err != nil {
 			return doneByChecksEvent{}, false, err
 		}
 		for _, event := range events {
@@ -719,35 +718,41 @@ func (r *doneByChecksRig) reportRefused(c *stepClaimant, opened time.Time, look 
 }
 
 func (r *doneByChecksRig) documentListing(issue, slug string) (string, []int, error) {
-	var artifacts []struct {
-		ID       string `json:"id"`
-		Slug     string `json:"slug"`
-		Versions []struct {
-			Number int `json:"number"`
-		} `json:"versions"`
-	}
-	if err := r.personRead("/api/v1/issues/"+issue+"/artifacts", &artifacts); err != nil {
+	var artifacts wholeList[struct {
+		ID   string `json:"id"`
+		Slug string `json:"slug"`
+	}]
+	if err := r.personRead("/api/v2/issues/"+issue+"/artifacts?slug="+url.QueryEscape(slug), &artifacts); err != nil {
 		return "", nil, err
 	}
+	id := ""
 	for _, artifact := range artifacts {
-		if artifact.Slug != slug {
-			continue
+		if artifact.Slug == slug {
+			id = artifact.ID
 		}
-		numbers := make([]int, 0, len(artifact.Versions))
-		for _, version := range artifact.Versions {
-			numbers = append(numbers, version.Number)
-		}
-		slices.Sort(numbers)
-		return artifact.ID, numbers, nil
 	}
-	return "", nil, nil
+	if id == "" {
+		return "", nil, nil
+	}
+	var versions wholeList[struct {
+		Number int `json:"number"`
+	}]
+	if err := r.personRead("/api/v2/artifacts/"+id+"/versions?limit=200", &versions); err != nil {
+		return "", nil, err
+	}
+	numbers := make([]int, 0, len(versions))
+	for _, version := range versions {
+		numbers = append(numbers, version.Number)
+	}
+	slices.Sort(numbers)
+	return id, numbers, nil
 }
 
 func (r *doneByChecksRig) versionMarkdown(id string, number int) (string, error) {
 	var version struct {
 		Markdown string `json:"markdown"`
 	}
-	if err := r.personRead(fmt.Sprintf("/api/v1/artifacts/%s/versions/%d", id, number), &version); err != nil {
+	if err := r.personRead(fmt.Sprintf("/api/v2/artifacts/%s/versions/%d", id, number), &version); err != nil {
 		return "", err
 	}
 	return version.Markdown, nil
@@ -802,14 +807,14 @@ func closeWaitTime(at time.Time) string {
 }
 
 func (r *doneByChecksRig) daemonNotices(issue string) ([]string, error) {
-	var comments []struct {
+	var comments wholeList[struct {
 		Author struct {
 			Kind string `json:"kind"`
 			ID   string `json:"id"`
 		} `json:"author"`
 		Body string `json:"body"`
-	}
-	if err := r.personRead("/api/v1/issues/"+issue+"/comments", &comments); err != nil {
+	}]
+	if err := r.personRead("/api/v2/issues/"+issue+"/comments?limit=200", &comments); err != nil {
 		return nil, fmt.Errorf("read the comments of %s: %w", issue, err)
 	}
 	var bodies []string
@@ -825,7 +830,7 @@ func (r *doneByChecksRig) dispatchStatus(issue string) (string, error) {
 	var shown struct {
 		Status string `json:"status"`
 	}
-	err := r.personRead("/api/v1/issues/"+issue, &shown)
+	err := r.personRead("/api/v2/issues/"+issue, &shown)
 	return shown.Status, err
 }
 
@@ -849,15 +854,15 @@ func (r *doneByChecksRig) editDocument(issue string, c *stepClaimant, name, cont
 	t := r.t
 	t.Helper()
 	slug := strings.ReplaceAll(name, ".", "-")
-	var current struct {
+	var current wholeList[struct {
 		Token string `json:"token"`
-	}
-	if err := r.personRead("/api/v1/issues/"+issue+"/artifacts/"+slug+"/text", &current); err != nil || current.Token == "" {
+	}]
+	if err := r.personRead("/api/v2/issues/"+issue+"/artifacts?slug="+url.QueryEscape(slug)+"&include=text", &current); err != nil || len(current) != 1 || current[0].Token == "" {
 		t.Fatalf("read the token of %s of %s: %v", name, issue, err)
 	}
-	return r.agent(http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", map[string]any{
+	return r.agent(http.MethodPost, "/api/v2/issues/"+issue+"/artifacts", map[string]any{
 		"name": name, "content": content, "actor": map[string]string{"kind": "session", "id": c.session},
-		"precondition": map[string]string{"document": current.Token},
+		"precondition": map[string]string{"document": current[0].Token},
 	})
 }
 
