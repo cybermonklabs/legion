@@ -367,6 +367,12 @@ var (
 		Statements:        []Statement{{Exclusive, Transaction, pullRequestLinkReadSQL}, {Exclusive, Transaction, pullRequestLinkReadsSQL}, {Exclusive, Transaction, pullRequestLinkReadPairsSQL}, {Tried, Transaction, pullRequestLinkReadTry}, {Tried, Transaction, pullRequestLinkReadSharedTry}},
 		StatementCaptures: []StatementCapture{{Tried | Shared, Transaction, "e54d6530"}, {Tried, Transaction, "a2ce8e9a"}},
 	}
+	PullRequestHeadIdentity = Row{
+		Name: "pull-request-head-identity", Key: single(extendedHash(pullRequestHeadIdentityPrefix)), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "Plan selection and publication of the original pull request's head, including its first observation under a new repository name.",
+		ChanceMeeting: chance64,
+		Statements:    []Statement{{Exclusive, Transaction, pullRequestHeadIdentitiesSQL}},
+	}
 	MergeWindowPostBudget = Row{
 		Name: "merge-window-post-budget", Key: pair(literal(int64(MergeWindowPostBudgetNamespace)), hashInput("")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
 		Guards:        "The rolling budget of the merge window's check-run posts of one GitHub installation: a reservation counts the installation's recent attempts and records its own in one transaction.",

@@ -7,6 +7,7 @@ import type {
   AgentConversationMessage,
   AgentConversationRead,
   AgentStreamCommand,
+  Message,
   MessageDeliveryMode,
 } from "@legion/contracts";
 import { completedShellOutput, shellCommandFrom } from "@legion/contracts/agent-stream";
@@ -21,7 +22,6 @@ import {
 } from "react";
 
 import { dispatchNow, subscribeDispatchClock } from "../../api/dispatch-clock";
-import type { Message } from "../../api/types";
 import {
   DISPATCH_TURN_PREFIX,
   dispatchId,
