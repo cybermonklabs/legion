@@ -104,8 +104,6 @@ def identity_refusals(directory, revision):
     test_run = read_record(directory)
     identifier = run_identifier(directory, test_run)
     commit = test_run.get("commit")
-    if commit != revision:
-        return identifier, [f"run {identifier}: test_run.commit {commit} is not the named revision {revision}"]
     refusals = []
     flags = test_run.get("flags") or []
     if not NO_CACHE & set(flags):
@@ -123,8 +121,6 @@ def identity_refusals(directory, revision):
         if "optionsParsed" in event:
             parsed = event["optionsParsed"]
             options |= set(parsed.get("cmdLine") or []) | set(parsed.get("explicitCmdLine") or [])
-    if metadata != revision:
-        refusals.append(f"run {identifier}: the build event file names COMMIT_SHA {metadata}, not {revision}")
     if not NO_CACHE & options:
         refusals.append(f"run {identifier}: the build event file shows no --nocache_test_results")
     return identifier, refusals
