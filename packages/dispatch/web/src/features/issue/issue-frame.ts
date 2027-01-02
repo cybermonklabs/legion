@@ -46,6 +46,11 @@ export interface IssueOverPanelsProps {
   readonly issue: IssueDetails;
 }
 
+export interface IssuePlanProps {
+  readonly active: boolean;
+  readonly issue: IssueDetails;
+}
+
 export interface IssueFrameProps {
   readonly beside: HTMLElement | null;
   readonly head: IssueHead | undefined;
@@ -63,6 +68,7 @@ export interface PageFrame {
   readonly Frame: ComponentType<IssueFrameProps>;
   readonly Loading?: ComponentType<IssueLoadingProps>;
   readonly OverPanels?: ComponentType<IssueOverPanelsProps>;
+  readonly Plan?: ComponentType<IssuePlanProps>;
   readonly TabRow: ComponentType<IssueTabRowProps>;
   readonly Verification?: typeof VerificationTab;
   readonly body?: {
@@ -78,7 +84,6 @@ export interface PageFrame {
     route: IssueRoute,
     address: { readonly hash: string; readonly search: string }
   ) => IssueRoute;
-  readonly planChart?: boolean;
   readonly root?: Readonly<Record<string, string>>;
   readonly threadsInset?: string;
 }

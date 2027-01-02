@@ -6,6 +6,7 @@ import { issueQuery } from "../../api/queries";
 import { useKeptElement } from "../../components/useKeptElement";
 import { DOCUMENT_SCROLL_ATTRIBUTE } from "../../hooks/useFootInset";
 import type { IssueFrameProps, PageFrame } from "../issue/issue-frame";
+import { OnePagePlan } from "../issue/OnePagePlan";
 import { OnePageVerification } from "../issue/OnePageVerification";
 import { openedOnNewPage } from "../refs/page-routes";
 import { useSelectionBarKeys } from "../threads/quote-reply";
@@ -51,6 +52,7 @@ export const NEW_FRAME: PageFrame = {
   Frame: NewIssueFrame,
   Loading: IssuePageFrame,
   OverPanels: ChildrenSection,
+  Plan: OnePagePlan,
   TabRow: NewIssueTabs,
   Verification: OnePageVerification,
   body: {
@@ -64,7 +66,6 @@ export const NEW_FRAME: PageFrame = {
   inset: PAGE_INSET,
   moreWords: LIST_MORE_WORDS,
   opened: openedOnNewPage,
-  planChart: true,
   root: { "data-issue-page": "" },
   threadsInset: "max-[761px]:px-2",
 };

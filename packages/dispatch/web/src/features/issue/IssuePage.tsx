@@ -103,7 +103,6 @@ const ThreadsTab = React.lazy(() => import("../issue-threads/ThreadsTab"));
 const ConversationTreeTab = React.lazy(() => import("../conversation-tree/ConversationTreeTab"));
 const GraphTab = React.lazy(() => import("../conversation-tree/GraphTab"));
 const TreeViewTab = React.lazy(() => import("../conversation-tree/TreeViewTab"));
-const PlanPanel = React.lazy(() => import("../plan/PlanPanel"));
 
 function hasNothingToShow(
   read: Pick<UseQueryResult, "data" | "error" | "errorUpdateCount" | "isError">
@@ -410,6 +409,7 @@ function IssueDetail({
   Frame,
   Loading,
   OverPanels,
+  Plan,
   TabRow,
   Verification = VerificationTab,
   body,
@@ -418,7 +418,6 @@ function IssueDetail({
   detailsHoldHistory = false,
   inset,
   moreWords,
-  planChart = false,
   root,
   route: address,
   threadsInset = "",
@@ -864,11 +863,11 @@ function IssueDetail({
         >
           {documentsDrawn.verificationWithoutTree ? null : treeView("verification")}
         </RoleDocumentPanel>
-        {planChart ? (
+        {Plan !== undefined ? (
           <KeptPanel {...panelOf("plan")} className={DOCUMENT_PANEL}>
             {activatedTabs.plan ? (
               <React.Suspense fallback={null}>
-                <PlanPanel active={activeTab === "plan"} issue={issue.data} />
+                <Plan active={activeTab === "plan"} issue={issue.data} />
               </React.Suspense>
             ) : null}
           </KeptPanel>
