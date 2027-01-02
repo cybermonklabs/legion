@@ -329,6 +329,15 @@ func (p *countingProxy) relay(t *testing.T, client net.Conn, address string) {
 	}
 }
 
+func requireNoCredential(t *testing.T, what, output string, credentials ...string) {
+	t.Helper()
+	for _, credential := range credentials {
+		if strings.Contains(output, credential) {
+			t.Fatalf("%s printed a credential that the test made (the output is not shown)", what)
+		}
+	}
+}
+
 type createResult struct {
 	code           int
 	stdout, stderr string
@@ -367,7 +376,8 @@ func TestACreateAgainstAHubThatAdmitsTheLoginAndThenNeverAnswersEndsWithItsConte
 	t.Parallel()
 	url, logins := silentHub(t)
 	file := filepath.Join(t.TempDir(), "token")
-	writeToken(t, file, "buckets-token-"+rand.Text())
+	token := "buckets-token-" + rand.Text()
+	writeToken(t, file, token)
 	const bound = 2 * time.Second
 	ctx, cancel := context.WithTimeout(t.Context(), bound)
 	defer cancel()
@@ -384,6 +394,7 @@ func TestACreateAgainstAHubThatAdmitsTheLoginAndThenNeverAnswersEndsWithItsConte
 	if !ok {
 		t.Fatalf("create against a hub that admits the login and then never answers ran on %s past its %s context", slack, bound)
 	}
+	requireNoCredential(t, "create against a hub that admits the login and then never answers", got.stdout+got.stderr, token)
 	if n := logins.Load(); n == 0 {
 		t.Fatalf("the hub got no CONNECT, so the run ended before any login (%d after %s)\nstderr: %s", got.code, time.Since(started).Round(time.Millisecond), got.stderr)
 	}
@@ -478,10 +489,13 @@ func TestTheBucketsServiceRunsCreateAndCheckWithItsTokenFile(t *testing.T) {
 	writeToken(t, file, token)
 	create := []string{"create", "--nats", hub.URL(), "--bucket", bus.KnownSessionBucket}
 
-	if code, stdout, stderr := runCreateWithin(t, noCredential, create...); code != 1 || stdout != "" || !strings.Contains(strings.ToLower(stderr), "authorization violation") {
+	code, stdout, stderr := runCreateWithin(t, noCredential, create...)
+	requireNoCredential(t, "control: create with no credential", stdout+stderr, token)
+	if code != 1 || stdout != "" || !strings.Contains(strings.ToLower(stderr), "authorization violation") {
 		t.Fatalf("control: create with no credential = %d, want 1 and the server's refusal\nstdout: %s\nstderr: %s", code, stdout, stderr)
 	}
-	code, stdout, stderr := runCreateWithin(t, noCredential, append(create, "--token-file", file)...)
+	code, stdout, stderr = runCreateWithin(t, noCredential, append(create, "--token-file", file)...)
+	requireNoCredential(t, "create as the buckets service", stdout+stderr, token)
 	if want := "created " + bus.KnownSessionBucket + " (1 copies)" + uncertainCreateSuffix; code != 0 || stdout != want || stderr != "" {
 		t.Fatalf("create as the buckets service = %d, want 0, %q and nothing on standard error\nstdout: %s\nstderr: %s", code, want, stdout, stderr)
 	}
@@ -489,6 +503,7 @@ func TestTheBucketsServiceRunsCreateAndCheckWithItsTokenFile(t *testing.T) {
 
 	w := &world{hostAnswers: map[string][]string{"box-1": {clean(150)}}}
 	code, stdout, stderr = runCommandOn(t, clock.Real(), noCredential, w, nil, "check", "--nats", hub.URL(), "--token-file", file, "--bucket", bus.KnownSessionBucket, "--host", "box-1")
+	requireNoCredential(t, "check as the buckets service", stdout+stderr, token)
 	if code != 0 || !strings.Contains(stdout, "proven: no writer of the buckets runs") {
 		t.Fatalf("check as the buckets service = %d, want 0 and the proof\nstdout: %s\nstderr: %s", code, stdout, stderr)
 	}
@@ -504,6 +519,7 @@ func TestTheBucketsServiceRunsCreateWithItsGoogleIdentityToken(t *testing.T) {
 	_, js := jetStream(t, hub.AdminURL)
 
 	code, stdout, stderr := runCreateWithin(t, noCredential, "create", "--nats", hub.URL(), "--bucket", bus.KnownSessionBucket, "--google-audience", audience)
+	requireNoCredential(t, "create as the buckets service with its Google identity token", stdout+stderr, token)
 	if want := "created " + bus.KnownSessionBucket + " (1 copies)" + uncertainCreateSuffix; code != 0 || stdout != want || stderr != "" {
 		t.Fatalf("create as the buckets service with its Google identity token = %d, want 0, %q and nothing on standard error\nstdout: %s\nstderr: %s", code, want, stdout, stderr)
 	}
@@ -669,8 +685,8 @@ func TestAServiceTokenFlagRefusesANATSURLThatCarriesACredential(t *testing.T) {
 	}
 
 	code, stdout, stderr := runCreateWithin(t, noCredential, "create", "--nats", withCredential, "--bucket", bus.KnownSessionBucket)
-	if strings.Contains(stdout+stderr, password) {
-		t.Fatal("control: create as the URL's user printed its password (the output is not shown)")
+	if strings.Contains(stdout+stderr, password) || strings.Contains(stdout+stderr, token) {
+		t.Fatal("control: create as the URL's user printed its password or the service's token (the output is not shown)")
 	}
 	if code != 0 || proxy.dials.Load() == 0 {
 		t.Fatalf("control: create as the URL's user = %d after %d dials, want 0 after a dial: the URL's credential signs in through the proxy\nstdout: %s\nstderr: %s", code, proxy.dials.Load(), stdout, stderr)
@@ -681,7 +697,8 @@ func TestAServiceTokenFlagRefusesANATSURLThatCarriesACredential(t *testing.T) {
 func TestAServiceTokenIsReadOnlyAfterTheURLIsChecked(t *testing.T) {
 	// Not parallel: it sets GCE_METADATA_HOST, an environment variable of the whole process (t.Setenv).
 	const audience = "https://buckets.example"
-	asked := metadataServer(t, audience, "google-token-"+rand.Text())
+	token := "google-token-" + rand.Text()
+	asked := metadataServer(t, audience, token)
 	absent := filepath.Join(t.TempDir(), "absent")
 	for _, flags := range [][]string{{"--token-file", absent}, {"--google-audience", audience}} {
 		for _, row := range []struct {
@@ -698,6 +715,7 @@ func TestAServiceTokenIsReadOnlyAfterTheURLIsChecked(t *testing.T) {
 		} {
 			t.Run(flags[0]+" "+row.name, func(t *testing.T) {
 				code, stdout, stderr := runCreateWithin(t, noCredential, append([]string{"create", "--nats", row.url, "--bucket", bus.KnownSessionBucket}, flags...)...)
+				requireNoCredential(t, "create with "+flags[0]+" and "+row.name, stdout+stderr, token)
 				if code != row.code || stdout != "" || stderr != row.want+"\n" {
 					t.Fatalf("create with %s and %s = %d, want %d and only %q\nstdout: %s\nstderr: %s", flags[0], row.name, code, row.code, row.want, stdout, stderr)
 				}
@@ -740,6 +758,7 @@ func TestTheServiceTokenFlagsRefuseAnotherIdentity(t *testing.T) {
 			if strings.Contains(stdout+stderr, seed) {
 				t.Fatal("the refusal echoes the environment's seed (the output is not shown)")
 			}
+			requireNoCredential(t, "create with "+row.name, stdout+stderr, "unread-token")
 			if code != 2 || stdout != "" || stderr != "envoy-infra buckets: "+row.want+"\n" {
 				t.Fatalf("create with %v = %d, want 2 and only %q\nstdout: %s\nstderr: %s", row.args, code, row.want, stdout, stderr)
 			}
@@ -756,6 +775,7 @@ func TestTheServiceTokenFlagsRefuseAnotherIdentity(t *testing.T) {
 					return "", false
 				}
 				code, _, stderr := runCreateWithin(t, env, append([]string{"create", "--nats", url}, flags...)...)
+				requireNoCredential(t, "create with "+variable+" set", stderr, "unread-token")
 				if want := flags[0] + " signs in as the buckets service, and " + variable + " is set in the environment"; code != 2 || !strings.Contains(stderr, want) {
 					t.Fatalf("create with %s set = %d, want 2 and %q\n%s", variable, code, want, stderr)
 				}
@@ -874,7 +894,8 @@ func TestACreateAgainstAHubThatNeverAnswersEndsWithItsContext(t *testing.T) {
 	t.Parallel()
 	url, accepted := heldListener(t)
 	file := filepath.Join(t.TempDir(), "token")
-	writeToken(t, file, "buckets-token-"+rand.Text())
+	token := "buckets-token-" + rand.Text()
+	writeToken(t, file, token)
 	const bound = 2 * time.Second
 	ctx, cancel := context.WithTimeout(t.Context(), bound)
 	defer cancel()
@@ -891,6 +912,7 @@ func TestACreateAgainstAHubThatNeverAnswersEndsWithItsContext(t *testing.T) {
 	if !ok {
 		t.Fatalf("create against a hub that never answers ran on %s past its %s context", slack, bound)
 	}
+	requireNoCredential(t, "create against a hub that never answers", got.stdout+got.stderr, token)
 	if n := accepted.Load(); n == 0 {
 		t.Fatalf("the listener accepted no connection, so the run ended before any dial (%d after %s)\nstderr: %s", got.code, time.Since(started).Round(time.Millisecond), got.stderr)
 	}
