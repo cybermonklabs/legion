@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -91,6 +92,11 @@ func (m *Machine) startGitHubDelivery(ctx context.Context, conn runtime.Conn, d 
 	if lease == NoGitHubRoleStep || !d.assignsGitHubRole() {
 		if err := m.discardGitHubDelivery(ctx); err != nil {
 			return err
+		}
+		if lease == NoGitHubRoleStep {
+			// A task that takes no role step is sent as main sends it, and the machine asks Cipher nothing
+			// for it: a step that no send reached ends, so that it does not start for the task's turn.
+			return m.dropUnsentGitHubRole(ctx)
 		}
 		if err := m.wantGitHubRole(ctx, d); err != nil {
 			return err
@@ -184,13 +190,14 @@ func (m *Machine) wantGitHubRole(ctx context.Context, d *Delivery) error {
 // so that the machine asks deps.GitHubLeaseRole, which may read the repository's role file, nothing for it;
 // main makes no read there. A process whose own start recorded no lease, as one that a daemon without this
 // record started or one that a start left unrecorded before a daemon adopted it, takes no role step for its
-// own role: it keeps the owner route that main serves it. A built-in role and another role than the
-// session's ask deps.GitHubLeaseRole, which reads no role file for a built-in role.
+// own role: it keeps the owner route that main serves it. Another role than the session's, and a role whose
+// lease reads no role definition (leaseReadsRoleDefinition), such as a built-in role or the controller, ask
+// deps.GitHubLeaseRole.
 func (m *Machine) resolveGitHubLeaseRole(ctx context.Context, role claim.Role) (string, error) {
 	if m.deps.GitHubLeaseRole == nil {
 		return "", errors.New("no daemon authority for the worker's Cipher GitHub role")
 	}
-	if role == m.claim.Role && !claim.IsBuiltin(role) {
+	if role == m.claim.Role && leaseReadsRoleDefinition(role) {
 		if run := m.claim.SessionRun; run.Role == role && run.GitHubLeaseRole != "" && run.GitHubLeaseGeneration == m.claim.Generation {
 			return run.GitHubLeaseRole, nil
 		}
@@ -201,6 +208,36 @@ func (m *Machine) resolveGitHubLeaseRole(ctx context.Context, role claim.Role) (
 		return "", errors.New("the task's Cipher GitHub role is still pending")
 	}
 	return lease, err
+}
+
+// leaseReadsRoleDefinition reports whether deps.GitHubLeaseRole may read role's definition to answer. It reads
+// none for Legion's names, as the built-in roles, the controller and the sub-owner, whose lease is the name
+// (appauth.RoleApps), nor for the retro, which the daemon's plan reader answers with no read.
+func leaseReadsRoleDefinition(role claim.Role) bool {
+	return !plan.IsLegionName(string(role)) && role != claim.RoleRetro
+}
+
+// turnMayCarryNoStepTask reports whether the working turn may carry p, a task that takes no role step: p is
+// confirmed, the agent was asked or prompted for it, or the turn ran before the machine was built again from
+// its row, which forgets the ask and the prompt. Such a turn takes no step for the worker's own role.
+func (m *Machine) turnMayCarryNoStepTask(p *Delivery) bool {
+	return p != nil && p.GitHubLeaseRole == NoGitHubRoleStep && m.claim.State == StateWorking &&
+		(!p.ConfirmedAt.IsZero() || m.asked.delivery == p.ID || m.outstandingPrompt(p.ID) || m.restoredTurn)
+}
+
+// dropUnsentGitHubRole ends the claim's role step where no send of it or of a step before it reached Cipher,
+// so that it does not start for a task that takes no role step: the worker keeps the owner route that main
+// serves it. A step that was sent stays, as does one that replaces a sent step, since the shim ends the owner
+// route once it serves a step.
+func (m *Machine) dropUnsentGitHubRole(ctx context.Context) error {
+	current := m.claim.GitHubRole
+	if !current.holds(m.claim) || current.Step == "" || !current.Unsent || current.PreviousStep != "" ||
+		current.EndedEnrollment != "" || current.Pending != nil {
+		return nil
+	}
+	m.clearGitHubRetry(current.Step)
+	current.Step, current.LeaseRole, current.TaskRole, current.Unsent = "", "", "", false
+	return m.persistGitHubRole(ctx, current)
 }
 
 func (m *Machine) gitHubDeliveryWasNotIssued(d *Delivery) bool {
@@ -455,6 +492,12 @@ func (m *Machine) restoreGitHubRole(ctx context.Context) error {
 			desired = m.claim.GitHubRole
 		}
 	}
+	if delivery == "" && m.turnMayCarryNoStepTask(p) {
+		if err := m.dropUnsentGitHubRole(ctx); err != nil {
+			return err
+		}
+		desired = m.claim.GitHubRole
+	}
 	if desired.Step == "" && m.claim.State == StateWorking {
 		var confirmed *Delivery
 		if p != nil && !p.ConfirmedAt.IsZero() {
@@ -462,7 +505,7 @@ func (m *Machine) restoreGitHubRole(ctx context.Context) error {
 				return nil
 			}
 			confirmed = p
-		} else if p != nil && p.GitHubLeaseRole == NoGitHubRoleStep && (m.asked.delivery == p.ID || m.outstandingPrompt(p.ID)) {
+		} else if m.turnMayCarryNoStepTask(p) {
 			// The agent holds a task that takes no role step, and its turn may start before the turn is
 			// known to carry it: no step for the worker's own role starts in its place.
 			confirmed = p

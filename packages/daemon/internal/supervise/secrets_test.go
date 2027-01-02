@@ -324,7 +324,8 @@ func TestAFirstUnpromptedTurnTakesTheGitHubRoleItsStartResolved(t *testing.T) {
 // of the live process. For the session's own role of a plan or a repository it asks deps.GitHubLeaseRole, which
 // may read the repository's role file, nothing: a process whose own start recorded no lease, as a daemon that
 // adopts a process whose start left no record finds it, takes no role step (NoGitHubRoleStep). Another role,
-// and a built-in role, whose lease reads no role file, ask deps.GitHubLeaseRole.
+// and a role whose lease reads no role definition, as a built-in role, the controller and the retro, ask
+// deps.GitHubLeaseRole: the controller's readiness takes its role step from that answer.
 func TestAStartsGitHubLeaseServesOnlyItsOwnProcessAndRole(t *testing.T) {
 	t.Parallel()
 	const fuzzer, prober claim.Role = "fuzzer", "prober"
@@ -343,6 +344,8 @@ func TestAStartsGitHubLeaseServesOnlyItsOwnProcessAndRole(t *testing.T) {
 		{name: "a role other than the session's", role: prober, run: SessionRun{Role: fuzzer, GitHubLeaseRole: "implementer", GitHubLeaseGeneration: 4}, lease: "the lease of a read", asks: 1},
 		{name: "a start of the asked role in a session of another role", role: prober, run: SessionRun{Role: prober, GitHubLeaseRole: "implementer", GitHubLeaseGeneration: 4}, lease: "the lease of a read", asks: 1},
 		{name: "the session's own built-in role", claimRole: claim.RoleImplementer, role: claim.RoleImplementer, run: SessionRun{Role: claim.RoleImplementer, GitHubLeaseGeneration: 4}, lease: "the lease of a read", asks: 1},
+		{name: "the session's own controller role", claimRole: claim.RoleController, role: claim.RoleController, run: SessionRun{Role: claim.RoleController, GitHubLeaseGeneration: 4}, lease: "the lease of a read", asks: 1},
+		{name: "the session's own retro role", claimRole: claim.RoleRetro, role: claim.RoleRetro, run: SessionRun{Role: claim.RoleRetro, GitHubLeaseGeneration: 4}, lease: "the lease of a read", asks: 1},
 	} {
 		asks := 0
 		m := &Machine{claim: Claim{Issue: "LEGION-209", Role: cmp.Or(c.claimRole, fuzzer), Generation: 4, SessionRun: c.run},
@@ -422,9 +425,10 @@ func TestATaskThatNamesNoLeaseTakesNoStepForTheWorkersOwnRole(t *testing.T) {
 
 // A task message whose role's type names no lease is answered to the agent's ask as main answers it, also where
 // the daemon has no connection to the worker's shim, and a turn that starts before the ask is known to be
-// carried takes no step for the worker's own role in its place: the task's turn keeps the owner route.
+// carried takes no step for the worker's own role in its place: the task's turn keeps the owner route, also
+// where the daemon builds the machine again from its row in that turn and so forgets the ask.
 func TestATaskThatNamesNoLeaseIsAnsweredToItsAskAndItsTurnTakesNoStep(t *testing.T) {
-	for _, order := range []string{"TurnStartFirst", "AskCarriedFirst"} {
+	for _, order := range []string{"TurnStartFirst", "AskCarriedFirst", "RestartBeforeCarried"} {
 		t.Run(order, func(t *testing.T) {
 			broker, peer := &roleSessionTestBroker{}, &roleSessionTestPeer{}
 			asked := 0
@@ -459,6 +463,17 @@ func TestATaskThatNamesNoLeaseIsAnsweredToItsAskAndItsTurnTakesNoStep(t *testing
 			}
 			h.must(StreamTurnStart{Claim: h.token})
 			noGitHubRoleStep(t, h, broker, peer, asked, 0, "the turn's start")
+			if order == "RestartBeforeCarried" {
+				h.restart()
+				if !h.m.restoredTurn {
+					t.Fatal("control: the restored claim does not hold the turn that the restart left open")
+				}
+				h.helloWithIdentity()
+				noGitHubRoleStep(t, h, broker, peer, asked, 0, "the shim's hello after a restart in the turn")
+				carry()
+				noGitHubRoleStep(t, h, broker, peer, asked, 0, "the carried word of the ask that the restart forgot")
+				return
+			}
 			if order == "TurnStartFirst" {
 				carry()
 			}
@@ -466,6 +481,57 @@ func TestATaskThatNamesNoLeaseIsAnsweredToItsAskAndItsTurnTakesNoStep(t *testing
 				t.Fatalf("the turn did not confirm the task %q: %+v", task.ID, p)
 			}
 			noGitHubRoleStep(t, h, broker, peer, asked, 0, "the task's confirmed turn")
+		})
+	}
+}
+
+// A role step that an unprompted turn left unsent through a Cipher outage does not start for a task message whose
+// role's type names no lease: the message is sent as main sends it, also where Cipher would refuse the step, and
+// the task's turn keeps the owner route, whether the task was sent or answered to an ask with no connection.
+func TestATaskThatNamesNoLeaseDropsAStepThatNoSendReached(t *testing.T) {
+	for _, way := range []string{"Sent", "Asked"} {
+		t.Run(way, func(t *testing.T) {
+			broker, peer := &roleSessionTestBroker{}, &roleSessionTestPeer{}
+			asked := 0
+			h := githubRoleHarnessOf(t, queuedClaim(), "", broker, peer, func(_ context.Context, _ string, role claim.Role) (string, error) {
+				asked++
+				return string(role), nil
+			})
+			broker.roleErr = runtime.ErrGitHubCipherUnreachable
+			h.must(StreamTurnStart{Claim: h.token})
+			h.must(StreamTurnEnd{Claim: h.token})
+			if role := h.claim().GitHubRole; role.Step == "" || !role.Unsent || role.PreviousStep != "" || asked != 1 {
+				t.Fatalf("premise: the unprompted turn in the outage left the role %+v after %d asks, want one unsent step of the worker's own role", role, asked)
+			}
+			task := RequestDeliver{Claim: h.token, ID: "curate-task", Role: "curator", Task: "Curate the corpus.", GitHubLeaseRole: NoGitHubRoleStep,
+				TaskLaunch:      &claim.TaskLaunch{Issue: h.claim().Issue, Task: "curate", Attempt: "attempt-1", Launch: 1},
+				TaskLaunchProof: claim.TaskLaunchProof{TeamRun: "team-run-1", BindingID: "binding-1"}}
+			if way == "Sent" {
+				broker.roleErr = permanentErr{msg: "the role is not allowed"}
+				h.must(task)
+				if sent := h.wantPrompts(1)[0]; sent.DeliveryID != task.ID {
+					t.Fatalf("the prompt carries the delivery %q, want the task message %q", sent.DeliveryID, task.ID)
+				}
+			} else {
+				broker.roleErr = nil
+				h.conns.Remove(h.token)
+				h.must(task)
+				answer, err := h.m.AskExactTask(h.ctx, h.claim(), task.ID, *task.TaskLaunch, func() bool { return false })
+				if err != nil || answer.DeliveryID != task.ID {
+					t.Fatalf("the ask with no connection to the shim = %+v, %v; want the task %q", answer, err, task.ID)
+				}
+				h.conns.Register(h.token, h.conn)
+			}
+			h.must(StreamTurnStart{Claim: h.token})
+			h.m.mu.Lock()
+			_, retry := h.m.timers[TimerGitHubRole]
+			h.m.mu.Unlock()
+			if retry {
+				if err := h.fireNow(TimerGitHubRole); err != nil {
+					t.Fatalf("the role step's retry in the task's turn: %v", err)
+				}
+			}
+			noGitHubRoleStep(t, h, broker, peer, asked, 1, "the task's turn")
 		})
 	}
 }
@@ -480,13 +546,18 @@ func TestAMessageThatARelaunchSendsAgainTakesTheNewStartsGitHubLease(t *testing.
 	h := githubRoleHarnessOf(t, c, "implementer", broker, peer, func(context.Context, string, claim.Role) (string, error) {
 		return "the lease of a read", nil
 	})
-	broker.roleErr = runtime.ErrGitHubCipherUnreachable
-	_ = h.handle(RequestDeliver{Claim: h.token, ID: "fuzz", Task: "Fuzz the parser."})
+	broker.roleErr = transientRoleError{}
+	if err := h.handle(RequestDeliver{Claim: h.token, ID: "fuzz", Task: "Fuzz the parser."}); !errors.Is(err, transientRoleError{}) {
+		t.Fatalf("the message in the Cipher outage returned %v, want the broker's refusal", err)
+	}
 	if prompts := h.prompts(); len(prompts) != 0 {
 		t.Fatalf("the message was sent during the Cipher outage: %+v", prompts)
 	}
 	if p := h.store.load(h.token).Pending; p == nil || p.ID != "fuzz" || p.GitHubLeaseRole != "" {
 		t.Fatalf("the waiting message is stored as %+v, want fuzz with no lease of its own", p)
+	}
+	if attempt := h.claim().GitHubRole.Pending; attempt == nil || attempt.ID != "fuzz" || attempt.Role.LeaseRole != "implementer" {
+		t.Fatalf("the role attempt in the outage is %+v, want fuzz under the start's lease implementer", attempt)
 	}
 	h.specs.mu.Lock()
 	h.specs.gitHubLease = "architect"
