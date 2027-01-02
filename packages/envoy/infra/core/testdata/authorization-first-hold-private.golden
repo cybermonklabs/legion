@@ -79,7 +79,7 @@ accounts {
       {"accounts": ["MOVETOOL", "CATCHUP_STORE"], "service": "$JS.API.STREAM.INFO.KV_envoy_transfers"}
       {"accounts": ["MOVETOOL", "CATCHUP_STORE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_transfers"}
       {"accounts": ["MOVETOOL", "FANOUT", "ROLE", "CATCHUP_STORE"], "service": "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS"}
-      {"accounts": ["MOVETOOL", "FANOUT", "ROLE", "CATCHUP_STORE"], "service": "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS"}
+      {"accounts": ["MOVETOOL", "FANOUT", "CATCHUP_STORE"], "service": "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS"}
       {"accounts": ["MOVETOOL"], "service": "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*"}
       {"accounts": ["MOVETOOL"], "service": "$JS.API.STREAM.INFO.KV_envoy_session_consumers"}
       {"accounts": ["MOVETOOL"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers"}
@@ -186,6 +186,14 @@ accounts {
       {"accounts": ["ROLE"], "service": "$KV.envoy_role_groups.group.*"}
       {"accounts": ["ROLE"], "service": "$KV.envoy_role_groups_copy.group.*"}
       {"accounts": ["ROLE"], "service": "$KV.envoy_role_outcomes.>"}
+      {"accounts": ["ROLE"], "service": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.role-storage-mark-0.notifications.envoy.holder.>"}
+      {"accounts": ["ROLE"], "service": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.role-storage-mark-1.notifications.envoy.holder.>"}
+      {"accounts": ["ROLE"], "service": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.role-storage-mark-2.notifications.envoy.holder.>"}
+      {"accounts": ["ROLE"], "service": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.role-storage-mark-3.notifications.envoy.holder.>"}
+      {"accounts": ["ROLE"], "service": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.role-storage-mark-4.notifications.envoy.holder.>"}
+      {"accounts": ["ROLE"], "service": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.role-storage-mark-5.notifications.envoy.holder.>"}
+      {"accounts": ["ROLE"], "service": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.role-storage-mark-6.notifications.envoy.holder.>"}
+      {"accounts": ["ROLE"], "service": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.role-storage-mark-7.notifications.envoy.holder.>"}
       {"accounts": ["ROLE"], "service": "notifications.envoy.notice.*.*"}
       {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.CONSUMER.INFO.ENVOY_MAILBOXES.catchup-old-mail"}
       {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.CONSUMER.RESET.ENVOY_MAILBOXES.catchup-old-mail"}
@@ -239,6 +247,7 @@ accounts {
       {"accounts": ["CLIENTS"], "stream": "envoy.live.session.>"}
       {"accounts": ["CLIENTS"], "stream": "_INBOX.>"}
       {"accounts": ["CLIENTS"], "stream": "_INBOX_envoy.>"}
+      {"accounts": ["ROLE"], "stream": "_INBOX_envoy.role-storage.service.notifications.>"}
       {"accounts": ["ROLE"], "stream": "_INBOX_envoy.role-storage.service.roleleases.>"}
     ]
   }
@@ -326,10 +335,10 @@ accounts {
   ROLE {
     imports: [
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.INFO"}}
-      {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.holder.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.mailbox.role.*.*.*"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.kept.daemon.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.kept.expired.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.holder.>"}}
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.INFO.KV_envoy_role_leases"}}
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_role_leases"}}
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.INFO.KV_envoy_role_succession"}}
@@ -352,7 +361,6 @@ accounts {
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES"}}
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES"}}
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS"}}
-      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS"}}
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.CREATE.KV_envoy_role_leases.>"}}
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.DELETE.KV_envoy_role_leases.>"}}
       {"service": {"account": "JETSTREAM", "subject": "$JS.FC.KV_envoy_role_leases.>"}}
@@ -361,10 +369,19 @@ accounts {
       {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_role_groups.group.*"}}
       {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_role_groups_copy.group.*"}}
       {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_role_outcomes.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.role-storage-mark-0.notifications.envoy.holder.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.role-storage-mark-1.notifications.envoy.holder.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.role-storage-mark-2.notifications.envoy.holder.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.role-storage-mark-3.notifications.envoy.holder.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.role-storage-mark-4.notifications.envoy.holder.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.role-storage-mark-5.notifications.envoy.holder.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.role-storage-mark-6.notifications.envoy.holder.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.role-storage-mark-7.notifications.envoy.holder.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.envoy.notice.*.*"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.legion.wake"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.legion.*.wake"}}
       {"service": {"account": "JETSTREAM", "subject": "private.*.notifications.legion.wake"}}
+      {"stream": {"account": "JETSTREAM", "subject": "_INBOX_envoy.role-storage.service.notifications.>"}}
       {"stream": {"account": "JETSTREAM", "subject": "_INBOX_envoy.role-storage.service.roleleases.>"}}
     ]
   }

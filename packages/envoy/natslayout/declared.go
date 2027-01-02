@@ -413,6 +413,7 @@ func declare(step Step, in Inputs) (Layout, error) {
 		b.service(holder(bus.Stream), FanoutAccount, wake, Response{})
 	}
 
+	b.stream(holder(bus.Stream), RoleAccount, natsgrant.RoleStorageMarkInbox+".>")
 	for _, entry := range natsgrant.RoleStorage().Publish {
 		if stream := calledStream(entry); stream != "" {
 			b.service(holder(stream), RoleAccount, entry, Response{})
@@ -547,11 +548,11 @@ func writerFamilies() []writerFamily {
 		{FanoutAccount, native.MailboxStream, native.MailboxFencePrefix + ">"},
 		{FanoutAccount, bus.Stream, bus.FanoutTopicPrefix + ">"},
 		{FanoutAccount, bus.Stream, bus.AuthorityTopicPrefix + ">"},
-		{RoleAccount, bus.Stream, bus.HolderFenceSubjectPrefix + ">"},
 		{FanoutAccount, bus.Stream, native.RetirePrefix + ">"},
 		{RoleAccount, native.RoleMailboxStream, native.RoleMailboxPrefix + "*.*.*"},
 		{RoleAccount, bus.Stream, bus.KeptDaemonPrefix + ">"},
 		{RoleAccount, bus.Stream, bus.KeptExpiredSubjectPrefix + ">"},
+		{RoleAccount, bus.Stream, bus.HolderFenceSubjectPrefix + ">"},
 	}
 }
 
