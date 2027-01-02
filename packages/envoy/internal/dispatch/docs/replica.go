@@ -823,6 +823,16 @@ func (r *roomRendering) arm(live *crdt.Doc) {
 	live.SetCommitNote(r.note)
 }
 
+func (r *roomRendering) blockCount(live *crdt.Doc) (blocks int) {
+	live.View(func(*crdt.ApplyView) {
+		blocks = len(r.blocks)
+		if r.rendering != nil {
+			blocks = max(blocks, len(r.rendering.offsets))
+		}
+	})
+	return blocks
+}
+
 func (s *Service) fragmentOf(live *crdt.Doc) *crdt.YXmlFragment {
 	if rendering := s.renderingOf(live); rendering != nil {
 		return rendering.fragment

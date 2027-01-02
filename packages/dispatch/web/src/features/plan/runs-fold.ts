@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-export function useRunsFold(arrival: unknown, replaced: boolean) {
+export function useRunsFold(arrival: string | undefined, replaced: boolean) {
   const [openedBy, setOpenedBy] = useState<"address" | "reader" | null>(
     arrival === undefined ? null : "address"
   );

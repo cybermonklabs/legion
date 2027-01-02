@@ -1168,6 +1168,7 @@ func (k *claudeKeeper) saveRow(ctx context.Context, f *keptFile, state keptState
 	if appended {
 		write, from = k.appendRow, f.saved
 	}
+	// arch: sends id=agent-pg-sessions in="Agents (their plugins and worker shim)" to="Postgres" via="Postgres wire protocol" crosses="Session file contents, append parts and resume metadata" direction="two-way" when="OMP_SESSION_STORAGE=sql"
 	err := write(ctx, k.conn, f.path, f.saved, content, state.mtime)
 	var moved *ompsessions.MovedError
 	switch {

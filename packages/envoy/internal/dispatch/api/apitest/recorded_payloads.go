@@ -10,10 +10,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// RecordedPayloads is the folder of the event payload recordings, read from a package of api/tests.
-const RecordedPayloads = "../../../model/testdata/event_payloads/"
+// RecordedPayloads is the folder of the event payload recordings.
+var RecordedPayloads = testcheckout.FromRoot("packages/envoy/internal/dispatch/model/testdata/event_payloads") + "/"
 
 // RecordedProject is what payloadcases takes for an event that carries project's row: the row's own
 // values, and the members given in with.
