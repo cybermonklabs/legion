@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -48,11 +49,12 @@ func TestASourceWriteThatGitHubDidNotAnswerSaysSo(t *testing.T) {
 			t.Run(read.name+" met "+failure.name, func(t *testing.T) {
 				t.Parallel()
 				fake := apitest.TwoSourceFake()
-				answer, met := fake.Handler(t), false
+				answer := fake.Handler(t)
+				var met atomic.Bool
 				options := testserver.ArchitectureAppOptions(t, fake)
 				options.GithubAPIBase = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 					if r.Method == read.method && r.URL.Path == read.path {
-						met = true
+						met.Store(true)
 						failure.answer(w, r)
 						return
 					}
@@ -82,7 +84,7 @@ func TestASourceWriteThatGitHubDidNotAnswerSaysSo(t *testing.T) {
 						t.Errorf("an answer of PUT %s holds words of GitHub's failure: %s", path, said)
 					}
 				}
-				if !met {
+				if !met.Load() {
 					t.Errorf("no write asked GitHub for %s", read.name)
 				}
 				if stored := apitest.CountRows(t, database, `select (select count(*) from architecture_sources) + (select count(*) from spec_sources)`); stored != 0 {
