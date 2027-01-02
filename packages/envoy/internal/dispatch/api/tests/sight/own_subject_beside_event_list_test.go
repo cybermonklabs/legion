@@ -229,7 +229,6 @@ func recordOwnMessages(t *testing.T, private ...string) ownMessages {
 	}
 	apitest.SeedExec(t, rig.Database, "place the hidden agent", `insert into session_projects (session_id, project_key) values ($1, $2)`,
 		names.session, apitest.PrivateTestProject)
-	apitest.SeedExec(t, rig.Database, "mark the session pairs filled", `insert into session_projects_filled default values`)
 	const daemon = "the-daemon-of-the-visible-project"
 	rig.Broker.Says(daemon, testserver.LiveDaemonTokenOf(rig.Caller.Jkt, apitest.BrokerTestProject))
 	actor := fmt.Sprintf(`{"kind":"session","id":%q,"origin":{"host":"omp","machine":"a-machine","cwd":"/a/folder","session_title":%q},"project":%q}`,

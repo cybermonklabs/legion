@@ -137,13 +137,6 @@ type Deps struct {
 	// that end. cmd/dispatch passes the API server's own (api.Background.Undelivered). It is set
 	// wherever KeptLanes or RoleSender is.
 	Undelivered rolesend.UndeliveredWriter
-	// PostIssueMessage posts message, written by actor, a system actor, on the issue
-	// message.IssueKey names, under the id message.ID, and answers the id of the message it
-	// stored: the message about the events that the build before Undelivered noted as
-	// undelivered to a role (postUndeliveredNotes). A post made again under one id writes no
-	// second message. cmd/dispatch passes the API server's own writer of an issue message
-	// (api.Background.PostSystemMessage). A nil one posts nothing, and the notes wait.
-	PostIssueMessage func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
 
 	OwnSubjectEvents func(ctx context.Context, events []model.Event) (map[int64]model.Event, error)
 	// Intents is the relay of the delivery intents the API's writers commit (model.RelayFunc), the

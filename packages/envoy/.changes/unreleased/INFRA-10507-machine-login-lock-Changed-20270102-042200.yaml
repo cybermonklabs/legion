@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Taking a person off a project's list, and making a member restricted, no longer wait for the lock of
+  that person's machine-login approvals, and are never refused with `409 MACHINE_LOGIN_APPROVAL_IN_FLIGHT`.
+  No approval takes that lock any more, so it only made two such changes of one person wait for each other.
+time: 2027-01-02T04:22:00Z
+custom:
+    Issue: INFRA-10507

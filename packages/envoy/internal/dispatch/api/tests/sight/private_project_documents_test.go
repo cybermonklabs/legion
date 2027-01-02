@@ -486,7 +486,6 @@ func TestADefineOfAHiddenAgentsFileAnswersAsAMissingOne(t *testing.T) {
 		values ($1::uuid, now(), '{"kind":"user","id":"alice"}', 1)`, deleted)
 	apitest.SeedExec(t, rig.Database, "place the session in the private project",
 		`insert into session_projects (session_id, project_key) values ('vaulted', $1)`, apitest.PrivateTestProject)
-	apitest.SeedExec(t, rig.Database, "mark the session pairs filled", `insert into session_projects_filled default values`)
 	apitest.SeedExec(t, rig.Database, "tie the session to a listed person", `insert into session_owners (session_id, login) values ('vaulted', $1)`, apitest.ListedPerson)
 	define := func(document, login string) *httptest.ResponseRecorder {
 		t.Helper()

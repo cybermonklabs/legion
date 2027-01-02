@@ -13,13 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 )
 
-const upkeepSwitch = 20261230232000
-
-func openBeforeUpkeepSwitch(t *testing.T) *store.Store {
-	t.Helper()
-	return storetest.OpenWithout(t, upkeepSwitch)
-}
-
 func activateTestQueue(t testing.TB, db *store.Store) {
 	t.Helper()
 	mustExec(t, db.Pool, `update search_upkeep_state set marking = true,

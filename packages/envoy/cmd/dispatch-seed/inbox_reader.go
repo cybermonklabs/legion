@@ -322,12 +322,9 @@ func (r *seedRun) writeReaderAgents(ctx context.Context, tx pgx.Tx) error {
 		with placed as (
 			insert into session_projects (session_id, project_key, first_at)
 			select session, $2, $4 from unnest($1::text[]) session
-		), tied as (
-			insert into session_owners (session_id, login, first_at)
-			select session, $3, $4 from unnest($1::text[]) session
 		)
-		insert into session_projects_filled (filled_at)
-		select $4 where not exists (select from session_projects_filled)
+		insert into session_owners (session_id, login, first_at)
+		select session, $3, $4 from unnest($1::text[]) session
 	`, sessions, reader.agentProject, reader.Login, baseTime); err != nil {
 		return fmt.Errorf("the project and the person of the reader's agents: %w", err)
 	}

@@ -214,13 +214,9 @@ func TestV2RouteTour(t *testing.T) {
 						}
 						return
 					}
-					wantStatus := http.StatusNotFound
-					if route.PrivacyStoresReach && route.Method == http.MethodPut {
-						wantStatus = missing.Code.Status()
-					}
-					if code, _ := testserver.RefusalOf(t, response); response.Code != wantStatus || code != missing.Code.Name() {
+					if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusNotFound || code != missing.Code.Name() {
 						t.Fatalf("naming {%s} %q: answered %d %s, want %d %s", missing.Param, missing.Value,
-							response.Code, response.Body.String(), wantStatus, missing.Code.Name())
+							response.Code, response.Body.String(), http.StatusNotFound, missing.Code.Name())
 					}
 				})
 			}

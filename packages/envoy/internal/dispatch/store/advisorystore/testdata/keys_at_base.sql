@@ -15,7 +15,6 @@
 \set artifact 00000000-0000-4000-8000-000000000001
 \set project ACME
 \set login alice
-\set email ' Alice@Example.com '
 \set group_name release-reviewers
 \set session fixture-session
 \set root ACME-2
@@ -117,18 +116,6 @@ with locked as (
 )
 select count(*), (select pg_notify('dispatch_session_access_changed', '') from written limit 1) from written \g /dev/null
 select 'session-owner', 'shared', 'transaction', 'login=' || :'login' || ';session=' || :'session', * from fixture_advisory_locks;
-rollback;
-
--- internal/dispatch/store/machine_login_revocations.go:53,62
-begin;
-select pg_advisory_xact_lock(hashtextextended('machine_login_approvals:' || lower(btrim(:'email')), 0)) \g /dev/null
-select 'machine-login-approvals', 'exclusive', 'transaction', 'email=' || :'email', * from fixture_advisory_locks;
-rollback;
-
--- internal/dispatch/store/machine_login_revocations.go:53,107
-begin;
-select pg_try_advisory_xact_lock(hashtextextended('machine_login_approvals:' || lower(btrim(:'email')), 0)) \g /dev/null
-select 'machine-login-approvals', 'tried', 'transaction', 'email=' || :'email', * from fixture_advisory_locks;
 rollback;
 
 -- internal/dispatch/access/store.go:101

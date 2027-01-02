@@ -408,7 +408,6 @@ test("a visible run loses its conversation link when the private grant is revoke
     "insert into access_group_members (group_name, person) values ('conversation-readers', 'bob')",
     `insert into project_access (project_key, principal_kind, principal, added_by)
      values ('VAULT', 'group', 'conversation-readers', '{"kind":"user","id":"alice"}')`,
-    "insert into session_projects_filled default values on conflict do nothing",
     `insert into session_projects (session_id, project_key) values ('${session}', 'VAULT')`
   );
   await createIssueArtifact(issue.key, {

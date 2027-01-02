@@ -237,7 +237,6 @@ func TestEventAnswersNameNothingThatTheListenerLeavesOut(t *testing.T) {
 	}
 	apitest.SeedExec(t, rig.Database, "place the hidden agent", `insert into session_projects (session_id, project_key) values ($1, $2)`,
 		names.session, apitest.PrivateTestProject)
-	apitest.SeedExec(t, rig.Database, "mark the session pairs filled", `insert into session_projects_filled default values`)
 	after := apitest.EventHead(t, rig.Database)
 	milestone := rig.AsPerson(t, http.MethodPatch, "/api/v2/issues/"+names.owner, map[string]any{
 		"milestones": map[string]any{"first-eval": map[string]any{"name": "First evaluation"}},

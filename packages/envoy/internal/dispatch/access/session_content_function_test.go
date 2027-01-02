@@ -39,7 +39,7 @@ func sessionContentFunctionBody() string {
 				offset 0)`,
 		ViewerPerson("$2"), accessrule.PersonSeesProjectSQLIn("public.", ViewerPerson("$2"), "viewer_person.member_kind", "seen"))
 	return fmt.Sprintf(`select case when %[1]s then
-				public.session_clause_visible($1, $2, exists (select 1 from public.session_projects_filled offset 0))
+				public.session_clause_visible($1, $2, true)
 			else coalesce(not exists (
 				select 1 from public.session_projects unseen
 				where unseen.session_id = $1 and not (($2->'sees') ? unseen.project_key)
@@ -109,7 +109,6 @@ func TestARequestAsksTheSessionRuleOnANewDatabase(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
 	if _, err := database.Pool.Exec(ctx, `
-		insert into session_projects_filled default values;
 		insert into session_projects (session_id, project_key) values ('ses_public', 'PUB'), ('ses_private', 'PRIV');
 	`); err != nil {
 		t.Fatalf("place a session in each project: %v", err)
@@ -165,7 +164,6 @@ func TestTheRuleFunctionsReadTheirTablesWhateverTheCallersSearchPath(t *testing.
 		}
 	}
 	if _, err := database.Pool.Exec(ctx, `
-		insert into session_projects_filled default values;
 		create schema shadow;
 		create table shadow.session_projects (session_id text, project_key text);
 		create table shadow.session_owners (session_id text, login text);
@@ -209,7 +207,6 @@ func TestALimitedMembersTokenReadsNoSessionWhosePersonSeesMore(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
 	if _, err := database.Pool.Exec(ctx, `
-		insert into session_projects_filled default values;
 		insert into agent_sessions (id, person) values ('ses_tied', '`+bob+`');
 		insert into session_owners (session_id, login) values ('ses_tied', '`+bob+`');
 	`); err != nil {
@@ -244,9 +241,6 @@ func TestALimitedMembersTokenReadsNoSessionWhosePersonSeesMore(t *testing.T) {
 func TestTheContentRuleAsksItsFunctionOncePerSessionAndNeverUnderR9(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
-	if _, err := database.Pool.Exec(ctx, `insert into session_projects_filled default values`); err != nil {
-		t.Fatalf("fill session_projects: %v", err)
-	}
 	read := `select count(*) from generate_series(1, 50) as n where ` + SessionContentClause("'ses_' || n", "$1")
 	conversations := `select count(*) from generate_series(1, 50) as n where ` + PartyClause("array['session:ses_' || n]", "$1")
 	resolve := func(person string) model.Viewer {

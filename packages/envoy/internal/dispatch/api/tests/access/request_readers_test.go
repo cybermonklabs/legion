@@ -136,7 +136,6 @@ func TestTheOriginsLayerAsksByEachKeptReader(t *testing.T) {
 
 func seedTheAgentOfTwoProjects(t *testing.T, rig *testserver.PrivateProjectRig) (key string) {
 	t.Helper()
-	apitest.SeedExec(t, rig.Database, "the agents' projects marked filled", `insert into session_projects_filled default values on conflict do nothing`)
 	apitest.SeedExec(t, rig.Database, "the projects the agent worked in", `insert into session_projects (session_id, project_key) select $1, unnest($2::text[])`,
 		agentOfBoth, []string{apitest.BrokerTestProject, apitest.PrivateTestProject})
 	token := apitest.LiveNamedToken(rig.Caller.Jkt)

@@ -133,7 +133,7 @@ func registerOlder(t *testing.T, database *store.Store, id string) {
 			return err
 		}
 		_, err := tx.Exec(ctx, olderAdmit, id, "older", "build-older", fingerprints(t, "K0"), 25, 25, "", false,
-			store.OwnerLockProtocol, 1, 1, 2, 1, 1, SessionRecording)
+			store.OwnerLockProtocol, 1, 1, 2, 1, 1, 1)
 		return err
 	})
 	if err != nil {

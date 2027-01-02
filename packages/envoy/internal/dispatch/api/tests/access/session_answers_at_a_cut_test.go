@@ -130,7 +130,6 @@ func newAnswersAtACut(t *testing.T, anotherIsPrivate bool) *answersAtACut {
 	rig := testserver.NewTracedAsOfRig(t, testserver.TestServerOptions{Tracer: hook})
 	f := &testserver.AnswersFixture{Handler: rig.Handler, Database: rig.Database, Deps: rig.Deps, Served: rig.Served}
 	testserver.SeedMember(t, f.Database, f.Deps, "bob", "full", "")
-	apitest.SeedExec(t, f.Database, "mark the session pairs filled", `insert into session_projects_filled default values on conflict do nothing`)
 	if anotherIsPrivate {
 		apitest.CreateInteractionIssue(t, f.Handler, "SHUT", "Another private matter", "The issue's spec.")
 		makeProjectPrivate(t, f, "SHUT")

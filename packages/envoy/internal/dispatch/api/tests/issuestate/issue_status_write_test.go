@@ -9,7 +9,6 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 
@@ -372,33 +371,6 @@ func buildWriteIDIndex(t *testing.T, database *store.Store) {
 	}
 }
 
-type writeIDRow struct {
-	writeID  string
-	eventID  int64
-	issueKey string
-}
-
-func readWriteIDRows(t *testing.T, database *store.Store) []writeIDRow {
-	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), `select write_id::text, event_id, issue_key from event_write_ids order by write_id`)
-	if err != nil {
-		t.Fatalf("read event_write_ids: %v", err)
-	}
-	defer rows.Close()
-	var read []writeIDRow
-	for rows.Next() {
-		var row writeIDRow
-		if err := rows.Scan(&row.writeID, &row.eventID, &row.issueKey); err != nil {
-			t.Fatalf("read a row of event_write_ids: %v", err)
-		}
-		read = append(read, row)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read event_write_ids: %v", err)
-	}
-	return read
-}
-
 type markedWriteIDRig struct {
 	handler  http.Handler
 	database *store.Store
@@ -441,16 +413,10 @@ func (r *markedWriteIDRig) requireTaken(t *testing.T, key, id string) {
 	}
 }
 
-func (r *markedWriteIDRig) requireOneRow(t *testing.T) {
-	t.Helper()
-	if rows, want := readWriteIDRows(t, r.database), []writeIDRow{{writeID: r.writeID, eventID: r.event.ID, issueKey: r.issue.Key}}; !slices.Equal(rows, want) {
-		t.Fatalf("event_write_ids holds %+v, want %+v: the UUID's one row, naming its event", rows, want)
-	}
-}
-
 func TestAMarkedStatusWriteWhoseUUIDAnEventCarriesIsRefusedAndWritesNoEvent(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	buildWriteIDIndex(t, database)
 	apitest.CreateReferenceAPIProject(t, handler, markedStatusWriteProject)
 	r := newMarkedWriteIDRig(t, handler, database, "A write whose UUID its own event carries")
 	other := markedIssue(t, handler, "An issue a copy of that UUID names")
@@ -476,80 +442,55 @@ func TestAMarkedStatusWriteWhoseUUIDAnEventCarriesIsRefusedAndWritesNoEvent(t *t
 			t.Fatalf("the repeat left %s %+v, want it as it was, %+v", r.issue.Key, after, was)
 		}
 	})
-	t.Run("event_write_ids holds the UUID's one row", r.requireOneRow)
-	t.Run("by events_write_id alone, where event_write_ids has no row", func(t *testing.T) {
-		buildWriteIDIndex(t, database)
-		apitest.SeedExec(t, database, "take the UUID's row out of event_write_ids", `delete from event_write_ids`)
-		r.requireTaken(t, r.issue.Key, r.writeID)
-		r.requireTaken(t, other.Key, strings.ToUpper(r.writeID))
-	})
 }
 
 func TestTwoMarkedStatusWritesOfOneUUIDAtOnceLeaveItOnOneEvent(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name      string
-		indexOwed bool
-	}{
-		{"events_write_id refuses the second", false},
-		{"event_write_ids refuses the second while events_write_id is owed", true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			ctx := testwait.Context(t)
-			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
-			if row.indexOwed {
-				apitest.SeedExec(t, database, "leave the index on the events owed", `drop index if exists events_write_id`)
-			} else {
-				buildWriteIDIndex(t, database)
-			}
-			id := uuid.NewString()
-			type write struct {
-				project, key, sent string
-				sequence           int
-			}
-			var writes []write
-			for i, sent := range []string{id, strings.ToUpper(id)} {
-				project := fmt.Sprintf("%s%d", markedStatusWriteProject, i)
-				apitest.CreateReferenceAPIProject(t, handler, project)
-				issue := markedIssueIn(t, handler, project, "An issue whose write brings "+sent)
-				writes = append(writes, write{project, issue.Key, sent, apitest.ReadMarkedIssueState(t, database, issue.Key).LastSeq})
-			}
-			holder, err := database.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer holder.Rollback(context.Background())
-			if _, err := holder.Exec(ctx, `lock table event_write_ids in share mode`); err != nil {
-				t.Fatalf("hold both writes before either stores its UUID: %v", err)
-			}
-			answers := make(chan *httptest.ResponseRecorder, len(writes))
-			for _, write := range writes {
-				body := markedStatusWriteBody("todo", write.sequence, write.sent)
-				body["actor"] = apitest.DaemonSessionOf(write.project)
-				go func() {
-					answers <- sendMarkedStatusWrite(t, handler, write.key, body,
-						apitest.MarkedStatusWriteKey(write.sent, write.sequence, 0))
-				}()
-			}
-			apitest.WaitForDatabaseLocks(t, holder, len(writes))
-			if err := holder.Rollback(ctx); err != nil {
-				t.Fatalf("let both writes go on: %v", err)
-			}
-			taken, refused := apitest.AwaitResponse(t, answers), apitest.AwaitResponse(t, answers)
-			if taken.Code != http.StatusOK {
-				taken, refused = refused, taken
-			}
-			if taken.Code != http.StatusOK {
-				t.Errorf("neither write of one UUID is taken: %d %s and %d %s", taken.Code, taken.Body.String(), refused.Code, refused.Body.String())
-			}
-			apitest.RequireRefused(t, refused, http.StatusConflict, apicode.WriteIDTaken.Name())
-			if carrying := apitest.CountRows(t, database, `select count(*) from events where lower(payload->>'write_id') = $1`, id); carrying != 1 {
-				t.Errorf("%d events carry the UUID of both writes, want 1", carrying)
-			}
-			if rows := readWriteIDRows(t, database); len(rows) != 1 || rows[0].writeID != id {
-				t.Errorf("event_write_ids holds %+v, want the UUID's one row", rows)
-			}
-		})
+	ctx := testwait.Context(t)
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	buildWriteIDIndex(t, database)
+	id := uuid.NewString()
+	type write struct {
+		project, key, sent string
+		sequence           int
+	}
+	var writes []write
+	for i, sent := range []string{id, strings.ToUpper(id)} {
+		project := fmt.Sprintf("%s%d", markedStatusWriteProject, i)
+		apitest.CreateReferenceAPIProject(t, handler, project)
+		issue := markedIssueIn(t, handler, project, "An issue whose write brings "+sent)
+		writes = append(writes, write{project, issue.Key, sent, apitest.ReadMarkedIssueState(t, database, issue.Key).LastSeq})
+	}
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(context.Background())
+	if _, err := holder.Exec(ctx, `lock table events in share mode`); err != nil {
+		t.Fatalf("hold both writes before either stores its UUID: %v", err)
+	}
+	answers := make(chan *httptest.ResponseRecorder, len(writes))
+	for _, write := range writes {
+		body := markedStatusWriteBody("todo", write.sequence, write.sent)
+		body["actor"] = apitest.DaemonSessionOf(write.project)
+		go func() {
+			answers <- sendMarkedStatusWrite(t, handler, write.key, body,
+				apitest.MarkedStatusWriteKey(write.sent, write.sequence, 0))
+		}()
+	}
+	apitest.WaitForDatabaseLocks(t, holder, len(writes))
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("let both writes go on: %v", err)
+	}
+	taken, refused := apitest.AwaitResponse(t, answers), apitest.AwaitResponse(t, answers)
+	if taken.Code != http.StatusOK {
+		taken, refused = refused, taken
+	}
+	if taken.Code != http.StatusOK {
+		t.Errorf("neither write of one UUID is taken: %d %s and %d %s", taken.Code, taken.Body.String(), refused.Code, refused.Body.String())
+	}
+	apitest.RequireRefused(t, refused, http.StatusConflict, apicode.WriteIDTaken.Name())
+	if carrying := apitest.CountRows(t, database, `select count(*) from events where lower(payload->>'write_id') = $1`, id); carrying != 1 {
+		t.Errorf("%d events carry the UUID of both writes, want 1", carrying)
 	}
 }
