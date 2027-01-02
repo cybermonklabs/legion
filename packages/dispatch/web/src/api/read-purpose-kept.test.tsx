@@ -607,7 +607,16 @@ function endlessPage(url: URL): Response {
   }
   const offset = Number(url.searchParams.get("offset"));
   const rows = [{ id: `row ${offset}` }];
-  return Response.json({ items: rows, limit: 1, next_cursor: "more", offset, rows, total: 1_000 });
+  const next = `${url.pathname}?offset=${offset + 1}`;
+  return Response.json({
+    items: rows,
+    limit: 1,
+    next,
+    next_cursor: "more",
+    offset,
+    rows,
+    total: 1_000,
+  });
 }
 
 function Versions(): null {

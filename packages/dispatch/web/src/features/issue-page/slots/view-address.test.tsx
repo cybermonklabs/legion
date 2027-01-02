@@ -7,6 +7,7 @@ import { type ReactNode, useState } from "react";
 import { BrowserRouter, type NavigateFunction } from "react-router-dom";
 import { afterFrameAndTasks, nextFrame } from "../../../__tests__/frames";
 import { api } from "../../../api/client";
+import type { IssueDecisions } from "../../../api/node-list";
 import { KEY } from "../../decision-card/decision-fixture";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { artifact, issueDetails, SPEC_SLUG, specRef } from "../decisions-filter/decisions-fixtures";
@@ -665,11 +666,15 @@ test.each([
   answerVerificationReads();
   act(() => (document.activeElement as HTMLElement | null)?.blur());
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const decisions = Promise.withResolvers<IssueDecisions>();
+  spyOn(api, "getIssueDecisions").mockReturnValue(decisions.promise);
   const frames = framesByHand();
   const elsewhere = document.createElement("button");
   elsewhere.textContent = "Elsewhere";
   const view = drawStage("?comment=head-b", { client, issue: verifiedIssue(), preset });
   try {
+    await waitFor(() => expect(client.isFetching()).toBe(1));
+    decisions.resolve({ entries: [] });
     const selector =
       preset === "spec"
         ? SPEC_COMMENT_ROW

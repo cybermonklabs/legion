@@ -73,7 +73,17 @@ const cited: readonly (readonly [string, Partial<ListedNode>, object])[] = [
   [
     "a block at the version that its address names",
     { block: { pin: { text: "As it read." }, text: "As it reads." }, kind: "block" },
+    { gone: false, kind: "block", name: "As it reads.", pin: { text: "As it read." } },
+  ],
+  [
+    "a block at a version that alone names it",
+    { block: { pin: { text: "As it read." }, text: "" }, kind: "block" },
     { gone: false, kind: "block", name: "As it read.", pin: { text: "As it read." } },
+  ],
+  [
+    "a block at a version, removed since",
+    { block: { pin: { text: "As it read." }, text: "" }, kind: "block", state: "gone" },
+    { gone: true, kind: "block", name: "", pin: { text: "As it read." } },
   ],
   [
     "a block whose index is behind its document",

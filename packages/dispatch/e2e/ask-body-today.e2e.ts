@@ -1582,7 +1582,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   }
   if (surface === "ThreadBody") expect(paths).toContain(askRead(data.records.thread));
   if (done) expect(paths).toContain(askRead(data.records.changed));
-  if (decisionsRead !== undefined) expect(paths).toContain(decisionsRead);
+  if (decisions !== undefined) expect(paths).toContain(decisions);
 }
 
 interface Control {

@@ -51,6 +51,7 @@ export interface ReferenceTargetsAnswer {
 export function referenceTargetOf(node: ListedNode): ReferenceTarget {
   const { ask, block, document, finding, issue } = node;
   const isBlock = node.kind === "block" || node.kind === "finding" || block !== undefined;
+  const gone = node.state === "gone";
   return {
     ambiguous: node.ambiguous,
     ask_part: ask?.part,
@@ -59,10 +60,12 @@ export function referenceTargetOf(node: ListedNode): ReferenceTarget {
     deleted_by: node.deleted_by,
     document_name: document?.name,
     edited_at: node.edited_at,
-    gone: node.state === "gone",
+    gone,
     index_owed: block?.index_owed,
     kind: isBlock ? "block" : node.kind,
-    name: isBlock ? blockName(finding?.text || block?.pin?.text || block?.text || "") : node.title,
+    name: isBlock
+      ? blockName(finding?.text || block?.text || (gone ? "" : block?.pin?.text) || "")
+      : node.title,
     name_tree: isBlock ? undefined : node.title_tree,
     pin: block?.pin,
     ref: node.ref ?? node.address,

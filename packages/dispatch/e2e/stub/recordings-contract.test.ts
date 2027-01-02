@@ -213,6 +213,18 @@ const TREE_PAIRS = {
 };
 
 const TREE_PAIR_KINDS: Readonly<Record<string, readonly string[]>> = {
+  "Node.title": [
+    "ask",
+    "comment",
+    "constraint",
+    "finding",
+    "interaction",
+    "lens",
+    "lens_kind",
+    "message",
+    "result",
+    "risk",
+  ],
   "ReferenceTarget.name": [
     "ask",
     "comment",
