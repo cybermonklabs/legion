@@ -100,7 +100,10 @@ export function configOf(own: ConfigSettings, model: ModelSettings): Kube {
   const secrets = structuredClone(broker.daemonConfig);
   secrets.runtime.kubernetes.agent_secrets.token_file = "/var/run/legion-broker/login";
   if (!own.harness)
-    return [secrets, model.config, own.github.config, own.settings].reduce(laidOver, base);
+    return checkBroker(
+      [secrets, model.config, own.github.config, own.settings].reduce(laidOver, base),
+      secrets
+    );
   const { runtime, ...keys } = own.harness.config;
   const config = [secrets, model.config, own.github.config, keys, own.settings].reduce(
     laidOver,
@@ -126,7 +129,23 @@ export function configOf(own: ConfigSettings, model: ModelSettings): Kube {
     }
     pod[key] = entries;
   }
-  checkDaemonConfig(config, own.broker.url, own.harness.config);
+  checkDaemonConfig(config, own.harness.config);
+  return checkBroker(config, secrets);
+}
+
+/** The keys of runtime.kubernetes.agent_secrets that the copy's broker and the daemon's Deployment
+ * are made for: the daemon's login token is projected at token_file for audience, and its exchange
+ * token for exchange_audience, and the broker takes those alone. */
+const brokerKeys = ["url", "token_file", "audience", "exchange_audience"] as const;
+
+export function checkBroker(config: Kube, generated: Kube): Kube {
+  const have = config?.runtime?.kubernetes?.agent_secrets;
+  const want = generated.runtime.kubernetes.agent_secrets;
+  for (const key of brokerKeys)
+    if (have?.[key] !== want[key])
+      throw new Error(
+        `legion.yaml sets runtime.kubernetes.agent_secrets.${key} to ${JSON.stringify(have?.[key])}, but the copy's broker and the daemon's Deployment use ${JSON.stringify(want[key])}: the case settings may not change it`
+      );
   return config;
 }
 
@@ -272,7 +291,7 @@ export async function startDaemon(own: DaemonSettings) {
               projected: {
                 sources: [
                   token("login", broker.audience),
-                  token("exchange", "legion-broker-exchange"),
+                  token("exchange", broker.exchangeAudience),
                 ],
               },
             },

@@ -319,10 +319,14 @@ bun_test(
         "agent-system/processes.ts",
         "agent-system/reaper.ts",
         "agent-system/services.ts",
+        "agent-system/tree.ts",
         "agent-system/volumes.ts",
+        "//scripts:e2e/agent-system-harness-enrolment.sh",
+        "//scripts:e2e/agent-system.ts",
     ],
     directory = "",
     script = None,
+    tools = ["jq"],
 )
 
 bun_test(

@@ -1115,6 +1115,8 @@ exports_files(
 
 exports_files(
     [
+        "e2e/agent-system-harness-enrolment.sh",
+        "e2e/agent-system.ts",
         "e2e/approved-version-news.sh",
         "e2e/broker-boot-recovery.sh",
         "e2e/daemon-go-job.sh",

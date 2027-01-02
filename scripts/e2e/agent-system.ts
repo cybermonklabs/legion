@@ -20,10 +20,10 @@ import { githubNames, startGithub } from "./lib/agent-system/github";
 import {
   daemonPort,
   daemonSettings,
-  account as harnessAccount,
   harnessHost,
-  brokerService as harnessService,
+  harnessLogins,
   legionRoles,
+  roleBroker,
   start as startHarness,
   testCertificates,
 } from "./lib/agent-system/harness";
@@ -271,7 +271,7 @@ async function start() {
   for (const { namespace: at, account: name } of [
     party("dispatch"),
     party("envoy-listener"),
-    ...(values.harness ? [harnessAccount] : []),
+    ...(values.harness ? Object.values(harnessLogins()) : []),
   ])
     await cluster.api.make(`/api/v1/namespaces/${at}/serviceaccounts`, {
       apiVersion: "v1",
@@ -290,9 +290,9 @@ async function start() {
     workers: party("legion-worker", namespace),
     dispatch: party("dispatch"),
     listener: party("envoy-listener"),
-    ...(values.harness ? { logins: { [harnessService]: harnessAccount } } : {}),
+    ...(values.harness ? { logins: harnessLogins() } : {}),
   });
-  ends.add("broker", () => broker.stop());
+  ends.add("broker", () => broker.dispose());
   shutdown.signal.throwIfAborted();
   await writeTokens(cluster, broker);
   shutdown.signal.throwIfAborted();
@@ -359,11 +359,7 @@ async function start() {
           api: cluster.api,
           issuer: cluster.issuer,
           namespace,
-          broker: {
-            url: broker.url,
-            tokenFile: broker.logins[harnessService].file,
-            audience: broker.audience,
-          },
+          broker: roleBroker(broker),
           tls: harnessTls,
         },
       });

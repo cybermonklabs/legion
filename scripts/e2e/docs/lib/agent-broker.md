@@ -35,7 +35,9 @@ What the caller does with the result:
 
 - `daemonConfig`: merge it into the daemon's `legion.yaml`, which then names a `dispatch_url` and no `dispatch_token_file`.
 
-- `stop()` and `start()`: end the broker and start it again, at the same address and with the same database.
+- `stop()` and `start()`: end the broker and start it again, at the same address and with the same database; the token files of its clients stay, so they are served again at once.
+- `dispose()`: end the broker and remove every token file of `tokens`, as the copy does at its end.
+- `exchangeAudience` and `registrationAudience`: the audiences of the exchange token (`legion-broker-exchange`) and of the pod registration token that `legion-harness roles` relays (`legion-broker-pod-registration`).
 
 A session proves each request to Dispatch for the address that it called.
 So `DISPATCH_PROOF_ORIGINS` holds each address at which pods and the daemon reach Dispatch, also those of a proxy before it.
@@ -54,4 +56,4 @@ The broker leaves this setting unset when `logins` is absent or empty.
 No login may take the name `legion-daemon`, the daemon's own: the type of `logins` refuses it, and `startBroker` refuses it at start.
 
 `refreshTokens(tokens, ask, skip, aborted)` writes each token that is not a pod's own and that `skip` does not name, with a new file renamed over the old one, so a reader never sees half a token; the copy asks the cluster for each one, an hour long, every 20 minutes.
-`stop` removes every token file of `tokens` once the broker has ended.
+`dispose` removes every token file of `tokens` once the broker has ended; `stop` keeps them.

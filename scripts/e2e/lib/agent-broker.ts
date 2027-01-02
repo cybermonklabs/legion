@@ -25,6 +25,9 @@ export type BrokerSettings<Caller extends KnownCaller = never> = {
 
 const podAudience = "agent-secrets";
 const exchangeAudience = "legion-broker-exchange";
+/** The audience of the token that legion-harness roles relays to the daemon for each pod it
+ * registers (roles' --pod-registration-token-file). */
+const podRegistrationAudience = "legion-broker-pod-registration";
 
 const subject = (of: Account) => `system:serviceaccount:${of.namespace}:${of.account}`;
 
@@ -181,11 +184,18 @@ export async function startBroker<Caller extends KnownCaller = never>(
     throw new Error(`the broker, process ${ending.pid}, outlives SIGKILL`);
   }
 
+  /** Ends the broker and keeps the token files of its clients, so that `start` after it serves
+   * the same clients at once. */
   async function stop() {
     const ending = running;
     running = undefined;
+    if (ending) await end(ending);
+  }
+
+  /** Ends the broker and removes the token files that the copy wrote for its clients. */
+  async function dispose() {
     try {
-      if (ending) await end(ending);
+      await stop();
     } finally {
       for (const { file } of tokens)
         for (const each of [file, `${file}.new`]) rmSync(each, { force: true });
@@ -230,6 +240,8 @@ export async function startBroker<Caller extends KnownCaller = never>(
     url,
     log,
     audience: podAudience,
+    exchangeAudience,
+    registrationAudience: podRegistrationAudience,
     tokens,
     callers,
     logins: loginTokens,
@@ -268,5 +280,6 @@ export async function startBroker<Caller extends KnownCaller = never>(
     },
     start,
     stop,
+    dispose,
   };
 }

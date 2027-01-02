@@ -17,6 +17,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { knownCallers, refreshTokens, startBroker, type Token } from "../agent-broker";
+import type { Kube } from "./api";
 import { type ConfigSettings, daemonConfig } from "./daemon";
 import { Ends } from "./ends";
 import { trustBundle } from "./github";
@@ -33,14 +34,17 @@ import {
   enrolmentId,
   type HarnessSystem,
   harnessHost,
+  harnessLogins,
   hasFlag,
   hider,
   legionRoles,
   listeningInodes,
   modelTable,
+  overlaps,
   ownedProcesses,
   passwordless,
   readyListen,
+  roleBroker,
   rolesArgs,
   type Started,
   type StopReport,
@@ -49,6 +53,8 @@ import {
   testCertificates,
   within,
 } from "./harness";
+import { makeDatabases } from "./services";
+import { handleOf, startedAt } from "./tree";
 
 const tcp = [
   "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode",
@@ -109,6 +115,8 @@ const rolesHelp = [
   "--broker-url",
   "--broker-token-file",
   "--pod-token-file",
+  "--exchange-token-file",
+  "--pod-registration-token-file",
   "--enrollment-dir",
   "--executor-listen",
   "--executor-tls-cert-file",
@@ -132,7 +140,7 @@ function stubs(root: string) {
   writeFileSync(join(here, "roles.help"), rolesHelp);
   writeFileSync(
     join(here, "serve.ts"),
-    `import { appendFileSync, existsSync, renameSync, rmSync, watch, writeFileSync } from "node:fs";
+    `import { appendFileSync, existsSync, readFileSync, renameSync, rmSync, watch, writeFileSync } from "node:fs";
 const here = ${JSON.stringify(here)};
 const [mode, ...args] = process.argv.slice(2);
 appendFileSync(\`\${here}/children\`, \`\${mode} \${process.pid}\\n\`);
@@ -146,10 +154,36 @@ const sleep = Bun.which("sleep") ?? "/bin/sleep";
 const unmarked = Object.fromEntries(
   Object.entries(process.env).filter(([name]) => name !== "LEGION_HARNESS_OWNER")
 );
+const runs = (pid: number) => {
+  try {
+    const stat = readFileSync(\`/proc/\${pid}/stat\`, "utf8");
+    return !stat.slice(stat.lastIndexOf(")") + 2).startsWith("Z");
+  } catch {
+    return false;
+  }
+};
+// A later attempt records whether the process that an earlier attempt left still runs.
+if (existsSync(\`\${here}/hidden\`))
+  writeFileSync(\`\${here}/hidden-at-retry\`, runs(Number(readFileSync(\`\${here}/hidden\`, "utf8"))) ? "running" : "gone");
 if (flag("busy-once") && !flag("busy-done")) {
   writeFileSync(\`\${here}/busy-done\`, "");
+  if (flag("busy-leaves-hidden")) {
+    const hidden = Bun.spawn([sleep, "60"], { cwd: "/", stdio: quiet, detached: true, env: {} });
+    writeFileSync(\`\${here}/hidden\`, String(hidden.pid));
+  }
   console.error(\`listen tcp \${address}: bind: address already in use\`);
   process.exit(1);
+}
+if (flag("exit-at-once")) process.exit(0);
+if (flag("say-key")) {
+  const models = JSON.parse(readFileSync(value("--models-file"), "utf8"));
+  console.error(\`using the key \${readFileSync(models.providers.system.token_file, "utf8").trim()}\`);
+}
+if (flag("say-tokens")) {
+  const files = mode === "run"
+    ? [value("--caller").split("=").slice(1).join("=")]
+    : ["--pod-token-file", "--exchange-token-file", "--pod-registration-token-file", "--broker-token-file"].map(value);
+  for (const file of files) console.error(\`token \${readFileSync(file, "utf8").trim()}\`);
 }
 if (flag("say-password")) console.error(${JSON.stringify(`connecting with ${password}`)});
 if (flag("leave-child")) Bun.spawn([sleep, "60"], { cwd: "/", stdio: quiet, env: unmarked });
@@ -166,7 +200,9 @@ process.on("SIGTERM", () => {
     process.exit(code);
   }
 });
-if (!flag("never-listen")) Bun.listen({ hostname, port: Number(port), socket: { data() {} } });
+// never-listen keeps the process alive without a listener until it is signalled.
+if (flag("never-listen")) setInterval(() => {}, 1 << 30);
+else Bun.listen({ hostname, port: Number(port), socket: { data() {} } });
 if (mode === "roles") {
   const ready = value("--ready-file");
   writeFileSync(\`\${value("--enrollment-dir")}/enrollment\`, "e-1\\n");
@@ -262,6 +298,8 @@ function forget(report: StopReport) {
 // /proc/PID/exe names the file that runs, so a sleep that is a link (gnusleep on some runners)
 // shows the name of its target.
 const sleepExe = basename(realpathSync(Bun.which("sleep") ?? "/bin/sleep"));
+const sleepPath = Bun.which("sleep") ?? "/bin/sleep";
+const bunPath = process.execPath;
 
 /** The session of a live process, from /proc/PID/stat. */
 function session(pid: number): number {
@@ -437,6 +475,22 @@ describe("a start and a stop with a real child", () => {
     expect(filesHolding(dir, password)).toEqual([join(dir, "planted")]);
   });
 
+  test("a second start in the same directory serves, though the first one's stop left its status files", async () => {
+    const root = scratch();
+    const { here, built } = stubs(root);
+    const system = standalone(root, built, here);
+    forget(await (await begin(system, { graceSeconds: 5 })).stop());
+    // Control: the first stop left the status file that a second run-1 would read as its end.
+    expect(existsSync(join(root, "harness", "run-1.status"))).toBe(true);
+    const again = await begin(system, { graceSeconds: 5 });
+    const report = await again.stop();
+    forget(report);
+    expect(report).toMatchObject({
+      verdict: "clean",
+      children: [{ name: "run-1", before: "running" }],
+    });
+  });
+
   test("a child killed before the stop reads UNKNOWN and keeps the database", async () => {
     const root = scratch();
     const { here, built, lines, pids } = stubs(root);
@@ -549,6 +603,145 @@ describe("a start and a stop with a real child", () => {
     expect(String(failed)).toContain("within 1s");
     expect(Date.now() - began).toBeLessThan(4_000);
     expect(alive(pids()[0].pid)).toBe(false);
+  });
+
+  test("a child that ends at once reads as ended before it was ready, not as late (control)", async () => {
+    const root = scratch();
+    const { here, built, mark } = stubs(root);
+    mark("exit-at-once");
+    const failed = await start(standalone(root, built, here), {
+      graceSeconds: 1,
+      readySeconds: 1,
+    }).catch((error) => error);
+    expect(String(failed)).toContain("legion-harness run ended before it was ready");
+    expect(String(failed)).not.toContain("did not become ready");
+  });
+
+  test("a port retry starts only once the failed attempt's tree is gone, though its process changed its session, environment and directory", async () => {
+    const root = scratch();
+    const { here, built, mark } = stubs(root);
+    mark("busy-once");
+    mark("busy-leaves-hidden");
+    const started = await begin(standalone(root, built, here), { graceSeconds: 5 });
+    const hidden = Number(readFileSync(join(here, "hidden"), "utf8"));
+    expect(readFileSync(join(here, "hidden-at-retry"), "utf8")).toBe("gone");
+    const report = await started.stop();
+    forget(report);
+    expect(report.children.map(({ name, before }) => [name, before])).toEqual([
+      ["run-2", "running"],
+      ["run-1", "retired"],
+    ]);
+    expect(report.leftovers).toEqual([{ pid: hidden, exe: sleepExe }]);
+    expect(report.verdict).toBe("UNKNOWN");
+    expect(stopped(hidden)).toBe(true);
+  });
+
+  test("the retry's record says running for a process that still runs when the next attempt starts (control)", async () => {
+    const root = scratch();
+    const { here, built } = stubs(root);
+    const live = Bun.spawn([sleepPath, "60"], { stdio: ["ignore", "ignore", "ignore"] });
+    leftover.add(live.pid);
+    writeFileSync(join(here, "hidden"), String(live.pid));
+    const started = await begin(standalone(root, built, here), { graceSeconds: 5 });
+    expect(readFileSync(join(here, "hidden-at-retry"), "utf8")).toBe("running");
+    forget(await started.stop());
+    live.kill("SIGKILL");
+  });
+
+  test("a model token helper whose detached child holds its output cannot keep a cancelled start waiting", async () => {
+    const root = scratch();
+    const { here, built } = stubs(root);
+    const helper = join(here, "helper.ts");
+    const record = join(here, "helper-child");
+    writeFileSync(
+      helper,
+      `import { renameSync, writeFileSync } from "node:fs";
+const child = Bun.spawn([${JSON.stringify(sleepPath)}, "60"], { cwd: "/", stdin: "ignore", stdout: "inherit", stderr: "inherit", detached: true, env: {} });
+writeFileSync(${JSON.stringify(`${record}.new`)}, String(child.pid));
+renameSync(${JSON.stringify(`${record}.new`)}, ${JSON.stringify(record)});
+setInterval(() => {}, 1 << 30);
+`
+    );
+    const controller = new AbortController();
+    const system = {
+      ...standalone(root, built, here),
+      signal: controller.signal,
+      model: { url: "http://127.0.0.1:9", name: "m1", tokenCommand: `exec ${bunPath} ${helper}` },
+    };
+    const starting = start(system).catch((error) => error);
+    await change(here, () => existsSync(record));
+    const child = Number(readFileSync(record, "utf8"));
+    leftover.add(child);
+    // Control: the helper's child is live and holds the helper's output when the start is cancelled.
+    expect(alive(child)).toBe(true);
+    const aborted = Date.now();
+    controller.abort(new Error("the test cancelled the start"));
+    const failed = await starting;
+    expect(String(failed)).toContain("the test cancelled the start");
+    expect(Date.now() - aborted).toBeLessThan(3_000);
+    expect(stopped(child)).toBe(true);
+  });
+
+  test("a model token helper that exits while its detached child holds its output gives its key, and the child is ended", async () => {
+    const root = scratch();
+    const { here, built } = stubs(root);
+    const record = join(here, "helper-child");
+    const command = `echo key-from-helper; ${sleepPath} 60 & echo $! > ${record}.new; mv ${record}.new ${record}`;
+    const system = {
+      ...standalone(root, built, here),
+      model: { url: "http://127.0.0.1:9", name: "m1", tokenCommand: command },
+    };
+    const started = await begin(system, { graceSeconds: 5 });
+    const child = Number(readFileSync(record, "utf8"));
+    leftover.add(child);
+    expect(readFileSync(join(root, "harness", "model-key"), "utf8")).toBe("key-from-helper\n");
+    expect(stopped(child)).toBe(true);
+    forget(await started.stop());
+  });
+
+  test("the model key, the caller token and the database password leave no trace in the stop report or in any file that the stop leaves", async () => {
+    const root = scratch();
+    const { here, built, mark } = stubs(root);
+    for (const each of ["say-key", "say-tokens", "say-password"]) mark(each);
+    const key = "model-key-3f9c2d7e";
+    const system = {
+      ...standalone(root, built, here),
+      model: { url: "http://127.0.0.1:9", name: "m1", tokenCommand: `echo ${key}` },
+    };
+    const started = await begin(system, { graceSeconds: 5 });
+    const dir = join(root, "harness");
+    const caller = readFileSync(join(dir, "caller-token"), "utf8").trim();
+    const markers = [key, caller, password];
+    // Control: before the stop, the search finds each marker in the child's log.
+    for (const marker of markers)
+      expect(filesHolding(dir, marker)).toContain(join(dir, "run-1.err"));
+    const report = await started.stop();
+    forget(report);
+    expect(report.verdict).toBe("clean");
+    const said = `${JSON.stringify(report)}\n${readFileSync(join(dir, "stop.json"), "utf8")}`;
+    for (const marker of markers) {
+      expect(filesHolding(dir, marker)).toEqual([]);
+      expect(said).not.toContain(marker);
+    }
+    expect(readFileSync(join(dir, "run-1.err"), "utf8")).toContain(`using the key [secret]`);
+    for (const file of ["model-key", "caller-token", "dsn", "pgpass"])
+      expect(existsSync(join(dir, file))).toBe(false);
+  });
+
+  test("a failing model token command is named with how it ended and none of its output", async () => {
+    const root = scratch();
+    const { here, built } = stubs(root);
+    const command = "echo model-key-7a1e44 >&2; exit 3";
+    const system = {
+      ...standalone(root, built, here),
+      model: { url: "http://127.0.0.1:9", name: "m1", tokenCommand: command },
+    };
+    const failed = await start(system).catch((error) => error);
+    const said = `${failed} ${failed.message} ${JSON.stringify(failed.errors?.map(String))}`;
+    expect(said).toContain("the model's token command exited 3");
+    expect(said).not.toContain("model-key-7a1e44");
+    // Control: the command prints the marker, which the error left out.
+    expect(Bun.spawnSync(["sh", "-c", command]).stderr.toString()).toContain("model-key-7a1e44");
   });
 
   test("a call that does not answer ends with the name of what was asked, and one that answers is returned (control)", async () => {
@@ -712,7 +905,13 @@ describe("the role form", () => {
   const role = {
     daemonUrl: "wss://10.0.0.5:13370/stream",
     issuer: "https://127.0.0.1:6443",
-    broker: { url: "http://127.0.0.1:7002", tokenFile: "/tok", audience: "agent-secrets" },
+    broker: {
+      url: "http://127.0.0.1:7002",
+      tokenFile: "/tok",
+      audience: "agent-secrets",
+      exchangeAudience: "legion-broker-exchange",
+      registrationAudience: "legion-broker-pod-registration",
+    },
   };
   const tls = {
     ca: "/ca.crt",
@@ -721,7 +920,12 @@ describe("the role form", () => {
     executorCert: "/x.crt",
     executorKey: "/x.key",
   };
-  const enrolment = { podTokenFile: "/h/pod-token", enrollmentDir: "/h/enrollment" };
+  const enrolment = {
+    pod: "/h/pod-token",
+    exchange: "/h/exchange-token",
+    registration: "/h/pod-registration-token",
+    enrollmentDir: "/h/enrollment",
+  };
 
   test("the roles that the case's settings put on legion are found", () => {
     expect(
@@ -735,7 +939,7 @@ describe("the role form", () => {
     expect(legionRoles({ worker_backends: ["legion"] })).toEqual([]);
   });
 
-  test("roles gets the daemon's TLS stream and its name, the broker, the pod token and the enrolment directory, and the listener with its certificate", () => {
+  test("roles gets the daemon's TLS stream and its name, the broker, the three pod tokens and the enrolment directory, and the listener with its certificate", () => {
     expect(rolesArgs(role, tls, enrolment, "127.0.0.1:12000", "/ready")).toEqual([
       "--daemon-url",
       "wss://10.0.0.5:13370/stream",
@@ -749,6 +953,10 @@ describe("the role form", () => {
       "/tok",
       "--pod-token-file",
       "/h/pod-token",
+      "--exchange-token-file",
+      "/h/exchange-token",
+      "--pod-registration-token-file",
+      "/h/pod-registration-token",
       "--enrollment-dir",
       "/h/enrollment",
       "--executor-listen",
@@ -847,7 +1055,7 @@ describe("the role form", () => {
   });
 
   const rolesSystem = async (root: string, built: string, here: string) => {
-    const asked: { method: string; path: string; body: unknown }[] = [];
+    const asked: { method: string; path: string; body: Kube }[] = [];
     const api = {
       make: async (path: string, object: { metadata: Record<string, string> }) => {
         asked.push({ method: "make", path, body: object });
@@ -857,13 +1065,16 @@ describe("the role form", () => {
         asked.push({ method: "patch", path, body });
         return body;
       },
-      call: async (method: string, path: string, body?: unknown) => {
+      call: async (method: string, path: string, body?: Kube) => {
         asked.push({ method, path, body });
         const expirationTimestamp = new Date(Date.now() + 3_600_000).toISOString();
-        return { status: { token: "token-1", expirationTimestamp } };
+        const audience: string = body.spec.audiences[0];
+        return { status: { token: `token-for-${audience}`, expirationTimestamp } };
       },
     };
     const brokerUrl = "http://127.0.0.1:7002";
+    const loginFile = join(root, "broker-login");
+    writeFileSync(loginFile, "login-token-5b2e91\n");
     const system: HarnessSystem = {
       ...standalone(root, built, here),
       role: {
@@ -872,16 +1083,23 @@ describe("the role form", () => {
         api,
         issuer: "https://127.0.0.1:6443",
         namespace: "legion",
-        broker: { url: brokerUrl, tokenFile: "/tok", audience: "audience-of-the-broker" },
+        broker: {
+          url: brokerUrl,
+          tokenFile: loginFile,
+          audience: "audience-of-the-broker",
+          exchangeAudience: "exchange-of-the-broker",
+          registrationAudience: "registration-of-the-broker",
+        },
         tls: await testCertificates(join(root, "tls")),
       },
     };
     return { system, asked, brokerUrl };
   };
 
-  test("roles enrols and renews in its own process: the copy starts no renewer, gives roles the pod token and a private enrolment directory, and takes the enrolment that the ready file names", async () => {
+  test("roles enrols and renews in its own process: the copy starts no renewer, gives roles three tokens bound to its Pod and a private enrolment directory, and takes the enrolment that the ready file names", async () => {
     const root = scratch();
-    const { here, built, lines, pids } = stubs(root);
+    const { here, built, lines, pids, mark } = stubs(root);
+    mark("say-tokens");
     const { system, asked, brokerUrl } = await rolesSystem(root, built, here);
     const dir = join(root, "harness");
     const started = await begin(system, { graceSeconds: 5 });
@@ -892,13 +1110,31 @@ describe("the role form", () => {
     const [rolesCall] = lines("calls").map((line) => JSON.parse(line));
     const given = (flag: string) => rolesCall[rolesCall.indexOf(flag) + 1];
     expect(given("--broker-url")).toBe(brokerUrl);
-    expect(given("--pod-token-file")).toBe(join(dir, "pod-token"));
-    expect(readFileSync(join(dir, "pod-token"), "utf8")).toBe("token-1");
+    const tokens = {
+      "--pod-token-file": ["pod-token", "token-for-audience-of-the-broker"],
+      "--exchange-token-file": ["exchange-token", "token-for-exchange-of-the-broker"],
+      "--pod-registration-token-file": [
+        "pod-registration-token",
+        "token-for-registration-of-the-broker",
+      ],
+    };
+    for (const [flag, [file, token]] of Object.entries(tokens)) {
+      expect(given(flag)).toBe(join(dir, file));
+      expect(readFileSync(join(dir, file), "utf8")).toBe(token);
+    }
     expect(given("--enrollment-dir")).toBe(join(dir, "enrollment"));
     expect(statSync(join(dir, "enrollment")).mode & 0o777).toBe(0o700);
+    expect(JSON.parse(readFileSync(join(dir, "roles.argv.json"), "utf8")).slice(1)).toEqual(
+      rolesCall
+    );
+    const markers = [...Object.values(tokens).map(([, token]) => token), "login-token-5b2e91"];
+    // Control: before the stop, the search finds each token in roles' log.
+    for (const marker of markers)
+      expect(filesHolding(dir, marker)).toContain(join(dir, "roles-1.err"));
     const report = await started.stop();
     forget(report);
     expect(report).toMatchObject({ verdict: "clean", database: "dropped", leftovers: [] });
+    for (const marker of markers) expect(filesHolding(dir, marker)).toEqual([]);
     expect(report.children.map(({ name }) => name)).toEqual(["roles-1"]);
     expect(lines("terms")).toEqual(["roles"]);
     expect(pids().map(({ name }) => name)).toEqual(["roles"]);
@@ -910,13 +1146,19 @@ describe("the role form", () => {
       metadata: { name: "central-harness", namespace: "legion" },
       spec: { serviceAccountName: "central-harness" },
     });
-    const tokenRequest = asked.find(({ path }) => path.endsWith("/token"));
-    expect(tokenRequest?.path).toBe(
-      "/api/v1/namespaces/legion/serviceaccounts/central-harness/token"
+    const requests = asked.filter(({ path }) => path.endsWith("/token"));
+    expect(new Set(requests.map(({ path }) => path))).toEqual(
+      new Set(["/api/v1/namespaces/legion/serviceaccounts/central-harness/token"])
     );
-    expect(tokenRequest?.body).toMatchObject({
-      spec: { audiences: ["audience-of-the-broker"], boundObjectRef: { uid: "uid-1" } },
-    });
+    expect(requests.map(({ body }) => body.spec)).toEqual(
+      ["audience-of-the-broker", "exchange-of-the-broker", "registration-of-the-broker"].map(
+        (audience) =>
+          expect.objectContaining({
+            audiences: [audience],
+            boundObjectRef: expect.objectContaining({ uid: "uid-1" }),
+          })
+      )
+    );
     // Control: an external renewer, as the copy started before, is seen by the same check.
     Bun.spawnSync([join(built, "bin", "agent-secrets"), "renew"], {
       env: { AGENT_SECRETS_URL: brokerUrl },
@@ -1101,7 +1343,7 @@ process.on("SIGTERM", () => {
     );
   });
 
-  test("the harness's login token is minted by the copy, replaced whole at each refresh, and removed when the broker stops", async () => {
+  test("the harness's login token is minted by the copy, replaced whole at each refresh, kept across a restart of the broker, and removed when the copy disposes of it", async () => {
     const { broker } = await copyBrokerAt(account);
     const harnessLogin = broker.logins[brokerService];
     try {
@@ -1122,10 +1364,217 @@ process.on("SIGTERM", () => {
       }
       expect(asked).toContain("legion/central-harness:agent-secrets");
       expect(asked.some((each) => each.endsWith(":legion-broker-exchange"))).toBe(false);
-    } finally {
+      // A restart keeps the clients' token files, so the broker serves them again at once.
       await broker.stop();
+      expect(readFileSync(harnessLogin.file, "utf8")).toBe("token-2-central-harness");
+      await broker.start();
+      for (const { file, pod } of broker.tokens) if (!pod) expect(existsSync(file)).toBe(true);
+    } finally {
+      await broker.dispose();
     }
-    expect(existsSync(harnessLogin.file)).toBe(false);
+    // Control: the same check sees the files go when the copy disposes of the broker.
+    for (const { file } of broker.tokens) expect(existsSync(file)).toBe(false);
+  });
+
+  test("the entry point's logins admit the harness as legion/central-harness, and the audience it gives roles is the one the broker takes", async () => {
+    const [harness] = Object.values(harnessLogins());
+    const { broker, env } = await copyBroker(harness);
+    expect(harness).toEqual({ namespace: "legion", account: "central-harness" });
+    const given = roleBroker(broker);
+    expect(given).toEqual({
+      url: broker.url,
+      tokenFile: broker.logins[brokerService].file,
+      audience: "agent-secrets",
+      exchangeAudience: "legion-broker-exchange",
+      registrationAudience: "legion-broker-pod-registration",
+    });
+    expect(fields(env.BROKER_K8S_OIDC_AUDIENCE)).toEqual([given.audience]);
+    expect(login(env, { ...harness, audience: given.audience })).toBe("admitted");
+    // Control: the entry point's old faults, the namespace services or the audience cipher, are
+    // refused by the same check.
+    expect(login(env, { ...harness, namespace: "services", audience: given.audience })).toStartWith(
+      "refused:"
+    );
+    expect(login(env, { ...harness, audience: "cipher" })).toStartWith("refused:");
+  });
+
+  test("the entry point takes the harness's logins and its broker for roles from harness.ts, and names no account, namespace or audience of its own", () => {
+    const entry = readFileSync(join(import.meta.dir, "..", "..", "agent-system.ts"), "utf8");
+    expect(entry).toContain("logins: harnessLogins()");
+    expect(entry).toContain("broker: roleBroker(broker)");
+    for (const fault of [/\baudience\s*:/, /central-harness/, /\bcipher\b/, /logins\s*:\s*\{/])
+      expect(entry).not.toMatch(fault);
+    // Control: the reviewer's two faults at the entry point are each found by these checks.
+    const services = entry.replace(
+      "logins: harnessLogins()",
+      'logins: { "legion-harness": party("central-harness") }'
+    );
+    expect(services).not.toBe(entry);
+    expect(services).toMatch(/central-harness/);
+    const cipher = entry.replace(
+      "broker: roleBroker(broker)",
+      'broker: { ...roleBroker(broker), audience: "cipher" }'
+    );
+    expect(cipher).not.toBe(entry);
+    expect(cipher).toMatch(/\baudience\s*:/);
+  });
+});
+
+describe("the stable handle on a process", () => {
+  test("a handle whose start time is not the process's is refused and signals nothing; one whose start time matches kills it", async () => {
+    const child = Bun.spawn([sleepPath, "60"], { stdio: ["ignore", "ignore", "ignore"] });
+    try {
+      const start = String(startedAt(child.pid));
+      // As after the PID was given to another process: the start time differs.
+      expect(handleOf({ pid: child.pid, start: `${Number(start) + 1}` })).toEqual({ gone: true });
+      expect(alive(child.pid)).toBe(true);
+      const handle = handleOf({ pid: child.pid, start });
+      if (!("kill" in handle)) throw new Error(`no handle: ${JSON.stringify(handle)}`);
+      expect(handle.kill()).toBe(true);
+      handle.close();
+      await child.exited;
+      expect(child.signalCode).toBe("SIGKILL");
+    } finally {
+      child.kill("SIGKILL");
+    }
+  });
+});
+
+describe("the copy's databases", () => {
+  test("a psql failure while the copy makes its databases names no password, though psql printed it", async () => {
+    const stubs = join(scratch(), "bin");
+    mkdirSync(stubs);
+    program(
+      join(stubs, "psql"),
+      '#!/bin/sh\necho "psql: error: password authentication failed for $PGPASSWORD" >&2\nexit 2\n'
+    );
+    const path = process.env.PATH;
+    process.env.PATH = `${stubs}:${path}`;
+    try {
+      const failed = await makeDatabases(server).catch((error) => error);
+      expect(String(failed)).toContain("password authentication failed for [password]");
+      expect(String(failed)).not.toContain(password);
+      // Control: psql itself prints the password that the error left out.
+      const direct = Bun.spawnSync([join(stubs, "psql")], { env: { PGPASSWORD: password } });
+      expect(direct.stderr.toString()).toContain(password);
+    } finally {
+      process.env.PATH = path;
+    }
+  });
+});
+
+describe("the real-broker enrolment case, run against a stub client, API server and broker log (fixtures, not the broker)", () => {
+  const script = join(import.meta.dir, "..", "..", "agent-system-harness-enrolment.sh");
+  const marker = "MARK7c1";
+  const caseRun = async (mode: string) => {
+    const root = scratch();
+    const here = join(root, "stubs");
+    const built = join(root, "built");
+    const logs = join(root, "logs");
+    for (const dir of [here, join(built, "legion", "bin"), join(built, "bin"), logs])
+      mkdirSync(dir, { recursive: true });
+    const brokerLog = join(root, "broker.log");
+    writeFileSync(brokerLog, "");
+    writeFileSync(join(here, "mode"), mode);
+    program(join(built, "legion", "bin", "legion-harness"), "#!/bin/sh\nexit 9\n");
+    program(
+      join(here, "kubectl"),
+      `#!/bin/sh
+ns=$2
+shift 2
+case "$1 $2" in
+  "get serviceaccount"|"create serviceaccount") exit 0 ;;
+  "apply -f") cat >/dev/null; exit 0 ;;
+  "get pod") printf 'uid-%s' "$ns"; exit 0 ;;
+  "create token")
+    while [ $# -gt 0 ]; do [ "$1" != --audience ] || audience=$2; shift; done
+    printf 'token-%s-%s-${marker}' "$ns" "$audience"; exit 0 ;;
+esac
+exit 3
+`
+    );
+    // The stub client says the token it sent, and acts as the broker by writing its log line.
+    program(
+      join(built, "bin", "agent-secrets"),
+      `#!/bin/sh
+while [ $# -gt 0 ]; do
+  case "$1" in --pod-token-file) file=$2 ;; --out) out=$2 ;; esac
+  shift
+done
+token=$(cat "$file")
+echo "sending $token" >&2
+case "$token" in token-legion-agent-secrets-*) echo e-9 > "$out/enrollment"; exit 0 ;; esac
+case "$token" in token-services-*) want='403 ACCOUNT_NOT_LISTED' ;; *) want='401 TOKEN_INVALID' ;; esac
+status=\${want% *}
+code=\${want#* }
+case "$(cat ${here}/mode)" in
+  json) printf '{"level":"warn","path":"/v1/launcher-credentials/token","status":%s,"code":"%s","token":"%s"}\\n' "$status" "$code" "$token" >> ${brokerLog}; exit 1 ;;
+  text) printf 'level=warn path=/v1/launcher-credentials/token status=%s code=%s\\n' "$status" "$code" >> ${brokerLog}; exit 1 ;;
+  other) printf '{"path":"/v1/launcher-credentials/token","status":500,"code":"INTERNAL"}\\n' >> ${brokerLog}; exit 1 ;;
+  reset) echo "upstream connection reset" >&2; exit 7 ;;
+esac
+`
+    );
+    const out = join(root, "case");
+    const agentSystem = join(root, "addresses.json");
+    writeFileSync(
+      agentSystem,
+      JSON.stringify({ broker: { url: "http://127.0.0.1:9", log: brokerLog } })
+    );
+    const run = Bun.spawn(["bash", script], {
+      env: {
+        PATH: `${here}:${process.env.PATH}`,
+        AGENT_SYSTEM: agentSystem,
+        LEGION_HARNESS_BIN: join(built, "legion", "bin", "legion-harness"),
+        LEGION_HARNESS_LOG_DIR: logs,
+        ENROLMENT_CASE_OUT: out,
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(run.stdout).text(),
+      new Response(run.stderr).text(),
+      run.exited,
+    ]);
+    const summary = JSON.parse(readFileSync(join(out, "summary.json"), "utf8"));
+    const verdicts = Object.fromEntries(
+      summary.checks.map(({ name, verdict }: { name: string; verdict: string }) => [name, verdict])
+    );
+    return { code, console: stdout + stderr, summary, verdicts, out };
+  };
+
+  test("each refusal passes with the broker's own status and code, from a JSON or a text log line, and no token reaches the console or the evidence", async () => {
+    for (const mode of ["json", "text"]) {
+      const { code, console, summary, verdicts, out } = await caseRun(mode);
+      expect(verdicts).toEqual({
+        "valid-enrolment": "PASS",
+        "wrong-namespace": "PASS",
+        "wrong-audience": "PASS",
+      });
+      expect(code).toBe(0);
+      expect(summary.checks[1].broker).toEqual([
+        { route: "/v1/launcher-credentials/token", status: 403, code: "ACCOUNT_NOT_LISTED" },
+      ]);
+      expect(console).not.toContain(marker);
+      expect(filesHolding(out, marker)).toEqual([]);
+    }
+  });
+
+  test("a client that exits 7 on a reset connection, with no refusal in the broker's log, is INCONCLUSIVE, not a pass", async () => {
+    const { code, verdicts } = await caseRun("reset");
+    expect(verdicts).toMatchObject({
+      "valid-enrolment": "PASS",
+      "wrong-namespace": "INCONCLUSIVE",
+      "wrong-audience": "INCONCLUSIVE",
+    });
+    expect(code).toBe(2);
+  });
+
+  test("a refusal with another status and code fails", async () => {
+    const { code, verdicts } = await caseRun("other");
+    expect(verdicts).toMatchObject({ "wrong-namespace": "FAIL", "wrong-audience": "FAIL" });
+    expect(code).toBe(1);
   });
 });
 
@@ -1317,5 +1766,62 @@ describe("the daemon's legion.yaml", () => {
     expect(daemonConfig(own({ ...onLegion, ...same })).runtime.kubernetes.agent_secrets.url).toBe(
       brokerUrl
     );
+  });
+
+  test("a case cannot change the broker's audiences or the daemon's login token file, with or without --harness", () => {
+    const broker = (change: object) => ({
+      runtime: { kubernetes: { agent_secrets: change } },
+    });
+    for (const harness of [true, false])
+      for (const [change, key] of [
+        [{ audience: "cipher" }, "audience"],
+        [{ exchange_audience: "cipher" }, "exchange_audience"],
+        [{ token_file: "/var/run/legion-broker/exchange" }, "token_file"],
+        [{ url: "http://127.0.0.1:7003" }, "url"],
+      ] as const)
+        expect(() => daemonConfig(own({ ...onLegion, ...broker(change) }, harness))).toThrow(
+          `legion.yaml sets runtime.kubernetes.agent_secrets.${key} to`
+        );
+  });
+
+  test("a case that repeats the broker's own values is taken (control)", () => {
+    const same = {
+      runtime: {
+        kubernetes: {
+          agent_secrets: {
+            url: brokerUrl,
+            token_file: "/var/run/legion-broker/login",
+            audience: "agent-secrets",
+            exchange_audience: "x",
+          },
+        },
+      },
+    };
+    for (const harness of [true, false])
+      expect(
+        daemonConfig(own({ ...onLegion, ...same }, harness)).runtime.kubernetes.agent_secrets
+      ).toEqual(same.runtime.kubernetes.agent_secrets);
+  });
+
+  test("a case mount below or above the harness's CA directory is refused, and one beside it is taken (control)", () => {
+    const mountAt = (mount_path: string) => ({
+      runtime: {
+        kubernetes: {
+          pod: {
+            volumes: [{ name: "mine", config_map: { name: "mine" } }],
+            volume_mounts: [{ volume: "mine", mount_path }],
+          },
+        },
+      },
+    });
+    for (const path of ["/etc/legion-harness-ca/ca.crt", "/etc", "/etc/legion-harness-ca/./"])
+      expect(() => daemonConfig(own({ ...onLegion, ...mountAt(path) }))).toThrow(
+        "which covers the harness's CA at /etc/legion-harness-ca"
+      );
+    const beside = daemonConfig(own({ ...onLegion, ...mountAt("/etc/legion-harness-ca2") }));
+    expect(
+      beside.runtime.kubernetes.pod.volume_mounts.map(({ mount_path }: Kube) => mount_path)
+    ).toEqual(["/etc/legion-harness-ca2", "/etc/legion-harness-ca"]);
+    expect(overlaps("/etc/legion-harness-ca2", "/etc/legion-harness-ca")).toBe(false);
   });
 });

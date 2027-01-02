@@ -92,13 +92,16 @@ This form needs a commit whose `legion-harness` has the `roles` command, whose d
 A commit whose `legion-harness` has no `roles` command, or lacks one of its flags, does not start the copy, and the error says `UNKNOWN`.
 
 - The harness is the ServiceAccount `legion/central-harness`, as on staging, with a token bound to a Pod object of that namespace that never runs.
-  `legion-harness roles` enrols with the broker as the service `legion-harness` and renews its lease in its own process: it gets the file of that token (`--pod-token-file`, which the copy keeps fresh) and a directory of mode 0700 for its key and enrolment (`--enrollment-dir`).
+  `legion-harness roles` enrols with the broker as the service `legion-harness` and renews its lease in its own process: it gets three tokens bound to that Pod, which the copy keeps fresh, each for the audience that the broker takes for its use (`--pod-token-file` for `agent-secrets`, `--exchange-token-file` for `legion-broker-exchange`, `--pod-registration-token-file` for `legion-broker-pod-registration`), and a directory of mode 0700 for its key and enrolment (`--enrollment-dir`).
   The copy starts no other enrolment or renewer.
   `roles` writes its ready file only once it is enrolled and serves, and removes it when it loses its lease.
   When the ready file goes, or `roles` ends, after the start, the stop is `UNKNOWN` and its notes give the last line of `roles`.
-  [`agent-system-harness-enrolment.sh`](agent-system-harness-enrolment.md), run as COMMAND, checks this enrolment and a lost lease against the copy's real broker.
+  `harness/roles.argv.json` holds the command line of the `roles` that serves, which names files alone.
+  [`agent-system-harness-enrolment.sh`](agent-system-harness-enrolment.md), run as COMMAND, checks the legacy pod enrolment and, in this form, roles' own enrolment, renewal and lost lease against the copy's real broker.
 
 - The harness and the daemon's settings take the broker's one URL, and the harness's token has the broker's one audience, `agent-secrets`, as on staging ([`lib/agent-broker.ts`](lib/agent-broker.md)).
+  `agent-system.ts` takes the harness's broker login and what `roles` gets of the broker from `harnessLogins()` and `roleBroker()` in `lib/agent-system/harness.ts`, and names no account or audience of its own.
+  With or without `--harness`, a case's `legion.yaml` may not change `runtime.kubernetes.agent_secrets.url`, `token_file`, `audience` or `exchange_audience`, which the broker and the daemon's Deployment are made for, nor mount anything at, above or below the issue pods' CA directory `/etc/legion-harness-ca`.
 
 - A CA of the run signs the daemon's certificate, for `agent-staging.legion.svc`, and that of the harness's listener for the executors, `central-harness.legion.svc`, which each pod's `/etc/hosts` gives as this machine.
   The CA may sign those names alone.
@@ -115,6 +118,9 @@ A commit whose `legion-harness` has no `roles` command, or lacks one of its flag
 The copy stops the harness first, while the daemon, the pods and the broker still serve.
 It sends SIGTERM to each child of the harness, and kills a child with SIGKILL only after 30 seconds.
 Each child runs below a reaper of its own (`lib/agent-system/reaper.ts`, a child subreaper), so a process that the child leaves behind stays below that reaper whatever session, environment or directory it moves to; the stop names and kills each one.
+Each signal to such a process goes through a pidfd that was opened and then checked against the process's start time (`lib/agent-system/tree.ts`), so a PID that another process took meanwhile gets no signal; a note says so when the kernel has no pidfd and the stop signalled by PID after that check.
+An attempt that found its port taken is ended, with everything below its reaper, before the next attempt starts, and the start fails when a process of it cannot be ended.
+Each command of the start (`psql`, `migrate`, `--help`, `openssl`, `MODEL_TOKEN_COMMAND`) runs below a reaper too: at its end, at its deadline or when the start is cancelled, whatever it started is killed, and its output is read for two seconds more at most.
 The stop is clean, and the database is dropped, only when each child was still running and exited 0, no attempt of a child found its port taken, and no process that the harness started is left.
 Beside the processes below the reapers, a process is the harness's when it is in the session of a child, holds the run's `LEGION_HARNESS_OWNER` in its environment, or works under the harness's `work` directory.
 When a child had ended before, exited otherwise, or outlived the grace, or a process is left, or `/proc` does not say whose a process is, the stop is `UNKNOWN` and the database is kept.
@@ -123,7 +129,8 @@ After an `UNKNOWN` stop the copy exits 3 where it would have exited 0.
 A child that is not ready within 60 seconds, a command of the start that does not end within 120 seconds, or a call to the API server that does not answer within 30 seconds ends the start with an error.
 
 `psql` reads the password of `--postgres` from a file of the run with mode 0600 or from its environment, not from its arguments, and the stop removes that file and the DSN file.
-No error, log line, note or `stop.json` holds the password: the copy masks it before it cuts a long text, masks each value of `stop.json` and not its keys, and masks the logs of the children at the stop.
+No error, log line, note or `stop.json` holds the password, the model's key, the caller token, the harness's login token or a token of its Pod: the copy masks each before it cuts a long text, masks each value of `stop.json` and not its keys, and at the stop masks every file at the top of `harness/` and removes the files that hold those credentials.
+An error of `MODEL_TOKEN_COMMAND` says how it ended, and none of its output.
 A left process is named by its ID and program alone.
 
 ## One case with a scripted model

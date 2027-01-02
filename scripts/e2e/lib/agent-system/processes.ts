@@ -126,13 +126,15 @@ export class Processes {
 
 export async function run(
   argv: string[],
-  options: { env?: Record<string, string | undefined> } = {}
+  options: { env?: Record<string, string | undefined>; hide?: (text: string) => string } = {}
 ) {
   const child = Bun.spawn(argv, { env: options.env ?? process.env, stderr: "pipe", stdin: null });
   const [out, err] = await Promise.all([
     new Response(child.stdout).text(),
     new Response(child.stderr).text(),
   ]);
-  if ((await child.exited) !== 0) throw new Error(`${argv[0]} failed: ${err.trim() || out.trim()}`);
+  const hide = options.hide ?? ((text: string) => text);
+  if ((await child.exited) !== 0)
+    throw new Error(hide(`${argv[0]} failed: ${err.trim() || out.trim()}`));
   return out;
 }
