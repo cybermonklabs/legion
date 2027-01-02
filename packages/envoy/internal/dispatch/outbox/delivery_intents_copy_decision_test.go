@@ -376,10 +376,11 @@ func TestTheKeyOfASessionsCopyBesideARolesMention(t *testing.T) {
 		// read had no answer.
 		heldAtSend string
 		// holds is whether the session of the copy holds the mention's role at the decision, takes the modes that
-		// its record gives, each where it is nil, and unread whether that record does not answer. claimedAgain is
-		// whether the session had given the role up since the send, and took it again, and epochUnknown whether the
-		// relay's read told no epoch.
+		// its record gives, each where it is nil, modesUnknown whether that record tells none, and unread whether it
+		// does not answer. claimedAgain is whether the session had given the role up since the send, and took it
+		// again, and epochUnknown whether the relay's read told no epoch.
 		takes           []string
+		modesUnknown    bool
 		unread          bool
 		holds           bool
 		claimedAgain    bool
@@ -425,6 +426,7 @@ func TestTheKeyOfASessionsCopyBesideARolesMention(t *testing.T) {
 		{name: "none: the role service keeps the mention for the reader's role, and the reader lacks its mode", mentions: onItsWay, meanwhile: keptForItsRole, heldAtSend: reader, holds: true, takes: []string{"btw"}},
 		{name: "none: a Retry in a mode that the reader lacks is kept for the reader's role", mentions: onItsWay, arrange: retriedAsBtw, meanwhile: keptForItsRole, heldAtSend: reader, holds: true, takes: []string{"steer"}},
 		{name: "a Retry in a mode that the reader takes is kept for the reader's role", mentions: onItsWay, arrange: mentionedAsBtw, meanwhile: keptForItsRole, heldAtSend: reader, holds: true, takes: []string{"steer"}, skip: true},
+		{name: "the role service keeps the mention for the reader, and nothing tells the reader's modes", mentions: onItsWay, meanwhile: keptForItsRole, heldAtSend: reader, holds: true, modesUnknown: true, skip: true},
 		{name: "not decided: the role service keeps the mention for the reader's role, and the reader's record does not answer", mentions: onItsWay, meanwhile: keptForItsRole, heldAtSend: reader, holds: true, unread: true, waits: true},
 		{name: "none: the role service keeps the mention for another session's role", mentions: onItsWay, meanwhile: keptForItsRole},
 		{name: "not decided: the answer of a try for another session was lost, and the next one goes to the reader, which holds the role now", mentions: []mention{{other, next, "pending"}}, arrange: lostAnswer, holds: true, waits: true},
@@ -497,7 +499,7 @@ func TestTheKeyOfASessionsCopyBesideARolesMention(t *testing.T) {
 			recordHolderAtSend(t, database, comment, row.heldAtSend, epochAtSend)
 			lost := lostAnswersOf(read(relaying))
 			run(row.meanwhile)
-			sessions := recordedSessions{standInRoles: holders, takes: row.takes}
+			sessions := recordedSessions{standInRoles: holders, takes: row.takes, modesUnknown: row.modesUnknown}
 			var want error
 			if row.waits {
 				want = errIntentCopyWaits
@@ -590,17 +592,18 @@ func TestARolesCopyCarriesTheKeyOfALostMentionForTheSessionsThatMayHaveIt(t *tes
 	}
 }
 
-// recordedSessions are standInRoles' sessions with takes as their modes, where it is not nil, or with no
-// record but err.
+// recordedSessions are standInRoles' sessions with takes as their modes, where it is not nil, with no list of
+// modes where modesUnknown, or with no record but err.
 type recordedSessions struct {
 	standInRoles
-	takes []string
-	err   error
+	takes        []string
+	modesUnknown bool
+	err          error
 }
 
 func (s recordedSessions) Holder(ctx context.Context, session string) (roleresolution.SessionEntry, error) {
 	entry, err := s.standInRoles.Holder(ctx, session)
-	if s.takes != nil {
+	if s.takes != nil || s.modesUnknown {
 		entry.Capabilities = s.takes
 	}
 	return entry, cmp.Or(s.err, err)

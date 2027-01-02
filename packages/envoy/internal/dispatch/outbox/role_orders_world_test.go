@@ -147,7 +147,7 @@ func (h orderHolders) RoleClaim(_ context.Context, role string) (roleresolution.
 }
 
 func (h orderHolders) Holder(_ context.Context, session string) (roleresolution.SessionEntry, error) {
-	entry := roleresolution.SessionEntry{SelfSubscribed: true, UpdatedAt: h.Now().UnixMilli()}
+	entry := roleresolution.SessionEntry{SelfSubscribed: true, UpdatedAt: h.Now().UnixMilli(), Capabilities: []string{}}
 	if !h.world.lacksMode(session) {
 		entry.Capabilities = []string{"steer"}
 	}
