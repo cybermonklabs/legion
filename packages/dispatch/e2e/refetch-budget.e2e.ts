@@ -123,6 +123,7 @@ async function expectHeldPollRuns(page: Page, traffic: Traffic, testInfo: TestIn
   console.log(
     `REFETCH-BUDGET [${testInfo.project.name}] GETs under /api/ once the held polls run: ${byPath(traffic.gets).replaceAll("\n", " | ")}`
   );
+  expect([...traffic.gets], "every read of that interval").toEqual([]);
 }
 
 const WRITE_PACING_MS = 150;
