@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The help of `dispatch issue`, `dispatch ask` and `dispatch doc-edit` says that the related-item
+  check of the write searches by keywords only, and that the command then runs it once more by
+  meaning.
+time: 2027-01-02T04:45:00Z
+custom:
+  Issue: INFRA-7302

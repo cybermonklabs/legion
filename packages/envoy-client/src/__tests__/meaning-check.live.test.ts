@@ -61,7 +61,7 @@ class HeldModel {
 const directories = useDispatchCliDirectories();
 
 describe.skipIf(!dispatchStackEnabled)(
-  "the related-item check by meaning, of a draft and of a write whose own search ran out of time, on a real Dispatch",
+  "the related-item check by meaning, of a draft and of a write whose own check is by keywords at once, on a real Dispatch",
   () => {
     let stack: DispatchStack | undefined;
     let model: HeldModel;

@@ -590,7 +590,6 @@ const (
 	HedgeCallFailedLineForTest         = hedgeCallFailedLine
 	RelatedMeaningExcludingSeenForTest = relatedMeaningExcludingSeen
 	RelatedMeaningSeenForTest          = relatedMeaningSeen
-	RelatedWriteSearchBudgetForTest    = relatedWriteSearchBudget
 	SearchAfterPageBoundForTest        = searchAfterPageBound
 	SearchEmbedBudgetForTest           = searchEmbedBudget
 	SearchHeadlineSelectSQLForTest     = searchHeadlineSelectSQL

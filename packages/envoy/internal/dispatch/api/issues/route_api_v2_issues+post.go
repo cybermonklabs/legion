@@ -40,7 +40,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"of the same project that is not done and is not its ancestor is 409 POSSIBLE_DUPLICATE with the "+
 			"candidates; a near-copy read that does not answer in time lets the create in. Answers 201 the issue with advice beside it, and 200 the issue an "+
 			"external ref already imported. After the write commits, a related-item check searches the project by "+
-			"meaning and by its rarest words and waits at most 5 seconds; the advice's suggestions say whether it found "+
+			"its rarest words and waits at most 5 seconds; the advice's suggestions say whether it found "+
 			"related items (outcome found, none or not_made with the reason in missing), how it searched, the three items "+
 			"most like the new issue with each ask item's answer state, words to search with by hand (search_query), and "+
 			"under force the near copies forced past (title_matches). A dependency in needs or blocked_by that would make the new issue wait on "+

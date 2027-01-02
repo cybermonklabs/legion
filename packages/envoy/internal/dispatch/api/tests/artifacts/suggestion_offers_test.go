@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 
@@ -105,13 +106,13 @@ func offerSuggestedIDs(rows []offerRow) []string {
 }
 
 type offerFixture struct {
-	handler      http.Handler
-	database     *store.Store
-	deps         core.Deps
-	host         string
-	hostArtifact string
-	owner        string
-	offered      []string
+	handler  http.Handler
+	database *store.Store
+	served   *api.ServerForTest
+	project  string
+	host     string
+	owner    string
+	offered  []string
 }
 
 func seedCrossProjectOffers(t *testing.T, asking, other string, count int) offerFixture {
@@ -120,8 +121,8 @@ func seedCrossProjectOffers(t *testing.T, asking, other string, count int) offer
 	for _, text := range apitest.CrossProjectQueryTexts() {
 		embedder.Vectors[text] = apitest.QueryVector()
 	}
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Embedder: embedder, RelatedBound: apitest.MeaningVerdictBound(t), Clock: clocktest.Held()})
-	_, _, host, hostArtifact := testserver.CrossProjectAsker(t, handler, database, embedder, asking)
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: embedder, RelatedBound: apitest.MeaningVerdictBound(t), Clock: clocktest.Held()})
+	_, _, host, _ := testserver.CrossProjectAsker(t, handler, database, embedder, asking)
 	apitest.CreateSuggestionProject(t, handler, other)
 	owner := apitest.CreateSearchIssue(t, handler, other, "Backlog runbook", "What to do when the backlog grows.")
 	seeds := []struct {
@@ -141,16 +142,33 @@ func seedCrossProjectOffers(t *testing.T, asking, other string, count int) offer
 	}
 	apitest.ProcessAllPending(t, database, embedder)
 	return offerFixture{
-		handler: handler, database: database, deps: deps,
-		host: host, hostArtifact: hostArtifact, owner: owner, offered: offered,
+		handler: handler, database: database, served: served,
+		project: asking, host: host, owner: owner, offered: offered,
 	}
+}
+
+func recordedCheck(t *testing.T, fixture offerFixture, source searchkit.SuggestionSource) *displaymodel.Suggestions {
+	t.Helper()
+	source.Actor = model.Actor{Kind: "user", ID: "alice"}
+	input := testserver.CrossProjectInput(fixture.project)
+	input.Source, input.Record = source, true
+	return api.ServerRelatedCheckForTest(fixture.served, core.WithHeldViewerForTest(t.Context(), apitest.EveryProjectViewer), input)
 }
 
 func askTheQuestion(t *testing.T, fixture offerFixture, path string) (*displaymodel.Suggestions, string) {
 	t.Helper()
 	response := apitest.DispatchRequest(t, fixture.handler, http.MethodPost, path,
 		map[string]any{"question": apitest.CrossProjectQuestion}, "alice")
-	return apitest.CrossAdvice(t, "the ask create", response), apitest.DecodeBody[model.Ask](t, response).ID
+	if response.Code != http.StatusCreated {
+		t.Fatalf("the ask create: status=%d body=%s", response.Code, response.Body.String())
+	}
+	ask := apitest.DecodeBody[model.Ask](t, response)
+	if _, err := fixture.database.Pool.Exec(t.Context(), `delete from write_suggestions where source_ask_id = $1`, ask.ID); err != nil {
+		t.Fatalf("clear what the create's own check of %s recorded: %v", ask.ID, err)
+	}
+	return recordedCheck(t, fixture, searchkit.SuggestionSource{
+		Kind: "ask", AskID: ask.ID, IssueKey: core.DerefForTest(ask.IssueKey), ArtifactID: core.DerefForTest(ask.ArtifactID),
+	}), ask.ID
 }
 
 func TestSuggestionOffersOfAnAskCreateAreRankedRowsOfTheirOwnRole(t *testing.T) {
@@ -214,12 +232,8 @@ func TestSuggestionOffersOfANewDecisionBlockReachNoRow(t *testing.T) {
 	fixture := seedCrossProjectOffers(t, "XBLOCK", "XBLOCKO", 1)
 	before := readOfferRows(t, fixture.database, "role = 'other_project'")
 
-	checks, present := apitest.DecisionBlockChecksOf(t, apitest.EditDocument(t, fixture.handler, fixture.hostArtifact,
-		apitest.InsertAtEnd(":::ask{#evict}\n"+apitest.CrossProjectQuestion+"\n:::")))
-	if !present || len(checks) != 1 || checks[0].Suggestions == nil {
-		t.Fatalf("decision_block_checks = %+v (present %t), want one with its suggestions", checks, present)
-	}
-	if ids := apitest.CrossProjectItemIDs(checks[0].Suggestions.OtherProjects); !slices.Equal(ids, fixture.offered) {
+	offered := recordedCheck(t, fixture, searchkit.SuggestionSource{Kind: "decision_block", BlockID: "evict", IssueKey: fixture.host})
+	if ids := apitest.CrossProjectItemIDs(offered.OtherProjects); !slices.Equal(ids, fixture.offered) {
 		t.Fatalf("the ask block offered %v, want %v: the case measures a check that had an offer to record",
 			ids, fixture.offered)
 	}
@@ -239,7 +253,6 @@ func TestSuggestionOffersOfANewDecisionBlockReachNoRow(t *testing.T) {
 func TestSuggestionOfferIsSweptAndStaysIgnoredWithoutLaterActivity(t *testing.T) {
 	t.Parallel()
 	fixture := seedCrossProjectOffers(t, "XSWEEP", "XSWEEPO", 1)
-	srv := testserver.DirectServer(fixture.deps)
 	from := testserver.DatabaseNow(t, fixture.database.Pool)
 
 	_, askID := askTheQuestion(t, fixture, "/api/v1/issues/"+fixture.host+"/asks")
@@ -248,7 +261,7 @@ func TestSuggestionOfferIsSweptAndStaysIgnoredWithoutLaterActivity(t *testing.T)
 		t.Fatalf("recorded %v, want one row pending and unswept", recorded)
 	}
 
-	if err := sweepSuggestionOutcomes(t, srv); err != nil {
+	if err := sweepSuggestionOutcomes(t, fixture.served); err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
 	swept := readOfferRows(t, fixture.database, "id = $1", recorded[0].ID)
@@ -271,7 +284,6 @@ func TestSuggestionOfferIsSweptAndStaysIgnoredWithoutLaterActivity(t *testing.T)
 func TestSuggestionOfferBecomesActedOnWhenTheSourceCitesTheOfferedAsk(t *testing.T) {
 	t.Parallel()
 	fixture := seedCrossProjectOffers(t, "XCITE", "XCITEO", 1)
-	srv := testserver.DirectServer(fixture.deps)
 
 	_, askID := askTheQuestion(t, fixture, "/api/v1/issues/"+fixture.host+"/asks")
 	recorded := readOfferRows(t, fixture.database, "source_ask_id = $1 and role = 'other_project'", askID)
@@ -289,7 +301,7 @@ func TestSuggestionOfferBecomesActedOnWhenTheSourceCitesTheOfferedAsk(t *testing
 	citation := "dispatch://" + fixture.owner + "/ask/" + fixture.offered[0]
 	postOutcomeMessage(t, fixture.handler, fixture.host, "alice", "XCITEO settled this already: "+citation)
 
-	if err := sweepSuggestionOutcomes(t, srv); err != nil {
+	if err := sweepSuggestionOutcomes(t, fixture.served); err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
 	judged := readOfferRows(t, fixture.database, "id = $1", recorded[0].ID)

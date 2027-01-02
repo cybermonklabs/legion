@@ -517,7 +517,7 @@ describe("the search by meaning after a create whose own ran out of time", () =>
       suggestions: {
         outcome: "found",
         search: "keywords_only",
-        search_note: "meaning search did not answer within the write's 200ms search budget",
+        search_note: "meaning search did not answer within this write, which does not wait for it",
         related: [found("DSP-7", "Found by its words")],
       },
     });
@@ -637,7 +637,8 @@ describe("the 60 seconds of the command", () => {
             suggestions: {
               outcome: "none",
               search: "keywords_only",
-              search_note: "meaning search did not answer within the write's 200ms search budget",
+              search_note:
+                "meaning search did not answer within this write, which does not wait for it",
               related: [],
             },
           }

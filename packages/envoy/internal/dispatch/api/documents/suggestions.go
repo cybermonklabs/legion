@@ -7,8 +7,6 @@ import (
 
 	"sync"
 
-	"time"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -24,7 +22,7 @@ const (
 )
 
 func (s *Server) DecisionBlockChecks(
-	ctx context.Context, artifact model.Artifact, blocks []docs.AddedAskBlock, actor model.Actor, committed time.Time,
+	ctx context.Context, artifact model.Artifact, blocks []docs.AddedAskBlock, actor model.Actor,
 	viewer func(context.Context) (model.Viewer, error),
 ) []displaymodel.DecisionBlockCheck {
 	if len(blocks) == 0 {
@@ -51,9 +49,8 @@ func (s *Server) DecisionBlockChecks(
 		}
 		input := searchkit.RelatedInput{
 			Project: artifact.Project, Text: block.Question, Title: block.Question,
-			Source: source, Question: true, Record: true,
-			MeaningBy: searchkit.Of(s.Server).WriteMeaningDeadline(committed, 0),
-			Viewer:    func(context.Context) (model.Viewer, error) { return resolveViewer() },
+			Source: source, Record: true, AtOnce: true,
+			Viewer: func(context.Context) (model.Viewer, error) { return resolveViewer() },
 		}
 		checks[index] = displaymodel.DecisionBlockCheck{BlockID: block.ID, Question: block.Question}
 		if index >= decisionBlockCheckLimit {

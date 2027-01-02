@@ -171,8 +171,6 @@ func (h *Routes) open(w http.ResponseWriter, r *http.Request, owner Owner, input
 		return refused(err)
 	}
 	ask.Compared = asking.Compared{ID: input.Comparison, Force: input.Force, Unread: input.Unread}
-	offered, endOffer := h.Kit.Offer(r, ask.Question)
-	defer endOffer()
 	if owner.Missing != nil {
 		if err := owner.Missing(r.Context()); err != nil {
 			return refused(err)
@@ -182,9 +180,8 @@ func (h *Routes) open(w http.ResponseWriter, r *http.Request, owner Owner, input
 	if err != nil {
 		return refused(h.unreadRefused(r.Context(), input.AskedOf, err))
 	}
-	committed := h.Clock.Now()
 	h.Kit.Wrote(r.Context(), opened.Ask.ID, texttrees.AskWrittenTexts(nil, opened.Ask.Question, opened.Ask.Options), opened.CommittedAt, opened.Events...)
-	return opened, offered(opened.Ask, committed), true
+	return opened, h.Kit.Offer(r, opened.Ask), true
 }
 
 func (h *Routes) newAsk(r *http.Request, owner Owner, input CreateAskInput) (asking.NewAsk, model.Actor, error) {

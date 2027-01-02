@@ -709,9 +709,8 @@ func noSearchAnswersAnItemOfVault(t *testing.T, lists searchkit.SearchKeywordLis
 					Suggestions displaymodel.Suggestions `json:"suggestions"`
 				} `json:"advice"`
 			}](t, response).Advice.Suggestions
-			if vaultOffered := namesVault(suggestionItems(offered)); vaultOffered != (writer == "alice") {
-				t.Errorf("%s's ask on OPEN is offered %v by %s; want VAULT's answered question offered to alice alone",
-					writer, suggestionItems(offered), offered.Search)
+			if items := suggestionItems(offered); len(items) == 0 || namesVault(items) {
+				t.Errorf("%s's ask on OPEN is offered %v by %s; want items of OPEN alone", writer, items, offered.Search)
 			}
 		}
 	})
@@ -728,9 +727,8 @@ func noSearchAnswersAnItemOfVault(t *testing.T, lists searchkit.SearchKeywordLis
 				t.Fatalf("%s's edit answers decision_block_checks %+v (present %t), want one with its suggestions", writer, checks, present)
 			}
 			offered := *checks[0].Suggestions
-			if vaultOffered := namesVault(suggestionItems(offered)); vaultOffered != (writer == "alice") {
-				t.Errorf("%s's ask block on OPEN-1's spec is offered %v by %s; want VAULT's answered question offered to alice alone",
-					writer, suggestionItems(offered), offered.Search)
+			if items := suggestionItems(offered); len(items) == 0 || namesVault(items) {
+				t.Errorf("%s's ask block on OPEN-1's spec is offered %v by %s; want items of OPEN alone", writer, items, offered.Search)
 			}
 		}
 	})

@@ -2322,7 +2322,7 @@ describe("the answered questions of other projects", () => {
 
 const meaningTimedOut = {
   search: "keywords_only",
-  search_note: "meaning search did not answer within the write's 200ms search budget",
+  search_note: "meaning search did not answer within this write, which does not wait for it",
 } as const;
 
 const wordsHeader = `Related items (searched by keywords only: ${meaningTimedOut.search_note}):`;

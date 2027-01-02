@@ -32,7 +32,6 @@ type ServerSearchState struct {
 	SuggestionTimeout      time.Duration                    `json:"-" dispatch:"private"`
 	CrossProjectWait       time.Duration                    `json:"-" dispatch:"private"`
 	MeaningBound           time.Duration                    `json:"-" dispatch:"private"`
-	WriteSearchBudget      time.Duration                    `json:"-" dispatch:"private"`
 	KeywordListWideRows    int                              `json:"-" dispatch:"private"`
 	KeywordListLookedRows  int                              `json:"-" dispatch:"private"`
 	SearchFallbackBudget   time.Duration                    `json:"-" dispatch:"private"`

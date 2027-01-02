@@ -4,91 +4,17 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func (s *Server) relatedWriteBudget() time.Duration {
-	return cmp.Or(s.WriteSearchBudget, relatedWriteSearchBudget)
-}
-
-func (s *Server) WriteMeaningDeadline(committed time.Time, spent time.Duration) time.Time {
-	return committed.Add(s.relatedWriteBudget() - spent)
-}
-
-type RelatedEmbedding struct {
-	done     chan struct{}
-	vector   []float32
-	err      error
-	stop     context.CancelFunc
-	mu       sync.Mutex
-	called   time.Time
-	answered time.Time
-}
-
-func (s *Server) StartRelatedEmbedding(ctx context.Context, text string) *RelatedEmbedding {
-	if s.Deps.Embedder == nil || strings.TrimSpace(text) == "" {
-		return nil
-	}
-	clk := s.Clock()
-	embedCtx, stop := context.WithCancel(ctx)
-	embedding := &RelatedEmbedding{done: make(chan struct{}), stop: stop}
-	if !s.GoReadWorker(store.WithoutAttempt(embedCtx), func() {
-		defer close(embedding.done)
-		slot := relatedMeaningSlot{slots: s.MeaningSearchSlots()}
-		defer slot.release()
-		if embedding.err = slot.take(embedCtx); embedding.err != nil {
-			return
-		}
-		embedding.mark(&embedding.called, clk.Now())
-		embedding.vector, embedding.err = s.embedQuery(embedCtx, text)
-		embedding.mark(&embedding.answered, clk.Now())
-	}) {
-		embedding.err = core.ErrShuttingDown
-		close(embedding.done)
-	}
-	return embedding
-}
-
-func (e *RelatedEmbedding) mark(at *time.Time, now time.Time) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	*at = now
-}
-
-func (e *RelatedEmbedding) End() {
-	if e != nil {
-		e.stop()
-	}
-}
-
-func (e *RelatedEmbedding) Took(now time.Time) *int {
-	if e == nil {
-		return nil
-	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	switch {
-	case e.called.IsZero():
-		return nil
-	case e.answered.IsZero():
-		return Milliseconds(now.Sub(e.called))
-	default:
-		return Milliseconds(e.answered.Sub(e.called))
-	}
-}
-
 func (s *Server) RelatedMeaningStage(
-	ctx, crossRead context.Context, project, text string, embedding *RelatedEmbedding, viewer model.Viewer,
-	pick *RelatedPick, excluded []string, trees bool,
+	ctx, crossRead context.Context, project, text string, viewer model.Viewer, pick *RelatedPick,
+	excluded []string, trees bool,
 ) RelatedStage {
 	failed := func(reason string, err error) RelatedStage {
 		if ctx.Err() != nil || SearchStatementEnded(err) {
@@ -101,28 +27,12 @@ func (s *Server) RelatedMeaningStage(
 	}
 	slot := relatedMeaningSlot{slots: s.MeaningSearchSlots()}
 	defer slot.release()
-	var vector []float32
-	if embedding != nil {
-		select {
-		case <-embedding.done:
-		case <-ctx.Done():
-			return failed(RelatedReasonMeaningTimeout, nil)
-		}
-		if err := embedding.err; err != nil {
-			if errors.Is(err, context.DeadlineExceeded) {
-				return failed(RelatedReasonMeaningTimeout, err)
-			}
-			return failed(RelatedReasonEmbedFailed, err)
-		}
-		vector = embedding.vector
-	} else {
-		if err := slot.take(ctx); err != nil {
-			return failed(RelatedReasonMeaningTimeout, err)
-		}
-		var err error
-		if vector, err = s.embedQuery(ctx, text); err != nil {
-			return failed(RelatedReasonEmbedFailed, err)
-		}
+	if err := slot.take(ctx); err != nil {
+		return failed(RelatedReasonMeaningTimeout, err)
+	}
+	vector, err := s.embedQuery(ctx, text)
+	if err != nil {
+		return failed(RelatedReasonEmbedFailed, err)
 	}
 	var cross chan []displaymodel.SearchResult
 	var leg *CrossProjectLeg
@@ -227,34 +137,17 @@ func (leg *CrossProjectLeg) answered() *asks.CrossProject {
 	return &asks.CrossProject{MS: Milliseconds(leg.took), DropReason: leg.reason}
 }
 
-func awaitRelatedMeaning(
-	meaningCtx, wait context.Context, untilKeyword bool, meaning, keyword <-chan RelatedStage,
-) (stage RelatedStage, got bool, early *RelatedStage) {
-	ready := func() (RelatedStage, bool) {
-		select {
-		case stage := <-meaning:
-			return stage, true
-		default:
-			return RelatedStage{}, false
-		}
-	}
+func awaitRelatedMeaning(wait context.Context, meaning <-chan RelatedStage) (stage RelatedStage, got bool) {
 	select {
 	case stage := <-meaning:
-		return stage, true, nil
+		return stage, true
 	case <-wait.Done():
 	}
-	if stage, got := ready(); got || !untilKeyword {
-		return stage, got, nil
-	}
 	select {
-	case answer := <-keyword:
-		stage, got := ready()
-		return stage, got, &answer
 	case stage := <-meaning:
-		return stage, true, nil
-	case <-meaningCtx.Done():
-		stage, got := ready()
-		return stage, got, nil
+		return stage, true
+	default:
+		return RelatedStage{}, false
 	}
 }
 

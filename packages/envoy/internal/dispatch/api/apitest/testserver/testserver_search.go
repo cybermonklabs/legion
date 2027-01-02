@@ -29,7 +29,6 @@ func searchTestServed(options apitest.SearchTestOptions, served *api.ServerForTe
 	(*api.ServerSearchBesideWaitForTest(served)) = apitest.OnOneConnection
 	(*api.ServerSlotWaitForTest(served)) = options.SlotWait
 	(*api.ServerEmbedBudgetForTest(served)) = cmp.Or(options.EmbedBudget, apitest.PastTheRun)
-	(*api.ServerWriteSearchBudgetForTest(served)) = cmp.Or(options.WriteSearchBudget, apitest.PastTheRun)
 	served.KeywordListWideRows = options.KeywordListWideRows
 	served.Hooks.MeaningVectorExactWindows = options.MeaningVectorExactWindows
 	served.Hooks.MeaningWalkSettings = options.MeaningWalkSettings

@@ -70,7 +70,7 @@ export function dispatch_doc_edit() {
       "If the result cannot confirm the edit survived, read again before relying on it. " +
       "Read `Ask block <id>:` for matches, no matches or why the check did not run. " +
       "The first five new asks share up to five seconds for related-item checks. Later asks report no check, not no matches. " +
-      "If a search by meaning runs out of time, the dispatch command runs those checks once more, for up to five seconds together and writing nothing, and shows each list that was searched by meaning. " +
+      "Those checks search by keywords only, so the dispatch command then runs them once more by meaning, for up to five seconds together and writing nothing, and shows each list that was searched by meaning. " +
       "Use {#id} block IDs of at most 256 bytes. Dispatch stores longer IDs but cannot resolve references to them. " +
       `Put requirements, design and decisions in the spec. Record progress separately and put work in the plan, an issue or an ask. ${SPEC_WRITING_POINTER}`,
     arguments: (z) => ({

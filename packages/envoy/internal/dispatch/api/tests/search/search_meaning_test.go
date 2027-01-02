@@ -119,8 +119,7 @@ func TestSearchMeaningFloorExcludesWeakMatches(t *testing.T) {
 // TestSearchSkipsTheEmbedderForAStopWordOnlyQuery proves runSearch's numnode check runs before
 // the one model-service call it ever makes: a query whose websearch_to_tsquery is empty (pure
 // stopwords) answers with no results without ever paying for a query embedding, configured
-// embedder and all. The issue create's related-item check embeds its own text, so only calls
-// made after it answered are the search's.
+// embedder and all.
 func TestSearchSkipsTheEmbedderForAStopWordOnlyQuery(t *testing.T) {
 	t.Parallel()
 	embedder := &apitest.FakeEmbedder{}

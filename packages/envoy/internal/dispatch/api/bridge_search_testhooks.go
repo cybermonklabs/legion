@@ -62,8 +62,8 @@ var ServerBeginSearchScanForTest = func(s *server, ctx context.Context, scan []s
 	return searchkit.Of(s.Server).BeginSearchScan(ctx, scan, bound)
 }
 
-var ServerDecisionBlockChecksForTest = func(s *server, ctx context.Context, artifact model.Artifact, blocks []docs.AddedAskBlock, actor model.Actor, committed time.Time, viewer func(context.Context) (model.Viewer, error)) []displaymodel.DecisionBlockCheck {
-	return documents.Of(s.Server).DecisionBlockChecks(ctx, artifact, blocks, actor, committed, viewer)
+var ServerDecisionBlockChecksForTest = func(s *server, ctx context.Context, artifact model.Artifact, blocks []docs.AddedAskBlock, actor model.Actor, viewer func(context.Context) (model.Viewer, error)) []displaymodel.DecisionBlockCheck {
+	return documents.Of(s.Server).DecisionBlockChecks(ctx, artifact, blocks, actor, viewer)
 }
 
 var ServerDrainSearchItemsBeforeSearchForTest = func(s *server, ctx context.Context) error {
@@ -86,8 +86,8 @@ var ServerRelatedCheckOfForTest = func(s *server, r *http.Request, input searchk
 	return searchkit.Of(s.Server).RelatedCheckOf(r, input)
 }
 
-var ServerRelatedMeaningStageForTest = func(s *server, ctx context.Context, crossRead context.Context, project string, text string, embedding *searchkit.RelatedEmbedding, viewer model.Viewer, pick *searchkit.RelatedPick, excluded []string, trees bool) searchkit.RelatedStage {
-	return searchkit.Of(s.Server).RelatedMeaningStage(ctx, crossRead, project, text, embedding, viewer, pick, excluded, trees)
+var ServerRelatedMeaningStageForTest = func(s *server, ctx context.Context, crossRead context.Context, project string, text string, viewer model.Viewer, pick *searchkit.RelatedPick, excluded []string, trees bool) searchkit.RelatedStage {
+	return searchkit.Of(s.Server).RelatedMeaningStage(ctx, crossRead, project, text, viewer, pick, excluded, trees)
 }
 
 var ServerRelatedOtherProjectsForTest = func(s *server, ctx context.Context, vector []float32, project string, identity string, viewer model.Viewer, leg *searchkit.CrossProjectLeg) ([]displaymodel.SearchResult, error) {

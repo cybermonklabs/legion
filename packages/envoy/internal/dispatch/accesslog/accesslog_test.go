@@ -712,27 +712,19 @@ func TestAnIssueCreatesLineNamesEachSearchStepAndTheMarkOfOneThatDidNotRun(t *te
 			ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/v1/issues", nil))
 		return line(t, logged)
 	}
-	gate, check, answer, embedding := 37, 120, 9, 412
+	gate, check, answer := 37, 120, 9
 	ran := logOf(func(w http.ResponseWriter, r *http.Request) {
 		NoteCreateSteps(r.Context(), CreateStep{Step: CreateStepRan, MS: &gate}, CreateStep{Step: CreateStepRefused})
 		NoteCreateSteps(r.Context(), CreateStep{Step: CreateStepRan, MS: &gate},
-			CreateStep{Step: CreateStepRan, MS: &check, AnswerMS: &answer, EmbedMS: &embedding})
+			CreateStep{Step: CreateStepRan, MS: &check, AnswerMS: &answer})
 		NoteCreateSteps(Detached(r.Context()), CreateStep{Step: CreateStepExternal}, CreateStep{Step: CreateStepRefused})
 	})
-	carries(t, ran, "near_copy_step=ran", "near_copy_ms=37", "related_check_step=ran", "related_check_ms=120", "related_answer_ms=9", "related_embed_ms=412")
-
-	unembedded := logOf(func(w http.ResponseWriter, r *http.Request) {
-		NoteCreateSteps(r.Context(), CreateStep{Step: CreateStepRan, MS: &gate}, CreateStep{Step: CreateStepRan, MS: &check, AnswerMS: &answer})
-	})
-	carries(t, unembedded, "near_copy_step=ran", "near_copy_ms=37", "related_check_step=ran", "related_check_ms=120", "related_answer_ms=9")
-	if strings.Contains(unembedded, "related_embed_ms") {
-		t.Errorf("access-log line %q carries related_embed_ms for a check whose embedding never ran", unembedded)
-	}
+	carries(t, ran, "near_copy_step=ran", "near_copy_ms=37", "related_check_step=ran", "related_check_ms=120", "related_answer_ms=9")
 
 	unanswered := logOf(func(w http.ResponseWriter, r *http.Request) {
-		NoteCreateSteps(r.Context(), CreateStep{Step: CreateStepRan, MS: &gate}, CreateStep{Step: CreateStepRan, MS: &check, EmbedMS: &embedding})
+		NoteCreateSteps(r.Context(), CreateStep{Step: CreateStepRan, MS: &gate}, CreateStep{Step: CreateStepRan, MS: &check})
 	})
-	carries(t, unanswered, "near_copy_step=ran", "near_copy_ms=37", "related_check_step=ran", "related_check_ms=120", "related_embed_ms=412")
+	carries(t, unanswered, "near_copy_step=ran", "near_copy_ms=37", "related_check_step=ran", "related_check_ms=120")
 	if strings.Contains(unanswered, "related_answer_ms") {
 		t.Errorf("access-log line %q carries related_answer_ms for a check that chose no answer", unanswered)
 	}
@@ -741,7 +733,7 @@ func TestAnIssueCreatesLineNamesEachSearchStepAndTheMarkOfOneThatDidNotRun(t *te
 		NoteCreateSteps(r.Context(), CreateStep{Step: CreateStepExternal}, CreateStep{Step: CreateStepRefused})
 	})
 	carries(t, skipped, "near_copy_step=external", "related_check_step=refused")
-	for _, forbidden := range []string{"near_copy_ms", "related_check_ms", "related_answer_ms", "related_embed_ms"} {
+	for _, forbidden := range []string{"near_copy_ms", "related_check_ms", "related_answer_ms"} {
 		if strings.Contains(skipped, forbidden) {
 			t.Errorf("access-log line %q carries %q for a step that did not run", skipped, forbidden)
 		}
@@ -2266,7 +2258,7 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 		member{"search_degraded", text}, member{"search_embedder_unavailable", text},
 		member{"near_copy_step", text}, member{"near_copy_ms", number},
 		member{"related_check_step", text}, member{"related_check_ms", number},
-		member{"related_answer_ms", number}, member{"related_embed_ms", number},
+		member{"related_answer_ms", number},
 		member{"ci_heads_whole", number}, member{"ci_heads_not_whole", number},
 		member{"ci_heads_unknown", number}, member{"ci_heads_failed", number},
 		member{"cut", text}, member{"web_build", text}, member{"web_browser", text}, member{"web_tab", text},
@@ -2347,9 +2339,9 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 				NoteSearch(r.Context(), "0123456789abcdef", "meaning-every")
 				NoteSearchFallback(r.Context(), "keyword")
 				NoteSearchDegraded(r.Context(), "embedder_unavailable", "slots_busy")
-				gate, check, answer, embedding := 37, 120, 9, 412
+				gate, check, answer := 37, 120, 9
 				NoteCreateSteps(r.Context(), CreateStep{Step: CreateStepRan, MS: &gate},
-					CreateStep{Step: CreateStepRan, MS: &check, AnswerMS: &answer, EmbedMS: &embedding})
+					CreateStep{Step: CreateStepRan, MS: &check, AnswerMS: &answer})
 				NoteReadShape(r.Context(), "exclude=artifacts")
 				NoteMemberRoute(r.Context(), "/api/v1/comments/{id}")
 				NoteCIHeads(r.Context(), CIHeads{Whole: 1, NotWhole: 2, Unknown: 3, Failed: 4})
