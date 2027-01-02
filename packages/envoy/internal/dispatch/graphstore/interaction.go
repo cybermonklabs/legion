@@ -231,9 +231,9 @@ func QueueFrameTuple(batch *pgx.Batch, tuple Tuple) error {
 // only those owed.
 const FrameHeldSQL = `exists (
 		select 1 from graph_tuples t
-		where t.from_kind = '` + KindInteraction + `' and t.from_id = (select e.request_id::text)
+		where t.from_kind = '` + KindInteraction + `' and t.from_id = e.request_id::text
 		  and t.kind = '` + AttributeFrame + `' and t.to_kind = '` + KindValue + `' and t.asserted
-		  and (t.to_id::jsonb->>'sequence')::integer = e.sequence offset 0)`
+		  and (t.to_id::jsonb->>'sequence')::integer = e.sequence)`
 
 // TerminalFrameNamesSQL is the SQL list of the two frame names that end a run's stream
 // (going.Event.Terminal). The stream (api/going/going.go) and the graph read of a run's own address
@@ -245,7 +245,7 @@ var TerminalFrameNamesSQL = store.QuoteLiterals([]string{contracts.GoingEventEnd
 // writer holds the run's node (LockInteraction) while it reads this and appends: then no two parts
 // share a number, and the newest one is the only one that can end the run.
 func LastPartSQL(columns, run string) string {
-	return `select ` + columns + ` from going_request_parts part where part.request_id = (` + run + `)::text order by part.seq desc limit 1`
+	return `select ` + columns + ` from going_request_parts part where part.request_id = ` + store.SearchValue(`(`+run+`)::text`) + ` order by part.seq desc limit 1`
 }
 
 // RunEndingSQL is the sequence of the one terminal frame the run whose uuid is the SQL expression

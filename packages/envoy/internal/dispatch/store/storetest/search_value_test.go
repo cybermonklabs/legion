@@ -9,6 +9,26 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// TestASearchValueIsASubqueryWhereItIsComputed holds which values store.SearchValue leaves as they are: a column, a parameter and a
+// literal. Every other value becomes a subquery, one that only starts with a subquery too.
+func TestASearchValueIsASubqueryWhereItIsComputed(t *testing.T) {
+	t.Parallel()
+	for value, want := range map[string]string{
+		`key`: `key`, `a.ref_key`: `a.ref_key`, `$1`: `$1`, `$1::text`: `$1::text`, `$2::uuid::text`: `$2::uuid::text`, `$1::text[]`: `$1::text[]`, `'ask'`: `'ask'`,
+		`a.id::text`:                      `(select a.id::text)`,
+		`lower(a.repo)`:                   `(select lower(a.repo))`,
+		`a.ref_key || '#' || b.block`:     `(select a.ref_key || '#' || b.block)`,
+		`($1::uuid)::text`:                `(select ($1::uuid)::text)`,
+		`'a' || b.id || 'c'`:              `(select 'a' || b.id || 'c')`,
+		`(select a.id)::text`:             `(select (select a.id)::text)`,
+		`(select x) || '#' || (select y)`: `(select (select x) || '#' || (select y))`,
+	} {
+		if got := store.SearchValue(value); got != want {
+			t.Errorf("store.SearchValue(%s) = %s, want %s", value, got, want)
+		}
+	}
+}
+
 // TestASearchValueKeepsTheIndexUnderARowPolicy finds an issue by a key that the statement computes from another table's row. As the
 // computed value itself the key is no search of the index, and as a store.SearchValue it is, in a scalar read and in an exists that
 // ends in offset 0.
