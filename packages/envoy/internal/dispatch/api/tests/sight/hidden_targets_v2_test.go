@@ -358,7 +358,6 @@ var tellsNoReader = []string{
 	"GET /api/v2/priorities",
 	"GET /api/v2/related-check-stats",
 	"GET /api/v2/search-records: the newest page below a position",
-	"PUT /api/v2/projects/{key}/privacy-state/acks/{store}",
 }
 
 var sendsARow, sendsNothing = []string{}, []string{}

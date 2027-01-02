@@ -484,10 +484,8 @@ func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
 			privacyReach(http.MethodGet, apiaccess.ProjectPrivacyStatePatternForTest, core.CallerPrivacyStoreForTest), "PrivacyStoresReach is permitted only"},
 		{"a privacy store writes no privacy state", privacyReach(http.MethodPut, apiaccess.ProjectPrivacyStatePatternForTest, core.CallerPrivacyStoreForTest),
 			privacyReach(http.MethodGet, apiaccess.ProjectPrivacyStatePatternForTest, core.CallerPrivacyStoreForTest), "PrivacyStoresReach is permitted only"},
-		{"a privacy store reads no acknowledgement", privacyReach(http.MethodGet, apiaccess.ProjectPrivacyAckPatternForTest, core.CallerPrivacyStoreForTest),
-			privacyReach(http.MethodPut, apiaccess.ProjectPrivacyAckPatternForTest, core.CallerPrivacyStoreForTest), "PrivacyStoresReach is permitted only"},
 		{"a row with no method and another path reaches nothing", privacyReach("", "/projects/{key}/issues", core.CallerPrivacyStoreForTest),
-			privacyReach(http.MethodPut, apiaccess.ProjectPrivacyAckPatternForTest, core.CallerPrivacyStoreForTest), "PrivacyStoresReach is permitted only"},
+			privacyReach(http.MethodGet, apiaccess.ProjectPrivacyStatePatternForTest, core.CallerPrivacyStoreForTest), "PrivacyStoresReach is permitted only"},
 	} {
 		if refused := usecases.SightClassRefusalsForTest([]core.ApiRouteForTest{rule.breaks}); len(refused) != 1 || !strings.Contains(refused[0], rule.says) {
 			t.Errorf("%s: the row that breaks it was refused %q, want one refusal saying %q", rule.name, refused, rule.says)
