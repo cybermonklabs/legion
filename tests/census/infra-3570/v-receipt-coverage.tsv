@@ -13,6 +13,6 @@ check_sha256	runner	target	test	subtests	role	fault_id	patch
 6e7a5b03c736b7cc1abbeb077fb6272233f47ed718cfaabdbf1648dacc12ac48	bazel	//tools/inventory/receipts:receipts_test	TestReceiptInvalidInventory	omitted-root	control_case	1	-
 6e7a5b03c736b7cc1abbeb077fb6272233f47ed718cfaabdbf1648dacc12ac48	bazel	//tools/inventory/receipts:receipts_test	TestReceiptInvalidInventory	omitted-terminal	control_case	2	-
 6e7a5b03c736b7cc1abbeb077fb6272233f47ed718cfaabdbf1648dacc12ac48	bazel	//tools/inventory/receipts:receipts_test	TestReceiptNestedOutcomes	skip	control_case	3	-
-6e7a5b03c736b7cc1abbeb077fb6272233f47ed718cfaabdbf1648dacc12ac48	bazel	//tools/inventory/receipts:receipts_test	TestReceiptMissingEvidence	-	control_case	4	-
+6e7a5b03c736b7cc1abbeb077fb6272233f47ed718cfaabdbf1648dacc12ac48	bazel	//tools/inventory/receipts:receipts_test	TestReceiptMissingEvidence	-	control	4	tests/census/infra-3570/faults/v-receipt-coverage/4.patch
 6e7a5b03c736b7cc1abbeb077fb6272233f47ed718cfaabdbf1648dacc12ac48	bazel	//tools/inventory/receipts:receipts_test	TestReceiptReplacementNeedsSeparateEvidence	borrowed_link,unreviewed_text	control_case	5	-
-6e7a5b03c736b7cc1abbeb077fb6272233f47ed718cfaabdbf1648dacc12ac48	bazel	//tools/inventory/receipts:receipts_test	TestReceiptIdentifiesCasesWithAnEmptyCurrentLog	-	control_case	6	-
+6e7a5b03c736b7cc1abbeb077fb6272233f47ed718cfaabdbf1648dacc12ac48	bazel	//tools/inventory/receipts:receipts_test	TestReceiptIdentifiesCasesWithAnEmptyCurrentLog	-	control	6	tests/census/infra-3570/faults/v-receipt-coverage/6.patch
