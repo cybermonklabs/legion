@@ -423,8 +423,8 @@ func (s *Server) writeUserAgentStateIn(ctx context.Context, tx pgx.Tx, actor mod
 			from unnest($3::uuid[]) with ordinality as wanted(id, position)
 			where not exists (
 				select 1 from messages
-				join user_agent_read on user_agent_read.login = $1 and user_agent_read.session_id = $2
-				where messages.id = wanted.id and messages.created_at <= user_agent_read.read_through
+				join user_agents on user_agents.login = $1 and user_agents.session_id = $2
+				where messages.id = wanted.id and messages.created_at <= user_agents.read_through
 			)
 			order by wanted.position
 			on conflict do nothing
@@ -456,11 +456,11 @@ func foreignReplySQL(seen string) string {
 const pruneAgentReplies = `
 	with locked as materialized (
 		select user_agent_reply_read.reply_id
-		from user_agent_reply_read, messages, user_agent_read
+		from user_agent_reply_read, messages, user_agents
 		where user_agent_reply_read.login = $1 and user_agent_reply_read.session_id = any($2::text[])
-		  and user_agent_read.login = $1 and user_agent_read.session_id = user_agent_reply_read.session_id
+		  and user_agents.login = $1 and user_agents.session_id = user_agent_reply_read.session_id
 		  and messages.id = user_agent_reply_read.reply_id
-		  and messages.created_at <= user_agent_read.read_through
+		  and messages.created_at <= user_agents.read_through
 		order by user_agent_reply_read.reply_id
 		for no key update of user_agent_reply_read
 	)
@@ -484,17 +484,12 @@ func userAgentStatesQuery(viewer string) string {
 	with recursive` + core.UnreadDirectRepliesCTE(viewer) + `,
 	unread as (
 		select session_id, count(*)::int as unread from unread_direct_replies group by session_id
-	),
-	pinned as (
-		select session_id, pinned_at from user_agent_pin
-		where login = $1 and ($3::text is null or session_id = $3::text)
 	)
-	select coalesce(direct_marks.session_id, unread.session_id, pinned.session_id),
+	select coalesce(direct_marks.session_id, unread.session_id),
 	       direct_marks.cleared_before, direct_marks.read_through,
-	       coalesce(unread.unread, 0), pinned.pinned_at
+	       coalesce(unread.unread, 0), direct_marks.pinned_at
 	from direct_marks
 	full join unread on unread.session_id = direct_marks.session_id
-	full join pinned on pinned.session_id = coalesce(direct_marks.session_id, unread.session_id)
 	order by 1
 `
 }

@@ -126,8 +126,8 @@ const inboxReadMarkAgentReplies = `
 	from unnest($2::text[], $3::uuid[]) with ordinality as wanted(session_id, reply_id, position)
 	where not exists (
 		select 1 from messages
-		join user_agent_read on user_agent_read.login = $1 and user_agent_read.session_id = wanted.session_id
-		where messages.id = wanted.reply_id and messages.created_at <= user_agent_read.read_through
+		join user_agents on user_agents.login = $1 and user_agents.session_id = wanted.session_id
+		where messages.id = wanted.reply_id and messages.created_at <= user_agents.read_through
 	)
 	order by wanted.position
 	on conflict do nothing

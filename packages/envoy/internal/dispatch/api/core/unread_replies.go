@@ -10,6 +10,7 @@ import (
 // not find (inboxsql.SeenConversations) and a reply that they may not read (inboxsql.ReplyRead); a
 // statement of a person who sees every row names none. The rules are asked of the unread replies alone:
 // beside the test of the marks, they have Postgres expect one reply and compare each with every mark.
+// $1 and $2 both hold the person's canonical login.
 func UnreadDirectRepliesCTE(viewer string) string {
 	unread, author, found := "unread_direct_replies", "", ""
 	if viewer != "" {
@@ -39,26 +40,10 @@ func UnreadDirectRepliesCTE(viewer string) string {
 			select id, author, created_at from messages where in_reply_to = direct_thread.id offset 0
 		) m on true
 	),
-	-- $1 (canonical) keys user_agent_read and $2 (raw) keys user_agent_state: the deliberate
-	-- asymmetry between 0048's convention and 0033's, which nothing here is free to swap. Swapping
-	-- them is caught by TestAViewersRepliesCountAndClearWhateverTheCasingOfTheirLogin alone.
-	-- That the Clear write stays raw is held by TestClearIsKeyedOnTheRawActorID; why it stays raw
-	-- is held by neither that test nor any other, because canonicalising the write and this read
-	-- together is self-consistent and green. The reason is the deploy: a Dispatch image predating
-	-- user_agent_read wrote cleared_before under the raw actor id and must still read it back
-	-- across a rolling deploy, which is rehearsed rather than tested (LEGION-301, #1533).
 	direct_marks as (
-		select coalesce(marked.session_id, cleared.session_id) as session_id,
-		       marked.read_through, cleared.cleared_before,
-		       greatest(marked.read_through, cleared.cleared_before) as at
-		from (
-			select session_id, read_through from user_agent_read
-			where login = $1 and ($3::text is null or session_id = $3::text)
-		) marked
-		full join (
-			select session_id, cleared_before from user_agent_state
-			where login = $2 and ($3::text is null or session_id = $3::text)
-		) cleared on cleared.session_id = marked.session_id
+		select session_id, read_through, cleared_before, pinned_at, greatest(read_through, cleared_before) as at
+		from user_agents
+		where login = $2 and ($3::text is null or session_id = $3::text)
 	),
 	` + unread + ` as (
 		select direct_thread.session_id, direct_thread.root_id,

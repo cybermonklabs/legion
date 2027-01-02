@@ -460,7 +460,7 @@ func TestAPersonsConversationsCountOnlyTheRepliesTheyMayRead(t *testing.T) {
 	}
 	reset := func(owner *conversationOwner) {
 		t.Helper()
-		for _, table := range []string{"user_agent_reply_read", "user_agent_thread_dismissed", "user_agent_read"} {
+		for _, table := range []string{"user_agent_reply_read", "user_agent_thread_dismissed", "user_agents"} {
 			apitest.SeedExec(t, f.Rig.Database, "forget the marks of "+owner.login, `delete from `+table+` where login = $1`, model.CanonicalLogin(owner.login))
 		}
 	}
