@@ -570,7 +570,7 @@ func (r *Result) shownNothing() []string {
 		none("the run was stopped: %s", r.Run.Stopped)
 	}
 	if r.Ended != "" {
-		none("the run ended before it could be judged: %s", r.Ended)
+		none("a part of the run failed: %s", r.Ended)
 	}
 	return reasons
 }

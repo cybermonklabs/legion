@@ -12,18 +12,21 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/look"
+	"github.com/sjawhar/envoy/internal/fanout/route"
 	"github.com/sjawhar/envoy/internal/fanout/state"
 	"github.com/sjawhar/envoy/internal/fanout/unanswered"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // StoredCopy is one entry of a session's mailbox: the context whose rights it was stored under, its number
-// there, and the number and time at which the log stored its message, which a gap can lack.
+// there, and the number and time at which the log stored its message, which a gap can lack. Reason is a gap's, and a
+// record from before the judge read it lacks it.
 type StoredCopy struct {
 	Session  string
 	Context  string
 	Seq      uint64
 	Kind     string
+	Reason   string `json:",omitempty"`
 	LogSeq   uint64
 	LogTime  int64
 	StoredAt int64
@@ -74,7 +77,28 @@ func readCopies(ctx context.Context, mailboxes readStream, after, last uint64) (
 		copies = append(copies, StoredCopy{Session: session, Context: context, Seq: meta.Sequence.Stream, Kind: header.Kind, LogSeq: header.LogSeq, LogTime: header.LogTime, StoredAt: meta.Timestamp.UnixNano()})
 		return nil
 	})
+	for i, c := range copies {
+		if c.Kind != native.SessionLiveGap {
+			continue
+		}
+		reason, gapErr := mailboxes.gapReason(ctx, c.Seq)
+		if gapErr != nil {
+			return copies[:i], errors.Join(err, fmt.Errorf("read the gap at %d of %s: %w", c.Seq, native.MailboxStream, gapErr))
+		}
+		copies[i].Reason = reason
+	}
 	return copies, err
+}
+
+func (s readStream) gapReason(ctx context.Context, seq uint64) (string, error) {
+	ctx, stop := context.WithTimeout(ctx, s.patience)
+	defer stop()
+	entry, err := untilAnswered(ctx, s.within, func(ctx context.Context) (route.Message, error) { return s.leader.Get(ctx, seq) })
+	if err != nil {
+		return "", err
+	}
+	gap, err := native.DecodeFanoutGap(entry.Data)
+	return gap.Reason, err
 }
 
 type readStream struct {
@@ -155,7 +179,7 @@ func (s readStream) entriesOfOneServer(ctx context.Context, of jetstream.Ordered
 	if err != nil || consumer.CachedInfo().NumPending == 0 {
 		return from, err
 	}
-	entries, err := consumer.Messages(jetstream.PullHeartbeat(silentWithin / 2))
+	entries, err := consumer.Messages()
 	if err != nil {
 		return from, err
 	}

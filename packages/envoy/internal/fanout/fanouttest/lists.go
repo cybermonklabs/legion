@@ -2,6 +2,7 @@ package fanouttest
 
 import (
 	"cmp"
+	"fmt"
 	"math"
 	"slices"
 	"sort"
@@ -13,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// covers follows the router, where a > stands for one token or more.
 func covers(form, subject string) bool {
 	return contracts.FilterCovers(form, subject) && strings.Count(form, ".") <= strings.Count(subject, ".") && (!contracts.IsGithubNamedOnlySubject(subject) || contracts.NamesGithubNamedOnlyKind(form))
 }
@@ -107,6 +107,27 @@ type ListsStood struct {
 	Waited        int64   `json:"waited,omitempty"`
 }
 
+// KnownFault are the copies, and the gaps for mail to subagents, that fan-out writes from before a new session's first
+// entry and that nobody is owed. The README says why none of them is a miss, and how each becomes one.
+type KnownFault struct {
+	Copies   int64    `json:"copies"`
+	Gaps     int64    `json:"gaps"`
+	Examples []string `json:"examples,omitempty"`
+}
+
+// WaitedTimes is for the copies of ListsStood.Waited, from when the log stored their session's first entry. They are
+// apart since no bar holds for them. Unknown are those of a record that lacks that time. Session and LogSeq name the
+// copy that took longest.
+type WaitedTimes struct {
+	Copies  int64   `json:"copies"`
+	Unknown int64   `json:"unknown"`
+	Median  float64 `json:"median"`
+	P99     float64 `json:"p99"`
+	Most    float64 `json:"most"`
+	Session string  `json:"session"`
+	LogSeq  uint64  `json:"log_seq"`
+}
+
 type listChange struct {
 	list          *ReplayList
 	place, before int
@@ -163,7 +184,6 @@ func sameTopics(a, b []string) bool {
 	return !slices.ContainsFunc(a, missingIn(b)) && !slices.ContainsFunc(b, missingIn(a))
 }
 
-// listClocks is how far the clock of the log's leader can be behind that of the program that plays the day.
 const listClocks = time.Second
 
 func (w *Window) stood(began time.Time, entries map[string][]route.ListEntry) (seqs []uint64, absent int, err error) {
@@ -221,54 +241,103 @@ func shows(topics, was, is []string) bool {
 		!slices.ContainsFunc(was, func(topic string) bool { return !slices.Contains(is, topic) && slices.Contains(topics, topic) })
 }
 
-func (w *Window) byLog() (differs, waited map[string]map[uint64]bool) {
-	if w.listSeqs == nil {
-		return nil, nil
+type listMark uint8
+
+const (
+	markDropped listMark = iota + 1
+	markGained
+	markWaited
+)
+
+type newcomer struct {
+	first            route.ListEntry
+	list             *ReplayList
+	direct, subagent uint64
+}
+
+func (w *Window) newcomerOf(session string, set int, changes []listChange, first route.ListEntry) newcomer {
+	n := newcomer{first: first, list: &ReplayList{Session: session, Kind: first.Kind}}
+	for _, c := range changes[1:] {
+		n.first.Seq = cmp.Or(n.first.Seq, w.listSeqs[c.place*w.Arrangement.Sets+set])
+		told := c.told()
+		inSet, _ := w.ListIn(set, ReplayList{Session: session, Topics: told})
+		for i, topic := range inSet.Topics {
+			if slices.Contains(first.Topics, topic) {
+				n.list.Topics = append(n.list.Topics, told[i])
+			}
+		}
 	}
-	var subjects []string
-	own := map[string][]int{}
+	n.direct, n.subagent = n.first.Seq, n.first.Seq
+	return n
+}
+
+func (w *Window) byLog(firsts map[string]route.ListEntry) {
+	if w.listSeqs == nil {
+		return
+	}
+	own, subagents := map[string][]int{}, map[string][]int{}
 	for _, r := range w.Records {
 		if r.Message == nil {
 			continue
 		}
-		if _, isSubagents := contracts.TaskSubagentTopicOwner(r.Message.Subject); !isSubagents {
-			if session, isDirect := addresseeOf(r.Message.Subject); isDirect {
-				own[session] = append(own[session], len(subjects))
+		if session, isDirect := addresseeOf(r.Message.Subject); isDirect {
+			of := own
+			if _, isSubagents := contracts.TaskSubagentTopicOwner(r.Message.Subject); isSubagents {
+				of = subagents
 			}
+			of[session] = append(of[session], len(w.subjects))
 		}
-		subjects = append(subjects, r.Message.Subject)
+		w.subjects = append(w.subjects, r.Message.Subject)
 	}
 	sets := w.Arrangement.Sets
-	differs, waited = map[string]map[uint64]bool{}, map[string]map[uint64]bool{}
+	w.marks, w.newcomers = map[string]map[uint64]listMark{}, map[string]newcomer{}
 	for session, changes := range w.listChanges() {
 		for set := range sets {
-			logged, came := slices.Clone(changes), uint64(0)
-			for i := 1; i < len(logged); i++ {
+			name, marks := SetName(session, set, sets), map[uint64]listMark{}
+			at := func(message int) uint64 { return w.written[message*sets+set] }
+			past := func(seq uint64) int {
+				return sort.Search(len(w.subjects), func(message int) bool { return at(message) > seq })
+			}
+			day, logged, next := changes, slices.Clone(changes), 1
+			n := w.newcomerOf(session, set, changes, firsts[name])
+			isNew := changes[0].list == nil && n.first.Seq != 0
+			if isNew {
+				day = slices.Insert(slices.Clone(changes), 1, changes[1])
+				logged, next = slices.Insert(logged, 1, listChange{list: n.list, before: past(n.first.Seq)}), 2
+			}
+			for i := next; i < len(logged); i++ {
 				if seq := w.listSeqs[logged[i].place*sets+set]; seq != 0 {
-					logged[i].before = sort.Search(len(subjects), func(m int) bool { return w.written[m*sets+set] > seq })
-					came = cmp.Or(came, seq)
+					logged[i].before = past(seq)
 				}
 				logged[i].before = max(logged[i].before, logged[i-1].before)
 			}
-			of, waits := map[uint64]bool{}, map[uint64]bool{}
-			for i := range changes {
-				for m := min(changes[i].before, logged[i].before); m < max(changes[i].before, logged[i].before); m++ {
-					if owes := newestAt(logged, m).owes(subjects[m]); owes != newestAt(changes, m).owes(subjects[m]) {
-						of[w.written[m*sets+set]] = owes
+			for i := range day {
+				for m := min(day[i].before, logged[i].before); m < max(day[i].before, logged[i].before); m++ {
+					switch owes := newestAt(logged, m).owes(w.subjects[m]); {
+					case owes == newestAt(day, m).owes(w.subjects[m]):
+					case owes:
+						marks[at(m)] = markGained
+					default:
+						marks[at(m)] = markDropped
 					}
 				}
 			}
-			for _, m := range own[session] {
-				if seq := w.written[m*sets+set]; changes[0].list == nil && seq < came {
-					of[seq], waits[seq] = true, true
+			if isNew {
+				for _, m := range own[session] {
+					if seq := at(m); seq < n.first.Seq {
+						n.direct, marks[seq] = min(n.direct, seq), markWaited
+					}
 				}
+				for _, m := range subagents[session] {
+					n.subagent = min(n.subagent, at(m))
+				}
+				w.newcomers[name] = n
 			}
-			if len(of) > 0 {
-				differs[SetName(session, set, sets)], waited[SetName(session, set, sets)] = of, waits
+			if len(marks) > 0 {
+				w.marks[name] = marks
 			}
 		}
 	}
-	return differs, waited
 }
 
 func newestAt(changes []listChange, message int) *ReplayList {
@@ -278,6 +347,114 @@ func newestAt(changes []listChange, message int) *ReplayList {
 		}
 	}
 	return nil
+}
+
+type owedCopies struct {
+	seqs            []uint64
+	rested, omitted map[uint64]bool
+}
+
+func (o *owedCopies) isRested(seq uint64) bool { return o != nil && o.rested[seq] }
+
+func owedTo(w *Window) (copies map[string]*owedCopies, flooded map[string]bool) {
+	copies, flooded = map[string]*owedCopies{}, map[string]bool{}
+	first, _ := w.Bounds()
+	of := func(session string) *owedCopies {
+		if copies[session] == nil {
+			copies[session] = &owedCopies{rested: map[uint64]bool{}, omitted: map[uint64]bool{}}
+		}
+		return copies[session]
+	}
+	w.each(func(r WindowRecord, at []uint64) {
+		fault := at[0] >= first && FaultEvent(r.Message.Subject)
+		for i, to := range r.Message.To {
+			for set, seq := range at {
+				session := SetName(w.Sessions[to], set, w.Arrangement.Sets)
+				owed := of(session)
+				if w.marks[session][seq] != 0 || seq < w.newcomers[session].first.Seq {
+					continue
+				}
+				owed.seqs = append(owed.seqs, seq)
+				if r.Rested[i] {
+					owed.rested[seq] = true
+				}
+				if r.Omitted[i] {
+					owed.omitted[seq] = true
+				}
+				if fault {
+					flooded[session] = true
+				}
+			}
+		}
+	})
+	for session, marks := range w.marks {
+		owed := of(session)
+		for seq, mark := range marks {
+			if mark != markDropped {
+				owed.seqs = append(owed.seqs, seq)
+			}
+		}
+		slices.Sort(owed.seqs)
+	}
+	return copies, flooded
+}
+
+const knownFaultStands = true
+
+func (j *judge) byKnownFault(c StoredCopy) bool {
+	n, isNew := j.w.newcomers[c.Session]
+	if own, known := j.ownContext(c); !knownFaultStands || !isNew || known && !own {
+		return false
+	}
+	if c.LogSeq == 0 {
+		return c.Kind == native.SessionLiveGap && c.Reason == native.FanoutGapSubagentMailBeforeList && n.subagent < n.first.Seq
+	}
+	sets := j.w.Arrangement.Sets
+	i, isOurs := slices.BinarySearch(j.w.written, c.LogSeq)
+	return isOurs && n.direct <= c.LogSeq && c.LogSeq < n.first.Seq && SetName(n.list.Session, i%sets, sets) == c.Session && n.list.owes(j.w.subjects[i/sets])
+}
+
+func (j *judge) countKnownFault(c StoredCopy, slice int, of *Copies) {
+	fault, what := &j.out.KnownFault, "a gap for its subagents' mail"
+	if c.LogSeq == 0 {
+		fault.Gaps++
+	} else {
+		fault.Copies++
+		what = fmt.Sprintf("the copy of %d", c.LogSeq)
+	}
+	if _, known := j.ownContext(c); !known {
+		of.NoContext++
+	}
+	if len(fault.Examples) < hostExamples {
+		fault.Examples = append(fault.Examples, fmt.Sprintf("%s of slice %d holds %s at %d, from before its first list at %d", c.Session, slice, what, c.Seq, j.w.newcomers[c.Session].first.Seq))
+	}
+}
+
+func (j *judge) waitedTimes() *WaitedTimes {
+	var took []float64
+	t := WaitedTimes{}
+	for _, by := range j.by {
+		for _, c := range by.stored {
+			came := j.w.newcomers[c.Session].first.StoredAt
+			if !c.Waited {
+				continue
+			}
+			if came == 0 {
+				t.Unknown++
+				continue
+			}
+			took = append(took, time.Duration(c.StoredAt-came).Seconds())
+			if last := took[len(took)-1]; len(took) == 1 || last > t.Most {
+				t.Most, t.Session, t.LogSeq = last, c.Session, c.LogSeq
+			}
+		}
+	}
+	if len(took) == 0 && t.Unknown == 0 {
+		return nil
+	}
+	slices.Sort(took)
+	t.Copies, t.Median, t.P99 = int64(len(took)), percentile(took, 0.5), percentile(took, 1-LateShare)
+	return &t
 }
 
 func (j *judge) judgeLists() {
@@ -302,16 +479,15 @@ func (j *judge) judgeLists() {
 	if !math.IsInf(latest, -1) {
 		j.out.Lists.LatestSeconds = latest
 	}
-	differs, waited := j.w.byLog()
-	for session, of := range differs {
-		for seq, owes := range of {
-			switch {
-			case waited[session][seq]:
-				j.out.Lists.Waited++
-			case owes:
-				j.out.Lists.Gained++
-			default:
+	for _, marks := range j.w.marks {
+		for _, mark := range marks {
+			switch mark {
+			case markDropped:
 				j.out.Lists.Dropped++
+			case markGained:
+				j.out.Lists.Gained++
+			case markWaited:
+				j.out.Lists.Waited++
 			}
 		}
 	}

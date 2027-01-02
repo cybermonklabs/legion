@@ -110,7 +110,7 @@ func playBeside(ctx context.Context, cfg PlayConfig, rec *Record) (err error) {
 	defer context.AfterFunc(waiting, func() { time.AfterFunc(readWithin, stopReading) })()
 	var listsErr, copiesErr error
 	if loaded.FirstSeq != 0 {
-		loaded.ListSeqs, rec.Lists, listsErr = beside.ListsStood(reading, cfg.Lists, w, loaded.Began, lastOfLog)
+		rec.Lists, listsErr = beside.ListsStood(reading, cfg.Lists, w, loaded, lastOfLog)
 	}
 	rec.Stored, copiesErr = beside.AwaitCopies(reading, waiting, w, loaded, before)
 	r.noteEnd(ctx, nil)
@@ -126,8 +126,8 @@ func playBeside(ctx context.Context, cfg PlayConfig, rec *Record) (err error) {
 	select {
 	case <-second:
 	case <-waiting.Done():
-		r.noteEnd(ctx, nil)
 	}
+	r.noteEnd(ctx, nil)
 	if len(rec.Stored) > 0 {
 		before = rec.Stored[len(rec.Stored)-1].Seq
 	}

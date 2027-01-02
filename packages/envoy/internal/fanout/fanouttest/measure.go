@@ -234,6 +234,8 @@ type Judged struct {
 	OfOthers         int64           `json:"of_others,omitempty"`
 	Away             Away            `json:"away,omitzero"`
 	Lists            ListsStood      `json:"lists,omitzero"`
+	KnownFault       KnownFault      `json:"known_fault,omitzero"`
+	WaitedTimes      *WaitedTimes    `json:"waited_times,omitempty"`
 	Hosts            HostsJudged     `json:"hosts,omitzero"`
 	HostTimes        *HostTimes      `json:"host_times,omitempty"`
 	Returns          *Returns        `json:"returns,omitempty"`
@@ -330,57 +332,6 @@ func latenessOf(took []float64, within, slack time.Duration) Lateness {
 	return l
 }
 
-type owedCopies struct {
-	seqs                    []uint64
-	rested, omitted, waited map[uint64]bool
-}
-
-func (o *owedCopies) isRested(seq uint64) bool { return o != nil && o.rested[seq] }
-
-func owedTo(w *Window) (copies map[string]*owedCopies, flooded map[string]bool) {
-	copies, flooded = map[string]*owedCopies{}, map[string]bool{}
-	first, _ := w.Bounds()
-	byLog, waited := w.byLog()
-	of := func(session string) *owedCopies {
-		if copies[session] == nil {
-			copies[session] = &owedCopies{rested: map[uint64]bool{}, omitted: map[uint64]bool{}, waited: waited[session]}
-		}
-		return copies[session]
-	}
-	w.each(func(r WindowRecord, at []uint64) {
-		fault := at[0] >= first && FaultEvent(r.Message.Subject)
-		for i, to := range r.Message.To {
-			for set := range w.Arrangement.Sets {
-				session := SetName(w.Sessions[to], set, w.Arrangement.Sets)
-				owed, seq := of(session), at[set]
-				if _, differs := byLog[session][seq]; differs {
-					continue
-				}
-				owed.seqs = append(owed.seqs, seq)
-				if r.Rested[i] {
-					owed.rested[seq] = true
-				}
-				if r.Omitted[i] {
-					owed.omitted[seq] = true
-				}
-				if fault {
-					flooded[session] = true
-				}
-			}
-		}
-	})
-	for session, differs := range byLog {
-		owed := of(session)
-		for seq, owes := range differs {
-			if owes {
-				owed.seqs = append(owed.seqs, seq)
-			}
-		}
-		slices.Sort(owed.seqs)
-	}
-	return copies, flooded
-}
-
 func tooLarge(w *Window) map[uint64]bool {
 	large := map[uint64]bool{}
 	w.each(func(r WindowRecord, at []uint64) {
@@ -439,11 +390,11 @@ type sliceCopies struct {
 
 // Judge measures a run of the window that l loaded: each owed copy against the stored ones, of the kind that
 // MostBodyBytes asks for, and the times against the arrangement's bars. A stored copy that nobody is owed is
-// among the Lost of a run that was stopped too. known is when each session got its newest copy before the run.
-// For a run that was stopped it takes a bar as missed only where nothing after the stop could have kept
-// it, or, where the replica stopped itself for its memory, where the bar was missed by then. A copy that
-// is not stored is then lost only where its time was over. A run that a signal stopped has missed a bar where
-// the messages of UpToStop alone missed it.
+// among the Lost of a run that was stopped too, but for those of KnownFault. known is when each session got
+// its newest copy before the run. For a run that was stopped it takes a bar as missed only where nothing
+// after the stop could have kept it, or, where the replica stopped itself for its memory, where the bar was
+// missed by then. A copy that is not stored is then lost only where its time was over. A run that a signal
+// stopped has missed a bar where the messages of UpToStop alone missed it.
 func Judge(w *Window, l *Loaded, run ReplicaRun, stored []StoredCopy, known map[string]int64, terms Terms) (Judged, []JudgedCopy) {
 	w = w.As(l)
 	j := &judge{w: w, l: l, run: run, terms: terms, by: make([]sliceCopies, native.FanoutSlices), sent: map[uint64]int64{}, ready: map[uint64]int64{}, writes: map[copyKey][2]int64{}}
@@ -502,6 +453,7 @@ func Judge(w *Window, l *Loaded, run ReplicaRun, stored []StoredCopy, known map[
 	j.judgePace()
 	j.judgeLists()
 	j.judgeSessions(stored, known)
+	j.out.WaitedTimes = j.waitedTimes()
 	if j.out.Away = w.Away; w.Arrangement.Away {
 		j.out.Away.Waiting = j.out.Copies.Stored + j.out.Lead.Stored
 	}
@@ -692,8 +644,9 @@ func (j *judge) judgeSessions(stored []StoredCopy, known map[string]int64) {
 			}
 			return &j.out.Copies
 		}
+		marks := j.w.marks[session]
 		judged := func(seq uint64) bool {
-			return seq >= j.first && !owed.waited[seq] && (a.JudgeQuiet || !owed.rested[seq]) && (a.Bars != BurstBars || !flooded[session])
+			return seq >= j.first && marks[seq] != markWaited && (a.JudgeQuiet || !owed.rested[seq]) && (a.Bars != BurstBars || !flooded[session])
 		}
 		seen := map[uint64]bool{}
 		newest, before := uint64(0), known[session]
@@ -705,6 +658,13 @@ func (j *judge) judgeSessions(stored []StoredCopy, known map[string]int64) {
 			}
 			_, isOwed := slices.BinarySearch(owed.seqs, c.LogSeq)
 			of, kind := count(c.LogSeq), native.SessionMailCopyKindMessage
+			explained := !isOwed && j.byKnownFault(c)
+			if explained && c.LogSeq == 0 && !seen[0] {
+				seen[0] = true
+				j.countKnownFault(c, slice, of)
+				continue
+			}
+			isOwed = isOwed || explained
 			if j.tooLarge[c.LogSeq] {
 				kind = native.SessionMailCopyKindTooLarge
 			}
@@ -722,6 +682,11 @@ func (j *judge) judgeSessions(stored []StoredCopy, known map[string]int64) {
 				late := count(newest)
 				late.OutOfOrder++
 				late.example("%s of slice %d holds the copy of %d at %d, after that of %d", session, slice, c.LogSeq, c.Seq, newest)
+			}
+			if explained {
+				seen[c.LogSeq], newest = true, max(newest, c.LogSeq)
+				j.countKnownFault(c, slice, of)
+				continue
 			}
 			switch own, known := j.ownContext(c); {
 			case own:
@@ -741,7 +706,7 @@ func (j *judge) judgeSessions(stored []StoredCopy, known map[string]int64) {
 			}
 			of.Stored++
 			seen[c.LogSeq], newest = true, max(newest, c.LogSeq)
-			judgedCopy := JudgedCopy{StoredCopy: c, Slice: slice, SentAt: j.sent[c.LogSeq], ReadyAt: j.ready[c.LogSeq], Lead: c.LogSeq < j.first, Flooded: flooded[session], Waited: owed.waited[c.LogSeq],
+			judgedCopy := JudgedCopy{StoredCopy: c, Slice: slice, SentAt: j.sent[c.LogSeq], ReadyAt: j.ready[c.LogSeq], Lead: c.LogSeq < j.first, Flooded: flooded[session], Waited: marks[c.LogSeq] == markWaited,
 				Quiet: owed.rested[c.LogSeq], LeftOut: !a.JudgeQuiet && owed.rested[c.LogSeq], Omitted: !a.JudgeQuiet && owed.omitted[c.LogSeq], HadAt: j.hadAt(slice, c.LogSeq)}
 			if write, ok := j.writes[copyKey{session, c.LogSeq}]; ok {
 				judgedCopy.WrittenAt, judgedCopy.AnsweredAt = write[0], write[1]
