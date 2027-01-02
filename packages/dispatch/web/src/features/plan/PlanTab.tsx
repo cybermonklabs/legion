@@ -169,7 +169,7 @@ function RunDisclosure({
       data-testid="plan-runs"
       ref={disclosure}
     >
-      <div className="flex text-sm font-medium">
+      <div className="flex">
         <DisclosureButton onClick={press} open={expanded} size="page">
           {label}
         </DisclosureButton>

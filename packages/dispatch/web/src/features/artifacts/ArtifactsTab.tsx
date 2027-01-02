@@ -135,7 +135,7 @@ function ReferencesDisclosure({
   const label = direction === "out" ? "References" : "Referenced by";
   return (
     <div className={`rounded-lg border p-3 ${borderDefault}`}>
-      <div className={`grid grid-cols-1 text-sm font-semibold ${textSecondaryOnSurface}`}>
+      <div className={`grid grid-cols-1 ${textSecondaryOnSurface}`}>
         <DisclosureButton onClick={() => setOpen(!open)} open={open} size="page">
           {`${label} (${count})`}
         </DisclosureButton>
