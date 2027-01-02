@@ -1,11 +1,15 @@
-Fault: The start gate of the older role skips the pod hold, so the old-protocol architect starts while its issue is held in the joined scenario.
+Fault: The pod hold leaves out the issue's architect, the older role of a mixed pod, so the old-protocol architect starts again while its issue is held in the joined scenario.
 Expect: while held the runtime started [0-9]+ processes in total, want the original [0-9]+
-diff --git a/packages/daemon/internal/daemon/launchgate.go b/packages/daemon/internal/daemon/launchgate.go
-index f01d33540b4..c1172578109 100644
---- a/packages/daemon/internal/daemon/launchgate.go
-+++ b/packages/daemon/internal/daemon/launchgate.go
-@@ -42,3 +42,3 @@ func (s launchGatedStore) CheckLaunch(ctx context.Context, c supervise.Claim) er
+diff --git a/packages/daemon/internal/daemon/pod_cannot_start.go b/packages/daemon/internal/daemon/pod_cannot_start.go
+index 5a28a02bb325..96de032df11a 100644
+--- a/packages/daemon/internal/daemon/pod_cannot_start.go
++++ b/packages/daemon/internal/daemon/pod_cannot_start.go
+@@ -214,7 +214,7 @@ func (w *workflowRuntime) waitsForFailedPod(snapshot dispatch.WorkflowSnapshot,
+ }
+ 
+ func (w *workflowRuntime) podTriesStopped(ctx context.Context, c supervise.Claim) error {
+-	if c.Issue == "" {
++	if c.Issue == "" || c.Role == claim.RoleArchitect {
+ 		return nil
  	}
--	for _, check := range []func(context.Context, supervise.Claim) error{s.check, s.podTries} {
-+	for _, check := range []func(context.Context, supervise.Claim) error{s.check} {
- 		if check == nil {
+ 	var round int64
