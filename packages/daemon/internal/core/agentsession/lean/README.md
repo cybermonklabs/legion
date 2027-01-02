@@ -17,7 +17,7 @@ bazel test //packages/daemon/internal/core/agentsession/lean:modules_test
 The first target builds the registered modules, checks their axioms and compares the linked Go and Lean steps.
 The second compares 600 additional seeds and requires the comparison to catch a planted difference.
 Both replay the checked-in fuzz corpus.
-The third rejects forbidden Lean imports and a stale `modules.bzl`.
+The third rejects an import from outside the project and the Lean distribution, and a stale `modules.bzl`.
 
 After changing a Lean module or the entry, regenerate the declared Bazel imports from `packages/daemon`:
 

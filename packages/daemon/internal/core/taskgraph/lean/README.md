@@ -48,7 +48,7 @@ With one, the findings that are there go back at once.
 - `releaseOnlyWhenEnded`: a slot is released only when its work is over.
 
 - `closeOnlyWhenSettled`: a close request needs a runnable issue with a selected plan.
-  It also needs each selected task, and each merger still at work, to be finished or cancelled.
+  It also needs each selected task except a retro, and each merger still at work, to be finished or cancelled.
   At least one of them must be finished and not cancelled, or the caller must say that the plan cancelled every task.
   A pass that gives failed work back requests no close.
 

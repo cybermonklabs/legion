@@ -9,7 +9,6 @@ This package holds what each copy uses, and depends on no copy.
 - `entry-test.sh` runs the comparison and holds it to the entry, and `compare.sh` runs it from `bazel run`.
 
 - `leancores` writes and checks each copy's `modules.bzl`.
-  It refuses a module that the copy's entry names in `lean.forbidden`.
 
 - `leanlink` calls the linked copy from Go, and `leancodec` writes and reads the bytes that the two exchange.
 

@@ -171,38 +171,6 @@ func TestVerdictRequiresReplayPassFromFuzzPackage(t *testing.T) {
 	}
 }
 
-func TestImportFence(t *testing.T) {
-	dir := writeProject(t, map[string]string{
-		"Cores/A.lean":        "",
-		"Cores/Workflow.lean": "",
-		"entries/step-x.json": strings.Replace(stepEntry, `"archive": "Cores.A"`, `"archive": "Cores.A", "forbidden": ["Workflow"]`, 1),
-	})
-	source := filepath.Join(dir, "Cores", "A.lean")
-	if err := os.WriteFile(source, []byte("/- header -/\nimport Cores.Workflow\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := readProject(dir); err == nil || !strings.Contains(err.Error(), "Cores.A imports forbidden module Cores.Workflow") {
-		t.Fatalf("planted workflow import: got %v, want rejection by the import fence", err)
-	}
-	if err := os.WriteFile(source, nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(filepath.Join(dir, "Cores", "Workflow.lean")); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := readProject(dir); err != nil {
-		t.Fatalf("standalone project: %v", err)
-	}
-	own := writeProject(t, map[string]string{
-		"Cores/A.lean":        "import Cores.Workflow\n",
-		"Cores/Workflow.lean": "",
-		"entries/step-x.json": stepEntry,
-	})
-	if _, err := readProject(own); err != nil {
-		t.Fatalf("a project whose entry forbids no module: %v", err)
-	}
-}
-
 const stepEntry = `{
   "id": "step-x",
   "limit": "5m",

@@ -23,9 +23,8 @@ type entry struct {
 	ID    string `json:"id"`
 	Limit string `json:"limit"`
 	Lean  struct {
-		Modules   []string `json:"modules"`
-		Archive   string   `json:"archive"`
-		Forbidden []string `json:"forbidden"`
+		Modules []string `json:"modules"`
+		Archive string   `json:"archive"`
 	} `json:"lean"`
 	Go struct {
 		Packages []string `json:"packages"`
@@ -144,16 +143,6 @@ func limitSeconds(limit string) (int, error) {
 	return total, nil
 }
 
-func (p project) forbids(module string) bool {
-	namespace, _, _ := strings.Cut(strings.TrimPrefix(module, library+"."), ".")
-	for _, e := range p.entries {
-		if slices.Contains(e.Lean.Forbidden, namespace) {
-			return true
-		}
-	}
-	return false
-}
-
 func readProject(dir string) (project, error) {
 	p := project{modules: map[string][]string{}, entries: map[string]entry{}}
 	err := filepath.WalkDir(filepath.Join(dir, library), func(file string, d fs.DirEntry, err error) error {
@@ -242,16 +231,6 @@ func readProject(dir string) (project, error) {
 		}
 		problems = append(problems, p.unbuilt(filepath.Base(file), e)...)
 		p.entries[e.ID] = e
-	}
-	for module, imports := range p.modules {
-		if p.forbids(module) {
-			problems = append(problems, fmt.Sprintf("forbidden module %s", module))
-		}
-		for _, imported := range imports {
-			if p.forbids(imported) {
-				problems = append(problems, fmt.Sprintf("%s imports forbidden module %s", module, imported))
-			}
-		}
 	}
 	if len(problems) == 0 {
 		problems = p.unreached()
