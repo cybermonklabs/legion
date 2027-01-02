@@ -33,8 +33,9 @@ const (
 )
 
 // EveryProjectTarget and NobodyTarget are reserved targets, which no project's key can be (projects_key_check) and no
-// viewer may name (Prepare). A row with the first is for a reader who sees every project. Under the row policies,
-// nobody reads a row with the second once anything is private.
+// viewer may name (Prepare). A row with the first is for a reader who sees every project, and the database adds it to the
+// projects of an open viewer who does (dispatch_viewer_projects). Under the row policies, nobody reads a row with the
+// second once anything is private.
 const (
 	EveryProjectTarget = "*"
 	NobodyTarget       = "!"
@@ -165,8 +166,9 @@ type RowSecurityParent struct {
 //
 // Repository is the SQL over row t of the repository whose source rule it takes, where that is not t.repo.
 //
-// EveryProjectReader lets a full member who sees every project read a row with EveryProjectTarget where the member's viewer
-// does not hold that mark. The servers of the release that made the content stages send none.
+// EveryProjectReader writes into the table's own rule that a full member who sees every project reads a row with
+// EveryProjectTarget. Nearly no row needs it, because the projects of such a viewer hold that mark (dispatch_viewer_projects):
+// only one that also names what is no project, as NobodyTarget is, has no other reader.
 //
 // Holds says what a row of the server's own work names or quotes.
 //
@@ -781,7 +783,7 @@ var RowSecurityClasses = RowSecurityList{
 	"legion_observations":          {Class: RowSecurityProject, Placed: projectsOwn, Key: "project"},
 	"legion_reads":                 {Class: RowSecurityProject, Placed: projectsOwn, Key: "project"},
 	"legion_settings":              {Class: RowSecurityProject, Placed: projectsOwn, Key: "project"},
-	"near_copy_checks":             {Class: RowSecurityProject, Placed: "its writer: the project that the issue was to be made in, whose issues alone are candidates"},
+	"near_copy_checks":             {Class: RowSecurityProject, Placed: "its writer: the project that the issue or the question was to be made in. The candidates of an issue are issues of that project alone. A question can name, by their ids alone, questions on the parent of its issue, which can stand in another project"},
 	"priority_members":             {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, GenericPlanStamp: true},
 	"project_access":               {Class: RowSecurityProject, Placed: projectsOwn},
 	"project_access_changes":       {Class: RowSecurityProject, Parents: from{rowOf("events", `p.id = t.event_id`)}, HomeOnly: "an event that changes access names no other row", Unkeyed: true},
@@ -930,6 +932,7 @@ var RowSecurityClasses = RowSecurityList{
 	"events":                           {Class: RowSecurityLink, NarrowInsert: true, Unfound: "foreign keys hold its issue and its document, no code removes a comment, a question, a message or an event, and no write logs an event on a file of an agent's conversation, which would give it no project", Key: "subject_project", Parents: copiedRowsOf(from{rowOf("issues", `t.type in ('child.added', 'child.status', 'child.removed') and p.key = t.payload ->> 'child_key'`), recordParent(recordEventTypes), rowOf("projects", `p.key = t.project_key`), issueOf("issue_key"), projectDocumentOf("artifact_id"), rowOf("artifact_versions", `t.type = 'references.published' and `+uuidNamed("artifact_id", "t.payload ->> 'artifact_id'")+` and `+numberNamed("number", "t.payload ->> 'version'")), rowOf("messages", `t.type like 'message.%' and p.id::text = coalesce(t.payload ->> 'message_id', t.payload ->> 'id')`)}), Owner: actorOwner("actor"), Writer: true, Targets: copiedRowsOf(from{secondProjectOf(rowOf("messages", `t.type like 'message.%' and p.id::text = coalesce(t.payload ->> 'message_id', t.payload ->> 'id')`))}), Unkeyed: true, KeyOrder: []string{"id"}, LockOrder: 1100, GenericPlanStamp: true},
 	"graph_tuples":                     {Class: RowSecurityLink, EveryProjectWhen: tupleIsLink + " and " + tupleLostSource, NobodyWhen: "not (" + tupleIsLink + ") and " + tupleLostSource, Parents: from{rowOf("graph_nodes", `t.to_kind <> 'value' and p.kind = t.from_kind and p.id = t.from_id`), rowOf("agent_sessions", `t.to_kind <> 'value' and t.from_kind = 'session' and p.id = t.from_id and not exists (select from public.graph_nodes node where node.kind = 'session' and node.id = t.from_id)`), copiedRowOf(rowOf("graph_nodes", `t.to_kind = 'value' and p.kind = t.from_kind and p.id = t.from_id`))}, Owner: tupleOwner, Targets: append(itemLinked("to_kind", "to_id"), secondProjectOf(rowOf("graph_nodes", `t.to_kind <> 'value' and p.kind = t.from_kind and p.id = t.from_id`)), copiedRowOf(secondProjectOf(rowOf("graph_nodes", `p.kind = t.from_kind and p.id = t.from_id`)))), EachTarget: true, Unkeyed: true, KeyOrder: []string{"seq"}, LockOrder: 12000, GenericPlanStamp: true, PlainStamp: true},
 	"issue_links":                      {Class: RowSecurityLink, Parents: from{issueOf("issue_key")}, Targets: from{issueOf("target_key")}, Unkeyed: true, Surface: "content"},
+	"merge_bot_first_readiness":        {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
 	"merge_bot_outcomes":               {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
 	"merge_bot_pull_request_claims":    {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
 	"merge_bot_staging_left":           {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{pullRequestOf("number")}, Unkeyed: true},
@@ -1079,9 +1082,9 @@ var RowSecurityClasses = RowSecurityList{
 	"embedding_queue":                      {Class: RowSecurityServer, Holds: "the text of an item that waits for its vector", Requests: true},
 	"embedding_window_membership_owed":     {Class: RowSecurityServer, Holds: "an item whose windows the membership repair has not proved"},
 	"embedding_window_membership_repair":   {Class: RowSecurityServer, Holds: "the item that the membership repair's seed reached"},
-	"search_upkeep_counts":                 {Class: RowSecurityServer, Holds: "totals over every project", Requests: true},
+	"search_upkeep_counts":                 {Class: RowSecurityServer, Holds: "totals over every project"},
 	"search_upkeep_enqueues":               {Class: RowSecurityServer, Holds: "an item whose text was queued for its vector"},
-	"search_upkeep_issues":                 {Class: RowSecurityServer, Holds: "an issue and whether its vector is of its text", Requests: true},
+	"search_upkeep_issues":                 {Class: RowSecurityServer, Holds: "an issue and whether its vector is of its text"},
 	"search_upkeep_mark_texts":             {Class: RowSecurityServer, Holds: "the former text of a document", Requests: true},
 	"search_upkeep_marks":                  {Class: RowSecurityServer, Holds: "a changed issue and its title", Requests: true},
 	"search_upkeep_state":                  {Class: RowSecurityServer, Holds: "the item that a fill reached", Requests: true},
@@ -1093,8 +1096,8 @@ var RowSecurityClasses = RowSecurityList{
 	"search_items_queue":                   {Class: RowSecurityServer, Holds: "an item that the search index owes a read", Requests: true},
 	"search_items_unwritten":               {Class: RowSecurityServer, Holds: "an item whose text an index of search_items may still hold in its memory", Requests: true},
 	"search_term_queue":                    {Class: RowSecurityServer, Holds: "the words of an item's former text", Requests: true},
-	"search_term_stats":                    {Class: RowSecurityServer, Holds: "a word of a project's items", Requests: true},
-	"search_term_totals":                   {Class: RowSecurityServer, Holds: "how many items of a project its words are counted from", Requests: true},
+	"search_term_stats":                    {Class: RowSecurityServer, Holds: "a word of a project's items"},
+	"search_term_totals":                   {Class: RowSecurityServer, Holds: "how many items of a project its words are counted from"},
 	"search_word_counts":                   {Class: RowSecurityServer, Holds: "how many items of a project hold a word", Surface: "relationships", Activated: true},
 	"search_word_projects":                 {Class: RowSecurityServer, Holds: "how many items of a project hold a word, and the item that a fill reached", Requests: true, Surface: "relationships", Activated: true},
 	"server_process_session_recording":     {Class: RowSecurityServer, Holds: "a server process, and whether it records who uses a session"},
@@ -1222,9 +1225,11 @@ var RowSecurityClasses = RowSecurityList{
 	"workflow_task_import_continuations":     {Class: RowSecurityOpen},
 	"workflow_task_imports":                  {Class: RowSecurityOpen},
 	"workflow_task_issue_lifecycle":          {Class: RowSecurityLink, View: true},
+	"workflow_task_pending_ci_failures":      {Class: RowSecurityOpen},
 	"workflow_task_pull_requests":            {Class: RowSecurityOpen},
 	"workflow_task_readiness_base_tips":      {Class: RowSecurityOpen},
 	"workflow_task_readiness_repositories":   {Class: RowSecurityOpen},
+	"workflow_task_return_refusals":          {Class: RowSecurityOpen},
 	"workflow_task_slots":                    {Class: RowSecurityOpen},
 	"workflow_task_take_requests":            {Class: RowSecurityOpen},
 	"workflow_task_waits":                    {Class: RowSecurityOpen},

@@ -1,19 +1,15 @@
 import { hashKey, type QueryKey } from "@tanstack/react-query";
-import {
-  type ReactNode,
-  type Ref,
-  type RefCallback,
-  type RefObject,
-  useEffect,
-  useRef,
-  useState,
-} from "react";
+import { type ReactNode, type Ref, type RefObject, useEffect, useRef, useState } from "react";
 
 import { AGENT_LIST_REFILLING, isAgentListRefilling, type WriteMethod } from "../../api/client";
 import { type ReadState, useStateNow } from "../../api/page-error";
 import { RETRYING } from "../../components/QueryError";
 import { type ButtonRead, ownRead, useReadButton } from "../../hooks/read-button";
-import { useFocusHandOff } from "../../hooks/useFocusHandOff";
+import {
+  type RetryHandOff,
+  type useFocusHandOff,
+  useRetryHandOff,
+} from "../../hooks/useFocusHandOff";
 import { useLastError } from "../../hooks/useLastError";
 import { pageFailedText } from "../../theme/classes";
 import { pageQuietText, pressClearanceAround } from "../../theme/shell-classes";
@@ -88,16 +84,6 @@ export function DetailsErrorLine({
       )}
     </div>
   );
-}
-
-export interface RetryHandOff {
-  readonly retried: RefObject<boolean>;
-  readonly retryRef: RefCallback<HTMLElement>;
-}
-
-export function useRetryHandOff(to: Parameters<typeof useFocusHandOff>[0]): RetryHandOff {
-  const retried = useRef(false);
-  return { retried, retryRef: useFocusHandOff(to, retried) };
 }
 
 export function useTitlesRetry(

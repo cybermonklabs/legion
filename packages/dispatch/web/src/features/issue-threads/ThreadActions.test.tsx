@@ -9,7 +9,7 @@ import type {
 import { onlineManager, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a paste of a file, which user-event's paste cannot carry
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
@@ -537,7 +537,7 @@ const LANDINGS = [
     beside: [{ name: "Reject suggestion", words: "Reject" }],
     busy: { name: "Accepting suggestion…", words: "Accepting…" },
     name: "Accept suggestion",
-    place: "Pin",
+    place: "its turn",
     write: "acceptComment",
   },
   {
@@ -546,10 +546,27 @@ const LANDINGS = [
     beside: [{ name: "Accept suggestion", words: "Accept" }],
     busy: { name: "Rejecting suggestion…", words: "Rejecting…" },
     name: "Reject suggestion",
-    place: "Pin",
+    place: "its turn",
     write: "rejectComment",
   },
 ] as const;
+
+const threadWrites = () => {
+  const writes = [
+    pinWrites(),
+    ...(["acceptComment", "rejectComment", "resolveComment", "reopenComment"] as const).map((act) =>
+      spyOn(api, act).mockRejectedValue(new ApiError(500, { error: "no press sends this" }))
+    ),
+  ];
+  return () => writes.map(({ mock }) => mock.calls.length);
+};
+
+async function enterSendsNothing(user: UserEvent, sent: () => number[]) {
+  const before = sent();
+  await user.keyboard("{Enter}");
+  await act(afterFrameAndTasks);
+  expect(sent(), "Enter on the turn sent a write").toEqual(before);
+}
 
 for (const { after, before, beside, busy, name, place, write } of LANDINGS) {
   for (const first of ["the write's answer", "its live event"] as const) {
@@ -559,6 +576,7 @@ for (const { after, before, beside, busy, name, place, write } of LANDINGS) {
       client.setQueryData(commentQuery(ROOT.id).queryKey, threadOf(before));
       const answer = Promise.withResolvers<never>();
       const read = Promise.withResolvers<CommentRead>();
+      const sent = threadWrites();
       const send = spyOn(api, write).mockReturnValue(answer.promise);
       const readAgain = spyOn(api, "getComment").mockReturnValue(read.promise);
       drawPane(client);
@@ -571,7 +589,10 @@ for (const { after, before, beside, busy, name, place, write } of LANDINGS) {
       }
       const turn = pressed.closest<HTMLElement>("[data-inbox-thread-turn]");
       if (turn === null) throw new Error("the action stands in no turn");
+      expect(turn).toHaveAttribute("data-inbox-thread-turn", ROOT.id);
       expect(within(turn).getByRole("status")).toHaveTextContent("Saving…");
+      const landing = () =>
+        place === "its turn" ? turn : screen.getByRole("button", { name: place });
 
       const changed = threadOf(after);
       const land = () =>
@@ -586,25 +607,30 @@ for (const { after, before, beside, busy, name, place, write } of LANDINGS) {
         await act(async () => read.resolve(changed));
       } else {
         act(() => client.setQueryData(commentQuery(ROOT.id).queryKey, changed));
-        await waitFor(() => expect(screen.getByRole("button", { name: place })).toHaveFocus());
+        await waitFor(() => expect(landing()).toHaveFocus());
         read.resolve(changed);
         await land();
       }
       await waitFor(() => expect(within(turn).queryByRole("status")).toBeNull());
       expect(pressed).not.toBeInTheDocument();
       expect(screen.queryByRole("button", { name })).toBeNull();
-      expect(screen.getByRole("button", { name: place })).toHaveFocus();
+      expect(landing()).toHaveFocus();
+      if (place === "its turn") {
+        await enterSendsNothing(user, sent);
+        expect(turn).toHaveFocus();
+      }
     });
   }
 }
 
 for (const lands of [true, false]) {
-  test(`Retry of a failed Resolve, pressed from the keyboard, hands the focus to Resolve while it saves${lands ? ", and that to Reopen once it lands" : ", which keeps it once Dispatch refuses again"}`, async () => {
+  test(`Retry of a failed Resolve, pressed from the keyboard, hands the focus to its turn while Resolve says it saves, sends nothing at a second Enter, and leaves the focus there once ${lands ? "it lands" : "Dispatch refuses again"}`, async () => {
     const user = userEvent.setup();
     const client = seeded(ROOT, { closed_at: null });
     client.setQueryData(commentQuery(ROOT.id).queryKey, threadOf(ROOT));
     const answer = Promise.withResolvers<Comment>();
     const refusal = new ApiError(409, { error: "The comment changed." });
+    const sent = threadWrites();
     const resolve = spyOn(api, "resolveComment")
       .mockRejectedValueOnce(refusal)
       .mockReturnValue(answer.promise);
@@ -618,8 +644,11 @@ for (const lands of [true, false]) {
     await waitFor(() => expect(resolve).toHaveBeenCalledTimes(2));
     expect(retry.isConnected).toBe(false);
     const held = screen.getByRole("button", { name: "Resolving…" });
-    expect(held).toHaveFocus();
+    const turn = held.closest<HTMLElement>("[data-inbox-thread-turn]");
+    expect(turn).toHaveAttribute("data-inbox-thread-turn", ROOT.id);
+    expect(turn).toHaveFocus();
     expect(held).toHaveAttribute("aria-disabled", "true");
+    await enterSendsNothing(user, sent);
     expect(screen.getByText("Saving…")).toHaveAttribute("role", "status");
     await act(async () => {
       if (lands) {
@@ -629,11 +658,13 @@ for (const lands of [true, false]) {
       await answer.promise.catch(() => {});
     });
     if (lands) {
-      expect(await screen.findByRole("button", { name: "Reopen" })).toHaveFocus();
+      expect(await screen.findByRole("button", { name: "Reopen" })).toBeVisible();
     } else {
       expect(await screen.findByRole("alert")).toHaveTextContent("The comment changed.");
-      expect(held).toHaveFocus();
     }
+    expect(turn).toHaveFocus();
+    await enterSendsNothing(user, sent);
+    expect(turn).toHaveFocus();
   });
 }
 
@@ -731,10 +762,20 @@ test("a read that shows what a stopped Accept left open takes its line away, and
 const paneFocus = () => {
   const focused = document.activeElement;
   return {
-    control: focused?.getAttribute("aria-label") ?? focused?.textContent ?? "",
+    control: focused?.matches("[data-inbox-thread-turn]")
+      ? "its turn"
+      : (focused?.getAttribute("aria-label") ?? focused?.textContent ?? ""),
     inPane: focused?.closest("[data-inbox-thread]") !== null,
   };
 };
+
+const pinWrites = () =>
+  spyOn(api, "putIssueState").mockImplementation(async (_key, state) => ({
+    dismissed: state.dismissed ?? null,
+    last_read_seq: 0,
+    pinned: false,
+    seq: state.seq ?? 0,
+  }));
 
 test("Enter on an Accept that is refused leaves the focus in the thread, and a second Enter decides nothing", async () => {
   const user = userEvent.setup();
@@ -743,6 +784,7 @@ test("Enter on an Accept that is refused leaves the focus in the thread, and a s
   const accept = spyOn(api, "acceptComment").mockRejectedValue(
     new ApiError(409, { code: "ALREADY_ACTIONED", error: "suggestion has already been actioned" })
   );
+  const pin = pinWrites();
   const stopFocusFixup = emulateChromiumFocusFixup();
   try {
     drawPane(client);
@@ -752,15 +794,17 @@ test("Enter on an Accept that is refused leaves the focus in the thread, and a s
     expect(await screen.findByRole("alert")).toHaveTextContent(DECIDED_WORDS);
     await act(afterFrameAndTasks);
     expect(pressed.isConnected).toBe(false);
-    expect(paneFocus()).toEqual({ control: "Planner (threads)", inPane: true });
+    expect(paneFocus()).toEqual({ control: "its turn", inPane: true });
     await user.keyboard("{Enter}");
+    await act(afterFrameAndTasks);
     expect(accept).toHaveBeenCalledTimes(1);
+    expect(pin).not.toHaveBeenCalled();
   } finally {
     stopFocusFixup();
   }
 });
 
-test("Enter on the Retry of a failed Resolve leaves the focus in the thread when it lands", async () => {
+test("Enter on the Retry of a failed Resolve leaves the focus in the thread when it lands, and a second Enter sends nothing", async () => {
   const user = userEvent.setup();
   const client = seeded(ROOT, { closed_at: null });
   const resolved = { ...ROOT, resolved: true };
@@ -772,6 +816,8 @@ test("Enter on the Retry of a failed Resolve leaves the focus in the thread when
     read.mockResolvedValue({ ...READ, comment: resolved });
     return resolved;
   });
+  const reopen = spyOn(api, "reopenComment").mockResolvedValue(ROOT);
+  const pin = pinWrites();
   const stopFocusFixup = emulateChromiumFocusFixup();
   try {
     drawPane(client);
@@ -782,7 +828,12 @@ test("Enter on the Retry of a failed Resolve leaves the focus in the thread when
     await screen.findByRole("button", { name: "Reopen" });
     await act(afterFrameAndTasks);
     expect(retry.isConnected).toBe(false);
-    expect(paneFocus()).toEqual({ control: "Planner (threads)", inPane: true });
+    expect(paneFocus()).toEqual({ control: "its turn", inPane: true });
+    await user.keyboard("{Enter}");
+    await act(afterFrameAndTasks);
+    expect(resolve).toHaveBeenCalledTimes(2);
+    expect(reopen).not.toHaveBeenCalled();
+    expect(pin).not.toHaveBeenCalled();
   } finally {
     stopFocusFixup();
   }
@@ -803,13 +854,6 @@ test.each([
     root: { ...ROOT, resolved: true },
     write: "reopenComment",
   },
-  {
-    after: "Planner (threads)",
-    kept: REJECTED,
-    name: "Reject suggestion",
-    root: ANCHORED,
-    write: "rejectComment",
-  },
 ] as const)("Enter on $name puts the focus on $after once it lands", async (row) => {
   const user = userEvent.setup();
   const client = seeded(row.root, { closed_at: null });
@@ -825,6 +869,30 @@ test.each([
     await act(afterFrameAndTasks);
     expect(paneFocus()).toEqual({ control: row.after, inPane: true });
     expect(write).toHaveBeenCalledTimes(1);
+  } finally {
+    stopFocusFixup();
+  }
+});
+
+test("Enter on Reject suggestion puts the focus on its turn once it lands, and a second Enter sends nothing", async () => {
+  const user = userEvent.setup();
+  const client = seeded(ANCHORED, { closed_at: null });
+  spyOn(api, "getComment").mockResolvedValue({ ...READ, comment: REJECTED });
+  const reject = spyOn(api, "rejectComment").mockResolvedValue(REJECTED);
+  const pin = pinWrites();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  try {
+    drawPane(client);
+    const pressed = await screen.findByRole("button", { name: "Reject suggestion" });
+    act(() => pressed.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(pressed.isConnected).toBe(false));
+    await act(afterFrameAndTasks);
+    expect(paneFocus()).toEqual({ control: "its turn", inPane: true });
+    await user.keyboard("{Enter}");
+    await act(afterFrameAndTasks);
+    expect(reject).toHaveBeenCalledTimes(1);
+    expect(pin).not.toHaveBeenCalled();
   } finally {
     stopFocusFixup();
   }
@@ -867,6 +935,7 @@ test("Enter on a Resolve that is saved offers no action but Pin while the read a
   const client = seeded(ROOT, { closed_at: null });
   const read = spyOn(api, "getComment").mockRejectedValue(new ApiError(503, { error: "down" }));
   const resolve = spyOn(api, "resolveComment").mockResolvedValue({ ...ROOT, resolved: true });
+  const pin = pinWrites();
   const stopFocusFixup = emulateChromiumFocusFixup();
   try {
     drawPane(client);
@@ -880,6 +949,8 @@ test("Enter on a Resolve that is saved offers no action but Pin while the read a
     await user.keyboard("{Enter}");
     await act(afterFrameAndTasks);
     expect(resolve).toHaveBeenCalledTimes(1);
+    expect(actionsOffered()).toEqual(["Pin"]);
+    expect(pin).not.toHaveBeenCalled();
 
     read.mockResolvedValue({ ...READ, comment: { ...ROOT, resolved: true } });
     await readAgain(client);
@@ -1052,7 +1123,7 @@ test.each(
     { ...row, connection: "before the connection is back", online: false },
   ])
 )(
-  "Enter $connection on the Retry of a thread that $why puts the focus on the first control after it once the thread is there",
+  "Enter $connection on the Retry of a thread that $why puts the focus on its turn once the thread is there",
   async ({ online, refused }) => {
     const user = userEvent.setup();
     const stopFocusFixup = emulateChromiumFocusFixup();
@@ -1070,7 +1141,7 @@ test.each(
       expect(await screen.findByRole("textbox", { name: "Reply" })).toBeVisible();
       await act(afterFrameAndTasks);
       expect(retry.isConnected).toBe(false);
-      expect(paneFocus()).toEqual({ control: "Planner (threads)", inPane: true });
+      expect(paneFocus()).toEqual({ control: "its turn", inPane: true });
     } finally {
       onlineManager.setOnline(true);
       stopFocusFixup();
@@ -1123,6 +1194,12 @@ test("a reply that came while the thread could not be read again is marked read 
     read.mockResolvedValue({ comment: ROOT, replies: [reply] });
     await readAgain(client);
     await screen.findByText(reply.body);
+    const line = document.querySelector<HTMLElement>('[data-foot-line][aria-expanded="false"]');
+    if (line === null) throw new Error("the foot draws no folded line");
+    await act(async () => line.click());
+    await waitFor(() =>
+      expect(document.querySelector(`[data-inbox-thread-turn="${reply.id}"]`)).not.toBeNull()
+    );
     await onFakeClock(() => dwellOn(sight, lastTurn()));
     await waitFor(() => expect(mark).toHaveBeenCalledTimes(1));
     expect(mark.mock.calls[0]?.slice(0, 2)).toEqual([ROOT.id, { read_through: reply.created_at }]);
@@ -1209,7 +1286,7 @@ test("an edit that arrives after a failed read leaves the warning, and the threa
 
 test.each([
   { by: "a read of its own", to: "the first turn" },
-  { by: "Enter", to: "the thread's order, which is no write" },
+  { by: "Enter", to: "the pane's More, which is no write" },
 ] as const)(
   "a focus on the Retry of a failed read goes to $to when $by brings the thread again",
   async ({ by, to }) => {
@@ -1230,8 +1307,8 @@ test.each([
       expect(read).toHaveBeenCalledTimes(2);
       const turn = document.querySelector<HTMLElement>("[data-inbox-thread-turn]");
       if (turn === null) throw new Error("the thread has no turn");
-      const order = screen.getByRole("button", { name: /^Thread order/ });
-      expect(to === "the first turn" ? turn : order).toHaveFocus();
+      const more = screen.getByRole("button", { name: "More" });
+      expect(to === "the first turn" ? turn : more).toHaveFocus();
     } finally {
       stopFocusFixup();
     }
