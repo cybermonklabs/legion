@@ -82,6 +82,15 @@ func TestAFallenBackPartCarriesIDsAsTheUpdatePairsItsChildren(t *testing.T) {
 			fresh:   []string{"0"},
 		},
 		{
+			name: "two headings with one block id, each named by a page: the second takes a fresh block id and no page id",
+			live: "# Plan\n\n# Steps\n", upload: "# Plan\n\n# Steps\n",
+			ids:     map[string]string{"0": "same", "1": "same"},
+			pageIDs: []string{"plan", "steps"},
+			kept:    []string{"0"},
+			fresh:   []string{"1"},
+			stands:  map[string]string{"0": "0", "1": "1"},
+		},
+		{
 			name: "a repeated paragraph whose id the store cannot hold is read in place of a gap's copy: the copy keeps the gap's id",
 			live: "P.\n\nSame.\n\nA.\n\nSame.\n\nB.\n\nZ.\n", upload: "A.\n\nSame.\n\nB.\n\nW.\n",
 			ids:     map[string]string{"1": "unstorable\x00id"},
@@ -118,6 +127,7 @@ func TestAFallenBackPartCarriesIDsAsTheUpdatePairsItsChildren(t *testing.T) {
 				t.Fatal(err)
 			}
 			EnsureBlockIDs(next)
+			aligned.givePageIDs()
 			stands, err := aligned.In(live, next)
 			if err != nil {
 				t.Fatal(err)

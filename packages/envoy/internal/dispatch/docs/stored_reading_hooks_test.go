@@ -209,6 +209,9 @@ func TestAnUploadOverAHeadingThatAPageNamedStoresTheReadingOfItsText(t *testing.
 
 	document.uploadOver(t, "# Plan\n\nText, changed.\n")
 
+	if heading, _ := persistedProofTree(t, document.service.store, document.id).Children[0].Attrs.Core.(pmdoc.HeadingAttrs); heading.ID != pmdoc.Some("a-heading") {
+		t.Errorf("the heading holds %+v after the upload, want the id that the page gave it", heading)
+	}
 	document.requireWholeReading(t, "after the upload")
 }
 
