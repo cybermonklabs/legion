@@ -90,7 +90,7 @@ func rolledBack(t *testing.T, on txBeginner, step func(tx pgx.Tx) error) error {
 func TestTheKeyFillEndsBesideAnAnswerWhoseAgentIsNotNamed(t *testing.T) {
 	t.Parallel()
 	const request = "9e000000-0000-4000-8000-000000000001"
-	tables := map[string]string{"going_events": "request_id", "going_request_sources": "request_id", "going_requests": "id"}
+	tables := map[string]string{"going_request_sources": "request_id", "going_requests": "id"}
 	for _, held := range []bool{true, false} {
 		t.Run(map[bool]string{true: "an agent holds the issue", false: "control: nobody holds the issue"}[held], func(t *testing.T) {
 			t.Parallel()
@@ -103,7 +103,6 @@ func TestTheKeyFillEndsBesideAnAnswerWhoseAgentIsNotNamed(t *testing.T) {
 			plant(t, database, "issues", issue)
 			plant(t, database, "going_requests", map[string]any{"id": request, "author": map[string]any{"kind": "user", "id": "carol"}, "project": "HOME", "words": "who holds it?"})
 			plant(t, database, "going_request_sources", map[string]any{"request_id": request, "kind": "issue", "item_id": "HOME-1"})
-			plant(t, database, "going_events", map[string]any{"request_id": request, "sequence": 1, "name": "text", "data": map[string]any{"text": "the holder"}})
 
 			tx, err := database.Pool.Begin(t.Context())
 			if err != nil {
@@ -177,9 +176,6 @@ func TestATableWhoseSourceIsFilledLaterIsCountedAfterIt(t *testing.T) {
 	}
 	if want := map[string]string{"artifacts": "artifact_versions", "going_requests": "going_request_sources"}; !maps.Equal(later, want) {
 		t.Errorf("the tables that a later step counts are %v, want %v", later, want)
-	}
-	if place["going_events"] < place["going_request_sources"] {
-		t.Error("going_events is filled before going_request_sources, for which its rows wait")
 	}
 }
 

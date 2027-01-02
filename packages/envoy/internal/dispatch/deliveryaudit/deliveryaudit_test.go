@@ -982,8 +982,7 @@ func TestTheTraceWritesItsFiveSectionsInOrder(t *testing.T) {
 }
 
 // trace.sql runs under psql too, so it states the rule of asks/rows.NodeStateOf in its own SQL. The
-// two answer the same for an ask that no node holds, for each state that a node states and for a
-// state that was taken back.
+// two answer the same for each state that a node states and for a state that was taken back.
 func TestTheTraceStatesAnAskAsAReadOfItDoes(t *testing.T) {
 	r := newRig(t)
 	facts.LetRowsDiffer(t, r.database.Pool)
@@ -998,27 +997,21 @@ func TestTheTraceStatesAnAskAsAReadOfItDoes(t *testing.T) {
 	}
 	for _, row := range []struct {
 		name, row string
-		node      bool
 		states    []string
 		takenBack bool
 		want      string
 	}{
-		{name: "no node, open", row: "open", want: "open"},
-		{name: "no node, answered", row: "answered", want: "answered"},
-		{name: "a node that states nothing", row: "answered", node: true, want: "open"},
-		{name: "a node that states open", row: "answered", node: true, states: []string{"open"}, want: "open"},
-		{name: "a node that states answered", row: "open", node: true, states: []string{"answered"}, want: "answered"},
-		{name: "a node that states resolved after answered", row: "open", node: true, states: []string{"answered", "resolved"}, want: "resolved"},
-		{name: "a state that was taken back", row: "answered", node: true, states: []string{"answered"}, takenBack: true, want: "open"},
+		{name: "a node that states nothing", row: "answered", want: "open"},
+		{name: "a node that states open", row: "answered", states: []string{"open"}, want: "open"},
+		{name: "a node that states answered", row: "open", states: []string{"answered"}, want: "answered"},
+		{name: "a node that states resolved after answered", row: "open", states: []string{"answered", "resolved"}, want: "resolved"},
+		{name: "a state that was taken back", row: "answered", states: []string{"answered"}, takenBack: true, want: "open"},
 	} {
 		ask := r.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/asks", "", "s-asker", map[string]any{"question": row.name + "?"}, http.StatusCreated)["id"].(string)
 		reply := r.comment(t, "/api/v1/issues/"+issue+"/comments", "alice", "", map[string]any{"body": "Which one?", "ask_id": ask})
 		exec(`delete from graph_tuples where from_kind = $1 and from_id = $2 and kind = $3`, graphstore.KindAsk, ask, graphstore.TupleAnswerState)
 		exec(`update asks set state = $2::text, answer = case $2::text when 'answered' then jsonb_build_object('user', 'alice', 'selected', '[]'::jsonb, 'at', now()) end
 			where id = $1`, ask, row.row)
-		if !row.node {
-			exec(`update asks set node_kind = null, node_address = null where id = $1`, ask)
-		}
 		state := func(to string, asserted bool) {
 			t.Helper()
 			if err := pgx.BeginFunc(ctx, r.database.Pool, func(tx pgx.Tx) error {

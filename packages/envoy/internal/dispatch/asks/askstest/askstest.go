@@ -9,18 +9,16 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// SettleAtOnce writes change into the row and the node of an ask, under the lock of the ask's row
-// alone. The facts of the answer name change.Event as their cause. Where change.Held is set, it
-// takes those facts instead, for a caller that appends the event (graphstore.Caused).
+// SettleAtOnce writes change into the node of an ask, under the lock of the ask's row alone. The facts
+// of the answer name change.Event as their cause, and the database writes the state in the row from
+// them.
 func SettleAtOnce(ctx context.Context, tx pgx.Tx, askID string, change asks.Change) (asks.Ask, error) {
 	var state string
 	var encoded []byte
@@ -66,10 +64,6 @@ func SettleAtOnce(ctx context.Context, tx pgx.Tx, askID string, change asks.Chan
 		}
 		stated = graphstore.PlanUncaused(people, facts)
 	}
-	if change.Held != nil {
-		*change.Held = stated
-	}
-
 	settled := asks.Ask{ID: askID, State: change.State, Answer: change.Answer, Resolution: change.Resolution}
 	if change.KeepAnswer {
 		settled.Answer = held.Answer
@@ -77,42 +71,12 @@ func SettleAtOnce(ctx context.Context, tx pgx.Tx, askID string, change asks.Chan
 	if change.KeepResolution {
 		settled.Resolution = held.Resolution
 	}
-	newAnswer, err := encodedAnswer(change.Answer)
-	if err != nil {
-		return asks.Ask{}, fmt.Errorf("encode the answer of ask %s: %w", askID, err)
-	}
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		graphstore.QueueNodes(b, stated)
-		if change.Held == nil {
-			graphstore.QueueCaused(b, stated, change.Event)
-		}
-		b.Queue("write the answer state of ask "+askID, `
-			update asks
-			set state = $2,
-			    answer = case when $3 then answer else $4::jsonb end,
-			    resolution = case when $5 then resolution else $6::jsonb end
-			where id = $1::uuid
-		`, askID, change.State, change.KeepAnswer, newAnswer, change.KeepResolution, change.Resolution).Exec(func(tag pgconn.CommandTag) error {
-			if tag.RowsAffected() != 1 {
-				return fmt.Errorf("settle ask %s: the update changed %d rows", askID, tag.RowsAffected())
-			}
-			return nil
-		})
+		graphstore.QueueCaused(b, stated, change.Event)
 		return nil
 	}); err != nil {
 		return asks.Ask{}, err
 	}
 	return settled, nil
-}
-
-// encodedAnswer stores an answer that chose no option with an empty list, as the server does.
-func encodedAnswer(answer *model.AskAnswer) ([]byte, error) {
-	if answer == nil {
-		return nil, nil
-	}
-	stored := *answer
-	if stored.Selected == nil {
-		stored.Selected = []string{}
-	}
-	return json.Marshal(stored)
 }
