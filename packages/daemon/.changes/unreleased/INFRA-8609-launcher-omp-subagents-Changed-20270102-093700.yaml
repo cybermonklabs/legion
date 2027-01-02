@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The launcher asks Oh My Pi for what each subagent says and does, as it asks Claude Code and Codex, so Dispatch's live view can show a subagent's own transcript.
+  This needs an Oh My Pi that sends the updates of subagents. An older one ignores the request.
+time: 2027-01-02T09:37:00Z
+custom:
+  Issue: INFRA-8609

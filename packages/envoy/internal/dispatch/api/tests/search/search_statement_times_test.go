@@ -183,7 +183,7 @@ func TestASearchByMeaningRecordsThePartsOfItsStatement(t *testing.T) {
 
 	t.Run("the arms off", func(t *testing.T) {
 		parts.armed.Store(false)
-		(*api.ServerDepsForTest(w.served)).MeaningVectorArms = false
+		(*api.ServerDepsForTest(w.served)).MeaningVectorArms = core.MeaningVectorArmsOff
 		wantNames = []string{"bm25_read", "statement_page", "statement_count", "statement"}
 		search(t)
 
