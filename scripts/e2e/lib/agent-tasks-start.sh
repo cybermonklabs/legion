@@ -57,6 +57,17 @@ plant() {
       jq --arg mark "$mark" 'map(select(.kind != "message" or (.text | contains($mark) | not)))' "$2/last.json" >"$3/last.json" &&
         printf 'the message is not in the conversation'
       ;;
+    lost-job)
+      jq '.attempts[].launches[].ended_at = "2027-01-02T00:00:00Z"' "$2/during.json" >"$3/during.json" &&
+        printf 'the turn that the background job started ended the launch of the task'
+      ;;
+    lost-model)
+      jq '.attempts[].report = null' "$2/work.json" >"$3/work.json" && printf 'the task has no report'
+      ;;
+    lost-retro)
+      jq '(.attempts[] | select(.definition.role == "retro")).report = null' "$2/work.json" >"$3/work.json" &&
+        printf 'the retrospective has no report'
+      ;;
   esac
 }
 
@@ -127,6 +138,53 @@ judge_both() {
     elif ($attempts | length) > 1 then "the task got \($attempts | length) attempts"
     elif ($attempts[0].launches | length) > 2 then "the task was launched \($attempts[0].launches | length) times"
     else "" end'
+}
+
+judge_job() {
+  local file files=()
+  for file in last during work; do files+=(--slurpfile "$file" "$1/$file.json"); done
+  jq -rn "${files[@]}" '
+    $last[0] as $said |
+    def implementer: [.attempts[] | select(.definition.role == "implementer")];
+    def end_of($from): first(range($from; $said | length) as $at | select($said[$at].kind == "answer" and ($said[$at + 1].kind // "message") == "message") | $at) // null;
+    def calls($words): .kind == "call" and (.text | fromjson | .command? // "" | tostring | test($words));
+    (first(range($said | length) as $at | select($said[$at] | calls("\\bdispatch declare-wait\\b")) | $at) // null) as $wait |
+    (if $wait == null then null else end_of($wait) end) as $first |
+    (if $first == null or $first + 1 >= ($said | length) then null else $first + 1 end) as $woke |
+    (if $woke == null then null else end_of($woke) end) as $end |
+    ($during[0] | implementer) as $then | ($work[0] | implementer) as $now |
+    if $wait == null then "UNKNOWN the agent declared no wait for its background job"
+    elif $woke == null then "the agent got no turn when its background job ended"
+    elif $said[$woke] | .name != "async-result" and (.text | test("<task-notification>|^Background job ") | not) then "UNKNOWN something else than the background job started the next turn: \($said[$woke].text[:200])"
+    elif $end == null then "UNKNOWN the turn that the background job started has no end"
+    elif any($said[$woke:$end][]; calls("\\bdispatch report\\b")) then "UNKNOWN the agent reported its task in the turn that the background job started"
+    elif any($then[]; .report != null or any(.launches[]; .ended_at != null)) then "the turn that the background job started ended the launch of the task"
+    elif any($now[]; (.launches | length) > 1) then "the task was launched \($now[0].launches | length) times"
+    elif $now == [] or any($now[]; .report == null) then "the task has no report"
+    else "" end'
+}
+
+judge_model() {
+  local file files=()
+  for file in last work met; do files+=(--slurpfile "$file" "$1/$file.json"); done
+  jq -rn "${files[@]}" '
+    [$work[0].attempts[] | select(.definition.role == "implementer")] as $attempts |
+    if ($met[0][0].requests // 0) == 0 then "UNKNOWN the fault met no request to the model"
+    elif $attempts == [] or any($attempts[]; .report == null) then "the task has no report"
+    elif any($last[0][]; .kind == "message" and (.text | startswith("A turn of yours failed with an error of the model"))) | not then "UNKNOWN no turn of the implementer failed"
+    elif any($attempts[]; (.launches | length) > 1) then "the task was launched \([$attempts[].launches | length] | max) times"
+    else "" end'
+}
+
+judge_retro() {
+  jq -r '
+    [.attempts[] | select(.definition.role == "retro")] as $retros |
+    if any(.pull_requests[]?; .state == "merged") | not then "UNKNOWN the pull request was not merged"
+    elif $retros == [] or any($retros[]; .launches == []) then "the retrospective did not start"
+    elif any($retros[]; (.launches | length) > 1) then "the retrospective was launched \([$retros[].launches | length] | max) times"
+    elif ($retros | length) > 1 then "the retrospective got \($retros | length) attempts"
+    elif $retros[0].report == null then "the retrospective has no report"
+    else "" end' "$1/work.json"
 }
 
 judge_v1() {
@@ -248,6 +306,48 @@ test_start() {
   want=$(mark=mark-1 && plant lost-both "$work/both" "$work/planted-both")
   same "the control of lost-both" "$(judge_both "$work/planted-both" mark-1)" "$want"
 
+  local woken
+  woken=$(jq -cn '{at: 50, kind: "message", name: "", text: "<task-notification>\n<status>completed</status>"}')
+  one=job
+  files last "[$(call_at 1 'dispatch task start'),$(call_at 2 'dispatch declare-wait --own-job'),$(line_at 3 answer 'I wait.'),$woken,$(line_at 51 answer 'The job has ended.'),$(line_at 120 message 'Go on.'),$(call_at 121 'dispatch report')]" \
+    during "$(work_with "$(task a '')")" work "$(work_with "$(task a r1)")"
+  expect job ""
+  expect job "" last "$(jq -c '.[3] |= (.name = "async-result" | .text = "done")' "$work/job/last.json")"
+  expect job "" last "$(jq -c '.[3].text = "Background job bg_1 (sleep 60) has completed"' "$work/job/last.json")"
+  expect job "UNKNOWN the agent declared no wait for its background job" last "$(jq -c 'del(.[1])' "$work/job/last.json")"
+  expect job "the agent got no turn when its background job ended" last "$(jq -c '.[:3]' "$work/job/last.json")"
+  expect job "UNKNOWN something else than the background job started the next turn: Go on." last "$(jq -c 'del(.[3, 4])' "$work/job/last.json")"
+  expect job "UNKNOWN the turn that the background job started has no end" last "$(jq -c '.[:4]' "$work/job/last.json")"
+  expect job "UNKNOWN the agent reported its task in the turn that the background job started" last "$(jq -c '.[:4] + [.[6], .[4]]' "$work/job/last.json")"
+  expect job "the turn that the background job started ended the launch of the task" during "$(work_with "$(task a r1)")"
+  expect job "the task was launched 2 times" work "$(work_with "$(task a r1 2)")"
+  expect job "the task has no report" work "$(work_with "$(task a '')")"
+  want=$(plant lost-job "$work/job" "$work/planted-job")
+  same "the control of lost-job" "$(judge_job "$work/planted-job")" "$want"
+
+  one=model
+  files last "[$(call_at 1 'dispatch task start'),$(line_at 5 message 'A turn of yours failed with an error of the model, which was no fault of yours: 529'),$(call_at 9 'dispatch report')]" work "$(work_with "$(task a r1)")" met '[{"requests":3}]'
+  expect model ""
+  expect model "UNKNOWN the fault met no request to the model" met '[{"requests":0}]'
+  expect model "UNKNOWN no turn of the implementer failed" last "[$(call_at 1 'dispatch task start')]"
+  expect model "the task has no report" work "$(work_with "$(task a '')")"
+  expect model "the task was launched 2 times" work "$(work_with "$(task a r1 2)")"
+  want=$(plant lost-model "$work/model" "$work/planted-model")
+  same "the control of lost-model" "$(judge_model "$work/planted-model")" "$want"
+
+  merged() { jq -c '.pull_requests = [{state: "merged"}] | .attempts[1:][].definition.role = "retro"'; }
+  one=retro
+  files work "$(work_with "$(task a r1)" | merged)"
+  expect retro ""
+  expect retro "UNKNOWN the pull request was not merged" work "$(work_with "$(task a r1)" | merged | jq -c '.pull_requests[0].state = "open"')"
+  expect retro "the retrospective did not start" work "$(work_with | merged)"
+  expect retro "the retrospective did not start" work "$(work_with "$(task a '' 0)" | merged)"
+  expect retro "the retrospective was launched 2 times" work "$(work_with "$(task a r1 2)" | merged)"
+  expect retro "the retrospective got 2 attempts" work "$(work_with "$(task a '')" "$(task b r1)" | merged)"
+  expect retro "the retrospective has no report" work "$(work_with "$(task a '')" | merged)"
+  want=$(plant lost-retro "$work/retro" "$work/planted-retro")
+  same "the control of lost-retro" "$(judge_retro "$work/planted-retro")" "$want"
+
   reports_v1() { jq -cn --argjson at "$1" '{$at, id: "r\($at)", kind: "call", name: "mcp__legion__handoff_complete", text: "{\"summary\":\"done\"}"}'; }
   sleeps() { local at; for at in $(seq "$1" "$2"); do call_at "$at" 'sleep 6'; done | paste -sd ,; }
   text_of() { line_at "$1" message "Do it. Task report identity: {\"run\":\"$2\",\"launch\":1}"; }
@@ -326,6 +426,49 @@ run_both() {
   control judge_both "$dir/planted" "$mark"
 }
 
+job_over() { gathered && cp "$dir/work.json" "$dir/during.json" && wrong=$(judge_job "$dir") && [[ $wrong != *'declared no wait'* && $wrong != *'got no turn'* && $wrong != *'has no end' ]]; }
+run_job() {
+  at_work
+  within 1800 "the turn that the background job started has ended" job_over || true
+  sleep 60
+  { works_now && cp "$dir/work.json" "$dir/during.json"; } || unknown "nobody can read the task after the background job"
+  staging "do" "$issue" say "Go on with your task now: add the file, and report the task." >/dev/null || unknown "the message was not written"
+  within 3600 "the task has a report" reported 1 || true
+  sleep 60
+  gathered || unknown "nobody can read what happened"
+  wrong=$(judge_job "$dir") || unknown "the observations cannot be read"
+  control judge_job "$dir/planted"
+}
+
+failed_turn() { gathered && jq -e 'any(.[]; .kind == "message" and (.text | startswith("A turn of yours failed with an error of the model")))' "$dir/last.json" >/dev/null; }
+run_model() {
+  at_work
+  within 900 "the implementer runs a long command" sleeping || unknown "the implementer runs no command of 100 seconds"
+  faulty=yes
+  staging on "$issue" model status:529 --from pod || unknown "the fault did not start"
+  within 3600 "a turn failed, and the next one has begun" failed_turn || true
+  staging met "$issue" >"$dir/met.json" || unknown "nobody can read which requests the fault met"
+  staging off "$issue" || unknown "the fault did not end"
+  faulty=''
+  within 3600 "the task has a report" reported 1 || true
+  sleep 60
+  gathered || unknown "nobody can read what happened"
+  wrong=$(judge_model "$dir") || unknown "the observations cannot be read"
+  control judge_model "$dir/planted"
+}
+
+merged_now() { works_now && jq -e 'any(.pull_requests[]?; .state == "merged")' "$dir/work.json" >/dev/null; }
+retro_done() { works_now && jq -e 'any(.attempts[]; .definition.role == "retro" and .report != null)' "$dir/work.json" >/dev/null; }
+run_retro() {
+  agent_runs
+  within 7200 "the pull request is merged" merged_now || unknown "the pull request was not merged"
+  within 3600 "the retrospective has a report" retro_done || true
+  sleep 60
+  works_now || unknown "nobody can read what happened"
+  wrong=$(judge_retro "$dir") || unknown "the observations cannot be read"
+  control judge_retro "$dir/planted"
+}
+
 run_sent() {
   local began_at
   faulty=yes
@@ -363,6 +506,9 @@ run_start() {
   local session text
   case $case in
     lost-both) run_both ;;
+    lost-job) run_job ;;
+    lost-model) run_model ;;
+    lost-retro) run_retro ;;
     lost-*) run_sent ;;
   esac
   if [ "$case" = busy-v1 ]; then
