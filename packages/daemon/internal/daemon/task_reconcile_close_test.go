@@ -132,6 +132,14 @@ func TestSettledTaskSnapshotRequestsItsVerifiedClose(t *testing.T) {
 			Launches: []dispatch.WorkflowLaunch{{Number: 1, Session: "original-merger"}},
 		})
 	}
+	cancelEveryTask := func(s *dispatch.WorkflowSnapshot) {
+		s.Plan = &dispatch.WorkflowPlan{ID: "owner-plan", Source: "owner", ArtifactID: new("plan-document"),
+			Version: new(2), Tasks: []dispatch.WorkflowTask{}}
+		s.Tasks = []dispatch.WorkflowTaskSlot{
+			{ID: "implement", Key: "code", Cancelled: true, CancelReason: new("the protected delivery stands")},
+			{ID: "test", Key: "test", Cancelled: true, CancelReason: new("agreed checks are still required")},
+		}
+	}
 	for _, tc := range []struct {
 		name   string
 		change func(*dispatch.WorkflowSnapshot)
@@ -156,6 +164,10 @@ func TestSettledTaskSnapshotRequestsItsVerifiedClose(t *testing.T) {
 			s.Attempts[1].Decision, s.Attempts[1].PassStands = "waiting", false
 		}},
 		{"the confirmed merger still owes its report", withMerger},
+		{"every task cancelled while the confirmed merger still owes its report", func(s *dispatch.WorkflowSnapshot) {
+			cancelEveryTask(s)
+			withMerger(s)
+		}},
 		{"current task wait unresolved", func(s *dispatch.WorkflowSnapshot) {
 			s.People.Waits = append(s.People.Waits, dispatch.WorkflowWait{TaskKey: new("test"), Attempt: new("attempt-test"), Current: true})
 		}},
@@ -217,12 +229,7 @@ func TestSettledTaskSnapshotRequestsItsVerifiedClose(t *testing.T) {
 		}
 	}
 	cancelled := settled()
-	cancelled.Plan = &dispatch.WorkflowPlan{ID: "owner-plan", Source: "owner", ArtifactID: new("plan-document"),
-		Version: new(2), Tasks: []dispatch.WorkflowTask{}}
-	cancelled.Tasks = []dispatch.WorkflowTaskSlot{
-		{ID: "implement", Key: "code", Cancelled: true, CancelReason: new("the protected delivery stands")},
-		{ID: "test", Key: "test", Cancelled: true, CancelReason: new("agreed checks are still required")},
-	}
+	cancelEveryTask(&cancelled)
 	cancelled.Attempts = nil
 	cancelled.Revision = 15
 	if err := read(cancelled, 15, http.StatusConflict, "CLOSE_CHECK_PENDING"); err != nil || len(requests()) != 5 {
