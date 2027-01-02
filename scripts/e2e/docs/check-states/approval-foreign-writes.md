@@ -38,5 +38,5 @@ Apply the following change to production code alone in a separate scratch build.
 Reuse the unchanged driver and fixtures.
 The listed assertion must fail; a setup failure or a failure only in another row is not evidence.
 
-- `journal` / `journal-row`: In the verification writer's write of a group commit's run, post the run to GitHub but skip its journal row, neither inserting nor updating `check_run_verdicts`.
+- `journal` / `journal-row`: For the posts that `(*Writer).drainGroups` (`packages/envoy/internal/dispatch/verification/writer_groups.go`) hands to `w.publish` (`writer_publish.go`), make the window's CheckPublisher post the run to GitHub but skip its journal row, neither inserting nor updating `check_run_verdicts`.
   The journal holds no row at the group commit.
