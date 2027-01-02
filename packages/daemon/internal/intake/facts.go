@@ -152,6 +152,7 @@ type TaskCloseWorker struct {
 	claim.TaskLaunch
 	TeamRun string
 	Session string
+	Claim   claim.Token
 }
 
 // TaskRootHistoryRead bounds a read that found no verified close before a verifying root's todo transition.
@@ -973,7 +974,7 @@ type Request struct {
 }
 
 func (f PlanGiven) Request() (Request, bool) {
-	return Request{Issue: f.Issue, By: f.GivenBy, Generation: f.Generation, Owners: record.OwnerOfTree, Operation: "register_plan",
+	return Request{Issue: f.Issue, By: f.GivenBy, Generation: f.Generation, Owners: record.OwnerOfTree, Operation: "plan registration",
 		Adopting: f.Adopting}, true
 }
 
@@ -1011,7 +1012,7 @@ func (f BackwardMove) Request() (Request, bool) {
 func (f BackwardMove) StaleGeneration(uint64) *Refusal { return nil }
 
 func (f CloseRoot) Request() (Request, bool) {
-	return Request{Issue: f.Issue, By: f.By, Generation: f.Generation, Owners: record.OwnerAbove, Operation: "close_root"}, f.By != ""
+	return Request{Issue: f.Issue, By: f.By, Generation: f.Generation, Owners: record.OwnerAbove, Operation: "close request"}, f.By != ""
 }
 
 func (f GateRegistered) Request() (Request, bool) {
@@ -1059,6 +1060,14 @@ type ClaimFailed struct {
 	PendingLook *supervise.CheckLook `json:",omitempty"`
 
 	StartRow int64 `json:",omitzero"`
+
+	// RetroOnly says that the fact only ends the open retro the claim works, and the claim's task observation handles the
+	// rest of the failure: the claim is in task custody (the daemon's failsAnOpenRetro).
+	RetroOnly bool `json:",omitzero"`
+
+	// FailedAt is when the claim failed. It is zero in a fact an earlier release wrote, and for a claim that failed before
+	// claims kept the time.
+	FailedAt time.Time `json:",omitzero"`
 }
 
 func (f ClaimFailed) namedIssue() (string, bool) { return f.Issue, true }
@@ -1075,7 +1084,7 @@ func ClaimFailedOf(c supervise.Claim, limits supervise.Limits) ClaimFailed {
 	}
 	return ClaimFailed{Issue: c.Issue, Role: c.Role, Claim: NamedClaim(c), Reason: c.Failure, PodEnd: c.PodEnd,
 		Death: c.LastDeathCause, StartFailure: c.LastStartFailure,
-		Cause: c.FailureCause, Budgets: c.Budgets, Limits: limits, OpenedAt: openedAt, PendingLook: pendingLook, StartRow: c.LastStartRow}
+		Cause: c.FailureCause, Budgets: c.Budgets, Limits: limits, OpenedAt: openedAt, PendingLook: pendingLook, StartRow: c.LastStartRow, FailedAt: c.FailedAt}
 }
 
 // ChildArchitectStopped says that a person or the controller stopped the own architect of a child issue. Such a stop

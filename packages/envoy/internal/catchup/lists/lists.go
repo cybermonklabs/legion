@@ -112,12 +112,13 @@ type Ask struct {
 
 // State is a session whose list is settled. Place was read before Row, so that Row speaks for all that Place has passed.
 type State struct {
-	Session   string
-	Log       stores.Identity
-	Mailboxes stores.Identity
-	FanoutID  string
-	Place     native.FanoutPlace
-	Row       native.FanoutRow
+	Session        string
+	Log            stores.Identity
+	Mailboxes      stores.Identity
+	FanoutID       string
+	FanoutRecovery stores.Recovery
+	Place          native.FanoutPlace
+	Row            native.FanoutRow
 	// RowStands says that fan-out has a row for the session, whatever list the row names.
 	RowStands  bool
 	CopyAt     stores.Record
@@ -132,13 +133,14 @@ type State struct {
 	BaseLost   bool
 	// WritingList is the list that is being written, where Copy has one.
 	WritingList listentry.List
-	// Gap is the gap that this call has noted, as the record holds it.
+	// Gap is the gap that this call has noted, or whoever finished its list, as the record holds it.
 	Gap *mailrules.Gap
 	// Wrote says that the server has answered yes to the write that made this Record. It is false where nothing had to
 	// be written, and where only the stored bytes show that the write stands: another replica can have written the same.
 	Wrote bool
 
-	ask Ask
+	ask              Ask
+	recordMayBeNewer bool
 }
 
 // Why is the reason of a writing, in the word of the copy.

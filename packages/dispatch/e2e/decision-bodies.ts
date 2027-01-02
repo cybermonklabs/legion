@@ -1,9 +1,7 @@
+import type { Actor } from "@legion/contracts";
 import { expect, type Locator } from "@playwright/test";
-
-import type { Actor } from "../web/src/api/types";
 import { insertItems } from "./hand-written-rows";
 import { authorLiteral } from "./inbox-threads";
-import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
 
 export const TEXT_ONLY_LINE =
@@ -49,7 +47,7 @@ export async function seedDecisionMessage({
   body: string;
   issueKey: string;
 }): Promise<string> {
-  const seeded = await sql(`
+  const seeded = await insertItems(`
     with seeded as (
       insert into messages (issue_key, author, body)
       values (${sqlLiteral(issueKey)}, ${authorLiteral(author)}, ${sqlLiteral(body)})

@@ -97,6 +97,8 @@ func TestMergeBotJustInTimeCheckResetsEachHeadItPostedAndDidNotMerge(t *testing.
 		if c := g.check("head-2"); c != "failure" || len(g.merges()) != 2 {
 			t.Fatalf("after an unknown outcome: head-2 merge-bot = %q merges=%v", c, g.merges())
 		}
+		later := time.Now().Add(time.Minute)
+		r.b.Now = func() time.Time { return later }
 		r.landSteps(t, g, 3)
 		want := []string{"merge #1 head-1", "merge #2 head-2", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}
 		if got := g.merges(); !slices.Equal(got, want) || !landed(t, r) {
@@ -461,8 +463,8 @@ func TestMergeBotJustInTimeCheckTakesAStackCallNeverSentAsFailed(t *testing.T) {
 		t.Fatal(err)
 	}
 	const detail = "the grant this tunnel was opened with has ended"
-	if g.check("head-2") != "failure" || g.check("head-3") != "failure" || !strings.Contains(landingFailure(t, r), detail) ||
-		strings.Contains(g.text("head-2"), detail) || strings.Contains(g.text("head-3"), detail) ||
+	if g.check("head-2") != "failure" || g.check("head-3") != "failure" || landingFailure(t, r) == "" || !strings.Contains(r.logs.String(), detail) ||
+		strings.Contains(g.text("head-2"), detail) || strings.Contains(g.text("head-3"), detail) || strings.Contains(g.text("head-4"), detail) ||
 		rows[1].Action != mergebot.MergeFailurePosted ||
 		slices.ContainsFunc(pending, func(a mergebot.MergeAction) bool { return a.ID == rows[1].ID }) {
 		t.Fatalf("a stack call never sent: head-2 %q head-3 %q (%q) failure=%q row=%+v unsettled=%v",
@@ -648,6 +650,8 @@ func TestMergeBotJustInTimeCheckSweepsAtEachStart(t *testing.T) {
 		g.mu.Lock()
 		g.onMerge = nil
 		g.mu.Unlock()
+		later := time.Now().Add(time.Minute)
+		r.b.Now = func() time.Time { return later }
 		r.landSteps(t, g, 3)
 		if slices.Contains(g.calls, "post #1 head-1 failure") || !landed(t, r) {
 			t.Fatalf("after a restart: calls=%v staging=%+v", g.calls, r.first(t))

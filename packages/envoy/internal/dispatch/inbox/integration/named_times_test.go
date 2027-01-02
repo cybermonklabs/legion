@@ -18,7 +18,6 @@ const (
 
 	commentTime = `select created_at from comments where id = $1::uuid`
 	askTime     = `select created_at from asks where id = $1::uuid`
-	messageTime = `select created_at from messages where id = $1::uuid`
 	answerTime  = `select (answer->>'at')::timestamptz from asks where id = $1::uuid`
 
 	olderReleasesRow = `
@@ -131,7 +130,7 @@ func TestANamedPersonsRowTakesItsTimeFromTheItem(t *testing.T) {
 		{"a question", bob, "ask", askTime, func(t *testing.T) (string, string) {
 			return s.ask(t, words(bob)), ""
 		}},
-		{"a message", bob, "message", messageTime, func(t *testing.T) (string, string) {
+		{"a message", bob, "comment", commentTime, func(t *testing.T) (string, string) {
 			message := s.post(t, "messages", map[string]any{"body": words(bob)})
 			return message, message
 		}},

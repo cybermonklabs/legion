@@ -9,10 +9,10 @@ diff --git a/packages/envoy/internal/fanout/slice/lists.go b/packages/envoy/inte
  	"github.com/sjawhar/envoy/internal/fanout/look"
  	"github.com/sjawhar/envoy/internal/fanout/route"
  	"github.com/sjawhar/envoy/listenerwire/native"
-@@ -67,19 +66,6 @@
+@@ -69,19 +68,6 @@
  			slog.ErrorContext(ctx, "fanout: neither the records nor the log hold the list entry that a row names",
  				"slice", cfg.Slice, "session", session, "list", named.LogSeq, "write", named.WriteID, "stored_at", named.StoredAt)
- 			return signOfList(known, named.WriteID), nil
+ 			return signAt(known, ""), nil
 -		case verdict == look.NoLoss:
 -			m, err := look.NewStreamLeader(d.Log, bus.Stream).Get(ctx, named.LogSeq)
 -			if err != nil {

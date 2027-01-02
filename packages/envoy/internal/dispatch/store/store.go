@@ -41,6 +41,7 @@ type Store struct {
 	searchItemsQueueFiles      atomic.Int64
 	searchItemsQueueFilesFirst atomic.Bool
 	searchIndexesMissing       atomic.Pointer[searchIndexesMissingSince]
+	longSearchIndexStep        atomic.Pointer[searchIndexStepStart]
 	recipientsCatchUp          recipientsCatchUp
 	processNamed               sync.Once
 	processName                string
@@ -475,7 +476,8 @@ func (s *Store) loadSet(load func() ([]pgmigrate.Migration, error)) ([]pgmigrate
 func (s *Store) migrationRun() pgmigrate.Locking {
 	run := s.locking.ForRun()
 	run.GiveWayTo = IndexBuildApplication
-	run.GiveWayKeys = []int64{OwedIndexLockKey, SearchIndexLockKey, meaningVectorsIndexLockKey, MeaningGraphBuildsKey, IndexRetirementLockKey}
+	run.GiveWayKeys = []int64{OwedIndexLockKey, SearchIndexLockKey, meaningVectorsIndexLockKey, MeaningGraphBuildsKey, IndexRetirementLockKey,
+		int64(advisorystore.HNSWFreezeWorkNamespace) << 32}
 	return run
 }
 
@@ -555,15 +557,6 @@ func (r *runState) judgedTable() *pgmigrate.Judged {
 }
 
 const migrationLockKey int64 = 8150001
-
-// deferredIndexKey is the advisory key under which a process of the release before this one builds
-// the six index migrations that release defers, in its migrate run or in a step-off process's
-// background startup job: "INBOXIDX" as a 64-bit key. No process of this release takes it. Such a
-// build's CREATE INDEX CONCURRENTLY runs with lock_timeout 0, so it can queue for its table's lock with no bound
-// and no progress row, holding a snapshot that a search index build's last wait would wait for:
-// a search index build reads this key before its first drop or build of each index and defers while a
-// session holds it, which a session does only while a process of that release runs.
-const deferredIndexKey int64 = 0x494e424f58494458
 
 const (
 	KeyPollFirstPause = 50 * time.Millisecond
@@ -731,8 +724,9 @@ func (s *Store) prepareVersionTableWith(ctx context.Context, locking pgmigrate.L
 	return applied, nil
 }
 
-// ReleasesWithCoveredFiles names, inside a sentence, the releases that still hold the files that this build's baseline covers.
-const ReleasesWithCoveredFiles = "legion-envoy-v80.1.0, or a later release before this one,"
+// ReleasesWithCoveredFiles names, inside a sentence, the release that still holds the files that this build's baseline covers, and
+// that copies the delivery state of older events, which migration 20270101185000 requires.
+const ReleasesWithCoveredFiles = "legion-envoy-v91.0.0"
 
 // MissingCoversRefusal says, for a refusal, that the database lacks the versions missing, which this
 // build's baseline covers and it holds no file of, and which releases to run on it first.
@@ -741,7 +735,7 @@ func MissingCoversRefusal(missing []int) string {
 }
 
 func coveredRefusal(what string) string {
-	return fmt.Sprintf("%s, and this build holds no file of it: if a release before legion-envoy-v79.6.0 created this database, first take the steps of \"To upgrade an existing database\" in the guide Running Dispatch; then run release %s on it until it owes no index build, then this build", what, ReleasesWithCoveredFiles)
+	return fmt.Sprintf("%s, and this build holds no file of it: if a release before legion-envoy-v79.6.0 created this database, first take the steps of \"To upgrade an existing database\" in the guide Running Dispatch; then run release %s on it until it owes no index build, search_upkeep_state.activated_at holds a time and event_delivery_rollout.seeded is true, then legion-envoy-v102.0.0 on every server, then this build", what, ReleasesWithCoveredFiles)
 }
 
 func (s *Store) refuseUncovered(ctx context.Context, tx pgx.Tx, migrations []pgmigrate.Migration, recorded map[int]bool) error {

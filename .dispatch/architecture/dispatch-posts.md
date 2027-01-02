@@ -13,6 +13,7 @@ depends_on:
   release-engineering: build
 paths:
   - packages/envoy/internal/dispatch/outbox/copyrule
+  - packages/envoy/internal/contracts/release_one_frames_test.go
   - packages/envoy/internal/dispatch/model/posts_model.go
   - packages/envoy/internal/dispatch/api/apicode/posts_codes.go
   - packages/envoy/internal/dispatch/api/apicode/posts_conditions.go
@@ -25,6 +26,7 @@ paths:
   - packages/envoy/internal/dispatch/api/apitest/testserver/testserver_posts.go
   - packages/envoy/internal/dispatch/api/apitest/module_posts.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/module_posts.go
+  - packages/envoy/internal/dispatch/api/apitest/routedrives/module_posts.go
   - packages/envoy/internal/dispatch/api/testdata/issue_key_census/posts.txt
   - packages/envoy/internal/dispatch/api/tests/sight/module_posts_test.go
   - packages/envoy/internal/dispatch/api/tests/delivery/module_posts_test.go

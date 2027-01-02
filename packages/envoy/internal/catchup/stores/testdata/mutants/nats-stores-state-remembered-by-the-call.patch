@@ -4,12 +4,12 @@
 # must fail: TestAStreamRemembersThatNoLeaderAnswersForItsState
 --- a/packages/envoy/internal/catchup/stores/snapshots.go
 +++ b/packages/envoy/internal/catchup/stores/snapshots.go
-@@ -225,7 +225,7 @@
+@@ -236,7 +236,7 @@
+ 	s.places.snapshotMu.Lock()
  	state := s.places.snapshotsFor(stream)
  	s.places.snapshotMu.Unlock()
- 	requests := state.kinds[s.kind].requests
 -	reply, err := state.asks.Request(ctx, "STREAM.INFO", func(ctx context.Context) (*nats.Msg, error) {
 +	reply, err := s.asks.Request(ctx, "STREAM.INFO", func(ctx context.Context) (*nats.Msg, error) {
- 		select {
- 		case requests <- struct{}{}:
- 			defer func() { <-requests }()
+ 		return bus.RequestConfirmedOnConn(ctx, conn, subject, body)
+ 	})
+ 	if err == nil {

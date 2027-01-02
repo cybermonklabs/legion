@@ -70,6 +70,7 @@ type RouteTour struct {
 	DocumentsDown               *atomic.Bool
 	EventStore                  *SightEventStore
 	Note                        func(state sidebyside.State)
+	beside                      []core.ApiRouteForTest
 }
 
 func RoleHolderPublication[T any](issue apitest.TourIssue, holders []T) TourRequest {
@@ -232,6 +233,7 @@ func newRouteTourOnStore(t *testing.T, register RegisterServer, queryTracer pgx.
 		}},
 		Register:                 register,
 		TestHooks:                apitest.RouteTourTestHooks,
+		DuplicateBound:           apitest.NearCopyVerdictBound(t),
 		EnvoyURL:                 listenerURL,
 		App:                      &auth.AppConfig{ClientID: apitest.TourOAuthClient, PEM: pemText},
 		GithubAPIBase:            githubURL,
@@ -279,7 +281,13 @@ func newRouteTourOnStore(t *testing.T, register RegisterServer, queryTracer pgx.
 }
 
 func tourRouteIndex(served *api.ServerForTest) map[string]core.ApiRouteForTest {
-	return v2BoundRoutes(ServedRoutes(served))
+	routes := map[string]core.ApiRouteForTest{}
+	for _, route := range ServedRoutes(served) {
+		if Toured(route) {
+			routes[route.Method+" "+route.Pattern] = route
+		}
+	}
+	return routes
 }
 
 func (tour *RouteTour) RequireMounted(t *testing.T, method, pattern string) core.ApiRouteForTest {
@@ -490,7 +498,7 @@ func (tour *RouteTour) ArchitectureRepo(t *testing.T) string {
 	}))
 	tour.Github.Answer(http.MethodPost, fmt.Sprintf("/app/installations/%d/access_tokens", apitest.TourInstallation),
 		answerJSON(http.StatusCreated, map[string]any{"token": "ghs_tour", "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339)}))
-	tour.Github.Answer(http.MethodGet, "/repos/"+repo, answerJSON(http.StatusOK, map[string]any{}))
+	tour.Github.Answer(http.MethodGet, "/repos/"+repo, answerJSON(http.StatusOK, map[string]any{"default_branch": "main"}))
 	tour.Github.Answer(http.MethodGet, "/repos/"+repo+"/git/ref/heads/main", answerJSON(http.StatusOK, map[string]any{
 		"ref": "refs/heads/main", "object": map[string]string{"sha": apitest.ShaOne, "type": "commit"},
 	}))

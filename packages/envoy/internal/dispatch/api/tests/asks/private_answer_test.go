@@ -173,7 +173,7 @@ func countedRows(t *testing.T, target, body string) (total, rows int, counted bo
 
 func TestAPrivateAnswerStaysPrivate(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, RecipientsAtCommit: true})
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true})
 	rig.Database.TextVersionsReachMargin = apitest.AsOfReachMargin
 	var seen, hidden answeredProject
 	var past asof.Cut

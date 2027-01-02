@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -26,6 +27,7 @@ func TestTheFirstKeysOfOldRowsDeadlockWithNoOtherWriter(t *testing.T) {
 				t.Parallel()
 				ctx := testwait.Context(t)
 				database := openTestStore(t)
+				facts.LetRowsDiffer(t, database.Pool)
 				seedContentProjects(t, database)
 				if atOnce {
 					for _, table := range append([]string{pair.table}, pair.onTheWay...) {
@@ -158,6 +160,7 @@ func TestAnEditOfAnOldMessageUnderManyRepliesGoesThrough(t *testing.T) {
 		t.Run(map[bool]string{false: "before the fill", true: "first keys passed on at once"}[atOnce], func(t *testing.T) {
 			t.Parallel()
 			database := openTestStore(t)
+			messagesAlone(t, database)
 			seedContentProjects(t, database)
 			if atOnce {
 				passFirstKeysOnAtOnce(t, database, "messages")

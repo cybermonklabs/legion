@@ -10,9 +10,11 @@ import {
   sessionAnswersAfterTakes,
 } from "@legion/envoy-client/session-answers"
 import { restoreEnvironment } from "@legion/test-fixtures/environment"
+import { memoryRoot } from "@legion/test-fixtures/memory-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { createClaudeHostRecords } from "../src/claude-host-records"
 import { createClaudeRecordRuntime, type RecordedOutcome } from "../src/claude-record-delivery"
+import { claudeHostRecordsFile } from "../src/claude-session"
 import { readRecordedTakes } from "../src/recorded-takes"
 import { STATE_FILE_MAX_AGE_MS } from "../src/session-state"
 import {
@@ -31,7 +33,7 @@ import { recordedTakes } from "./recorded-takes"
 
 restoreEnvironment(["DISPATCH_STATE_DIR"])
 
-const scratch = temporaryDirectories("taken-messages")
+const scratch = temporaryDirectories("taken-messages", { root: memoryRoot() })
 const SESSION = "session-1"
 
 function dispatchStateIn(directory: string): { readonly DISPATCH_STATE_DIR: string } {
@@ -318,7 +320,7 @@ test("recorded takes are the messages the agent got and the commands with a fina
   )
 })
 
-test("the shown card of a comment is a take, for a direct post and for a mention of the session", async () => {
+test("the shown card of a comment is a take, for a direct post and for a mention of the session, also beside a missing or empty lock", async () => {
   const configDir = scratch()
   const transcriptPath = join(configDir, `${RECORDED}.jsonl`)
   await writeFile(transcriptPath, "")
@@ -363,6 +365,11 @@ test("the shown card of a comment is a take, for a direct post and for a mention
     await runtime.close()
   }
   expect(await readRecordedTakes(configDir, RECORDED)).toEqual(new Set(["post", "mention"]))
+  const lock = `${claudeHostRecordsFile(configDir, RECORDED)}.lock`
+  await rm(lock)
+  expect(await readRecordedTakes(configDir, RECORDED)).toEqual(new Set(["post", "mention"]))
+  await writeFile(lock, "")
+  expect(await readRecordedTakes(configDir, RECORDED)).toEqual(new Set(["post", "mention"]))
 })
 
 test("a session without records has no recorded take, and a lost or damaged store is an error", async () => {
@@ -370,6 +377,8 @@ test("a session without records has no recorded take, and a lost or damaged stor
   const transcriptPath = join(configDir, `${RECORDED}.jsonl`)
   const file = join(configDir, `envoy-host-records-${RECORDED}.ndjson`)
   await writeFile(transcriptPath, "")
+  expect(await readRecordedTakes(configDir, RECORDED)).toEqual(new Set())
+  await writeFile(`${file}.lock`, "")
   expect(await readRecordedTakes(configDir, RECORDED)).toEqual(new Set())
   await writeFile(file, "\n")
   expect(await readRecordedTakes(configDir, RECORDED)).toEqual(new Set())

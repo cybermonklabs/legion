@@ -151,6 +151,7 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 		"POST /legion/v1/claims/fresh-session":         {none: controller},
 		"POST " + cancelTurnPath:                       {none: controller},
 		"POST " + issueRetryPath:                       {none: controller},
+		"POST " + issuePodDeletePath:                   {none: controller},
 		"POST /legion/v1/agents/stop":                  {none: controller},
 		"POST /legion/v1/agents/suspend":               {none: "a removed route's refusal; " + noFact},
 		"POST /legion/v1/agents/resume":                {none: "a removed route's refusal; " + noFact},

@@ -95,6 +95,8 @@ _INBOX_SEND_TESTS = [
 
 _SIGN_OUT_TEST = "web/src/app-sign-out.test.tsx"
 
+_TREE_LINES_PERSON_TEST = "web/src/features/conversation-tree/tree-lines-person.test.tsx"
+
 _TREE_ROW_EDITS_TEST = "web/src/features/conversation-tree/tree-row-edits.test.tsx"
 
 _TREE_ROW_EDITS_2_TEST = "web/src/features/conversation-tree/tree-row-edits-2.test.tsx"
@@ -165,6 +167,7 @@ web_test_shards(
         _WEB_TEST_PATTERNS,
         exclude = _INBOX_TESTS + _INBOX_SEND_TESTS + [
             _SIGN_OUT_TEST,
+            _TREE_LINES_PERSON_TEST,
             _TREE_ROW_EDITS_TEST,
             _TREE_ROW_EDITS_2_TEST,
             _TREE_FIRST_PAINT_TEST,
@@ -175,6 +178,8 @@ web_test_shards(
         "web/src/components/list-pane",
         "web/src/features/conversation-tree",
         "web/src/features/conversation-tree/views",
+        "web/src/features/inbox/check-ins",
+        "web/src/features/issue-page/timeline",
         "web/src/features/issue-threads",
         "web/src/features/push",
         "web/src/features/refs/model-access-change",
@@ -260,6 +265,7 @@ test_suite(
         ":bun_test_web_inbox_send",
         ":bun_test_web_main",
         ":bun_test_web_tree_first_paint",
+        ":bun_test_web_tree_lines_person",
         ":bun_test_web_tree_row_edits",
         ":bun_test_web_tree_row_edits_2",
     ],
@@ -270,6 +276,17 @@ web_test_shard(
     size = "small",
     srcs = [":web_unit_closure_srcs"],
     files = [_TREE_FIRST_PAINT_TEST],
+    tags = [
+        "cpu:2",
+        "resources:memory:2800",
+    ],
+)
+
+web_test_shard(
+    name = "bun_test_web_tree_lines_person",
+    size = "small",
+    srcs = [":web_unit_closure_srcs"],
+    files = [_TREE_LINES_PERSON_TEST],
     tags = [
         "cpu:2",
         "resources:memory:2800",
@@ -454,6 +471,16 @@ bun_test(
     size = "small",
     srcs = _FAKE_TESTS,
     bun_args = _FAKE_TESTS,
+    data = _LANE_DATA + ["//packages/contracts:reads_dispatch_harness"],
+    overlay = API_GENERATED,
+    script = None,
+)
+
+bun_test(
+    name = "fake_answer_rules_test",
+    size = "small",
+    srcs = ["e2e/fake/answer-rules.test.ts"],
+    bun_args = ["e2e/fake/answer-rules.test.ts"],
     data = _LANE_DATA + ["//packages/contracts:reads_dispatch_harness"],
     overlay = API_GENERATED,
     script = None,
@@ -851,6 +878,7 @@ bun_script_test(
 
 bun_script_test(
     name = "typecheck_test",
+    size = "small",
     before = _WITH_DECLARATIONS,
     command = [
         "bun",
@@ -869,6 +897,7 @@ bun_script_test(
 
 bun_script_test(
     name = "typecheck_e2e",
+    size = "small",
     before = _WITH_DECLARATIONS,
     command = [
         "bun",
@@ -1120,6 +1149,7 @@ bun_build(
     script = "build:web",
     visibility = [
         "//docs/site:__pkg__",
+        "//packages/envoy-client:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
     ],
 )
@@ -1389,6 +1419,7 @@ filegroup(
         "//packages/envoy/scripts:lib/pg-url.sh",
         "//scripts/e2e/lib:held-port.py",
     ],
+    visibility = ["//packages/envoy-client:__pkg__"],
 )
 
 _BUILT_OPTIONS = [
@@ -1772,7 +1803,10 @@ test_suite(
 
 _STUB_ENGINE_SPECS = {
     "stub-firefox": [_STUB_ENGINE_SPEC],
-    "stub-webkit": [_STUB_ENGINE_SPEC],
+    "stub-webkit": [
+        _STUB_ENGINE_SPEC,
+        "e2e/done-issues.stub.e2e.ts",
+    ],
     "stub-webkit-iphone": [
         _STUB_ENGINE_SPEC,
         "e2e/nav.stub.e2e.ts",
@@ -1812,13 +1846,16 @@ filegroup(
             ":cross-build-chromium-netlink.so",
             ":e2e_stub_command",
             ":web_dist",
-        ] + specs + glob([
-            "e2e/__recordings__/%s/%s/**" % (
-                project,
-                spec[4:-len(".stub.e2e.ts")],
-            )
-            for spec in specs
-        ]),
+        ] + specs + glob(
+            [
+                "e2e/__recordings__/%s/%s/**" % (
+                    project,
+                    spec[4:-len(".stub.e2e.ts")],
+                )
+                for spec in specs
+            ],
+            allow_empty = True,
+        ),
         directory = "packages/dispatch",
         env = _UTF8_LOCALE | _CHROMIUM_NETLINK_RUNFILE | {
             "BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :web_dist)",
@@ -2942,6 +2979,14 @@ exports_files(
         "web/src/features/refs/ReferencedBy.tsx",
     ],
     visibility = ["//packages/envoy/internal/dispatch/api:__subpackages__"],
+)
+
+exports_files(
+    [
+        "e2e/agents-direct-post.e2e.ts",
+        "e2e/chromium-netlink.c",
+    ],
+    visibility = ["//packages/envoy-client:__pkg__"],
 )
 
 # keep

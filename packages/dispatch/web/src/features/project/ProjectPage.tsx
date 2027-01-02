@@ -1,38 +1,31 @@
-import { Button, MD_CLEARANCE_FOR_28, ToolbarButton } from "@legion/design/ui";
+import { MD_CLEARANCE_FOR_28, TabPanel, Tabs, ToolbarButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { lazy, type ReactNode, Suspense, useCallback, useEffect, useState } from "react";
 
 import { Link, useNavigate } from "react-router-dom";
 
-import { canReadAgain } from "../../api/client";
 import {
   projectArchitectureSourcesQuery,
   projectAsksWaitingCountQuery,
   projectsQuery,
 } from "../../api/queries";
-import { useFailedRead } from "../../api/query-client";
 import { useReadAfterGap } from "../../api/read-after-gap";
 import { armAcceptedPress } from "../../components/focus-place";
-import { useReadPress } from "../../components/held-press";
 import { LoadingLine } from "../../components/LoadingLine";
 import { QueryError } from "../../components/QueryError";
 import { SegmentedControl, type SegmentedControlProps } from "../../components/SegmentedControl";
-import { type TabDefinition, Tabs, tabButtonId } from "../../components/Tabs";
+import { type TabDefinition, TabRow } from "../../components/Tabs";
 import { useIsHuman } from "../../hooks/useIsHuman";
 import { useUserPreference } from "../../hooks/userPreference";
 import { pressNow } from "../../lib/first-load";
+import { openIssueStatuses } from "../../lib/issue-status";
 import { AddressRedirect, useAddressParams, usePageAddress } from "../../lib/page-address";
 import {
   surfaceMutedStrongBg,
   textMutedOnCanvas,
   textSecondaryHoverToPrimary,
 } from "../../theme/classes";
-import {
-  dangerText,
-  pressClearance,
-  textPrimaryOnCanvas,
-  textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+import { dangerText, textPrimaryOnCanvas, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { ArchitecturePage } from "../architecture/ArchitecturePage";
 import { BlockedOnYou } from "../inbox/BlockedOnYouLink";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -43,13 +36,12 @@ import {
   parseProjectPath,
   retiredProjectTabRedirect,
 } from "../refs/page-routes";
-import { standsFailed } from "../refs/reference-target";
+import { useReadFailure } from "../refs/reference-target";
 import { ARCHITECTURE_COMPONENT_PARAM } from "../refs/routes";
 import { importWhenOnline } from "../shell/DeploymentResilience";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
-import { openIssueStatuses } from "./board-model";
 import { DocumentList } from "./DocumentList";
 import { IssueBoard } from "./IssueBoard";
 import { type IssuesView, issuesViewOf } from "./issues-table-view";
@@ -75,8 +67,6 @@ const ISSUE_VIEWS: SegmentedControlProps<IssueView>["parts"] = [
   { label: "List", value: "list" },
   { label: "Board", value: "board" },
 ];
-
-const TABLE_TABS = "project-issue-view";
 
 function ProjectIssues({
   onNotReadable,
@@ -104,29 +94,25 @@ function ProjectIssues({
   };
   if (listed?.view === view) counts[view] = listed.count;
   return (
-    <>
-      <Tabs
-        activeTab={view}
+    <Tabs
+      onValueChange={(next) => {
+        if (next === "done") {
+          navigate(buildDoneIssuesPath(project));
+          return;
+        }
+        onOpen();
+        navigate(buildProjectPath({ kind: "issues", project }));
+      }}
+      value={view}
+    >
+      <TabRow
         ariaLabel="Issues"
-        idPrefix={TABLE_TABS}
-        onSelect={(next) => {
-          if (next === "done") {
-            navigate(buildDoneIssuesPath(project));
-            return;
-          }
-          onOpen();
-          navigate(buildProjectPath({ kind: "issues", project }));
-        }}
         tabs={[
           { count: counts.open, id: "open", label: "Open" },
           { count: counts.done, id: "done", label: "Done" },
         ]}
       />
-      <div
-        aria-labelledby={tabButtonId(TABLE_TABS, view)}
-        id={`${TABLE_TABS}-${view}-panel`}
-        role="tabpanel"
-      >
+      <TabPanel value={view}>
         <Suspense fallback={<LoadingLine>Loading issues…</LoadingLine>}>
           <IssuesTable
             empty={view === "done" ? "This project has no done issues." : undefined}
@@ -138,8 +124,8 @@ function ProjectIssues({
             onNotReadable={onNotReadable}
           />
         </Suspense>
-      </div>
-    </>
+      </TabPanel>
+    </Tabs>
   );
 }
 
@@ -209,11 +195,10 @@ function ProjectPageContent(): ReactNode {
     enabled: projectKey !== undefined,
   });
   const hasSource = (sources.data?.length ?? 0) > 0;
-  const sourcesFailed = standsFailed(sources) || sources.isError;
-  const sourcesError =
-    useFailedRead(projectArchitectureSourcesQuery(projectKey ?? "").queryKey)?.error ??
-    sources.error;
-  const checkPress = useReadPress(sources.isFetching, () => sources.refetch());
+  const sourcesFailure = useReadFailure(
+    projectArchitectureSourcesQuery(projectKey ?? "").queryKey,
+    sources
+  );
   const view = params.get("view");
   const architectureMarkdown =
     route?.kind === "architecture" &&
@@ -250,7 +235,7 @@ function ProjectPageContent(): ReactNode {
   }
   const sourceError = (
     <QueryError
-      error={sourcesError}
+      error={sourcesFailure?.error}
       message="Could not load this project's architecture sources."
       onRetry={() => sources.refetch()}
       retrying={sources.isFetching}
@@ -272,7 +257,7 @@ function ProjectPageContent(): ReactNode {
     return <NotFoundPage />;
   }
   if (route.kind === "project") {
-    if (sourcesFailed) {
+    if (sourcesFailure !== undefined) {
       return sourceError;
     }
     if (sources.isPending) {
@@ -291,7 +276,7 @@ function ProjectPageContent(): ReactNode {
     );
   }
   if (route.kind === "architecture") {
-    if (sourcesFailed) {
+    if (sourcesFailure !== undefined) {
       return sourceError;
     }
     if (sources.isPending) {
@@ -308,7 +293,7 @@ function ProjectPageContent(): ReactNode {
   };
 
   return (
-    <section>
+    <Tabs onValueChange={selectTab} value={activeTab}>
       <header
         className={`flex flex-wrap items-center gap-2 md:min-h-12 md:any-pointer-coarse:mb-1 ${MD_CLEARANCE_FOR_28}`}
       >
@@ -330,27 +315,19 @@ function ProjectPageContent(): ReactNode {
         <BlockedOnYou className="shrink-0 md:order-last" count={blockedOnYou} />
         <div aria-hidden className="basis-full md:hidden" />
         <div className="flex max-w-full flex-wrap items-center gap-x-3 gap-y-1">
-          <Tabs
-            activeTab={activeTab}
+          <TabRow
             ariaLabel="Project"
             compact
-            idPrefix="project"
-            onSelect={selectTab}
             tabs={hasSource ? [architectureTab, ...tabs] : tabs}
           />
           {}
-          {sources.data !== undefined ? null : sourcesFailed ? (
-            <span
-              className={`flex flex-wrap items-center gap-2 text-xs ${pressClearance} ${dangerText}`}
-              role="alert"
-            >
-              Could not check for an architecture.
-              {canReadAgain(sourcesError) ? (
-                <Button onClick={checkPress.onClick} pending={sources.isFetching} variant="link">
-                  Retry
-                </Button>
-              ) : null}
-            </span>
+          {sources.data !== undefined ? null : sourcesFailure !== undefined ? (
+            <QueryError
+              error={sourcesFailure?.error}
+              message="Could not check for an architecture."
+              onRetry={() => sources.refetch()}
+              retrying={sources.isFetching}
+            />
           ) : (
             <span className={`text-xs ${textMutedOnCanvas}`} role="status">
               Checking for an architecture…
@@ -363,7 +340,7 @@ function ProjectPageContent(): ReactNode {
               label="Issue view"
               onChange={pickView}
               parts={ISSUE_VIEWS}
-              size="compact"
+              size="page"
               value={shownView}
             />
             {shownView === "board" ? (
@@ -387,68 +364,33 @@ function ProjectPageContent(): ReactNode {
           </div>
         ) : null}
       </header>
-      {hasSource ? (
-        <div
-          aria-hidden={activeTab !== "architecture"}
-          aria-labelledby="project-architecture-tab"
-          className="mt-3"
-          hidden={activeTab !== "architecture"}
-          id="project-architecture-panel"
-          role="tabpanel"
-        >
-          {activeTab === "architecture" ? <ArchitecturePage project={route.project} /> : null}
-        </div>
-      ) : null}
-      <div
-        aria-hidden={activeTab !== "issues"}
-        aria-labelledby="project-issues-tab"
-        className="mt-3"
-        hidden={activeTab !== "issues"}
-        id="project-issues-panel"
-        role="tabpanel"
-      >
-        {activeTab === "issues" ? (
-          shownView === "list" ? (
-            <ProjectIssues
-              onNotReadable={onNotReadable}
-              onOpen={() => setIssueView("list")}
-              project={route.project}
-              view={issuesView}
-            />
-          ) : (
-            <IssueBoard
-              key={route.project}
-              lanes={lanes}
-              openedBy={boardPress}
-              project={route.project}
-              showEdges={showEdges}
-            />
-          )
-        ) : null}
-      </div>
-      <div
-        aria-hidden={activeTab !== "documents"}
-        aria-labelledby="project-documents-tab"
-        hidden={activeTab !== "documents"}
-        id="project-documents-panel"
-        role="tabpanel"
-      >
-        {activeTab === "documents" ? (
-          <DocumentList key={route.project} project={route.project} />
-        ) : null}
-      </div>
-      <div
-        aria-hidden={activeTab !== "access"}
-        aria-labelledby="project-access-tab"
-        className="mt-3"
-        hidden={activeTab !== "access"}
-        id="project-access-panel"
-        role="tabpanel"
-      >
-        {activeTab === "access" ? (
-          <LateAccessPanel key={route.project} project={route.project} />
-        ) : null}
-      </div>
-    </section>
+      <TabPanel className="mt-3" value="architecture">
+        <ArchitecturePage project={route.project} />
+      </TabPanel>
+      <TabPanel className="mt-3" id="project-issues-panel" value="issues">
+        {shownView === "list" ? (
+          <ProjectIssues
+            onNotReadable={onNotReadable}
+            onOpen={() => setIssueView("list")}
+            project={route.project}
+            view={issuesView}
+          />
+        ) : (
+          <IssueBoard
+            key={route.project}
+            lanes={lanes}
+            openedBy={boardPress}
+            project={route.project}
+            showEdges={showEdges}
+          />
+        )}
+      </TabPanel>
+      <TabPanel id="project-documents-panel" value="documents">
+        <DocumentList key={route.project} project={route.project} />
+      </TabPanel>
+      <TabPanel className="mt-3" value="access">
+        <LateAccessPanel key={route.project} project={route.project} />
+      </TabPanel>
+    </Tabs>
   );
 }

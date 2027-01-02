@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  For a role that the role service serves, the listener no longer answers a last-seen time that only the shared last-seen bucket holds, where the service names the holder without a process. That time could be of another process of the session, and no registration stood behind it by which the listener could judge who may see it.
+time: 2027-01-01T13:00:00Z
+custom:
+  Issue: INFRA-9352

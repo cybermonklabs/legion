@@ -1,6 +1,10 @@
 package asof
 
-import "slices"
+import (
+	"slices"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
 
 var askStateTypes = []string{
 	"ask.opened", "ask.answered", "ask.edited", "ask.resolved",
@@ -42,7 +46,7 @@ func OpenAskCandidates(cut, scope string) string {
 		)
 		` + askCandidates(cut, scope, `
 		left join stated on stated.from_id = a.id::text`) + `
-			and (a.state = 'open' or stated.from_id is not null)`
+			and (` + model.AskRowOpenOf(`a`) + ` or stated.from_id is not null)`
 }
 
 // AskCandidatesSince selects the id of each ask of scope (OpenAskCandidates) whose row is dated from

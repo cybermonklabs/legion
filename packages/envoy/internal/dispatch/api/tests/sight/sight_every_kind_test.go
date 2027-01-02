@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
@@ -49,7 +50,7 @@ type everyKind struct {
 	rows                          map[string]string
 }
 
-func seedEveryKind(t *testing.T, f *testserver.SightFixture, login string) everyKind {
+func seedEveryKind(t *testing.T, f *routedrives.SightFixture, login string) everyKind {
 	t.Helper()
 	handler, database := f.Rig.Handler, f.Rig.Database
 	testserver.SeedMember(t, database, f.Rig.Deps, login, "full", "")
@@ -110,7 +111,7 @@ func seedEveryKind(t *testing.T, f *testserver.SightFixture, login string) every
 func TestAPersonsListsShowNoKindOfRowOfAProjectTheyDoNotRead(t *testing.T) {
 	t.Parallel()
 	seeded := map[string]everyKind{}
-	f := testserver.SightFixtureOn(t, sightTourRig(testserver.NewRouteTourServing(t, apptest.RegisterModules)), func(f *testserver.SightFixture) {
+	f := routedrives.SightFixtureOn(t, sightTourRig(testserver.NewRouteTourServing(t, apptest.RegisterModules)), func(f *routedrives.SightFixture) {
 		for _, login := range []string{apitest.SightOutsider, apitest.SightControl} {
 			seeded[login] = seedEveryKind(t, f, login)
 		}
@@ -200,7 +201,7 @@ var ownWrite = regexp.MustCompile(`"pinned_at":"[^"]*",|,"event_ids":\[\d+\]`)
 
 const everyMark = `select jsonb_build_object(
 	'threads', (select jsonb_agg(jsonb_build_array(thread_id, read_through, dismissed_at) order by thread_id) from user_threads where login = $1),
-	'conversations', (select jsonb_agg(message_id order by message_id) from user_agent_thread_dismissed where login = $1),
+	'conversations', (select jsonb_agg(comment_id order by comment_id) from user_agent_comment_thread_dismissed where login = $1),
 	'replies', (select jsonb_agg(reply_id order by reply_id) from user_agent_reply_read where login = $1),
 	'agents', (select jsonb_agg(jsonb_build_array(session_id, read_through)) from user_agent_read where login = $1),
 	'cleared', (select jsonb_agg(jsonb_build_array(session_id, cleared_before)) from user_agent_state where login = $1),
@@ -218,7 +219,7 @@ const everyMark = `select jsonb_build_object(
 func TestAPersonsMarksLeaveAProjectTheyDoNotReadAlone(t *testing.T) {
 	t.Parallel()
 	seeded := map[string]everyKind{}
-	f := testserver.SightFixtureOn(t, sightTourRig(testserver.NewRouteTourServing(t, apptest.RegisterModules)), func(f *testserver.SightFixture) {
+	f := routedrives.SightFixtureOn(t, sightTourRig(testserver.NewRouteTourServing(t, apptest.RegisterModules)), func(f *routedrives.SightFixture) {
 		for _, login := range []string{apitest.SightOutsider, apitest.SightControl} {
 			seeded[login] = seedEveryKind(t, f, login)
 		}
@@ -292,7 +293,7 @@ func TestAPersonsMarksLeaveAProjectTheyDoNotReadAlone(t *testing.T) {
 		for _, reader := range callers {
 			login := reader.login
 			apitest.SeedExec(t, database, "set the person's marks back", `
-				with replies as (delete from user_agent_reply_read where login = $1), conversations as (delete from user_agent_thread_dismissed where login = $1),
+				with replies as (delete from user_agent_reply_read where login = $1), conversations as (delete from user_agent_comment_thread_dismissed where login = $1),
 					agents as (delete from user_agent_read where login = $1), cleared as (delete from user_agent_state where login = $1),
 					pins as (delete from user_agent_pin where login = $1), snoozes as (delete from user_ask_snooze where login = $1),
 					documents as (delete from user_document_reads where login = $1), issues as (delete from user_issue_state where login = $1)
@@ -300,7 +301,7 @@ func TestAPersonsMarksLeaveAProjectTheyDoNotReadAlone(t *testing.T) {
 				login, write.dismissed)
 			if write.dismissed {
 				apitest.SeedExec(t, database, "dismiss the person's conversation and snooze their question", `
-					with conversation as (insert into user_agent_thread_dismissed (login, message_id, dismissed_at) values ($1, $2::uuid, now() - interval '1 hour'))
+					with conversation as (insert into user_agent_comment_thread_dismissed (login, comment_id, dismissed_at) values ($1, $2::uuid, now() - interval '1 hour'))
 					insert into user_ask_snooze (login, ask_id, snoozed_until) values ($1, $3::uuid, now() + interval '1 day')`,
 					login, seeded[login].conversation, seeded[login].rows[question])
 			}

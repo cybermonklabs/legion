@@ -29,7 +29,8 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
   {
     method: "PATCH",
     pattern: "/api/v2/issues/{key}",
-    commands: ["issue-update", "issue blocker add", "issue blocker remove"],
+    commands: ["issue-update", "issue blocker add", "issue blocker remove", "milestone"],
+    showAllProxyCommands: true,
   },
   { method: "POST", pattern: "/api/v2/issues/{key}/close", commands: ["issue-update"] },
   { method: "PUT", pattern: "/api/v2/issues/{key}/claim", commands: ["claim"] },
@@ -52,7 +53,11 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
   },
   { method: "PUT", pattern: "/api/v2/asks/{id}/followers/{session}", commands: ["follow"] },
   { method: "DELETE", pattern: "/api/v2/asks/{id}/followers/{session}", commands: ["unfollow"] },
-  { method: "POST", pattern: "/api/v1/issues/{key}/comments", commands: ["comment", "suggest"] },
+  {
+    method: "POST",
+    pattern: "/api/v1/issues/{key}/comments",
+    commands: ["comment", "suggest", "issue-update"],
+  },
   { method: "POST", pattern: "/api/v1/artifacts/{id}/comments", commands: ["comment", "suggest"] },
   { method: "POST", pattern: "/api/v2/artifacts/{id}/comments", commands: ["comment", "suggest"] },
   { method: "POST", pattern: "/api/v1/comments/{id}/resolve", commands: ["resolve-comment"] },
@@ -69,11 +74,7 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "DELETE", pattern: "/api/v1/comments/{id}", commands: ["delete-comment"] },
   { method: "PATCH", pattern: "/api/v2/messages/{id}", commands: ["edit-message"] },
   { method: "DELETE", pattern: "/api/v2/messages/{id}", commands: ["delete-message"] },
-  {
-    method: "POST",
-    pattern: "/api/v2/issues/{key}/messages",
-    commands: ["message", "issue-update"],
-  },
+  { method: "POST", pattern: "/api/v2/issues/{key}/messages", commands: ["message"] },
   { method: "POST", pattern: "/api/v1/messages/{id}/reply", commands: ["message"] },
   {
     method: "POST",
@@ -86,8 +87,10 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
     commands: ["message", "comment"],
   },
   { method: "POST", pattern: "/api/v1/comments/{id}/direct-replies", commands: ["comment"] },
+  { method: "POST", pattern: "/api/v2/agents/{session}/comments", commands: ["comment"] },
   { method: "POST", pattern: "/api/v2/agents/{session}/messages", commands: ["send-to-agent"] },
   { method: "POST", pattern: "/api/v1/artifacts/{id}/edits", commands: ["doc-edit"] },
+  { method: "POST", pattern: "/api/v2/artifacts/{id}/edits", commands: ["doc-edit"] },
   { method: "PATCH", pattern: "/api/v1/artifacts/{id}", commands: ["artifact-rename"] },
   { method: "PATCH", pattern: "/api/v2/artifacts/{id}", commands: ["artifact-rename"] },
   {
@@ -108,7 +111,7 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "POST", pattern: "/api/v2/issues/{key}/result-carries/dry-run", commands: ["result"] },
   { method: "PUT", pattern: "/api/v2/results/{id}/state", commands: ["result"] },
   { method: "POST", pattern: "/api/v2/artifacts/{id}/reviews", commands: ["review"] },
-  { method: "POST", pattern: "/api/v1/projects/{key}/results", commands: ["result"] },
+  { method: "POST", pattern: "/api/v2/projects/{key}/spec-check-results", commands: ["result"] },
   { method: "POST", pattern: "/api/v2/deploys", commands: ["deploy"] },
   { method: "POST", pattern: "/api/v2/issues/{key}/handoffs", commands: ["handoff-write"] },
   {
@@ -196,15 +199,12 @@ const V1_WRITE_ROUTES: readonly WriteRoute[] = [
     pattern: "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync",
     commands: ["architecture-sync"],
   },
-  {
-    method: "POST",
-    pattern: "/api/v1/issues/{key}/messages",
-    commands: ["message", "issue-update"],
-  },
+  { method: "POST", pattern: "/api/v1/issues/{key}/messages", commands: ["message"] },
   { method: "PATCH", pattern: "/api/v1/messages/{id}", commands: ["edit-message"] },
   { method: "DELETE", pattern: "/api/v1/messages/{id}", commands: ["delete-message"] },
   { method: "POST", pattern: "/api/v1/agents/{session}/messages", commands: ["send-to-agent"] },
   { method: "POST", pattern: "/api/v1/projects/{key}/related", commands: ["related"] },
+  { method: "POST", pattern: "/api/v1/projects/{key}/results", commands: ["result"] },
 ];
 
 export const WRITE_ROUTES: readonly WriteRoute[] = [

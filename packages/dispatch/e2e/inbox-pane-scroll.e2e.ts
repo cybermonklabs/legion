@@ -2,16 +2,18 @@
  *  an event committed elsewhere must reach the open page, and a resumed socket's gap must refresh
  *  the reads it holds; an approval row reads the version the server names latest against the
  *  approval it is marked against */
-import { type Browser, expect, test } from "@playwright/test";
+import { type Browser, expect, type Locator, test } from "@playwright/test";
 
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { createArtifactComment, editArtifact } from "./api";
 import { blockId } from "./editor";
 import {
   headControls,
+  headMenu,
   inboxList,
   inboxPane,
   openCardMore,
+  openFootConversation,
   readingViewOf,
   selectedRow,
   selectRow,
@@ -75,6 +77,29 @@ import { asUser } from "./users";
 test.beforeEach(async () => {
   await resetDatabase();
 });
+
+interface FirstUnreadAtFoot {
+  readonly inView: boolean;
+  readonly offset: number;
+  readonly text: string;
+}
+
+function firstUnreadAtFoot(pane: Locator): Promise<FirstUnreadAtFoot> {
+  return pane.locator("[data-foot-replies]").evaluate((replies) => {
+    const found = replies.querySelector("[data-inbox-thread-first-unread]");
+    if (found === null) {
+      throw new Error("the open replies at the foot hold no first unread reply");
+    }
+    const area = replies.getBoundingClientRect();
+    const room = Number.parseFloat(getComputedStyle(replies).paddingTop) || 0;
+    const box = found.getBoundingClientRect();
+    return {
+      inView: box.top >= area.top + replies.clientTop - 1 && box.bottom <= area.bottom + 1,
+      offset: box.top - (area.top + replies.clientTop + room),
+      text: found.textContent ?? "",
+    };
+  });
+}
 
 // SLOW(>=2s): four drives, each a committed event, a socket gap or a refocus the page must read.
 test("the approval pane keeps the place the reader scrolled to", async ({ browser }) => {
@@ -160,10 +185,11 @@ async function keepsTheColumn(browser: Browser, run: QuestionRun): Promise<void>
       await expect(pane.getByText(THREAD_REPLY)).toHaveCount(0);
       await replies.release();
       await expect(pane.getByText(THREAD_REPLY)).toHaveCount(1);
-      const opened = await offsetInColumn(page, "[data-inbox-thread-first-unread]");
-      expect(Math.abs(opened)).toBeGreaterThan(40);
-      standing = (await restingColumn(page)).block;
-      expect(standing).not.toBeNull();
+      await expect(pane.locator("[data-held-foot]").getByText(THREAD_REPLY)).toHaveCount(1);
+      expect(
+        (await restingColumn(page)).block,
+        "the reply lands at the foot and leaves the column where the reader put it"
+      ).toBe(standing);
     }
 
     const barBefore = run === "heading" ? await sectionBarTop(page) : 0;
@@ -186,10 +212,7 @@ async function keepsTheColumn(browser: Browser, run: QuestionRun): Promise<void>
     }
     if (run === "thread") {
       const heading = await blockId(seed.artifactId, `### ${INSERTED_HEADING}`);
-      const openPage = pane
-        .locator("[data-ask-card-head]")
-        .first()
-        .getByRole("menuitem", { includeHidden: true, name: "Open page" });
+      const openPage = pane.locator("[data-ask-card-head]").first().locator("[data-inbox-owner]");
       await expect(openPage).toHaveAttribute("href", new RegExp(`#b-${heading}$`));
     }
 
@@ -277,14 +300,15 @@ async function keepsTheColumn(browser: Browser, run: QuestionRun): Promise<void>
         { ops: [{ find: ANCHORED_LINE, op: "delete" }], summary: "The anchored line goes" },
         session
       );
-      const firstUnread = pane.locator("[data-inbox-thread-first-unread]");
       await expect(pane.locator("[data-inbox-pane-fallback]")).toBeVisible();
+      await openFootConversation(pane);
+      const firstUnread = pane.locator("[data-foot-replies] [data-inbox-thread-first-unread]");
       await expect(firstUnread).toBeVisible();
       await expect(firstUnread).toContainText(THREAD_REPLY);
-      await expect
-        .poll(() => offsetInColumn(page, "[data-inbox-thread-first-unread]"))
-        .toBeLessThanOrEqual(8);
-      expect(await offsetInColumn(page, "[data-inbox-thread-first-unread]")).toBeGreaterThan(-8);
+      await expect.poll(async () => (await firstUnreadAtFoot(pane)).offset).toBeLessThanOrEqual(8);
+      const shown = await firstUnreadAtFoot(pane);
+      expect(shown.offset).toBeGreaterThan(-8);
+      expect(shown.inView, "the first unread reply stands whole in the open replies").toBe(true);
     }
   } finally {
     await alice.close();
@@ -653,7 +677,7 @@ test("Show in the document pressed while the placement runs leaves the column at
     const pressInMore = async (name: string) => {
       await more.dispatchEvent("click");
       await expect(more, "the card head's More").toHaveAttribute("aria-expanded", "true");
-      const entry = head.locator("[data-ask-more-menu]").getByRole("menuitem", { name });
+      const entry = headMenu(page).getByRole("menuitem", { name });
       await expect(entry).toBeVisible();
       await entry.dispatchEvent("click");
       await expect(more, `${name} shuts More`).toHaveAttribute("aria-expanded", "false");
@@ -714,9 +738,17 @@ test("a thread whose replies are served after the placement opens at its anchore
     await expect(pane.getByText(THREAD_REPLY)).toHaveCount(0);
     await replies.release();
     await expect(pane.getByText(THREAD_REPLY)).toHaveCount(1);
+    await expect(pane.locator("[data-held-foot]").getByText(THREAD_REPLY)).toHaveCount(1);
     expect(await belowHeadLine(page, headingOffset(page, SECTION_HEADING))).toBeLessThanOrEqual(8);
     expect(await belowHeadLine(page, headingOffset(page, SECTION_HEADING))).toBeGreaterThan(-8);
-    expect(await offsetInColumn(page, "[data-inbox-thread-first-unread]")).toBeGreaterThan(40);
+    await openFootConversation(pane);
+    const shown = await firstUnreadAtFoot(pane);
+    expect(shown.text).toContain(THREAD_REPLY);
+    expect(shown.inView, "the first unread reply stands whole in the open replies").toBe(true);
+    expect(shown.offset).toBeLessThanOrEqual(8);
+    expect(shown.offset).toBeGreaterThan(-8);
+    expect(await belowHeadLine(page, headingOffset(page, SECTION_HEADING))).toBeLessThanOrEqual(8);
+    expect(await belowHeadLine(page, headingOffset(page, SECTION_HEADING))).toBeGreaterThan(-8);
   } finally {
     await alice.close();
   }

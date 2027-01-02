@@ -1,5 +1,4 @@
-import type { IssueDetails } from "@legion/contracts";
-import type { IssueNeedsMember } from "../dispatch-http";
+import type { IssueNeedsMember, IssueWith } from "../dispatch-http";
 import type { IssueNeedsAnswer } from "../dispatch-write-rows";
 
 export function refuseUnsavedRepository(
@@ -28,14 +27,14 @@ export function refuseUnsavedDueDate(
   );
 }
 
-export function refuseServerWithoutAdvances(issue: IssueDetails): void {
+export function refuseServerWithoutAdvances(issue: IssueWith): void {
   if (issue.advances_revision !== undefined) return;
   throw new Error(
     `Dispatch read ${issue.key} without its advances: this Dispatch server predates priorities, so nothing was sent; upgrade the server`
   );
 }
 
-export function refuseServerWithoutDueDate(issue: IssueDetails): void {
+export function refuseServerWithoutDueDate(issue: IssueWith): void {
   if (issue.due_date !== undefined) return;
   throw new Error(
     `Dispatch read ${issue.key} without its due date: this Dispatch server predates due dates, so nothing was sent; upgrade the server`

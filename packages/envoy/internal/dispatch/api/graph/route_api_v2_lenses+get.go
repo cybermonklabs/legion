@@ -17,7 +17,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"in invocation order: " + lensNodeText + ". " + lensAnswerText("/api/v2/references") + " Instead, chain=<lens address> reads only that lens's entire visible chain in " +
 			"one request, in invocation order, with trigger links and stopped_at null. Reads load batches of 51. " +
 			"Exactly one of on and chain is required. An unreadable node or lens, or a lens in no visible chain, " +
-			"is 404 NOT_FOUND. The catalogue of lens kinds is GET /api/v2/lens-kinds.",
+			"is 404 NOT_FOUND. The catalogue of lens kinds is lens_kinds of GET /api/v2/schema.",
 		Handler: (&Server{Server: s}).listLensesV2, Resource: "lenses", Kind: routing.KindReport,
 		Query: lensesV2Query{},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: nodeLenses{}},

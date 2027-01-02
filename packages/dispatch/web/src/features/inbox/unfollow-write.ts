@@ -1,5 +1,5 @@
 import { isFollowerNotFound } from "../../api/client";
-import { defineWriteKind } from "../writes/write-store";
+import { defineWriteKind } from "../writes/write-kind";
 
 export const unfollowWrite = {
   detail: () => null,

@@ -14,7 +14,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/runs/{run}/report-applications/{receipt}", Caller: routing.Caller{Kind: routing.CallerReportDaemon}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath,
+		Sight: routing.SightPath, FullMembersOnly: true,
 		Description: "Mark an accepted receipt applied after the issue's own proven daemon has applied it. Repeating an application gives the same receipt. " +
 			"A cancelled launch or a returned receipt cannot be applied. This route does not change the step projection or advance the workflow.",
 		Handler: (&Server{Server: s}).putRunReportApplication, Resource: "report-applications", Kind: routing.KindItem, Key: "{run}/{receipt}",

@@ -4,8 +4,8 @@ import { isReviewVersionMoved } from "../../api/client";
 import { SendStoppedError } from "../writes/keyed-write";
 import { shape } from "../writes/tab-storage";
 import { writesOf } from "../writes/useWrites";
+import { defineWriteKind, ofKind } from "../writes/write-kind";
 import { byFirstPress, type Write } from "../writes/write-rows";
-import { defineWriteKind, ofKind } from "../writes/write-store";
 
 interface ReviewWrite {
   readonly reason?: string;
