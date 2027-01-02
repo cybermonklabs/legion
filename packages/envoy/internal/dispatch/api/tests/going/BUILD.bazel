@@ -55,6 +55,7 @@ go_test(
         "going_plan_questions_test.go",
         "going_plan_review_schema_install_test.go",
         "going_plan_review_signed_out_test.go",
+        "going_plan_source_since_test.go",
         "going_plan_store_test.go",
         "going_plan_test.go",
         "going_plan_undo_gaps_test.go",
