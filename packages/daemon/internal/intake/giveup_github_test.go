@@ -3,9 +3,11 @@ package intake
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -137,6 +139,58 @@ func TestAGitHubEventHandedToAnArchitectIsToldWhenGivenUp(t *testing.T) {
 			}
 		})
 	}
+}
+
+// An earlier release read GitHub events with a consumer of its own, legion-go-<P>-github, which no
+// consumer reads with now. An open failure it left is of a GitHub event, which no Legion issue owns,
+// and neither a delivery nor the sweep of a live consumer reaches it, so it would stay open forever.
+// A pass of the failure sweep drops it: its record is gone, nothing is queued and the dropped warning
+// names the retired consumer. Two records stay, the controls: one the retired consumer gave up, which
+// an operator can still discard, and an open failure of the live Dispatch consumer, which that
+// consumer's own sweep gives up once the consumer moves past it.
+func TestTheFailureSweepDropsTheOpenFailuresOfTheRetiredGitHubConsumer(t *testing.T) {
+	t.Parallel()
+	first := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+	pool := migratedPool(t)
+	seedArchitect(t, pool)
+	logs := &lockedBuffer{}
+	run := productionRun(t, pool, logs, clocktest.New(first.Add(time.Hour)))
+	retired := githubConsumerName("CAPTURE")
+	retiredEvent := func(seq uint64, id string) record.IntakeMessage {
+		return record.IntakeMessage{Project: "CAPTURE", Consumer: retired, Subject: gitHubPullRequestSubject, StreamSeq: seq, StoredAt: first,
+			Payload: envelopeJSON(t, id, "github", `{"action":"opened","number":42}`), EventSource: "github", EventID: id}
+	}
+	seedOpenFailure(t, pool, retiredEvent(42, "github-delivery-42"), first)
+	earlier := seedOpenFailure(t, pool, retiredEvent(43, "github-delivery-43"), first)
+	if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
+		_, gaveUp, err := record.NewStore().GiveUpIntakeMessage(t.Context(), tx, "CAPTURE", earlier.ID, record.GiveUpBound, "an earlier failure", first.Add(time.Minute))
+		if err == nil && !gaveUp {
+			err = errors.New("it was no open failure")
+		}
+		return err
+	}); err != nil {
+		t.Fatalf("give up the retired consumer's message 43: %v", err)
+	}
+	lane := dispatchConsumerName("CAPTURE")
+	seedOpenFailure(t, pool, record.IntakeMessage{Project: "CAPTURE", Consumer: lane, Subject: capturedUpdateSubject, StreamSeq: 15,
+		StoredAt: first, Payload: capturedIssueUpdatedEnvelope(t), EventSource: capturedUpdate.Source, EventID: capturedUpdate.EventID}, first)
+	queued := outboxRows(t, pool)
+
+	(&Consumers{spec: run.spec, pool: run.pool}).failureSweep().pass(t.Context())
+
+	if open, found := intakeRecordOf(t, pool, retired, 42); found {
+		t.Errorf("the retired GitHub consumer's open failure is on record after a pass of the sweep: %+v", open)
+	}
+	if given, found := intakeRecordOf(t, pool, retired, 43); !found || !given.GivenUp() {
+		t.Errorf("the retired GitHub consumer's given-up record = %+v (found %t), want it kept for an operator", given, found)
+	}
+	if open, found := intakeRecordOf(t, pool, lane, 15); !found || open.GivenUp() {
+		t.Errorf("the Dispatch consumer's open failure = %+v (found %t), want it open for that consumer's own sweep", open, found)
+	}
+	if rows := outboxRows(t, pool); rows != queued {
+		t.Errorf("the sweep queued %d outbox rows, want none", rows-queued)
+	}
+	requireLogLine(t, logs, "level=WARN", droppedFailedEventLine, "consumer="+retired, "stream_seq=42 ")
 }
 
 // seedArchitect records CAPTURE-3 as a Legion tree root with an architect working in ses_architect.
