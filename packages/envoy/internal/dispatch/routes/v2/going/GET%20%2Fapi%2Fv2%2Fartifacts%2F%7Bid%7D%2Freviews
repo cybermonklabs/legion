@@ -1,1 +1,1 @@
-GET /api/v2/answers
+GET /api/v2/answers?artifact={id}&sort=-event_seq
