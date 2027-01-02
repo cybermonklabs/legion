@@ -394,6 +394,8 @@ test("a filing whose answer was lost under Auto-review goes again with Ask under
     const [first, second] = startsSent(bar);
     expect(second?.key, "the key sent again").toBe(first?.key);
     expect([first?.mode, second?.mode], "the modes sent").toEqual(["auto_review", "ask"]);
+    expect(startsSent(bar), "only the Ask filing after the lost one").toHaveLength(2);
+    expect(keptFiling(), "the filing handed on").toMatchObject({ mode: "ask", run: "run-1" });
   } finally {
     bar.restore();
   }
@@ -416,13 +418,55 @@ test("a filing whose answer was lost under Ask goes again with Ask when the bar 
   }
 });
 
-test("a first filing that reached Dispatch under Auto-review refuses the Ask sent again under its key, and no new key goes out", async () => {
+function keyReused(): never {
+  throw new ApiError(422, {
+    code: IDEMPOTENCY_KEY_REUSED,
+    error: "Idempotency-Key was already used for a different request",
+  });
+}
+
+test("a first filing that landed under Auto-review with its answer lost gives back its issue on Try again under Ask, and no second filing is made", async () => {
+  const bar = await lostWith("auto_review", (bar, start) => {
+    bar.answers.set("POST /api/v2/going-runs", (body) => {
+      if (Reflect.get(body as object, "mode") === "ask") keyReused();
+      return start?.(body);
+    });
+  });
+  try {
+    await chooseMode(bar, "Ask");
+    await bar.user.click(screen.getByRole("button", { name: "Try again" }));
+    await flush();
+    const sent = startsSent(bar);
+    expect(new Set(sent.map((one) => one.key)).size, "the keys sent").toBe(1);
+    expect(
+      sent.map((one) => one.mode),
+      "the modes sent"
+    ).toEqual(["auto_review", "ask", "auto_review"]);
+    expect(keptFiling(), "the filing handed on").toMatchObject({
+      mode: "auto_review",
+      run: "run-1",
+      words,
+    });
+    bar.runs.set("run-1", {
+      ...runOf(bar, "run-1"),
+      issues: ["DEMO-31"],
+      plan: filing,
+      state: "done",
+      undoable: true,
+    });
+    await give(bar, "run-1", "end", { state: "done" });
+    expect(bar.onClose, "the bar hands the filed issue to the page's notice").toHaveBeenCalled();
+    expect(startsSent(bar), "no filing after the answer").toHaveLength(3);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a first filing that reached Dispatch under Auto-review, whose saved answer cannot be read either, says so and sends no new key", async () => {
   const bar = await lostWith("auto_review", (bar) => {
-    bar.answers.set("POST /api/v2/going-runs", () => {
-      throw new ApiError(422, {
-        code: IDEMPOTENCY_KEY_REUSED,
-        error: "Idempotency-Key was already used for a different request",
-      });
+    bar.answers.set("POST /api/v2/going-runs", (body) => {
+      if (Reflect.get(body as object, "mode") === "ask") keyReused();
+      throw new TypeError("the connection was lost");
     });
   });
   try {
@@ -435,7 +479,7 @@ test("a first filing that reached Dispatch under Auto-review refuses the Ask sen
     await bar.user.click(screen.getByRole("button", { name: "Try again" }));
     await flush();
     const keys = startsSent(bar).map((one) => one.key);
-    expect(keys).toHaveLength(3);
+    expect(keys).toHaveLength(5);
     expect(new Set(keys).size, "the keys sent").toBe(1);
   } finally {
     bar.restore();
