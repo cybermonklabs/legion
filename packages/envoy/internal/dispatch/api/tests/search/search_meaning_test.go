@@ -811,8 +811,8 @@ func TestAnEndDateLeavesOutWhatWasWrittenFromItOn(t *testing.T) {
 					}
 					slices.Sort(found)
 					slices.Sort(want)
-					if !slices.Equal(found, want) || got.Total != len(want) {
-						t.Errorf("%s: found %v and counted %d, want %v", what, found, got.Total, want)
+					if !slices.Equal(found, want) || *got.Total != len(want) {
+						t.Errorf("%s: found %v and counted %d, want %v", what, found, *got.Total, want)
 					}
 				}
 				ended := items(before, projects, asked.kinds)

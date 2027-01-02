@@ -35,7 +35,7 @@ func readSearchTotals(t *testing.T, handler http.Handler, target string) (search
 	}
 	if strings.HasPrefix(target, "/api/v2/") {
 		answer := apitest.DecodeBody[search.SearchResultsV2ForTest](t, response)
-		return searchTotalsReading{answer.Total, answer.Reachable, answer.TotalCapped}, len(answer.Items), answer.Degraded
+		return searchTotalsReading{*answer.Total, *answer.Reachable, answer.TotalCapped}, len(answer.Items), answer.Degraded
 	}
 	answer := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
 	return searchTotalsReading{answer.Total, answer.Reachable, answer.TotalCapped}, len(answer.Results), answer.Degraded

@@ -320,7 +320,7 @@ func (f *SightFixture) optionNeeds(option string, of apitest.ProjectFixture) []s
 	case "include_issue_open=true":
 		document, _ := f.driveValue("spec", of)
 		return []string{"artifact=" + document}
-	case "keywords_only=true":
+	case "keywords_only=true", "count=capped", "count=none":
 		return []string{"q=" + sightProjectNames[of.Key]}
 	case "within=true":
 		return []string{"kind=prevented_by,part_of"}

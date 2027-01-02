@@ -233,6 +233,48 @@ test("says how many matches a query has when the page holds fewer", async () => 
   }
 });
 
+test.each([
+  ["that leaves the count out", false, "Showing the best 3 matches"],
+  ["of the release before, which refuses `count`", true, "Showing the best 3 of 1200 matches"],
+])(
+  "the line under a full page keeps its place until the full search brings the number, from a server %s",
+  async (_server, refuses, atFirst) => {
+    const user = userOnFakeClock();
+    const full = Promise.withResolvers<SearchResultsV2>();
+    const page = { ...searchAnswer(results), limit: 3, reachable: 300 };
+    const search = spyOn(api, "search").mockImplementation(async (_query, options = {}) => {
+      if (options.keywords_only !== true) return full.promise;
+      if (options.count === undefined) return { ...page, total: 1200 };
+      if (!refuses) return { ...page, reachable: null, total: null };
+      throw new ApiError(400, {
+        code: "QUERY_KEY_UNKNOWN",
+        error: "Unknown query key",
+        key: "count",
+      });
+    });
+    const view = renderPalette();
+
+    try {
+      await searchFor(user, "astrolabe");
+      expect(screen.getByText(atFirst)).toBeDefined();
+
+      await tick(MEANING_PAUSE_MS);
+      expect(search.mock.calls.at(-1)?.[1]).toEqual({});
+      expect(screen.getByText(atFirst)).toBeDefined();
+
+      full.resolve({ ...page, total: 1328 });
+      await waitFor(() =>
+        expect(screen.getByText("Showing the best 3 of 1328 matches")).toBeDefined()
+      );
+      expect(screen.queryByText(atFirst)).not.toBeInTheDocument();
+    } finally {
+      search.mockRestore();
+      view.unmount();
+      view.queryClient.clear();
+    }
+  }
+);
+
 test("says a count that stopped at its cap is the cap and more", async () => {
   const user = userOnFakeClock();
   const search = spyOn(api, "search").mockResolvedValue({
@@ -654,7 +696,7 @@ test("names the limit instead of querying over it, and queries at it", async () 
     await waitFor(() =>
       expect(search).toHaveBeenCalledWith(
         "x".repeat(SEARCH_QUERY_MAX),
-        { keywords_only: true },
+        { count: "none", keywords_only: true },
         aborts
       )
     );
@@ -869,7 +911,7 @@ test("a pause searches by meaning too, and its order re-ranks the list under the
     expect(optionIds()).toEqual([optionId(first), optionId(second)]);
     expect(input).toHaveAttribute("aria-activedescendant", optionId(first));
     expect(search.mock.calls).toHaveLength(1);
-    expect(search.mock.calls[0]?.[1]).toEqual({ keywords_only: true });
+    expect(search.mock.calls[0]?.[1]).toEqual({ count: "none", keywords_only: true });
 
     await tick(500);
     await waitFor(() => expect(search.mock.calls).toHaveLength(2), { timeout: 3000 });
@@ -933,7 +975,11 @@ test("a background refresh that fails keeps the hits the query has, and the high
     });
     await waitFor(() =>
       expect(
-        view.queryClient.getQueryState(["search", "astrolabe", { keywords_only: true }])?.status
+        view.queryClient.getQueryState([
+          "search",
+          "astrolabe",
+          { count: "none", keywords_only: true },
+        ])?.status
       ).toBe("error")
     );
     expect(screen.getAllByRole("option")).toHaveLength(2);
@@ -1986,7 +2032,11 @@ test("a chip narrows the search, reads back in the person's words, and comes off
 
   try {
     await searchFor(user, "astrolabe");
-    expect(search).toHaveBeenLastCalledWith("astrolabe", { keywords_only: true }, aborts);
+    expect(search).toHaveBeenLastCalledWith(
+      "astrolabe",
+      { count: "none", keywords_only: true },
+      aborts
+    );
 
     await openFilters(user);
     await user.click(screen.getByRole("button", { name: "Status" }));
@@ -1994,7 +2044,7 @@ test("a chip narrows the search, reads back in the person's words, and comes off
     await waitFor(() =>
       expect(search).toHaveBeenLastCalledWith(
         "astrolabe",
-        { keywords_only: true, status: "in_progress" },
+        { count: "none", keywords_only: true, status: "in_progress" },
         aborts
       )
     );
@@ -2032,6 +2082,7 @@ test("a date typed in Updated since narrows the search only once its year is who
     expect(screen.queryByRole("button", { name: /^Remove Updated since/ })).toBeNull();
     // The same box once the year's last digit is typed.
     fireEvent.change(box, { target: { value: "2026-11-22" } });
+    await tick(0);
     await waitFor(() =>
       expect(within(bar()).getByRole("button", { name: /^Remove Updated since/ })).not.toBeNull()
     );
@@ -2060,7 +2111,7 @@ test("a filter changed under the same words marks the first hit, and not the one
     await waitFor(() =>
       expect(search).toHaveBeenLastCalledWith(
         "astrolabe",
-        { keywords_only: true, status: "in_progress" },
+        { count: "none", keywords_only: true, status: "in_progress" },
         aborts
       )
     );
@@ -2096,7 +2147,7 @@ test("a project picked in the panel narrows the search and reads back as its chi
     await waitFor(() =>
       expect(search).toHaveBeenLastCalledWith(
         "astrolabe",
-        { keywords_only: true, project: ["INFRA"] },
+        { count: "none", keywords_only: true, project: ["INFRA"] },
         aborts
       )
     );
@@ -2256,12 +2307,16 @@ test("the author is one of the people, or a typed text, and comes off again", as
       await screen.findByRole("option", { name: "alice@example.com" });
       await user.click(screen.getByRole("combobox", { name: "Search people" }));
       await user.paste(typed);
-      expect(search).toHaveBeenLastCalledWith("astrolabe", { keywords_only: true }, aborts);
+      expect(search).toHaveBeenLastCalledWith(
+        "astrolabe",
+        { count: "none", keywords_only: true },
+        aborts
+      );
       await user.click(screen.getByRole("option", { name: row }));
       await waitFor(() =>
         expect(search).toHaveBeenLastCalledWith(
           "astrolabe",
-          { author, keywords_only: true },
+          { author, count: "none", keywords_only: true },
           aborts
         )
       );
@@ -2270,7 +2325,11 @@ test("the author is one of the people, or a typed text, and comes off again", as
       expect(chip.textContent).toContain(`Author ${author}`);
       await user.click(chip);
       await waitFor(() =>
-        expect(search).toHaveBeenLastCalledWith("astrolabe", { keywords_only: true }, aborts)
+        expect(search).toHaveBeenLastCalledWith(
+          "astrolabe",
+          { count: "none", keywords_only: true },
+          aborts
+        )
       );
     }
   } finally {
@@ -2300,7 +2359,7 @@ test("the page's project is the search's context, not a chip narrowing it", asyn
 
     expect(search).toHaveBeenLastCalledWith(
       "astrolabe",
-      { keywords_only: true, number_project: "LEGION" },
+      { count: "none", keywords_only: true, number_project: "LEGION" },
       aborts
     );
     expect(screen.queryByRole("button", { name: /^Remove Project/ })).toBeNull();

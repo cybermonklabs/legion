@@ -707,7 +707,7 @@ func (w *hiddenTwinWorld) searchAnswer(t *testing.T, target, login string, shape
 	var degraded string
 	if strings.HasPrefix(target, "/api/v2/") {
 		page := apitest.DecodeBody[apisearch.SearchResultsV2ForTest](t, response)
-		results, total, reachable, capped, degraded = page.Items, page.Total, page.Reachable, page.TotalCapped, page.Degraded
+		results, total, reachable, capped, degraded = page.Items, *page.Total, *page.Reachable, page.TotalCapped, page.Degraded
 	} else {
 		found := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
 		results, total, reachable, capped, degraded = found.Results, found.Total, found.Reachable, found.TotalCapped, found.Degraded

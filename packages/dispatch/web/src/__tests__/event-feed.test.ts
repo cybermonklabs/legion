@@ -197,7 +197,7 @@ const READS = {
   results: { key: issueResultsQuery("CORE-1").queryKey },
   rootComment: { key: commentQuery("root-1").queryKey },
   movedRoot: { key: commentQuery("message-0").queryKey },
-  searchAnswer: { key: ["search", "zarquon", { keywords_only: true }] },
+  searchAnswer: { key: ["search", "zarquon", { count: "none", keywords_only: true }] },
   specBlock: {
     data: {
       edges: [],

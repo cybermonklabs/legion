@@ -717,3 +717,36 @@ test("the shell scenario answers a search from the texts it holds, with or witho
     ],
   });
 });
+
+test("the shell scenario's search finds a reply written since it started, answers one page of 20 with the count of every match, and leaves the numbers out for count=none", async () => {
+  const scenario = shellScenario();
+  const running = fake(scenario.endpoints, scenario.world);
+  const [lease] = scenario.world.threads;
+  const written: Response[] = [];
+  for (let reading = 1; reading <= 25; reading++) {
+    written.push(
+      await write(running, "/api/v1/issues/CORE-12/comments", {
+        body: JSON.stringify({ ask_id: lease?.id, body: `The harbour chart reading ${reading}.` }),
+        headers: { "content-type": "application/json" },
+        method: "POST",
+      })
+    );
+  }
+  const search = async (query: string) =>
+    (await fetch(`${running.url}/api/v2/search-results?${query}`)).json();
+
+  const counted = await search("q=harbour");
+  const uncounted = await search("q=harbour&count=none&keywords_only=true");
+
+  expect(written.map(({ status }) => status)).toEqual(Array(25).fill(201));
+  expect(counted).toMatchObject({ limit: 20, reachable: 25, total: 25 });
+  expect(counted.items.map(({ snippet }: { snippet: string }) => snippet)).toEqual(
+    Array.from({ length: 20 }, (_, index) => `The harbour chart reading ${index + 1}.`)
+  );
+  expect(uncounted).toEqual({ ...counted, reachable: null, total: null });
+  expect(await (await fetch(`${running.url}/__fake/report`)).json()).toMatchObject({
+    hidden: [],
+    offContract: [],
+    unanswered: [],
+  });
+});

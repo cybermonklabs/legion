@@ -180,6 +180,7 @@ interface ErrorPayload {
   changed?: readonly StatusChangeEntry[] | null;
   deleted_at?: string;
   deleted_by?: Actor;
+  key?: string;
   limit?: number;
 }
 

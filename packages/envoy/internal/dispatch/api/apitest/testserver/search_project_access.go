@@ -206,7 +206,7 @@ func SearchAnswerOf(t *testing.T, target string, response *httptest.ResponseReco
 	var results []displaymodel.SearchResult
 	if strings.HasPrefix(target, "/api/v2/") {
 		page := apitest.DecodeBody[search.SearchResultsV2ForTest](t, response)
-		results, answer.Total, answer.Reachable, answer.Degraded = page.Items, page.Total, page.Reachable, page.Degraded
+		results, answer.Total, answer.Reachable, answer.Degraded = page.Items, *page.Total, *page.Reachable, page.Degraded
 	} else {
 		found := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
 		results, answer.Total, answer.Reachable, answer.Degraded = found.Results, found.Total, found.Reachable, found.Degraded

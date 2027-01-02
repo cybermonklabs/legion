@@ -152,7 +152,7 @@ export function searchAnswer(
       : rerankFallback === "failed"
         ? "Kept the original result order: reranking failed."
         : undefined;
-  if (typeof search.total !== "number") {
+  if (search.total === undefined) {
     if (offset !== undefined && offset > 0) {
       throw new Error(
         `Dispatch answered without a total: it predates search paging and ignored offset ${offset}, so this would be its first page again.`
@@ -171,15 +171,7 @@ export function searchAnswer(
     };
   }
   const { total, reachable, offset: pageOffset } = search;
-  const matched = Math.max(total, reachable);
-  const counted = search.total_capped === true ? `${matched}+` : `${matched}`;
   const end = pageOffset + count;
-  const cut =
-    search.total_capped === true && total === reachable
-      ? `The search ran out of time before it counted every match, so there may be more than the ${reachable} that the pages reach; narrow the query or name a project to find them.`
-      : reachable < total || search.total_capped === true
-        ? `The pages reach only the best matches, ${reachable} of the ${counted}; narrow the query or name a project to reach the rest.`
-        : undefined;
   const broadened = search.query?.broadened === true ? SEARCH_BROADENED_NOTICE : undefined;
   const wordsLeftOut = search.query?.words_left_out ?? 0;
   const notes = [
@@ -201,6 +193,32 @@ export function searchAnswer(
     ...(broadened === undefined ? {} : { broadened: true }),
     ...(wordsLeftOut === 0 ? {} : { words_left_out: wordsLeftOut }),
   };
+  if (total === null || reachable === null) {
+    const showing = pageOffset === 0 ? "" : `showing ${pageOffset + 1}-${end}, `;
+    return {
+      text:
+        count === 0
+          ? [
+              pageOffset === 0 ? noResults : `No results for "${query}" at offset ${pageOffset}.`,
+              ...notes,
+            ].join("\n")
+          : [
+              `${count} ${noun} for "${query}" (${showing}${search.took_ms} ms)`,
+              ...notes,
+              ...lines,
+              ...(count === search.limit ? [`Next page: offset ${end}.`] : []),
+            ].join("\n"),
+      details,
+    };
+  }
+  const matched = Math.max(total, reachable);
+  const counted = search.total_capped === true ? `${matched}+` : `${matched}`;
+  const cut =
+    search.total_capped === true && total === reachable
+      ? `The search ran out of time before it counted every match, so there may be more than the ${reachable} that the pages reach; narrow the query or name a project to find them.`
+      : reachable < total || search.total_capped === true
+        ? `The pages reach only the best matches, ${reachable} of the ${counted}; narrow the query or name a project to reach the rest.`
+        : undefined;
   if (count === 0) {
     return {
       text:

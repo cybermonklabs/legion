@@ -392,7 +392,7 @@ func TestNumericIssueKeysKeepExplicitPrecedenceAndProjectNarrowing(t *testing.T)
 				var total, reachable int
 				if route == "/api/v2/search-results" {
 					page := apitest.DecodeBody[search.SearchResultsV2ForTest](t, response)
-					results, total, reachable = page.Items, page.Total, page.Reachable
+					results, total, reachable = page.Items, *page.Total, *page.Reachable
 				} else {
 					page := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
 					results, total, reachable = page.Results, page.Total, page.Reachable
@@ -430,7 +430,7 @@ func TestNumericIssueKeysKeepExplicitPrecedenceAndProjectNarrowing(t *testing.T)
 			var total, reachable int
 			if route == "/api/v2/search-results" {
 				page := apitest.DecodeBody[search.SearchResultsV2ForTest](t, response)
-				results, total, reachable = page.Items, page.Total, page.Reachable
+				results, total, reachable = page.Items, *page.Total, *page.Reachable
 			} else {
 				page := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
 				results, total, reachable = page.Results, page.Total, page.Reachable

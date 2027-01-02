@@ -307,7 +307,7 @@ func beforeArmsAnswer(t *testing.T, target, body string) (lines, items []string)
 		if err := json.Unmarshal([]byte(body), &page); err != nil {
 			t.Fatalf("decode the answer of %s: %v", target, err)
 		}
-		results, total, reachable, capped, degraded = page.Items, page.Total, page.Reachable, page.TotalCapped, page.Degraded
+		results, total, reachable, capped, degraded = page.Items, *page.Total, *page.Reachable, page.TotalCapped, page.Degraded
 	} else {
 		var found displaymodel.SearchResponse
 		if err := json.Unmarshal([]byte(body), &found); err != nil {

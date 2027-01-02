@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  `total` and `reachable` of a search answer can be null in both Dispatch API documents: a search with
+  the new parameter `count=none` answers its hits without a number.
+time: 2027-01-01T23:00:00Z
+custom:
+  Issue: INFRA-7302

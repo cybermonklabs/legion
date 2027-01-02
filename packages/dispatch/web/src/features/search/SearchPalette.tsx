@@ -6,7 +6,7 @@ import {
   SEARCH_DEGRADED_MEANING_TIMEOUT,
   searchWordsLeftOutNotice,
 } from "@legion/contracts/dispatch-api-constants";
-import type { SearchResult } from "@legion/contracts/dispatch-api-v2";
+import type { SearchResult, SearchResultsV2 } from "@legion/contracts/dispatch-api-v2";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import {
   Badge,
@@ -419,6 +419,15 @@ function useSearchNarrowing({
   };
 }
 
+function bestOfMatches(
+  shown: number,
+  { limit, total, total_capped }: SearchResultsV2
+): string | undefined {
+  if (total === null) return shown === limit ? `${shown}` : undefined;
+  if (total_capped === true) return `${shown} of ${total}+`;
+  return total > shown ? `${shown} of ${total}` : undefined;
+}
+
 export function SearchPalette({
   early,
   onClose,
@@ -511,6 +520,7 @@ function PaletteContents({
   const wordsLeftOut = search.data?.query?.words_left_out ?? 0;
   const operators = broadened ? [] : searchOperators(search.data?.query?.operators);
   const degraded = search.data?.degraded;
+  const bestOf = search.data === undefined ? undefined : bestOfMatches(results.length, search.data);
   const groups = groupResults(results);
   const keyOrTitle =
     TYPED_ISSUE_KEY.test(searchText) ||
@@ -879,12 +889,8 @@ function PaletteContents({
         <p className={`shrink-0 px-3 py-3 text-sm [overflow-wrap:anywhere] ${textMutedOnSurface}`}>
           No results for &quot;{searchText}&quot;
         </p>
-      ) : search.data?.total !== undefined &&
-        (search.data.total > results.length || search.data.total_capped === true) ? (
-        <p className={barNoteClassName}>
-          Showing the best {results.length} of {search.data.total}
-          {search.data.total_capped === true ? "+" : ""} matches
-        </p>
+      ) : bestOf !== undefined ? (
+        <p className={barNoteClassName}>Showing the best {bestOf} matches</p>
       ) : projects.isError && needle !== "" ? (
         <div className="shrink-0 p-3">
           <QueryError

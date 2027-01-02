@@ -71,6 +71,9 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"item was last written. filters echoes project, [] for none. "+
 	"kind=, repeatable, one of issue, document, comment, ask and message, keeps the rows of the kinds named alone, "+
 	"before anything is ranked, counted or paged, and none is every kind, as GET /api/v1/search/results reads it. "+
+	"count=none leaves the numbers out: no count of the matches runs for the answer, total and reachable are null and "+
+	"total_capped is absent, and the hits and their order are those of the same search with its count; capped, the "+
+	"default, is the count described above. "+
 	"keywords_only=true runs the keyword leg alone and makes no embedding call, and its answer is not stamped "+
 	"degraded for leaving meaning out. Only a search index that is still being built stamps it (indexes_building), and it can then "+
 	"miss items. Without it a search also runs its available meaning legs wherever an embedder is configured. %s %s "+
@@ -96,6 +99,7 @@ type searchResultsV2Query struct {
 	From           *time.Time `query:"from"`
 	To             *time.Time `query:"to"`
 	KeywordsOnly   bool       `query:"keywords_only"`
+	Count          string     `query:"count" enum:"capped,none"`
 	Kind           []string   `query:"kind" enum:"issue,document,comment,ask,message"`
 }
 
@@ -108,15 +112,15 @@ type searchFiltersV2 struct {
 }
 
 type searchResultsV2 struct {
-	core.Page[displaymodel.SearchResult] `dispatch:"private"`
-	Reachable                            int                      `json:"reachable"`
-	TotalCapped                          bool                     `json:"total_capped,omitempty"`
-	TookMS                               int64                    `json:"took_ms"`
-	Degraded                             string                   `json:"degraded,omitempty"`
-	RerankFallback                       string                   `json:"rerank_fallback,omitempty" enum:"timed_out,failed"`
-	Query                                model.SearchQueryReading `json:"query"`
-	Filters                              searchFiltersV2          `json:"filters"`
-	SearchID                             string                   `json:"search_id,omitempty"`
+	core.LogPage[displaymodel.SearchResult] `dispatch:"private"`
+	Reachable                               *int                     `json:"reachable"`
+	TotalCapped                             bool                     `json:"total_capped,omitempty"`
+	TookMS                                  int64                    `json:"took_ms"`
+	Degraded                                string                   `json:"degraded,omitempty"`
+	RerankFallback                          string                   `json:"rerank_fallback,omitempty" enum:"timed_out,failed"`
+	Query                                   model.SearchQueryReading `json:"query"`
+	Filters                                 searchFiltersV2          `json:"filters"`
+	SearchID                                string                   `json:"search_id,omitempty"`
 }
 
 func (s *Server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
@@ -157,12 +161,16 @@ func (s *Server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
 	if parameters.Until != nil {
 		filters.To = parameters.Until.Format(time.RFC3339Nano)
 	}
-	routing.WriteJSON(w, http.StatusOK, searchResultsV2{
-		Page:      core.NewPage(response.Results, response.Total, query.PageQuery),
-		Reachable: response.Reachable, TotalCapped: response.TotalCapped, TookMS: response.TookMS, Degraded: response.Degraded,
+	answer := searchResultsV2{
+		LogPage: core.LogPage[displaymodel.SearchResult]{Items: response.Results, Limit: query.Limit, Offset: query.Offset},
+		TookMS:  response.TookMS, Degraded: response.Degraded,
 		RerankFallback: response.RerankFallback,
 		Query:          response.Query, Filters: filters, SearchID: response.SearchID,
-	})
+	}
+	if !parameters.Uncounted {
+		answer.Total, answer.Reachable, answer.TotalCapped = &response.Total, &response.Reachable, response.TotalCapped
+	}
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func searchParametersV2(r *http.Request, query searchResultsV2Query) (searchkit.SearchParameters, *apicode.Refused) {
@@ -186,7 +194,7 @@ func searchParametersV2(r *http.Request, query searchResultsV2Query) (searchkit.
 	}
 	kinds, _ := parseSearchKinds(query.Kind)
 	parameters := searchkit.SearchParameters{Text: text, NumberProject: numberProject, Since: query.From, Until: query.To,
-		Kinds: kinds, KindsNamed: len(query.Kind) > 0, Limit: query.Limit, Offset: query.Offset, KeywordsOnly: query.KeywordsOnly, Trees: texttrees.Wanted(r)}
+		Kinds: kinds, KindsNamed: len(query.Kind) > 0, Limit: query.Limit, Offset: query.Offset, KeywordsOnly: query.KeywordsOnly, Uncounted: query.Count == searchCountNone, Trees: texttrees.Wanted(r)}
 	if query.Status != nil {
 		if parameters.Status = strings.TrimSpace(*query.Status); !model.IsIssueStatus(parameters.Status) {
 			return searchkit.SearchParameters{}, searchStatusRefusal()

@@ -81,6 +81,17 @@ func (s *Server) searchRefusal(ctx context.Context, span time.Duration, err erro
 
 const searchRequestKeyHex = 16
 
+const (
+	searchCountCapped = "capped"
+	searchCountNone   = "none"
+)
+
+type uncountedSearchResponse struct {
+	displaymodel.SearchResponse
+	Total     *int `json:"total"`
+	Reachable *int `json:"reachable"`
+}
+
 func (s *Server) searchRequestKey(parameters searchkit.SearchParameters) string {
 	since := ""
 	if parameters.Since != nil {
@@ -99,6 +110,9 @@ func (s *Server) searchRequestKey(parameters searchkit.SearchParameters) string 
 		parameters.Limit, parameters.Offset, parameters.KeywordsOnly, parameters.Trees, asOf}
 	if parameters.NamingEveryKindReorders() {
 		members = append(members, searchkit.SearchIndexedKinds)
+	}
+	if parameters.Uncounted {
+		members = append(members, searchCountNone)
 	}
 	normalized, _ := json.Marshal(members)
 	mac := hmac.New(sha256.New, s.SearchLogKey)
@@ -144,6 +158,11 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 		}
 		keywordsOnly = parsed
 	}
+	count := query["count"]
+	if len(count) > 1 || len(count) == 1 && count[0] != searchCountCapped && count[0] != searchCountNone {
+		core.WriteError(w, r, apicode.InvalidQuery, "count must be "+searchCountCapped+" or "+searchCountNone)
+		return
+	}
 	status, author, since, ok := parseSearchFilters(w, r, query)
 	if !ok {
 		return
@@ -174,7 +193,7 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 	reading := searchkit.ReadSearchQuery(searchText)
 	parameters := searchkit.SearchParameters{Text: searchText, Project: project, NumberProject: numberProject,
 		Status: status, Author: author, Since: since, Kinds: kinds, KindsNamed: len(query["kind"]) > 0, Limit: limit, Offset: offset,
-		KeywordsOnly: keywordsOnly, Trees: texttrees.Wanted(r), Reading: &reading, Who: who, Viewer: viewer}
+		KeywordsOnly: keywordsOnly, Uncounted: query.Get("count") == searchCountNone, Trees: texttrees.Wanted(r), Reading: &reading, Who: who, Viewer: viewer}
 	parameters, err := searchkit.Of(s.Server).StartSearch(r.Context(), parameters)
 	if err != nil {
 		s.WriteHandlerError(w, r, s.searchRefusal(r.Context(), searchkit.Of(s.Server).SearchSpan(r.Context()), err))
@@ -200,6 +219,11 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	response.Filters = searchAppliedFilters(parameters)
+	if parameters.Uncounted {
+		response.TotalCapped = false
+		routing.WriteJSON(w, http.StatusOK, uncountedSearchResponse{SearchResponse: response})
+		return
+	}
 	routing.WriteJSON(w, http.StatusOK, response)
 }
 

@@ -16,7 +16,10 @@
       "$ref": "#/components/schemas/SearchQueryReading"
     },
     "reachable": {
-      "type": "integer"
+      "type": [
+        "integer",
+        "null"
+      ]
     },
     "rerank_fallback": {
       "enum": [
@@ -42,7 +45,10 @@
       "type": "integer"
     },
     "total": {
-      "type": "integer"
+      "type": [
+        "integer",
+        "null"
+      ]
     },
     "total_capped": {
       "type": "boolean"

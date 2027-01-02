@@ -180,6 +180,9 @@ The column of an issue or a document is always tested: a document's text begins 
 A search without a condition that names kinds, or that reads the own index of each kind, sends a capped count of its own.
 That count runs after the page.
 Where it runs out of the search's time, the answer keeps its page, `total` is `reachable` and `total_capped` is true.
+With `count=none` the search sends no such count, `total` and `reachable` are null, and the hits and their order are the same.
+A read that counts to choose its way, as one by an author does, still counts, and the answer leaves its number out.
+The web app asks so while a person types, and its full search after the pause brings the number.
 A search with a condition first looks up the rows that meet it, its quotes and excluded words included (`SearchParameters.conditionRows`), however many rows hold its words.
 Two statements do so.
 The first finds the rows that meet the condition and asks nothing about the reader, an issue's status or the time of its last change.

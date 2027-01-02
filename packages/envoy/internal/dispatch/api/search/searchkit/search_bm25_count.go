@@ -96,6 +96,10 @@ func countAfterPage(ctx context.Context, tx pgx.Tx, parameters SearchParameters,
 	if parameters.Versions != nil || !parameters.countsAfter(read) {
 		return nil
 	}
+	if parameters.Uncounted {
+		page.Total = page.Reachable
+		return nil
+	}
 	clock := parameters.boundClock()
 	started := clock.Now()
 	err := setSearchRemainingBound(ctx, tx, parameters, read.deadline, 0)
