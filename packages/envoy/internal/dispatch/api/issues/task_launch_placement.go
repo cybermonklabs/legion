@@ -237,18 +237,7 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 	}
 	input.Repository = requested
 	var currentHead, currentRepository string
-	var original *workflowstore.TaskAttempt
-	if mayTakeNewTaskPlace(a, turn) || sameLaunchBinding {
-		original = workflow.ImportedRetroSource(a)
-	}
-	if original != nil && original.Report != nil {
-		pull := workflow.RecordedResultPull(original)
-		if pull != nil && pull.RepositoryID == 0 && pull.PullID == 0 {
-			// The retrospective can read the recorded change without claiming a current pull by name.
-			assigned, currentRepository, currentHead = pull, pull.Repository, original.Report.Commit
-		}
-	}
-	if currentHead == "" && assigned != nil {
+	if assigned != nil {
 		currentRepository = assigned.Repository
 		pull := delivery
 		if !production && assigned.RepositoryID == 0 && assigned.PullID == 0 {
@@ -286,6 +275,17 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 		}
 		if production {
 			currentHead = merge
+		}
+		if currentHead == "" && (pull == nil || pull.Head == "") && assigned.RepositoryID == 0 && assigned.PullID == 0 &&
+			(mayTakeNewTaskPlace(a, turn) || sameLaunchBinding) {
+			if original := workflow.ImportedRetroSource(a); original != nil && original.Report != nil {
+				recorded := workflow.RecordedResultPull(original)
+				if recorded != nil && recorded.Number == assigned.Number && strings.EqualFold(recorded.Repository, assigned.Repository) &&
+					recorded.RepositoryID == 0 && recorded.PullID == 0 {
+					// The original result supplies a revision without claiming a current pull by name.
+					currentHead = original.Report.Commit
+				}
+			}
 		}
 	}
 	placementRepository := strings.ToLower(currentRepository)

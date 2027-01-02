@@ -204,6 +204,9 @@ func TestRetroImportRequiresItsOriginalEligibleSource(t *testing.T) {
 		{"sealed earlier legacy alias already reported", "", "pass", "passed", "", 2, 1, true, true, true, true, false, http.StatusOK},
 		{"legacy alias beside newer work without pull IDs", "", "pass", "", "newer work", 2, 1, true, true, true, false, false, http.StatusOK},
 		{"canonical import beside newer work without pull IDs", "work", "pass", "", "newer work", 2, 1, false, true, true, false, false, http.StatusOK},
+		{"canonical import uses the observed moved pull head", "work", "pass", "", "moved pull", 1, 1, false, true, true, false, false, http.StatusOK},
+		{"legacy alias replays a launch with no assigned pull", "", "pass", "", "unassigned launch", 1, 1, true, true, true, false, false, http.StatusOK},
+		{"legacy alias registers one replacement at its retained moved head", "", "pass", "", "moved alias", 1, 1, true, true, true, false, false, http.StatusOK},
 		{"legacy alias without a qualifying run", "", "", "", "", 1, 1, true, true, false, false, false, http.StatusOK},
 		{"fabricated legacy alias", "", "pass", "", "", 1, 1, true, false, true, false, false, http.StatusOK},
 		{"legacy alias written by another daemon", "", "pass", "", "other writer", 1, 1, true, true, true, false, false, http.StatusOK},
@@ -217,6 +220,7 @@ func TestRetroImportRequiresItsOriginalEligibleSource(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			newerWork := tc.mode == "newer work"
+			aliasRetry := tc.mode == "moved alias"
 			rig := testserver.NewTaskWorkflowRig(t)
 			issue := rig.Issue.Key
 			team, importID, planID := uuid.NewString(), uuid.New(), uuid.NewString()
@@ -232,18 +236,27 @@ func TestRetroImportRequiresItsOriginalEligibleSource(t *testing.T) {
 				tasks = append(tasks, map[string]any{"id": taskKey, "role": "retro", "merges": false})
 			}
 			placement := map[string]any{"workspace": "issue", "place_key": "legion/" + issue, "revision": apitest.TaskWorkflowHead}
+			pullHead := apitest.TaskWorkflowHead
+			if tc.mode == "moved pull" || aliasRetry {
+				pullHead = strings.Repeat("c", 40)
+			}
+			var heldBinding string
 			if tc.protectedPull {
 				rig.HoldSettlementRepository(t)
 				apitest.SeedExec(t, rig.Database, "the protected default branch",
 					`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 					values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, strings.Repeat("b", 40))
-				apitest.WriteKnownMergeOnBase(t, rig.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, issue, "main", apitest.MergeCommit)
+				if tc.mode == "moved pull" {
+					apitest.WriteHead(t, rig.Database, apitest.SettlementRepo, apitest.SettlementPull, pullHead, "open", issue)
+				} else {
+					apitest.WriteKnownMergeOnBase(t, rig.Database, apitest.SettlementRepo, apitest.SettlementPull, pullHead, issue, "main", apitest.MergeCommit)
+				}
 				apitest.SeedExec(t, rig.Database, "attribute the verified pull",
 					`update pull_request_heads set attribution_complete = true where repo = $1 and number = $2 and issue_key = $3`,
 					apitest.SettlementRepo, apitest.SettlementPull, issue)
 				apitest.VerifyFixturePullRepository(t, rig.Database, apitest.SettlementRepo, apitest.SettlementPull)
 				placement["repository"], placement["pull_request"] = apitest.SettlementRepo, apitest.SettlementPull
-				if !newerWork {
+				if !newerWork && !aliasRetry && tc.mode != "moved pull" && tc.mode != "unassigned launch" {
 					placement["repository_id"], placement["pull_id"] = apitest.TestPullIDs(apitest.SettlementRepo, apitest.SettlementPull)
 				}
 			}
@@ -314,6 +327,16 @@ func TestRetroImportRequiresItsOriginalEligibleSource(t *testing.T) {
 			}
 			if tc.mode == "other writer" {
 				duty["launches"] = []map[string]any{{"number": 1, "session": worker.Token, "binding_id": uuid.NewString(), "placement": placement}}
+			}
+			if tc.mode == "unassigned launch" || aliasRetry {
+				heldBinding = uuid.NewString()
+				prior := map[string]any{"workspace": "issue", "place_key": "legion/" + issue,
+					"repository": apitest.SettlementRepo, "revision": strings.Repeat("b", 40)}
+				if aliasRetry {
+					prior["revision"], prior["pull_request"] = pullHead, apitest.SettlementPull
+				}
+				duty["launches"] = []map[string]any{{"number": 1, "session": worker.Token, "binding_id": heldBinding,
+					"agent_key": worker.Token, "placement": prior}}
 			}
 			attempts := []map[string]any{source, duty}
 			if tc.priorPass {
@@ -417,26 +440,67 @@ func TestRetroImportRequiresItsOriginalEligibleSource(t *testing.T) {
 				if original := apitest.TaskAttemptIn(t, view, work); original.Delivered || original.PassStands {
 					t.Fatalf("expected only the original positional evidence to stand beside newer work: %+v", original)
 				}
+			}
+			if newerWork || tc.mode == "moved pull" {
 				binding := report.Binding{
 					TeamRun: team, BindingID: uuid.NewString(), AgentKey: worker.Token,
 					Repository: apitest.SettlementRepo, PullRequest: apitest.SettlementPull,
-					Revision: strings.Repeat("e", 40), ReadinessRevision: f.LaunchRevision(t, retro),
+					Revision: pullHead, ReadinessRevision: f.LaunchRevision(t, retro),
 				}
 				url := "/runs/" + retro + "/launches/1" + apitest.DurableReportBind
-				apitest.WantStatus(t, "refuse a checkout other than the original result",
-					f.Call(t, http.MethodPut, url, f.Daemon, binding), http.StatusConflict)
-				binding.Revision = apitest.TaskWorkflowHead
+				wrong := binding
+				wrong.Revision = strings.Repeat("e", 40)
+				if !tc.oldAlias {
+					apitest.WantStatus(t, "refuse a checkout other than the authorized revision",
+						f.Call(t, http.MethodPut, url, f.Daemon, wrong), http.StatusConflict)
+				}
 				confirmation := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t,
-					"confirm the original retrospective launch beside newer work",
+					"reserve the retrospective at the authorized revision",
 					f.Call(t, http.MethodPut, url, f.Daemon, binding), http.StatusOK))
-				if p := confirmation.Placement; p == nil || p.Revision != apitest.TaskWorkflowHead ||
+				if p := confirmation.Placement; p == nil || p.Revision != pullHead ||
 					p.RepositoryID != 0 || p.PullID != 0 {
-					t.Fatalf("confirmation changed the original revision or assigned a pull identity: %+v", p)
+					t.Fatalf("confirmation changed the authorized revision or assigned a pull identity: %+v", p)
 				}
 				binding.Session = worker.Token
 				binding.ReadinessRevision = f.LaunchRevision(t, retro)
+				wrong.Session, wrong.ReadinessRevision = binding.Session, binding.ReadinessRevision
+				apitest.WantStatus(t, "refuse a revision change on the existing reservation",
+					f.Call(t, http.MethodPut, url, f.Daemon, wrong), http.StatusConflict)
 				apitest.WantStatus(t, "register the session on the original retrospective launch",
 					f.Call(t, http.MethodPut, url, f.Daemon, binding), http.StatusOK)
+			} else if heldBinding != "" {
+				head, number := strings.Repeat("b", 40), 0
+				if aliasRetry {
+					head, number = pullHead, apitest.SettlementPull
+				}
+				bind := report.Binding{
+					TeamRun: team, Session: worker.Token, BindingID: heldBinding, AgentKey: worker.Token,
+					Repository: apitest.SettlementRepo, Revision: head, PullRequest: number,
+				}
+				confirm := func(what, route string) {
+					t.Helper()
+					bind.ReadinessRevision = f.LaunchRevision(t, retro)
+					answer := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, what,
+						f.Call(t, http.MethodPut, route+apitest.DurableReportBind, f.Daemon, bind), http.StatusOK))
+					if p := answer.Placement; p == nil || p.Revision != head || p.PullRequest != number {
+						t.Fatalf("%s changed the original launch placement: %+v", what, p)
+					}
+				}
+				route := "/runs/" + retro + "/launches/"
+				confirm("replay the original launch", route+"1")
+				if aliasRetry {
+					apitest.WantStatus(t, "retire the original launch", f.Call(t, http.MethodDelete, route+"1", f.Daemon, nil), http.StatusOK)
+					replacement := rig.Worker(t, "replacement-retro-session")
+					bind.BindingID, bind.AgentKey, bind.Session = uuid.NewString(), replacement.Token, ""
+					confirm("reserve the replacement at the retained revision", route+"2")
+					confirm("replay the replacement reservation", route+"2")
+					bind.Session = replacement.Token
+					confirm("register the replacement's session", route+"2")
+					if attempt := apitest.TaskAttemptIn(t, f.Workflow(t), retro); len(attempt.Launches) != 2 ||
+						!attempt.Launches[0].Retired || attempt.Launches[1].Session != replacement.Token {
+						t.Fatalf("expected only the retired original and its replacement: %+v", attempt.Launches)
+					}
+				}
 			} else if tc.protectedPull && !apitest.TaskAttemptIn(t, view, work).Delivered {
 				t.Fatal("the fixture has not established protected delivery")
 			}
