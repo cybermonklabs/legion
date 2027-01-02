@@ -59,7 +59,7 @@ func (read reading) documents(ctx context.Context, rows []row, items []ops.Node)
 	if len(refKeys)+len(ids)+len(projects) == 0 {
 		return nil
 	}
-	found, err := read.Deps.Store.Pool.Query(ctx, documentsNamed, refKeys, ids, projects, slugs)
+	found, err := read.StoreOf(ctx).Pool.Query(ctx, documentsNamed, refKeys, ids, projects, slugs)
 	if err != nil {
 		return fmt.Errorf("read the documents of nodes: %w", err)
 	}

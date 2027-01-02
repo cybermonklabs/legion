@@ -31,13 +31,15 @@ var List = routing.Declare(Operations, routing.Operation[ListInput, ListAnswer]{
 			"Read with issue and kind=decision, which lists the open questions too, it has its text and all that it decided in the object decision, and no object block. Read by ref, it has no object decision.",
 	},
 	Policy: routing.Policy{
-		Resource:     "nodes",
-		Kind:         routing.KindCollection,
-		Versions:     routing.OnlyV2,
-		Caller:       routing.Caller{Kind: routing.CallerSignedIn},
-		Authorities:  []routing.AuthorityRule{{Where: routing.AuthorityWhere{In: routing.PartQuery, Name: "person"}, Scopes: routing.Scopes{model.ScopePerson}}},
-		Sight:        routing.SightFiltered,
-		Read:         routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
+		Resource:    "nodes",
+		Kind:        routing.KindCollection,
+		Versions:    routing.OnlyV2,
+		Caller:      routing.Caller{Kind: routing.CallerSignedIn},
+		Authorities: []routing.AuthorityRule{{Where: routing.AuthorityWhere{In: routing.PartQuery, Name: "person"}, Scopes: routing.Scopes{model.ScopePerson}}},
+		Sight:       routing.SightFiltered,
+		Read: routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory, WriteNote: "Writes nothing itself. " +
+			"For a caller that sent Dispatch-Trees: 1, the document of a text that calls a footnote is read through the document service. " +
+			"The service queues a document with more than one stored update for its own compaction, which changes nothing that a reader reads."},
 		CrossProject: true,
 		List:         resource.Bounds,
 		Orders:       Paging.Orders(),

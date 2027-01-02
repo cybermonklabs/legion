@@ -99,7 +99,7 @@ func (entry decisionEntry) node() *ops.Decision {
 		KeptBy: entry.KeptBy, KeptTextSum: entry.KeptTextSum,
 		Replaced: entry.Replaced, Kept: entry.Kept, WaitingReview: entry.WaitingReview,
 		ChangedVersion: entry.ChangedVersion, ChangedAt: entry.ChangedAt, Shaped: entry.Shaped, FromAsk: entry.FromAsk,
-		QuestionDocument: ops.TextScope{TextScope: entry.QuestionDocument}, Readings: make([]ops.Reading, len(entry.Readings)),
+		QuestionDocument: entry.QuestionDocument, Readings: make([]ops.Reading, len(entry.Readings)),
 	}
 	for index, reading := range entry.Readings {
 		decision.Readings[index] = ops.Reading{

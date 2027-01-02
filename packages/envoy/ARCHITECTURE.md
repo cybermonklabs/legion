@@ -1258,6 +1258,10 @@ The six share one module, which pins their dependency versions, and one image; t
   A read that meets a stored answer close to its expiry answers from it at once and starts the next fetch: it does so once the rest of the answer's 5 seconds is no longer than twice the time the last refresh took, and never in their first half.
   A fetch ahead of expiry calls unless a newer stored answer has superseded the one it refreshes, and keeps the database clock of the read that started it.
 
+- `GET /api/v2/nodes` is the one read that lists nodes: by their addresses, of an issue, on a node or of a person.
+  It answers a node in the same form each way, and what one kind alone has stands in the object with that kind's name, so a new kind adds an object and changes no reader.
+  Each way leaves out what its reader may not see before it cuts a page, and counts in `total` only what is left.
+
 - `graph_nodes` and `graph_tuples` also hold each priority, step, plan, milestone and attestation, equal to its row in `priority_nodes`, `priority_tuples`, `workflow_nodes` and `workflow_tuples`.
   Triggers of these four tables copy each write in its own transaction, because two builds write at once and only a trigger sees the writes of both.
   Every reader and writer uses the four tables until the release that moves them, which asks for the proof of `graphstore.CopyStores` that both sides are equal.
@@ -5622,8 +5626,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A listener that has missed the latest move leaves a consumer with a higher number alone, since that one serves the session now.
   A topic that only such a consumer lacks is no lost one, since the native path brought that topic's mail.
   The listener takes the record's topics over before it plans the first registration of the stay or ends a topic of the session, and once, since the agent follows and leaves topics from then on.
-  A row that had nothing to keep and was deleted since gets none of them again: the known-session record still tells that they were taken over.
-  While that record cannot be read, the listener makes no row in place of one that is gone, and tells the program to try again.
+  The known-session record tells that they were taken over, also where the row or its number of the stay is lost since, and then no topic changes: a topic that the agent has ended would come back, and one that it has followed since would go.
+  A stored row gets its number again, and a row that is gone or does not decode is left so, because an empty one in its place would say that the session follows nothing, and the listener would narrow the consumer's filter to it.
+  The session's own registration is not refused for such a row, since nothing else ends the loss: it stores a row with the topics that it names and with the number of the stay.
+  While the known-session record cannot be read, the listener writes no row that lacks the number, and tells the program to try again.
   A record that does not decode counts as none: the registration replaces it only after this step, so a refusal here would come again each time.
   It ends no topic either while its last answer is that another path serves the session and the record of its move cannot be read: the session can have come back since, and the topic would come back with it.
   Once a consumer of the stay stands, the listener tells the session's project that its deliveries reach it again (`listenerwire.DeliveryReady`), and it tells the session in one letter what may be missing.

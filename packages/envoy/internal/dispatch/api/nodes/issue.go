@@ -55,7 +55,7 @@ func lensChildrenOfIssue(stored, kind, own string) string {
 
 func (read reading) ofIssue(ctx context.Context) (ops.NodeList, error) {
 	key := read.in.Issue
-	found, sees, err := core.ReadSightRow(asof.WithoutCut(ctx), read.Deps.Store.Pool, routing.ProjectPathIssue, core.StepPath{"key": key}, *read.who.Viewer)
+	found, sees, err := core.ReadSightRow(asof.WithoutCut(ctx), read.StoreOf(ctx).Pool, routing.ProjectPathIssue, core.StepPath{"key": key}, *read.who.Viewer)
 	if err != nil {
 		return ops.NodeList{}, err
 	}
@@ -89,7 +89,7 @@ func (read reading) ofIssue(ctx context.Context) (ops.NodeList, error) {
 }
 
 func (read reading) onNode(ctx context.Context) (ops.NodeList, error) {
-	ids, err := graph.LensesOn(ctx, read.Deps.Store.Pool, read.who, read.in.On)
+	ids, err := graph.LensesOn(ctx, read.StoreOf(ctx).Pool, read.who, read.in.On)
 	if err != nil {
 		return ops.NodeList{}, err
 	}
@@ -97,7 +97,7 @@ func (read reading) onNode(ctx context.Context) (ops.NodeList, error) {
 }
 
 func (read reading) members(ctx context.Context, kind, statement string, arguments ...any) ([]refs.Target, error) {
-	rows, err := read.Deps.Store.Pool.Query(ctx, statement, arguments...)
+	rows, err := read.StoreOf(ctx).Pool.Query(ctx, statement, arguments...)
 	if err != nil {
 		return nil, fmt.Errorf("read the nodes of the kind %s of %s: %w", kind, read.in.Issue, err)
 	}

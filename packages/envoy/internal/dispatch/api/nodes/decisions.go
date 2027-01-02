@@ -22,7 +22,7 @@ func (read reading) decisions(ctx context.Context) (ops.NodeList, error) {
 		return ops.NodeList{}, err
 	}
 	targets := decisions.Targets()
-	names, err := refs.TargetNames(ctx, read.Deps.Store.Pool, read.who, targets, read.Deps.Origins)
+	names, err := refs.TargetNames(ctx, read.StoreOf(ctx).Pool, read.who, targets, read.Deps.Origins)
 	if err != nil {
 		return ops.NodeList{}, err
 	}

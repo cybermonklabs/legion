@@ -516,6 +516,9 @@ func (rig *originRig) pastTheOrigins(t *testing.T, target string) (with, without
 			if route.Method != http.MethodGet {
 				continue
 			}
+			if route.Ref.NamesOperation() {
+				route = api.ServerOperationsForTest(rig.Served)[route.Method+" "+route.Pattern]
+			}
 			chain := api.WithAPIVersionForTest(route.Version, api.ServerThroughLayersForTest(rig.Served, layers, route))
 			mux.HandleFunc(route.Method+" "+route.Pattern, func(w http.ResponseWriter, r *http.Request) {
 				chain(w, r.WithContext(context.WithValue(r.Context(), core.ResolvedCallerKeyForTest{}, caller)))
