@@ -95,7 +95,7 @@ func TestRelatedSuggestionPreservesANowPrivatePlanBinding(t *testing.T) {
 		i := slices.IndexFunc(answer.Related, func(item displaymodel.WriteSuggestion) bool {
 			return item.Kind == "document" && item.ID == plan.ID && item.Owner.Key == consumer
 		})
-		if answer.Outcome != searchkit.RelatedFoundForTest || answer.Search != searchkit.RelatedKeywordsOnlyForTest || i < 0 {
+		if answer.Outcome != searchkit.RelatedFound || answer.Search != searchkit.RelatedKeywordsOnly || i < 0 {
 			t.Fatalf("related check did not find public plan %s by its prose: %s", plan.ID, response.Body)
 		}
 		item := answer.Related[i]
@@ -280,7 +280,7 @@ func seedRelatedChecks(t *testing.T, database *store.Store, askID string, checks
 				 outcome, search, reason, keyword_ms, total_ms)
 			values ($1, $2, $3, $4, $5, $6, 'user', 'alice', $7, $8, $9, $10, $11)
 		`, check.at, check.project, check.kind, check.issue, ask, block, check.outcome,
-			searchkit.NullableTextForTest(check.search), searchkit.NullableTextForTest(check.reason), check.keywordMS, check.totalMS); err != nil {
+			searchkit.NullableText(check.search), searchkit.NullableText(check.reason), check.keywordMS, check.totalMS); err != nil {
 			t.Fatalf("seed related_checks %+v: %v", check, err)
 		}
 	}

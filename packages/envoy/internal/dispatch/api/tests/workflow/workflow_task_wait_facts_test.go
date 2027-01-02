@@ -15,7 +15,9 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
@@ -163,6 +165,10 @@ func TestATaskWaitThatALaterOneReplacedHasNoReason(t *testing.T) {
 	if got["ended_at"] == nil || got["ended_at"] != later["declared_at"] || got["end_reason"] != nil || got["own_job"] != true {
 		t.Fatalf("the replaced wait is %v, want it ended when the later one was declared (%v), with no reason and its own job kept", got, later["declared_at"])
 	}
+	replayed := answeredTaskWait(t, "repeat the retired wait", rig.declare(t, first, `,"own_job":true`))
+	if !maps.Equal(replayed, got) || !maps.Equal(rig.stored(t, second), later) {
+		t.Fatalf("repeating retired wait changed it from %v to %v or displaced current wait %s", got, replayed, second)
+	}
 }
 
 func TestATaskWaitWithAnUnknownValueIsRefusedAndChangesNothing(t *testing.T) {
@@ -183,6 +189,36 @@ func TestATaskWaitWithAnUnknownValueIsRefusedAndChangesNothing(t *testing.T) {
 	refusedWith("end_reason as a number", rig.end(t, id, `,"end_reason":1`), "INVALID_JSON", "end_reason", "a string")
 	if got := rig.stored(t, id); !maps.Equal(got, standing) {
 		t.Fatalf("a refused end changed the wait from %v to %v", standing, got)
+	}
+}
+
+func TestATaskWaitCannotExtendBeyondTwentyFourHours(t *testing.T) {
+	t.Parallel()
+	rig := newTaskWaitFactsRig(t)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	api.ServerDepsForTest(rig.Served).Clock = clocktest.New(now)
+	for _, tc := range []struct {
+		name  string
+		after time.Duration
+	}{
+		{name: "exactly one day", after: 24 * time.Hour},
+		{name: "one microsecond longer", after: 24*time.Hour + time.Microsecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := uuid.NewString()
+			deadline := now.Add(tc.after).Format(time.RFC3339Nano)
+			response := rig.Call(t, http.MethodPut, "/workflow/waits/"+id, rig.Daemon,
+				json.RawMessage(`{"task_wait":{`+rig.proof+`,"waiting_on":"the benchmark","wake_at":"`+deadline+`"}}`))
+			if tc.after > 24*time.Hour {
+				apitest.RequireRefused(t, response, http.StatusBadRequest, "INVALID_ASK")
+				apitest.RequireRefused(t, rig.end(t, id, ""), http.StatusNotFound, "RUN_REPORT_NOT_FOUND")
+				return
+			}
+			answer := answeredTaskWait(t, "declare", response)
+			if got := rig.stored(t, id); !maps.Equal(got, answer) || got["current"] != true || got["wake_at"] != deadline {
+				t.Fatalf("wait %s = %v, want the current wait due exactly at %s", id, got, deadline)
+			}
+		})
 	}
 }
 

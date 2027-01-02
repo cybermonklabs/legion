@@ -1855,6 +1855,30 @@ const APPROVAL: Partial<InboxRow> = {
   kind: "approval",
 };
 
+const APPROVED_VERSION = {
+  authors: [],
+  created_at: "2026-09-11T00:00:00Z",
+  named: false,
+  number: 4,
+  summary: null,
+};
+
+const APPROVED_DOCUMENT: Artifact = {
+  approval: { carries_version: null, latest_version: 4, state: "awaiting" },
+  created_at: "2026-09-11T00:00:00Z",
+  created_by: { id: "alice", kind: "user" },
+  id: "artifact-1",
+  issue_key: "CORE-1",
+  kind: "doc",
+  name: "spec.md",
+  primary: true,
+  project: "CORE",
+  ref_key: "CORE-1/spec",
+  session_id: null,
+  slug: "spec",
+  versions: [APPROVED_VERSION],
+};
+
 const INLINE_REPLIES = [
   {
     place: "a question in the reading pane",
@@ -1912,9 +1936,11 @@ function inlineReplies({
       if (readAtOnce) markPendingAskThreadInvalidation(client, ask.id);
       return [ask];
     }),
-    spyOn(api, "getArtifactWithVersions").mockReturnValue(
-      Promise.withResolvers<Artifact>().promise
-    ),
+    spyOn(api, "getArtifactWithVersions").mockResolvedValue(APPROVED_DOCUMENT),
+    spyOn(api, "getArtifactVersion").mockResolvedValue({
+      ...APPROVED_VERSION,
+      markdown: "The spec.\n",
+    }),
     mockIssueReads(),
     answerIssueComments().mockResolvedValue(postedComment("CORE-1", ask.id, SENT_REPLY)),
   ];
@@ -2018,7 +2044,7 @@ test.each(
       const place = await page.open();
       await user.click(await within(place).findByRole("textbox", { name: box }));
       await user.paste(SENT_REPLY);
-      expect(page.drawn().earlier).toBe(earlier.length);
+      await waitFor(() => expect(page.drawn().earlier).toBe(earlier.length), REPLY_READ_WAIT);
       page.failWith(ending);
       await user.click(within(place).getByRole("button", { name: send }));
       await page.settled();

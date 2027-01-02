@@ -31,7 +31,8 @@ import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { SEND_DEADLINE_MS, SendStoppedError } from "./keyed-write";
 import { useKeyedWrite } from "./useKeyedWrite";
 import { writesOf } from "./useWrites";
-import { defineWriteKind, plainWrite, pressStillReaders } from "./write-store";
+import { defineWriteKind, plainWrite } from "./write-kind";
+import { pressStillReaders } from "./write-store";
 
 function drawn(ui: ReactNode, client = signedInClient()) {
   const view = render(ui, {
