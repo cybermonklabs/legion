@@ -1,0 +1,26 @@
+Fault: the daemon sends the launcher no Stop or Release for the launch it ends: the supervisor's one funnel for process ends returns before the runtime call, and the task release skips its own direct Stop, so the task launch the reconnect found stopped keeps its agent and writer running
+Expect: the launcher ended the first launch of [^ ]+ incarnation [^ ]+ 0 times in 15s after the reconnect; its agent gone false
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index fb0a022f9aae..f59bba10e384 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -2563,7 +2563,4 @@ func (w *workflowRuntime) endReleasedTaskLaunch(ctx context.Context, launch stor
+ 		}
+ 		if observed.Kind != runtime.Gone && observed.Kind != runtime.NotRecordedProcess {
+-			if err := runner.Stop(ctx, *launch.ProcessLocator); err != nil {
+-				return err
+-			}
+ 			observed, err = runner.Probe(ctx, *launch.ProcessLocator)
+ 			if err != nil {
+diff --git a/packages/daemon/internal/supervise/writefirst.go b/packages/daemon/internal/supervise/writefirst.go
+index 439fd3652f17..45369dd41342 100644
+--- a/packages/daemon/internal/supervise/writefirst.go
++++ b/packages/daemon/internal/supervise/writefirst.go
+@@ -156,4 +156,7 @@ func (m *Machine) stopRecorded(ctx context.Context, s processStop) {
+ func (m *Machine) makeStop(ctx context.Context, s processStop) error {
+ 	defer m.stoppingProcess()()
++	if s.loc != nil {
++		return nil
++	}
+ 	var err error
+ 	if s.release {
