@@ -35,6 +35,72 @@ func TestANumberThatAnItemGivesForSomethingElseIsRefused(t *testing.T) {
 	}
 }
 
+// TestATableThatTheWriterMakesHoldsOnlyNumbersThatDispatchComputed: a Markdown table that the
+// writer makes itself gives no number that only an item states, or that nothing states, in any
+// form: a whole number, a decimal, a number joined to its unit, a number in a later sentence of
+// a cell, a number in a row with no bar and a number in the words of a link. Each row is judged
+// whole, before any judgment of a sentence: the table is refused and written again, here as a
+// sentence that links the item.
+func TestATableThatTheWriterMakesHoldsOnlyNumbersThatDispatchComputed(t *testing.T) {
+	for name, table := range map[string]string{
+		"a whole number":                  "| Sailings a day |\n| --- |\n| 3 |",
+		"a decimal":                       "| Mean wait |\n| --- |\n| 7.5 days |",
+		"a number joined to its unit":     "| Mean wait |\n| --- |\n| 9d |",
+		"a number in a cell's second one": "| Ferry | What it says |\n| --- | --- |\n| Harbour | It sails daily. It has 3 sailings a day. It is open. |",
+		"a row with no bar":               "| Sailings a day |\n| --- |\n3",
+		"a number in a link's words":      "| Sailings a day |\n| --- |\n| [3 sailings](1) |",
+		"a decimal in a link's words":     "| Mean wait |\n| --- |\n| [7.5 days](1) |",
+	} {
+		t.Run(name, func(t *testing.T) {
+			run := berthRun("What [FERRY-7](1) says:\n\n"+table, "[FERRY-7](1) has 3 sailings a day.")
+			outcome := ask(t, run, "how many sailings does FERRY-7 have")
+			if outcome.Answer != "[FERRY-7](dispatch://FERRY-7) has 3 sailings a day." || len(run.inputs) != 2 {
+				t.Fatalf("the answer is %q after %d drafts, want the table refused and the sentence of the second draft", outcome.Answer, len(run.inputs))
+			}
+			row := markdownLink.ReplaceAllString(table[strings.LastIndex(table, "\n")+1:], "$2")
+			if !strings.Contains(run.inputs[1], refusalOf([]claim{{Says: row, tabled: true}})) {
+				t.Errorf("the second draft was not told that the row %q gives a number that nothing Dispatch computed gives:\n%s", row, run.inputs[1])
+			}
+		})
+	}
+}
+
+// TestATableThatTheWriterMakesMayNameKeysLinksAndDays: a key, a link and a date in a row of the
+// writer's own table give no number of it, so the table stays after one draft.
+func TestATableThatTheWriterMakesMayNameKeysLinksAndDays(t *testing.T) {
+	const written = "What [FERRY-7](1) says:\n\n| Issue | Where | Since |\n| --- | --- | --- |\n" +
+		"| FERRY-7 | [the comment](1) | 3 December |\n| [FERRY-7](1) | the dock | 2026-12-03 |"
+	run := berthRun(written)
+	outcome := ask(t, run, "how many sailings does FERRY-7 have")
+	if len(run.inputs) != 1 || !strings.Contains(outcome.Answer, "| FERRY-7 | [the comment](dispatch://FERRY-7) | 3 December |") {
+		t.Errorf("the answer is %q after %d drafts, want the table of a key, links and dates kept in the first draft", outcome.Answer, len(run.inputs))
+	}
+}
+
+// TestATableThatTheWriterMakesTakesNoNumberFromAnIDOrATime: the digits of a session's id in the
+// facts and of a time in the rows that Dispatch drew give no number to a row of the writer's own
+// table. A row that gives a date, or a time as the rows write it, or that links its item by its
+// title, stays.
+func TestATableThatTheWriterMakesTakesNoNumberFromAnIDOrATime(t *testing.T) {
+	a := newAnswer(nil, Request{Words: "what does the lane session hold", Now: noon})
+	a.facts = []string{`The agent session "lane" (0192e4f1-9a2b-7c3d-8e4f-5a6b7c8d9e0f) holds FERRY-7.`}
+	a.blocks = []going.BlockData{{Kind: going.BlockTable, Title: "Issues", Rows: []map[string]any{
+		{"key": "FERRY-7", "updated_at": "2026-11-18T09:35:00Z", "due_date": "2026-12-03"}}}}
+	a.cites = []citation{{Item: Item{Kind: "issue", ID: "FERRY-7", Title: "Ferry 2 of the harbour", Href: issueHref("FERRY-7")}}}
+	for row, refused := range map[string]bool{
+		"| lane | 9 issues |":                                               true,
+		"| FERRY-7 | 35 minutes since the update |":                         true,
+		"| FERRY-7 | due 3 December |":                                      false,
+		"| FERRY-7 | due 2026-12-03 |":                                      false,
+		"| FERRY-7 | updated 18 November, 09:35 UTC |":                      false,
+		"| [Ferry 2 of the harbour](dispatch://FERRY-7) | due 3 December |": false,
+	} {
+		if got := a.tabled("| Issue | What |\n| --- | --- |\n" + row); (len(got) > 0) != refused {
+			t.Errorf("the row %q is refused as %+v, want refused: %v", row, got, refused)
+		}
+	}
+}
+
 func TestAClaimWhoseNumberNothingSupportsNeverReachesTheReply(t *testing.T) {
 	run := berthRun("[FERRY-7](1) has 5 sailings a day.")
 	run.denied = "5 sailings"

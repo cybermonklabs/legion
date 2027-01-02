@@ -35,6 +35,15 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		for _, endpoint := range []string{"search.example", "ftp://search.example", "https://search.example?key=x", "https://user@search.example"} {
 			refusedWith(t, map[string]string{webSearchKindSetting: "parallel", webSearchEndpointSetting: endpoint}, webSearchEndpointSetting)
 		}
+		keyed := func(endpoint string) map[string]string {
+			return map[string]string{webSearchKindSetting: "parallel", webSearchKeyFileSetting: "/var/run/search/key", webSearchEndpointSetting: endpoint}
+		}
+		refusedWith(t, keyed("http://search.example"), webSearchEndpointSetting+`="http://search.example" is http to a host outside the cluster`)
+		for _, endpoint := range []string{"https://search.example", "http://127.0.0.1:8089", "http://localhost:8089", "http://search.dispatch.svc"} {
+			if got := resolveWith(t, keyed(endpoint)).WebSearch.Endpoint; got != endpoint {
+				t.Errorf("Endpoint with a key file = %q, want %q kept", got, endpoint)
+			}
+		}
 	},
 	webSearchKeyFileSetting: func(t *testing.T) {
 		got := resolveWith(t, map[string]string{webSearchKindSetting: "ceramic",

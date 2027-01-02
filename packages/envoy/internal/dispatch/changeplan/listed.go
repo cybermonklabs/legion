@@ -270,9 +270,7 @@ func (found *finding) named(words string) (entry, bool) {
 	for index, e := range found.entries {
 		length := 0
 		for _, name := range e.names {
-			if saysName(bare, name) {
-				length = max(length, len([]rune(name)))
-			}
+			length = max(length, namedLength(bare, name))
 		}
 		switch {
 		case length == 0:
@@ -303,20 +301,26 @@ func unquoted(words string) string {
 	return quotePattern.ReplaceAllString(words, " ")
 }
 
-func saysName(words, name string) bool {
+func namedLength(words, name string) int {
 	tokens := func(text string) []string {
 		return strings.FieldsFunc(strings.ToLower(text), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
 	}
 	want, held := tokens(name), tokens(words)
 	if len(want) == 0 {
-		return false
+		return 0
 	}
+	length := 0
 	for at := 0; at+len(want) <= len(held); at++ {
-		if slices.Equal(held[at:at+len(want)], want) {
-			return true
+		if !slices.Equal(held[at:at+len(want)], want) {
+			continue
 		}
+		said := len([]rune(name))
+		if at == 0 && len(want) > 1 {
+			said -= len([]rune(want[0])) + 1
+		}
+		length = max(length, said)
 	}
-	return false
+	return length
 }
 
 func (f *filler) settleListed(s slot, found *finding) bool {

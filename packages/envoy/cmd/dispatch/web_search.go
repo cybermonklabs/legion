@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/websearch"
 )
 
@@ -56,6 +57,10 @@ func readWebSearch(env settingValues, problems *settingProblems) webSearchSettin
 		case parsed.RawQuery != "" || parsed.Fragment != "" || parsed.User != nil:
 			problems.invalid(webSearchEndpointSetting, fmt.Errorf("%s=%q carries a user, a query or a fragment",
 				webSearchEndpointSetting, settings.Endpoint))
+		case parsed.Scheme == "http" && settings.KeyFile != "" && !embed.ClusterLocalHost(parsed.Hostname()):
+			problems.invalid(webSearchEndpointSetting, fmt.Errorf("%s=%q is http to a host outside the cluster, which would carry the key that %s names in clear text: "+
+				"use https, or http to localhost, a loopback address or a cluster Service (*.svc, *.cluster.local)",
+				webSearchEndpointSetting, settings.Endpoint, webSearchKeyFileSetting))
 		}
 	}
 	return settings

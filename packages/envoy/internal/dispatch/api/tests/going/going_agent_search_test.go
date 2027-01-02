@@ -28,6 +28,10 @@ func (s *standInSearch) Search(_ context.Context, query string) ([]websearch.Res
 	return s.results, s.err
 }
 
+type modelStandIn struct{ standInSearch }
+
+func (*modelStandIn) CallsModel() bool { return true }
+
 func goingSearchCall(t *testing.T, rig goingReadsRig, run, token string, call int, query string) (agentwire.CallAnswer, error) {
 	t.Helper()
 	return rig.client.Call(t.Context(), agentwire.CallRequest{Run: run, LeaseToken: token, Step: 1, Call: call,
@@ -62,6 +66,44 @@ func TestAWebSearchAnswersThePagesItsProviderFound(t *testing.T) {
 	}
 	if _, err := goingSearchCall(t, rig, run, token, 2, "  "); err == nil {
 		t.Error("a search of nothing was answered, want it refused")
+	}
+}
+
+// TestAWebSearchThroughTheModelIsOneOfTheRunsModelCalls holds a search that the command bar's
+// model makes to the run's bound of model calls: it counts as one call, and a run that has spent
+// its calls is refused before the model is asked. A search service is no model call: its search
+// counts none, the control.
+func TestAWebSearchThroughTheModelIsOneOfTheRunsModelCalls(t *testing.T) {
+	t.Parallel()
+	page := []websearch.Result{{Title: "The astrolabe", URL: "https://example.com/astrolabe", Text: "An astrolabe measures altitude."}}
+	counted := func(t *testing.T, rig goingReadsRig, run string) int {
+		t.Helper()
+		var spent int
+		if err := rig.db.Pool.QueryRow(t.Context(), `select coalesce((budget_used->>'calls')::int, 0) from going_runs where id = $1::uuid`, run).Scan(&spent); err != nil {
+			t.Fatal(err)
+		}
+		return spent
+	}
+	model := &modelStandIn{standInSearch{results: page}}
+	rig := newGoingReadsRigOn(t, testserver.TestServerOptions{WebSearch: model})
+	run, token := rig.working(t, "alice", "what does an astrolabe measure")
+	answer, err := goingSearchCall(t, rig, run, token, 1, "astrolabe altitude")
+	if spent := counted(t, rig, run); err != nil || answer.Status != http.StatusOK || answer.CallsUsed != 1 || spent != 1 {
+		t.Fatalf("a search through the model = status %d, calls used %d, %v, and the run counts %d calls; want 200 and one call", answer.Status, answer.CallsUsed, err, spent)
+	}
+	apitest.SeedExec(t, rig.db, "spend the run's model calls", `update going_runs set budget_used = jsonb_set(coalesce(budget_used, '{}'), '{calls}', to_jsonb(1000)) where id = $1::uuid`, run)
+	_, err = goingSearchCall(t, rig, run, token, 2, "astrolabe altitude")
+	apitest.RequireAgentCode(t, err, apicode.AgentCallBudget.FrameName())
+	if len(model.asked) != 1 {
+		t.Errorf("the model searched %d times, want once: not after the run spent its calls", len(model.asked))
+	}
+
+	service := &standInSearch{results: page}
+	rig = newGoingReadsRigOn(t, testserver.TestServerOptions{WebSearch: service})
+	run, token = rig.working(t, "alice", "what does an astrolabe measure")
+	answer, err = goingSearchCall(t, rig, run, token, 1, "astrolabe altitude")
+	if spent := counted(t, rig, run); err != nil || answer.Status != http.StatusOK || answer.CallsUsed != 0 || spent != 0 {
+		t.Fatalf("a search service's search = status %d, calls used %d, %v, and the run counts %d calls; want 200 and no call", answer.Status, answer.CallsUsed, err, spent)
 	}
 }
 

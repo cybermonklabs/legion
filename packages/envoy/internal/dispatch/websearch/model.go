@@ -42,6 +42,9 @@ func newModelSearch(cfg Config) (Provider, error) {
 	return modelSearch{model: cfg.Model, client: cfg.HTTP}, nil
 }
 
+// CallsModel is true: each search is one call of the command bar's model group.
+func (modelSearch) CallsModel() bool { return true }
+
 func (m modelSearch) Search(ctx context.Context, query string) ([]Result, error) {
 	body, err := json.Marshal(map[string]any{
 		"model":      m.model.ID,

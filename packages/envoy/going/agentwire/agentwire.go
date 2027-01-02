@@ -486,6 +486,9 @@ type DecisionAnswer struct {
 	Tokens    int                           `json:"tokens,omitempty"`
 }
 
+// CallAnswer is the server's answer to one call. CallsUsed is the run's count of model calls after
+// a call that the server counts as one, such as a web search through the model, and zero after a
+// call that is no model call.
 type CallAnswer struct {
 	Status      int             `json:"status"`
 	Body        []byte          `json:"body"`
@@ -496,6 +499,7 @@ type CallAnswer struct {
 	Decision    *DecisionAnswer `json:"decision,omitempty"`
 	Unsaved     bool            `json:"unsaved,omitempty"`
 	Bound       *ProseBound     `json:"bound,omitempty"`
+	CallsUsed   int             `json:"calls_used,omitempty"`
 	Challenge   *string         `json:"-"`
 }
 
