@@ -370,8 +370,10 @@ func TestThePresentApprovalReadKeepsItsAnswerWithManyTargets(t *testing.T) {
 
 	opened := request(false)
 	check("one document", opened, "human", opened.Approval.Documents, true)
-	apitest.UploadDocument(t, world.Handler, owner, "spec.md", "# Spec\n\nReview the second version.\n")
-	check("spec version moved", opened, "agent", opened.Approval.Documents, true)
+	spec := apitest.UploadDocument(t, world.Handler, owner, "spec.md", "# Spec\n\nReview the second version.\n")
+	specMoved := append([]model.AskApprovalDocument(nil), opened.Approval.Documents...)
+	specMoved[0].Version = spec.Version.Number
+	check("spec version moved", opened, "agent", specMoved, true)
 	expanded := request(true)
 	if expanded.ID != opened.ID {
 		t.Fatalf("expanded request = %s, want original %s", expanded.ID, opened.ID)
