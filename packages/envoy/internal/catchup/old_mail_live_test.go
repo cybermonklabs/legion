@@ -11,6 +11,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/catchup/chains"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -64,6 +65,59 @@ func (h *mailHub) standsOnlyOn(whole int, last uint64, numbers ...uint64) {
 	h.store.MoveStreamLeader(h.t, native.MailboxStream, (whole+1)%servers)
 	h.members[whole] = testnats.Connect(h.t, h.store.URLs()[whole])
 	h.staysOn(whole)
+}
+
+func (s *mailSession) handlesAPage(r *replica) (p *program) {
+	s.h.t.Helper()
+	p = s.program(r)
+	testwait.Until(s.h.t, "a page with copies", func() (uint64, bool) {
+		page, _ := p.asksOnce(0)
+		p.waitsFor(page.RetryAfterMs)
+		return page.RetryAfterMs, len(page.Copies) != 0
+	})
+	require.Empty(s.h.t, p.told)
+	p.handles()
+	return p
+}
+
+func (p *program) asksUntilHeld(what string, held *testnats.Withheld) {
+	t := p.h.t
+	t.Helper()
+	asks := func() (answered <-chan []byte) {
+		t.Helper()
+		request := native.SessionMailRequest{RequestID: newRequestID(), MailboxID: p.h.mailName(), After: p.after}
+		body, err := native.EncodeSessionMailRequest(request)
+		require.NoError(t, err)
+		return p.publishes(native.SessionCallVerbMail, request.RequestID, body, p.scope)
+	}
+	answered := asks()
+	testwait.Until(t, what, func() (none struct{}, there bool) {
+		select {
+		case <-held.Held():
+			return none, true
+		case <-answered:
+			p.waitsFor(1000)
+			answered = asks()
+		default:
+		}
+		return none, false
+	})
+}
+
+func (h *mailHub) readerStandsAt() uint64 {
+	h.t.Helper()
+	type stand struct {
+		through uint64
+		leader  string
+		err     error
+	}
+	return testwait.Until(h.t, "the consumer for old mail to have a leader that answers", func() (stand, bool) {
+		info, err := h.stored.ConsumerInfo(native.MailboxStream, topology.CatchupOldMailDurable, natsgo.MaxWait(time.Second))
+		if err != nil || info.Cluster == nil {
+			return stand{err: err}, false
+		}
+		return stand{through: info.Delivered.Stream, leader: info.Cluster.Leader}, info.Cluster.Leader != ""
+	}).through
 }
 
 func TestOldMailComesFromTheReplicaThatMayReadIt(t *testing.T) {
@@ -141,43 +195,14 @@ func TestASessionThatLacksMoreThanItsRowNamesGetsAllOnceAndInOrder(t *testing.T)
 	r := h.run(runsAs{duties: true})
 	network := testnats.StartProxy(t, h.store.URLs()[0])
 	h.url = network.URL()
-	var got []uint64
-	handlesAPage := func() {
-		t.Helper()
-		p = h.session(session).program(r)
-		testwait.Until(t, "a page with copies", func() (uint64, bool) {
-			page, _ := p.asksOnce(0)
-			p.waitsFor(page.RetryAfterMs)
-			return page.RetryAfterMs, len(page.Copies) != 0
-		})
-		got = append(got, p.got[session]...)
-		require.Empty(t, p.told)
-		p.handles()
-	}
-	handlesAPage()
-	asks := func() (answered <-chan []byte) {
-		t.Helper()
-		request := native.SessionMailRequest{RequestID: newRequestID(), MailboxID: h.mailName(), After: p.after}
-		body, err := native.EncodeSessionMailRequest(request)
-		require.NoError(t, err)
-		return p.publishes(native.SessionCallVerbMail, request.RequestID, body, p.scope)
-	}
-	second, answered := network.WithholdDelivery("", `"copies":[{`), asks()
-	testwait.Until(t, "the second page to be on its way", func() (held, there bool) {
-		select {
-		case <-second.Held():
-			return true, true
-		case <-answered:
-			r.clock.Advance(time.Second)
-			answered = asks()
-		default:
-		}
-		return false, false
-	})
+	p = h.session(session).handlesAPage(r)
+	got := p.got[session]
+	second := network.WithholdDelivery("", `"copies":[{`)
+	p.asksUntilHeld("the second page to be on its way", second)
 	network.Cut()
 	second.Drop()
 	network.Restore()
-	handlesAPage()
+	got = append(got, h.session(session).handlesAPage(r).got[session]...)
 
 	startsAgain := h.stops(t)
 	r.awaitReady(t, http.StatusServiceUnavailable)
@@ -194,6 +219,68 @@ func TestASessionThatLacksMoreThanItsRowNamesGetsAllOnceAndInOrder(t *testing.T)
 	p.connects()
 	p.reads()
 	require.Empty(t, p.got[session])
+}
+
+func TestOldMailWaitsWhileAllServersAreAway(t *testing.T) {
+	t.Parallel()
+	const session, other, waits = "ses_a", "ses_b", "this copy waits at the servers"
+	h := mailHubOn(t, startHubOnDisk(t, mailUsers(natsgrant.CatchupStore(), nil, session, other)))
+	h.declaresTheReader()
+	first := h.run(runsAs{})
+	for _, each := range []string{session, other} {
+		h.session(each).signIn(ownTopic)
+	}
+	h.fanoutReads(session, other)
+	mail := seqsOf(h.fills(session, 30))
+	h.buries(2000)
+	waiting := h.stores(session, posted{payload: waits}).Seq
+	mail = append(append(mail, waiting), seqsOf(h.fills(session, 30))...)
+	others := seqsOf(h.fills(other, 5))
+	h.rowNames(other, slices.Delete(slices.Clone(others), 2, 3)...)
+	h.buries(100_000)
+	mail = append(mail, seqsOf(h.fills(session, 3))...)
+	require.NoError(t, first.stop(t))
+
+	network := testnats.StartProxy(t, h.store.URLs()[0])
+	r := h.run(runsAs{url: network.URL(), duties: true})
+	s := h.session(session)
+	subject, err := native.SessionMailboxSubject(session, s.context)
+	require.NoError(t, err)
+	held := network.WithholdDelivery(subject, waits)
+	p := s.handlesAPage(r)
+	got := p.got[session]
+	p.asksUntilHeld("the reader to ask for the copy that waits", held)
+	network.Cut()
+	require.NotContains(t, got, waiting)
+	require.Greater(t, mail[len(mail)-1], waiting+chains.OldBehind, "the copy that waits is an old one")
+	require.GreaterOrEqual(t, h.readerStandsAt(), waiting)
+
+	startsAgain := h.stops(t)
+	r.awaitReady(t, http.StatusServiceUnavailable)
+	h.hub = hubOf(t, h.store, startsAgain())
+	h.log = h.hub
+	require.Zero(t, h.readerStandsAt(), "the reader's place was in the servers' memory")
+	held.Drop()
+	network.Restore()
+	r.awaitReady(t, http.StatusOK)
+	h.awaitCallsHeard()
+
+	p = h.session(session).program(r)
+	p.reads()
+	require.Equal(t, mail, append(got, p.got[session]...))
+	require.Empty(t, p.told)
+	lacking := h.session(other).program(r)
+	lacking.reads()
+	require.Equal(t, others, lacking.got[other], "fan-out's row lacks an old copy")
+	require.Empty(t, lacking.told)
+
+	handled := p.handles()[session].Seq
+	last := h.holds(session).Seq
+	newest := p.comesToStand(r).Newest[session]
+	require.Greater(t, newest, handled, "only the heartbeat tells the session of the newest copy")
+	p.got = map[string][]uint64{}
+	p.reaches(newest)
+	require.Equal(t, []uint64{last}, p.got[session])
 }
 
 func TestAReaderWithoutItsConsumerIsAnAlarmAndLosesNothing(t *testing.T) {
