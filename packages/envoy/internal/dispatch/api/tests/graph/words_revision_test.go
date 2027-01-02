@@ -113,8 +113,8 @@ func TestTheConversationReadGivesACommentAndAQuestionTheRevisionOfTheirWords(t *
 	message := rig.source()
 	requirement := rig.rule(message, "")
 
-	if node := rig.treeNode(message); node.WordsRevision != nil || node.Revision != nil {
-		t.Errorf("the message answers revision %v and words_revision %v, want neither", node.Revision, node.WordsRevision)
+	if node := rig.treeNode(message); node.WordsRevision == nil || node.Revision != nil {
+		t.Errorf("the message answers revision %v and words_revision %v, want its words_revision alone", node.Revision, node.WordsRevision)
 	}
 	if node := rig.treeNode(requirement); node.WordsRevision != nil || node.Revision == nil {
 		t.Errorf("the requirement answers revision %v and words_revision %v, want its revision alone", node.Revision, node.WordsRevision)

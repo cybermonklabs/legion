@@ -8,7 +8,6 @@ import type {
   InboxRow,
   IssueCollaborators,
   IssueReferenceSummary,
-  Message,
 } from "@legion/contracts";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
 import type { CommentBodyBlockV2, CommentBodyV2 } from "@legion/contracts/dispatch-api-v2";
@@ -26,6 +25,8 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ComponentProps, createRef, Fragment, type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { disarm } from "../../__tests__/armed-press";
+import { movedMessage } from "../../__tests__/comment-fixture";
+import { COMPOSER_MODES, COMPOSER_SESSION_MODES } from "../../__tests__/composer-modes";
 import { displayTree } from "../../__tests__/display-trees";
 import {
   endAsAReload,
@@ -150,6 +151,8 @@ const createdComment: Comment = {
   anchor: null,
   answers: null,
   artifact_id: null,
+  direct_session_id: null,
+  broadcast_id: null,
   ask_id: null,
   reply_block: null,
   author: { id: "alice", kind: "user" },
@@ -1223,7 +1226,7 @@ function sendRefusal(): SendRefusal {
 
 test("a refusal held for a reply to a message deleted since names no Reply to go back by", async () => {
   const user = userEvent.setup();
-  const createMessage = spyOn(api, "createMessage").mockRejectedValue(
+  const createComment = spyOn(api, "createComment").mockRejectedValue(
     new ApiError(400, { code: "MESSAGE_INPUT", error: "Dispatch refused the message" })
   );
   const queryClient = new QueryClient({
@@ -1277,7 +1280,7 @@ test("a refusal held for a reply to a message deleted since names no Reply to go
     });
   } finally {
     view.unmount();
-    createMessage.mockRestore();
+    createComment.mockRestore();
   }
 });
 
@@ -1291,7 +1294,7 @@ async function pressSend(user: UserEvent, field: HTMLElement): Promise<void> {
 test("a token-only direct-session draft cannot submit an empty message, and Send says why", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
-  const createAgentMessage = spyOn(api, "createAgentMessage").mockResolvedValue(createdMessage);
+  const createDirectPost = spyOn(api, "createDirectPost").mockResolvedValue(createdPost);
   const { view } = renderComposer({ owner: { kind: "session", sessionId: "A" } });
 
   try {
@@ -1303,7 +1306,7 @@ test("a token-only direct-session draft cannot submit an empty message, and Send
       const reason = `Type the message after ${command}.`;
       expect(sendRefusal()).toEqual({ description: reason, disabled: "true", title: reason });
       await pressSend(user, field);
-      expect(createAgentMessage).not.toHaveBeenCalled();
+      expect(createDirectPost).not.toHaveBeenCalled();
       expect(screen.queryByRole("button", { name: "Sending…" })).not.toBeInTheDocument();
     }
     await user.click(field);
@@ -1313,13 +1316,13 @@ test("a token-only direct-session draft cannot submit an empty message, and Send
   } finally {
     realClock();
     view.unmount();
-    createAgentMessage.mockRestore();
+    createDirectPost.mockRestore();
   }
 });
 
 test("a direct-session reply inherits its thread delivery", async () => {
   const user = userEvent.setup();
-  const createAgentMessage = spyOn(api, "createAgentMessage").mockResolvedValue(createdMessage);
+  const createDirectPost = spyOn(api, "createDirectPost").mockResolvedValue(createdPost);
   const { view } = renderComposer({
     owner: { kind: "session", sessionId: "A" },
     replyTo: {
@@ -1337,12 +1340,12 @@ test("a direct-session reply inherits its thread delivery", async () => {
     await user.paste("Follow up");
     await user.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() =>
-      expect(createAgentMessage).toHaveBeenCalledWith(
+      expect(createDirectPost).toHaveBeenCalledWith(
         "A",
         {
           body: "Follow up",
           delivery: "btw",
-          in_reply_to: "message-9",
+          reply_to: "message-9",
         },
         keyedAttempt,
         undefined
@@ -1350,20 +1353,19 @@ test("a direct-session reply inherits its thread delivery", async () => {
     );
   } finally {
     view.unmount();
-    createAgentMessage.mockRestore();
+    createDirectPost.mockRestore();
   }
 });
 
-test("a legacy targeted-message reply keeps the message endpoint while a comment reply stays a comment", async () => {
+test("a reply in an agent's thread is a comment reply that mentions the thread's target", async () => {
   const user = userEvent.setup();
   const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
-  const createMessage = spyOn(api, "createMessage").mockResolvedValue({} as never);
   const { view } = renderComposer({
     replyTo: {
       actor: plannerAuthor,
       excerpt: "Question",
       id: "message-9",
-      parentKind: "message",
+      parentKind: "comment",
       thread: { delivery: "btw", target: "session:A" },
     },
   });
@@ -1372,37 +1374,236 @@ test("a legacy targeted-message reply keeps the message endpoint while a comment
     const field = screen.getByLabelText("Comment");
     await user.click(field);
     await user.keyboard("{Control>}a{/Control}");
-    await user.paste("Legacy reply");
+    await user.paste("Thread reply");
     await user.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() =>
-      expect(createMessage).toHaveBeenCalledWith(
+      expect(createComment).toHaveBeenCalledWith(
         "CORE-1",
         {
-          body: "Legacy reply",
+          body: "Thread reply",
           delivery: "btw",
-          in_reply_to: "message-9",
-          target: "session:A",
+          mentions: [{ target: "session:A" }],
+          reply_to: "message-9",
         },
         keyedAttempt
       )
     );
-    expect(createComment).not.toHaveBeenCalled();
   } finally {
     view.unmount();
     createComment.mockRestore();
-    createMessage.mockRestore();
   }
 });
 
-test("a command overrides a targeted legacy reply's inherited delivery", async () => {
+const steerThread: ReplyTarget = {
+  actor: plannerAuthor,
+  excerpt: "Question",
+  id: "message-9",
+  parentKind: "comment",
+  thread: { delivery: "steer", target: "session:A" },
+};
+
+// If this test fails because it is brittle, delete it.
+test("a plain reply in a Send thread with a session that takes Aside alone goes as an Aside, and the composer says so", async () => {
   const user = userEvent.setup();
-  const createMessage = spyOn(api, "createMessage").mockResolvedValue({} as never);
+  const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
+  const { view } = renderComposer({
+    agents: [{ ...planner, capabilities: ["aside"] }],
+    replyTo: steerThread,
+  });
+  try {
+    await user.click(screen.getByLabelText("Comment"));
+    await user.paste("Thread reply");
+    expect(screen.getByText("Sending as Aside: Planner does not advertise Send.")).toBeTruthy();
+    expect(screen.queryByText(/so sending it records a failed attempt/)).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+    expect(createComment.mock.calls[0]?.[1]).toEqual({
+      body: "Thread reply",
+      delivery: "aside",
+      mentions: [{ target: "session:A" }],
+      reply_to: "message-9",
+    });
+  } finally {
+    view.unmount();
+    createComment.mockRestore();
+  }
+});
+
+// If this test fails because it is brittle, delete it.
+test.each([
+  ["steer", "aside", 0],
+  ["btw", "btw", 1],
+] as const)(
+  "a reply sent at once in a thread whose mode is %s goes as %s, having waited for its session's state only where that state can change the mode",
+  async (mode, sent, sentBeforeAnswer) => {
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const answer = Promise.withResolvers<AgentStateRow[]>();
+    const states = spyOn(api, "listAgentStates").mockReturnValue(answer.promise);
+    const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
+    const { view } = renderComposer({
+      replyTo: { ...steerThread, thread: { delivery: mode, target: "session:A" } },
+    });
+    try {
+      await user.click(screen.getByLabelText("Comment"));
+      await user.paste("Thread reply");
+      await user.click(screen.getByRole("button", { name: "Send" }));
+      await act(settle);
+      expect(createComment).toHaveBeenCalledTimes(sentBeforeAnswer);
+      await act(async () => {
+        answer.resolve(await statesOf([{ ...planner, capabilities: ["aside"] }])(["A"], []));
+      });
+      await tick(200);
+      expect(createComment.mock.calls.map(([, input]) => input.delivery)).toEqual([sent]);
+    } finally {
+      view.unmount();
+      realClock();
+      states.mockRestore();
+      createComment.mockRestore();
+    }
+  }
+);
+
+const everyMode = ["aside", "btw", "steer"];
+
+test.each<{
+  readonly added: string[];
+  readonly mode: "btw" | "steer";
+  readonly name: string;
+  readonly notices: string[];
+  readonly party: string[] | undefined;
+  readonly sent: "aside" | "btw" | "steer";
+}>([
+  {
+    added: ["aside"],
+    mode: "btw",
+    name: "says before the Send that the agent does not take the thread's mode",
+    notices: [
+      "Worker does not advertise BTW, so sending it records a failed attempt. Prefix with /aside to send it as an Aside instead.",
+    ],
+    party: everyMode,
+    sent: "btw",
+  },
+  {
+    added: ["aside"],
+    mode: "btw",
+    name: "suggests no mode that the thread's own agent does not take",
+    notices: ["Worker does not advertise BTW, so sending it records a failed attempt."],
+    party: ["btw"],
+    sent: "btw",
+  },
+  {
+    added: [],
+    mode: "btw",
+    name: "says before the Send that the agent takes no message",
+    notices: [
+      "Worker advertises no delivery mode, so sending it records a failed attempt. A session advertises none while its plugin cannot reach its conversation.",
+    ],
+    party: everyMode,
+    sent: "btw",
+  },
+  {
+    added: everyMode,
+    mode: "btw",
+    name: "says nothing where the agent takes the thread's mode",
+    notices: [],
+    party: everyMode,
+    sent: "btw",
+  },
+  {
+    added: ["steer"],
+    mode: "steer",
+    name: "goes in the mode that the thread's agent takes, whatever the added one takes",
+    notices: [
+      "Sending as Aside: Planner does not advertise Send.",
+      "Worker does not advertise Aside, so sending it records a failed attempt.",
+    ],
+    party: ["aside"],
+    sent: "aside",
+  },
+  {
+    added: ["aside"],
+    mode: "steer",
+    name: "keeps the thread's mode where only the added agent is listed",
+    notices: [
+      "Worker does not advertise Send, so sending it records a failed attempt. Prefix with /aside to send it as an Aside instead.",
+    ],
+    party: undefined,
+    sent: "steer",
+  },
+])("a reply in an agent's thread whose text names a second agent $name", async (row) => {
+  const user = userEvent.setup();
+  const { listAgents, listAgentStates } = answerRegistry([
+    ...(row.party === undefined ? [] : [{ ...planner, capabilities: row.party }]),
+    { ...worker, capabilities: row.added },
+  ]);
+  const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
+  const { view } = renderComposer({
+    replyTo: { ...steerThread, thread: { delivery: row.mode, target: "session:A" } },
+  });
+  const body = `Is this yours, ${workerLink}?`;
+  const notices = () =>
+    screen.queryAllByText(/ advertises? /, { selector: "p" }).map((notice) => notice.textContent);
+  try {
+    await user.click(screen.getByLabelText("Comment"));
+    await user.paste(body);
+    await waitFor(() =>
+      expect(listAgentStates.mock.calls.some(([sessions]) => sessions.includes("B"))).toBe(true)
+    );
+    await act(settle);
+    await waitFor(() => expect(notices()).toEqual(row.notices));
+    expect(createComment).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+    expect(createComment.mock.calls[0]?.[1]).toEqual({
+      body,
+      delivery: row.sent,
+      mentions: [{ target: "session:A" }],
+      reply_to: "message-9",
+    });
+  } finally {
+    view.unmount();
+    listAgents.mockRestore();
+    listAgentStates.mockRestore();
+    createComment.mockRestore();
+  }
+});
+
+test("a reply that names a second agent goes at once while that agent's state is unread, since the thread's agent alone decides the mode", async () => {
+  await loadDraftParties();
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const listed = statesOf([{ ...planner, capabilities: everyMode }]);
+  const states = spyOn(api, "listAgentStates").mockImplementation((sessions, roles) =>
+    sessions.includes("B") ? new Promise<never>(() => {}) : listed(sessions, roles)
+  );
+  const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
+  const { view } = renderComposer({ replyTo: steerThread });
+  try {
+    await tick(500);
+    expect(states.mock.calls.map(([sessions]) => sessions)).toEqual([["A"]]);
+    await user.click(screen.getByLabelText("Comment"));
+    await user.paste(`Is this yours, ${workerLink}?`);
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await act(settle);
+    expect(createComment.mock.calls.map(([, input]) => input.delivery)).toEqual(["steer"]);
+  } finally {
+    view.unmount();
+    realClock();
+    states.mockRestore();
+    createComment.mockRestore();
+  }
+});
+
+test("a command overrides the mode an agent thread's reply inherits", async () => {
+  const user = userEvent.setup();
+  const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
   const { view } = renderComposer({
     replyTo: {
       actor: plannerAuthor,
       excerpt: "Question",
       id: "message-9",
-      parentKind: "message",
+      parentKind: "comment",
       thread: { delivery: "btw", target: "session:A" },
     },
   });
@@ -1414,32 +1615,32 @@ test("a command overrides a targeted legacy reply's inherited delivery", async (
     await user.paste("/aside hello");
     await user.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() =>
-      expect(createMessage).toHaveBeenCalledWith(
+      expect(createComment).toHaveBeenCalledWith(
         "CORE-1",
         {
           body: "hello",
           delivery: "aside",
-          in_reply_to: "message-9",
-          target: "session:A",
+          mentions: [{ target: "session:A" }],
+          reply_to: "message-9",
         },
         keyedAttempt
       )
     );
   } finally {
     view.unmount();
-    createMessage.mockRestore();
+    createComment.mockRestore();
   }
 });
 
-test("a command on a plain legacy reply stays verbatim and sends no delivery", async () => {
+test("a command on a reply that mentions nobody stays verbatim and sends no delivery", async () => {
   const user = userEvent.setup();
-  const createMessage = spyOn(api, "createMessage").mockResolvedValue({} as never);
+  const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
   const { view } = renderComposer({
     replyTo: {
       actor: plannerAuthor,
       excerpt: "Question",
       id: "message-9",
-      parentKind: "message",
+      parentKind: "comment",
     },
   });
 
@@ -1450,31 +1651,28 @@ test("a command on a plain legacy reply stays verbatim and sends no delivery", a
     await user.paste("/btw hello");
     await user.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() =>
-      expect(createMessage).toHaveBeenCalledWith(
+      expect(createComment).toHaveBeenCalledWith(
         "CORE-1",
-        {
-          body: "/btw hello",
-          in_reply_to: "message-9",
-        },
+        { body: "/btw hello", reply_to: "message-9" },
         keyedAttempt
       )
     );
   } finally {
     view.unmount();
-    createMessage.mockRestore();
+    createComment.mockRestore();
   }
 });
 
-test("a token-only targeted legacy reply cannot submit, and Send says why", async () => {
+test("a token-only reply in an agent's thread cannot submit, and Send says why", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
-  const createMessage = spyOn(api, "createMessage").mockResolvedValue({} as never);
+  const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
   const { view } = renderComposer({
     replyTo: {
       actor: plannerAuthor,
       excerpt: "Question",
       id: "message-9",
-      parentKind: "message",
+      parentKind: "comment",
       thread: { delivery: "btw", target: "session:A" },
     },
   });
@@ -1487,12 +1685,12 @@ test("a token-only targeted legacy reply cannot submit, and Send says why", asyn
     const reason = "Type the message after /btw.";
     expect(sendRefusal()).toEqual({ description: reason, disabled: "true", title: reason });
     await pressSend(user, field);
-    expect(createMessage).not.toHaveBeenCalled();
+    expect(createComment).not.toHaveBeenCalled();
     expect(screen.queryByRole("button", { name: "Sending…" })).not.toBeInTheDocument();
   } finally {
     realClock();
     view.unmount();
-    createMessage.mockRestore();
+    createComment.mockRestore();
   }
 });
 
@@ -1718,7 +1916,7 @@ test.each([0, 200])(
     jest.useFakeTimers();
     const user = userOnFakeClock();
     const states = spyOn(api, "listAgentStates").mockRejectedValue(
-      new NetworkError("/api/v1/agents/states", new TypeError("Failed to fetch"))
+      new NetworkError("/api/v2/agents/states", new TypeError("Failed to fetch"))
     );
     const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
     const { queryClient, view } = renderComposer({ beside: <HostHolds />, mutationKey: hostKey });
@@ -2270,13 +2468,13 @@ for (const [write, options, label, words] of [
     "a reply to a message in a thread aimed at a session",
     { replyTo: plannersMessage({ delivery: "btw", target: "session:A" }) },
     "Comment",
-    "not told",
+    "kept",
   ],
   [
     "a reply to a message in a thread aimed at nobody",
     { replyTo: plannersMessage() },
     "Comment",
-    "not told",
+    "kept",
   ],
   ["an ask's Question", { kind: "ask" }, "Question", "not told"],
   [
@@ -3132,7 +3330,7 @@ test("a direct message to a session whose capabilities hold no delivery mode war
 
 test("a plain message to a session known by its record alone, with no capabilities, goes as a Send with no warning", async () => {
   const user = userEvent.setup();
-  const createAgentMessage = spyOn(api, "createAgentMessage").mockResolvedValue(createdMessage);
+  const createDirectPost = spyOn(api, "createDirectPost").mockResolvedValue(createdPost);
   const session: Agent = {
     ...worker,
     capabilities: [],
@@ -3152,7 +3350,7 @@ test("a plain message to a session known by its record alone, with no capabiliti
     expect(screen.queryByText(/so sending it records a failed attempt/)).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() =>
-      expect(createAgentMessage).toHaveBeenCalledWith(
+      expect(createDirectPost).toHaveBeenCalledWith(
         "B",
         { body: "Ship it.", delivery: "steer" },
         keyedAttempt,
@@ -3161,14 +3359,14 @@ test("a plain message to a session known by its record alone, with no capabiliti
     );
   } finally {
     view.unmount();
-    createAgentMessage.mockRestore();
+    createDirectPost.mockRestore();
   }
 });
 
 for (const capabilities of [["aside"], ["aside", "btw"]]) {
   test(`a plain message to a session advertising ${capabilities.join(" and ")} goes as an Aside`, async () => {
     const user = userEvent.setup();
-    const createAgentMessage = spyOn(api, "createAgentMessage").mockResolvedValue(createdMessage);
+    const createDirectPost = spyOn(api, "createDirectPost").mockResolvedValue(createdPost);
     const session: Agent = { ...worker, capabilities: [...capabilities] };
     const { view } = renderComposer({
       agents: [session],
@@ -3184,7 +3382,7 @@ for (const capabilities of [["aside"], ["aside", "btw"]]) {
       expect(screen.queryByText(/so sending it records a failed attempt/)).not.toBeInTheDocument();
       await user.click(screen.getByRole("button", { name: "Send" }));
       await waitFor(() =>
-        expect(createAgentMessage).toHaveBeenCalledWith(
+        expect(createDirectPost).toHaveBeenCalledWith(
           "B",
           { body: "Ship it.", delivery: "aside" },
           keyedAttempt,
@@ -3193,7 +3391,7 @@ for (const capabilities of [["aside"], ["aside", "btw"]]) {
       );
     } finally {
       view.unmount();
-      createAgentMessage.mockRestore();
+      createDirectPost.mockRestore();
     }
   });
 }
@@ -3408,7 +3606,7 @@ const plannerMention = { target: "session:A", title: "Planner" };
 const workerMention = { target: "session:B", title: "Worker" };
 const plannerLink = "[@Planner](dispatch://agent/A)";
 const workerLink = "[@Worker](dispatch://agent/B)";
-const createdMessage: Message = {
+const createdPost = movedMessage({
   author: { id: "alice", kind: "user" },
   body: "sent",
   broadcast_id: null,
@@ -3420,10 +3618,10 @@ const createdMessage: Message = {
   in_reply_to: null,
   issue_key: null,
   target: null,
-};
+});
 
 test("an immediate send after switching to a direct message removes only the addressed seed", async () => {
-  const send = spyOn(api, "createAgentMessage").mockResolvedValue(createdMessage);
+  const send = spyOn(api, "createDirectPost").mockResolvedValue(createdPost);
   const post = spyOn(api, "createComment").mockResolvedValue(createdComment);
   const { rerender, view } = renderComposer({
     agents: [planner],
@@ -3586,7 +3784,7 @@ test("a mention seeded after a reseed lands in front of the one before it", asyn
 });
 
 test("the owner's own untouched mention leaves with the channel that seeded it", async () => {
-  const createAgentMessage = spyOn(api, "createAgentMessage").mockResolvedValue(createdMessage);
+  const createDirectPost = spyOn(api, "createDirectPost").mockResolvedValue(createdPost);
   const user = userEvent.setup();
   const { rerender, view } = renderComposer({ seedMentions: [plannerMention] });
 
@@ -3599,7 +3797,7 @@ test("the owner's own untouched mention leaves with the channel that seeded it",
     await user.click(screen.getByRole("button", { name: "Send" }));
 
     await waitFor(() =>
-      expect(createAgentMessage).toHaveBeenCalledWith(
+      expect(createDirectPost).toHaveBeenCalledWith(
         "A",
         { body: "hello", delivery: "steer" },
         keyedAttempt,
@@ -3608,7 +3806,7 @@ test("the owner's own untouched mention leaves with the channel that seeded it",
     );
   } finally {
     view.unmount();
-    createAgentMessage.mockRestore();
+    createDirectPost.mockRestore();
   }
 });
 
@@ -4091,8 +4289,7 @@ test("a refused reply keeps the reply its send started with until the server ans
 test("a host that re-addresses the composer in Send's task cannot re-address the send", async () => {
   const refused = Promise.withResolvers<Comment>();
   const createComment = spyOn(api, "createComment").mockReturnValueOnce(refused.promise);
-  const createMessage = spyOn(api, "createMessage").mockResolvedValue(createdMessage);
-  const createAgentMessage = spyOn(api, "createAgentMessage").mockResolvedValue(createdMessage);
+  const createDirectPost = spyOn(api, "createDirectPost").mockResolvedValue(createdPost);
   const createAsk = spyOn(api, "createAsk").mockResolvedValue({} as never);
   const user = userEvent.setup();
   const { rerender, view } = renderComposer({
@@ -4126,8 +4323,7 @@ test("a host that re-addresses the composer in Send's task cannot re-address the
       "CORE-1",
       { anchor: { artifact: "artifact-1", mark_id: "mark-1" }, body: "Status please" },
     ]);
-    expect(createMessage).not.toHaveBeenCalled();
-    expect(createAgentMessage).not.toHaveBeenCalled();
+    expect(createDirectPost).not.toHaveBeenCalled();
     expect(createAsk).not.toHaveBeenCalled();
 
     refused.reject(commentRefused);
@@ -4136,8 +4332,7 @@ test("a host that re-addresses the composer in Send's task cannot re-address the
   } finally {
     view.unmount();
     createComment.mockRestore();
-    createMessage.mockRestore();
-    createAgentMessage.mockRestore();
+    createDirectPost.mockRestore();
     createAsk.mockRestore();
   }
 });
@@ -4366,8 +4561,8 @@ test("a refusal after the deadline hands the draft back with Retry", async () =>
   }
 });
 
-function sentKeys(createAgentMessage: Mock<typeof api.createAgentMessage>): string[] {
-  return createAgentMessage.mock.calls.map(([, , bounds]) => bounds.key);
+function sentKeys(createDirectPost: Mock<typeof api.createDirectPost>): string[] {
+  return createDirectPost.mock.calls.map(([, , bounds]) => bounds.key);
 }
 
 const SEND_KEY = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -4378,7 +4573,7 @@ const messageRefused = new ApiError(400, {
 });
 
 test("a send to one session carries a key", async () => {
-  const createAgentMessage = spyOn(api, "createAgentMessage").mockResolvedValue(createdMessage);
+  const createDirectPost = spyOn(api, "createDirectPost").mockResolvedValue(createdPost);
   const user = userEvent.setup();
   const { view } = renderComposer({ owner: { kind: "session", sessionId: "A" } });
 
@@ -4388,8 +4583,8 @@ test("a send to one session carries a key", async () => {
     await user.keyboard("{Control>}a{/Control}");
     await user.paste("Status please");
     await user.click(screen.getByRole("button", { name: "Send" }));
-    await waitFor(() => expect(createAgentMessage).toHaveBeenCalledTimes(1));
-    expect(createAgentMessage).toHaveBeenCalledWith(
+    await waitFor(() => expect(createDirectPost).toHaveBeenCalledTimes(1));
+    expect(createDirectPost).toHaveBeenCalledWith(
       "A",
       { body: "Status please", delivery: "steer" },
       expect.objectContaining({ key: expect.stringMatching(SEND_KEY) }),
@@ -4401,18 +4596,18 @@ test("a send to one session carries a key", async () => {
     await user.keyboard("{Control>}a{/Control}");
     await user.paste("Status please");
     await user.click(screen.getByRole("button", { name: "Send" }));
-    await waitFor(() => expect(createAgentMessage).toHaveBeenCalledTimes(2));
-    const [first, second] = sentKeys(createAgentMessage);
+    await waitFor(() => expect(createDirectPost).toHaveBeenCalledTimes(2));
+    const [first, second] = sentKeys(createDirectPost);
     expect(second).toMatch(SEND_KEY);
     expect(second).not.toBe(first);
   } finally {
     view.unmount();
-    createAgentMessage.mockRestore();
+    createDirectPost.mockRestore();
   }
 });
 
 test("after Dispatch's refusal every Retry, edited or not, gets a key of its own", async () => {
-  const createAgentMessage = spyOn(api, "createAgentMessage").mockRejectedValue(messageRefused);
+  const createDirectPost = spyOn(api, "createDirectPost").mockRejectedValue(messageRefused);
   const direct = { kind: "session" as const, sessionId: "A" };
   const user = userEvent.setup();
   const { rerender, view } = renderComposer({ owner: direct });
@@ -4421,7 +4616,7 @@ test("after Dispatch's refusal every Retry, edited or not, gets a key of its own
     await screen.findByText(refusedText);
     await edit?.();
     await user.click(screen.getByRole("button", { name: "Retry" }));
-    await waitFor(() => expect(createAgentMessage).toHaveBeenCalledTimes(calls));
+    await waitFor(() => expect(createDirectPost).toHaveBeenCalledTimes(calls));
   };
 
   try {
@@ -4430,7 +4625,7 @@ test("after Dispatch's refusal every Retry, edited or not, gets a key of its own
     await user.keyboard("{Control>}a{/Control}");
     await user.paste("Status please");
     await user.click(screen.getByRole("button", { name: "Send" }));
-    await waitFor(() => expect(createAgentMessage).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(createDirectPost).toHaveBeenCalledTimes(1));
 
     await retry(2, async () => {
       await user.click(field);
@@ -4456,9 +4651,9 @@ test("after Dispatch's refusal every Retry, edited or not, gets a key of its own
     rerender({ owner: direct, replyTo: null });
     await retry(4);
 
-    const keys = sentKeys(createAgentMessage);
+    const keys = sentKeys(createDirectPost);
     expect(new Set(keys).size).toBe(4);
-    expect(createAgentMessage.mock.calls.map(([, input]) => input)).toEqual([
+    expect(createDirectPost.mock.calls.map(([, input]) => input)).toEqual([
       { body: "Status please", delivery: "steer" },
       { body: "Status please, now", delivery: "steer" },
       { body: "Status please, now", delivery: "aside" },
@@ -4466,7 +4661,7 @@ test("after Dispatch's refusal every Retry, edited or not, gets a key of its own
     ]);
   } finally {
     view.unmount();
-    createAgentMessage.mockRestore();
+    createDirectPost.mockRestore();
   }
 });
 
@@ -4481,7 +4676,7 @@ const stoppedText = new SendStoppedError().message;
 test.each([false, true])(
   "a send kept failing shows Stop trying once late, which stops it for Retry or Discard (Inbox: %j)",
   async (inbox) => {
-    const createAgentMessage = spyOn(api, "createAgentMessage").mockRejectedValue(
+    const createDirectPost = spyOn(api, "createDirectPost").mockRejectedValue(
       new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
     );
     jest.useFakeTimers();
@@ -4503,7 +4698,7 @@ test.each([false, true])(
       expect(composerHeld()).toBe(true);
       await user.type(field, "Not taken");
       expect(field.value).toBe("Status please");
-      expect(createAgentMessage).toHaveBeenCalledTimes(5);
+      expect(createDirectPost).toHaveBeenCalledTimes(5);
 
       await user.click(screen.getByRole("button", { name: "Stop trying" }));
       await tick(0);
@@ -4513,34 +4708,34 @@ test.each([false, true])(
       expect(composerHeld()).toBe(false);
       expect(screen.getByRole("button", { name: "Discard draft" })).toBeTruthy();
       await jump(30 * 60_000);
-      expect(createAgentMessage).toHaveBeenCalledTimes(5);
+      expect(createDirectPost).toHaveBeenCalledTimes(5);
 
       await user.click(screen.getByRole("button", { name: "Retry" }));
       await tick(0);
-      expect(createAgentMessage).toHaveBeenCalledTimes(6);
-      expect(new Set(sentKeys(createAgentMessage)).size).toBe(1);
+      expect(createDirectPost).toHaveBeenCalledTimes(6);
+      expect(new Set(sentKeys(createDirectPost)).size).toBe(1);
 
       await failToTheDeadline();
       await user.click(screen.getByRole("button", { name: "Stop trying" }));
       await tick(0);
-      const tried = createAgentMessage.mock.calls.length;
+      const tried = createDirectPost.mock.calls.length;
       await user.click(screen.getByRole("button", { name: "Discard draft" }));
       expect(field.value).toBe("");
       expect(screen.queryByText(stoppedText)).not.toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
       await jump(30 * 60_000);
-      expect(createAgentMessage).toHaveBeenCalledTimes(tried);
+      expect(createDirectPost).toHaveBeenCalledTimes(tried);
     } finally {
       realClock();
       view.unmount();
-      createAgentMessage.mockRestore();
+      createDirectPost.mockRestore();
     }
   }
 );
 
 test("a send that lost its answer and was then refused before Dispatch read its key says that it may have arrived, also after its Retry is refused", async () => {
-  const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
-    lostThenRefused("/api/v1/agents/A/messages")
+  const createAgentMessage = spyOn(api, "createDirectPost").mockImplementation(
+    lostThenRefused("/api/v2/agents/A/comments")
   );
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -4570,9 +4765,9 @@ test("a send that lost its answer and was then refused before Dispatch read its 
 });
 
 test("a stopped send the reader comes back to a day later says its key has run out", async () => {
-  const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
+  const createDirectPost = spyOn(api, "createDirectPost").mockImplementation(
     (sessionID, input, bounds) => {
-      bounds.sent?.({ body: input, method: "POST", path: `/api/v1/agents/${sessionID}/messages` });
+      bounds.sent?.({ body: input, method: "POST", path: `/api/v2/agents/${sessionID}/comments` });
       return Promise.reject(
         new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
       );
@@ -4589,12 +4784,12 @@ test("a stopped send the reader comes back to a day later says its key has run o
     await failToTheDeadline();
     await user.click(screen.getByRole("button", { name: "Stop trying" }));
     await tick(0);
-    const tried = createAgentMessage.mock.calls.length;
+    const tried = createDirectPost.mock.calls.length;
 
     await jump(IDEMPOTENCY_KEY_TTL_MS);
     await user.click(screen.getByRole("button", { name: "Retry" }));
     await tick(0);
-    expect(createAgentMessage).toHaveBeenCalledTimes(tried);
+    expect(createDirectPost).toHaveBeenCalledTimes(tried);
     expect(screen.getByText(new SendExpiredError().message)).toBeTruthy();
     expect(field.value).toBe("Status please");
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
@@ -4602,7 +4797,7 @@ test("a stopped send the reader comes back to a day later says its key has run o
   } finally {
     realClock();
     view.unmount();
-    createAgentMessage.mockRestore();
+    createDirectPost.mockRestore();
   }
 });
 
@@ -4669,14 +4864,14 @@ for (const kind of ["comment", "message"] as const) {
       bounds.sent?.({ body: input, method: "POST", path: `/api/v1/issues/${key}/comments` });
       return new Promise<Comment>(() => {});
     });
-    const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
+    const createDirectPost = spyOn(api, "createDirectPost").mockImplementation(
       (sessionID, input, bounds) => {
         bounds.sent?.({
           body: input,
           method: "POST",
-          path: `/api/v1/agents/${sessionID}/messages`,
+          path: `/api/v2/agents/${sessionID}/comments`,
         });
-        return new Promise<Message>(() => {});
+        return new Promise<typeof createdPost>(() => {});
       }
     );
     const { mutationKey, owner, text } = interruptedAfterItWent[kind];
@@ -4709,7 +4904,7 @@ for (const kind of ["comment", "message"] as const) {
       realClock();
       unmountAfter();
       createComment.mockRestore();
-      createAgentMessage.mockRestore();
+      createDirectPost.mockRestore();
     }
   });
 }
@@ -4771,18 +4966,18 @@ const STOPPED_AS_REPLY = movedNote("message", "as a reply");
 
 async function stopReply(
   user: UserEvent,
-  createAgentMessage: Mock<typeof api.createAgentMessage>
+  createDirectPost: Mock<typeof api.createDirectPost>
 ): Promise<number> {
   await sendReply(user);
   await failToTheDeadline();
   await user.click(screen.getByRole("button", { name: "Stop trying" }));
   await tick(0);
   expect(screen.getByText(stoppedText)).toBeTruthy();
-  return createAgentMessage.mock.calls.length;
+  return createDirectPost.mock.calls.length;
 }
 
 test("a refused reply the host moves off its question stays held for that question", async () => {
-  const createAgentMessage = spyOn(api, "createAgentMessage").mockRejectedValue(messageRefused);
+  const createDirectPost = spyOn(api, "createDirectPost").mockRejectedValue(messageRefused);
   const user = userEvent.setup();
   const view = renderMovingReply();
 
@@ -4797,17 +4992,17 @@ test("a refused reply the host moves off its question stays held for that questi
     expect(field.value).toBe("Status please");
     await user.click(screen.getByRole("button", { name: "Send" }));
     await act(settle);
-    expect(createAgentMessage).toHaveBeenCalledTimes(1);
+    expect(createDirectPost).toHaveBeenCalledTimes(1);
   } finally {
     view.unmount();
-    createAgentMessage.mockRestore();
+    createDirectPost.mockRestore();
   }
 });
 
 test("a refused reply the reader cancels goes with them, and its Retry goes from there", async () => {
-  const createAgentMessage = spyOn(api, "createAgentMessage")
+  const createDirectPost = spyOn(api, "createDirectPost")
     .mockRejectedValueOnce(messageRefused)
-    .mockResolvedValueOnce(createdMessage);
+    .mockResolvedValueOnce(createdPost);
   const user = userEvent.setup();
   const view = renderMovingReply();
 
@@ -4819,22 +5014,22 @@ test("a refused reply the reader cancels goes with them, and its Retry goes from
     expect(field.value).toBe("Status please");
     expect(sendRefusal().title).toBeNull();
     await user.click(screen.getByRole("button", { name: "Retry" }));
-    await waitFor(() => expect(createAgentMessage).toHaveBeenCalledTimes(2));
-    expect(createAgentMessage.mock.calls.map(([, input]) => input)).toEqual([
-      { body: "Status please", delivery: "btw", in_reply_to: "message-9" },
+    await waitFor(() => expect(createDirectPost).toHaveBeenCalledTimes(2));
+    expect(createDirectPost.mock.calls.map(([, input]) => input)).toEqual([
+      { body: "Status please", delivery: "btw", reply_to: "message-9" },
       { body: "Status please", delivery: "steer" },
     ]);
-    const [first, retried] = sentKeys(createAgentMessage);
+    const [first, retried] = sentKeys(createDirectPost);
     expect(retried).toMatch(SEND_KEY);
     expect(retried).not.toBe(first);
   } finally {
     view.unmount();
-    createAgentMessage.mockRestore();
+    createDirectPost.mockRestore();
   }
 });
 
 test("a stopped reply the host moves off its question stays held for that question", async () => {
-  const createAgentMessage = spyOn(api, "createAgentMessage").mockRejectedValue(
+  const createDirectPost = spyOn(api, "createDirectPost").mockRejectedValue(
     new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
   );
   jest.useFakeTimers();
@@ -4842,7 +5037,7 @@ test("a stopped reply the host moves off its question stays held for that questi
   const view = renderMovingReply();
 
   try {
-    const tried = await stopReply(user, createAgentMessage);
+    const tried = await stopReply(user, createDirectPost);
     await user.click(screen.getByRole("button", { name: "Host move" }));
 
     expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
@@ -4851,16 +5046,16 @@ test("a stopped reply the host moves off its question stays held for that questi
     const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
     expect(field.value).toBe("Status please");
     await pressSend(user, field);
-    expect(createAgentMessage).toHaveBeenCalledTimes(tried);
+    expect(createDirectPost).toHaveBeenCalledTimes(tried);
   } finally {
     realClock();
     view.unmount();
-    createAgentMessage.mockRestore();
+    createDirectPost.mockRestore();
   }
 });
 
 test("a stopped reply the reader cancels is sent anew from there, saying the first may have gone", async () => {
-  const createAgentMessage = spyOn(api, "createAgentMessage").mockRejectedValue(
+  const createDirectPost = spyOn(api, "createDirectPost").mockRejectedValue(
     new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
   );
   jest.useFakeTimers();
@@ -4868,27 +5063,27 @@ test("a stopped reply the reader cancels is sent anew from there, saying the fir
   const view = renderMovingReply();
 
   try {
-    const tried = await stopReply(user, createAgentMessage);
+    const tried = await stopReply(user, createDirectPost);
     await user.click(screen.getByRole("button", { name: "Cancel reply" }));
 
     expect(screen.getByText(STOPPED_AS_REPLY)).toBeTruthy();
     expect(screen.queryByText(stoppedText)).not.toBeInTheDocument();
-    createAgentMessage.mockResolvedValueOnce(createdMessage);
+    createDirectPost.mockResolvedValueOnce(createdPost);
     await user.click(screen.getByRole("button", { name: "Retry" }));
     await tick(0);
-    expect(createAgentMessage).toHaveBeenCalledTimes(tried + 1);
-    expect(createAgentMessage.mock.calls.at(-1)?.[1]).toEqual({
+    expect(createDirectPost).toHaveBeenCalledTimes(tried + 1);
+    expect(createDirectPost.mock.calls.at(-1)?.[1]).toEqual({
       body: "Status please",
       delivery: "steer",
     });
-    const keys = sentKeys(createAgentMessage);
+    const keys = sentKeys(createDirectPost);
     expect(new Set(keys.slice(0, tried)).size).toBe(1);
     expect(keys.at(-1)).toMatch(SEND_KEY);
     expect(keys.slice(0, tried)).not.toContain(keys.at(-1));
   } finally {
     realClock();
     view.unmount();
-    createAgentMessage.mockRestore();
+    createDirectPost.mockRestore();
   }
 });
 
@@ -5729,3 +5924,52 @@ test("a held Compose Send comes back enabled with its error", async () => {
     createComment.mockRestore();
   }
 });
+
+const MODE_AGENTS: readonly Agent[] = Object.entries(COMPOSER_SESSION_MODES).map(
+  ([target, capabilities]) => ({
+    ...worker,
+    capabilities: [...capabilities],
+    session_id: target.slice("session:".length),
+    title: target,
+  })
+);
+
+for (const row of COMPOSER_MODES.filter((one) => one.composer.startsWith("conversation"))) {
+  const [target] = row.mentions;
+  test(`${row.composer}, ${target === undefined ? "without a mention" : `with a mention of ${target}`}: "${row.body}" is stored as "${row.storedBody}"${target === undefined ? "" : ` and sent as ${row.mode}`}`, async () => {
+    const user = userEvent.setup();
+    const onDocument = row.composer === "conversation on a document";
+    const link =
+      target === undefined ? "" : ` [@Agent](dispatch://agent/${target.slice("session:".length)})`;
+    const out = () => new Promise<never>(() => {});
+    const createComment = spyOn(api, "createComment").mockImplementation(out);
+    const createArtifactComment = spyOn(api, "createArtifactComment").mockImplementation(out);
+    const { view } = renderComposer({
+      agents: MODE_AGENTS,
+      owner: onDocument
+        ? { artifactId: "artifact-1", kind: "artifact", project: "CORE" }
+        : { issueKey: "CORE-1", kind: "issue" },
+    });
+    try {
+      const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+      await user.click(field);
+      await user.paste(`${row.body}${link}`);
+      expect(screen.queryByText(/^Sending as /)?.textContent).toBe(
+        row.noticed ? `Sending as Aside: ${target} does not advertise Send.` : undefined
+      );
+      await user.click(screen.getByRole("button", { name: "Send" }));
+      const create = onDocument ? createArtifactComment : createComment;
+      await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+      expect(create.mock.calls[0]?.slice(0, 2)).toEqual([
+        onDocument ? "artifact-1" : "CORE-1",
+        target === undefined
+          ? { body: row.storedBody }
+          : { body: `${row.storedBody}${link}`, delivery: row.mode },
+      ]);
+    } finally {
+      view.unmount();
+      createComment.mockRestore();
+      createArtifactComment.mockRestore();
+    }
+  });
+}

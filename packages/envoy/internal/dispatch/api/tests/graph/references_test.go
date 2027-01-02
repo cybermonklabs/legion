@@ -24,7 +24,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -213,7 +213,7 @@ func TestIssueReferencesRefuseAtTheClosureBound(t *testing.T) {
 	t.Parallel()
 	trace := &closureReadTrace{}
 	fake := clocktest.New(time.Now())
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: apitest.PastTheRun, Clock: fake, Tracer: trace, GraphTestOptions: testserver.GraphTestOptions{ReferencesBound: issues.ReferencesClosureBoundForTest}})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: apitest.PastTheRun, Clock: fake, Tracer: trace, GraphTestOptions: testserver.GraphTestOptions{ReferencesBound: nodes.ReferencesClosureBoundForTest}})
 	apitest.CreateReferenceAPIProject(t, handler, "CORE")
 	issue := apitest.CreateReferenceAPIIssue(t, handler, "CORE")
 	if response := apitest.IssueReferencesRequest(t, handler, issue.Key, ""); response.Code != http.StatusOK {
@@ -224,14 +224,14 @@ func TestIssueReferencesRefuseAtTheClosureBound(t *testing.T) {
 	held, release := trace.holdBegin(t)
 	answered := apitest.StartRead(t, handler, "/api/v1/issues/"+issue.Key+"/references")
 	awaitReadHeld(t, held, answered, "the read's transaction to be held before it begins")
-	fake.Advance(issues.ReferencesClosureBoundForTest - readBoundLeft)
+	fake.Advance(nodes.ReferencesClosureBoundForTest - readBoundLeft)
 	release()
 	response := testwait.Receive(t, fmt.Sprintf("the answer of references past the bound while refs stays locked, its read bound by a %s statement_timeout", readBoundLeft), answered)
 	if response.Code != http.StatusServiceUnavailable {
 		t.Fatalf("references past the bound: status=%d body=%s, want 503", response.Code, response.Body.String())
 	}
-	if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response); refusal.Code != "REFERENCES_TIMEOUT" || !strings.Contains(refusal.Error, issues.ReferencesClosureBoundForTest.String()) {
-		t.Errorf("references past the bound answered %s, want REFERENCES_TIMEOUT naming the %s bound", response.Body.String(), issues.ReferencesClosureBoundForTest)
+	if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response); refusal.Code != "REFERENCES_TIMEOUT" || !strings.Contains(refusal.Error, nodes.ReferencesClosureBoundForTest.String()) {
+		t.Errorf("references past the bound answered %s, want REFERENCES_TIMEOUT naming the %s bound", response.Body.String(), nodes.ReferencesClosureBoundForTest)
 	}
 	requireReadEndedAtItsBudget(t, trace, "references past the bound")
 	type freed struct {
@@ -374,7 +374,7 @@ func TestIssueReferencesRefuseWhenALaterStatementReachesTheBound(t *testing.T) {
 	t.Parallel()
 	trace := &closureReadTrace{}
 	fake := clocktest.New(time.Now())
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Settle: apitest.PastTheRun, Clock: fake, Tracer: trace, GraphTestOptions: testserver.GraphTestOptions{ReferencesBound: issues.ReferencesClosureBoundForTest}})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Settle: apitest.PastTheRun, Clock: fake, Tracer: trace, GraphTestOptions: testserver.GraphTestOptions{ReferencesBound: nodes.ReferencesClosureBoundForTest}})
 	apitest.CreateReferenceAPIProject(t, handler, "CORE")
 	issue := apitest.CreateReferenceAPIIssue(t, handler, "CORE")
 	linked := apitest.RequireCreatedIssue(t, apitest.CreateIssueRequest(t, handler, map[string]any{
@@ -392,14 +392,14 @@ func TestIssueReferencesRefuseWhenALaterStatementReachesTheBound(t *testing.T) {
 	held, release := trace.holdRead(t)
 	answered := apitest.StartRead(t, handler, "/api/v1/issues/"+issue.Key+"/references")
 	awaitReadHeld(t, held, answered, "the read's first statement after its first budget to be held before it is sent")
-	fake.Advance(issues.ReferencesClosureBoundForTest - readBoundLeft)
+	fake.Advance(nodes.ReferencesClosureBoundForTest - readBoundLeft)
 	release()
 	response := testwait.Receive(t, "the answer of references with events locked, once a loader's statement reached what was left of the bound", answered)
 	if response.Code != http.StatusServiceUnavailable {
 		t.Fatalf("references with events locked: status=%d body=%s, want 503", response.Code, response.Body.String())
 	}
-	if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response); refusal.Code != "REFERENCES_TIMEOUT" || !strings.Contains(refusal.Error, issues.ReferencesClosureBoundForTest.String()) {
-		t.Errorf("references with events locked answered %s, want REFERENCES_TIMEOUT naming the %s bound", response.Body.String(), issues.ReferencesClosureBoundForTest)
+	if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response); refusal.Code != "REFERENCES_TIMEOUT" || !strings.Contains(refusal.Error, nodes.ReferencesClosureBoundForTest.String()) {
+		t.Errorf("references with events locked answered %s, want REFERENCES_TIMEOUT naming the %s bound", response.Body.String(), nodes.ReferencesClosureBoundForTest)
 	}
 	requireReadEndedAtItsBudget(t, trace, "references with events locked")
 	testwait.Until(t, fmt.Sprintf("the read to give its connection back: the pool's acquired connections back to the %d it held with events locked", acquired), func() (int32, bool) {
@@ -457,8 +457,8 @@ func referencesBudgetCase(t *testing.T, database *store.Store) bool {
 	}
 
 	recorded := &recordingTx{Tx: tx}
-	if err := issues.SetStatementBudgetForTest(ctx, recorded, 900*time.Microsecond); !errors.Is(err, issues.ErrClosureBudgetSpentForTest) || !issues.ClosureBoundHitForTest(ctx, err) {
-		t.Errorf("with 0.9 ms left the budget answered %v, want the bound's error, %q, which closureBoundHit reads as the bound", err, issues.ErrClosureBudgetSpentForTest)
+	if err := nodes.SetStatementBudgetForTest(ctx, recorded, 900*time.Microsecond); !errors.Is(err, nodes.ErrClosureBudgetSpentForTest) || !nodes.ClosureBoundHitForTest(ctx, err) {
+		t.Errorf("with 0.9 ms left the budget answered %v, want the bound's error, %q, which closureBoundHit reads as the bound", err, nodes.ErrClosureBudgetSpentForTest)
 	}
 	if len(recorded.statements) > 0 {
 		t.Errorf("with 0.9 ms left the budget sent %q, want no statement", recorded.statements)
@@ -467,11 +467,11 @@ func referencesBudgetCase(t *testing.T, database *store.Store) bool {
 		t.Errorf("statement_timeout after the budget refused 0.9 ms reads %q (%v), want the 1234ms it had", value, err)
 	}
 
-	if err := issues.SetStatementBudgetForTest(ctx, tx, time.Millisecond); err != nil {
+	if err := nodes.SetStatementBudgetForTest(ctx, tx, time.Millisecond); err != nil {
 		t.Fatalf("with 1 ms left the budget answered %v, want the timeout set", err)
 	}
 	value, err := setting()
-	if issues.ClosureBoundHitForTest(ctx, err) {
+	if nodes.ClosureBoundHitForTest(ctx, err) {
 		return false
 	}
 	if err != nil || value != "1ms" {
@@ -523,8 +523,6 @@ func insertRemovedItemBlock(t *testing.T, database *store.Store, kind, id string
 	statements := map[string]string{
 		"comment": `insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at, removed_at)
 			values ($1::uuid, 'b9', $2, null, 'paragraph', 'sum', 'A removed block.', 1, now(), now())`,
-		"message": `insert into message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at, removed_at)
-			values ($1::uuid, 'b9', $2, null, 'paragraph', 'sum', 'A removed block.', now(), now(), now())`,
 		"ask": `insert into ask_blocks (ask_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at, removed_at)
 			values ($1::uuid, 'b9', $2, null, 'option', 'sum', 'A removed option.', 1, now(), now())`,
 	}
@@ -606,7 +604,7 @@ func TestIssueReferencesLinksListEachNodeOnce(t *testing.T) {
 	}, " "))
 	insertRemovedItemBlock(t, database, "ask", ask.ID)
 	insertRemovedItemBlock(t, database, "comment", comment.ID)
-	insertRemovedItemBlock(t, database, "message", issueMessage.ID)
+	insertRemovedItemBlock(t, database, "comment", issueMessage.ID)
 
 	citing := createIssue("OPS", "The issue whose content links to the issue whose references are read", "", "The citing issue's spec.\n")
 	citesIssue := upload(citing.Key, "cites-the-issue.md", "It cites "+issueRef+" here.\n")
@@ -647,7 +645,7 @@ func TestIssueReferencesLinksListEachNodeOnce(t *testing.T) {
 		linkRow("issue", other.Key, mentions, "comment", comment.ID),
 		linkRow("ask", otherAsk.ID, mentions, "comment", comment.ID),
 		linkRow("comment", otherComment.ID, mentions, "comment", comment.ID),
-		linkRow("message", otherMessage.ID, mentions, "comment", comment.ID),
+		linkRow("comment", otherMessage.ID, mentions, "comment", comment.ID),
 		linkRow("artifact", other.PrimaryArtifactID, mentions, "comment", comment.ID),
 		linkRow("artifact", second.ID, mentions, "comment", comment.ID),
 		linkRow("ask", secondAsk.ID, mentions, "comment", comment.ID),
@@ -659,8 +657,8 @@ func TestIssueReferencesLinksListEachNodeOnce(t *testing.T) {
 		linkRow("artifact", citesIssue.ID, mentions, "issue", issue.Key),
 		linkRow("artifact", citesBlock.ID, mentions, "artifact", specRefKey),
 		linkRow("comment", citesSpec.ID, mentions, "artifact", specRefKey),
-		linkRow("message", citesTwo.ID, mentions, "ask", ask.ID),
-		linkRow("ask", citesMessage.ID, mentions, "message", issueMessage.ID),
+		linkRow("comment", citesTwo.ID, mentions, "ask", ask.ID),
+		linkRow("ask", citesMessage.ID, mentions, "comment", issueMessage.ID),
 		linkRow("comment", citesPart.ID, mentions, "ask", ask.ID),
 		linkRow("ask", citesInOption, mentions, "issue", issue.Key),
 		linkRow("ask", citesInAnswer, mentions, "issue", issue.Key),
@@ -677,12 +675,12 @@ func TestIssueReferencesLinksListEachNodeOnce(t *testing.T) {
 		{"artifact", checks.ID}:               "the issue's own checks",
 		{"ask", ask.ID}:                       "the issue's own ask",
 		{"comment", comment.ID}:               "the issue's own comment",
-		{"message", issueMessage.ID}:          "the issue's own message",
+		{"comment", issueMessage.ID}:          "the issue's own message",
 		{"issue", parent.Key}:                 "its parent, which only a structural edge joins to it",
 		{"issue", child.Key}:                  "its child, which only a structural edge joins to it",
 		{"artifact", design.ID}:               "the fourth document, which only a hidden pointer reaches",
 		{"comment", intoRemovedComment.ID}:    "a source whose only link is into a removed block of the issue's comment",
-		{"message", intoRemovedMessage.ID}:    "a source whose only link is into a removed block of the issue's message",
+		{"comment", intoRemovedMessage.ID}:    "a source whose only link is into a removed block of the issue's message",
 		{"artifact", intoRemovedPart.ID}:      "a source whose only link is into a removed part of the issue's ask",
 	}
 
@@ -887,9 +885,9 @@ func TestReferencesReadBacklinksAcrossProjectsWithProvenance(t *testing.T) {
 	message := apitest.DecodeBody[model.Message](t, messageResponse)
 	var messageEventID int64
 	if err := database.Pool.QueryRow(context.Background(), `
-		select id from events where issue_key = $1 and type = 'message.created'
+		select id from events where issue_key = $1 and type = 'comment.created'
 	`, acme.Key).Scan(&messageEventID); err != nil {
-		t.Fatalf("read message.created event: %v", err)
+		t.Fatalf("read the message's comment.created event: %v", err)
 	}
 
 	incoming := apitest.GraphEdges(t, handler, url.Values{"to": {askRef}})
@@ -908,12 +906,13 @@ func TestReferencesReadBacklinksAcrossProjectsWithProvenance(t *testing.T) {
 	}
 	edge := incoming.Edges[0]
 	acmeKey := acme.Key
-	messageRef := "dispatch://" + acme.Key + "/message/" + message.ID
+	commentRef := "dispatch://" + acme.Key + "/comment/" + message.ID
 	wantNode := model.GraphNode{
-		Kind: "block", ID: "message/" + message.ID + "#b1", BlockID: "b1", IssueKey: &acmeKey, Project: "ACME", Ref: messageRef + "#b-b1",
-		MadeBy: []model.Actor{message.Author}, MadeAt: &message.CreatedAt, ChangedBy: []model.Actor{message.Author}, ChangedAt: &message.CreatedAt,
-		Parent: &model.NodeParent{Kind: "message", ID: message.ID, Ref: messageRef,
-			NamedDocument: model.NamedDocumentOf(model.TextScope{Named: true, Document: acme.PrimaryArtifactID})},
+		Kind: "block", ID: "comment/" + message.ID + "#b1", BlockID: "b1", IssueKey: &acmeKey, Project: "ACME", Ref: commentRef + "#b-b1",
+		ChangedVersion: 1,
+		MadeBy:         []model.Actor{message.Author}, MadeAt: &message.CreatedAt, ChangedBy: []model.Actor{message.Author}, ChangedAt: &message.CreatedAt,
+		Parent: &model.NodeParent{Kind: "comment", ID: message.ID, Ref: commentRef,
+			NamedDocument: model.NamedDocumentOf(model.TextScope{Named: true, Document: acme.PrimaryArtifactID})}, ParentVersion: new(1),
 		State: graphstore.StateLive, Visibility: graphstore.VisibilityProject,
 	}
 	if edge.Kind != "mentions" || edge.Direction != "in" || !reflect.DeepEqual(edge.Node, wantNode) {
@@ -1149,7 +1148,10 @@ func mentionOutOfOrder(t *testing.T, handler http.Handler, database *store.Store
 		if err != nil {
 			t.Fatalf("append comment %s's event: %v", commentID, err)
 		}
-		if err := refs.Stamp(ctx, tx, "comment", commentID, event.ID); err != nil {
+		if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+			refs.QueueStamp(b, "comment", commentID)
+			return nil
+		}); err != nil {
 			t.Fatalf("stamp comment %s's mention: %v", commentID, err)
 		}
 		return event.ID
@@ -1532,7 +1534,7 @@ func TestRebuildRefsConvergesOnTheLiveIndex(t *testing.T) {
 		{`delete from refs where from_kind = 'comment' and to_kind = 'artifact' and to_id = $1`, []any{issue.Key + "/spec"}},
 		{`insert into refs (from_kind, from_id, to_kind, to_id, source_seq) values ('artifact', $1, 'issue', 'ZZZ-9', 1)`, []any{design.ID}},
 		{`insert into refs (from_kind, from_id, to_kind, to_id) values ('message', '00000000-0000-0000-0000-000000000000', 'issue', $1)`, []any{issue.Key}},
-		{`delete from message_block_state`, nil},
+		{`delete from comment_block_state`, nil},
 	} {
 		if _, err := database.Pool.Exec(context.Background(), statement.sql, statement.args...); err != nil {
 			t.Fatalf("doctor refs: %v", err)
@@ -1546,7 +1548,7 @@ func TestRebuildRefsConvergesOnTheLiveIndex(t *testing.T) {
 	if err != nil {
 		t.Fatalf("rebuild refs: %v", err)
 	}
-	if report != (refs.Rebuild{Documents: 3, Asks: 1, Comments: 1, Messages: 1, Orphans: 1, Edges: 6, BlocksOwed: 3, ItemsOwed: 3}) {
+	if report != (refs.Rebuild{Documents: 3, Asks: 1, Comments: 2, Orphans: 1, Edges: 6, BlocksOwed: 3, ItemsOwed: 3}) {
 		t.Fatalf("rebuild report = %#v", report)
 	}
 	var documents, owed int
@@ -1562,14 +1564,13 @@ func TestRebuildRefsConvergesOnTheLiveIndex(t *testing.T) {
 	}
 	var items, owedItems int
 	if err := database.Pool.QueryRow(context.Background(), `
-		select (select count(*) from comments) + (select count(*) from messages),
-		       (select count(*) from comments c join comment_block_state s on s.comment_id = c.id where s.owed_at is not null) +
-		       (select count(*) from messages m join message_block_state s on s.message_id = m.id where s.owed_at is not null)
+		select (select count(*) from comments),
+		       (select count(*) from comments c join comment_block_state s on s.comment_id = c.id where s.owed_at is not null)
 	`).Scan(&items, &owedItems); err != nil {
-		t.Fatalf("read the block state of every comment and message: %v", err)
+		t.Fatalf("read the block state of every comment: %v", err)
 	}
 	if items != 2 || owedItems != items {
-		t.Fatalf("after rebuild-refs %d of %d comments and messages are owed a block index, want every one", owedItems, items)
+		t.Fatalf("after rebuild-refs %d of %d comments are owed a block index, want every one", owedItems, items)
 	}
 	rebuilt := readRefRows(t, database)
 	if len(rebuilt) != len(live) {

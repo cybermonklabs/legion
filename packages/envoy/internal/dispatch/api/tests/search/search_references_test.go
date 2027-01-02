@@ -81,7 +81,7 @@ func TestASearchForOnlyAKeyListsTheIssueThenWhatReferencesItWithoutTheModel(t *t
 	other := apitest.CreateSearchIssue(t, handler, "SRCH", cited+" follow-up", "")
 	edited := apitest.SearchComment(t, handler, other, "alice", "It cites nothing yet.")
 	document := apitest.UploadDocument(t, handler, "/api/v1/issues/"+other, "notes.md", "It rests on "+cited+".\n").Artifact.ID
-	message := apitest.CreateIssueMessage(t, handler, other, map[string]any{"body": "It waits for " + cited + "."}, "alice").ID
+	waiting := apitest.SearchComment(t, handler, other, "alice", "It waits for "+cited+".")
 	apitest.SearchComment(t, handler, other, "alice", "It writes `"+cited+"` as code.")
 	apitest.SearchComment(t, handler, other, "alice", "It holds the number 1 alone.")
 	apitest.SearchComment(t, handler, other, "alice", "It holds SRCH alone.")
@@ -95,7 +95,7 @@ func TestASearchForOnlyAKeyListsTheIssueThenWhatReferencesItWithoutTheModel(t *t
 	before := asked()
 
 	searchForKey(t, handler, "alice", "/api/v1/search", url.Values{"q": {other}}).require(t, []string{"issue " + other}, 1, false)
-	want := []string{"issue " + cited, "comment " + edited, "message " + message, "document " + document}
+	want := []string{"issue " + cited, "comment " + edited, "comment " + waiting, "document " + document}
 	for _, text := range []string{cited, strings.ToLower(cited)} {
 		for _, path := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results"} {
 			t.Run(path+" "+text, func(t *testing.T) {
@@ -263,7 +263,7 @@ func TestASearchForOnlyAKeyAppliesEachFilter(t *testing.T) {
 	early := "comment " + apitest.SearchComment(t, handler, other, "alice", body)
 	between := apitest.DatabaseClock(t, database).Format(time.RFC3339Nano)
 	ask := "ask " + apitest.CreateSearchAsk(t, handler, other, body, "Yes", "No")
-	message := "message " + apitest.CreateIssueMessage(t, handler, elsewhere, map[string]any{"body": body}, "bob").ID
+	bobs := "comment " + apitest.SearchComment(t, handler, elsewhere, "bob", body)
 	document := "document " + apitest.UploadDocument(t, handler, "/api/v1/issues/"+other, "notes.md", body+"\n").Artifact.ID
 	closed := "comment " + apitest.SearchComment(t, handler, done, "alice", body)
 	last := "comment " + apitest.SearchComment(t, handler, third, "alice", body)
@@ -274,15 +274,15 @@ func TestASearchForOnlyAKeyAppliesEachFilter(t *testing.T) {
 		paths  []string
 		want   []string
 	}{
-		{url.Values{}, []string{v1, v2}, []string{issue, last, closed, document, message, ask, early}},
-		{url.Values{"kind": {"comment", "ask"}}, []string{v1, v2}, []string{last, closed, ask, early}},
+		{url.Values{}, []string{v1, v2}, []string{issue, last, closed, document, bobs, ask, early}},
+		{url.Values{"kind": {"comment", "ask"}}, []string{v1, v2}, []string{last, closed, bobs, ask, early}},
 		{url.Values{"kind": {"issue", "document"}}, []string{v1, v2}, []string{issue, document}},
-		{url.Values{"project": {"OTHR"}}, []string{v1, v2}, []string{message}},
-		{url.Values{"project": {"KEYS", "OTHR"}}, []string{v2}, []string{issue, closed, document, message, ask, early}},
+		{url.Values{"project": {"OTHR"}}, []string{v1, v2}, []string{bobs}},
+		{url.Values{"project": {"KEYS", "OTHR"}}, []string{v2}, []string{issue, closed, document, bobs, ask, early}},
 		{url.Values{"status": {"done"}}, []string{v1, v2}, []string{closed}},
-		{url.Values{"author": {"bob"}}, []string{v1, v2}, []string{message}},
-		{url.Values{"updated_since": {between}}, []string{v1}, []string{last, closed, document, message, ask}},
-		{url.Values{"from": {between}}, []string{v2}, []string{last, closed, document, message, ask}},
+		{url.Values{"author": {"bob"}}, []string{v1, v2}, []string{bobs}},
+		{url.Values{"updated_since": {between}}, []string{v1}, []string{last, closed, document, bobs, ask}},
+		{url.Values{"from": {between}}, []string{v2}, []string{last, closed, document, bobs, ask}},
 		{url.Values{"to": {between}}, []string{v2}, []string{issue, early}},
 	} {
 		for _, path := range tc.paths {

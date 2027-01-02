@@ -1,7 +1,7 @@
 kind: Changed
 body: |-
   A search for only an issue key with its hyphen, such as `CORE-12` or `core-12`, now lists that
-  issue and then only the items that reference it, one of its asks, comments, messages or documents,
+  issue and then only the items that reference it, one of its asks, comments or documents,
   or a block of one of these, the newest reference first. It searches no text, by words or by
   meaning, so it answers sooner, and an item that only holds the key's number or its project's
   word is no longer listed. Every filter applies to the issue and to each item, `total` counts the
