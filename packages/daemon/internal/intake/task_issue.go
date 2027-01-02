@@ -25,11 +25,15 @@ import (
 // IssueHint names an issue to read again and what asked for the read. Revision is the least revision
 // that the read must show, and 0 where none is known: the seq of a task dependency wake is no
 // revision of Issue.
+//
+// BySession says that a session other than the issue's daemon changed a task. On the issue of a team
+// that can be its architect's take of a task of another issue.
 type IssueHint struct {
 	Issue         string
 	Revision      int64
 	Event         int64
 	Kind          string
+	BySession     bool
 	Reload        bool
 	Labelled      bool
 	Lifecycle     bool
@@ -1551,6 +1555,7 @@ func dispatchIssueEventHint(project, subject, topic, key string, id int64, data 
 	switch event.Type {
 	case report.TaskChangedEvent, report.TaskGitHubReadinessChangedEvent, "check.state_changed", "issue.pull_request_attribution_changed", "pull_request.finalized":
 		hint.Reload = true
+		hint.BySession = event.Type == report.TaskChangedEvent && event.Actor.Kind == "session" && !event.daemonActor()
 	case "issue.updated", "issue.closed":
 		payload, err := taskLifecyclePayloadOf(event)
 		if err != nil {
