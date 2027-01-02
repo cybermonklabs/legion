@@ -355,7 +355,7 @@ const intentRowColumns = `id::text, post_kind, post_id::text, target, attempt, e
 // delivery_intents, with args), oldest first.
 func readDeliveryIntents(ctx context.Context, database *store.Store, where string, args ...any) ([]model.DeliveryIntent, error) {
 	rows, err := database.Pool.Query(ctx,
-		`select `+intentRowColumns+` from delivery_intents d where `+where+` order by created_at, id`, args...)
+		`select `+intentRowColumns+` from delivery_intents d where `+where+` order by d.created_at, d.id`, args...)
 	if err != nil {
 		return nil, err
 	}

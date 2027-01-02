@@ -539,7 +539,11 @@ func commitEndedSending(
 }
 
 func postOf(intent model.DeliveryIntent) listenerwire.DispatchPost {
-	return listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: intent.PostID}
+	kind := listenerwire.DispatchPostComment
+	if intent.DedupeID == model.MessageIdempotencyKey(intent.PostID, intent.Delivery) {
+		kind = listenerwire.DispatchPostMessage
+	}
+	return listenerwire.DispatchPost{Kind: kind, ID: intent.PostID}
 }
 
 func keptDeliveryExpired(
