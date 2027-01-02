@@ -31,14 +31,14 @@ func (l *link) pictures(ctx context.Context, body string) []acp.ContentBlock {
 	left := picturesMostBytes
 	links := pictureLink.FindAllStringSubmatch(body, picturesMost+1)
 	for _, found := range links[:min(len(links), picturesMost)] {
-		list := "/projects/" + found[2] + "/artifacts?issue=none&slug="
+		owner := url.Values{"project": {found[2]}, "issue": {"none"}}
 		switch {
 		case found[1] != "":
-			list = "/agents/" + found[2] + "/artifacts?slug="
+			owner = url.Values{"agent": {found[2]}}
 		case issueKey.MatchString(found[2]):
-			list = "/issues/" + found[2] + "/artifacts?slug="
+			owner = url.Values{"issue": {found[2]}}
 		}
-		raw, err := l.picture(ctx, list, found[3], found[4])
+		raw, err := l.picture(ctx, owner, found[3], found[4])
 		kind := http.DetectContentType(raw)
 		if err != nil || !strings.HasPrefix(kind, "image/") || len(raw) > pictureMostBytes || len(raw) > left {
 			l.Log.Warn("a picture of a person's message was left out", "bytes", len(raw), "kind", kind, "error", err)
@@ -54,14 +54,15 @@ func (l *link) pictures(ctx context.Context, body string) []acp.ContentBlock {
 	return blocks
 }
 
-func (l *link) picture(ctx context.Context, list, slug, version string) ([]byte, error) {
+func (l *link) picture(ctx context.Context, query url.Values, slug, version string) ([]byte, error) {
+	query.Set("slug", slug)
 	var held struct {
 		Items []struct {
 			ID   string `json:"id"`
 			Slug string `json:"slug"`
 		} `json:"items"`
 	}
-	if err := l.call(ctx, http.MethodGet, l.DispatchURL+"/api/v2"+list+url.QueryEscape(slug), nil, &held); err != nil {
+	if err := l.call(ctx, http.MethodGet, l.DispatchURL+"/api/v2/artifacts?"+query.Encode(), nil, &held); err != nil {
 		return nil, err
 	}
 	for _, item := range held.Items {
