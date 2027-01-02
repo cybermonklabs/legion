@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/checkinreport"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 type checkInReportRead struct {
@@ -425,28 +426,49 @@ func TestAReportKeyAnswersOnlyWhileTheCheckInNamesItsSession(t *testing.T) {
 	}
 }
 
-func TestAReportsEventsCarryItsCheckInAndDueTimeAlone(t *testing.T) {
-	t.Parallel()
-	f := newCheckInFixture(t)
+type reportEvent struct {
+	Type    string                     `json:"type"`
+	Payload map[string]json.RawMessage `json:"payload"`
+}
+
+// reportEvents writes a report with fields, edits it, resolves it and deletes it, and gives the
+// issue's comment events of the report.
+func (f checkInFixture) reportEvents(t *testing.T, fields checkinreport.Report) []reportEvent {
+	t.Helper()
 	view := f.turnOn(t, f.thread(t, "Report here."), apitest.AnswersSession, "bob")
-	const marker = "Choose-the-storage-marker"
-	fields := reportFields("On time.")
-	fields.FromYou = []string{marker}
 	written := f.reported(t, "the report", view.ID, fields)
-	requireStatus(t, "the session deletes its report", f.send(t, http.MethodDelete, "/api/v2/comments/"+written.ID, nil, apitest.AnswersSession),
+	target := "/api/v2/comments/" + written.ID
+	edited := fields
+	edited.Overall = "Late by a day."
+	requireStatus(t, "the session edits its report", f.send(t, http.MethodPatch, target,
+		map[string]any{"body": checkinreport.Text(f.Issue, edited, nil)}, apitest.AnswersSession), http.StatusOK, "")
+	requireStatus(t, "bob resolves the report", f.send(t, http.MethodPut, target+"/state",
+		map[string]any{"state": "resolved"}, "bob"), http.StatusOK, "")
+	requireStatus(t, "the session deletes its report", f.send(t, http.MethodDelete, target, nil, apitest.AnswersSession),
 		http.StatusOK, "")
 	response := apitest.DispatchRequest(t, f.Handler, http.MethodGet, "/api/v1/issues/"+f.Issue+"/events", nil, "alice")
 	requireStatus(t, "alice reads the issue's events", response, http.StatusOK, "")
-	type listedEvent struct {
-		Type    string                     `json:"type"`
-		Payload map[string]json.RawMessage `json:"payload"`
-	}
-	seen := map[string]bool{}
-	for _, event := range apitest.DecodeBody[[]listedEvent](t, response) {
+	var events []reportEvent
+	for _, event := range apitest.DecodeBody[[]reportEvent](t, response) {
 		var id string
-		if json.Unmarshal(event.Payload["id"], &id) != nil || id != written.ID || !strings.HasPrefix(event.Type, "comment.") {
-			continue
+		if json.Unmarshal(event.Payload["id"], &id) == nil && id == written.ID && strings.HasPrefix(event.Type, "comment.") {
+			events = append(events, event)
 		}
+	}
+	return events
+}
+
+// reportEventTypes is each event type that reportEvents writes of the report.
+var reportEventTypes = []string{"comment.created", "comment.edited", "comment.resolved", "comment.deleted"}
+
+func TestAReportsEventsCarryItsCheckInAndDueTimeAlone(t *testing.T) {
+	t.Parallel()
+	f := newCheckInFixture(t)
+	const marker = "Choose-the-storage-marker"
+	fields := reportFields("On time.")
+	fields.FromYou = []string{marker}
+	seen := map[string]bool{}
+	for _, event := range f.reportEvents(t, fields) {
 		seen[event.Type] = true
 		var mark map[string]json.RawMessage
 		if err := json.Unmarshal(event.Payload["check_in_report"], &mark); err != nil || len(mark) != 2 || mark["check_in_id"] == nil || mark["due_at"] == nil {
@@ -456,8 +478,32 @@ func TestAReportsEventsCarryItsCheckInAndDueTimeAlone(t *testing.T) {
 			t.Errorf("comment.deleted carries the deleted report's words: %s", event.Payload["check_in_report"])
 		}
 	}
-	if !seen["comment.created"] || !seen["comment.deleted"] {
-		t.Fatalf("the issue's events of the report are %v, want comment.created and comment.deleted", seen)
+	for _, want := range reportEventTypes {
+		if !seen[want] {
+			t.Fatalf("the issue's events of the report are %v, want %v", seen, reportEventTypes)
+		}
+	}
+}
+
+// A listener learns from server.started's emits_fields which build's events can carry a report.
+func TestServerStartedNamesEachEventThatCarriesAReport(t *testing.T) {
+	t.Parallel()
+	f := newCheckInFixture(t)
+	carried := map[string]bool{}
+	for _, event := range f.reportEvents(t, reportFields("On time.")) {
+		if event.Payload["check_in_report"] != nil {
+			carried[event.Type] = true
+		}
+	}
+	for _, want := range reportEventTypes {
+		if !carried[want] {
+			t.Fatalf("the report's events that carry check_in_report are %v, want %v among them", carried, reportEventTypes)
+		}
+	}
+	for eventType := range carried {
+		if field := eventType + ":check_in_report"; !slices.Contains(model.RecordEventFields, field) {
+			t.Errorf("%s carries check_in_report, and server.started's emits_fields %q lacks %s", eventType, model.RecordEventFields, field)
+		}
 	}
 }
 
