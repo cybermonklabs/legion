@@ -1686,30 +1686,7 @@ a Serve configuration, so upgrading to it replaces every existing hub's VM once,
 below, even a hub that sets neither input. The release that rendered `ENVOY_ALLOWED_HOSTS` into
 the listener's unit
 replaced, once and with that same outage, the VM of every hub that runs a listener, and no hub
-without one. This release adds `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS`, the `envoy-roles`
-role-lane subscription and, for each key-value bucket the set opens,
-`$JS.API.STREAM.UPDATE.KV_<bucket>` to `ListenerPermissions`, and so to `HostPermissions` and
-`DispatchPermissions` (which also gains the update for the webhook redelivery bucket), and the
-session consumers' entries to `ListenerPermissions` alone, so a hub's own `listener` user gains
-them while its `machineId` and `dispatchMachineId` users keep their per-durable scope; that
-changes the rendered users of every hub with a `listener`, a `machineId` user or a
-`dispatchMachineId` user: moving such a hub to it replaces its VM once, with the outage below, and
-a hub with none of them keeps its VM. It also adds the `listenerMachineId` kind, whose user holds
-those entries beside the plain `notifications.>` subscribe, for a listener whose user no session
-shares; a hub gains it only when its own users name it.
-The release that adds `envoy_known_sessions` to `bus.ListenerBuckets()` adds that bucket's calls to
-`ListenerPermissions`, and so to `ListenerHostPermissions`, `HostPermissions` and
-`DispatchPermissions`, which changes the rendered users of every hub with a `listener`, a
-`machineId`, a `listenerMachineId` or a `dispatchMachineId` user: upgrading such a hub to it
-replaces its VM once, with the outage below, and a hub with none of them keeps its VM.
-The release that grants `envoy_listener` and `envoy_last_seen` adds their calls
-(`natsgrant.ListenerState`, `natsgrant.LastSeen`) to `ListenerPermissions`, and so to
-`ListenerHostPermissions`, `WebhookListenerHostPermissions`, `HostPermissions` and
-`DispatchPermissions`, which changes the rendered users of every hub with a `listener`, a
-`machineId`, a `listenerMachineId` or a `dispatchMachineId` user: upgrading such a hub to it
-replaces its VM once, with the outage below, and a hub with none of them keeps its VM. A clustered
-hub without accounts reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
-The release that limits Dispatch's lane and GitHub's lane adds a publish deny to every set built
+without one. The release that limits Dispatch's lane and GitHub's lane adds a publish deny to every set built
 on the listener grant: `notifications.dispatch.>` and `notifications.github.>` to
 `ListenerPermissions`, `ListenerHostPermissions` and `HostPermissions`, and
 `notifications.github.>` with the listener's resume lane, `notifications.envoy.resume.>`, to
@@ -1748,12 +1725,6 @@ hub with none keeps its VM. A clustered hub without accounts reloads its users i
 come in any order: an earlier daemon under the new user logs one refusal at each sign-in and works
 on. A user with a `permissions` list of its own keeps the right until that list changes: take the
 subject out of it before the first project turns private.
-The release that adds the fresh consumer names (`ENVOY_CONSUMER_NAMES`) adds the selection bucket
-`envoy_session_consumers`'s calls, with no create or update of its stream, to `ListenerPermissions`,
-and so to `ListenerHostPermissions` and `WebhookListenerHostPermissions`, which changes the
-rendered users of every hub with a `listener` or a `listenerMachineId` user: upgrading such a hub
-to it replaces its VM once, with the outage below, and a hub with neither keeps its VM. A
-clustered hub without accounts reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
 The release that adds `listener.senderMessagesPerMinute` and `listener.senderMessageBurst` renders
 neither variable for a hub that sets neither input, so such a hub keeps its VM. Setting, changing
 or removing either input changes the listener's `docker run` command in the cloud-config, so it
@@ -1853,13 +1824,6 @@ store account's word to `ListenerPermissions`, and so to `ListenerHostPermission
 every hub with a `listener`, `listenerMachineId` or `dispatchMachineId` user and replaces such a
 hub's VM once, with the outage below, and a hub with none of them keeps its VM. A clustered hub without accounts
 reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
-The release that shares the failed renewals of role claims adds the direct get and the key write of
-`renewal.listener-<machine id>.*` (`natsgrant.ListenerState`) to `ListenerPermissions`, and so to
-`ListenerHostPermissions`, `WebhookListenerHostPermissions`, `HostPermissions` and
-`DispatchPermissions`, which changes the rendered users of every hub with a `listener`, a
-`machineId`, a `listenerMachineId` or a `dispatchMachineId` user: upgrading such a hub to it
-replaces its VM once, with the outage below, and a hub with none of them keeps its VM. A clustered
-hub without accounts reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
 
 The release that adds the listener's endpoints for Dispatch adds to `DispatchPermissions` alone the
 five request subjects of its own machine id (`native.DispatchEndpoints`), to publish and, in the
@@ -1876,6 +1840,9 @@ records and role claims of sessions out of `ListenerPermissions` and the sets bu
 the outage below, and a hub with none of them keeps its VM. A clustered hub without accounts reloads its users instead
 ([A reload, not a replacement](#a-reload-not-a-replacement)). Update each listener of the hub first: an
 older one loses the rights with which it gives the sessions their mail.
+`ListenerHostPermissions`, `WebhookListenerHostPermissions` and `EdgePermissions`, which the
+paragraphs above name, go with it: a `listenerMachineId` user gets `ListenerPermissions`, or with
+`githubWebhook` `WebhookListenerPermissions`, and no kind of user is an edge listener's.
 
 The cloud-config is the instance
 template's `user-data`, and a template cannot change. The group then replaces its VM at once

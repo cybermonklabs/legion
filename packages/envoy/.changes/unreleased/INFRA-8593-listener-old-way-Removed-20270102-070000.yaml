@@ -19,7 +19,7 @@ body: |-
   - Every session and every group of roles there is on the new path. An agent that still registers at the listener gets a refusal that says what to install.
   - Dispatch there asks the listener over NATS alone (`DISPATCH_SESSION_DELIVERY=envoy`) and sends to roles through the role service (`DISPATCH_ROLE_DELIVERY=service`), on a release that reads none of the stores that step 4 deletes. Beside the new listener, a Dispatch that still reads them sends no notices to a project's Legion controller.
   - Where the broker sent its wakes through the listener (`BROKER_ENVOY_URL` was set), `BROKER_ENVOY_WAKE_LANE=brokerwake` has been set for 72 hours, so that no older wake is lost.
-  - The auth service there lets a listener call the role service and read the records of the sessions' paths (`envoy_transfers`). The new listener needs both before step 3.
+  - The auth service there lets a listener call the role service, read the records of the sessions' paths (`envoy_transfers`) and read their signs of life (`envoy_presence`), and lets the listener beside Dispatch read the sessions' lists in the message log. The new listener needs all of this before step 3.
   - Nothing sets `ENVOY_LISTENER_ROLE` or `ENVOY_EDGE_PROJECTS` on a listener: one that is given either refuses to start.
 
   The order on a stack:

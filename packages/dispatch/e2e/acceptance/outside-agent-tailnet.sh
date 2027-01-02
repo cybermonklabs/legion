@@ -162,8 +162,7 @@ esac
 
 
 dispatch_commits=${OUTSIDE_DISPATCH_COMMITS:-}
-pin_names='broker dispatch edge-listener'
-[ "$outside_gate" != browser ] || pin_names='broker dispatch'
+pin_names='broker dispatch'
 want_pins="the broker's pin holds ${commit:-<OUTSIDE_ENROLL_REFUSAL_COMMIT>}; Dispatch serves its pin's build on every process (/healthz commit and fleet_commit), and that build holds ${dispatch_commits:-<OUTSIDE_DISPATCH_COMMITS>}; the pins printed"
 problem=$(lacking OUTSIDE_PINS OUTSIDE_ENROLL_REFUSAL_COMMIT OUTSIDE_DISPATCH_COMMITS OUTSIDE_TAILNET_DISPATCH_URL)
 [ -n "$project" ] || problem="${problem:+$problem; }the project key (\$1) is not given"

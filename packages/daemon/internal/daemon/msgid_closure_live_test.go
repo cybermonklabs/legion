@@ -28,7 +28,7 @@ import (
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -114,13 +114,13 @@ type msgidRig struct {
 	client    *cipherclient.Client
 	project   string
 	pool      *store.Pool
-	accounted map[uint64]msgidCopy
+	accounted map[msgidPlace]msgidCopy
 }
 
 func newMsgidRig(t *testing.T, caller msgidCaller) *msgidRig {
 	t.Helper()
 	broker := newBrokerRig(t)
-	r := &msgidRig{t: t, caller: caller, front: newMsgidFront(t), accounted: map[uint64]msgidCopy{}}
+	r := &msgidRig{t: t, caller: caller, front: newMsgidFront(t), accounted: map[msgidPlace]msgidCopy{}}
 	r.natsURL = testnats.StartEndingServiceLogins(t)
 	conn := testnats.Connect(t, r.natsURL)
 	var err error
@@ -370,11 +370,16 @@ func (r *msgidRig) answersCopy(t *testing.T, e msgidExchange, c msgidCopy) {
 	}
 }
 
+type msgidPlace struct {
+	stream topology.RoleMailStream
+	seq    uint64
+}
+
 type msgidCopy struct {
 	eventID, topic, key, summary, payload string
 }
 
-func (r *msgidRig) copies(t *testing.T) map[uint64]msgidCopy {
+func (r *msgidRig) copies(t *testing.T) map[msgidPlace]msgidCopy {
 	t.Helper()
 	ctx := t.Context()
 	log, err := r.js.Stream(ctx, "ENVOY_NOTIFICATIONS")
@@ -384,29 +389,31 @@ func (r *msgidRig) copies(t *testing.T) map[uint64]msgidCopy {
 	if info, err := log.Info(ctx, jetstream.WithSubjectFilter("notifications.agent."+msgidHolder)); err != nil || len(info.State.Subjects) != 0 {
 		t.Fatalf("the holder's own queue: %+v, %v; want no message of a role there", info, err)
 	}
-	mailboxes, err := r.js.Stream(ctx, native.RoleMailboxStream)
-	if err != nil {
-		t.Fatalf("read the role mailboxes: %v", err)
-	}
-	all := map[uint64]msgidCopy{}
-	state := mailboxes.CachedInfo().State
-	for seq := state.FirstSeq; state.Msgs > 0 && seq <= state.LastSeq; seq++ {
-		message, err := mailboxes.GetMsg(ctx, seq)
-		if errors.Is(err, jetstream.ErrMsgNotFound) {
-			continue
-		}
+	all := map[msgidPlace]msgidCopy{}
+	for n := range topology.RoleMailStreams {
+		mailboxes, err := r.js.Stream(ctx, n.Name())
 		if err != nil {
-			t.Fatalf("read message %d of the role mailboxes: %v", seq, err)
+			t.Fatalf("read the role mailboxes %s: %v", n.Name(), err)
 		}
-		var item struct {
-			EventID        string `json:"event_id"`
-			Topic          string `json:"topic"`
-			DedupeKey      string `json:"dedupe_key"`
-			PayloadSummary string `json:"payload_summary"`
-			Payload        string `json:"payload"`
-		}
-		if json.Unmarshal(message.Data, &item) == nil && item.DedupeKey != "" {
-			all[seq] = msgidCopy{eventID: item.EventID, topic: item.Topic, key: item.DedupeKey, summary: item.PayloadSummary, payload: item.Payload}
+		state := mailboxes.CachedInfo().State
+		for seq := state.FirstSeq; state.Msgs > 0 && seq <= state.LastSeq; seq++ {
+			message, err := mailboxes.GetMsg(ctx, seq)
+			if errors.Is(err, jetstream.ErrMsgNotFound) {
+				continue
+			}
+			if err != nil {
+				t.Fatalf("read message %d of %s: %v", seq, n.Name(), err)
+			}
+			var item struct {
+				EventID        string `json:"event_id"`
+				Topic          string `json:"topic"`
+				DedupeKey      string `json:"dedupe_key"`
+				PayloadSummary string `json:"payload_summary"`
+				Payload        string `json:"payload"`
+			}
+			if json.Unmarshal(message.Data, &item) == nil && item.DedupeKey != "" {
+				all[msgidPlace{n, seq}] = msgidCopy{eventID: item.EventID, topic: item.Topic, key: item.DedupeKey, summary: item.PayloadSummary, payload: item.Payload}
+			}
 		}
 	}
 	return all
@@ -416,14 +423,14 @@ func (r *msgidRig) added(t *testing.T, step string) []msgidCopy {
 	t.Helper()
 	now := r.copies(t)
 	var fresh []msgidCopy
-	for seq, c := range now {
-		if _, known := r.accounted[seq]; !known {
+	for place, c := range now {
+		if _, known := r.accounted[place]; !known {
 			fresh = append(fresh, c)
 		}
 	}
-	for seq, c := range r.accounted {
-		if now[seq] != c {
-			t.Errorf("after %s the role mailboxes hold %+v at sequence %d, want the earlier copy unchanged: %+v", step, now[seq], seq, c)
+	for place, c := range r.accounted {
+		if now[place] != c {
+			t.Errorf("after %s the role mailboxes hold %+v at %+v, want the earlier copy unchanged: %+v", step, now[place], place, c)
 		}
 	}
 	r.accounted = now
