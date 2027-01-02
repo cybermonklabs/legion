@@ -533,6 +533,9 @@ test("Done lists a person's answers and replies, opens each ask, and changes an 
     await expect(
       card.getByRole("list", { name: "Not chosen" }).locator("[data-ask-option-label]")
     ).toHaveText(["Ship"]);
+    await expect(card.getByRole("list", { name: "Options" })).toHaveCount(0);
+    await expect(card.getByRole("img", { name: "Selected" })).toHaveCount(0);
+    await expect(card.locator("[data-ask-option-label]")).toHaveText(["Ship"]);
     await card.getByText("Show 1 earlier answer").click();
     await expect(card).toContainText("Freeze after the run.");
 
