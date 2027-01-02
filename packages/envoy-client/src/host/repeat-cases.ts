@@ -30,7 +30,8 @@ const MAIL: HandledIdentity = {
   wordsDigest: summaryDigest(HELD_SUMMARY),
 };
 const PERSON = {
-  resource: "message",
+  resource: "comment",
+  direct: true,
   id: "019c0000-0000-7000-8000-000000000002",
   target: `session:${RECIPIENT}`,
   mode: "steer",
@@ -50,11 +51,10 @@ const RETRY: HandledIdentity = {
   person: { ...PERSON, attempt: 2 },
 };
 const SENT_KEY = `agent.${RECIPIENT}.${PERSON.id}:${PERSON.target}:${PERSON.mode}`;
-const OWN_TURNS = [{ resource: "message" }, { resource: "comment", direct: true }] as const;
 const { dedupeKey: _postKey, ...KEYLESS_POST } = POST;
 const { dedupeKey: _retryKey, ...KEYLESS_RETRY } = RETRY;
 
-export const REPEAT_CASES: readonly RepeatCase[] = [
+const CASES: readonly RepeatCase[] = [
   {
     name: "one event by two routes",
     held: EVENT,
@@ -243,15 +243,29 @@ export const REPEAT_CASES: readonly RepeatCase[] = [
     hours: 100,
     repeats: true,
   },
-  ...OWN_TURNS.map((post) => ({
-    name: `a person's Retry of a ${post.resource} under the key that ends in its attempt's number`,
-    held: { ...POST, dedupeKey: SENT_KEY, person: { ...PERSON, ...post } },
-    next: {
-      ...RETRY,
-      dedupeKey: `${SENT_KEY}:2`,
-      person: { ...PERSON, ...post, attempt: 2 },
-    },
+  {
+    name: "a person's Retry under the key that ends in its attempt's number",
+    held: { ...POST, dedupeKey: SENT_KEY },
+    next: { ...RETRY, dedupeKey: `${SENT_KEY}:2` },
     hours: 1,
     repeats: false,
-  })),
+  },
 ];
+
+const comesLate = ({ person, ...identity }: HandledIdentity): HandledIdentity => ({
+  ...identity,
+  lateMessage: person,
+});
+
+const LATE_CASES = CASES.filter(({ held }) => held.person !== undefined).flatMap((one) => {
+  const held = comesLate(one.held);
+  if (one.next.person === undefined) return [{ ...one, name: `${one.name}, the post late`, held }];
+  const next = comesLate(one.next);
+  return [
+    { ...one, name: `${one.name}, both late`, held, next },
+    { ...one, name: `${one.name}, the first late`, held },
+    { ...one, name: `${one.name}, the second late`, next },
+  ];
+});
+
+export const REPEAT_CASES: readonly RepeatCase[] = [...CASES, ...LATE_CASES];

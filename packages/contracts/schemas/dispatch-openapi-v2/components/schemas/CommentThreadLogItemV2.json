@@ -135,7 +135,7 @@
       "type": "boolean"
     },
     "note": {
-      "description": "True where an agent wrote this root for the issue's people. The server sets it, and no request can.",
+      "description": "True where an agent wrote this root for the issue's people, as the request's note says. The server sets it too on an agent's message to nobody and on the reason an agent gives for an issue's state.",
       "type": "boolean"
     },
     "question_document": {

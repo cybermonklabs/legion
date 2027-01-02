@@ -111,7 +111,6 @@ export function roleCopy(
 }
 
 interface Sending {
-  readonly resource?: "message" | "comment";
   readonly post?: string;
   readonly mode?: "btw" | "steer";
   readonly attempt?: number;
@@ -124,7 +123,6 @@ export function personsMessage(
   body: string,
   item: Item = {},
   {
-    resource = "message",
     post = POST,
     mode = "steer",
     attempt = 1,
@@ -134,24 +132,6 @@ export function personsMessage(
 ): MessageItem {
   const topic = `notifications.agent.${to}`;
   const target = `session:${to}`;
-  const [addressed, named] =
-    resource === "message"
-      ? [{ target, in_reply_to: null }, {}]
-      : [
-          {
-            artifact_id: null,
-            artifact_name: "",
-            direct_session_id: to,
-            reply_to: null,
-            answers: null,
-            ask_id: null,
-            deleted_at: null,
-            deleted_by: null,
-            mentions: [{ target, delivery: mode, session_id: to }],
-            reply_block: null,
-          },
-          { comment_id: post, target },
-        ];
   const payload = {
     event: {
       id: 0,
@@ -159,29 +139,38 @@ export function personsMessage(
       artifact_id: null,
       project: "",
       seq: 0,
-      type: `${resource}.created`,
+      type: "comment.created",
       actor,
       notify: false,
       created_at: "2026-12-27T12:00:00Z",
       payload: {
         id: post,
         issue_key: null,
+        artifact_id: null,
+        artifact_name: "",
+        direct_session_id: to,
         author: actor,
         body,
-        ...addressed,
+        reply_to: null,
+        answers: null,
+        ask_id: null,
         created_at: "2026-12-27T12:00:00Z",
         edited_at: null,
+        deleted_at: null,
+        deleted_by: null,
+        mentions: [{ target, delivery: mode, session_id: to }],
         deliveries: [],
+        reply_block: null,
       },
     },
-    delivery: { attempt, mode, ...named },
+    delivery: { attempt, mode, comment_id: post, target },
   };
   const envelope = {
     event_id: `event-${id}`,
     source: "dispatch",
     source_event_id: `event-${id}`,
     topic,
-    dedupe_key: `dispatch:${resource}:${post}:1`,
+    dedupe_key: `dispatch:comment:${post}:1`,
     issued_at: T0,
     payload_summary: body,
     payload: JSON.stringify(payload),
@@ -349,7 +338,8 @@ export class ReplyRoute {
     const { pathname, search } = new URL(request.url);
     if (request.method === "GET") {
       const deliveries = [{ attempt: 1, session_id: this.#target }];
-      return Response.json({ message: { id: POST, deliveries }, replies: [] });
+      const comment = { id: POST, issue_key: null, artifact_id: null, body: "", deliveries };
+      return Response.json({ comment, replies: [] });
     }
     const reply = (await request.json()) as DeliveryReplyArgs & {
       readonly actor: { readonly id: string };
@@ -365,7 +355,7 @@ export class ReplyRoute {
     if (actor.id !== this.#target && !(isSuccessor && outcome === undefined))
       return Response.json({ code: "REPLY_FORBIDDEN", error: "not its message" }, { status: 403 });
     this.accepted.push({ body, error });
-    return Response.json({ id: "reply-1", body, in_reply_to: POST });
+    return Response.json({ id: "reply-1", body, reply_to: POST });
   }
 }
 

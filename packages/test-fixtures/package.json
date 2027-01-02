@@ -66,6 +66,10 @@
       "types": "./src/row-clock.ts",
       "bun": "./src/row-clock.ts"
     },
+    "./late-message": {
+      "types": "./src/late-message.ts",
+      "bun": "./src/late-message.ts"
+    },
     "./loopback-host": {
       "types": "./src/loopback-host.ts",
       "bun": "./src/loopback-host.ts"

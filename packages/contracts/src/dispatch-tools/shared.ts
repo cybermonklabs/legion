@@ -5,7 +5,7 @@ import {
   RESULT_CARRY_REASON_MAX,
 } from "../dispatch-api-constants";
 import { DISPATCH_SETTINGS, type DispatchSetting } from "../dispatch-api-core";
-import { underAsk, underMessage } from "../dispatch-api-under";
+import { underAsk } from "../dispatch-api-under";
 import {
   COMMIT_ID_PATTERN,
   COMMIT_ID_RULE_WORDS,
@@ -473,13 +473,9 @@ const askValidation: NonNullable<DispatchToolSpec["validation"]> = {
 };
 const COMMENT_BARE_REPLY_EXCLUDES = ["issue", "project", "artifact", "quote", "ref"] as const;
 const COMMENT_SESSION_RULE =
-  "Use session alone for a direct post. Omit issue, project, artifact, quote, ref, reply_to_ask, turn, under, after and responds_to.";
+  "Use session alone for a direct post. Omit issue, project, artifact, quote, ref, reply_to_ask, turn, under, after, responds_to and note.";
 const COMMENT_TURN_RULE =
   "turn requires reply_to_ask or an under that names an ask: turn says who holds an open ask's thread after the reply. Pass reply_to_ask with the open ask's id or under with its address, or drop turn. With responds_to, add under with the address of the ask that the row responds_to names stands under.";
-const COMMENT_UNDER_MESSAGE_RULE =
-  "an under that names a message makes the comment a reply to that message, and a reply to a message takes no mentions and no delivery: drop them, and reach another party with a comment on the issue.";
-const COMMENT_AFTER_MESSAGE_RULE =
-  "an under that names a message makes the comment a reply in that message's thread, which takes no after or responds_to: drop them.";
 
 const COMMENT_SESSION_EXCLUDES = [
   ...COMMENT_BARE_REPLY_EXCLUDES,
@@ -488,7 +484,12 @@ const COMMENT_SESSION_EXCLUDES = [
   "under",
   "after",
   "responds_to",
+  "note",
 ] as const;
+
+const COMMENT_NOTE_RULE =
+  "note marks a comment that is for everyone on the issue: name no project, artifact, quote, occurrence, reply_to, reply_to_ask or mentions with it. A comment that names a person stands under All without it.";
+const COMMENT_NOTE_EXCLUDES = [...COMMENT_UNDER_EXCLUDES, "mentions"] as const;
 
 const COMMENT_MENTION_LIMIT_RULE = `mentions allow at most ${MAX_COMMENT_MENTIONS} targets`;
 
@@ -537,6 +538,7 @@ function commentProblem(value: unknown): string | undefined {
     readonly under?: unknown;
     readonly after?: unknown;
     readonly responds_to?: unknown;
+    readonly note?: unknown;
   };
   const mention = mentionProblem(input.mentions);
   if (input.session !== undefined) {
@@ -555,25 +557,16 @@ function commentProblem(value: unknown): string | undefined {
     ],
     [standsUnderAlone(input, COMMENT_UNDER_EXCLUDES), COMMENT_UNDER_RULE],
     [standsUnderAlone(input, COMMENT_UNDER_EXCLUDES, "responds_to"), COMMENT_RESPONDS_TO_RULE],
-    [
-      typeof input.under !== "string" ||
-        underMessage(input.under) === undefined ||
-        (input.delivery === undefined &&
-          (!Array.isArray(input.mentions) || input.mentions.length === 0)),
-      COMMENT_UNDER_MESSAGE_RULE,
-    ],
     [afterHasUnder(input), AFTER_RULE],
     [
-      (input.after === undefined && input.responds_to === undefined) ||
-        typeof input.under !== "string" ||
-        underMessage(input.under) === undefined,
-      COMMENT_AFTER_MESSAGE_RULE,
+      input.note !== true || COMMENT_NOTE_EXCLUDES.every((name) => input[name] === undefined),
+      COMMENT_NOTE_RULE,
     ],
     [mention === undefined, mention ?? ""],
   ]);
 }
 
-const COMMENT_RULE = `${COMMENT_OWNER_RULE} ${COMMENT_SESSION_RULE} ${COMMENT_TURN_RULE} ${COMMENT_UNDER_RULE} ${COMMENT_RESPONDS_TO_RULE} ${COMMENT_UNDER_MESSAGE_RULE} ${AFTER_RULE} ${COMMENT_AFTER_MESSAGE_RULE} ${COMMENT_MENTION_LIMIT_RULE} for agent delivery. Each ${COMMENT_MENTION_TARGET_RULE}, and ${COMMENT_MENTION_REPEAT_RULE}.`;
+const COMMENT_RULE = `${COMMENT_OWNER_RULE} ${COMMENT_SESSION_RULE} ${COMMENT_TURN_RULE} ${COMMENT_UNDER_RULE} ${COMMENT_RESPONDS_TO_RULE} ${AFTER_RULE} ${COMMENT_NOTE_RULE} ${COMMENT_MENTION_LIMIT_RULE} for agent delivery. Each ${COMMENT_MENTION_TARGET_RULE}, and ${COMMENT_MENTION_REPEAT_RULE}.`;
 
 const commentValidation: NonNullable<DispatchToolSpec["validation"]> = {
   check: (value) => commentProblem(value) === undefined,
@@ -584,10 +577,10 @@ const commentValidation: NonNullable<DispatchToolSpec["validation"]> = {
 const ISSUE_UPDATE_FIELDS_RULE =
   "Issue update requires at least one field besides issue: status, title, labels, labels_add, priority, assignee, external_links, remove_external_link, route, parent, advances, components, repo, due_date, before, or after.";
 const ISSUE_UPDATE_DONE_RULE =
-  "status done requires a nonblank reason. An ordinary close posts it as a comment before closing; a fold records it on the event; an ended close sends it as the reason of Dispatch's close request";
+  "status done requires a nonblank reason. An ordinary close stores it as a comment in the write that closes the issue; a fold records it on the event; an ended close sends it as the reason of Dispatch's close request";
 const ISSUE_UPDATE_REASON_RULE = "reason goes only with status done";
 const ISSUE_UPDATE_FENCE_RULE = "expected_sequence goes without reason and without status done";
-const ISSUE_UPDATE_FENCE_REFUSAL = `${ISSUE_UPDATE_FENCE_RULE}. Posting the closing reason changes the issue's sequence. Omit expected_sequence to close the issue.`;
+const ISSUE_UPDATE_FENCE_REFUSAL = `${ISSUE_UPDATE_FENCE_RULE}. An ordinary close writes the call's other fields first, which changes the issue's sequence. Omit expected_sequence to close the issue.`;
 const ISSUE_UPDATE_FOLD_SEQUENCE_REFUSAL =
   "A fold or an ended close requires --expected-sequence. Before the first attempt, read the child's last_seq with dispatch api --path '/api/v2/issues/<child>?exclude=artifacts' and pass it as --expected-sequence. If a fold's reply is lost, repeat the same command with the original value. If an ended close's reply is lost, read the issue and run the command again only if it is not closed: each run sends a new request_id, so Dispatch answers a repeat of a close that took effect with CLOSE_REVISION_STALE.";
 const ISSUE_UPDATE_ENDED_RULE =
@@ -762,33 +755,20 @@ function issueUpdateProblem(value: unknown): string | undefined {
   return changesAField ? undefined : ISSUE_UPDATE_FIELDS_RULE;
 }
 
-const MESSAGE_OWNER_RULE =
-  "issue is required unless in_reply_to names a message delivered to this session, which is the one message with no issue.";
-
-const messageValidation: NonNullable<DispatchToolSpec["validation"]> = {
-  check: (value) => {
-    const input = value as { readonly issue?: unknown; readonly in_reply_to?: unknown };
-    return typeof input.issue === "string" || typeof input.in_reply_to === "string";
-  },
-  message: MESSAGE_OWNER_RULE,
-};
-
 const readOwner = documentOwnerValidation(false);
 const READ_OWNER_RULE =
   "Use issue, project or ref. A project alone lists its documents. To select one, add artifact.";
-const READ_MESSAGE_RULE =
-  "Use message without issue, project, artifact, ref or comment to read a conversation.";
 const READ_COMMENT_RULE =
-  "Use comment without issue, project, artifact, ref or message to read a conversation.";
+  "Use comment without issue, project, artifact or ref to read a conversation.";
 const READ_HISTORY_RULE = "For history, use ref to name one comment or issue message.";
 const READ_VIEWS = ["plan", "conversation"] as const;
 const READ_VIEW_RULE =
-  "Use view plan or conversation with issue alone. Omit project, artifact, ref, message, comment, history, events, all_events and as_of.";
+  "Use view plan or conversation with issue alone. Omit project, artifact, ref, comment, history, events, all_events and as_of.";
 const READ_REFERENCE_DIRECTIONS = ["in", "out"] as const;
 const READ_MENTIONS_PAGE_LIMIT = 100;
 const READ_REFERENCES_RULE =
-  "Use references with issue alone, and offset only with references. Omit project, artifact, ref, message, comment, history, view, events, all_events and as_of.";
-const READ_RULE = `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_COMMENT_RULE} ${READ_HISTORY_RULE} ${READ_VIEW_RULE} ${READ_REFERENCES_RULE}`;
+  "Use references with issue alone, and offset only with references. Omit project, artifact, ref, comment, history, view, events, all_events and as_of.";
+const READ_RULE = `${READ_OWNER_RULE} ${READ_COMMENT_RULE} ${READ_HISTORY_RULE} ${READ_VIEW_RULE} ${READ_REFERENCES_RULE}`;
 
 const DISPATCH_OWNER_RULES: readonly string[] = [
   DOCUMENT_OWNER_RULE,
@@ -796,12 +776,10 @@ const DISPATCH_OWNER_RULES: readonly string[] = [
   COMMENT_OWNER_RULE,
   ARTIFACT_OWNER_RULE,
   READ_OWNER_RULE,
-  MESSAGE_OWNER_RULE,
 ];
 
 function readProblem(value: unknown): string | undefined {
   const input = value as {
-    readonly message?: unknown;
     readonly comment?: unknown;
     readonly issue?: unknown;
     readonly project?: unknown;
@@ -821,7 +799,6 @@ function readProblem(value: unknown): string | undefined {
     input.project === undefined &&
     input.artifact === undefined &&
     input.ref === undefined &&
-    input.message === undefined &&
     input.comment === undefined &&
     input.history === undefined &&
     input.events === undefined &&
@@ -832,28 +809,16 @@ function readProblem(value: unknown): string | undefined {
     input.references === undefined
       ? input.offset === undefined
       : issueAlone && input.view === undefined;
-  const conversation =
-    typeof input.message === "string"
-      ? { other: input.comment, rule: READ_MESSAGE_RULE }
-      : typeof input.comment === "string"
-        ? { other: input.message, rule: READ_COMMENT_RULE }
-        : undefined;
-  if (conversation === undefined) {
-    return brokenParts([
-      [readOwner.check(value), READ_OWNER_RULE],
-      [historyKept, READ_HISTORY_RULE],
-      [viewKept, READ_VIEW_RULE],
-      [referencesKept, READ_REFERENCES_RULE],
-    ]);
-  }
-  const alone =
+  const conversation = typeof input.comment === "string";
+  const conversationAlone =
     input.issue === undefined &&
     input.project === undefined &&
     input.artifact === undefined &&
-    input.ref === undefined &&
-    conversation.other === undefined;
+    input.ref === undefined;
   return brokenParts([
-    [alone, conversation.rule],
+    conversation
+      ? [conversationAlone, READ_COMMENT_RULE]
+      : [readOwner.check(value), READ_OWNER_RULE],
     [historyKept, READ_HISTORY_RULE],
     [viewKept, READ_VIEW_RULE],
     [referencesKept, READ_REFERENCES_RULE],
@@ -1018,12 +983,6 @@ const FOLLOWERS_TARGET_RULE =
   "Name exactly one of comment and issue: comment for the sessions that follow a comment thread, issue for the sessions subscribed to an issue.";
 
 const followersTargetValidation = oneOfTwoValidation("comment", "issue", FOLLOWERS_TARGET_RULE);
-
-const MESSAGE_ARGUMENT =
-  "Message id (uuid), or a dispatch://KEY/message/<id> reference; a reference accepts an " +
-  "8+ character id prefix that is unique on its owner.";
-
-const MESSAGE_IS_A_COMMENT = "Every message is stored as a comment with the same ID.";
 
 const ASK_BOUND_RULE =
   "The server limits the question and options together. Use dispatch limits to read the bound. Ask one thing and put the reasoning in the document.";
@@ -1671,10 +1630,7 @@ export {
   imagesArgument,
   issueUpdateProblem,
   lazyToolSpecs,
-  MESSAGE_ARGUMENT,
-  MESSAGE_IS_A_COMMENT,
   mergeBotDayProblem,
-  messageValidation,
   OWNER_REFERENCE,
   PLAN_TASK_WRITE_RULES,
   PRIORITY_SCHEDULING,

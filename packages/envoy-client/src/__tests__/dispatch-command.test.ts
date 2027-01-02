@@ -372,7 +372,7 @@ describe("the dispatch command surface", () => {
       args: { options: [{ label: "Ship", description: "costs a day" }, { label: "Wait" }] },
     });
     expect(
-      parseCommand(["message", "--issue", "LEGION-2", "--body-file", "-"], stdin)
+      parseCommand(["comment", "--issue", "LEGION-2", "--body-file", "-"], stdin)
     ).toMatchObject({ args: { body: "line one\nline two\n" } });
   });
 
@@ -444,7 +444,7 @@ describe("the dispatch command surface", () => {
   });
 
   test("an unknown flag and a missing value are refused together, naming the flags", () => {
-    const parsed = parseCommand(["message", "--isue", "LEGION-2", "--body"], noFiles);
+    const parsed = parseCommand(["comment", "--isue", "LEGION-2", "--body"], noFiles);
     expect(parsed.kind).toBe("refused");
     if (parsed.kind !== "refused") return;
     expect(parsed.problems.join("\n")).toContain("--isue");
@@ -676,7 +676,7 @@ describe("the dispatch command surface", () => {
       expect.arrayContaining([
         "dispatch_issue_blocker_add --clear-blocked-by",
         "dispatch_issue_blocker_remove --clear-blocked-by",
-        "dispatch_message --clear-images",
+        "dispatch_comment --clear-images",
         "dispatch_issues --clear-priority",
         "dispatch_search --clear-kind",
       ])

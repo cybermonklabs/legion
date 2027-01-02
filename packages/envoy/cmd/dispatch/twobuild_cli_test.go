@@ -289,9 +289,11 @@ func requireCLIRoundTrip(t *testing.T, cli cliBuild, server, other *dispatchProc
 		t.Fatalf("after dispatch comment --reply-to, the %s lists no reply %q to %s: %+v", otherName, replyBody, commentID, comments)
 	}
 
-	messageBody := "A message " + word
-	run("message", "--issue", issueKey, "--body", messageBody)
-	readBack("dispatch message", "/api/v1/issues/"+issueKey+"/comments", messageBody)
+	if strings.Contains(run("--help").stdout, "send-to-agent") {
+		messageBody := "A message " + word
+		run("message", "--issue", issueKey, "--body", messageBody)
+		readBack("dispatch message", "/api/v1/issues/"+issueKey+"/comments", messageBody)
+	}
 
 	question := "Which wave goes first for " + word + "? Recommendation: the quiet one, since it carries the least risk."
 	asked := run("ask", "--issue", issueKey, "--question", question, "--option", "Quiet: The quiet region first.", "--option", "Busy: The busy region first.")

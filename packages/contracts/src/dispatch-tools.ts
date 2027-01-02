@@ -52,10 +52,6 @@ export * from "./dispatch-tools-constants";
 //carry:part packages/contracts/src/dispatch-tools/dispatch_reject_suggestion.ts
 //carry:part packages/contracts/src/dispatch-tools/dispatch_edit_comment.ts
 //carry:part packages/contracts/src/dispatch-tools/dispatch_delete_comment.ts
-//carry:part packages/contracts/src/dispatch-tools/dispatch_message.ts
-//carry:part packages/contracts/src/dispatch-tools/dispatch_edit_message.ts
-//carry:part packages/contracts/src/dispatch-tools/dispatch_delete_message.ts
-//carry:part packages/contracts/src/dispatch-tools/dispatch_send_to_agent.ts
 //carry:part packages/contracts/src/dispatch-tools/dispatch_doc_edit.ts
 //carry:part packages/contracts/src/dispatch-tools/dispatch_doc_read.ts
 //carry:part packages/contracts/src/dispatch-tools/dispatch_spec_form.ts

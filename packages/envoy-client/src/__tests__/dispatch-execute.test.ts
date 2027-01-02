@@ -379,9 +379,6 @@ async function createIssueWithComponents(
   return { result, requests };
 }
 
-const unsentThread = (id: string): Response =>
-  response({ message: { id, deliveries: [] }, replies: [] });
-
 describe("executeDispatchTool", () => {
   test("prefills an omitted issue from LEGION_ISSUE using the cwd repository", async () => {
     const requests: Array<{ url: string; init: RequestInit }> = [];
@@ -505,9 +502,9 @@ describe("executeDispatchTool", () => {
         (error: Error) => error.message
       );
 
-    const write = await run("dispatch_message", { issue: "DSP-1", body: "Shipped." });
+    const write = await run("dispatch_comment", { issue: "DSP-1", body: "Shipped." });
     expect(write).toStartWith(
-      "POST http://dispatch.test/api/v2/issues/DSP-1/messages answered 502 Bad Gateway with a body that is not Dispatch's error JSON"
+      "POST http://dispatch.test/api/v2/issues/DSP-1/comments answered 502 Bad Gateway with a body that is not Dispatch's error JSON"
     );
     expect(write).not.toContain("<");
     expect(write).toEndWith(
@@ -516,7 +513,7 @@ describe("executeDispatchTool", () => {
         "does, so read the write back before you send it again: a new command sends it under a new key."
     );
     expect(write).not.toContain("a retry may succeed");
-    expect(requests).toEqual(Array.from({ length: 5 }, () => "POST /api/v2/issues/DSP-1/messages"));
+    expect(requests).toEqual(Array.from({ length: 5 }, () => "POST /api/v2/issues/DSP-1/comments"));
     requests.length = 0;
 
     const read = await run("dispatch_read", { issue: "DSP-1" });
@@ -530,7 +527,7 @@ describe("executeDispatchTool", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("tells dispatch_message whether a gateway's answer may have reached Dispatch", async () => {
+  test("tells dispatch_comment whether a gateway's answer may have reached Dispatch", async () => {
     const gateway = ", which looks like a proxy or gateway page rather than Dispatch's own answer";
     const unsettled =
       " (the last of 5 attempts), and an attempt of the write may have reached Dispatch, so it " +
@@ -550,7 +547,7 @@ describe("executeDispatchTool", () => {
         });
 
       const failure = await executeDispatchTool({
-        tool: "dispatch_message",
+        tool: "dispatch_comment",
         args: { issue: "DSP-1", body: "Shipped." },
         cwd: "/workspace",
         host: "omp",
@@ -566,7 +563,7 @@ describe("executeDispatchTool", () => {
       );
 
       expect(failure).toBe(
-        `POST http://dispatch.test/api/v2/issues/DSP-1/messages answered ${status} ${statusText} ` +
+        `POST http://dispatch.test/api/v2/issues/DSP-1/comments answered ${status} ${statusText} ` +
           `with a body that is not Dispatch's error JSON ("${status} ${statusText}")${gateway}` +
           advice
       );
@@ -814,7 +811,7 @@ describe("executeDispatchTool", () => {
     }) as unknown as typeof fetch;
     const refuse = (args: Record<string, unknown>) =>
       executeDispatchTool({
-        tool: "dispatch_message",
+        tool: "dispatch_comment",
         args,
         cwd: "/workspace",
         host: "omp",
@@ -827,22 +824,27 @@ describe("executeDispatchTool", () => {
         (error: unknown) => error
       );
 
-    const replying = await refuse({ message: "x", in_reply_to: "nope" });
+    const replying = await refuse({
+      issue: "DSP-42",
+      message: "x",
+      reply_to: "first",
+      reply_to_ask: "second",
+    });
     expect(replying).toBeInstanceOf(ToolInputError);
     if (!(replying instanceof ToolInputError)) throw new Error("expected ToolInputError");
     expect(replying.problems).toEqual([
       "--body is required (string)",
       "unknown flag --message",
-      "in_reply_to must be a full message id (uuid), a dispatch://KEY/message/<id> reference, or a block of one (dispatch://KEY/message/<id>#b-<block id>)",
+      "reply_to and reply_to_ask cannot both be set",
     ]);
     expect(replying.message).toBe(
       [
-        "dispatch message was not called: 3 problems",
+        "dispatch comment was not called: 3 problems",
         "- --body is required (string)",
         "- unknown flag --message",
-        "- in_reply_to must be a full message id (uuid), a dispatch://KEY/message/<id> reference, or a block of one (dispatch://KEY/message/<id>#b-<block id>)",
-        "- Allowed flags: --issue, --issue-file, --body, --body-file, --in-reply-to, --in-reply-to-file, --image, --help, --dry-run",
-        "- Example: dispatch message --issue DSP-1 --body 'Implementation started.'",
+        "- reply_to and reply_to_ask cannot both be set",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --under, --under-file, --after, --after-file, --responds-to, --responds-to-file, --note, --no-note, --quote, --quote-file, --occurrence, --body, --body-file, --reply-to, --reply-to-file, --session, --session-file, --delivery, --delivery-file, --reply-to-ask, --reply-to-ask-file, --turn, --turn-file, --mention, --mention-role, --mention-person, --clear-mentions, --image, --help, --dry-run",
+        "- Example: dispatch comment --issue DSP-1 --body 'Step 3 never stops retrying when the list is empty.'",
       ].join("\n")
     );
 
@@ -1305,14 +1307,14 @@ describe("executeDispatchTool", () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
       requests.push(target.pathname + target.search);
-      if (target.pathname === "/api/v2/issues/LEGION-3/messages") {
-        return response({ id: "message-3", issue_key: "LEGION-3" });
+      if (target.pathname === "/api/v2/issues/LEGION-3/comments") {
+        return response({ id: "comment-3", issue_key: "LEGION-3" });
       }
       throw new Error(`unexpected request: ${target.pathname}`);
     };
 
     const result = await executeDispatchTool({
-      tool: "dispatch_message",
+      tool: "dispatch_comment",
       args: { body: "Native issue" },
       cwd: "/workspace",
       host: "omp",
@@ -1323,463 +1325,8 @@ describe("executeDispatchTool", () => {
     });
 
     expect(result.details).toMatchObject({ issue: "LEGION-3" });
-    expect(requests).toEqual(["/api/v2/issues/LEGION-3/messages"]);
+    expect(requests).toEqual(["/api/v2/issues/LEGION-3/comments"]);
     expect(execCalls).toBe(0);
-  });
-
-  // If this test fails because it is brittle, delete it.
-  test("posts a message in_reply_to as a full id or a dispatch://.../message/<id> reference, and cites the result", async () => {
-    const parent = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
-    const bodies: unknown[] = [];
-    const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      const target = new URL(String(url));
-      if (target.pathname === "/api/v2/issues/DSP-42/messages") {
-        bodies.push(JSON.parse(init?.body as string));
-        return response({ id: "message-2", issue_key: "DSP-42" });
-      }
-      throw new Error(`unexpected request: ${target.pathname}`);
-    };
-
-    const bareIDResult = await executeDispatchTool({
-      tool: "dispatch_message",
-      args: { issue: "DSP-42", body: "Sounds good", in_reply_to: parent },
-      cwd: "/workspace",
-      host: "omp",
-      config,
-      env: {},
-      exec: repoExec("owner/repo"),
-      fetchImpl: fetchImpl as typeof fetch,
-    });
-    const refResult = await executeDispatchTool({
-      tool: "dispatch_message",
-      args: {
-        issue: "DSP-42",
-        body: "Sounds good",
-        in_reply_to: `dispatch://DSP-42/message/${parent}`,
-      },
-      cwd: "/workspace",
-      host: "omp",
-      config,
-      env: {},
-      exec: repoExec("owner/repo"),
-      fetchImpl: fetchImpl as typeof fetch,
-    });
-
-    expect(bodies).toMatchObject([
-      { body: "Sounds good", in_reply_to: parent },
-      { body: "Sounds good", in_reply_to: parent },
-    ]);
-    const posted = "Posted message message-2 (dispatch://DSP-42/message/message-2)";
-    expect(bareIDResult.text).toBe(posted);
-    expect(refResult.text).toBe(posted);
-  });
-
-  test("a message reply to a block reference names the block", async () => {
-    const parent = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
-    const bodies: unknown[] = [];
-    const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      const target = new URL(String(url));
-      if (target.pathname !== "/api/v2/issues/DSP-42/messages") {
-        throw new Error(`unexpected request: ${target.pathname}`);
-      }
-      bodies.push(JSON.parse(init?.body as string));
-      return response({ id: "message-2", issue_key: "DSP-42" });
-    };
-
-    const result = await executeDispatchTool({
-      tool: "dispatch_message",
-      args: {
-        issue: "DSP-42",
-        body: "Sounds good",
-        in_reply_to: `dispatch://DSP-42/message/${parent}#b-b2`,
-      },
-      cwd: "/workspace",
-      host: "omp",
-      config,
-      env: {},
-      exec: repoExec("owner/repo"),
-      fetchImpl: fetchImpl as typeof fetch,
-    });
-
-    expect(bodies).toEqual([
-      {
-        body: "Sounds good",
-        in_reply_to: parent,
-        in_reply_to_block: "b2",
-        actor: expect.anything(),
-      },
-    ]);
-    expect(result.text).toBe("Posted message message-2 (dispatch://DSP-42/message/message-2)");
-  });
-
-  // If this test fails because it is brittle, delete it.
-  test("a message reply refuses a block of a comment, naming the reply that answers it", async () => {
-    const parent = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
-    const comment = `dispatch://DSP-42/comment/${parent}#b-b2`;
-    const error = await executeDispatchTool({
-      tool: "dispatch_message",
-      args: { issue: "DSP-42", body: "Sounds good", in_reply_to: comment },
-      cwd: "/workspace",
-      host: "omp",
-      config,
-      env: {},
-      exec: repoExec("owner/repo"),
-      fetchImpl: (() => {
-        throw new Error("network must not be called");
-      }) as unknown as typeof fetch,
-    }).then(
-      () => undefined,
-      (thrown: unknown) => thrown
-    );
-
-    if (!(error instanceof ToolInputError)) throw new Error("expected ToolInputError");
-    expect(error.problems).toEqual([
-      `in_reply_to ${comment} names a block of a comment, but a message reply answers a block of a message (dispatch://KEY/message/<id>#b-<block id>); answer it with dispatch comment --reply-to '${comment}'`,
-    ]);
-  });
-
-  // If this test fails because it is brittle, delete it.
-  test("a read of a message conversation prints the block each reply answers", async () => {
-    const long = `${"Ship the build tonight. ".repeat(6)}Then tell the team.`;
-    const block = (text: string, removed: boolean) => ({
-      node: "message/message-42#b2",
-      ref: "dispatch://DSP-42/message/message-42#b-b2",
-      block_id: "b2",
-      text,
-      removed,
-    });
-    const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
-      const target = new URL(String(url));
-      if (target.pathname === "/api/v1/issues/DSP-42/messages/message-42") {
-        return response({
-          message: {
-            id: "message-42",
-            issue_key: "DSP-42",
-            author: { kind: "session", id: "writer-1" },
-            body: `Plan.\n\n${long}`,
-            in_reply_to: null,
-            created_at: "2026-09-09T00:00:00Z",
-            reply_block: null,
-          },
-          replies: [
-            {
-              id: "message-43",
-              issue_key: "DSP-42",
-              author: { kind: "user", id: "sami" },
-              body: "Sounds good.",
-              in_reply_to: "message-42",
-              created_at: "2026-09-09T00:01:00Z",
-              reply_block: block(long, false),
-            },
-            {
-              id: "message-44",
-              issue_key: "DSP-42",
-              author: { kind: "user", id: "sami" },
-              body: "Never mind.",
-              in_reply_to: "message-42",
-              created_at: "2026-09-09T00:02:00Z",
-              reply_block: block("Gone.", true),
-            },
-          ],
-        });
-      }
-      if (target.pathname === LINKS_PATH) return response(emptyGraph("message"));
-      throw new Error(`unexpected request: ${target.pathname}`);
-    };
-
-    const result = await executeDispatchTool({
-      tool: "dispatch_read",
-      args: { ref: "dispatch://DSP-42/message/message-42" },
-      cwd: "/workspace",
-      host: "omp",
-      config,
-      env: {},
-      exec: repoExec("owner/repo"),
-      fetchImpl: fetchImpl as typeof fetch,
-    });
-
-    expect(result.text.split("\n").slice(0, 12)).toEqual([
-      "Message:",
-      "message-42 · session writer-1",
-      "Body: Plan.",
-      "",
-      long,
-      "Reply chain:",
-      "message-43 · user sami",
-      `Re: block b2: ${long.slice(0, 120)}…`,
-      "Body: Sounds good.",
-      "message-44 · user sami",
-      "Re: block b2 (removed)",
-      "Body: Never mind.",
-    ]);
-  });
-
-  test("routes only a bare in_reply_to with no issue to the message reply route", async () => {
-    const parent = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
-    const calls: Array<{ method: string; path: string; body: unknown }> = [];
-    const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      const target = new URL(String(url));
-      calls.push({
-        method: init?.method ?? "GET",
-        path: `${target.pathname}${target.search}`,
-        body: init?.body === undefined ? undefined : JSON.parse(init.body as string),
-      });
-      if (target.pathname === `/api/v1/messages/${parent}`) return unsentThread(parent);
-      if (target.pathname === `/api/v1/messages/${parent}/reply`) {
-        return response({
-          id: "reply-1",
-          issue_key: null,
-          body: JSON.parse(init?.body as string).body,
-        });
-      }
-      if (target.pathname === "/api/v2/issues/LEGION-3/messages") {
-        return response({ id: "message-9", issue_key: "LEGION-3" });
-      }
-      throw new Error(`unexpected request: ${target.pathname}`);
-    };
-    const call = (args: Record<string, unknown>) =>
-      executeDispatchTool({
-        tool: "dispatch_message",
-        args,
-        cwd: "/workspace",
-        host: "omp",
-        sessionId: "ses_reader",
-        config,
-        env: { LEGION_ISSUE: "LEGION-3" },
-        exec: repoExec("owner/repo"),
-        fetchImpl: fetchImpl as typeof fetch,
-      });
-
-    const reply = await call({ body: "On it.", in_reply_to: parent });
-    const onIssue = await call({ issue: "LEGION-3", body: "On it.", in_reply_to: parent });
-    const byRef = await call({
-      body: "On it.",
-      in_reply_to: `dispatch://LEGION-3/message/${parent}`,
-    });
-
-    expect(calls).toMatchObject([
-      { method: "GET", path: `/api/v1/messages/${parent}?session=ses_reader` },
-      {
-        method: "POST",
-        path: `/api/v1/messages/${parent}/reply?follow_up=true`,
-        body: { body: "On it.", attempt: 1, actor: { kind: "session", id: "ses_reader" } },
-      },
-      {
-        method: "POST",
-        path: "/api/v2/issues/LEGION-3/messages",
-        body: { body: "On it.", in_reply_to: parent },
-      },
-      {
-        method: "POST",
-        path: "/api/v2/issues/LEGION-3/messages",
-        body: { body: "On it.", in_reply_to: parent },
-      },
-    ]);
-    expect(reply.details).toMatchObject({ message: "reply-1", in_reply_to: parent, posted: true });
-    expect(reply.text).toBe(
-      `Replied to message ${parent} with message reply-1. ` +
-        `dispatch read --message ${parent} reads the conversation back.`
-    );
-    expect(onIssue.details).toMatchObject({ issue: "LEGION-3", message: "message-9" });
-    expect(byRef.details).toMatchObject({ issue: "LEGION-3", message: "message-9" });
-  });
-
-  async function sendToAgent(env: Record<string, string>, attempt: Record<string, unknown>) {
-    const session = "01234567-0000-4000-8000-000000000001";
-    const calls: Array<{ path: string; body: unknown }> = [];
-    const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      const target = new URL(String(url));
-      calls.push({ path: target.pathname, body: JSON.parse(init?.body as string) });
-      if (target.pathname !== `/api/v2/agents/${session}/messages`) {
-        throw new Error(`unexpected request: ${target.pathname}`);
-      }
-      return response(
-        { id: "message-1", issue_key: null, deliveries: [{ delivery: "aside", ...attempt }] },
-        201
-      );
-    };
-    const result = await executeDispatchTool({
-      tool: "dispatch_send_to_agent",
-      args: { session, body: "DSP-1: please take this.", delivery: "aside" },
-      cwd: "/workspace",
-      host: "omp",
-      sessionId: "ses_reader",
-      config,
-      env,
-      exec: repoExec("owner/repo"),
-      fetchImpl: fetchImpl as typeof fetch,
-    });
-    return { calls, result };
-  }
-
-  test("send-to-agent runs with no issue, and sends none when LEGION_ISSUE names one", async () => {
-    for (const env of [{}, { LEGION_ISSUE: "LEGION-3" }] as Record<string, string>[]) {
-      const { calls, result } = await sendToAgent(env, { state: "sent" });
-
-      expect(calls).toEqual([
-        {
-          path: "/api/v2/agents/01234567-0000-4000-8000-000000000001/messages",
-          body: { body: "DSP-1: please take this.", delivery: "aside" },
-        },
-      ]);
-      expect(result.details).toEqual({
-        session: "01234567-0000-4000-8000-000000000001",
-        message: "message-1",
-        delivery: "sent",
-      });
-    }
-  });
-
-  // If this test fails because it is brittle, delete it.
-  test("send-to-agent says what each state of the first attempt means for the session", async () => {
-    const said = async (attempt: Record<string, unknown>) =>
-      (await sendToAgent({}, attempt)).result.text.replace(
-        /^Sent message message-1 to session \S+; (.*)\. dispatch .*$/,
-        "$1"
-      );
-
-    expect(await said({ state: "queued" })).toBe(
-      "that session is stopped, so its delivery is queued: it gets the message if it runs again within 72 hours"
-    );
-    expect(await said({ state: "sent" })).toBe("it reached that session as aside");
-    expect(await said({ state: "pending" })).toBe("its delivery is still on its way");
-    expect(await said({ state: "failed", error: "no live session" })).toBe(
-      "its delivery failed: no live session"
-    );
-  });
-
-  // If this test fails because it is brittle, delete it.
-  test("reports a follow-up threaded under the session's first reply", async () => {
-    const parent = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
-    const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      const { pathname } = new URL(String(url));
-      if (pathname === `/api/v1/messages/${parent}`) return unsentThread(parent);
-      if (pathname !== `/api/v1/messages/${parent}/reply`) {
-        throw new Error("unexpected request");
-      }
-      return response({
-        id: "reply-2",
-        issue_key: null,
-        body: JSON.parse(init?.body as string).body,
-        in_reply_to: "reply-1",
-      });
-    };
-
-    const result = await executeDispatchTool({
-      tool: "dispatch_message",
-      args: { body: "Done: the dashboard is at /dash.", in_reply_to: parent },
-      cwd: "/workspace",
-      host: "omp",
-      sessionId: "ses_reader",
-      config,
-      env: {},
-      exec: repoExec("owner/repo"),
-      fetchImpl: fetchImpl as typeof fetch,
-    });
-
-    expect(result.details).toMatchObject({
-      message: "reply-2",
-      in_reply_to: parent,
-      posted: true,
-      follows: "reply-1",
-    });
-    expect(result.text).toBe(
-      `Replied to message ${parent} with message reply-2, a follow-up threaded under your ` +
-        `reply reply-1. dispatch read --message ${parent} reads the conversation back.`
-    );
-  });
-
-  // If this test fails because it is brittle, delete it.
-  test("says nothing new was posted when Dispatch already has the exact text", async () => {
-    const parent = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
-    const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      const { pathname } = new URL(String(url));
-      if (pathname === `/api/v1/messages/${parent}`) return unsentThread(parent);
-      if (pathname !== `/api/v1/messages/${parent}/reply`) {
-        throw new Error("unexpected request");
-      }
-      return response({
-        id: "reply-1",
-        issue_key: null,
-        body: JSON.parse(init?.body as string).body,
-        in_reply_to: parent,
-        duplicate: true,
-      });
-    };
-
-    const result = await executeDispatchTool({
-      tool: "dispatch_message",
-      args: { body: "Still running.", in_reply_to: parent },
-      cwd: "/workspace",
-      host: "omp",
-      sessionId: "ses_reader",
-      config,
-      env: {},
-      exec: repoExec("owner/repo"),
-      fetchImpl: fetchImpl as typeof fetch,
-    });
-
-    expect(result.details).toMatchObject({ message: "reply-1", posted: false, duplicate: true });
-    expect(result.text).toBe(
-      "Dispatch already has this exact text in the conversation (message reply-1); nothing new " +
-        "was posted. Send different text if you have more to say."
-    );
-  });
-
-  test("dispatch_read reads a direct-message conversation by message id", async () => {
-    const parent = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
-    const paths: string[] = [];
-    const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
-      const target = new URL(String(url));
-      paths.push(`${target.pathname}${target.search}`);
-      if (target.pathname !== `/api/v1/messages/${parent}`) throw new Error("unexpected request");
-      return response({
-        message: {
-          id: parent,
-          issue_key: null,
-          author: { kind: "user", id: "sami" },
-          body: "Where is the dashboard?",
-          deliveries: [],
-        },
-        replies: [
-          {
-            id: "reply-1",
-            issue_key: null,
-            author: { kind: "session", id: "ses_reader" },
-            body: "On it.",
-            in_reply_to: parent,
-            deliveries: [],
-          },
-          {
-            id: "reply-2",
-            issue_key: null,
-            author: { kind: "session", id: "ses_reader" },
-            body: "Done.",
-            in_reply_to: "reply-1",
-            deliveries: [],
-          },
-        ],
-      });
-    };
-
-    const result = await executeDispatchTool({
-      tool: "dispatch_read",
-      args: { message: parent },
-      cwd: "/workspace",
-      host: "omp",
-      sessionId: "ses_reader",
-      config,
-      env: { LEGION_ISSUE: "LEGION-3" },
-      exec: repoExec("owner/repo"),
-      fetchImpl: fetchImpl as typeof fetch,
-    });
-
-    expect(paths).toEqual([`/api/v1/messages/${parent}?session=ses_reader`]);
-    expect(result.details).toMatchObject({ message: parent });
-    expect(result.text).toContain(`${parent} · user sami`);
-    expect(result.text).toContain("Body: Where is the dashboard?");
-    expect(result.text).toContain("reply-2 · session ses_reader");
-    expect(result.text).toContain("Body: Done.");
   });
 
   function commentAt(
@@ -1823,7 +1370,7 @@ describe("executeDispatchTool", () => {
   }
 
   function sessionCall(
-    tool: "dispatch_comment" | "dispatch_message" | "dispatch_read",
+    tool: "dispatch_comment" | "dispatch_read",
     args: Record<string, unknown>,
     fetchImpl: typeof fetch,
     sessionId = "ses_reader"
@@ -1925,6 +1472,38 @@ describe("executeDispatchTool", () => {
     );
   });
 
+  test.each([
+    [
+      { state: "queued" },
+      "that session is stopped, so its delivery is queued: it gets the post if it runs again within 72 hours",
+    ],
+    [{ state: "pending" }, "its delivery is still on its way"],
+    [{ state: "failed", error: "no live session" }, "its delivery failed: no live session"],
+    [{ state: "failed", error: null }, "its delivery failed: the listener gave no reason"],
+    [undefined, "Dispatch recorded no delivery attempt for it"],
+  ] as const)(
+    "dispatch comment --session says what a first attempt of %j means for the session",
+    async (attempt, told) => {
+      const deliveries =
+        attempt === undefined
+          ? []
+          : [{ attempt: 1, delivery: "aside", session_id: "ses-b", ...attempt }];
+      const dispatch = recordingDispatch(() =>
+        response(commentAt("comment-9", {}, { direct_session_id: "ses-b", deliveries }), 201)
+      );
+
+      const { text } = await sessionCall(
+        "dispatch_comment",
+        { session: "ses-b", body: "Is the dashboard still down?", delivery: "aside" },
+        dispatch.fetchImpl
+      );
+
+      expect(text).toStartWith(
+        `Posted comment comment-9 to session ses-b; ${told}. dispatch read --comment comment-9 reads`
+      );
+    }
+  );
+
   test("dispatch comment --session with --reply-to posts the next post of that conversation", async () => {
     const dispatch = recordingDispatch(() =>
       response(
@@ -2010,7 +1589,6 @@ describe("executeDispatchTool", () => {
       );
     const onIssue = { issue: "DSP-1", body: "On it." };
     const readsComment = `To look first: dispatch read --comment ${NAMED_COMMENT} reads the conversation back.`;
-    const readsMessage = `To look first: dispatch read --message ${NAMED_COMMENT} reads the conversation back.`;
 
     for (const { answer, tool, args, told } of [
       {
@@ -2024,18 +1602,6 @@ describe("executeDispatchTool", () => {
         tool: "dispatch_comment",
         args: { ...onIssue, reply_to: NAMED_COMMENT },
         told: readsComment,
-      },
-      {
-        answer: "to a direct message",
-        tool: "dispatch_message",
-        args: { in_reply_to: NAMED_COMMENT, body: "On it." },
-        told: readsMessage,
-      },
-      {
-        answer: "to an issue's message",
-        tool: "dispatch_message",
-        args: { ...onIssue, in_reply_to: NAMED_COMMENT },
-        told: readsMessage,
       },
     ] as const) {
       test(`${answer} names the read that shows it`, async () => {
@@ -2054,13 +1620,12 @@ describe("executeDispatchTool", () => {
       });
     }
 
-    test.each([
-      { tool: "dispatch_comment", args: onIssue },
-      { tool: "dispatch_message", args: onIssue },
-    ] as const)("$tool to nobody's post names no read", async ({ tool, args }) => {
-      const failure = await sessionCall(tool, args, failing(503, "UNAVAILABLE").fetchImpl).catch(
-        (error: unknown) => error
-      );
+    test("dispatch_comment to nobody's post names no read", async () => {
+      const failure = await sessionCall(
+        "dispatch_comment",
+        onIssue,
+        failing(503, "UNAVAILABLE").fetchImpl
+      ).catch((error: unknown) => error);
       expect(messageFor(failure)).toContain("read the write back before you send it again");
       expect(messageFor(failure)).not.toContain("To look first");
     });
@@ -2106,28 +1671,6 @@ describe("executeDispatchTool", () => {
     sessions.map((session, index) => ({ attempt: index + 1, session_id: session }));
 
   for (const { answers, sessions, attempt } of attemptsAnswered) {
-    test(`a bare --in-reply-to answers ${answers}`, async () => {
-      const dispatch = recordingDispatch((method) =>
-        method === "GET"
-          ? response({
-              message: { id: "message-1", deliveries: [] },
-              replies: [{ id: NAMED_COMMENT, deliveries: attemptsTo(sessions) }],
-            })
-          : response({ id: "reply-1", issue_key: null, body: "On it." }, 201)
-      );
-
-      await sessionCall(
-        "dispatch_message",
-        { in_reply_to: NAMED_COMMENT, body: "On it." },
-        dispatch.fetchImpl
-      );
-
-      expect(dispatch.calls.at(-1)).toMatchObject({
-        path: `/api/v1/messages/${NAMED_COMMENT}/reply?follow_up=true`,
-        body: { attempt },
-      });
-    });
-
     test(`a bare --reply-to to a direct post answers ${answers}`, async () => {
       const deliveries = attemptsTo(sessions);
       const dispatch = recordingDispatch((method) =>
@@ -2148,62 +1691,20 @@ describe("executeDispatchTool", () => {
   test.each([
     ["the attempt before one that a stop withdrew", {}, { withdrawn_at: "2027-01-01T00:00:00Z" }],
     ["the accepted attempt before a later one", { accepted_as: "user_turn" }, {}],
-  ])("a bare --in-reply-to answers %s", async (_, first, second) => {
+  ])("a bare --reply-to to a direct post answers %s", async (_, first, second) => {
     const deliveries = [
       { attempt: 1, session_id: "ses_reader", ...first },
       { attempt: 2, session_id: "ses_reader", ...second },
     ];
     const dispatch = recordingDispatch((method) =>
       method === "GET"
-        ? response({ message: { id: NAMED_COMMENT, deliveries }, replies: [] })
-        : response({ id: "reply-1", issue_key: null, body: "On it." }, 201)
+        ? response({ comment: commentAt(NAMED_COMMENT, {}, { deliveries }), replies: [] })
+        : response(directAnswer("On it."), 201)
     );
 
-    await sessionCall(
-      "dispatch_message",
-      { in_reply_to: NAMED_COMMENT, body: "On it." },
-      dispatch.fetchImpl
-    );
+    await sessionCall("dispatch_comment", bareReply("On it."), dispatch.fetchImpl);
 
     expect(dispatch.calls.at(-1)).toMatchObject({ method: "POST", body: { attempt: 1 } });
-  });
-
-  test.each([
-    ["a conversation this session may not read", 403, "THREAD_FORBIDDEN"],
-    ["a side question about a definition, which is no message", 404, "MESSAGE_NOT_FOUND"],
-  ])(
-    "a bare --in-reply-to to %s still asks Dispatch to take the reply",
-    async (_, status, code) => {
-      const dispatch = recordingDispatch((method) =>
-        method === "GET"
-          ? response({ code, error: "not read" }, status)
-          : response({ id: "reply-1", issue_key: null, body: "On it." }, 201)
-      );
-
-      await sessionCall(
-        "dispatch_message",
-        { in_reply_to: NAMED_COMMENT, body: "On it." },
-        dispatch.fetchImpl
-      );
-
-      expect(dispatch.calls.at(-1)).toMatchObject({ method: "POST", body: { attempt: 1 } });
-    }
-  );
-
-  test("a bare --in-reply-to reports the answer posted though Dispatch stores its line ends as \\n", async () => {
-    const dispatch = recordingDispatch((method) =>
-      method === "GET"
-        ? unsentThread(NAMED_COMMENT)
-        : response({ id: "reply-1", issue_key: null, body: "Checked.\nAll fine." }, 201)
-    );
-
-    const result = await sessionCall(
-      "dispatch_message",
-      { in_reply_to: NAMED_COMMENT, body: "Checked.\r\nAll fine." },
-      dispatch.fetchImpl
-    );
-
-    expect(result.details).toMatchObject({ message: "reply-1", posted: true });
   });
 
   test("a bare --reply-to reports the answer posted though Dispatch stores its line ends as \\n", async () => {
@@ -2528,6 +2029,11 @@ describe("executeDispatchTool", () => {
       "an ask reference",
       { issue: "DSP-42", reply_to: `dispatch://DSP-42/ask/${NAMED_COMMENT}` },
       "reply_to must be a comment id",
+    ],
+    [
+      "a message",
+      { issue: "DSP-42", reply_to: `dispatch://DSP-42/message/${NAMED_COMMENT}` },
+      `name it dispatch://DSP-42/comment/${NAMED_COMMENT}`,
     ],
     [
       "an issue's comment named through a document",
@@ -3054,62 +2560,6 @@ describe("executeDispatchTool", () => {
     expect(dispatch.calls).toEqual([]);
   });
 
-  // If this test fails because it is brittle, delete it.
-  test("says nothing was posted when the delivery was already answered", async () => {
-    const parent = "6f1d2c3b-4a5e-4f60-8b7c-9d0e1f2a3b4c";
-    const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
-      const { pathname } = new URL(String(url));
-      if (pathname === `/api/v1/messages/${parent}`) return unsentThread(parent);
-      if (pathname !== `/api/v1/messages/${parent}/reply`) {
-        throw new Error("unexpected request");
-      }
-      return response({ id: "reply-0", issue_key: null, body: "The host already answered." });
-    };
-
-    const result = await executeDispatchTool({
-      tool: "dispatch_message",
-      args: { body: "On it.", in_reply_to: parent },
-      cwd: "/workspace",
-      host: "omp",
-      sessionId: "ses_reader",
-      config,
-      env: {},
-      exec: repoExec("owner/repo"),
-      fetchImpl: fetchImpl as typeof fetch,
-    });
-
-    expect(result.details).toMatchObject({ message: "reply-0", posted: false });
-    expect(result.text).toBe(
-      `Message ${parent} was already answered by message reply-0; Dispatch kept that reply and ` +
-        "posted nothing. Wait for their next message rather than answering this one again."
-    );
-  });
-
-  test("rejects a message in_reply_to referencing a non-message dispatch reference", async () => {
-    const fetchImpl = (() => {
-      throw new Error("network must not be called");
-    }) as unknown as typeof fetch;
-
-    await expect(
-      executeDispatchTool({
-        tool: "dispatch_message",
-        args: {
-          issue: "DSP-42",
-          body: "Sounds good",
-          in_reply_to: "dispatch://DSP-42/comment/comment-1",
-        },
-        cwd: "/workspace",
-        host: "omp",
-        config,
-        env: {},
-        exec: repoExec("owner/repo"),
-        fetchImpl,
-      })
-    ).rejects.toThrow(
-      "in_reply_to must be a full message id (uuid), a dispatch://KEY/message/<id> reference, or a block of one (dispatch://KEY/message/<id>#b-<block id>)"
-    );
-  });
-
   test("uses a full LEGION_ISSUE external reference without resolving cwd repo", async () => {
     const requests: string[] = [];
     let execCalls = 0;
@@ -3123,14 +2573,14 @@ describe("executeDispatchTool", () => {
       if (target.pathname === "/api/v2/issues") {
         return response(pageOf([{ key: "LEGION-42" }]));
       }
-      if (target.pathname === "/api/v2/issues/LEGION-42/messages") {
-        return response({ id: "message-42", issue_key: "LEGION-42" });
+      if (target.pathname === "/api/v2/issues/LEGION-42/comments") {
+        return response({ id: "comment-42", issue_key: "LEGION-42" });
       }
       throw new Error(`unexpected request: ${target.pathname}`);
     };
 
     const result = await executeDispatchTool({
-      tool: "dispatch_message",
+      tool: "dispatch_comment",
       args: { body: "External issue" },
       cwd: "/workspace",
       host: "omp",
@@ -3143,7 +2593,7 @@ describe("executeDispatchTool", () => {
     expect(result.details).toMatchObject({ issue: "LEGION-42" });
     expect(requests).toEqual([
       "/api/v2/issues?ref=owner%2Frepo%2342",
-      "/api/v2/issues/LEGION-42/messages",
+      "/api/v2/issues/LEGION-42/comments",
     ]);
     expect(execCalls).toBe(0);
   });
@@ -3155,7 +2605,7 @@ describe("executeDispatchTool", () => {
 
     await expect(
       executeDispatchTool({
-        tool: "dispatch_message",
+        tool: "dispatch_comment",
         args: { body: "Invalid issue" },
         cwd: "/workspace",
         host: "omp",
@@ -3174,7 +2624,7 @@ describe("executeDispatchTool", () => {
 
     await expect(
       executeDispatchTool({
-        tool: "dispatch_message",
+        tool: "dispatch_comment",
         args: { body: "Progress update" },
         cwd: "/workspace",
         host: "omp",
@@ -7363,12 +6813,12 @@ describe("executeDispatchTool", () => {
           fetchImpl,
         })
       ).rejects.toThrow(
-        /status done requires a nonblank reason\. An ordinary close posts it as a comment before closing; a fold records it on the event/
+        /status done requires a nonblank reason\. An ordinary close stores it as a comment in the write that closes the issue; a fold records it on the event/
       );
     }
   });
 
-  test("dispatch_issue_update refuses a title over the cap before posting its close reason", async () => {
+  test("dispatch_issue_update refuses a title over the cap before any request of its close", async () => {
     const fetchImpl = (() => {
       throw new Error("network must not be called");
     }) as unknown as typeof fetch;
@@ -7393,39 +6843,77 @@ describe("executeDispatchTool", () => {
   });
 
   const closeRead = "GET /api/v2/issues/ACME-175";
-  const closeNote = "POST /api/v2/issues/ACME-175/comments";
-  const closePatch = "PATCH /api/v2/issues/ACME-175";
-  const closePreview = `${closePatch} as a dry run`;
+  const fieldsPatch = "PATCH /api/v2/issues/ACME-175";
+  const closePreview = `${fieldsPatch} as a dry run`;
+  const closeWrite = "PUT /api/v2/issues/ACME-175/state";
+  const closeEvents = "GET /api/v1/issues/ACME-175/events";
+
+  const closedIssue = {
+    key: "ACME-175",
+    title: "x",
+    status: "done",
+    labels: [],
+    route: null,
+    external_links: [],
+    last_seq: 34,
+  };
+  const closedAnswer = (changed: readonly unknown[] = [closedEntry]) =>
+    response({
+      issue: closedIssue,
+      changed,
+      write_recipients: { known: true, items: [], event_ids: [] },
+    });
+  const closedEntry = { key: "ACME-175", status: "done", parent: null, previous_last_seq: 31 };
+  const closeEvent = (seq: number, type: string, payload: unknown) => ({
+    id: 900 + seq,
+    issue_key: "ACME-175",
+    seq,
+    type,
+    actor: { kind: "session", id: "session-42" },
+    notify: false,
+    created_at: "2027-01-01T00:00:00Z",
+    payload,
+  });
+  const reasonEvent = (seq: number, id = "comment-7") =>
+    closeEvent(seq, "comment.created", {
+      id,
+      issue_key: "ACME-175",
+      author: { kind: "session", id: "session-42" },
+      body: "Shipped in owner/repo#7.",
+    });
 
   function closingServer(
-    answers: { reason: () => Response; patch: () => Response },
+    answers: {
+      readonly close?: () => Response;
+      readonly patch?: () => Response;
+      readonly events?: () => Response;
+    },
     closedAt: string | null = null
   ) {
     const requests: Array<{
       method: string;
       pathname: string;
-      body?: { readonly status?: unknown; readonly dry_run?: unknown };
+      search: string;
+      body?: Readonly<Record<string, unknown>>;
     }> = [];
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      const pathname = new URL(String(url)).pathname;
+      const { pathname, search } = new URL(String(url));
       const method = init?.method ?? "GET";
       const body = init?.body === undefined ? undefined : JSON.parse(String(init.body));
       requests.push({
         method,
         pathname,
+        search,
         ...(body === undefined ? {} : { body }),
       });
-      if (`${method} ${pathname}` === closePatch && body?.dry_run === true) {
+      const request = `${method} ${pathname}`;
+      if (request === fieldsPatch && body?.dry_run === true) {
         if (body.status !== "done") {
           throw new Error(`expected a dry-run close, got ${JSON.stringify(body)}`);
         }
         return response({ issue: { key: "ACME-175", status: "done" }, changed: [] });
       }
-      if (pathname === "/api/v2/issues/ACME-175/comments") return answers.reason();
-      if (pathname !== "/api/v2/issues/ACME-175") {
-        throw new Error(`unexpected request: ${method} ${pathname}`);
-      }
-      if (method === "GET") {
+      if (request === closeRead) {
         return response({
           key: "ACME-175",
           title: "x",
@@ -7437,7 +6925,16 @@ describe("executeDispatchTool", () => {
           external_links: [],
         });
       }
-      return answers.patch();
+      const answer =
+        request === closeWrite
+          ? answers.close
+          : request === fieldsPatch
+            ? answers.patch
+            : request === closeEvents
+              ? (answers.events ?? (() => response([reasonEvent(33)])))
+              : undefined;
+      if (answer === undefined) throw new Error(`unexpected request: ${request}`);
+      return answer();
     };
     const judged = (given: Response) =>
       (given.headers.get("Content-Type") ?? "").includes("application/json");
@@ -7446,7 +6943,7 @@ describe("executeDispatchTool", () => {
       requestOrder: () =>
         requests.map(
           ({ method, pathname, body }) =>
-            `${method} ${pathname}${body?.dry_run === true ? " as a dry run" : ""}`
+            `${method} ${pathname}${body?.["dry_run"] === true ? " as a dry run" : ""}`
         ),
       fetchImpl: keyedLayer(fetchImpl, { judged }) as typeof fetch,
     };
@@ -7485,9 +6982,6 @@ describe("executeDispatchTool", () => {
   test("a fold retry sends the original sequence with the target and reason in one PATCH", async () => {
     const server = closingServer(
       {
-        reason: () => {
-          throw new Error("a fold posted a separate reason comment");
-        },
         patch: () =>
           response({ key: "ACME-175", title: "x", status: "done", labels: [], route: null }),
       },
@@ -7506,9 +7000,6 @@ describe("executeDispatchTool", () => {
 
   test("a fold with no definitive reply tells the caller to retry with the original sequence", async () => {
     const server = closingServer({
-      reason: () => {
-        throw new Error("a fold posted a separate reason comment");
-      },
       patch: () => {
         throw Object.assign(new TypeError("fetch failed"), { code: "ECONNRESET" });
       },
@@ -7678,37 +7169,27 @@ describe("executeDispatchTool", () => {
     }
   });
 
-  test("dispatch_issue_update posts the reason as a comment, then closes the issue", async () => {
-    const server = closingServer({
-      reason: () => response({ id: "comment-7", issue_key: "ACME-175" }),
-      patch: () =>
-        response({
-          key: "ACME-175",
-          title: "x",
-          status: "done",
-          labels: [],
-          route: null,
-          external_links: [],
-        }),
-    });
+  test("dispatch_issue_update sends the reason with the close in one write, and names the comment that holds it", async () => {
+    const server = closingServer({ close: closedAnswer });
 
     const result = await closeCall(server.fetchImpl);
 
-    expect(server.requestOrder()).toEqual([closeRead, closePreview, closeNote, closePatch]);
+    expect(server.requestOrder()).toEqual([closeRead, closePreview, closeWrite, closeEvents]);
     expect(server.requests[1]?.body).toMatchObject({
       status: "done",
       dry_run: true,
       actor: { kind: "session", id: "session-42" },
     });
-    expect(server.requests[2]?.body).toMatchObject({
-      body: "Shipped in owner/repo#7.",
-      actor: { kind: "session", id: "session-42" },
+    expect(server.requests[2]?.body).toEqual({
+      state: "done",
+      reason: "Shipped in owner/repo#7.",
+      actor: expect.objectContaining({ kind: "session", id: "session-42" }),
     });
-    expect(server.requests[3]?.body).toMatchObject({ status: "done" });
-    expect(server.requests[3]?.body).not.toHaveProperty("reason");
+    expect(new URLSearchParams(server.requests[3]?.search).get("after")).toBe("31");
     expect(result.text).toStartWith(
       "ACME-175: reason posted as comment comment-7 (dispatch://ACME-175/comment/comment-7); status retro -> done"
     );
+    expect(result.text).toContain("Recipients: nobody.");
     expect(result.details).toMatchObject({
       issue: "ACME-175",
       status: "done",
@@ -7716,33 +7197,50 @@ describe("executeDispatchTool", () => {
     });
   });
 
-  test("dispatch_issue_update leaves the issue open when the reason cannot be posted", async () => {
+  test("a close names its own reason, not Dispatch's comment of the same write or a later comment", async () => {
     const server = closingServer({
-      reason: () => errorAnswer(403, "FORBIDDEN", "token may not write to ACME"),
-      patch: () => {
-        throw new Error("the close must not be sent");
-      },
+      close: closedAnswer,
+      events: () =>
+        response([
+          closeEvent(32, "comment.created", {
+            id: "comment-of-dispatch",
+            issue_key: "ACME-175",
+            author: { kind: "system", id: "parent-status-rule" },
+            body: "Dispatch closed the issues under ACME-175.",
+          }),
+          reasonEvent(33),
+          closeEvent(34, "issue.updated", { key: "ACME-175" }),
+          reasonEvent(35, "comment-after"),
+        ]),
     });
 
-    await expect(closeCall(server.fetchImpl)).rejects.toThrow(
-      "FORBIDDEN: token may not write to ACME; the reason was not posted, so the close was not sent"
-    );
-    expect(server.requestOrder()).toEqual([closeRead, closePreview, closeNote]);
+    const result = await closeCall(server.fetchImpl);
+
+    expect(result.text).toStartWith("ACME-175: reason posted as comment comment-7 ");
+  });
+
+  test("a close whose comment cannot be named still says that the issue closed with its reason", async () => {
+    for (const [events, why] of [
+      [
+        () => errorAnswer(403, "FORBIDDEN", "token may not read ACME"),
+        "FORBIDDEN: token may not read ACME",
+      ],
+      [() => response([]), "Dispatch lists no comment of this close"],
+    ] as const) {
+      const server = closingServer({ close: closedAnswer, events });
+
+      const result = await closeCall(server.fetchImpl);
+
+      expect(result.text).toStartWith(
+        `ACME-175: reason stored with the close, but this command cannot name its comment (${why}); status retro -> done`
+      );
+      expect(result.details).not.toHaveProperty("comment");
+    }
   });
 
   // If this test fails because it is brittle, delete it.
-  test("dispatch_issue_update refuses to close an issue already closed, posting nothing", async () => {
-    const server = closingServer(
-      {
-        reason: () => {
-          throw new Error("the reason must not be posted");
-        },
-        patch: () => {
-          throw new Error("the close must not be sent");
-        },
-      },
-      "2026-10-20T12:00:00Z"
-    );
+  test("dispatch_issue_update refuses to close an issue already closed, sending nothing", async () => {
+    const server = closingServer({}, "2026-10-20T12:00:00Z");
 
     const refused = await closeCall(server.fetchImpl).catch((error: unknown) => error);
 
@@ -7752,9 +7250,21 @@ describe("executeDispatchTool", () => {
       status: 409,
     });
     expect((refused as Error).message).toBe(
-      "ISSUE_CLOSED: issue is closed; ACME-175 closed at 2026-10-20T12:00:00Z, so the reason was not posted and the close was not sent"
+      "ISSUE_CLOSED: issue is closed; ACME-175 closed at 2026-10-20T12:00:00Z, so the close was not sent and this call stored no reason: read the issue's comments for the reason of the earlier close"
     );
     expect(server.requestOrder()).toEqual([closeRead]);
+  });
+
+  test("a close that changed nothing, as the issue closed after the first read, says that this call stored no reason", async () => {
+    const server = closingServer({ close: () => closedAnswer([]) });
+
+    const refused = await closeCall(server.fetchImpl).catch((error: unknown) => error);
+
+    expect(refused).toMatchObject({ code: "ISSUE_CLOSED", status: 409 });
+    expect((refused as Error).message).toBe(
+      "ISSUE_CLOSED: issue is closed; ACME-175 was closed before this close reached Dispatch, so this close changed nothing and this call stored no reason: read the issue's comments for the reason of the earlier close"
+    );
+    expect(server.requestOrder()).toEqual([closeRead, closePreview, closeWrite]);
   });
 
   const gatewayPage = (status: number, statusText: string) =>
@@ -7794,78 +7304,34 @@ describe("executeDispatchTool", () => {
     ],
   ] as const;
 
+  const closeUrl = "PUT http://dispatch.test/api/v2/issues/ACME-175/state";
+  const notProxied = "which looks like a proxy or gateway page rather than Dispatch's own answer";
+
   // If this test fails because it is brittle, delete it.
-  test("dispatch_issue_update says whether a failed post of the reason leaves it posted", async () => {
-    const page = (status: string, text: string) =>
-      `POST http://dispatch.test/api/v2/issues/ACME-175/comments answered ${status} with a body ` +
-      `that is not Dispatch's error JSON ("${text}"), which looks like a proxy or gateway page ` +
-      "rather than Dispatch's own answer";
-    const answered = (status: string, text: string) =>
-      `HTTP_${status.slice(0, 3)}: ${page(status, text)}`;
-    const unknown =
-      "; the reason may or may not have been posted, and the close was not sent: read the " +
-      "issue's comments before retrying, since retrying this call posts its reason again";
-    const unknownSentence =
-      " The reason may or may not have been posted, and the close was not sent: read the " +
-      "issue's comments before retrying, since retrying this call posts its reason again";
-    const notPosted = "; the reason was not posted, so the close was not sent";
-    const retry = ", so the write did not reach Dispatch, and a retry may succeed";
-    const post = "POST http://dispatch.test/api/v2/issues/ACME-175/comments";
-    const refused = "Unable to connect. Is the computer able to access the url?";
-    const reset =
-      "The socket connection was closed unexpectedly. For more information, pass `verbose: true` " +
-      "in the second argument to fetch()";
-    for (const [reason, expected, attempts] of [
+  test("dispatch_issue_update says that a refused close stored no reason", async () => {
+    const refused = "; the close did not take effect and this call stored no reason";
+    for (const [close, expected, attempts] of [
       [
-        () => gatewayPage(408, "Request Timeout"),
-        `${page("408 Request Timeout", "408 Request Timeout")}${unknown}`,
-        5,
-      ],
-      [
-        () => gatewayPage(502, "Bad Gateway"),
-        `${page("502 Bad Gateway", "502 Bad Gateway")}${unknown}`,
-        5,
-      ],
-      [
-        () => errorAnswer(500, "INTERNAL", "internal server error"),
-        `INTERNAL: internal server error${unknown}`,
-        5,
-      ],
-      ...unanswered.map(
-        ([fail, told, tries]) => [fail, told(post, unknown, unknownSentence), tries] as const
-      ),
-      [
-        (): Response => {
-          throw new Error(refused);
-        },
-        `${post} failed on its last attempt (${refused})${unknown}`,
-        5,
-      ],
-      [
-        (): Response => {
-          throw new Error(reset);
-        },
-        `${post} failed on its last attempt (${reset})${unknown}`,
-        5,
-      ],
-      [
-        () => gatewayPage(429, "Too Many Requests"),
-        `${answered("429 Too Many Requests", "429 Too Many Requests")}${retry}${notPosted}`,
-        5,
+        () => errorAnswer(409, "ISSUE_CLAIMED", "claimed by session other"),
+        `ISSUE_CLAIMED: claimed by session other${refused}`,
+        1,
       ],
       [
         () => gatewayPage(404, "Not Found"),
-        `${answered("404 Not Found", "404 Not Found")}, so a retry gets the same answer until the ` +
-          `Dispatch URL, or whatever answers in its place, is fixed${notPosted}`,
+        `HTTP_404: ${closeUrl} answered 404 Not Found with a body that is not Dispatch's error ` +
+          `JSON ("404 Not Found"), ${notProxied}, so a retry gets the same answer until the ` +
+          `Dispatch URL, or whatever answers in its place, is fixed${refused}`,
         1,
       ],
+      [
+        () => gatewayPage(429, "Too Many Requests"),
+        `HTTP_429: ${closeUrl} answered 429 Too Many Requests with a body that is not Dispatch's ` +
+          `error JSON ("429 Too Many Requests"), ${notProxied}, so the write did not reach ` +
+          `Dispatch, and a retry may succeed${refused}`,
+        5,
+      ],
     ] as const) {
-      const server = closingServer({
-        reason,
-        patch: () => {
-          throw new Error("the close must not be sent");
-        },
-      });
+      const server = closingServer({ close });
 
       const failure = await closeCall(server.fetchImpl).then(
         () => "",
@@ -7876,189 +7342,84 @@ describe("executeDispatchTool", () => {
       expect(server.requestOrder()).toEqual([
         closeRead,
         closePreview,
-        ...Array<string>(attempts).fill(closeNote),
+        ...Array<string>(attempts).fill(closeWrite),
       ]);
     }
   });
 
-  // If this test fails because it is brittle, delete it.
-  test("dispatch_issue_update names the posted reason when the close fails after it", async () => {
-    const server = closingServer({
-      reason: () => response({ id: "comment-7", issue_key: "ACME-175" }),
-      patch: () => errorAnswer(409, "ISSUE_CLAIMED", "claimed by session other"),
-    });
-
-    await expect(closeCall(server.fetchImpl)).rejects.toThrow(
-      "ISSUE_CLAIMED: claimed by session other; the reason already landed as comment comment-7 " +
-        "(dispatch://ACME-175/comment/comment-7) but the issue did not close. Retrying this call " +
-        "posts its reason again, so fix what refused the close, then retry with a reason that " +
-        "points at comment comment-7"
-    );
-    expect(server.requestOrder()).toEqual([closeRead, closePreview, closeNote, closePatch]);
-
-    const gateway = closingServer({
-      reason: () => response({ id: "comment-7", issue_key: "ACME-175" }),
-      patch: () => gatewayPage(404, "Not Found"),
-    });
-    await expect(closeCall(gateway.fetchImpl)).rejects.toThrow(
-      "HTTP_404: PATCH http://dispatch.test/api/v2/issues/ACME-175 answered 404 Not Found with a " +
-        'body that is not Dispatch\'s error JSON ("404 Not Found"), which looks like a proxy or ' +
-        "gateway page rather than Dispatch's own answer, so a retry gets the same answer until the " +
-        "Dispatch URL, or whatever answers in its place, is fixed; the reason already landed as " +
-        "comment comment-7 (dispatch://ACME-175/comment/comment-7) but the issue did not close. " +
-        "Retrying this call posts its reason again, so fix what refused the close, then retry with " +
-        "a reason that points at comment comment-7"
-    );
-    expect(gateway.requestOrder()).toEqual([closeRead, closePreview, closeNote, closePatch]);
-  });
+  const eitherBoth =
+    "he close and its reason are one write, so ACME-175 has both or neither. Read the issue: " +
+    "if it is not done, this call stored no reason and the close can be sent again";
 
   // If this test fails because it is brittle, delete it.
-  test("dispatch_issue_update says a gateway's 429 on the close left the issue open", async () => {
-    for (const [status, statusText] of [[429, "Too Many Requests"]] as const) {
-      const server = closingServer({
-        reason: () => response({ id: "comment-7", issue_key: "ACME-175" }),
-        patch: () => gatewayPage(status, statusText),
-      });
-
-      const failure = await closeCall(server.fetchImpl).then(
-        () => "",
-        (error: Error) => error.message
-      );
-
-      expect(failure).toBe(
-        `HTTP_${status}: PATCH http://dispatch.test/api/v2/issues/ACME-175 answered ${status} ` +
-          `${statusText} with a body that is not Dispatch's error JSON ("${status} ${statusText}"), ` +
-          "which looks like a proxy or gateway page rather than Dispatch's own answer, so the write " +
-          "did not reach Dispatch, and a retry may succeed; the reason already landed as comment " +
-          "comment-7 (dispatch://ACME-175/comment/comment-7) but the issue did not close. " +
-          "Retrying this call posts its reason again, so retry with a reason that points at " +
-          "comment comment-7"
-      );
-      expect(server.requestOrder()).toEqual([
-        closeRead,
-        closePreview,
-        closeNote,
-        ...Array<string>(5).fill(closePatch),
-      ]);
-    }
-  });
-
-  // If this test fails because it is brittle, delete it.
-  test("dispatch_issue_update says the close is unknown when the PATCH times out, 5xxes or 408s after the post", async () => {
-    const unknown =
-      "; the reason already landed as comment comment-7 (dispatch://ACME-175/comment/comment-7), " +
-      "and the close may or may not have taken effect. Read the issue's status before retrying: " +
-      "done means it closed; otherwise retry with a reason that points at comment comment-7, " +
-      "since retrying this call posts its reason again";
-    const unknownSentence =
-      " The reason already landed as comment comment-7 (dispatch://ACME-175/comment/comment-7), " +
-      "and the close may or may not have taken effect. Read the issue's status before retrying: " +
-      "done means it closed; otherwise retry with a reason that points at comment comment-7, " +
-      "since retrying this call posts its reason again";
-    for (const [patch, expected, attempts] of [
+  test("dispatch_issue_update says that the close and its reason may have landed together when the write times out, 5xxes or 408s", async () => {
+    const unknown = `; t${eitherBoth}`;
+    for (const [close, expected, attempts] of [
       ...unanswered.map(
-        ([fail, told, tries]) =>
-          [
-            fail,
-            told("PATCH http://dispatch.test/api/v2/issues/ACME-175", unknown, unknownSentence),
-            tries,
-          ] as const
+        ([fail, told, tries]) => [fail, told(closeUrl, unknown, ` T${eitherBoth}`), tries] as const
       ),
       [() => errorAnswer(502, "HTTP_502", "Bad Gateway"), `HTTP_502: Bad Gateway${unknown}`, 5],
       [
         () => gatewayPage(502, "Bad Gateway"),
-        "PATCH http://dispatch.test/api/v2/issues/ACME-175 answered 502 Bad Gateway " +
-          'with a body that is not Dispatch\'s error JSON ("502 Bad Gateway"), which looks like a ' +
-          `proxy or gateway page rather than Dispatch's own answer${unknown}`,
+        `${closeUrl} answered 502 Bad Gateway with a body that is not Dispatch's error JSON ` +
+          `("502 Bad Gateway"), ${notProxied}${unknown}`,
         5,
       ],
       [
         () => gatewayPage(408, "Request Timeout"),
-        "PATCH http://dispatch.test/api/v2/issues/ACME-175 answered 408 Request Timeout " +
-          'with a body that is not Dispatch\'s error JSON ("408 Request Timeout"), which looks like ' +
-          `a proxy or gateway page rather than Dispatch's own answer${unknown}`,
+        `${closeUrl} answered 408 Request Timeout with a body that is not Dispatch's error JSON ` +
+          `("408 Request Timeout"), ${notProxied}${unknown}`,
         5,
       ],
     ] as const) {
-      const server = closingServer({
-        reason: () => response({ id: "comment-7", issue_key: "ACME-175" }),
-        patch,
-      });
+      const server = closingServer({ close });
 
       const failure = await closeCall(server.fetchImpl).catch((error: unknown) => error);
 
       if (!(failure instanceof Error)) throw new Error(`expected an Error, got ${String(failure)}`);
       expect(failure.message).toBe(expected);
-      expect(failure.message).not.toContain("did not close");
+      expect(failure.message).not.toContain("did not take effect");
       expect(failure.message).not.toContain("a retry may succeed");
       expect(server.requestOrder()).toEqual([
         closeRead,
         closePreview,
-        closeNote,
-        ...Array<string>(attempts).fill(closePatch),
+        ...Array<string>(attempts).fill(closeWrite),
       ]);
     }
   });
 
-  test("dispatch_issue_update reads KEY_COMMITTED as a landing on the close, and a failure on the reason", async () => {
-    const committed = () =>
-      errorAnswer(409, "KEY_COMMITTED", "the write landed and its answer was lost");
+  test("dispatch_issue_update reads KEY_COMMITTED on the close as a landing", async () => {
     const closed = closingServer({
-      reason: () => response({ id: "comment-7", issue_key: "ACME-175" }),
-      patch: committed,
+      close: () => errorAnswer(409, "KEY_COMMITTED", "the write landed and its answer was lost"),
     });
-    const landing = await closeCall(closed.fetchImpl).catch((error: unknown) => error);
-    expect(landing).toBeInstanceOf(DispatchWriteLandedError);
-    expect(closed.requestOrder()).toEqual([closeRead, closePreview, closeNote, closePatch]);
 
-    const reasoned = closingServer({
-      reason: committed,
-      patch: () => {
-        throw new Error("the close must not be sent");
-      },
-    });
-    const failure = await closeCall(reasoned.fetchImpl).catch((error: unknown) => error);
-    expect(failure).not.toBeInstanceOf(DispatchWriteLandedError);
-    expect((failure as Error).message).toBe(
-      "POST http://dispatch.test/api/v2/issues/ACME-175/comments was made, but its answer was " +
-        "lost on the way back (KEY_COMMITTED), so this command cannot print what it made: read it " +
-        "back with `dispatch read`, or with the matching list for something it created. That was " +
-        "the closing reason, so the close was not sent: read the issue's comments for it, then " +
-        "close with a reason that points at it, since retrying this call posts its reason again."
-    );
-    expect(reasoned.requestOrder()).toEqual([closeRead, closePreview, closeNote]);
+    const landing = await closeCall(closed.fetchImpl).catch((error: unknown) => error);
+
+    expect(landing).toBeInstanceOf(DispatchWriteLandedError);
+    expect(closed.requestOrder()).toEqual([closeRead, closePreview, closeWrite]);
   });
 
   // If this test fails because it is brittle, delete it.
   test("dispatch_issue_update says the close is unknown when an earlier attempt may have reached Dispatch", async () => {
-    const unknown =
-      "; the reason already landed as comment comment-7 (dispatch://ACME-175/comment/comment-7), " +
-      "and the close may or may not have taken effect. Read the issue's status before retrying: " +
-      "done means it closed; otherwise retry with a reason that points at comment comment-7, " +
-      "since retrying this call posts its reason again";
     for (const [first, then, expected, asked] of [
       [
         () => gatewayPage(502, "Bad Gateway"),
         () => gatewayPage(429, "Too Many Requests"),
-        "PATCH http://dispatch.test/api/v2/issues/ACME-175 answered 429 Too Many Requests with " +
-          'a body that is not Dispatch\'s error JSON ("429 Too Many Requests"), which looks like ' +
-          `a proxy or gateway page rather than Dispatch's own answer${unknown}`,
-        (patches: number) => expect(patches).toBe(5),
+        `${closeUrl} answered 429 Too Many Requests with a body that is not Dispatch's error JSON ` +
+          `("429 Too Many Requests"), ${notProxied}; t${eitherBoth}`,
+        (closes: number) => expect(closes).toBe(5),
       ],
       [
         (): Response => {
           throw new TypeError("fetch failed");
         },
         keyInFlight,
-        `KEY_IN_FLIGHT${unknown}`,
-        (patches: number) => expect(patches).toBeGreaterThan(20),
+        `KEY_IN_FLIGHT; t${eitherBoth}`,
+        (closes: number) => expect(closes).toBeGreaterThan(20),
       ],
     ] as const) {
-      let patches = 0;
-      const server = closingServer({
-        reason: () => response({ id: "comment-7", issue_key: "ACME-175" }),
-        patch: () => (++patches === 1 ? first() : then()),
-      });
+      let closes = 0;
+      const server = closingServer({ close: () => (++closes === 1 ? first() : then()) });
 
       const failure = await closeCall(server.fetchImpl).then(
         () => "",
@@ -8066,13 +7427,11 @@ describe("executeDispatchTool", () => {
       );
 
       expect(failure).toBe(expected);
-      expect(failure).not.toContain("did not close");
-      asked(patches);
+      asked(closes);
       expect(server.requestOrder()).toEqual([
         closeRead,
         closePreview,
-        closeNote,
-        ...Array<string>(patches).fill(closePatch),
+        ...Array<string>(closes).fill(closeWrite),
       ]);
     }
   });
@@ -8728,8 +8087,8 @@ describe("executeDispatchTool", () => {
       if (target.pathname === `/api/v1/asks/${askID}`) {
         return response({ ask: { id: askID, issue_key: "OTHER-9" }, replies: [], answers: [] });
       }
-      if (target.pathname === `/api/v1/messages/${messageID}`) {
-        return response({ message: { id: messageID, issue_key: "OTHER-9" }, replies: [] });
+      if (target.pathname === `/api/v1/comments/${messageID}`) {
+        return response({ comment: { id: messageID, issue_key: "OTHER-9" }, replies: [] });
       }
       if (target.pathname === "/api/v1/projects/CORE/artifacts/runbook-md") {
         return response({ id: "artifact-runbook", project: "CORE", slug: "runbook-md" });
@@ -8761,7 +8120,7 @@ describe("executeDispatchTool", () => {
     const offComment = `${comment} names comment ${commentID} on DSP-42, but it is on OTHER-9; name it dispatch://OTHER-9/comment/${commentID}`;
     const offAsk = `${ask} names ask ${askID} on DSP-42, but it is on OTHER-9; name it dispatch://OTHER-9/ask/${askID}`;
     const message = `dispatch://DSP-42/message/${messageID}`;
-    const offMessage = `${message} names message ${messageID} on DSP-42, but it is on OTHER-9; name it dispatch://OTHER-9/message/${messageID}`;
+    const offMessage = `${message} names comment ${messageID} on DSP-42, but it is on OTHER-9; name it dispatch://OTHER-9/comment/${messageID}`;
 
     // If this test fails because it is brittle, delete it.
     test("read refuses it", async () => {
@@ -8787,49 +8146,37 @@ describe("executeDispatchTool", () => {
         await problemsOf("dispatch_resolve_ask", { ask, kind: "resolved", reason: "Done." })
       ).toEqual([offAsk]);
       expect(await problemsOf("dispatch_edit_ask", { ask, urgency: "high" })).toEqual([offAsk]);
-      expect(await problemsOf("dispatch_edit_message", { message, body: "Corrected." })).toEqual([
-        offMessage,
-      ]);
-      expect(await problemsOf("dispatch_delete_message", { message })).toEqual([offMessage]);
       expect(writes).toEqual([]);
     });
   });
 
-  test("a message ref with a short id finds a post that the issue's comments alone hold, and one that both lists hold", async () => {
-    const note = "eeeeeeee-0000-4000-8000-000000000042";
-    const sent = "ffffffff-0000-4000-8000-000000000042";
+  test("a message ref with a short id finds the post among the issue's comments", async () => {
+    const id = "eeeeeeee-0000-4000-8000-000000000042";
     const fetchImpl = (async (url: RequestInfo | URL) => {
       const { pathname } = new URL(String(url));
-      if (pathname === "/api/v1/issues/DSP-42/messages") {
-        return response([{ message: { id: sent }, replies: [] }]);
-      }
       if (pathname === "/api/v1/issues/DSP-42/comments") {
-        return response([{ id: note }, { id: sent }]);
+        return response([{ id: "ffffffff-0000-4000-8000-000000000042" }, { id }]);
       }
-      for (const id of [note, sent]) {
-        if (pathname === `/api/v1/messages/${id}`) {
-          return response({ message: { id, issue_key: "DSP-42" }, replies: [] });
-        }
-        if (pathname === `/api/v1/messages/${id}/history`) {
-          return response({ deleted_at: null, deleted_by: null, entries: [] });
-        }
+      if (pathname === `/api/v1/comments/${id}`) {
+        return response({ comment: { id, issue_key: "DSP-42" }, replies: [] });
+      }
+      if (pathname === `/api/v1/comments/${id}/history`) {
+        return response({ deleted_at: null, deleted_by: null, entries: [] });
       }
       throw new Error(`unexpected request: ${pathname}`);
     }) as typeof fetch;
-    for (const id of [note, sent]) {
-      const result = await executeDispatchTool({
-        tool: "dispatch_read",
-        args: { ref: `dispatch://DSP-42/message/${id.slice(0, 8)}`, history: true },
-        cwd: "/workspace",
-        host: "omp",
-        sessionId: "session-1",
-        config,
-        env: {},
-        exec: repoExec("owner/repo"),
-        fetchImpl,
-      });
-      expect(result.details).toEqual({ issue: "DSP-42", message: id });
-    }
+    const result = await executeDispatchTool({
+      tool: "dispatch_read",
+      args: { ref: `dispatch://DSP-42/message/${id.slice(0, 8)}`, history: true },
+      cwd: "/workspace",
+      host: "omp",
+      sessionId: "session-1",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+      fetchImpl,
+    });
+    expect(result.details).toEqual({ issue: "DSP-42", comment: id });
   });
 
   test("an external issue beside a ref is compared once Dispatch resolves it", async () => {
@@ -9003,13 +8350,11 @@ describe("executeDispatchTool", () => {
       to: () => Response,
       from: () => Response = () => linksResponse({ node: blockNode, edges: [] }),
       blocks: unknown[] = [],
-      post: (path: string) => Response = (path) =>
-        path.includes("/messages/")
-          ? response({ message: { deleted_at: null }, replies: [] })
-          : response({ comment: { deleted_at: null }, replies: [] }),
+      post: () => Response = () => response({ comment: { deleted_at: null }, replies: [] }),
       as_of?: string
     ) => {
       const requests: string[] = [];
+      const postId = /\/(?:comment|message)\/([^#]+)#/.exec(ref)?.[1];
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
         const target = new URL(String(url));
         requests.push(target.pathname + target.search);
@@ -9022,13 +8367,7 @@ describe("executeDispatchTool", () => {
         if (target.pathname === "/api/v1/issues/CORE-1/artifacts/spec/blocks") {
           return response(blocks);
         }
-        if (
-          target.pathname.startsWith("/api/v1/comments/") ||
-          target.pathname.startsWith("/api/v1/messages/") ||
-          /^\/api\/v1\/issues\/[^/]+\/messages\//.test(target.pathname)
-        ) {
-          return post(target.pathname);
-        }
+        if (postId !== undefined && target.pathname === `/api/v1/comments/${postId}`) return post();
         throw new Error(`unexpected request: ${target.pathname}${target.search}`);
       };
       const result = executeDispatchTool({
@@ -9741,26 +9080,45 @@ describe("executeDispatchTool", () => {
         ).toBe(expected);
       });
 
-      test("a block of a deleted reply says so, and one of a standing reply under a deleted root does not", async () => {
-        const root = "22222222-2222-4222-8222-222222222222";
-        const reply = "33333333-3333-4333-8333-333333333333";
-        const replyBlock = `dispatch://CORE-1/message/${reply}#b-b1`;
-        const gone = () => notFound(`no block "b1" in message ${reply}`);
-        const marks = (deleted: readonly string[]) => (path: string) => {
-          const read = path.startsWith("/api/v1/messages/") ? root : reply;
-          return response({
-            message: { deleted_at: deleted.includes(read) ? "2026-11-15T09:00:00Z" : null },
-            replies: [],
-          });
+      test("a block of a deleted message says so, and one of a standing message does not", async () => {
+        const gone = () => notFound(`no block "b1" in message ${message}`);
+        const postDeletedAt = (at: string | null) => () =>
+          response({ comment: { deleted_at: at }, replies: [] });
+        const read = (at: string | null) =>
+          readBlock(`${messageRef}#b-b1`, gone, gone, [], postDeletedAt(at)).result;
+
+        await expect(read("2026-11-15T09:00:00Z")).rejects.toThrow(
+          new Error(`No block b1 in ${messageRef}. This message is deleted.`)
+        );
+        await expect(read(null)).rejects.toThrow(new Error(`No block b1 in ${messageRef}.`));
+      });
+
+      test("a block of a post at a past time is read on the issue that holds the post alone", async () => {
+        const asOf = "2026-11-17T09:00:00Z";
+        const unused = () => notFound("no such reference");
+        const held = {
+          id: message,
+          issue_key: "DSP-1",
+          artifact_id: null,
+          anchor: null,
+          body: "Which API?",
+          deleted_at: null,
         };
+        const post = () =>
+          Response.json(
+            { comment: held, replies: [] },
+            { headers: { [DISPATCH_AS_OF_HEADER]: asOf } }
+          );
+        const read = (key: string, kind: string) =>
+          readBlock(`dispatch://${key}/${kind}/${message}#b-b1`, unused, unused, [], post, asOf)
+            .result;
 
-        await expect(readBlock(replyBlock, gone, gone, [], marks([reply])).result).rejects.toThrow(
-          new Error(`No block b1 in dispatch://CORE-1/message/${reply}. This message is deleted.`)
-        );
-
-        await expect(readBlock(replyBlock, gone, gone, [], marks([root])).result).rejects.toThrow(
-          new Error(`No block b1 in dispatch://CORE-1/message/${reply}.`)
-        );
+        for (const kind of ["message", "comment"]) {
+          expect((await read("DSP-1", kind)).text).toContain(`'s text at ${asOf}:\nWhich API?`);
+          await expect(read("CORE-1", kind)).rejects.toThrow(
+            `dispatch://CORE-1/${kind}/${message}#b-b1 names comment ${message} on CORE-1, but it is on DSP-1; name it dispatch://DSP-1/comment/${message}`
+          );
+        }
       });
 
       test("a comment block no current revision holds is an error naming the block and its comment", async () => {
@@ -11523,7 +10881,7 @@ describe("executeDispatchTool", () => {
       return response({}, 500);
     };
     for (const [tool, args] of [
-      ["dispatch_message", { issue: "DSP-42", body: "hi" }],
+      ["dispatch_comment", { issue: "DSP-42", body: "hi" }],
       ["dispatch_result", { retract: "res-2", reason: "The run was wrong." }],
     ] as const) {
       await expect(
@@ -18733,7 +18091,7 @@ describe("executeDispatchTool", () => {
 
   for (const input of [
     {
-      tool: "dispatch_message" as const,
+      tool: "dispatch_comment" as const,
       args: { issue: "owner/repo#999", body: "Proceed" },
     },
     {
@@ -18750,8 +18108,8 @@ describe("executeDispatchTool", () => {
         if (target.pathname === "/api/v2/issues") {
           return response(init?.method === "POST" ? { key: "DSP-42" } : pageOf([]));
         }
-        if (target.pathname === "/api/v2/issues/DSP-42/messages") {
-          return response({ id: "message-42", issue_key: "DSP-42" });
+        if (target.pathname === "/api/v2/issues/DSP-42/comments") {
+          return response({ id: "comment-42", issue_key: "DSP-42" });
         }
         throw new Error(`unexpected request: ${target.pathname}`);
       };
@@ -20324,7 +19682,7 @@ describe("executeDispatchTool", () => {
     const message = `dispatch://DSP-1/message/${parent}#b-b2`;
 
     expect(await problems(message)).toEqual([
-      `reply_to ${message} names a block of a message, but a comment reply answers a block of a comment (dispatch://KEY/comment/<id>#b-<block id>); answer it with dispatch message --in-reply-to '${message}'`,
+      `reply_to ${message} names a block of a message, but a comment reply answers a block of a comment (dispatch://KEY/comment/<id>#b-<block id>); answer it with dispatch comment --reply-to 'dispatch://DSP-1/comment/${parent}#b-b2'`,
     ]);
     expect(await problems("dispatch://DSP-1/spec#b-goal")).toEqual([
       "reply_to dispatch://DSP-1/spec#b-goal names a block of a document, but a comment reply answers a block of a comment (dispatch://KEY/comment/<id>#b-<block id>)",
@@ -20449,7 +19807,7 @@ describe("executeDispatchTool", () => {
     ]);
   });
 
-  test("a read of a comment and of a message prints each failed attempt with its reason and its times", async () => {
+  test("a read of a comment prints each failed attempt with its reason and its times", async () => {
     const id = "22222222-2222-4222-8222-222222222222";
     const failed = (fields: Record<string, unknown>) => ({
       attempt: 1,
@@ -20479,6 +19837,13 @@ describe("executeDispatchTool", () => {
             failed({ target: "session:s2", error: "not sent", stopped_at: times.stopped_at }),
             failed({ target: "session:s3", error: "side turn failed" }),
             failed({ target: "session:s4", error: DELETED_POST_DELIVERY_ERROR, ...times }),
+            failed({
+              target: "role:reviewer",
+              session_id: "",
+              error: "no session holds it",
+              first_tried_at: "2026-01-01T01:59:30+02:00",
+              stopped_at: "2026-01-02T10:02:42Z",
+            }),
           ],
         }),
         replies: [
@@ -20495,44 +19860,12 @@ describe("executeDispatchTool", () => {
           }),
         ],
       },
-      [`/api/v1/issues/DSP-1/messages/${id}`]: {
-        message: post({
-          id,
-          target: "session:s1",
-          deliveries: [
-            failed({ error: "no live session s1", ...times }),
-            failed({ attempt: 2, state: "queued", error: null }),
-          ],
-        }),
-        replies: [],
-      },
-      [`/api/v1/messages/${id}`]: {
-        message: post({
-          id,
-          issue_key: null,
-          target: "role:reviewer",
-          deliveries: [
-            failed({ error: "no live session s1", ...times }),
-            failed({
-              attempt: 2,
-              session_id: "",
-              error: "no session holds it",
-              first_tried_at: "2026-01-01T01:59:30+02:00",
-              stopped_at: "2026-01-02T10:02:42Z",
-            }),
-          ],
-        }),
-        replies: [],
-      },
       [LINKS_PATH]: emptyGraph("comment"),
     };
-    const read = (
-      kind: string,
-      args: Record<string, string> = { ref: `dispatch://DSP-1/${kind}/${id}` }
-    ) =>
+    const read = () =>
       executeDispatchTool({
         tool: "dispatch_read",
-        args,
+        args: { ref: `dispatch://DSP-1/comment/${id}` },
         sessionId: "s1",
         cwd: "/workspace",
         host: "omp",
@@ -20548,7 +19881,7 @@ describe("executeDispatchTool", () => {
 
     setSystemTime(new Date("2026-12-29T00:00:00Z"));
     try {
-      expect((await read("comment")).text.split("\n").slice(0, 13)).toEqual([
+      expect((await read()).text.split("\n").slice(0, 14)).toEqual([
         "Comment:",
         `${id} · user sami`,
         "Body: Look at this.",
@@ -20557,29 +19890,12 @@ describe("executeDispatchTool", () => {
         "Attempt 1 to session:s2 failed: not sent. Dispatch never tried to send it, and gave up at 10:02 UTC on 28 December.",
         "Attempt 1 to session:s3 failed: side turn failed",
         `Attempt 1 to session:s4 failed: ${DELETED_POST_DELIVERY_ERROR}`,
+        "Attempt 1 to role:reviewer failed: no session holds it. First tried at 23:59 UTC on 31 December 2025. Dispatch gave up after 34 hours, at 10:02 UTC on 2 January.",
         "Reply chain:",
         "comment-3 · user sami",
         "Body: Look at this.",
         "Attempt 1 to role:reviewer failed: refused. Dispatch tried at 10:02 UTC on 27 December and gave up within a minute.",
         "Referenced by:",
-      ]);
-      expect((await read("message")).text.split("\n").slice(0, 7)).toEqual([
-        "Message:",
-        `${id} · user sami`,
-        "Body: Look at this.",
-        "Attempt 1 to session:s1 failed: no live session s1. First tried at 10:02 UTC on 27 December. Dispatch gave up after 24 hours, at 10:02 UTC on 28 December.",
-        "Attempt 2 to session:s1: queued",
-        "Reply chain:",
-        "- none",
-      ]);
-      expect((await read("message", { message: id })).text.split("\n").slice(0, 7)).toEqual([
-        "Message:",
-        `${id} · user sami`,
-        "Body: Look at this.",
-        "Attempt 1 to role:reviewer failed: no live session s1. First tried at 10:02 UTC on 27 December. Dispatch gave up after 24 hours, at 10:02 UTC on 28 December.",
-        "Attempt 2 to role:reviewer failed: no session holds it. First tried at 23:59 UTC on 31 December 2025. Dispatch gave up after 34 hours, at 10:02 UTC on 2 January.",
-        "Reply chain:",
-        "- none",
       ]);
     } finally {
       setSystemTime();
@@ -20679,15 +19995,6 @@ describe("executeDispatchTool", () => {
       created_at: "2026-09-09T00:00:00Z",
       reply_block: replyBlock,
     });
-    const message = (id: string, body: string, replyBlock: unknown) => ({
-      id,
-      issue_key: "DSP-1",
-      author: { kind: "user", id: "sami" },
-      body,
-      in_reply_to: null,
-      created_at: "2026-09-09T00:00:00Z",
-      reply_block: replyBlock,
-    });
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
       if (target.pathname === `/api/v1/comments/${replyId}`) {
@@ -20698,9 +20005,6 @@ describe("executeDispatchTool", () => {
             comment("comment-4", "Agreed", quote(false, false)),
           ],
         });
-      }
-      if (target.pathname === `/api/v1/issues/DSP-1/messages/${replyId}`) {
-        return response({ message: message(replyId, "Noted.", quote(false, true)), replies: [] });
       }
       if (target.pathname === LINKS_PATH) return response(emptyGraph("comment"));
       throw new Error(`unexpected request: ${target.pathname}`);
@@ -20730,13 +20034,6 @@ describe("executeDispatchTool", () => {
       "comment-4 · session reviewer-1",
       "Re: block b2: Beta, as edited.",
       "Body: Agreed",
-    ]);
-    const messageRead = await read(`dispatch://DSP-1/message/${replyId}`);
-    expect(messageRead.text.split("\n").slice(0, 4)).toEqual([
-      "Message:",
-      `${replyId} · user sami`,
-      `Re: block b2: Beta, as edited. · edited ${editedAt}`,
-      "Body: Noted.",
     ]);
   });
 
@@ -21799,72 +21096,6 @@ describe("executeDispatchTool", () => {
     ]);
   });
 
-  // If this test fails because it is brittle, delete it.
-  test("reads the targeted message and its reply chain from a Dispatch message reference", async () => {
-    const requests: string[] = [];
-    const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
-      const target = new URL(String(url));
-      requests.push(target.pathname + target.search);
-      if (target.pathname === "/api/v1/issues/DSP-42/messages/message-42") {
-        return response({
-          message: {
-            id: "message-42",
-            issue_key: "DSP-42",
-            author: { kind: "session", id: "writer-1" },
-            body: "Ship the build tonight.",
-            in_reply_to: null,
-            created_at: "2026-09-09T00:00:00Z",
-          },
-          replies: [
-            {
-              id: "message-43",
-              issue_key: "DSP-42",
-              author: { kind: "user", id: "sami" },
-              body: "Sounds good.",
-              in_reply_to: "message-42",
-              created_at: "2026-09-09T00:01:00Z",
-            },
-          ],
-        });
-      }
-      if (target.pathname === LINKS_PATH) return response(emptyGraph("message"));
-      throw new Error(`unexpected request: ${target.pathname}`);
-    };
-
-    const result = await executeDispatchTool({
-      tool: "dispatch_read",
-      args: { ref: "dispatch://DSP-42/message/message-42" },
-      cwd: "/workspace",
-      host: "omp",
-      config,
-      env: {},
-      exec: repoExec("owner/repo"),
-      fetchImpl: fetchImpl as typeof fetch,
-    });
-
-    expect(result).toEqual({
-      text: [
-        "Message:",
-        "message-42 · session writer-1",
-        "Body: Ship the build tonight.",
-        "Reply chain:",
-        "message-43 · user sami",
-        "Body: Sounds good.",
-        "Referenced by:",
-        "- none",
-        "Links:",
-        "- none",
-      ].join("\n"),
-      details: { issue: "DSP-42" },
-    });
-    expect(followedAsk(result.details)).toBeNull();
-    expect(requests).toEqual([
-      "/api/v1/issues/DSP-42/messages/message-42",
-      "/api/v2/references?to=dispatch%3A%2F%2FDSP-42%2Fmessage%2Fmessage-42&limit=200",
-      "/api/v2/references?from=dispatch%3A%2F%2FDSP-42%2Fmessage%2Fmessage-42&limit=200",
-    ]);
-  });
-
   test("a comment thread a service token wrote names the service account on both actor lines", async () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
@@ -21925,63 +21156,6 @@ describe("executeDispatchTool", () => {
       "Body: Please revise this.",
       "Reply chain:",
       "comment-43 · session reviewer-2 (as legion/dispatch)",
-    ]);
-  });
-
-  test("a message thread a service token wrote names the service account on both actor lines", async () => {
-    const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
-      const target = new URL(String(url));
-      if (target.pathname === "/api/v1/issues/DSP-42/messages/message-42") {
-        return response({
-          message: {
-            id: "message-42",
-            issue_key: "DSP-42",
-            author: {
-              kind: "session",
-              id: "writer-1",
-              service: "system:serviceaccount:legion:legion-worker",
-            },
-            body: "Ship the build tonight.",
-            in_reply_to: null,
-            created_at: "2026-09-09T00:00:00Z",
-          },
-          replies: [
-            {
-              id: "message-43",
-              issue_key: "DSP-42",
-              author: {
-                kind: "session",
-                id: "writer-2",
-                service: "system:serviceaccount:legion:dispatch",
-              },
-              body: "Sounds good.",
-              in_reply_to: "message-42",
-              created_at: "2026-09-09T00:01:00Z",
-            },
-          ],
-        });
-      }
-      if (target.pathname === LINKS_PATH) return response(emptyGraph("message"));
-      throw new Error(`unexpected request: ${target.pathname}`);
-    };
-
-    const result = await executeDispatchTool({
-      tool: "dispatch_read",
-      args: { ref: "dispatch://DSP-42/message/message-42" },
-      cwd: "/workspace",
-      host: "omp",
-      config,
-      env: {},
-      exec: repoExec("owner/repo"),
-      fetchImpl: fetchImpl as typeof fetch,
-    });
-
-    expect(result.text.split("\n").slice(0, 5)).toEqual([
-      "Message:",
-      "message-42 · session writer-1 (as legion/legion-worker)",
-      "Body: Ship the build tonight.",
-      "Reply chain:",
-      "message-43 · session writer-2 (as legion/dispatch)",
     ]);
   });
 
@@ -24460,9 +23634,9 @@ describe("executeDispatchTool", () => {
           last_seq: 0,
         });
       }
-      if (path === `/api/v1/issues/DSP-42/messages/${message}`) {
+      if (path === `/api/v1/comments/${message}`) {
         return response({
-          message: {
+          comment: {
             id: message,
             issue_key: "DSP-42",
             author: { kind: "user", id: "sami" },
@@ -24471,7 +23645,7 @@ describe("executeDispatchTool", () => {
           replies: [],
         });
       }
-      if (path === LINKS_PATH) return response(emptyGraph("message"));
+      if (path === LINKS_PATH) return response(emptyGraph("comment"));
       return response([]);
     };
     const read = (ref: string) =>
@@ -24499,7 +23673,7 @@ describe("executeDispatchTool", () => {
     expect((await read(`http://dispatch.test/issues/DSP-42/messages/${message}`)).text).toContain(
       "Body: Hi"
     );
-    expect(requested).toContain(`/api/v1/issues/DSP-42/messages/${message}`);
+    expect(requested).toContain(`/api/v1/comments/${message}`);
   });
 
   test("maps the SPA's decisions page to the issue's Decisions reference", () => {
@@ -25151,28 +24325,37 @@ test("resolving a comment through a project-document reference resolves a short 
   expect(requests).toContain(`/api/v2/comments/${commentUuid}/state`);
 });
 
-test("refuses to resolve a comment named by an ask reference", async () => {
-  let requests = 0;
-  const fetchImpl = (() => {
-    requests += 1;
-    throw new Error("network must not be called");
-  }) as unknown as typeof fetch;
+test.each([
+  ["ask/5a660655-04ad-4ce0-8a9b-93dd03c412b7", "comment must be a bare comment id"],
+  [
+    "message/5a660655-04ad-4ce0-8a9b-93dd03c412b7",
+    "name it dispatch://DSP-42/comment/5a660655-04ad-4ce0-8a9b-93dd03c412b7",
+  ],
+])(
+  "refuses to resolve a comment named by the reference of another item: %s",
+  async (item, problem) => {
+    let requests = 0;
+    const fetchImpl = (() => {
+      requests += 1;
+      throw new Error("network must not be called");
+    }) as unknown as typeof fetch;
 
-  await expect(
-    executeDispatchTool({
-      tool: "dispatch_resolve_comment",
-      args: { comment: "dispatch://DSP-42/ask/5a660655-04ad-4ce0-8a9b-93dd03c412b7" },
-      cwd: "/workspace",
-      host: "omp",
-      sessionId: "session-42",
-      config,
-      env: {},
-      exec: repoExec("owner/repo"),
-      fetchImpl,
-    })
-  ).rejects.toThrow("comment must be a bare comment id");
-  expect(requests).toBe(0);
-});
+    await expect(
+      executeDispatchTool({
+        tool: "dispatch_resolve_comment",
+        args: { comment: `dispatch://DSP-42/${item}` },
+        cwd: "/workspace",
+        host: "omp",
+        sessionId: "session-42",
+        config,
+        env: {},
+        exec: repoExec("owner/repo"),
+        fetchImpl,
+      })
+    ).rejects.toThrow(problem);
+    expect(requests).toBe(0);
+  }
+);
 
 test("a path value that names nothing, as a tool call gives it, is refused before any request", async () => {
   let requests = 0;
@@ -25233,25 +24416,6 @@ function commentRow(fields: Record<string, unknown> = {}): Record<string, unknow
     deleted_at: null,
     deleted_by: null,
     suggestion: null,
-    created_at: "2026-11-11T08:00:00Z",
-    ...fields,
-  };
-}
-
-function messageRow(fields: Record<string, unknown> = {}): Record<string, unknown> {
-  return {
-    id: correctedMessage,
-    issue_key: "DSP-42",
-    author: sessionA,
-    body: "corrected text",
-    target: null,
-    in_reply_to: null,
-    broadcast_id: null,
-    reply_block: null,
-    deliveries: [],
-    edited_at: null,
-    deleted_at: null,
-    deleted_by: null,
     created_at: "2026-11-11T08:00:00Z",
     ...fields,
   };
@@ -25362,155 +24526,30 @@ test("deletes a comment by bare id and says no read of it gives its body again",
   ]);
 });
 
-test("edits an issue message through its reference and claims nothing of the body it replaced", async () => {
-  const { result, requests } = await runCorrection(
-    "dispatch_edit_message",
-    {
-      message: `dispatch://DSP-42/message/${correctedMessage}`,
-      body: "corrected text",
-    },
-    (pathname, method) => {
-      if (pathname !== `/api/${method === "GET" ? "v1" : "v2"}/messages/${correctedMessage}`) {
-        throw new Error(`unexpected request: ${pathname}`);
-      }
-      return method === "GET"
-        ? { message: messageRow(), replies: [] }
-        : messageRow({ edited_at: "2026-11-11T09:00:00Z" });
-    }
-  );
-
-  expect(result).toEqual({
-    text: `Edited message ${correctedMessage} on DSP-42.`,
-    details: { issue: "DSP-42", message: correctedMessage },
-  });
-  expect(requests).toEqual([
-    { method: "GET", pathname: `/api/v1/messages/${correctedMessage}`, body: undefined },
-    {
-      method: "PATCH",
-      pathname: `/api/v2/messages/${correctedMessage}`,
-      body: {
-        body: "corrected text",
-        actor: {
-          kind: "session",
-          id: "session-42",
-          origin: expect.objectContaining({ host: "omp", cwd: "/workspace" }),
-        },
-      },
-    },
-  ]);
-});
-
-// If this test fails because it is brittle, delete it.
-test("deletes an issue message by bare id and says no read of it gives its body again", async () => {
-  const { result, requests } = await runCorrection(
-    "dispatch_delete_message",
-    { message: correctedMessage },
-    () =>
-      messageRow({
-        body: "",
-        deleted_at: "2026-11-11T10:00:00Z",
-        deleted_by: sessionA,
-      })
-  );
-
-  expect(result).toEqual({
-    text: `Deleted message ${correctedMessage} on DSP-42. No read of it gives its body again; the events of a reply's creation and of each edit of the reply written before the delete keep the preview of it they carried.`,
-    details: { issue: "DSP-42", message: correctedMessage },
-  });
-  expect(requests).toEqual([
-    {
-      method: "DELETE",
-      pathname: `/api/v2/messages/${correctedMessage}`,
-      body: {
-        actor: {
-          kind: "session",
-          id: "session-42",
-          origin: expect.objectContaining({ host: "omp", cwd: "/workspace" }),
-        },
-      },
-    },
-  ]);
-});
-
-for (const [tool, args, kind, id] of [
-  ["dispatch_delete_comment", { comment: correctedComment }, "comment", correctedComment],
-  ["dispatch_delete_message", { message: correctedMessage }, "message", correctedMessage],
-] as const) {
-  test(`a contended ${tool} says nothing was written and to run the command again`, async () => {
-    const refusal =
-      "a send of this post moved while the delete was being written; nothing was written, and the same delete can be sent again";
-    const fetchImpl = async (_url: RequestInfo | URL): Promise<Response> =>
-      new Response(JSON.stringify({ code: "DELETE_CONTENDED", error: refusal }), {
-        status: 409,
-        headers: { "Content-Type": "application/json", "Retry-After": "1" },
-      });
-
-    await expect(
-      executeDispatchTool({
-        tool,
-        args,
-        cwd: "/workspace",
-        host: "omp",
-        sessionId: "session-42",
-        config,
-        env: {},
-        exec: repoExec("owner/repo"),
-        fetchImpl: fetchImpl as typeof fetch,
-      })
-    ).rejects.toThrow(
-      `DELETE_CONTENDED: ${refusal}; ${kind} ${id} stands: run the same dispatch delete-${kind} command again`
-    );
-  });
-}
-
-test("a message correction named by a value that is no message id is refused before any request", async () => {
-  let requests = 0;
-  const fetchImpl = (() => {
-    requests += 1;
-    throw new Error("network must not be called");
-  }) as unknown as typeof fetch;
+test("a contended dispatch_delete_comment says nothing was written and to run the command again", async () => {
+  const refusal =
+    "a send of this post moved while the delete was being written; nothing was written, and the same delete can be sent again";
+  const fetchImpl = async (_url: RequestInfo | URL): Promise<Response> =>
+    new Response(JSON.stringify({ code: "DELETE_CONTENDED", error: refusal }), {
+      status: 409,
+      headers: { "Content-Type": "application/json", "Retry-After": "1" },
+    });
 
   await expect(
     executeDispatchTool({
-      tool: "dispatch_delete_message",
-      args: { message: `dispatch://DSP-42/comment/${correctedComment}` },
+      tool: "dispatch_delete_comment",
+      args: { comment: correctedComment },
       cwd: "/workspace",
       host: "omp",
       sessionId: "session-42",
       config,
       env: {},
       exec: repoExec("owner/repo"),
-      fetchImpl,
+      fetchImpl: fetchImpl as typeof fetch,
     })
   ).rejects.toThrow(
-    "message must be a full message id (uuid) or a dispatch://KEY/message/<id> reference"
+    `DELETE_CONTENDED: ${refusal}; comment ${correctedComment} stands: run the same dispatch delete-comment command again`
   );
-  expect(requests).toBe(0);
-});
-
-test("dispatch read --history of a ref that names no message is refused in the ref's name", async () => {
-  let requests = 0;
-  const fetchImpl = (() => {
-    requests += 1;
-    throw new Error("network must not be called");
-  }) as unknown as typeof fetch;
-
-  await expect(
-    executeDispatchTool({
-      tool: "dispatch_read",
-      args: { ref: "dispatch://DSP-42/message/not-a-message", history: true },
-      cwd: "/workspace",
-      host: "omp",
-      sessionId: "session-42",
-      config,
-      env: {},
-      exec: repoExec("owner/repo"),
-      fetchImpl,
-    })
-  ).rejects.toThrow(
-    "ref must be a full message id (uuid) or a dispatch://KEY/message/<id> reference"
-  );
-  expect(requests).toBe(0);
 });
 
 // If this test fails because it is brittle, delete it.
@@ -25552,14 +24591,14 @@ test("dispatch read --history lists each replaced body newest first with its act
   ]);
 });
 
-test("the history of a deleted message carries the mark, the times and no body", async () => {
+test("the history of a deleted comment carries the mark, the times and no body", async () => {
   const { result, requests } = await runCorrection(
     "dispatch_read",
-    { ref: `dispatch://DSP-42/message/${correctedMessage}`, history: true },
+    { ref: `dispatch://DSP-42/comment/${correctedComment}`, history: true },
     (pathname) => {
-      if (pathname === `/api/v1/messages/${correctedMessage}`) {
+      if (pathname === `/api/v1/comments/${correctedComment}`) {
         return {
-          message: messageRow({
+          comment: commentRow({
             body: "",
             deleted_at: "2026-11-11T10:00:00Z",
             deleted_by: sessionA,
@@ -25567,7 +24606,7 @@ test("the history of a deleted message carries the mark, the times and no body",
           replies: [],
         };
       }
-      if (pathname === `/api/v1/messages/${correctedMessage}/history`) {
+      if (pathname === `/api/v1/comments/${correctedComment}/history`) {
         return {
           deleted_at: "2026-11-11T10:00:00Z",
           deleted_by: sessionA,
@@ -25580,20 +24619,80 @@ test("the history of a deleted message carries the mark, the times and no body",
 
   expect(result).toEqual({
     text: [
-      `Message history: dispatch://DSP-42/message/${correctedMessage}`,
+      `Comment history: dispatch://DSP-42/comment/${correctedComment}`,
       "Deleted by session session-42 at 2026-11-11T10:00:00Z",
       "2026-11-11T09:00:00Z · session session-42",
     ].join("\n"),
-    details: { issue: "DSP-42", message: correctedMessage },
+    details: { issue: "DSP-42", comment: correctedComment },
   });
-  expect(requests).toEqual([
-    { method: "GET", pathname: `/api/v1/messages/${correctedMessage}`, body: undefined },
-    {
-      method: "GET",
-      pathname: `/api/v1/messages/${correctedMessage}/history`,
-      body: undefined,
-    },
+  expect(requests.map((request) => request.pathname)).toEqual([
+    `/api/v1/comments/${correctedComment}`,
+    `/api/v1/comments/${correctedComment}/history`,
   ]);
+});
+
+test("dispatch read of a message's reference reads the comment with its id, its history and its text at a time", async () => {
+  const comment = `/api/v1/comments/${correctedMessage}`;
+  const read = async (args: Record<string, unknown>) => {
+    const requests: string[] = [];
+    const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+      const { pathname, searchParams } = new URL(String(url));
+      const asOf = searchParams.get("as_of");
+      const answer = response(
+        pathname === LINKS_PATH
+          ? linksAnswer({ node: { kind: "comment", id: correctedMessage }, edges: [] })
+          : pathname === `${comment}/history`
+            ? {
+                deleted_at: null,
+                deleted_by: null,
+                entries: [
+                  { body: "first text", edited_by: sessionA, edited_at: "2026-11-11T09:00:00Z" },
+                ],
+              }
+            : {
+                comment: commentRow({
+                  id: correctedMessage,
+                  body: asOf === null ? "corrected text" : "first text",
+                }),
+                replies: [],
+              }
+      );
+      if (pathname !== LINKS_PATH) {
+        requests.push(`${pathname}${asOf === null ? "" : ` at ${asOf}`}`);
+      }
+      if (asOf !== null) answer.headers.set(DISPATCH_AS_OF_HEADER, asOf);
+      return answer;
+    };
+    const { text } = await executeDispatchTool({
+      tool: "dispatch_read",
+      args: { ref: `dispatch://DSP-42/message/${correctedMessage}`, ...args },
+      cwd: "/workspace",
+      host: "omp",
+      sessionId: "session-42",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+      fetchImpl: fetchImpl as typeof fetch,
+    });
+    return { text, requests };
+  };
+
+  const now = await read({});
+  expect(now.requests).toEqual([comment]);
+  expect(now.text).toContain("Body: corrected text");
+
+  expect(await read({ history: true })).toEqual({
+    text: [
+      `Comment history: dispatch://DSP-42/comment/${correctedMessage}`,
+      "2026-11-11T09:00:00Z · session session-42",
+      "Body: first text",
+    ].join("\n"),
+    requests: [comment, `${comment}/history`],
+  });
+
+  const before = await read({ as_of: "2026-11-11T08:30:00Z" });
+  expect(before.requests).toEqual([`${comment} at 2026-11-11T08:30:00Z`]);
+  expect(before.text).toContain("Body: first text");
 });
 
 // If this test fails because it is brittle, delete it.
@@ -25629,7 +24728,7 @@ test("a post nobody edited lists no earlier body, and --history is refused off o
       fetchImpl,
     });
 
-  await expect(refused({ message: correctedMessage, history: true })).rejects.toThrow(
+  await expect(refused({ comment: correctedComment, history: true })).rejects.toThrow(
     "For history, use ref to name one comment or issue message."
   );
   await expect(refused({ ref: "dispatch://DSP-42", history: true })).rejects.toThrow(
@@ -25641,13 +24740,14 @@ test("a post nobody edited lists no earlier body, and --history is refused off o
 test("dispatch read --history of a full page ends with the route that reads the older rows", async () => {
   const editedAt = (index: number) =>
     new Date(Date.UTC(2026, 10, 11, 9) - index * 60_000).toISOString();
-  const read = async (kind: "comment" | "message", id: string, count: number) => {
+  const read = async (count: number) => {
     const { result } = await runCorrection(
       "dispatch_read",
-      { ref: `dispatch://DSP-42/${kind}/${id}`, history: true },
+      { ref: `dispatch://DSP-42/comment/${correctedComment}`, history: true },
       (pathname) => {
-        if (pathname === `/api/v1/comments/${id}`) return { comment: commentRow(), replies: [] };
-        if (pathname === `/api/v1/messages/${id}`) return { message: messageRow(), replies: [] };
+        if (pathname === `/api/v1/comments/${correctedComment}`) {
+          return { comment: commentRow(), replies: [] };
+        }
         return {
           deleted_at: null,
           deleted_by: null,
@@ -25663,18 +24763,15 @@ test("dispatch read --history of a full page ends with the route that reads the 
   };
 
   const page = POST_HISTORY_PAGE_LIMIT;
-  const full = await read("comment", correctedComment, page);
+  const full = await read(page);
   expect(full).toHaveLength(1 + page * 2 + 1);
   expect(full.slice(-3)).toEqual([
     `${editedAt(page - 1)} · session session-42`,
     "Body: text 1",
     `This is the newest page, and a page holds ${page} rows: GET /api/v1/comments/${correctedComment}/history?before=${editedAt(page - 1)} reads any older rows.`,
   ]);
-  expect((await read("message", correctedMessage, page)).at(-1)).toBe(
-    `This is the newest page, and a page holds ${page} rows: GET /api/v1/messages/${correctedMessage}/history?before=${editedAt(page - 1)} reads any older rows.`
-  );
 
-  const short = await read("comment", correctedComment, page - 1);
+  const short = await read(page - 1);
   expect(short).toHaveLength(1 + (page - 1) * 2);
   expect(short.slice(-2)).toEqual([`${editedAt(page - 2)} · session session-42`, "Body: text 1"]);
 });
@@ -25843,13 +24940,9 @@ const runWithFixture = async (
 const commentIdArgs = (tool: string, comment: string): Record<string, unknown> =>
   tool === "dispatch_edit_comment" ? { comment, body: "x" } : { comment };
 
-const postIdArgs = (tool: string, id: string): Record<string, unknown> =>
-  tool === "dispatch_delete_message" ? { message: id } : commentIdArgs(tool, id);
-
 const noRouteSentence = {
   dispatch_edit_comment: OLDER_THAN_THE_COMMAND,
   dispatch_delete_comment: OLDER_THAN_THE_COMMAND,
-  dispatch_delete_message: OLDER_THAN_THE_COMMAND,
   dispatch_resolve_comment: "a new release of Dispatch is in progress",
 } as const;
 
@@ -25874,14 +24967,13 @@ for (const value of [".", "..", "../..", "not-a-uuid", "1234"]) {
 for (const tool of [
   "dispatch_edit_comment",
   "dispatch_delete_comment",
-  "dispatch_delete_message",
   "dispatch_resolve_comment",
 ] as const) {
   test(`${tool} with an id of the right shape reaches the fixture, which answers as a server without the route`, async () => {
     const { requests, fetchImpl } = noRouteFixture();
     const error = await runWithFixture(
       tool,
-      postIdArgs(tool, "11111111-2222-4333-8444-555555555555"),
+      commentIdArgs(tool, "11111111-2222-4333-8444-555555555555"),
       fetchImpl
     );
 
@@ -26173,15 +25265,6 @@ for (const [tool, args, ownerKind, ownerName, kind, ownerPath, standing] of [
     { key: "NOPE-9", title: "An issue", status: "todo" },
   ],
   [
-    "dispatch_delete_message",
-    { message: "dispatch://NOPE-9/message/11111111-2222-4333-8444-555555555555" },
-    "issue",
-    "NOPE-9",
-    "message",
-    /^\/api\/v2\/issues\/NOPE-9$/,
-    { key: "NOPE-9", title: "An issue", status: "todo" },
-  ],
-  [
     "dispatch_read",
     { ref: "dispatch://NOPE-9/ask/11111111-2222-4333-8444-555555555555" },
     "issue",
@@ -26365,21 +25448,17 @@ for (const kind of ["ask", "comment"] as const) {
   });
 }
 
-for (const [tool, kind] of [
-  ["dispatch_edit_comment", "comment"],
-  ["dispatch_delete_message", "message"],
-  ["dispatch_resolve_comment", "comment"],
-] as const) {
+for (const tool of ["dispatch_edit_comment", "dispatch_resolve_comment"] as const) {
   test(`${tool} names the post Dispatch does not hold`, async () => {
     const error = await runWithFixture(
       tool,
-      postIdArgs(tool, "11111111-2222-4333-8444-555555555555"),
+      commentIdArgs(tool, "11111111-2222-4333-8444-555555555555"),
       async () => response({ code: "NOT_FOUND", error: "not found" }, 404)
     );
 
     expect(error).toBeInstanceOf(Error);
     expect((error as Error).message).toContain(
-      `this Dispatch holds no ${kind} 11111111-2222-4333-8444-555555555555`
+      "this Dispatch holds no comment 11111111-2222-4333-8444-555555555555"
     );
     expect((error as Error).message).not.toContain(noRouteSentence[tool]);
   });
@@ -26405,14 +25484,6 @@ for (const [name, tool, args, issueKey, issueStands, named] of [
     false,
     "this Dispatch holds no issue NOPE-9",
   ],
-  [
-    "a message of an issue Dispatch does not hold",
-    "dispatch_delete_message",
-    { message: "dispatch://NOPE-9/message/11111111-2222-4333-8444-555555555555" },
-    "NOPE-9",
-    false,
-    "this Dispatch holds no issue NOPE-9",
-  ],
 ] as const) {
   const postFixture =
     (postRead: "served" | "not found") =>
@@ -26425,14 +25496,10 @@ for (const [name, tool, args, issueKey, issueStands, named] of [
           ? response({ key: "CORE-1", title: "An issue", status: "todo" })
           : response({ code: "ISSUE_NOT_FOUND", error: "not found" }, 404);
       }
-      const comment = pathname === `/api/v1/comments/${post}`;
-      if (method === "GET" && (comment || pathname === `/api/v1/messages/${post}`)) {
-        if (postRead === "not found") {
-          return response({ code: "NOT_FOUND", error: "not found" }, 404);
-        }
-        return comment
-          ? response({ comment: commentRow({ id: post, issue_key: issueKey }), replies: [] })
-          : response({ message: messageRow({ id: post, issue_key: issueKey }), replies: [] });
+      if (method === "GET" && pathname === `/api/v1/comments/${post}`) {
+        return postRead === "not found"
+          ? response({ code: "NOT_FOUND", error: "not found" }, 404)
+          : response({ comment: commentRow({ id: post, issue_key: issueKey }), replies: [] });
       }
       return noRouteAnswer(method, pathname);
     };
@@ -26470,7 +25537,7 @@ for (const [name, args, issueStands, named] of [
     "a message of an issue that stands",
     { ref: "dispatch://CORE-1/message/11111111-2222-4333-8444-555555555555" },
     true,
-    "CORE-1 holds no message 11111111-2222-4333-8444-555555555555",
+    "CORE-1 holds no comment 11111111-2222-4333-8444-555555555555",
   ],
 ] as const) {
   test(`dispatch_read names what it could not find for ${name}`, async () => {
@@ -26534,7 +25601,6 @@ const sentenceOf = (error: unknown): string => messageFor(error).replace(/^[A-Z_
 for (const [kind, code] of [
   ["ask", "ASK_NOT_FOUND"],
   ["comment", "COMMENT_NOT_FOUND"],
-  ["message", "MESSAGE_NOT_FOUND"],
 ] as const) {
   test.each(["NOT_FOUND", code])(
     `dispatch_read says that the issue holds no such ${kind} on %s`,
@@ -26623,7 +25689,6 @@ for (const [tool, args, kind, code] of [
   ["dispatch_read", { comment: missingId }, "comment", "COMMENT_NOT_FOUND"],
   ["dispatch_edit_comment", { comment: missingId, body: "x" }, "comment", "COMMENT_NOT_FOUND"],
   ["dispatch_resolve_comment", { comment: missingId }, "comment", "COMMENT_NOT_FOUND"],
-  ["dispatch_delete_message", { message: missingId }, "message", "MESSAGE_NOT_FOUND"],
 ] as const) {
   test.each(["NOT_FOUND", code])(
     `${tool} says that Dispatch holds no such ${kind} on %s`,
@@ -26634,23 +25699,16 @@ for (const [tool, args, kind, code] of [
     }
   );
 
-  test.each([
-    "PROJECT_NOT_FOUND",
-    "ISSUE_NOT_FOUND",
-    kind === "comment" ? "MESSAGE_NOT_FOUND" : "COMMENT_NOT_FOUND",
-  ])(`${tool} keeps the server's own words on %s`, async (item) => {
-    const error = await runWithFixture(tool, args, refusedReads({ item }));
+  test.each(["PROJECT_NOT_FOUND", "ISSUE_NOT_FOUND", "MESSAGE_NOT_FOUND"])(
+    `${tool} keeps the server's own words on %s`,
+    async (item) => {
+      const error = await runWithFixture(tool, args, refusedReads({ item }));
 
-    expect(error).toMatchObject({ code: item });
-    expect(sentenceOf(error)).toBe("refused");
-  });
+      expect(error).toMatchObject({ code: item });
+      expect(sentenceOf(error)).toBe("refused");
+    }
+  );
 }
-
-test("dispatch edit-message against a Dispatch without the route says that server is older than the command", async () => {
-  await expect(
-    olderDispatch("dispatch_edit_message", { message: correctedMessage, body: "corrected text" })
-  ).rejects.toThrow(OLDER_DISPATCH);
-});
 
 // If this test fails because it is brittle, delete it.
 test("dispatch read --history against a Dispatch without the route says that server is older than the command", async () => {
@@ -26661,17 +25719,6 @@ test("dispatch read --history against a Dispatch without the route says that ser
       (pathname) =>
         pathname === `/api/v1/comments/${correctedComment}`
           ? { comment: commentRow(), replies: [] }
-          : undefined
-    )
-  ).rejects.toThrow(OLDER_DISPATCH);
-
-  await expect(
-    olderDispatch(
-      "dispatch_read",
-      { ref: `dispatch://DSP-42/message/${correctedMessage}`, history: true },
-      (pathname) =>
-        pathname === `/api/v1/messages/${correctedMessage}`
-          ? { message: messageRow(), replies: [] }
           : undefined
     )
   ).rejects.toThrow(OLDER_DISPATCH);
@@ -26740,61 +25787,24 @@ test("a comment read prints a deleted post with its deleting actor and no body, 
 });
 
 // If this test fails because it is brittle, delete it.
-test("a message read prints the time of an edit above the body the message and its reply now hold", async () => {
-  const reply = "dddddddd-0000-4000-8000-000000000051";
+test("a comment read prints a deleted comment and a deleted reply with the deleted line and no body", async () => {
+  const reply = "cccccccc-0000-4000-8000-000000000051";
   const { result } = await runCorrection(
     "dispatch_read",
-    { ref: `dispatch://DSP-42/message/${correctedMessage}` },
+    { ref: `dispatch://DSP-42/comment/${correctedComment}` },
     (pathname) => {
-      if (pathname === `/api/v1/issues/DSP-42/messages/${correctedMessage}`) {
+      if (pathname === `/api/v1/comments/${correctedComment}`) {
         return {
-          message: messageRow({ edited_at: "2026-11-11T09:00:00Z" }),
-          replies: [
-            messageRow({
-              id: reply,
-              in_reply_to: correctedMessage,
-              body: "the reply as its author edited it",
-              edited_at: "2026-11-11T09:30:00Z",
-            }),
-          ],
-        };
-      }
-      if (pathname === LINKS_PATH) return emptyGraph("message");
-      throw new Error(`unexpected request: ${pathname}`);
-    }
-  );
-
-  expect(result.text.split("\n").slice(0, 8)).toEqual([
-    "Message:",
-    `${correctedMessage} · session session-42`,
-    "Edited: 2026-11-11T09:00:00Z",
-    "Body: corrected text",
-    "Reply chain:",
-    `${reply} · session session-42`,
-    "Edited: 2026-11-11T09:30:00Z",
-    "Body: the reply as its author edited it",
-  ]);
-});
-
-// If this test fails because it is brittle, delete it.
-test("a message read prints a deleted message and a deleted reply with the deleted line and no body", async () => {
-  const reply = "dddddddd-0000-4000-8000-000000000051";
-  const { result } = await runCorrection(
-    "dispatch_read",
-    { ref: `dispatch://DSP-42/message/${correctedMessage}` },
-    (pathname) => {
-      if (pathname === `/api/v1/issues/DSP-42/messages/${correctedMessage}`) {
-        return {
-          message: messageRow({
+          comment: commentRow({
             body: "",
             edited_at: "2026-11-11T09:00:00Z",
             deleted_at: "2026-11-11T10:00:00Z",
             deleted_by: sessionA,
           }),
           replies: [
-            messageRow({
+            commentRow({
               id: reply,
-              in_reply_to: correctedMessage,
+              reply_to: correctedComment,
               body: "",
               deleted_at: "2026-11-11T10:05:00Z",
               deleted_by: sessionA,
@@ -26802,15 +25812,15 @@ test("a message read prints a deleted message and a deleted reply with the delet
           ],
         };
       }
-      if (pathname === LINKS_PATH) return emptyGraph("message");
+      if (pathname === LINKS_PATH) return emptyGraph("comment");
       throw new Error(`unexpected request: ${pathname}`);
     }
   );
 
   expect(result.text).toBe(
     [
-      "Message:",
-      `${correctedMessage} · session session-42`,
+      "Comment:",
+      `${correctedComment} · session session-42`,
       "Deleted by session session-42 at 2026-11-11T10:00:00Z",
       "Reply chain:",
       `${reply} · session session-42`,
@@ -27521,7 +26531,7 @@ describe("write recipients", () => {
   ]) {
     test(row.name, async () => {
       const result = await executeDispatchTool({
-        tool: "dispatch_message",
+        tool: "dispatch_comment",
         args: { issue: "DSP-1", body: "A concrete delivery." },
         cwd: "/workspace",
         host: "omp",
@@ -27530,7 +26540,8 @@ describe("write recipients", () => {
         env: {},
         exec: repoExec("owner/repo"),
         fetchImpl: answering({
-          id: "message-recipient",
+          id: "comment-recipient",
+          issue_key: "DSP-1",
           ...(row.audience === undefined ? {} : { write_recipients: row.audience }),
         }) as typeof fetch,
       });
@@ -27546,7 +26557,7 @@ describe("write recipients", () => {
 
   test("recorded mention states are not reported as delivered", async () => {
     const result = await executeDispatchTool({
-      tool: "dispatch_message",
+      tool: "dispatch_comment",
       args: { issue: "DSP-1", body: "A recorded delivery." },
       cwd: "/workspace",
       host: "omp",
@@ -27554,7 +26565,8 @@ describe("write recipients", () => {
       env: {},
       exec: repoExec("owner/repo"),
       fetchImpl: answering({
-        id: "message-recipient",
+        id: "comment-recipient",
+        issue_key: "DSP-1",
         write_recipients: {
           known: true,
           event_ids: [18],
@@ -27582,29 +26594,24 @@ describe("write recipients", () => {
     expect(result.text).not.toContain("attempt 1: sent");
   });
 
-  test("a failed close keeps the closing reason's known recipients", () => {
-    const text = closeAccount(new Error("connection lost"), {
-      id: "closing-reason",
-      ref: "dispatch://DSP-1/message/closing-reason",
-      answer: {
-        write_recipients: {
-          known: true,
-          event_ids: [30],
-          items: [{ kind: "session", id: "receiver-before-close", state: "routed" }],
-        },
-      },
-    });
-    expect(text).toContain("the reason already landed");
+  const written = (items: readonly unknown[]) => ({
+    changes: ['title "Renamed"'],
+    answer: { write_recipients: { known: true, event_ids: [30], items } },
+  });
+
+  test("a failed close keeps the known recipients of the changes written before it", () => {
+    const text = closeAccount(
+      new Error("connection lost"),
+      "DSP-1",
+      written([{ kind: "session", id: "receiver-before-close", state: "routed" }])
+    );
+    expect(text).toContain('this call\'s other changes are already written (title "Renamed")');
     expect(text).toContain("session:receiver-before-close (routed)");
     expect(text).toContain("Recipients: unknown");
   });
 
-  test("an uncertain close never reports nobody from its empty closing reason", () => {
-    const text = closeAccount(new Error("connection lost"), {
-      id: "closing-reason",
-      ref: "dispatch://DSP-1/message/closing-reason",
-      answer: { write_recipients: { known: true, event_ids: [30], items: [] } },
-    });
+  test("an uncertain close never reports nobody from the changes written before it", () => {
+    const text = closeAccount(new Error("connection lost"), "DSP-1", written([]));
     expect(text).toContain("Recipients: unknown.");
     expect(text).not.toContain("Recipients: nobody.");
   });
@@ -27657,7 +26664,7 @@ describe("write recipients", () => {
       state: "subscribed",
     }));
     const result = await executeDispatchTool({
-      tool: "dispatch_message",
+      tool: "dispatch_comment",
       args: { issue: "DSP-1", body: "All subscribed sessions." },
       cwd: "/workspace",
       host: "omp",
@@ -27665,7 +26672,8 @@ describe("write recipients", () => {
       env: {},
       exec: repoExec("owner/repo"),
       fetchImpl: answering({
-        id: "message-recipient",
+        id: "comment-recipient",
+        issue_key: "DSP-1",
         write_recipients: { known: true, items, event_ids: [19] },
       }) as typeof fetch,
     });
@@ -27681,7 +26689,7 @@ describe("write recipients", () => {
       items: [{ kind: "session", id: "reader\nFORGED_LINE", state: "subscribed" }],
     };
     const printed = await executeDispatchTool({
-      tool: "dispatch_message",
+      tool: "dispatch_comment",
       args: { issue: "DSP-1", body: "A delivery." },
       cwd: "/workspace",
       host: "omp",
@@ -27689,7 +26697,8 @@ describe("write recipients", () => {
       env: {},
       exec: repoExec("owner/repo"),
       fetchImpl: answering({
-        id: "message-recipient",
+        id: "comment-recipient",
+        issue_key: "DSP-1",
         write_recipients: audience,
       }) as typeof fetch,
     });

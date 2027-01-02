@@ -1,6 +1,5 @@
 import { isFinalRefusal, TradeRetryingError } from "@legion/cipher-client/token-errors";
 import type {
-  AcceptedMessageDelivery,
   AcceptSuggestionResponse,
   Actor,
   Advised,
@@ -28,12 +27,10 @@ import type {
   CommentWithTrees,
   CommentWriteResponse,
   ComparedAsk,
-  CreateAgentMessageInput,
   CreateArtifactInput,
   CreateAskInput,
   CreateCommentInput,
   CreateIssueInput,
-  CreateMessageInput,
   CreateProjectInput,
   DeliveryRankDecision,
   DeliveryRankOrder,
@@ -64,10 +61,6 @@ import type {
   IssueRouteStatus,
   MarkdownRoundTripInput,
   MarkdownRoundTripResponse,
-  Message,
-  MessageRead,
-  MessageReplyInput,
-  MessageReplyResult,
   OpenAsksResponse,
   PostHistoryRead,
   RecordCheckResultInput,
@@ -155,6 +148,7 @@ import {
   type IssueListItemV2,
   type IssueListPageV2,
   type IssueReadV2,
+  type IssueStateInput,
   type IssueTreeRead,
   type MeInbox,
   type MergeBotStagingsV2,
@@ -1353,16 +1347,6 @@ function missingIssueRefusal(issue: string, error: string): RefusalWording {
   };
 }
 
-function missingMessageRefusals(id: string): readonly RefusalWording[] {
-  return [
-    {
-      answered: { code: "MESSAGE_NOT_FOUND", error: `no message has the id ${id}` },
-      printed: { code: "NOT_FOUND", error: "not found" },
-    },
-    { answered: { code: "MESSAGE_NOT_FOUND" }, printed: { code: "NOT_FOUND" } },
-  ];
-}
-
 function missingCommentRefusals(id: string): readonly RefusalWording[] {
   return [
     {
@@ -2223,6 +2207,18 @@ export class DispatchClient {
     );
   }
 
+  async setIssueState(
+    issue: string,
+    input: IssueStateInput
+  ): Promise<WithWriteRecipients<StatusChangeAnswer>> {
+    return this.#write(
+      "PUT",
+      ["api", "v2", "issues", await this.#resolveIssue(issue), "state"],
+      WRITE_ROWS.setIssueState,
+      input
+    );
+  }
+
   async dryRunStatusChange(issue: string, input: StatusChangeInput): Promise<void> {
     await this.#writingNothing(
       "PATCH",
@@ -2876,32 +2872,6 @@ export class DispatchClient {
     );
   }
 
-  async message(
-    issue: string,
-    input: CreateMessageInput
-  ): Promise<WithWriteRecipients<Advised<Message>>> {
-    const key = await this.#resolveIssue(issue);
-    return this.#write(
-      "POST",
-      ["api", "v2", "issues", key, "messages"],
-      WRITE_ROWS.message,
-      input,
-      { refusals: [missingIssueRefusal(key, "not found")] }
-    );
-  }
-
-  async agentMessage(
-    sessionId: string,
-    input: CreateAgentMessageInput
-  ): Promise<WithWriteRecipients<Message>> {
-    return this.#write(
-      "POST",
-      ["api", "v2", "agents", sessionId, "messages"],
-      WRITE_ROWS.agentMessage,
-      input
-    );
-  }
-
   async agentComment(
     sessionId: string,
     input: DirectPostInput
@@ -2928,123 +2898,29 @@ export class DispatchClient {
     );
   }
 
-  async messageReply(
-    id: string,
-    input: MessageReplyInput,
-    options: { readonly followUp?: boolean } = {}
-  ): Promise<WithWriteRecipients<MessageReplyResult>> {
-    return this.#write(
-      "POST",
-      ["api", "v1", "messages", id, "reply"],
-      WRITE_ROWS.messageReply,
-      input,
-      { query: options.followUp === true ? { follow_up: "true" } : undefined }
-    );
-  }
-
   async deliveryReply(
-    resource: "message" | "comment",
     id: string,
     input: Readonly<Record<string, unknown>>,
     options: { readonly followUp?: boolean; readonly direct?: boolean; readonly key?: string } = {}
   ): Promise<void> {
-    const route =
-      resource === "message"
-        ? ["messages", id, "reply"]
-        : options.direct === true
-          ? ["comments", id, "direct-replies"]
-          : ["comments", id, "reply"];
-    await this.#write("POST", ["api", "v1", ...route], WRITE_ROWS.deliveryReply, input, {
-      key: options.key,
-      query: options.followUp === true ? { follow_up: "true" } : undefined,
-    });
-  }
-
-  async getMessage(issue: string, id: string, read: AsOfRead = {}): Promise<MessageRead> {
-    return this.#read(
-      ["api", "v1", "issues", await this.#resolveIssue(issue, read), "messages", id],
-      undefined,
-      read
-    );
-  }
-
-  async getMessageThread(id: string, session?: string, read: AsOfRead = {}): Promise<MessageRead> {
-    return this.#read(
-      ["api", "v1", "messages", id],
-      session === undefined ? undefined : { session },
-      read
-    );
-  }
-
-  async editMessage(
-    id: string,
-    input: { readonly body: string; readonly actor: Actor }
-  ): Promise<WithWriteRecipients<Message>> {
-    return this.#write("PATCH", ["api", "v2", "messages", id], WRITE_ROWS.editMessage, input, {
-      refusals: missingMessageRefusals(id),
-    });
-  }
-
-  async deleteMessage(id: string, actor: Actor): Promise<WithWriteRecipients<Message>> {
-    return this.#write(
-      "DELETE",
-      ["api", "v2", "messages", id],
-      WRITE_ROWS.deleteMessage,
-      { actor },
-      { refusals: missingMessageRefusals(id) }
-    );
-  }
-
-  async messageHistory(
-    id: string,
-    session?: string,
-    read: AsOfRead = {}
-  ): Promise<PostHistoryRead> {
-    return this.#read(
-      ["api", "v1", "messages", id, "history"],
-      session === undefined ? undefined : { session },
-      read
-    );
-  }
-
-  async issueMessages(issue: string, read: AsOfRead = {}): Promise<MessageRead[]> {
-    return this.#read(
-      ["api", "v1", "issues", await this.#resolveIssue(issue, read), "messages"],
-      undefined,
-      read
-    );
-  }
-
-  async acceptMessageDelivery(
-    id: string,
-    attempt: number,
-    input: {
-      readonly actor: Actor;
-      readonly firstHandling?: { readonly token: string; readonly key: string };
-    },
-    beforeSend?: () => void,
-    timing?: {
-      readonly envoy_stored_at: string;
-      readonly plugin_receipt_to_accept_ms: number;
-    },
-    retainedKey?: string
-  ): Promise<AcceptedMessageDelivery> {
-    const proof = input.firstHandling;
-    const body = proof === undefined ? input : { actor: input.actor, first_handling: proof.token };
-    return this.#write(
+    const answers = options.direct === true ? "direct-replies" : "reply";
+    await this.#write(
       "POST",
-      ["api", "v1", "messages", id, "deliveries", String(attempt), "accept"],
-      WRITE_ROWS.acceptMessageDelivery,
-      timing === undefined ? body : { ...body, ...timing },
-      { beforeSend, key: proof?.key ?? retainedKey, saysWait: proof !== undefined }
+      ["api", "v1", "comments", id, answers],
+      WRITE_ROWS.deliveryReply,
+      input,
+      {
+        key: options.key,
+        query: options.followUp === true ? { follow_up: "true" } : undefined,
+      }
     );
   }
 
   /** `PUT /api/v2/comments/{id}/deliveries/{attempt}/state` with the state `accepted`: this
    *  session records that it took that attempt of a post of its direct conversation as its user's
    *  own turn, and gets back the attempt with the post's stored body, which is what it injects.
-   *  Dispatch holds the take to the checks of `acceptMessageDelivery`, on a post written to this
-   *  session itself; any refusal throws a `DispatchServiceError` naming the check. A process of a
+   *  The post must be written to this session itself; any refusal throws a
+   *  `DispatchServiceError` naming the check. A process of a
    *  build without the route answers no route, and the take goes again after each of
    *  `NO_ROUTE_RETRY_DELAYS_MS`. After a lost answer or a 5xx it goes again under its key, and
    *  Dispatch answers the session that already took the attempt with what it stored. Optional

@@ -15,7 +15,7 @@ import { WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 afterEach(() => cleanupAll());
 
-const MESSAGE_ID = "00000000-0000-0000-0000-000000000001";
+const COMMENT_ID = "00000000-0000-0000-0000-000000000001";
 
 function launcherWithSession(dir: string, session: string) {
   return mockLauncherSocket(dir, (kind) => {
@@ -54,7 +54,7 @@ const hosts: [string, Record<string, string>][] = [
   ["Codex without a local thread", { DISPATCH_HOST: "codex" }],
 ];
 
-async function readMessage(dir: string, extra: Record<string, string>) {
+async function readComment(dir: string, extra: Record<string, string>) {
   const received: string[] = [];
   const server = createServer((req, res) => {
     received.push(req.url ?? "");
@@ -66,8 +66,8 @@ async function readMessage(dir: string, extra: Record<string, string>) {
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(
       JSON.stringify({
-        message: {
-          id: MESSAGE_ID,
+        comment: {
+          id: COMMENT_ID,
           issue_key: null,
           body: "answer",
           blocks: [],
@@ -81,7 +81,7 @@ async function readMessage(dir: string, extra: Record<string, string>) {
   trackServer(server);
   const addr = server.address();
   if (!addr || typeof addr === "string") throw new Error("missing HTTP address");
-  const result = await spawnDispatch(["read", "--message", MESSAGE_ID], {
+  const result = await spawnDispatch(["read", "--comment", COMMENT_ID], {
     ...extra,
     DISPATCH_URL: `http://127.0.0.1:${addr.port}`,
     DISPATCH_TOKEN: "tok",
@@ -95,31 +95,31 @@ for (const [name, host] of hosts) {
   test(`a managed read uses the launcher session with ${name}`, async () => {
     const dir = tempDir();
     const { socketPath } = launcherWithSession(dir, "launcher-session");
-    const { code, received } = await readMessage(dir, {
+    const { code, received } = await readComment(dir, {
       ...host,
       [LAUNCHER_SOCKET_VARIABLE]: socketPath,
     });
     expect(received).toEqual([
       "/api/v2/me",
-      `/api/v1/messages/${MESSAGE_ID}?session=launcher-session`,
+      `/api/v1/comments/${COMMENT_ID}?session=launcher-session`,
     ]);
     expect(code).toBe(0);
   });
 }
 
 test("standalone Claude Code keeps the native session", async () => {
-  const { code, received } = await readMessage(tempDir(), {
+  const { code, received } = await readComment(tempDir(), {
     DISPATCH_HOST: "claude",
     CLAUDE_CODE_SESSION_ID: "native-session",
     DISPATCH_SESSION_ID: "another",
   });
-  expect(received).toEqual(["/api/v2/me", `/api/v1/messages/${MESSAGE_ID}?session=native-session`]);
+  expect(received).toEqual(["/api/v2/me", `/api/v1/comments/${COMMENT_ID}?session=native-session`]);
   expect(code).toBe(0);
 });
 
 test("a missing managed socket blocks a read even with a local login and session", async () => {
   const dir = tempDir();
-  const { code, received, stdout, stderr } = await readMessage(dir, {
+  const { code, received, stdout, stderr } = await readComment(dir, {
     DISPATCH_HOST: "claude",
     ENVOY_SESSION_ID: "stale",
     [LAUNCHER_SOCKET_VARIABLE]: join(dir, "missing.sock"),

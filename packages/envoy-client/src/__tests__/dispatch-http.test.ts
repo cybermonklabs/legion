@@ -966,7 +966,7 @@ describe("DispatchClient", () => {
         routeAnswer("POST /api/v2/issues/{key}/comments", { issue_key: "DSP-1", body: "Use this" })
       ),
       jsonResponse(
-        routeAnswer("POST /api/v2/issues/{key}/messages", { issue_key: "DSP-1", body: "Update" })
+        routeAnswer("POST /api/v2/issues/{key}/comments", { issue_key: "DSP-1", body: "Update" })
       ),
       jsonResponse(
         routeAnswer("POST /api/v2/issues/{key}/artifacts", {
@@ -999,7 +999,7 @@ describe("DispatchClient", () => {
       replace_with: "after",
       actor,
     });
-    await client.message("DSP-1", { body: "Update", actor });
+    await client.comment("DSP-1", { body: "Update", actor });
     await client.artifact("DSP-1", {
       name: "spec.md",
       file: new Blob(["# Spec"], { type: "text/markdown" }),
@@ -1023,7 +1023,7 @@ describe("DispatchClient", () => {
       "/api/v2/issues/DSP-1/asks",
       "/api/v2/issues/DSP-1/comments",
       "/api/v2/issues/DSP-1/comments",
-      "/api/v2/issues/DSP-1/messages",
+      "/api/v2/issues/DSP-1/comments",
       "/api/v2/issues/DSP-1/artifacts",
       "/api/v1/artifacts/artifact-1",
       "/api/v1/artifacts/artifact-1/text",
@@ -1396,7 +1396,7 @@ describe("DispatchClient", () => {
       { writeRetry: { ...DISPATCH_WRITE_RETRY, pausesMs: [], withinMs: 0 } }
     );
     const refusal = () =>
-      client.message("DSP-1", { body: "Shipped.", actor }).then(
+      client.comment("DSP-1", { body: "Shipped.", actor }).then(
         () => {
           throw new Error("expected a refusal");
         },
@@ -1747,16 +1747,16 @@ describe("DispatchClient", () => {
       await refusal(client.getIssue("DSP-1", [])),
       await refusal(client.listIssuePage({}, { limit: 2, offset: 0 })),
       await refusal(client.listAllIssues({})),
-      await refusal(client.message("DSP-1", { body: "Shipped.", actor })),
+      await refusal(client.comment("DSP-1", { body: "Shipped.", actor })),
       await refusal(client.reviewArtifact("a-1", 2, { state: "approved" })),
-      await refusal(unanswered.message("DSP-1", { body: "Shipped.", actor })),
+      await refusal(unanswered.comment("DSP-1", { body: "Shipped.", actor })),
     ];
 
     expect(requests.map((request) => request.url)).toEqual([
       `${configured}/api/v2/issues/DSP-1?exclude=artifacts`,
       `${configured}/api/v2/issues?limit=2&offset=0`,
       `${configured}/api/v2/issues?limit=200&offset=0`,
-      `${configured}/api/v2/issues/DSP-1/messages`,
+      `${configured}/api/v2/issues/DSP-1/comments`,
       `${configured}/api/v2/artifacts/a-1/reviews`,
     ]);
     const shown = `the configured Dispatch URL ${URL_NOT_PRINTED}`;
@@ -2199,22 +2199,8 @@ test("a take whose check before its first send throws sends nothing", async () =
   expect(requests).toEqual([]);
 });
 
-for (const [name, noRoute, answered, take] of [
-  [
-    "a direct message's take",
-    "no route for POST /api/v1/messages/post-1/deliveries/1/accept",
-    { message_id: "post-1", body: "Ship it.", delivery: "steer" },
-    (client: DispatchClient, check: () => void) =>
-      client.acceptMessageDelivery("post-1", 1, { actor }, check),
-  ],
-  [
-    "a direct post's take",
-    "no route for PUT /api/v2/comments/post-1/deliveries/1/state",
-    { comment_id: "post-1", body: "Ship it.", delivery: "steer" },
-    (client: DispatchClient, check: () => void) =>
-      client.acceptCommentDelivery("post-1", 1, { actor }, check),
-  ],
-] as const) {
+{
+  const answered = { comment_id: "post-1", body: "Ship it.", delivery: "steer" };
   const closing = (first: () => Response) => {
     let open = true;
     let sent = 0;
@@ -2231,15 +2217,22 @@ for (const [name, noRoute, answered, take] of [
       fetchImpl,
       { sleep: close, writeRetry: { ...DISPATCH_WRITE_RETRY, pause: close } }
     );
-    const taking = take(client, () => {
+    const taking = client.acceptCommentDelivery("post-1", 1, { actor }, () => {
       if (!open) throw new Error("the session closed");
     });
     return { taking, sent: () => sent };
   };
 
-  test(`${name} checks its recipient again after a wait, so a session that closed meanwhile takes nothing`, async () => {
+  test("a direct post's take checks its recipient again after a wait, so a session that closed meanwhile takes nothing", async () => {
     for (const first of [
-      () => jsonResponse({ code: "NOT_FOUND", error: noRoute }, 404),
+      () =>
+        jsonResponse(
+          {
+            code: "NOT_FOUND",
+            error: "no route for PUT /api/v2/comments/post-1/deliveries/1/state",
+          },
+          404
+        ),
       () => refusal(429, "OVERLOADED", "1"),
     ]) {
       const { taking, sent } = closing(first);
@@ -2248,7 +2241,7 @@ for (const [name, noRoute, answered, take] of [
     }
   });
 
-  test(`${name} that may be stored is sent to its end, so a session that closed meanwhile learns it took the post`, async () => {
+  test("a direct post's take that may be stored is sent to its end, so a session that closed meanwhile learns it took the post", async () => {
     const { taking, sent } = closing(() => {
       throw new TypeError("The socket connection was closed unexpectedly");
     });
@@ -2468,7 +2461,7 @@ describe("DispatchClient waits out Retry-After", () => {
     });
   }
 
-  const posted = { id: "message-1", issue_key: "DSP-1" };
+  const posted = { id: "comment-1", issue_key: "DSP-1" };
 
   const created = (): Response => jsonResponse(posted, 201);
 
@@ -2593,7 +2586,7 @@ describe("DispatchClient waits out Retry-After", () => {
       const { state, writeRetry } = fakeClock();
       const client = retryClient(fetchImpl, writeRetry);
 
-      await expect(client.message("DSP-1", { body: "Shipped.", actor })).resolves.toMatchObject(
+      await expect(client.comment("DSP-1", { body: "Shipped.", actor })).resolves.toMatchObject(
         posted
       );
 
@@ -2650,7 +2643,7 @@ describe("DispatchClient waits out Retry-After", () => {
       const { state, writeRetry } = fakeClock();
       const client = retryClient(fetchImpl, writeRetry);
 
-      await expect(client.message("DSP-1", { body: "Shipped.", actor })).resolves.toMatchObject(
+      await expect(client.comment("DSP-1", { body: "Shipped.", actor })).resolves.toMatchObject(
         posted
       );
 
@@ -2672,7 +2665,7 @@ describe("DispatchClient waits out Retry-After", () => {
       const { state, writeRetry } = fakeClock();
       const client = retryClient(fetchImpl, writeRetry);
 
-      const error = await unsettled(client.message("DSP-1", { body: "Shipped.", actor }));
+      const error = await unsettled(client.comment("DSP-1", { body: "Shipped.", actor }));
 
       const keys = keysOf(requests);
       expect(keys).toHaveLength(5);
@@ -2695,7 +2688,7 @@ describe("DispatchClient waits out Retry-After", () => {
       );
       const keyedClock = fakeClock();
       const keyedEnd = await unsettled(
-        retryClient(keyed.fetchImpl, keyedClock.writeRetry).message("DSP-1", {
+        retryClient(keyed.fetchImpl, keyedClock.writeRetry).comment("DSP-1", {
           body: "Shipped.",
           actor,
         })
@@ -2852,7 +2845,7 @@ describe("DispatchClient waits out Retry-After", () => {
     const { state, writeRetry } = fakeClock();
     const client = retryClient(fetchImpl, writeRetry);
 
-    await expect(client.message("DSP-1", { body: "Shipped.", actor })).rejects.toMatchObject({
+    await expect(client.comment("DSP-1", { body: "Shipped.", actor })).rejects.toMatchObject({
       name: "DispatchServiceError",
       code: "OVERLOADED",
       status: 429,
@@ -2926,7 +2919,7 @@ describe("DispatchClient waits out Retry-After", () => {
       silenceMs: 20,
     });
 
-    await expect(client.message("DSP-1", { body: "Shipped.", actor })).resolves.toMatchObject(
+    await expect(client.comment("DSP-1", { body: "Shipped.", actor })).resolves.toMatchObject(
       posted
     );
 
@@ -3569,11 +3562,14 @@ describe("a broker token Dispatch says is not live", () => {
   });
 
   test("a write is sent once more with a fresh token, under the same Idempotency-Key", async () => {
-    const { fetchImpl, requests } = fakeFetch([notLive(), jsonResponse({ id: "message-1" }, 201)]);
+    const { fetchImpl, requests } = fakeFetch([
+      notLive(),
+      jsonResponse({ id: "comment-1", issue_key: "DSP-1" }, 201),
+    ]);
     const { credential, stales, told, answered } = brokered(["dead", "fresh"]);
     const client = new DispatchClient("http://dispatch.test", credential, fetchImpl);
 
-    await client.message("DSP-1", { body: "Shipped.", actor });
+    await client.comment("DSP-1", { body: "Shipped.", actor });
     expect(stales).toEqual([undefined]);
     expect(told).toHaveLength(1);
     expect(told[0]).toBe(answered[0] as Readonly<Record<string, string>>);
@@ -3592,7 +3588,7 @@ describe("a broker token Dispatch says is not live", () => {
   test("a second such answer is the call's: no third send", async () => {
     for (const call of [
       (client: DispatchClient) => client.listAllIssues({}),
-      (client: DispatchClient) => client.message("DSP-1", { body: "Shipped.", actor }),
+      (client: DispatchClient) => client.comment("DSP-1", { body: "Shipped.", actor }),
     ]) {
       const { fetchImpl, requests } = fakeFetch([notLive(), notLive()]);
       const { credential, stales } = brokered(["dead", "also-dead"]);
@@ -3649,7 +3645,7 @@ describe("a broker token Dispatch says is not live", () => {
     );
     for (const call of [
       (client: DispatchClient) => client.listAllIssues({}),
-      (client: DispatchClient) => client.message("DSP-1", { body: "Shipped.", actor }),
+      (client: DispatchClient) => client.comment("DSP-1", { body: "Shipped.", actor }),
     ]) {
       const { fetchImpl, requests } = fakeFetch([notLive()]);
       const { credential, stales } = brokered(["dead"], refusal);
@@ -3667,12 +3663,12 @@ describe("a broker token Dispatch says is not live", () => {
     const sent = fakeFetch([
       notLive(),
       refusal(429, "OVERLOADED", "1"),
-      jsonResponse({ id: "message-1" }, 201),
+      jsonResponse({ id: "comment-1", issue_key: "DSP-1" }, 201),
     ]);
     const traded = brokered(["dead", "fresh"]);
     await new DispatchClient("http://dispatch.test", traded.credential, sent.fetchImpl, {
       writeRetry,
-    }).message("DSP-1", { body: "Shipped.", actor });
+    }).comment("DSP-1", { body: "Shipped.", actor });
     expect(traded.stales).toEqual([undefined]);
     expect(presented(sent.requests)).toEqual(["DPoP dead", "DPoP fresh", "DPoP fresh"]);
     const keys = keysOf(sent.requests);
@@ -3685,7 +3681,7 @@ describe("a broker token Dispatch says is not live", () => {
     await expect(
       new DispatchClient("http://dispatch.test", dead.credential, refused.fetchImpl, {
         writeRetry,
-      }).message("DSP-1", { body: "Shipped.", actor })
+      }).comment("DSP-1", { body: "Shipped.", actor })
     ).rejects.toMatchObject({ status: 401, code: "BROKER_TOKEN_NOT_ACTIVE" });
     expect(dead.stales).toHaveLength(1);
     expect(presented(refused.requests)).toEqual(["DPoP dead", "DPoP dead", "DPoP also-dead"]);
@@ -3696,7 +3692,7 @@ describe("a broker token Dispatch says is not live", () => {
 
   test("a write whose dead token is answered after its last-ask moment is not sent again", async () => {
     const { state, writeRetry } = fakeClock();
-    const sent = fakeFetch([notLive(), jsonResponse({ id: "message-1" }, 201)]);
+    const sent = fakeFetch([notLive(), jsonResponse({ id: "comment-1" }, 201)]);
     const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const answer = await sent.fetchImpl(input, init);
       state.at = writeRetry.inFlightWithinMs + 1;
@@ -3707,7 +3703,7 @@ describe("a broker token Dispatch says is not live", () => {
     await expect(
       new DispatchClient("http://dispatch.test", traded.credential, fetchImpl, {
         writeRetry,
-      }).message("DSP-1", { body: "Shipped.", actor })
+      }).comment("DSP-1", { body: "Shipped.", actor })
     ).rejects.toMatchObject({ status: 401, code: "BROKER_TOKEN_NOT_ACTIVE" });
     expect(presented(sent.requests)).toEqual(["DPoP dead"]);
   });
@@ -3761,7 +3757,7 @@ describe("the User-Agent", () => {
       if (init?.method !== "POST") return jsonResponse({ items: [], total: 0 });
       posts += 1;
       if (posts === 1) throw new TypeError("fetch failed");
-      const answer = jsonResponse({ id: "message-1" }, 201);
+      const answer = jsonResponse({ id: "comment-1", issue_key: "DSP-1" }, 201);
       answer.headers.set("Idempotency-Key", new Headers(init.headers).get("idempotency-key") ?? "");
       return answer;
     }) as typeof fetch;
@@ -3771,14 +3767,14 @@ describe("the User-Agent", () => {
     });
 
     await client.listAllIssues({});
-    await client.message("DSP-1", { body: "Shipped.", actor });
+    await client.comment("DSP-1", { body: "Shipped.", actor });
 
     expect(
       requests.map((request) => [new URL(request.url).pathname, userAgentOf(request)])
     ).toEqual([
       ["/api/v2/issues", "example-program/1.2.3"],
-      ["/api/v2/issues/DSP-1/messages", "example-program/1.2.3"],
-      ["/api/v2/issues/DSP-1/messages", "example-program/1.2.3"],
+      ["/api/v2/issues/DSP-1/comments", "example-program/1.2.3"],
+      ["/api/v2/issues/DSP-1/comments", "example-program/1.2.3"],
     ]);
     expect(
       requests.map((request) => new Headers(request.init.headers).get("authorization"))

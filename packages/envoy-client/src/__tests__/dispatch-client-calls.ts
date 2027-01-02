@@ -87,6 +87,8 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
     }),
   changeIssueStatus: (client) =>
     client.changeIssueStatus("DSP-1", { status: "in_progress", unlink_children: true, actor }),
+  setIssueState: (client) =>
+    client.setIssueState("DSP-1", { state: "done", reason: "Shipped.", actor }),
   dryRunStatusChange: (client) =>
     client.dryRunStatusChange("DSP-1", { status: "done", include_children: true, actor }),
   claimIssue: (client) => client.claimIssue("DSP-1", { actor }),
@@ -209,23 +211,12 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   artifactComment: (client) => client.artifactComment("artifact-1", { body: "Noted.", actor }),
   artifactSuggest: (client) =>
     client.artifactSuggest("artifact-1", { replace_with: "better", actor } as never),
-  message: (client) => client.message("DSP-1", { body: "Shipped.", actor }),
-  agentMessage: (client) =>
-    client.agentMessage("session-1", { body: "DSP-1: please take this.", delivery: "aside" }),
   agentComment: (client) =>
     client.agentComment("session-1", { body: "DSP-1: please take this.", delivery: "aside" }),
   directReply: (client) =>
     client.directReply("comment-1", { body: "Done.", attempt: 1, actor }, { followUp: true }),
-  messageReply: (client) => client.messageReply("message-1", { body: "Done.", actor } as never),
-  deliveryReply: (client) => client.deliveryReply("message", "message-1", { body: "Done." }),
-  getMessage: (client) => client.getMessage("DSP-1", "message-1", AT),
-  getMessageThread: (client) => client.getMessageThread("message-1", "session-1", AT),
-  editMessage: (client) => client.editMessage("message-1", { body: "Corrected.", actor }),
-  deleteMessage: (client) => client.deleteMessage("message-1", actor),
-  messageHistory: (client) => client.messageHistory("message-1", "session-1", AT),
+  deliveryReply: (client) => client.deliveryReply("comment-1", { body: "Done." }),
   issueLegion: (client) => client.issueLegion("DSP-1"),
-  issueMessages: (client) => client.issueMessages("DSP-1", AT),
-  acceptMessageDelivery: (client) => client.acceptMessageDelivery("message-1", 1, { actor }),
   acceptCommentDelivery: (client) => client.acceptCommentDelivery("comment-1", 1, { actor }),
   artifact: (client) => client.artifact("DSP-1", file),
   getArtifact: (client) => client.getArtifact("artifact-1", AT),

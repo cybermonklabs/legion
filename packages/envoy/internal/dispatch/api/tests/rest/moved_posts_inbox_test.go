@@ -335,12 +335,13 @@ func TestTheCommentThreadsListTakesPersonNone(t *testing.T) {
 	}
 }
 
-// An agent's message to nobody, by the message route of either version, and the reason it gives for
-// an issue's state are comments that it wrote for the issue's people: each reads note true, and
-// person=in lists its thread. Its comment to nobody, also where the request says note, and its
-// message to another agent, with its reply there, read no note, and person=none lists them. A
-// person's message reads no note. Production change that fails it: postIssueMessage or
-// PrepareStateReason storing no note, WriteComment storing one for a post of another kind, or
+// An agent's message to nobody, by the message route of either version, the reason it gives for an
+// issue's state, and its comment whose request says note, by the comment route of either version and
+// also under the issue's own address, are comments that it wrote for the issue's people: each reads
+// note true, and person=in lists its thread. Its comment to nobody without note and its message to
+// another agent, with its reply there, read no note, and person=none lists them. A person's message
+// reads no note. Production change that fails it: postIssueMessage or PrepareStateReason storing no
+// note, WriteComment dropping the request's note or storing one for a post of another kind, or
 // commentThreadsWith reading comments.moved alone.
 func TestAnAgentsPostForTheIssuesPeopleStandsWithTheirThreads(t *testing.T) {
 	t.Parallel()
@@ -356,13 +357,31 @@ func TestAnAgentsPostForTheIssuesPeopleStandsWithTheirThreads(t *testing.T) {
 	post(v2+"/messages", map[string]any{"body": "The tests pass."})
 	apitest.RequireTaken(t, "the agent's state write", apitest.SessionRequest(t, handler, http.MethodPut, apitest.IssueStatePath(issue.Key),
 		map[string]any{"state": "in_progress", "reason": "The review asked for a test.", "actor": apitest.SessionActor()}), http.StatusOK)
-	post(v1+"/comments", map[string]any{"body": "A comment to nobody.", "note": true})
+	post(v2+"/comments", map[string]any{"body": "A comment to nobody."})
+	for _, noted := range []struct {
+		target string
+		input  map[string]any
+	}{
+		{v1 + "/comments", map[string]any{"body": "The release is out.", "note": true}},
+		{v2 + "/comments", map[string]any{"body": "The branch is closed.", "note": true}},
+		{v2 + "/comments", map[string]any{"body": "The freeze is over.", "note": true, "under": "dispatch://" + issue.Key}},
+	} {
+		noted.input["actor"] = apitest.SessionActor()
+		response := apitest.SessionRequest(t, handler, http.MethodPost, noted.target, noted.input)
+		apitest.RequireTaken(t, "the agent's note", response, http.StatusCreated)
+		if !apitest.DecodeBody[struct {
+			Note bool `json:"note"`
+		}](t, response).Note {
+			t.Errorf("the answer to %q reads no note: %s", noted.input["body"], response.Body.String())
+		}
+	}
 	addressed := post(v2+"/messages", map[string]any{"body": "To another agent.", "target": "role:reviewer", "delivery": "aside"})
 	post(v2+"/messages", map[string]any{"body": "And one thing more.", "in_reply_to": addressed})
 	testserver.CreatedID(t, apitest.DispatchRequest(t, handler, http.MethodPost, v1+"/messages", map[string]any{"body": "A person's message."}, "alice"))
 
 	for person, want := range map[string]map[string]bool{
-		"in":   {"The plan is written.": true, "The tests pass.": true, "The review asked for a test.": true, "A person's message.": false},
+		"in": {"The plan is written.": true, "The tests pass.": true, "The review asked for a test.": true, "A person's message.": false,
+			"The release is out.": true, "The branch is closed.": true, "The freeze is over.": true},
 		"none": {"A comment to nobody.": false, "To another agent.": false},
 	} {
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, v1+"/comments?order=activity&person="+person, nil, "alice")
@@ -389,6 +408,58 @@ func TestAnAgentsPostForTheIssuesPeopleStandsWithTheirThreads(t *testing.T) {
 		if !maps.Equal(got, want) {
 			t.Errorf("person=%s lists these threads with their note: %v, want %v", person, got, want)
 		}
+	}
+}
+
+// A request's note is refused with the reason where the comment is not an agent's first comment of a
+// thread on an issue that names nobody, and nothing is stored: a dropped note would leave the writer
+// to believe that the issue's people see the comment. Production change that fails it:
+// commentNoteRefusal losing a case, or ValidateAndWriteComment asking it before the links of the
+// text are read.
+func TestANoteOnACommentThatIsNoAgentsNoteIsRefused(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "PROJ", "A note refused", "A spec")
+	testserver.CreatedID(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", map[string]any{"body": "Bob signs in."}, "bob@example.com"))
+	document := testserver.CreateProjectDocument(t, handler, "PROJ", "Notes", "# Notes\n\nA note.\n")
+	onIssue, onDocument := "/api/v2/issues/"+issue.Key+"/comments", "/api/v2/artifacts/"+document.ID+"/comments"
+	root := testserver.CreatedID(t, apitest.SessionRequest(t, handler, http.MethodPost, onIssue, map[string]any{"body": "A root.", "actor": apitest.SessionActor()}))
+	ask := testserver.CreatedID(t, apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/asks", map[string]any{"question": "Which one?", "actor": apitest.SessionActor()}))
+	stored := func() (count int) {
+		t.Helper()
+		if err := database.Pool.QueryRow(context.Background(), `select count(*) from comments`).Scan(&count); err != nil {
+			t.Fatalf("count the comments: %v", err)
+		}
+		return count
+	}
+	before := stored()
+	const reply, person, agent = "a reply stands in the thread", "one that names a person stands under All", "goes to the agents that it names"
+	for _, refused := range []struct {
+		name, target string
+		input        map[string]any
+		why          string
+	}{
+		{"a comment on a project document", onDocument, map[string]any{}, "on no issue"},
+		{"a reply by reply_to", onIssue, map[string]any{"reply_to": root}, reply},
+		{"a reply by ask_id", onIssue, map[string]any{"ask_id": ask}, reply},
+		{"a reply by under", onIssue, map[string]any{"under": "dispatch://" + issue.Key + "/comment/" + root}, reply},
+		{"a comment on a document's text", onIssue, map[string]any{"anchor": map[string]any{"artifact": "spec", "quote": "A spec"}}, "one on a document's text stands under All"},
+		{"a person in mentions", onIssue, map[string]any{"mentions": []map[string]any{{"target": "person:bob@example.com"}}}, person},
+		{"a person by a link", onIssue, map[string]any{"body": "See [@Bob](dispatch://person/bob@example.com)."}, person},
+		{"an agent in mentions", onIssue, map[string]any{"mentions": []map[string]any{{"target": "role:reviewer"}}}, agent},
+		{"an agent by a link", onIssue, map[string]any{"body": "See [the reviewer](dispatch://role/reviewer)."}, agent},
+	} {
+		input := map[string]any{"body": "For everyone.", "note": true, "actor": apitest.SessionActor()}
+		maps.Copy(input, refused.input)
+		t.Run(refused.name, func(t *testing.T) {
+			response := apitest.SessionRequest(t, handler, http.MethodPost, refused.target, input)
+			apitest.RequireRefused(t, response, http.StatusBadRequest, "INVALID_COMMENT", refused.why, "send it without note")
+		})
+	}
+	response := apitest.DispatchRequest(t, handler, http.MethodPost, onIssue, map[string]any{"body": "For everyone.", "note": true}, "alice")
+	apitest.RequireRefused(t, response, http.StatusBadRequest, "INVALID_COMMENT", "a person's comment stands under All", "send it without note")
+	if after := stored(); after != before {
+		t.Errorf("the refused comments stored %d rows, want none", after-before)
 	}
 }
 

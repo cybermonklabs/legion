@@ -355,7 +355,6 @@ _CODEX_RECORD_DELIVERY_ROWS = {
     "cards": "a (card|run|server|shown) ",
     "commands": "a command ",
     "counts": "the count of ",
-    "direct": "a direct ",
     "kills": "after a kill during a turn, a message (still|whose turn a kill) ",
     "messages": "a (message|session.s) ",
     "moves": "(after a kill, |cards |the (?!count of ))",

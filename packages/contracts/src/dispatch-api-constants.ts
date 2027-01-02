@@ -1186,11 +1186,7 @@ export const NO_ROUTE_RETRY_LONGEST_MS =
 
 const ACCEPT_TIMEOUT_MS = 10_000;
 
-/** How long a session's take of a post waits on Dispatch before the post arrives as a card. A
- *  comment's take alone can reach a process of a build without its route, so it alone has time for
- *  the waits between sends. */
-export const USER_TURN_ACCEPT_TIMEOUT_MS: Readonly<Record<"message" | "comment", number>> = {
-  message: ACCEPT_TIMEOUT_MS,
+export const USER_TURN_ACCEPT_TIMEOUT_MS: Readonly<Record<"comment", number>> = {
   comment: ACCEPT_TIMEOUT_MS + NO_ROUTE_RETRY_LONGEST_MS,
 };
 

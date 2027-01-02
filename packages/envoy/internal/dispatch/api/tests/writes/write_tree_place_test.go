@@ -158,7 +158,7 @@ var treePlaces = []treePlace{
 	{name: "under the issue", places: map[string]string{"under": "top"}, comment: treePlaceTaken, ask: treePlaceTaken},
 	{name: "under a post", places: map[string]string{"under": "post"}, comment: treePlaceTaken, ask: treePlaceTaken},
 	{name: "under a question", places: map[string]string{"under": "question"}, comment: treePlaceTaken, ask: treePlaceTaken},
-	{name: "under a message", places: map[string]string{"under": "message"}, ask: treePlaceTaken},
+	{name: "under a message", places: map[string]string{"under": "message"}, comment: treePlaceTaken, ask: treePlaceTaken},
 	{name: "under a thread that starts at a passage", places: map[string]string{"under": "quoting"},
 		comment: new(apitest.CallAnswers(http.StatusCreated, "")), ask: treePlaceTaken},
 	{name: "under a remark that its author keeps", places: map[string]string{"under": "own"},
@@ -303,17 +303,6 @@ func TestACommentTakesItsPlaceInTheTree(t *testing.T) {
 
 func TestAnAskTakesItsPlaceInTheTree(t *testing.T) {
 	runTreePlaces(t, "dispatch_ask")
-}
-
-func TestAReplyToAMessageOfTheTree(t *testing.T) {
-	storetest.OpenFilled(t, treePlacesFixture(t))
-	t.Parallel()
-	rig := newTreePlaceRig(t)
-	message := rig.addresses["message"]
-	call := rig.MakeCall(t, rig.Class(t, "browser"), "dispatch_message", map[string]any{
-		"issue": treeIssue, "body": "A reply to the message.", "in_reply_to": message[strings.LastIndex(message, "/")+1:],
-	}, nil)
-	apitest.RequireCall(t, "a reply to the message", call, apitest.CallTaken())
 }
 
 func TestAPlaceInAHiddenIssuesTreeAnswersAsForAMissingIssue(t *testing.T) {

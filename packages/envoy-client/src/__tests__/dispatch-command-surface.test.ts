@@ -7,6 +7,7 @@ import { partsAskedIn } from "../../test/issue-answers";
 import { keyedLayer } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
 import { bearerCredential } from "../bearer";
+import { commandFlags, toolForCommand } from "../dispatch-command";
 import type { ExecFn } from "../dispatch-cwd";
 import { executeDispatchTool } from "../dispatch-execute";
 import { DISPATCH_WRITE_RETRY, type DispatchWriteRetry } from "../dispatch-http";
@@ -30,7 +31,6 @@ import {
   issueBody,
   issueReadBody,
   issueResultsBody,
-  messageBody,
   needsChangeBody,
   OTHER_UUID,
   planReviewBody,
@@ -261,12 +261,6 @@ function answerFor(
     if (rest === "answers") {
       return response({ session_id: SESSION, since: AT, total: 0, items: [] });
     }
-    if (segments[1] === "v2" && rest === "messages" && method === "POST") {
-      return response(
-        { ...messageBody(), issue_key: null, deliveries: [{ delivery: "aside", state: "sent" }] },
-        201
-      );
-    }
   }
   if (segments[1] === "v2" && segments[2] === "issues" && rest === "check-in/report-form") {
     return response({
@@ -381,9 +375,6 @@ function answerFor(
       return response(commentBody(), 201);
     }
     if (rest === "comments") return response([]);
-    if (segments[1] === "v2" && rest === "messages" && method === "POST") {
-      return response(messageBody(), 201);
-    }
     if (rest === "artifacts" && method === "POST") {
       return response({ artifact: artifactBody(), version: versionBody() }, 201);
     }
@@ -513,18 +504,6 @@ function answerFor(
       return method === "PUT"
         ? response({ session_id: SESSION, how: "explicit" })
         : new Response(null, { status: 204 });
-    }
-  }
-  if (segments[2] === "messages" && segments.length >= 4) {
-    if (rest === "reply" && method === "POST") {
-      const sent = JSON.parse(String(body)) as { body: string };
-      return response(
-        { ...messageBody(), issue_key: null, in_reply_to: UUID, body: sent.body },
-        201
-      );
-    }
-    if (rest === "") {
-      return response(method === "GET" ? { message: messageBody(), replies: [] } : messageBody());
     }
   }
   if (segments[2] === "projects" && segments.length >= 4) {
@@ -662,10 +641,6 @@ const writeCommands = [
   "dispatch_reject_suggestion",
   "dispatch_edit_comment",
   "dispatch_delete_comment",
-  "dispatch_edit_message",
-  "dispatch_delete_message",
-  "dispatch_message",
-  "dispatch_send_to_agent",
   "dispatch_doc_edit",
   "dispatch_request_approval",
   "dispatch_plan_approve",
@@ -727,7 +702,6 @@ const writeVariants = [
   },
   { tool: "dispatch_follow", args: { comment: UUID } },
   { tool: "dispatch_unfollow", args: { ask: UUID } },
-  { tool: "dispatch_message", args: { in_reply_to: UUID, body: "A direct reply." } },
   {
     tool: "dispatch_check_in",
     args: {
@@ -1143,21 +1117,6 @@ const refusals: readonly RefusalCase[] = [
     args: { reply_to: UUID, body: "Looks good.", artifact: "spec", quote: "old wording" },
   },
   {
-    tool: "dispatch_message",
-    call: "in_reply_to that is no message id",
-    args: { issue: ISSUE, body: "Implementation started.", in_reply_to: "not-a-message" },
-  },
-  {
-    tool: "dispatch_message",
-    call: "in_reply_to naming a block of an ask",
-    args: { issue: ISSUE, body: "Implementation started.", in_reply_to: `${askRef}#b-p-1` },
-  },
-  {
-    tool: "dispatch_read",
-    call: "message that is no message id",
-    args: { message: "not-a-message" },
-  },
-  {
     tool: "dispatch_read",
     call: "comment that is no whole comment id",
     args: { comment: "01234567" },
@@ -1232,6 +1191,16 @@ function compare(left: RecordedRun, right: RecordedRun): number {
   const key = (run: RecordedRun) => `${run.tool}\u0000${run.call}`;
   return key(left) < key(right) ? -1 : key(left) > key(right) ? 1 : 0;
 }
+
+test("the four commands of the message run no tool, and read has no --message", () => {
+  const known = ["message", "edit-message", "delete-message", "send-to-agent"].filter(
+    (command) => toolForCommand(command) !== undefined
+  );
+  expect({ known, readsMessage: commandFlags("dispatch_read").includes("--message") }).toEqual({
+    known: [],
+    readsMessage: false,
+  });
+});
 
 describe("the Dispatch command surface", () => {
   // If this test fails because it is brittle, delete it.

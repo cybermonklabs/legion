@@ -16,7 +16,6 @@ import {
   instance,
   milestonePatchBody,
   onRoute,
-  routeAnswer,
 } from "../../test/route-answers";
 import { bearerCredential } from "../bearer";
 import {
@@ -117,6 +116,11 @@ const CASES: readonly WriteRowCase[] = [
     answerComponent: "StatusChangeAnswer",
     call: (client) =>
       client.changeIssueStatus("ACME-1", { status: "in_progress", include_children: true, actor }),
+  },
+  {
+    method: "setIssueState",
+    route: "PUT /api/v2/issues/{key}/state",
+    call: (client) => client.setIssueState("ACME-1", { state: "done", reason: "Shipped.", actor }),
   },
   {
     method: "dryRunStatusChange",
@@ -289,57 +293,19 @@ const CASES: readonly WriteRowCase[] = [
       }),
   },
   {
-    method: "message",
-    route: "POST /api/v2/issues/{key}/messages",
-    call: (client) => client.message("ACME-1", { body: "A message", actor }),
-  },
-  {
-    method: "agentMessage",
-    route: "POST /api/v2/agents/{session_id}/messages",
-    call: (client) => client.agentMessage("session-2", { body: "Hello", delivery: "queue" }),
-  },
-  {
     method: "agentComment",
     route: "POST /api/v2/agents/{session_id}/comments",
     call: (client) => client.agentComment("session-2", { body: "Hello", delivery: "aside" }),
   },
   {
-    method: "messageReply",
-    route: "POST /api/v1/messages/{id}/reply",
-    call: (client) =>
-      client.messageReply("message-1", { body: "A reply", attempt: 1, actor }, { followUp: true }),
-    never: {
-      status: 200,
-      branch: 1,
-      why: "the delivery attempt is the answer to a reply that names a reason and no body (deliveryReply); messageReply always sends a body",
-    },
-  },
-  {
-    method: "editMessage",
-    route: "PATCH /api/v2/messages/{id}",
-    call: (client) => client.editMessage("message-1", { body: "Corrected.", actor }),
-  },
-  {
-    method: "deleteMessage",
-    route: "DELETE /api/v2/messages/{id}",
-    call: (client) => client.deleteMessage("message-1", actor),
-  },
-  {
-    method: "deliveryReply",
-    route: "POST /api/v1/messages/{id}/reply",
-    call: (client) =>
-      client.deliveryReply("message", "message-1", { reason: "busy", attempt: 1, actor }),
-  },
-  {
     method: "deliveryReply",
     route: "POST /api/v1/comments/{id}/reply",
-    call: (client) =>
-      client.deliveryReply("comment", "comment-1", { reason: "busy", attempt: 1, actor }),
+    call: (client) => client.deliveryReply("comment-1", { reason: "busy", attempt: 1, actor }),
   },
   {
-    method: "acceptMessageDelivery",
-    route: "POST /api/v1/messages/{id}/deliveries/{attempt}/accept",
-    call: (client) => client.acceptMessageDelivery("message-1", 1, { actor }),
+    method: "acceptCommentDelivery",
+    route: "PUT /api/v2/comments/{id}/deliveries/{attempt}/state",
+    call: (client) => client.acceptCommentDelivery("comment-1", 1, { actor }),
   },
   {
     method: "docEdit",
@@ -593,30 +559,6 @@ function strictPaths(schema: z.core.$ZodType, at: string): string[] {
   }
 }
 
-test("accept sends optional timing as flat fields on the existing v1 request", async () => {
-  const route = "POST /api/v1/messages/{id}/deliveries/{attempt}/accept";
-  const sent: unknown[] = [];
-  const fetchImpl = keyedLayer(async (input: Request | string | URL, init?: RequestInit) => {
-    const request = new Request(input, init);
-    expect(request.method).toBe("POST");
-    expect(new URL(request.url).pathname).toBe("/api/v1/messages/message-1/deliveries/1/accept");
-    sent.push(await request.json());
-    return Response.json(
-      routeAnswer(route, { message_id: "message-1", body: "Ship it.", delivery: "steer" })
-    );
-  }) as typeof fetch;
-  const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl);
-  const timing = {
-    envoy_stored_at: "2026-12-03T04:05:06.123456789Z",
-    plugin_receipt_to_accept_ms: 0,
-  };
-
-  await client.acceptMessageDelivery("message-1", 1, { actor }, undefined, timing);
-  await client.acceptMessageDelivery("message-1", 1, { actor });
-
-  expect(sent).toEqual([{ actor, ...timing }, { actor }]);
-});
-
 describe("every keyed write reads Dispatch's declared answer as its row, by the key it names back", () => {
   // If this test fails because it is brittle, delete it.
   test("no row refuses a member it does not name, at any depth", () => {
@@ -624,13 +566,10 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
     expect(strict).toEqual([]);
   });
 
-  test("each message row and the accept row read an answer whose delivery carries withdrawn_at", async () => {
+  test("the row of a comment to an agent and the accept row read an answer whose delivery carries withdrawn_at", async () => {
     const methods: Partial<Record<WriteRowCase["method"], true>> = {
-      message: true,
-      agentMessage: true,
-      messageReply: true,
-      editMessage: true,
-      acceptMessageDelivery: true,
+      agentComment: true,
+      acceptCommentDelivery: true,
     };
     const withdrawnAt = "2026-12-01T00:00:01Z";
     const rows = CASES.filter((row) => methods[row.method]);
@@ -640,7 +579,7 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
       if (answer === undefined) throw new Error(`${row.route} declares no 2xx`);
       const original = instance(answer.schema, "most", 0, answer.held) as Record<string, unknown>;
       let body: Record<string, unknown>;
-      if (row.method === "acceptMessageDelivery") {
+      if (row.method === "acceptCommentDelivery") {
         body = { ...original, withdrawn_at: withdrawnAt };
       } else {
         const [delivery] = original["deliveries"] as Record<string, unknown>[];

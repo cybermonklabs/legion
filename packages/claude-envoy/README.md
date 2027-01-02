@@ -237,8 +237,8 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   it can take the second terminal's server. A message for the older session then shows in the first
   terminal. This needs a hook of more than about 10 seconds, and ends once the mod has the id.
 - A targeted Dispatch delivery the shared renderer rejects is never shown to the model: when it
-  names a message, the server posts `Invalid Dispatch targeted delivery frame` to
-  `POST /api/v1/messages/{id}/reply` so the attempt fails visibly; otherwise it is logged and dropped.
+  names a comment, the server posts `Invalid Dispatch targeted delivery frame` to
+  `POST /api/v1/comments/{id}/reply` so the attempt fails visibly; otherwise it is logged and dropped.
 - A resumed server rebuilds the interests its session id already registered. `envoy_list` reports
   the union of live NATS subscriptions and registry interests with each topic's `source` (`live`,
   `registry`, `both`).

@@ -2,7 +2,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import type { Comment, IssueCoverage, MessageRead, StepRecord } from "@legion/contracts";
+import type { Comment, IssueCoverage, StepRecord } from "@legion/contracts";
 import type {
   CheckV2,
   IssueChecksV2,
@@ -564,21 +564,13 @@ export async function requestRead(
     asksForReturn: null,
   };
   if (ref === null) return none;
-  const parts = /^dispatch:\/\/([A-Z][A-Z0-9]*-\d+)(?:\/(comment|message)\/([0-9a-f-]+))?$/.exec(
-    ref
-  );
-  if (parts === null || parts[2] === undefined) return none;
-  const [, key, what, id] = parts;
+  const parts = /^dispatch:\/\/([A-Z][A-Z0-9]*-\d+)\/(?:comment|message)\/([0-9a-f-]+)$/.exec(ref);
+  if (parts === null) return none;
+  const [, key, id] = parts;
   if (key !== issue) return none;
   let found: Pick<Comment, "id" | "body" | "created_at" | "author"> | undefined;
   try {
-    const route = `/api/v1/issues/${issue}`;
-    const read =
-      what === "comment"
-        ? await dispatch.get<Comment[]>(`${route}/comments`)
-        : (await dispatch.get<MessageRead[]>(`${route}/messages`)).flatMap(
-            ({ message, replies }) => [message, ...(replies ?? [])]
-          );
+    const read = await dispatch.get<Comment[]>(`/api/v1/issues/${issue}/comments`);
     found = read.find((one) => one.id === id);
   } catch (error) {
     return { ...none, state: "unread", why: messageOf(error) };
@@ -1602,11 +1594,7 @@ export async function reasonOf(
   record: { role: string },
   at: string
 ): Promise<string | null> {
-  const route = `/api/v1/issues/${issue}`;
-  const posts = [
-    ...(await dispatch.get<Comment[]>(`${route}/comments`)),
-    ...(await dispatch.get<MessageRead[]>(`${route}/messages`)).map(({ message }) => message),
-  ];
+  const posts = await dispatch.get<Comment[]>(`/api/v1/issues/${issue}/comments`);
   const moment = timeOf(at);
   const form =
     /^Legion moved this issue from (\S+) back to (\S+) at the ([a-z]+)'s request(?::\s*|,\s*)?([\s\S]*)$/;

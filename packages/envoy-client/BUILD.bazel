@@ -275,7 +275,9 @@ _DISPATCH_SUBCOMMANDS = [
             "45000",
         ] + ["./" + file for file in files],
         candidates = _TEST_SUPPORT,
-        data = _TEST_DATA + (["//packages/dispatch-client:dispatch_cli_bundle"] if files in _DISPATCH_BUNDLE_TESTS else []),
+        data = _TEST_DATA + (["//packages/dispatch-client:dispatch_cli_bundle"] if files in _DISPATCH_BUNDLE_TESTS else []) + (
+            ["//packages/envoy/cmd/listener:testdata/release_one_direct_post_frames.json"] if files == _DELIVERY_TESTS else []
+        ),
         env = {
             "BUN_RUNNER_RUNFILE_ONLY_DISPATCH_CLI_BUNDLE": "$(rlocationpath //packages/dispatch-client:dispatch_cli_bundle)",
         } if files in _DISPATCH_BUNDLE_TESTS else {},
@@ -902,7 +904,6 @@ _RELEASE_ONE_CLAUDE_LANES = [
     "src/__tests__/release-one-stack/" + lane + ".live.test.ts"
     for lane in [
         "answer-not-stored-claude",
-        "base-first",
         "claude",
         "direct",
     ]

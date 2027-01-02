@@ -108,7 +108,6 @@ const REFUSED_ONCE: Effects = { queued: 0, told: ["refused"], handled: 1 }
 const ANSWERED: readonly [string, (run: Run) => RelayedFrame, Effects][] = [
   ["a session's message", (run) => run.mail("evt-answered", "the build is green"), SHOWN_ONCE],
   ["a person's message", (run) => run.person(FIRST_SEND, "Ship it."), SHOWN_ONCE],
-  ["a direct post", (run) => run.person(FIRST_SEND, "Ship it.", { post: true }), SHOWN_ONCE],
   ["a command", (run) => run.person(FIRST_SEND, "/compact"), REFUSED_ONCE],
 ]
 test.each(ANSWERED)(
@@ -145,7 +144,6 @@ test.each(ANSWERED)(
 const HELD: readonly [string, (run: Run) => RelayedFrame][] = [
   ["a session's message", (run) => run.mail("evt-held", "the build is green")],
   ["a person's message", (run) => run.person(FIRST_SEND, "Ship it.")],
-  ["a direct post", (run) => run.person(FIRST_SEND, "Ship it.", { post: true })],
 ]
 test.each(HELD)(
   "%s that waits in Codex's queue when its server ends is not given to Codex again by the next one, also during a turn",
@@ -587,19 +585,15 @@ test("two messages that one hook gave Codex are not shown again after a kill, th
   expect(run.queuedRuns()).toBe(0)
 })
 
-test.each([
-  ["message", "steer", false],
-  ["direct post", "steer", true],
-  ["direct post", "aside", true],
-] as const)(
-  "the label and the record of a %s (%s) both name its second attempt, and the hook shows the words that Dispatch stores, also after a kill before its record",
-  async (_, mode, post) => {
+test.each(["steer", "aside"] as const)(
+  "the label and the record of a message (%s) both name its second attempt, and the hook shows the words that Dispatch stores, also after a kill before its record",
+  async (mode) => {
     const run = open(THREAD)
     const journal = run.rollout({ made: 1 })
     journal.append(turnStarted)
     await run.start(journal)
     const stored = "Ship it on Friday."
-    const asked = run.person(FIRST_SEND, "Ship it.", { attempt: 2, mode, post, stored })
+    const asked = run.person(FIRST_SEND, "Ship it.", { attempt: 2, mode, stored })
     run.send(asked)
     const context = await run.postToolUse()
     expect(context).toContain(`(message ${FIRST_SEND}, attempt 2):\n${stored}`)
@@ -611,28 +605,21 @@ test.each([
   },
 )
 
-test.each([
-  ["message", false],
-  ["direct post", true],
-] as const)(
-  "a %s whose accept Dispatch refuses as withdrawn reaches nobody, and the next start does not ask for it again",
-  async (_, post) => {
-    const run = open(THREAD)
-    const journal = run.rollout({ made: 1 })
-    await run.start(journal)
-    const asked = run.person(FIRST_SEND, "Ship it.", { post })
-    run.dispatch.refusesWithdrawn = true
-    run.dispatch.takesStop([FIRST_SEND])
-    expect(await run.relay(asked)).toBe("done")
-    expect(run.recorded()).toEqual([{ attempt: 1, kind: "withdrawn" }])
+test("a message whose accept Dispatch refuses as withdrawn reaches nobody, and the next start does not ask for it again", async () => {
+  const run = open(THREAD)
+  const journal = run.rollout({ made: 1 })
+  await run.start(journal)
+  const asked = run.person(FIRST_SEND, "Ship it.")
+  run.dispatch.takesStop([FIRST_SEND])
+  expect(await run.relay(asked)).toBe("done")
+  expect(run.recorded()).toEqual([{ attempt: 1, kind: "withdrawn" }])
 
-    await run.kill()
-    await run.start(journal)
-    expect(await run.relay(asked)).toBe("done")
-    expect(run.dispatch.accepts).toEqual([`${FIRST_SEND}#1`])
-    expect(run.queuedRuns()).toBe(0)
-  },
-)
+  await run.kill()
+  await run.start(journal)
+  expect(await run.relay(asked)).toBe("done")
+  expect(run.dispatch.accepts).toEqual([`${FIRST_SEND}#1`])
+  expect(run.queuedRuns()).toBe(0)
+})
 
 test.each([
   ["accept", "with its answer lost", false],
@@ -763,8 +750,8 @@ test("a /new outside a pod shows the next session no message that waits for the 
   await run.start(first)
   const frames = {
     asked: run.person(FIRST_SEND, "Ship it."),
-    command: run.person(SECOND_SEND, "/compact", { post: true }),
-    question: run.person(THIRD_SEND, "which file?", { mode: "btw", post: true }),
+    command: run.person(SECOND_SEND, "/compact"),
+    question: run.person(THIRD_SEND, "which file?", { mode: "btw" }),
   }
   const accepting = run.holdStep("accept")
   const sent = Object.values(frames).map((frame) => run.send(frame))
@@ -782,7 +769,7 @@ test("a /new outside a pod shows the next session no message that waits for the 
   const answered = () =>
     Object.fromEntries(run.dispatch.replies.map(({ path, body }) => [path, body]))
   const moved = {
-    [`/api/v1/messages/${FIRST_SEND}/reply`]: { body: MOVED_ACCEPTED_SEND_REPLY },
+    [`/api/v1/comments/${FIRST_SEND}/direct-replies`]: { body: MOVED_ACCEPTED_SEND_REPLY },
     [`/api/v1/comments/${THIRD_SEND}/direct-replies`]: { error: MOVED_BTW_REFUSAL },
   }
   expect(run.dispatch.replies).toHaveLength(2)
@@ -822,7 +809,7 @@ test("a command whose session a /new ends while Dispatch accepts it is refused t
   expect(run.queuedRuns()).toBe(0)
   expect(run.dispatch.replies).toEqual([
     {
-      path: `/api/v1/messages/${FIRST_SEND}/reply`,
+      path: `/api/v1/comments/${FIRST_SEND}/direct-replies`,
       body: expect.objectContaining({ body: MOVED_COMMAND_REFUSAL, command_outcome: "not_sent" }),
     },
   ])
@@ -837,7 +824,6 @@ test.each(["refuses", "says that a Stop withdrew"] as const)(
     if (answer === "refuses") {
       run.dispatch.storesFailed(asked.payload, "the accept is refused")
     } else {
-      run.dispatch.refusesWithdrawn = true
       run.dispatch.takesStop([FIRST_SEND])
     }
     const accepting = run.holdStep("accept")
@@ -852,19 +838,13 @@ test.each(["refuses", "says that a Stop withdrew"] as const)(
   },
 )
 
-test.each([
-  ["message", "before it", false],
-  ["message", "with its answer lost", false],
-  ["message", "before the record", false],
-  ["direct post", "before the record", true],
-] as const)(
-  "a withdrawn %s never reaches the agent after a kill at its accept, %s, and waits while Dispatch does not answer",
-  async (_, at, post) => {
+test.each(["before it", "with its answer lost", "before the record"] as const)(
+  "a withdrawn message never reaches the agent after a kill at its accept, %s, and waits while Dispatch does not answer",
+  async (at) => {
     const run = open(THREAD)
     const journal = run.rollout({ made: 1 })
     await run.start(journal)
-    const asked = run.person(FIRST_SEND, "Ship it.", { post })
-    run.dispatch.refusesWithdrawn = true
+    const asked = run.person(FIRST_SEND, "Ship it.")
     run.dispatch.takesStop([FIRST_SEND])
     await run.killAt(asked, "accept", at)
 
@@ -879,15 +859,15 @@ test.each([
 )
 
 test.each([
-  ["message", { status: 403, code: "FORBIDDEN" }, false],
-  ["direct post", { status: 404, code: "COMMENT_NOT_FOUND" }, true],
+  { status: 403, code: "FORBIDDEN" },
+  { status: 404, code: "COMMENT_NOT_FOUND" },
 ] as const)(
-  "a %s with a saved attempt is not handed over where Dispatch refuses the read, and the agent hears so after the last try",
-  async (_, refusal, post) => {
+  "a message with a saved attempt is not handed over where Dispatch refuses the read with $status, and the agent hears so after the last try",
+  async (refusal) => {
     const run = open(THREAD)
     const journal = run.rollout({ made: 1 })
     await run.start(journal)
-    const asked = { ...run.person(FIRST_SEND, "Ship it.", { post }), seq: 1 }
+    const asked = { ...run.person(FIRST_SEND, "Ship it."), seq: 1 }
     await run.killAt(asked, "accept", "with its answer lost")
 
     await run.start(journal)
@@ -1128,32 +1108,26 @@ test("a shown card whose record cannot be written stays open, and is answered wi
   expect(run.queuedRuns()).toBe(1)
 })
 
-test.each([
-  ["message", false],
-  ["direct post", true],
-] as const)(
-  "a %s that Dispatch accepted just before a kill, and that never reached Codex's queue, comes once after the restart, as a card",
-  async (_, post) => {
-    const run = open(THREAD)
-    const journal = run.rollout({ made: 1 })
-    await run.start(journal)
-    const asked = run.person(FIRST_SEND, "Ship it.", { post })
-    await run.killAt(asked, "accept", "with its answer lost")
-    expect(run.queuedRuns()).toBe(0)
+test("a message that Dispatch accepted just before a kill, and that never reached Codex's queue, comes once after the restart, as a card", async () => {
+  const run = open(THREAD)
+  const journal = run.rollout({ made: 1 })
+  await run.start(journal)
+  const asked = run.person(FIRST_SEND, "Ship it.")
+  await run.killAt(asked, "accept", "with its answer lost")
+  expect(run.queuedRuns()).toBe(0)
 
-    await run.start(journal)
-    const sent = run.send(asked)
-    const card = await run.nextRun()
-    card.end()
-    expect(card.message).toContain("Ship it.")
-    expect(card.message).not.toBe("Ship it.")
-    journal.append(...inputRows(card.message, card.clientId))
-    await run.until("the card's answer", () => sent.answers().includes("done"))
-    expect(await run.relay(asked)).toBe("done")
-    expect(run.queuedRuns()).toBe(1)
-    expect(run.dispatch.accepts).toEqual([`${FIRST_SEND}#1`])
-  },
-)
+  await run.start(journal)
+  const sent = run.send(asked)
+  const card = await run.nextRun()
+  card.end()
+  expect(card.message).toContain("Ship it.")
+  expect(card.message).not.toBe("Ship it.")
+  journal.append(...inputRows(card.message, card.clientId))
+  await run.until("the card's answer", () => sent.answers().includes("done"))
+  expect(await run.relay(asked)).toBe("done")
+  expect(run.queuedRuns()).toBe(1)
+  expect(run.dispatch.accepts).toEqual([`${FIRST_SEND}#1`])
+})
 
 test("a person's message whose accept is under way when an outage begins is queued once, after the records answer", async () => {
   const run = open(THREAD)

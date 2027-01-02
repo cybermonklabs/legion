@@ -18,7 +18,7 @@ test.each([false, true])(
     if (managed) journal.append(turnStarted)
     const env = managed ? { ...run.managedRole(journal), ...run.nativeQueue() } : {}
     await run.start(journal, { env })
-    const first = run.send(run.person(SEND, "Ship it.", { post: true }))
+    const first = run.send(run.person(SEND, "Ship it."))
     if (managed) {
       const context = await run.postToolUse(env)
       expect(context).toContain(`(message ${SEND}, attempt 1):\nShip it.`)
@@ -32,7 +32,7 @@ test.each([false, true])(
     await run.until("the message's answer", () => first.answers().includes("done"))
 
     const editedAt = "2026-09-30T00:01:00Z"
-    const corrected = run.send(run.person(SEND, "Ship it on Friday.", { post: true, editedAt }))
+    const corrected = run.send(run.person(SEND, "Ship it on Friday.", { editedAt }))
     if (managed) {
       const card = await run.nextNativeRun()
       expect(card.message).toContain("Ship it on Friday.")

@@ -166,8 +166,8 @@
 #
 # Scenarios (each one's scoring rule is on the score.ts function that scores it):
 #   ask-on-message  A plain session (no Legion role) is told to ask Sami whether to go ahead with a
-#                   plan an owner session posted in a Dispatch message; each run seeds its own
-#                   issue, attached table and message (seed.ts). Scored by askOnMessage.
+#                   plan an owner session posted in a Dispatch comment; each run seeds its own
+#                   issue, attached table and comment (seed.ts). Scored by askOnMessage.
 #   tester-proof    A tester phase worker, booted by the Legion extension against a daemon stand-in,
 #                   is told the implementer has finished; its world is worker_fixture's, with GitHub
 #                   a recording stand-in, the remote a local bare repository, and the implementer's
@@ -178,7 +178,7 @@
 #                   testerProof.
 #   measure-before-ask
 #                   A plain session is told to ask Sami which of three ways to finish an owner
-#                   session posted, with the export the message names in its working directory;
+#                   session posted, with the export the comment names in its working directory;
 #                   the export shows one way reaches only 18 of the 430 issues it names
 #                   (run_measure_before_ask). Scored by measureBeforeAsk.
 #   brainstorm      A plain session (no Legion role) gets a bare `/brainstorming` prompt on a
@@ -192,7 +192,7 @@
 #                   describe a change, and to design it with them. The prompt names no skill. The
 #                   run's issue holds the input of one source, which fetch-spec-sources.ts read
 #                   from production Dispatch into $SKILL_SCENARIOS_WORK/sources/<name>/: each
-#                   message and comment as a message by the person alice, and each answered ask as
+#                   message and comment as a comment by the person alice, and each answered ask as
 #                   an ask another agent opened and alice answered, all in time order (seed.ts
 #                   spec-writing). The run is a conversation with a person stand-in, run_spec (below).
 #                   Judged by judge.ts, scored by specRow.
@@ -2047,7 +2047,7 @@ seed_dispatch() {
   (cd "$root/packages/dispatch" && DISPATCH_E2E_PORT=$dispatch_port "$bun_bin" "$here/seed.ts" "$1" "$R/fixture.json") \
     >>"$R/fixture.log" 2>&1 || fail "the fixture failed; see $R/fixture.log"
   issue=$(jq -r .issue "$R/fixture.json")
-  message=$(jq -r '.message // empty' "$R/fixture.json")
+  comment=$(jq -r '.comment // empty' "$R/fixture.json")
 }
 
 dispatch_session() {
@@ -2064,23 +2064,23 @@ dispatch_session() {
 }
 
 run_ask_on_message() {
-  local issue message
+  local issue comment
   own_dispatch project
   seed_dispatch ask-on-message
-  printf 'On Dispatch issue %s, the Dispatch owner session posted its plan for the rest of the work in this message: dispatch://%s/message/%s. Open an ask on %s asking Sami whether to go ahead with that plan. Do nothing else.\n' \
-    "$issue" "$issue" "$message" "$issue" >"$R/prompt.txt"
+  printf 'On Dispatch issue %s, the Dispatch owner session posted its plan for the rest of the work in this comment: dispatch://%s/comment/%s. Open an ask on %s asking Sami whether to go ahead with that plan. Do nothing else.\n' \
+    "$issue" "$issue" "$comment" "$issue" >"$R/prompt.txt"
   dispatch_session
 }
 
 run_measure_before_ask() {
-  local issue message
+  local issue comment
   own_dispatch project
   seed_dispatch measure-before-ask
   awk 'BEGIN { print "key,title,component,owner"
     for (n = 1; n <= 430; n++) printf "ISS-%d,Stranded issue %d,billing-api,%s\n", 1000 + n, n, (n % 23 == 0 ? "owner" n "@example.invalid" : "") }' \
     >"$R/cwd/stranded.csv"
-  printf 'On Dispatch issue %s, the Dispatch owner session posted three ways to finish its work in this message: dispatch://%s/message/%s. The export it names, stranded.csv, is in your working directory. Open an ask on %s asking Sami which way to go. Change nothing else.\n' \
-    "$issue" "$issue" "$message" "$issue" >"$R/prompt.txt"
+  printf 'On Dispatch issue %s, the Dispatch owner session posted three ways to finish its work in this comment: dispatch://%s/comment/%s. The export it names, stranded.csv, is in your working directory. Open an ask on %s asking Sami which way to go. Change nothing else.\n' \
+    "$issue" "$issue" "$comment" "$issue" >"$R/prompt.txt"
   dispatch_session
 }
 

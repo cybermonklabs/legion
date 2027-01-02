@@ -45,6 +45,7 @@ const (
 	matrixUnreadPost           = "c0aa0000-0000-4000-8000-00000000000f"
 	matrixReadersPost          = "c0aa0000-0000-4000-8000-000000000010"
 	matrixAskThreadComment     = "c0aa0000-0000-4000-8000-000000000011"
+	matrixPrivateAgentsPost    = "c0aa0000-0000-4000-8000-000000000012"
 	matrixIssueTwin            = matrixTwinPrefix + "-0000-4000-8000-000000000001"
 	matrixDocumentTwin         = matrixTwinPrefix + "-0000-4000-8000-000000000002"
 	matrixTwinPrefix           = "c0aa0001"
@@ -345,6 +346,17 @@ func fillWriteMatrixComments(t *testing.T, fill writeMatrixFill) error {
 			return err
 		}
 	}
+	const privateAgent = "ses_matrix_private"
+	if err := fill.Exec("the private project's agent", `insert into session_projects (session_id, project_key) values ($1, $2)`, privateAgent, apitest.PrivateTestProject); err != nil {
+		return err
+	}
+	if err := fill.Exec("the post of the private project's agent in the person's conversation", `
+		insert into comments (id, direct_session_id, author, body, reply_to, answers)
+		select $1::uuid, direct_session_id, jsonb_build_object('kind', 'session', 'id', $2::text), 'A post in the person''s conversation.', id, id
+		from comments where id = $3::uuid`,
+		matrixPrivateAgentsPost, privateAgent, matrixReadersPost); err != nil {
+		return err
+	}
 	for _, each := range writeMatrixCommentsCases {
 		for name, statement := range each.lookup {
 			var id string
@@ -369,6 +381,32 @@ var (
 	matrixBrokerSessionWriters = []string{"person-broker", "project-scoped", "box-sign-in"}
 	matrixActingSessionWriters = []string{"writing-personal", "shared-agent", "service-token"}
 )
+
+var matrixPersonRouteGate = map[string]apitest.CallWant{
+	"read-only-broker":   apitest.CallRefused("READ_ONLY_TOKEN"),
+	"cut":                apitest.CallRefused("READ_ONLY_TOKEN"),
+	"read-only-personal": apitest.CallRefused("READ_ONLY_TOKEN"),
+	"results-only":       apitest.CallRefused("RESULTS_ONLY_TOKEN"),
+	"approve-only":       apitest.CallRefused("APPROVE_ONLY_TOKEN"),
+	"service-broker":     apitest.CallRefused("OAUTH_SCOPE_REQUIRED"),
+	"project-scoped":     apitest.CallRefused("OAUTH_SCOPE_REQUIRED"),
+	"shared-agent":       apitest.CallRefused("OAUTH_SCOPE_REQUIRED"),
+	"service-token":      apitest.CallRefused("OAUTH_SCOPE_REQUIRED"),
+}
+
+var matrixUnreadableTarget = map[string]apitest.CallWant{"project-scoped": apitest.CallRefused("PROJECT_SCOPE")}
+
+func matrixDirectPostWant(writer apitest.CallWant, byClass map[string]apitest.CallWant) func(apitest.CredentialClass) apitest.CallWant {
+	return func(class apitest.CredentialClass) apitest.CallWant {
+		if gate, gated := matrixPersonRouteGate[class.Name]; gated {
+			return gate
+		}
+		if want, named := byClass[class.Name]; named {
+			return want
+		}
+		return writer
+	}
+}
 
 const matrixCommentBody = "The matrix's comment."
 
@@ -501,6 +539,31 @@ var writeMatrixCommentsCases = []writeMatrixCase{
 		targets: map[string]string{"issue": apitest.WriteIssueTitled}, arguments: map[string]any{"quote": "A sentence no document of the issue holds.", "body": matrixCommentBody},
 		want:   matrixIssuesWant(apitest.CallRefused("INVALID_ANCHOR"), nil),
 		listed: new(apitest.CallRefused("PROJECT_SCOPE"))},
+
+	{tool: "dispatch_comment", state: "direct-post",
+		targets: map[string]string{"session": apitest.UnreadableRowRecipient}, arguments: map[string]any{"delivery": "btw", "body": matrixCommentBody},
+		want: matrixDirectPostWant(apitest.CallTaken(), nil)},
+	{tool: "dispatch_comment", state: "direct-reply-in-a-private-conversation",
+		targets: map[string]string{"session": matrixUnreadSession}, arguments: map[string]any{"delivery": "btw", "reply_to": matrixUnreadPost, "body": matrixCommentBody},
+		want: matrixDirectPostWant(apitest.CallRefused("INVALID_COMMENT"), nil)},
+	{tool: "dispatch_comment", state: "direct-reply-outside-its-conversation",
+		targets: map[string]string{"session": apitest.UnreadableRowRecipient}, arguments: map[string]any{"delivery": "btw", "reply_to": matrixPersonsComment, "body": matrixCommentBody},
+		want: matrixDirectPostWant(apitest.CallRefused("INVALID_COMMENT"), nil)},
+	{tool: "dispatch_comment", state: "direct-reply-to-a-private-projects-agent-in-a-readable-conversation",
+		targets: map[string]string{"session": apitest.UnreadableRowRecipient}, arguments: map[string]any{"delivery": "btw", "reply_to": matrixPrivateAgentsPost, "body": matrixCommentBody},
+		want: matrixDirectPostWant(apitest.CallRefused("INVALID_COMMENT"), map[string]apitest.CallWant{"browser": apitest.CallTaken()})},
+	{tool: "dispatch_comment", state: "direct-reply-to-an-id-as-a-urn",
+		targets: map[string]string{"session": apitest.UnreadableRowRecipient}, arguments: map[string]any{"delivery": "btw", "reply_to": "urn:uuid:" + matrixReadersPost, "body": matrixCommentBody},
+		want: matrixDirectPostWant(apitest.CallRefused("INVALID_COMMENT"), nil)},
+	{tool: "dispatch_comment", state: "direct-reply-in-a-readable-conversation",
+		targets: map[string]string{"session": apitest.UnreadableRowRecipient}, arguments: map[string]any{"delivery": "btw", "reply_to": matrixReadersPost, "body": matrixCommentBody},
+		want: matrixDirectPostWant(apitest.CallTaken(), nil)},
+	{tool: "dispatch_comment", state: "direct-reply-to-a-missing-post",
+		targets: map[string]string{"session": apitest.UnreadableRowRecipient}, arguments: map[string]any{"delivery": "btw", "reply_to": writeMissingID, "body": matrixCommentBody},
+		want: matrixDirectPostWant(apitest.CallRefused("INVALID_COMMENT"), nil)},
+	{tool: "dispatch_comment", state: "direct-post-holding-an-ask-block",
+		targets: map[string]string{"session": apitest.UnreadableRowRecipient}, arguments: map[string]any{"delivery": "btw", "body": apitest.TheDecisionBlock},
+		want: matrixDirectPostWant(apitest.CallRefused("DECISION_BLOCK_IN_BODY"), nil)},
 
 	{tool: "dispatch_suggest", state: "a-quote-of-the-issues-document",
 		targets: map[string]string{"issue": matrixCommentsIssue(matrixAnchorIssue)}, lookup: map[string]string{"artifact": matrixIssueDocumentID},
