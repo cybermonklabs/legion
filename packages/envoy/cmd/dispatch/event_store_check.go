@@ -1,0 +1,229 @@
+package main
+
+import (
+	"context"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/internal/metrics"
+)
+
+// The worker's check of the event store's copies (telemetry.StoreCheck). It runs in a goroutine of
+// its own beside the migrations and the projects' passes, and nothing waits for it: it takes no
+// migration key, and neither telemetry.Run nor a pass reads what it does. Each phase is bounded,
+// and shutdown's cancel ends it. It writes no log line; its counts go to /metrics alone.
+const (
+	storeCheckPhaseTimeout = 3 * time.Minute
+	storeCheckRewriteEvery = time.Minute
+	storeCheckRewriteFor   = time.Hour
+)
+
+// The store check's metrics (internal/dispatch/telemetry/REFERENCE.md, "The worker's check of the
+// store's copies").
+const (
+	storeCheckOutcomeMetric     = "envoy_dispatch_event_store_check_outcome"
+	storeCheckDifferencesMetric = "envoy_dispatch_event_store_check_differences"
+	storeCheckCoverageMetric    = "envoy_dispatch_event_store_check_coverage"
+	storeCheckMeasureMetric     = "envoy_dispatch_event_store_check_measure"
+	storeCheckCodeMetric        = "envoy_dispatch_event_store_check_error_code"
+	storeCheckDurationMetric    = "envoy_dispatch_event_store_check_duration_seconds"
+	storeCheckCompletedMetric   = "envoy_dispatch_event_store_check_completed_timestamp_seconds"
+	storeCheckControlMetric     = "envoy_dispatch_event_store_check_control"
+)
+
+// storeCheckSignals are the two moments the done phase waits for: the migrations all applied
+// (telemetry.Run answered true) and the first successful pass of the projects after that. Each is a
+// channel closed once; a nil *storeCheckSignals takes no mark.
+type storeCheckSignals struct {
+	migrated, booted         chan struct{}
+	migratedOnce, bootedOnce sync.Once
+}
+
+func newStoreCheckSignals() *storeCheckSignals {
+	return &storeCheckSignals{migrated: make(chan struct{}), booted: make(chan struct{})}
+}
+
+func (s *storeCheckSignals) markMigrated() {
+	if s != nil {
+		s.migratedOnce.Do(func() { close(s.migrated) })
+	}
+}
+
+func (s *storeCheckSignals) markBooted() {
+	if s != nil {
+		s.bootedOnce.Do(func() { close(s.booted) })
+	}
+}
+
+// storeCheckPhases is what a store check runs, so that a test can give it phases of its own.
+type storeCheckPhases interface {
+	Boot(ctx context.Context) telemetry.CheckResult
+	Done(ctx context.Context, snapshot []telemetry.Visibility, snapshotErr error) telemetry.CheckResult
+	Rewrite(ctx context.Context) telemetry.CheckResult
+}
+
+type storeCheckRun struct {
+	check    storeCheckPhases
+	gauges   *storeCheckGauges
+	snapshot func(context.Context) ([]telemetry.Visibility, error)
+	signals  *storeCheckSignals
+
+	phaseTimeout, rewriteEvery, rewriteFor time.Duration
+}
+
+func newStoreCheckRun(check storeCheckPhases, gauges *storeCheckGauges, snapshot func(context.Context) ([]telemetry.Visibility, error), signals *storeCheckSignals) *storeCheckRun {
+	return &storeCheckRun{check: check, gauges: gauges, snapshot: snapshot, signals: signals,
+		phaseTimeout: storeCheckPhaseTimeout, rewriteEvery: storeCheckRewriteEvery, rewriteFor: storeCheckRewriteFor}
+}
+
+// run runs the boot phase at once; once the migrations have applied, the rewrite phase; and once the
+// first pass of the projects after them has succeeded, the done phase, with one read of Dispatch's
+// visibility for every copy. It returns when ctx ends or every phase has run.
+func (r *storeCheckRun) run(ctx context.Context) {
+	r.gauges.publish(telemetry.CheckPhaseBoot, r.phase(ctx, r.check.Boot))
+	select {
+	case <-ctx.Done():
+		return
+	case <-r.signals.migrated:
+	}
+	var rewrite sync.WaitGroup
+	defer rewrite.Wait()
+	rewrite.Go(func() { r.rewrite(ctx) })
+	select {
+	case <-ctx.Done():
+		return
+	case <-r.signals.booted:
+	}
+	r.gauges.publish(telemetry.CheckPhaseDone, r.phase(ctx, func(ctx context.Context) telemetry.CheckResult {
+		snapshot, err := r.snapshot(ctx)
+		return r.check.Done(ctx, snapshot, err)
+	}))
+}
+
+func (r *storeCheckRun) phase(ctx context.Context, read func(context.Context) telemetry.CheckResult) telemetry.CheckResult {
+	phaseCtx, cancel := context.WithTimeout(ctx, r.phaseTimeout)
+	defer cancel()
+	return read(phaseCtx)
+}
+
+// rewrite reads the rewrite while it is open on a copy: at most once a minute and for at most an
+// hour, ending at a failure on any copy, and marking a rewrite still open at the end unknown.
+func (r *storeCheckRun) rewrite(ctx context.Context) {
+	end := time.Now().Add(r.rewriteFor)
+	var previous telemetry.CheckResult
+	for {
+		began := time.Now()
+		result := telemetry.Carry(previous, r.phase(ctx, r.check.Rewrite))
+		if ctx.Err() != nil {
+			return
+		}
+		open, failed := telemetry.RewriteOpen(result)
+		next := began.Add(r.rewriteEvery)
+		last := !next.Before(end)
+		if open && !failed && last {
+			result = telemetry.TimedOut(result)
+		}
+		r.gauges.publish(telemetry.CheckPhaseRewrite, result)
+		if !open || failed || last {
+			return
+		}
+		previous = result
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Until(next)):
+		}
+	}
+}
+
+// storeCheckGauges holds the last result of each phase for /metrics. A phase not run in this process
+// reports every item missing.
+type storeCheckGauges struct {
+	mu      sync.Mutex
+	copies  int
+	results map[string]telemetry.CheckResult
+}
+
+// registerStoreCheckGauges registers the store check's gauges; with no registry it answers nil, and
+// runEventStore then runs no check.
+func registerStoreCheckGauges(registry *metrics.Registry, copies int) *storeCheckGauges {
+	if registry == nil {
+		return nil
+	}
+	gauges := &storeCheckGauges{copies: max(copies, 1), results: map[string]telemetry.CheckResult{}}
+	registry.NewGaugeGroupFunc([]metrics.GaugeFamily{
+		{Name: storeCheckOutcomeMetric, Help: "The outcome of each item of the worker's check of each copy of the event store, one-hot over state (missing, partial, unavailable, unknown, stale, fail, pass)."},
+		{Name: storeCheckDifferencesMetric, Help: "How many differences of each kind the worker's check of the event store counted in each item of each copy."},
+		{Name: storeCheckCoverageMetric, Help: "The share of each item's reads, 0 to 1, that the worker's check of the event store completed on each copy."},
+		{Name: storeCheckMeasureMetric, Help: "Each measure the worker's check of the event store read beside its counts: replication queue age and delay in seconds, the rewrite's parts to do."},
+		{Name: storeCheckCodeMetric, Help: "The ClickHouse exception code of the first refused read of each item of the worker's check of the event store, 0 for none."},
+		{Name: storeCheckDurationMetric, Help: "How long the last run of each phase of the worker's check of the event store read each copy, in seconds."},
+		{Name: storeCheckCompletedMetric, Help: "When the last run of each phase of the worker's check of the event store ended on each copy, in Unix seconds; 0 before its first."},
+		{Name: storeCheckControlMetric, Help: "1 where the done phase's visibility control held: Dispatch's snapshot and each copy read hold projects, and at least one matched on each; else 0."},
+	}, gauges.samples)
+	return gauges
+}
+
+func (g *storeCheckGauges) publish(phase string, result telemetry.CheckResult) {
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.results[phase] = result
+}
+
+func (g *storeCheckGauges) samples() [][]metrics.GaugeSample {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	families := make([][]metrics.GaugeSample, 8)
+	sample := func(family int, value float64, labels ...[2]string) {
+		families[family] = append(families[family], metrics.GaugeSample{Labels: labels, FloatValue: value})
+	}
+	for _, phase := range telemetry.CheckPhases {
+		result, ran := g.results[phase]
+		for ordinal := range g.copies {
+			copyLabel := strconv.Itoa(ordinal)
+			var copyResult telemetry.CheckCopy
+			if ran && ordinal < len(result.Copies) {
+				copyResult = result.Copies[ordinal]
+			}
+			for _, item := range telemetry.CheckCopyItems(phase, ordinal, g.copies) {
+				got, ok := copyResult.Items[item]
+				if !ok {
+					got = telemetry.CheckItem{State: telemetry.CheckMissing}
+				}
+				base := [][2]string{{"phase", phase}, {"copy", copyLabel}, {"item", item}}
+				for _, state := range telemetry.CheckStates {
+					value := 0.0
+					if got.State == state {
+						value = 1
+					}
+					sample(0, value, append(base, [2]string{"state", state})...)
+				}
+				for _, kind := range telemetry.CheckItemKinds[item] {
+					sample(1, got.Differences[kind], append(base, [2]string{"kind", kind})...)
+				}
+				sample(2, got.Coverage, base...)
+				for _, measure := range telemetry.CheckItemMeasures[item] {
+					sample(3, got.Measures[measure], append(base, [2]string{"measure", measure})...)
+				}
+				sample(4, float64(got.Code), base...)
+			}
+			completed := 0.0
+			if !copyResult.Completed.IsZero() {
+				completed = float64(copyResult.Completed.UnixMilli()) / 1000
+			}
+			sample(5, copyResult.Duration.Seconds(), [2]string{"phase", phase}, [2]string{"copy", copyLabel})
+			sample(6, completed, [2]string{"phase", phase}, [2]string{"copy", copyLabel})
+		}
+		control := 0.0
+		if ran && result.Control {
+			control = 1
+		}
+		sample(7, control, [2]string{"phase", phase})
+	}
+	return families
+}

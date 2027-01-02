@@ -3,6 +3,7 @@ package eventstoreaccess
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -170,5 +171,45 @@ func TestTheClientsLeaveOtherCallersTheirConnections(t *testing.T) {
 	}
 	if want := []bool{false, true}; !slices.Equal(reused, want) {
 		t.Fatalf("another client's two requests reused a connection %v, want %v", reused, want)
+	}
+}
+
+// A pinned client sends its login to the endpoint its caller named alone: a redirect is refused
+// before the target sees a request, and no proxy comes from the environment. Control: the
+// migrator's NewClient follows the same redirect and its login reaches the target, so the test can
+// see a login that leaves.
+func TestAPinnedClientFollowsNoRedirectAndTakesNoProxy(t *testing.T) {
+	t.Parallel()
+	var reached atomic.Int64
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-ClickHouse-Key") != "" {
+			reached.Add(1)
+		}
+		fmt.Fprint(w, "1\n")
+	}))
+	t.Cleanup(target.Close)
+	redirecting := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/", http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(redirecting.Close)
+	login := Login{User: "schema", Password: "example-password"}
+	if _, err := NewPinnedClient(redirecting.URL, login).Query(t.Context(), "SELECT 1"); !errors.Is(err, ErrRedirectRefused) {
+		t.Fatalf("a pinned client's statement to a redirecting server answered %v, want ErrRedirectRefused", err)
+	}
+	if n := reached.Load(); n != 0 {
+		t.Fatalf("the redirect's target received the login %d times from a pinned client, want none", n)
+	}
+	if _, err := NewClient(redirecting.URL, login).Query(t.Context(), "SELECT 1"); err != nil {
+		t.Fatalf("control: the migrator's client did not follow the redirect: %v", err)
+	}
+	if n := reached.Load(); n != 1 {
+		t.Fatalf("control: the redirect's target received the migrator's login %d times, want 1, so the test cannot see a login that leaves", n)
+	}
+	pinned := NewPinnedClient(target.URL, login)
+	if proxy := pinned.http.Transport.(*http.Transport).Proxy; proxy != nil {
+		t.Fatal("a pinned client's transport takes a proxy, want none: an environment proxy would carry its login")
+	}
+	if proxy := NewClient(target.URL, login).http.Transport.(*http.Transport).Proxy; proxy == nil {
+		t.Fatal("control: the migrator's transport takes no environment proxy, so the check above shows nothing")
 	}
 }

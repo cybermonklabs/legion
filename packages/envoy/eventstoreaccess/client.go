@@ -54,6 +54,23 @@ func NewClientAt(base string, login Login, address string) *Client {
 	return newClient(base, login, transport)
 }
 
+// ErrRedirectRefused is what a pinned client's statement answers when the server names another
+// place for it: a pinned client sends its login to the one endpoint its caller named, and to no
+// other.
+var ErrRedirectRefused = errors.New("the event store answered with a redirect, which a pinned client does not follow")
+
+// NewPinnedClient is NewClient for an endpoint named in trusted deploy configuration: it takes no
+// proxy from the environment, follows no redirect (a 3xx answer is ErrRedirectRefused, and the
+// login goes nowhere else), and keeps the scheme base names, with Go's certificate and host-name
+// checks for https. Each statement's ctx bounds it.
+func NewPinnedClient(base string, login Login) *Client {
+	transport := newTransport()
+	transport.Proxy = nil
+	client := newClient(base, login, transport)
+	client.http.CheckRedirect = func(*http.Request, []*http.Request) error { return ErrRedirectRefused }
+	return client
+}
+
 func newTransport() *http.Transport {
 	dialer := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
 	return &http.Transport{

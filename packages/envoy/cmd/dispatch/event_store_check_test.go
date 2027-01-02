@@ -1,0 +1,195 @@
+package main
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/internal/metrics"
+)
+
+// hangingCheck is a store check whose copy never answers: each phase holds until its bound ends,
+// then reports every item unavailable. It records when each phase began and what it was given.
+type hangingCheck struct {
+	mu        sync.Mutex
+	phases    []string
+	snapshots [][]telemetry.Visibility
+	rewrites  int
+	open      int
+}
+
+func unavailableResult(phase string) telemetry.CheckResult {
+	items := map[string]telemetry.CheckItem{}
+	for _, item := range telemetry.CheckCopyItems(phase, 0, 1) {
+		items[item] = telemetry.CheckItem{State: telemetry.CheckUnavailable}
+	}
+	return telemetry.CheckResult{Copies: []telemetry.CheckCopy{{Items: items, Duration: time.Minute, Completed: time.Now()}}}
+}
+
+func (h *hangingCheck) note(phase string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.phases = append(h.phases, phase)
+}
+
+func (h *hangingCheck) Boot(ctx context.Context) telemetry.CheckResult {
+	h.note(telemetry.CheckPhaseBoot)
+	<-ctx.Done()
+	return unavailableResult(telemetry.CheckPhaseBoot)
+}
+
+func (h *hangingCheck) Done(_ context.Context, snapshot []telemetry.Visibility, _ error) telemetry.CheckResult {
+	h.note(telemetry.CheckPhaseDone)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.snapshots = append(h.snapshots, snapshot)
+	return unavailableResult(telemetry.CheckPhaseDone)
+}
+
+func (h *hangingCheck) Rewrite(context.Context) telemetry.CheckResult {
+	h.note(telemetry.CheckPhaseRewrite)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.rewrites++
+	result := telemetry.CheckResult{Copies: []telemetry.CheckCopy{{Items: map[string]telemetry.CheckItem{
+		telemetry.CheckRewrite: {State: telemetry.CheckPass, Differences: map[string]float64{}},
+	}}}}
+	if h.rewrites <= h.open {
+		result.Copies[0].Items[telemetry.CheckRewrite] = telemetry.CheckItem{State: telemetry.CheckPartial, Differences: map[string]float64{"open": 1}}
+	}
+	return result
+}
+
+func (h *hangingCheck) seen() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.phases)
+}
+
+// A copy that never answers holds neither the migrations nor the projects' passes: they run at
+// once while the check's boot phase waits out its bound, and the done phase runs after the
+// migrations and the first pass after them, with the pass's own read of Dispatch's visibility.
+// Control: the done phase does not run before the migrations end.
+func TestAnUnansweringCopyDelaysNeitherTheMigrationsNorThePasses(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		ctx, stop := context.WithCancel(t.Context())
+		defer stop()
+		projects := &listedProjects{named: []string{"acme/a"}}
+		check := &hangingCheck{}
+		registry := metrics.New()
+		gauges := registerStoreCheckGauges(registry, 1)
+		refresh := &projectsRefresh{read: projects.read, store: projects, timeout: eventStoreProjectsPassTimeout, current: time.Now(), signals: newStoreCheckSignals()}
+		run := newStoreCheckRun(check, gauges, projects.read, refresh.signals)
+		var workers sync.WaitGroup
+		defer workers.Wait()
+		defer stop()
+		workers.Go(func() { run.run(ctx) })
+		migrated := make(chan time.Time, 1)
+		began := time.Now()
+		workers.Go(func() {
+			keepProjects(ctx, refresh, nil, func(ctx context.Context) bool {
+				migrated <- time.Now()
+				time.Sleep(time.Minute)
+				return true
+			})
+		})
+		synctest.Wait()
+		select {
+		case at := <-migrated:
+			if at.Sub(began) != 0 {
+				t.Fatalf("the migrations began %s after the start, want at once", at.Sub(began))
+			}
+		default:
+			t.Fatal("the migrations did not begin while the check's boot phase waited on its copy")
+		}
+		if got := check.seen(); !slices.Equal(got, []string{telemetry.CheckPhaseBoot}) {
+			t.Fatalf("before the migrations ended the check ran %v, want the boot phase alone", got)
+		}
+		time.Sleep(time.Minute + eventStoreProjectsGap)
+		synctest.Wait()
+		projects.wantHeld(t, "after the migrations", listing("acme/a"))
+		if got := check.seen(); slices.Contains(got, telemetry.CheckPhaseDone) {
+			t.Fatalf("the done phase ran while the boot phase still waited: %v", got)
+		}
+		time.Sleep(storeCheckPhaseTimeout)
+		synctest.Wait()
+		got := check.seen()
+		if !slices.Contains(got, telemetry.CheckPhaseDone) || !slices.Contains(got, telemetry.CheckPhaseRewrite) {
+			t.Fatalf("after the boot phase's bound the check ran %v, want the done and rewrite phases", got)
+		}
+		check.mu.Lock()
+		snapshots := slices.Clone(check.snapshots)
+		check.mu.Unlock()
+		if len(snapshots) != 1 || len(snapshots[0]) != 1 || snapshots[0][0].Project != "PV" {
+			t.Fatalf("the done phase had snapshots %v, want one read of Dispatch's visibility", snapshots)
+		}
+		text := string(registry.Text(storeCheckOutcomeMetric))
+		for _, want := range []string{
+			`envoy_dispatch_event_store_check_outcome{phase="boot",copy="0",item="versions",state="unavailable"} 1`,
+			`envoy_dispatch_event_store_check_outcome{phase="done",copy="0",item="visibility",state="unavailable"} 1`,
+			`envoy_dispatch_event_store_check_outcome{phase="rewrite",copy="0",item="rewrite",state="pass"} 1`,
+			`envoy_dispatch_event_store_check_outcome{phase="rewrite",copy="0",item="changes",state="missing"} 1`,
+		} {
+			if !strings.Contains(text, want+"\n") {
+				t.Errorf("/metrics lacks %s:\n%s", want, text)
+			}
+		}
+	})
+}
+
+// Every item of every phase reports missing until its phase runs, on each configured copy, and a
+// between item on copy 0 alone only where one copy is configured.
+func TestTheStoreCheckGaugesStartMissing(t *testing.T) {
+	t.Parallel()
+	registry := metrics.New()
+	registerStoreCheckGauges(registry, 2)
+	text := string(registry.Text(storeCheckOutcomeMetric))
+	for _, want := range []string{
+		`envoy_dispatch_event_store_check_outcome{phase="boot",copy="0",item="versions",state="missing"} 1`,
+		`envoy_dispatch_event_store_check_outcome{phase="done",copy="1",item="visibility_between",state="missing"} 1`,
+		`envoy_dispatch_event_store_check_outcome{phase="done",copy="1",item="visibility",state="pass"} 0`,
+	} {
+		if !strings.Contains(text, want+"\n") {
+			t.Errorf("/metrics lacks %s:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, `copy="0",item="visibility_between"`) {
+		t.Errorf("copy 0 reports a between item beside a second copy:\n%s", text)
+	}
+	if control := string(registry.Text(storeCheckControlMetric)); !strings.Contains(control, `envoy_dispatch_event_store_check_control{phase="done"} 0`+"\n") {
+		t.Errorf("the control is not 0 before the done phase:\n%s", control)
+	}
+	alone := metrics.New()
+	registerStoreCheckGauges(alone, 1)
+	if text := string(alone.Text(storeCheckOutcomeMetric)); !strings.Contains(text, `envoy_dispatch_event_store_check_outcome{phase="done",copy="0",item="versions_between",state="missing"} 1`+"\n") {
+		t.Errorf("with one copy, copy 0 does not report the between items:\n%s", text)
+	}
+}
+
+// The rewrite phase reads at most once a minute while the change is open, and stops at its bound.
+func TestTheRewritePhaseReadsOnceAMinuteForAtMostItsBound(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		check := &hangingCheck{open: 1000}
+		registry := metrics.New()
+		run := newStoreCheckRun(check, registerStoreCheckGauges(registry, 1), nil, newStoreCheckSignals())
+		run.rewriteFor = 10 * time.Minute
+		began := time.Now()
+		run.rewrite(t.Context())
+		if took := time.Since(began); took > 10*time.Minute {
+			t.Errorf("the rewrite phase ran %s, want at most its bound of 10 minutes", took)
+		}
+		if check.rewrites > 10 {
+			t.Errorf("the rewrite phase read %d times in 10 minutes, want at most once a minute", check.rewrites)
+		}
+		if text := string(registry.Text(storeCheckOutcomeMetric)); !strings.Contains(text, `envoy_dispatch_event_store_check_outcome{phase="rewrite",copy="0",item="rewrite",state="unknown"} 1`+"\n") {
+			t.Errorf("a rewrite still open at the bound is not unknown:\n%s", text)
+		}
+	})
+}
