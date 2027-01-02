@@ -236,7 +236,7 @@ func (e wordsEditor) Edit(_ context.Context, encoded []byte) ([]byte, error) {
 			continue
 		}
 		for _, one := range stretches {
-			if len(one.Markdown) > 200 || len(one.Sent) > 200 || !slices.Equal(one.Inside.Signs, []string{"a. "}) || len(one.Inside.Marks) > 0 {
+			if len(one.Markdown) > 200 || len(one.Sent) > 200 || !slices.Equal(one.Inside.Signs, []string{"a. ", "a.."}) || len(one.Inside.Marks) > 0 {
 				e.t.Errorf("the request hands over %+v", one)
 			}
 			answer := written{Line: node{Type: "paragraph", Content: []node{{Type: "text", Text: one.Sent}}}, Markdown: one.Sent}

@@ -224,6 +224,9 @@ func respelled(t *testing.T, codec doctext.Codec, markdown string) (*pmdoc.Rende
 		if !written[0].Same || strings.TrimRight(written[0].Markdown, "\n")+"\n" != markdown {
 			return nil, false
 		}
+		if again, err := doctext.Go().Read(t.Context(), []doctext.Piece{{Markdown: markdown, Source: doctext.Sent, Place: doctext.Whole}}); err != nil || again[0].Refused != nil {
+			return nil, false
+		}
 		return &pmdoc.RenderedDocument{Tree: tree, Markdown: markdown, Offsets: written[0].Offsets}, true
 	}
 	return nil, false
