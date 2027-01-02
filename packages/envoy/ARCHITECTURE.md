@@ -1724,16 +1724,6 @@ The six share one module, which pins their dependency versions, and one image; t
   The check-in parts of `PATCH /api/v2/issues/{key}` declare none and keep the rule themselves: in the write, and again before a kept answer, they answer an issue that the caller may not read as an issue that does not exist.
   The handler asks for itself whether its caller reads the row (`RequireCallerReads`), before any rule about what the row holds, because the gates let some callers past a row they may not read.
 
-- One address of `/api/v2` may answer for several kinds of a thing: its row states `Cases` in place of a handler, and each case is an entry, a whole row with the caller's rule, the sight, the limit of a body and the kept answers of that kind (`internal/dispatch/api/core/route_cases.go`).
-  A right stands on the entry and never beside `Cases`, so no kind takes the rule of another.
-  An entry keeps the name that its own address has or had, so an `Idempotency-Key` and the check for hidden things know a write by one name at both addresses, and the server does not start while two rows of one name differ in a rule.
-  Of a rule that is a function, it compares only whether both rows state one.
-  The switch asks the gates of the cases before it looks anything up or reads the body.
-  Where the choice of the case looks a thing up, it sees what the caller sees, and for a write by a results token or a delegated one the project of that token alone.
-  A delegated token keeps the caller's view where a case that the request can reach states `DelegationRead`.
-  A limited token that only some cases admit gets one refusal for each thing that is not for it, whether the thing is missing, hidden or of another kind.
-  The limits are those of `RefuseLimitedToken`: a caller whom another rule refuses gets the refusal of that rule once the case is known.
-
 - Dispatch judges the answer and the reason of a check's `pass_stands` on every result, for every reader, and takes the roles, the results and the commit that it names from the results the reader is shown.
   So a yes can come with no result named.
 
@@ -2470,7 +2460,6 @@ The six share one module, which pins their dependency versions, and one image; t
   They leave out a blocker that their reader may not read, and `eligible` of `/api/v2` still counts it.
 
 - A list of `/api/v2` states its orders on its route's row (`Orders`), and which of them no change moves (`Fixed`).
-  An address with cases states none: each case is paged in the orders of its own entry.
   The decoder opens the page that the query names in such an order, and refuses a `page_token` of another list or other filters before the handler runs (`openPage` in `internal/dispatch/api/usecases`).
   The list's statement takes its `ORDER BY` and the condition of the rows behind a place from the same order (`internal/dispatch/platform/keyset`), so that the two cannot differ.
   `OwnPage` on the row names the queries whose page the list reads itself: an issue list's `changed_after`, and the token of a continued list.

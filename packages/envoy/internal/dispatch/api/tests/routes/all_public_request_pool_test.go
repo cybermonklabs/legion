@@ -35,16 +35,16 @@ func TestAllPublicDeploymentUnchanged(t *testing.T) {
 	inClass := func(route core.ApiRouteForTest) bool {
 		return route.OnRequestPool && route.Method == http.MethodGet && !route.AtSecondAddress()
 	}
-	visits := apptest.VisitsOfEntries(t, true, inClass)
+	visits := apptest.VisitsOf(t, true, inClass)
 	testserver.InEachRowSecurityState(t, world.Raw, &roles, nil, func(state testserver.RowSecurityState) {
-		for _, route := range core.RoutesAndEntries(table) {
+		for _, route := range table {
 			if !inClass(route) {
 				continue
 			}
 			name := apptest.RouteName(route)
 			drive, driven := driveOf(name)
 			if !driven {
-				t.Errorf("%s has no drive in ReadRowDrives, GetWriteDrives or MadeUpDrives", name)
+				t.Errorf("%s has no drive in ReadRowDrives or GetWriteDrives", name)
 				continue
 			}
 			target := world.Fill(t, testserver.DriveAt(t, table, route, drive).Target)

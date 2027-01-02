@@ -102,7 +102,7 @@ func TestEveryV2RouteAnswersItsRefusalsAsProblems(t *testing.T) {
 	}
 	hooked := apptest.Table(true)
 	index := slices.IndexFunc(hooked, func(route core.ApiRouteForTest) bool {
-		return route.TestHook.Marked() && !testserver.MadeUp(route) && route.Version == core.ApiV2ForTest && route.Method == http.MethodGet && !strings.Contains(route.Pattern, "{")
+		return route.TestHook.Marked() && route.Version == core.ApiV2ForTest && route.Method == http.MethodGet && !strings.Contains(route.Pattern, "{")
 	})
 	if index < 0 {
 		t.Fatal("no test hook is a GET under /api/v2 without a path parameter to answer a plain refusal")

@@ -311,10 +311,10 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 	}, slices.Concat(apitest.RowsFor(&contentWriteProbesByModule, f)...))
 
 	routes := map[string]core.ApiRouteForTest{}
-	for _, route := range core.RoutesAndEntries(apptest.Table(true)) {
+	for _, route := range apptest.Table(true) {
 		routes[apptest.RouteName(route)] = route
 	}
-	visits := apptest.VisitsOfEntries(t, true, func(route core.ApiRouteForTest) bool {
+	visits := apptest.VisitsOf(t, true, func(route core.ApiRouteForTest) bool {
 		return route.WritesContent || undeclaredDocumentRoute(route)
 	})
 	wroteAsDeclared, heldToNone := 0, 0

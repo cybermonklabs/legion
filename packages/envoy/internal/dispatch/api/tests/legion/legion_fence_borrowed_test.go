@@ -152,7 +152,7 @@ func borrowedRouteInventory(t *testing.T) {
 	t.Helper()
 	mounted, covered := map[string]bool{}, map[string]bool{}
 	mux := http.NewServeMux()
-	for _, route := range core.RoutesAndEntries(apptest.ReadOnlyTable()) {
+	for _, route := range apptest.ReadOnlyTable() {
 		if route.Method == http.MethodGet || !core.AdmitsDelegationForTest(core.ApiRoutePolicyForTest(route), route.Method) {
 			continue
 		}

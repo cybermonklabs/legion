@@ -1,10 +1,9 @@
 package api
 
 import (
-	"slices"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 // RouteDeclarations is each route /api/v2 serves on a server without test hooks, read from the
@@ -16,14 +15,13 @@ func RouteDeclarations() []requestkit.RouteDeclaration {
 	served := requestkit.ServedAt(core.ApiV2, (&server{Server: &core.Server{}}).routes())
 	declarations := make([]requestkit.RouteDeclaration, len(served))
 	for index, route := range served {
-		answering := slices.Collect(core.AnsweringRoutes(served[index : index+1]))
 		declarations[index] = requestkit.RouteDeclaration{
 			Method:              route.Method,
 			Path:                route.Pattern,
-			NoRequestKey:        !slices.ContainsFunc(answering, func(held *core.ApiRoute) bool { return !held.NoRequestKey }),
-			CallerIntrospection: !slices.ContainsFunc(answering, func(held *core.ApiRoute) bool { return !held.CallerIntrospection }),
-			AnswersAsOf:         slices.ContainsFunc(answering, func(held *core.ApiRoute) bool { return answersAtACut(*held) }),
-			ReleasesRefusals:    slices.ContainsFunc(answering, func(held *core.ApiRoute) bool { return held.ReleasesRefusals() }),
+			NoRequestKey:        route.NoRequestKey,
+			CallerIntrospection: route.CallerIntrospection,
+			AnswersAsOf:         route.Read.AsOf == routing.AsOfAnswers,
+			ReleasesRefusals:    route.ReleasesRefusals(),
 		}
 	}
 	return declarations
