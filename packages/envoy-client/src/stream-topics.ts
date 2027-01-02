@@ -225,7 +225,8 @@ export function warningsForNamedTopics(
   for (const name of named) {
     const topic = normalizeSubscriptionTopic(name);
     for (const form of topicForms(topic)) asked.add(form);
-    const repository = githubRepositoryKey(topic);
+    const base = topic.endsWith(".>") ? githubRepositoryKey(topic.slice(0, -2)) : undefined;
+    const repository = base ?? githubRepositoryKey(topic);
     if (repository !== undefined) repositories.add(repository);
   }
   return answer.warnings.filter((warning) => {

@@ -225,6 +225,15 @@ describe("the warnings a subscribe tool shows", () => {
     expect(warningsForNamedTopics(warned, ["github.acme.widgets.body"])).toEqual([unwired]);
   });
 
+  test("read a wildcard's repository from the base that the call registers beside it", () => {
+    const body =
+      "no GitHub event for acme/widgets_body in the stream's retention window; is the App installed there?";
+    const warned = answered(unwired, body);
+    expect(warningsForNamedTopics(warned, ["github.acme.widgets.body.>"])).toEqual([unwired]);
+    expect(warningsForNamedTopics(warned, ["github.acme.widgets.readiness.>"])).toEqual([unwired]);
+    expect(warningsForNamedTopics(warned, ["github.acme.widgets.>"])).toEqual([unwired]);
+  });
+
   test("keep a colon in a warned topic, but not the colon that separates a GitHub warning", () => {
     const probe = "notifications.lxspec.probe:";
     const github = "notifications.github.acme.widgets.tools:";
