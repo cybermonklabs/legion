@@ -17,7 +17,7 @@ function countedLine(item: VerificationAnswer["counted"][number]): string {
   const id = item.id === "" ? "" : ` ${item.id}`;
   const source = item.source === "" ? "" : ` by ${item.source}`;
   const detail = item.detail === "" ? "" : `: ${item.detail}`;
-  const answer = item.carried?.answer === undefined ? "" : `: ${item.carried.answer}`;
+  const answer = `: ${item.carried?.answer}`;
   const carried =
     item.carried == null ? "" : ` (carried from ${short(item.carried.from)}${answer})`;
   return `counted ${item.kind}${id} at ${short(item.commit)}${source}${detail}${carried}`;
