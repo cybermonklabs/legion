@@ -262,6 +262,7 @@ func (d *drivers) words() map[string]int {
 type comebacks struct {
 	mail, receipts              []time.Duration
 	withoutMail, withoutReceipt []string
+	whole                       int
 }
 
 func (d *drivers) returned(since time.Time) (c comebacks) {
@@ -298,9 +299,15 @@ func (d *drivers) returned(since time.Time) (c comebacks) {
 		}
 	}
 	for session, asked := range began {
-		c.mail = append(c.mail, time.Duration(lastMail[session]-asked))
-		if !slices.Contains(c.withoutReceipt, session) {
-			c.receipts = append(c.receipts, time.Duration(lastReceipt[session]-asked))
+		if last := lastMail[session]; last != 0 {
+			c.mail = append(c.mail, time.Duration(last-asked))
+		}
+		if slices.Contains(c.withoutReceipt, session) {
+			continue
+		}
+		c.whole++
+		if last := lastReceipt[session]; last != 0 {
+			c.receipts = append(c.receipts, time.Duration(last-asked))
 		}
 	}
 	slices.Sort(c.mail)
@@ -503,8 +510,8 @@ func TestTheRecordHoldsWhatWasSent(t *testing.T) {
 	}
 	leaves()
 	back := d.returned(comesSlowly())
-	if len(back.receipts) != sessions-sets {
-		t.Fatalf("the record has %d whole returns, want %d", len(back.receipts), sessions-sets)
+	if back.whole != sessions-sets {
+		t.Fatalf("the record has %d whole returns, want %d", back.whole, sessions-sets)
 	}
 	t.Logf("back over a while: %s", back)
 
