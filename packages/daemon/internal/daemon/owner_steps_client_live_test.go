@@ -107,17 +107,41 @@ Make the change the issue asks for.
 // has a part of its own for that.
 const ownerStepsClientPartEnv = "OWNER_STEPS_CLIENT_PART"
 
+// ownerStepsClientDeclaredEnv holds the parts Bazel declares, one target each (proofs.bzl). The
+// test refuses a list other than its own, so no part, and no host's checks, goes without a target.
+const ownerStepsClientDeclaredEnv = "OWNER_STEPS_CLIENT_DECLARED_PARTS"
+
 var ownerStepsClientParts = []string{"planned", "cancelled", "hosts-omp", "hosts-claude", "older"}
 
 // hostsPart is the part that makes host's checks.
 func hostsPart(host string) string { return "hosts-" + host }
 
-//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
-func TestOwnerStepsClientLive(t *testing.T) {
+// ownerStepsClientPartsRefusal says why the parts do not match the hosts or the parts Bazel
+// declares: each host has its hosts part, each hosts part has its host, and a declared list, when
+// there is one, is the test's list.
+func ownerStepsClientPartsRefusal(declared string, isDeclared bool) error {
 	for _, host := range clientHosts {
 		if !slices.Contains(ownerStepsClientParts, hostsPart(host)) {
-			t.Fatalf("the parts %v hold no %s for the host %s", ownerStepsClientParts, hostsPart(host), host)
+			return fmt.Errorf("the parts %v hold no %s for the host %s", ownerStepsClientParts, hostsPart(host), host)
 		}
+	}
+	for _, name := range ownerStepsClientParts {
+		if host, ok := strings.CutPrefix(name, hostsPart("")); ok && !slices.Contains(clientHosts, host) {
+			return fmt.Errorf("the part %s names the host %s, which is not one of the hosts %v", name, host, clientHosts)
+		}
+	}
+	if isDeclared && !slices.Equal(strings.Fields(declared), ownerStepsClientParts) {
+		return fmt.Errorf("the parts %q that Bazel declares (%s, from OWNER_STEPS_CLIENT_PARTS in scripts/e2e/lib/proofs.bzl) are not this test's parts %v: make the two lists the same",
+			declared, ownerStepsClientDeclaredEnv, ownerStepsClientParts)
+	}
+	return nil
+}
+
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
+func TestOwnerStepsClientLive(t *testing.T) {
+	declared, isDeclared := os.LookupEnv(ownerStepsClientDeclaredEnv)
+	if err := ownerStepsClientPartsRefusal(declared, isDeclared); err != nil {
+		t.Fatal(err)
 	}
 	part := os.Getenv(ownerStepsClientPartEnv)
 	if part != "" && !slices.Contains(ownerStepsClientParts, part) {
@@ -140,8 +164,8 @@ func TestOwnerStepsClientLive(t *testing.T) {
 	for _, issue := range l.issues {
 		keys = append(keys, issue.key)
 	}
-	l.note("Dispatch %s, project %s, issues %v for the part %q (every part when empty) of %v, hosts %v; daemon at %s (contract %d); current client of %s",
-		l.dispatch.base, l.cfg.Project, keys, part, ownerStepsClientParts, clientHosts, l.d.base, api.DaemonAPIVersion(), l.root)
+	l.note("Dispatch %s, project %s, issues %v for the part %q (every part when empty) of %v (Bazel declares %q), hosts %v; daemon at %s (contract %d); current client of %s",
+		l.dispatch.base, l.cfg.Project, keys, part, ownerStepsClientParts, declared, clientHosts, l.d.base, api.DaemonAPIVersion(), l.root)
 	if runs("planned") {
 		l.plannedChecks(key("planned"))
 	}

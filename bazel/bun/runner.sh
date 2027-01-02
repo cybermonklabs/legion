@@ -215,27 +215,7 @@ if [ "$install" != - ]; then
   if [ "$store_in_copy" = true ]; then
     LC_ALL=C TAR_OPTIONS= tar -xf "$TEST_SRCDIR/$install" -C "$ws"
   else
-    store=$(readlink -e "$TEST_SRCDIR/${install%/*}/store/.root") || {
-      echo "runner.sh: no declared install outputs beside $install" >&2
-      exit 2
-    }
-    store=${store%/*}
-    mkdir -p "$ws/node_modules"
-    entries=()
-    for entry in "$store"/node_modules/* "$store"/node_modules/.[!.]*; do
-      [ -e "$entry" ] || [ -L "$entry" ] || continue
-      if [ "${entry##*/}" = .bun ]; then
-        ln -s "$entry" "$ws/node_modules/.bun"
-      else
-        entries+=("$entry")
-      fi
-    done
-    [ "${#entries[@]}" = 0 ] || cp -a -- "${entries[@]}" "$ws/node_modules/"
-    while IFS= read -r member; do
-      [ "$member" != node_modules ] || continue
-      mkdir -p "$ws/${member%/*}"
-      cp -a -- "$store/$member" "$ws/${member%/*}/"
-    done < "$TEST_SRCDIR/$install"
+    bash "$TEST_SRCDIR/_main/bazel/bun/link-store.sh" "$TEST_SRCDIR/$install" "$ws"
   fi
 fi
 
