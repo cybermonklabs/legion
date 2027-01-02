@@ -16,8 +16,8 @@
     },
     "status": {
       "type": [
-        "null",
-        "integer"
+        "integer",
+        "null"
       ]
     }
   },
