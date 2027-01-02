@@ -13,6 +13,7 @@ go_library(
         "modules.go",
         "modules_testhooks.go",
         "openapi.go",
+        "related_searches.go",
         "sets.go",
         "table_testhooks.go",
     ],
@@ -22,6 +23,7 @@ go_library(
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/allroutes",
         "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/api/search",
         "//packages/envoy/internal/dispatch/app/docbuild",
         "//packages/envoy/internal/dispatch/app/humaconfig",
         "//packages/envoy/internal/dispatch/app/humadoc",
@@ -44,6 +46,7 @@ go_test(
         "openapi_test.go",
         "refusal_headers_test.go",
         "refused_key_test.go",
+        "related_searches_test.go",
         "scratch_forms_test.go",
         "scratch_past_test.go",
         "scratch_rig_test.go",
@@ -58,6 +61,7 @@ go_test(
     shared_inner = True,  # keep
     deps = [
         ":app",
+        "//packages/envoy/dispatchops/relatedsearches",
         "//packages/envoy/dispatchwire",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",

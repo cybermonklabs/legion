@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/sjawhar/envoy/dispatchops/relatedsearches"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -36,6 +37,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	WriteClass:     routing.ScopeProject,
 	DelegationRead: true,
 	Shape: core.RouteShape{
-		Status: http.StatusOK, Response: displaymodel.Suggestions{}, Request: RelatedRequest{},
+		Status: http.StatusOK, Response: displaymodel.Suggestions{}, Request: relatedsearches.RelatedCheckInput{},
 	},
 })

@@ -1,20 +1,22 @@
 package search
 
 import (
+	"context"
 	"errors"
-
 	"net/http"
 	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchops/relatedsearches"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/issues"
-
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -23,7 +25,7 @@ import (
 const relatedExcludeLimit = 50
 
 func (s *Server) postRelated(w http.ResponseWriter, r *http.Request) {
-	var request RelatedRequest
+	var request relatedsearches.RelatedCheckInput
 	if err := core.DecodeJSON(r, &request); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -32,10 +34,6 @@ func (s *Server) postRelated(w http.ResponseWriter, r *http.Request) {
 		core.CapExceeded(w, r, "title", length, contracts.IssueTitleMax)
 		return
 	}
-	s.answerRelated(w, r, request, true)
-}
-
-func (s *Server) answerRelated(w http.ResponseWriter, r *http.Request, request RelatedRequest, question bool) {
 	project := r.PathValue("key")
 	if !core.ProjectKeyPattern.MatchString(project) {
 		core.WriteError(w, r, apicode.InvalidProject, core.ProjectKeyProblem("key", project))
@@ -46,15 +44,24 @@ func (s *Server) answerRelated(w http.ResponseWriter, r *http.Request, request R
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if !slices.Contains(viewer.Sees, project) {
-		s.WriteHandlerError(w, r, core.ErrProjectNotFound())
+	suggestions, err := s.related(r.Context(), viewer, project, request, true, texttrees.Wanted(r))
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
+	}
+	routing.WriteJSON(w, http.StatusOK, suggestions)
+}
+
+func (s *Server) related(
+	ctx context.Context, viewer model.Viewer, project string, request relatedsearches.RelatedCheckInput, question, trees bool,
+) (*displaymodel.Suggestions, error) {
+	if !slices.Contains(viewer.Sees, project) {
+		return nil, core.ErrProjectNotFound()
 	}
 	request.ExcludeIssue = strings.TrimSpace(request.ExcludeIssue)
 	if request.ExcludeIssue != "" {
-		if err := s.requireProjectIssue(r, project, request.ExcludeIssue); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+		if err := s.requireProjectIssue(ctx, project, request.ExcludeIssue); err != nil {
+			return nil, err
 		}
 	}
 	excluded := make([]string, 0, len(request.ExcludeIssues))
@@ -63,11 +70,10 @@ func (s *Server) answerRelated(w http.ResponseWriter, r *http.Request, request R
 			excluded = append(excluded, key)
 		}
 	}
-	if err := s.requireProjectIssues(r, project, excluded); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+	if err := s.requireProjectIssues(ctx, project, excluded); err != nil {
+		return nil, err
 	}
-	suggestions := searchkit.Of(s.Server).RelatedCheck(r.Context(), searchkit.RelatedInput{
+	return searchkit.Of(s.Server).RelatedCheck(ctx, searchkit.RelatedInput{
 		Project:       project,
 		Text:          request.CheckText(),
 		Title:         request.Title,
@@ -75,20 +81,19 @@ func (s *Server) answerRelated(w http.ResponseWriter, r *http.Request, request R
 		ExcludeIssues: excluded,
 		KeywordsOnly:  request.KeywordsOnly,
 		Question:      question,
-		Trees:         texttrees.Wanted(r),
+		Trees:         trees,
 		Viewer:        fixedRelatedViewer(viewer),
-	})
-	routing.WriteJSON(w, http.StatusOK, suggestions)
+	}), nil
 }
 
-func (s *Server) requireProjectIssue(r *http.Request, project, key string) error {
+func (s *Server) requireProjectIssue(ctx context.Context, project, key string) error {
 	if !text.IsIssueKey(key) {
 		return core.Errorf(apicode.ExcludeIssueInput, "exclude_issue %q is not an issue key", key)
 	}
-	stop := core.AuthTimeOf(r.Context()).Span()
-	issueProject, err := issues.ProjectOf(r.Context(), s.Deps.Store.Pool, key)
+	stop := core.AuthTimeOf(ctx).Span()
+	issueProject, err := issues.ProjectOf(ctx, s.Deps.Store.Pool, key)
 	stop()
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && issueProject != project && !core.ProjectSeen(r.Context())(issueProject) {
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && issueProject != project && !core.ProjectSeen(ctx)(issueProject) {
 		return core.Errorf(apicode.ExcludeIssueInput, "exclude_issue issue %s not found", key)
 	}
 	if err != nil {
@@ -100,7 +105,7 @@ func (s *Server) requireProjectIssue(r *http.Request, project, key string) error
 	return nil
 }
 
-func (s *Server) requireProjectIssues(r *http.Request, project string, keys []string) error {
+func (s *Server) requireProjectIssues(ctx context.Context, project string, keys []string) error {
 	if len(keys) == 0 {
 		return nil
 	}
@@ -114,7 +119,7 @@ func (s *Server) requireProjectIssues(r *http.Request, project string, keys []st
 		}
 	}
 	var missing []string
-	if err := s.Deps.Store.Pool.QueryRow(r.Context(), `
+	if err := s.Deps.Store.Pool.QueryRow(ctx, `
 		select coalesce(array_agg(k.key order by k.ordinality), '{}')
 		  from unnest($1::text[]) with ordinality k(key, ordinality)
 		 where not exists (select 1 from issues i where i.key = k.key and i.project_key = $2)
@@ -126,20 +131,4 @@ func (s *Server) requireProjectIssues(r *http.Request, project string, keys []st
 			"exclude_issues %s is not an issue of project %s", missing[0], project)
 	}
 	return nil
-}
-
-type RelatedRequest struct {
-	Title         string   `json:"title"`
-	Text          string   `json:"text"`
-	ExcludeIssue  string   `json:"exclude_issue"`
-	ExcludeIssues []string `json:"exclude_issues"`
-	KeywordsOnly  bool     `json:"keywords_only"`
-}
-
-func (request RelatedRequest) CheckText() string {
-	title, text := strings.TrimSpace(request.Title), strings.TrimSpace(request.Text)
-	if title == "" || text == "" {
-		return title + text
-	}
-	return title + "\n" + text
 }
