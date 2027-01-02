@@ -1298,9 +1298,10 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     };
   }, []);
   useEffect(() => {
+    if (input.opens === "panel") return;
     const words = takeBarDraft(input.login);
     if (words !== undefined) input.onReturn(words);
-  }, [input.login, input.onReturn]);
+  }, [input.login, input.onReturn, input.opens]);
   const failedKept = failureKept(run) === "kept";
   useEffect(() => {
     if (id === undefined) return;
@@ -1533,24 +1534,24 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         if (ticket.cancelled) return;
         const unseen = unseenChip(error, place);
         const vanished = unseen === undefined && runGone(error);
-        if ((runNotLatest(error) || vanished) && ticket.sent?.id !== undefined) {
-          if (vanished) markGone(ticket.sent.id);
-          if (ticket.left === true) {
-            const back = ticket.back ?? words;
-            const followed = ticket.sent.id;
-            if (vanished) keepBarDraft(input.login, back);
-            else if (input.login !== undefined) {
-              const kept = keptRun(followed);
-              const draft = kept?.draft?.trim() ? `${back}\n${kept.draft}` : back;
-              keepRun({
-                ...(kept ?? { id: followed, login: input.login, place, typed }),
-                draft,
-                earlier: earlier.at(-1) === followed ? earlier.slice(0, -1) : earlier,
-                facts: card.facts,
-              });
-            }
-            return;
+        const followed = ticket.sent?.id;
+        if (vanished && followed !== undefined) markGone(followed);
+        if (ticket.left === true) {
+          const back = ticket.back ?? words;
+          if (followed === undefined || vanished) keepBarDraft(input.login, back);
+          else if (input.login !== undefined) {
+            const kept = keptRun(followed);
+            const draft = kept?.draft?.trim() ? `${back}\n${kept.draft}` : back;
+            keepRun({
+              ...(kept ?? { id: followed, login: input.login, place, typed }),
+              draft,
+              earlier: earlier.at(-1) === followed ? earlier.slice(0, -1) : earlier,
+              facts: card.facts,
+            });
           }
+          return;
+        }
+        if ((runNotLatest(error) || vanished) && followed !== undefined) {
           carryQueue(
             ticket,
             start({
