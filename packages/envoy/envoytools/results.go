@@ -131,7 +131,7 @@ func keyTakenOf(raw []byte, tool string) keyTaken {
 	var held listenerwire.SendResponse
 	_ = json.Unmarshal(raw, &held)
 	return keyTaken{
-		Message: fmt.Sprintf("not delivered: another sender's message (%s) already holds this idempotency_key, so Envoy stored nothing for you; %s", held.EventID, keyTakenAgain[tool]),
+		Message: fmt.Sprintf("not delivered: another message (%s) already holds this idempotency_key, so Envoy stored nothing for you; %s", held.EventID, keyTakenAgain[tool]),
 		EventID: held.EventID, Topic: held.Topic, KeyTaken: true,
 	}
 }
