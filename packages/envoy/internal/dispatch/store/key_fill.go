@@ -522,6 +522,9 @@ func (s *Store) countUnsourcedRows(ctx context.Context, log *slog.Logger, classe
 const unsourcedRowsLeft = "dispatch: the key fill leaves rows without their source"
 
 func (s *Store) fillKeys(ctx context.Context, log *slog.Logger, classes RowSecurityList, fills []keyFill) error {
+	if timing, ok := ctx.Value(directPostTimingKey{}).(directPostTiming); ok {
+		timing["offered"] = directPostPhase{calls: len(fills)}
+	}
 	var failed []error
 	held := map[string]bool{}
 	for _, fill := range fills {
@@ -608,6 +611,7 @@ func (l RowSecurityList) holdDependents(held map[string]bool) {
 }
 
 func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecurityList, fill keyFill) error {
+	endConstruction := directPostClock(ctx, "construct")
 	progress := fill.progress
 	if progress == "" {
 		progress = fill.table
@@ -638,7 +642,14 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 	var changed []string
 	var passed string
 	placing := sessionPlacing{looked: map[string]bool{}}
-	if done, err := s.prepareKeyFill(ctx, fill, progress); err != nil || done {
+	endConstruction()
+	endPrepare := directPostClock(ctx, "prepare")
+	done, err := s.prepareKeyFill(ctx, fill, progress)
+	endPrepare()
+	if done {
+		directPostClock(ctx, "complete")()
+	}
+	if err != nil || done {
 		return err
 	}
 	fill.around = s.besideRecordingServers(fill.around)
@@ -680,7 +691,8 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 	if fill.afterMarks {
 		ready = s.noSessionTupleMark(log, fill.table)
 	}
-	if err := s.walkBlocks(ctx, blockWalk{
+	endWalk := directPostClock(ctx, "walk")
+	err = s.walkBlocks(ctx, blockWalk{
 		over:     fill.over,
 		peek:     peek,
 		prepare:  prepare,
@@ -761,7 +773,9 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 				log.Info(unsourcedRowsLeft, "table", fill.table, "rows", reached.unsourced)
 			}
 		},
-	}); err != nil {
+	})
+	endWalk()
+	if err != nil {
 		return err
 	}
 	if fill.places != "" {

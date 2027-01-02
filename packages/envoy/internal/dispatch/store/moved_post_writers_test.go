@@ -608,6 +608,7 @@ var namesDirectPost = []struct{ name, table, where string }{
 // leave out one step of the direct posts and name the rows that keep their gap: the last step waits for the other two.
 func TestTheFillRepairsTheDirectPostsFromBefore(t *testing.T) {
 	t.Parallel()
+	rootStarted := time.Now()
 	before := versionBeforeDirectPosts(t)
 	for _, state := range []struct {
 		name  string
@@ -627,7 +628,36 @@ func TestTheFillRepairsTheDirectPostsFromBefore(t *testing.T) {
 		for _, without := range []string{"no step", directPostBroadcastsStep, directPostRequestKeysStep, directPostsStep} {
 			t.Run(state.name+"/without "+without, func(t *testing.T) {
 				t.Parallel()
+				phaseStart := time.Now()
+				leafOffset := time.Since(rootStarted)
+				migrationTiming, firstTiming, repeatTiming := directPostTiming{}, directPostTiming{}, directPostTiming{}
+				t.Cleanup(func() {
+					var detail []string
+					add := func(prefix string, timing directPostTiming, names ...string) {
+						for _, name := range names {
+							value := timing[name]
+							detail = append(detail, fmt.Sprintf("%s_%s=%d,%d", prefix, name, value.calls, value.total.Nanoseconds()))
+						}
+					}
+					add("replay", migrationTiming, "migration", "ledger", "sql", "roles", "nontransactional")
+					add("first", firstTiming, "offered", "construct", "prepare", "complete", "walk")
+					if without == "no step" {
+						add("repeat", repeatTiming, "reset", "offered", "construct", "prepare", "complete", "walk", "count")
+					}
+					t.Logf("STORE_DIRECT_DETAIL name=%s start_ns=%d %s", t.Name(), leafOffset.Nanoseconds(), strings.Join(detail, " "))
+				})
+				var phases []string
+				phase := func(name string) {
+					now := time.Now()
+					phases = append(phases, fmt.Sprintf("%s=%d", name, now.Sub(phaseStart).Nanoseconds()))
+					phaseStart = now
+				}
+				t.Cleanup(func() {
+					phase("cleanup")
+					t.Logf("STORE_CUT_PHASES name=%s %s", t.Name(), strings.Join(phases, " "))
+				})
 				database := openMigratedTestStore(t, before)
+				phase("open_before")
 				changeRow(t, database, `insert into projects (key, name, default_assignee) values ('DIRPUB', 'direct public', 'alice'), ('DIRPRIV', 'direct private', 'alice')`)
 				changeRow(t, database, `insert into agent_sessions (id, project_key, placed_by_broker) values ($1, 'DIRPRIV', true)`, agentOfPrivate)
 				if state.ended {
@@ -635,17 +665,26 @@ func TestTheFillRepairsTheDirectPostsFromBefore(t *testing.T) {
 				}
 				changeRow(t, database, unpauseKeyFill)
 				writeOlderDirectPosts(t, database)
-				migrateAbove(t, database, before, latestVersion)
+				phase("write_before")
+				migrationCtx := context.WithValue(context.Background(), directPostTimingKey{}, migrationTiming)
+				if err := applyAboveWith(migrationCtx, database, shippedMigrations(t), before, latestVersion, (*Store).applyMigration); err != nil {
+					t.Fatal(err)
+				}
+				phase("migrate_above")
 				var paused bool
 				if err := database.Pool.QueryRow(t.Context(), `select paused from key_fill_control`).Scan(&paused); err != nil || paused != state.ended {
 					t.Errorf("the migration leaves the fill paused %t (%v), want %t", paused, err, state.ended)
 				}
 				changeRow(t, database, unpauseKeyFill)
 				copyMovedPostWriters(t, database, 0)
+				phase("copy_writers")
 				fills := slices.DeleteFunc(rowSecurityKeyFills(), func(fill keyFill) bool { return fill.progress == without })
-				if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, fills); err != nil {
+				phase("list_steps")
+				fillCtx := context.WithValue(t.Context(), directPostTimingKey{}, firstTiming)
+				if err := database.fillKeys(fillCtx, discardLog, RowSecurityClasses, fills); err != nil {
 					t.Fatal(err)
 				}
+				phase("fill")
 				for _, row := range namesDirectPost {
 					var held bool
 					if err := database.Pool.QueryRow(t.Context(), `select coalesce(to_jsonb(t) ->> 'subject_project', to_jsonb(t) ->> 'project_key', '') = 'DIRPRIV' or coalesce(to_jsonb(t) -> 'target_project_keys', '[]') ? 'DIRPRIV'
@@ -659,11 +698,15 @@ func TestTheFillRepairsTheDirectPostsFromBefore(t *testing.T) {
 				if without != directPostsStep {
 					requireDirectPostsStep(t, database, "without "+without, without == "no step")
 				}
+				phase("check_keys")
 				if without == "no step" {
 					requireRowSecurityExpectedKeys(t, database, []string{"broadcasts", "comment_deliveries", "comments", "delivery_intents", "events", "going_events", "going_request_posts", "going_requests", "post_body_history", "request_keys"})
-					if written := passAgain(t, database, rowSecurityKeyFills()); written != 0 {
+					phase("check_registries")
+					repeatCtx := context.WithValue(t.Context(), directPostTimingKey{}, repeatTiming)
+					if written := passAgainWithContext(t, repeatCtx, database, rowSecurityKeyFills()); written != 0 {
 						t.Errorf("a second pass over every step writes %d rows, want none", written)
 					}
+					phase("repeat_fill")
 				}
 			})
 		}
@@ -673,14 +716,22 @@ func TestTheFillRepairsTheDirectPostsFromBefore(t *testing.T) {
 // passAgain runs the steps from their beginning and answers how many rows they write. The step that places sessions counts
 // those that it looks at. A step that writes a row whose keys are right finds it again in each walk and never ends, so the
 // steps have a minute.
-func passAgain(t *testing.T, database *Store, fills []keyFill) (written int64) {
+func passAgain(t *testing.T, database *Store, fills []keyFill) int64 {
 	t.Helper()
+	return passAgainWithContext(t, t.Context(), database, fills)
+}
+
+func passAgainWithContext(t *testing.T, ctx context.Context, database *Store, fills []keyFill) (written int64) {
+	t.Helper()
+	endReset := directPostClock(ctx, "reset")
 	changeRow(t, database, `update key_fills set done_at = null, next_block = 0, stale = 0, filled = 0`)
-	ctx, stop := context.WithTimeout(t.Context(), time.Minute)
+	endReset()
+	ctx, stop := context.WithTimeout(ctx, time.Minute)
 	defer stop()
 	if err := database.fillKeys(ctx, discardLog, RowSecurityClasses, fills); err != nil {
 		t.Fatalf("the pass does not end by itself: %v", err)
 	}
+	defer directPostClock(ctx, "count")()
 	for _, fill := range fills {
 		if fill.places == "" {
 			written += readKeyFill(t, database, cmp.Or(fill.progress, fill.table)).filled
