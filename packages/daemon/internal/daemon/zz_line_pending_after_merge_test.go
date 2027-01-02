@@ -201,6 +201,7 @@ The protected main ref matches the recorded merge.
 		}
 	}
 	if !k.watch(45*time.Second, collect) || notices != 1 {
+		diagDumpPending(k, facts.Issue, facts.Number)
 		t.Fatalf("the original architect received %d notices for the recorded merge before the tester asked for Close; want one", notices)
 	}
 	t.Logf("the original architect received the pending check instruction for %s#%d at %s", liveRepo, facts.Number, retroMergeCommit)
@@ -344,4 +345,47 @@ func pendingAfterMergeInbox(t *testing.T, listener *idleRigListener, bus *nats.C
 		}
 	}
 	return inbox
+}
+
+func diagDumpPending(k *lineTake, issue string, number int) {
+	t := k.t
+	ctx := context.Background()
+	rows := func(label, query string, args ...any) {
+		r, err := k.conn.Query(ctx, query, args...)
+		if err != nil {
+			t.Logf("DIAG %s: %v", label, err)
+			return
+		}
+		defer r.Close()
+		for r.Next() {
+			var line string
+			if err := r.Scan(&line); err != nil {
+				t.Logf("DIAG %s scan: %v", label, err)
+				return
+			}
+			t.Logf("DIAG %s: %.3000s", label, line)
+		}
+	}
+	rows("pull", `select row_to_json(h)::text from pull_request_heads h where number = $1`, number)
+	rows("window", `select row_to_json(r)::text from merge_window_repositories r`)
+	rows("branches", `select row_to_json(b)::text from repository_default_branches b`)
+	rows("imports", `select row_to_json(i)::text from workflow_task_imports i where issue_key = $1`, issue)
+	rows("events", `select concat_ws(' ', seq, type, actor::text, payload::text) from events where issue_key = $1 order by seq`, issue)
+	rows("issue", `select row_to_json(i)::text from issues i where key = $1`, issue)
+	for _, path := range []string{"/api/v2/issues/" + issue + "/close?verification=all", "/api/v2/issues/" + issue + "/close"} {
+		status, answer := dispatchAnswerAs(t, k.r.dispatch.base, http.MethodGet, path, nil, asPerson)
+		t.Logf("DIAG GET %s: %d %.6000s", path, status, answer)
+	}
+	if view, err := k.client.WorkflowSnapshot(ctx, issue); err != nil {
+		t.Logf("DIAG workflow: %v", err)
+	} else if text, err := json.Marshal(view); err == nil {
+		t.Logf("DIAG workflow: %.12000s", text)
+	}
+	if out := k.r.dispatch.output; out != nil {
+		for line := range strings.Lines(out.String()) {
+			if strings.Contains(line, issue) || strings.Contains(strings.ToLower(line), "final") || strings.Contains(line, "protected") || strings.Contains(line, "pull_request") {
+				t.Logf("DIAG dispatch log: %.1500s", strings.TrimRight(line, "\n"))
+			}
+		}
+	}
 }
