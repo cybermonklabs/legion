@@ -23,7 +23,6 @@ func TestAWriteQueuesNoSearchTermChangeOnceTheQueueIsOff(t *testing.T) {
 			t.Fatalf("empty the queue: %v", err)
 		}
 		key := seedIssueWithSpec(t, ctx, store, number, "Tide tables", "The lighthouse keeper logs the tide.\n")
-		// The insert into messages also makes a comment, which the last write deletes.
 		for _, write := range []string{
 			`insert into comments (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}', 'The keeper sleeps.')`,
 			`insert into asks (issue_key, author, question, options) values ($1, '{"kind":"session","id":"s"}', 'Which lens?', '[]')`,
