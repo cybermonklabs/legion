@@ -442,9 +442,12 @@ type Raw struct {
 	Body               []byte
 }
 
-// answerType is the type that output answers as JSON, or nil where it answers bytes, a stream or
+// answerType is the type that output answers as JSON, or nil where it answers only bytes or a stream, or
 // nothing.
 func answerType(output reflect.Type) (typ reflect.Type, err error) {
+	if named, ok := reflect.Zero(output).Interface().(interface{ jsonType() reflect.Type }); ok {
+		return named.jsonType(), nil
+	}
 	body, has := output.FieldByName("Body")
 	if !has || body.Type.Kind() == reflect.Func || body.Type == reflect.TypeFor[[]byte]() {
 		return nil, nil
@@ -452,11 +455,7 @@ func answerType(output reflect.Type) (typ reflect.Type, err error) {
 	if body.Type.Kind() != reflect.Interface {
 		return body.Type, nil
 	}
-	named, ok := reflect.Zero(output).Interface().(interface{ jsonType() reflect.Type })
-	if !ok {
-		return nil, fmt.Errorf("the Body of its output %s is an %s, and the output embeds no routing.JSONOf that names its JSON", output, body.Type)
-	}
-	return named.jsonType(), nil
+	return nil, fmt.Errorf("the Body of its output %s is an %s, and the output embeds no routing.JSONOf that names its JSON", output, body.Type)
 }
 
 // Stream is an answer whose body function sets its headers and status, then writes and flushes

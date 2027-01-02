@@ -16,7 +16,7 @@ type RawOrJSON[T any] struct {
 	Body               any
 }
 
-// JSONOf names the type of an answer's JSON where the output's Body is an any. An output embeds it.
+// JSONOf names the type of an answer's JSON where the output's Body does not. An output embeds it.
 type JSONOf[T any] struct{}
 
 func (JSONOf[T]) jsonType() reflect.Type { return reflect.TypeFor[T]() }

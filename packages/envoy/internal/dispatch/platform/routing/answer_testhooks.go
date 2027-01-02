@@ -15,8 +15,9 @@ import (
 
 // Answer is one decoded answer of an operation: its status and headers, and its output, whose
 // body is the JSON answer decoded into the output type's Body, or a raw answer's bytes; for a
-// stream, its frames. WriteRecipients is the write_recipients member that the server adds to a
-// write's answer, as its JSON, which no output type states; it is nil where the answer holds none.
+// stream, its frames. A JSONOrEvents is one of the two: its Value, or the frames. WriteRecipients is
+// the write_recipients member that the server adds to a write's answer, as its JSON, which no output
+// type states; it is nil where the answer holds none.
 type Answer[O any] struct {
 	Status          int
 	Header          http.Header
@@ -66,14 +67,19 @@ func (op Operation[I, O]) decode(status int, header http.Header, body []byte, st
 		}
 		return nil
 	}
+	media, _, _ := mime.ParseMediaType(header.Get("Content-Type"))
+	either, both := any(output).(jsonOrEvents)
 	switch {
 	case !bodyField.IsValid(), status == http.StatusNoContent, status == http.StatusNotModified:
+	case both && media != EventStreamType:
+		if err := decodeInto(either.json()); err != nil {
+			return answer, err
+		}
 	case bodyField.Kind() == reflect.Func:
 		answer.Frames = splitFrames(body)
 	case bodyField.Type() == reflect.TypeFor[[]byte]():
 		bodyField.SetBytes(body)
 	case bodyField.Kind() == reflect.Interface:
-		media, _, _ := mime.ParseMediaType(header.Get("Content-Type"))
 		typ, err := answerType(value.Type())
 		if err != nil {
 			return answer, err

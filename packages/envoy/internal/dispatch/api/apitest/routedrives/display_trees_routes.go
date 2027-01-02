@@ -28,7 +28,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-func variantsOf(route core.ApiRouteForTest) []apitest.ReadVariant {
+// StoredTextVariants are the variants in which the walk of the stored texts reads route: by each
+// parameter of its own in apitest.VariantKeys.
+func StoredTextVariants(route core.ApiRouteForTest) []apitest.ReadVariant {
 	variants := []apitest.ReadVariant{{Name: "as the target asks"}}
 	if params := core.ApiRouteShapeForTest(route).Params; params != nil {
 		shape := reflect.TypeOf(params)
@@ -67,7 +69,7 @@ type storedTextReading struct {
 
 func storedTextReadings(route core.ApiRouteForTest, targets, atTheCut []string, cut string) []storedTextReading {
 	var readings []storedTextReading
-	variants := variantsOf(route)
+	variants := StoredTextVariants(route)
 	for _, target := range targets {
 		for _, variant := range variants {
 			readings = append(readings, storedTextReading{at: apitest.WithQuery(target, variant.Query), variant: variant.Name})
