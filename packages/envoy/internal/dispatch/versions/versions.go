@@ -458,12 +458,18 @@ type InsertParams struct {
 	With          string
 	Columns       string
 	Values        string
-	Returning     string
+	Returning     []string
 	Args          []any
 	Markdown      string
 	SchemaVersion int
 	SchemaDigest  string
 	TaskRunStarts map[string]int
+
+	// Before and TextSHA256, the digest of Markdown, let Insert send only the bytes in which Markdown
+	// differs from Before. The row then has no text where the stored version does not hold Before's: a
+	// caller that sets both asks for "markdown is not null" in Returning and refuses the write.
+	Before     TextBefore
+	TextSHA256 []byte
 }
 
 const (
@@ -475,14 +481,15 @@ func Insert(p InsertParams) (string, []any, error) {
 	if err := CheckSchemaVersion(p.SchemaVersion); err != nil {
 		return "", nil, err
 	}
-	args := slices.Concat(p.Args, []any{p.Markdown, p.SchemaVersion, nil, p.SchemaDigest})
+	args := slices.Concat(p.Args, []any{p.SchemaVersion, nil, p.SchemaDigest})
 	if p.TaskRunStarts != nil {
 		args[len(args)-2] = p.TaskRunStarts
 	}
-	markdown := ", $" + strconv.Itoa(len(p.Args)+1)
-	schemaVersion := "$" + strconv.Itoa(len(p.Args)+2)
-	taskRunStarts := "$" + strconv.Itoa(len(p.Args)+3)
-	schemaDigest := "$" + strconv.Itoa(len(p.Args)+4)
+	schemaVersion := "$" + strconv.Itoa(len(p.Args)+1)
+	taskRunStarts := "$" + strconv.Itoa(len(p.Args)+2)
+	schemaDigest := "$" + strconv.Itoa(len(p.Args)+3)
+	text, textArgs := p.textValue(len(args) + 1)
+	args = append(args, textArgs...)
 
 	var statement strings.Builder
 	if p.With != "" {
@@ -495,18 +502,23 @@ func Insert(p InsertParams) (string, []any, error) {
 	statement.WriteString(p.Columns)
 	statement.WriteString(", markdown)\nvalues (")
 	statement.WriteString(p.Values)
-	statement.WriteString(markdown)
+	statement.WriteString(", ")
+	statement.WriteString(text)
 	form := "insert into public.artifact_version_forms (version_id, schema_version, task_run_starts, schema_digest)\nselect id, " +
 		schemaVersion + ", " + taskRunStarts + "::jsonb, " + schemaDigest + " from " + insertedVersion
-	if p.Returning == "" {
+	if len(p.Returning) == 0 {
 		statement.WriteString(")\nreturning id\n)\n")
 		statement.WriteString(form)
 		return statement.String(), args, nil
 	}
-	statement.WriteString(")\nreturning *\n), " + insertedVersionForm + " as (\n")
+	statement.WriteString(")\nreturning id")
+	names := make([]string, len(p.Returning))
+	for index, value := range p.Returning {
+		names[index] = "returned_" + strconv.Itoa(index+1)
+		statement.WriteString(", " + value + " as " + names[index])
+	}
+	statement.WriteString("\n), " + insertedVersionForm + " as (\n")
 	statement.WriteString(form)
-	statement.WriteString("\n)\nselect ")
-	statement.WriteString(p.Returning)
-	statement.WriteString(" from " + insertedVersion)
+	statement.WriteString("\n)\nselect " + strings.Join(names, ", ") + " from " + insertedVersion)
 	return statement.String(), args, nil
 }

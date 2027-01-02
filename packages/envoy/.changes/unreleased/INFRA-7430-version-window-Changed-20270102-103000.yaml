@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  An edit of a large document sends only the changed part of the text to the database when it stores
+  the new version. The database makes the new version's text from the one before it and checks it. An
+  edit that changes more than half of the text still sends all of it. The stored versions are the same
+  as before.
+time: 2027-01-02T10:30:00Z
+custom:
+  Issue: INFRA-7430

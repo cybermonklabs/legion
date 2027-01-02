@@ -910,6 +910,10 @@ The six share one module, which pins their dependency versions, and one image; t
   Where another write lands between the edit's load and its lock, the edit reads the blocks that this write changed in the same way, and goes on from there.
   Only a comment's own write moves it along: one that sets or takes a comment's mark, or that only records a comment's change beside the text.
   The digest in a reading of the newest version's own update also tells an edit whether that version holds its text; a text of another length differs without one, and where neither answers, the edit reads the version's text.
+  Where that digest is the one of the text that the edit was loaded with, the edit sends the database only the part of its version's text that changed, and the insert makes the new text from the newest version's.
+  A settlement does the same from the version's text, which it reads anyway.
+  The insert checks the SHA-256 of what it made, and the edit is refused where that is another one, so a stored digest that is not its version's own stores no wrong text.
+  The whole text goes where no such text stands before, and where more than half of the text is new.
   A settlement that its timer or the last page to close starts ends with the document's reading in place: where none stands at the document's last update, as after a person's typing, an accepted suggestion or a reworded question, it reads the text back once after its commit, with no lock held, and its reading stays out where a newer one stands.
   One that a request, a page's first edit or a shutdown waits for stores no reading, so where none stands the next edit of that document reads the whole text.
   A document that holds a block which reads back otherwise has nothing to remember, so each of its edits reads the whole text and logs that block.
