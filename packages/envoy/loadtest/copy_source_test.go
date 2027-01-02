@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -29,14 +30,15 @@ import (
 
 func newCopyTestServer(t *testing.T, database *store.Store) http.Handler {
 	t.Helper()
-	handler, stop := newStoppableCopyTestServer(t, database)
-	t.Cleanup(stop)
+	handler, _ := newCopyTestServerWith(t, database, func(*dispatchapi.DepsInput) {})
 	return handler
 }
 
+const settlesAtTheStop = time.Hour
+
 func newStoppableCopyTestServer(t *testing.T, database *store.Store) (http.Handler, func()) {
 	t.Helper()
-	handler, _, stop := startCopyTestServer(t, database, func(*dispatchapi.DepsInput) {})
+	handler, _, stop := startCopyTestServer(t, database, settlesAtTheStop, func(*dispatchapi.DepsInput) {})
 	return handler, stop
 }
 
@@ -51,12 +53,12 @@ func stopBeforePlanting(t *testing.T, ctx context.Context, database *store.Store
 
 func newCopyTestServerWith(t *testing.T, database *store.Store, set func(*dispatchapi.DepsInput)) (http.Handler, dispatchapi.Background) {
 	t.Helper()
-	handler, background, stop := startCopyTestServer(t, database, set)
+	handler, background, stop := startCopyTestServer(t, database, docs.DefaultSettle, set)
 	t.Cleanup(stop)
 	return handler, background
 }
 
-func startCopyTestServer(t *testing.T, database *store.Store, set func(*dispatchapi.DepsInput)) (http.Handler, dispatchapi.Background, func()) {
+func startCopyTestServer(t *testing.T, database *store.Store, settle time.Duration, set func(*dispatchapi.DepsInput)) (http.Handler, dispatchapi.Background, func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	broker := events.NewBroker()
@@ -65,6 +67,7 @@ func startCopyTestServer(t *testing.T, database *store.Store, set func(*dispatch
 		Store:    database,
 		Events:   broker,
 		Identity: ident,
+		Settle:   settle,
 	})
 	input := dispatchapi.DepsInput{
 		Store:    database,

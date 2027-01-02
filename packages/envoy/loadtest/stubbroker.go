@@ -174,8 +174,19 @@ func stubBrokerSample(sample stubSample) (*stubDraws[time.Duration], standIn, er
 		draws.add(route, line.outside)
 	}
 	answerTime, err := standInSampled(sample, draws.all)
+	if err != nil {
+		return nil, standIn{}, err
+	}
 	answerTime.Why = stubBrokerIntrospectionTiming
-	return draws, answerTime, err
+	if sample.Introspections != nil {
+		times, err := sample.Introspections.durations()
+		if err != nil {
+			return nil, standIn{}, err
+		}
+		draws.byKind[stubBrokerIntrospect] = times
+		answerTime.Why = fmt.Sprintf("token introspection delays are drawn from %d measured times: %s", len(times), sample.Introspections.Source)
+	}
+	return draws, answerTime, nil
 }
 
 type stubBrokerOptions struct {
@@ -203,7 +214,7 @@ func stubBrokerArgs(args []string) (stubBrokerOptions, error) {
 		_, _ = fmt.Fprintln(fs.Output(), "Serves over http the secrets broker's routes Dispatch calls (its credential pages' relays, its")
 		_, _ = fmt.Fprintln(fs.Output(), "metadata and token introspection), holding no record, each after a time drawn from -sample or")
 		_, _ = fmt.Fprintln(fs.Output(), "after -latency with none: point Dispatch's DISPATCH_AGENT_SECRETS_URL at it.")
-		_, _ = fmt.Fprintln(fs.Output(), "With -sample, "+stubBrokerIntrospectionTiming+".")
+		_, _ = fmt.Fprintln(fs.Output(), "With -sample, "+stubBrokerIntrospectionTiming+", unless its introspections {source, milliseconds} hold the times measured.")
 		fs.PrintDefaults()
 	}
 	if err := parseCommandFlags(fs, args); err != nil {
@@ -268,7 +279,7 @@ func runStubBroker(args []string) error {
 	broker := &stubBroker{token: opts.token, introspections: opts.introspections, latency: opts.latency, draws: opts.draws, lg: lg}
 	server := &http.Server{Handler: broker.handler(), ReadHeaderTimeout: 10 * time.Second}
 	if opts.answerTime.AnswerTime == standInSample {
-		lg.Print(stubBrokerIntrospectionTiming)
+		lg.Print(opts.answerTime.Why)
 	}
 	standInServing(lg, "http", ln.Addr(), fmt.Sprintf("the secrets broker's %d routes Dispatch calls, holding no record; %s", len(stubBrokerRoutes), opts.answerTime.says()))
 	if err := server.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {

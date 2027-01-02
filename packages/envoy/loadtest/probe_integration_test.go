@@ -19,6 +19,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -32,7 +34,7 @@ func newProbeServer(t *testing.T) (*store.Store, *httptest.Server, copyProbe) {
 	t.Helper()
 	const key = "loadtest-probe-projects"
 	database := storetest.OpenFilled(t, storetest.Filled{Key: key, Fill: func(ctx context.Context, database *store.Store) error {
-		handler, stop := newStoppableCopyTestServer(t, database)
+		handler, _, stop := startCopyTestServer(t, database, docs.DefaultSettle, func(*dispatchapi.DepsInput) {})
 		defer stop()
 		srv := httptest.NewServer(handler)
 		defer srv.Close()
@@ -286,9 +288,10 @@ func TestProbeCountsAnAnswersPollLeak(t *testing.T) {
 
 // TestOneForbiddenRowInACountIsOneLeak: probe-a reads through a front that sends probe-a's
 // asks/open?project=PROBEB on as probe-ab. One more open ask on PROBEB-1, an issue the answer names
-// already, written by probe-ab, since Dispatch refuses a non-member's write there as missing, then
-// gives probe-a exactly one more leak on that count: the probe counts the forbidden row by the
-// count, not by a new PROBEB key.
+// already, written by probe-ab, since Dispatch refuses a non-member's write there as missing, and
+// asked of probe-ab, since Dispatch refuses a question for a person who cannot read its project,
+// as the issue's assignee cannot, then gives probe-a exactly one more leak on that count: the
+// probe counts the forbidden row by the count, not by a new PROBEB key.
 func TestOneForbiddenRowInACountIsOneLeak(t *testing.T) {
 	t.Parallel()
 	_, srv, pr := newProbeServer(t)
@@ -301,7 +304,7 @@ func TestOneForbiddenRowInACountIsOneLeak(t *testing.T) {
 	beforeLeaks := before.results.get(familyAsks).Leaks
 
 	postAs(t, srv, "/api/v1/issues/"+probeProjectB+"-1/asks",
-		`{"question":"One more forbidden ask?","urgency":"low","options":[{"label":"Yes","description":"ok"}]}`, probeReaderAB)
+		`{"question":"One more forbidden ask?","urgency":"low","asked_of":"`+probeReaderAB+`","options":[{"label":"Yes","description":"ok"}]}`, probeReaderAB)
 
 	after := newTestProbe(t, probeModeOne, leaky, pr)
 	after.readFamilies(context.Background())

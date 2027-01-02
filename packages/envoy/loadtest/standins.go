@@ -49,7 +49,10 @@ const (
 	rosterFrontKey        = "session_list"
 )
 
-const stubSampleLimit = 1 << 20
+const (
+	stubSampleLimit     = 1 << 20
+	stubSampleTimeLimit = 60_000
+)
 
 type standIn struct {
 	AnswerTime  string              `json:"answer_time"`
@@ -220,7 +223,28 @@ type stubSample struct {
 	Source string            `json:"source"`
 	Lines  []json.RawMessage `json:"lines"`
 
+	Introspections *stubSampleTimes `json:"introspections,omitempty"`
+
 	from, to time.Time
+}
+
+type stubSampleTimes struct {
+	Source       string    `json:"source"`
+	Milliseconds []float64 `json:"milliseconds"`
+}
+
+func (m *stubSampleTimes) durations() ([]time.Duration, error) {
+	if m.Source == "" || len(m.Milliseconds) == 0 {
+		return nil, errors.New("its introspections need a source, where their times were read, and milliseconds, the times")
+	}
+	times := make([]time.Duration, len(m.Milliseconds))
+	for i, ms := range m.Milliseconds {
+		if ms <= 0 || ms > stubSampleTimeLimit {
+			return nil, fmt.Errorf("its introspection time %d is %g ms, and not one above 0 and up to %d", i+1, ms, stubSampleTimeLimit)
+		}
+		times[i] = time.Duration(ms * float64(time.Millisecond))
+	}
+	return times, nil
 }
 
 func readStubSample(path string) (stubSample, error) {
