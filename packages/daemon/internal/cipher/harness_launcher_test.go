@@ -1,10 +1,16 @@
 package cipher
 
 import (
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
 	"errors"
 	"io"
 	"math"
+	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -19,9 +25,10 @@ import (
 )
 
 const (
-	harnessTestClaim = "legion-example-example-1-implementer"
-	harnessTestProof = "synthetic signed proof"
-	harnessTestToken = "demo-daemon-fixture"
+	harnessTestClaim      = "legion-example-example-1-implementer"
+	harnessTestProof      = "synthetic signed proof"
+	harnessTestToken      = "demo-daemon-fixture"
+	harnessTestDaemonName = "daemon.test"
 )
 
 var harnessTestNonce = strings.Repeat("A", 43)
@@ -245,8 +252,11 @@ func TestHarnessLauncherVerificationSurfacesEachRefusalWithItsCode(t *testing.T)
 		{status: http.StatusGone, code: "ENROLLMENT_NOT_A_POD"},
 		{status: http.StatusUnauthorized, code: "ACCOUNT_TOKEN_EXPIRED"},
 		{status: http.StatusUnauthorized, code: "ACCOUNT_TOKEN_INVALID"},
+		{status: http.StatusUnauthorized, code: "ACCOUNT_TOKENS_OFF"},
+		{status: http.StatusUnauthorized, code: "ACCOUNT_TOKEN_TOO_LONG_LIVED"},
 		{status: http.StatusForbidden, code: "ACCOUNT_NOT_LISTED"},
 		{status: http.StatusForbidden, code: "PERSON_ACCOUNT"},
+		{status: http.StatusForbidden, code: "service_ended"},
 		{status: http.StatusTooManyRequests, code: "RATE_LIMITED"},
 		{status: http.StatusServiceUnavailable, code: "ISSUER_UNAVAILABLE"},
 		{status: http.StatusServiceUnavailable, code: "DATABASE_UNAVAILABLE"},
@@ -379,14 +389,94 @@ func TestHarnessLauncherVerificationSendsNothingWithoutAProofTokenOrCanonicalTar
 	}
 }
 
+// harnessLauncherTLS opens a TLS 1.3 connection over loopback, as a harness launcher opens one to
+// its daemon. The daemon end serves a certificate for harnessTestDaemonName from a test CA, and the
+// harness end is the client end that cipherclient dials and verifies for that CA and name.
+func harnessLauncherTLS(t *testing.T) (*tls.Conn, *cipherclient.HarnessEnrollmentClientConn) {
+	t.Helper()
+	caKey, leafKey := mustTestKey(t), mustTestKey(t)
+	now := time.Now()
+	caTemplate := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "harness launcher test CA"},
+		NotBefore:             now.Add(-time.Hour),
+		NotAfter:              now.Add(time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTemplate, caTemplate, &caKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca, err := x509.ParseCertificate(caDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leafTemplate := &x509.Certificate{
+		SerialNumber: big.NewInt(2),
+		Subject:      pkix.Name{CommonName: harnessTestDaemonName},
+		DNSNames:     []string{harnessTestDaemonName},
+		NotBefore:    now.Add(-time.Hour),
+		NotAfter:     now.Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	leafDER, err := x509.CreateCertificate(rand.Reader, leafTemplate, ca, &leafKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(ca)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = listener.Close() }()
+	type accepted struct {
+		conn net.Conn
+		err  error
+	}
+	accepts := make(chan accepted, 1)
+	go func() {
+		conn, err := listener.Accept()
+		accepts <- accepted{conn: conn, err: err}
+	}()
+	raw, err := net.Dial("tcp", listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = raw.Close() })
+	got := <-accepts
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	daemon := tls.Server(got.conn, &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{leafDER}, PrivateKey: leafKey}}})
+	t.Cleanup(func() { _ = daemon.Close() })
+	ctx := t.Context()
+	served := make(chan error, 1)
+	go func() { served <- daemon.HandshakeContext(ctx) }()
+	harness, err := cipherclient.DialHarnessEnrollmentConn(t.Context(), raw, &tls.Config{RootCAs: roots}, harnessTestDaemonName)
+	if err != nil {
+		t.Fatalf("the harness dialled no verified connection to %s: %v", harnessTestDaemonName, err)
+	}
+	t.Cleanup(func() { _ = harness.Conn().Close() })
+	if err := <-served; err != nil {
+		t.Fatalf("the daemon's handshake: %v", err)
+	}
+	return daemon, harness
+}
+
 func TestAHarnessSignsTheDaemonsChallengeOnlyForTheSameBrokerURL(t *testing.T) {
 	t.Parallel()
 	key := mustTestKey(t)
-	exporter := make([]byte, 32)
-	for i := range exporter {
-		exporter[i] = byte(0xa0 + i)
+	// Each end derives the nonce of one real TLS 1.3 connection itself: the daemon on its server end,
+	// and the harness on the client end that cipherclient dialled and verified.
+	daemonConn, harnessConn := harnessLauncherTLS(t)
+	nonce, err := cipherclient.HarnessEnrollmentNonce(daemonConn, harnessTestClaim)
+	if err != nil {
+		t.Fatalf("the daemon derived no nonce on its end of the connection: %v", err)
 	}
-	nonce := cipherclient.HarnessEnrollmentNonce(exporter)
 	const broker = "https://broker.example"
 	challenge := func(t *testing.T, daemonBroker string) string {
 		t.Helper()
@@ -411,7 +501,7 @@ func TestAHarnessSignsTheDaemonsChallengeOnlyForTheSameBrokerURL(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			target := challenge(t, c.daemon)
-			signed, err := cipherclient.SignHarnessEnrollmentProof(key, "enrollment", c.pod, harnessTestClaim, target, exporter, time.Now())
+			signed, err := cipherclient.SignHarnessEnrollmentProof(key, "enrollment", c.pod, harnessConn, harnessTestClaim, target, time.Now())
 			if err != nil || signed == "" {
 				t.Fatalf("the pod with broker URL %q refused the daemon's challenge %q: %v", c.pod, target, err)
 			}
@@ -440,7 +530,7 @@ func TestAHarnessSignsTheDaemonsChallengeOnlyForTheSameBrokerURL(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			target := challenge(t, broker)
-			signed, err := cipherclient.SignHarnessEnrollmentProof(key, "enrollment", c.pod, harnessTestClaim, target, exporter, time.Now())
+			signed, err := cipherclient.SignHarnessEnrollmentProof(key, "enrollment", c.pod, harnessConn, harnessTestClaim, target, time.Now())
 			if signed != "" || err == nil || !strings.Contains(err.Error(), c.why) {
 				t.Fatalf("the pod with broker URL %q answered the daemon's challenge %q with %q, %v; want a refusal that says %q", c.pod, target, signed, err, c.why)
 			}
