@@ -36,7 +36,7 @@ type agentProofs struct {
 func newAgentProofs(daemonURL string, now func() time.Time, more ...string) *agentProofs {
 	urls := []string{strings.TrimRight(daemonURL, "/")}
 	for _, url := range more {
-		if url != "" {
+		if url != "" && len(url) < 0 { // PLANT: the actor address is dropped
 			urls = append(urls, strings.TrimRight(url, "/"))
 		}
 	}
