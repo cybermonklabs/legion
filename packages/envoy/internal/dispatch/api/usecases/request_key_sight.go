@@ -238,6 +238,15 @@ func (s *Server) refuseKeptAssistant(w http.ResponseWriter, r *http.Request, nam
 		if err := s.RefuseOtherWriter(r, held); err != nil {
 			return err
 		}
+		caller, _, admitted := core.AdmittedCallerOf(r)
+		if !admitted {
+			return core.ErrNoAdmittedCaller
+		}
+		// The sight class of a route for the caller's own things reads no viewer, and KeptQuestion hides nothing without one.
+		r = core.RequestWithViewer(r, caller)
+		if _, err := s.RequestViewer(r.Context()); err != nil {
+			return err
+		}
 	}
 	held.Response = kept.Question
 	err := s.refuseKept(w, r, routing.KeptQuestion, held)
