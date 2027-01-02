@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchops/knownsessions"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -16,10 +17,10 @@ import (
 )
 
 type knownSessions struct {
-	Sessions []KnownSession `json:"sessions"`
+	Sessions []knownsessions.KnownSession `json:"sessions"`
 }
 
-func (s *Server) seenKnownSessionsOf(ctx context.Context, w http.ResponseWriter, asked []string) ([]KnownSession, error) {
+func (s *Server) seenKnownSessionsOf(ctx context.Context, w http.ResponseWriter, asked []string) ([]knownsessions.KnownSession, error) {
 	known, err := s.KnownSessionsOf(ctx, asked)
 	if err != nil || len(known) == 0 {
 		return known, err
@@ -32,7 +33,7 @@ func (s *Server) seenKnownSessionsOf(ctx context.Context, w http.ResponseWriter,
 	if err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(known, func(session KnownSession) bool { return !visibility.Seen[session.SessionID] }), nil
+	return slices.DeleteFunc(known, func(session knownsessions.KnownSession) bool { return !visibility.Seen[session.SessionID] }), nil
 }
 
 func (s *Server) listKnownSessions(w http.ResponseWriter, r *http.Request) {
@@ -42,26 +43,6 @@ func (s *Server) listKnownSessions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	core.WriteJSON(w, http.StatusOK, knownSessions{Sessions: sessions})
-}
-
-type knownSessionsV2Query struct {
-	core.PageQuery `dispatch:"private"`
-	ID             []string `query:"id"`
-}
-
-func (s *Server) listKnownSessionsV2(w http.ResponseWriter, r *http.Request) {
-	query := core.V2Query[knownSessionsV2Query](r)
-	sessions, err := s.seenKnownSessionsOf(r.Context(), w, query.ID)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	core.WriteJSON(w, http.StatusOK, core.PageOf(sessions, query.PageQuery))
-}
-
-type KnownSession struct {
-	SessionID string  `json:"session_id"`
-	Title     *string `json:"title"`
 }
 
 const knownSessionsStatement = `
@@ -105,7 +86,7 @@ func (s *Server) recordedSessions(ctx context.Context, ids []string) ([]string, 
 	return recorded, nil
 }
 
-func (s *Server) KnownSessionsOf(ctx context.Context, asked []string) ([]KnownSession, error) {
+func (s *Server) KnownSessionsOf(ctx context.Context, asked []string) ([]knownsessions.KnownSession, error) {
 	switch {
 	case len(asked) == 0:
 		return nil, core.Errorf(apicode.InvalidQuery,
@@ -136,15 +117,15 @@ func (s *Server) KnownSessionsOf(ctx context.Context, asked []string) ([]KnownSe
 }
 
 // KnownSessions reads the supplied IDs after their caller validates them.
-func (s *Server) KnownSessions(ctx context.Context, ids []string) ([]KnownSession, error) {
+func (s *Server) KnownSessions(ctx context.Context, ids []string) ([]knownsessions.KnownSession, error) {
 	rows, err := s.Deps.Store.Pool.Query(ctx, knownSessionsStatement, ids)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	sessions := []KnownSession{}
+	sessions := []knownsessions.KnownSession{}
 	for rows.Next() {
-		var session KnownSession
+		var session knownsessions.KnownSession
 		if err := rows.Scan(&session.SessionID, &session.Title); err != nil {
 			return nil, err
 		}

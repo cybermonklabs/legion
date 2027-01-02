@@ -5,6 +5,8 @@ package access
 import (
 	"context"
 	"time"
+
+	"github.com/sjawhar/envoy/dispatchops/knownsessions"
 )
 
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it
@@ -91,7 +93,7 @@ var BrokerLookupCallForTest = BrokerLookupCall
 
 type BrokerRefusalV2ForTest = BrokerRefusalV2
 
-type KnownSessionForTest = KnownSession
+type KnownSessionForTest = knownsessions.KnownSession
 
 const ProjectPrivacyAckPatternForTest = ProjectPrivacyAckPattern
 

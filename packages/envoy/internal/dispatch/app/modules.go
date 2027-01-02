@@ -68,6 +68,7 @@ var modules = []Module{
 	{Name: core.ModuleAPI, Build: rowsOf(api.Bindings)},
 	{Name: core.ModuleV1Legacy, Build: rowsOf(api.V1LegacyBindings)},
 	{Name: "askcounts", Build: askCounts, Served: []string{"GET /me/asks/by-session"}},
+	{Name: "knownsessions", Build: knownSessions, Served: []string{"GET /known-sessions"}},
 	{Name: "priorities", Build: priorities, Served: []string{
 		"GET /priorities", "POST /priorities", "PATCH /priorities/{id}", "DELETE /priorities/{id}",
 	}},
