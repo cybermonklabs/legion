@@ -407,9 +407,6 @@ func (m *Machine) PrepareAskedRetry(ctx context.Context, by Asker, fresh bool) (
 		if err := judgeStanding(ctx, m.claim.Token, true); err != nil {
 			return "", err
 		}
-		if _, err := m.mayForget(ctx, "retry in a new session"); err != nil {
-			return "", err
-		}
 	}
 	changed := false
 	if len(m.claim.LaunchFailureTimes) > 0 {
