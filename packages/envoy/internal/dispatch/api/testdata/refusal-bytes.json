@@ -964,7 +964,7 @@
     "headers": {
       "Link": ["\u003c/api/v2/comments/{id}/replies\u003e; rel=\"successor-version\""]
     },
-    "body": "{\"code\":\"ENVOY_UNAVAILABLE\",\"error\":\"the Envoy listener did not say who holds legion-test-test-1-reviewer\"}\n",
+    "body": "{\"code\":\"ENVOY_UNAVAILABLE\",\"error\":\"Envoy did not say who holds legion-test-test-1-reviewer\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
       "pull_request": 16247
@@ -1012,7 +1012,7 @@
     "headers": {
       "Link": ["\u003c/api/v2/messages/{id}/replies\u003e; rel=\"successor-version\""]
     },
-    "body": "{\"code\":\"ENVOY_UNAVAILABLE\",\"error\":\"the Envoy listener did not say who holds role:golden-reviewer, so Dispatch cannot tell whether this session may answer this delivery\"}\n",
+    "body": "{\"code\":\"ENVOY_UNAVAILABLE\",\"error\":\"Envoy did not say who holds role:golden-reviewer, so Dispatch cannot tell whether this session may answer this delivery\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
       "pull_request": 16247

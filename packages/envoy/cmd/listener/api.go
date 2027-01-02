@@ -193,8 +193,8 @@ func writeBusUnavailable(w http.ResponseWriter, err error) int {
 		return writeRetryableStoredError(w, storedCopyUnreadablePrefix+": try the same request again", code)
 	}
 	inProcess, lookupFailed := earlierAttemptInProcess(err), errors.Is(err, errKeyedLookupFailed)
-	stored, full := mayHaveStored(err) && !lookupFailed, errors.Is(err, bus.ErrStreamFull)
-	if errors.Is(err, bus.ErrPublishDenied) && !stored && !inProcess {
+	unsettled, full := leavesStoreUnsettled(err), errors.Is(err, bus.ErrStreamFull)
+	if errors.Is(err, bus.ErrPublishDenied) && !unsettled {
 		writeJSONError(w, http.StatusForbidden, fmt.Sprintf("%s: %s", listenerwire.PublishDeniedPrefix, err))
 		return http.StatusForbidden
 	}
@@ -214,10 +214,10 @@ func writeBusUnavailable(w http.ResponseWriter, err error) int {
 	case errors.Is(err, session.ErrMalformedKnownSession), errors.Is(err, errMalformedSessionList):
 		code = listenerwire.CodeMalformedRecord
 	}
-	if stored || inProcess {
+	if unsettled {
 		code = listenerwire.CodeMaybeStored
 	}
-	if !stored && !full && !inProcess {
+	if !unsettled && !full {
 		if !errors.Is(err, bus.ErrRefused) {
 			w.Header().Set("Retry-After", "1")
 		}
@@ -1915,9 +1915,9 @@ func listedInterests(ctx context.Context, registry *store.Registry, sessions *se
 	if err != nil {
 		return nil, err
 	}
-	rows := make([]listenerwire.InterestRow, 0, len(items))
+	rows, records := make([]listenerwire.InterestRow, 0, len(items)), known.Look()
 	for _, item := range items {
-		hidden, err := hold.hidesSession(sessions, known, item.SessionID)
+		hidden, err := hold.hidesSessionIn(records, sessions, item.SessionID)
 		if errors.Is(err, errRecordUnread) {
 			continue
 		}

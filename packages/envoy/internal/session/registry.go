@@ -1873,7 +1873,7 @@ func (r *SessionRegistry) RefreshNewestFromLeader(ctx context.Context, sessionID
 	kv, epoch := r.watcher.Handle()
 	got, answered, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) {
 		newest, err := kv.NewestFromLeader(ctx, sessionID)
-		if errors.Is(err, nats.ErrKeyNotFound) && slices.Contains(r.watcher.Unread(), sessionID) {
+		if errors.Is(err, nats.ErrKeyNotFound) && r.watcher.UnreadKey(sessionID) {
 			return kv.GetListedFromLeader(ctx, sessionID)
 		}
 		return newest, err
