@@ -161,12 +161,12 @@ func TestAReleaseThatFreesNoClaimHereRecordsNothing(t *testing.T) {
 			reg.started = before.Created.Add(time.Hour)
 			reg.now = func() time.Time { return reg.started.Add(time.Minute) }
 			if row.elsewhere {
-				reg.GuardRoles(func(string) error { return ErrServedElsewhere }, nil)
+				reg.GuardRoles(func(string) error { return ErrServedElsewhere }, nil, nil)
 			}
 			calls := &freeingCalls{}
 			calls.follow(reg)
 			err := row.act(t.Context(), reg)
-			reg.GuardRoles(nil, nil)
+			reg.GuardRoles(nil, nil, nil)
 			after := storedRoleClaim(t, reg, role)
 			if err != nil || after.HolderSessionID != holder || after.ClaimedAt != before.ClaimedAt {
 				t.Errorf("answered %v and left the claim %+v, want no error and %s to hold the role", err, after, holder)

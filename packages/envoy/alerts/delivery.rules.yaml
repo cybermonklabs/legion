@@ -137,6 +137,15 @@ rules:
         value: 0
         reason: The gauge is 1 while no record of the group counts for the listener, and 0 while one does, also in a move, and where the hub has no role service. A listener that signs in with a fixed key serves no sample, so it does not fire. One scrape can meet a listener before its first read, and the minute passes over it.
 
+  - name: envoy_role_cutoff_unread
+    summary: For more than a minute a listener has not been able to read a cutoff of a group of roles, so it answers each call for a role of that group with "try again".
+    expr: max(envoy_listener_role_cutoff_unread_seconds) > ${seconds}
+    for: 0s
+    params:
+      seconds:
+        value: 60
+        reason: The gauge is the time between the first and the last failed read with no successful one between them, so one read that fails is 0, and a store whose leader moves answers again within seconds. It falls to 0 at the next successful read, or 5 minutes after the last failed one.
+
   - name: envoy_catchup_away
     owner: catchup
     summary: The read service has not written its own record for 90 seconds, so a missing presence of a session of the native path says nothing.

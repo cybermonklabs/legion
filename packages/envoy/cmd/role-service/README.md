@@ -116,7 +116,7 @@ Move in this order, so that each program finds what it uses:
    A listener gets that right from the auth service at its next sign-in, and one with a static user once its hub has reloaded the new rules.
    Until then each registration and each stop waits up to 400 ms for its write, and the NATS server logs each write that it refuses.
    `envoy_listener_presence_writes_total` counts them under the `outcome` `failed`, and a holder with no record counts as gone here.
-   The Envoy image's label `org.cybermonklabs.envoy.role-rules` tells a deployment beforehand what the image's listener does with role sends, so that it can refuse one that promises too little: `0` takes hand-overs, `1` also reads who serves a role and passes the calls about a role of this service on, and an image with no label does neither.
+   The Envoy image's label `org.cybermonklabs.envoy.role-rules` tells a deployment beforehand what the image's listener does with role sends, so that it can refuse one that promises too little: `0` takes hand-overs, `1` also reads who serves a role and passes the calls about a role of this service on, `2` also takes part when a group moves, and an image with no label does none of these.
    The release whose listener promises more raises the value (`rolerules.RoleRules`, which lists what each value promises), with the label in `docker/Dockerfile`.
    A listener that runs says the same in the name of its connection to NATS, `envoy-listener <instance> role-rules=<value> role-keys=<yes or no>`: `no` is one that signs in with no service credential, and it serves every role whatever the records say.
    Move no group while a listener of the stack says less than the program that moves the group asks for.
@@ -273,6 +273,9 @@ It ends with the first pass after that.
 A message whose end was written already, by its receipt, its refusal or its age, is still deleted while its group moves, and its sender is told of a refusal or an end by age.
 Where the group has no record, that waits too.
 
+Where the stream `ENVOY_NOTIFICATIONS` has one copy (`ENVOY_NATS_REPLICAS` is 1 by default), a message to a role can come twice, once from each side.
+That takes a listener that gets no answer when it stores the message, and a move of the group in the same seconds.
+
 Two calls are about no single role.
 `successors` gets its answer whatever the records say.
 `holders` lists the roles of the groups that this service serves and of a group that moves away from it, and hears `unavailable` while one of the two records is missing.
@@ -302,6 +305,9 @@ envoy-role-service change-group --group rest --side listener
   So it refuses a `--side` that is not the one in the record, and a new list in `--roles` unless both groups are on one side and no `started_at` is set.
   Only the program that moves a group gives it another side.
   Change no list of roles while a move runs or is about to start: the command looks at the other group's record once, and does not see a move that starts after that.
+
+- The list in `--roles` takes at most 30 KiB in the record, which is about 1,400 roles with names of 18 letters.
+  The command refuses a longer one.
 
 - `--number` gives the record a higher `number` than it gets by itself, and the command refuses a lower one.
   Use it where a process has read a `number` above the present time, as one from a clock that was wrong, and both buckets have lost that record: the process follows no lower one until it starts again.
@@ -420,7 +426,9 @@ The listener's `/metrics` say how it reads:
 | `envoy_listener_role_group_stopped` | 1 while no record of a `group` counts for the listener, so that the group's roles hear "try again", and 0 while one does, also in a move, and where the hub has said that it has no role service and has only been silent since. With a fixed key of the hub the listener has no sample. The alert `envoy_role_group_stopped` fires after a minute of 1. |
 | `envoy_listener_role_group_store` | What each of the two buckets last said, by `group`, `store` and `said`. `spoiled` says that its newest value is no record. Where an earlier good one counts, the roles go on. |
 | `envoy_listener_role_try_again_total` | The answers "try again", by `cause`. A few of `moving` in a move are normal. Every other cause says what is missing. |
-| `envoy_listener_role_lane_messages_elsewhere_total` | The messages that a program wrote straight into the stream for a role that the listener does not serve, by `side`. The listener keeps each for its hour and hands it to nobody. For one on `service` it also logs a line at ERROR. |
+| `envoy_listener_role_calls_elsewhere_total` | The calls that reach the listener for a role that this service serves, by `act`. Until every program asks this service itself, such calls are normal, and the listener passes them on. Once they have all changed over, each one comes from a program that still asks the wrong side. |
+| `envoy_listener_role_cutoff_unread_seconds` | For how long the listener has failed to read a cutoff, the value that ends its writing for a group that moves. Until it can read it, the roles of the group hear "try again". The alert `envoy_role_cutoff_unread` fires above 60. |
+| `envoy_listener_role_lane_messages_elsewhere_total` | The messages that a program published on the subject of a role that the listener does not serve, by `side`. The listener hands each to the side that serves the role, for a sender that nobody knows. Where that side does not take it within two seconds, the message counts as failed, and the listener logs a line at ERROR. |
 | `envoy_listener_role_sends_too_large_for_service_total` | The sends that this service refuses for their size, by `caller_kind` and `side`. With `side` `listener` they are still delivered, and would not be once the group moves: look at it before a move. |
 
 One line in the listener's log names each change of a side, and one at ERROR says that no record counts.
@@ -605,12 +613,12 @@ For a message that it forwards, the listener logs `listener role send does not w
 ## Calls of a role's holder
 
 Beside the sends, the service answers `claim`, `read`, `catchup`, `receipt`, `refuse` and `release` on `envoy.roles.v1.<call>.session.<session>.<context>`, `read` from a daemon and from Dispatch too, `holders` from Dispatch, and `successors` from a listener and from `catchup`.
-Neither of the last two hears an answer to `successors` yet:
+A listener of every project hears `successors` under the reply prefix of its other calls, `_INBOX_envoy.listener.<machine id>.roles.<context>`.
+A listener of some projects may not ask, and gets no answer: a chain names sessions of other projects.
+`catchup` hears no answer to `successors` yet: the service answers under `_INBOX_envoy.catchup.<identity>.roles.` alone, since `catchup` keeps other inboxes beside that one, and no grant lets the service publish there.
 
-- A listener: the answer names sessions of any project, and an edge listener too hears what the service publishes under its `_INBOX_envoy.listener.<machine id>.roles.`.
-  So the service gives no listener an answer.
-
-- `catchup`: the service answers under `_INBOX_envoy.catchup.<identity>.roles.` alone, since `catchup` keeps other inboxes beside that one, and no grant lets the service publish there.
+A `successors` request of the kind `chain` names every session that the asked one replaced, and one of the kind `replaced_by` every session that replaced it, each directly or through another.
+Two sessions can each take a role of one session, so the second answer can part into branches, and its rows name both.
 
 The requests and the answers are in `packages/envoy/listenerwire/native` (`role_calls.go`, `leaseread.go` and `role_chain.go`).
 Each call states the caller's scope in the header `Envoy-Role-Authority`.
@@ -639,7 +647,7 @@ Where a listener calls for a session, the scope never holds the word, and the se
 
 ### Calls that a listener passes on
 
-A listener passes on a send, a `claim`, a `release` and a `read` for a caller of its own, and asks for `holders` in its own name, each on `envoy.roles.v1.<call>.listener.<machine id>.<context>`.
+A listener passes on a send, a `claim`, a `release` and a `read` for a caller of its own, reads, confirms and refuses with `catchup`, `receipt` and `refuse` the mail of a role that a session of its own holds, and asks for `holders` in its own name, each on `envoy.roles.v1.<call>.listener.<machine id>.<context>`.
 Its authority holds its own scope, the `ceiling`, and the caller for whom it calls, `delegated`.
 Such a caller is served as when it calls itself, but for these points:
 
@@ -654,11 +662,22 @@ Such a caller is served as when it calls itself, but for these points:
   Another session that asks through the same listener hears `no_lease` of such a holder.
   With no `delegated` the `read` sees the public projects alone.
 
+- A `catchup`, a `receipt` and a `refuse` need a session in `delegated` too, and hear `unavailable` without one, with an error in the log.
+  A listener keeps the projects of a session's registration and not the person behind it, so for a session with projects it states itself in `on_behalf_of` (`listener:<machine id>`): these three calls are judged by the projects alone.
+  Behind a listener of some projects, a page holds nothing of any other project: the service cuts that out of a Dispatch event, also where no project is private and where the caller itself may see it.
+
+- Once a session has claimed its role at the service by itself, its listener's `catchup`, `refuse` and `release` hear `superseded`, though the epoch is still the same: an older client of the session could refuse what the newer one takes, or give up its role.
+  A late `receipt` of the listener still counts, since the older client has handled that message.
+
 - Behind a listener of some projects, the next session of a process keeps the role as elsewhere, but the service writes no record that it took its predecessor's place, since it cannot know whether the two belong to those projects.
   A claim of the same person on another way counts as another person's.
   So such an agent gets its predecessor's direct mail from the listener alone.
 
 - A session that claims through a listener gets no push for its mail.
+  The service tells every listener of every project instead, on `envoy.roles.v1.pass.mail`: the role, its project, the holder's epoch and its session, and no text.
+  The one that delivers to that session reads the mail and gives it to the session as an ordinary message on the session's own subject.
+  `envoy_listener_role_mail_subscribed` is 1 on a listener that hears it, and a listener at 0 asks once a minute which of its sessions hold a role.
+  An edge listener hears nothing of it: it asks the same, and reads the roles of its sessions every 5 seconds.
 
 - A caller whom nobody verified (`on_behalf_of` is `unverified`) never counts as the same person as another one, so its session follows no other session in a role.
 

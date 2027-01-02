@@ -154,15 +154,15 @@ func numbered(from, to int) string {
 func TestPage(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name  string
-		put   string
-		see   map[rolemailbox.ID]rolemailbox.Answer
-		bytes int
-		after uint64
-		ids   string
-		next  uint64
-		more  bool
-		err   error
+		name         string
+		put          string
+		see          map[rolemailbox.ID]rolemailbox.Answer
+		bytes        int
+		after, limit uint64
+		ids          string
+		next         uint64
+		more         bool
+		err          error
 	}{
 		{name: "an empty mailbox gives back the place that was asked for", after: 7, next: 7},
 		{name: "exactly a hundred is the end", put: numbered(1, 100), ids: numbered(1, 100), next: 100},
@@ -175,6 +175,10 @@ func TestPage(t *testing.T) {
 		{name: "the next copy is one that nobody can judge", put: "aa bb cc", after: 1,
 			see: map[rolemailbox.ID]rolemailbox.Answer{"bb": rolemailbox.Unknown}, err: rolemailbox.ErrTryAgain},
 		{name: "the bytes of a page", put: "aa bb cc", bytes: 4, ids: "aa bb", next: 2, more: true},
+		{name: "a limit", put: "aa bb cc", limit: 2, ids: "aa bb", next: 2, more: true},
+		{name: "a limit counts a hidden copy, which leaves the page empty", put: "aa bb", limit: 1,
+			see: map[rolemailbox.ID]rolemailbox.Answer{"aa": rolemailbox.No}, next: 1, more: true},
+		{name: "a limit above the most copies", put: numbered(1, 101), limit: 200, ids: numbered(1, 100), next: 100, more: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -185,7 +189,7 @@ func TestPage(t *testing.T) {
 			if row.bytes > 0 {
 				f.PageBytes = row.bytes
 			}
-			page, err := f.Page(t.Context(), inbox, &owner{see: row.see}, &owner{}, row.after)
+			page, err := f.Page(t.Context(), inbox, &owner{see: row.see}, &owner{}, row.after, row.limit)
 			var ids []string
 			for _, c := range page.Copies {
 				ids = append(ids, string(c.Body))
@@ -197,7 +201,7 @@ func TestPage(t *testing.T) {
 	}
 	f := newFixture()
 	f.put(t, inbox, "a", "x")
-	if page, err := f.Page(t.Context(), inbox, &owner{act: errOwner}, &owner{}, 0); err != errOwner || page.Copies != nil {
+	if page, err := f.Page(t.Context(), inbox, &owner{act: errOwner}, &owner{}, 0, 0); err != errOwner || page.Copies != nil {
 		t.Errorf("a reader that may not act got %+v, %v", page, err)
 	}
 }
@@ -293,14 +297,14 @@ func TestTheFirstEndOfACopyStandsAndAPageHidesACopyItsAgeMayEnd(t *testing.T) {
 	o.still = func(id rolemailbox.ID) bool { return slices.Contains(strings.Fields(f.ids(t)), string(id)) }
 
 	f.now = f.now.Add(maxAge - 2*f.Skew - time.Nanosecond)
-	if page, err := f.Page(t.Context(), inbox, reader, reader, 0); err != nil || len(page.Copies) != 2 {
+	if page, err := f.Page(t.Context(), inbox, reader, reader, 0, 0); err != nil || len(page.Copies) != 2 {
 		t.Errorf("before another clock may end them, a page gives %d copies, %v", len(page.Copies), err)
 	}
-	if page, err := f.Page(t.Context(), inbox, reader, o, 0); err != nil || len(page.Copies) != 0 || page.Next != old.Sequence {
+	if page, err := f.Page(t.Context(), inbox, reader, o, 0, 0); err != nil || len(page.Copies) != 0 || page.Next != old.Sequence {
 		t.Errorf("a page gives %d copies whose ends stand, up to %d, %v", len(page.Copies), page.Next, err)
 	}
 	f.now = f.now.Add(time.Nanosecond)
-	if page, err := f.Page(t.Context(), inbox, reader, reader, 0); err != nil || len(page.Copies) != 0 || page.Next != old.Sequence {
+	if page, err := f.Page(t.Context(), inbox, reader, reader, 0, 0); err != nil || len(page.Copies) != 0 || page.Next != old.Sequence {
 		t.Errorf("once another clock may end them, a page gives %d copies up to %d, %v", len(page.Copies), page.Next, err)
 	}
 
@@ -532,7 +536,7 @@ func TestAPartWithoutALeaderHidesNoOther(t *testing.T) {
 	f.put(t, inbox, "d", "x")
 	f.store.StopLeader(true, broken)
 	list("one part silent", rolemailbox.ErrTryAgain, inbox, other)
-	if _, err := f.Page(t.Context(), broken, &owner{}, &owner{}, 0); !errors.Is(err, rolemailbox.ErrTryAgain) {
+	if _, err := f.Page(t.Context(), broken, &owner{}, &owner{}, 0, 0); !errors.Is(err, rolemailbox.ErrTryAgain) {
 		t.Errorf("a page of a mailbox in the silent part: %v", err)
 	}
 	if got := f.page(t, inbox, 0); got != "x x, next 3, more false" {
@@ -551,7 +555,7 @@ func TestAPartWithoutALeaderHidesNoOther(t *testing.T) {
 
 func (f *fixture) page(t *testing.T, of rolemailbox.Name, after uint64) string {
 	t.Helper()
-	page, err := f.Page(t.Context(), of, &owner{}, &owner{}, after)
+	page, err := f.Page(t.Context(), of, &owner{}, &owner{}, after, 0)
 	if err != nil {
 		t.Fatalf("a page of %s after %d: %v", of, after, err)
 	}
@@ -701,7 +705,7 @@ func TestACallThatEndsGivesNoPartAndLeavesOnlyTheRestToRead(t *testing.T) {
 	}
 	ctx, end := context.WithCancel(t.Context())
 	store.before = func(string) { end() }
-	if got, err := f.Page(ctx, inbox, &owner{}, &owner{}, 0); !errors.Is(err, rolemailbox.ErrTryAgain) || !errors.Is(err, context.Canceled) {
+	if got, err := f.Page(ctx, inbox, &owner{}, &owner{}, 0, 0); !errors.Is(err, rolemailbox.ErrTryAgain) || !errors.Is(err, context.Canceled) {
 		t.Errorf("a page whose request ended: %+v, %v", got, err)
 	}
 	first := store.reads()

@@ -395,8 +395,8 @@ func TestADiscardedConnectionIsForgottenOnceItIsClosed(t *testing.T) {
 		t.Fatalf("the client keeps the errors of a connection that it heard: %t, its report: %t, want both", errors, report)
 	}
 	client.discard(discarded)
-	testwait.Eventually(t, "the client to forget the discarded connection's errors", func() bool { errors, _ := keeps(); return !errors })
-	testwait.Eventually(t, "the client to forget the discarded connection's report", func() bool { _, report := keeps(); return !report })
+	testwait.Until(t, "the client to forget the discarded connection's errors", func() (bool, bool) { errors, _ := keeps(); return errors, !errors })
+	testwait.Until(t, "the client to forget the discarded connection's report", func() (bool, bool) { _, report := keeps(); return report, !report })
 }
 
 type storedPublisher struct {

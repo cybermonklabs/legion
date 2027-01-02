@@ -71,7 +71,10 @@ func (e *Engine) endCopy(ctx context.Context, by rolelease.Caller, ask native.Ro
 	if err != nil {
 		return err
 	}
-	own := &reader{Engine: e, facts: f, by: by, epoch: ask.HolderEpoch}
+	own := &reader{Engine: e, facts: f, by: by, epoch: ask.HolderEpoch, may: rolelease.MayAct}
+	if act == rolelease.ActRefusal {
+		own.may = rolelease.MayDecide
+	}
 	var r rolemailbox.Reader = own
 	ends := e.ender(role, seen.group.leads())
 	if seen.group.Side == SideListener {

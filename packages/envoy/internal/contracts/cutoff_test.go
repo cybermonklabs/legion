@@ -45,3 +45,29 @@ func TestTheNamesOfTheCutoffs(t *testing.T) {
 		}
 	}
 }
+
+func TestWhatTheValueOfACutoffSays(t *testing.T) {
+	t.Parallel()
+	for text, want := range map[string]CutoffRecord{
+		`{"v":1,"number":1798387200}`:   {Ours: true, Number: 1798387200},
+		`{"v":2,"number":7,"why":"x"}`:  {Ours: true, Number: 7},
+		`{"v":1}`:                       {Ours: true},
+		`{"v":1,"number":0}`:            {Ours: true},
+		`{"number":7}`:                  {},
+		`{"v":null,"number":7}`:         {},
+		`{"v":1.5,"number":7}`:          {},
+		`{"v":"1","number":7}`:          {},
+		`{"holder_session_id":"ses_a"}`: {},
+		`[1]`:                           {},
+		`7`:                             {},
+		``:                              {},
+		`{"v":1`:                        {},
+	} {
+		if got := ReadCutoff([]byte(text)); got != want {
+			t.Errorf("ReadCutoff(%s) = %+v, want %+v", text, got, want)
+		}
+	}
+	if got := ReadCutoff(CutoffValue(7)); got != (CutoffRecord{Ours: true, Number: 7}) || string(CutoffValue(7)) != `{"v":1,"number":7}` {
+		t.Errorf("CutoffValue(7) = %s, which reads as %+v", CutoffValue(7), got)
+	}
+}

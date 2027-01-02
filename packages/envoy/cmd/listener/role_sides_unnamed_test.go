@@ -56,7 +56,7 @@ func (r *sidesRig) refusesReads(role string, err error) {
 			return err
 		}
 		return r.deps.sides.serves(of)
-	}, r.deps.sides.namesHolder)
+	}, r.deps.sides.namesHolder, storeMoves{r.deps.sides})
 }
 
 func (r *sidesRig) namesOnlyToWhoMayKnow(t *testing.T, act, path string, fields map[string]any, controller string) {

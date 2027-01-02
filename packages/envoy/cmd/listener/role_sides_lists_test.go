@@ -46,7 +46,12 @@ func (r *sidesRig) serveAtOnce(t *testing.T, small, rest roles.Group) {
 
 func (r *sidesRig) listedRoles(t *testing.T, token, session string) []string {
 	t.Helper()
-	row := listed(t, r.call(t, http.MethodGet, token, "/v1/sessions?ids="+session, ""))[session]
+	var answer *httptest.ResponseRecorder
+	testwait.Until(t, "the list of the sessions", func() (string, bool) {
+		answer = r.call(t, http.MethodGet, token, "/v1/sessions?ids="+session, "")
+		return answer.Body.String() + "\n" + r.serviceLogs.String(), answer.Code != http.StatusServiceUnavailable
+	})
+	row := listed(t, answer)[session]
 	return slices.Sorted(slices.Values(row.Roles))
 }
 

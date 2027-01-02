@@ -48,13 +48,15 @@ func KeyedMessageID(msgID string) bool {
 // PublishOwnNotice stores a notice that the caller itself wrote.
 // A notice id with a random nonce stays as it is on every subject, so the notice lane and a session's agent subject hold one copy between them.
 // Any other id is stored as PublishStoredAs stores it.
+// The write carries the condition that WithLastOn put on ctx.
 func (c *Client) PublishOwnNotice(ctx context.Context, subject string, notice contracts.Envelope, msgID string) error {
 	if form, _, random := native.ParseLaneMessageID(msgID); !random || form != native.LaneMessageIDNoticeKept {
-		return c.PublishStoredAs(ctx, subject, notice, msgID)
+		_, err := c.publishStoredAck(ctx, subject, notice, msgID, nil, withLastOn(ctx, nil), nil)
+		return err
 	}
 	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), subject) {
 		return subjectNotDeployed(subject)
 	}
-	_, err := c.publishStoredEnvelopeAs(ctx, subject, notice, physicalMessageID(msgID), nil, nil, 0)
+	_, err := c.publishStoredEnvelopeAs(ctx, subject, notice, physicalMessageID(msgID), withLastOn(ctx, nil), nil, 0)
 	return err
 }

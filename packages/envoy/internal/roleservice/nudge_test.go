@@ -47,6 +47,29 @@ func TestThePushNamesTheRoleAndTheEpoch(t *testing.T) {
 	}
 }
 
+func TestTheListenersHearOfMailForASessionBehindOneOfThem(t *testing.T) {
+	s := plainScene(t)
+	by := agent(sessionA)
+	by.Context = ""
+	s.holds(by)
+	s.send(sender, "m-1", nil)
+	pushes := s.world.Pushes()
+	if len(pushes) != 1 {
+		t.Fatalf("pushes = %+v, want one", pushes)
+	}
+	want := `{"protocol":1,"role":"reviewer","project":"ACME","holder_epoch":1798372800000000,"session":"ses_a"}`
+	if got := pushes[0]; got.Subject != "envoy.roles.v1.pass.mail" || string(got.Body) != want {
+		t.Errorf("a push on %s says %s, want %s", got.Subject, got.Body, want)
+	}
+	s.world.Pass(time.Minute)
+	if err := s.engine.Pass(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if again := s.world.Pushes(); len(again) != 2 || string(again[1].Body) != want {
+		t.Errorf("pushes = %+v, want a second one from the pass", again)
+	}
+}
+
 // What the pages hide from a holder, no push and no wake tells it of, or they would call it every minute for nothing.
 func TestAHolderIsToldOnlyOfWhatItReads(t *testing.T) {
 	both, own := []string{"ACME", "SECRET"}, []string{"ACME"}

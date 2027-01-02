@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/internal/session"
 )
@@ -397,7 +398,7 @@ func handoverUnread(ctx context.Context, cfg listenerDeliveryHandlerConfig, reco
 }
 
 func scanHoldsUnread(ctx context.Context, cfg listenerDeliveryHandlerConfig, scan *takenSubjectScan, record bus.TakeoverRecord, next uint64, handover bool) (bool, error) {
-	base := takeoverBase(record)
+	base := messagesEndFrom(cfg, record)
 	stall := cfg.takeoverFaults.faults().mailCheckRead
 	for {
 		if stall != nil {
@@ -515,7 +516,7 @@ func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 	msgID, keep := handedOverMsgID(successor, handed.EventID), bus.ForwardKeep(message.Keep.Origin, bus.Keep{})
 	keep.OriginDropped = originDropReport(cfg, originCopyHandover, keep.Origin)
 	_, err := publishPastInProcess(ctx, cfg.clk(), func() (bus.StoredAck, error) {
-		return cfg.keepPublish(ctx, handed.Topic, handed, msgID, keep)
+		return cfg.keepInLog(ctx, roleframe.RoleOf(handed), handed.Topic, handed, msgID, keep)
 	})
 	if err != nil {
 		return fmt.Errorf("hand %s's message %s over to %s: %w", previous, handed.EventID, successor, err)

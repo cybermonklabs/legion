@@ -314,13 +314,19 @@ func (b *Box) Find(ctx context.Context, of Name, id ID) (Copy, error) {
 // decides that copy, and a reader that took it would take a copy whose sender is told that it expired. It
 // judges that age again as it answers, and it passes over each copy for which the Ender says that an end
 // stands, and each copy whose end the Ender cannot read (ErrUnreadable): nobody knows how that copy ended.
-func (b *Box) Page(ctx context.Context, of Name, r Reader, e Ender, after uint64) (Page, error) {
+//
+// A limit above 0 takes the place of the 100 where it is lower.
+func (b *Box) Page(ctx context.Context, of Name, r Reader, e Ender, after, limit uint64) (Page, error) {
 	if err := r.MayAct(ctx); err != nil {
 		return Page{}, err
 	}
 	boxes, err := b.waiting(ctx, of, false)
 	if err != nil {
 		return Page{}, err
+	}
+	looks := pageCopies
+	if limit > 0 {
+		looks = int(min(limit, pageCopies))
 	}
 	var rest, chosen []Waits
 	for _, box := range boxes {
@@ -330,7 +336,7 @@ func (b *Box) Page(ctx context.Context, of Name, r Reader, e Ender, after uint64
 	for moved := true; moved; {
 		rest = slices.DeleteFunc(rest, func(w Waits) bool { return w.Sequence <= after })
 		slices.SortFunc(rest, inStoredOrder)
-		chosen = rest[:min(len(rest), pageCopies)]
+		chosen = rest[:min(len(rest), looks)]
 		subjects := make([]string, len(chosen))
 		for i, w := range chosen {
 			subjects[i] = string(of) + "." + string(w.ID)

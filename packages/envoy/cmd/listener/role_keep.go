@@ -552,7 +552,10 @@ func (c *roleKeepLaneCursor) release(ctx context.Context, kept, forwardUnconfirm
 	return failure
 }
 
-func (c *roleKeepLaneCursor) releaseUnsentLetter(ctx context.Context, kept, sequence uint64, drop rolenotice.Drop, failure error) error {
+func (c *roleKeepLaneCursor) releaseUnmarked(ctx context.Context, kept, sequence uint64, drop rolenotice.Drop, failure error) error {
+	if c.cursor.Claiming != sequence || c.cursor.DeadLetter != "" {
+		return failure
+	}
 	var forwardUnconfirmed uint64
 	if drop.Forwarded {
 		forwardUnconfirmed = sequence
@@ -752,6 +755,7 @@ type keptRoleCopy struct {
 	until    int64
 	sequence uint64
 	repeat   bool
+	lane     keptLane
 }
 
 type keptRolePublish func(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error)
@@ -767,7 +771,9 @@ func keptRoleIdentity(role string, item contracts.Envelope) bus.KeptCopyIdentity
 func keepRoleMessageUnder(cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, identity bus.KeptCopyIdentity, keep bus.Keep) (keptRoleCopy, error) {
 	ctx, cancel := clock.WithShownTimeout(cfg.clk(), context.Background(), roleKeepPublishWindow)
 	defer cancel()
-	kept, err := storeKeptRoleCopy(ctx, cfg, role, item, identity, cfg.keepPublish, keep)
+	kept, err := storeKeptRoleCopy(ctx, cfg, role, item, identity, func(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {
+		return cfg.keepInLog(ctx, role, subject, item, msgID, keep)
+	}, keep)
 	if err != nil {
 		if !originCopyTooLarge(err) {
 			cfg.logger.Error(roleKeepFailedLine,
@@ -784,7 +790,11 @@ var errRepeatTooLarge = errors.New("the stream already knew this message, and it
 
 func storeKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, identity bus.KeptCopyIdentity, publish keptRolePublish, keep bus.Keep) (keptRoleCopy, error) {
 	item.HolderEpoch = nil
-	subject := (keptLane{role: role, keepFor: keep.For}).subject()
+	lane := keptLane{role: role, keepFor: keep.For}
+	if keep.For > 0 && goesBehind(ctx, cfg, role, item) {
+		lane = keptLane{role: role}
+	}
+	subject := lane.subject()
 	ownSend, known := false, false
 	keep.OriginDropped = originDropReport(cfg, originCopyKeep, keep.Origin)
 	fail := func(err error) (keptRoleCopy, error) {
@@ -832,7 +842,7 @@ func storeKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 		held.repeat = !ownSend || held.item.EventID != item.EventID
 		return held, nil
 	}
-	return keptRoleCopy{item: item, until: keptRoleCopyUntil(ctx, cfg, role, item, ack.Sequence, published, keep), sequence: ack.Sequence}, nil
+	return keptRoleCopy{item: item, until: keptRoleCopyUntil(ctx, cfg, role, item, ack.Sequence, published, keep), sequence: ack.Sequence, lane: lane}, nil
 }
 
 func keptRoleCopyUntil(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, seq uint64, published time.Time, keep bus.Keep) int64 {
@@ -856,7 +866,7 @@ func heldKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, ro
 	if err != nil {
 		return keptRoleCopy{}, false, err
 	}
-	if bus.KeptCopyExpired(cfg.now(), kept.Stored, listenerRoleKeepWindow) || !keptCopyReaches(cfg, kept) {
+	if bus.KeptCopyExpired(cfg.now(), kept.Stored, listenerRoleKeepWindow) || !keptCopyReaches(cfg, kept) || cfg.sides.passesOver(role, kept.Stored) {
 		return keptRoleCopy{}, false, nil
 	}
 	lane, _ := keptLaneOf(kept.Stored.Subject)
@@ -870,7 +880,7 @@ func heldKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, ro
 	case bus.KeptUnknown:
 		return keptRoleCopy{}, false, fmt.Errorf("role %s's kept copy at %d can have been handed over: %w", role, seq, lane.unreadCursor())
 	}
-	return keptRoleCopy{item: kept.Item, until: bus.KeptCopyDeadline(kept.Stored, listenerRoleKeepWindow).UnixMilli(), sequence: seq}, true, nil
+	return keptRoleCopy{item: kept.Item, until: bus.KeptCopyDeadline(kept.Stored, listenerRoleKeepWindow).UnixMilli(), sequence: seq, lane: lane}, true, nil
 }
 
 func readKeptCopy(cfg listenerDeliveryHandlerConfig, stored bus.StoredMessage, role string) (contracts.Envelope, bool) {
@@ -895,19 +905,6 @@ func keepForNextHolder(cfg listenerDeliveryHandlerConfig, role string, item cont
 	}
 	startHandover(cfg, role, runKeptRoleDrain)
 	return kept, nil
-}
-
-// keepsWhereServed asks before each try of a keep whether this listener serves role. It is for a send alone: a
-// message that a program wrote straight into the stream is kept on every side, or it would be lost.
-func (cfg listenerDeliveryHandlerConfig) keepsWhereServed(role string) listenerDeliveryHandlerConfig {
-	publish := cfg.keepPublish
-	cfg.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {
-		if err := cfg.sides.serves(role); err != nil {
-			return bus.StoredAck{}, err
-		}
-		return publish(ctx, subject, item, msgID, keep)
-	}
-	return cfg
 }
 
 func keepsNothing(cfg listenerDeliveryHandlerConfig, role string) error {
@@ -940,27 +937,14 @@ var errRoleNotKeepable = errors.New("no claim can be keyed by this role, so noth
 
 var errEdgeKeepsNothing = errors.New("an edge listener keeps no role message: its grant publishes no kept role lane")
 
-func (cfg listenerDeliveryHandlerConfig) noteLaneMessageElsewhere(role string, item contracts.Envelope) {
-	side := cfg.sides.of(role)
-	if side.listener() {
-		return
-	}
-	cfg.roleLaneElsewhere.Inc([2]string{"side", string(side.side)})
-	if side.service() {
-		cfg.logger.Error("listener role lane holds a message that a program wrote straight into the stream for a role that the role service serves: it is kept for its hour, and nobody is handed it",
-			slog.String("role", role), slog.String("event_id", item.EventID),
-			slog.String("source", item.Source), slog.String("source_session", item.SourceSession))
-	}
-}
-
-func keepRoleLaneMessage(cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, origin string, sequence uint64, reason roleKeepReason, holder string) bool {
+func keepRoleLaneMessage(cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, origin string, sequence uint64, reason roleKeepReason, holder string) error {
 	kept, err := keepForNextHolder(cfg, role, item, bus.ForwardKeep(origin, bus.Keep{}))
 	if originCopyTooLarge(err) {
 		endLaneMessage(cfg, role, origin, sequence, item, err)
-		return true
+		return nil
 	}
 	if err != nil {
-		return false
+		return err
 	}
 	applyDeliveryOutcome(cfg, item, deliveryOutcome{
 		metricStatus: roleKeptDeliveryStatus,
@@ -973,7 +957,7 @@ func keepRoleLaneMessage(cfg listenerDeliveryHandlerConfig, role string, item co
 				slog.Int64("kept_until", kept.until))
 		},
 	})
-	return true
+	return nil
 }
 
 func runKeptRoleDrain(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) {
@@ -1192,6 +1176,11 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		return result, nil
 	}
 
+	if err := cfg.sides.readForEnds(ctx, role); err != nil {
+		cfg.logger.LogEvent(slog.LevelDebug, "listener kept role drain could not read whether the role's group moves, so it ends no message of the role for its age",
+			slog.String("role", role),
+			slog.String("error", err.Error()))
+	}
 	lane := &roleKeepLaneCursor{cfg: cfg, role: role, holder: holder, subject: keptLane.cursorSubject(), seq: head.cursorSeq, cursor: head.cursor, open: openClaims(head.cursor)}
 	reader := newKeptLaneReader(cfg, keptLane, head, lane)
 	endCopy := func(stored bus.StoredMessage, judged keptCopyVerdict) error {
@@ -1227,6 +1216,18 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 			result.unconfirmed = unconfirmed
 		}
 		return err
+	}
+	endFailed := func(stored bus.StoredMessage, err error) (roleKeepDrainResult, error) {
+		if errors.Is(err, errRoleEndWaits) {
+			cfg.logger.LogEvent(slog.LevelInfo, roleEndWaitsLine,
+				slog.String("role", role),
+				slog.Uint64("sequence", stored.Sequence),
+				slog.String("error", err.Error()))
+			result.end, result.waiting, result.cursor = roleKeepCopyWaits, stored.Sequence, lane.cursor
+			return result, nil
+		}
+		result.end, err = roleKeepWriteFailed(err)
+		return result, err
 	}
 	var holderEpoch uint64
 	for scanned := 0; ; scanned++ {
@@ -1278,7 +1279,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		var ledgered dedupe.Attempt
 		judged := judgeKeptRoleCopy(cfg, role, holder, entry, stored, claim, now, func(key bus.MsgKey, recipient string) bool {
 			ledgered, ledgerErr = cfg.ledger.Attempt(key.String(), recipient, keptIntent(stored, role, recipient)...)
-			if ledgerErr != nil || ledgered.Verdict != dedupe.Delivered {
+			if ledgerErr != nil || ledgered.Verdict != dedupe.Delivered || stored.Keep.Moved {
 				return false
 			}
 			var took bool
@@ -1316,8 +1317,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		case keptCopyEnd, keptCopyDeadLetter, keptCopyExpiryNotice:
 			clearLedgerAttempt(cfg, judged.item, ledgered)
 			if err := endCopy(stored, judged); err != nil {
-				result.end, err = roleKeepWriteFailed(err)
-				return result, err
+				return endFailed(stored, err)
 			}
 			continue
 		}
@@ -1349,8 +1349,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		if errors.Is(forwarded, errLateFrameKeyConflict) || errors.Is(forwarded, errKeptKeyConflict) {
 			clearLedgerAttempt(cfg, item, attempt)
 			if err := endCopy(stored, keptKeyConflictVerdict(&cfg, role, stored, item, judged.at, claim.forwardUnconfirmed())); err != nil {
-				result.end, err = roleKeepWriteFailed(err)
-				return result, err
+				return endFailed(stored, err)
 			}
 			continue
 		}
@@ -1358,8 +1357,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 			clearLedgerAttempt(cfg, item, attempt)
 			var metadata *bus.KeptMetadataTooLargeError
 			if err := endCopy(stored, keptTooLargeVerdict(&cfg, role, stored, item, judged.at, duplicate || claim.forwardUnconfirmed(), errors.As(forwarded, &metadata), slog.String("error", forwarded.Error()))); err != nil {
-				result.end, err = roleKeepWriteFailed(err)
-				return result, err
+				return endFailed(stored, err)
 			}
 			continue
 		}
@@ -1517,6 +1515,9 @@ type keptCopyVerdict struct {
 }
 
 func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, entry session.SessionEntry, stored bus.StoredMessage, claim keptCopyClaim, now func() time.Time, seen func(key bus.MsgKey, recipient string) bool) keptCopyVerdict {
+	if cfg.sides.passesOver(role, stored) {
+		return keptCopyVerdict{step: keptCopyEnd, report: func() { cfg.carriedOver.Inc() }}
+	}
 	item, err := bus.ReadKeptCopy(stored, role)
 	if refused, ok := errors.AsType[bus.KeptFrameRefused](err); ok {
 		return keptCopyVerdict{step: keptCopyEnd, report: func() {
@@ -1580,7 +1581,7 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 			return endDrop(nil, rolenotice.Drop{Reason: rolenotice.DeliveryMode})
 		}
 	}
-	if claim.kind == keptCopyExpiryClaimed || bus.KeptCopyExpired(at, stored, listenerRoleKeepWindow) {
+	if claim.kind == keptCopyExpiryClaimed || bus.KeptCopyExpired(at, stored, listenerRoleKeepWindow) && cfg.sides.mayEndForAge(role, stored.Keep.Moved) {
 		age := at.Sub(bus.KeptCopyStart(stored))
 		stale := stored.Keep.For == 0 && claim.kind == keptCopyUnclaimed && at.Sub(stored.Time) > listenerRoleKeepWindow+roleKeepStaleAfter
 		report := keptRoleDroppedReport(cfg, role, holder, stored, item, kind, age, stale, untold)
@@ -1714,6 +1715,8 @@ func claimReason(d rolenotice.Drop) string {
 	return reason
 }
 
+const roleEndWaitsLine = "listener kept role drain left a message whose end it may not tell of now"
+
 const receiptKeyPrefix = "envoy.receipt."
 const deadLetterKeyPrefix = rolenotice.KeyPrefix
 
@@ -1820,11 +1823,10 @@ func endKeptCopyWithDeadLetter(ctx context.Context, lane *roleKeepLaneCursor, ke
 	letter, msgID := keptRoleDeadLetter(role, stored, item, judged.at, judged.drop)
 	_, daemon := daemonReports(item, stored.Keep)
 	under, _ := openClaimOn(lane.cursor, stored.Sequence)
-	repeating := !daemon && under.notice.Nonce != ""
 	var identity bus.NoticeIdentity
 	if !daemon {
 		identity = newNoticeIdentity()
-		if repeating {
+		if under.notice.Nonce != "" {
 			identity = under.notice
 		}
 		if letter, msgID, err = identifyNotice(letter, identity); err != nil {
@@ -1861,46 +1863,41 @@ func endKeptCopyWithDeadLetter(ctx context.Context, lane *roleKeepLaneCursor, ke
 	if !daemon {
 		path, err := chooseSessionNoticePath(ctx, cfg, item.SourceSession)
 		if err != nil {
-			failure := fmt.Errorf("%s: %w", what, err)
-			if claimed := lane.cursor; claimed.Claiming != stored.Sequence || claimed.DeadLetter != "" {
-				return false, false, failure
-			}
-			return false, false, lane.releaseUnsentLetter(ctx, kept, stored.Sequence, judged.drop, failure)
+			return false, false, lane.releaseUnmarked(ctx, kept, stored.Sequence, judged.drop, fmt.Errorf("%s: %w", what, err))
 		}
 		publish = func(ctx context.Context) error { return path.publish(ctx, cfg, letter, msgID) }
 	}
 	return endKeptCopyWithPublish(ctx, lane, kept, stored, keptCopyPublish{
-		judged:    judged,
-		claim:     claimReason(judged.drop),
-		identity:  identity,
-		repeating: repeating,
-		publish:   publish,
-		what:      what,
-		report:    report,
+		judged:   judged,
+		claim:    claimReason(judged.drop),
+		identity: identity,
+		publish:  publish,
+		what:     what,
+		report:   report,
 	})
 }
 
 type keptCopyPublish struct {
-	judged    keptCopyVerdict
-	claim     string
-	identity  bus.NoticeIdentity
-	repeating bool
-	publish   func(ctx context.Context) error
-	what      string
-	report    keptCopyEndReport
+	judged   keptCopyVerdict
+	claim    string
+	identity bus.NoticeIdentity
+	publish  func(ctx context.Context) error
+	what     string
+	report   keptCopyEndReport
 }
 
 func endKeptCopyWithPublish(ctx context.Context, lane *roleKeepLaneCursor, kept uint64, stored bus.StoredMessage, end keptCopyPublish) (ended, unconfirmed bool, err error) {
+	sides := lane.cfg.sides
+	terms, err := sides.noticeTerms(ctx, lane.role)
+	if err != nil {
+		return false, false, lane.releaseUnmarked(ctx, kept, stored.Sequence, end.judged.drop, fmt.Errorf("%s: %w", end.what, err))
+	}
 	if err := lane.write(ctx, bus.KeptRoleCursor{Kept: kept, Claiming: stored.Sequence, DeadLetter: end.claim, Notice: end.identity}); err != nil {
 		return false, false, err
 	}
-	published := end.publish(ctx)
+	published := sides.publishNotice(ctx, terms, end.publish)
 	if published != nil && !forwardRefused(published) {
-		failure := fmt.Errorf("%s: %w", end.what, published)
-		if !bus.RequestUnsent(published) || end.repeating {
-			return false, false, failure
-		}
-		return false, false, lane.releaseUnsentLetter(ctx, kept, stored.Sequence, end.judged.drop, failure)
+		return false, false, fmt.Errorf("%s: %w", end.what, published)
 	}
 	landed, err := lane.confirm(ctx, bus.KeptRoleCursor{Kept: stored.Sequence})
 	if !landed {

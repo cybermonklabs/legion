@@ -117,7 +117,8 @@ func (p *programs) eachActOnce(t *testing.T, holder *session, service bool) {
 	require.Equal(t, holder.identity, sent.Holder, "%s", body)
 	require.False(t, sent.Kept, "%s", body)
 	if service {
-		p.requireMail(t, mail, item)
+		p.requireMail(t, mail, holder, item)
+		p.receivesOnce(t, holder, item.PayloadSummary)
 	} else {
 		require.Equal(t, sent.EventID, p.receivesOnce(t, holder, item.PayloadSummary).EventID)
 		count, _, err := mail.Pending()
@@ -216,7 +217,7 @@ func (p *programs) eachActAfterAStop(t *testing.T, holder *session, connection s
 	require.NoError(t, json.Unmarshal(answers["claim"], &claim))
 	p.requireHolder(t, taken, holder, claim.HolderEpoch)
 	require.Subset(t, rolesNamed(t, answers["heartbeat"]), []string{held}, "the roles that the heartbeat names")
-	p.requireMail(t, mail, item)
+	p.requireMail(t, mail, holder, item)
 	var found listenerwire.RoleHolder
 	require.NoError(t, json.Unmarshal(answers["lookup"], &found))
 	require.Equal(t, holder.identity, found.Holder, "%s", answers["lookup"])
@@ -308,12 +309,19 @@ func (p *programs) mailboxes(t *testing.T) *nats.Subscription {
 	return mail
 }
 
-func (p *programs) requireMail(t *testing.T, mail *nats.Subscription, item contracts.Envelope) {
+func (p *programs) requireMail(t *testing.T, mail *nats.Subscription, holder *session, item contracts.Envelope) {
 	t.Helper()
 	stored, err := mail.NextMsgWithContext(testwait.Context(t))
 	require.NoError(t, err)
 	require.Contains(t, string(stored.Data), item.PayloadSummary)
-	require.Empty(t, p.stored(t, item.PayloadSummary, ""), "the copies of a send to the role service in the listener's lanes")
+	testwait.Eventually(t, "the listener to store the message for "+holder.identity, func() bool {
+		return len(p.stored(t, item.PayloadSummary, "."+holder.identity)) > 0
+	})
+	for _, message := range p.storedAfter(t, 0) {
+		if strings.Contains(string(message.Data), item.PayloadSummary) {
+			require.NotEmpty(t, message.Header.Get(bus.RoleCopyHeader), "a send to the role service is in the listener's lane %s", message.Subject)
+		}
+	}
 }
 
 func (p *programs) requireHolder(t *testing.T, role string, holder *session, epoch uint64) {

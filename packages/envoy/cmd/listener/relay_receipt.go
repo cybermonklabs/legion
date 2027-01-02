@@ -29,6 +29,7 @@ type relayRoleReceipt struct {
 	item      contracts.Envelope
 	storedAt  time.Time
 	delivered uint64
+	copied    roleCopy
 }
 
 type roleReceiptResult uint8
@@ -59,6 +60,9 @@ func (m *sessionRelays) settleOwedReceipt(ctx context.Context, sessionID string,
 }
 
 func (m *sessionRelays) sendOwedReceipt(parent context.Context, sessionID string, record *relayRecord, identity *relayIdentity, owed *relayRoleReceipt, frame *relayFrame) (answer string, comesAgain time.Time) {
+	if owed.copied.id != "" {
+		return m.sendRoleCopyReceipt(parent, sessionID, record, identity, owed.copied, frame)
+	}
 	sender := owed.item.SourceSession
 	if owed.owed.Project != "" {
 		sender = ciphertoken.LegionDaemonSessionPrefix + owed.owed.Project
@@ -87,15 +91,7 @@ func (m *sessionRelays) sendOwedReceipt(parent context.Context, sessionID string
 			result = roleReceiptNotStored
 		}
 	}
-	m.framesMu.Lock()
-	counted, answer := m.receiptResultLocked(record, identity, frame, result)
-	disowned := false
-	if frame != nil && answer != bus.RelayReplyDone {
-		m.dropHeldAnswerLocked(sessionID, frame.expiryKey())
-		disowned = frame.run.disowned
-	}
-	m.framesMu.Unlock()
-	left := answer == bus.RelayReplyNak && (disowned || m.handOverLeft() <= 0)
+	counted, answer, left := m.receiptResult(sessionID, record, identity, frame, result)
 	switch {
 	case left:
 		m.logger.Warn(roleReceiptLeftLine, append(attrs, slog.String("error", err.Error()))...)
@@ -112,12 +108,39 @@ func (m *sessionRelays) sendOwedReceipt(parent context.Context, sessionID string
 	if counted != roleReceiptAgain {
 		m.cfg.roleReceipts.Inc([2]string{"result", counted.label()})
 	}
+	return answer, m.nakForReceipt(frame, answer)
+}
+
+func (m *sessionRelays) receiptResult(sessionID string, record *relayRecord, identity *relayIdentity, frame *relayFrame, result roleReceiptResult) (counted roleReceiptResult, answer string, left bool) {
+	m.framesMu.Lock()
+	counted, answer = m.receiptResultLocked(record, identity, frame, result)
+	disowned := false
+	if frame != nil && answer != bus.RelayReplyDone {
+		m.dropHeldAnswerLocked(sessionID, frame.expiryKey())
+		disowned = frame.run.disowned
+	}
+	m.framesMu.Unlock()
+	return counted, answer, answer == bus.RelayReplyNak && (disowned || m.handOverLeft() <= 0)
+}
+
+func (m *sessionRelays) receiptTaken(sessionID, streamID string, sequence uint64) {
+	m.framesMu.Lock()
+	defer m.framesMu.Unlock()
+	key := relayIdentityKey{streamID: streamID, seq: sequence}
+	for record := range m.expiryRecordsLocked(sessionID, streamID) {
+		if identity := record.messageLocked(key); identity != nil && identity.role == relayRoleOwed {
+			m.receiptResultLocked(record, identity, nil, roleReceiptStored)
+		}
+	}
+}
+
+func (m *sessionRelays) nakForReceipt(frame *relayFrame, answer string) (comesAgain time.Time) {
 	if answer != bus.RelayReplyNak {
-		return answer, time.Time{}
+		return time.Time{}
 	}
 	delay := relayNakDelayFor(m.nakDelay, frame.delivered)
 	m.answerConsumer(frame, bus.RelayReplyNak, frame.acker.NakWithDelay(delay))
-	return answer, m.clk().Now().Add(delay)
+	return m.clk().Now().Add(delay)
 }
 
 func roleReceiptItem(item contracts.Envelope) contracts.Envelope {

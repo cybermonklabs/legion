@@ -89,7 +89,7 @@ func (l *reapedRoleLook) holdsUnread(ctx context.Context, role, holder string) (
 	}
 	record := bus.TakeoverRecord{Role: role, Previous: holder, ClaimedAt: l.cfg.now().UnixMilli(), FloorMissed: true}
 	scan := newTakenSubjectScan(l.cfg.client, holder, 0, l.mail)
-	next, _, err := takeoverStart(ctx, l.cfg, scan, record, takeoverBase(record).Add(-maxRoleKeepWindow), false)
+	next, _, err := takeoverStart(ctx, l.cfg, scan, record, messagesEndFrom(l.cfg, record).Add(-maxRoleKeepWindow), false)
 	if err != nil || next == 0 {
 		return false, err
 	}

@@ -3740,13 +3740,18 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - A handover gives a replaced session's mail only to a session whose known-session record names the same principal as the replaced session's.
   A replaced session with no record gives no access: its handover waits with nothing copied, and the successor is told, until a record shows that link or the handover's life ends.
 
-- The lookup of the sessions that replaced a session goes over both message paths, since a session that gets its mail from the read service is replaced in its list alone.
+- The lookup of the sessions that replaced a session joins three places, and asks each again for every session that it finds, since a chain can change from one place to another with each session.
+  They are the listener's handover records, the last list entry of a session that gets its mail from the read service, and, from the first move of a group of roles on, the links that the role service writes for the claims that it grants.
   The listener decides with the read service's own rule whether a handover in a list counts, so that both lead to the same session.
   A session on the new path is the person or service that the rights in its last list entry name, whatever it last registered as.
   The record of its moves counts before that entry, as for a direct message.
-  Where the list cannot be read, or that record for a session with a list, the lookup is unavailable and never a shorter chain: Dispatch takes a session that is not named for refused, and tries an unavailable lookup again.
-  For an edge, and for a caller whose token lacks a private project, the lookup reads no list and goes by the listener's own records alone.
-  Those records also decide what such a caller may see, and a list can name newer rights than they do.
+  A successor that is missing in the answer has its reply refused for good, so where one of the three cannot be read, or who serves a group of roles, the lookup is unavailable and never a shorter chain, and Dispatch has the reply tried again.
+  Where nobody has ever written who serves a group, and no place of a move stands in the log, the role service has no link, and the listener does not ask it, so such a stack does not depend on the service.
+  The service links two sessions of one principal alone, so its word is enough for a session that has neither a list nor a known-session record; a list or a record that names another principal still takes a session out.
+  Where the listener knows no principal of the asked session, it takes the service's one answer for the whole chain and asks no further, since only the service compares the principals of its links.
+  For an edge, and for a caller whose token lacks a private project, the lookup reads no list.
+  The listener's own records also decide what such a caller may see, and a list can name newer rights than they do.
+  A listener of some projects alone does not ask the role service either, since a chain can name sessions of other projects, and Dispatch asks no such listener.
 
 - The listener's copy of the role claims serves lists; every act on a role reads the claim from the bucket, since the copy can lag it.
 
@@ -4607,6 +4612,26 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It decides no act.
   A hard claim that takes a role from a holder whom the answers do not name looks up in it who that was (`holderOf`), only so that this session stops following the role.
 
+- A holder whose client knows no role service gets its role's mail through its listener (`internal/holdermail`), and the copy in the role's mailbox stays the message.
+  The listener stores each copy on the holder's own subject, with an id made of the session, its epoch and the copy, so a second read stores nothing twice and a session that takes the role again gets the copy again.
+  The header `Envoy-Role-Copy` holds the id of the copy, and `Envoy-Role-Copy-Place` the number at which it stood in the mailbox, which a receipt needs once the service shows the copy to the listener no more.
+  Such a stored message is no mail of the listener: it asks the service again before it gives the message out, and passes over it without a word where the copy is gone or the session lost the role.
+  A session that was passed over because it lacked a project gets the copy once it has the project again: the log drops a second store of one id for 72 hours, so the copy then goes in under an id that names the place of the last one.
+  Where nobody can say, the message waits, and it holds no other message of the session back.
+  The listener asks for that copy alone where it knows its place, and looks through the whole mailbox only where the copy is not there or its place is not known.
+  So the listener writes no dead letter for it, reports no end of it and hands it to no other session: the service tells the sender, and keeps the copy for the next holder.
+  The receipt goes to the service after the client's acknowledgement, and is repeated until it is answered, while the message is not.
+  After the last delivery that the log allows, the next read of the mailbox repeats it.
+  It is repeated also once the session has claimed the role at the service itself: the service takes it then, but shows the listener no page any more.
+  The word that mail waits comes to every listener of every project, since the service does not know which one delivers to a session, and it is no authority: it only makes a listener read with the session's own rights.
+  A claim through the listener starts the same read, so the mail that waited for a holder does not wait for the word.
+  That read starts only once the session's record has the projects of the claim's token, because the listener gives each message out by that record.
+  A lost word costs a minute, because the service repeats it for unread mail.
+  An edge listener may not hear it, since it names sessions of other projects, and reads each five seconds.
+  Its notice that messages to a role may be missing carries the role's mark, so that a connection whose token hides the project does not read the role's name.
+  Another listener leaves the mark out, because its relay takes a marked message for one to the role and asks who holds it.
+  Only a listener that presents a service credential of its own asks the role service for mail: the auth service adds those calls to its login, and a fixed NATS user holds none of them.
+
 - A role's epoch starts at the clock: a new holder gets the epoch above the last one or the time in microseconds, whichever is higher.
   So the first holder after a loss of the leases is above every one before it, and a recovery restores and raises nothing.
   It rests on clocks that agree: an act that uses the time stops where the service's clock and the store's are more than 10 seconds apart.
@@ -4745,6 +4770,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The service then asks a listener who holds the role, with the rights of the caller, and compares the session and the epoch.
   It asks only for a copy that is still there, and the copy stays while no listener answers.
 
+- The listener ends a kept message of a role with two writes: the mark of the end on the record of its lane, and then the notice to the sender or to Dispatch (`cmd/listener/role_ends.go`).
+  Nothing takes the mark back, because a mover that finds it before its own cutoff leaves the message where it is and sends the notice itself.
+  The mark has a condition of its own and a write carries only one, so the notice carries the one on the last cutoff that the listener read before the mark.
+  Behind a newer cutoff the log refuses the notice: the message moves like each other one, and its sender must not hear that it has ended.
+  A later walk sends a notice that is missing under the same id.
+  It waits with that in a stop, and it sends none for a message that is done by the place.
+
 - Role mail lies in four streams, and all mail of one role in one of them, by a number that `topology.RoleMailStreamOf` makes from the project and the role.
   Each stands and fails alone: while one has no leader, its own roles hear `unavailable`, and a pass does the work of the others and is not whole.
   The number stays inside `internal/rolemailbox/jsstore`: a mailbox, a copy's id and what a client sees do not have it.
@@ -4856,6 +4888,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - Dispatch and the listener beside it sign in for one machine id under an entry of its own kind each, `dispatch` and `dispatch-listener`, so that a fault in one cannot use the rights of the other.
   With a listener's rights, Dispatch could take a role from an agent at work; with Dispatch's, the listener could speak as Dispatch, open a private project or write Dispatch's events.
   The grant of `dispatch-listener` starts from what this listener uses (`natsgrant.DispatchListener`), because a right that is there from the start costs a login level to take back, and one that is missing costs none to add.
+  It holds none of the role service's calls on the mail of a session's role (`natsgrant.RoleDispatchListener`), since no session registers at it and the service believes the session that a listener names.
   Of Dispatch's lane it may publish only the copies that Dispatch's sends ask this listener to store, each for one session, and Dispatch's events stay Dispatch's alone.
   It reads the presence records, since Dispatch asks it before a send whether a recipient on the native path runs, and it writes none.
   A deny beats an allow in NATS, so the grant denies each other family of that lane by name, and takes the names from `contracts.SubjectProjectFamilies`.

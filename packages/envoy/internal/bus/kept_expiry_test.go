@@ -189,3 +189,20 @@ func TestACopyAndItsNoticeNeverReadAsTwoKindsOfDispatchCopy(t *testing.T) {
 		t.Errorf("a notice under the outbox's key that names a post is kind %d, want neither of Dispatch's", kind)
 	}
 }
+
+func TestACopyOfARolesMailboxIsKnownOnItsHoldersSubjectAlone(t *testing.T) {
+	const holder = "notifications.agent.ses_holder"
+	keep := Keep{Origin: "notifications.role.EXAMPLE.architect", RoleCopy: "copy-1"}
+	header := keep.header()
+	if got := KeepOf(holder, header); !reflect.DeepEqual(got, keep) {
+		t.Fatalf("KeepOf = %+v, want %+v", got, keep)
+	}
+	for _, subject := range []string{"notifications.envoy.kept.role.architect", "notifications.role.EXAMPLE.architect", "notifications.agent.ses_holder.more", "notifications.team.x"} {
+		if got := KeepOf(subject, header).RoleCopy; got != "" {
+			t.Errorf("KeepOf(%s) takes the header of a role's copy %q", subject, got)
+		}
+	}
+	if (Keep{RoleCopy: "copy-1"}).header().Get(RoleCopyHeader) != "copy-1" {
+		t.Error("a copy with no origin loses its header")
+	}
+}

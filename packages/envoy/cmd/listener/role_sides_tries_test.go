@@ -59,7 +59,7 @@ func TestAKeepAsksWhoServesTheRoleBeforeEachTry(t *testing.T) {
 		rig.loseKeys()
 		return bus.StoredAck{}, bus.ErrDuplicateInProcess
 	}
-	_, err := keepRoleMessage(stub.keepsWhereServed(sidesRole), sidesRole, passEnvelope(sidesRole, "agent", sidesOther, "kept-tries", "a text"), bus.Keep{})
+	_, err := keepRoleMessage(stub, sidesRole, passEnvelope(sidesRole, "agent", sidesOther, "kept-tries", "a text"), bus.Keep{})
 	if away, is := awayOf(err); !is || away.why != roleKeyUnread {
 		t.Errorf("the keep ended with %v, want that nobody can say who serves the role", err)
 	}

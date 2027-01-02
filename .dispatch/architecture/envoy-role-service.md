@@ -2,6 +2,7 @@
 title: Role service
 parent: envoy
 depends_on:
+  clock: build
   contracts: build
   envoy: build
   envoy-eventline: build

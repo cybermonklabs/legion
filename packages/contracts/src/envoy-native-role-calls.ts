@@ -60,7 +60,7 @@ export interface RoleName {
   readonly project: string;
 }
 
-interface HeldRole extends RoleName {
+export interface HeldRole extends RoleName {
   readonly holder_epoch: bigint;
 }
 
@@ -89,9 +89,13 @@ export type RoleClaimAnswer =
   | { readonly result: "refused"; readonly reason: "not_allowed" }
   | RoleCallUnavailable;
 
-/** `after` is 0 for a read from the start, else the `next` of the page before. */
+/**
+ * `after` is 0 for a read from the start, else the `next` of the page before. `limit` is the most
+ * copies that the page looks at, those that it passes over among them.
+ */
 export interface RoleCatchupRequest extends HeldRole {
   readonly after: bigint;
+  readonly limit?: number;
 }
 
 /** One copy of a role's mailbox. `first_at` is in milliseconds, and `body` is the stored text. */
@@ -269,7 +273,7 @@ export function readRoleName(reader: RecordReader): RoleName {
   return name;
 }
 
-function readHeld(reader: RecordReader): HeldRole {
+export function readHeldRole(reader: RecordReader): HeldRole {
   return { ...readRoleName(reader), holder_epoch: positive(reader, "holder_epoch") };
 }
 
@@ -346,12 +350,22 @@ export function encodeRoleClaimAnswer(answer: RoleClaimAnswer): string {
 }
 
 export function decodeRoleCatchupRequest(body: string | Uint8Array): RoleCatchupRequest {
-  const reader = readRequest("role catch-up", body, [...HELD_FIELDS, "after"]);
-  return { ...readHeld(reader), after: BigInt(reader.integer("after")) };
+  const reader = readRequest("role catch-up", body, [...HELD_FIELDS, "after"], ["limit"]);
+  return {
+    ...readHeldRole(reader),
+    after: BigInt(reader.integer("after")),
+    ...(reader.has("limit") ? { limit: reader.integer("limit", ROLE_PAGE_MAX_COPIES, 1) } : {}),
+  };
 }
 
 export function encodeRoleCatchupRequest(request: RoleCatchupRequest): string {
-  const text = objectText([PROTOCOL, ...heldTexts(request), ["after", number(request.after)]]);
+  const { after, limit } = request;
+  const text = objectText([
+    PROTOCOL,
+    ...heldTexts(request),
+    ["after", number(after)],
+    ...(limit === undefined ? [] : [["limit", number(limit)] as const]),
+  ]);
   return checked(text, decodeRoleCatchupRequest);
 }
 
@@ -464,7 +478,7 @@ const RECEIPT_FIELDS = [...HELD_FIELDS, "copy", "seq"] as const;
 
 function readReceipt(reader: RecordReader): RoleReceiptRequest {
   return {
-    ...readHeld(reader),
+    ...readHeldRole(reader),
     copy: reader.matching("copy", isDigestHex, DIGEST),
     seq: positive(reader, "seq"),
   };
@@ -506,7 +520,7 @@ export function encodeRoleRefuseRequest(request: RoleRefuseRequest): string {
 
 export function decodeRoleReleaseRequest(body: string | Uint8Array): RoleReleaseRequest {
   const reader = readRequest("role release", body, [...HELD_FIELDS, "mode"]);
-  return { ...readHeld(reader), mode: reader.oneOf("mode", ROLE_RELEASE_MODES) };
+  return { ...readHeldRole(reader), mode: reader.oneOf("mode", ROLE_RELEASE_MODES) };
 }
 
 export function encodeRoleReleaseRequest(request: RoleReleaseRequest): string {
@@ -546,7 +560,7 @@ export function encodeRoleHoldersRequest(request: RoleHoldersRequest): string {
 function readHeldBy(reader: RecordReader): RoleHeldBy {
   reader.keys(HOLDER_FIELDS);
   return {
-    ...readHeld(reader),
+    ...readHeldRole(reader),
     session: reader.session("session"),
     client_instance_id: readInstance(reader),
   };

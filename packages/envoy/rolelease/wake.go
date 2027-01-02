@@ -26,9 +26,12 @@ const (
 	NudgePush NudgeKind = iota + 1
 	// NudgeRole stores a wake for the agent of the role, whose holder does not run or that has none.
 	NudgeRole
+	// NudgeListener tells the listeners, one of which reads the mail for a holder that runs and has no
+	// context of its own.
+	NudgeListener
 )
 
-// Nudge is a push or a wake. The fields that its kind does not use are empty, so none of them can slip
+// Nudge is one word that mail waits, to the one that its kind names. The fields that its kind does not use are empty, so none of them can slip
 // into a message that may not hold it.
 type Nudge struct {
 	Kind    NudgeKind
@@ -46,9 +49,8 @@ const roleWakePrefix = "legion.wake.role."
 func (f Facts) HasNewGap() bool { return f.Now.Sub(f.Lease.Gap(f.RestoredAt, f.Now)) < gapPush }
 
 // NudgeFor says whom to tell of the mail of one role, in stored order: of the one message that a send has
-// stored, or of all that waits in a minute pass. It is nil if nothing waits that somebody could see, and for a
-// holder that runs where its context is unknown. A holder that runs is also told of a gap that was just noted,
-// since a push can be lost.
+// stored, or of all that waits in a minute pass. It is nil if nothing waits that somebody could see. A holder
+// that runs is also told of a gap that was just noted, since a push can be lost.
 //
 // A wake's id changes with the hour, with the first message and with the time at which the agent was last
 // seen. So a wake that led to nothing is repeated each hour, and an agent that woke and crashed is woken
@@ -61,9 +63,13 @@ func NudgeFor(f Facts, mail []Unread, public Public, key []byte) *Nudge {
 	})
 	running := held.Holds && (held.State == native.HolderLive || held.State == "")
 	switch {
-	case running && held.Holder.Context != "" && (i >= 0 || f.HasNewGap()):
-		return &Nudge{Kind: NudgePush, Role: f.Lease.Role, Epoch: held.Epoch, Session: held.Holder.Session, Context: held.Holder.Context}
-	case running, i < 0:
+	case running && (i >= 0 || f.HasNewGap()):
+		kind := NudgePush
+		if held.Holder.Context == "" {
+			kind = NudgeListener
+		}
+		return &Nudge{Kind: kind, Role: f.Lease.Role, Epoch: held.Epoch, Session: held.Holder.Session, Context: held.Holder.Context}
+	case i < 0:
 		return nil
 	}
 	return &Nudge{Kind: NudgeRole, Role: f.Lease.Role, ID: roleWakePrefix + digestOf(hmac.New(sha256.New, key), f.Lease.Role.Key(), mail[i].ID,

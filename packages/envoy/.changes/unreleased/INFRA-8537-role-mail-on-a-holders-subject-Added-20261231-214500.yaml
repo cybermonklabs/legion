@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  A session with a client that knows no role service gets the mail of its role when the role service
+  serves that role. Its listener reads the role's mailbox, gives each message to the session as an
+  ordinary message, and confirms it at the service once the session has it. The listener also tells the
+  session, once, that messages to its role may be missing. `envoy_listener_role_mail_subscribed` is 1 on
+  a listener that hears when mail waits, and `envoy_listener_role_mail_waits_total` counts the messages
+  whose format is newer than the listener knows. Only a listener that signs in to NATS with a service credential of its
+  own does this.
+time: 2026-12-31T21:45:00Z
+custom:
+  Issue: INFRA-8537

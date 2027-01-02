@@ -30,6 +30,7 @@ func startKeptRoleWalks(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 		return endedKeptRoleLoop()
 	}
 	walks, clk := &cfg.roleKeepDrains.walks, cfg.clk()
+	cfg.sides.onWayBack(walks.sweepAgain)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

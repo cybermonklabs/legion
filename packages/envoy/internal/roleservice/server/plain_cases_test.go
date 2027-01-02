@@ -64,16 +64,20 @@ const (
 	escapedWorkerAccount = "system:serviceaccount:example-ns:example-escaped-worker"
 	roleServiceAccount   = "system:serviceaccount:example-ns:example-role-service"
 	listenerAccount      = "system:serviceaccount:example-ns:example-listener"
+	secondAccount        = "system:serviceaccount:example-ns:example-second-listener"
 	dispatchAccount      = "system:serviceaccount:example-ns:example-dispatch"
 	operatorAccount      = "system:serviceaccount:example-ns:example-operator"
 	besideAccount        = "system:serviceaccount:example-ns:example-dispatch-listener"
 	daemonAccount        = "system:serviceaccount:example-ns:example-daemon"
 
 	listenerMachine  = "example-hub"
+	secondMachine    = "example-hub-2"
 	dispatchIdentity = "example-dispatch"
 	daemonIdentity   = "infra"
 
 	commentID = "6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4c"
+
+	servedRole = "legion-infra-infra-9000-reviewer"
 )
 
 type programs struct {
@@ -155,7 +159,9 @@ func startHubOn(t *testing.T, side roles.GroupSide, copies int, hub func(servers
 	_, err = p.stream.CreateKeyValue(&nats.KeyValueConfig{Bucket: bus.LastSeenBucket, Storage: nats.FileStorage, Replicas: copies})
 	require.NoError(t, err)
 	rolestoretest.ProvisionMissing(t, cluster, admin)
-	rolestoretest.Serve(t, admin, roles.Group{Side: side}, roles.Group{Side: side})
+	served, err := contracts.RoleClaimOf(servedRole)
+	require.NoError(t, err)
+	rolestoretest.Serve(t, admin, roles.Group{Side: roles.GroupService, Roles: []string{served.Key}}, roles.Group{Side: side})
 	return p
 }
 
@@ -211,13 +217,14 @@ func (p *programs) startAuthService(t *testing.T, database string, settings ...s
 			"role-service/-/*=" + roleServiceAccount,
 			"role-storage/-/*=" + roleServiceAccount,
 			"listener/" + listenerMachine + "/*=" + listenerAccount,
+			"listener/" + secondMachine + "/*=" + secondAccount,
 			"dispatch/" + dispatchIdentity + "/*=" + dispatchAccount,
 			"dispatch-listener/" + dispatchIdentity + "/*=" + besideAccount,
 			"daemon/-/-=" + daemonAccount,
 			"operator/-/*=" + operatorAccount,
 		}, " "),
 		"BROKER_NATS_LEGION_PROJECTS=" + openProject + " " + privateProject,
-		"BROKER_NATS_LISTENER_MACHINE_IDS=" + listenerMachine + " " + dispatchIdentity,
+		"BROKER_NATS_LISTENER_MACHINE_IDS=" + listenerMachine + " " + secondMachine + " " + dispatchIdentity,
 	}, settings...)
 	process := cmdtest.Start(t, "the auth service", command)
 	showWhenFailed(t, "the auth service", process)
@@ -459,6 +466,7 @@ type session struct {
 	frames  chan relayed
 	epoch   uint64
 	process string
+	modes   []string
 }
 
 func (p *programs) newSession(t *testing.T, sessionID, account, registrar string) *session {
@@ -552,6 +560,11 @@ func (p *programs) hold(t *testing.T, role string) *session {
 
 func (p *programs) register(t *testing.T, epoch string) *session {
 	t.Helper()
+	return p.registerAs(t, epoch, "aside", "btw", "steer")
+}
+
+func (p *programs) registerAs(t *testing.T, epoch string, modes ...string) *session {
+	t.Helper()
 	p.roles++
 	s := p.newSession(t, "ses_holder_"+strconv.Itoa(p.roles), openWorkerAccount, daemonAccount)
 	_, err := s.conn.Subscribe(bus.DeliverSubject(s.identity), func(message *nats.Msg) {
@@ -566,7 +579,7 @@ func (p *programs) register(t *testing.T, epoch string) *session {
 	})
 	require.NoError(t, err)
 	require.NoError(t, s.conn.FlushWithContext(testnats.Context(t)))
-	s.process = epoch
+	s.process, s.modes = epoch, modes
 	status, body := p.post(t, s, "/v1/interests/subscribe", registration(s))
 	require.Equal(t, http.StatusOK, status, "%s", body)
 	return s
@@ -574,7 +587,7 @@ func (p *programs) register(t *testing.T, epoch string) *session {
 
 func registration(s *session) listenerwire.SubscribeRequest {
 	return listenerwire.SubscribeRequest{
-		SessionID: s.identity, Topics: []string{}, Capabilities: []string{"aside", "btw", "steer"}, SelfSubscribed: true,
+		SessionID: s.identity, Topics: []string{}, Capabilities: s.modes, SelfSubscribed: true,
 		Delivery: &listenerwire.SubscribeDelivery{Consumer: true, Epoch: s.process}, ClientInstanceID: s.process,
 	}
 }
@@ -765,6 +778,7 @@ func TestTheBuiltProgramsPassARoleSendOn(t *testing.T) {
 	t.Run("sign-in-answer", p.signInAnswer)
 	t.Run("live-holder", p.liveHolder)
 	t.Run("no-holder", p.noHolder)
+	t.Run("holder-of-a-role-that-the-service-serves", p.holderOfAServedRole)
 	t.Run("who-holds-a-role", p.whoHoldsARole)
 	t.Run("same-id", p.sameID)
 	t.Run("both-routes", p.bothRoutes)
@@ -843,6 +857,72 @@ func (p *programs) liveHolder(t *testing.T) {
 			require.Equal(t, p.receivesOnce(t, holder, item.PayloadSummary).EventID, answer.EventID)
 		})
 	}
+}
+
+func callTheService[Q, A any](t *testing.T, p *programs, verb string, holder *session, ask Q, encode func(Q) ([]byte, error), decode func([]byte) (A, error)) A {
+	t.Helper()
+	ceiling, err := natsgrant.RoleListenerScope(listenerMachine, true, nil)
+	require.NoError(t, err)
+	contextID, err := native.ListenerContextID(listenerMachine, ceiling)
+	require.NoError(t, err)
+	subject, err := native.RoleServiceSubject(verb, native.RoleCallerListener, listenerMachine, contextID)
+	require.NoError(t, err)
+	replies, err := native.RoleServiceReplyPrefix(native.RoleCallerListener, listenerMachine, contextID)
+	require.NoError(t, err)
+	by := native.VerifiedDelegatedCaller{Kind: native.RoleCallerSession, Identity: holder.identity, Session: holder.identity, Process: holder.process, Scope: holder.scope}
+	authority, err := native.EncodeRoleRequestAuthority(native.RoleRequestAuthority{Ceiling: &ceiling, Delegated: &by})
+	require.NoError(t, err)
+	body, err := encode(ask)
+	require.NoError(t, err)
+	conn := p.connect(t, p.serviceCredential(t, listenerAccount))
+	replied, err := conn.SubscribeSync(replies + "." + id.New())
+	require.NoError(t, err)
+	require.NoError(t, conn.PublishMsg(&nats.Msg{Subject: subject, Reply: replied.Subject, Data: body, Header: nats.Header{rolecaller.AuthorityHeader: {string(authority)}}}))
+	message, err := replied.NextMsgWithContext(testwait.Context(t))
+	require.NoError(t, err)
+	answer, err := decode(message.Data)
+	require.NoError(t, err, "%s %v", message.Data, message.Header)
+	return answer
+}
+
+func (p *programs) holderOfAServedRole(t *testing.T) {
+	served, err := contracts.RoleClaimOf(servedRole)
+	require.NoError(t, err)
+	takes := func(holder *session) native.HeldRole {
+		claim := callTheService(t, p, native.RoleCallVerbClaim, holder,
+			native.RoleClaimRequest{Role: served.Role, Project: served.Project, ClientInstanceID: holder.process, Mode: native.RoleClaimModeHard},
+			native.EncodeRoleClaimRequest, native.DecodeRoleClaimAnswer)
+		require.Equal(t, native.RoleClaimResultHeld, claim.Result, "%+v", claim)
+		return native.HeldRole{Role: served.Role, Project: served.Project, HolderEpoch: claim.HolderEpoch}
+	}
+	awaitTaken := func(holder *session, held native.HeldRole) {
+		testwait.Until(t, "the role's mailbox to be empty", func() (string, bool) {
+			page := callTheService(t, p, native.RoleCallVerbCatchup, holder, native.RoleCatchupRequest{HeldRole: held}, native.EncodeRoleCatchupRequest, native.DecodeRoleCatchupAnswer)
+			return fmt.Sprintf("%s with %d copies", page.Result, len(page.Copies)), page.Result == native.RoleCatchupResultPage && len(page.Copies) == 0
+		})
+	}
+
+	sends := func(from sender, item contracts.Envelope, outcome string) {
+		answer := from.send(t, item)
+		require.Equal(t, outcome, answer.Outcome, "%+v", answer)
+	}
+
+	refused, taken := comment(t, servedRole), notice(t, servedRole)
+	sends(p.dispatch, refused, native.RoleSendOutcomeStored)
+	holder := p.registerAs(t, "epoch-1")
+	held := takes(holder)
+	sends(p.daemon, taken, native.RoleSendOutcomeDelivered)
+	p.receivesOnce(t, holder, taken.PayloadSummary)
+	awaitTaken(holder, held)
+	require.Empty(t, p.stored(t, refused.PayloadSummary, "."+holder.identity), "a session was given a mode that it does not take")
+
+	waiting := notice(t, servedRole)
+	next := p.register(t, "epoch-1")
+	heldNext := takes(next)
+	sends(p.daemon, waiting, native.RoleSendOutcomeDelivered)
+	p.receivesOnce(t, next, waiting.PayloadSummary)
+	awaitTaken(next, heldNext)
+	require.Empty(t, p.stored(t, waiting.PayloadSummary, "."+holder.identity), "a session that lost the role was given its message")
 }
 
 func (p *programs) noHolder(t *testing.T) {
