@@ -112,7 +112,8 @@ func LeaveOut(ctx context.Context, members ...string) {
 // check. Admitted is the caller the route's gate admitted, and whether it is a person at a browser.
 // Principal is the verified principal that a browser's sign-in names for person: served is false where
 // the deployment's sign-in names none. Viewer is what the admitted caller sees on ctx, the request's
-// context or one made from it: the viewer the sight gate read, where it read one.
+// context or one made from it: the viewer the sight gate read, where it read one. Project is the
+// project that the admitted caller's broker token is bound to.
 type Callers struct {
 	Optional  func() (actor any, human bool, err error)
 	From      func(supplied any) (any, error)
@@ -120,6 +121,7 @@ type Callers struct {
 	Admitted  func() (actor any, human bool, err error)
 	Principal func(person string) (principal any, verified, served bool, err error)
 	Viewer    func(ctx context.Context) (any, error)
+	Project   func() (any, error)
 }
 
 // NewCallers resolves the optional caller and the acting person each at most once, when a
@@ -173,6 +175,11 @@ func NewCallers(optional func() (any, bool, error), from func(supplied any) (any
 //
 // Recovery answers the repeat of a write that was committed and whose answer was lost. A binding without
 // one has such a repeat refused, since the server knows only that the write stands.
+//
+// KeyedFor selects the rule for a repeat by what one request asks. It runs for each request, with a key or
+// without, after AuthorizeRequestKey and before the key is looked up. Where selected is false, the other hooks are
+// the rule. The hook finds the body in request.Body and its members in request.Members, whether the server's decoder
+// reads the address (ReadByDecoder) or Huma does (ReadByHuma).
 type Hooks struct {
 	Project                func(ctx context.Context, path PathValues) (project string, private bool, err error)
 	DocumentOwner          func(ctx context.Context, path PathValues) (project string, private bool, err error)
@@ -183,6 +190,17 @@ type Hooks struct {
 	BeforeClaim            func(ctx context.Context, request *Request, owner, key, digest string) (answer Recovered, kept bool, err error)
 	KeepsDecision          func(ctx context.Context, request *Request, owner, key string) (kept bool, err error)
 	Recovery               *Recovery
+	KeyedFor               func(ctx context.Context, request *Request) (rule KeyedRule, selected bool)
+}
+
+// KeyedRule is the rule for a repeat that KeyedFor selects for one request, in the place of the binding's own hooks.
+//
+// Unkeyed is a request that takes no Idempotency-Key: one that it brings is not looked up and keeps nothing, so the
+// write runs each time it is sent. That holds for a step of an invocation too, unless KeyedInInvocation is set: such
+// a step takes its key, and the binding's own hooks are its rule.
+type KeyedRule struct {
+	Unkeyed           bool
+	KeyedInInvocation bool
 }
 
 // PathValues is the values of a route pattern's wildcards, as an *http.Request holds them.

@@ -248,27 +248,29 @@ func (s *Server) writeIssueStep(w http.ResponseWriter, r *http.Request, write wo
 		return
 	}
 	record := steps[index].Record()
-	s.commitRecordWrite(w, r, tx, set, func(changed []string) model.Event {
+	if err := s.commitRecordWrite(r.Context(), tx, set, func(changed []string) model.Event {
 		return model.StepRecorded.New(model.Event{}, actor, model.StepRecordedEventPayload{StepRecord: record, Changed: changed})
-	}, shown(steps, record))
-}
-
-func (s *Server) commitRecordWrite(w http.ResponseWriter, r *http.Request, tx pgx.Tx, set []string, eventOf func(changed []string) model.Event, record any, appended ...model.Event) {
-	changed := workflowstore.RecordFields(set)
-	if len(changed) > 0 {
-		event, err := s.AppendEvent(r.Context(), tx, eventOf(changed))
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		appended = append(appended, event)
-	}
-	if err := tx.Commit(r.Context()); err != nil {
+	}); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.Publish(r.Context(), appended...)
-	routing.WriteJSON(w, http.StatusOK, record)
+	routing.WriteJSON(w, http.StatusOK, shown(steps, record))
+}
+
+func (s *Server) commitRecordWrite(ctx context.Context, tx pgx.Tx, set []string, eventOf func(changed []string) model.Event, appended ...model.Event) error {
+	changed := workflowstore.RecordFields(set)
+	if len(changed) > 0 {
+		event, err := s.AppendEvent(ctx, tx, eventOf(changed))
+		if err != nil {
+			return err
+		}
+		appended = append(appended, event)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	s.Publish(ctx, appended...)
+	return nil
 }
 
 const stepAssigneeText = "A credential that acts for a person, a sign-in, a personal agent token or a broker token " +
