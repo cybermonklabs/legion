@@ -156,7 +156,9 @@ export async function goesBackToTheLeft(session: NativeSession): Promise<void> {
   const isNotedAfterTheClear = terminal.isNoted(cleared.session);
   const back = await resumes(old);
   const again = marker("for-the-older-one-again");
-  await arrives(session, again, AFTER_A_KILL_MS);
+  await arrives(session, again, AFTER_A_KILL_MS).catch((error: unknown) => {
+    throw new Refusal(`The older conversation gets no mail after the person's return: ${String(error).slice(0, 900)}`);
+  });
   await asks(session);
   await Bun.sleep(LATE_COPY_MS);
   const isNotedAfterTheReturn = terminal.isNoted(cleared.session);
@@ -178,7 +180,7 @@ export async function goesBackToTheLeft(session: NativeSession): Promise<void> {
   await arrives(session, own, AFTER_A_KILL_MS);
   const comesLater = marker("comes-later-for-the-older-one");
   await relay.publish(old, comesLater);
-  await inTheMailbox(stores, comesLater);
+  const isInItsMailbox = await inTheMailbox(stores, comesLater).then(() => true, () => false);
   await Bun.sleep(REACHES_MS);
   await asks(session);
   await Bun.sleep(LATE_COPY_MS);
@@ -193,6 +195,8 @@ export async function goesBackToTheLeft(session: NativeSession): Promise<void> {
       )
     );
   const inTheNewer = await places();
+  // The server can take the message as the older conversation's own in the moment in which it wakes. Then the older one's record names it.
+  const recordedInTheOlder = (await session.records(old)).filter((row) => JSON.stringify(row).includes(waits)).map((row) => String(row.kind));
   const readInTheNewer = [session.requests(waits), session.requests(comesLater)];
   await session.capture("in-the-newer-one");
   const home = await resumes(old);
@@ -204,9 +208,10 @@ export async function goesBackToTheLeft(session: NativeSession): Promise<void> {
   const said = { inTheOlder: await told(session, old), inTheNewer: await told(session, cleared.session) };
   const losses = lossesIn(A_LOSS, said.inTheOlder, said.inTheNewer);
   const frames = relayFrames(session, [old, cleared.session], Object.values(all));
-  judged(session, "goes-back.jsonl", "native-goes-back-to-the-left", { old, cleared, back, forth, home, isNotedAfterTheClear, isNotedAfterTheReturn, isNotedAtTheResume, inTheNewer, readInTheNewer, shownAfterMs, atTheEnd, losses, said, frames });
+  judged(session, "goes-back.jsonl", "native-goes-back-to-the-left", { old, cleared, back, forth, home, isNotedAfterTheClear, isNotedAfterTheReturn, isNotedAtTheResume, inTheNewer, isInItsMailbox, recordedInTheOlder, readInTheNewer, shownAfterMs, atTheEnd, losses, said, frames });
   if (!isNotedAfterTheClear) throw new Refusal("The plugin has no note of the older conversation after the /clear, so nothing could make a later /resume look like a clear");
   assert.deepEqual([inTheNewer.waits![1], inTheNewer.comesLater![1]], [0, 0], "Mail of the older conversation shows in the newer one after a /resume");
+  assert.equal(isInItsMailbox, true, "A later message of the older conversation does not reach its own mailbox");
   assert.deepEqual(readInTheNewer, [0, 0], "The newer conversation read mail of the older one");
   if (inTheNewer.waits![0] !== 0 || inTheNewer.comesLater![0] !== 0) throw new Refusal(`The older conversation has the two already, so nothing waited at the /resume: ${JSON.stringify(inTheNewer)}`);
   assert.deepEqual(atTheEnd, { handled: [1, 0], again: [1, 0], waits: [1, 0], comesLater: [1, 0], own: [0, 1] }, "A message does not show once, in its own conversation");

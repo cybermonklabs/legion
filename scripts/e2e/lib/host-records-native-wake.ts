@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { AFTER_A_KILL_MS, ANY_LOSS, arrives, follows, inTheMailbox, judged, lossesIn, MAIL_MS, type NativeSession, relayFrames, rowsWith, shows, storesOf, told } from "./host-records-native-checks";
+import { A_LOSS, AFTER_A_KILL_MS, arrives, follows, inTheMailbox, judged, lossesIn, MAIL_MS, type NativeSession, relayFrames, rowsWith, shows, storesOf, told } from "./host-records-native-checks";
 import { isOnTheRelay } from "./host-records-native-moves";
 import { LATE_COPY_MS, marker } from "./host-records-pi-real-native";
 import { type Json, Refusal, until } from "./host-records-runtime";
@@ -187,14 +187,14 @@ interface Terminal {
  * The wake's turn ends in an error of the model, so its message stays unread, and the person types Oh My Pi's own `/clear`. The session goes on, with
  * what it follows. The model no longer sees the message, so no later start wakes the agent for it. Without the `/clear` the next start does.
  */
-export async function clearsInPlace(session: NativeSession, model: { readonly refuses: (isRefusing: boolean) => void }, terminal: Terminal): Promise<void> {
+export async function clearsInPlace(session: NativeSession, model: { readonly refuses: (isRefusing: boolean) => void; readonly sees: (words: string) => number }, terminal: Terminal): Promise<void> {
   const { relay } = session;
   await session.begin();
   const id = session.id();
   const stores = await storesOf(session);
   const issue = await follows(session);
   const wakes = async (): Promise<number> => (await session.rows(id)).flatMap((row) => [...row.matchAll(WAKE)]).length;
-  const staysUnread = async (name: string, isCleared: boolean): Promise<{ readonly words: string; readonly asked: number; readonly wakes: number; readonly cleared: Json | null }> => {
+  const staysUnread = async (name: string, isCleared: boolean): Promise<{ readonly words: string; readonly asked: number; readonly wakes: number; readonly cleared: Json | null; readonly seen: number; readonly askedAfterTheClear: number }> => {
     const words = marker(name);
     const goesOn = await session.heldTurn();
     try {
@@ -214,10 +214,12 @@ export async function clearsInPlace(session: NativeSession, model: { readonly re
         throw new Refusal(`The start in the terminal does not wake the agent: ${String(error).slice(0, 900)}`);
       });
       await Bun.sleep(REACHES_MS);
+      const askedBefore = session.requests(words);
       const cleared = isCleared ? await terminal.clears() : null;
       await Bun.sleep(REACHES_MS);
+      const askedAfterTheClear = session.requests(words) - askedBefore;
       await session.stopInOrder();
-      return { words, asked: session.requests(words), wakes: await wakes(), cleared };
+      return { words, asked: session.requests(words), wakes: await wakes(), cleared, seen: model.sees(words), askedAfterTheClear };
     } finally {
       terminal.isOver();
       model.refuses(false);
@@ -226,14 +228,16 @@ export async function clearsInPlace(session: NativeSession, model: { readonly re
 
   const kept = await staysUnread("unread-and-no-clear", false);
   await session.resume();
+  const resumedAt = Date.now();
   const wokenAgain = await until("the next start to wake the agent once more", () => (session.requests(kept.words) > kept.asked ? true : undefined), WAKES_MS, session.log).catch(() => false);
   if (wokenAgain !== true) throw new Refusal(`A start after a wake that failed wakes nobody, so a /clear before it shows nothing: ${JSON.stringify(kept)}`);
+  const wokenAfterMs = Date.now() - resumedAt;
   await Bun.sleep(REACHES_MS);
 
   const gone = await staysUnread("unread-at-the-clear", true);
   await session.resume();
-  await Bun.sleep(STAYS_QUIET_MS);
-  const afterTheClear = { asked: session.requests(gone.words) - gone.asked, wakes: (await wakes()) - gone.wakes, session: session.id(), list: await stores.list() };
+  await Bun.sleep(Math.max(STAYS_QUIET_MS, 2 * wokenAfterMs));
+  const afterTheClear = { wokenAfterMs, asked: session.requests(gone.words) - gone.asked, wakes: (await wakes()) - gone.wakes, session: session.id(), list: await stores.list() };
   const later = marker("after-the-clear");
   await relay.agent(id, later);
   await shows(session, later, AFTER_A_KILL_MS);
@@ -242,18 +246,39 @@ export async function clearsInPlace(session: NativeSession, model: { readonly re
   await shows(session, onTheTopic, MAIL_MS);
   await until("the agent to read both", () => ([later, onTheTopic].every((words) => session.requests(words) > 0) ? true : undefined), MAIL_MS, session.log).catch(() => false);
   await Bun.sleep(LATE_COPY_MS);
+  // The program that ran the /clear itself hears its mail and its topic too.
+  await session.stopInOrder();
+  const live = marker("in-the-cleared-program");
+  const liveOnTheTopic = marker("on-the-topic-in-the-cleared-program");
+  try {
+    await terminal.starts();
+    await Bun.sleep(REACHES_MS);
+    await terminal.clears();
+    await relay.agent(id, live);
+    await shows(session, live, AFTER_A_KILL_MS);
+    await relay.commentIssue(issue, liveOnTheTopic);
+    await shows(session, liveOnTheTopic, MAIL_MS);
+    await until("the cleared program's agent to read both", () => ([live, liveOnTheTopic].every((words) => session.requests(words) > 0) ? true : undefined), MAIL_MS, session.log).catch(() => false);
+    await Bun.sleep(LATE_COPY_MS);
+    await session.stopInOrder();
+  } finally {
+    terminal.isOver();
+  }
+  const seenOfTheGone = model.sees(gone.words) - gone.seen;
   await session.capture("final-native");
-  const all = [kept.words, gone.words, later, onTheTopic];
+  const all = [kept.words, gone.words, later, onTheTopic, live, liveOnTheTopic];
   const rows = await Promise.all(all.map((words) => rowsWith(session, id, words)));
-  const read = { later: session.requests(later), onTheTopic: session.requests(onTheTopic), goneAgain: session.requests(gone.words) - gone.asked };
-  const losses = lossesIn(ANY_LOSS, await told(session));
+  const read = { later: session.requests(later), onTheTopic: session.requests(onTheTopic), goneAgain: session.requests(gone.words) - gone.asked, seenOfTheGone, live: session.requests(live), liveOnTheTopic: session.requests(liveOnTheTopic) };
+  const losses = lossesIn(A_LOSS, await told(session));
   const frames = relayFrames(session, [id], all);
   judged(session, "clears-in-place.jsonl", "native-clears-in-place", { kept, gone, afterTheClear, rows, read, losses, frames });
   assert.deepEqual([afterTheClear.asked, afterTheClear.wakes], [0, 0], "A start wakes the agent for a message from before a /clear");
   assert.equal(afterTheClear.list?.includes(issue), true, "The session no longer follows its topic after a /clear");
-  assert.deepEqual(rows, [1, 1, 1, 1], "A message does not show once");
+  assert.equal(gone.askedAfterTheClear, 0, "The /clear itself wakes the agent for the message before it");
+  assert.deepEqual(rows, [1, 1, 1, 1, 1, 1], "A message does not show once");
+  assert(read.live > 0 && read.liveOnTheTopic > 0, "The program that ran the /clear does not read its mail");
   assert(read.later > 0 && read.onTheTopic > 0, "The agent does not read a message that comes after the /clear");
-  assert.equal(read.goneAgain, 0, "The model still sees a message from before the /clear");
+  assert.deepEqual([read.goneAgain, read.seenOfTheGone], [0, 0], "The model still sees a message from before the /clear");
   assert.deepEqual(losses, [], "The agent is told of a loss although nothing was lost");
   assert.equal(frames, 0, "The relay carried a message");
 }

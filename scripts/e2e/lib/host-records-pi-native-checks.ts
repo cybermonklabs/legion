@@ -203,11 +203,16 @@ export const piClearsInPlace = (scenarios: PiScenarios, dir: string): Promise<vo
   return savesItsLog(session, (opened) =>
     clearsInPlace(
       opened,
-      { refuses: (isRefusing) => void (scenarios.model.refusal = isRefusing ? 400 : undefined) },
+      {
+        refuses: (isRefusing) => void (scenarios.model.refusal = isRefusing ? 400 : undefined),
+        sees: (words) => scenarios.model.requests.filter(({ input }) => JSON.stringify(input.messages).includes(words)).length,
+      },
       {
         starts: async () => {
           host.inATerminal = true;
-          await host.start(true, undefined, false);
+          await host.start(true, undefined, false).catch((error: unknown) => {
+            throw new Refusal(`Oh My Pi does not start in a terminal: ${String(error).slice(0, 1_500)}`);
+          });
         },
         clears,
         isOver: () => void (host.inATerminal = false),
