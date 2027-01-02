@@ -3,6 +3,7 @@
 package launcher
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -429,8 +430,10 @@ func TestASandboxACPTaskReadsRecoveryRecordedAtProgramStart(t *testing.T) {
 		t.Fatalf("recovery records before the agent's start = %q (%v), want none", notices, err)
 	}
 
+	startedHost := make(chan *agentHost, 1)
 	a, order := p.agent(Config{runAgent: func(ctx context.Context, settings agentrun.Settings, program agentrun.Program,
 		host agentrun.Host, daemon agentrun.Daemon, dispatch agentrun.Dispatch) error {
+		startedHost <- host.(*agentHost)
 		return agentrun.Run(ctx, settings, program, publishArchiveOnStart{Host: host, staged: staged, record: records[0]}, daemon, dispatch)
 	}})
 	if result := a.conn.start(order); !result.OK {
@@ -445,6 +448,17 @@ func TestASandboxACPTaskReadsRecoveryRecordedAtProgramStart(t *testing.T) {
 	want := filepath.Join(p.copyA.Dir, ".jj", strings.TrimSpace(string(archive)), "removed")
 	if !strings.Contains(prompt, "Read the assigned files.") || strings.Count(prompt, want) != 1 {
 		t.Fatalf("the adapter's system prompt = %q, want the role instructions and one notice naming %s", prompt, want)
+	}
+
+	host := <-startedHost
+	var out, said bytes.Buffer
+	oldAssignment := mergeEnv(order.Env, []string{workspace.TaskWorktreeHeadVariable + "=invalid-revision"})
+	if err := host.m.Beside(t.Context(), roleCommand{Argv: []string{"/bin/pwd"},
+		Env: oldAssignment, Generation: order.Generation, Stdout: &out, Stderr: &said}); err != nil {
+		t.Fatalf("the command beside the started adapter reopened the assignment: %v\n%s", err, &said)
+	}
+	if directory := strings.TrimSpace(out.String()); directory != p.copyA.Dir {
+		t.Errorf("the command beside the started adapter used %q, want %s", directory, p.copyA.Dir)
 	}
 }
 

@@ -251,13 +251,6 @@ func (h *agentHost) Run(ctx context.Context, cmd agentrun.Command) error {
 	if cmd.Output != nil {
 		output = cmd.Output
 	}
-	if h.m.namespaced && h.active != nil {
-		select {
-		case <-h.active.agentSpawned:
-			cmd.Environment = openedTaskEnvironment(cmd.Environment, cmd.Directory)
-		default:
-		}
-	}
 	err := h.m.Run(ctx, roleCommand{
 		Argv: cmd.Argv, Env: cmd.Environment, Generation: h.generation, Directory: roleCommandStartDir(cmd),
 		Stdout: output, Stderr: said,
@@ -289,12 +282,18 @@ func roleCommandStartDir(cmd agentrun.Command) string {
 	return cmd.Directory
 }
 
-func openedTaskEnvironment(env []string, directory string) []string {
-	if shimwire.EnvValue(env, workspace.TaskWorktreeNameVariable) == "" {
-		return env
+func taskWorktreeDir(env []string) (string, error) {
+	name := shimwire.EnvValue(env, workspace.TaskWorktreeNameVariable)
+	if name == "" {
+		return "", nil
 	}
-	env = shimwire.WithoutEnv(env, workspace.TaskWorktreeNameVariable, workspace.TaskWorktreeHeadVariable)
-	return mergeEnv(env, []string{"LEGION_WORKSPACE=" + directory})
+	dir, err := workspace.TaskDir(filepath.Clean(shimwire.EnvValue(env, "LEGION_WORKSPACE")), name)
+	if err != nil {
+		return "", &workspace.TaskCheckoutUnavailable{
+			Revision: shimwire.EnvValue(env, workspace.TaskWorktreeHeadVariable), Err: err,
+		}
+	}
+	return dir, nil
 }
 
 const volumeCommandBound = 30 * time.Second
@@ -700,13 +699,12 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 		return agentrun.Settings{}, nil, err
 	}
 	directory := order.Directory
-	if name := shimwire.EnvValue(env, workspace.TaskWorktreeNameVariable); m.namespaced && name != "" {
-		directory, err = workspace.TaskDir(filepath.Clean(shimwire.EnvValue(env, "LEGION_WORKSPACE")), name)
+	if m.namespaced {
+		taskDir, err := taskWorktreeDir(env)
 		if err != nil {
-			return agentrun.Settings{}, nil, &workspace.TaskCheckoutUnavailable{
-				Revision: shimwire.EnvValue(env, workspace.TaskWorktreeHeadVariable), Err: err,
-			}
+			return agentrun.Settings{}, nil, err
 		}
+		directory = cmp.Or(taskDir, directory)
 	}
 	settings := agentrun.Settings{
 		Agent:          agentrun.Agent{Issue: order.Issue, Role: order.Role},
@@ -957,7 +955,7 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 	}
 	daemon := &agentDaemon{m: m, generation: command.Generation, active: active}
 	if warm {
-		daemon.beside = func() { host.warmCodegraph(life, openedTaskEnvironment(env, settings.Directory), settings.Directory) }
+		daemon.beside = func() { host.warmCodegraph(life, env, settings.Directory) }
 	}
 	started := make(chan error, 1)
 	running = true
