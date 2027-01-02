@@ -89,6 +89,47 @@ func TestTextEditionsWriteRandomSaves(t *testing.T) {
 	}
 }
 
+// TestALateEditionRaisesTheCommentList: until words have an edition, a list shows their comment, and each reply
+// to a part of it, with the parts of the older words. The index and the job that make the edition mark both.
+func TestALateEditionRaisesTheCommentList(t *testing.T) {
+	t.Parallel()
+	w := newEditionsWorld(t)
+	w.writes = true
+	var id, reply string
+	w.save(func(s *editionsSave) { id = s.post("A\n\nB"); s.index(id) })
+	w.save(func(s *editionsSave) {
+		reply = s.post("yes")
+		s.index(reply)
+		s.exec(`update comments set reply_to = $2::uuid, replies_to_block = 'comment/' || $2 || '#b2' where id = $1`, reply, id)
+	})
+	marks := func(what string, write func(), want ...string) {
+		t.Helper()
+		before := w.read(`select seq::text from comment_watermarks where issue_key = 'EDN-1'`)[0]
+		write()
+		got := w.read(`select case comment_id when $1::uuid then 'the comment' when $2::uuid then 'the reply' else 'another' end
+			from comment_list_marks where seq > $3::text::bigint order by 1`, id, reply, before)
+		if !slices.Equal(got, want) {
+			t.Errorf("%s marks %q, want %q", what, got, want)
+		}
+	}
+	marks("a save that only moves the part", func() {
+		w.save(func(s *editionsSave) { s.reword(id, "C\n\nA\n\nB") })
+	}, "the comment")
+	w.writes = false
+	w.save(func(s *editionsSave) { s.reword(id, "A\n\nB\n\nC") })
+	w.writes = true
+	marks("an index of words without an edition", func() {
+		w.save(func(s *editionsSave) { s.index(id) })
+	}, "the comment", "the reply")
+	w.saveOpen(func(s *editionsSave) { s.reword(id, "C\n\nA\n\nB"); s.index(id) })
+	marks("the job that makes an edition", w.again, "the comment", "the reply")
+	w.saveOpen(func(s *editionsSave) { s.reword(id, "A\n\nB\n\nC"); s.index(id) })
+	marks("a save that finds the edition before it missing", func() {
+		w.save(func(s *editionsSave) { s.index(id) })
+	}, "the comment", "the reply")
+	w.requireEqual("after the late editions")
+}
+
 const noTimeToFollow = "501"
 
 // saveOpen is a save of the release before whose commit leaves the text to the job.

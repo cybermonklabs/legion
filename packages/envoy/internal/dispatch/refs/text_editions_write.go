@@ -22,7 +22,8 @@ import (
 // presentEdition is what the newest edition of a comment or a question says beside the blocks that
 // ItemIndex lists. words are those of each present part, by its id, and are known where the comment or the
 // question, or its first missed correction, still has the words that the edition was made from. open is why
-// the text stands in table_copy_open, so that its earlier editions are not all here yet.
+// the text stands in table_copy_open, so that its earlier editions are not all here yet. late says that the
+// item had words without an edition of them, so a reader saw it with the parts of older words.
 //
 // missed are the corrections of a comment that no edition has, in their order. The release before writes one
 // without an edition where it leaves the index of the new words for later.
@@ -30,7 +31,7 @@ type presentEdition struct {
 	open          *string
 	missed        []replacedWords
 	place         int
-	known         bool
+	known, late   bool
 	words         map[string]string
 	answeredBy    *string
 	made, changed map[string]int
@@ -109,6 +110,7 @@ func scanPresentEdition(row pgx.Row, tables itemTables, itemID string) (ItemInde
 			}
 		}
 	}
+	index.edition.late = !index.edition.known || len(index.edition.missed) > 0
 	for position, id := range ids {
 		stored := itemblocks.Stored{ID: id, Type: types[position], Position: position}
 		if index.edition.known {

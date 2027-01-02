@@ -348,48 +348,61 @@ func textsOwed(ctx context.Context, tx pgx.Tx, id string) (bool, error) {
 // the owner busy calls Again once more with the owner held, so c keeps the comment that it built until
 // then. Again fails before it has held the owner for three seconds, since no save may wait longer. It
 // copies a text as a whole, so more is always false.
+//
+// Between the save and the copy, a comment list showed the text with the parts of its older words. So a copy
+// raises the mark of each list that shows them.
 func (c *TextEditions) Again(ctx context.Context, tx pgx.Tx, item store.OpenTableCopyItem) (more bool, err error) {
+	if copied, err := c.again(ctx, tx, item); err != nil || !copied {
+		return false, err
+	}
+	return false, store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		queueReplyListsRaise(b, raisedItem{kind: ItemKind(item.Kind), id: item.ID, late: true})
+		return nil
+	})
+}
+
+func (c *TextEditions) again(ctx context.Context, tx pgx.Tx, item store.OpenTableCopyItem) (copied bool, err error) {
 	var built *builtComment
 	if item.Kind == string(ItemComment) {
 		if built, err = c.commentAhead(ctx, tx, item.ID); err != nil || built == nil {
 			return false, err
 		}
 	}
-	return false, c.againHeld(ctx, tx, item, built)
+	return c.againHeld(ctx, tx, item, built)
 }
 
-func (c *TextEditions) againHeld(ctx context.Context, tx pgx.Tx, item store.OpenTableCopyItem, built *builtComment) error {
+func (c *TextEditions) againHeld(ctx context.Context, tx pgx.Tx, item store.OpenTableCopyItem, built *builtComment) (copied bool, err error) {
 	kind := ItemKind(item.Kind)
 	held, deadline, err := c.holdText(ctx, tx, kind, item.ID)
 	if err != nil || !held {
-		return err
+		return false, err
 	}
 	if kind == ItemComment {
 		c.ahead = nil
 		if version, err := textVersion(ctx, tx, ItemComment, item.ID); err != nil || version != built.version {
-			return err
+			return false, err
 		}
 		if err := limitStatements(ctx, tx, deadline); err != nil {
-			return err
+			return false, err
 		}
-		return writeOpenComment(ctx, tx, item, built, deadline)
+		return !built.gone && !built.behind, writeOpenComment(ctx, tx, item, built, deadline)
 	}
 	if item.Why == store.TableCopyToBuild {
 		if _, err := tx.Exec(ctx, `delete from text_editions where ask_id = $1::uuid`, item.ID); err != nil {
-			return fmt.Errorf("delete the editions of the question %s: %w", item.ID, err)
+			return false, fmt.Errorf("delete the editions of the question %s: %w", item.ID, err)
 		}
 		if err := limitStatements(ctx, tx, deadline); err != nil {
-			return err
+			return false, err
 		}
 	}
 	var outcome string
 	if err := tx.QueryRow(ctx, `select public.text_editions_follow($1, $2::uuid, true)`, item.Kind, item.ID).Scan(&outcome); err != nil {
-		return fmt.Errorf("copy the editions of the question %s again: %w", item.ID, err)
+		return false, fmt.Errorf("copy the editions of the question %s again: %w", item.ID, err)
 	}
 	if outcome == "behind" {
-		return store.CloseTableCopyOpen(ctx, tx, TextEditionsCopy, item)
+		return false, store.CloseTableCopyOpen(ctx, tx, TextEditionsCopy, item)
 	}
-	return nil
+	return true, nil
 }
 
 func (c *TextEditions) holdText(ctx context.Context, tx pgx.Tx, kind ItemKind, id string) (held bool, deadline time.Time, err error) {

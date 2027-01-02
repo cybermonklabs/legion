@@ -24,7 +24,7 @@ func buildOpenEditions(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID, wh
 			return fmt.Errorf("read how long a statement may take before the editions of %s %s are built: %w", kind, itemID, err)
 		}
 		copies := TextEditions{hold: openTextBuiltWithin}
-		if _, err := copies.Again(ctx, tx, store.OpenTableCopyItem{Kind: string(kind), ID: itemID, Why: why}); err != nil {
+		if _, err := copies.again(ctx, tx, store.OpenTableCopyItem{Kind: string(kind), ID: itemID, Why: why}); err != nil {
 			return fmt.Errorf("build the editions of %s %s before its next one: %w", kind, itemID, err)
 		}
 		if _, err := tx.Exec(ctx, `select set_config('statement_timeout', $1, true)`, limit); err != nil {
