@@ -1,0 +1,11 @@
+Fault: a failure round counts every take of a check on the failed input as confirmed, so a taken but unconfirmed check joins and the round waits on it
+Expect: after the failure: rounds \[\{ID:[0-9a-f-]+ Inputs:\[[0-9a-f-]+\] Members:\[[0-9a-f-]+ [0-9a-f-]+ [0-9a-f-]+\]
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
+index f3210ddc86a..2855a46b36c 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
+@@ -258,3 +258,3 @@ func (w *TaskWorkflow) captureFailureRound(ctx context.Context, tx pgx.Tx, a *Ta
+ 		}
+-		if latest := other.LatestLaunch(); latest != nil && latest.Session != "" && !latest.Retired &&
++		if latest := other.LatestLaunch(); (latest == nil || !latest.Retired) &&
+ 			slices.ContainsFunc(other.Inputs, func(in AttemptInput) bool {

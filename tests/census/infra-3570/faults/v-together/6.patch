@@ -1,0 +1,11 @@
+Fault: Dispatch admits a check taken but not confirmed when its input failed: its launch confirms into the failed round, as a launch-capable daemon without the failure would ask
+Expect: the check taken but not confirmed when a failed cannot launch into the round: status=200
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_launch_rules.go b/packages/envoy/internal/dispatch/workflowstore/task_launch_rules.go
+index e4953746ac1..589ed4ee8e6 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_launch_rules.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_launch_rules.go
+@@ -58,3 +58,3 @@ func (w *TaskWorkflow) LaunchAllowed(a *TaskAttempt) bool {
+ func (w *TaskWorkflow) launchAllowed(a *TaskAttempt, retainedOutside, replayMerger bool) bool {
+-	if a == nil || !a.Current || w.RevokedByFold(a) || a.Report != nil || w.InputsHeld(a.TaskKey, a.ID, a.Inputs) {
++	if a == nil || !a.Current || w.RevokedByFold(a) || a.Report != nil {
+ 		return false

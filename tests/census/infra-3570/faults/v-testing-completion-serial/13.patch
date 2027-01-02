@@ -1,0 +1,16 @@
+Fault: a retried tester report whose work has not been returned is no longer matched to its original submission, so the retry is refused instead of answered its original receipt
+Expect: record the bound attempt's report: status=409 body=.*the run already holds a report that has not been returned
+diff --git a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+index 47ebf2ee5b7..928543e2259 100644
+--- a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
++++ b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
+@@ -564,2 +564,9 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
+ 	receipt, err := workflowstore.ReportBySubmission(ctx, write.tx, write.Issue, write.Run, launch.Number, afterReceipt)
++	if err == nil {
++		var returned bool
++		if err = write.tx.QueryRow(ctx, `select exists (select from workflow_task_failure_rounds
++			where issue_key = $1 and $2::uuid = any(reports) and finished_at is not null)`, write.Issue, receipt.ID).Scan(&returned); err == nil && !returned {
++			err = pgx.ErrNoRows
++		}
++	}
+ 	if err == nil {

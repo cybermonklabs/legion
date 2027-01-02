@@ -1,0 +1,11 @@
+Fault: the notice pass counts a report's earlier notice only if it was written after the pass's cutoff, so a restarted process's later pass sends the notice again
+Expect: a restarted process's pass sent [1-9][0-9]* notices \(<nil>\), want none
+diff --git a/packages/envoy/internal/dispatch/api/task_tester_wait_notices.go b/packages/envoy/internal/dispatch/api/task_tester_wait_notices.go
+index e9f43290095..7b0d2179e04 100644
+--- a/packages/envoy/internal/dispatch/api/task_tester_wait_notices.go
++++ b/packages/envoy/internal/dispatch/api/task_tester_wait_notices.go
+@@ -68,3 +68,3 @@ const testerWaitsOwed = `
+ 		and not exists (
+-			select 1 from delivery_intents d where d.dedupe_id = '` + testerWaitNoticeKeyPrefix + `' || r.id::text)`
++			select 1 from delivery_intents d where d.dedupe_id = '` + testerWaitNoticeKeyPrefix + `' || r.id::text and d.created_at > $1)`
+ 

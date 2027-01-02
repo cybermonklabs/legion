@@ -1,0 +1,14 @@
+Fault: default test and review on two agents are serialized: a check's start waits while another claim of the issue is in its turn
+Expect: the reviewer holds 0 prompts while the test's turn runs, want the review's delivery
+diff --git a/packages/daemon/internal/daemon/task_start.go b/packages/daemon/internal/daemon/task_start.go
+index 0692c23aace..50d8d981202 100644
+--- a/packages/daemon/internal/daemon/task_start.go
++++ b/packages/daemon/internal/daemon/task_start.go
+@@ -237,2 +237,7 @@ func (s *taskStart) readWorker() {
+ 		HoldsSession: s.session != "" && c.HoldsSession(s.session), InPodRound: c.InOpenPodRound() && !s.w.taskEnds.waitsForOthers(c.Issue)}
++	for _, other := range s.w.outbox.supervisor.supervised() {
++		if o := other.View().Claim; o.Issue == c.Issue && o.Token != c.Token && o.State == supervise.StateWorking {
++			f.Worker.State = taskgraph.WorkerInTurn
++		}
++	}
+ 	f.Launch = taskgraph.StartLaunch{Number: launch.Launch, Outside: isOutsideTaskLaunch(launch), Ended: launch.EndedAt != nil,

@@ -1,0 +1,11 @@
+Fault: the workflow read drops a failed tester report whose decision stands as a pass, so Dispatch loses F's failed report while the defect stays
+Expect: Dispatch did not keep F's failed report with its pass of F standing: .*Report:<nil>
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_snapshot.go b/packages/envoy/internal/dispatch/workflowstore/task_snapshot.go
+index ed1a483ebe9..e0eaf09ca7d 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_snapshot.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_snapshot.go
+@@ -607,3 +607,3 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error
+ 		left join handoffs h on h.id = r.handoff_id
+-		where r.issue_key = $1 and r.state in ('accepted', 'applied') order by r.seq`, func(row pgx.Rows) error {
++		where r.issue_key = $1 and r.state in ('accepted', 'applied') and not (r.verdict = 'fail' and r.task_decision = 'pass') order by r.seq`, func(row pgx.Rows) error {
+ 		r := report.Receipt{Issue: issue}
