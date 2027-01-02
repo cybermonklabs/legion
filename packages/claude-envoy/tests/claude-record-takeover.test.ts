@@ -425,7 +425,9 @@ test.each([
     await start()
     if (isOlder) {
       const saved = await readFile(f.recordsFile, "utf8")
-      await writeFile(f.recordsFile, saved.replace(`,"postId":"${ANOTHER}"`, ""))
+      const named = `,"postId":"${ANOTHER}"`
+      expect(saved).toContain(named)
+      await writeFile(f.recordsFile, saved.replace(named, ""))
     }
 
     const view = await start()
