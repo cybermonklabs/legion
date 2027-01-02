@@ -71,7 +71,14 @@ type podRegistration struct {
 	incarnation, session, thumbprint string
 	verifiedUntil, expires           time.Time
 	wakeTask                         bool
+	refused                          KeyRefusal
 	stop                             func()
+}
+
+// KeyRefusal is the broker's final no to the key of one process. The daemon does not ask again for that process.
+type KeyRefusal struct {
+	Reason string
+	At     time.Time
 }
 
 type registrationKey struct{ incarnation, session string }
@@ -311,6 +318,10 @@ func (m *Machine) ensureRegistered(ctx context.Context) error {
 		After:  func(d time.Duration, f func()) func() bool { return m.deps.Clock.AfterFunc(d, f).Stop },
 	})
 	registration.stop = stop
+	var permanent PermanentError
+	if errors.As(err, &permanent) && permanent.Permanent() {
+		registration.refused = KeyRefusal{Reason: err.Error(), At: m.deps.Clock.Now()}
+	}
 	m.registration = registration
 	if verified == nil && binding && err == nil {
 		m.claim.PodSessionRegistered = loc.Incarnation

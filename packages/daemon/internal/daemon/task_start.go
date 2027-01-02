@@ -487,6 +487,9 @@ func (s *taskStart) wait(ctx context.Context, step taskgraph.StartStep) error {
 		later()
 		w.log.Info("a task waits until the broker confirms the key of its agent", "issue", launch.Issue, "task", launch.Task,
 			"attempt", launch.Attempt, "launch", launch.Launch, "worker", s.c.Token, "generation", s.c.Generation)
+		if refused, final := s.m.TaskWorkerKeyRefused(s.c); final {
+			return w.noticeTaskKeyRefused(ctx, s.snapshot.Issue, s.c.Role, launch, refused)
+		}
 	case taskgraph.MissingMessageEnd:
 		if step.Reason != "" {
 			s.m.TaskMessageBlocked(step.Reason)
