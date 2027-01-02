@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -338,6 +339,66 @@ func TestOnlyAListedServiceVerifiesAHarnessEnrollment(t *testing.T) {
 	other := unset.enrolWorkerPod(t)
 	status, body = unset.askHarness(t, daemonAccount, path, unset.harnessProof(t, other, path, time.Now()))
 	harnessRefused(t, "the daemon on a broker without BROKER_HARNESS_ENROLLMENT_VERIFIERS", status, body, http.StatusForbidden, "HARNESS_VERIFIER_NOT_LISTED")
+}
+
+// newCountedHarnessServer is a broker whose proof verifier counts each call it makes to the
+// proof and enrollment store: the enrollment lookup, the launcher lookup and the jti table. The
+// route reads the pod's enrollment only with the id the verified proof names, so a request that
+// makes no call here reads no enrollment either.
+func newCountedHarnessServer(t *testing.T, verifiers api.HarnessVerifiers) (*testServer, *atomic.Int64) {
+	t.Helper()
+	calls := new(atomic.Int64)
+	ts := newTestServerWith(t, func(d *api.Deps) {
+		d.Enroll.ServiceLogins[harnessAccount] = enroll.ServiceLogin{Service: "legion-harness"}
+		d.HarnessVerifiers = verifiers
+		inner := d.Proof
+		d.Proof = &proof.Verifier{
+			Skew: inner.Skew,
+			Lookup: func(ctx context.Context, id string) (proof.Enrollment, bool, error) {
+				calls.Add(1)
+				return inner.Lookup(ctx, id)
+			},
+			LookupLauncher: func(ctx context.Context, id string) (string, bool, error) {
+				calls.Add(1)
+				return inner.LookupLauncher(ctx, id)
+			},
+			Replay: func(ctx context.Context, jti string, expires time.Time) (bool, error) {
+				calls.Add(1)
+				return inner.Replay(ctx, jti, expires)
+			},
+		}
+	})
+	return ts, calls
+}
+
+func TestAnUnlistedCallerIsRefusedBeforeTheProofOrEnrollmentStore(t *testing.T) {
+	t.Parallel()
+	refusedWithoutACall := func(t *testing.T, ts *testServer, calls *atomic.Int64, caller, name string) (path, p string) {
+		t.Helper()
+		pod := ts.enrolWorkerPod(t)
+		path = harnessPath(harnessClaim, newHarnessNonce(t))
+		p = ts.harnessProof(t, pod, path, time.Now())
+		before := calls.Load()
+		status, body := ts.askHarness(t, caller, path, p)
+		harnessRefused(t, name, status, body, http.StatusForbidden, "HARNESS_VERIFIER_NOT_LISTED")
+		if n := calls.Load() - before; n != 0 {
+			t.Errorf("%s: the refusal made %d proof or enrollment store calls, want none", name, n)
+		}
+		return path, p
+	}
+
+	listed, calls := newCountedHarnessServer(t, api.HarnessVerifiers{daemonAccount: {}, harnessAccount: {}})
+	path, p := refusedWithoutACall(t, listed, calls, otherDaemonAccount, "a logged-in service the list does not name")
+	// The counter sees the store calls of a call the list admits, so the zero above is not blind.
+	before := calls.Load()
+	listed.askVerified(t, "a listed verifier's call with the same proof", harnessAccount, path, p)
+	if calls.Load() == before {
+		t.Fatal("a listed verifier's call made no counted store call, so the counter cannot see the route's calls")
+	}
+
+	unset, unsetCalls := newCountedHarnessServer(t, nil)
+	refusedWithoutACall(t, unset, unsetCalls, daemonAccount, "a logged-in service on a broker with the setting unset")
+	refusedWithoutACall(t, unset, unsetCalls, harnessAccount, "the harness's own login on a broker with the setting unset")
 }
 
 func TestAHarnessEnrollmentRequestWithABodyIsRefused(t *testing.T) {
