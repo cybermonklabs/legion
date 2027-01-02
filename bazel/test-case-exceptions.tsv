@@ -24785,7 +24785,6 @@ public_target	runner	case_id	cap_seconds	from
 //tools/models/internal/runner:runner_test	go	["TestTypecheckFailsAFaultModuleWithATypeError"]	120	-
 //tools/models/internal/runner:runner_test	go	["TestUsableCPUsTakesTheLeast"]	120	-
 //tools/models/internal/runner:runner_test	go	["TestWrapperKeepsAMainModuleNamedLikeIt"]	120	-
-//tools/moves/gosplit:gosplit_test	go	["TestACommentAloneInABlockGoesWithTheSpecBelow"]	300	-
 //tools/moves/gosplit:gosplit_test	go	["TestALineDirectiveMovesNoLine"]	300	-
 //tools/moves/gosplit:gosplit_test	go	["TestARenamedDeclarationMovesAlone"]	300	-
 //tools/moves/gosplit:gosplit_test	go	["TestARunEndsAtItsBlock"]	300	-

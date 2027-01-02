@@ -1,4 +1,3 @@
-["TestACommentAloneInABlockGoesWithTheSpecBelow"]	300
 ["TestALineDirectiveMovesNoLine"]	300
 ["TestARenamedDeclarationMovesAlone"]	300
 ["TestARunEndsAtItsBlock"]	300
