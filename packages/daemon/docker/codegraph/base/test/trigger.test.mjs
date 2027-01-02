@@ -123,7 +123,7 @@ function fakeKube({ jobs = [], conflict = false, listError = null } = {}) {
 // newest[bucket][repo][engine] is the commit of the newest usable entry, or an Error the read throws.
 // marks[bucket][repo] lists the commits marked withdrawn there, or is an Error every mark read throws.
 // indexes[bucket][repo][engine] lists the usable entries ({ commit, generation }) of that index, none when absent, or
-// is an Error its read throws.
+// is an Error its read throws. reads, when given, gets [bucket, repo, commit] of each commit mark read.
 function trigger({
   tips,
   newest = {},
@@ -134,6 +134,7 @@ function trigger({
   marks = {},
   indexes = {},
   withdrawals = [],
+  reads,
 }) {
   const read = (value) => {
     if (value instanceof Error) throw value;
@@ -144,8 +145,10 @@ function trigger({
     engines,
     productionBuckets: PAIR,
     withdrawn: {
-      commit: async (bucket, source, commit) =>
-        (read(marks[bucket]?.[source.repo]) ?? []).includes(commit),
+      commit: async (bucket, source, commit) => {
+        reads?.push([bucket, source.repo, commit]);
+        return (read(marks[bucket]?.[source.repo]) ?? []).includes(commit);
+      },
       usable: async (bucket, source, engine) =>
         read(indexes[bucket]?.[source.repo]?.[engine]) ?? [],
     },
@@ -448,6 +451,62 @@ describe("withdrawals", () => {
       [records[0].event, records[0].bucket, records[0].status],
       ["withdrawn-unreadable", PAIR.west, 503]
     );
+  });
+
+  test("reads the commit mark in both buckets: a mark in one does not hide an unreadable other", async () => {
+    const kube = fakeKube();
+    const records = [];
+    const result = await trigger({
+      tips: { [LEGION.repo]: A, [INFRA.repo]: B },
+      newest: published(null, B),
+      marks: {
+        [PAIR.west]: { [LEGION.repo]: [A] },
+        [PAIR.central]: { [LEGION.repo]: Object.assign(new Error("HTTP 503"), { status: 503 }) },
+      },
+      kube,
+      log: (r) => records.push(r),
+    }).tick();
+    assert.deepEqual(result, { created: 0, errors: 1 });
+    assert.deepEqual(
+      records.map((r) => [r.event, r.repo, r.bucket ?? null, r.status ?? null]),
+      [
+        ["commit-withdrawn", LEGION.repo, PAIR.west, null],
+        ["withdrawn-unreadable", LEGION.repo, PAIR.central, 503],
+        ["published", INFRA.repo, null, null],
+      ]
+    );
+  });
+
+  test("reads each bucket's commit mark of a tip once a pass, for every engine", async () => {
+    for (const [marks, errors] of [
+      [{ [PAIR.central]: { [LEGION.repo]: [A] } }, 0],
+      [
+        { [PAIR.west]: { [LEGION.repo]: Object.assign(new Error("HTTP 503"), { status: 503 }) } },
+        1,
+      ],
+      [{}, 0],
+    ]) {
+      const kube = fakeKube();
+      const reads = [];
+      const result = await trigger({
+        tips: { [LEGION.repo]: A, [INFRA.repo]: B },
+        newest: published(null, B, [E1, E2]),
+        engines: [E1, E2],
+        marks,
+        reads,
+        kube,
+      }).tick();
+      assert.deepEqual(
+        reads,
+        [
+          [PAIR.west, LEGION.repo, A],
+          [PAIR.central, LEGION.repo, A],
+        ],
+        JSON.stringify(marks)
+      );
+      const builds = Object.keys(marks).length ? 0 : 2;
+      assert.deepEqual(result, { created: builds, errors }, JSON.stringify(marks));
+    }
   });
 
   test("a published tip needs no mark read", async () => {

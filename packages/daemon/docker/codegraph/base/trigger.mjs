@@ -359,21 +359,44 @@ export function createTrigger({
 }) {
   const buckets = [productionBuckets.west, productionBuckets.central];
 
-  // Whether a bucket marks the tip's commit withdrawn; null when no bucket does and every mark read.
-  async function tipWithdrawn(source, tip, at) {
-    let unread = 0;
-    for (const bucket of buckets) {
-      try {
-        if (await withdrawn.commit(bucket, source, tip.commit)) {
-          log({ event: "commit-withdrawn", ...at, bucket });
-          return { errors: unread };
-        }
-      } catch (error) {
+  // The commit marks of a tip in both buckets: { blocked, errors }. A mark or an unreadable bucket blocks the tip's
+  // builds; errors counts the unreadable buckets.
+  async function readTipMarks(source, tip) {
+    const at = { repo: source.repo, commit: tip.commit };
+    const reads = await Promise.all(
+      buckets.map((bucket) =>
+        Promise.resolve()
+          .then(() => withdrawn.commit(bucket, source, tip.commit))
+          .then(
+            (held) => ({ bucket, held }),
+            (error) => ({ bucket, error })
+          )
+      )
+    );
+    let errors = 0;
+    let marked = false;
+    for (const { bucket, held, error } of reads) {
+      if (error) {
         log({ event: "withdrawn-unreadable", ...at, bucket, ...failure(error) });
-        unread++;
+        errors++;
+      } else if (held) {
+        log({ event: "commit-withdrawn", ...at, bucket });
+        marked = true;
       }
     }
-    return unread ? { errors: unread } : null;
+    return { blocked: marked || errors > 0, errors };
+  }
+
+  // The build guard of a tip for every engine of one pass: the first call reads the marks and counts their errors;
+  // later calls reuse what it read.
+  function tipGuard(source, tip) {
+    let read;
+    return async () => {
+      const first = read === undefined;
+      read ??= readTipMarks(source, tip);
+      const { blocked, errors } = await read;
+      return { blocked, errors: first ? errors : 0 };
+    };
   }
 
   // Whether item is done in bucket: the bucket's index of the item's repository and engine lists no usable entry of its
@@ -444,7 +467,7 @@ export function createTrigger({
     return { created: outcome === "created" ? 1 : 0, errors };
   }
 
-  async function forEngine(source, tip, engine) {
+  async function forEngine(source, tip, engine, guard) {
     const repo = source.repo;
     const id = String(source.repositoryId);
     const short = shortEngine(engine.hash);
@@ -465,8 +488,8 @@ export function createTrigger({
       log({ event: "published", ...at });
       return { created: 0, errors };
     }
-    const marked = await tipWithdrawn(source, tip, at);
-    if (marked) return { created: 0, errors: errors + marked.errors };
+    const marks = await guard();
+    if (marks.blocked) return { created: 0, errors: errors + marks.errors };
     const stem = jobStem({ repositoryId: id, engine: engine.hash, commit: tip.commit });
     let jobs;
     try {
@@ -525,8 +548,9 @@ export function createTrigger({
           total.errors++;
           continue;
         }
+        const guard = tipGuard(source, tip);
         for (const engine of engines) {
-          const { created, errors } = await forEngine(source, tip, engine);
+          const { created, errors } = await forEngine(source, tip, engine, guard);
           total.created += created;
           total.errors += errors;
         }
