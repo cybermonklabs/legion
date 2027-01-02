@@ -124,7 +124,7 @@ func checkTestPGDisk(ctx context.Context, cfg Config, log *roleLog, guard *pidGu
 	pg := cfg.testPG.withDefaults()
 	dir := testPGDir(cfg.RolesDir)
 	aside := filepath.Join(dir, testPGSetAsideName)
-	if _, err := os.Lstat(aside); err == nil {
+	if _, err := os.Lstat(aside + ".stale"); err == nil {
 		data, err := os.Lstat(filepath.Join(dir, "data"))
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			log.linef("launcher: test database: inspect data before deleting %s: %v", aside, err)
