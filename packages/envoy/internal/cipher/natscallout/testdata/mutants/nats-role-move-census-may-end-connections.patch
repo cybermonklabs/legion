@@ -1,0 +1,16 @@
+# nats-role-move-census-may-end-connections: the grant of role-move's census gains the KICK request, and the guard, which compares with that grant, admits it.
+# package: ./natsgrant/
+# must fail: TestRoleMoveCensusIsItsExactGrant
+# package: ./internal/cipher/natscallout/
+# must fail: TestTheRoleMoveCensusLoginListsConnectionsAndNothingElse
+--- a/packages/envoy/natsgrant/role_move.go
++++ b/packages/envoy/natsgrant/role_move.go
+@@ -38,7 +38,7 @@
+ // connections and nothing else.
+ func RoleMoveCensus() Permissions {
+ 	return built(Permissions{
+-		Publish:   []string{HoldCensusConnz},
++		Publish:   []string{HoldCensusConnz, HoldCensusKick},
+ 		Subscribe: []string{RoleMoveCensusInbox + ".>"},
+ 	})
+ }

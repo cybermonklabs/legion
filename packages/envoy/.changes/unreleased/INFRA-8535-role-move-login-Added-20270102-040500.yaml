@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  `BROKER_NATS_SERVICES` takes the kind `role-move`, for the tool that moves a role group between the
+  listener and the role service. Its account signs in to today's NATS servers as two users. `role-move`
+  reads the state of eight streams: the known sessions, and the seven stores of the role service that
+  belong on the new servers. `role-move-census` sits in the hub's system account and may send the
+  `CONNZ` request to all servers alone, so that no move starts while an older listener is connected. It
+  cannot end a connection. Servers with the tag `envoy-layout-native` admit neither user.
+  Deploy a broker that knows the kind before you add an entry: an older broker refuses to start.
+time: 2027-01-02T04:05:00Z
+custom:
+    Issue: INFRA-8535

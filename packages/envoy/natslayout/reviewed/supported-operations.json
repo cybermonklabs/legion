@@ -3070,6 +3070,54 @@
     "crosses": false
   },
   {
+    "kind": "role-move",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_known_sessions",
+    "crosses": true
+  },
+  {
+    "kind": "role-move",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_role_leases",
+    "crosses": true
+  },
+  {
+    "kind": "role-move",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_role_succession",
+    "crosses": true
+  },
+  {
+    "kind": "role-move",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_role_outcomes",
+    "crosses": true
+  },
+  {
+    "kind": "role-move",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_0",
+    "crosses": true
+  },
+  {
+    "kind": "role-move",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_1",
+    "crosses": true
+  },
+  {
+    "kind": "role-move",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_2",
+    "crosses": true
+  },
+  {
+    "kind": "role-move",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_3",
+    "crosses": true
+  },
+  {
     "kind": "catchup-store",
     "operation": "request",
     "subject": "$JS.API.STREAM.INFO.KV_envoy_presence",

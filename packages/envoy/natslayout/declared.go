@@ -425,6 +425,13 @@ func declare(step Step, in Inputs) (Layout, error) {
 		b.service(holder(targets[c.Target]), CatchupStoreAccount, c.Call, catchupResponse(c))
 	}
 
+	for _, entry := range natsgrant.RoleMove().Publish {
+		crosses := func(i ServiceImport) bool { return bus.SubjectContains(i.Subject, entry) }
+		if !slices.ContainsFunc(b.at(RoleAccount).ServiceImports, crosses) {
+			b.service(holder(calledStream(entry)), RoleAccount, entry, Response{})
+		}
+	}
+
 	if step == StepContainment {
 		for _, account := range storeAccounts {
 			reads := natsgrant.JSRead().Publish
@@ -582,6 +589,7 @@ func placements(step Step, storeAccounts []string) []Placement {
 		place(natsgrant.KindFanoutAnswer, natscred.FanoutAnswerUser, ClientsAccount),
 		place(natsgrant.KindIntakeReceiver, natscred.ServiceUser, IntakeAccount),
 		place(natsgrant.KindRoleStorage, natscred.RoleStorageUser, RoleAccount),
+		place(natsgrant.KindRoleMove, natscred.RoleMoveUser, RoleAccount),
 		place(natsgrant.KindSessionMove, natscred.ServiceUser, MoveToolAccount),
 		place(natsgrant.KindBrokerWake, natscred.ServiceUser, BrokerWakeAccount),
 		place(natsgrant.KindJSRead, natscred.ServiceUser, readers),
@@ -593,6 +601,7 @@ func placements(step Step, storeAccounts []string) []Placement {
 		place(natsgrant.KindAuditDrillControl, natscred.AuditDrillControlUser, ClientsAccount),
 		place(natsgrant.KindSessionWatch, natscred.ServiceUser, ClientsAccount),
 		place(natsgrant.KindConnectionCut, natscred.ConnectionCutUser, SystemAccount),
+		place(natsgrant.KindRoleMove, natscred.RoleMoveCensusUser, SystemAccount),
 	)
 	for _, kind := range []string{
 		natsgrant.KindDispatch, natsgrant.KindDispatchListener, natsgrant.KindListener, natsgrant.KindWebhookListener, natsgrant.KindDaemon,
