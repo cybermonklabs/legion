@@ -640,3 +640,12 @@ filegroup(
     ],
     visibility = ["//packages/pi-legion:__pkg__"],
 )
+
+go_test_part(
+    name = "unhold_18584_control_test",
+    of = "daemon_test",
+    args = ["-test.run", "^(TestAFailedChildArchitectClaimAnEarlierDaemonWroteInTheChildsOwnTreeIsRetried)$$", "-test.v"],
+    tools = ["jj", "tmux"],
+    deadline = 120,
+    shared = True,
+)

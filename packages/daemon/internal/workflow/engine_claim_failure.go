@@ -198,7 +198,7 @@ func (e *Engine) failedChildArchitectRun(ctx context.Context, tx pgx.Tx, issue r
 		return record.RoleRun{}, false, err
 	}
 	run, err := e.store.RoleRun(ctx, tx, owner, issue, claim.RoleArchitect)
-	if err != nil || run.Claim == nil || run.Claim.State != supervise.StateFailed || (run.Claim.Tree != issue.Tree && run.Claim.Tree != issue.Key) ||
+	if err != nil || run.Claim == nil || run.Claim.State != supervise.StateFailed || run.Claim.Tree != issue.Tree ||
 		run.Claim.Launch != launch || run.Claim.StopHolds() {
 		return record.RoleRun{}, false, err
 	}
