@@ -123,9 +123,11 @@ func sameStore(before, after bus.StreamInfo) error {
 
 func (s *Store) connection() reconnects { return s.conns.reconnects() }
 
+var errConnectionChanged = errors.New("stores: the connection changed during the operation")
+
 func (s *Store) sameConnection(before reconnects) error {
 	if s.conns.lost() || before != s.connection() {
-		return errors.New("stores: the connection changed during the operation")
+		return errConnectionChanged
 	}
 	return nil
 }
