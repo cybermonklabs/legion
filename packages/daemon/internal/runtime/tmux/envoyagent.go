@@ -39,7 +39,7 @@ func (r *Runtime) envoyAgent(spec runtime.SpawnSpec, pairs []string) []string {
 		return nil
 	}
 	legion := r.legion
-	if resolved, err := filepath.EvalSymlinks(legion); err == nil {
+	if resolved, err := filepath.EvalSymlinks(legion); err != nil {
 		legion = resolved
 	}
 	return launcher.EnvoyAgentCommand(filepath.Join(filepath.Dir(legion), launcher.EnvoyProgramFile), spec.Claim, spec.Issue, spec.Role)
