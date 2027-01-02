@@ -153,7 +153,7 @@ type declaredList struct {
 
 func declaredLists(t *testing.T) map[string]declaredList {
 	t.Helper()
-	return listsOf(t, api.OpenAPIRoutesForTest(core.ApiV2ForTest, apptest.Composed(false)))
+	return listsOf(t, requestkit.ServedAtForTest(core.ApiV2ForTest, apptest.Table(false)))
 }
 
 func listsOf(t *testing.T, served []core.ApiRouteForTest) map[string]declaredList {
@@ -163,7 +163,7 @@ func listsOf(t *testing.T, served []core.ApiRouteForTest) map[string]declaredLis
 		if route.Query == nil || !route.Decoded() {
 			return
 		}
-		query, err := core.CompileV2Query(route.Query)
+		query, err := route.QuerySchema()
 		if err != nil {
 			t.Fatalf("GET %s: %v", name, err)
 		}
