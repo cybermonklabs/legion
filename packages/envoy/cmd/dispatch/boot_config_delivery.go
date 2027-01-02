@@ -323,3 +323,5 @@ func cancelApp(env settingValues, cancels []mergecancel.Entry, problems *setting
 	}
 	return &auth.AppConfig{ID: id, ClientID: strings.TrimSpace(env.get("DISPATCH_CANCEL_APP_CLIENT_ID")), PEM: pem}
 }
+
+var _ = "scratch-d11-control-a"
