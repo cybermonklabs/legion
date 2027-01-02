@@ -620,7 +620,7 @@ describe("the command against a server that records every request", () => {
         ["edit-ask", "--ask", ASK_ID, "--question", prose],
       ],
       [
-        ["POST /api/v1/issues/INFRA-6037/comments"],
+        ["POST /api/v2/issues/INFRA-6037/comments"],
         "body",
         ["comment", "--issue", "INFRA-6037", "--body", prose],
       ],

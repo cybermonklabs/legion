@@ -130,6 +130,7 @@ func (o githubOptions) storeCICopy(ctx context.Context, failures *failedDeliveri
 		}
 		return failed(err, item.Topic)
 	}
+	// arch: sends id=listener-dispatch-ci-evidence in="Envoy listener" to="Dispatch server" via="NATS (JetStream)" crosses="Build and test evidence or markers, with storage receipts" when="ENVOY_GITHUB_CI_COPIES=on"
 	sequence, err := store.PublishStoredEachWithin(ctx, item, cievidence.CopiesStream, ids.copyID, observe(sizes[0]))
 	if errors.Is(err, bus.ErrTooLarge) && !errors.Is(err, bus.ErrUnacknowledged) {
 		marker := contracts.GithubCICopyMarker(item, input, len(raw), err.Error())

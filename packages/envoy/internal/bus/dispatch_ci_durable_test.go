@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -22,14 +23,14 @@ func TestCIDurableDifferencesNamesEachSettingButTheStart(t *testing.T) {
 	same := want
 	same.FilterSubjects = slices.Clone(want.FilterSubjects)
 	slices.Reverse(same.FilterSubjects)
-	same.DeliverPolicy, same.OptStartSeq = nats.DeliverByStartSequencePolicy, 42
+	same.DeliverPolicy, same.OptStartSeq = jetstream.DeliverByStartSequencePolicy, 42
 	same.Replicas, same.MaxWaiting, same.Metadata = 3, 512, map[string]string{"_nats.ver": "2.15.4"}
 	if differs := CIDurableDifferences(same, want); len(differs) != 0 {
 		t.Fatalf("a durable that differs only in its start, its filters' order and the server's own settings differs in %v", differs)
 	}
-	deployed := nats.ConsumerConfig{
+	deployed := jetstream.ConsumerConfig{
 		Durable: DispatchCIDurable, FilterSubject: want.FilterSubjects[0], DeliverSubject: "push.here",
-		AckPolicy: nats.AckAllPolicy, ReplayPolicy: nats.ReplayOriginalPolicy, MaxDeliver: 5, MaxAckPending: 10,
+		AckPolicy: jetstream.AckAllPolicy, ReplayPolicy: jetstream.ReplayOriginalPolicy, MaxDeliver: 5, MaxAckPending: 10,
 		AckWait: time.Second, BackOff: []time.Duration{time.Second}, InactiveThreshold: time.Hour,
 	}
 	wantDiffers := []string{"filter_subjects", "deliver_subject", "ack_policy", "replay_policy", "max_deliver",
@@ -43,7 +44,7 @@ func TestTheDispatchCIDurableIsDeclaredWithNoDeliveryLimitAndNoInactivityThresho
 	t.Parallel()
 	got := DispatchCIDurableConfig()
 	if got.Durable != "dispatch-ci" || !slices.Equal(got.FilterSubjects, contracts.DispatchCIFilterSubjects()) || got.FilterSubject != "" ||
-		got.AckPolicy != nats.AckExplicitPolicy || got.DeliverPolicy != nats.DeliverNewPolicy || got.ReplayPolicy != nats.ReplayInstantPolicy ||
+		got.AckPolicy != jetstream.AckExplicitPolicy || got.DeliverPolicy != jetstream.DeliverNewPolicy || got.ReplayPolicy != jetstream.ReplayInstantPolicy ||
 		got.MaxDeliver != -1 || got.MaxAckPending != 1000 || got.AckWait != 2*time.Minute || len(got.BackOff) != 0 ||
 		got.InactiveThreshold != 0 || got.DeliverSubject != "" || got.Replicas != 0 {
 		t.Fatalf("DispatchCIDurableConfig() = %+v", got)
@@ -61,7 +62,7 @@ func TestACIDurableCreateMakesTheDeclaredDurableAndChangesNoOtherOne(t *testing.
 	if err != nil || !state.Exists {
 		t.Fatalf("the durable after its create = %+v, %v", state, err)
 	}
-	if differs := CIDurableDifferences(state.Config, want); len(differs) != 0 || state.Config.DeliverPolicy != nats.DeliverNewPolicy {
+	if differs := CIDurableDifferences(state.Config, want); len(differs) != 0 || state.Config.DeliverPolicy != jetstream.DeliverNewPolicy {
 		t.Fatalf("the created durable differs in %v, delivers %v; want the declaration, from the next message", differs, state.Config.DeliverPolicy)
 	}
 	if err := client.CreateCIDurable(rowWait(t), want); err != nil {
