@@ -143,6 +143,51 @@ func TestTheOldQueueTablesLeaveTheKeyFillFunctions(t *testing.T) {
 	}
 }
 
+// TestTheOldQueueAloneLeavesThePropagations: several migrations write these functions whole, so the last one must hold what
+// each earlier one added.
+func TestTheOldQueueAloneLeavesThePropagations(t *testing.T) {
+	t.Parallel()
+	before := migrationBefore(t, oldQueueLeavesVersion)
+	db := openMigratedTestStore(t, before)
+	named := func(function string) []string {
+		t.Helper()
+		rows, err := db.Pool.Query(t.Context(), `select c.relname::text from pg_proc p join pg_class c on p.prosrc ~ ('\m' || c.relname || '\M')
+			where p.pronamespace = 'public'::regnamespace and p.proname = $1 and c.relnamespace = p.pronamespace and c.relkind in ('r', 'p')
+			order by c.relname collate "C"`, function)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tables
+	}
+	stay := map[string][]string{
+		"comments_row_security_propagate": {"comment_acceptances", "comment_send_request_keys", "user_agent_comment_thread_dismissed"},
+		"messages_row_security_propagate": {"message_send_request_keys", "user_agent_thread_dismissed"},
+	}
+	earlier := map[string][]string{}
+	for function := range stay {
+		earlier[function] = named(function)
+	}
+	migrateAbove(t, db, before, oldQueueLeavesVersion)
+	for function, tables := range stay {
+		later := named(function)
+		gone := slices.DeleteFunc(slices.Clone(earlier[function]), func(table string) bool { return slices.Contains(later, table) })
+		added := slices.DeleteFunc(slices.Clone(later), func(table string) bool { return slices.Contains(earlier[function], table) })
+		t.Logf("%s names %q, and no more %q", function, later, gone)
+		if !slices.Equal(gone, []string{"kept_delivery_expiries"}) || len(added) != 0 {
+			t.Errorf("the migration takes %q from %s and adds %q, want the old queue's table taken alone", gone, function, added)
+		}
+		for _, table := range tables {
+			if !slices.Contains(later, table) {
+				t.Errorf("%s names no %s", function, table)
+			}
+		}
+	}
+}
+
 // TestAPostThatWaitsWhileItsIssueMoves queues one post as the build before does and one as this build does.
 func TestAPostThatWaitsWhileItsIssueMoves(t *testing.T) {
 	t.Parallel()
