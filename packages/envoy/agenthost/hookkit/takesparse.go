@@ -3,9 +3,7 @@ package hookkit
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"io"
-	"strconv"
 	"strings"
 )
 
@@ -77,7 +75,7 @@ func TakesJSONParse(text string) (any, error) {
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
-	value, err := takesDecodeValue(decoder)
+	value, err := decodeJSValue(decoder, raw)
 	if err != nil {
 		return nil, err
 	}
@@ -85,49 +83,4 @@ func TakesJSONParse(text string) (any, error) {
 		return nil, jscError(raw)
 	}
 	return value, nil
-}
-
-func takesDecodeValue(decoder *json.Decoder) (any, error) {
-	token, err := decoder.Token()
-	if err != nil {
-		return nil, err
-	}
-	switch t := token.(type) {
-	case json.Delim:
-		if t == '[' {
-			array := []any{}
-			for decoder.More() {
-				item, err := takesDecodeValue(decoder)
-				if err != nil {
-					return nil, err
-				}
-				array = append(array, item)
-			}
-			_, err := decoder.Token()
-			return array, err
-		}
-		var object Object
-		for decoder.More() {
-			keyToken, err := decoder.Token()
-			if err != nil {
-				return nil, err
-			}
-			key, _ := keyToken.(string)
-			value, err := takesDecodeValue(decoder)
-			if err != nil {
-				return nil, err
-			}
-			object = object.set(key, value)
-		}
-		_, err := decoder.Token()
-		return object.sorted(), err
-	case json.Number:
-		f, err := strconv.ParseFloat(t.String(), 64)
-		if err != nil && !errors.Is(err, strconv.ErrRange) {
-			return nil, err
-		}
-		return f, nil
-	default:
-		return t, nil
-	}
 }

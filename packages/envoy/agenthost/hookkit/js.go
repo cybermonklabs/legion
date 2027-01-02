@@ -41,6 +41,23 @@ func EncodeURIComponent(value string) string {
 	return out.String()
 }
 
+// ErrURIMalformed is the URIError that encodeURIComponent throws for a string that holds a lone
+// surrogate.
+var ErrURIMalformed = errors.New("String contained an illegal UTF-16 sequence.")
+
+// EncodeURIComponentJS is encodeURIComponent(value) with its failure: ErrURIMalformed when value
+// holds a lone surrogate in its WTF-8 form (DecodeWTF8).
+func EncodeURIComponentJS(value string) (string, error) {
+	for i := 0; i < len(value); {
+		r, size := DecodeWTF8(value[i:])
+		if r >= 0xd800 && r <= 0xdfff {
+			return "", ErrURIMalformed
+		}
+		i += size
+	}
+	return EncodeURIComponent(WellFormed(value)), nil
+}
+
 func sortJSKeys(keys []string) {
 	indexes := []string{}
 	names := []string{}
@@ -76,7 +93,8 @@ func sortNumeric(keys []string) {
 	}
 }
 
-// QuoteJS quotes s as JSON.stringify quotes a string.
+// QuoteJS quotes s as JSON.stringify quotes a string: a lone surrogate (in its WTF-8 form) is a
+// \ud800 escape, and a high and a low surrogate in a row are the character they make.
 func QuoteJS(s string) string {
 	var out strings.Builder
 	out.WriteByte('"')
@@ -100,6 +118,15 @@ func QuoteJS(s string) string {
 		case r < 0x20:
 			fmt.Fprintf(&out, `\u%04x`, r)
 		case r == utf8.RuneError && size == 1:
+			if unit, wide := DecodeWTF8(s[i:]); wide > 1 {
+				if wide == 6 {
+					out.WriteRune(unit)
+				} else {
+					fmt.Fprintf(&out, `\u%04x`, unit)
+				}
+				size = wide
+				break
+			}
 			fmt.Fprintf(&out, `\u%04x`, s[i])
 		default:
 			out.WriteString(s[i : i+size])

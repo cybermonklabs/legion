@@ -1181,7 +1181,7 @@ func FormEncode(pairs [][2]string) string {
 }
 
 func formEncodeTo(out *strings.Builder, value string) {
-	for _, b := range []byte(strings.ToValidUTF8(value, "\uFFFD")) {
+	for _, b := range []byte(strings.ToValidUTF8(WellFormed(value), "\uFFFD")) {
 		switch {
 		case b == ' ':
 			out.WriteByte('+')

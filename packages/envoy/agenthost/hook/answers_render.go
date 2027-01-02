@@ -3,7 +3,6 @@ package hook
 import (
 	"math"
 	"strings"
-	"unicode/utf16"
 
 	"github.com/sjawhar/envoy/agenthost/hookkit"
 )
@@ -91,16 +90,18 @@ func answersSpace(r rune) bool {
 func answersCollapseSpace(text string) string {
 	var out strings.Builder
 	inRun := false
-	for _, r := range text {
+	for i := 0; i < len(text); {
+		r, size := hookkit.DecodeWTF8(text[i:])
 		if answersSpace(r) {
 			if !inRun {
 				out.WriteByte(' ')
 			}
 			inRun = true
-			continue
+		} else {
+			inRun = false
+			out.WriteString(text[i : i+size])
 		}
-		inRun = false
-		out.WriteRune(r)
+		i += size
 	}
 	return out.String()
 }
@@ -110,22 +111,14 @@ func answersTrim(text string) string {
 }
 
 func answersUTF16Len(text string) int {
-	n := 0
-	for _, r := range text {
-		if r >= 0x10000 {
-			n += 2
-		} else {
-			n++
-		}
-	}
-	return n
+	return hookkit.UTF16Len(text)
 }
 
 func answersCut(text string, max int) string {
 	if max <= 0 {
 		return ""
 	}
-	units := utf16.Encode([]rune(text))
+	units := hookkit.UTF16(text)
 	end := len(units)
 	if max < end {
 		end = max
@@ -142,7 +135,7 @@ func answersCut(text string, max int) string {
 	if end == len(units) {
 		return text
 	}
-	return string(utf16.Decode(units[:end]))
+	return hookkit.FromUTF16(units[:end])
 }
 
 func answersTextHead(text string, length int) string {
@@ -227,12 +220,14 @@ func answersRelation(relation any) string {
 func answersIndent(text string) string {
 	var out strings.Builder
 	out.WriteString("    ")
-	for _, r := range text {
-		out.WriteRune(r)
+	for i := 0; i < len(text); {
+		r, size := hookkit.DecodeWTF8(text[i:])
+		out.WriteString(text[i : i+size])
 		switch r {
 		case '\n', '\r', 0x2028, 0x2029:
 			out.WriteString("    ")
 		}
+		i += size
 	}
 	return out.String()
 }

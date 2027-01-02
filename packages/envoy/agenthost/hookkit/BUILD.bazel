@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "held.go",
         "js.go",
+        "jsdate.go",
         "jsnumber.go",
         "jsonparse.go",
         "jstext.go",
@@ -25,7 +26,9 @@ go_library(
 go_test(
     name = "hookkit_test",
     srcs = [
+        "jsdate_test.go",
         "jsonparse_test.go",
+        "jstext_test.go",
         "mkdir_test.go",
         "takesparse_test.go",
         "utf8text_test.go",

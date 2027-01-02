@@ -2,7 +2,6 @@ package hook
 
 import (
 	"math"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -108,50 +107,9 @@ func jsLess(a, b any) bool {
 	return jsNumber(a) < jsNumber(b)
 }
 
-var isoDate = regexp.MustCompile(`^([+-][0-9]{6}|[0-9]{4})(?:-([0-9]{2})(?:-([0-9]{2}))?)?(?:[Tt ]([0-9]{2}):([0-9]{2})(?::([0-9]{2})(?:\.([0-9]+))?)?([Zz]|[+-][0-9]{2}:[0-9]{2})?)?$`)
-
 func jsDateParse(value any) float64 {
-	parts := isoDate.FindStringSubmatch(jsString(value))
-	if parts == nil {
-		return math.NaN()
-	}
-	number := func(text string, fallback int) int {
-		if text == "" {
-			return fallback
-		}
-		n, _ := strconv.Atoi(text)
-		return n
-	}
-	year, err := strconv.Atoi(parts[1])
-	if err != nil || parts[1] == "-000000" {
-		return math.NaN()
-	}
-	month, day := number(parts[2], 1), number(parts[3], 1)
-	hour, minute, second := number(parts[4], 0), number(parts[5], 0), number(parts[6], 0)
-	if month < 1 || month > 12 || day < 1 || day > 31 || hour > 24 || minute > 59 || second > 59 {
-		return math.NaN()
-	}
-	if hour == 24 && (minute != 0 || second != 0) {
-		return math.NaN()
-	}
-	milli := 0
-	if fraction := parts[7]; fraction != "" {
-		fraction = (fraction + "00")[:3]
-		milli, _ = strconv.Atoi(fraction)
-	}
-	location := time.UTC
-	switch zone := parts[8]; {
-	case zone == "" && parts[4] != "":
-		location = time.Local
-	case len(zone) == 6:
-		offset := (number(zone[1:3], 0)*60 + number(zone[4:6], 0)) * 60
-		if zone[0] == '-' {
-			offset = -offset
-		}
-		location = time.FixedZone("", offset)
-	}
-	at := time.Date(year, time.Month(month), day, hour, minute, second, milli*int(time.Millisecond), location)
-	return float64(at.UnixMilli())
+	ms, _ := hookkit.ParseJSDate(jsString(value))
+	return ms
 }
 
 func jsISOString(ms float64) string {

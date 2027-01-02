@@ -96,7 +96,11 @@ func takesMarked(run *Run, directory, session string, candidates []string) ([]st
 		if id == "" {
 			continue
 		}
-		marked, err := takesIsMarked(run, filepath.Join(markers, hookkit.EncodeURIComponent(id)+".taken"))
+		name, err := hookkit.EncodeURIComponentJS(id)
+		if err != nil {
+			return nil, err
+		}
+		marked, err := takesIsMarked(run, filepath.Join(markers, name+".taken"))
 		if err != nil {
 			return nil, err
 		}

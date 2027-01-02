@@ -7,6 +7,8 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"unicode/utf16"
+	"unicode/utf8"
 )
 
 // Field is one property of an Object.
@@ -36,11 +38,12 @@ type undefinedValue struct{}
 var Undefined any = undefinedValue{}
 
 // DecodeJS decodes JSON as JSON.parse does: objects come back as Object, arrays as []any, numbers as
-// float64, and a repeated key keeps its first place with its last value.
+// float64, and a repeated key keeps its first place with its last value. A string keeps a lone
+// surrogate escape (\ud800) as its WTF-8 form (DecodeWTF8).
 func DecodeJS(raw []byte) (any, error) {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
-	value, err := decodeJSValue(decoder)
+	value, err := decodeJSValue(decoder, raw)
 	if err != nil {
 		return nil, err
 	}
@@ -50,7 +53,8 @@ func DecodeJS(raw []byte) (any, error) {
 	return value, nil
 }
 
-func decodeJSValue(decoder *json.Decoder) (any, error) {
+func decodeJSValue(decoder *json.Decoder, raw []byte) (any, error) {
+	start := decoder.InputOffset()
 	token, err := decoder.Token()
 	if err != nil {
 		return nil, err
@@ -60,7 +64,7 @@ func decodeJSValue(decoder *json.Decoder) (any, error) {
 		if t == '[' {
 			array := []any{}
 			for decoder.More() {
-				item, err := decodeJSValue(decoder)
+				item, err := decodeJSValue(decoder, raw)
 				if err != nil {
 					return nil, err
 				}
@@ -71,12 +75,14 @@ func decodeJSValue(decoder *json.Decoder) (any, error) {
 		}
 		var object Object
 		for decoder.More() {
+			keyStart := decoder.InputOffset()
 			keyToken, err := decoder.Token()
 			if err != nil {
 				return nil, err
 			}
 			key, _ := keyToken.(string)
-			value, err := decodeJSValue(decoder)
+			key = jsonStringToken(raw, keyStart, decoder.InputOffset(), key)
+			value, err := decodeJSValue(decoder, raw)
 			if err != nil {
 				return nil, err
 			}
@@ -84,6 +90,8 @@ func decodeJSValue(decoder *json.Decoder) (any, error) {
 		}
 		_, err := decoder.Token()
 		return object.sorted(), err
+	case string:
+		return jsonStringToken(raw, start, decoder.InputOffset(), t), nil
 	case json.Number:
 		f, err := strconv.ParseFloat(t.String(), 64)
 		if err != nil && !errors.Is(err, strconv.ErrRange) {
@@ -93,6 +101,79 @@ func decodeJSValue(decoder *json.Decoder) (any, error) {
 	default:
 		return t, nil
 	}
+}
+
+func jsonStringToken(raw []byte, start, end int64, decoded string) string {
+	if start < 0 || end > int64(len(raw)) || start >= end {
+		return decoded
+	}
+	literal := raw[start:end]
+	quote := bytes.IndexByte(literal, '"')
+	if quote < 0 || !bytes.Contains(literal[quote:], []byte(`\u`)) {
+		return decoded
+	}
+	return unquoteJSON(literal[quote:])
+}
+
+func unquoteJSON(literal []byte) string {
+	body := literal[1 : len(literal)-1]
+	out := make([]byte, 0, len(body))
+	for i := 0; i < len(body); {
+		if body[i] != '\\' {
+			r, size := utf8.DecodeRune(body[i:])
+			if r == utf8.RuneError && size == 1 {
+				out = utf8.AppendRune(out, utf8.RuneError)
+			} else {
+				out = append(out, body[i:i+size]...)
+			}
+			i += size
+			continue
+		}
+		escape := body[i+1]
+		i += 2
+		switch escape {
+		case 'b':
+			out = append(out, '\b')
+		case 'f':
+			out = append(out, '\f')
+		case 'n':
+			out = append(out, '\n')
+		case 'r':
+			out = append(out, '\r')
+		case 't':
+			out = append(out, '\t')
+		case 'u':
+			unit := jsonHexUnit(body[i : i+4])
+			i += 4
+			if unit >= 0xd800 && unit <= 0xdbff && i+6 <= len(body) && body[i] == '\\' && body[i+1] == 'u' {
+				if low := jsonHexUnit(body[i+2 : i+6]); low >= 0xdc00 && low <= 0xdfff {
+					out = utf8.AppendRune(out, utf16.DecodeRune(unit, low))
+					i += 6
+					break
+				}
+			}
+			out = AppendWTF8(out, unit)
+		default:
+			out = append(out, escape)
+		}
+	}
+	return string(out)
+}
+
+func jsonHexUnit(digits []byte) rune {
+	var unit rune
+	for _, c := range digits {
+		unit <<= 4
+		switch {
+		case c >= '0' && c <= '9':
+			unit |= rune(c - '0')
+		case c >= 'a' && c <= 'f':
+			unit |= rune(c-'a') + 10
+		case c >= 'A' && c <= 'F':
+			unit |= rune(c-'A') + 10
+		}
+	}
+	return unit
 }
 
 func (o Object) set(key string, value any) Object {

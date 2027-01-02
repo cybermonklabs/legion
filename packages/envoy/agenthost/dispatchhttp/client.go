@@ -224,13 +224,16 @@ func (c *Client) url(path []string, query [][2]string) (string, error) {
 			return "", emptyPathError(path)
 		}
 	}
+	encoded := make([]string, len(path))
+	for i, segment := range path {
+		var err error
+		if encoded[i], err = hookkit.EncodeURIComponentJS(segment); err != nil {
+			return "", err
+		}
+	}
 	base, err := hookkit.ParseURL(c.base+"/", nil)
 	if err != nil {
 		return "", err
-	}
-	encoded := make([]string, len(path))
-	for i, segment := range path {
-		encoded[i] = hookkit.EncodeURIComponent(segment)
 	}
 	url, err := hookkit.ParseURL(strings.Join(encoded, "/"), base)
 	if err != nil {
@@ -665,31 +668,11 @@ func retryAfterMs(header http.Header, now time.Time) float64 {
 		seconds, _ := strconv.ParseFloat(value, 64)
 		return seconds * 1000
 	}
-	at, ok := parseJSDate(value)
+	at, ok := hookkit.ParseJSDate(value)
 	if !ok {
 		return 0
 	}
-	return math.Max(0, float64(at.Sub(now))/float64(time.Millisecond))
-}
-
-var jsDateLayouts = []string{
-	time.RFC1123,
-	time.RFC1123Z,
-	time.RFC850,
-	time.ANSIC,
-	"Mon, 2 Jan 2006 15:04:05 MST",
-	"2006-01-02T15:04:05.000Z07:00",
-	time.RFC3339Nano,
-	time.RFC3339,
-}
-
-func parseJSDate(value string) (time.Time, bool) {
-	for _, layout := range jsDateLayouts {
-		if at, err := time.Parse(layout, value); err == nil {
-			return at, true
-		}
-	}
-	return time.Time{}, false
+	return math.Max(0, at-float64(now.UnixMilli()))
 }
 
 // HoldURLUserinfo is holdUrlUserinfo(url): the user name and password of url, decoded and not, their

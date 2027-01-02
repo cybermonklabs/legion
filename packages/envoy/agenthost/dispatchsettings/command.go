@@ -227,7 +227,7 @@ func runCommand(command string, env Env, cwd string, file *os.File) commandOutco
 		return failed("could not start: " + spawnMessage(err))
 	}
 	child := exec.Command("/bin/sh", "-c", watchScript, "/bin/sh", "-c", command)
-	child.Dir = cwd
+	child.Dir = hookkit.WellFormed(cwd)
 	child.Env = env.environ()
 	child.Stdin = reader
 	child.Stdout = file

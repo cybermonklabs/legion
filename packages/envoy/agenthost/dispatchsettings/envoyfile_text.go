@@ -69,7 +69,7 @@ func decodeUTF8(raw []byte) string {
 }
 
 func readFileText(path string) (string, error) {
-	file, err := os.Open(path)
+	file, err := os.Open(hookkit.WellFormed(path))
 	if err != nil {
 		return "", hookkit.NodeError(err, "open", path, "")
 	}
@@ -105,12 +105,12 @@ func resolvePath(segments ...string) string {
 }
 
 func exists(path string) bool {
-	return syscall.Access(path, 0) == nil
+	return syscall.Access(hookkit.WellFormed(path), 0) == nil
 }
 
 func statDevice(directory string) (uint64, bool) {
 	var info syscall.Stat_t
-	if err := syscall.Stat(directory, &info); err != nil {
+	if err := syscall.Stat(hookkit.WellFormed(directory), &info); err != nil {
 		return 0, false
 	}
 	return uint64(info.Dev), true

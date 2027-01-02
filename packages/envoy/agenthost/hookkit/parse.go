@@ -34,9 +34,24 @@ func decodeShallow(value json.RawMessage) (any, error) {
 	trimmed := bytes.TrimFunc(value, unicode.IsSpace)
 	switch {
 	case len(trimmed) > 0 && trimmed[0] == '{':
-		var object map[string]json.RawMessage
-		if err := json.Unmarshal(trimmed, &object); err != nil {
+		decoder := json.NewDecoder(bytes.NewReader(trimmed))
+		if _, err := decoder.Token(); err != nil {
 			return nil, err
+		}
+		object := map[string]json.RawMessage{}
+		for decoder.More() {
+			start := decoder.InputOffset()
+			keyToken, err := decoder.Token()
+			if err != nil {
+				return nil, err
+			}
+			key, _ := keyToken.(string)
+			key = jsonStringToken(trimmed, start, decoder.InputOffset(), key)
+			var field json.RawMessage
+			if err := decoder.Decode(&field); err != nil {
+				return nil, err
+			}
+			object[key] = field
 		}
 		return object, nil
 	case len(trimmed) > 0 && trimmed[0] == '[':
@@ -50,11 +65,15 @@ func decodeShallow(value json.RawMessage) (any, error) {
 		if err := json.Unmarshal(trimmed, &scalar); err != nil {
 			return nil, err
 		}
+		if text, ok := JSONString(trimmed); ok {
+			return text, nil
+		}
 		return scalar, nil
 	}
 }
 
-// JSONString is raw as a string when it is a JSON string.
+// JSONString is raw as a string when it is a JSON string; a lone surrogate escape (\ud800) stays,
+// in its WTF-8 form.
 func JSONString(raw json.RawMessage) (string, bool) {
 	trimmed := bytes.TrimFunc(raw, unicode.IsSpace)
 	if len(trimmed) == 0 || trimmed[0] != '"' {
@@ -64,7 +83,7 @@ func JSONString(raw json.RawMessage) (string, bool) {
 	if err := json.Unmarshal(trimmed, &text); err != nil {
 		return "", false
 	}
-	return text, true
+	return jsonStringToken(trimmed, 0, int64(len(trimmed)), text), true
 }
 
 // JSONIsNull is whether raw is JSON null.

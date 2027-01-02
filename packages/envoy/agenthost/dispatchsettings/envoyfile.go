@@ -46,11 +46,11 @@ type parsedFile struct {
 }
 
 func danglingLink(filePath string) *string {
-	info, err := os.Lstat(filePath)
+	info, err := os.Lstat(hookkit.WellFormed(filePath))
 	if err != nil || info.Mode()&os.ModeSymlink == 0 {
 		return nil
 	}
-	target, err := os.Readlink(filePath)
+	target, err := os.Readlink(hookkit.WellFormed(filePath))
 	if err != nil {
 		return nil
 	}
