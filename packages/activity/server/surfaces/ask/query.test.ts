@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { askJobSchema } from "../../../shared/ask";
+import { type AskHrefLink, askJobSchema } from "../../../shared/ask";
 import type { Selection } from "../../../shared/contract";
 import { callerHeader, createHandler } from "../../http";
 import { type Model, openModel } from "../../model";
@@ -708,7 +708,7 @@ test("a question that names a session reads that session's transcript", async ()
   const result = await ask(deps, `What did session ${named} on host-b do?`);
   expect(read).toEqual([named]);
   expect(result.kind).toBe("verified");
-  const link = result.links.find(({ kind }) => kind === "transcript")?.href ?? "";
+  const link = result.links.find((link): link is AskHrefLink => link.kind === "transcript")?.href ?? "";
   expect(new URL(link, "http://localhost").searchParams.get("session")).toBe(named);
 });
 
@@ -799,10 +799,10 @@ test("a follow-up after a new snapshot reaches a Dispatch event and a transcript
   });
   expect(follow.receipt.generation).toBe("next-snapshot");
   expect(follow.queries[0]?.rows.map(({ id }) => id)).toEqual([recordedDispatchEvent.id]);
-  expect(follow.links.find(({ kind }) => kind === "dispatch")?.href).toBe(
+  expect(follow.links.find((link): link is AskHrefLink => link.kind === "dispatch")?.href).toBe(
     `${dispatchOrigin}/issues/DEMO-16/comments/00000000-0000-4000-8000-000000000001`
   );
-  const href = follow.links.find(({ kind }) => kind === "transcript")?.href;
+  const href = follow.links.find((link): link is AskHrefLink => link.kind === "transcript")?.href;
   expect(href).toStartWith("/api/ask/transcript?");
   expect(href).not.toContain("generation");
   expect(follow.queries.at(-1)?.queryId).toBeString();

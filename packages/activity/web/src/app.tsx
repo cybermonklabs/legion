@@ -512,6 +512,11 @@ export function App() {
           request={asking.request}
           open={asking.open && !updated}
           onOpenChange={(open) => setAsking((current) => current && { ...current, open })}
+          onNavigate={(href) => {
+            setAsking((current) => current && { ...current, open: false });
+            navigate(href);
+            window.scrollTo(0, 0);
+          }}
         />
       )}
     </div>

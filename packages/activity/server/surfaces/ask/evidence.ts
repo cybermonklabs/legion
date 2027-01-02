@@ -152,11 +152,45 @@ export type StoreContext = {
 };
 
 export const shown = 20;
+const statusEventKinds = ["issue.updated", "issue.closed"];
+const statusKinds = statusEventKinds.map((kind) => `'${kind}'`).join(", ");
 const isoTime = (column: string) =>
   `strftime('%Y-%m-%dT%H:%M:%fZ', ${column} / 1000.0, 'unixepoch')`;
 
 function plural(count: number, one: string, many: string) {
   return `${count} ${count === 1 ? one : many}`;
+}
+
+function utc(ms: number) {
+  return `${iso(ms).slice(0, 16).replace("T", " ")} UTC`;
+}
+
+export function windowWords(window: Receipt["window"]) {
+  return `from ${utc(Date.parse(window.from))} to ${utc(Date.parse(window.to))}`;
+}
+
+export function windowCaption(window: Receipt["window"]) {
+  return `Window: ${iso(Date.parse(window.from)).slice(0, 16).replace("T", " ")} to ${utc(Date.parse(window.to))}`;
+}
+
+function statusWords(status: string) {
+  return status.replaceAll("_", " ");
+}
+
+function issueLink(issue: string, title: string | null): Link {
+  return { kind: "issue", issue, label: title ? `${issue}: ${plain(title, 120)}` : issue };
+}
+
+function transcriptHref(
+  scope: Receipt["scope"],
+  window: Receipt["window"],
+  host: string,
+  sessionId: string
+) {
+  const search = selectionParams({ scope, window });
+  search.set("host", host);
+  search.set("session", sessionId);
+  return `/api/ask/transcript?${search}`;
 }
 
 // Every read of one answer binds the same selected issues: the scope, narrowed to the named issues and their descendants.
@@ -198,7 +232,14 @@ export function statements(
   sessionHost: string | null = null
 ): Statements {
   const { cte, params: bound } = selected(read, focus);
-  const params = { ...bound, sessions: JSON.stringify(sessions), sessionHost };
+  const { scope } = read.receipt;
+  const first = focus.length ? focus : scope.kind === "roots" ? scope.roots : [];
+  const params = {
+    ...bound,
+    sessions: JSON.stringify(sessions),
+    sessionHost,
+    first: JSON.stringify(first),
+  };
   const dispatchIdPattern = "dispatch-%";
   const dispatchRows = `FROM markers k JOIN selected USING (issue_key)
 WHERE k.at >= $from AND k.at < $to AND k.id LIKE '${dispatchIdPattern}'`;
@@ -218,9 +259,12 @@ WHERE k.at >= $from AND k.at < $to AND k.id LIKE '${dispatchIdPattern}'`;
     ),
     issues: statement(
       "issues",
-      `SELECT i.issue_key AS issueKey, i.title, i.status, count(*) OVER () AS total
+      `SELECT i.issue_key AS issueKey, i.title, i.status, count(*) OVER () AS total,
+  count(*) FILTER (WHERE i.status = 'done') OVER () AS doneTotal,
+  count(*) FILTER (WHERE i.status IS NULL) OVER () AS unknownTotal,
+  i.issue_key IN (SELECT value FROM json_each($first)) AS named
 FROM issues i JOIN selected USING (issue_key)
-ORDER BY i.issue_key`,
+ORDER BY named DESC, i.status IS 'done', i.issue_key`,
       shown
     ),
     // Built at the first read of it, which throws while the generation's session spans are stale,
@@ -244,9 +288,11 @@ ORDER BY EXISTS (
     dispatch: {
       ...statement(
         "dispatch",
-        `SELECT k.issue_key AS issueKey, k.id, k.at, k.kind, k.label, k.href, count(*) OVER () AS total
+        `SELECT k.issue_key AS issueKey, k.id, k.at, k.kind, k.label, k.href, count(*) OVER () AS total,
+  k.issue_key IN (SELECT value FROM json_each($first)) AS named
 ${dispatchRows}
-ORDER BY (instr(substr(k.href, 12), '/') > 0) DESC, k.at DESC, k.issue_key, k.id`,
+ORDER BY named DESC, named AND k.kind IN (${statusKinds}) DESC,
+  (instr(substr(k.href, 12), '/') > 0) DESC, k.at DESC, k.issue_key, k.id`,
         shown
       ),
       issueEvents: {
@@ -268,6 +314,9 @@ const issueRow = z.object({
   title: z.string().nullable(),
   status: z.string().nullable(),
   total: z.int().positive(),
+  doneTotal: z.int().nonnegative(),
+  unknownTotal: z.int().nonnegative(),
+  named: z.int().transform((value) => value === 1),
 });
 const sessionRow = z.object({
   issueKey: issueKeySchema,
@@ -288,6 +337,7 @@ const markerRow = z.object({
   label: z.string(),
   href: z.string().nullable(),
   total: z.int().positive(),
+  named: z.int().transform((value) => value === 1),
 });
 export type SessionRow = z.infer<typeof sessionRow>;
 
@@ -349,23 +399,44 @@ export function countEvidence(
     text: focus.length
       ? `${plural(count, "issue", "issues")} in the selection: ${focus.join(", ")} and ${focus.length === 1 ? "its" : "their"} descendants. This counts the selection, not issues created during the window.`
       : `${plural(count, "distinct issue", "distinct issues")} in the resolved selection. This counts the selection, not issues created during the window.`,
+    links: focus.map((key) => issueLink(key, null)),
   };
 }
 
 export function issuesEvidence(statement: ReadStatement, result: Result): Evidence {
   const rows = result.rows.map((row) => issueRow.parse(row));
   const first = rows[0];
+  if (!first)
+    return {
+      query: query("Activity snapshot: issues", statement, result, rows),
+      text: "The snapshot holds no issue records for this selection.",
+    };
+  const { total, doneTotal, unknownTotal } = first;
+  const named = rows.filter((row) => row.named);
+  const lead = named.map(({ issueKey, title, status }) => {
+    const name = title ? `${issueKey}, “${plain(title, 160)}”,` : issueKey;
+    return status === null
+      ? `${name} has no recorded status.`
+      : `${name} is ${statusWords(status)}.`;
+  });
+  const counts = `Activity holds records of ${plural(total, "issue", "issues")} in the selection: ${total - doneTotal - unknownTotal} not done and ${doneTotal} done${unknownTotal ? `, and ${unknownTotal} with no recorded status` : ""}.`;
+  const open = rows.filter((row) => !row.named && row.status !== null && row.status !== "done");
+  const openNamed = named.filter(({ status }) => status !== null && status !== "done").length;
+  const more = total - doneTotal - unknownTotal - openNamed - open.slice(0, 5).length;
+  const listed = open.length
+    ? `Not done: ${open
+        .slice(0, 5)
+        .map(
+          ({ issueKey, title, status }) =>
+            `${issueKey}${title ? ` “${plain(title, 80)}”` : ""} (${statusWords(status ?? "")})`
+        )
+        .join("; ")}${more > 0 ? `; and ${plural(more, "more issue", "more issues")}` : ""}.`
+    : "";
+  const linked = total > rows.length ? `Linked: the first ${rows.length}.` : "";
   return {
     query: query("Activity snapshot: issues", statement, result, rows),
-    text: first
-      ? `${plural(first.total, "matching issue record", "matching issue records")} in the snapshot.\n${rows
-          .slice(0, 5)
-          .map(
-            ({ issueKey, title, status }) =>
-              `${issueKey}${title ? `: ${title}` : ""} (${status ?? "status unknown"})`
-          )
-          .join("\n")}${rows.length > 5 ? "\nSee the query rows for more issues." : ""}`
-      : "The snapshot holds no issue records for this selection.",
+    text: [...lead, counts, listed, linked].filter(Boolean).join(" "),
+    links: rows.map(({ issueKey, title }) => issueLink(issueKey, title)),
   };
 }
 
@@ -373,9 +444,14 @@ export function sessionRows(result: Result): SessionRow[] {
   return result.rows.map((row) => sessionRow.parse(row));
 }
 
-export function sessionsEvidence(statement: ReadStatement, result: Result): Evidence {
+export function sessionsEvidence(
+  statement: ReadStatement,
+  result: Result,
+  window: Receipt["window"]
+): Evidence {
   const rows = sessionRows(result);
   const count = rows[0]?.total ?? 0;
+  const name = (row: SessionRow) => row.title ?? row.sessionId;
   return {
     query: query(
       "Activity snapshot: issue–session links",
@@ -388,11 +464,19 @@ export function sessionsEvidence(statement: ReadStatement, result: Result): Evid
       }))
     ),
     text: count
-      ? `${plural(count, "recorded issue–session link overlaps", "recorded issue–session links overlap")} the window. Examples: ${rows
+      ? `${plural(count, "recorded issue–session link overlaps", "recorded issue–session links overlap")} the window. Among them, sessions with activity in the window first: ${rows
           .slice(0, 3)
-          .map((row) => `${row.issueKey}: ${row.title ?? row.sessionId}`)
+          .map(
+            (row) =>
+              `${name(row)}${row.role ? `, ${statusWords(row.role)}` : ""}, on ${row.issueKey}`
+          )
           .join("; ")}. A link does not measure time spent on the issue.`
       : "No recorded issue–session links overlap the window. This does not rule out unrecorded links.",
+    links: rows.map((row) => ({
+      kind: "transcript",
+      label: `${row.issueKey} · ${name(row)} · ${row.host}`,
+      href: transcriptHref({ kind: "roots", roots: [row.issueKey] }, window, row.host, row.sessionId),
+    })),
   };
 }
 
@@ -419,6 +503,33 @@ function plain(markdown: string, max: number) {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 
+const eventWords: Record<string, string> = {
+  "comment.created": "a comment",
+  "ask.opened": "an ask",
+  "ask.answered": "an ask answered",
+  "ask.resolved": "an ask resolved",
+  "artifact.created": "a document",
+  "issue.created": "the issue created",
+  "issue.claimed": "a claim",
+  "issue.released": "a claim released",
+  "issue.unclaimed": "a claim released",
+};
+
+function newStatus({ kind, label }: { kind: string; label: string }) {
+  if (label !== kind) return statusWords(plain(label, 60));
+  return kind === "issue.closed" ? "closed" : "a status Activity has no record of";
+}
+
+function eventSentence(row: z.infer<typeof markerRow>) {
+  const { issueKey, at, kind, label } = row;
+  const what = statusEventKinds.includes(kind)
+    ? `the status changed to ${newStatus(row)}`
+    : label === kind
+      ? (eventWords[kind] ?? kind)
+      : `${eventWords[kind] ?? kind}: “${plain(label, 300)}”`;
+  return `On ${issueKey} at ${utc(at)}, ${what}.`;
+}
+
 export function dispatchEvidence(
   statement: ReadStatement,
   result: Result,
@@ -432,6 +543,7 @@ export function dispatchEvidence(
       links.push({ kind: "dispatch", href, label: plain(`${row.issueKey}: ${row.label}`, 120) });
   }
   const total = rows[0]?.total ?? 0;
+  const quoted = rows.slice(0, 3);
   return {
     query: query(
       "Activity snapshot: Dispatch events",
@@ -441,17 +553,42 @@ export function dispatchEvidence(
     ),
     links,
     text: total
-      ? `${plural(total, "recorded Dispatch event", "recorded Dispatch events")} in the window${result.truncated ? `; the first ${rows.length} are shown` : ""}:\n${rows
-          .slice(0, 3)
-          .map(
-            ({ at, issueKey, kind, label }) =>
-              `${issueKey} at ${iso(at)} (${kind}): ${plain(label, 300)}`
-          )
-          .join(
-            "\n"
-          )}${origin ? "" : "\nThis server has no Dispatch address, so the events have no links."}`
+      ? [
+          `${plural(total, "recorded Dispatch event", "recorded Dispatch events")} in the window. ${
+            rows.some((row) => row.named)
+              ? "The events of the named issues come first."
+              : "Comments, asks and documents come first, newest first."
+          }`,
+          ...quoted.map(eventSentence),
+          total > quoted.length ? `Activity read ${rows.length} of the ${total} events.` : "",
+          origin ? "" : "No Dispatch address: no links.",
+        ]
+          .filter(Boolean)
+          .join(" ")
       : "No Dispatch events matched in the snapshot. The source does not confirm complete coverage.",
   };
+}
+
+export function statusSinceText(
+  result: Result,
+  keys: readonly string[],
+  window: Receipt["window"]
+): string {
+  const rows = result.rows.map((row) => markerRow.parse(row));
+  const cut =
+    result.truncated && rows.every((row) => row.named && statusEventKinds.includes(row.kind));
+  return keys
+    .map((key) => {
+      const change = rows.find(
+        (row) => row.issueKey === key && statusEventKinds.includes(row.kind)
+      );
+      if (change)
+        return `${key} changed to ${newStatus(change)} at ${utc(change.at)}, its newest status change in the window.`;
+      return cut
+        ? `Activity read only the first ${rows.length} status changes of the named issues, and none of them is a status change of ${key}.`
+        : `No status change of ${key} is recorded in the window, ${windowWords(window)}.`;
+    })
+    .join(" ");
 }
 
 const pullsSource = "events.issue_pull_requests_public";
@@ -582,9 +719,11 @@ export async function pullsEvidence(
 ): Promise<Evidence> {
   const pulls = await readPulls(ctx, { ...filter, limit: shown });
   const links = new Map<string, Link>();
-  for (const { repo, number } of pulls.rows) {
+  const steps = new Map<string, string[]>();
+  for (const { repo, number, kind, at } of pulls.rows) {
     const href = `https://github.com/${repo}/pull/${number}`;
     links.set(href, { kind: "pull", label: `${repo} #${number}`, href });
+    steps.set(href, [...(steps.get(href) ?? []), `${kind} at ${utc(at)}`]);
   }
   const subject = `${filter.mergedOnly ? "merged pull requests" : "pull request events"}${filter.number ? ` for #${filter.number}` : ""}`;
   return {
@@ -592,7 +731,11 @@ export async function pullsEvidence(
     coverage: [pulls.coverage],
     links: [...links.values()],
     text: pulls.rows.length
-      ? `${filter.mergedOnly ? "Merged pull requests" : "Pull requests with events in the window"}: ${[...links.values()].map(({ label }) => label).join(", ")}.${pulls.truncated ? " More rows match." : ""}`
+      ? `${plural(links.size, "pull request", "pull requests")} ${filter.mergedOnly ? "merged" : "had events"} in the window: ${[
+          ...links,
+        ]
+          .map(([href, { label }]) => `${label}, ${(steps.get(href) ?? []).join(" and ")}`)
+          .join("; ")}.${pulls.truncated ? ` Activity read the first ${pulls.rows.length} events; more match.` : ""}`
       : `No ${subject} matched the selected issues and window in the store. The source does not confirm complete coverage.`,
   };
 }
@@ -624,12 +767,12 @@ export async function transcriptEvidence(
     });
   const trace = traced(ctx, first);
   const page = entries.slice(0, shown);
-  const search = selectionParams({
-    scope: issueKey === null ? read.receipt.scope : { kind: "roots", roots: [issueKey] },
-    window: read.receipt.window,
-  });
-  search.set("host", host);
-  search.set("session", sessionId);
+  const href = transcriptHref(
+    issueKey === null ? read.receipt.scope : { kind: "roots", roots: [issueKey] },
+    read.receipt.window,
+    host,
+    sessionId
+  );
   const name = title ?? sessionId;
   return {
     query: {
@@ -642,17 +785,17 @@ export async function transcriptEvidence(
     },
     coverage: coverage(host),
     text: page.length
-      ? `Transcript for ${name} on ${host} (${issueKey === null ? `experiment ${group}` : `linked to ${group}`}):\n${page
+      ? `The transcript of ${name} on ${host} (${issueKey === null ? `experiment ${group}` : `linked to ${group}`}) has ${entries.length > shown ? `more than ${shown}` : page.length} ${page.length === 1 ? "entry" : "entries"} in the window. ${page
           .slice(0, 2)
-          .map(({ at, kind, text }) => `${iso(at)} (${kind}): ${text.slice(0, 350)}`)
-          .join("\n")}${entries.length > shown ? "\nMore entries match." : ""}`
+          .map(({ at, kind, text }) => `At ${utc(at)}, ${kind}: “${text.slice(0, 350)}”`)
+          .join(" ")}`
       : `The transcript read for ${name} on ${host} returned no entries in the window.`,
     links: page.length
       ? [
           {
             kind: "transcript",
             label: `${group} · ${name} · ${host}`,
-            href: `/api/ask/transcript?${search}`,
+            href,
           },
         ]
       : [],
@@ -811,6 +954,41 @@ export function pullTable(rows: readonly PullRow[]): ExploreRows {
       iso(at),
     ]),
   };
+}
+
+const rowLinkLimit = 50;
+
+export function rowLinks(read: SelectionRead, rows: readonly Record<string, unknown>[]): Link[] {
+  const links = new Map<string, Link>();
+  const add = (key: string, link: Link) => {
+    const sameKind = [...links.values()].filter(({ kind }) => kind === link.kind).length;
+    if (!links.has(key) && sameKind < rowLinkLimit) links.set(key, link);
+  };
+  const sessions = new Map<string, { host: string; sessionId: string; issue: string | null }>();
+  for (const row of rows) {
+    const issue = issueKeySchema.safeParse(row.issue_key);
+    if (issue.success) add(`issue ${issue.data}`, issueLink(issue.data, null));
+    const { host, session_id: sessionId, repo, number } = row;
+    if (typeof host === "string" && host && typeof sessionId === "string" && sessionId) {
+      const item = { host, sessionId, issue: issue.success ? issue.data : null };
+      sessions.set(JSON.stringify(item), item);
+    }
+    const pull = pullRow.pick({ repo: true, number: true }).safeParse({ repo, number });
+    if (pull.success) {
+      const href = `https://github.com/${pull.data.repo}/pull/${pull.data.number}`;
+      add(href, { kind: "pull", label: `${pull.data.repo} #${pull.data.number}`, href });
+    }
+  }
+  for (const { host, sessionId, issue } of [...sessions.values()].slice(0, rowLinkLimit)) {
+    const href = transcriptHref(
+      issue === null ? read.receipt.scope : { kind: "roots", roots: [issue] },
+      read.receipt.window,
+      host,
+      sessionId
+    );
+    add(href, { kind: "transcript", label: `${issue ?? "session"} · ${sessionId} · ${host}`, href });
+  }
+  return [...links.values()];
 }
 
 export const sessionTimeTableName = "session_time";

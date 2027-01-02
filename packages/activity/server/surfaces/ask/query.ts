@@ -39,6 +39,7 @@ import {
   readingLinks,
   readPulls,
   requireExperimentCoverage,
+  rowLinks,
   type Statements,
   type StoreContext,
   selected,
@@ -47,9 +48,11 @@ import {
   sessionTimeTableName,
   shown,
   statements,
+  statusSinceText,
   timeTables,
   transcriptEvidence,
   transcriptOrUnknown,
+  windowCaption,
 } from "./evidence";
 import { type Complete, gatewayModel } from "./gateway";
 import type { ParsedQuestion } from "./question";
@@ -451,6 +454,8 @@ export function createQuery({
       return value;
     };
     const session = () => sessionRows(at("sessions"))[0];
+    const { scope } = read.receipt;
+    const named = run.focus.length ? run.focus : scope.kind === "roots" ? scope.roots : [];
     let evidence: (Evidence | undefined)[];
     switch (plan) {
       case "count":
@@ -460,7 +465,7 @@ export function createQuery({
         evidence = [issuesEvidence(built.issues, at("issues"))];
         break;
       case "sessions":
-        evidence = [sessionsEvidence(built.sessions, at("sessions"))];
+        evidence = [sessionsEvidence(built.sessions, at("sessions"), read.receipt.window)];
         break;
       case "pulls":
         evidence = [await pullsEvidence(ctx, pullFilter())];
@@ -470,14 +475,15 @@ export function createQuery({
         break;
       case "transcript":
         evidence = [
-          sessionsEvidence(built.sessions, at("sessions")),
+          sessionsEvidence(built.sessions, at("sessions"), read.receipt.window),
           await transcriptEvidence(ctx, session(), hostCoverage(run, read)),
         ];
         break;
       case "investigate":
         evidence = [
           issuesEvidence(built.issues, at("issues")),
-          sessionsEvidence(built.sessions, at("sessions")),
+          { text: statusSinceText(at("dispatch"), named, read.receipt.window) },
+          sessionsEvidence(built.sessions, at("sessions"), read.receipt.window),
           dispatchEvidence(built.dispatch, at("dispatch"), run.deps.dispatchOrigin),
           await pullsEvidence(ctx, pullFilter()),
         ];
@@ -485,12 +491,14 @@ export function createQuery({
       case "evidence":
         evidence = [
           dispatchEvidence(built.dispatch, at("dispatch"), run.deps.dispatchOrigin),
-          sessionsEvidence(built.sessions, at("sessions")),
+          sessionsEvidence(built.sessions, at("sessions"), read.receipt.window),
           await transcriptOrUnknown(ctx, session(), hostCoverage(run, read)),
         ];
         break;
     }
-    const parts = evidence.filter((item): item is Evidence => item !== undefined);
+    const parts = evidence.filter(
+      (item): item is Evidence => item !== undefined && (item.text !== "" || item.query !== undefined)
+    );
     return answer(
       run,
       read,
@@ -513,9 +521,10 @@ export function createQuery({
     text: string,
     parts: readonly Evidence[]
   ): AskResult {
+    const dated = run.parsed.periods.some((period) => !("vague" in period));
     return {
       kind,
-      text,
+      text: [dated ? windowCaption(read.receipt.window) : "", text].filter(Boolean).join("\n\n"),
       receipt: {
         ...read.receipt,
         coverage: [...read.receipt.coverage, ...parts.flatMap((part) => part.coverage ?? [])],
@@ -524,7 +533,9 @@ export function createQuery({
       queries: parts.flatMap(({ query }) => (query ? [query] : [])),
       links: [
         ...new Map(
-          parts.flatMap((part) => part.links ?? []).map((link) => [link.href, link])
+          parts
+            .flatMap((part) => part.links ?? [])
+            .map((link) => [link.kind === "issue" ? `issue ${link.issue}` : link.href, link])
         ).values(),
       ],
     };
@@ -953,6 +964,7 @@ export function createQuery({
         truncated: explored.truncated,
       },
       text: "",
+      links: rowLinks(read, explored.rows),
     });
     const truncatedNote = used?.truncated
       ? " The pull request table held only the first 5,000 events in the window."

@@ -2,9 +2,9 @@ import * as chrono from "chrono-node";
 import type { Scope, Selection } from "../../../shared/contract";
 import { HttpError } from "../../http";
 
-type Period = { phrase: string } & (
+export type Period = { phrase: string } & (
   | { hours: number; part?: true }
-  | { from: number; to: number }
+  | { from: number; to: number; week?: true }
   | { vague: true }
 );
 
@@ -40,6 +40,7 @@ export type ParsedQuestion = {
 const hourMs = 3_600_000;
 const dayMs = 24 * hourMs;
 const toleranceMs = 60_000;
+const weekHours = 168;
 const numbers: Record<string, number> = {
   a: 1,
   an: 1,
@@ -185,9 +186,11 @@ const scopeWord =
   /\b(?:[a-z]+-?wide|unlinked|unattached|untied|orphan\w*|issueless|free-?floating|(?:no|not|never|without|zero|none|lack\w*|missing)(?:\W+\w+){0,3}?\W+(?:issues?|tied|attached|assigned|connected|linked(?!\W+(?:pull|prs?)\b))|overall|totals?|altogether|exist(?:s|ing|ed|ence)?|everywhere|anywhere|elsewhere|everyone|everybody|anyone|anybody|company|companies|orgs?|organi[sz]ations?|enterprise|global|globally|entire|whole|full|store|database|legion|siblings?|others?|another|rest|remaining|unselected|external|wider|broader|board|universe|worldwide|regardless|irrespective|projects|(?:each|every|any|per|by)\s+project|teams?|tracker|(?:in|across|throughout|from)\s+(?:all\s+of\s+)?dispatch|beyond|outside|not\s+in\s+(?:the\s+)?scope|out\s+of\s+scope|neighbou?r\w*|adjacent|unrelated|(?:parent|related|nearby|upstream|downstream)\s+trees?)\b/gi;
 // One-issue questions that Ask answers with the verified investigation, each only as the whole
 // question: "Why is X stuck?", "What is X waiting on?", "What happened on X?", "Is X done?",
-// "Where is X?", "Investigate X.".
+// "Where is X?", "Investigate X.", "Since when is X stuck?", "How long has X been waiting?", each
+// optionally followed by "this week", which the period check holds to the selected window.
 const oneIssueShape =
-  /^(?:why\s+is\s+(\S+)\s+stuck|what\s+is\s+(\S+)\s+waiting\s+on|what\s+happened\s+on\s+(?:the\s+issue\s+)?(\S+?)|is\s+(\S+)\s+done|where\s+is\s+(\S+?)|investigate\s+(?:the\s+)?(?:issue\s+)?(\S+?))\s*[.?!]?$/i;
+  /^(?:why\s+is\s+(\S+)\s+stuck|what\s+is\s+(\S+)\s+waiting\s+on|what\s+happened\s+on\s+(?:the\s+issue\s+)?(\S+?)|is\s+(\S+)\s+done|where\s+is\s+(\S+?)|investigate\s+(?:the\s+)?(?:issue\s+)?(\S+?)|since\s+when\s+(?:is|has)\s+(\S+)\s+(?:been\s+)?(?:stuck|waiting|blocked|open)|how\s+long\s+has\s+(\S+)\s+been\s+(?:stuck|waiting|blocked|open))(?:\s+this\s+week)?\s*[.?!]?$/i;
+const sinceWhen = /\bsince\s+when\b/gi;
 // A project name and a number written apart ("DEMO 16", "DEMO16", "demo_16") is read as the key.
 const keyVariant = /\b([A-Za-z]+)[\s_/.]*([1-9]\d*)\b/g;
 // Other spellings that may name an issue: an unknown upper-case prefix and a number, or "issue 12".
@@ -256,6 +259,7 @@ function periodsOf(question: string, now: number): Period[] {
   }
   const rest = text
     .replace(windowPhrase, (phrase) => " ".repeat(phrase.length))
+    .replace(sinceWhen, (phrase) => " ".repeat(phrase.length))
     .replace(pullNumber, (phrase) => " ".repeat(phrase.length))
     .replace(durationUnitForm, (phrase) => " ".repeat(phrase.length));
   const left = timeWord.exec(rest) ?? capitalMay.exec(rest);
@@ -285,7 +289,8 @@ function periodOf(text: string, now: number): Period | null {
   if (/\byesterday\b/.test(lower))
     return { phrase: "yesterday", from: midnight - dayMs, to: midnight };
   const monday = midnight - ((new Date(now).getUTCDay() + 6) % 7) * dayMs;
-  if (/\bthis week\b/.test(lower)) return { phrase: "this week", from: monday, to: now };
+  if (/\bthis week\b/.test(lower))
+    return { phrase: "this week", from: monday, to: now, week: true };
   if (/\bthis month\b/.test(lower)) {
     const day = new Date(now);
     return {
@@ -672,15 +677,22 @@ function checkPeriod(period: Period, window: Selection["window"], snapshot: Snap
   const from = "hours" in window ? 0 : Date.parse(window.from);
   const to = "hours" in window ? 0 : Date.parse(window.to);
   const windowHours = "hours" in window ? window.hours : (to - from) / hourMs;
+  const atCut = snapshot === undefined || Math.abs(to - snapshot.dataCut) <= toleranceMs;
+  const lastWeek =
+    "week" in period &&
+    period.week === true &&
+    ("hours" in window
+      ? window.hours === weekHours
+      : Math.abs(to - from - weekHours * hourMs) <= toleranceMs && atCut);
   const matches =
-    "hours" in period && period.part
+    lastWeek ||
+    ("hours" in period && period.part
       ? period.hours <= windowHours + toleranceMs / hourMs
       : "hours" in window
         ? "hours" in period && period.hours === window.hours
         : "hours" in period
-          ? Math.abs(to - from - period.hours * hourMs) <= toleranceMs &&
-            (snapshot === undefined || Math.abs(to - snapshot.dataCut) <= toleranceMs)
-          : Math.abs(from - period.from) <= toleranceMs && Math.abs(to - period.to) <= toleranceMs;
+          ? Math.abs(to - from - period.hours * hourMs) <= toleranceMs && atCut
+          : Math.abs(from - period.from) <= toleranceMs && Math.abs(to - period.to) <= toleranceMs);
   if (!matches)
     throw new HttpError(
       409,
