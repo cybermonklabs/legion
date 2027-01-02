@@ -72,6 +72,7 @@ Repeat such a run.
 
 - In `cancelled`, the cancellation ends the agent program, so the launcher sends the late report and not the agent.
   The architect gives the new task another name, so no run shows a second attempt under the same name.
+  A late report that leaves the disk before the run has read its answer gives UNKNOWN.
 
 - A commit that `told-by-others` did not push is not seen.
 

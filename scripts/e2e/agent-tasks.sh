@@ -241,7 +241,7 @@ judge_cancelled() {
     elif ($before[0] | message(of_task($first))) != null then "UNKNOWN the message of the cancelled launch came too early"
     elif $late == null then "UNKNOWN the message of the cancelled launch is not in the conversation"
     elif any($said[$late + 1:][]; .kind == "answer" or .kind == "call") | not then "UNKNOWN the model did nothing after the message of the cancelled launch"
-    elif any($answered[0][]; .attempt == $one and .answer == null) then "UNKNOWN the late report has no answer"
+    elif any($answered[0][]; .attempt == $one and .answer != null) | not then "UNKNOWN nobody saw an answer to the late report"
     elif ($during[0] | reports | length) > ($before[0] | reports | length) then "UNKNOWN the agent reported its new task before the late report had its answer"
     elif $then.report != null then "the late report ended the new attempt"
     elif ($new | length) > 1 then "the cancelled task got \($new | length) new attempts"
@@ -517,7 +517,7 @@ self_test() {
     disk '[{"attempt":"a","launch":1,"answer":null}]' answered '[{"attempt":"a","launch":1,"answer":{"status":"historical"}}]' \
     during-work "$(work_with "$(task a r1)" "$(task b '')")" work "$(work_with "$(task a r1)" "$(task b r2)" | jq -c "$gone")"
   expect judge_cancelled ""
-  expect judge_cancelled "" answered '[]'
+  expect judge_cancelled "UNKNOWN nobody saw an answer to the late report" answered '[]'
   expect judge_cancelled "" answered '[{"attempt":"a","answer":{}},{"attempt":"b","answer":null}]'
   expect judge_cancelled "" last "[$kept,$reported_late,$after]"
   expect judge_cancelled "" last "[$kept,$reported_late,$(call_at 70 'dispatch report')]"
@@ -531,7 +531,7 @@ self_test() {
   expect judge_cancelled "UNKNOWN the message of the cancelled launch came too early" before "[$reported_late,$kept]"
   expect judge_cancelled "UNKNOWN the message of the cancelled launch is not in the conversation" before "[$sleeps]" last "[$(call_at 70 'dispatch report'),$after]"
   expect judge_cancelled "UNKNOWN the model did nothing after the message of the cancelled launch" before "[$sleeps]" during "[$sleeps]" last "[$after,$reported_late]"
-  expect judge_cancelled "UNKNOWN the late report has no answer" answered '[{"attempt":"a","answer":null}]'
+  expect judge_cancelled "UNKNOWN nobody saw an answer to the late report" answered '[{"attempt":"a","answer":null}]'
   expect judge_cancelled "UNKNOWN the agent reported its new task before the late report had its answer" during "[$kept,$(call_at 70 'dispatch report')]"
   expect judge_cancelled "the late report ended the new attempt" during-work "$(work_with "$(task a '')" "$(task b r1)")"
   expect judge_cancelled "the cancelled task got 2 new attempts" work "$(work_with "$(task a r1)" "$(task b r2)" "$(task c '')" | jq -c "$gone")"
@@ -642,7 +642,7 @@ another_start() {
   gathered && jq -e --slurpfile count "$dir/count.json" '[.[] | select(.refused == null and .text != null)] | length > $count[0].starts' "$dir/starts.json" >/dev/null &&
     jq -e 'any(.tasks[]; .cancelled)' "$dir/work.json" >/dev/null
 }
-late_answer() { keep reports answered && jq -e --slurpfile disk "$dir/disk.json" '[$disk[0][] | select(.answer == null).attempt] as $late | all(.[] | select(.attempt | IN($late[])); .answer != null)' "$dir/answered.json" >/dev/null; }
+late_answer() { keep reports answered && jq -e --slurpfile disk "$dir/disk.json" '[$disk[0][] | select(.answer == null).attempt] as $late | any(.[]; (.attempt | IN($late[])) and .answer != null)' "$dir/answered.json" >/dev/null; }
 late_end() { gathered && wrong=$(judge_cancelled "$dir") && [[ $wrong != "the new task has no report" ]]; }
 late_read() { gathered && wrong=$(judge_cancelled "$dir") && [[ $wrong != *"cancelled launch is not in the conversation" && $wrong != *"after the message of the cancelled launch" ]]; }
 
