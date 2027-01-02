@@ -83,6 +83,7 @@ database=kind-case-pg-$$
 children=()
 
 collect() {
+  local pod
   {
     kind_k_within 60 get pods -A -o wide
     kind_k_within 60 get nodes -o wide
@@ -94,6 +95,12 @@ collect() {
   kind_k_within 60 -n legion logs deployment/legion-daemon --tail=-1 --previous >"$evidence/daemon-previous.log" 2>&1 || true
   kind_k_within 60 -n legion logs deployment/agent-staging --tail=-1 >"$evidence/agent-staging.log" 2>&1 || true
   kind_k_within 60 -n legion logs --all-containers --prefix --tail=-1 -l legion.dev/project >"$evidence/pods.log" 2>&1 || true
+  if [ "$program" = claude-code ]; then
+    for pod in $(kind_k_within 60 -n legion get pods -l legion.dev/project -o name); do
+      # shellcheck disable=SC2016
+      kind_k_within 120 -n legion exec "$pod" -- sh -c 'find /legion /home/legion /tmp -type f \( -path "*/mcp-logs-*" -o -path "*/claude/debug/*" -o -path "*/.claude/debug/*" -o -path "*/claude/projects/*" \) 2>/dev/null | tar -czf - -T - 2>/dev/null' >"$evidence/claude-${pod##*/}.tgz" 2>>"$evidence/claude-logs.err" || true
+    done
+  fi
   kind_k_within 60 -n kube-system logs deployment/coredns --tail=200 >"$evidence/dns.log" 2>&1 || true
   kind_broker_logs "$evidence/broker.log"
   if [ -s "$work/addresses.json" ]; then cp -r "$(jq -r .directory "$work/addresses.json")/logs" "$evidence/services" 2>/dev/null || true; fi
@@ -305,7 +312,10 @@ kind_k_within 60 -n legion create secret generic legion-daemon-files --from-file
 kind_k_within 60 -n legion create secret generic "legion-$token-providers" --from-file=SESSION_DSN="$work/session-dsn" >/dev/null
 filled "$root/scripts/e2e/kind-case/legion.yaml" >"$work/legion.yaml"
 case $program in
-  claude-code) printf 'worker_backends: {%s: claude}\n' "${roles/ /: claude, }" >>"$work/legion.yaml" ;;
+  claude-code)
+    printf 'worker_backends: {%s: claude}\n' "${roles/ /: claude, }" >>"$work/legion.yaml"
+    sed -i 's|^\( *\)ANTHROPIC_BASE_URL: .*|&\n\1DEBUG: "1"|' "$work/legion.yaml"
+    ;;
   codex) printf 'worker_backends: {%s: codex}\n' "${roles/ /: codex, }" >>"$work/legion.yaml" ;;
 esac
 if [ "$case" = hung-call ]; then
