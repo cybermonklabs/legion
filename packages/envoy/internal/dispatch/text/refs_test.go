@@ -110,7 +110,7 @@ func TestReferenceSpansAreWhatTheGrammarMatches(t *testing.T) {
 	}
 
 	t.Run("generated texts", func(t *testing.T) {
-		openers := []string{"dispatch://", "https://", "http://", "https://[::1]", "http://[2001:db8::1]", "https://[g]", "http://[", "ftp://", "://", "http"}
+		openers := []string{"dispatch://", "https://", "http://", "https://[::1]", "http://[2001:db8::1]", "https://[0123456789ABCDEFabcdef:.]", "https://[g]", "http://[", "ftp://", "://", "http"}
 		pieces := []string{
 			"CORE-1", "/", ":", "]", "[", "[::1]", "x", ".", ")", "(", "é", "🙂", "\v", "\u0085", "\ufeff", "\xff", "\xe2\x80",
 			"\t", "\n", "\f", "\r", " ", "<", ">", `"`, "'", "`", "|", "\u00a0", "\u1680", "\u2003", "\u2028", "\u2029", "\u202f", "\u205f", "\u3000",
