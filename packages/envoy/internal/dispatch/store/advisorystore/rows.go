@@ -263,6 +263,14 @@ const (
 	select pg_advisory_xact_lock(key)
 	from (select distinct hashtextextended('pull-request-link-read:' || lower(pr.repo) || '#' || number::text, 0) as key
 		from unnest($1::text[], $2::bigint[]) as pr(repo, number) order by key offset 0) keys`
+	pullRequestHeadIdentityPrefix      = "pull-request-head-identity:"
+	PullRequestHeadIdentityAdvisoryKey = `hashtextextended('` + pullRequestHeadIdentityPrefix + `' || $1::text, 0)`
+
+	pullRequestHeadIdentitiesSQL = `
+	select pg_advisory_xact_lock(key)
+	from (select distinct hashtextextended('` + pullRequestHeadIdentityPrefix + `' || id_pair, 0) as key
+		from unnest($1::text[]) as pull(id_pair)
+		order by key offset 0) keys`
 	ciLossesSQL = `
 	select pg_advisory_xact_lock(key)
 	from (select distinct hashtextextended('ci-loss:' || receipt, 0) as key
@@ -620,6 +628,12 @@ var (
 		KeyCapturedAt: "7481eb71",
 		Statements:    []Statement{{Exclusive, Transaction, pullRequestLinkReadSQL}, {Exclusive, Transaction, pullRequestLinkReadPairsSQL}},
 	}
+	PullRequestHeadIdentity = Row{
+		Name: "pull-request-head-identity", Key: single(extendedHash(pullRequestHeadIdentityPrefix)), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "Plan selection and publication of the original pull request's head, including its first observation under a new repository name.",
+		ChanceMeeting: chance64,
+		Statements:    []Statement{{Exclusive, Transaction, pullRequestHeadIdentitiesSQL}},
+	}
 	MergeWindowPostBudget = Row{
 		Name: "merge-window-post-budget", Key: pair(literal(int64(MergeWindowPostBudgetNamespace)), hashInput("")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
 		Guards:        "The rolling budget of the merge window's check-run posts of one GitHub installation: a reservation counts the installation's recent attempts and records its own in one transaction.",
@@ -840,7 +854,7 @@ var Rows = []*Row{
 	&ProjectArtifacts, &DocumentRoom, &DutyLease, &SearchCoverageCounts, &FilesBackfill, &PriorityRank,
 	&ProcessRegistry, &BuildAnnounce, &Migration, &DeliveryChangeLog,
 	&WorkflowTaskAttemptKeysFill,
-	&LegionObservations, &SearchItems, &SearchIndexBuild, &RepositoryDefaultBranch, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,
+	&LegionObservations, &SearchItems, &SearchIndexBuild, &RepositoryDefaultBranch, &PullRequestLinkRead, &PullRequestHeadIdentity, &MergeWindowPostBudget, &PriorityMembers,
 	&PersonNodesSession, &PersonNodesPerson,
 	&MeaningVectorIndexBuild, &MeaningVectorPartition, &TextTreePartition, &MeaningVectorsOwner, &CommandBarItem, &GitHubSnippetCache, &MergeBotStagingStart,
 	&SessionMoves, &CILaneControls, &CILoss, &MergeWindowBase, &MergeWindowReadinessCheck, &PushWaits, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &OwedIndexBuild, &BacklinkCountsExpansion, &BacklinkCountsAsk,
