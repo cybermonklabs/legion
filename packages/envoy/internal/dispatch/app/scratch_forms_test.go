@@ -52,7 +52,7 @@ func TestTheScratchFormsProveThemselves(t *testing.T) {
 			t.Errorf("the row answered its own tag %q with %q, want no body", tag, matching.Body)
 		}
 
-		answer, err := apptest.Call(t.Context(), scratchops.ReadPalette, client, address, []string{"dusk"}, scratchops.PaletteQuery{Download: true}, nil)
+		answer, err := apptest.Call(t.Context(), scratchops.ReadPalette, client, address, scratchops.ReadPaletteInput{Name: "dusk", Download: true})
 		if err != nil || string(answer.Output.Body) != file || answer.Output.ContentType != "text/plain; charset=utf-8" {
 			t.Errorf("the called operation answered %+v, %v, want the file", answer.Output, err)
 		}
@@ -91,7 +91,7 @@ func TestTheScratchFormsProveThemselves(t *testing.T) {
 			forms.answers(t, prefix+", no caller", scratchRead(path, ""), http.StatusUnauthorized, `{"code":"NO_IDENTITY",`)
 		}
 
-		answer, err := apptest.Call(t.Context(), scratchops.WatchCoats, client, address, []string{"red"}, nil, nil)
+		answer, err := apptest.Call(t.Context(), scratchops.WatchCoats, client, address, scratchops.WatchCoatsInput{Name: "red"})
 		var frames []string
 		for _, frame := range answer.Frames {
 			frames = append(frames, string(frame))
@@ -141,9 +141,9 @@ func TestTheScratchFormsProveThemselves(t *testing.T) {
 			forms.answers(t, "the project "+project, scratchRead("/api/v2/projects/"+project+"/scratch-paints", "alice"), http.StatusNotFound, `{"code":"PROJECT_NOT_FOUND",`)
 		}
 
-		answer, err := apptest.Call(t.Context(), scratchops.ListPaints, client, address, []string{"ACME"}, scratchops.ListPaintsQuery{
-			Limit: 5, Issue: new(""), Sort: routing.QuerySort{Field: "name"},
-		}, nil)
+		answer, err := apptest.Call(t.Context(), scratchops.ListPaints, client, address, scratchops.ListPaintsInput{
+			Project: "ACME", Limit: 5, Filters: scratchops.Filters{Issue: routing.Optional[string]{Set: true}}, Sort: "name",
+		})
 		want := scratchops.PaintPage{Items: []scratchops.ListedPaint{{Name: "ACME green", Shade: "dark"}}, Total: 1, Limit: 5}
 		if err != nil || !reflect.DeepEqual(answer.Output.Body, want) {
 			t.Errorf("the called operation answered %+v, %v, want %+v", answer.Output, err, want)
@@ -186,12 +186,12 @@ func TestTheScratchFormsProveThemselves(t *testing.T) {
 			}
 		}
 
-		answer, err := apptest.Call(t.Context(), scratchops.AddSwatch, client, address, []string{"ACME"}, nil, scratchops.NewSwatch{Name: "dusk", Content: new("red")})
+		answer, err := apptest.Call(t.Context(), scratchops.AddSwatch, client, address, scratchops.AddSwatchInput{Project: "ACME", Body: scratchops.NewSwatch{Name: "dusk", Content: new("red")}})
 		if want := (scratchops.Swatch{Name: "dusk", Content: []byte("red"), By: "alice"}); err != nil || !reflect.DeepEqual(answer.Output.Body, want) || answer.WriteRecipients == nil {
 			t.Errorf("the called operation answered %+v with the recipients %s, %v, want %+v with its recipients", answer.Output, answer.WriteRecipients, err, want)
 		}
 		file := routing.UploadFile{Name: "dusk.png", ContentType: "image/png", Content: bytesOf}
-		answer, err = apptest.Call(t.Context(), scratchops.AddSwatch, client, address, []string{"ACME"}, nil, routing.Upload{Fields: scratchops.NewSwatch{Name: "dusk"}, File: file})
+		answer, err = apptest.Call(t.Context(), scratchops.AddSwatch, client, address, scratchops.AddSwatchInput{Project: "ACME", Body: scratchops.NewSwatch{Name: "dusk"}, File: file})
 		if want := (scratchops.Swatch{Name: "dusk", FileName: file.Name, ContentType: file.ContentType, Content: file.Content, By: "alice"}); err != nil || !reflect.DeepEqual(answer.Output.Body, want) {
 			t.Errorf("the called operation answered the upload of a file with %+v, %v, want %+v", answer.Output, err, want)
 		}
@@ -223,7 +223,7 @@ func TestTheScratchFormsProveThemselves(t *testing.T) {
 				http.StatusNotFound, `{"code":"PROJECT_NOT_FOUND",`)
 		}
 
-		answer, err := apptest.Call(t.Context(), scratchops.ReadDrying, client, address, []string{"ACME"}, scratchops.DryingQuery{Hours: "1.5"}, nil)
+		answer, err := apptest.Call(t.Context(), scratchops.ReadDrying, client, address, scratchops.ReadDryingInput{Project: "ACME", Hours: "1.5"})
 		if err != nil || answer.Output.Body.Hours != 1.5 || answer.Output.Body.Issue != nil {
 			t.Errorf("the called operation answered %+v, %v, want 1.5 hours and no issue", answer.Output, err)
 		}

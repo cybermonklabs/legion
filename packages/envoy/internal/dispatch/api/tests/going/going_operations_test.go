@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/danielgtaylor/huma/v2"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
@@ -41,22 +43,14 @@ func TestAGoingRunReachesTheOperationsOfAModule(t *testing.T) {
 		},
 	} {
 		t.Run(called.method+" "+called.path, func(t *testing.T) {
-			operation := testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
-				operation.Huma.Method, operation.Huma.Path = called.method, called.path
-				operation.Policy = called.policy
-				operation.Policy.Caller = routing.Caller{Kind: routing.CallerSignedIn}
-				operation.Policy.Sight, operation.Policy.Versions = routing.SightPath, routing.OnlyV2
-				if called.body == "" {
-					operation.Body = routing.RequestBody{}
-				}
-			})
 			ran := 0
-			binding := routing.Bind(operation, func(context.Context, *testserver.PaintInput) (*testserver.PaintOutput, error) {
-				ran++
-				return &testserver.PaintOutput{Status: http.StatusOK, Body: testserver.Paint{Colour: "red"}}, nil
-			}, routing.Hooks{
-				Project: func(context.Context, routing.PathValues) (string, bool, error) { return "SEEN", false, nil },
-			})
+			called.policy.Caller = routing.Caller{Kind: routing.CallerSignedIn}
+			called.policy.Sight, called.policy.Versions = routing.SightPath, routing.OnlyV2
+			address := huma.Operation{Method: called.method, Path: called.path}
+			binding := counted[keyedPath](address, called.policy, &ran)
+			if called.body != "" {
+				binding = counted[testserver.PaintInput](address, called.policy, &ran)
+			}
 			modules := apptest.Replacing([]routing.Binding{binding}, called.method+" /api/v2"+called.path)
 			background := app.Build(modules, rig.Deps()).Mount(http.NewServeMux(), t.Context())
 			testcleanup.Add(t, background.Wait)
@@ -70,6 +64,21 @@ func TestAGoingRunReachesTheOperationsOfAModule(t *testing.T) {
 			}
 		})
 	}
+}
+
+type keyedPath struct {
+	Key string `path:"key"`
+}
+
+func counted[I any](address huma.Operation, policy routing.Policy, ran *int) routing.Binding {
+	return routing.Bind(testserver.PaintOperationOf(func(operation *routing.Operation[I, testserver.PaintOutput]) {
+		operation.Huma.Method, operation.Huma.Path, operation.Policy = address.Method, address.Path, policy
+	}), func(context.Context, *I) (*testserver.PaintOutput, error) {
+		*ran++
+		return &testserver.PaintOutput{Status: http.StatusOK, Body: testserver.Paint{Colour: "red"}}, nil
+	}, routing.Hooks{
+		Project: func(context.Context, routing.PathValues) (string, bool, error) { return "SEEN", false, nil },
+	})
 }
 
 // TestTheGoingCatalogueIsTheSameWhereAModuleServesItsRoutes: the catalogue names a route by its

@@ -8,14 +8,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-type PaletteQuery struct {
-	Download bool `query:"download"`
+type ReadPaletteInput struct {
+	Name     string `path:"name"`
+	Download bool   `query:"download"`
 }
 
-type (
-	ReadPaletteInput = routing.In[PaletteQuery, struct{}]
-	WatchCoatsInput  = routing.In[struct{}, struct{}]
-)
+type WatchCoatsInput struct {
+	Name        string `path:"name"`
+	LastEventID string `header:"Last-Event-ID"`
+}
 
 // ReadPalette is a raw answer: bytes that are JSON already, or a file to download.
 var ReadPalette = routing.Declare(Operations, routing.Operation[ReadPaletteInput, routing.Raw]{
@@ -24,9 +25,8 @@ var ReadPalette = routing.Declare(Operations, routing.Operation[ReadPaletteInput
 		Caller: routing.Caller{Kind: routing.CallerSignedIn}, Sight: routing.SightDeployment, Kind: routing.KindBytes,
 		Read: routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
 	},
-	Query: PaletteQuery{},
-	Answers: routing.AnswerSet{
-		Status: http.StatusOK, Opaque: "a palette is written as its stored bytes",
+	Answers: routing.AnswerForm{
+		Opaque:             "a palette is written as its stored bytes",
 		OpaqueContentTypes: []string{"application/json", "text/plain"},
 	},
 })
@@ -38,8 +38,8 @@ var WatchCoats = routing.Declare(Operations, routing.Operation[WatchCoatsInput, 
 		Caller: routing.Caller{Kind: routing.CallerSignedIn}, Sight: routing.SightDeployment, Kind: routing.KindStream,
 		Read: routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
 	},
-	Answers: routing.AnswerSet{
-		Status: http.StatusOK, Opaque: "the coats are a text/event-stream of frames, not one JSON body",
+	Answers: routing.AnswerForm{
+		Opaque:             "the coats are a text/event-stream of frames, not one JSON body",
 		OpaqueContentTypes: []string{"text/event-stream"},
 	},
 })

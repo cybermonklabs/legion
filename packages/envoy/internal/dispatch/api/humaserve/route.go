@@ -9,8 +9,8 @@ import (
 )
 
 // RouteAt is the route that the server serves the operation of facts as at version, and false where
-// the operation is not served there. facts are as the operation's module declares them: Compose
-// gives a layer the facts of one version, whose path RouteAt would give a second prefix. The route
+// the operation is not served there. facts are a binding's: Compose gives a layer the facts of one
+// version, whose path RouteAt would give a second prefix. The route
 // holds what the declaration states: the server adds what the declarations of its other routes
 // decide (Stamped) and the module's hooks.
 //
@@ -18,12 +18,13 @@ import (
 // project's item is held to that project where the operation states no other (ProjectOf). A computation stores nothing, so it reports no
 // write's recipients. A /api/v1 route's successor is the same operation at /api/v2.
 func RouteAt(facts routing.OperationFacts, version core.ApiVersion) (core.ApiRoute, bool) {
-	registered, served := facts.Registration(int(version))
+	at, served := facts.At(int(version))
 	if !served {
 		return core.ApiRoute{}, false
 	}
+	registered := at.Huma
 	policy, answers := facts.Policy, facts.Answers
-	policy.Undecoded = !facts.Decoded()
+	policy.Undecoded = at.Reader == routing.ReadByModule
 	policy.ProjectOf = core.ProjectPathOf(policy.ProjectOf, facts.Huma.Path)
 	route := core.RouteFromPolicy(registered.Method, registered.Path, policy, facts.Query, facts.Body)
 	route.Shape = core.RouteShape{
@@ -35,6 +36,7 @@ func RouteAt(facts routing.OperationFacts, version core.ApiVersion) (core.ApiRou
 	route.Description = registered.Description
 	route.WritesContent = facts.Body.WritesContent
 	route.Columns, route.StoresNothing = true, policy.Kind == routing.KindComputation
+	route.HumaReads = at.Reader == routing.ReadByHuma
 	if version == core.ApiV1 {
 		next, _ := facts.Registration(int(core.ApiV2))
 		route.Successor = core.Successor{Method: next.Method, Pattern: strings.TrimPrefix(next.Path, core.VersionPrefix(core.ApiV2))}

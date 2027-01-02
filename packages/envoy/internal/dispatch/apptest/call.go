@@ -15,11 +15,11 @@ import (
 // Call calls op as op.Call does, then holds the same answer to op's strict decode: a member that the
 // output type lacks, which op.Call passes over for the sake of a shipped client, is an error here
 // that names it.
-func Call[I, O any](ctx context.Context, op routing.Operation[I, O], client *http.Client, base string, path []string, query, body any) (routing.Answer[O], error) {
+func Call[I, O any](ctx context.Context, op routing.Operation[I, O], client *http.Client, base string, input I) (routing.Answer[O], error) {
 	recorder := &answerRecorder{sender: cmp.Or(client.Transport, http.DefaultTransport)}
 	recording := *client
 	recording.Transport = recorder
-	answer, err := op.Call(ctx, &recording, base, path, query, body)
+	answer, err := op.Call(ctx, &recording, base, input)
 	if err != nil {
 		return answer, err
 	}
