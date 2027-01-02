@@ -933,8 +933,7 @@ func TestAnUnlistedOwnerFunctionFailsBothTheCatalogueAndProcessEnd(t *testing.T)
 		$$;
 		grant execute on function public.probe_unlisted_owner_fn(text) to dispatch_app`)
 
-	const listed = "dispatch_session_visible"
-	catFaults, err := proveOwnerFunctions(ctx, conn, map[string]OwnerFunctionProof{listed: ownerFunctionProofs[listed]})
+	catFaults, err := proveOwnerFunctions(ctx, conn, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1067,29 +1066,25 @@ func TestAListedOwnerFunctionFailsProcessEndOnAFullReadArgumentAndDefersOnlyAppr
 		}
 	}
 
-	wholeArgument := []requestStatement{
+	sent := []requestStatement{
 		{sql: "select * from public.probe_arg_dependent($1)", place: "prod.caller (caller.go:1)", args: []any{"whole"}, kept: true},
-	}
-	onlyExcludes := []requestStatement{
 		{sql: "select * from public.probe_words($1)", place: "prod.caller (caller.go:1)", args: []any{"!'neverheld'"}, kept: true},
-	}
-	findNoRow := []requestStatement{
 		{sql: "select * from public.probe_arg_dependent($1)", place: "prod.caller (caller.go:1)", args: []any{"NO-SUCH-ROW"}, kept: true},
 		{sql: "select i.key from public.issues i where i.key = $1 and exists (select from public.probe_arg_dependent($1))", place: "prod.caller (caller.go:2)", args: []any{"NO-SUCH-ROW"}, kept: true},
 		{sql: "select * from public.probe_listed_dynamic($1)", place: "prod.caller (caller.go:3)", args: []any{"NO-SUCH-ROW"}, kept: true},
 	}
-	asked, err := askDatabase(ctx, conn, slices.Concat(wholeArgument, onlyExcludes, findNoRow), nil)
+	asked, err := askDatabase(ctx, conn, sent, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	judge := func(first int, statements []requestStatement, proofs map[string]OwnerFunctionProof) indexReport {
+	judge := func(first, end int, proofs map[string]OwnerFunctionProof) indexReport {
 		part := asked
-		part.answers = asked.answers[first : first+len(statements)]
-		return part.judge(statements, proofs)
+		part.answers = asked.answers[first:end]
+		return part.judge(sent[first:end], proofs)
 	}
 
 	t.Run("full-read argument still fails at process end", func(t *testing.T) {
-		report := judge(0, wholeArgument, proofs)
+		report := judge(0, 1, proofs)
 		if got := faultsOf(report.faults, "probe_arg_dependent"); len(got) != 1 || got[0].Table != "issues" || !got[0].Whole {
 			t.Errorf("listed function with full-read argument answered %v, want whole-read fault on issues", got)
 		}
@@ -1103,7 +1098,7 @@ func TestAListedOwnerFunctionFailsProcessEndOnAFullReadArgumentAndDefersOnlyAppr
 			proofs map[string]OwnerFunctionProof
 			fault  bool
 		}{{"listed", proofs, false}, {"unlisted", unlisted, true}} {
-			report := judge(len(wholeArgument), onlyExcludes, row.proofs)
+			report := judge(1, 2, row.proofs)
 			whole := slices.ContainsFunc(faultsOf(report.faults, "probe_words"), func(f IndexFault) bool { return f.Table == "search_items" && f.Whole })
 			deferred := slices.ContainsFunc(report.deferred, func(d deferredFunction) bool {
 				return d.function == "probe_words" && d.table == "search_items" && strings.Contains(d.reason, "names no word")
@@ -1115,7 +1110,7 @@ func TestAListedOwnerFunctionFailsProcessEndOnAFullReadArgumentAndDefersOnlyAppr
 	})
 
 	t.Run("deferrable reasons defer to catalogue proof without fault", func(t *testing.T) {
-		report := judge(len(wholeArgument)+len(onlyExcludes), findNoRow, proofs)
+		report := judge(2, len(sent), proofs)
 		if len(report.faults) != 0 {
 			t.Errorf("listed deferrable calls answered faults %v, want none", report.faults)
 		}
