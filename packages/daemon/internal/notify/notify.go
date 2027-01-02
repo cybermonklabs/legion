@@ -597,11 +597,6 @@ func (p *HTTPPublisher) send(ctx context.Context, m Message, path string) error 
 			}
 		}
 		err := fmt.Errorf("send the message to %s: listener returned %s: %s", m.Target, response.Status, excerpt(refusal, cut))
-		var moved listenerwire.EdgeRefusal
-		if path == listenerwire.ReviewSendPath && response.StatusCode == http.StatusConflict && !cut &&
-			json.Unmarshal(refusal, &moved) == nil && moved.Reason == listenerwire.ReviewSendHolderMoved {
-			return fmt.Errorf("%w: %w", err, ErrHolderMoved)
-		}
 		if path != listenerwire.ReviewSendPath && m.ConnectedOnly && (response.StatusCode == http.StatusNotFound || response.StatusCode == http.StatusConflict) {
 			return fmt.Errorf("%w: %w", ErrNoHolder, err)
 		}
