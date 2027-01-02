@@ -127,6 +127,8 @@ var retiredIndexes = []retiredIndex{{
 	olderUpkeep: true,
 }}
 
+var indexesOfDroppedTables = []IndexName{{"public", "ci_merged_head_runs_pull_request"}}
+
 type retiredPartitionIndex struct {
 	schema, parent, suffix string
 	partitions             *regexp.Regexp
@@ -181,6 +183,9 @@ func RetiredIndexes() []string {
 	names := make([]string, len(retiredIndexes))
 	for i, index := range retiredIndexes {
 		names[i] = index.qualified(index.name)
+	}
+	for _, index := range indexesOfDroppedTables {
+		names = append(names, index.String())
 	}
 	return names
 }
@@ -237,6 +242,9 @@ func (s *Store) RetireIndexes(ctx context.Context) (dropped []string, err error)
 	schemas, names := make([]string, len(retired)), make([]string, len(retired))
 	for i, index := range retired {
 		schemas[i], names[i] = index.schema, index.name
+	}
+	for _, index := range indexesOfDroppedTables {
+		schemas, names = append(schemas, index.Schema), append(names, index.Index)
 	}
 	if _, err := s.Pool.Exec(ctx, deleteRetiredDeclarationsSQL, schemas, names); err != nil {
 		return nil, fmt.Errorf("delete the declarations of the retired indexes: %w", err)

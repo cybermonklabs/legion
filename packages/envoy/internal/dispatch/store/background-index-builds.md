@@ -5,6 +5,7 @@ The store's owable set (`Store.OwableIndexes`) is each marked build of its migra
 In a build with `-tags testhooks`, `store.WithExtraMigrations` adds files to that set and `store.WithRetiredIndexes` retires more indexes.
 Retirement takes an index out of that set ([Retired indexes](README.md#retired-indexes)), and so does a newest baseline that covers its migration: the job no longer builds such an index where it is absent or INVALID, so build it by hand by its definition in the baseline.
 The store reads no later migration's SQL to find a drop, and the owed set has no filter on whether an index's table stands.
+So a change that drops the table of a marked build adds the index to `indexesOfDroppedTables` in [`retired_indexes.go`](retired_indexes.go): `TestTheEmbeddedSetAppliesWithItsMarkedBuildsOwed` fails without it.
 The owed set (`Store.OwedIndexes`) is each owable index whose version `schema_migrations` records and of whose name the catalog reads no index on its table (`pg_index.indrelid`) as built: valid, ready, live and, for a unique build, unique (`pgmigrate.BuiltIndexSQL`, the test by which the runner's build skips an index).
 So neither a valid index of the name on another table nor a valid index of a unique build's name that is not unique hides an owed build, and the job's build refuses each (`*pgmigrate.IndexNameTakenError`).
 Each is owed since its version's `applied_at`, and its age is read on the database's clock, so a host whose clock is off neither hides nor invents one.

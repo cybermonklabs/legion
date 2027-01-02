@@ -1,0 +1,13 @@
+kind: Removed
+body: |-
+  Dispatch drops the table `ci_merged_head_runs` with its rows, the check runs of merged pull
+  requests. No page and no program reads it, and nothing has written it since
+  `legion-envoy-v86.0.0`. A program of your own that reads it finds the runs of a commit at GitHub,
+  for as long as GitHub keeps them.
+
+  A worker of an earlier release that starts after this migration logs
+  `dispatch: an index build failed` once for `ci_merged_head_runs_pull_request`, the index that went
+  with the table. Nothing needs a repair then.
+time: 2027-01-02T03:40:00Z
+custom:
+  Issue: INFRA-10506
