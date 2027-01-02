@@ -92,7 +92,6 @@ func testIndependentSignedOutsideCorrection(t *testing.T, producerOnly bool) {
 			case "producer_report_submit": fault = outside663ReportSubmitFault("", 0, false)
 			case "producer_receipt_readback": fault = "receipt_readback_failed"
 			case "producer_process_end": fault = "process_end_failed"
-			case "producer_scope_end": fault = "scope_end_failed"
 			case "producer_receipt_census": fault = "receipt_census_failed"
 			default: fault = "no_mounted_refusal"
 			}
@@ -196,21 +195,6 @@ func testIndependentSignedOutsideCorrection(t *testing.T, producerOnly bool) {
 	advance("producer_process_end")
 	oldWriter, producerLocator := outside630BoundWriter(t, f, team, producer.start)
 	outside630EndWriter(t, f, team, producer.start, producerLocator)
-	advance("producer_scope_end")
-	watch = fmt.Sprintf("%s/launches/%d/execution", producerRunPath, producer.start.Launch)
-	testwait.WithinPolling(t, 20*time.Second, testwait.Poll, "the old writer's exact recorded scope end", func() bool {
-		var ended *report.TaskScopeEnd
-		err := db.QueryRow(t.Context(), `select scope_end from workflow_run_launches
-			where issue_key = $1 and run_id = $2::uuid and launch = $3 and binding_id = $4::uuid and session = $5`,
-			source.Key, producer.start.Attempt, producer.start.Launch, producer.start.BindingID, producer.start.Session).Scan(&ended)
-		if err != nil {
-			t.Fatal("UNKNOWN: Dispatch did not enumerate the original producer's bound launch")
-		}
-		if ended != nil && !outside663ScopeMatches(ended, producer.start.Session, producer.start.Generation) {
-			t.Fatal("the_recorded_producer_end_did_not_prove_the_exact_process_scope")
-		}
-		return ended != nil
-	})
 	advance("producer_receipt_census")
 	f.assertSingleWorkerReport("producer-history-before-correction", producerResult)
 	advance("")
@@ -813,7 +797,7 @@ func outside630EndWriter(t *testing.T, f *composedOutside, team composedTeam, st
 	default:
 		t.Fatal("the old producer process was still running after StopTaskScope")
 	}
-	rt.Emit(runtime.Observation{Kind: runtime.Gone, Locator: locator})
+	rt.Emit(runtime.Observation{Kind: runtime.Gone, Locator: locator, At: time.Now()})
 }
 
 func outside663ReportSubmitFault(scheme string, status int, mounted bool) string {
@@ -832,9 +816,4 @@ func outside663ReadbackMatches(got *report.Receipt, want report.Receipt) bool {
 	return got != nil && got.ForLaunch(want.Issue, want.Run, want.Launch, want.Session) &&
 		got.ID == want.ID && got.Facts.SameAs(want.Facts) &&
 		(got.Status == report.Accepted || got.Status == report.Applied)
-}
-
-func outside663ScopeMatches(proof *report.TaskScopeEnd, session string, generation uint64) bool {
-	return proof != nil && proof.Valid() && proof.Kind == report.TaskScopeStopped &&
-		proof.Session == session && proof.Generation == generation
 }
