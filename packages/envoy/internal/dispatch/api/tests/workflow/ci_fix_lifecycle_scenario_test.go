@@ -27,12 +27,12 @@ import (
 // reports before or after the fix, and whether the fix keeps the failed commit or reports a new
 // one, with one checker still running when the fix reports; each reads the open round's members,
 // every check's standing, the architect's acceptance and the number of returns from the stored
-// workflow. A pending and then failed required job holds the delivery until the job passes. A
-// failed fix retries the implementation as an ordinary attempt, a plan version that drops the
-// implementation during its fix is refused, and a failure reported for a replaced head launches no
-// work. A merge of main is read through the stored results and the merge gate with the
-// forward-merge setting on and off, and an ordinary commit after it needs a fresh result of every
-// manual check.
+// workflow. A pending and then failed required job holds the delivery until the job passes. A second
+// failed job during a fix joins that fix, a failed fix retries the implementation as an ordinary
+// attempt, a plan version that drops the implementation during its fix is refused, and a failure
+// reported for a replaced head launches no work. A merge of main is read through the stored
+// results and the merge gate with the forward-merge setting on and off, and an ordinary commit
+// after it needs a fresh result of every manual check.
 func TestCIFixLifecycleAcrossTimingsAndMerges(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -402,6 +402,18 @@ func failedFixLifecycle(t *testing.T) {
 		map[string]any{"id": "test", "role": "tester", "attests": []string{"work"}},
 		map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}}), http.StatusOK)
 	r := newCIFixRound(t, f, "test", "review")
+	lint := testserver.FailedBuild()
+	(*delivery.CheckStateAtCheckForTest(&lint)) = "lint"
+	r.PublishAt(t, apitest.TaskWorkflowHead, nil, testserver.FailedBuild(), lint)
+	onOneFix := func(failures []workflowstore.TaskCIFailure) bool {
+		return len(failures) == 2 && !slices.ContainsFunc(failures, func(c workflowstore.TaskCIFailure) bool {
+			return c.Fix != r.fix || c.Round != failures[0].Round
+		})
+	}
+	if joined := r.Workflow(t); !onOneFix(joined.CIFailures) || len(joined.FailureRounds) != 1 {
+		t.Fatalf("a second failed job during the fix %s opened other work instead of joining it: failures=%+v rounds=%+v",
+			r.fix, joined.CIFailures, joined.FailureRounds)
+	}
 	before := r.Workflow(t)
 	events := len(apitest.PlanEventsOf(t, f.Database, f.Issue.Key))
 	answer := selectPlan(2, map[string]any{"id": "gate", "role": "reviewer"})
@@ -446,7 +458,7 @@ func failedFixLifecycle(t *testing.T) {
 			t.Fatalf("%s did not retry work once with the preceding report %s as an ordinary attempt: slot=%+v retry=%+v", what, preceding.ID, slot, retry)
 		}
 		fixes := slices.DeleteFunc(slices.Clone(view.Attempts), func(a workflowstore.TaskAttempt) bool { return a.FixCheck == "" })
-		if len(view.FailureRounds) != 0 || len(view.CIFailures) != 1 || view.CIFailures[0].Fix != r.fix || len(fixes) != 1 ||
+		if len(view.FailureRounds) != 0 || !onOneFix(view.CIFailures) || len(fixes) != 1 ||
 			!slices.Equal(checkers(view), startCheckers) || apitest.TaskSlotIn(t, view, "test").Attempt != r.checks["test"] ||
 			apitest.TaskSlotIn(t, view, "review").Attempt != r.checks["review"] {
 			t.Fatalf("%s started a checker or a second CI fix: rounds=%+v failures=%+v fixes=%d checkers=%q", what, view.FailureRounds, view.CIFailures,
@@ -458,20 +470,25 @@ func failedFixLifecycle(t *testing.T) {
 	changed := r.ReportFor(t, retry, r.ConfirmAt(t, retry, r.implementer, apitest.TaskWorkflowHead), r.implementer,
 		report.Facts{Summary: "The new commit still fails", Verdict: "fail", Commit: apitest.LifecycleNextHead, Body: "{}"})
 	next := requireRetry(retry, changed, "the retry's failure with a new commit")
+	vet := testserver.FailedBuild()
+	(*delivery.CheckStateAtCheckForTest(&vet)) = "vet"
+	replacedHeadFails := func(stage string) {
+		t.Helper()
+		quiet := r.Workflow(t)
+		for range 2 {
+			r.PublishAt(t, apitest.TaskWorkflowHead, nil, testserver.FailedBuild(), lint, vet)
+		}
+		after := r.Workflow(t)
+		if len(after.FailureRounds) != 0 || len(after.CIFailures) != len(quiet.CIFailures) || len(after.Attempts) != len(quiet.Attempts) ||
+			apitest.TaskSlotIn(t, after, "work").Attempt != next ||
+			len(apitest.TaskAttemptIn(t, after, next).Launches) != len(apitest.TaskAttemptIn(t, quiet, next).Launches) {
+			t.Fatalf("%s: a failure at the replaced head started work: rounds=%+v failures=%+v attempts=%d, want %d",
+				stage, after.FailureRounds, after.CIFailures, len(after.Attempts), len(quiet.Attempts))
+		}
+	}
+	replacedHeadFails("while the pull still names the replaced head")
 	apitest.WriteHead(t, r.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.LifecycleNextHead, "open", r.Issue.Key)
-	quiet := r.Workflow(t)
-	lint := testserver.FailedBuild()
-	(*delivery.CheckStateAtCheckForTest(&lint)) = "lint"
-	for range 2 {
-		r.PublishAt(t, apitest.TaskWorkflowHead, nil, testserver.FailedBuild(), lint)
-	}
-	after := r.Workflow(t)
-	if len(after.FailureRounds) != 0 || len(after.CIFailures) != len(quiet.CIFailures) || len(after.Attempts) != len(quiet.Attempts) ||
-		apitest.TaskSlotIn(t, after, "work").Attempt != next ||
-		len(apitest.TaskAttemptIn(t, after, next).Launches) != len(apitest.TaskAttemptIn(t, quiet, next).Launches) {
-		t.Fatalf("a failure at the replaced head started work: rounds=%+v failures=%+v attempts=%d, want %d",
-			after.FailureRounds, after.CIFailures, len(after.Attempts), len(quiet.Attempts))
-	}
+	replacedHeadFails("after the pull moved to the retry's commit")
 }
 
 func mergeOfMainThenOrdinaryCommit(t *testing.T) {
