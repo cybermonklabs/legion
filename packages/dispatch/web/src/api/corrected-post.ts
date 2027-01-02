@@ -15,10 +15,12 @@ import type {
 } from "@legion/contracts";
 import type {
   PageOfPersonNode,
+  PageOfVersion,
   ReferencedByRowsV2,
   SearchResultsV2,
 } from "@legion/contracts/dispatch-api-v2";
 import {
+  type InfiniteData,
   type Mutation,
   partialMatchKey,
   type Query,
@@ -54,6 +56,7 @@ import {
   markedThreadPage,
   type PostMark,
   renamedVersionInIssue,
+  renamedVersionInPages,
   renamedVersionRead,
   withRenamedVersion,
 } from "./corrected-post-marks";
@@ -81,6 +84,8 @@ const CORRECTED_POST_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
         return markedComments(answer, post);
       case "asks":
         return markedAskRows(answer, post);
+      case "versions":
+        return renamedVersionInPages(answer as InfiniteData<PageOfVersion>, post, queryKey);
       default:
         return renamedVersionRead(
           answer as ArtifactVersionContent | ArtifactVersionBlob,
@@ -89,7 +94,6 @@ const CORRECTED_POST_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
         );
     }
   },
-  "artifact-ref": (answer, post) => withRenamedVersion(answer as Artifact, post),
   comment: (answer, post) => markedCommentRead(answer as CommentRead, post),
   comments: markedComments,
   events: (answer, post) => {
@@ -159,6 +163,8 @@ const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
   "agents issue-picker": "the issues the Agents page's picker offers: keys and titles",
   architecture: "a project's architecture components",
   "architecture-sources": "the repositories a project's architecture is read from",
+  "artifact-ref":
+    "a project's document by its address: its name, owner and approval, and of its versions only the newest one's number, time and size",
   "artifact-reviews": "a document's review steps and who approved them",
   artifacts: "an issue's documents by name, which prints no version name (census C.15); no comment",
   broadcast:

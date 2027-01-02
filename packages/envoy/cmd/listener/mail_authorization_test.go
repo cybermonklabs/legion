@@ -370,6 +370,149 @@ func TestARefusedClaimAfterAnOutageNamesNothingOfAPrivateProject(t *testing.T) {
 	}
 }
 
+type unrenewedRig struct {
+	*privateRig
+	blind, see func()
+}
+
+func (r unrenewedRig) losesKnownRecord(t *testing.T) (mend func()) {
+	t.Helper()
+	known := r.deps.known
+	stopKnownRecord(t, r.privateRig, privIntruder, failedKnownRead)
+	return func() {
+		r.deps.known = known
+		r.rebuildRoutes()
+	}
+}
+
+func (r unrenewedRig) losesRoleBucket(t *testing.T) (mend func()) {
+	t.Helper()
+	answering := registryRoleKV(t, r.deps.registry)
+	failRoleClaimReads(t, r.deps.registry)
+	return func() { setRegistryRoleKV(t, r.deps.registry, answering) }
+}
+
+func (r unrenewedRig) limits(t *testing.T, bucket string) (mend func()) {
+	t.Helper()
+	return limitMessageSize(t, r.relayRig, "KV_"+bucket, 64)
+}
+
+func (r unrenewedRig) losesConsumerGrant(*testing.T) (mend func()) {
+	set := func(until time.Time) {
+		r.deps.consumers.grantMu.Lock()
+		defer r.deps.consumers.grantMu.Unlock()
+		r.deps.consumers.noGrantUntil = until
+	}
+	set(r.deps.consumers.now().Add(time.Hour))
+	return func() { set(time.Time{}) }
+}
+
+// TestARegistrationAnswered503KeepsItsRoleFromASecondProcess: a session's first process runs and holds a
+// role, and the last renewal of its claim is older than the live window. Its next registration is refused
+// before it renews the claim, and then a second process of the session claims the role. After a 503 the
+// second process is refused. After a 403, and after the 503 to a caller that the listener's copy of the
+// session's entry does not name, it is given the role.
+func TestARegistrationAnswered503KeepsItsRoleFromASecondProcess(t *testing.T) {
+	t.Parallel()
+	const own, followed = "legion-infra-infra-3-architect", "notifications.team.authorization"
+	for _, row := range []struct {
+		name             string
+		shared, stranger bool
+		asks             string
+		plant            func(unrenewedRig, *testing.T) (mend func())
+		status           int
+		cause            refusal.Cause
+		given            bool
+	}{
+		{name: "its known-session record cannot be read", plant: unrenewedRig.losesKnownRecord,
+			status: http.StatusServiceUnavailable, cause: refusal.KnownRecordUnreadable},
+		{name: "its recorded projects cannot be narrowed", plant: func(r unrenewedRig, t *testing.T) func() { return r.limits(t, bus.SessionBucket) },
+			status: http.StatusServiceUnavailable, cause: refusal.RegistrationRepairFailed},
+		{name: "without a token, neither the list nor its known-session record can be read", shared: true, asks: "notifications.dispatch.issue.PUB.PUB-1",
+			plant: func(r unrenewedRig, t *testing.T) func() {
+				mend := r.losesKnownRecord(t)
+				r.blind()
+				return func() { r.see(); mend() }
+			},
+			status: http.StatusServiceUnavailable, cause: refusal.PrivateProjectsUnknown},
+		{name: "a role that its token does not name cannot be released", plant: unrenewedRig.losesRoleBucket,
+			status: http.StatusServiceUnavailable, cause: refusal.EdgeBusUnavailable},
+		{name: "a role that its token does not name cannot be released after its topic is refused", asks: privTopic, plant: unrenewedRig.losesRoleBucket,
+			status: http.StatusServiceUnavailable, cause: refusal.EdgeBusUnavailable},
+		{name: "a stored topic cannot be removed after its topic is refused", asks: privTopic,
+			plant:  func(r unrenewedRig, t *testing.T) func() { return r.limits(t, bus.InterestBucket) },
+			status: http.StatusServiceUnavailable, cause: refusal.RegistrationRepairFailed},
+		{name: "the listener may give it no consumer", plant: unrenewedRig.losesConsumerGrant,
+			status: http.StatusServiceUnavailable, cause: refusal.NoGrant},
+		{name: "control: its topic is refused", asks: privTopic,
+			status: http.StatusForbidden, cause: refusal.TopicNotInProject, given: true},
+		{name: "control: another caller registers it while its known-session record cannot be read", stranger: true, plant: unrenewedRig.losesKnownRecord,
+			status: http.StatusServiceUnavailable, cause: refusal.KnownRecordUnreadable, given: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			private, blind, see := newPrivateOutageRig(t)
+			rig := unrenewedRig{private, blind, see}
+			rig.makePrivate(t, "PRIV")
+			c := &accessCase{private: private, rig: private.edgeRig}
+			as := func(by keyHolder, projects ...string) func(path string, body map[string]any) *httptest.ResponseRecorder {
+				return func(path string, body map[string]any) *httptest.ResponseRecorder {
+					body["session_id"] = privIntruder
+					if row.shared {
+						return rig.callShared(t, http.MethodPost, path, string(mustJSON(t, body)))
+					}
+					return by.call(t, c, by.token(c, privIntruder, projects...), http.MethodPost, path, string(mustJSON(t, body)))
+				}
+			}
+			registration := func(topics ...string) map[string]any {
+				return map[string]any{"topics": topics, "delivery": map[string]any{"consumer": true, "epoch": "epoch-1"}, "client_instance_id": holdingProcess}
+			}
+			owner, roles, topics := ownerOf(c), []string{own, privRole}, []string{followed, privTopic}
+			if row.shared {
+				roles, topics = roles[:1], topics[:1]
+			}
+			requireStatus(t, as(owner, "INFRA", "PRIV")(subscribeRoute, registration(topics...)), http.StatusOK, "the first process's registration")
+			for _, role := range roles {
+				mustGrantEpochRole(t, rig.deps.registry, privIntruder, holdingProcess, role)
+			}
+			outageHolder{privateRig: private}.lapse(t, own)
+			mend := func() {}
+			if row.plant != nil {
+				mend = row.plant(rig, t)
+			}
+			by := owner
+			if row.stranger {
+				by = strangerTo(t)
+			}
+			asked := []string{followed}
+			if row.asks != "" {
+				asked = append(asked, row.asks)
+			}
+
+			counted := countsRefusals(rig.deps)
+			refused := as(by, "INFRA")(subscribeRoute, registration(asked...))
+			mend()
+			claimed := as(owner, "INFRA")("/v1/roles/set", map[string]any{"role": own, "client_instance_id": secondProcess, "soft": true})
+
+			requireStatus(t, refused, row.status, "the first process's next registration")
+			counted(t, row.cause, 1)
+			status, holds := http.StatusConflict, holdingProcess
+			if row.given {
+				status, holds = http.StatusOK, secondProcess
+			}
+			if claimed.Code != status || row.given == strings.Contains(claimed.Body.String(), grantGuardPrefix) {
+				t.Errorf("the second process's claim of %s is answered %d %s, want %d, by the grant guard %t", own, claimed.Code, claimed.Body.String(), status, !row.given)
+			}
+			if strings.Contains(claimed.Body.String(), privRole) {
+				t.Errorf("the second process's claim of %s is answered %s, which names a role of PRIV", own, claimed.Body.String())
+			}
+			if claim := epochLeaderClaim(t, rig.deps.registry, own); claim.ClientInstanceID != holds {
+				t.Errorf("the claim of %s names the process %q, want %q", own, claim.ClientInstanceID, holds)
+			}
+		})
+	}
+}
+
 func TestAnUnreadKnownRecordCannotAuthorizePrivateCleanup(t *testing.T) {
 	t.Parallel()
 	for _, unopened := range []bool{false, true} {

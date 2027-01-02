@@ -385,7 +385,7 @@ func TestFollows_FO12_TheSavedListLosesTheTopicForARestart(t *testing.T) {
 			again := runsWith(t, followRecord{followed: *n.list})
 			again.f.next(again.now, false)
 			again.hears(changedList("l1", 14, topicC, topicB, topicA))
-			if n := again.f.next(again.now, false).news; n == nil || n.takenOn[topicC] != changedElsewhere || n.takenOn[topicB] != "" || len(n.takenOff) != 0 {
+			if n := again.f.next(again.now, false).news; n == nil || n.takenOn[topicC] != ChangedElsewhere || n.takenOn[topicB] != "" || len(n.takenOff) != 0 {
 				t.Fatalf("after the start the host is to save %+v, want that another program follows c", n)
 			}
 		})
@@ -656,7 +656,7 @@ func TestFollows_FO12_ARemovalIsNoRestoredFollow(t *testing.T) {
 				r.hasNoFollowOf(topicC)
 			}
 			n := r.f.next(r.now, false).news
-			if n == nil || n.takenOn[topicC] != "" || n.takenOn[topicB] != changedElsewhere || n.takenOff[topicB] != "" || !run.beats && n.takenOff[topicC] != closedWord || run.beats && n.takenOff[topicC] != "" {
+			if n == nil || n.takenOn[topicC] != "" || n.takenOn[topicB] != ChangedElsewhere || n.takenOff[topicB] != "" || !run.beats && n.takenOff[topicC] != closedWord || run.beats && n.takenOff[topicC] != "" {
 				t.Fatalf("the host is to save %+v, want b as restored, and c as removed once", n)
 			}
 			r.saves()

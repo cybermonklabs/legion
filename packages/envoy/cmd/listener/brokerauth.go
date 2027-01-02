@@ -310,6 +310,7 @@ func (b *brokerTokens) verify(r *http.Request) (ciphertoken.Verified, error) {
 	if verifier == nil {
 		return ciphertoken.Verified{}, errBrokerTokensStarting
 	}
+	// arch: sends id=listener-broker-auth in="Envoy listener" to="Secrets broker" via="HTTP or HTTPS" crosses="Broker token introspection and service account identity" direction="two-way" when="ENVOY_AGENT_SECRETS_URL"
 	return verifier.VerifyHeld(r.Context(), r)
 }
 

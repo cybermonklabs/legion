@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  An Oh My Pi agent that starts again on a new disk is told that its workspace is new, and that the
+  files and commits that it had not pushed are gone. Before, only an agent on Claude Code or Codex was
+  told, so an Oh My Pi agent went on as if its unpushed commit still existed.
+time: 2027-01-02T06:50:00Z
+custom:
+  Issue: INFRA-8609

@@ -274,6 +274,7 @@ func storeAssets(ctx context.Context, tx pgx.Tx, build string, missing []asset) 
 		hash := sha256.Sum256(content)
 		storedHash, found := stored[file.key]
 		if !found {
+			// arch: sends id=dispatch-pg-assets in="Dispatch server" to="Postgres" via="Postgres wire protocol" crosses="Dashboard assets, upload metadata and inline file bytes" direction="two-way"
 			tag, err := tx.Exec(ctx, `
 				insert into dashboard_assets (path, content, size, sha256) values ($1, $2, $3, $4)
 				on conflict (path) do nothing`, file.key, content, len(content), hash[:])
