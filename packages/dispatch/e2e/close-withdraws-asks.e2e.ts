@@ -37,8 +37,10 @@ import {
 } from "./editor";
 import { fakeBrokerToken, jwkThumbprint } from "./fake-broker-token";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { harnessPorts } from "./harness-ports";
 import { harnessSignIn } from "./harness-signin";
 import { inboxRow } from "./inbox-pane";
+import { databaseAddress, withDatabase } from "./pg-url";
 import { databaseUrl, sql } from "./psql";
 import { sqlLiteral } from "./seed";
 import { type Browser, expect, type Locator, type Page, test } from "./test";
@@ -237,13 +239,12 @@ async function runPersonalDoneDaemon(
   stage: "prepare" | "replay",
   failure: string
 ): Promise<void> {
-  const dispatch = new URL(databaseUrl());
+  const dispatch = databaseUrl();
   const server = process.env.DISPATCH_E2E_SERVER_BIN;
   if (
     process.env.PLAYWRIGHT_BASE_URL ||
     process.env.DATABASE_URL ||
-    !isAbsolute(dispatch.searchParams.get("host") ?? "") ||
-    dispatch.pathname !== "/dispatch_e2e" ||
+    !("path" in databaseAddress(dispatch)) ||
     !isAbsolute(binary) ||
     server === undefined ||
     !isAbsolute(server)
@@ -252,8 +253,7 @@ async function runPersonalDoneDaemon(
       "Personal Done replay needs harness-owned PostgreSQL and absolute daemon test and Dispatch binaries"
     );
   }
-  const daemon = new URL(dispatch);
-  daemon.pathname = "/personal_done_daemon";
+  const daemon = withDatabase(dispatch, "personal_done_daemon");
   if (stage === "prepare") await sql("CREATE DATABASE personal_done_daemon");
   const { stdout } = await execFileAsync(
     binary,
@@ -262,10 +262,11 @@ async function runPersonalDoneDaemon(
       env: {
         ...process.env,
         PERSONAL_DONE_STAGE: stage,
-        PERSONAL_DONE_DISPATCH_DB: dispatch.href,
-        PERSONAL_DONE_DAEMON_DB: daemon.href,
+        PERSONAL_DONE_DISPATCH_DB: dispatch,
+        PERSONAL_DONE_DAEMON_DB: daemon,
         PERSONAL_DONE_DISPATCH_BIN: server,
         PERSONAL_DONE_FAILURE: failure,
+        PERSONAL_DONE_GITHUB_PORT: String(harnessPorts().fakeGithub.port),
         PERSONAL_DONE_ROOT: fileURLToPath(new URL("../../..", import.meta.url)),
       },
       timeout: 45_000,
@@ -379,10 +380,10 @@ test("a person's Close records ordinary Done between production results", async 
   await reviewArtifact(artifact.id, { state: "approved" }, { login: "alice" });
 
   const deploy = { repo, program: "dispatch" };
-  await recordDeploy({ ...deploy, commit: previous });
   const oldResults: string[] = [];
   let failure: string | undefined;
   if (daemon !== undefined) {
+    await recordDeploy({ ...deploy, commit: merge });
     const { result } = await recordCheckResult(
       key,
       {
@@ -399,6 +400,7 @@ test("a person's Close records ordinary Done between production results", async 
     failure = result.id;
     oldResults.push(failure);
   }
+  await recordDeploy({ ...deploy, commit: previous });
   for (const check of checks) {
     const { result } = await recordCheckResult(
       key,
@@ -444,7 +446,10 @@ test("a person's Close records ordinary Done between production results", async 
   expect(delivered).toBe(`${repo}|${pull}|merged|${merge}`);
   const deployQuery = `SELECT commit_sha FROM deploys WHERE repo = '${repo}' AND program = 'dispatch'
                        ORDER BY deployed_at, id`;
-  expect(await sql(deployQuery)).toBe(`${previous}\n${current}`);
+  const deployments = (daemon === undefined ? [previous, current] : [merge, previous, current]).join(
+    "\n"
+  );
+  expect(await sql(deployQuery)).toBe(deployments);
   const alice = await asUser(browser, "alice");
   try {
     const closePath = `/api/v2/issues/${key}/close`;
@@ -499,7 +504,7 @@ test("a person's Close records ordinary Done between production results", async 
     expect((await getIssue(key)).status).toBe("done");
     expect(await getIssueResults(key)).toEqual(before);
     expect(await sql(deliveryQuery)).toBe(delivered);
-    expect(await sql(deployQuery)).toBe(`${previous}\n${current}`);
+    expect(await sql(deployQuery)).toBe(deployments);
 
     const newEvents = await getIssueEvents(key, { after: lastBeforeClose });
     const actor = {

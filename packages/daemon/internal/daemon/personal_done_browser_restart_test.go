@@ -53,6 +53,10 @@ func TestPersonalDoneBrowserDaemon(t *testing.T) {
 	if !filepath.IsAbs(webDist) {
 		t.Fatal("the Chromium harness must give its built web directory")
 	}
+	githubPort, err := strconv.ParseUint(os.Getenv("PERSONAL_DONE_GITHUB_PORT"), 10, 16)
+	if err != nil || githubPort == 0 {
+		t.Fatal("the Chromium harness must give its GitHub fixture's loopback port")
+	}
 	failure, err := uuid.Parse(os.Getenv("PERSONAL_DONE_FAILURE"))
 	if err != nil {
 		t.Fatal("the Chromium fixture did not pass the recorded check failure ID")
@@ -60,7 +64,8 @@ func TestPersonalDoneBrowserDaemon(t *testing.T) {
 	_, bus := testnats.StartInProcess(t)
 	board := startScratchDispatchOn(t, scratchDispatchOptions{
 		binary: binary, database: boardDSN, root: root, natsURL: bus,
-		env: []string{"DISPATCH_WEB_DIST=" + webDist},
+		github: "http://127.0.0.1:" + strconv.FormatUint(githubPort, 10),
+		env:    []string{"DISPATCH_WEB_DIST=" + webDist},
 	})
 	client := dispatch.New(board.base, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, personalDoneProject, nil))
 	initial, err := client.WorkflowSnapshot(ctx, personalDoneIssue)

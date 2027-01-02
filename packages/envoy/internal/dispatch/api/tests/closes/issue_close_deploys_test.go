@@ -1331,6 +1331,7 @@ func TestPersonalDoneDuringADeployKeepsTheEarlierFailureAndItsRepair(t *testing.
 			apitest.WantStatus(t, "register the work's plan", rig.PutPlan(t, uuid.NewString(),
 				map[string]any{"tasks": []any{work}}), http.StatusOK)
 			rig.SeedAttempt(t, "work", uuid.NewString(), uuid.NewString(), `{"repository":"`+apitest.CloseRepo+`","number":31}`)
+			github.Carry("main", apitest.AfterMergeM, apitest.AfterMergeC0, apitest.AfterMergeC1, apitest.AfterMergeC2)
 			github.Hold(apitest.AfterMergeM, apitest.AfterMergeC0)
 			recordPersonalDoneDeploy(t, rig, apitest.AfterMergeC0, apitest.DatabaseClock(t, rig.Database))
 			failed := testserver.RecordAfterMerge(t, rig.Handler, rig.Issue, "c-real-live", "tester", "fail", apitest.AfterMergeC0)
