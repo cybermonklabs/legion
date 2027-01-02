@@ -16,7 +16,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/cipherfake"
 	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 
@@ -440,9 +440,9 @@ func TestTheBrokersRefusalIsTypedOnV2AndRelayedUnderItsOwnCodeOnV1(t *testing.T)
 
 func TestAV2CredentialRouteAnswersTheBrokersKeySetOutageWithItsRetryAfter(t *testing.T) {
 	t.Parallel()
-	outage := ciphertest.ReadUnreadableKeySet(t).JSONRoute.Asking("90")
+	outage := cipherfake.KeySetOutage("90")
 	var brokerBody map[string]any
-	if err := json.Unmarshal(outage.Body, &brokerBody); err != nil || brokerBody["code"] != apicode.IssuerUnavailable.Name() {
+	if err := json.Unmarshal([]byte(outage.Body), &brokerBody); err != nil || brokerBody["code"] != apicode.IssuerUnavailable.Name() {
 		t.Fatalf("the broker's captured outage %s is no JSON object naming %s: %v", outage.Body, apicode.IssuerUnavailable.Name(), err)
 	}
 	broker := apitest.NewRefusingBroker(t)
@@ -476,7 +476,7 @@ func TestAV2CredentialRouteAnswersTheBrokersKeySetOutageWithItsRetryAfter(t *tes
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			method, _, _ := strings.Cut(test.v2Route, " ")
-			broker.Refuse(outage.Status, string(outage.Body), outage.RetryAfter)
+			broker.Refuse(outage.Status, outage.Body, outage.RetryAfter)
 			v2 := apitest.DispatchRequest(t, handler, method, test.path, bodyOrEmpty(test.body), "alice")
 			if calls := broker.Calls(); len(calls) == 0 || !brokerRouteOf(test.call.Routes, calls[0]) {
 				t.Fatalf("%s %s called the broker at %q, want first a call of %q", method, test.path, calls, test.call.Routes)

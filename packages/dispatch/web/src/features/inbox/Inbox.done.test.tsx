@@ -33,9 +33,9 @@ import {
 import { ApiError, api } from "../../api/client";
 import { dismissedThreadsQuery, myAgreementsKey, myAnswersQuery } from "../../api/queries";
 import { pressMadeIn } from "../../components/focus-place";
+import { appKeymap } from "../../hooks/keymap";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildDispatchReference, type DispatchReferenceRoute } from "../refs/routes";
-import { appKeymap } from "../shell/keymap";
 import { replyRow } from "../threads/replies-fixture";
 import {
   answerEntry,
@@ -1372,7 +1372,7 @@ for (const [surface, pane] of DONE_SURFACES) {
         if (dismissed) expect(dismiss?.getAttribute("aria-label")).toMatch(/^Move to Inbox/);
         else expect(dismiss).toBeNull();
         await user.click(within(head).getByRole("button", { name: /^More/ }));
-        const menu = within(head).getByRole("menu");
+        const menu = screen.getByRole("menu", { name: /^More/ });
         expect(within(menu).getByRole("menuitem", { name: "Open page" })).toHaveAttribute(
           "href",
           "/issues/CORE-1/asks/ask-1"

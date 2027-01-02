@@ -588,6 +588,36 @@ func TestASlowPictureHoldsUpOnlyTheLaterWordsOfPersons(t *testing.T) {
 
 func TestDispatchEventsThatAreNotForTheAgent(t *testing.T) {
 	t.Parallel()
+	events := eventsNotForTheAgent(t)
+	i := startMail(t)
+	for n, e := range events {
+		i.Receive(frame(t, uint64(n+1), e))
+	}
+	i.waitPut("e")
+	i.read(func() {
+		require.Equal(t, []string{"reply-1 received", "reply-1 done", "reply-2 received", "reply-2 done", "reply-3 received", "reply-3 done", "reply-4 received"}, i.replies)
+		require.Contains(t, text(i.put[0]), "Done.")
+		require.Contains(t, text(i.put[0]), "INFRA-1")
+		require.Contains(t, text(i.put[0]), "dispatch comment --reply-to c1")
+	})
+}
+
+func TestTheControllerSeesEachDispatchEvent(t *testing.T) {
+	t.Parallel()
+	i := startMail(t)
+	i.cfg.EveryEvent, i.cfg.Unfollowed = true, func(topics []string) {
+		t.Errorf("another session stopped following %q, and the controller left them too", topics)
+	}
+	for n, e := range eventsNotForTheAgent(t) {
+		e.EventID = fmt.Sprint("e", n+1)
+		i.Receive(frame(t, uint64(n+1), e))
+	}
+	i.waitPut("e1", "e2", "e3", "e4")
+}
+
+// eventsNotForTheAgent are the agent's own event, a quiet one, one for another session, and then one for the agent.
+func eventsNotForTheAgent(t *testing.T) []listenerwire.Envelope {
+	t.Helper()
 	event := func(actor, kind string, more map[string]any) listenerwire.Envelope {
 		fields := map[string]any{"id": 1, "type": kind, "issue_key": "INFRA-1", "actor": map[string]any{"kind": "session", "id": actor}, "payload": map[string]any{"id": "c1", "body": "Done."}}
 		for key, value := range more {
@@ -597,18 +627,12 @@ func TestDispatchEventsThatAreNotForTheAgent(t *testing.T) {
 		require.NoError(t, err)
 		return listenerwire.Envelope{EventID: "e", DedupeKey: fmt.Sprint(actor, kind, len(more)), Source: "dispatch", Topic: "notifications.dispatch.issue.INFRA-1", Payload: string(payload)}
 	}
-	i := startMail(t)
-	i.Receive(frame(t, 1, event(ownSession, "comment.created", nil)))
-	i.Receive(frame(t, 2, event("session-2", "comment.created", map[string]any{"quiet": true})))
-	i.Receive(frame(t, 3, event("session-2", "subscription.removed", map[string]any{"payload": map[string]any{"session_id": "session-3"}})))
-	i.Receive(frame(t, 4, event("session-2", "comment.created", nil)))
-	i.waitPut("e")
-	i.read(func() {
-		require.Equal(t, []string{"reply-1 received", "reply-1 done", "reply-2 received", "reply-2 done", "reply-3 received", "reply-3 done", "reply-4 received"}, i.replies)
-		require.Contains(t, text(i.put[0]), "Done.")
-		require.Contains(t, text(i.put[0]), "INFRA-1")
-		require.Contains(t, text(i.put[0]), "dispatch comment --reply-to c1")
-	})
+	return []listenerwire.Envelope{
+		event(ownSession, "comment.created", nil),
+		event("session-2", "comment.created", map[string]any{"quiet": true}),
+		event("session-2", "subscription.removed", map[string]any{"payload": map[string]any{"session_id": "session-3"}}),
+		event("session-2", "comment.created", nil),
+	}
 }
 
 func TestAGapIsToldOnceAndConfirmedWhenItIsSaved(t *testing.T) {
@@ -751,7 +775,7 @@ func TestTheTextNamesWhatAnAgentNeedsToAnswer(t *testing.T) {
 	shown := cardText(e, "notifications.agent."+ownSession)
 	for _, want := range []string{
 		"from: session-2 (INFRA-12 implementer)", "at: 2026-12-30T04:46:41Z", "id: m1", "re: event-0", "urgency: high",
-		"topic: notifications.agent." + ownSession, `reply_with: {"tool":"envoy_send","args":{"session_id":"session-2","in_reply_to":"m1","message":"..."}}`,
+		"topic: notifications.agent." + ownSession, "reply_with: envoy session send session-2 --in-reply-to m1 --message-file <file>\n",
 	} {
 		require.Contains(t, shown, want)
 	}
@@ -759,4 +783,6 @@ func TestTheTextNamesWhatAnAgentNeedsToAnswer(t *testing.T) {
 
 	e.SourceSession = contracts.LegionDaemonSessionPrefix + "default"
 	require.NotContains(t, cardText(e, e.Topic), "reply_with", "nobody can answer a daemon")
+	e.SourceSession = "session-2 and more"
+	require.NotContains(t, cardText(e, e.Topic), "reply_with", "the ID is no single word of a shell")
 }
