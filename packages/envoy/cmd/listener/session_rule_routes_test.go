@@ -1011,6 +1011,7 @@ func sendKeyedMarkedByDispatch(t *testing.T, mux *http.ServeMux, principal, targ
 	t.Helper()
 	encoded, err := json.Marshal(map[string]any{
 		"target_session": target, "role": role, "source": "dispatch", "message": "what did the review find?", "idempotency_key": key,
+		"controller_delivery": contracts.ControllerDeliveryDeliberate,
 	})
 	if err != nil {
 		t.Fatal(err)
