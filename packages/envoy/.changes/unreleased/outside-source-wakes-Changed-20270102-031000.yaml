@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Dispatch wakes an issue that holds a task for another project's issue at each event of that issue that can end, stop or ready the task.
+  - The events are a changed plan, a status change, a close, a stop from above, a removed `legion` label, a repeated move to the backlog, a report, a settled check, a document's approval and its withdrawal, and each change of a task, also of one that is closed, cancelled or just released.
+  - The wake goes on the holder's own issue, and names no other. It is sent where the other project is private too.
+  - So a Legion daemon hears a cancel, a close, a stop and a changed plan without reading the other project's events.
+time: 2027-01-02T03:10:00Z
+custom:
+  Issue: INFRA-7181
