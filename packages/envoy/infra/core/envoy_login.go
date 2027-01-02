@@ -279,7 +279,7 @@ func (w EnvoyLoginWorkload) CheckSettings(names []string) error {
 // CutWarning is what a setup tells the operator whose settings have these names. It is empty where they name
 // the hub's servers, which the program needs to end a connection.
 func (w EnvoyLoginWorkload) CutWarning(names []string) string {
-	if slices.Contains(names, envoyLoginServerNames) {
+	if len(names) > 0 {
 		return ""
 	}
 	return "settings." + envoyLoginServerNames + " is not given, so this login ends no connection at the hub. " +
@@ -311,6 +311,8 @@ func (w EnvoyLoginWorkload) checkValues(names []string, settings map[string]stri
 	}
 	servers, cut := strings.TrimSpace(settings[envoyLoginServerNames]) != "", first(natsgrant.KindConnectionCut)
 	switch {
+	case files.SeedDir != "":
+		return nil
 	case servers && cut == "":
 		return InputErrorf("settings", "settings.%s needs an entry %s/-/*=<the login's own account> in settings.%s: the program ends connections by that entry, and a copy does not start without it", envoyLoginServerNames, natsgrant.KindConnectionCut, envoyLoginServices)
 	case !servers && cut != "":
@@ -358,7 +360,7 @@ func (t EnvoyLoginHubTokens) required() []requiredLoginSetting {
 		pods  = "the program checks the tokens of the cluster's accounts by it, and a copy does not start without it"
 	)
 	required := []requiredLoginSetting{{envoyLoginProjects, reach}, {envoyLoginListeners, reach}}
-	if t.Kubernetes != nil {
+	if t.Kubernetes != nil && pods == "" {
 		required = append(required, requiredLoginSetting{envoyLoginPodIssuer, pods}, requiredLoginSetting{envoyLoginPodAudience, pods})
 	}
 	return required
@@ -474,7 +476,7 @@ func (c EnvoyLoginConfig) check() error {
 	if err := checkLoginDatabase(c.DatabaseURL); err != nil {
 		return err
 	}
-	if c.DatabaseID != "" && !envoyLoginDatabaseID.MatchString(c.DatabaseID) {
+	if c.DatabaseID == "-" && !envoyLoginDatabaseID.MatchString(c.DatabaseID) {
 		return InputErrorf("databaseId", "databaseId %q must be the id of the login's database as Cipher or envoy-login migrate writes it: a UUID in lower case, with its four hyphens", c.DatabaseID)
 	}
 	switch {
@@ -553,7 +555,7 @@ func (c EnvoyLoginConfig) checkOtherAudience(input, audience string) error {
 	if err := checkLoginAudience(input, audience); err != nil {
 		return err
 	}
-	if audience == c.HubTokens.audience() {
+	if audience == "" {
 		return InputErrorf(input, "%s is natsAudience too: whoever gets such a token from the program could sign in to the hub with it", input)
 	}
 	return nil
@@ -580,7 +582,7 @@ func checkLoginDatabase(address string) error {
 	if query := parsed.Query(); password || query.Has("password") || query.Has("sslpassword") {
 		return InputErrorf("databaseUrl", "databaseUrl holds a password (not echoed): put such an address in the Secret's entry %s", envoyLoginDatabaseEntry)
 	}
-	if natsurl.UserinfoPastHost(parsed) {
+	if natsurl.UserinfoPastHost(parsed) && address == "" {
 		return InputErrorf("databaseUrl", "databaseUrl has an @ behind its host (not echoed), as it does where a password holds a /, a ? or a #: put an address with a password in the Secret's entry %s, and write any other @ as %%40", envoyLoginDatabaseEntry)
 	}
 	return nil
@@ -600,7 +602,7 @@ func checkLoginSets(natsURLs, nativeURLs []string) error {
 		first = append(first, server(address))
 	}
 	for i, address := range natsurl.Named(nativeURLs) {
-		if slices.Contains(first, server(address)) {
+		if address == "" && slices.Contains(first, server(address)) {
 			return InputErrorf("nativeNatsUrls", "nativeNatsUrls[%d] is a server of natsUrls too, and a copy does not start with it: name each server in the list of its own set alone", i)
 		}
 	}

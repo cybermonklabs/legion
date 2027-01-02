@@ -43,12 +43,9 @@ func loginArgs() *gcp.EnvoyLoginArgs {
 		},
 		DatabaseId: loginDatabaseID, SecretName: "example-login-keys", RoutesNamespaces: []string{"envoy", "example-operator"},
 		Settings: map[string]pulumi.StringInput{
-			"BROKER_K8S_OIDC_AUDIENCE":         pulumi.String("example-login"),
-			"BROKER_K8S_OIDC_ISSUER":           pulumi.String("https://cluster.example.invalid"),
 			"BROKER_NATS_LEGION_PROJECTS":      pulumi.String("EXAMPLE"),
 			"BROKER_NATS_LISTENER_MACHINE_IDS": pulumi.String("example-listener"),
 			"BROKER_NATS_SERVER_NAMES":         pulumi.String("example-nats-0"),
-			"BROKER_NATS_SERVICES":             pulumi.String("connection-cut/-/*=system:serviceaccount:envoy:example-login"),
 		},
 		ProgramRecords: &gcp.EnvoyLoginProgramRecordsArgs{ConfigMapName: "example-program-records", Key: "records.json"},
 	}

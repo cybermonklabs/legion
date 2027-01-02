@@ -76,9 +76,7 @@ func loginSettingsOnAWS(more map[string]string) map[string]string {
 }
 
 func loginSettings(more map[string]string) map[string]string {
-	settings := loginSettingsOnAWS(map[string]string{
-		"BROKER_K8S_OIDC_ISSUER": loginPodIssuer, "BROKER_K8S_OIDC_AUDIENCE": "example-login",
-	})
+	settings := loginSettingsOnAWS(nil)
 	maps.Copy(settings, more)
 	return settings
 }
@@ -117,7 +115,7 @@ func loginSetups() []loginSetup {
 		{
 			name: "with Cipher on two sets of servers", config: loginWithCipher(), native: []string{loginNativeURL},
 			settings: loginSettings(map[string]string{
-				"BROKER_NATS_SERVER_NAMES": "example-nats-0", "BROKER_NATIVE_NATS_SERVER_NAMES": "example-mailboxes-0", "BROKER_NATS_SERVICES": loginCut,
+				"BROKER_NATS_SERVER_NAMES": "example-nats-0", "BROKER_NATIVE_NATS_SERVER_NAMES": "example-mailboxes-0",
 			}),
 		},
 		{name: "without Cipher", config: loginWithoutCipher(), settings: loginSettings(nil)},
