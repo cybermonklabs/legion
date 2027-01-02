@@ -272,7 +272,7 @@ export function useListKeys<Row extends ListRow>({
     keymapScope,
     listKeys([
       quoteReplyKey(
-        "Quote selected words in a reply",
+        undefined,
         quoteSelection,
         () => askCardActions(cardHand())?.hasSelection() !== true && quotableSelection() !== null
       ),

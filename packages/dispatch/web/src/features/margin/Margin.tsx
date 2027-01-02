@@ -256,10 +256,9 @@ function DetailsDrawer({
     open && isPhoneViewport
       ? [
           {
+            action: "global.toggle-details",
             effect: "moves the reader",
             id: "details.close",
-            keys: "Shift+M",
-            label: "Open or close Details",
             run: () => setOpenNow.current(false, "reader"),
             when: () => document.activeElement?.closest('[role="dialog"]') === box.current,
           },

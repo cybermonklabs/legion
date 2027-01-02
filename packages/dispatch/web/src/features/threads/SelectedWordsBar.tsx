@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 
 import { floatLayer } from "../../components/float-layer";
 import { type SelectionEnds, sameWords, selectionEnds } from "../../components/selection-ends";
+import { keyTokens, useActionKeys } from "../../hooks/keymap";
 import {
   selectionBarBg,
   selectionBarButtonHoverBg,
@@ -80,7 +81,7 @@ function BarButton({
   onPress,
   touch,
 }: {
-  hotkey: string;
+  hotkey: string | undefined;
   label: string;
   onPress: () => void;
   touch: boolean;
@@ -99,11 +100,13 @@ function BarButton({
           className={`flex items-center gap-1 rounded-full wrap-normal ${touch ? "min-h-11 px-3 text-sm" : "min-h-5 px-1"} ${selectionBarButtonHoverBg}`}
         >
           {label}
-          <kbd
-            className={`min-w-4 rounded-md px-1 text-center font-mono text-xs font-medium ${selectionBarKey}`}
-          >
-            {hotkey}
-          </kbd>
+          {hotkey === undefined ? null : (
+            <kbd
+              className={`min-w-4 rounded-md px-1 text-center font-mono text-xs font-medium ${selectionBarKey}`}
+            >
+              {keyTokens(hotkey).join(" ")}
+            </kbd>
+          )}
         </span>
       </TextButton>
     </span>
@@ -114,6 +117,8 @@ export function SelectedWordsBar(): ReactNode {
   useSelectionKeysInModals();
   const [shown, setShown] = useState<{ selection: QuotableSelection; touch: boolean } | null>(null);
   const barRef = useRef<HTMLDivElement>(null);
+  const quoteKey = useActionKeys("global.quote-reply")[0];
+  const defineKey = useActionKeys("global.define-selected-ask-words")[0];
 
   useEffect(() => {
     let pointerDown = false;
@@ -186,9 +191,9 @@ export function SelectedWordsBar(): ReactNode {
       role="toolbar"
       style={touch ? undefined : { left: -9999, top: -9999 }}
     >
-      <BarButton hotkey="q" label="Quote reply" onPress={quoteSelection} touch={touch} />
+      <BarButton hotkey={quoteKey} label="Quote reply" onPress={quoteSelection} touch={touch} />
       {define === undefined ? null : (
-        <BarButton hotkey="d" label="Define" onPress={define} touch={touch} />
+        <BarButton hotkey={defineKey} label="Define" onPress={define} touch={touch} />
       )}
     </div>,
     document.body

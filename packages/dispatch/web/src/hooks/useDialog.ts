@@ -34,8 +34,8 @@ import {
   tellPanelsDialogOpens,
 } from "../components/panel-nesting";
 import {
+  type ActionBinding,
   DIALOG_SCOPE,
-  type KeyBinding,
   LIST_TRIGGER,
   takesText,
   useKeymap,
@@ -216,14 +216,11 @@ function useOpener(open: boolean): RefObject<HTMLElement | null> {
 function closeKey(
   containerRef: RefObject<HTMLElement | null>,
   onCloseRef: RefObject<() => void>
-): KeyBinding {
+): ActionBinding {
   return {
+    action: "global.dialog.close",
     effect: "moves the reader",
-    id: "dialog.close",
     fallback: true,
-    inEditable: true,
-    keys: "Escape",
-    label: "Close dialog",
     run: () => onCloseRef.current(),
     when: () => innermostModal() === containerRef.current,
   };
