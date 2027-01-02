@@ -36,7 +36,7 @@
     "test:main": "bun test --parallel=4 --timeout=60000 --preload @legion/test-fixtures/row-deadline --path-ignore-patterns tests/open-asks-hook.test.ts --path-ignore-patterns tests/answers-claude.test.ts --path-ignore-patterns tests/legion-phase-hook-claude.test.ts --path-ignore-patterns tests/stop-open-asks-claude.test.ts --path-ignore-patterns tests/codex-real.test.ts --path-ignore-patterns tests/codex-real-terminal.test.ts",
     "test:alone": "bun test --parallel=4 --timeout=60000 --preload @legion/test-fixtures/row-deadline tests/codex-real-terminal.test.ts tests/open-asks-hook.test.ts tests/answers-claude.test.ts tests/codex-real.test.ts tests/legion-phase-hook-claude.test.ts tests/stop-open-asks-claude.test.ts",
     "test:stall": "bun test --timeout=60000 --preload @legion/test-fixtures/row-deadline tests/envoy-channel-stall.test.ts",
-    "lint": "bunx biome check src/ hooks/ scripts/"
+    "lint": "bunx biome check src/ hooks/ scripts/ tests/"
   },
   "devDependencies": {
     "@biomejs/biome": "2.5.15",
