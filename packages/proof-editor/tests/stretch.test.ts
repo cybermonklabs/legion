@@ -181,7 +181,13 @@ const BLOCKS: readonly ((line: string) => string)[] = [
 const LINE_ENDS = ["", "\n", "\n\n", "\n- a", "\n--- | ---", "  ", "# a", "- a"];
 
 const sideOf = (char: string) =>
-  /\s/.test(char) ? " " : /\d/.test(char) ? "0" : char === "" || /[\p{P}\p{S}]/u.test(char) ? "." : "a";
+  /\s/.test(char)
+    ? " "
+    : /\d/.test(char)
+      ? "0"
+      : char === "" || /[\p{P}\p{S}]/u.test(char)
+        ? "."
+        : "a";
 
 function signsOf(line: ProseMirrorNode): string[] {
   return line.children
@@ -270,7 +276,12 @@ describe("the same block as the whole one", () => {
 
   function sentFor({ stored: { markdown, inside: own } }: Found): string {
     signs = pick([0.05, 0.3]);
-    const middle = pick([part(), `${part()} ${part()}`, `a${pick(LINE_ENDS)}`, `${pick(LINE_ENDS)}a`]);
+    const middle = pick([
+      part(),
+      `${part()} ${part()}`,
+      `a${pick(LINE_ENDS)}`,
+      `${pick(LINE_ENDS)}a`,
+    ]);
     const sent = pick([` ${middle} `, markdown.replace(pick(markdown.split(" ")), () => middle)]);
     return sent.slice(own.starts && sent.startsWith(" ") ? 1 : 0);
   }
