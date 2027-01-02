@@ -3,8 +3,10 @@ package onesource
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -12,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -39,6 +42,7 @@ type Station struct {
 	People   *signin.People
 	Restored *Restored
 	Again    time.Duration
+	Patience time.Duration
 	Starts   int
 
 	chosen *Chosen
@@ -79,6 +83,7 @@ func (s *Station) choice(ctx context.Context, db *pgx.Conn, client *Client) (err
 
 const (
 	bootWithin    = 30 * time.Minute
+	bootPatience  = time.Minute
 	warmsWithin   = 32 * time.Second
 	passDeferred  = "dispatch: version pass deferred"
 	followsView   = "ask_follows"
@@ -113,7 +118,16 @@ func (s *Station) Serve(ctx context.Context, build Build, role, dsn string) (*Se
 	if err != nil {
 		return nil, err
 	}
-	if err := process.Until(ctx, bootWithin, func(ctx context.Context) bool { return answers(ctx, base+"/readyz") }); err != nil {
+	began, told := time.Now(), Word("")
+	ready := func(ctx context.Context) bool {
+		waits, up := answers(ctx, base+"/readyz")
+		if !up && waits != "" && waits != told && time.Since(began) >= cmp.Or(s.Patience, bootPatience) {
+			told = waits
+			s.Log.Say("a server waits before it serves", Name("build", Word(build)), Name("for", waits))
+		}
+		return up
+	}
+	if err := process.Until(ctx, bootWithin, ready); err != nil {
 		stopped := process.Stop()
 		s.unready(build, name, from)
 		return nil, errors.Join(err, stopped)
@@ -136,17 +150,33 @@ func freePort(ctx context.Context) (int, error) {
 	return listener.Addr().(*net.TCPAddr).Port, nil
 }
 
-func answers(ctx context.Context, address string) bool {
+var prerequisite = regexp.MustCompile(`^(?:(?:pass|migration) [a-z0-9_-]{1,120}|[a-z_]{1,40})$`)
+
+func answers(ctx context.Context, address string) (waits Word, up bool) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
-		return false
+		return "", false
 	}
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
-		return false
+		return "", false
 	}
-	_ = response.Body.Close()
-	return response.StatusCode == http.StatusOK
+	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode == http.StatusOK {
+		return "", true
+	}
+	var said struct {
+		Missing []string `json:"missing"`
+	}
+	if json.NewDecoder(io.LimitReader(response.Body, 1<<16)).Decode(&said) != nil {
+		return "", false
+	}
+	for i, one := range said.Missing {
+		if !prerequisite.MatchString(one) {
+			said.Missing[i] = "something else"
+		}
+	}
+	return Word(strings.Join(slices.Compact(said.Missing), ", ")), false
 }
 
 func (s *Station) logSize(name Word) int64 {

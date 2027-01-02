@@ -356,6 +356,9 @@ func TestARunInTheClusterMovesItsServersByTheCommandsAndMeasuresInTheOtherPod(t 
 			t.Errorf("%s holds %q; want %q", name, got, content)
 		}
 	}
+	if pages, err := os.ReadDir(filepath.Join(work, "web")); err != nil || len(pages) != 0 {
+		t.Errorf("the servers of the measuring get the web pages %v, %v; want none, since no migrate step stored them and a server waits for those it has", pages, err)
+	}
 	if out := c.out.String(); strings.Contains(out, "planted") || !strings.Contains(out, "measured 7") {
 		t.Errorf("the log lacks the measuring's lines or holds a secret: %s", out)
 	}

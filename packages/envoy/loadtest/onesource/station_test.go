@@ -88,6 +88,41 @@ func TestAServerHandlesTheTextOfFilesAsItsCopyDoes(t *testing.T) {
 	}
 }
 
+func TestAServerThatWaitsSaysForWhat(t *testing.T) {
+	t.Parallel()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		patience time.Duration
+		missing  string
+		want     string
+	}{
+		{time.Nanosecond, `["migration 20270101000020_first", "pass person-answers-fill", "assets"]`, `"for":"migration 20270101000020_first, pass person-answers-fill, assets"`},
+		{time.Nanosecond, `["a Planted-Word", "assets"]`, `"for":"something else, assets"`},
+		{time.Hour, `["assets"]`, ""},
+		{time.Nanosecond, `[]`, ""},
+	} {
+		var log bytes.Buffer
+		station := &onesource.Station{
+			Log: onesource.NewLog(&log, time.Now), Dir: t.TempDir(), Settings: []string{asServer + "=says", waitsFor + `={"ready":false,"missing":` + c.missing + `}`},
+			Program: func(onesource.Build) string { return self }, Deferred: time.Second, Patience: c.patience,
+		}
+		serving, err := station.Serve(t.Context(), "head", "api", "postgres://nowhere")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := serving.Stop(); err != nil {
+			t.Fatal(err)
+		}
+		said := strings.Count(log.String(), `"what":"a server waits before it serves","build":"head",`+c.want)
+		if (said == 1) != (c.want != "") || c.want == "" && log.Len() > 0 {
+			t.Errorf("a server that waits for %s: %s", c.missing, log.String())
+		}
+	}
+}
+
 func TestAMigrateStepThatWasOnlyRefusedALockStartsAgain(t *testing.T) {
 	t.Parallel()
 	self, err := os.Executable()

@@ -642,7 +642,7 @@ func (t *There) work() string { return path.Join(t.Work, t.clone.secret) }
 
 func (t *There) attend(ctx context.Context) error {
 	work := t.work()
-	if _, err := t.inRunner(ctx, nil, `umask 077 && rm -rf "$1" && mkdir -p "$1/asks" "$1/web" "$1/logs" && : >"$1/web/index.html"`, work); err != nil {
+	if _, err := t.inRunner(ctx, nil, `umask 077 && rm -rf "$1" && mkdir -p "$1/asks" "$1/web" "$1/logs"`, work); err != nil {
 		return Fail("the directory of the measuring", err)
 	}
 	if err := t.settings(ctx); err != nil {

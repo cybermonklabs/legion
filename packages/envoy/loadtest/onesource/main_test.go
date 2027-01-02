@@ -3,6 +3,7 @@ package onesource_test
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"testing"
@@ -18,6 +19,7 @@ const (
 	works    = "ONESOURCE_TEST_WORK"
 
 	migrateSays = "ONESOURCE_TEST_MIGRATION_SAYS"
+	waitsFor    = "ONESOURCE_TEST_WAITS_FOR"
 )
 
 func runs(setting string) {
@@ -54,7 +56,13 @@ func TestMain(m *testing.M) {
 		if mode == "says" {
 			fmt.Println(`{"message":"dispatch: version pass deferred"}`)
 		}
-		if err := http.ListenAndServe("127.0.0.1:"+os.Getenv("DISPATCH_PORT"), http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})); err != nil {
+		looks := 0
+		if err := http.ListenAndServe("127.0.0.1:"+os.Getenv("DISPATCH_PORT"), http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if looks++; looks <= 3 && os.Getenv(waitsFor) != "" {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = io.WriteString(w, os.Getenv(waitsFor))
+			}
+		})); err != nil {
 			os.Exit(1)
 		}
 	}
