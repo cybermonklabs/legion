@@ -61,7 +61,7 @@ jobs:
           printf 'checkout=%s\nimage=%s\nworkflow=%s\nrun=%s\nattempt=%s\n' \
             "$TESTED_SHA" "$LEGION_E2E_IMAGE" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" \
             > "$FIRST_MESSAGE_POD_EVIDENCE_DIR/input.txt"
-      - name: Configure the disposable broker identity and Kind CPU requests
+      - name: Configure the dedicated baseline fixture
         run: |
           set -euo pipefail
           python3 - <<'PY'
@@ -87,10 +87,49 @@ jobs:
               + '\tr.cfg.Runtime.Kubernetes.Resources.Issue.CPURequest = "500m"\n'
               + '\tr.cfg.Runtime.Kubernetes.RepositoryCache.Resources.CPURequest = "250m"\n'
           )
-          path.write_text(source.replace(anchor, fixture).replace(resources, configured))
+          calls = ("proof.run(taskClient, impl)", "proof.tasks()...")
+          if any(source.count(call) != 1 for call in calls):
+              raise SystemExit("expected one workspace scenario and its task plan in the baseline fixture")
+          path.write_text(source.replace(anchor, fixture).replace(resources, configured)
+                          .replace(calls[0], "proof.runExplicitPodBaseline(taskClient, impl)")
+                          .replace(calls[1], "proof.explicitPodBaselineTasks()..."))
+
+          workspace = path.with_name("first_message_workspace_live_test.go")
+          source = workspace.read_text()
+          method = "func (p *podWorkspaceProof) run(client *dispatch.HTTPClient, impl supervise.Claim) {\n"
+          writer_end = "\tleaseObserved := p.t.Run("
+          siblings = "\tfirstMessageMakeChecksReady("
+          siblings_end = "\tfirstTraceOK := "
+          if source.count(method) != 1:
+              raise SystemExit("expected one installed workspace scenario")
+          start = source.index(method)
+          body = start + len(method)
+          writer = source[body:source.index(writer_end, body)]
+          shared = source[source.index(siblings, body):source.index(siblings_end, body)]
+          baseline = method.replace(") run(", ") runExplicitPodBaseline(") + writer + shared + (
+              "\tif p.t.Failed() {\n"
+              "\t\treturn\n"
+              "\t}\n"
+              '\tp.mustExec("touch", workspaceProofState+"/end-turn")\n'
+              "\tp.observeOwnPod(client, impl, writer)\n"
+              "}\n\n"
+              "func (p *podWorkspaceProof) explicitPodBaselineTasks() []dispatch.WorkflowTask {\n"
+              "\ttasks := p.tasks()\n"
+              "\tselected := tasks[:0]\n"
+              "\tfor _, task := range tasks {\n"
+              '\t\tif task.ID == workspaceOwnPodTask || task.ID == "pod-check" {\n'
+              "\t\t\tselected = append(selected, task)\n"
+              "\t\t}\n"
+              "\t}\n"
+              "\treturn selected\n"
+              "}\n\n"
+          )
+          workspace.write_text(source[:start] + baseline + source[start:])
           PY
-          test "$(git diff --name-only)" = packages/daemon/internal/daemon/first_message_pod_kind_live_test.go
-      - name: Run the workspace scenarios
+          git diff --name-only | diff -u <(printf '%s\n' \
+            packages/daemon/internal/daemon/first_message_pod_kind_live_test.go \
+            packages/daemon/internal/daemon/first_message_workspace_live_test.go) -
+      - name: Run the sibling Pod and explicit task Pod scenarios
         id: scenario
         run: |
           set -euo pipefail
