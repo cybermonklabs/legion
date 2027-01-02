@@ -20,7 +20,8 @@ var movedItemKinds = KindsOf(graphstore.KindAsk, graphstore.KindComment, graphst
 // (VisibilityArg: VisibleEnd, with no test of staleness, since none of the four kinds is a
 // standing kind), and where the reader may read it by the project rule that every read holds that
 // kind to, for the viewer that viewer binds (readerArgument; nil for a reader who sees every row):
-// an ask's and a comment's is the rule of their node kinds (itemSourceReadable), and a
+// an ask's and a comment's is the rule of their node kinds (itemAccess, over the moved item's row
+// and not the row of the item that moved, so a loader reads no row of its own again), and a
 // requirement's and a check's, nodes that the graph store holds alone, the store's
 // (storeSourceReadable).
 func ItemMovedToSQL(kind, id, param string, viewer func() string) string {
@@ -30,12 +31,18 @@ func ItemMovedToSQL(kind, id, param string, viewer func() string) string {
 			return visible
 		}
 		return visible + ` and (case ` + kindExpr + `
-			when '` + graphstore.KindAsk + `' then ` + itemSourceReadable(ItemAsk)(idExpr, true, viewer) + `
-			when '` + graphstore.KindComment + `' then ` + itemSourceReadable(ItemComment)(idExpr, true, viewer) + `
+			when '` + graphstore.KindAsk + `' then ` + movedItemReadable(ItemAsk, idExpr, viewer) + `
+			when '` + graphstore.KindComment + `' then ` + movedItemReadable(ItemComment, idExpr, viewer) + `
 			when '` + graphstore.KindRequirement + `' then ` + storeSourceReadable(graphstore.KindRequirement)(idExpr, true, viewer) + `
 			when '` + graphstore.KindCheck + `' then ` + storeSourceReadable(graphstore.KindCheck)(idExpr, true, viewer) + `
 			else false end)`
 	})
+}
+
+func movedItemReadable(kind ItemKind, id string, viewer func() string) string {
+	tables, _ := kind.tables()
+	return `exists (select 1 from ` + tables.items + ` moved_item where moved_item.id = ` + store.CastableUUID(id) +
+		itemAccess(kind, "moved_item", viewer) + ` offset 0)`
 }
 
 // ItemMovedToQueue queues the read of ItemMovedToSQL for one item into address, "" where there is
