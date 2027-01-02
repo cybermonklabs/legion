@@ -14,8 +14,8 @@ import (
 
 func TestMain(m *testing.M) {
 	if os.Getenv(runAsChecker) == "1" {
-		acceptedMigrations = nil
 		main()
+		acceptedMigrations = nil
 		os.Exit(0)
 	}
 	fixtureenv.MustGuard()
