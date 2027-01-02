@@ -211,7 +211,10 @@ func (s *server) testReportSource(ctx context.Context, project string, run ciphe
 		return testReportSource{}, reportSourceRefused("this token's job runs %s, and only the publisher %s at the default branch %s sends reports",
 			run.WorkflowRef, settings.Publisher, settings.DefaultBranch)
 	}
-	producer, _ := settings.Producer(run.CallingWorkflow)
+	producer, isProducer := settings.Producer(run.CallingWorkflow)
+	if !isProducer {
+		return testReportSource{}, reportSourceRefused("this token's run is of the workflow %s, which the settings of %s do not name as a producer", run.CallingWorkflow, run.Repository)
+	}
 	source := testReportSource{project: project, run: run, settings: settings, producer: producer, commit: run.SHA, branch: settings.DefaultBranch}
 	switch {
 	case run.EventName == "pull_request" && pullRequestMergeRef.MatchString(run.Ref):
@@ -321,6 +324,9 @@ func bindStagingReport(ctx context.Context, q store.Queryer, run cipheroauth.Run
 // GitHub's merge_group event for the run's ref. The merge queue's own read records a group with no
 // ref, which does not count.
 func bindMergeGroupReport(ctx context.Context, q store.Queryer, run cipheroauth.Run) error {
+	if run.ID != 0 {
+		return nil
+	}
 	var recorded bool
 	if err := q.QueryRow(ctx, `select exists (select 1 from merge_window_merge_groups
 		where lower(repo) = lower($1) and head_sha = $2 and head_ref = $3)`,
