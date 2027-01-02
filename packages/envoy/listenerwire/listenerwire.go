@@ -491,11 +491,15 @@ type StoppedSessionInfo struct {
 
 const LiveMoveRegistrationView = "live-move-registration"
 
+// LiveMoveRegistration is visible only to Dispatch. Capabilities are the open list the session
+// declared when it subscribed; Dispatch reads AnswerKeyCapability there, beside
+// RegistrationPrincipal, before it moves an answer to the session (INFRA-204).
 type LiveMoveRegistration struct {
-	SessionID             string `json:"session_id"`
-	KeyThumbprint         string `json:"key_thumbprint,omitempty"`
-	ProofHash             string `json:"proof_hash,omitempty"`
-	RegistrationPrincipal string `json:"registration_principal,omitempty"`
+	SessionID             string   `json:"session_id"`
+	KeyThumbprint         string   `json:"key_thumbprint,omitempty"`
+	ProofHash             string   `json:"proof_hash,omitempty"`
+	RegistrationPrincipal string   `json:"registration_principal,omitempty"`
+	Capabilities          []string `json:"capabilities,omitempty"`
 }
 
 const StoppedMoveOwnerView = "stopped-move-owner"
@@ -730,15 +734,16 @@ type CapabilityRefusal struct {
 }
 
 type LegionAgentEntry struct {
-	SessionID     string `json:"session_id"`
-	LegionProject string `json:"legion_project"`
-	Issue         string `json:"issue"`
-	Role          string `json:"role"`
-	RoleToken     string `json:"role_token"`
-	Title         string `json:"title"`
-	Harness       string `json:"harness"`
-	StartedAt     string `json:"started_at"`
-	RecordedAt    string `json:"recorded_at,omitempty"`
+	SessionID     string   `json:"session_id"`
+	LegionProject string   `json:"legion_project"`
+	Issue         string   `json:"issue"`
+	Role          string   `json:"role"`
+	RoleToken     string   `json:"role_token"`
+	Title         string   `json:"title"`
+	Harness       string   `json:"harness"`
+	StartedAt     string   `json:"started_at"`
+	RecordedAt    string   `json:"recorded_at,omitempty"`
+	Capabilities  []string `json:"capabilities,omitempty"`
 }
 
 type LegionAgent struct {
