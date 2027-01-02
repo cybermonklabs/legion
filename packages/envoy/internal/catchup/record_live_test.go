@@ -316,18 +316,19 @@ func TestARecordThatNeedsHeartbeatsRestsOnAPresenceStoredInTheLast55Seconds(t *t
 			r := startReplicaThatNeedsHeartbeats(t, store.url, store.clock, true)
 			var happening atomic.Int64
 			held := make(chan *natsgo.Msg, 1)
+			kept := store.keepPresences(t)
 			_, err := store.admin.Subscribe("$KV."+native.PresenceBucket+".*.*", func(write *natsgo.Msg) {
-				answer := fmt.Appendf(nil, `{"stream":%q,"seq":1}`, presenceStream)
 				switch event(happening.Load()) {
 				case storedAcrossASleep:
 					r.waits.sleep(t, sleeps)
 				case refused:
-					answer = []byte(`{"error":{"code":503,"err_code":10008,"description":"JetStream system temporarily unavailable"}}`)
+					_ = write.Respond([]byte(`{"error":{"code":503,"err_code":10008,"description":"JetStream system temporarily unavailable"}}`))
+					return
 				case endsLast:
 					held <- write
 					return
 				}
-				_ = write.Respond(answer)
+				_ = write.Respond(kept.store(write))
 			})
 			require.NoError(t, err)
 			require.NoError(t, store.admin.FlushWithContext(testnats.Context(t)))

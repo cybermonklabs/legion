@@ -955,7 +955,7 @@ func TestAGoodbyeThatTwoReplicasTakeEndsTheSessionWithinItsLiveWindow(t *testing
 		_, err := presence.Write(testnats.Context(t), r.service.StorageLogin(), string(sessionB), presenceOf(sessionB, "b1"))
 		require.NoError(t, err)
 	}
-	require.Equal(t, 4+2, stored.count(), "a replica writes the presence of a session that has left again")
+	require.Equal(t, 3+2, stored.count(), "a replica writes the presence of a session that has left again")
 	if at, looksLive := stored.last(string(sessionA)); looksLive {
 		require.LessOrEqual(t, at.Sub(left), storeTimeout, "how long after the session left its presence was stored last, and it looks live for %s from then", contracts.SessionLiveWindow)
 	}

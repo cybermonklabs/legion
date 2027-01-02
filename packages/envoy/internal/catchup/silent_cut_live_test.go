@@ -3,6 +3,8 @@
 package catchup_test
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -186,9 +188,52 @@ type presences struct {
 	writes   int
 }
 
+type keptPresences struct {
+	mu       sync.Mutex
+	messages map[string]natsgo.RawStreamMsg
+	revision uint64
+}
+
+func (s *timedStore) keepPresences(t *testing.T) *keptPresences {
+	t.Helper()
+	k := &keptPresences{messages: map[string]natsgo.RawStreamMsg{}}
+	_, err := s.admin.Subscribe(valueRead+presenceStream, func(get *natsgo.Msg) { _ = get.Respond(k.read(get.Data)) })
+	require.NoError(t, err)
+	return k
+}
+
+func (k *keptPresences) store(write *natsgo.Msg) (answer []byte) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.revision++
+	if len(write.Data) > 0 {
+		k.messages[write.Subject] = natsgo.RawStreamMsg{Subject: write.Subject, Sequence: k.revision, Data: write.Data, Time: time.Now()}
+	} else {
+		delete(k.messages, write.Subject)
+	}
+	return fmt.Appendf(nil, `{"stream":%q,"seq":%d}`, presenceStream, k.revision)
+}
+
+func (k *keptPresences) read(request []byte) (answer []byte) {
+	var get struct {
+		Subject string `json:"last_by_subj"`
+	}
+	if err := json.Unmarshal(request, &get); err != nil {
+		return fmt.Appendf(nil, `{"error":{"code":400,"err_code":10025,"description":%q}}`, err.Error())
+	}
+	k.mu.Lock()
+	message, stands := k.messages[get.Subject]
+	k.mu.Unlock()
+	if !stands {
+		return []byte(`{"error":{"code":404,"err_code":10037,"description":"no message found"}}`)
+	}
+	return fmt.Appendf(nil, `{"message":{"subject":%q,"seq":%d,"data":%q,"time":%q}}`,
+		message.Subject, message.Sequence, base64.StdEncoding.EncodeToString(message.Data), message.Time.Format(time.RFC3339Nano))
+}
+
 func (s *timedStore) takePresences(t *testing.T) *presences {
 	t.Helper()
-	p := &presences{storedAt: map[string]time.Time{}}
+	p, kept := &presences{storedAt: map[string]time.Time{}}, s.keepPresences(t)
 	_, err := s.admin.Subscribe("$KV."+native.PresenceBucket+".*.*", func(write *natsgo.Msg) {
 		session := strings.Split(write.Subject, ".")[2]
 		p.mu.Lock()
@@ -199,7 +244,7 @@ func (s *timedStore) takePresences(t *testing.T) *presences {
 			delete(p.storedAt, session)
 		}
 		p.mu.Unlock()
-		_ = write.Respond(fmt.Appendf(nil, `{"stream":%q,"seq":1}`, presenceStream))
+		_ = write.Respond(kept.store(write))
 	})
 	require.NoError(t, err)
 	require.NoError(t, s.admin.FlushWithContext(testnats.Context(t)))
