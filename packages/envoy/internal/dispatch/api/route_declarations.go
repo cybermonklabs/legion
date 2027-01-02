@@ -27,7 +27,7 @@ func RouteDeclarations(routes []core.Route) []requestkit.RouteDeclaration {
 			NoRequestKey:        !slices.ContainsFunc(answering, func(held *core.ApiRoute) bool { return !held.NoRequestKey }),
 			CallerIntrospection: !slices.ContainsFunc(answering, func(held *core.ApiRoute) bool { return !held.CallerIntrospection }),
 			AnswersAsOf:         slices.ContainsFunc(answering, func(held *core.ApiRoute) bool { return answersAtACut(*held) }),
-			ReleasesRefusals:    slices.ContainsFunc(answering, func(held *core.ApiRoute) bool { return held.ReleasesRefusals() }),
+			ReleasesRefusals:    slices.ContainsFunc(answering, func(held *core.ApiRoute) bool { return held.ReleasesRefusals() || held.Hooks.WithholdsStoredSuccess != nil }),
 		}
 	}
 	return declarations
