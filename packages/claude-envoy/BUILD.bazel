@@ -86,7 +86,7 @@ _BUILD_SOURCES = _CODE + [
     "//packages/contracts:daemon_api_fixtures",
     "//packages/dispatch-client:dispatch_cli",
     "//packages/envoy-client:srcs",
-    "//packages/pi-legion:reads_claude_envoy",
+    "//packages/pi-legion:agents",
     "//packages/pi-shared:srcs",
     "//scripts:codex-skill-transform.ts",
     "//scripts:plugin-skills.ts",

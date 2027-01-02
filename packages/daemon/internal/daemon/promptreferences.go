@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -52,6 +53,7 @@ func promptReferences(manifest string, skills []string) (promptrefs.Names, error
 type promptCheck struct {
 	names           promptrefs.Names
 	skipAgentModels bool
+	remedy          string
 }
 
 const (
@@ -77,7 +79,7 @@ func (c promptCheck) assignments() []string {
 func (c promptCheck) refusal(output, lane string) error {
 	var refusals []error
 	for _, kind := range promptrefs.Kinds {
-		refusals = append(refusals, kindRefusal(kind, output, c.names[kind], lane))
+		refusals = append(refusals, kindRefusal(kind, output, c.names[kind], lane, cmp.Or(c.remedy, promptKinds[kind].remedy)))
 	}
 	if !c.skipAgentModels {
 		refusals = append(refusals, agentModelRefusal(output, c.names[promptrefs.TaskAgents], lane))
@@ -120,7 +122,7 @@ func agentModelRefusal(output string, agents map[string][]string, lane string) e
 
 func unresolvable(kind promptrefs.Kind) string { return kind.Variable() + "_UNRESOLVABLE=" }
 
-func kindRefusal(kind promptrefs.Kind, output string, named map[string][]string, lane string) error {
+func kindRefusal(kind promptrefs.Kind, output string, named map[string][]string, lane, remedy string) error {
 	if len(named) == 0 {
 		return nil
 	}
@@ -136,7 +138,7 @@ func kindRefusal(kind promptrefs.Kind, output string, named map[string][]string,
 			for _, name := range strings.Split(rest, ",") {
 				missing = append(missing, name+" ("+k.namedBy+" "+strings.Join(named[name], ", ")+")")
 			}
-			return fmt.Errorf("Oh My Pi, %s, finds no %s %s: %s. %s", lane, k.noun, strings.Join(missing, "; "), k.consequence, k.remedy)
+			return fmt.Errorf("Oh My Pi, %s, finds no %s %s: %s. %s", lane, k.noun, strings.Join(missing, "; "), k.consequence, remedy)
 		}
 		if rest, ok := strings.CutPrefix(line, unresolvable(kind)); ok {
 			return fmt.Errorf("Oh My Pi, %s, could not resolve %ss for the load probe (%s): pin a fork release whose %s the probe can import", lane, k.noun, rest, k.discoveryName)

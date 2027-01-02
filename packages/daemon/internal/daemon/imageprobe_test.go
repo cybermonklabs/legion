@@ -82,6 +82,27 @@ agents:available-slowly) sleep 2; echo LEGION_OMP_AGENTS=available >&2; exit 0 ;
 agents:missing-then-hang) echo LEGION_OMP_AGENTS=missing >&2; held; exit 0 ;;
 load:yes) printf '%b' "$legion$with_envoy" >&2; exit 0 ;;
 load:no) echo LEGION_PLUGIN_LOADED=no >&2; exit 0 ;;
+load:no-agents) echo LEGION_PLUGIN_LOADED=no >&2; echo "LEGION_PROMPT_AGENTS_MISSING=$LEGION_PROMPT_AGENTS" >&2; exit 0 ;;
+load:silent) exit 0 ;;
+# As the real probe answers from discovery: a name resolves when one of the roots holds its skill or agent file.
+load:roots) echo LEGION_PLUGIN_LOADED=no >&2
+  for which in SKILLS AGENTS; do
+    eval "named=\${LEGION_PROMPT_$which:-}"
+    [ -n "$named" ] || continue
+    missing='' saved=$IFS IFS=,
+    for name in $named; do
+      found='' IFS=:
+      for r in $LEGION_PROMPT_ROOTS; do
+        if [ "$which" = SKILLS ]; then [ -e "$r/skills/$name/SKILL.md" ] && found=1; else [ -e "$r/agents/$name.md" ] && found=1; fi
+      done
+      IFS=,
+      [ -n "$found" ] || missing="$missing${missing:+,}$name"
+    done
+    IFS=$saved
+    if [ -n "$missing" ]; then echo "LEGION_PROMPT_${which}_MISSING=$missing" >&2; else echo "LEGION_PROMPT_$which=resolved" >&2; fi
+    if [ "$which" = AGENTS ]; then echo LEGION_AGENT_MODELS=resolved >&2; fi
+  done
+  exit 0 ;;
 load:elsewhere) printf '%b' "LEGION_PLUGIN_LOADED=yes\nLEGION_PLUGIN_LOADED_FROM=$(url "$dir/elsewhere/pi-legion/dist/legion.js")\nLEGION_PLUGIN_ENVOY_INTERFACE=1\n$with_envoy" >&2; exit 0 ;;
 load:no-envoy) printf '%b' "${legion}LEGION_ENVOY_INTERFACE=none\n" >&2; exit 0 ;;
 load:envoy-mismatch) printf '%b' "${legion}LEGION_ENVOY_INTERFACE=2\nLEGION_ENVOY_LOADED_FROM=$(url "$envoy/dist/envoy.js")?mtime=1\n" >&2; exit 0 ;;

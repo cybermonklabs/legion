@@ -1077,6 +1077,43 @@ bun_test(
     script = None,
 )
 
+bun_test(
+    name = "bun_test_role_agents",
+    size = "small",
+    srcs = ["role-agents.test.ts"],
+    bun_args = ["scripts/role-agents.test.ts"],
+    data = [
+        "codex-skill-transform.ts",
+        "role-agents.ts",
+        "//packages/pi-legion:agents",
+        "//packages/pi-shared:srcs",
+        "//skills:tree",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_stage_role_files",
+    size = "small",
+    srcs = ["stage-role-files.test.ts"],
+    bun_args = ["scripts/stage-role-files.test.ts"],
+    data = [
+        "codex-skill-transform.ts",
+        "generate-role-files.ts",
+        "install-role-files.sh",
+        "pi-plugin-prepack.sh",
+        "plugin-skills.ts",
+        "role-agents.ts",
+        "stage-role-files.sh",
+        "//packages/pi-legion:agents",
+        "//packages/pi-shared:srcs",
+        "//skills:tree",
+    ],
+    directory = "",
+    script = None,
+)
+
 filegroup(
     name = "e2e_files",
     srcs = glob(["e2e/**"]),
