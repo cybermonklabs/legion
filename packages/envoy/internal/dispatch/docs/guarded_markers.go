@@ -178,14 +178,20 @@ type messageRecord struct {
 	marks   sync.Locker
 	version atomic.Int64
 	facts   atomic.Pointer[waitingMessage]
-	beside  atomic.Pointer[[]guardedRange]
+	beside  atomic.Pointer[map[crdt.ClientID]uint64]
 }
 
-func (m *messageRecord) standBeside(refused []guardedRange) {
+func (m *messageRecord) standBeside(refused map[crdt.ClientID]uint64, ranges []guardedRange) {
+	beside := make(map[crdt.ClientID]uint64)
 	if known := m.beside.Load(); known != nil {
-		refused = slices.Concat(*known, refused)
+		maps.Copy(beside, *known)
 	}
-	m.beside.Store(&refused)
+	for _, own := range ranges {
+		if clock, found := refused[own.client]; found {
+			lowerRefusedClocks(beside, []crdt.ID{{Client: own.client, Clock: clock}})
+		}
+	}
+	m.beside.Store(&beside)
 }
 
 func (m *messageRecord) refusedWhole(from map[crdt.ClientID]uint64, ranges []guardedRange) bool {
@@ -193,7 +199,7 @@ func (m *messageRecord) refusedWhole(from map[crdt.ClientID]uint64, ranges []gua
 		return false
 	}
 	if beside := m.beside.Load(); beside != nil {
-		ranges = withoutRanges(ranges, *beside)
+		ranges = rangesBefore(*beside, ranges)
 	}
 	return anyRefused(from, ranges)
 }
