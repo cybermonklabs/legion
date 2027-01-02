@@ -734,3 +734,79 @@ test("a press on a header cell outside its words reaches the editor, and a press
     await cleanUp();
   }
 });
+
+test("after Read by page, a writer who comes back to the editor types at the caret, not over the rows the page hid", async () => {
+  const { cleanUp, editor, frames } = await mountTables(`${LONG_TABLE}\n\nWords after the table.`);
+  try {
+    const [frame] = frames;
+    const controls = within(frame);
+    await controls.findByText("Page 1 of 3");
+    const { view } = editor;
+    act(() => view.focus());
+    act(() => {
+      view.dispatch(
+        view.state.tr.setSelection(
+          TextSelection.create(
+            view.state.doc,
+            cellAt(view, 10, 0) + 2,
+            view.state.doc.content.size - 2
+          )
+        )
+      );
+    });
+    expect(frame.hasAttribute(FIRST_PAGE)).toBe(false);
+    const page = document.getSelection();
+    expect(page?.isCollapsed).toBe(false);
+    await userEvent.setup().click(await controls.findByRole("button", { name: "Read by page" }));
+    await waitFor(() => expect(view.state.selection.empty).toBe(true));
+    expect(view.hasFocus()).toBe(false);
+    act(() => view.dom.focus());
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    });
+    expect(view.state.selection.empty).toBe(true);
+    expect(view.state.selection.to).toBeLessThan(endOfRow(view, 50));
+    expect(page?.isCollapsed).toBe(true);
+    if (page?.anchorNode == null) throw new Error("the page has no selection");
+    expect(view.posAtDOM(page.anchorNode, page.anchorOffset)).toBe(view.state.selection.head);
+    expect(frame.hasAttribute(FIRST_PAGE)).toBe(true);
+  } finally {
+    await cleanUp();
+  }
+});
+
+test("after Read by page, a caret the page placed since then stays when the writer comes back", async () => {
+  const { cleanUp, editor, frames } = await mountTables(`${LONG_TABLE}\n\nWords after the table.`);
+  try {
+    const [frame] = frames;
+    const controls = within(frame);
+    await controls.findByText("Page 1 of 3");
+    const { view } = editor;
+    act(() => view.focus());
+    act(() => {
+      view.dispatch(
+        view.state.tr.setSelection(
+          TextSelection.create(
+            view.state.doc,
+            cellAt(view, 10, 0) + 2,
+            view.state.doc.content.size - 2
+          )
+        )
+      );
+    });
+    await userEvent.setup().click(await controls.findByRole("button", { name: "Read by page" }));
+    await waitFor(() => expect(view.state.selection.empty).toBe(true));
+    const placed = cellAt(view, 5, 0) + 3;
+    const { node, offset } = view.domAtPos(placed);
+    document.getSelection()?.collapse(node, offset);
+    act(() => view.dom.focus());
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    });
+    const page = document.getSelection();
+    if (page?.anchorNode == null) throw new Error("the page has no selection");
+    expect(view.posAtDOM(page.anchorNode, page.anchorOffset)).toBe(placed);
+  } finally {
+    await cleanUp();
+  }
+});

@@ -13,6 +13,7 @@ import type { EditorView, NodeView, ViewMutationRecord } from "@milkdown/kit/pro
 import { $prose } from "@milkdown/kit/utils";
 import { blockIdOf } from "./editor/schema/block-ids";
 import { insertMenusOf } from "./file-insertion";
+import { domObserverOf } from "./progressive-build";
 import { resizeObserverOf } from "./scroller-names";
 import { isADocumentLoad } from "./table-editing";
 import {
@@ -234,6 +235,30 @@ function throughLocalWork(tr: Transaction, since: LocalWork): LocalWork {
   return { changed: added, moved: true };
 }
 
+interface PageSelection {
+  readonly anchorNode: Node;
+  readonly anchorOffset: number;
+  readonly focusNode: Node;
+  readonly focusOffset: number;
+}
+
+function pageSelectionOf(view: EditorView): PageSelection | undefined {
+  const page = view.dom.ownerDocument.getSelection();
+  if (page === null || page.anchorNode === null || page.focusNode === null) return undefined;
+  if (!view.dom.contains(page.anchorNode) || !view.dom.contains(page.focusNode)) return undefined;
+  const { anchorNode, anchorOffset, focusNode, focusOffset } = page;
+  return { anchorNode, anchorOffset, focusNode, focusOffset };
+}
+
+function samePlace(left: PageSelection, right: PageSelection): boolean {
+  return (
+    left.anchorNode === right.anchorNode &&
+    left.anchorOffset === right.anchorOffset &&
+    left.focusNode === right.focusNode &&
+    left.focusOffset === right.focusOffset
+  );
+}
+
 function selectionCovers(view: EditorView, from: number, to: number): boolean {
   return view.state.selection.ranges.some(({ $from, $to }) => $from.pos < to && $to.pos > from);
 }
@@ -247,6 +272,7 @@ class TableFrames {
   private order: readonly TableFrameView[] | undefined;
   private announcedAnchor: HTMLElement | undefined;
   private drag: "none" | "pressed" | "selecting" = "none";
+  private stalePage: PageSelection | undefined;
 
   constructor(
     readonly options: TableFrameOptions,
@@ -345,7 +371,24 @@ class TableFrames {
       if (!selectionCovers(view, hidden.from, hidden.to)) return;
       const shown = Selection.near(view.state.doc.resolve(hidden.from), -1);
       view.dispatch(view.state.tr.setSelection(shown));
+      this.stalePage = view.hasFocus() ? undefined : pageSelectionOf(view);
     });
+  }
+
+  drawSelectionOnReturn(view: EditorView): void {
+    const stale = this.stalePage;
+    this.stalePage = undefined;
+    const page = view.dom.ownerDocument.getSelection();
+    const now = pageSelectionOf(view);
+    if (stale === undefined || page === null || now === undefined || !samePlace(stale, now)) return;
+    const observer = domObserverOf(view);
+    const { anchor, head } = view.state.selection;
+    const start = view.domAtPos(anchor);
+    const end = view.domAtPos(head);
+    observer.disconnectSelection();
+    page.setBaseAndExtent(start.node, start.offset, end.node, end.offset);
+    observer.setCurSelection();
+    observer.connectSelection();
   }
 
   startSelection(event: MouseEvent): void {
@@ -641,6 +684,7 @@ export function tableFramesPlugin(options: TableFrameOptions, label: string | un
         },
         handleDOMEvents: {
           focus(view) {
+            frames.drawSelectionOnReturn(view);
             frames.revealSelected(view);
             return false;
           },

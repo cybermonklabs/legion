@@ -162,7 +162,6 @@ interface ViewSelectionInternals {
 }
 
 export function keepPageSelection(view: EditorView): void {
-  // The editor's DOM observer would replace a selection drawn over the projected rows.
   const { domObserver, input } = view as unknown as ViewSelectionInternals;
   domObserver.setCurSelection();
   if (input.mouseDown !== null) input.mouseDown.delayedSelectionSync = false;
