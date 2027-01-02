@@ -21,8 +21,8 @@ describe("sendToDispatch: answer classification", () => {
   const dir = tempDir();
 
   const baseArgs = {
-    method: "PUT" as const,
-    path: "/api/v2/issues/INFRA-100/runs/attempt-abc/reports",
+    method: "POST" as const,
+    path: "/api/internal/issues/INFRA-100/runs/attempt-abc/reports",
     key: "test-key-1",
     body: '{"test": true}',
     savedDir: dir,

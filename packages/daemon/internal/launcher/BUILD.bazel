@@ -191,6 +191,7 @@ go_test(
         "agentlogin_namespace_test.go",
         "agentlogin_review_test.go",
         "agentlogin_test.go",
+        "agentnoroute_test.go",
         "agentorders_test.go",
         "agentprocess_test.go",
         "agentreports_test.go",

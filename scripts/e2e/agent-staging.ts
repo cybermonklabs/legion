@@ -1852,7 +1852,7 @@ async function selfTest() {
     console.error("FAIL self-test", what, "got", JSON.stringify(got), "want", JSON.stringify(want));
   };
 
-  const report = { method: "PUT", path: "/api/v2/issues/T-1/runs/r/reports", body: "{}" };
+  const report = { method: "POST", path: "/api/internal/issues/T-1/runs/r/reports", body: "{}" };
   const seen = (more: Partial<Seen>): Seen => ({ door: "dispatch", ...report, ...more });
   const order = (words: string, options: Record<string, string> = {}) =>
     orderOf("T-1", words.split(" "), options);
@@ -1880,16 +1880,16 @@ async function selfTest() {
       seen({ door: "model", pod: "T-2" }),
       false,
     ],
-    ["a match", order("dispatch count", { match: "^PUT .*/reports$" }), seen({}), true],
+    ["a match", order("dispatch count", { match: "^POST .*/reports$" }), seen({}), true],
     [
       "a match in a coded path",
-      order("dispatch count", { match: "^PUT /api/v2/issues/T-1/runs/[^/]+/reports$" }),
-      seen({ path: "/api/v2/issues/T%2D1/runs/r/report%73" }),
+      order("dispatch count", { match: "^POST /api/internal/issues/T-1/runs/[^/]+/reports$" }),
+      seen({ path: "/api/internal/issues/T%2D1/runs/r/report%73" }),
       true,
     ],
     [
       "no match",
-      order("dispatch count", { match: "^PUT .*/reports$" }),
+      order("dispatch count", { match: "^POST .*/reports$" }),
       seen({ method: "GET" }),
       false,
     ],

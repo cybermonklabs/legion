@@ -47,8 +47,8 @@ function sampleReport(overrides: Partial<SavedReportFields> = {}): SavedReportFi
   return {
     key: newIdempotencyKey(),
     kind: "report",
-    method: "PUT",
-    path: `/api/v2/issues/INFRA-100/runs/${overrides.attempt ?? "attempt-1"}/reports`,
+    method: "POST",
+    path: `/api/internal/issues/INFRA-100/runs/${overrides.attempt ?? "attempt-1"}/reports`,
     body: JSON.stringify({ status: "DONE", text: "All passed." }),
     issue: "INFRA-100",
     attempt: "attempt-1",
@@ -66,7 +66,7 @@ function sampleWait(overrides: Partial<SavedWaitFields> = {}): SavedWaitFields {
     key,
     kind: "wait",
     method: "PUT",
-    path: `/api/v2/issues/INFRA-100/workflow/waits/${key}`,
+    path: `/api/internal/issues/INFRA-100/waits/${key}`,
     body: JSON.stringify({
       task_wait: { waiting_on: "approval from reviewer", wake_at: "2026-12-29T12:00:00Z" },
     }),
@@ -83,15 +83,15 @@ function sampleWait(overrides: Partial<SavedWaitFields> = {}): SavedWaitFields {
 
 describe("isAllowedReportPath", () => {
   test("accepts a plural reports path", () => {
-    expect(isAllowedReportPath("/api/v2/issues/INFRA-100/runs/attempt-1/reports")).toBe(true);
+    expect(isAllowedReportPath("/api/internal/issues/INFRA-100/runs/attempt-1/reports")).toBe(true);
   });
 
-  test("accepts a singular report path (pre-change saved files)", () => {
-    expect(isAllowedReportPath("/api/v2/issues/INFRA-100/runs/attempt-1/report")).toBe(true);
+  test("rejects the address that an older command saved", () => {
+    expect(isAllowedReportPath("/api/v2/issues/INFRA-100/runs/attempt-1/reports")).toBe(false);
   });
 
   test("rejects a report path with extra segments", () => {
-    expect(isAllowedReportPath("/api/v2/issues/INFRA-100/runs/attempt-1/reports/extra")).toBe(
+    expect(isAllowedReportPath("/api/internal/issues/INFRA-100/runs/attempt-1/reports/extra")).toBe(
       false
     );
   });
@@ -102,12 +102,12 @@ describe("isAllowedReportPath", () => {
 });
 
 describe("saveRequest and readSavedRequest", () => {
-  test("only the plural report endpoint for this issue and attempt can be saved for PUT", () => {
+  test("only the plural report endpoint for this issue and attempt can be saved for POST", () => {
     const dir = tempDir();
     for (const path of [
-      "/api/v2/issues/INFRA-100/runs/attempt-1/report",
-      "/api/v2/issues/INFRA-101/runs/attempt-1/reports",
-      "/api/v2/issues/INFRA-100/runs/attempt-2/reports",
+      "/api/internal/issues/INFRA-100/runs/attempt-1/report",
+      "/api/internal/issues/INFRA-101/runs/attempt-1/reports",
+      "/api/internal/issues/INFRA-100/runs/attempt-2/reports",
       "/api/v1/issues/INFRA-100/comments",
     ]) {
       const report = sampleReport({ path });
@@ -137,7 +137,7 @@ describe("saveRequest and readSavedRequest", () => {
     expect(saved.attempt).toBe("attempt-1");
     expect(saved.launch).toBe(1);
     expect(saved.session).toBe("session-1");
-    expect(saved.method).toBe("PUT");
+    expect(saved.method).toBe("POST");
 
     const filePath = join(dir, `${fields.key}.json`);
     expect(existsSync(filePath)).toBe(true);
@@ -147,7 +147,7 @@ describe("saveRequest and readSavedRequest", () => {
     expect(read.kind).toBe("report");
     expect(read.body).toBe(fields.body);
     expect(read.attempt).toBe("attempt-1");
-    expect(read.path).toBe("/api/v2/issues/INFRA-100/runs/attempt-1/reports");
+    expect(read.path).toBe("/api/internal/issues/INFRA-100/runs/attempt-1/reports");
     expect(read.launch).toBe(1);
   });
 
@@ -158,7 +158,7 @@ describe("saveRequest and readSavedRequest", () => {
     expect(saved.v).toBe(1);
     expect(saved.kind).toBe("wait");
     expect(saved.method).toBe("PUT");
-    expect(saved.path).toContain("/workflow/waits/");
+    expect(saved.path).toBe(`/api/internal/issues/INFRA-100/waits/${fields.key}`);
 
     const filePath = join(dir, `${fields.key}.json`);
     const read = readSavedRequest(filePath);
@@ -166,6 +166,36 @@ describe("saveRequest and readSavedRequest", () => {
     const parsedBody = JSON.parse(read.body);
     expect(parsedBody.task_wait.waiting_on).toBe("approval from reviewer");
     expect(parsedBody.task_wait.wake_at).toBe("2026-12-29T12:00:00Z");
+  });
+
+  test("a request that an older command saved is pending, and goes to the internal address with its key and its bytes", () => {
+    const dir = tempDir();
+    const report = { v: 1 as const, ...sampleReport({ body: '{ "launch" : 1 }' }), number: 6 };
+    const wait = { v: 1 as const, ...sampleWait({ body: '{ "task_wait" : {} }' }), number: 7 };
+    const older = [
+      { ...report, method: "PUT", path: "/api/v2/issues/INFRA-100/runs/attempt-1/reports" },
+      { ...wait, method: "PUT", path: `/api/v2/issues/INFRA-100/workflow/waits/${wait.key}` },
+    ];
+    for (const request of older)
+      writeFileSync(join(dir, `${request.key}.json`), JSON.stringify(request));
+    expect(listPendingRequests(dir, "report")).toEqual([report]);
+    expect(listPendingRequests(dir, "wait")).toEqual([wait]);
+    expect(saveRequest(dir, sampleReport()).number).toBe(8);
+  });
+
+  test("an address under the other method, or an older one of another task, cannot be read", () => {
+    const dir = tempDir();
+    const report = sampleReport();
+    const file = join(dir, `${report.key}.json`);
+    for (const change of [
+      { method: "PUT" },
+      { path: "/api/v2/issues/INFRA-100/runs/attempt-1/reports" },
+      { method: "PUT", path: "/api/v2/issues/INFRA-100/runs/attempt-2/reports" },
+      { method: "PUT", path: "/api/v2/issues/INFRA-100/runs/attempt-1/report" },
+    ]) {
+      writeFileSync(file, JSON.stringify({ v: 1, ...report, ...change }));
+      expect(() => readSavedRequest(file)).toThrow("invalid saved request");
+    }
   });
 
   test("a wait may omit its sequence number but must specify whether it is the agent's job", () => {
@@ -285,8 +315,8 @@ describe("saveRequest and readSavedRequest", () => {
         v: 1,
         key,
         kind: "report",
-        method: "PUT",
-        path: "/api/v2/issues/INFRA-1/runs/attempt-1/reports",
+        method: "POST",
+        path: "/api/internal/issues/INFRA-1/runs/attempt-1/reports",
         body: "{}",
         issue: "INFRA-1",
         attempt: "attempt-1",
@@ -308,8 +338,8 @@ describe("saveRequest and readSavedRequest", () => {
         v: 1,
         key,
         kind: "report",
-        method: "PUT",
-        path: "/api/v2/issues/INFRA-1/runs/attempt-1/reports",
+        method: "POST",
+        path: "/api/internal/issues/INFRA-1/runs/attempt-1/reports",
         body: "{}",
         issue: "INFRA-1",
         attempt: "attempt-1",
@@ -387,6 +417,11 @@ describe("isFinalAnswer (follows retriesUnderKey)", () => {
 
   test("409 KEY_IN_FLIGHT is retriable (not final)", () => {
     expect(isFinalAnswer(409, "KEY_IN_FLIGHT")).toBe(false);
+  });
+
+  test("404 NO_ROUTE says nothing of the issue, so it is not final", () => {
+    expect(isFinalAnswer(404, "NO_ROUTE")).toBe(false);
+    expect(isFinalAnswer(404, "ISSUE_NOT_FOUND")).toBe(true);
   });
 
   test("409 KEY_COMMITTED needs a retry under the same key", () => {
@@ -669,8 +704,8 @@ describe("key validation in readSavedRequest", () => {
         v: 1,
         key: "../escape",
         kind: "report",
-        method: "PUT",
-        path: "/api/v2/issues/INFRA-1/runs/attempt-1/reports",
+        method: "POST",
+        path: "/api/internal/issues/INFRA-1/runs/attempt-1/reports",
         body: "{}",
         issue: "INFRA-1",
         attempt: "attempt-1",

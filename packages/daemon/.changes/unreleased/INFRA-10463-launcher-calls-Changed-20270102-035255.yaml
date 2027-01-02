@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The launcher keeps a saved report or wait that Dispatch answers with `404 NO_ROUTE`, and sends it again until Dispatch serves the address.
+  The next start of the role waits for such a report, as it does while Dispatch is down. Before, it did not wait, and the report was not sent again.
+time: 2027-01-02T03:52:55Z
+custom:
+  Issue: INFRA-10463

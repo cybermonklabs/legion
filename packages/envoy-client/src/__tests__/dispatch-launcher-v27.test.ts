@@ -409,7 +409,7 @@ describe("declare-wait: own_job in task_wait body and on disk", () => {
     expect(sentParsed.task_wait.own_job).toBe(false);
   });
 
-  test("old envelope with own_job: true replays saved body unchanged through sender", async () => {
+  test("old envelope with own_job: true replays saved body unchanged at the internal address", async () => {
     const dir = tempDir();
     const oldBody =
       '{ "task_wait" :  { "task_key" : "do-the-thing" , "attempt" : "attempt-abc" , "launch" : 1 , "session" : "test-session-1" , "team_run" : "run-uuid-1" , "binding_id" : "bind-xyz" , "waiting_on" : "old-request" , "wake_at" : "2027-01-01T00:00:00Z" } }';
@@ -436,6 +436,7 @@ describe("declare-wait: own_job in task_wait body and on disk", () => {
     const parsed = JSON.parse(read.body);
     expect(parsed.task_wait.own_job).toBeUndefined();
 
+    let emittedTo: string | undefined;
     let emittedBody: string | undefined;
     let emittedKey: string | undefined;
     const outcome = await sendToDispatch({
@@ -455,19 +456,23 @@ describe("declare-wait: own_job in task_wait body and on disk", () => {
           },
         },
       }),
-      fetchImpl: async (_url, init) => {
+      fetchImpl: async (url, init) => {
+        emittedTo = `${init?.method} ${url}`;
         emittedBody = typeof init?.body === "string" ? init.body : undefined;
         const h = new Headers(init?.headers as HeadersInit);
         emittedKey = h.get("Idempotency-Key") ?? undefined;
         return echoKeyResponse(init, "{}", 200);
       },
     });
+    expect(emittedTo).toBe(
+      "PUT http://localhost:1/api/internal/issues/INFRA-100/waits/old-true-key"
+    );
     expect(emittedBody).toBe(oldBody);
     expect(emittedKey).toBe(read.key);
     expect(outcome.kind).toBe("final");
   });
 
-  test("old envelope with own_job: false replays saved body unchanged through sender", async () => {
+  test("old envelope with own_job: false replays saved body unchanged at the internal address", async () => {
     const dir = tempDir();
     const oldBody =
       '{ "task_wait" :  { "task_key" : "do-the-thing" , "attempt" : "attempt-abc" , "launch" : 1 , "session" : "test-session-1" , "team_run" : "run-uuid-1" , "binding_id" : "bind-xyz" , "waiting_on" : "external-review" , "wake_at" : "2027-01-01T00:00:00Z" } }';
@@ -494,6 +499,7 @@ describe("declare-wait: own_job in task_wait body and on disk", () => {
     const parsed = JSON.parse(read.body);
     expect(parsed.task_wait.own_job).toBeUndefined();
 
+    let emittedTo: string | undefined;
     let emittedBody: string | undefined;
     let emittedKey: string | undefined;
     const outcome = await sendToDispatch({
@@ -513,13 +519,17 @@ describe("declare-wait: own_job in task_wait body and on disk", () => {
           },
         },
       }),
-      fetchImpl: async (_url, init) => {
+      fetchImpl: async (url, init) => {
+        emittedTo = `${init?.method} ${url}`;
         emittedBody = typeof init?.body === "string" ? init.body : undefined;
         const h = new Headers(init?.headers as HeadersInit);
         emittedKey = h.get("Idempotency-Key") ?? undefined;
         return echoKeyResponse(init, "{}", 200);
       },
     });
+    expect(emittedTo).toBe(
+      "PUT http://localhost:1/api/internal/issues/INFRA-100/waits/old-false-key"
+    );
     expect(emittedBody).toBe(oldBody);
     expect(emittedKey).toBe(read.key);
     expect(outcome.kind).toBe("final");
@@ -577,8 +587,8 @@ describe("task start: saved report and saved wait notices", () => {
       v: 1,
       key,
       kind: "report",
-      method: "PUT",
-      path: "/api/v2/issues/INFRA-100/runs/attempt-abc/reports",
+      method: "POST",
+      path: "/api/internal/issues/INFRA-100/runs/attempt-abc/reports",
       body: "{}",
       issue: "INFRA-100",
       attempt: "attempt-abc",
@@ -596,7 +606,7 @@ describe("task start: saved report and saved wait notices", () => {
       key,
       kind: "wait",
       method: "PUT",
-      path: "/api/v2/issues/INFRA-100/workflow/waits/" + key,
+      path: "/api/internal/issues/INFRA-100/waits/" + key,
       body: JSON.stringify({
         task_wait: {
           waiting_on: "review",

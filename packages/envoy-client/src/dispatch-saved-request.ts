@@ -57,17 +57,21 @@ export function isSafeKey(key: string): boolean {
 }
 
 const ALLOWED_REPORT_PATTERN =
-  /^\/api\/v2\/issues\/[A-Z][A-Z0-9]*-\d+\/runs\/[A-Za-z0-9][A-Za-z0-9._-]*\/reports?$/;
+  /^\/api\/internal\/issues\/[A-Z][A-Z0-9]*-\d+\/runs\/[A-Za-z0-9][A-Za-z0-9._-]*\/reports$/;
+
+export function reportPath(issue: string, attempt: string): string {
+  return `/api/internal/issues/${encodeURIComponent(issue)}/runs/${encodeURIComponent(attempt)}/reports`;
+}
 
 export function isAllowedReportPath(path: string): boolean {
   return ALLOWED_REPORT_PATTERN.test(path);
 }
 
 const ALLOWED_WAIT_PATTERN =
-  /^\/api\/v2\/issues\/[A-Z][A-Z0-9]*-\d+\/workflow\/waits\/[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
+  /^\/api\/internal\/issues\/[A-Z][A-Z0-9]*-\d+\/waits\/[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
 
 export function waitPath(issue: string, key: string): string {
-  return `/api/v2/issues/${encodeURIComponent(issue)}/workflow/waits/${encodeURIComponent(key)}`;
+  return `/api/internal/issues/${encodeURIComponent(issue)}/waits/${encodeURIComponent(key)}`;
 }
 
 export function isAllowedWaitPath(path: string): boolean {
@@ -194,17 +198,19 @@ function validRequest(parsed: unknown): SavedRequest {
   const request = result.data;
   if (!isSafeKey(request.key))
     throw new Error("saved request key is not a safe filename component");
-  if (request.method !== "PUT") throw new Error("invalid saved request method");
-  const expected =
-    request.kind === "report"
-      ? `/api/v2/issues/${request.issue}/runs/${request.attempt}/reports`
-      : waitPath(request.issue, request.key);
-  if (
-    request.path !== expected ||
-    !(request.kind === "report" ? isAllowedReportPath(expected) : isAllowedWaitPath(expected))
-  ) {
+  const isReport = request.kind === "report";
+  const method = isReport ? "POST" : "PUT";
+  const path = isReport
+    ? reportPath(request.issue, request.attempt)
+    : waitPath(request.issue, request.key);
+  if (!(isReport ? isAllowedReportPath(path) : isAllowedWaitPath(path)))
     throw new Error("invalid saved request path");
-  }
+  const olderPath = isReport
+    ? `/api/v2/issues/${request.issue}/runs/${request.attempt}/reports`
+    : `/api/v2/issues/${request.issue}/workflow/waits/${request.key}`;
+  if (request.method === "PUT" && request.path === olderPath) return { ...request, method, path };
+  if (request.method !== method) throw new Error("invalid saved request method");
+  if (request.path !== path) throw new Error("invalid saved request path");
   return request;
 }
 
@@ -245,6 +251,7 @@ export function isFinalAnswer(status: number, code: string | undefined): boolean
   if (status < 200 || status >= 600 || (status >= 300 && status < 400) || status === 401)
     return false;
   if (status === 403 && code?.trim()) return false;
+  if (status === 404 && code === "NO_ROUTE") return false;
   if (isKeyCommitted(status, code) || isAnswerNotKept(status, code)) return false;
   return !retriesUnderKey(status, code);
 }

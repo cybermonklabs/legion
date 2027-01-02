@@ -207,7 +207,7 @@ describe("report: identity from task.json", () => {
       io
     );
 
-    expect(capturedUrl).toContain("/api/v2/issues/INFRA-200/runs/attempt-uuid-1/reports");
+    expect(capturedUrl).toContain("/api/internal/issues/INFRA-200/runs/attempt-uuid-1/reports");
   });
 
   test("report saves binding_id and launch from task.json into request body", async () => {

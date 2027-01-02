@@ -70,9 +70,9 @@ describe("report saves report to store before sending", () => {
     expect(parsed.success).toBe(true);
     if (parsed.success) {
       expect(parsed.data.kind).toBe("report");
-      expect(parsed.data.method).toBe("PUT");
+      expect(parsed.data.method).toBe("POST");
       expect(parsed.data.path).toBe(
-        `/api/v2/issues/${STARTED_TASK.issue}/runs/${STARTED_TASK.attempt}/reports`
+        `/api/internal/issues/${STARTED_TASK.issue}/runs/${STARTED_TASK.attempt}/reports`
       );
       expect(parsed.data.launch).toBe(STARTED_TASK.launch);
       expect(typeof parsed.data.launch).toBe("number");
@@ -119,9 +119,9 @@ describe("report saves report to store before sending", () => {
     expect(typeof saved.launch).toBe("number");
     expect(saved.session).toBe(AGENT_IDENTITY.session);
     expect(saved.kind).toBe("report");
-    expect(saved.method).toBe("PUT");
+    expect(saved.method).toBe("POST");
     expect(saved.path).toBe(
-      `/api/v2/issues/${STARTED_TASK.issue}/runs/${STARTED_TASK.attempt}/reports`
+      `/api/internal/issues/${STARTED_TASK.issue}/runs/${STARTED_TASK.attempt}/reports`
     );
   });
 
@@ -166,7 +166,7 @@ describe("report saves report to store before sending", () => {
     expect(savedFiles.length).toBe(1);
     const saved = readSavedRequest(join(dir, savedFiles[0]));
     expect(saved.issue).toBe("PROJ-42");
-    expect(saved.path).toBe("/api/v2/issues/PROJ-42/runs/attempt-abc/reports");
+    expect(saved.path).toBe("/api/internal/issues/PROJ-42/runs/attempt-abc/reports");
   });
 
   test("a session without a started task refuses the report", async () => {
@@ -345,7 +345,7 @@ describe("saved files validate against @legion/contracts/launcher schemas", () =
     if (parsed.success) {
       expect(parsed.data.v).toBe(1);
       expect(parsed.data.kind).toBe("report");
-      expect(parsed.data.method).toBe("PUT");
+      expect(parsed.data.method).toBe("POST");
       expect(typeof parsed.data.key).toBe("string");
       expect(typeof parsed.data.launch).toBe("number");
       expect(parsed.data.launch).toBeGreaterThanOrEqual(1);

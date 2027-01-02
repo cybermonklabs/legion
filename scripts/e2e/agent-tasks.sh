@@ -722,7 +722,7 @@ if [ "$case" = ten-pods ]; then
   exit
 fi
 
-reports_put="^PUT /api/v2/issues/$issue/runs/[^/?]+/reports([?]|\$)"
+reports_put="^(PUT /api/v2|POST /api/internal)/issues/$issue/runs/[^/?]+/reports([?]|\$)"
 if [ "$case" = cancelled ]; then
   faulty=yes
   staging on "$issue" envoy late --from daemon --body task-waiting --times 1 || unknown "the fault did not start"
