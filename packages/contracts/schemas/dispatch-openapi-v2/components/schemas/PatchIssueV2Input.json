@@ -212,7 +212,7 @@
       ]
     },
     "reason": {
-      "description": "Why the state changes, posted as a message of the issue with the change.",
+      "description": "Why the state changes, stored as a comment of the issue with the change.",
       "type": "string"
     },
     "refuse_open_foreign_children": {

@@ -68,16 +68,16 @@
     "title",
     "status",
     "detail",
-    "outcome",
-    "code",
-    "error",
     "issue",
     "request_id",
     "expected_revision",
     "actor",
+    "outcome",
+    "code",
     "reason",
     "revision",
-    "answered_at"
+    "answered_at",
+    "error"
   ],
   "type": "object"
 }

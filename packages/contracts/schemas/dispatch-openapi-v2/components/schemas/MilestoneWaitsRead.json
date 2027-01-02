@@ -27,11 +27,11 @@
     }
   },
   "required": [
-    "omitted_issues",
-    "omitted_asks",
     "milestones",
     "issues",
-    "asks"
+    "asks",
+    "omitted_issues",
+    "omitted_asks"
   ],
   "type": "object"
 }
