@@ -12,6 +12,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/cipherclient"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 const (
@@ -347,6 +351,16 @@ func TestHarnessLauncherVerificationSendsNothingWithoutAProofTokenOrCanonicalTar
 	if _, err := emptyToken.VerifyHarnessLauncherEnrollment(t.Context(), harnessTestClaim, harnessTestNonce, harnessTestProof); err == nil {
 		t.Fatal("the daemon verified with an empty ServiceAccount token")
 	}
+	stubHost := strings.TrimPrefix(client.URL, "https://")
+	toStub := &http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
+		routed := r.Clone(r.Context())
+		routed.URL.Scheme, routed.URL.Host = "https", stubHost
+		return client.HTTP.Transport.RoundTrip(routed)
+	})}
+	noBroker := &Client{HTTP: toStub, TokenFile: tokenFile(t, harnessTestToken)}
+	if _, err := noBroker.VerifyHarnessLauncherEnrollment(t.Context(), harnessTestClaim, harnessTestNonce, harnessTestProof); err == nil || !strings.Contains(err.Error(), "needs a configured HTTPS broker URL") {
+		t.Fatalf("a daemon with no broker URL = %v, want a refusal that names the broker URL", err)
+	}
 	if sent := len(stub.seen()); sent != 0 {
 		t.Fatalf("the daemon sent %d requests that it should have refused itself", sent)
 	}
@@ -355,5 +369,81 @@ func TestHarnessLauncherVerificationSendsNothingWithoutAProofTokenOrCanonicalTar
 	}
 	if sent := len(stub.seen()); sent != 1 {
 		t.Fatalf("the broker stub counted %d requests for one verification, so its count of 0 above proves nothing", sent)
+	}
+	anyBroker := &Client{URL: "https://broker.example", HTTP: toStub, TokenFile: tokenFile(t, harnessTestToken)}
+	if _, err := anyBroker.VerifyHarnessLauncherEnrollment(t.Context(), harnessTestClaim, harnessTestNonce, harnessTestProof); err != nil {
+		t.Fatal(err)
+	}
+	if sent := len(stub.seen()); sent != 2 {
+		t.Fatalf("the broker stub counted %d requests after one more sent through the transport that reaches it for any broker URL, so the daemon with no broker URL may have sent one it could not see", sent)
+	}
+}
+
+func TestAHarnessSignsTheDaemonsChallengeOnlyForTheSameBrokerURL(t *testing.T) {
+	t.Parallel()
+	key := mustTestKey(t)
+	exporter := make([]byte, 32)
+	for i := range exporter {
+		exporter[i] = byte(0xa0 + i)
+	}
+	nonce := cipherclient.HarnessEnrollmentNonce(exporter)
+	const broker = "https://broker.example"
+	challenge := func(t *testing.T, daemonBroker string) string {
+		t.Helper()
+		target, err := (&Client{URL: daemonBroker}).HarnessLauncherProofURL(harnessTestClaim, nonce)
+		if err != nil {
+			t.Fatalf("the daemon with broker URL %q named no proof target: %v", daemonBroker, err)
+		}
+		return target
+	}
+	same := []struct {
+		name   string
+		daemon string
+		pod    string
+	}{
+		{name: "the same URL", daemon: broker, pod: broker},
+		{name: "a trailing slash at the daemon", daemon: broker + "/", pod: broker},
+		{name: "a trailing slash at the pod", daemon: broker, pod: broker + "/"},
+		{name: "the same mixed-case host at both", daemon: "https://Broker.Example", pod: "https://Broker.Example"},
+		{name: "the same explicit port at both", daemon: broker + ":8443", pod: broker + ":8443"},
+	}
+	for _, c := range same {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			target := challenge(t, c.daemon)
+			signed, err := cipherclient.SignHarnessEnrollmentProof(key, "enrollment", c.pod, harnessTestClaim, target, exporter, time.Now())
+			if err != nil || signed == "" {
+				t.Fatalf("the pod with broker URL %q refused the daemon's challenge %q: %v", c.pod, target, err)
+			}
+			_, payload := decodeCompactJWS(t, signed)
+			if payload["htm"] != http.MethodPost || payload["htu"] != target || payload["eid"] != "enrollment" {
+				t.Fatalf("the proof covers %v %v for %v, not POST %s for the enrollment", payload["htm"], payload["htu"], payload["eid"], target)
+			}
+		})
+	}
+	const (
+		byTarget = "does not name this broker, claim and connection"
+		byBroker = "needs a configured HTTPS broker URL"
+	)
+	other := []struct {
+		name string
+		pod  string
+		why  string
+	}{
+		{name: "another host", pod: "https://other.example", why: byTarget},
+		{name: "the same host in mixed case", pod: "https://Broker.Example", why: byTarget},
+		{name: "the same host with an explicit port 443", pod: broker + ":443", why: byTarget},
+		{name: "plain HTTP", pod: "http://broker.example", why: byBroker},
+		{name: "an in-cluster service name", pod: "https://broker.default.svc.cluster.local", why: byTarget},
+	}
+	for _, c := range other {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			target := challenge(t, broker)
+			signed, err := cipherclient.SignHarnessEnrollmentProof(key, "enrollment", c.pod, harnessTestClaim, target, exporter, time.Now())
+			if signed != "" || err == nil || !strings.Contains(err.Error(), c.why) {
+				t.Fatalf("the pod with broker URL %q answered the daemon's challenge %q with %q, %v; want a refusal that says %q", c.pod, target, signed, err, c.why)
+			}
+		})
 	}
 }
