@@ -25,6 +25,7 @@ export const TABLE_FRAME_MARKS = Object.freeze({
   row: "data-markdown-table-row",
   node: "data-markdown-table-node",
   columns: "data-markdown-table-columns",
+  columnsButton: "data-markdown-table-columns-button",
 });
 
 export interface TableFrameHeader {
@@ -45,6 +46,7 @@ export interface TableFrameHost {
   readonly bar: HTMLElement;
   readonly resting: HTMLElement;
   readonly columns: HTMLElement;
+  readonly columnsButton: HTMLButtonElement;
   readonly search: HTMLButtonElement;
   readonly scrollBox: HTMLElement;
   readonly headers: readonly TableFrameHeader[];
@@ -61,6 +63,7 @@ export interface TableFrameHost {
 
 export type TableFramePress =
   | { readonly kind: "all-rows" }
+  | { readonly kind: "columns" }
   | { readonly kind: "resize"; readonly column: number; readonly event: PointerEvent }
   | { readonly kind: "search" }
   | { readonly kind: "sort"; readonly column: number };
@@ -105,13 +108,18 @@ export function frameParts(doc: Document) {
   const resting = appendSlot(bar, "div", marks.resting);
   const count = appendSlot(resting, "span", marks.count);
   const columns = appendSlot(resting, "span", marks.columns);
+  const columnsButton = createButton(doc, { label: "Columns", look: "secondary" });
+  columnsButton.setAttribute(marks.columnsButton, "");
+  columnsButton.setAttribute("aria-haspopup", "dialog");
+  columnsButton.setAttribute("aria-expanded", "false");
+  columns.append(columnsButton);
   const search = createButton(doc, { label: "Search and filter", look: "secondary" });
   resting.append(search);
   const scrollBox = appendSlot(frame, "div", marks.scroll);
   const pager = appendSlot(frame, "div", marks.pager);
   pager.className = "not-prose";
   pager.contentEditable = "false";
-  return { frame, bar, resting, count, columns, search, scrollBox, pager };
+  return { frame, bar, resting, count, columns, columnsButton, search, scrollBox, pager };
 }
 
 export function tableParts(doc: Document, table = doc.createElement("table")) {

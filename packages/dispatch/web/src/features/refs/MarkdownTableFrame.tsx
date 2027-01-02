@@ -3,6 +3,12 @@ import { TABLE_FRAME_MARKS, type TableFrameHost } from "@legion/proof-editor/tab
 import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ColumnFilter } from "../../components/ColumnFilter";
+import { ColumnsMenu } from "../../components/ColumnsMenu";
+import {
+  COLUMN_WIDTH_STEP,
+  type ColumnsMenuEntry,
+  ColumnWidthRows,
+} from "../../components/column-width-rows";
 import { CONTROL } from "../../components/control-names";
 import type { RowNoun } from "../../components/DataTable";
 import { columnFilterChips, filterChips } from "../../components/filter-chips";
@@ -13,7 +19,12 @@ import {
   type MarkdownTableModel,
   useMarkdownTableModel,
 } from "../../components/markdown-table-model";
-import { applyColumnWidths } from "../../components/markdown-table-resize";
+import {
+  applyColumnWidths,
+  columnWidthBounds,
+  resetWidth,
+  setWidth,
+} from "../../components/markdown-table-resize";
 import {
   EMPTY_VIEW,
   type MarkdownTableView,
@@ -27,7 +38,7 @@ import { collectPictureAnchors } from "./DispatchPicture";
 import type { DecorateMarkdown } from "./markdown-anchors";
 import { citedReferences } from "./markdown-engine";
 import { MarkdownPortals } from "./markdown-portals";
-import { readMarkdownTable, tableColumnKeys } from "./markdown-table-cells";
+import { cellText, readMarkdownTable, tableColumnKeys } from "./markdown-table-cells";
 import {
   recordTableCopyOrder,
   registerTableCopies,
@@ -77,6 +88,80 @@ function ModeledTableFrame(props: FrameProps): ReactNode {
     if (current !== view) views.update(stateKey, (before) => (before === view ? current : before));
   }, [current, stateKey, view, views]);
   return <MarkdownTableFrame {...props} columns={reading.columns} model={model} view={current} />;
+}
+
+function TableColumnsMenu({
+  frame,
+  stable,
+  stateKey,
+  view,
+  views,
+}: Pick<FrameProps, "frame" | "stable" | "stateKey" | "view" | "views">): ReactNode {
+  const { columns, columnsButton, node } = frame;
+  const open = view.columnsOpen;
+  const keys = useMemo(() => (open ? tableColumnKeys(node, stable) : []), [node, open, stable]);
+  const [atFloor, setAtFloor] = useState<readonly boolean[]>([]);
+
+  useLayoutEffect(() => {
+    const wasFocused = columnsButton.ownerDocument.activeElement === columnsButton;
+    columnsButton.hidden = true;
+    if (wasFocused) {
+      const replacement = columns.querySelector<HTMLButtonElement>(
+        `button[data-control="${CONTROL.columnsMenu}"]`
+      );
+      replacement?.focus({ preventScroll: true });
+    }
+    return () => {
+      const restoreFocus = columns.contains(columns.ownerDocument.activeElement);
+      columnsButton.hidden = false;
+      if (restoreFocus) columnsButton.focus({ preventScroll: true });
+    };
+  }, [columns, columnsButton]);
+  useLayoutEffect(() => {
+    if (open) {
+      setAtFloor(
+        columnWidthBounds(frame, keys, view).map(({ current, floor }) => current <= floor + 0.5)
+      );
+    }
+  }, [frame, keys, open, view]);
+
+  const adjust = (index: number, by: number): void => {
+    const bound = columnWidthBounds(frame, keys, views.read(stateKey))[index];
+    if (bound !== undefined) setWidth(frame, keys, index, bound.current + by, views, stateKey);
+  };
+
+  return (
+    <ColumnsMenu
+      onOpenChange={(next) =>
+        views.update(stateKey, (before) =>
+          before.columnsOpen === next ? before : { ...before, columnsOpen: next }
+        )
+      }
+      open={open}
+      rows={() => (
+        <ColumnWidthRows
+          entries={keys.map((key, index): ColumnsMenuEntry => {
+            const cell = node.firstChild?.maybeChild(index);
+            const label = (cell == null ? "" : cellText(cell)) || `Column ${index + 1}`;
+            return {
+              id: key,
+              label,
+              narrower: {
+                disabled: atFloor[index] === true,
+                onPress: () => adjust(index, -COLUMN_WIDTH_STEP),
+              },
+              resetWidth: {
+                disabled: !view.widths.has(key),
+                onPress: () => resetWidth(frame, keys, index, views, stateKey),
+              },
+              wider: { onPress: () => adjust(index, COLUMN_WIDTH_STEP) },
+            };
+          })}
+        />
+      )}
+      size="compact"
+    />
+  );
 }
 
 function MarkdownTableFrame({
@@ -208,8 +293,12 @@ function MarkdownTableFrame({
   const count = `${matchingCount} of ${sourceCount} ${sourceCount === 1 ? "row" : "rows"}`;
   const large = sourceCount > frame.pageSize;
   const paged = view.page !== null || (large && (active || !view.allRows));
+  const columnsMenu = (
+    <TableColumnsMenu frame={frame} stable={stable} stateKey={stateKey} view={view} views={views} />
+  );
   return (
     <>
+      {view.open ? null : createPortal(columnsMenu, frame.columns, "columns")}
       {view.open && model !== undefined
         ? createPortal(
             <div className="flex min-w-0 flex-col gap-2">
@@ -243,6 +332,7 @@ function MarkdownTableFrame({
                 <span aria-live="polite" data-markdown-table-count="">
                   {count}
                 </span>
+                {columnsMenu}
                 <Button
                   onClick={() => {
                     frame.resting.hidden = false;

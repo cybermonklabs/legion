@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, expect, test } from "bun:test";
-import { act, cleanup, waitFor, within } from "@testing-library/react";
+import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createElement } from "react";
 import { renderWithQueries } from "../__tests__/query-provider";
@@ -89,6 +89,25 @@ test("resizing a column in a post changes its width and builds no model", async 
   });
   expect(Array.from(first.querySelectorAll("col"), (column) => column.style.width)).toEqual([
     "224px",
+    "96px",
+  ]);
+  expect(markdownTableModelsBuilt() - before).toBe(0);
+});
+
+test("resizing from Columns on a post changes its width and builds no model", async () => {
+  const reader = userEvent.setup();
+  const { container } = drawPostTables();
+  const [first] = await readFrames(container);
+  const [item, state] = first.querySelectorAll("th");
+  item.getBoundingClientRect = () => new DOMRect(0, 0, 144, 24);
+  state.getBoundingClientRect = () => new DOMRect(144, 0, 96, 24);
+  const before = markdownTableModelsBuilt();
+  const columns = within(first).getByRole("button", { name: "Columns" });
+  await reader.click(columns);
+  const menu = await screen.findByRole("dialog", { name: "Columns" });
+  await reader.click(within(menu).getByRole("button", { name: "Make Item wider" }));
+  expect(Array.from(first.querySelectorAll("col"), (column) => column.style.width)).toEqual([
+    "168px",
     "96px",
   ]);
   expect(markdownTableModelsBuilt() - before).toBe(0);

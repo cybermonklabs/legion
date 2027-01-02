@@ -892,10 +892,6 @@ th:has(> [data-markdown-table-header]) {
   flex-wrap: wrap;
 }
 
-:is(.dispatch-doc .milkdown, .dispatch-markdown) [data-markdown-table-columns]:empty {
-  display: none;
-}
-
 :is(.dispatch-doc .milkdown, .dispatch-markdown) [data-markdown-table-count] {
   color: var(--color-text-muted);
   font-size: var(--text-xs);
@@ -942,6 +938,19 @@ th:has(> [data-markdown-table-header]) {
 :is(.dispatch-doc .milkdown, .dispatch-markdown) [data-markdown-table-pager]:not(:empty) {
   margin-block-start: var(--spacing);
   white-space: normal;
+}
+
+@media (any-pointer: coarse) {
+  [data-columns-menu-entry] button {
+    min-width: 44px;
+  }
+}
+
+@media (width < 80rem) and (any-pointer: coarse) {
+  :is(.dispatch-doc .milkdown, .dispatch-markdown) [data-markdown-table-header-controls] {
+    min-width: 44px;
+    min-height: 44px;
+  }
 }
 
 @media (width < 48rem) and (any-pointer: coarse) {

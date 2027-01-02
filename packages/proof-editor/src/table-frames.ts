@@ -425,6 +425,7 @@ class TableFrameView implements NodeView, TableFrameHost {
   readonly bar: HTMLElement;
   readonly resting: HTMLElement;
   readonly columns: HTMLElement;
+  readonly columnsButton: HTMLButtonElement;
   readonly search: HTMLButtonElement;
   readonly scrollBox: HTMLElement;
   readonly table: HTMLTableElement;
@@ -449,6 +450,7 @@ class TableFrameView implements NodeView, TableFrameHost {
     this.resting = parts.resting;
     this.count = parts.count;
     this.columns = parts.columns;
+    this.columnsButton = parts.columnsButton;
     this.search = parts.search;
     this.scrollBox = parts.scrollBox;
     this.pager = parts.pager;
@@ -571,6 +573,10 @@ class TableFrameView implements NodeView, TableFrameHost {
     }
     const target = event.target;
     if (!(target instanceof Element)) return;
+    if (this.columnsButton.contains(target)) {
+      this.frames.options.onPress(this, { kind: "columns" });
+      return;
+    }
     const button = target.closest(`[${TABLE_FRAME_MARKS.sort}]`);
     if (button === null) return;
     const cell = button.closest<HTMLTableCellElement>("th");
