@@ -10,6 +10,7 @@ go_library(
         "execution_store.go",
         "kept.go",
         "kept_words.go",
+        "lists.go",
         "observation_values.go",
         "observe.go",
         "plan.go",

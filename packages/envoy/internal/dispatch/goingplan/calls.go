@@ -428,6 +428,21 @@ func calledMember(ctx context.Context, lookups Lookups, operation goingapi.Opera
 const recordsFound = 2
 
 func listedRecords(ctx context.Context, lookups Lookups, list goingapi.Operation, path string, query url.Values, id string) ([]map[string]any, map[string]goingapi.RecordPlace, bool, error) {
+	key := path + "?" + query.Encode()
+	if list.After != "" && id != "" {
+		key += "#" + id
+	}
+	if kept, held := lookups.Lists.kept(key); held {
+		return kept.records, kept.places, kept.whole, nil
+	}
+	records, places, whole, err := readListed(ctx, lookups, list, path, query, id)
+	if err == nil {
+		lookups.Lists.keep(key, listRead{records: records, places: places, whole: whole})
+	}
+	return records, places, whole, err
+}
+
+func readListed(ctx context.Context, lookups Lookups, list goingapi.Operation, path string, query url.Values, id string) ([]map[string]any, map[string]goingapi.RecordPlace, bool, error) {
 	read := func(ctx context.Context, at string, into any) (bool, error) {
 		body, _, err := readTarget(ctx, lookups, at)
 		if err != nil {

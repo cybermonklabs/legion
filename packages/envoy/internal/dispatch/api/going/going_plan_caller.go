@@ -71,6 +71,7 @@ func (a *AgentListener) pendingGoingRows(ctx context.Context, caller core.Resolv
 	if err != nil {
 		return nil, false, err
 	}
+	reader.Lookups.Lists = &goingplan.ListReads{}
 	landings, err := goingplan.Landings(ctx, pool, run)
 	if err != nil {
 		return nil, false, err
