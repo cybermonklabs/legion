@@ -1,4 +1,46 @@
 load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test")
+
+tool_harness_test(
+    name = "tree_storage_boot_rollback_test",
+    timeout = "long",
+    src = "tree_storage_boot_rollback.py",
+    checkout = True,
+    data = [
+        "tree_storage_boot_setup.sql",
+        ":legiond",
+        "//packages/daemon/cmd/legion",
+        "//packages/envoy/cmd/cipher-fake",
+        "//packages/envoy/cmd/dispatch",
+        "//packages/envoy/cmd/listener",
+        "//packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain",
+    ],
+    env = {
+        "LEGION_HARNESS_READONLY_RUNFILES": "yes",
+        "TREE_STORAGE_BAZEL_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)",
+        "TREE_STORAGE_BAZEL_LEGIOND": "$(rlocationpath :legiond)",
+        "TREE_STORAGE_BROKER": "$(rlocationpath //packages/envoy/cmd/cipher-fake)",
+        "TREE_STORAGE_BUCKETS": "$(rlocationpath //packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain)",
+        "TREE_STORAGE_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch)",
+        "TREE_STORAGE_LISTENER": "$(rlocationpath //packages/envoy/cmd/listener)",
+    },
+    services = [
+        "postgres",
+        "nats_jetstream",
+    ],
+    tags = [
+        "manual",
+        "no-sandbox",
+    ],
+    tools = [
+        "bun",
+        "gh",
+        "git",
+        "jj",
+        "postgresql",
+        "tmux",
+    ],
+)
 
 go_library(
     name = "legiond_lib",
