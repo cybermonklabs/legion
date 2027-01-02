@@ -308,9 +308,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 	if !goingplan.SameSinceShown(row, before, *plan, landings) {
 		return none, a.refreshGoingRow(ctx, request, backend.viewer, *plan, row.Number, before)
 	}
-	if observe := a.S.AfterGoingObserve.Load(); observe != nil {
-		(*observe)(ctx, row.Item)
-	}
+	a.S.Hooks.RunAfterGoingObserve(ctx, row.Item)
 	if err := backend.Authorize(ctx, resolved.Change(), plan.Rows[:row.Number]); err != nil {
 		return unless(err, "the run's person can no longer make this change")
 	}
