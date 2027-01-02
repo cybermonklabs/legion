@@ -81,8 +81,9 @@ type StoredList struct {
 // there. It says how many changes have none among entries, which are those of the load in the log's order. decoder
 // reads them.
 func (w *Window) FindLists(l *Loaded, decoder route.ListDecoder, entries []StoredList) (absent int, err error) {
-	by, firsts := map[string][]route.ListEntry{}, map[string]route.ListEntry{}
+	by, firsts, times := map[string][]route.ListEntry{}, map[string]route.ListEntry{}, map[uint64]int64{}
 	for _, entry := range entries {
+		times[entry.Seq] = entry.StoredAt
 		list, err := decoder.DecodeList(entry.Subject, entry.Header, entry.Body)
 		if err != nil {
 			return 0, fmt.Errorf("read the list at %d of the log: %w", entry.Seq, err)
@@ -95,7 +96,7 @@ func (w *Window) FindLists(l *Loaded, decoder route.ListDecoder, entries []Store
 	}
 	seqs, absent, err := w.stood(l.Began, by)
 	if err == nil {
-		l.ListSeqs, l.FirstLists = seqs, firsts
+		l.ListSeqs, l.FirstLists, l.ListTimes = seqs, firsts, times
 	}
 	return absent, err
 }
@@ -104,7 +105,8 @@ func (w *Window) FindLists(l *Loaded, decoder route.ListDecoder, entries []Store
 // a while, for those of changes at the load's end, and where that fails it keeps what it has beside the error.
 func (b *Beside) ListsStood(ctx context.Context, decoder route.ListDecoder, w *Window, l *Loaded, after uint64) (stored []StoredList, err error) {
 	for until := time.Now().Add(listsWithin); ; {
-		if stored, err = b.MoreLists(ctx, decoder, w, l, after, stored); err != nil || !slices.Contains(l.ListSeqs, 0) || time.Now().After(until) {
+		var absent int
+		if stored, absent, err = b.MoreLists(ctx, decoder, w, l, after, stored); err != nil || absent == 0 || time.Now().After(until) {
 			return stored, err
 		}
 		select {
@@ -116,10 +118,10 @@ func (b *Beside) ListsStood(ctx context.Context, decoder route.ListDecoder, w *W
 }
 
 // MoreLists is FindLists by stored and by the entries that came into the log behind them, or past the number after where
-// stored has none. It gives all of them, also beside an error.
-func (b *Beside) MoreLists(ctx context.Context, decoder route.ListDecoder, w *Window, l *Loaded, after uint64, stored []StoredList) ([]StoredList, error) {
+// stored has none. It gives all of them, also beside an error, and how many changes have none.
+func (b *Beside) MoreLists(ctx context.Context, decoder route.ListDecoder, w *Window, l *Loaded, after uint64, stored []StoredList) ([]StoredList, int, error) {
 	if len(w.listChanges()) == 0 {
-		return nil, nil
+		return nil, 0, nil
 	}
 	if len(stored) > 0 {
 		after = stored[len(stored)-1].Seq
@@ -131,8 +133,8 @@ func (b *Beside) MoreLists(ctx context.Context, decoder route.ListDecoder, w *Wi
 			return nil
 		})
 	}
-	_, err := w.FindLists(l, decoder, stored)
-	return stored, errors.Join(readErr, err)
+	absent, err := w.FindLists(l, decoder, stored)
+	return stored, absent, errors.Join(readErr, err)
 }
 
 // CopiesPast reads what the mailboxes hold past the number after.
@@ -144,21 +146,19 @@ func (b *Beside) CopiesPast(ctx context.Context, after uint64) ([]StoredCopy, er
 	return readCopies(ctx, b.mailboxes, after, last)
 }
 
-// AwaitCopies reads the mailboxes past the number after. It returns CopyWithin after they hold each copy that l owes,
-// or once none of these came for LostAfter, or with what they hold at the end of waiting. A second copy can come
-// later still, and only CopiesPast then shows it. The time without a copy begins with the call, and not with the last
-// message, so that fan-out may start again after the load and write for longer than LostAfter.
-func (b *Beside) AwaitCopies(ctx, waiting context.Context, w *Window, l *Loaded, after uint64) ([]StoredCopy, error) {
+// AwaitCopies reads the mailboxes behind stored, or past the number after where stored has none, and gives all of them,
+// also beside an error. It returns CopyWithin after they hold each copy that l owes, or once none of these came for
+// LostAfter, or with what they hold at the end of waiting. A second copy can come later still, and only CopiesPast then
+// shows it. The time without a copy begins with the call, and not with the last message, so that fan-out may start again
+// after the load and write for longer than LostAfter.
+func (b *Beside) AwaitCopies(ctx, waiting context.Context, w *Window, l *Loaded, after uint64, stored []StoredCopy) ([]StoredCopy, error) {
 	owed, _ := owedTo(w.As(l))
 	missing, seen := 0, map[string][]bool{}
 	for session, o := range owed {
 		missing, seen[session] = missing+len(o.seqs), make([]bool, len(o.seqs))
 	}
-	var copies []StoredCopy
 	came := time.Now()
-	for {
-		more, err := b.CopiesPast(ctx, after)
-		copies = append(copies, more...)
+	for more := stored; ; {
 		for _, c := range more {
 			after = c.Seq
 			if o := owed[c.Session]; o != nil {
@@ -168,9 +168,12 @@ func (b *Beside) AwaitCopies(ctx, waiting context.Context, w *Window, l *Loaded,
 				}
 			}
 		}
+		var err error
+		more, err = b.CopiesPast(ctx, after)
+		stored = append(stored, more...)
 		quiet := time.Since(came)
 		if waiting.Err() != nil || ctx.Err() != nil || quiet > LostAfter || err == nil && missing == 0 && quiet > CopyWithin {
-			return copies, err
+			return stored, err
 		}
 		select {
 		case <-time.After(copiesPoll):
