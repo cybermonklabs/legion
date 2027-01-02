@@ -27,12 +27,16 @@ func openWindowUpgradeDatabase(t *testing.T) *store.Store {
 	t.Helper()
 	database := storetest.OpenThrough(t, storetest.MigrationBefore(t, 20261230225000))
 	mustExec(t, database.Pool, `create table public.search_upkeep_switched (id boolean primary key)`)
-	for _, number := range []int{20261230225300, 20261231131700, 20270102010004} {
+	for _, number := range []int{20261230225300, 20261231131700} {
 		later, err := store.MigrationText(number)
 		if err != nil {
 			t.Fatal(err)
 		}
 		mustExec(t, database.Pool, later)
+	}
+	const graphSourceLocksMigration = 20270102010004
+	if _, err := storetest.MigrateVersions(t.Context(), database, []int{graphSourceLocksMigration}); err != nil {
+		t.Fatalf("add what this build's writers of the graph ask for: %v", err)
 	}
 	return database
 }
