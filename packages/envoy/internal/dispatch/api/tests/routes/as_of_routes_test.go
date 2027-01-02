@@ -150,6 +150,12 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 	query := url.Values{core.AsOfParameterForTest: {asOf}}.Encode()
 	malformed := []string{core.AsOfParameterForTest + "=" + asOf + "%", core.AsOfParameterForTest + "=%zz", core.AsOfParameterForTest + "=" + asOf + ";x"}
 
+	readByHuma := map[string]http.HandlerFunc{}
+	for _, route := range testserver.ServedRoutes(served) {
+		if route.HumaReads {
+			readByHuma[route.Method+" "+route.Pattern] = route.Handler
+		}
+	}
 	walked, refused, undeclared, answered := 0, 0, 0, 0
 	table := apptest.ReadOnlyTable()
 	rows := core.RoutesAndEntries(table)
@@ -158,6 +164,9 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 		name := route.Method + " " + route.Pattern
 		recorder := &apitest.CutRecorder{}
 		route.Handler = recorder.Handler
+		if own := readByHuma[name]; own != nil && !testserver.RowAnswersAsOf(route) {
+			route.Handler = own
+		}
 		chain := api.ServerRouteHandlerForTest(served, route)
 
 		response := httptest.NewRecorder()

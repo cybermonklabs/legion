@@ -155,6 +155,9 @@ func (w *sightWalk) answers(writer sightCaller) {
 				ask("the hidden agent's question answered", put, v+"/asks/{id}/state", at+"/state", map[string]any{"state": "answered", "text": "That way." + cite, "expected_edited_at": nil})
 			}
 		}
+		if asked := question("a question to decide"); asked != "" && !first {
+			ask("the hidden agent's question decided", post, v+"/answers", v+"/answers", map[string]any{"outcome": "answered", "ask": asked, "text": "That way." + cite, "expected_edited_at": nil})
+		}
 		if asked := question("a question to decline"); asked != "" {
 			if first {
 				ask("the hidden agent's question declined", post, v+"/asks/{id}/decline", v+"/asks/"+asked+"/decline", map[string]any{"note": "Decide it yourself." + cite})

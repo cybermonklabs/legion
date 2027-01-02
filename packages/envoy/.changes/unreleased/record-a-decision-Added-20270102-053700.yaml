@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `POST /api/v2/answers` records a decision of a person: an answer to a question, a decline, an approval of documents or a
+  request for changes. `replaces` with the id of an earlier decision of the same person corrects it, and an approval and a
+  request for changes can each become the other. The request names the version of each document that the person read. If a
+  document changed since, also by an edit that is no version yet, it answers 409 `REVIEW_VERSION_MOVED` with the newest version
+  and records nothing. The same decision sent again answers 200 with the decision that stands. A server without this change
+  answers 404.
+time: 2027-01-02T05:37:00Z
+custom:
+  Issue: INFRA-10469

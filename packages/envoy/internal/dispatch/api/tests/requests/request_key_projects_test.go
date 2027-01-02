@@ -21,7 +21,7 @@ var keptDocument = "00000000-0000-4000-8000-0000000000a2"
 type keptPoint interface {
 	core.MessageRecovery | core.CommentRecovery | core.BroadcastRecovery | core.UploadRecovery | core.DefinitionRecovery |
 		core.StatusChangeRecovery | core.IssueStateRecovery | core.IssueAdmissionRecovery | core.OutageRecovery | core.RunReportRecovery |
-		core.NodeOperationsRecovery | core.AskRecovery | core.InterruptRecovery
+		core.NodeOperationsRecovery | core.AskRecovery | core.DecisionRecovery | core.InterruptRecovery
 }
 
 func requireListedPoint[T keptPoint]() {}
@@ -114,6 +114,8 @@ func TestARequestKeyTakesTheProjectsOfTheRowsItsAnswerNames(t *testing.T) {
 		}}), nil},
 		{"an ask on an issue", bindPoint(core.AskRecovery{AskID: keptItem, Issue: &core.PointIssue{Key: "ALPHA-1"}}), nil},
 		{"an ask on a document", bindPoint(core.AskRecovery{AskID: keptItem, ArtifactID: &keptDocument}), nil},
+		{"a decision on an issue", bindPoint(core.DecisionRecovery{AnswerID: "1", AskID: keptItem, Issue: &core.PointIssue{Key: "ALPHA-1"}}), nil},
+		{"a decision on a document", bindPoint(core.DecisionRecovery{AnswerID: keptItem, ArtifactID: &keptDocument}), nil},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			project, owner, also := standing(t, test.bind)

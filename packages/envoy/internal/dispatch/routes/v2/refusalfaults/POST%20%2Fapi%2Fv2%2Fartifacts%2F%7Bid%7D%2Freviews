@@ -4,4 +4,3 @@ INVALID_REVIEW review input invalid
 NOT_DOCUMENT artifact not a document
 NOT_FOUND the selected plan version has no row
 REASON_REQUIRED reason missing
-REVIEW_VERSION_MOVED reviewed version moved

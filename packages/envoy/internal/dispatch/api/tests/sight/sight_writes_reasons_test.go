@@ -210,6 +210,7 @@ var sightWriteParts = map[string]int{
 	"POST /api/v1/artifacts/{id}/versions":                                   3,
 	"POST /api/v2/artifacts/{id}/versions":                                   3,
 	"POST /api/v1/artifacts/{id}/versions/{number}/reviews":                  3,
+	"POST /api/v2/answers":                                                   2,
 	"PATCH /api/v1/asks/{id}":                                                2,
 	"PATCH /api/v2/asks/{id}":                                                2,
 	"PUT /api/v1/asks/{id}/agreement":                                        2,

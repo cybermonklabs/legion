@@ -211,10 +211,7 @@ func SeenArtifactID(ctx context.Context, id string) (string, error) {
 	return parsed, nil
 }
 
-const ArtifactByIDStatement = `
-		select ` + docs.ArtifactColumns + `
-		from artifacts` + docs.ArtifactDeletionJoin + ` where id = $1
-	`
+const ArtifactByIDStatement = docs.ArtifactByIDStatement
 
 var VersionColumns = `v.number, v.named, v.summary, v.authors, v.created_at, ` + versions.SizeOf("v") + `, v.mime, v.sha256`
 

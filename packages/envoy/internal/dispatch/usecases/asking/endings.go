@@ -65,7 +65,6 @@ func (a *Asks) answer(ctx context.Context, askID string, answer Answer, who mode
 	var written Written
 	var appended []*model.Event
 	var dismissed Dismissal
-	named := answer.Named(a.Origins)
 	var lock store.OwnerLock
 	committed, err := a.withDocuments(ctx, a.holding(askID, ToChange, &lock), a.readingBack(read, &written.Ask.ID), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
 		current, err := a.heldAsk(joined, ledger, lock, askID)
@@ -75,34 +74,7 @@ func (a *Asks) answer(ctx context.Context, askID string, answer Answer, who mode
 		if err := RefuseAnswer(current.Ask, answer, who); err != nil {
 			return err
 		}
-		given, err := answerNow(joined, ledger, answer.Selected, answer.Text, who)
-		if err != nil {
-			return err
-		}
-		answered := current.Ask
-		answered.State, answered.Answer = asks.StateAnswered, &given
-		if err := a.keepBlock(joined, current.Ask, answered, who); err != nil {
-			return err
-		}
-		ending := asks.NowAnswered(given, who, named.Targets)
-		if current.Ask.State == asks.StateAnswered {
-			ending = asks.NowReanswered(given, who, named.Targets, asks.Given{User: current.Ask.Answer.User, At: *answer.Replaces})
-		}
-		ask, event, err := a.settle(joined, ledger, lock, current.Ask.ID, ending, who, &dismissed, func(ask asks.Ask) error {
-			return a.Server.Mention(joined, tx, ledger, threads.Write{
-				ThreadID: ask.ID, Kind: "ask", ItemKind: "ask", IssueKey: ask.IssueKey, ArtifactID: ask.ArtifactID,
-				ID: ask.ID, At: given.At, Author: who,
-			}, named.People, &written.People)
-		})
-		if err != nil {
-			return err
-		}
-		written.Ask, appended = ask, []*model.Event{event}
-		if ask.Kind != "approval" {
-			return nil
-		}
-		reviews, err := a.Server.ReviewRequested(joined, tx, ledger, ask, given, who)
-		appended = append(appended, reviews...)
+		written.Ask, appended, err = a.give(joined, tx, ledger, lock, current.Ask, answer, who, &dismissed, &written.People)
 		return err
 	})
 	if err != nil {
@@ -111,6 +83,39 @@ func (a *Asks) answer(ctx context.Context, askID string, answer Answer, who mode
 	dismissed.Note(ctx)
 	written.Events, written.CommittedAt = stored(appended), committed
 	return written, nil
+}
+
+func (a *Asks) give(
+	ctx context.Context, tx store.Tx, ledger *docs.Ledger, lock store.OwnerLock, ask asks.Ask, answer Answer, who model.Actor, dismissed *Dismissal, people *[]string,
+) (asks.Ask, []*model.Event, error) {
+	named := answer.Named(a.Origins)
+	given, err := answerNow(ctx, ledger, answer.Selected, answer.Text, who)
+	if err != nil {
+		return asks.Ask{}, nil, err
+	}
+	answered := ask
+	answered.State, answered.Answer = asks.StateAnswered, &given
+	if err := a.keepBlock(ctx, ask, answered, who); err != nil {
+		return asks.Ask{}, nil, err
+	}
+	ending := asks.NowAnswered(given, who, named.Targets)
+	if ask.State == asks.StateAnswered {
+		ending = asks.NowReanswered(given, who, named.Targets, asks.Given{User: ask.Answer.User, At: *answer.Replaces})
+	}
+	settled, event, err := a.settle(ctx, ledger, lock, ask.ID, ending, who, dismissed, func(ask asks.Ask) error {
+		return a.Server.Mention(ctx, tx, ledger, threads.Write{
+			ThreadID: ask.ID, Kind: "ask", ItemKind: "ask", IssueKey: ask.IssueKey, ArtifactID: ask.ArtifactID,
+			ID: ask.ID, At: given.At, Author: who,
+		}, named.People, people)
+	})
+	if err != nil {
+		return asks.Ask{}, nil, err
+	}
+	if settled.Kind != "approval" {
+		return settled, []*model.Event{event}, nil
+	}
+	reviews, err := a.Server.ReviewRequested(ctx, tx, ledger, settled, given, who)
+	return settled, append([]*model.Event{event}, reviews...), err
 }
 
 // AnswerRequest answers an open approval request in the transaction of a review of its document. Its
@@ -193,13 +198,7 @@ func (a *Asks) closeOnce(
 		if err != nil {
 			return err
 		}
-		resolution := resolve(now)
-		closed := current.Ask
-		closed.State = asks.StateResolved
-		if err := a.keepBlock(joined, current.Ask, closed, who); err != nil {
-			return err
-		}
-		written.Ask, event, err = a.settle(joined, ledger, lock, current.Ask.ID, asks.NowResolved(resolution), who, &dismissed, nil)
+		written.Ask, event, err = a.end(joined, ledger, lock, current.Ask, resolve(now), who, &dismissed)
 		return err
 	})
 	if err != nil {
@@ -208,6 +207,17 @@ func (a *Asks) closeOnce(
 	dismissed.Note(ctx)
 	written.Events, written.CommittedAt = stored([]*model.Event{event}), committed
 	return written, nil
+}
+
+func (a *Asks) end(
+	ctx context.Context, ledger *docs.Ledger, lock store.OwnerLock, ask asks.Ask, resolution model.AskResolution, who model.Actor, dismissed *Dismissal,
+) (asks.Ask, *model.Event, error) {
+	closed := ask
+	closed.State = asks.StateResolved
+	if err := a.keepBlock(ctx, ask, closed, who); err != nil {
+		return asks.Ask{}, nil, err
+	}
+	return a.settle(ctx, ledger, lock, ask.ID, asks.NowResolved(resolution), who, dismissed, nil)
 }
 
 func (a *Asks) settle(
@@ -327,14 +337,18 @@ func RefuseDeclining(ask asks.Ask, decline Decline) error {
 		return err
 	}
 	if ask.Kind == "approval" {
-		return apicode.Refuse(apicode.AskNotDeclinable,
-			"an approval request is answered with %s or %s; it is not declined",
-			docs.ApprovalOptionApprove, docs.ApprovalOptionRequestChanges)
+		return errNotDeclinable()
 	}
 	if decline.Read != nil && !sameText(decline.Read.EditedAt, ask.EditedAt) {
 		return errAskEdited("decline")
 	}
 	return nil
+}
+
+func errNotDeclinable() error {
+	return apicode.Refuse(apicode.AskNotDeclinable,
+		"an approval request is answered with %s or %s; it is not declined",
+		docs.ApprovalOptionApprove, docs.ApprovalOptionRequestChanges)
 }
 
 func errAnswerChanged() error {

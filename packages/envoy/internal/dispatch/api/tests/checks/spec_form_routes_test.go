@@ -5,6 +5,7 @@ package checks_test
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -63,6 +64,13 @@ func newRootedFormTree(t *testing.T) testserver.SpecFormTree {
 	}, nil)
 }
 
+func decideOnForm(t *testing.T, handler http.Handler, artifactID string, version int, on map[string]any) *httptest.ResponseRecorder {
+	t.Helper()
+	body := map[string]any{"outcome": "approved", "artifacts": []map[string]any{{"id": artifactID, "version": version}}}
+	maps.Copy(body, on)
+	return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/answers", body, "alice")
+}
+
 func requireEveryApprovalRouteRefuses(t *testing.T, tree testserver.SpecFormTree, fault testserver.FormFault) {
 	t.Helper()
 	first := apitest.CreateFormIssue(t, tree.Handler, tree.Root, "Broken at first: "+fault.Name, fault.Document(fault.Broken))
@@ -70,6 +78,7 @@ func requireEveryApprovalRouteRefuses(t *testing.T, tree testserver.SpecFormTree
 	before := readFormState(t, tree.Database, first.Key)
 	requireFormRefusal(t, "path 1, open a request", apitest.RequestFormApproval(t, tree.Handler, first.PrimaryArtifactID, nil), specform.ActRequest, fault.Findings(first, 1)...)
 	requireFormRefusal(t, "path 3 with no request open", apitest.ReviewFormDocument(t, tree.Handler, first.PrimaryArtifactID, "approved", ""), specform.ActApproval, fault.Findings(first, 1)...)
+	requireFormRefusal(t, "a decision with no request open", decideOnForm(t, tree.Handler, first.PrimaryArtifactID, 1, nil), specform.ActApproval, fault.Findings(first, 1)...)
 	requireFormRefusal(t, "path 4 with no request open", apitest.ReviewFormVersion(t, tree.Handler, first.PrimaryArtifactID, 1, "approved"), specform.ActApproval, fault.Findings(first, 1)...)
 	testserver.AwaitSettled(t, tree.Database, first.PrimaryArtifactID)
 	if after := readFormState(t, tree.Database, first.Key); after != before {
@@ -83,6 +92,9 @@ func requireEveryApprovalRouteRefuses(t *testing.T, tree testserver.SpecFormTree
 	before = readFormState(t, tree.Database, moved.Key)
 	requireFormRefusal(t, "path 2, hand the moved request back", apitest.RequestFormApproval(t, tree.Handler, moved.PrimaryArtifactID, nil), specform.ActRequest, fault.Findings(moved, 2)...)
 	requireFormRefusal(t, "path 3 on the moved request", apitest.ReviewFormDocument(t, tree.Handler, moved.PrimaryArtifactID, "approved", ""), specform.ActApproval, fault.Findings(moved, 2)...)
+	requireFormRefusal(t, "a decision on the moved request", decideOnForm(t, tree.Handler, moved.PrimaryArtifactID, 2, map[string]any{
+		"ask": ask, "expected_edited_at": testserver.ReadBlockAsk(t, tree.Handler, ask).EditedAt,
+	}), specform.ActApproval, fault.Findings(moved, 2)...)
 	requireFormRefusal(t, "path 4 on the moved request", apitest.ReviewFormVersion(t, tree.Handler, moved.PrimaryArtifactID, 2, "approved"), specform.ActApproval, fault.Findings(moved, 2)...)
 	requireFormRefusal(t, "path 5 on the moved request", answerFormApproval(t, tree.Handler, ask, docs.ApprovalOptionApprove, ""), specform.ActApproval, fault.Findings(moved, 2)...)
 	testserver.AwaitSettled(t, tree.Database, moved.PrimaryArtifactID)

@@ -99,11 +99,12 @@ const ReviewColumns = `id::text, artifact_id::text, version, state, kind, carrie
 // it selects from artifact_reviews under that name.
 const ReviewOrder = reviewbasis.ReviewOrder
 
-// ScanReview decodes one ReviewColumns row.
-func ScanReview(row pgx.Row) (model.ArtifactReview, error) {
+// ScanReview decodes one ReviewColumns row; extra receives the columns a row carries after them.
+func ScanReview(row pgx.Row, extra ...any) (model.ArtifactReview, error) {
 	var review model.ArtifactReview
 	var actor []byte
-	if err := row.Scan(&review.ID, &review.ArtifactID, &review.Version, &review.State, &review.Kind, &review.CarriesVersion, &actor, &review.Reason, &review.AskID, &review.CreatedAt, &review.EventSeq, &review.ContentSHA256, &review.ContentSHA256Source, &review.ParentIssueKey); err != nil {
+	targets := append([]any{&review.ID, &review.ArtifactID, &review.Version, &review.State, &review.Kind, &review.CarriesVersion, &actor, &review.Reason, &review.AskID, &review.CreatedAt, &review.EventSeq, &review.ContentSHA256, &review.ContentSHA256Source, &review.ParentIssueKey}, extra...)
+	if err := row.Scan(targets...); err != nil {
 		return model.ArtifactReview{}, err
 	}
 	if err := json.Unmarshal(actor, &review.Actor); err != nil {
@@ -137,7 +138,16 @@ func ScanReview(row pgx.Row) (model.ArtifactReview, error) {
 //
 // Its warning goes to the logger of the service that joined this ledger (Join), or where the
 // default points for a ledger of no service.
+//
+// A second review outside a request is refused: a read of an answer finds the other reviews of its act by the documents
+// that the request names, so it would show the two as two answers.
 func (l *Ledger) QueueReview(b *store.WriteBatch, broker *events.Broker, artifact model.Artifact, version int, state, kind string, actor model.Actor, reason *string, askID *string, written func(model.ArtifactReview, model.Event)) error {
+	if askID == nil {
+		if l.reviewedAlone {
+			return fmt.Errorf("record the review of document %s: a transaction records several reviews only under a request or as a parent's approval", artifact.ID)
+		}
+		l.reviewedAlone = true
+	}
 	return queueReview(l.logger(), b, broker, artifact, version, state, kind, actor, reason, askID, nil, nil, written)
 }
 
@@ -245,10 +255,33 @@ const newestReviewQuery = `
 	limit 1
 `
 
+const newestPersonReviewQuery = `
+	select ` + ReviewColumns + `
+	from artifact_reviews
+	where artifact_id = $1 and kind = '` + ReviewKindPerson + `'
+	order by ` + ReviewOrder + `
+	limit 1
+`
+
+const reviewByIDQuery = `select ` + ReviewColumns + ` from artifact_reviews where id = $1`
+
+// NewestPersonReview returns the newest review by a person, or nil if there is none.
+func NewestPersonReview(ctx context.Context, q store.Queryer, artifactID string) (*model.ArtifactReview, error) {
+	return reviewOf(ctx, q, "newest review by a person", newestPersonReviewQuery, artifactID)
+}
+
+// ReviewUnchecked returns the review with the id, or nil if there is none.
+func ReviewUnchecked(ctx context.Context, q store.Queryer, id string) (*model.ArtifactReview, error) {
+	if uuid.Validate(id) != nil {
+		return nil, nil
+	}
+	return reviewOf(ctx, q, "a review by its id", reviewByIDQuery, id)
+}
+
 // LatestApprovedReview returns the newest approval by a person, or nil if there is none.
 // A parent approval does not set the baseline for a person's approval request.
 func LatestApprovedReview(ctx context.Context, q store.Queryer, artifactID string) (*model.ArtifactReview, error) {
-	return newestReview(ctx, q, "latest approved review", latestApprovedReviewQuery, artifactID)
+	return reviewOf(ctx, q, "latest approved review", latestApprovedReviewQuery, artifactID)
 }
 
 // NewestReview is the newest review of artifactID in any state, whoever gave it, or nil when
@@ -258,7 +291,7 @@ func LatestApprovedReview(ctx context.Context, q store.Queryer, artifactID strin
 // a version write carries forward (carryApproval) against an approval committed while that write
 // was open, among others.
 func NewestReview(ctx context.Context, q store.Queryer, artifactID string) (*model.ArtifactReview, error) {
-	return newestReview(ctx, q, "newest review", newestReviewQuery, artifactID)
+	return reviewOf(ctx, q, "newest review", newestReviewQuery, artifactID)
 }
 
 // NamedDocumentsApproved reports whether every document an approval request names stands
@@ -308,7 +341,7 @@ func reviewedArtifact(ctx context.Context, q store.Queryer, artifactID string) (
 	return artifact, nil
 }
 
-func newestReview(ctx context.Context, q store.Queryer, what, query string, args ...any) (*model.ArtifactReview, error) {
+func reviewOf(ctx context.Context, q store.Queryer, what, query string, args ...any) (*model.ArtifactReview, error) {
 	review, err := ScanReview(q.QueryRow(ctx, query, args...))
 	if err == nil {
 		return &review, nil

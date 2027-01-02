@@ -17,9 +17,11 @@ import (
 // RecoveryPointAdmits is the SQL of the issue whose admission a stored recovery point holds.
 const RecoveryPointAdmits = `request_keys.recovery->>'admission_issue'`
 
+// RecoveryPoint is each type of point that a write keeps with its rows, through a RecoveryHandle. A write with a
+// point of its own adds the type here, and to keptPoint in the test of the projects that a request key names.
 type RecoveryPoint interface {
 	MessageRecovery | BroadcastRecovery | CommentRecovery | StatusChangeRecovery | IssueStateRecovery | UploadRecovery | DefinitionRecovery | OutageRecovery | RunReportRecovery | IssueAdmissionRecovery |
-		NodeOperationsRecovery | AskRecovery | InterruptRecovery
+		NodeOperationsRecovery | AskRecovery | DecisionRecovery | InterruptRecovery
 }
 
 type RecoveryHandle[T RecoveryPoint] struct{}

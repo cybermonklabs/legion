@@ -1,0 +1,18 @@
+{
+  "properties": {
+    "id": {
+      "description": "The whole id of a document.",
+      "type": "string"
+    },
+    "version": {
+      "description": "The version read.",
+      "minimum": 1,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "id",
+    "version"
+  ],
+  "type": "object"
+}

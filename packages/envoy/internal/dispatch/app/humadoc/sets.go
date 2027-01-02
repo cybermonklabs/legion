@@ -1,6 +1,7 @@
 package humadoc
 
 import (
+	"github.com/sjawhar/envoy/dispatchops/answers"
 	"github.com/sjawhar/envoy/dispatchops/asks"
 	"github.com/sjawhar/envoy/dispatchops/priorities"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -9,4 +10,6 @@ import (
 // Sets is the operation set of each module whose routes are Huma operations. The document states
 // the operations of these sets, and the server refuses to start with one that no handler binds. A
 // module adds its line here with its operation package.
-func Sets() []*routing.Set { return []*routing.Set{asks.Operations, priorities.Operations} }
+func Sets() []*routing.Set {
+	return []*routing.Set{answers.Operations, asks.Operations, priorities.Operations}
+}

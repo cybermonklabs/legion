@@ -81,9 +81,12 @@ ISSUE_CHECKS_NOT_PASSING
 ISSUE_CLOSE_BASIS_CHANGED
 PARENT_STATUS_CONFLICT
 
-# What changed in a question that somebody answers.
+# What changed in a question that somebody answers, or in a document that they review.
+APPROVAL_REQUEST_MOVED
 ASK_ANSWER_CHANGED
 ASK_EDITED
+ASK_WAITING_PERSON_CHANGED
+REVIEW_VERSION_MOVED
 
 # Another caller acted first, or holds the name or the thing.
 ALREADY_ACTIONED

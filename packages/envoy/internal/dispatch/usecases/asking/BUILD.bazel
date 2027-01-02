@@ -3,6 +3,8 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "asking",
     srcs = [
+        "act.go",
+        "act_documents.go",
         "approval.go",
         "asks.go",
         "comparing.go",
@@ -46,5 +48,6 @@ go_library(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/text",
         "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

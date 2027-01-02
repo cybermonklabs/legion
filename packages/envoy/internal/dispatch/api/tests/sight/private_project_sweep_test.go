@@ -119,6 +119,12 @@ var sweepLeftOut = []struct {
 	},
 	{
 		sweeps: []string{publicSweep, privateSweep},
+		reason: "its body names the ask or the document and its path no object; " +
+			"TestAHiddenDecisionIsRefusedAsOneThatIsNotThere sends it those of a private project",
+		routes: []string{"POST /api/v2/answers"},
+	},
+	{
+		sweeps: []string{publicSweep, privateSweep},
 		reason: "it is a test hook, which the sweep's server does not mount",
 		routes: []string{
 			"DELETE /api/v1/artifacts/{id}/_test/compaction-pauses/{point}",

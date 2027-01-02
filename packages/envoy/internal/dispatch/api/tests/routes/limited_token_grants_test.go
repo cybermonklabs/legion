@@ -29,6 +29,7 @@ var limitedTokenGrantsV2 = map[string]limitedTokenGrant{
 	"DELETE /api/v2/me/signins/{id}":                      {approveOnly: true},
 	"DELETE /api/v2/tokens/{id}":                          {approveOnly: true},
 	"GET /api/v2/_test/read-check/{kind}/{id}":            {approveOnly: true},
+	"POST /api/v2/answers":                                {approveOnly: true},
 	"POST /api/v2/artifacts/{id}/reviews":                 {approveOnly: true},
 	"POST /api/v2/machine-login-lookups":                  {approveOnly: true},
 	"PUT /api/v2/asks/{id}/state":                         {approveOnly: true, approveStates: "answered", approvalAsks: true},
@@ -88,5 +89,6 @@ func TestAV2GrantStandsWithoutTheV1RouteFiles(t *testing.T) {
 	hooks := slices.DeleteFunc(core.RouteRegistriesDeclarationsForTest(core.PackageRegistriesForTest()), func(declaration core.RouteDeclForTest) bool { return !declaration.TestHook.Marked() })
 	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}})
 	served.RouteRegistries = testserver.WithRouteRegistry(hooks)
-	holdLimitedTokenGrantsV2(t, core.RoutesAndEntries(api.ServerRoutesForTest(served)))
+	operations := slices.DeleteFunc(apptest.Table(true), func(route core.ApiRouteForTest) bool { return !route.Ref.NamesOperation() })
+	holdLimitedTokenGrantsV2(t, core.RoutesAndEntries(slices.Concat(api.ServerRoutesForTest(served), operations)))
 }
