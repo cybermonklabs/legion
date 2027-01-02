@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"slices"
@@ -327,6 +328,22 @@ func (c *grpcClient) PutEgressPolicy(ctx context.Context, ref Ref, rules []Rule)
 		return fmt.Errorf("write the egress policy of %s/%s: %w", ref.Atespace, ref.Name, answer(err))
 	}
 	return nil
+}
+
+// ExternalVolume reads one ExternalVolume object, and no actor: see Client.
+func (c *grpcClient) ExternalVolume(ctx context.Context, atespace, name string) (Volume, error) {
+	v, err := c.control.GetExternalVolume(ctx, &ateapi.GetExternalVolumeRequest{ExternalVolume: &ateapi.ObjectRef{Atespace: atespace, Name: name}})
+	if err != nil {
+		return Volume{}, fmt.Errorf("GetExternalVolume %s/%s: %w", atespace, name, answer(err))
+	}
+	m, st := v.GetMetadata(), v.GetStatus()
+	csi := st.GetCsi()
+	return Volume{
+		Atespace: m.GetAtespace(), Name: m.GetName(), UID: m.GetUid(),
+		Owner:   Ref{Atespace: st.GetOwnerActor().GetAtespace(), Name: st.GetOwnerActor().GetName(), UID: st.GetOwnerActorUid()},
+		Managed: st.GetManagementMode() == ateapi.ExternalVolumeManagementMode_EXTERNAL_VOLUME_MANAGEMENT_MODE_MANAGED,
+		Driver:  csi.GetDriverName(), Handle: csi.GetVolumeId(), Context: maps.Clone(csi.GetVolumeContext()),
+	}, nil
 }
 
 func named(ref Ref, a *ateapi.Actor) (Actor, error) {

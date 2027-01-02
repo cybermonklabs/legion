@@ -324,9 +324,7 @@ func rescuePlacementsBlock() string {
 const actorsOperators = `    operators:
       kubeconfig: /etc/legion/ops/kubeconfig
       context: agent-infra
-      claim_writer: https://claims.agent-infra.internal
-      claim_writer_ca_file: /etc/legion/ops/claims-ca.pem
-      claim_token_file: /var/run/secrets/actor-claim-writer/token
+      rescue_share_server: 10.204.0.18
       rescue_image: us-docker.pkg.dev/theorem/rescue/tar@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
       rescue_placements:
         shared-microvm:
@@ -344,8 +342,8 @@ const actorsOperators = `    operators:
               effect: NoSchedule
 `
 
-// The optional operators block sets up the operator route and a rescue's claim writer and copy,
-// with the rescue placement of each worker class; a block without it serves no route.
+// The optional operators block sets up the operator route and a rescue's share and copy, with the
+// rescue placement of each worker class; a block without it serves no route.
 func TestTheActorsBlockReadsTheOperatorRoute(t *testing.T) {
 	t.Parallel()
 	withOps := func(old, new string) string {
@@ -368,10 +366,8 @@ func TestTheActorsBlockReadsTheOperatorRoute(t *testing.T) {
 		t.Fatalf("LoadForValidation: %v", err)
 	}
 	want := &ActorOperators{
-		Kubeconfig: "/etc/legion/ops/kubeconfig", Context: "agent-infra",
-		ClaimWriter: "https://claims.agent-infra.internal", ClaimWriterCAFile: "/etc/legion/ops/claims-ca.pem",
-		ClaimTokenFile: "/var/run/secrets/actor-claim-writer/token",
-		RescueImage:    "us-docker.pkg.dev/theorem/rescue/tar@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		Kubeconfig: "/etc/legion/ops/kubeconfig", Context: "agent-infra", RescueShareServer: "10.204.0.18",
+		RescueImage: "us-docker.pkg.dev/theorem/rescue/tar@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 		RescuePlacements: map[string]RescuePlacement{
 			"shared-microvm": {
 				NodeSelector: map[string]string{"cloud.google.com/compute-class": "shared-microvm"},
@@ -397,9 +393,10 @@ func TestTheActorsBlockReadsTheOperatorRoute(t *testing.T) {
 		{"an unknown key", "      context: agent-infra\n", "      context: agent-infra\n      namespace: agent-session-control\n", "unknown key runtime.actors.operators.namespace"},
 		{"a context with no kubeconfig", "      kubeconfig: /etc/legion/ops/kubeconfig\n", "", "operators.context names a context, and the block names no kubeconfig"},
 		{"a relative kubeconfig", "/etc/legion/ops/kubeconfig", "ops/kubeconfig", "runtime.actors.operators.kubeconfig must be a clean absolute path"},
-		{"no claim writer", "      claim_writer: https://claims.agent-infra.internal\n", "", "runtime.actors.operators.claim_writer is required"},
-		{"a claim writer over http", "https://claims.agent-infra.internal", "http://claims.agent-infra.internal", "which is not an HTTPS origin"},
-		{"no claim token file", "      claim_token_file: /var/run/secrets/actor-claim-writer/token\n", "", "runtime.actors.operators.claim_token_file is required"},
+		{"no rescue share server", "      rescue_share_server: 10.204.0.18\n", "", "runtime.actors.operators.rescue_share_server is required"},
+		{"a rescue share server by name", "rescue_share_server: 10.204.0.18", "rescue_share_server: filestore.internal", "is \"filestore.internal\", which is not a private IPv4 address"},
+		{"a public rescue share server", "rescue_share_server: 10.204.0.18", "rescue_share_server: 8.8.8.8", "is \"8.8.8.8\", which is not a private IPv4 address"},
+		{"a rescue share server by IPv6", "rescue_share_server: 10.204.0.18", "rescue_share_server: \"fd00::18\"", "is \"fd00::18\", which is not a private IPv4 address"},
 		{"a rescue image by tag", "tar@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "tar:v1", "which is not pinned by digest"},
 		{"no rescue image", "      rescue_image: us-docker.pkg.dev/theorem/rescue/tar@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n", "", "runtime.actors.operators.rescue_image is required"},
 		{"no rescue placements", rescuePlacementsBlock(), "", "runtime.actors.operators.rescue_placements is required"},
@@ -425,6 +422,33 @@ func TestTheActorsBlockReadsTheOperatorRoute(t *testing.T) {
 			_, err := LoadForValidation(writeConfigFile(t, withOps(tc.old, tc.new)), noEnv)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("LoadForValidation = %v, want an error naming %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// A block that still names a key of the actor claim writer, which is gone, is refused with the key's
+// name and the reason, not as an unknown key: the rescue mounts the share's one read-only claim with
+// the actor's own directory as its subPath. Control: the same block with no such key loads.
+func TestTheActorsBlockRefusesTheClaimWritersOldKeys(t *testing.T) {
+	t.Parallel()
+	withOps := func(extra string) string {
+		return actorsFile(t, "    env:\n", actorsOperators+extra+"    env:\n")
+	}
+	if _, err := LoadForValidation(writeConfigFile(t, withOps("")), noEnv); err != nil {
+		t.Fatalf("control: the block with no key of the claim writer: LoadForValidation = %v", err)
+	}
+	for key, line := range map[string]string{
+		"claim_writer":         "      claim_writer: https://claims.agent-infra.internal\n",
+		"claim_writer_ca_file": "      claim_writer_ca_file: /etc/legion/ops/claims-ca.pem\n",
+		"claim_token_file":     "      claim_token_file: /var/run/secrets/actor-claim-writer/token\n",
+	} {
+		t.Run(key, func(t *testing.T) {
+			_, err := LoadForValidation(writeConfigFile(t, withOps(line)), noEnv)
+			want := "runtime.actors.operators." + key + " names the actor claim writer, which is gone"
+			if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "actor-rescue/actor-rescue-share") ||
+				!strings.Contains(err.Error(), "remove "+key+" from legion.yaml") {
+				t.Fatalf("LoadForValidation = %v, want an error that says %q, names the share's claim and says to remove %s", err, want, key)
 			}
 		})
 	}

@@ -78,8 +78,8 @@ type Options struct {
 	Alerts AlertSender
 	// ProbeInterval is Observe's interval; defaultProbeInterval when zero.
 	ProbeInterval time.Duration
-	// Rescue is what an operator's admitted rescue uses: the claim writer's client and the copy.
-	// Nil refuses each rescue.
+	// Rescue is what an operator's admitted rescue uses: the rescue share's server, the placements
+	// and the copy. Nil refuses each rescue.
 	Rescue *Rescue
 	// ProvisionBound overrides provisionBound, for tests.
 	ProvisionBound    time.Duration

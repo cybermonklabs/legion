@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"net"
+	"net/netip"
 	"net/url"
 	"path/filepath"
 	"regexp"
@@ -78,24 +79,22 @@ type Actors struct {
 // ActorOperators is the `runtime: actors: operators:` block: the cluster whose Roles in
 // agent-session-control admit each operator's request (Kubeconfig and Context, the daemon's own
 // in-cluster credentials when Kubeconfig is empty), which also holds the namespace actor-rescue,
-// and a rescue's claim writer and copy. ClaimWriter is the claim writer's HTTPS origin, trusted by
-// ClaimWriterCAFile (the system's roots when empty); ClaimTokenFile is the daemon's own token for
-// the writer's audience, a projected service account token. RescueImage is the copy pod's image,
-// pinned by digest. RescuePlacements are the rescue placements of the worker classes, by class: a
-// rescue pod runs where the class of the worker pool its actor last ran on says.
+// and a rescue's copy. RescueShareServer is the private IPv4 address of the Filestore share whose
+// export /work the one read-only claim actor-rescue/actor-rescue-share mounts: an actor's work
+// volume must be one directory of that export on that server, and the copy pod mounts only that
+// directory of the claim. RescueImage is the copy pod's image, pinned by digest. RescuePlacements
+// are the rescue placements of the worker classes, by class: a rescue pod runs where the class of
+// the worker pool its actor last ran on says.
 type ActorOperators struct {
 	Kubeconfig        string
 	Context           string
-	ClaimWriter       string
-	ClaimWriterCAFile string
-	ClaimTokenFile    string
+	RescueShareServer string
 	RescueImage       string
 	RescuePlacements  map[string]RescuePlacement
 }
 
 // RescuePlacement is where a rescue pod of one worker class runs: exactly the node selector and
-// the tolerations of the class's worker nodes, which are the nodes that attach the work volume of
-// an actor that ran there.
+// the tolerations of the class's worker nodes, from whose addresses the share admits a mount.
 type RescuePlacement struct {
 	NodeSelector map[string]string
 	Tolerations  []RescueToleration
@@ -265,23 +264,29 @@ func readActors(value *yaml.Node) (*Actors, error) {
 
 var rescueImageShape = regexp.MustCompile(`^[^[:space:]@]+@sha256:[0-9a-f]{64}$`)
 
+// retiredOperatorKeys are the keys of the actor claim writer, which agent-infra removed: a rescue
+// mounts the share's one read-only claim with the actor's directory as its subPath.
+var retiredOperatorKeys = []string{"claim_writer", "claim_writer_ca_file", "claim_token_file"}
+
 func readActorOperators(value *yaml.Node) (*ActorOperators, error) {
 	if value.Kind != yaml.MappingNode {
 		return nil, errors.New(actorsOpsKey + " must be a mapping")
+	}
+	for _, name := range retiredOperatorKeys {
+		if namesKey(value, name) {
+			return nil, fmt.Errorf("%s.%s names the actor claim writer, which is gone: a rescue now mounts the share's one read-only claim "+
+				"actor-rescue/actor-rescue-share with the actor's own directory as its subPath, on the share that rescue_share_server names; "+
+				"remove %s from legion.yaml", actorsOpsKey, name, name)
+		}
 	}
 	fields, err := describedMembers(value, actorsOpsKey, actorsOpsKey)
 	if err != nil {
 		return nil, err
 	}
 	block := &ActorOperators{}
-	for _, file := range []struct {
-		name   string
-		target *string
-	}{{"kubeconfig", &block.Kubeconfig}, {"claim_writer_ca_file", &block.ClaimWriterCAFile}} {
-		if fields[file.name] != nil {
-			if *file.target, err = cleanAbsolutePath(fields[file.name], actorsOpsKey+"."+file.name); err != nil {
-				return nil, err
-			}
+	if fields["kubeconfig"] != nil {
+		if block.Kubeconfig, err = cleanAbsolutePath(fields["kubeconfig"], actorsOpsKey+".kubeconfig"); err != nil {
+			return nil, err
 		}
 	}
 	if block.Context, err = optionalString(fields["context"], actorsOpsKey+".context"); err != nil {
@@ -290,16 +295,15 @@ func readActorOperators(value *yaml.Node) (*ActorOperators, error) {
 	if block.Context != "" && block.Kubeconfig == "" {
 		return nil, errors.New(actorsOpsKey + ".context names a context, and the block names no kubeconfig: in-cluster credentials have no contexts")
 	}
-	if block.ClaimWriter, err = requiredHTTPSOrigin(fields["claim_writer"], actorsOpsKey+".claim_writer"); err != nil {
+	key := actorsOpsKey + ".rescue_share_server"
+	if block.RescueShareServer, err = requiredString(fields["rescue_share_server"], key,
+		": a rescue mounts the actor's own directory of this Filestore share's export /work"); err != nil {
 		return nil, err
 	}
-	if fields["claim_token_file"] == nil {
-		return nil, errors.New(actorsOpsKey + ".claim_token_file is required: the daemon sends the claim writer its own token for the writer's audience")
+	if a, err := netip.ParseAddr(block.RescueShareServer); err != nil || !a.Is4() || !a.IsPrivate() || a.String() != block.RescueShareServer {
+		return nil, fmt.Errorf("%s is %q, which is not a private IPv4 address: the Filestore share's address in its reserved range", key, block.RescueShareServer)
 	}
-	if block.ClaimTokenFile, err = cleanAbsolutePath(fields["claim_token_file"], actorsOpsKey+".claim_token_file"); err != nil {
-		return nil, err
-	}
-	key := actorsOpsKey + ".rescue_image"
+	key = actorsOpsKey + ".rescue_image"
 	if block.RescueImage, err = requiredString(fields["rescue_image"], key, ": a rescue copies an actor's work out with it"); err != nil {
 		return nil, err
 	}
@@ -319,7 +323,7 @@ func readRescuePlacements(value *yaml.Node) (map[string]RescuePlacement, error) 
 	key := actorsOpsKey + ".rescue_placements"
 	switch {
 	case value == nil:
-		return nil, errors.New(key + " is required: a rescue pod runs only on a worker node of the class its actor last ran on, which attaches the actor's work volume")
+		return nil, errors.New(key + " is required: a rescue pod runs only on a worker node of the class its actor last ran on, from whose address the share admits the mount")
 	case value.Kind != yaml.MappingNode:
 		return nil, fmt.Errorf("%s must be a mapping of worker class to its node_selector and tolerations", key)
 	case len(value.Content) == 0:
