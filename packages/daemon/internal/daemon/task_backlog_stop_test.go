@@ -1169,6 +1169,57 @@ func TestBacklogStopTheOwedPassReadTakesTheStopALostEventMade(t *testing.T) {
 	}
 }
 
+// Who moved an issue in verification to Backlog decides more than a name: the controller's move keeps the verification,
+// and a person's move ends it. The owed pass's read keeps that difference, since the stop takes the move's stored event.
+func TestBacklogStopTheOwedPassReadKeepsTheVerificationThatTheControllerParks(t *testing.T) {
+	t.Parallel()
+	verifying := func(t *testing.T, rig *backlogStopRig) {
+		t.Helper()
+		if _, err := rig.w.pool.Exec(t.Context(), `update issues set phase = $2, status = 'testing', dispatch_status = 'testing' where key = $1`,
+			backlogStopRoot, string(phase.Verifying)); err != nil {
+			t.Fatalf("bring %s to verification: %v", backlogStopRoot, err)
+		}
+		rig.client.mu.Lock()
+		defer rig.client.mu.Unlock()
+		rig.client.listed[0].Status = "testing"
+	}
+	for _, tc := range []struct {
+		name  string
+		by    dispatch.Actor
+		role  string
+		phase phase.Phase
+		actor string
+	}{
+		{name: "the controller's backlog", by: dispatch.Actor{Kind: "session", ID: "ses_controller"}, role: string(claim.RoleController),
+			phase: phase.Verifying, actor: "controller"},
+		{name: "a person's backlog", by: backlogStopPerson, phase: phase.Done, actor: "user:a-person"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			want, wantActor := backlogStopPath(t, "the control, the event delivered", backlogStopRoot, true, func(t *testing.T, rig *backlogStopRig) {
+				verifying(t, rig)
+				rig.receive(t, rig.client.moveWithStatusRole(t, backlogStopRoot, "status", tc.by, tc.role, backlogStopTo("backlog")))
+				rig.owedPass(t, "after the stop")
+			})
+			if want.Phase != tc.phase || want.Status != "backlog" || want.StoppedBy != backlogStopRoot || wantActor != tc.actor {
+				t.Fatalf("the delivered backlog leaves %s at %+v by %q, want it stopped in %s by %q", backlogStopRoot, want, wantActor, tc.phase, tc.actor)
+			}
+			got, actor := backlogStopPath(t, "the owed pass's read", backlogStopRoot, true, func(t *testing.T, rig *backlogStopRig) {
+				verifying(t, rig)
+				rig.client.moveWithStatusRole(t, backlogStopRoot, "status", tc.by, tc.role, backlogStopTo("backlog"))
+				rig.owedPass(t, "that reads the stop")
+				rig.settle(t)
+				rig.owedPass(t, "after the stop")
+				rig.client.noWrites(t)
+			})
+			if got != want || actor != wantActor {
+				t.Fatalf("%s after the owed pass's read = %+v by %q, want it as the delivered event leaves it, %+v by %q",
+					backlogStopRoot, got, actor, want, wantActor)
+			}
+		})
+	}
+}
+
 func TestBacklogStopTheOwedPassReadOffersNoIssueThatStillWorks(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
