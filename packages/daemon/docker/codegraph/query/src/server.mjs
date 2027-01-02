@@ -676,7 +676,9 @@ export function createService(settings, deps = {}) {
     }
   }
 
-  // Every jobPollMs: each build's Job, then pump (which first drops the explicit builds nobody asks for any more).
+  // Every jobPollMs: each build's Job, then pump (which first drops the explicit builds nobody asks for any more). A Job
+  // of the build's name with another UID is not the build's (a build taken back with no list of the Jobs is bound to its
+  // record's UID), so the build's own Job is gone.
   async function watchJobs() {
     for (const build of [...builds.values()]) {
       if (build.state !== "job") continue;
@@ -686,7 +688,8 @@ export function createService(settings, deps = {}) {
       } catch {
         continue;
       }
-      const state = job ? jobState(job) : "gone";
+      const other = job?.metadata?.uid && build.uid && job.metadata.uid !== build.uid;
+      const state = job && !other ? jobState(job) : "gone";
       if (state !== "running" && builds.get(build.name) === build && build.state === "job")
         fail(
           build.prep,
@@ -1535,16 +1538,21 @@ export function createService(settings, deps = {}) {
   // served repository whose commit is not ready, and the record's staged checkout is there; its pod keeps its token and
   // uploads as usual. Any other running Job is deleted, with a startup row naming it and why. Then the kept checkouts of
   // records not taken back go, and the file holds the builds taken back. All before the server listens, so the pod of a
-  // build taken back never finds its build unknown. When the Jobs cannot be listed, none is taken back or deleted.
+  // build taken back never finds its build unknown. When the Jobs cannot be listed, no Job is deleted, and each record
+  // that passes every check but the Job's UID is taken back unconfirmed, with its checkout and its record: the Job poll
+  // (watchJobs) then confirms its Job, of the record's UID, or fails the build. A failed list thus erases no record, and
+  // the next start with a working list still takes back the Jobs that run.
   async function adoptJobs() {
     const byName = new Map(priorBuilds.map((r) => [r.name, r]));
-    let jobs = [];
+    let jobs = null;
     try {
       jobs = await kube.listJobs(jobSelector(settings.instance));
     } catch {
       log({ event: "startup", state: "jobs-unlisted" });
+      for (const record of byName.values())
+        if (!refusal(record, null)) takeBack(record, { listed: false });
     }
-    for (const job of jobs) {
+    for (const job of jobs ?? []) {
       if (jobState(job) !== "running") continue;
       const name = job.metadata?.name;
       const record = byName.get(name);
@@ -1567,11 +1575,12 @@ export function createService(settings, deps = {}) {
     saveRunning();
   }
 
-  // Why a running Job of an earlier process is not taken back, or null.
+  // Why a running Job of an earlier process is not taken back, or null. job null: the Jobs could not be listed, and the
+  // UID is left to the Job poll.
   function refusal(record, job) {
     if (!record) return "no-record";
     if (record.engineHash !== engine.hash) return "other-engine";
-    if (record.uid !== job.metadata?.uid) return "other-uid";
+    if (job && record.uid !== job.metadata?.uid) return "other-uid";
     const info = servedById.get(record.repositoryId);
     if (!info) return "not-served";
     if (store.readReady(record.repositoryId, record.commit)) return "ready";
@@ -1582,8 +1591,9 @@ export function createService(settings, deps = {}) {
 
   // The build of a Job taken back, as startBuild left it: in state "job", bound to the Job's UID and the token's SHA-256,
   // timed from the Job's creation, with its staged checkout. An upload the restart cut left its part, which goes; the pod
-  // sends the database again.
-  function takeBack(record) {
+  // sends the database again. listed false: taken back with no list of the Jobs, so its Job is not yet seen (the row
+  // says listed: false).
+  function takeBack(record, { listed = true } = {}) {
     const { repositoryId: id, commit, name } = record;
     const staging = path.join(store.dirs.staging, record.staging);
     for (const part of fs.readdirSync(staging))
@@ -1612,7 +1622,14 @@ export function createService(settings, deps = {}) {
       uid: record.uid,
       recorded: true,
     });
-    log({ event: "build", repositoryId: id, commit, job: name, state: "adopted" });
+    log({
+      event: "build",
+      repositoryId: id,
+      commit,
+      job: name,
+      state: "adopted",
+      ...(listed ? {} : { listed: false }),
+    });
   }
 
   async function start() {

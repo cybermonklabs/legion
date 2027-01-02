@@ -39,12 +39,18 @@ before(async () => {
   await waitFor("each build's Job to be created", () =>
     q.service.status().preparing.every((p) => p.state === "job")
   );
+  // A build's record is written once its Job and Secret exist, after the build's state is "job": without this wait a
+  // loaded machine stopped the process before pr's record, and pr's Job was deleted as no-record.
+  const file = path.join(q.settings.dataRoot, RECORDS);
+  await waitFor(
+    "each build's record",
+    () => fs.existsSync(file) && JSON.parse(fs.readFileSync(file, "utf8")).builds.length === 4
+  );
   c1Uid = q.kube.jobs.get(jobName(ID, c1)).metadata.uid;
   await q.service.stop();
 
   // c2's record names another engine; pr's names another UID (its Job was made again by someone else); feature's record
   // is gone, as for a Job of a version that kept none.
-  const file = path.join(q.settings.dataRoot, RECORDS);
   if (fs.existsSync(file)) {
     const records = JSON.parse(fs.readFileSync(file, "utf8"));
     records.builds = records.builds

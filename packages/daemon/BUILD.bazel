@@ -184,6 +184,7 @@ _CODEGRAPH_QUERY_MODERATE = [
     "pump-status-order",
     "queue",
     "restart-adopt",
+    "restart-unlisted",
     "service-default-head",
 ]
 
