@@ -46,7 +46,20 @@ func TestAPlanWithoutThePlannerEndsThePlannerLaunchThatHadNoSession(t *testing.T
 
 func TestAPlanWithoutThePlannerEndsThePlannerLaunchWhoseProcessNeverStarted(t *testing.T) {
 	t.Parallel()
-	r, client := newConfiguredAttestationRig(t, refuseTaskSpawns)
+	r, client := newConfiguredAttestationRig(t, func(r *tasksRig) {
+		tune := r.tune
+		r.tune = func(o *overrides) {
+			if tune != nil {
+				tune(o)
+			}
+			r.rt.OnSpawn = func(ctx context.Context) error {
+				if _, task := taskLaunchFrom(ctx); task {
+					return runtime.ErrNoProcessStarted
+				}
+				return nil
+			}
+		}
+	})
 	approveTypedPlan(r)
 	planner := awaitPlannerLaunch(r, client, "default/planner", "default", false)
 	if status, body := r.registerPlan(r.document("plan.md", plannerlessPlan), 1); status != http.StatusOK {
@@ -63,26 +76,26 @@ func TestAPlanWithoutThePlannerEndsThePlannerLaunchWhoseProcessNeverStarted(t *t
 
 func TestAPlanWithoutThePlannerRetiresThePlannerLaunchAnOlderDaemonEndedWithNoObservedTime(t *testing.T) {
 	t.Parallel()
-	r, client := newConfiguredAttestationRig(t, refuseTaskSpawns)
+	r, client := newAttestationRig(t)
 	approveTypedPlan(r)
-	planner := awaitPlannerLaunch(r, client, "default/planner", "default", false)
+	planner := awaitPlannerLaunch(r, client, "default/planner", "default", true)
 	binding := savedPlannerLaunch(r, planner).BindingID
-	r.d.stop()
-	tag, err := r.st.Pool().Exec(t.Context(), `update task_agent_launches set ended_at = statement_timestamp(), process_generation = 0, prepared_pod = null
-		where binding_id = $1::uuid and session = '' and ended_at is null and execution_ended_at is null and scope_end is null`, binding)
-	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("end the planner's launch as an older daemon did at a checkout mismatch: %d rows, %v", tag.RowsAffected(), err)
-	}
+	r.rt.FailStop(errors.New("the runtime cannot reach the planner's process"))
 	if status, body := r.registerPlan(r.document("plan.md", plannerlessPlan), 1); status != http.StatusOK {
 		t.Fatalf("register the plan without the planner = %d %s, want 200", status, body)
 	}
+	testwait.Until(t, "the daemon's refused stop of the planner", func() ([]fake.Call, bool) {
+		stops := r.rt.CallsOf("Stop")
+		return stops, slices.ContainsFunc(stops, func(call fake.Call) bool { return call.Locator.Claim == planner.claim })
+	})
 	if held := plannerLaunchIn(readTypedPlan(t, client, r.key), planner); held.Retired || held.EndedAt != nil || held.ScopeEndedAt != nil {
-		t.Fatalf("Dispatch ended the planner's launch before the next daemon started: %+v", held)
+		t.Fatalf("Dispatch ended the planner's launch, whose process the daemon could not stop: %+v", held)
 	}
-	rebindHeldPorts(t, &r.cfg)
-	r.boot()
-	for _, c := range r.claims {
-		c.reconnect()
+	tag, err := r.st.Pool().Exec(t.Context(), `update task_agent_launches
+		set ended_at = statement_timestamp(), process_generation = 0, process_locator = null, prepared_pod = null
+		where binding_id = $1::uuid and session = '' and ended_at is null and execution_ended_at is null and scope_end is null`, binding)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("end the planner's launch as an older daemon did at a checkout mismatch: %d rows, %v", tag.RowsAffected(), err)
 	}
 	ended := awaitPlannerLaunchEnd(r, client, planner)
 	if !ended.Retired || ended.EndResult != "" || ended.EndedAt != nil || ended.ScopeEndedAt != nil {
@@ -92,21 +105,6 @@ func TestAPlanWithoutThePlannerRetiresThePlannerLaunchAnOlderDaemonEndedWithNoOb
 	if err := r.st.Pool().QueryRow(t.Context(), `select count(*) from outbox where kind = $1 and payload->'execution'->>'binding_id' = $2`,
 		string(record.OutboxKindTaskLaunchExecution), binding).Scan(&queued); err != nil || queued != 0 {
 		t.Fatalf("the daemon queued %d ends of the planner's launch (%v), want none: it has no observed end time", queued, err)
-	}
-}
-
-func refuseTaskSpawns(r *tasksRig) {
-	tune := r.tune
-	r.tune = func(o *overrides) {
-		if tune != nil {
-			tune(o)
-		}
-		r.rt.OnSpawn = func(ctx context.Context) error {
-			if _, task := taskLaunchFrom(ctx); task {
-				return runtime.ErrNoProcessStarted
-			}
-			return nil
-		}
 	}
 }
 
