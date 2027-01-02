@@ -53,7 +53,11 @@ const waitOrderTask = "ci"
 func TestTheWaitOrderStoryOfOneIssue(t *testing.T) {
 	t.Parallel()
 	s := newWaitOrderStory(t)
+	if !t.Run("architect", s.architectPhase) {
+		t.FailNow()
+	}
 	t.Run("worker", s.workerPhase)
+	t.Run("expiry", s.expiryPhase)
 }
 
 type waitOrderStory struct {
@@ -74,6 +78,7 @@ type waitOrderStory struct {
 	mu            sync.Mutex
 	messages      []acceptedWaitDelivery
 	dispatchRead  *store.Pool
+	agentRuns     *taskwayRuns
 }
 
 type waitOrderArchitect struct {
@@ -163,6 +168,11 @@ func newWaitOrderStory(t *testing.T) *waitOrderStory {
 	o := fakeRuntime(agentProgramRuntime{Runtime: s.rt}, s.mounted)
 	o.githubAPI, o.workflowTokens = s.github, &workflowTokenRecorder{}
 	o.holdOutbox = w.held.holds
+	o.bootAgentRuns = func(runs *taskwayRuns) {
+		s.mu.Lock()
+		s.agentRuns = runs
+		s.mu.Unlock()
+	}
 	o.outboxSweep = 100 * time.Millisecond
 	o.outboxNow = s.clock.Now
 	s.options = o
@@ -257,17 +267,39 @@ func (s *waitOrderStory) attachWorker(t *testing.T, saved store.SavedTaskLaunch,
 	prompt := sh.prompt()
 	sh.send(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: true})
 	sh.send(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
-	testwait.Eventually(t, "the working claim of task "+s.task, func() bool {
+	sh.send(shimwire.AgentEnd{})
+	sh.send(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true})
+	testwait.Eventually(t, "the claim of task "+s.task+" to rest after its first prompt", func() bool {
 		worker, found, err := s.mounted.store.ReadClaim(ctx, saved.Claim)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return found && worker.State == supervise.StateWorking
+		return found && worker.Generation == spawn.Generation && (worker.State == supervise.StateIdle || worker.State == supervise.StateReady)
+	})
+	s.orderRun(t, saved, launcher)
+	testwait.Eventually(t, fmt.Sprintf("Dispatch to bind launch %d to session %s", saved.Launch, session), func() bool {
+		return s.dispatchLaunchSession(t, saved) == session
 	})
 	saved.Session = session
 	launcher.giveTask(t, saved)
 	s.workers[s.task] = waitWorker{launch: saved, request: api.WaitRequest{ClaimToken: saved.Claim, SessionID: session, Secret: secret}}
 	return waitOrderWorker{claim: saved.Claim, spawn: spawn, launch: saved, session: session, secret: secret, shim: sh, launcher: launcher}
+}
+
+func (s *waitOrderStory) orderRun(t *testing.T, saved store.SavedTaskLaunch, launcher *waitOrderLauncher) {
+	t.Helper()
+	runs := s.turnEnds()
+	if runs == nil {
+		t.Fatal("the daemon named no agent runs")
+	}
+	pod := ""
+	if saved.ProcessLocator != nil {
+		pod = saved.ProcessLocator.LauncherID()
+	}
+	if err := runs.Ordered(t.Context(), saved.Claim, pod, saved.ProcessGeneration, launcher.started); err != nil {
+		t.Fatalf("order the agent run of launch %d: %v", saved.Launch, err)
+	}
+	launcher.daemon.orderedAs(pod, saved.ProcessGeneration)
 }
 
 func waitOrderRegister(t *testing.T, d *daemon, launch runtime.SpawnSpec, session string) string {
@@ -284,6 +316,12 @@ func waitOrderRegister(t *testing.T, d *daemon, launch runtime.SpawnSpec, sessio
 		t.Fatalf("decode the registration of %s from %s: %v", launch.Claim, body, err)
 	}
 	return registered.Secret
+}
+
+func (s *waitOrderStory) turnEnds() *taskwayRuns {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.agentRuns
 }
 
 func (s *waitOrderStory) daemonStore() *store.Store {
@@ -306,6 +344,13 @@ func (s *waitOrderStory) restartDaemon(t *testing.T) {
 	}
 	if s.worker.shim != nil {
 		s.worker.shim = dialShim(s.top, s.mounted.address, s.worker.spawn.BootToken)
+	}
+	if s.worker.launcher != nil && s.worker.launcher.runs() {
+		if _, registry, _ := s.turnEnds().held(); registry != nil {
+			if _, ordered := registry.AgentRun(s.worker.claim); !ordered {
+				s.orderRun(t, s.worker.launch, s.worker.launcher)
+			}
+		}
 	}
 }
 
@@ -345,6 +390,38 @@ func (s *waitOrderStory) dispatchHasWait(t *testing.T, id string) bool {
 		t.Fatal(err)
 	}
 	return rows > 0
+}
+
+func (s *waitOrderStory) dispatchLaunchSession(t *testing.T, launch store.SavedTaskLaunch) string {
+	t.Helper()
+	var session string
+	err := s.dispatchRead.QueryRow(t.Context(), `select coalesce(session, '') from workflow_run_launches
+		where issue_key = $1 and run_id = $2::uuid and launch = $3`, launch.Issue, launch.Attempt, launch.Launch).Scan(&session)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatal(err)
+	}
+	return session
+}
+
+func (s *waitOrderStory) dispatchLaunches(t *testing.T) string {
+	t.Helper()
+	rows, err := s.dispatchRead.Query(t.Context(), `select launch, coalesce(session, ''), coalesce(binding_id::text, ''), worker_key_thumbprint is not null
+		from workflow_run_launches where issue_key = $1 order by launch`, s.issue)
+	if err != nil {
+		return err.Error()
+	}
+	defer rows.Close()
+	var said []string
+	for rows.Next() {
+		var launch int64
+		var session, binding string
+		var keyed bool
+		if err := rows.Scan(&launch, &session, &binding, &keyed); err != nil {
+			return err.Error()
+		}
+		said = append(said, fmt.Sprintf("%d session %q binding %s keyed %t", launch, session, binding, keyed))
+	}
+	return strings.Join(said, "; ")
 }
 
 func (s *waitOrderStory) dispatchRows(t *testing.T, id string) int {
@@ -403,7 +480,7 @@ func (s *waitOrderStory) killWorker(t *testing.T) store.SavedTaskLaunch {
 	if err := s.rt.Stop(ctx, *current.ProcessLocator); err != nil {
 		t.Fatalf("end the process of launch %d: %v", current.Launch, err)
 	}
-	w.shim.end()
+	_ = w.shim.conn.Close()
 	s.rt.Emit(runtime.Observation{Kind: runtime.Gone, Locator: *current.ProcessLocator})
 	testwait.Eventually(t, fmt.Sprintf("the daemon to see the process of launch %d end", current.Launch), func() bool {
 		c, found, err := s.mounted.store.ReadClaim(ctx, w.claim)
@@ -709,7 +786,7 @@ func (s *waitOrderStory) standingWaitHoldsTheNextLaunch(t *testing.T) {
 	wakeAt := s.clock.Now().UTC().Add(30 * time.Minute).Truncate(time.Microsecond)
 	_, declared := l.declaringTurn(t, s.worker.launch, "the nightly benchmark", wakeAt)
 	if !testwait.Holds(20*time.Second, testwait.Poll, func() bool { return l.dispatch.triesOf(declared.key) > 0 && l.dispatch.saidTo(declared.key) != "" }) {
-		t.Fatalf("the launcher sent the wait of launch %d %d times, and the last send gave %q", s.worker.launch.Launch, l.dispatch.triesOf(declared.key), l.dispatch.saidTo(declared.key))
+		t.Fatalf("the launcher sent the wait of launch %d %d times, and the last send gave %q; Dispatch's launches: %s", s.worker.launch.Launch, l.dispatch.triesOf(declared.key), l.dispatch.saidTo(declared.key), s.dispatchLaunches(t))
 	}
 	answer, kept := launcherwire.SavedAnswer{}, false
 	if !testwait.Holds(20*time.Second, testwait.Poll, func() bool {
@@ -717,7 +794,7 @@ func (s *waitOrderStory) standingWaitHoldsTheNextLaunch(t *testing.T) {
 		kept = err == nil && json.Unmarshal(data, &answer) == nil
 		return kept
 	}) {
-		t.Fatalf("the launcher kept no answer to the wait of launch %d; the last send gave %q", s.worker.launch.Launch, l.dispatch.saidTo(declared.key))
+		t.Fatalf("the launcher kept no answer to the wait of launch %d; the last send gave %q; Dispatch's launches: %s", s.worker.launch.Launch, l.dispatch.saidTo(declared.key), s.dispatchLaunches(t))
 	}
 	wait, found := s.find(t, declared.key)
 	if answer.Status != http.StatusOK || !found || !wait.Current || wait.Launch != s.worker.launch.Launch {
@@ -765,8 +842,10 @@ func (s *waitOrderStory) unsentWaitHoldsNoLaunch(t *testing.T) {
 	l.dispatch.letSendsThrough()
 	s.worker = s.attachWorker(t, next, l)
 	l.idle(t)
-	if s.dispatchHasWait(t, declared.key) || l.dispatch.triesOf(declared.key) != 1 {
-		t.Fatalf("the new launch sent the wait %s of the dead one: %d sends, Dispatch has it: %t", declared.key, l.dispatch.triesOf(declared.key), s.dispatchHasWait(t, declared.key))
+	if !waitOrderStays(3*time.Second, func() bool {
+		return !s.dispatchHasWait(t, declared.key) && !strings.HasPrefix(l.dispatch.saidTo(declared.key), "2")
+	}) {
+		t.Fatalf("Dispatch took the wait %s of the dead launch after the new launch attached (it answered %q)", declared.key, l.dispatch.saidTo(declared.key))
 	}
 }
 
@@ -847,13 +926,15 @@ func (l *waitOrderLauncher) conversation() string {
 func (l *waitOrderLauncher) start(t *testing.T, run string) {
 	t.Helper()
 	l.mu.Lock()
-	defer l.mu.Unlock()
 	if l.running != nil {
+		l.mu.Unlock()
 		t.Fatal("the launcher runs already")
 	}
 	l.run = run
+	conversation := l.started
+	l.mu.Unlock()
 	settings := agentrun.Settings{
-		Agent: agentrun.Agent{Issue: l.story.issue, Role: string(l.token)}, Run: run, Conversation: l.started,
+		Agent: agentrun.Agent{Issue: l.story.issue, Role: string(l.token)}, Run: run, Conversation: conversation,
 		Directory: filepath.Join(l.dir, "work"), Environment: []string{"PATH=/usr/bin"},
 		SkillInstaller: "/opt/legion/bin/activate-role", RoleType: "tester",
 		Socket: l.socket(), Journal: filepath.Join(l.dir, "journal"), Saved: l.saved(), Log: quietLogger(),
@@ -871,9 +952,10 @@ func (l *waitOrderLauncher) start(t *testing.T, run string) {
 	host := &waitOrderHost{agent: l.agent}
 	ctx, cancel := context.WithCancel(context.Background())
 	over := make(chan struct{})
+	var returned error
 	go func() {
 		defer close(over)
-		_ = agentrun.Run(ctx, settings, program, host, l.daemon, l.dispatch)
+		returned = agentrun.Run(ctx, settings, program, host, l.daemon, l.dispatch)
 	}()
 	stopped := sync.OnceFunc(func() {
 		life()
@@ -882,11 +964,27 @@ func (l *waitOrderLauncher) start(t *testing.T, run string) {
 		testwait.Receive(l.story.top, "the launcher to stop", over)
 	})
 	l.story.top.Cleanup(stopped)
+	l.mu.Lock()
 	l.running = stopped
-	testwait.Receive(t, "the launcher's agent program to run", opened)
+	l.mu.Unlock()
+	select {
+	case <-opened:
+	case <-over:
+		t.Fatalf("the launcher returned before its agent program ran: %v", returned)
+	case <-time.After(testwait.DefaultSpan):
+		t.Fatal("the launcher's agent program did not run")
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	if l.started == "" {
 		l.started = l.daemon.conversation()
 	}
+}
+
+func (l *waitOrderLauncher) runs() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.running != nil
 }
 
 func (l *waitOrderLauncher) stop(t *testing.T) {
@@ -1094,6 +1192,36 @@ type waitOrderLauncherDaemon struct {
 	ends    []shimwire.LauncherTurnEnded
 	opened  chan struct{}
 	changed chan struct{}
+
+	pod        string
+	generation uint64
+	connection uint64
+	tells      bool
+}
+
+func (d *waitOrderLauncherDaemon) orderedAs(pod string, generation uint64) {
+	d.mu.Lock()
+	d.pod, d.generation, d.tells = pod, generation, true
+	d.connection++
+	state := d.state
+	d.mu.Unlock()
+	d.tellState(state)
+}
+
+func (d *waitOrderLauncherDaemon) tellState(state agentrun.State) {
+	d.mu.Lock()
+	pod, generation, connection, tells := d.pod, d.generation, d.connection, d.tells
+	d.mu.Unlock()
+	runs := d.story.turnEnds()
+	if !tells || runs == nil {
+		return
+	}
+	child := shimwire.LauncherChild{Generation: generation, PID: os.Getpid()}
+	if state.Conversation != "" {
+		child.Agent = &shimwire.LauncherAgent{Session: state.Conversation, Conversation: state.Conversation, Turn: state.Turn,
+			EndsUnsent: state.EndsUnsent, Compacting: state.Compacting, Unasked: state.Unasked}
+	}
+	runs.AgentStateTold(d.token, pod, connection, child)
 }
 
 func (d *waitOrderLauncherDaemon) opening() <-chan struct{} {
@@ -1124,7 +1252,17 @@ func (d *waitOrderLauncherDaemon) TurnEnded(ctx context.Context, end journal.End
 			TaskLaunch: claim.TaskLaunch{Issue: launch.Issue, Task: launch.Task, Attempt: launch.Attempt, Launch: launch.Number}, BindingID: launch.BindingID})
 	}
 	ended := shimwire.LauncherTurnEnded{ID: uuid.NewString(), Generation: generation, Session: end.Conversation, End: line}
-	if _, err := d.story.daemonStore().SaveTurnEnd(ctx, d.token, ended, time.Now()); err != nil {
+	runs := d.story.turnEnds()
+	if runs == nil {
+		return errors.New("the daemon has named no agent runs yet")
+	}
+	pod := ""
+	if _, registry, _ := runs.held(); registry != nil {
+		if run, ordered := registry.AgentRun(d.token); ordered {
+			pod = run.PodUID
+		}
+	}
+	if err := runs.TurnEnded(ctx, d.token, pod, ended); err != nil {
 		return err
 	}
 	d.mu.Lock()
@@ -1138,7 +1276,6 @@ func (d *waitOrderLauncherDaemon) Opened(agentrun.Orders) {}
 
 func (d *waitOrderLauncherDaemon) Changed(state agentrun.State) {
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	d.state = state
 	d.history = append(d.history, state)
 	if d.opened != nil {
@@ -1146,6 +1283,8 @@ func (d *waitOrderLauncherDaemon) Changed(state agentrun.State) {
 		d.opened = nil
 	}
 	d.notify()
+	d.mu.Unlock()
+	d.tellState(state)
 }
 
 func (d *waitOrderLauncherDaemon) notify() {
@@ -1275,7 +1414,7 @@ func (d *waitOrderLauncherDispatch) Send(ctx context.Context, key string, reques
 		}
 		return d.heard(key, got.answer.Status, string(got.answer.Body), waitOrderUndecided(got.answer))
 	case <-time.After(time.Duration(d.bound.Load())):
-		return 0, "", errors.New("Dispatch has not answered the wait in time")
+		return d.heard(key, 0, "", errors.New("Dispatch has not answered the wait in time"))
 	case <-ctx.Done():
 		return 0, "", ctx.Err()
 	}
