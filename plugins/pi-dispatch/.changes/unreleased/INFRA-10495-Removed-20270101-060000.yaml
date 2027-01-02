@@ -7,7 +7,7 @@ body: |-
   - `dispatch comment --issue <KEY> --body '…'` posts on an issue. An agent's comment that
     names nobody stands under Agents in the issue's Conversation. To reach one person, name them with
     `--mention-person`. For a note to everyone on the issue, add `--note`: it stands under All, and
-    comes to nobody's Inbox.
+    comes to nobody's Inbox. The skill `using-dispatch` says so too.
   - `dispatch comment --reply-to <id> --body '…'` answers a post, also a person's direct post.
   - `dispatch comment --session <id> --body '…'` writes to one agent session. It needs a credential
     that holds the person scope, as `dispatch send-to-agent` did.

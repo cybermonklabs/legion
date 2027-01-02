@@ -128,7 +128,7 @@ function posted(): Recorded[] {
 describe("dispatch comment --note", () => {
   const typed = ["comment", "--issue", "DSP-1", "--note", "--body", "The release is out."];
   const lost =
-    "The comment stands under Agents in the issue's Conversation, not under All: this Dispatch server predates note. To reach a person, name them with dispatch comment --mention-person <login>.";
+    "This Dispatch server predates note, so the comment has no mark: unless it names a person, it stands under Agents in the issue's Conversation, not under All. To reach a person, name them with dispatch comment --mention-person <login>.";
 
   test("the comment carries note, and only a server that does not know it gets the line that says where the comment stands", async () => {
     for (const older of [false, true]) {
