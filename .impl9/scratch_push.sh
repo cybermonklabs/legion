@@ -1,0 +1,20 @@
+# usage: scratch_push.sh <step script or -> [stop] ; puts HEAD and the files of .impl9 on the scratch branch, as a child of its last head
+set -eu
+cd $TMPDIR/impl9/clone
+I=$TMPDIR/impl9; B=scratch/INFRA-10507-implementer-9
+export GIT_INDEX_FILE=$I/scratch.index; rm -f $GIT_INDEX_FILE
+git read-tree ${H:-HEAD}
+put() { git update-index --add --cacheinfo "$1,$(git hash-object -w "$2"),.impl9/$3"; }
+[ "$1" = - ] || put 100644 "$I/$1" step.sh
+[ "${2:-}" = stop ] && put 100644 /dev/null stop
+for f in state_note.md labels.py follow.sh uw_notes_final.md w1.py w3.py w2_step.sh commit2.sh step_two.sh tests.txt stream.py step_full.sh step_test.sh uw_body.md getpatch.sh loopwait.sh commit.sh ed.py fastmerge.sh scratch_push.sh gen_job.sh loop_job.sh step_build.sh idx_body_final.md notes-next.md gone.txt q1.sql m1.py m2.py step_query.sh m3.py m4.py pat2.txt pr_draft.md pat.txt removed.txt start.sh start1.sh startall.sh starttwo.sh two_cmd.sh w2_cmd.sh split.py m6.py m7.py k1.lab k2.lab k3.lab k4.lab k5.lab k6.lab k7.lab; do [ -f "$I/$f" ] && put 100644 "$I/$f" "$f"; done
+for f in $I/two/*.py $I/two/*.sh; do put 100644 "$f" "two/$(basename "$f")"; done
+T=$(git write-tree); rm -f $GIT_INDEX_FILE; unset GIT_INDEX_FILE
+P=$(cat $I/scratch.head)
+export GIT_AUTHOR_NAME='legion-implementer[bot]' GIT_AUTHOR_EMAIL='343353655+legion-implementer[bot]@users.noreply.github.com'
+export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME" GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
+C=$(git commit-tree $T -p $(git rev-parse ${H:-HEAD}) -p $P -m "scratch: the work and the drivers of unused-writes" -m "Omp-Session: 01a2d44f-e458-78f8-a9c4-a94457b8a542
+Legion-Role: implementer")
+git push origin $C:refs/heads/$B 2>&1 | tail -4
+echo $C > $I/scratch.head
+echo pushed $C
