@@ -4,7 +4,10 @@ go_library(
     name = "serverlog",
     srcs = ["serverlog.go"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/platform/serverlog",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/credentialform",
         "//packages/envoy/internal/dispatch/text/logform",

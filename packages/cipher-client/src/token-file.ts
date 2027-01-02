@@ -91,6 +91,7 @@ export class TokenFileClient {
     const pathPlace = rest["envoy_path_place"] ?? null;
     const pathProblem = rest["envoy_path_problem"] ?? "";
     const listDiffers = rest["envoy_list_differs"] ?? "";
+    const sends = rest["envoy_sends"] ?? "";
     if (
       typeof access_token !== "string" ||
       !ACCESS_TOKEN.test(access_token) ||
@@ -100,7 +101,8 @@ export class TokenFileClient {
       typeof path !== "string" ||
       (pathPlace !== null && !isPathPlace(pathPlace)) ||
       typeof pathProblem !== "string" ||
-      typeof listDiffers !== "string"
+      typeof listDiffers !== "string" ||
+      typeof sends !== "string"
     )
       throw malformed();
     const expiry = Date.parse(expires_at);
@@ -121,6 +123,7 @@ export class TokenFileClient {
       pathPlace,
       pathProblem,
       listDiffers: knownListParts(listDiffers),
+      sends,
       authority: null,
     };
   }

@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The issue event decoder keeps `status_role: managing_architect`, which Dispatch writes when a
+  managing architect admits its child from backlog. Before, the decoder dropped that value.
+time: 2027-01-02T03:08:28Z
+custom:
+  Issue: INFRA-7964

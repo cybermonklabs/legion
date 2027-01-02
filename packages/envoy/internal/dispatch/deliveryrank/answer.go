@@ -85,6 +85,35 @@ func (data Loaded) admission(key string) Admission {
 // that is done, in triage, in the icebox or on the backlog waits for no slot.
 var UnorderedStatuses = []string{"done", "triage", "icebox", "backlog"}
 
+type orderGroup int
+
+const (
+	orderUnfinished orderGroup = iota
+	orderActive
+	orderTodo
+	orderDone
+)
+
+func orderGroupOf(status string) orderGroup {
+	switch {
+	case status == "done":
+		return orderDone
+	case status == "todo":
+		return orderTodo
+	case !InOrder(status):
+		return orderUnfinished
+	}
+	return orderActive
+}
+
+// InOrder reports whether an issue of this status stands in its project's committed order.
+func InOrder(status string) bool { return !slices.Contains(UnorderedStatuses, status) }
+
+// StatusMoves reports whether an issue that goes from one status to another can move a project's
+// committed order. rankInputs reads a status only as one of four groups: done, the other
+// UnorderedStatuses, todo, and every other status.
+func StatusMoves(from, to string) bool { return orderGroupOf(from) != orderGroupOf(to) }
+
 // ProjectOrder is a project's committed delivery-rank order: Keys, its issues of no status of
 // UnorderedStatuses, in the order CompareAdmission gives them (each rank the highest of its own
 // and of each issue of any project it blocks through unfinished blocked_by links, and at one rank
