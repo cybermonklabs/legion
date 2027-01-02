@@ -1,5 +1,5 @@
 Fault: A pass is stored without its negative control: a carry from a source pass whose control is blank is taken, so a check counts at the new head without a run that showed its control.
-Expect: results_carry_test.go:96: status=201 body=.*negative_control
+Expect: status=201 body=.*negative_control
 diff --git a/packages/envoy/internal/dispatch/api/issues/results/results.go b/packages/envoy/internal/dispatch/api/issues/results/results.go
 --- a/packages/envoy/internal/dispatch/api/issues/results/results.go
 +++ b/packages/envoy/internal/dispatch/api/issues/results/results.go
