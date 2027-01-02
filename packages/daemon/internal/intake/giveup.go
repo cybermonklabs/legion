@@ -656,7 +656,7 @@ func (s *failureSweep) giveUpPassed(ctx context.Context, passed []int64, listedA
 		}
 		kept := given[:0]
 		for _, failure := range given {
-			if intakeSubject(failure.Project, failure.Subject) == legionWakeSubject || failure.Consumer == handoffConsumerName(project) {
+			if failure.Subject == legionWakeSubject || failure.Consumer == handoffConsumerName(project) {
 				failure.Payload, err = record.ReadIntakeFailurePayload(ctx, tx, failure)
 				if err != nil {
 					return err
@@ -745,7 +745,7 @@ func gitHubEvent(message record.IntakeMessage) bool {
 // holds the role or the session it names owns it, or for the controller an operator launched, the
 // project's controllers row (failedEventClaim). Where neither holds it, nobody does.
 func agentEvent(message record.IntakeMessage, project string) bool {
-	return intakeSubject(message.Project, message.Subject) == legionWakeSubject || message.Consumer == handoffConsumerName(project) ||
+	return message.Subject == legionWakeSubject || message.Consumer == handoffConsumerName(project) ||
 		strings.HasPrefix(message.Subject, keptNoticePrefix)
 }
 
@@ -782,7 +782,7 @@ func failedEventClaim(ctx context.Context, tx pgx.Tx, message record.IntakeMessa
 	var session, role string
 	var untrusted bool
 	switch {
-	case intakeSubject(message.Project, message.Subject) == legionWakeSubject:
+	case message.Subject == legionWakeSubject:
 		wake, ok := decoded.Fact.(ListenerWake)
 		if !ok {
 			var envelope envoyEnvelope
