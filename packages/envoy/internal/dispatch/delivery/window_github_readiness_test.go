@@ -234,6 +234,10 @@ func TestReadinessCensusRequiresTheExactNativeTerminalPull(t *testing.T) {
 			}
 			incomplete := readinessTestPull("CONFLICTING", "base")
 			delete(incomplete, "baseRef")
+			// A CONFLICTING answer with no base tip is no conflict result, and the census would read
+			// such a pull request in full; the review keeps #7 out of that read, so its answer stays
+			// incomplete.
+			incomplete["reviewDecision"] = "CHANGES_REQUESTED"
 			fake.pulls = []map[string]any{incomplete}
 			other := func(number int) map[string]any {
 				p := windowTestPull(number, "main")
