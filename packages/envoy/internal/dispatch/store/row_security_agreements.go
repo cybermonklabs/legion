@@ -22,7 +22,7 @@ func contentBeforeAgreements() RowSecurityList {
 
 // RowSecurityAgreementsSQL renders the keys of agreements: its stamp and the two functions that pass keys on to it.
 func RowSecurityAgreementsSQL() (stamp, asks, artifacts string, err error) {
-	classes := contentLeftThrough(RowSecurityClasses, "")
+	classes := contentLeftThrough(releasedRegistry, "")
 	if stamp, err = classes.stampSQL("agreements"); err != nil {
 		return
 	}

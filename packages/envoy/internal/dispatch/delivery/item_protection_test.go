@@ -806,6 +806,16 @@ func TestAnAnswerReadThroughAForkHoldsTheKeysOfTheBody(t *testing.T) {
 	}
 }
 
+func (r *itemProtectionRig) readWhole(t *testing.T, repo string, number int, issue string) {
+	t.Helper()
+	claimMarkExec(t, r.pool, `insert into delivery_pull_requests (repo, number, title, url, author, issue_key,
+		attribution_title_keys, attribution_cited_issues, attribution_branch_keys, attribution_commit_keys,
+		attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_title_only_keys, attribution_head_repo)
+		values ($1, $2, 'Work', 'https://github.com/' || $1::text || '/pull/' || $2::integer, 'octocat', $3,
+			'{}', '{}', array[$3::text], '{}', '{}', '{}', '{}', $1)`, repo, number, issue)
+	storetest.StoreWholeRead(t, r.pool, repo, number)
+}
+
 // TestACommitReadThroughAForkIsJudgedByItsPullRequest asks for commits under the name of the fork that holds their branches.
 // Both pull requests are in the repository above it and read whole, so the issue that each belongs to decides alone.
 func TestACommitReadThroughAForkIsJudgedByItsPullRequest(t *testing.T) {
