@@ -2,6 +2,7 @@ package serviceside
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -154,13 +155,23 @@ func TestAFormerLeadersRecordIsNotTaken(t *testing.T) {
 		if former.Load() && strings.Contains(message.Subject, "MSG.GET") {
 			return noMessageFound(), nil
 		}
-		return ask(ctx, message)
+		answer, err := ask(ctx, message)
+		if err != nil || !former.Load() || !strings.Contains(message.Subject, "STREAM.INFO") {
+			return answer, err
+		}
+		var said map[string]any
+		if err := json.Unmarshal(answer.Data, &said); err != nil {
+			return nil, err
+		}
+		said["state"], said["total"] = map[string]any{"messages": 0, "last_seq": 0}, 0
+		answer.Data, err = json.Marshal(said)
+		return answer, err
 	}
 	f.fault.Store(&fault)
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 	read := notes.Read(ctx)
-	if got := read.Small[0]; got.State != rolemove.ReadUnknown || got.Answer.Said != roles.GroupUnread || got.Revision != 0 {
+	if got := read.Small[0]; got.State != rolemove.ReadUnknown || got.Answer.Said != roles.GroupUnread || got.Revision != 0 || !strings.Contains(got.Cause, "confirmed before") {
 		t.Errorf("a former leader's answer counts: %+v", got)
 	}
 	if got := read.Small[1]; got.State != rolemove.ReadFound {

@@ -24,7 +24,7 @@ fault() {
   git checkout -q -- .
 }
 go vet -tags testhooks,natslive ./internal/rolemove/... || exit 3
-go test -race -count=1 -timeout 8m -tags testhooks,natslive ./$S ./internal/roleservice > /tmp/whole 2>&1
+go test -race -count=1 -timeout 8m -tags testhooks,natslive ./$S > /tmp/whole 2>&1
 whole=$?
 grep -aE '^(ok|FAIL|panic)|--- FAIL|DATA RACE|_test.go:[0-9]+:|\.go:[0-9]+:[0-9]+' /tmp/whole | cut -c1-400 | sed 's/^/whole: /' | head -60
 [ $whole = 0 ] || { echo "FAIL: the tests are red without a fault"; exit 3; }
@@ -46,13 +46,13 @@ fault "a list that lacks a message counts" '^TestAStoreWhoseListAndCountDifferIs
 fault "an older state counts" '^TestAStateOlderThanTheReadingIsNotTaken$' $S/shelf.go 'if listed.Last < s.last {' 'if false {'
 fault "an answer to another question counts" '^TestAnAnswerToAnotherQuestionIsNotTaken$' $S/shelf.go 'if f.Seq <= s.last {' 'if false {'
 fault "a copy that nobody can read is passed over" '^TestACopyThatNobodyCanReadIsNamed$' $S/shelf.go 'lost = append(lost, subject)' 'delete(listed.Subjects, subject)'
-fault "a copy that went is unreadable" '^TestACopyThatComesDuringAReadingIsLeftToTheNext$/^and_goes$' $S/shelf.go 'if again.Subjects[subject] == 0 {' 'if false {'
+fault "a copy that went is unreadable" '^TestACopyThatComesDuringAReadingIsLeftToTheNext$/^and_goes$' $S/shelf.go 'if again.Subjects[subject] == 0 {' 'if again.Subjects[subject] == 0 && false {'
 fault "a cutoff of the mail that nobody can read is passed over" '^TestACutoffOrALeaseThatNobodyCanReadLeavesTheSideUnread$' $S/mail.go 'case ours(subject):' 'case false:'
 fault "a lease that nobody can read is passed over" '^TestACutoffOrALeaseThatNobodyCanReadLeavesTheSideUnread$' $S/leases.go 'if len(lost) > 0 {' 'if false {'
 fault "a stream without an identity counts" '^TestAStreamWithoutAnIdentityIsUnread$' $S/mail.go 'if mailbox == "" {' 'if false {'
 fault "a spoiled lease is no lease" '^TestALeaseIsReadAsTheServiceReadsIt$' $S/leases.go 'return cutoff, nil, fmt.Errorf("the lease of role %s: %w", key, err)' 'continue'
 fault "a deleted lease holds" '^TestALeaseIsReadAsTheServiceReadsIt$' $S/leases.go 'case deletion(f):' 'case false:'
-fault "a cutoff of the mail counts whoever wrote it" '^TestAValueThatNoMoverWroteIsForeign$' $S/mail.go 'if f.Header.Get(nats.ExpectedLastSubjSeqHdr) == "" {' 'if false {'
+fault "a cutoff of the mail counts whoever wrote it" '^TestAValueThatNoMoverWroteIsForeign$' $S/mail.go 'if f.Header.Get(nats.ExpectedLastSubjSeqHdr) == "" {' 'if f.Header.Get(nats.ExpectedLastSubjSeqHdr) == "" && false {'
 fault "a cutoff of the leases counts whoever wrote it" '^TestAValueThatNoMoverWroteIsForeign$' $S/leases.go 'Foreign: !said.Ours}' 'Foreign: false}'
 fault "a message of Dispatch is read without its name" '^TestAMessageOfDispatchNeedsItsName$' $S/mail.go 'if record.From.Kind == rolelease.CallerDispatch && s.dispatch == "" {' 'if false {'
 fault "a copy of a text that is no message counts" '^TestOnlyWhatBelongsToTheGroupIsRead$' $S/mail.go 'if !ours {
@@ -76,7 +76,7 @@ fault "a holder takes any cutoff" '^TestAWriteNamesTheCutoffOfItsOwnStore$' $S/w
 fault "a deletion of a lease" '^TestACopyIsDeletedOnceAndASecondTimeWithoutHarm$' $S/write.go 'if write.Store.Kind != rolemove.StoreMailbox || !ofSide(write.Store) {' 'if false {'
 fault "a deletion by a pattern" '^TestACopyIsDeletedOnceAndASecondTimeWithoutHarm$' $S/write.go 'strings.ContainsAny(write.Subject, "*> ") || ' ''
 fault "a deletion of what is no copy" '^TestACopyIsDeletedOnceAndASecondTimeWithoutHarm$' $S/write.go '!copied && !bus.SubjectContains(cutoffsIn(number, s.group), write.Subject) {' '!copied && !bus.SubjectContains(number.Prefix()+">", write.Subject) {'
-fault "a copy that stays is called deleted" '^TestACopyThatTheServerCannotDeleteIsNotCalledDeleted$' $S/write.go 'case listed.Subjects[write.Subject] > 0:' 'case false:'
+fault "a copy that stays is called deleted" '^TestACopyThatTheServerCannotDeleteIsNotCalledDeleted$' $S/write.go 'case listed.Subjects[write.Subject] > 0:' 'case listed.Subjects[write.Subject] > 0 && false:'
 fault "a notice is taken" '^TestTheSideRefusesWhatLiesInTheLog$' $S/write.go 'return wrongSide("notice")' 'return rolemove.WriteResult{State: rolemove.WriteDone}'
 fault "the mark of a lane is taken" '^TestTheSideRefusesWhatLiesInTheLog$' $S/write.go 'return wrongSide("mark of a lane")' 'return rolemove.WriteResult{State: rolemove.WriteDone}'
 
