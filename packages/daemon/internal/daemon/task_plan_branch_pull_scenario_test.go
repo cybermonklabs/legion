@@ -240,7 +240,7 @@ Review the person's other pull request after the preparation.
 			t.Errorf("the review of pull request #%d started before its prerequisite passed: %+v", pullM, typedPlanSlot(t, view(), "pull-review"))
 		}
 	})
-	prepared := prep.submit(t, client, report.Facts{Summary: "The preparation passes.", Commit: base, Verdict: "pass", Body: "{}"})
+	prepared := prep.submit(t, client, report.Facts{Summary: "The preparation passes.", Commit: prep.placement.Revision, Verdict: "pass", Body: "{}"})
 	prep.worker.endTurn()
 	pullReview := takeAttestationTask(r, client, "pull-review", claim.RoleReviewer, headM, pullM)
 	reviewed := pullReview.submit(t, client, report.Facts{Summary: "The person's other change passes review.", Commit: headM, Verdict: "pass", Body: "{}"})
