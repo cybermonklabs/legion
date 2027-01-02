@@ -652,7 +652,9 @@ func requireDirectPostsRepaired(t *testing.T, ended bool, lacks map[string][]str
 			t.Parallel()
 			database := openTemplateCopy(t, adminDatabaseURL(t), template)
 			copyMovedPostWriters(t, database, 0)
-			fills := slices.DeleteFunc(rowSecurityKeyFills(), func(fill keyFill) bool { return fill.progress == without })
+			fills := slices.DeleteFunc(rowSecurityKeyFills(), func(fill keyFill) bool {
+				return fill.progress == without || without == "no step" && fill.progress == directPostBroadcastsStep
+			})
 			if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, fills); err != nil {
 				t.Fatal(err)
 			}
