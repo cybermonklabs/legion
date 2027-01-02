@@ -562,6 +562,11 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 		}
 	}
 	receipt, err := workflowstore.ReportBySubmission(ctx, write.tx, write.Issue, write.Run, launch.Number, afterReceipt)
+	var keyRun, keyID string
+	if input.Commit != "" && write.tx.QueryRow(ctx, `select run_id::text, id::text from workflow_run_reports
+		where issue_key = $1 and commit_id = $2 order by seq limit 1`, write.Issue, input.Commit).Scan(&keyRun, &keyID) == nil {
+		receipt, err = workflowstore.ReadRunReport(ctx, write.tx, write.Issue, keyRun, keyID)
+	}
 	if err == nil {
 		if !input.Facts.SameAs(receipt.Facts) {
 			return write.keepRefusal(launch.Number, core.Errorf(apicode.RunReportConflict, "this submission already holds different report facts"))
