@@ -559,7 +559,7 @@ self_test() {
   same "a task" "$(start "$ask,$(said result 1 "$given")")" yes
   same "a text that names no task" "$(start "$ask,$(said result 1 'Do it.')")" no
   same "a refused start" "$(start "$ask,$(said result 1 'dispatch task start: wait: x')")" no
-  same "a file with the command in it" "$(start "$(said call 1 '{"content":"dispatch task start"}'),$(said result 1 'Written.')")" no
+  same "a file with the command in it" "$(start "$(said call 1 '{"content":"dispatch task start"}'),$(said result 1 "$given")")" no
   same "a refused start, with its exit code" "$(start "$ask,$(said result 1 $'Exit code 1\ndispatch task start: no task is ready')")" no
   same "the result of another command" "$(start "$ask,$(said result 2 "$given")")" no
   same "what the worker was told" \
