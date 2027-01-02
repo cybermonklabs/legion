@@ -125,8 +125,6 @@ func carryID(next, live *Node, named map[string]int) {
 	carryHeadingID(next, live)
 }
 
-// carryHeadingID keeps the id that an open page gave a heading. Markdown writes no such id, so an
-// upload without it would clear the id, and the next open page would write it again.
 func carryHeadingID(next, live *Node) {
 	if held := attrsOf[HeadingAttrs](live.Attrs.Core).ID; held.Value() != "" {
 		attrs := attrsOf[HeadingAttrs](next.Attrs.Core)
