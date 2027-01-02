@@ -357,7 +357,7 @@ bun_script_test(
 
 sh_test(
     name = "test_clickhouse_script_test",
-    size = "medium",
+    size = "small",
     srcs = ["scripts/test-clickhouse.test.sh"],
     data = [
         "scripts/test-clickhouse.sh",
