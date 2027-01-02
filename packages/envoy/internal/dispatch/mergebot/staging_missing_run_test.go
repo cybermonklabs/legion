@@ -326,3 +326,106 @@ func TestStagingUnboundPushAtTheLongestCheckWaitHasNoResultBeforeItStalls(t *tes
 		}
 	}
 }
+
+// A push whose run the bot cannot see, whose listed Actions check failed while the failure's
+// evidence cannot be read, waits for the start grace and both waits for a check (CheckWait) from
+// its send: then the run has no result, and the bot tests the same commit again, naming the listed
+// check that it lost. That holds for a bound run that GitHub no longer lists, which does not wait
+// for the test limit, and for a push whose run the listing never named, which does not lose its
+// start. A bound run whose listing fails is a started run whose reads fail: it still waits then,
+// for its test limit (TestStagingAnUnreadableBoundRunWaitsForItsTestLimit).
+func TestStagingAnUnseenRunWhoseFailureEvidenceCannotBeReadHasNoResultAfterBothWaits(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		// bound binds the push's run before the bot loses sight of it; unlisted hides the run from
+		// GitHub's listing, where the listing otherwise fails; running leaves pr-title running
+		// beside the failed ci-ok. lost is the lost work after both waits, none where it waits.
+		bound, unlisted, running bool
+		lost                     string
+	}{
+		{name: "bound_no_longer_listed", bound: true, unlisted: true, running: true, lost: "pr-title"},
+		{name: "unbound_listing_refused", lost: mergebot.CIOKCheck},
+		{name: "control_bound_listing_refused_waits", bound: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newStagingRig(t)
+			holdRecoveryPushes(r)
+			r.g.jobs[100] = []mergebot.RunJob{{CheckRunID: 100001, Name: mergebot.CIOKCheck, HeadSHA: "sha", Status: "completed", Conclusion: "failure", Steps: 1, FailedSteps: 1},
+				{Name: "report", HeadSHA: "sha", Status: "in_progress"}}
+			title := "success"
+			if row.running {
+				title = ""
+			}
+			r.atStagingCommit([]mergebot.StagingCheck{check(100001, mergebot.CIOKCheck, actionsApp, "failure"), check(2, "pr-title", actionsApp, title)}, verdictStatus)
+			refused := actionsRunsRefused{StagingReads: r.g}
+			unseen := &unreadableRunListing{StagingReads: refused, listingErr: errors.New("listing unavailable")}
+			r.b.StagingGitHub = unseen
+			if row.bound {
+				r.b.StagingGitHub = refused
+			}
+			s := r.steps(t, 2)
+			if s.Verdict != "" || len(s.Pushes) != 1 || (s.Pushes[0].Run == 100) != row.bound {
+				t.Fatalf("staging = %+v; want one push, its run bound: %t, that waits for the failure's evidence", s, row.bound)
+			}
+			switch {
+			case row.unlisted:
+				r.g.mu.Lock()
+				r.g.noRuns = true
+				r.g.mu.Unlock()
+			case row.bound:
+				r.b.StagingGitHub = unseen
+			}
+			sentAgo(t, r, s, 29)
+			if s = r.steps(t, 1); s.Verdict != "" || len(s.Pushes) != 1 || len(s.Cancels) != 0 {
+				t.Fatalf("staging = %+v; want the push to wait within the start grace and both waits", s)
+			}
+			sentAgo(t, r, s, 31)
+			s = r.steps(t, 1)
+			if row.lost == "" {
+				if s.Verdict != "" || len(s.Pushes) != 1 || len(s.Cancels) != 0 {
+					t.Fatalf("staging = %+v; want the bound run whose listing fails to wait for its test limit", s)
+				}
+				return
+			}
+			if s.Verdict != "" || len(s.Pushes) != 2 || s.Pushes[1].Reason != mergebot.PushOutsideCancel || s.Cancels[row.lost] != 1 {
+				t.Fatalf("staging = %+v; want no result naming %s after the start grace and both waits, and the same commit tested again", s, row.lost)
+			}
+		})
+	}
+}
+
+// A failed status is a failure that no evidence of an Actions run clears (spec R3, R21). Where the
+// bot cannot see the push's run and cannot read the Actions runs behind the other failed check,
+// the status fails the group once the start grace and both waits for a check end, as where the
+// bot sees the run and both waits from its completion end. The commit is not tested again, also
+// not at the start grace, as where the push's run never started.
+func TestStagingAFailedStatusFailsAnUnseenRunWhoseEvidenceCannotBeRead(t *testing.T) {
+	t.Parallel()
+	for _, unlisted := range []bool{false, true} {
+		t.Run(map[bool]string{false: "listing_refused", true: "no_run_listed"}[unlisted], func(t *testing.T) {
+			t.Parallel()
+			r := newStagingRig(t)
+			holdRecoveryPushes(r)
+			r.atStagingCommit([]mergebot.StagingCheck{check(100001, mergebot.CIOKCheck, actionsApp, "failure"), check(2, "pr-title", actionsApp, "success")},
+				mergewindow.CommitStatus{Context: verdictStatus.Context, State: "failure"})
+			refused := actionsRunsRefused{StagingReads: r.g}
+			r.b.StagingGitHub = &unreadableRunListing{StagingReads: refused, listingErr: errors.New("listing unavailable")}
+			if unlisted {
+				r.g.noRuns = true
+				r.b.StagingGitHub = refused
+			}
+			s := r.steps(t, 2)
+			if s.Verdict != "" || len(s.Pushes) != 1 || s.Pushes[0].Run != 0 {
+				t.Fatalf("staging = %+v; want one unbound push that waits for the failure's evidence", s)
+			}
+			sentAgo(t, r, s, 11)
+			if s = r.steps(t, 1); s.Verdict != "" || len(s.Pushes) != 1 || len(s.Cancels) != 0 {
+				t.Fatalf("staging = %+v; want the push to wait past the start grace, and the commit not tested again", s)
+			}
+			sentAgo(t, r, s, 31)
+			requireRed(t, r.steps(t, 1))
+		})
+	}
+}

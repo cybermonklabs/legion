@@ -181,3 +181,45 @@ func TestMergeBotLandsAGroupTheGitHubTesterPassedWithNoRun(t *testing.T) {
 		})
 	}
 }
+
+// A person who squashes a member at its tested head while the landing waits for a check merges
+// outside the landing, also where the staging passed with no run: the bot stops the landing and
+// confirms no squash. The bot tells its own squash by the Train trailers that it writes, which name
+// each member at its tested head where the push has no run to name, and a person's squash has none.
+func TestMergeBotTakesNoSquashOfAPersonAtTheTestedHeadForItsOwn(t *testing.T) {
+	for _, row := range []struct {
+		name  string
+		noRun bool
+	}{{name: "a_push_with_a_run"}, {name: "a_push_with_no_run", noRun: true}} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newStagingRig(t)
+			g := wireLandingGitHub(r)
+			r.b.Modes[stagingRepo] = mergebot.ModeLand
+			r.b.NewStagingTester = mergebot.TesterGitHub
+			r.g.noRuns = row.noRun
+			running := func() ([]mergebot.StagingCheck, []mergewindow.CommitStatus) {
+				runs, statuses := passedStagingCommit()
+				runs[1].Status, runs[1].Conclusion = "in_progress", ""
+				return runs, statuses
+			}
+			for range 6 {
+				r.checksAfterThePass(t, g, running)
+				r.landSteps(t, g, 1)
+			}
+			s := r.first(t)
+			if s.Verdict != mergebot.StagingPassed || len(s.Pushes) != 1 || (s.Pushes[0].Run == 0) != row.noRun || len(g.merges()) != 0 {
+				t.Fatalf("staging = %+v, merges %v; want a passed staging that waits to land, its push with no run: %t", s, g.merges(), row.noRun)
+			}
+			g.mergeOutside(1)
+			for range 6 {
+				r.checksAfterThePass(t, g, nil)
+				r.landSteps(t, g, 1)
+			}
+			rows, err := r.s.Merges(t.Context(), stagingRepo, s.ID)
+			if err != nil || landed(t, r) || len(g.merges()) != 0 || !slices.Equal(g.applied, []int{1}) || !strings.Contains(landingFailure(t, r), noTrailers) ||
+				slices.ContainsFunc(rows, func(a mergebot.MergeAction) bool { return !a.ConfirmedAt.IsZero() }) {
+				t.Fatalf("rows = %+v, err %v, merges %v, applied %v, landing failure %q; want the squash of #1 outside the landing refused, and no merge", rows, err, g.merges(), g.applied, landingFailure(t, r))
+			}
+		})
+	}
+}
