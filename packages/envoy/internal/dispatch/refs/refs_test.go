@@ -89,6 +89,13 @@ func insertReference(t *testing.T, tx pgx.Tx, fromKind, fromID, toKind, toID str
 	}
 }
 
+func stateTheLinks(t testing.TB, tx pgx.Tx) {
+	t.Helper()
+	if _, err := tx.Exec(context.Background(), `set constraints text_links_follow immediate`); err != nil {
+		t.Fatalf("state the fixture's links in text_links before the commit: %v", err)
+	}
+}
+
 func TestReplaceWritesRefKeysAndSkipsExternalURLs(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -566,6 +573,7 @@ func TestReferencedByListsAnAskCitingFromItsParts(t *testing.T) {
 		model.AskOption{Label: "gRPC"})
 	writeAskAnswer(t, tx, &ask, "bob", []string{"gRPC"}, "Ship it, as dispatch://"+refKey+" says.")
 	indexAskPartsAt(t, tx, ask, 1)
+	stateTheLinks(t, tx)
 
 	got, err := ReferencedBy(ctx, tx, model.ServerReader, refKey, text.Origins{})
 	if err != nil {
@@ -596,6 +604,7 @@ func TestGraphReadsSkipANodeKindThisBuildCannotAddress(t *testing.T) {
 	insertReference(t, tx, "future", "x#y", "issue", "CORE-1")
 	insertReference(t, tx, "comment", commentID, "future", "x#y")
 	insertReference(t, tx, "future", "x#y", "issue", "OPS-1")
+	stateTheLinks(t, tx)
 
 	incoming, err := Edges(ctx, tx, model.ServerReader, Query{Direction: "in", Kind: "issue", ID: "CORE-1", Kinds: []string{"mentions"}})
 	if err != nil {

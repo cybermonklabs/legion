@@ -15,7 +15,6 @@
 ["TestABlockPassThatLosesTheFenceLeavesTheFormsRowOwed"]	300
 ["TestABlockPastedThenCutOpensItsAskOnTheDocumentItWasPastedInto"]	300
 ["TestABlockPathReadThatCannotWaitFailsFastOnAFailedRoom"]	300
-["TestABlockReferenceBatchThatWaitedOnARetirementWritesNoRowOfTheRetiredDocument"]	300
 ["TestABlockThatFailsTheStrictReadKeepsOnlyWhatItsAsksNodeHolds"]	300
 ["TestABrowserAppendFromARoomBehindTheHeadIsStoredAndTheRoomNeverFails"]	300
 ["TestABrowserAppendLandsWhileACompactionIsInsideItsFold"]	300
@@ -143,7 +142,6 @@
 ["TestADocumentSocketsFrameSentBeforeTheUpgradesAnswerIsFiltered"]	300
 ["TestADocumentSocketsOtherMessagesReachYgoUnchanged"]	300
 ["TestADocumentSocketsReadOnlyMarkOutlivesItsTokenMessage"]	300
-["TestADocumentTheExcerptReconciliationCannotRecordIsDeferredAndStaysOwed"]	300
 ["TestADocumentThePreviousReleaseCreatesBeforeThisBuildsFirstTickReachesTheStore"]	300
 ["TestADocumentWithNoVersionIsDatedByItsOwnCreation"]	300
 ["TestADrainedItemKeepsAConcurrentEdit"]	300
@@ -155,7 +153,6 @@
 ["TestAFailedRoomsReplacementSettlesWithoutAnotherEdit"]	300
 ["TestAFailedRoomsUpdatesEndOrMoveWithTheRecordThatReplacesIt"]	300
 ["TestAFailedUploadLeavesItsRoomsHeldUpdatesAsTheyWere"]	300
-["TestAFailingDocumentsExcerptsAreRetriedAtGrowingIntervals"]	300
 ["TestAFindOverPartOfALinkWrittenAsItsOwnTextIsRefused"]	300
 ["TestAFindOverTheWholeTextOfALinkWrittenAsItsOwnTextWritesTheNewLink"]	300
 ["TestAFindReachesASpaceAtABlocksEndThatDocReadPrintsAsAnEntity"]	300
@@ -197,7 +194,6 @@
 ["TestAKeystrokeTakenBeforeTheIssueClosedIsStoredWhenItsAppendReachesTheGateAfter"]	300
 ["TestALandedPartLosesItsMarkerInTheTransactionThatStoresIt"]	300
 ["TestALandingThatSuppliesATrustedParkedStructsPredecessorStoresBoth"]	300
-["TestALargeVersionWritesNoMentionRowAndItsDrainsOnlyTheChangedOnes"]	300
 ["TestALateCloseForADeleteLeavesTheRestoredDocumentsRoomOpen"]	300
 ["TestALinkThePreviousReleaseAddsAfterTheBackfillReachesTheStore"]	300
 ["TestALinkThePreviousReleaseAddsBeforeThisBuildsNextVersionReachesTheStore"]	300
@@ -231,7 +227,6 @@
 ["TestAMarkInsideAWordWritesNoVersion"]	300
 ["TestAMarkOnlyAClosedIssuesRoomHoldsIsNoAnchor"]	300
 ["TestAMarkerOnlyWithForASelectedItemIsRefused"]	300
-["TestAMentionOwedAnExcerptWakesTheReconciliation"]	300
 ["TestAMissedNotifyIsCaughtByTheHubsReconnectWake"]	300
 ["TestAMixedFrameKeepsItsValidPartAndLosesOnlyItsRefusedParkedPart"]	300
 ["TestAMoveLandsInsideTheListItemOrQuoteHoldingItsAnchor"]	300
@@ -348,7 +343,6 @@
 ["TestARestoredAnswerOfADecisionBlockTellsNoNamedPartyAgain"]	300
 ["TestARestoresWriteStoresNoKeystrokeQueuedBehindADroppedRefusal"]	300
 ["TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog"]	300
-["TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheExcerptDriftInOnePass"]	300
 ["TestARetiredDocumentsSettlementOpensNoAskForANewAskBlock"]	300
 ["TestARetirementLeavesTheMarkOfASettlementRoomStillLoading"]	300
 ["TestARetirementRetractsThePreventedByOfItsChecks"]	300
@@ -459,7 +453,6 @@
 ["TestASocketsUpdateBeforeItsTokenIsNotAppliedToTheRoom"]	300
 ["TestASourceViewOfAVersionDeclaringANewerSchemaVersionIsNewerContent"]	300
 ["TestAStaleBlockIndexTickKeepsTheNewerCursorTimestampPaired"]	300
-["TestAStaleExcerptLeftByABuildThatStoresNoneIsMarkedAndCutAgain"]	300
 ["TestAStaleRoomsRenderingAndVerdictAreNotRead"]	300
 ["TestAStaleWriteCannotAssertAParentANewerEditReplaced"]	300
 ["TestAStampChangesWhenAPruneAndAnAppendRepeatAVersionNumber"]	300
@@ -500,7 +493,6 @@
 ["TestATypedBlockWithANumericIDReadsAsOutsideSchema"]	300
 ["TestAValidParkedPageUpdateIsKeptUntilItsPredecessorArrives"]	300
 ["TestAVersionAnOlderBuildWritesUncountedIsCountedOnItsNotify"]	300
-["TestAVersionAndItsDrainsWriteOnlyTheMentionRowsWhoseExcerptChanges"]	300
 ["TestAVersionCapturedWhileTheRefusedAppendIsHeldStoresNothingOfTheRoom"]	300
 ["TestAVersionHoldingABlockIDPastTheBoundIsWrittenAndIndexed"]	300
 ["TestAVersionHoldingARepeatedBlockIDCarriesNothing"]	300
@@ -628,7 +620,6 @@
 ["TestAnEditWhoseTextWouldReadBackOtherwiseIsRefusedAsAnUploadOfItIs"]	300
 ["TestAnEditsLossCheckBesideAStaleRoomPublishedAfterItsForkRefusesNothing"]	300
 ["TestAnEditsRebuildRefusesInTheEditsOwnWords"]	300
-["TestAnEmptyReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOne"]	300
 ["TestAnEndedSocketsConnectionLetsOutOnlyTheFrameGoingOutAndTheClose"]	300
 ["TestAnEndedSocketsFilterCompletesNoMessageAfterTheEnd"]	300
 ["TestAnEndedSocketsFilterRefusesEveryMessageThePageBeginsAfterTheEnd"]	300
@@ -637,7 +628,6 @@
 ["TestAnEvictionDuringAVersionsCommitListsItsAuthorOnce"]	300
 ["TestAnEvictionHandsOverFailureOnlyAfterTheRoomCloses"]	300
 ["TestAnEvictionsOwedSettlementBeforeTheNextWritesCommitLosesNoEdit"]	300
-["TestAnExcerptReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOne"]	300
 ["TestAnInflightGuardedAppendReadsARefusalOnlyAfterTheRoomLock"]	300
 ["TestAnInsertAListItemCannotHoldIsRefused"]	300
 ["TestAnInsertATypedBlocksRuleCannotHoldIsRefused"]	300
@@ -664,7 +654,6 @@
 ["TestAnOwedIssueAWriterHoldsIsCountedOnceItsLockFrees"]	300
 ["TestAnOwedRowOfAGoneIssueIsDeletedAndTheLoopRests"]	300
 ["TestAnUncontendedEditPublishesAnEmptyLossVerdict"]	300
-["TestAnUnreadableDocumentIsDeferredAndDoesNotHoldBackItsExcerptBatch"]	300
 ["TestAnUnrecordedMarkAgesFromItsAuthorsLastBrowserNotTheFirstToClose"]	300
 ["TestAnUnrecordedMarkIsSweptOneTTLAfterItsAuthorDisconnects"]	300
 ["TestAnUnrecordedMarkOfAConnectedAuthorIsKept"]	300
@@ -842,7 +831,6 @@
 ["TestCompactionLeavesTheStateNotTheContentItDeleted"]	300
 ["TestCompactionRetainsContentClassificationAcrossMarkUpdates"]	300
 ["TestCompactionRetainsUncoveredContentBeyondVersionCursor"]	300
-["TestComputedMentionInsertionPreservesRecordingSemantics"]	300
 ["TestConcurrentBrowserAndVersionedWritesListEveryAuthorOnceAfterEveryRound"]	300
 ["TestConcurrentFirstReadsOfOneVersionShareOneBuild"]	300
 ["TestConcurrentPageUpdatesAreEachJudgedUnderTheLock"]	300
@@ -1259,7 +1247,6 @@
 ["TestTheBlockParentCensusReachesZeroAfterTheBackfill"]	300
 ["TestTheBootstrapQueueRestoresTextStoredBeforeTheReleaseAndClearsTheLiveRowToo"]	300
 ["TestTheCensusExcusesNoDifferenceOfARetiredDocumentThatHoldsDebtMarks"]	300
-["TestTheCensusHoldsTheShapedTieOfAnAskWhoseBlockIsPastTheBound"]	300
 ["TestTheCheckJudgesOnlyWhatTheUpdateInserts"]	300
 ["TestTheClonedForkMatchesTheReadPointsForkAcrossTheCorpus"]	300
 ["TestTheCloseOfARefusedAppendLeavesTheRoomLoadedAfterTheRestoreOpen"]	300
@@ -1292,8 +1279,6 @@
 ["TestTheDrainIndexesTextStoredWithoutTheWholeGrammar"]	300
 ["TestTheDrainOwesADocumentIndexedByAnEarlierGrammar"]	300
 ["TestTheDrainResolvesAnIDWrittenBeforeItsQuestionSettles"]	300
-["TestTheExcerptLeaseHolderPassesOverDocumentsHoldingNewerContent"]	300
-["TestTheExcerptReconciliationRecordsUnderTheOwnersLock"]	300
 ["TestTheFirstKeystrokeOfARoomLoadedOnAStrandedPruneFinishesIt"]	300
 ["TestTheFirstTickWithAProvenHorizonOwesTheObjectPassThoughATickBeforeAnyHorizonRanIt"]	300
 ["TestTheFormsDrainDoesNotRereadALiveAheadDocumentUntilItMoves"]	300
@@ -1310,7 +1295,6 @@
 ["TestTheFormsDutyStopsReadingTheBootstrapQueueOnceItIsEmpty"]	300
 ["TestTheIndexPassesAreStoreWritersAndNoRepairExists"]	300
 ["TestTheInvalidReasonIsWrittenAndClearedOnTheAskNode"]	300
-["TestTheMarkingWritesNothingForADocumentRetiredBetweenItsWalkAndItsOwnerLock"]	300
 ["TestTheObjectPassDebtCrossesProcessesAndClearsOnceThePassFinishes"]	300
 ["TestThePageUpdateCheckMakesNoQuery"]	300
 ["TestThePendingAuthorsKeepAnAuthorProvenOnlyWhenEveryRowIs"]	300
@@ -1318,7 +1302,6 @@
 ["TestTheRebuildAStoredHistoryYgoRefusesIsOfferedRestoresTheDocument"]	300
 ["TestTheRecheckAfterAListenClosesTheRoomOfARetiredDocument"]	300
 ["TestTheReconciliationIndexesTheSamePointersAsTheVersionWrite"]	300
-["TestTheReconciliationWritesNothingForADocumentRetiredBetweenItsReadAndItsRecord"]	300
 ["TestTheResumptionArmsNoMoreThanItsBoundInOnePass"]	300
 ["TestTheReviewHashIsTheVersionsUTF8Bytes"]	300
 ["TestTheRoomKeepsATasksWorkspaceAStagedProcessStored"]	300
@@ -1350,11 +1333,9 @@
 ["TestTransactionalApplySchedulesSettlementAfterCommit"]	300
 ["TestTransactionalMarkWritesSettleWithoutAVersion"]	300
 ["TestTreeOfRefusesAnUnloadedDocument"]	300
-["TestTwentyFailingDocumentsDoNotHoldBackATwentyFirstsExcerpts"]	300
 ["TestTwoCommitsThatOweTwoIssuesInOppositeOrderBothCommit"]	300
 ["TestTwoConcurrentRowDeletionsBothApply"]	300
 ["TestTwoCreditedWritersBothSurviveACrashRestart"]	300
-["TestTwoExcerptReconciliationRunnersNeverPassAtOnceAndBothPass"]	300
 ["TestTwoProcessesListEveryEditorOnExactlyOneVersionForSeedsThatFailed"]	300
 ["TestTwoRebuildsOnTwoProcessesAtOnceReplaceTheHistoryOnce"]	300
 ["TestTwoRetirementsInsideASettlementRoomAtOnceRetireIt"]	300

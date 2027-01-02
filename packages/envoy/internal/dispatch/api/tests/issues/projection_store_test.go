@@ -60,7 +60,7 @@ func TestAProjectionRowCommitsOnlyWithItsNode(t *testing.T) {
 	t.Run("a write rolled back leaves no row committed", func(t *testing.T) {
 		requireOneTransactionPerWrite(t, ctx, run)
 	})
-	t.Run("no deferred check on a projected table beyond the allowed marks and copies", func(t *testing.T) {
+	t.Run("no deferred check on a projected table beyond the allowed marks", func(t *testing.T) {
 		requireNoUnexpectedDeferredCheckOnAProjection(t, ctx, run)
 	})
 	t.Run("a failure between the two writes leaves neither side", func(t *testing.T) {
@@ -262,7 +262,7 @@ func requireNoUnexpectedDeferredCheckOnAProjection(t *testing.T, ctx context.Con
 		"comments trigger person_nodes_note_comment_updated function=public.person_nodes_note_comment enabled=O deferred=true events=17",
 	}
 	if !slices.Equal(deferred, expected) {
-		t.Errorf("the projected tables carry deferred objects %v, want only the two cache counters, the two that take a hidden comment out of meaning_vectors, the two that note a comment for person_nodes and the one that copies a link into text_links %v", deferred, expected)
+		t.Errorf("the projected tables carry deferred objects %v, want only the two cache counters, the two that take a hidden comment out of meaning_vectors and the two that note a comment for person_nodes %v", deferred, expected)
 	}
 	keys, err := apitest.ReadStrings(ctx, run.database.Pool, `
 		select c.relname || ' deferred=' || n.condeferrable::text
@@ -275,7 +275,7 @@ func requireNoUnexpectedDeferredCheckOnAProjection(t *testing.T, ctx context.Con
 	if err != nil {
 		t.Fatalf("read the node foreign keys: %v", err)
 	}
-	if want := []string{"block_refs deferred=false", "comments deferred=false", "document_blocks deferred=false"}; !slices.Equal(keys, want) {
+	if want := []string{"comments deferred=false", "document_blocks deferred=false"}; !slices.Equal(keys, want) {
 		t.Errorf("the node foreign keys are %v, want one immediate key on each table: %v", keys, want)
 	}
 	tx, err := run.database.Pool.Begin(ctx)
@@ -347,7 +347,7 @@ func seededProjectionCatalogue(t *testing.T, database *store.Store) projectionCa
 }
 
 func projectionKindFaults(ctx context.Context, query store.Queryer, expected projectionCatalogue) ([]string, error) {
-	allowed := []string{"block", "block_ref", "comment", "person", "session", "role", "page",
+	allowed := []string{"block", "comment", "person", "session", "role", "page",
 		"supertag", "attribute", "issue", "artifact", "ask", "message", "constraint", "lens_kind"}
 	var faults []string
 	for _, sql := range []string{"select distinct kind from graph_nodes", "select distinct from_kind from graph_tuples"} {

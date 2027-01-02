@@ -180,6 +180,11 @@ func TestGraphTiesLosesEveryArmOverAMovedKind(t *testing.T) {
 	}
 	stored := after.view
 	for index, arm := range moved {
+		if arm.projects == "block_ref" {
+			requireSameEdges(t, "the backfill, the arm over block_refs", "the arm answers it before the backfill", before.arms[index],
+				"the arm answers it after the backfill", after.arms[index])
+			continue
+		}
 		if rows := after.arms[index]; len(rows) != 0 {
 			t.Errorf("arm %d (%s, %s) answers %d rows once every row of its table names a node, want none: the store's arm answers them now",
 				arm.place, arm.relation, arm.fate, len(rows))

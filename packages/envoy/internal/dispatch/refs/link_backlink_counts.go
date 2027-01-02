@@ -7,10 +7,14 @@ func linkBacklinkArm(target backlinkTarget, excludeKinds []string) string {
 	if len(excludeKinds) > 0 {
 		exclude = ` and not (l.kind = any($4))`
 	}
+	sources := linkSources
+	if target.kind == graphstore.KindAsk {
+		sources = linkSourcesAtBlocks
+	}
 	into := func(toIDIs string) string {
 		return `select l.to_id, ` + linkSourceKind + ` as kind, ` + linkSourceID + ` as id, block.address
 			from text_links l
-			` + linkSources + `
+			` + sources + `
 			where l.to_kind = '` + target.kind + `' and l.to_id collate "C"` + toIDIs + ` and l.from_kind = any($2)` + exclude + ` and ` + linkAllowed
 	}
 	links := into(target.addressed())

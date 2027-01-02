@@ -124,9 +124,6 @@ func TestTheBlockAndTheLinkThePreviousReleaseDroppedAreGoneAfterTheBackfill(t *t
 	if err != nil {
 		t.Fatalf("backfill the store: %v", err)
 	}
-	if links := backfilledKind(t, report, "block_ref"); links.Rows != 1 || !links.Complete {
-		t.Fatalf("the backfill wrote %#v for the block references, want the one link the previous release added", links)
-	}
 	if blocks := backfilledKind(t, report, refs.BlockNodeKind); blocks.Rows != 0 || blocks.Owed != 1 {
 		t.Errorf("the backfill wrote %#v for the blocks, want no row, every one names its node, and the one document the previous release indexed marked",
 			blocks)

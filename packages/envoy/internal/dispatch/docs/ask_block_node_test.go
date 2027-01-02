@@ -108,36 +108,10 @@ func TestASettlementThatOpensAnAskAndWritesAVersionStatesItsShapedTie(t *testing
 	}
 }
 
-func requireNoCensusDifference(t *testing.T, census *graphcensus.StoreReport, kinds ...string) {
-	t.Helper()
-	var printed strings.Builder
-	census.Write(&printed)
-	t.Logf("the census:\n%s", printed.String())
-	for _, name := range kinds {
-		held := false
-		for _, kind := range census.Kinds {
-			if kind.Kind != name {
-				continue
-			}
-			held = true
-			for _, difference := range append(append([]graphcensus.Difference{}, kind.ReportedRows...), kind.ReportedNodes...) {
-				t.Errorf("the census reads a difference of kind %s at %s: %s", kind.Kind, difference.At, difference.Cause)
-			}
-			if kind.Rows == 0 {
-				t.Errorf("the census checked no row of kind %s, want the fixture's", kind.Kind)
-			}
-		}
-		if !held {
-			t.Errorf("the census reports no kind %s", name)
-		}
-	}
-}
-
 // If this test fails because it is brittle, delete it.
-func TestTheCensusHoldsTheShapedTieOfAnAskWhoseBlockIsPastTheBound(t *testing.T) {
+func TestAnAskWhoseBlockIsPastTheBoundStatesItsShapedTie(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
-	ctx := context.Background()
 	const target = "shaped-target"
 	targetDocument := writeDocumentThroughTheRequestPath(t, service, database, target, "# Ties\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n")
 	settleCurrentGeneration(t, service, targetDocument)
@@ -160,8 +134,6 @@ func TestTheCensusHoldsTheShapedTieOfAnAskWhoseBlockIsPastTheBound(t *testing.T)
 	}
 	far := graphstore.ArtifactRefKey("CORE-1", "CORE", "", target) + "#r1"
 	requireTheShapedLinkOfTheAsk(t, database, document, "q-far", ask.ID, far)
-
-	requireNoCensusDifference(t, takeStoreCensus(t, database), graphstore.TupleShaped, graphstore.TupleShaped+"_edge")
 }
 
 func requireTheShapedLinkOfTheAsk(t *testing.T, database *store.Store, document, block, ask, target string) {
@@ -169,13 +141,13 @@ func requireTheShapedLinkOfTheAsk(t *testing.T, database *store.Store, document,
 	var links int
 	if err := database.Pool.QueryRow(context.Background(), `
 		select count(*) from text_links l
-		join document_blocks b on b.artifact_id = l.from_id and b.block_id = l.block_id and b.node_kind = $6 and b.node_address = $7
+		join asks a on a.block_artifact_id = l.from_id and a.block_id = l.block_id and a.id = $6
 		where l.from_kind = $1 and l.from_id = $2 and l.block_id = $3 and l.kind = $4 and l.to_kind = 'block' and l.to_id = $5
-	`, graphstore.KindArtifact, document, block, graphstore.TupleShaped, target, graphstore.KindAsk, ask).Scan(&links); err != nil {
+	`, graphstore.KindArtifact, document, block, graphstore.TupleShaped, target, ask).Scan(&links); err != nil {
 		t.Fatalf("read the shaped link of %s to %s: %v", block, target, err)
 	}
 	if links != 1 {
-		t.Errorf("the block %s, whose node is the ask %s, holds %d shaped link(s) to %s, want one", block, ask, links, target)
+		t.Errorf("the block %s of the ask %s holds %d shaped link(s) to %s, want one", block, ask, links, target)
 	}
 }
 

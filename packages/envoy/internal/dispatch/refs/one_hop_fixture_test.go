@@ -568,7 +568,7 @@ func (f oneHopFixture) checkAnswer(t *testing.T, references References) {
 	}
 }
 
-var linkTables = []string{"refs", "block_refs", "ask_block_refs", "comment_block_refs", "message_block_refs"}
+var linkTables = []string{TextLinksCopy}
 
 var joinNodeTypes = []string{"Nested Loop", "Hash Join", "Merge Join"}
 

@@ -168,7 +168,7 @@ Store debt uses `store_owed_at` rather than a null `version`, so a build that kn
 
 Use the backfill to repair a disagreement between a marked projection row and the store only where the census prints it as the cure, and not for a `missing` comment or block whose row already names a node, or a `missing` block of a retired document: it leaves other marked rows alone, so the census must expose that drift.
 Its reads of a document node's state cause and newest statement time distinguish reused addresses and preserve append order in past-time reads; neither supplies replacement projection content.
-A block-reference row must stay unmarked while its source node is missing or gone, because marking it would hide its link from both `graph_edges` arms.
+A block-reference row must stay unmarked while its source node is missing or gone, because marking it would hide its link from the build before, which reads the view `graph_edges`.
 The command can be rerun after an interruption or rollback because its markers commit with its writes.
 Run it after a roll that crossed its release, then `envoy-dispatch census --store`: no tick does all of this work.
 The outbox writes a role's node only when it settles an event that names the role or that it routes to the role.

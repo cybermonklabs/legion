@@ -19,8 +19,8 @@ func LinkedBlocks(document, refKey string) string {
 func decidedBlocks(refKey string) string {
 	return `select decided.from_id, decided.kind, decided.to_kind, decided.to_id, decided.at, decided.legacy_source_seq
 			from (
-				select block.id, block.supertag, block.state from graph_nodes block
-				where block.kind = '` + BlockNodeKind + `' and split_part(block.id, '#', 1) collate "C" = ` + refKey + `
+				select block_of_text.id, block_of_text.supertag, block_of_text.state from graph_nodes block_of_text
+				where block_of_text.kind = '` + BlockNodeKind + `' and split_part(block_of_text.id, '#', 1) collate "C" = ` + refKey + `
 				offset 0
 			) g
 			cross join lateral (` + graphstore.CurrentTupleRead(`t.to_kind, t.to_id`,

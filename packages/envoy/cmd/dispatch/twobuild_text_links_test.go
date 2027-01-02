@@ -4,6 +4,7 @@ package main
 
 import (
 	"fmt"
+	"maps"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -11,7 +12,7 @@ import (
 
 // TestTwoBuildsSaveTheLinksOfTextsWhileTheOlderTablesAreClosed: the previous release and this build save documents,
 // comments and messages that link to one issue, and each changes what the other saved. text_links has each link
-// once, and no save writes a closed table or a fact that repeats a link. Then the previous release migrates the database
+// once, and no save adds a row to a closed table or a fact that repeats a link. Then the previous release migrates the database
 // that this build has migrated, starts on it and saves again, as it does in a rollback.
 func TestTwoBuildsSaveTheLinksOfTextsWhileTheOlderTablesAreClosed(t *testing.T) {
 	t.Parallel()
@@ -49,17 +50,24 @@ func TestTwoBuildsSaveTheLinksOfTextsWhileTheOlderTablesAreClosed(t *testing.T) 
 			t.Errorf("round %d: the edit of the %s added %d links to the other target, want 1", round, builds.buildName(editor), added)
 		}
 	}
-	requireClosed := func(when string) {
+	closedRows := func() map[string]int {
 		t.Helper()
+		held := map[string]int{}
 		for _, table := range []string{"refs", "block_refs", "comment_block_refs", "ask_block_refs", "reference_excerpt_owed", "reference_excerpt_backoff", "reference_excerpt_freshness",
 			"graph_tuples where repeats_text_link(from_kind, from_id, kind, to_kind)"} {
 			var rows int
 			if err := builds.database.Pool.QueryRow(testwait.Context(t), `select count(*) from `+table).Scan(&rows); err != nil {
 				t.Fatalf("count the rows of %s: %v", table, err)
 			}
-			if rows != 0 {
-				t.Errorf("%s, %s has %d rows, want none", when, table, rows)
-			}
+			held[table] = rows
+		}
+		return held
+	}
+	first := closedRows()
+	requireClosed := func(when string) {
+		t.Helper()
+		if held := closedRows(); !maps.Equal(held, first) {
+			t.Errorf("%s the closed tables have the rows %v, want the rows that the previous release had written before: %v", when, held, first)
 		}
 	}
 	for round := range 3 {

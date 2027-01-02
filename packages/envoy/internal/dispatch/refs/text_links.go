@@ -1,6 +1,7 @@
 package refs
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
@@ -16,19 +17,29 @@ func LinkedTo(alias, toKind, toID string) string {
 }
 
 // DecidesNow is the condition that the block at address is a decision of its document now. A question's
-// row outlives the turn of its block into a decision, whose links are then the decision's.
+// row outlives the turn of its block into a decision, whose links are then the decision's. A block whose
+// address is too long for a node is a decision where the index of the blocks says so.
 func DecidesNow(address string) string {
-	return `exists (select 1 from graph_nodes decision where decision.kind = '` + BlockNodeKind + `' and decision.id = ` + address + `
-		and decision.supertag = '` + DecisionSupertag + `' and decision.state <> '` + graphstore.StateGone + `')`
+	return `(exists (select 1 from (select node.supertag, node.state from graph_nodes node where node.kind = '` + BlockNodeKind + `' and node.id = ` + address + ` offset 0) decision
+		where decision.supertag = '` + DecisionSupertag + `' and decision.state <> '` + graphstore.StateGone + `')
+		or octet_length(` + address + `) > ` + strconv.Itoa(MaxBlockNodeBytes) + ` and exists (select 1 from document_blocks decision
+			where decision.node_id = ` + address + ` and decision.type = '` + DecisionSupertag + `'))`
 }
 
-var linkSources = `left join artifacts doc on l.from_kind = 'artifact' and doc.id = l.from_id
+var (
+	linkSources = linkSourcesWith(`case when l.from_kind = 'artifact' and l.kind = '` + graphstore.TupleShaped + `' then (
+					select asked.id::text from asks asked where asked.block_artifact_id = l.from_id and block_id_key(asked.block_id) = block_id_key(l.block_id)
+						and not ` + DecidesNow(`doc.ref_key || '#' || l.block_id`) + `) end`)
+	linkSourcesAtBlocks = linkSourcesWith(`null::text`)
+)
+
+func linkSourcesWith(ask string) string {
+	return `left join artifacts doc on l.from_kind = 'artifact' and doc.id = l.from_id
 			cross join lateral (select
 				case when l.block_id <> '' then case l.from_kind when 'artifact' then doc.ref_key else l.from_kind || '/' || l.from_id end || '#' || l.block_id end,
-				case when l.from_kind = 'artifact' and l.kind = '` + graphstore.TupleShaped + `' then (
-					select asked.id::text from asks asked where asked.block_artifact_id = l.from_id and block_id_key(asked.block_id) = block_id_key(l.block_id)
-						and not ` + DecidesNow(`doc.ref_key || '#' || l.block_id`) + `) end
+				` + ask + `
 			) block (address, ask)`
+}
 
 const (
 	linkEdgeColumns = `from_kind, from_id, kind, to_kind, to_id, created_at, source_seq`

@@ -59,7 +59,7 @@ func backfillAt(ctx context.Context, database *store.Store, out io.Writer, rule 
 		return backfillBlocks(ctx, database, rule)
 	}
 	for _, write := range []func(context.Context, *store.Store) (KindBackfill, error){
-		blocks, backfillBlockRefs, backfillComments, backfillRuns, backfillRunFrames, backfillGoneRuns,
+		blocks, backfillComments, backfillRuns, backfillRunFrames, backfillGoneRuns,
 		backfillEndedPreventions, backfillRoles, backfillSessions,
 	} {
 		done, err := write(ctx, database)
@@ -410,7 +410,7 @@ func writeEndedPreventions(ctx context.Context, database *store.Store, documents
 	return int64(len(retracted)), nil
 }
 
-const walkedColumnsAnalysis = `analyze document_blocks (node_kind), block_refs (node_kind), comments (node_kind)`
+const walkedColumnsAnalysis = `analyze document_blocks (node_kind), comments (node_kind)`
 
 const walkedColumnsAnalysisTimeout = pgmigrate.MigrationStatementTimeout
 
@@ -431,7 +431,6 @@ var BackfillIndexes = []string{
 	"events_artifact_version_number",
 	"events_comment_created_id",
 	"document_blocks_naming_no_node",
-	"block_refs_naming_no_node",
 }
 
 const backfillIndexesNotUsable = `

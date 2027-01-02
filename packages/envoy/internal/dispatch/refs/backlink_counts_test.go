@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -298,6 +299,9 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 				insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 				values ('block', $1, 'mentions', $2, $3, now(), '{"kind":"user","id":"alice"}', 0, $4)
 			`, node, link.toKind, link.toID, asserted)
+		}
+		if !link.asserted[len(link.asserted)-1] {
+			continue
 		}
 		execFixture(t, tx, "carry spec block "+link.block+"'s link", `
 			insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, node_kind, node_address)
@@ -770,6 +774,80 @@ func armTexts(arms []graphViewArm) []string {
 	}
 	slices.Sort(texts)
 	return texts
+}
+
+// graph_ties holds each edge of graph_edges that no text states, and no other. A change of one view
+// that the other does not follow fails here: an arm of its own, or a kind or a source of a fact,
+// since each node of the fixture also states a fact of every kind, one that stands and one that is
+// taken back.
+func TestTheTiesAreTheEdgesThatNoTextStates(t *testing.T) {
+	t.Parallel()
+	fixture := newBacklinkFixture(t)
+	pool, ctx := fixture.database.Pool, context.Background()
+
+	arms := map[string][]string{}
+	for _, view := range []string{"graph_edges", "graph_ties"} {
+		var definition string
+		if err := pool.QueryRow(ctx, `select pg_get_viewdef($1::regclass, true)`, view).Scan(&definition); err != nil {
+			t.Fatalf("read the definition of %s: %v", view, err)
+		}
+		arms[view] = armTexts(slices.DeleteFunc(parseGraphViewArms(t, definition), func(arm graphViewArm) bool {
+			return slices.Contains(oldLinkTables, arm.table)
+		}))
+	}
+	if !slices.Equal(arms["graph_edges"], arms["graph_ties"]) {
+		t.Errorf("graph_edges without the arms of links has the arms\n  %s\nand graph_ties\n  %s",
+			strings.Join(arms["graph_edges"], "\n  "), strings.Join(arms["graph_ties"], "\n  "))
+	}
+
+	stated := slices.Concat(TupleKinds(), pmdoc.LinkKinds(), []string{graphstore.TupleInDocument, graphstore.TupleKeptBy,
+		graphstore.TupleHeldBy, graphstore.TupleOfIssue, graphstore.TupleAnsweredBy, graphstore.TupleRecordedAs})
+	slices.Sort(stated)
+	if _, err := pool.Exec(ctx, `
+		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		select node.kind, node.id, stated.kind, 'issue', target.key, now(), '{"kind":"user","id":"alice"}', 0, target.asserted
+		from graph_nodes node cross join unnest($1::text[]) stated (kind)
+		cross join (values ('CORE-2', true), ('CORE-3', true), ('CORE-3', false)) target (key, asserted)
+		order by target.asserted desc`, slices.Compact(stated)); err != nil {
+		t.Fatalf("state a fact of each kind out of each node: %v", err)
+	}
+	ofTexts := slices.DeleteFunc(slices.Clone(pmdoc.LinkKinds()), func(kind string) bool { return kind == graphstore.TupleDecidedBy })
+	rows, err := pool.Query(ctx, `
+		with edges as (
+			select from_kind, from_id, kind, to_kind, to_id, created_at, source_seq, dependency_kind from graph_edges
+			where not (from_kind in ('artifact', 'ask', 'comment', 'message', 'block', 'ask_block', 'comment_block', 'message_block', 'future')
+				and (kind = 'mentions' or kind = any($1::text[])))
+		)
+		select 'graph_edges', unshared.* from (select * from edges except all select * from graph_ties) unshared
+		union all
+		select 'graph_ties', unshared.* from (select * from graph_ties except all select * from edges) unshared
+		union all
+		select 'both', kind, '', from_kind, to_kind, '', null, count(*), null from graph_ties group by kind, from_kind, to_kind`, ofTexts)
+	if err != nil {
+		t.Fatalf("compare the two views: %v", err)
+	}
+	defer rows.Close()
+	held := map[string]int64{}
+	for rows.Next() {
+		var side, fromKind, fromID, kind, toKind, toID string
+		var at *time.Time
+		var number *int64
+		var dependency *string
+		if err := rows.Scan(&side, &fromKind, &fromID, &kind, &toKind, &toID, &at, &number, &dependency); err != nil {
+			t.Fatalf("scan a row that one view holds: %v", err)
+		}
+		if side == "both" {
+			held[fromKind+" from a "+kind+" to a "+toKind] = *number
+			continue
+		}
+		t.Errorf("only %s holds %s from %s %s to %s %s", side, kind, fromKind, fromID, toKind, toID)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("compare the two views: %v", err)
+	}
+	if len(held) < 2*len(graphViewArms) {
+		t.Errorf("graph_ties holds edges of %d sorts, want at least two for each of its %d arms, so the comparison tells an edge lost: %v", len(held), len(graphViewArms), held)
+	}
 }
 
 var (

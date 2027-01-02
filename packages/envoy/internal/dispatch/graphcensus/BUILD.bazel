@@ -6,7 +6,6 @@ go_library(
     name = "graphcensus",
     srcs = [
         "backfill.go",
-        "backfill_block_refs.go",
         "backfill_blocks.go",
         "backfill_comments.go",
         "backfill_fence.go",
@@ -66,7 +65,6 @@ go_test(
         "backfill_marked_test.go",
         "backfill_preventions_test.go",
         "backfill_projects_test.go",
-        "backfill_references_published_test.go",
         "backfill_roles_test.go",
         "backfill_runs_test.go",
         "backfill_sessions_test.go",

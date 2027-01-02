@@ -161,7 +161,8 @@ func storeSourced(alias string) string {
 }
 
 func storeTie(alias string) string {
-	return `(` + alias + `.kind in (` + store.QuoteLiterals(storeArmPointers) + `) or ` + alias + `.kind in (` + storeSourcedKinds + `) and ` + storeSourced(alias) + `)`
+	return alias + `.kind in (` + store.QuoteLiterals(storeArmPointers) + `, ` + storeSourcedKinds + `)
+				and (` + alias + `.kind in (` + store.QuoteLiterals(storeArmPointers) + `) or ` + storeSourced(alias) + `)`
 }
 
 func sourceLives(alias string) string {

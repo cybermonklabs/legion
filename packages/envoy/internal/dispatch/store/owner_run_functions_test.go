@@ -12,6 +12,7 @@ import (
 )
 
 var ownerRunFunctions = []string{
+	"backlink_mark_text_links",
 	"check_scope_owe_applicability",
 	"check_scope_owe_document_version",
 	"check_scope_owe_former_head",
