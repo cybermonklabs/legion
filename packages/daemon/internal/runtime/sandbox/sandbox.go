@@ -55,6 +55,8 @@ const apiTimeout = 30 * time.Second
 
 const launcherAnswerWait = 3 * time.Minute
 
+const silentEndTries = 5
+
 const recheckInterval = 500 * time.Millisecond
 
 type Runtime struct {
@@ -597,6 +599,7 @@ type feed struct {
 	resource string
 	mu       sync.Mutex
 	failed   error
+	failures int
 	since    time.Time
 }
 
@@ -611,6 +614,13 @@ func (f *feed) record(err error, now time.Time) {
 		f.since = now
 	}
 	f.failed = err
+	f.failures++
+}
+
+func (f *feed) state() (failures int, stands bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.failures, f.failed == nil
 }
 
 func (f *feed) check() error {

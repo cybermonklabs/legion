@@ -1184,6 +1184,10 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A pod that was never ready ends only when its container has run for `worker_boot_timeout_seconds` and no launcher of the pod, of any role, has answered the daemon itself for 3 minutes more.
   Kubernetes alone does not prove that silence: it also never marks a pod ready whose node went silent at its start, and such a node can come back after 2 minutes with its agents at work.
   The daemon waits without the pod's launch turn, so a start, a stop and a delete get through, and asks once more under the turn before it ends the pod (`Runtime.endIfSilent`).
+  That end and a new connection exclude each other (`Launchers.Refuse`): a launcher that comes after the last question keeps its pod, or the daemon refuses the launcher because the end has begun.
+  A launcher that connected and never told its state keeps no pod, since it can have frozen right after it connected.
+  Where the answer to the end is unknown, the daemon tries the end again a few times, and lets launchers in only once it knows that the pod stays.
+  While a watch on Sandboxes or pods fails, the daemon refuses every launcher, because it cannot check them, so their silence then proves nothing: a question during which a watch failed, or that began without one, ends no pod, and the daemon asks anew once its view is back.
   Its look at an agent, its search for an agent's process and a start that failed at any step all follow this rule.
   So a pod stays where the launcher of one agent hangs and that of another one answers: a failed start there counts for its agent alone.
 
