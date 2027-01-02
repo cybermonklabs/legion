@@ -1,10 +1,160 @@
 {
-  "example-bus-auth-error": {
-    "type": "aws:cloudwatch/metricAlarm:MetricAlarm",
-    "parent": "urn:pulumi:s::p::envoy-infra:aws:NatsService::example-nats",
-    "dependencies": [
-      "urn:pulumi:s::p::envoy-infra:aws:NatsService$aws:sns/topic:Topic::example-nats-alarms"
-    ],
+  "aws:cloudwatch/logGroup:LogGroup example-nats-log-group": {
+    "acceptResources": true,
+    "acceptSecrets": true,
+    "acceptsByteString": true,
+    "custom": true,
+    "customTimeouts": {},
+    "inputs": {
+      "name": "/ecs/envoy-nats",
+      "retentionInDays": 7,
+      "tags": {
+        "env": "example-env",
+        "project": "example-project",
+        "service": "example-nats"
+      }
+    },
+    "name": "example-nats-log-group",
+    "parent": "urn:pulumi:stack::project::envoy-infra:aws:NatsService::example-nats",
+    "propertyDependencies": {
+      "name": {},
+      "retentionInDays": {},
+      "tags": {}
+    },
+    "provider": "urn:pulumi:s::p::pulumi:providers:aws::example-aws::",
+    "supportsResultReporting": true,
+    "type": "aws:cloudwatch/logGroup:LogGroup"
+  },
+  "aws:cloudwatch/logMetricFilter:LogMetricFilter example-bus-auth-error-filter": {
+    "acceptResources": true,
+    "acceptSecrets": true,
+    "acceptsByteString": true,
+    "custom": true,
+    "customTimeouts": {},
+    "inputs": {
+      "logGroupName": "/ecs/envoy-nats",
+      "metricTransformation": {
+        "defaultValue": "0",
+        "name": "AuthErrors",
+        "namespace": "example/NATS",
+        "value": "1"
+      },
+      "pattern": "?\"authentication error\" ?\"Subscription Violation\" ?\"Publish Violation\""
+    },
+    "name": "example-bus-auth-error-filter",
+    "parent": "urn:pulumi:stack::project::envoy-infra:aws:NatsService::example-nats",
+    "propertyDependencies": {
+      "logGroupName": {
+        "urns": [
+          "urn:pulumi:stack::project::envoy-infra:aws:NatsService$aws:cloudwatch/logGroup:LogGroup::example-nats-log-group"
+        ]
+      },
+      "metricTransformation": {},
+      "pattern": {}
+    },
+    "provider": "urn:pulumi:s::p::pulumi:providers:aws::example-aws::",
+    "supportsResultReporting": true,
+    "type": "aws:cloudwatch/logMetricFilter:LogMetricFilter"
+  },
+  "aws:cloudwatch/logMetricFilter:LogMetricFilter example-bus-jetstream-error-filter": {
+    "acceptResources": true,
+    "acceptSecrets": true,
+    "acceptsByteString": true,
+    "custom": true,
+    "customTimeouts": {},
+    "inputs": {
+      "logGroupName": "/ecs/envoy-nats",
+      "metricTransformation": {
+        "defaultValue": "0",
+        "name": "JetStreamErrors",
+        "namespace": "example/NATS",
+        "value": "1"
+      },
+      "pattern": "?\"JetStream out of\" ?\"JetStream failed to store\" ?\"JetStream being DISABLED\" ?\"NO quorum, stalled\" ?\"JetStream file resource limits exceeded for server\""
+    },
+    "name": "example-bus-jetstream-error-filter",
+    "parent": "urn:pulumi:stack::project::envoy-infra:aws:NatsService::example-nats",
+    "propertyDependencies": {
+      "logGroupName": {
+        "urns": [
+          "urn:pulumi:stack::project::envoy-infra:aws:NatsService$aws:cloudwatch/logGroup:LogGroup::example-nats-log-group"
+        ]
+      },
+      "metricTransformation": {},
+      "pattern": {}
+    },
+    "provider": "urn:pulumi:s::p::pulumi:providers:aws::example-aws::",
+    "supportsResultReporting": true,
+    "type": "aws:cloudwatch/logMetricFilter:LogMetricFilter"
+  },
+  "aws:cloudwatch/logMetricFilter:LogMetricFilter example-bus-route-disconnect-filter": {
+    "acceptResources": true,
+    "acceptSecrets": true,
+    "acceptsByteString": true,
+    "custom": true,
+    "customTimeouts": {},
+    "inputs": {
+      "logGroupName": "/ecs/envoy-nats",
+      "metricTransformation": {
+        "defaultValue": "0",
+        "name": "RouteDisconnections",
+        "namespace": "example/NATS",
+        "value": "1"
+      },
+      "pattern": "\"Router connection closed\""
+    },
+    "name": "example-bus-route-disconnect-filter",
+    "parent": "urn:pulumi:stack::project::envoy-infra:aws:NatsService::example-nats",
+    "propertyDependencies": {
+      "logGroupName": {
+        "urns": [
+          "urn:pulumi:stack::project::envoy-infra:aws:NatsService$aws:cloudwatch/logGroup:LogGroup::example-nats-log-group"
+        ]
+      },
+      "metricTransformation": {},
+      "pattern": {}
+    },
+    "provider": "urn:pulumi:s::p::pulumi:providers:aws::example-aws::",
+    "supportsResultReporting": true,
+    "type": "aws:cloudwatch/logMetricFilter:LogMetricFilter"
+  },
+  "aws:cloudwatch/logMetricFilter:LogMetricFilter example-bus-slow-consumer-filter": {
+    "acceptResources": true,
+    "acceptSecrets": true,
+    "acceptsByteString": true,
+    "custom": true,
+    "customTimeouts": {},
+    "inputs": {
+      "logGroupName": "/ecs/envoy-nats",
+      "metricTransformation": {
+        "defaultValue": "0",
+        "name": "SlowConsumers",
+        "namespace": "example/NATS",
+        "value": "1"
+      },
+      "pattern": "\"Slow Consumer Detected\""
+    },
+    "name": "example-bus-slow-consumer-filter",
+    "parent": "urn:pulumi:stack::project::envoy-infra:aws:NatsService::example-nats",
+    "propertyDependencies": {
+      "logGroupName": {
+        "urns": [
+          "urn:pulumi:stack::project::envoy-infra:aws:NatsService$aws:cloudwatch/logGroup:LogGroup::example-nats-log-group"
+        ]
+      },
+      "metricTransformation": {},
+      "pattern": {}
+    },
+    "provider": "urn:pulumi:s::p::pulumi:providers:aws::example-aws::",
+    "supportsResultReporting": true,
+    "type": "aws:cloudwatch/logMetricFilter:LogMetricFilter"
+  },
+  "aws:cloudwatch/metricAlarm:MetricAlarm example-bus-auth-error": {
+    "acceptResources": true,
+    "acceptSecrets": true,
+    "acceptsByteString": true,
+    "custom": true,
+    "customTimeouts": {},
     "inputs": {
       "alarmActions": [
         "arn:example:example-nats-alarms"
@@ -27,31 +177,42 @@
       },
       "threshold": 1,
       "treatMissingData": "notBreaching"
-    }
-  },
-  "example-bus-auth-error-filter": {
-    "type": "aws:cloudwatch/logMetricFilter:LogMetricFilter",
-    "parent": "urn:pulumi:s::p::envoy-infra:aws:NatsService::example-nats",
-    "dependencies": [
-      "urn:pulumi:s::p::envoy-infra:aws:NatsService$aws:cloudwatch/logGroup:LogGroup::example-nats-log-group"
-    ],
-    "inputs": {
-      "logGroupName": "/ecs/envoy-nats",
-      "metricTransformation": {
-        "defaultValue": "0",
-        "name": "AuthErrors",
-        "namespace": "example/NATS",
-        "value": "1"
+    },
+    "name": "example-bus-auth-error",
+    "parent": "urn:pulumi:stack::project::envoy-infra:aws:NatsService::example-nats",
+    "propertyDependencies": {
+      "alarmActions": {
+        "urns": [
+          "urn:pulumi:stack::project::envoy-infra:aws:NatsService$aws:sns/topic:Topic::example-nats-alarms"
+        ]
       },
-      "pattern": "?\"authentication error\" ?\"Subscription Violation\" ?\"Publish Violation\""
-    }
+      "alarmDescription": {},
+      "comparisonOperator": {},
+      "evaluationPeriods": {},
+      "metricName": {},
+      "name": {},
+      "namespace": {},
+      "okActions": {
+        "urns": [
+          "urn:pulumi:stack::project::envoy-infra:aws:NatsService$aws:sns/topic:Topic::example-nats-alarms"
+        ]
+      },
+      "period": {},
+      "statistic": {},
+      "tags": {},
+      "threshold": {},
+      "treatMissingData": {}
+    },
+    "provider": "urn:pulumi:s::p::pulumi:providers:aws::example-aws::",
+    "supportsResultReporting": true,
+    "type": "aws:cloudwatch/metricAlarm:MetricAlarm"
   },
-  "example-bus-jetstream-error": {
-    "type": "aws:cloudwatch/metricAlarm:MetricAlarm",
-    "parent": "urn:pulumi:s::p::envoy-infra:aws:NatsService::example-nats",
-    "dependencies": [
-      "urn:pulumi:s::p::envoy-infra:aws:NatsService$aws:sns/topic:Topic::example-nats-alarms"
-    ],
+  "aws:cloudwatch/metricAlarm:MetricAlarm example-bus-jetstream-error": {
+    "acceptResources": true,
+    "acceptSecrets": true,
+    "acceptsByteString": true,
+    "custom": true,
+    "customTimeouts": {},
     "inputs": {
       "alarmActions": [
         "arn:example:example-nats-alarms"
@@ -74,31 +235,42 @@
       },
       "threshold": 1,
       "treatMissingData": "notBreaching"
-    }
-  },
-  "example-bus-jetstream-error-filter": {
-    "type": "aws:cloudwatch/logMetricFilter:LogMetricFilter",
-    "parent": "urn:pulumi:s::p::envoy-infra:aws:NatsService::example-nats",
-    "dependencies": [
-      "urn:pulumi:s::p::envoy-infra:aws:NatsService$aws:cloudwatch/logGroup:LogGroup::example-nats-log-group"
-    ],
-    "inputs": {
-      "logGroupName": "/ecs/envoy-nats",
-      "metricTransformation": {
-        "defaultValue": "0",
-        "name": "JetStreamErrors",
-        "namespace": "example/NATS",
-        "value": "1"
+    },
+    "name": "example-bus-jetstream-error",
+    "parent": "urn:pulumi:stack::project::envoy-infra:aws:NatsService::example-nats",
+    "propertyDependencies": {
+      "alarmActions": {
+        "urns": [
+          "urn:pulumi:stack::project::envoy-infra:aws:NatsService$aws:sns/topic:Topic::example-nats-alarms"
+        ]
       },
-      "pattern": "?\"JetStream out of\" ?\"JetStream failed to store\" ?\"JetStream being DISABLED\" ?\"NO quorum, stalled\" ?\"JetStream file resource limits exceeded for server\""
-    }
+      "alarmDescription": {},
+      "comparisonOperator": {},
+      "evaluationPeriods": {},
+      "metricName": {},
+      "name": {},
+      "namespace": {},
+      "okActions": {
+        "urns": [
+          "urn:pulumi:stack::project::envoy-infra:aws:NatsService$aws:sns/topic:Topic::example-nats-alarms"
+        ]
+      },
+      "period": {},
+      "statistic": {},
+      "tags": {},
+      "threshold": {},
+      "treatMissingData": {}
+    },
+    "provider": "urn:pulumi:s::p::pulumi:providers:aws::example-aws::",
+    "supportsResultReporting": true,
+    "type": "aws:cloudwatch/metricAlarm:MetricAlarm"
   },
-  "example-bus-route-disconnect": {
-    "type": "aws:cloudwatch/metricAlarm:MetricAlarm",
-    "parent": "urn:pulumi:s::p::envoy-infra:aws:NatsService::example-nats",
-    "dependencies": [
-      "urn:pulumi:s::p::envoy-infra:aws:NatsService$aws:sns/topic:Topic::example-nats-alarms"
-    ],
+  "aws:cloudwatch/metricAlarm:MetricAlarm example-bus-route-disconnect": {
+    "acceptResources": true,
+    "acceptSecrets": true,
+    "acceptsByteString": true,
+    "custom": true,
+    "customTimeouts": {},
     "inputs": {
       "alarmActions": [
         "arn:example:example-nats-alarms"
@@ -121,31 +293,42 @@
       },
       "threshold": 1,
       "treatMissingData": "notBreaching"
-    }
-  },
-  "example-bus-route-disconnect-filter": {
-    "type": "aws:cloudwatch/logMetricFilter:LogMetricFilter",
-    "parent": "urn:pulumi:s::p::envoy-infra:aws:NatsService::example-nats",
-    "dependencies": [
-      "urn:pulumi:s::p::envoy-infra:aws:NatsService$aws:cloudwatch/logGroup:LogGroup::example-nats-log-group"
-    ],
-    "inputs": {
-      "logGroupName": "/ecs/envoy-nats",
-      "metricTransformation": {
-        "defaultValue": "0",
-        "name": "RouteDisconnections",
-        "namespace": "example/NATS",
-        "value": "1"
+    },
+    "name": "example-bus-route-disconnect",
+    "parent": "urn:pulumi:stack::project::envoy-infra:aws:NatsService::example-nats",
+    "propertyDependencies": {
+      "alarmActions": {
+        "urns": [
+          "urn:pulumi:stack::project::envoy-infra:aws:NatsService$aws:sns/topic:Topic::example-nats-alarms"
+        ]
       },
-      "pattern": "\"Router connection closed\""
-    }
+      "alarmDescription": {},
+      "comparisonOperator": {},
+      "evaluationPeriods": {},
+      "metricName": {},
+      "name": {},
+      "namespace": {},
+      "okActions": {
+        "urns": [
+          "urn:pulumi:stack::project::envoy-infra:aws:NatsService$aws:sns/topic:Topic::example-nats-alarms"
+        ]
+      },
+      "period": {},
+      "statistic": {},
+      "tags": {},
+      "threshold": {},
+      "treatMissingData": {}
+    },
+    "provider": "urn:pulumi:s::p::pulumi:providers:aws::example-aws::",
+    "supportsResultReporting": true,
+    "type": "aws:cloudwatch/metricAlarm:MetricAlarm"
   },
-  "example-bus-slow-consumer": {
-    "type": "aws:cloudwatch/metricAlarm:MetricAlarm",
-    "parent": "urn:pulumi:s::p::envoy-infra:aws:NatsService::example-nats",
-    "dependencies": [
-      "urn:pulumi:s::p::envoy-infra:aws:NatsService$aws:sns/topic:Topic::example-nats-alarms"
-    ],
+  "aws:cloudwatch/metricAlarm:MetricAlarm example-bus-slow-consumer": {
+    "acceptResources": true,
+    "acceptSecrets": true,
+    "acceptsByteString": true,
+    "custom": true,
+    "customTimeouts": {},
     "inputs": {
       "alarmActions": [
         "arn:example:example-nats-alarms"
@@ -168,234 +351,42 @@
       },
       "threshold": 1,
       "treatMissingData": "notBreaching"
-    }
-  },
-  "example-bus-slow-consumer-filter": {
-    "type": "aws:cloudwatch/logMetricFilter:LogMetricFilter",
-    "parent": "urn:pulumi:s::p::envoy-infra:aws:NatsService::example-nats",
-    "dependencies": [
-      "urn:pulumi:s::p::envoy-infra:aws:NatsService$aws:cloudwatch/logGroup:LogGroup::example-nats-log-group"
-    ],
-    "inputs": {
-      "logGroupName": "/ecs/envoy-nats",
-      "metricTransformation": {
-        "defaultValue": "0",
-        "name": "SlowConsumers",
-        "namespace": "example/NATS",
-        "value": "1"
+    },
+    "name": "example-bus-slow-consumer",
+    "parent": "urn:pulumi:stack::project::envoy-infra:aws:NatsService::example-nats",
+    "propertyDependencies": {
+      "alarmActions": {
+        "urns": [
+          "urn:pulumi:stack::project::envoy-infra:aws:NatsService$aws:sns/topic:Topic::example-nats-alarms"
+        ]
       },
-      "pattern": "\"Slow Consumer Detected\""
-    }
-  },
-  "example-nats-alarms": {
-    "type": "aws:sns/topic:Topic",
-    "parent": "urn:pulumi:s::p::envoy-infra:aws:NatsService::example-nats",
-    "dependencies": [
-      "urn:pulumi:s::p::envoy-infra:aws:NatsService$aws:kms/key:Key::example-nats-alarms-key"
-    ],
-    "inputs": {
-      "kmsMasterKeyId": "arn:example:example-nats-alarms-key",
-      "tags": {
-        "env": "example-env",
-        "project": "example-project",
-        "service": "example-nats"
-      }
-    }
-  },
-  "example-nats-alarms-key": {
-    "type": "aws:kms/key:Key",
-    "parent": "urn:pulumi:s::p::envoy-infra:aws:NatsService::example-nats",
-    "protect": true,
-    "retainOnDelete": true,
-    "inputs": {
-      "deletionWindowInDays": 30,
-      "description": "The alarm topic example-nats-alarms: CloudWatch alarms of this account publish under it",
-      "enableKeyRotation": true,
-      "policy": "{\"Version\": \"2012-10-17\", \"Id\": \"example-nats-alarms-key-policy\", \"Statement\": [{\"Sid\": \"AgentSecretsAdministrators\", \"Effect\": \"Allow\", \"Principal\": {\"AWS\": \"arn:aws:iam::000000000000:root\"}, \"Action\": \"kms:*\", \"Resource\": \"*\", \"Condition\": {\"ArnLike\": {\"aws:PrincipalArn\": [\"arn:aws:iam::000000000000:role/example-applier\", \"arn:aws:iam::000000000000:role/*/example-applier\", \"arn:aws:sts::000000000000:assumed-role/example-applier/*\"]}}}, {\"Sid\": \"CloudWatchAlarmsPublish\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"cloudwatch.amazonaws.com\"}, \"Action\": [\"kms:GenerateDataKey*\", \"kms:Decrypt\"], \"Resource\": \"*\", \"Condition\": {\"StringEquals\": {\"aws:SourceAccount\": \"000000000000\"}, \"ArnLike\": {\"aws:SourceArn\": \"arn:aws:cloudwatch:example-region-1:000000000000:alarm:*\"}}}, {\"Sid\": \"DenyEveryoneElse\", \"Effect\": \"Deny\", \"Principal\": {\"AWS\": \"*\"}, \"Action\": [\"kms:Decrypt\", \"kms:Encrypt\", \"kms:ReEncrypt*\", \"kms:GenerateDataKey*\", \"kms:CreateGrant\", \"kms:RetireGrant\", \"kms:RevokeGrant\", \"kms:PutKeyPolicy\", \"kms:ScheduleKeyDeletion\", \"kms:DisableKey\", \"kms:EnableKey\", \"kms:DisableKeyRotation\", \"kms:UpdateKeyDescription\", \"kms:TagResource\", \"kms:UntagResource\", \"kms:UpdateAlias\", \"kms:DeleteAlias\"], \"Resource\": \"*\", \"Condition\": {\"ArnNotLike\": {\"aws:PrincipalArn\": [\"arn:aws:iam::000000000000:role/example-applier\", \"arn:aws:iam::000000000000:role/*/example-applier\", \"arn:aws:sts::000000000000:assumed-role/example-applier/*\"]}, \"Null\": {\"aws:PrincipalArn\": \"false\"}, \"StringNotEquals\": {\"aws:PrincipalServiceName\": \"cloudwatch.amazonaws.com\"}}}]}",
-      "tags": {
-        "env": "example-env",
-        "project": "example-project",
-        "service": "example-nats"
-      }
-    }
-  },
-  "example-nats-cloudmap": {
-    "type": "aws:servicediscovery/service:Service",
-    "parent": "urn:pulumi:s::p::envoy-infra:aws:NatsService::example-nats",
-    "inputs": {
-      "dnsConfig": {
-        "dnsRecords": [
-          {
-            "ttl": 10,
-            "type": "A"
-          }
-        ],
-        "namespaceId": "example-namespace-id",
-        "routingPolicy": "MULTIVALUE"
+      "alarmDescription": {},
+      "comparisonOperator": {},
+      "evaluationPeriods": {},
+      "metricName": {},
+      "name": {},
+      "namespace": {},
+      "okActions": {
+        "urns": [
+          "urn:pulumi:stack::project::envoy-infra:aws:NatsService$aws:sns/topic:Topic::example-nats-alarms"
+        ]
       },
-      "healthCheckCustomConfig": {},
-      "name": "example-bus",
-      "namespaceId": "example-namespace-id",
-      "tags": {
-        "env": "example-env",
-        "project": "example-project",
-        "service": "example-nats"
-      }
-    }
+      "period": {},
+      "statistic": {},
+      "tags": {},
+      "threshold": {},
+      "treatMissingData": {}
+    },
+    "provider": "urn:pulumi:s::p::pulumi:providers:aws::example-aws::",
+    "supportsResultReporting": true,
+    "type": "aws:cloudwatch/metricAlarm:MetricAlarm"
   },
-  "example-nats-efs": {
-    "type": "aws:efs/fileSystem:FileSystem",
-    "parent": "urn:pulumi:s::p::envoy-infra:aws:NatsService::example-nats",
-    "protect": true,
-    "retainOnDelete": true,
-    "inputs": {
-      "encrypted": true,
-      "performanceMode": "generalPurpose",
-      "tags": {
-        "env": "example-env",
-        "project": "example-project",
-        "service": "example-nats"
-      },
-      "throughputMode": "elastic"
-    }
-  },
-  "example-nats-efs-ap": {
-    "type": "aws:efs/accessPoint:AccessPoint",
-    "parent": "urn:pulumi:s::p::envoy-infra:aws:NatsService::example-nats",
-    "dependencies": [
-      "urn:pulumi:s::p::envoy-infra:aws:NatsService$aws:efs/fileSystem:FileSystem::example-nats-efs"
-    ],
-    "protect": true,
-    "retainOnDelete": true,
-    "inputs": {
-      "fileSystemId": "example-nats-efs-id",
-      "posixUser": {
-        "gid": 1000,
-        "uid": 1000
-      },
-      "rootDirectory": {
-        "creationInfo": {
-          "ownerGid": 1000,
-          "ownerUid": 1000,
-          "permissions": "755"
-        },
-        "path": "/nats-data"
-      },
-      "tags": {
-        "env": "example-env",
-        "project": "example-project",
-        "service": "example-nats"
-      }
-    }
-  },
-  "example-nats-efs-backup": {
-    "type": "aws:efs/backupPolicy:BackupPolicy",
-    "parent": "urn:pulumi:s::p::envoy-infra:aws:NatsService::example-nats",
-    "dependencies": [
-      "urn:pulumi:s::p::envoy-infra:aws:NatsService$aws:efs/fileSystem:FileSystem::example-nats-efs"
-    ],
-    "protect": true,
-    "retainOnDelete": true,
-    "inputs": {
-      "backupPolicy": {
-        "status": "ENABLED"
-      },
-      "fileSystemId": "example-nats-efs-id"
-    }
-  },
-  "example-nats-efs-ingress": {
-    "type": "aws:ec2/securityGroupRule:SecurityGroupRule",
-    "parent": "urn:pulumi:s::p::envoy-infra:aws:NatsService::example-nats",
-    "dependencies": [
-      "urn:pulumi:s::p::envoy-infra:aws:NatsService$aws:ec2/securityGroup:SecurityGroup::example-nats-efs-sg"
-    ],
-    "inputs": {
-      "fromPort": 2049,
-      "protocol": "tcp",
-      "securityGroupId": "example-nats-efs-sg-id",
-      "sourceSecurityGroupId": "example-nats-sg",
-      "toPort": 2049,
-      "type": "ingress"
-    }
-  },
-  "example-nats-efs-mt-0": {
-    "type": "aws:efs/mountTarget:MountTarget",
-    "parent": "urn:pulumi:s::p::envoy-infra:aws:NatsService::example-nats",
-    "dependencies": [
-      "urn:pulumi:s::p::envoy-infra:aws:NatsService$aws:ec2/securityGroup:SecurityGroup::example-nats-efs-sg",
-      "urn:pulumi:s::p::envoy-infra:aws:NatsService$aws:efs/fileSystem:FileSystem::example-nats-efs"
-    ],
-    "inputs": {
-      "fileSystemId": "example-nats-efs-id",
-      "securityGroups": [
-        "example-nats-efs-sg-id"
-      ],
-      "subnetId": "example-subnet-a"
-    }
-  },
-  "example-nats-efs-mt-1": {
-    "type": "aws:efs/mountTarget:MountTarget",
-    "parent": "urn:pulumi:s::p::envoy-infra:aws:NatsService::example-nats",
-    "dependencies": [
-      "urn:pulumi:s::p::envoy-infra:aws:NatsService$aws:ec2/securityGroup:SecurityGroup::example-nats-efs-sg",
-      "urn:pulumi:s::p::envoy-infra:aws:NatsService$aws:efs/fileSystem:FileSystem::example-nats-efs"
-    ],
-    "inputs": {
-      "fileSystemId": "example-nats-efs-id",
-      "securityGroups": [
-        "example-nats-efs-sg-id"
-      ],
-      "subnetId": "example-subnet-b"
-    }
-  },
-  "example-nats-efs-sg": {
-    "type": "aws:ec2/securityGroup:SecurityGroup",
-    "parent": "urn:pulumi:s::p::envoy-infra:aws:NatsService::example-nats",
-    "inputs": {
-      "description": "EFS mount targets for NATS JetStream storage",
-      "tags": {
-        "env": "example-env",
-        "project": "example-project",
-        "service": "example-nats-efs"
-      },
-      "vpcId": "example-vpc"
-    }
-  },
-  "example-nats-log-group": {
-    "type": "aws:cloudwatch/logGroup:LogGroup",
-    "parent": "urn:pulumi:s::p::envoy-infra:aws:NatsService::example-nats",
-    "inputs": {
-      "name": "/ecs/envoy-nats",
-      "retentionInDays": 7,
-      "tags": {
-        "env": "example-env",
-        "project": "example-project",
-        "service": "example-nats"
-      }
-    }
-  },
-  "example-nats-nfs-egress": {
-    "type": "aws:ec2/securityGroupRule:SecurityGroupRule",
-    "parent": "urn:pulumi:s::p::envoy-infra:aws:NatsService::example-nats",
-    "dependencies": [
-      "urn:pulumi:s::p::envoy-infra:aws:NatsService$aws:ec2/securityGroup:SecurityGroup::example-nats-efs-sg"
-    ],
-    "inputs": {
-      "fromPort": 2049,
-      "protocol": "tcp",
-      "securityGroupId": "example-nats-sg",
-      "sourceSecurityGroupId": "example-nats-efs-sg-id",
-      "toPort": 2049,
-      "type": "egress"
-    }
-  },
-  "example-nats-no-running-task": {
-    "type": "aws:cloudwatch/metricAlarm:MetricAlarm",
-    "parent": "urn:pulumi:s::p::envoy-infra:aws:NatsService::example-nats",
-    "dependencies": [
-      "urn:pulumi:s::p::envoy-infra:aws:NatsService$aws:ecs/service:Service::example-nats-service",
-      "urn:pulumi:s::p::envoy-infra:aws:NatsService$aws:sns/topic:Topic::example-nats-alarms"
-    ],
+  "aws:cloudwatch/metricAlarm:MetricAlarm example-nats-no-running-task": {
+    "acceptResources": true,
+    "acceptSecrets": true,
+    "acceptsByteString": true,
+    "custom": true,
+    "customTimeouts": {},
     "inputs": {
       "alarmActions": [
         "arn:example:example-nats-alarms"
@@ -436,28 +427,265 @@
       },
       "threshold": 1,
       "treatMissingData": "breaching"
-    }
+    },
+    "name": "example-nats-no-running-task",
+    "parent": "urn:pulumi:stack::project::envoy-infra:aws:NatsService::example-nats",
+    "propertyDependencies": {
+      "alarmActions": {
+        "urns": [
+          "urn:pulumi:stack::project::envoy-infra:aws:NatsService$aws:sns/topic:Topic::example-nats-alarms"
+        ]
+      },
+      "alarmDescription": {},
+      "comparisonOperator": {},
+      "datapointsToAlarm": {},
+      "evaluationPeriods": {},
+      "metricQueries": {
+        "urns": [
+          "urn:pulumi:s::p::example:index:Network::network",
+          "urn:pulumi:stack::project::envoy-infra:aws:NatsService$aws:ecs/service:Service::example-nats-service"
+        ]
+      },
+      "name": {},
+      "okActions": {
+        "urns": [
+          "urn:pulumi:stack::project::envoy-infra:aws:NatsService$aws:sns/topic:Topic::example-nats-alarms"
+        ]
+      },
+      "tags": {},
+      "threshold": {},
+      "treatMissingData": {}
+    },
+    "provider": "urn:pulumi:s::p::pulumi:providers:aws::example-aws::",
+    "supportsResultReporting": true,
+    "type": "aws:cloudwatch/metricAlarm:MetricAlarm"
   },
-  "example-nats-service": {
-    "type": "aws:ecs/service:Service",
-    "parent": "urn:pulumi:s::p::envoy-infra:aws:NatsService::example-nats",
+  "aws:ec2/securityGroup:SecurityGroup example-nats-efs-sg": {
+    "acceptResources": true,
+    "acceptSecrets": true,
+    "acceptsByteString": true,
+    "custom": true,
+    "customTimeouts": {},
+    "inputs": {
+      "description": "EFS mount targets for NATS JetStream storage",
+      "tags": {
+        "env": "example-env",
+        "project": "example-project",
+        "service": "example-nats-efs"
+      },
+      "vpcId": "example-vpc"
+    },
+    "name": "example-nats-efs-sg",
+    "parent": "urn:pulumi:stack::project::envoy-infra:aws:NatsService::example-nats",
+    "propertyDependencies": {
+      "description": {},
+      "tags": {},
+      "vpcId": {
+        "urns": [
+          "urn:pulumi:s::p::example:index:Network::network"
+        ]
+      }
+    },
+    "provider": "urn:pulumi:s::p::pulumi:providers:aws::example-aws::",
+    "supportsResultReporting": true,
+    "type": "aws:ec2/securityGroup:SecurityGroup"
+  },
+  "aws:ec2/securityGroup:SecurityGroup example-nats-tsnet-efs-sg": {
+    "acceptResources": true,
+    "acceptSecrets": true,
+    "acceptsByteString": true,
+    "custom": true,
+    "customTimeouts": {},
+    "inputs": {
+      "description": "EFS mount targets for example-nats tsnet state",
+      "tags": {
+        "env": "example-env",
+        "project": "example-project",
+        "service": "example-nats-tsnet-efs"
+      },
+      "vpcId": "example-vpc"
+    },
+    "name": "example-nats-tsnet-efs-sg",
+    "parent": "urn:pulumi:stack::project::envoy-infra:aws:NatsService::example-nats",
+    "propertyDependencies": {
+      "description": {},
+      "tags": {},
+      "vpcId": {
+        "urns": [
+          "urn:pulumi:s::p::example:index:Network::network"
+        ]
+      }
+    },
+    "provider": "urn:pulumi:s::p::pulumi:providers:aws::example-aws::",
+    "supportsResultReporting": true,
+    "type": "aws:ec2/securityGroup:SecurityGroup"
+  },
+  "aws:ec2/securityGroupRule:SecurityGroupRule example-nats-efs-ingress": {
+    "acceptResources": true,
+    "acceptSecrets": true,
+    "acceptsByteString": true,
+    "custom": true,
+    "customTimeouts": {},
+    "inputs": {
+      "fromPort": 2049,
+      "protocol": "tcp",
+      "securityGroupId": "example-nats-efs-sg-id",
+      "sourceSecurityGroupId": "example-nats-sg",
+      "toPort": 2049,
+      "type": "ingress"
+    },
+    "name": "example-nats-efs-ingress",
+    "parent": "urn:pulumi:stack::project::envoy-infra:aws:NatsService::example-nats",
+    "propertyDependencies": {
+      "fromPort": {},
+      "protocol": {},
+      "securityGroupId": {
+        "urns": [
+          "urn:pulumi:stack::project::envoy-infra:aws:NatsService$aws:ec2/securityGroup:SecurityGroup::example-nats-efs-sg"
+        ]
+      },
+      "sourceSecurityGroupId": {
+        "urns": [
+          "urn:pulumi:s::p::example:index:Network::network"
+        ]
+      },
+      "toPort": {},
+      "type": {}
+    },
+    "provider": "urn:pulumi:s::p::pulumi:providers:aws::example-aws::",
+    "supportsResultReporting": true,
+    "type": "aws:ec2/securityGroupRule:SecurityGroupRule"
+  },
+  "aws:ec2/securityGroupRule:SecurityGroupRule example-nats-nfs-egress": {
+    "acceptResources": true,
+    "acceptSecrets": true,
+    "acceptsByteString": true,
+    "custom": true,
+    "customTimeouts": {},
+    "inputs": {
+      "fromPort": 2049,
+      "protocol": "tcp",
+      "securityGroupId": "example-nats-sg",
+      "sourceSecurityGroupId": "example-nats-efs-sg-id",
+      "toPort": 2049,
+      "type": "egress"
+    },
+    "name": "example-nats-nfs-egress",
+    "parent": "urn:pulumi:stack::project::envoy-infra:aws:NatsService::example-nats",
+    "propertyDependencies": {
+      "fromPort": {},
+      "protocol": {},
+      "securityGroupId": {
+        "urns": [
+          "urn:pulumi:s::p::example:index:Network::network"
+        ]
+      },
+      "sourceSecurityGroupId": {
+        "urns": [
+          "urn:pulumi:stack::project::envoy-infra:aws:NatsService$aws:ec2/securityGroup:SecurityGroup::example-nats-efs-sg"
+        ]
+      },
+      "toPort": {},
+      "type": {}
+    },
+    "provider": "urn:pulumi:s::p::pulumi:providers:aws::example-aws::",
+    "supportsResultReporting": true,
+    "type": "aws:ec2/securityGroupRule:SecurityGroupRule"
+  },
+  "aws:ec2/securityGroupRule:SecurityGroupRule example-nats-tsnet-efs-ingress": {
+    "acceptResources": true,
+    "acceptSecrets": true,
+    "acceptsByteString": true,
+    "custom": true,
+    "customTimeouts": {},
+    "inputs": {
+      "fromPort": 2049,
+      "protocol": "tcp",
+      "securityGroupId": "example-nats-tsnet-efs-sg-id",
+      "sourceSecurityGroupId": "example-nats-sg",
+      "toPort": 2049,
+      "type": "ingress"
+    },
+    "name": "example-nats-tsnet-efs-ingress",
+    "parent": "urn:pulumi:stack::project::envoy-infra:aws:NatsService::example-nats",
+    "propertyDependencies": {
+      "fromPort": {},
+      "protocol": {},
+      "securityGroupId": {
+        "urns": [
+          "urn:pulumi:stack::project::envoy-infra:aws:NatsService$aws:ec2/securityGroup:SecurityGroup::example-nats-tsnet-efs-sg"
+        ]
+      },
+      "sourceSecurityGroupId": {
+        "urns": [
+          "urn:pulumi:s::p::example:index:Network::network"
+        ]
+      },
+      "toPort": {},
+      "type": {}
+    },
+    "provider": "urn:pulumi:s::p::pulumi:providers:aws::example-aws::",
+    "supportsResultReporting": true,
+    "type": "aws:ec2/securityGroupRule:SecurityGroupRule"
+  },
+  "aws:ec2/securityGroupRule:SecurityGroupRule example-nats-tsnet-nfs-egress": {
+    "acceptResources": true,
+    "acceptSecrets": true,
+    "acceptsByteString": true,
+    "custom": true,
+    "customTimeouts": {},
+    "inputs": {
+      "fromPort": 2049,
+      "protocol": "tcp",
+      "securityGroupId": "example-nats-sg",
+      "sourceSecurityGroupId": "example-nats-tsnet-efs-sg-id",
+      "toPort": 2049,
+      "type": "egress"
+    },
+    "name": "example-nats-tsnet-nfs-egress",
+    "parent": "urn:pulumi:stack::project::envoy-infra:aws:NatsService::example-nats",
+    "propertyDependencies": {
+      "fromPort": {},
+      "protocol": {},
+      "securityGroupId": {
+        "urns": [
+          "urn:pulumi:s::p::example:index:Network::network"
+        ]
+      },
+      "sourceSecurityGroupId": {
+        "urns": [
+          "urn:pulumi:stack::project::envoy-infra:aws:NatsService$aws:ec2/securityGroup:SecurityGroup::example-nats-tsnet-efs-sg"
+        ]
+      },
+      "toPort": {},
+      "type": {}
+    },
+    "provider": "urn:pulumi:s::p::pulumi:providers:aws::example-aws::",
+    "supportsResultReporting": true,
+    "type": "aws:ec2/securityGroupRule:SecurityGroupRule"
+  },
+  "aws:ecs/service:Service example-nats-service": {
+    "acceptResources": true,
+    "acceptSecrets": true,
+    "acceptsByteString": true,
+    "custom": true,
+    "customTimeouts": {
+      "create": "1h40m0s",
+      "update": "1h40m0s"
+    },
     "dependencies": [
-      "urn:pulumi:s::p::envoy-infra:aws:NatsService$aws:ec2/securityGroupRule:SecurityGroupRule::example-nats-efs-ingress",
-      "urn:pulumi:s::p::envoy-infra:aws:NatsService$aws:ec2/securityGroupRule:SecurityGroupRule::example-nats-nfs-egress",
-      "urn:pulumi:s::p::envoy-infra:aws:NatsService$aws:ec2/securityGroupRule:SecurityGroupRule::example-nats-tsnet-efs-ingress",
-      "urn:pulumi:s::p::envoy-infra:aws:NatsService$aws:ec2/securityGroupRule:SecurityGroupRule::example-nats-tsnet-nfs-egress",
-      "urn:pulumi:s::p::envoy-infra:aws:NatsService$aws:ecs/taskDefinition:TaskDefinition::example-nats-task",
-      "urn:pulumi:s::p::envoy-infra:aws:NatsService$aws:efs/mountTarget:MountTarget::example-nats-efs-mt-0",
-      "urn:pulumi:s::p::envoy-infra:aws:NatsService$aws:efs/mountTarget:MountTarget::example-nats-efs-mt-1",
-      "urn:pulumi:s::p::envoy-infra:aws:NatsService$aws:efs/mountTarget:MountTarget::example-nats-tsnet-efs-mt-0",
-      "urn:pulumi:s::p::envoy-infra:aws:NatsService$aws:efs/mountTarget:MountTarget::example-nats-tsnet-efs-mt-1",
-      "urn:pulumi:s::p::envoy-infra:aws:NatsService$aws:servicediscovery/service:Service::example-nats-cloudmap"
+      "urn:pulumi:stack::project::envoy-infra:aws:NatsService$aws:ec2/securityGroupRule:SecurityGroupRule::example-nats-efs-ingress",
+      "urn:pulumi:stack::project::envoy-infra:aws:NatsService$aws:ec2/securityGroupRule:SecurityGroupRule::example-nats-nfs-egress",
+      "urn:pulumi:stack::project::envoy-infra:aws:NatsService$aws:ec2/securityGroupRule:SecurityGroupRule::example-nats-tsnet-efs-ingress",
+      "urn:pulumi:stack::project::envoy-infra:aws:NatsService$aws:ec2/securityGroupRule:SecurityGroupRule::example-nats-tsnet-nfs-egress",
+      "urn:pulumi:stack::project::envoy-infra:aws:NatsService$aws:efs/mountTarget:MountTarget::example-nats-efs-mt-0",
+      "urn:pulumi:stack::project::envoy-infra:aws:NatsService$aws:efs/mountTarget:MountTarget::example-nats-efs-mt-1",
+      "urn:pulumi:stack::project::envoy-infra:aws:NatsService$aws:efs/mountTarget:MountTarget::example-nats-tsnet-efs-mt-0",
+      "urn:pulumi:stack::project::envoy-infra:aws:NatsService$aws:efs/mountTarget:MountTarget::example-nats-tsnet-efs-mt-1"
     ],
     "ignoreChanges": [
       "name"
     ],
-    "createTimeout": "1h40m0s",
-    "updateTimeout": "1h40m0s",
     "inputs": {
       "availabilityZoneRebalancing": "DISABLED",
       "cluster": "example-cluster-arn",
@@ -491,22 +719,189 @@
         "project": "example-project",
         "service": "example-nats"
       },
-      "taskDefinition": "arn:example:example-nats-task",
+      "taskDefinition": "arn:aws:ecs:example-region-1:000000000000:task-definition/example-nats-task:1",
       "waitForSteadyState": true
-    }
+    },
+    "name": "example-nats-service",
+    "parent": "urn:pulumi:stack::project::envoy-infra:aws:NatsService::example-nats",
+    "propertyDependencies": {
+      "availabilityZoneRebalancing": {},
+      "cluster": {
+        "urns": [
+          "urn:pulumi:s::p::example:index:Network::network"
+        ]
+      },
+      "deploymentCircuitBreaker": {},
+      "deploymentMaximumPercent": {},
+      "deploymentMinimumHealthyPercent": {},
+      "desiredCount": {},
+      "enableExecuteCommand": {},
+      "healthCheckGracePeriodSeconds": {},
+      "launchType": {},
+      "name": {},
+      "networkConfiguration": {
+        "urns": [
+          "urn:pulumi:s::p::example:index:Network::network"
+        ]
+      },
+      "platformVersion": {},
+      "serviceRegistries": {
+        "urns": [
+          "urn:pulumi:stack::project::envoy-infra:aws:NatsService$aws:servicediscovery/service:Service::example-nats-cloudmap"
+        ]
+      },
+      "tags": {},
+      "taskDefinition": {
+        "urns": [
+          "urn:pulumi:stack::project::envoy-infra:aws:NatsService$aws:ecs/taskDefinition:TaskDefinition::example-nats-task"
+        ]
+      },
+      "waitForSteadyState": {}
+    },
+    "provider": "urn:pulumi:s::p::pulumi:providers:aws::example-aws::",
+    "supportsResultReporting": true,
+    "type": "aws:ecs/service:Service"
   },
-  "example-nats-task": {
-    "type": "aws:ecs/taskDefinition:TaskDefinition",
-    "parent": "urn:pulumi:s::p::envoy-infra:aws:NatsService::example-nats",
-    "dependencies": [
-      "urn:pulumi:s::p::envoy-infra:aws:NatsService$aws:cloudwatch/logGroup:LogGroup::example-nats-log-group",
-      "urn:pulumi:s::p::envoy-infra:aws:NatsService$aws:efs/accessPoint:AccessPoint::example-nats-efs-ap",
-      "urn:pulumi:s::p::envoy-infra:aws:NatsService$aws:efs/accessPoint:AccessPoint::example-nats-tsnet-efs-ap",
-      "urn:pulumi:s::p::envoy-infra:aws:NatsService$aws:efs/fileSystem:FileSystem::example-nats-efs",
-      "urn:pulumi:s::p::envoy-infra:aws:NatsService$aws:efs/fileSystem:FileSystem::example-nats-tsnet-efs"
-    ],
+  "aws:ecs/taskDefinition:TaskDefinition example-nats-task": {
+    "acceptResources": true,
+    "acceptSecrets": true,
+    "acceptsByteString": true,
+    "custom": true,
+    "customTimeouts": {},
     "inputs": {
-      "containerDefinitions": "[{\"name\": \"nats\", \"image\": \"example.registry/nats@sha256:1111111111111111111111111111111111111111111111111111111111111111\", \"essential\": true, \"entryPoint\": [\"/bin/sh\", \"-c\"], \"command\": [\"set -eu\\numask 077\\nexec 9<>/data/.envoy-nats-writer.lock\\n/bin/busybox flock -x 9\\nstore=/data\\nmkdir -p \\\"$store\\\"\\ncluster_metadata=false\\nfor metadata in \\\"$store\\\"/jetstream/*/_js_/_meta_/peers.idx; do\\n    if [ -s \\\"$metadata\\\" ]; then cluster_metadata=true; break; fi\\ndone\\nidentity=\\\"$store/.envoy-cluster-identity\\\"\\nif [ \\\"$cluster_metadata\\\" = true ] || [ -e \\\"$identity\\\" ]; then\\n    echo 'Refusing to open a clustered JetStream store in standalone mode' >&2\\n    exit 1\\nfi\\nprintf '%s' '# Rendered by envoy-infra from placeholder inputs.\\n# Public keys only.\\nauthorization {\\n  users: [\\n    # example-listener\\n    {\\\"nkey\\\": \\\"UBERXOSHFHFLL7YEXXH7RYEJLK455TF4BOZLIHD5R6NF5FFISNHEXIZO\\\", \\\"permissions\\\": {\\\"publish\\\": {\\\"allow\\\": [\\\"envoy.example.>\\\"], \\\"deny\\\": [\\\"envoy.example.private\\\"]}, \\\"subscribe\\\": {\\\"allow\\\": [\\\"_INBOX.>\\\", \\\"notifications.caf\\u00e9.>\\\"]}}}\\n    # example-daemon\\n    {\\\"nkey\\\": \\\"UCYF4CJJNU55NFRALQXGPOAZRM5R5JBXI6OAZB2BHWJ4QTTB5XHFENDG\\\", \\\"permissions\\\": {\\\"publish\\\": {\\\"allow\\\": [\\\"$JS.API.>\\\"]}, \\\"subscribe\\\": {\\\"allow\\\": [\\\"_INBOX.>\\\", \\\"legion.work workers\\\"]}}}\\n    # example-fallback\\n    {\\\"nkey\\\": \\\"UDCQRANOFSHHJXENVBTXNFSRUDIUXGXPNWC5ABJFJ7GBPO27F7UIBVXD\\\", \\\"permissions\\\": {\\\"publish\\\": {\\\"allow\\\": [\\\"envoy.public.request\\\"]}, \\\"subscribe\\\": {\\\"allow\\\": [\\\"envoy.public.reply\\\"]}}}\\n  ]\\n}\\n# example-fallback: a client presenting no credential becomes this user\\nno_auth_user: \\\"UDCQRANOFSHHJXENVBTXNFSRUDIUXGXPNWC5ABJFJ7GBPO27F7UIBVXD\\\"\\n\\nserver_name: \\\"envoy-nats\\\"\\nport: 4222\\njetstream {\\n  store_dir: \\\"/data\\\"\\n  max_memory_store: 1\\n}\\nhttp: \\\"127.0.0.1:8222\\\"\\n' > /tmp/nats-server.conf\\nexec nats-server --config /tmp/nats-server.conf\"], \"environment\": [{\"name\": \"GOMEMLIMIT\", \"value\": \"716MiB\"}], \"portMappings\": [{\"containerPort\": 4222, \"protocol\": \"tcp\"}], \"stopTimeout\": 120, \"mountPoints\": [{\"sourceVolume\": \"nats-data\", \"containerPath\": \"/data\", \"readOnly\": false}], \"healthCheck\": {\"command\": [\"CMD-SHELL\", \"wget -qO- http://127.0.0.1:8222/healthz || exit 1\"], \"interval\": 30, \"timeout\": 5, \"retries\": 10, \"startPeriod\": 300}, \"logConfiguration\": {\"logDriver\": \"awslogs\", \"options\": {\"awslogs-group\": \"/ecs/envoy-nats\", \"awslogs-region\": \"example-region-1\", \"awslogs-stream-prefix\": \"nats\"}}}, {\"name\": \"tailscale-sidecar\", \"image\": \"example.registry/tailscale@sha256:0000000000000000000000000000000000000000000000000000000000000000\", \"essential\": true, \"entryPoint\": [\"/bin/sh\", \"-c\"], \"command\": [\"set -eu; exec 9<>/var/lib/tailscale/.envoy-tailnet-writer.lock; /bin/busybox flock -x 9; mkdir -p /tmp/ts; echo '{\\\"TCP\\\":{\\\"4222\\\":{\\\"TCPForward\\\":\\\"127.0.0.1:4222\\\"}}}' > /tmp/ts/serve.json; export TS_AUTHKEY=\\\"${TS_OAUTH_SECRET}?ephemeral=false&preauthorized=true\\\"; unset TS_OAUTH_SECRET; exec /usr/local/bin/containerboot\"], \"environment\": [{\"name\": \"TS_HOSTNAME\", \"value\": \"envoy-nats\"}, {\"name\": \"TS_USERSPACE\", \"value\": \"true\"}, {\"name\": \"TS_STATE_DIR\", \"value\": \"/var/lib/tailscale\"}, {\"name\": \"TS_SERVE_CONFIG\", \"value\": \"/tmp/ts/serve.json\"}, {\"name\": \"TS_EXTRA_ARGS\", \"value\": \"--advertise-tags=tag:example-a,tag:example-b\"}, {\"name\": \"TS_AUTH_ONCE\", \"value\": \"true\"}, {\"name\": \"TS_ENABLE_HEALTH_CHECK\", \"value\": \"true\"}, {\"name\": \"TS_LOCAL_ADDR_PORT\", \"value\": \"127.0.0.1:41234\"}], \"secrets\": [{\"name\": \"TS_OAUTH_SECRET\", \"valueFrom\": \"arn:aws:secretsmanager:example-region-1:000000000000:secret:example/tailnet-oauth\"}], \"mountPoints\": [{\"sourceVolume\": \"tsnet-state\", \"containerPath\": \"/var/lib/tailscale\", \"readOnly\": false}], \"healthCheck\": {\"command\": [\"CMD-SHELL\", \"wget -qO- http://127.0.0.1:41234/healthz || exit 1\"], \"interval\": 30, \"timeout\": 5, \"retries\": 3, \"startPeriod\": 60}, \"logConfiguration\": {\"logDriver\": \"awslogs\", \"options\": {\"awslogs-group\": \"/ecs/envoy-nats\", \"awslogs-region\": \"example-region-1\", \"awslogs-stream-prefix\": \"tailscale-sidecar\"}}}]",
+      "containerDefinitions": {
+        "lines": [
+          "[",
+          "  {",
+          "    \"name\": \"nats\",",
+          "    \"image\": \"example.registry/nats@sha256:1111111111111111111111111111111111111111111111111111111111111111\",",
+          "    \"essential\": true,",
+          "    \"entryPoint\": [",
+          "      \"/bin/sh\",",
+          "      \"-c\"",
+          "    ],",
+          "    \"command\": [",
+          "      \"set -eu\\numask 077\\nexec 9<>/data/.envoy-nats-writer.lock\\n/bin/busybox flock -x 9\\nstore=/data\\nmkdir -p \\\"$store\\\"\\ncluster_metadata=false\\nfor metadata in \\\"$store\\\"/jetstream/*/_js_/_meta_/peers.idx; do\\n    if [ -s \\\"$metadata\\\" ]; then cluster_metadata=true; break; fi\\ndone\\nidentity=\\\"$store/.envoy-cluster-identity\\\"\\nif [ \\\"$cluster_metadata\\\" = true ] || [ -e \\\"$identity\\\" ]; then\\n    echo 'Refusing to open a clustered JetStream store in standalone mode' >&2\\n    exit 1\\nfi\\nprintf '%s' '# Rendered by envoy-infra from placeholder inputs.\\n# Public keys only.\\nauthorization {\\n  users: [\\n    # example-listener\\n    {\\\"nkey\\\": \\\"UBERXOSHFHFLL7YEXXH7RYEJLK455TF4BOZLIHD5R6NF5FFISNHEXIZO\\\", \\\"permissions\\\": {\\\"publish\\\": {\\\"allow\\\": [\\\"envoy.example.>\\\"], \\\"deny\\\": [\\\"envoy.example.private\\\"]}, \\\"subscribe\\\": {\\\"allow\\\": [\\\"_INBOX.>\\\", \\\"notifications.caf\\u00e9.>\\\"]}}}\\n    # example-daemon\\n    {\\\"nkey\\\": \\\"UCYF4CJJNU55NFRALQXGPOAZRM5R5JBXI6OAZB2BHWJ4QTTB5XHFENDG\\\", \\\"permissions\\\": {\\\"publish\\\": {\\\"allow\\\": [\\\"$JS.API.>\\\"]}, \\\"subscribe\\\": {\\\"allow\\\": [\\\"_INBOX.>\\\", \\\"legion.work workers\\\"]}}}\\n    # example-fallback\\n    {\\\"nkey\\\": \\\"UDCQRANOFSHHJXENVBTXNFSRUDIUXGXPNWC5ABJFJ7GBPO27F7UIBVXD\\\", \\\"permissions\\\": {\\\"publish\\\": {\\\"allow\\\": [\\\"envoy.public.request\\\"]}, \\\"subscribe\\\": {\\\"allow\\\": [\\\"envoy.public.reply\\\"]}}}\\n  ]\\n}\\n# example-fallback: a client presenting no credential becomes this user\\nno_auth_user: \\\"UDCQRANOFSHHJXENVBTXNFSRUDIUXGXPNWC5ABJFJ7GBPO27F7UIBVXD\\\"\\n\\nserver_name: \\\"envoy-nats\\\"\\nport: 4222\\njetstream {\\n  store_dir: \\\"/data\\\"\\n  max_memory_store: 1\\n}\\nhttp: \\\"127.0.0.1:8222\\\"\\n' > /tmp/nats-server.conf\\nexec nats-server --config /tmp/nats-server.conf\"",
+          "    ],",
+          "    \"environment\": [",
+          "      {",
+          "        \"name\": \"GOMEMLIMIT\",",
+          "        \"value\": \"716MiB\"",
+          "      }",
+          "    ],",
+          "    \"portMappings\": [",
+          "      {",
+          "        \"containerPort\": 4222,",
+          "        \"protocol\": \"tcp\"",
+          "      }",
+          "    ],",
+          "    \"stopTimeout\": 120,",
+          "    \"mountPoints\": [",
+          "      {",
+          "        \"sourceVolume\": \"nats-data\",",
+          "        \"containerPath\": \"/data\",",
+          "        \"readOnly\": false",
+          "      }",
+          "    ],",
+          "    \"healthCheck\": {",
+          "      \"command\": [",
+          "        \"CMD-SHELL\",",
+          "        \"wget -qO- http://127.0.0.1:8222/healthz || exit 1\"",
+          "      ],",
+          "      \"interval\": 30,",
+          "      \"timeout\": 5,",
+          "      \"retries\": 10,",
+          "      \"startPeriod\": 300",
+          "    },",
+          "    \"logConfiguration\": {",
+          "      \"logDriver\": \"awslogs\",",
+          "      \"options\": {",
+          "        \"awslogs-group\": \"/ecs/envoy-nats\",",
+          "        \"awslogs-region\": \"example-region-1\",",
+          "        \"awslogs-stream-prefix\": \"nats\"",
+          "      }",
+          "    }",
+          "  },",
+          "  {",
+          "    \"name\": \"tailscale-sidecar\",",
+          "    \"image\": \"example.registry/tailscale@sha256:0000000000000000000000000000000000000000000000000000000000000000\",",
+          "    \"essential\": true,",
+          "    \"entryPoint\": [",
+          "      \"/bin/sh\",",
+          "      \"-c\"",
+          "    ],",
+          "    \"command\": [",
+          "      \"set -eu; exec 9<>/var/lib/tailscale/.envoy-tailnet-writer.lock; /bin/busybox flock -x 9; mkdir -p /tmp/ts; echo '{\\\"TCP\\\":{\\\"4222\\\":{\\\"TCPForward\\\":\\\"127.0.0.1:4222\\\"}}}' > /tmp/ts/serve.json; export TS_AUTHKEY=\\\"${TS_OAUTH_SECRET}?ephemeral=false&preauthorized=true\\\"; unset TS_OAUTH_SECRET; exec /usr/local/bin/containerboot\"",
+          "    ],",
+          "    \"environment\": [",
+          "      {",
+          "        \"name\": \"TS_HOSTNAME\",",
+          "        \"value\": \"envoy-nats\"",
+          "      },",
+          "      {",
+          "        \"name\": \"TS_USERSPACE\",",
+          "        \"value\": \"true\"",
+          "      },",
+          "      {",
+          "        \"name\": \"TS_STATE_DIR\",",
+          "        \"value\": \"/var/lib/tailscale\"",
+          "      },",
+          "      {",
+          "        \"name\": \"TS_SERVE_CONFIG\",",
+          "        \"value\": \"/tmp/ts/serve.json\"",
+          "      },",
+          "      {",
+          "        \"name\": \"TS_EXTRA_ARGS\",",
+          "        \"value\": \"--advertise-tags=tag:example-a,tag:example-b\"",
+          "      },",
+          "      {",
+          "        \"name\": \"TS_AUTH_ONCE\",",
+          "        \"value\": \"true\"",
+          "      },",
+          "      {",
+          "        \"name\": \"TS_ENABLE_HEALTH_CHECK\",",
+          "        \"value\": \"true\"",
+          "      },",
+          "      {",
+          "        \"name\": \"TS_LOCAL_ADDR_PORT\",",
+          "        \"value\": \"127.0.0.1:41234\"",
+          "      }",
+          "    ],",
+          "    \"secrets\": [",
+          "      {",
+          "        \"name\": \"TS_OAUTH_SECRET\",",
+          "        \"valueFrom\": \"arn:aws:secretsmanager:example-region-1:000000000000:secret:example/tailnet-oauth\"",
+          "      }",
+          "    ],",
+          "    \"mountPoints\": [",
+          "      {",
+          "        \"sourceVolume\": \"tsnet-state\",",
+          "        \"containerPath\": \"/var/lib/tailscale\",",
+          "        \"readOnly\": false",
+          "      }",
+          "    ],",
+          "    \"healthCheck\": {",
+          "      \"command\": [",
+          "        \"CMD-SHELL\",",
+          "        \"wget -qO- http://127.0.0.1:41234/healthz || exit 1\"",
+          "      ],",
+          "      \"interval\": 30,",
+          "      \"timeout\": 5,",
+          "      \"retries\": 3,",
+          "      \"startPeriod\": 60",
+          "    },",
+          "    \"logConfiguration\": {",
+          "      \"logDriver\": \"awslogs\",",
+          "      \"options\": {",
+          "        \"awslogs-group\": \"/ecs/envoy-nats\",",
+          "        \"awslogs-region\": \"example-region-1\",",
+          "        \"awslogs-stream-prefix\": \"tailscale-sidecar\"",
+          "      }",
+          "    }",
+          "  }",
+          "]"
+        ]
+      },
       "cpu": "256",
       "executionRoleArn": "example-execution-role-arn",
       "family": "example-nats-family",
@@ -545,28 +940,95 @@
           "name": "tsnet-state"
         }
       ]
-    }
+    },
+    "name": "example-nats-task",
+    "parent": "urn:pulumi:stack::project::envoy-infra:aws:NatsService::example-nats",
+    "propertyDependencies": {
+      "containerDefinitions": {
+        "urns": [
+          "urn:pulumi:s::p::example:index:Network::network",
+          "urn:pulumi:stack::project::envoy-infra:aws:NatsService$aws:cloudwatch/logGroup:LogGroup::example-nats-log-group"
+        ]
+      },
+      "cpu": {},
+      "executionRoleArn": {
+        "urns": [
+          "urn:pulumi:s::p::example:index:Network::network"
+        ]
+      },
+      "family": {},
+      "memory": {},
+      "networkMode": {},
+      "requiresCompatibilities": {},
+      "tags": {},
+      "taskRoleArn": {
+        "urns": [
+          "urn:pulumi:s::p::example:index:Network::network"
+        ]
+      },
+      "volumes": {
+        "urns": [
+          "urn:pulumi:stack::project::envoy-infra:aws:NatsService$aws:efs/accessPoint:AccessPoint::example-nats-efs-ap",
+          "urn:pulumi:stack::project::envoy-infra:aws:NatsService$aws:efs/accessPoint:AccessPoint::example-nats-tsnet-efs-ap",
+          "urn:pulumi:stack::project::envoy-infra:aws:NatsService$aws:efs/fileSystem:FileSystem::example-nats-efs",
+          "urn:pulumi:stack::project::envoy-infra:aws:NatsService$aws:efs/fileSystem:FileSystem::example-nats-tsnet-efs"
+        ]
+      }
+    },
+    "provider": "urn:pulumi:s::p::pulumi:providers:aws::example-aws::",
+    "supportsResultReporting": true,
+    "type": "aws:ecs/taskDefinition:TaskDefinition"
   },
-  "example-nats-tsnet-efs": {
-    "type": "aws:efs/fileSystem:FileSystem",
-    "parent": "urn:pulumi:s::p::envoy-infra:aws:NatsService::example-nats",
+  "aws:efs/accessPoint:AccessPoint example-nats-efs-ap": {
+    "acceptResources": true,
+    "acceptSecrets": true,
+    "acceptsByteString": true,
+    "custom": true,
+    "customTimeouts": {},
     "inputs": {
-      "encrypted": true,
-      "performanceMode": "generalPurpose",
+      "fileSystemId": "example-nats-efs-id",
+      "posixUser": {
+        "gid": 1000,
+        "uid": 1000
+      },
+      "rootDirectory": {
+        "creationInfo": {
+          "ownerGid": 1000,
+          "ownerUid": 1000,
+          "permissions": "755"
+        },
+        "path": "/nats-data"
+      },
       "tags": {
         "env": "example-env",
         "project": "example-project",
-        "service": "example-nats-tsnet"
+        "service": "example-nats"
+      }
+    },
+    "name": "example-nats-efs-ap",
+    "parent": "urn:pulumi:stack::project::envoy-infra:aws:NatsService::example-nats",
+    "propertyDependencies": {
+      "fileSystemId": {
+        "urns": [
+          "urn:pulumi:stack::project::envoy-infra:aws:NatsService$aws:efs/fileSystem:FileSystem::example-nats-efs"
+        ]
       },
-      "throughputMode": "elastic"
-    }
+      "posixUser": {},
+      "rootDirectory": {},
+      "tags": {}
+    },
+    "protect": true,
+    "provider": "urn:pulumi:s::p::pulumi:providers:aws::example-aws::",
+    "retainOnDelete": true,
+    "supportsResultReporting": true,
+    "type": "aws:efs/accessPoint:AccessPoint"
   },
-  "example-nats-tsnet-efs-ap": {
-    "type": "aws:efs/accessPoint:AccessPoint",
-    "parent": "urn:pulumi:s::p::envoy-infra:aws:NatsService::example-nats",
-    "dependencies": [
-      "urn:pulumi:s::p::envoy-infra:aws:NatsService$aws:efs/fileSystem:FileSystem::example-nats-tsnet-efs"
-    ],
+  "aws:efs/accessPoint:AccessPoint example-nats-tsnet-efs-ap": {
+    "acceptResources": true,
+    "acceptSecrets": true,
+    "acceptsByteString": true,
+    "custom": true,
+    "customTimeouts": {},
     "inputs": {
       "fileSystemId": "example-nats-tsnet-efs-id",
       "posixUser": {
@@ -586,79 +1048,489 @@
         "project": "example-project",
         "service": "example-nats-tsnet-ap"
       }
-    }
+    },
+    "name": "example-nats-tsnet-efs-ap",
+    "parent": "urn:pulumi:stack::project::envoy-infra:aws:NatsService::example-nats",
+    "propertyDependencies": {
+      "fileSystemId": {
+        "urns": [
+          "urn:pulumi:stack::project::envoy-infra:aws:NatsService$aws:efs/fileSystem:FileSystem::example-nats-tsnet-efs"
+        ]
+      },
+      "posixUser": {},
+      "rootDirectory": {},
+      "tags": {}
+    },
+    "provider": "urn:pulumi:s::p::pulumi:providers:aws::example-aws::",
+    "supportsResultReporting": true,
+    "type": "aws:efs/accessPoint:AccessPoint"
   },
-  "example-nats-tsnet-efs-ingress": {
-    "type": "aws:ec2/securityGroupRule:SecurityGroupRule",
-    "parent": "urn:pulumi:s::p::envoy-infra:aws:NatsService::example-nats",
-    "dependencies": [
-      "urn:pulumi:s::p::envoy-infra:aws:NatsService$aws:ec2/securityGroup:SecurityGroup::example-nats-tsnet-efs-sg"
-    ],
+  "aws:efs/backupPolicy:BackupPolicy example-nats-efs-backup": {
+    "acceptResources": true,
+    "acceptSecrets": true,
+    "acceptsByteString": true,
+    "custom": true,
+    "customTimeouts": {},
     "inputs": {
-      "fromPort": 2049,
-      "protocol": "tcp",
-      "securityGroupId": "example-nats-tsnet-efs-sg-id",
-      "sourceSecurityGroupId": "example-nats-sg",
-      "toPort": 2049,
-      "type": "ingress"
-    }
+      "backupPolicy": {
+        "status": "ENABLED"
+      },
+      "fileSystemId": "example-nats-efs-id"
+    },
+    "name": "example-nats-efs-backup",
+    "parent": "urn:pulumi:stack::project::envoy-infra:aws:NatsService::example-nats",
+    "propertyDependencies": {
+      "backupPolicy": {},
+      "fileSystemId": {
+        "urns": [
+          "urn:pulumi:stack::project::envoy-infra:aws:NatsService$aws:efs/fileSystem:FileSystem::example-nats-efs"
+        ]
+      }
+    },
+    "protect": true,
+    "provider": "urn:pulumi:s::p::pulumi:providers:aws::example-aws::",
+    "retainOnDelete": true,
+    "supportsResultReporting": true,
+    "type": "aws:efs/backupPolicy:BackupPolicy"
   },
-  "example-nats-tsnet-efs-mt-0": {
-    "type": "aws:efs/mountTarget:MountTarget",
-    "parent": "urn:pulumi:s::p::envoy-infra:aws:NatsService::example-nats",
-    "dependencies": [
-      "urn:pulumi:s::p::envoy-infra:aws:NatsService$aws:ec2/securityGroup:SecurityGroup::example-nats-tsnet-efs-sg",
-      "urn:pulumi:s::p::envoy-infra:aws:NatsService$aws:efs/fileSystem:FileSystem::example-nats-tsnet-efs"
-    ],
+  "aws:efs/fileSystem:FileSystem example-nats-efs": {
+    "acceptResources": true,
+    "acceptSecrets": true,
+    "acceptsByteString": true,
+    "custom": true,
+    "customTimeouts": {},
+    "inputs": {
+      "encrypted": true,
+      "performanceMode": "generalPurpose",
+      "tags": {
+        "env": "example-env",
+        "project": "example-project",
+        "service": "example-nats"
+      },
+      "throughputMode": "elastic"
+    },
+    "name": "example-nats-efs",
+    "parent": "urn:pulumi:stack::project::envoy-infra:aws:NatsService::example-nats",
+    "propertyDependencies": {
+      "encrypted": {},
+      "performanceMode": {},
+      "tags": {},
+      "throughputMode": {}
+    },
+    "protect": true,
+    "provider": "urn:pulumi:s::p::pulumi:providers:aws::example-aws::",
+    "retainOnDelete": true,
+    "supportsResultReporting": true,
+    "type": "aws:efs/fileSystem:FileSystem"
+  },
+  "aws:efs/fileSystem:FileSystem example-nats-tsnet-efs": {
+    "acceptResources": true,
+    "acceptSecrets": true,
+    "acceptsByteString": true,
+    "custom": true,
+    "customTimeouts": {},
+    "inputs": {
+      "encrypted": true,
+      "performanceMode": "generalPurpose",
+      "tags": {
+        "env": "example-env",
+        "project": "example-project",
+        "service": "example-nats-tsnet"
+      },
+      "throughputMode": "elastic"
+    },
+    "name": "example-nats-tsnet-efs",
+    "parent": "urn:pulumi:stack::project::envoy-infra:aws:NatsService::example-nats",
+    "propertyDependencies": {
+      "encrypted": {},
+      "performanceMode": {},
+      "tags": {},
+      "throughputMode": {}
+    },
+    "provider": "urn:pulumi:s::p::pulumi:providers:aws::example-aws::",
+    "supportsResultReporting": true,
+    "type": "aws:efs/fileSystem:FileSystem"
+  },
+  "aws:efs/mountTarget:MountTarget example-nats-efs-mt-0": {
+    "acceptResources": true,
+    "acceptSecrets": true,
+    "acceptsByteString": true,
+    "custom": true,
+    "customTimeouts": {},
+    "inputs": {
+      "fileSystemId": "example-nats-efs-id",
+      "securityGroups": [
+        "example-nats-efs-sg-id"
+      ],
+      "subnetId": "example-subnet-a"
+    },
+    "name": "example-nats-efs-mt-0",
+    "parent": "urn:pulumi:stack::project::envoy-infra:aws:NatsService::example-nats",
+    "propertyDependencies": {
+      "fileSystemId": {
+        "urns": [
+          "urn:pulumi:stack::project::envoy-infra:aws:NatsService$aws:efs/fileSystem:FileSystem::example-nats-efs"
+        ]
+      },
+      "securityGroups": {
+        "urns": [
+          "urn:pulumi:stack::project::envoy-infra:aws:NatsService$aws:ec2/securityGroup:SecurityGroup::example-nats-efs-sg"
+        ]
+      },
+      "subnetId": {
+        "urns": [
+          "urn:pulumi:s::p::example:index:Network::network"
+        ]
+      }
+    },
+    "provider": "urn:pulumi:s::p::pulumi:providers:aws::example-aws::",
+    "supportsResultReporting": true,
+    "type": "aws:efs/mountTarget:MountTarget"
+  },
+  "aws:efs/mountTarget:MountTarget example-nats-efs-mt-1": {
+    "acceptResources": true,
+    "acceptSecrets": true,
+    "acceptsByteString": true,
+    "custom": true,
+    "customTimeouts": {},
+    "inputs": {
+      "fileSystemId": "example-nats-efs-id",
+      "securityGroups": [
+        "example-nats-efs-sg-id"
+      ],
+      "subnetId": "example-subnet-b"
+    },
+    "name": "example-nats-efs-mt-1",
+    "parent": "urn:pulumi:stack::project::envoy-infra:aws:NatsService::example-nats",
+    "propertyDependencies": {
+      "fileSystemId": {
+        "urns": [
+          "urn:pulumi:stack::project::envoy-infra:aws:NatsService$aws:efs/fileSystem:FileSystem::example-nats-efs"
+        ]
+      },
+      "securityGroups": {
+        "urns": [
+          "urn:pulumi:stack::project::envoy-infra:aws:NatsService$aws:ec2/securityGroup:SecurityGroup::example-nats-efs-sg"
+        ]
+      },
+      "subnetId": {
+        "urns": [
+          "urn:pulumi:s::p::example:index:Network::network"
+        ]
+      }
+    },
+    "provider": "urn:pulumi:s::p::pulumi:providers:aws::example-aws::",
+    "supportsResultReporting": true,
+    "type": "aws:efs/mountTarget:MountTarget"
+  },
+  "aws:efs/mountTarget:MountTarget example-nats-tsnet-efs-mt-0": {
+    "acceptResources": true,
+    "acceptSecrets": true,
+    "acceptsByteString": true,
+    "custom": true,
+    "customTimeouts": {},
     "inputs": {
       "fileSystemId": "example-nats-tsnet-efs-id",
       "securityGroups": [
         "example-nats-tsnet-efs-sg-id"
       ],
       "subnetId": "example-subnet-a"
-    }
+    },
+    "name": "example-nats-tsnet-efs-mt-0",
+    "parent": "urn:pulumi:stack::project::envoy-infra:aws:NatsService::example-nats",
+    "propertyDependencies": {
+      "fileSystemId": {
+        "urns": [
+          "urn:pulumi:stack::project::envoy-infra:aws:NatsService$aws:efs/fileSystem:FileSystem::example-nats-tsnet-efs"
+        ]
+      },
+      "securityGroups": {
+        "urns": [
+          "urn:pulumi:stack::project::envoy-infra:aws:NatsService$aws:ec2/securityGroup:SecurityGroup::example-nats-tsnet-efs-sg"
+        ]
+      },
+      "subnetId": {
+        "urns": [
+          "urn:pulumi:s::p::example:index:Network::network"
+        ]
+      }
+    },
+    "provider": "urn:pulumi:s::p::pulumi:providers:aws::example-aws::",
+    "supportsResultReporting": true,
+    "type": "aws:efs/mountTarget:MountTarget"
   },
-  "example-nats-tsnet-efs-mt-1": {
-    "type": "aws:efs/mountTarget:MountTarget",
-    "parent": "urn:pulumi:s::p::envoy-infra:aws:NatsService::example-nats",
-    "dependencies": [
-      "urn:pulumi:s::p::envoy-infra:aws:NatsService$aws:ec2/securityGroup:SecurityGroup::example-nats-tsnet-efs-sg",
-      "urn:pulumi:s::p::envoy-infra:aws:NatsService$aws:efs/fileSystem:FileSystem::example-nats-tsnet-efs"
-    ],
+  "aws:efs/mountTarget:MountTarget example-nats-tsnet-efs-mt-1": {
+    "acceptResources": true,
+    "acceptSecrets": true,
+    "acceptsByteString": true,
+    "custom": true,
+    "customTimeouts": {},
     "inputs": {
       "fileSystemId": "example-nats-tsnet-efs-id",
       "securityGroups": [
         "example-nats-tsnet-efs-sg-id"
       ],
       "subnetId": "example-subnet-b"
-    }
+    },
+    "name": "example-nats-tsnet-efs-mt-1",
+    "parent": "urn:pulumi:stack::project::envoy-infra:aws:NatsService::example-nats",
+    "propertyDependencies": {
+      "fileSystemId": {
+        "urns": [
+          "urn:pulumi:stack::project::envoy-infra:aws:NatsService$aws:efs/fileSystem:FileSystem::example-nats-tsnet-efs"
+        ]
+      },
+      "securityGroups": {
+        "urns": [
+          "urn:pulumi:stack::project::envoy-infra:aws:NatsService$aws:ec2/securityGroup:SecurityGroup::example-nats-tsnet-efs-sg"
+        ]
+      },
+      "subnetId": {
+        "urns": [
+          "urn:pulumi:s::p::example:index:Network::network"
+        ]
+      }
+    },
+    "provider": "urn:pulumi:s::p::pulumi:providers:aws::example-aws::",
+    "supportsResultReporting": true,
+    "type": "aws:efs/mountTarget:MountTarget"
   },
-  "example-nats-tsnet-efs-sg": {
-    "type": "aws:ec2/securityGroup:SecurityGroup",
-    "parent": "urn:pulumi:s::p::envoy-infra:aws:NatsService::example-nats",
+  "aws:kms/key:Key example-nats-alarms-key": {
+    "acceptResources": true,
+    "acceptSecrets": true,
+    "acceptsByteString": true,
+    "custom": true,
+    "customTimeouts": {},
     "inputs": {
-      "description": "EFS mount targets for example-nats tsnet state",
+      "deletionWindowInDays": 30,
+      "description": "The alarm topic example-nats-alarms: CloudWatch alarms of this account publish under it",
+      "enableKeyRotation": true,
+      "policy": {
+        "lines": [
+          "{",
+          "  \"Version\": \"2012-10-17\",",
+          "  \"Id\": \"example-nats-alarms-key-policy\",",
+          "  \"Statement\": [",
+          "    {",
+          "      \"Sid\": \"AgentSecretsAdministrators\",",
+          "      \"Effect\": \"Allow\",",
+          "      \"Principal\": {",
+          "        \"AWS\": \"arn:aws:iam::000000000000:root\"",
+          "      },",
+          "      \"Action\": \"kms:*\",",
+          "      \"Resource\": \"*\",",
+          "      \"Condition\": {",
+          "        \"ArnLike\": {",
+          "          \"aws:PrincipalArn\": [",
+          "            \"arn:aws:iam::000000000000:role/example-applier\",",
+          "            \"arn:aws:iam::000000000000:role/*/example-applier\",",
+          "            \"arn:aws:sts::000000000000:assumed-role/example-applier/*\"",
+          "          ]",
+          "        }",
+          "      }",
+          "    },",
+          "    {",
+          "      \"Sid\": \"CloudWatchAlarmsPublish\",",
+          "      \"Effect\": \"Allow\",",
+          "      \"Principal\": {",
+          "        \"Service\": \"cloudwatch.amazonaws.com\"",
+          "      },",
+          "      \"Action\": [",
+          "        \"kms:GenerateDataKey*\",",
+          "        \"kms:Decrypt\"",
+          "      ],",
+          "      \"Resource\": \"*\",",
+          "      \"Condition\": {",
+          "        \"StringEquals\": {",
+          "          \"aws:SourceAccount\": \"000000000000\"",
+          "        },",
+          "        \"ArnLike\": {",
+          "          \"aws:SourceArn\": \"arn:aws:cloudwatch:example-region-1:000000000000:alarm:*\"",
+          "        }",
+          "      }",
+          "    },",
+          "    {",
+          "      \"Sid\": \"DenyEveryoneElse\",",
+          "      \"Effect\": \"Deny\",",
+          "      \"Principal\": {",
+          "        \"AWS\": \"*\"",
+          "      },",
+          "      \"Action\": [",
+          "        \"kms:Decrypt\",",
+          "        \"kms:Encrypt\",",
+          "        \"kms:ReEncrypt*\",",
+          "        \"kms:GenerateDataKey*\",",
+          "        \"kms:CreateGrant\",",
+          "        \"kms:RetireGrant\",",
+          "        \"kms:RevokeGrant\",",
+          "        \"kms:PutKeyPolicy\",",
+          "        \"kms:ScheduleKeyDeletion\",",
+          "        \"kms:DisableKey\",",
+          "        \"kms:EnableKey\",",
+          "        \"kms:DisableKeyRotation\",",
+          "        \"kms:UpdateKeyDescription\",",
+          "        \"kms:TagResource\",",
+          "        \"kms:UntagResource\",",
+          "        \"kms:UpdateAlias\",",
+          "        \"kms:DeleteAlias\"",
+          "      ],",
+          "      \"Resource\": \"*\",",
+          "      \"Condition\": {",
+          "        \"ArnNotLike\": {",
+          "          \"aws:PrincipalArn\": [",
+          "            \"arn:aws:iam::000000000000:role/example-applier\",",
+          "            \"arn:aws:iam::000000000000:role/*/example-applier\",",
+          "            \"arn:aws:sts::000000000000:assumed-role/example-applier/*\"",
+          "          ]",
+          "        },",
+          "        \"Null\": {",
+          "          \"aws:PrincipalArn\": \"false\"",
+          "        },",
+          "        \"StringNotEquals\": {",
+          "          \"aws:PrincipalServiceName\": \"cloudwatch.amazonaws.com\"",
+          "        }",
+          "      }",
+          "    }",
+          "  ]",
+          "}"
+        ]
+      },
       "tags": {
         "env": "example-env",
         "project": "example-project",
-        "service": "example-nats-tsnet-efs"
-      },
-      "vpcId": "example-vpc"
-    }
+        "service": "example-nats"
+      }
+    },
+    "name": "example-nats-alarms-key",
+    "parent": "urn:pulumi:stack::project::envoy-infra:aws:NatsService::example-nats",
+    "propertyDependencies": {
+      "deletionWindowInDays": {},
+      "description": {},
+      "enableKeyRotation": {},
+      "policy": {},
+      "tags": {}
+    },
+    "protect": true,
+    "provider": "urn:pulumi:s::p::pulumi:providers:aws::example-aws::",
+    "retainOnDelete": true,
+    "supportsResultReporting": true,
+    "type": "aws:kms/key:Key"
   },
-  "example-nats-tsnet-nfs-egress": {
-    "type": "aws:ec2/securityGroupRule:SecurityGroupRule",
-    "parent": "urn:pulumi:s::p::envoy-infra:aws:NatsService::example-nats",
-    "dependencies": [
-      "urn:pulumi:s::p::envoy-infra:aws:NatsService$aws:ec2/securityGroup:SecurityGroup::example-nats-tsnet-efs-sg"
-    ],
+  "aws:servicediscovery/service:Service example-nats-cloudmap": {
+    "acceptResources": true,
+    "acceptSecrets": true,
+    "acceptsByteString": true,
+    "custom": true,
+    "customTimeouts": {},
     "inputs": {
-      "fromPort": 2049,
-      "protocol": "tcp",
-      "securityGroupId": "example-nats-sg",
-      "sourceSecurityGroupId": "example-nats-tsnet-efs-sg-id",
-      "toPort": 2049,
-      "type": "egress"
-    }
+      "dnsConfig": {
+        "dnsRecords": [
+          {
+            "ttl": 10,
+            "type": "A"
+          }
+        ],
+        "namespaceId": "example-namespace-id",
+        "routingPolicy": "MULTIVALUE"
+      },
+      "healthCheckCustomConfig": {},
+      "name": "example-bus",
+      "namespaceId": "example-namespace-id",
+      "tags": {
+        "env": "example-env",
+        "project": "example-project",
+        "service": "example-nats"
+      }
+    },
+    "name": "example-nats-cloudmap",
+    "parent": "urn:pulumi:stack::project::envoy-infra:aws:NatsService::example-nats",
+    "propertyDependencies": {
+      "dnsConfig": {
+        "urns": [
+          "urn:pulumi:s::p::example:index:Network::network"
+        ]
+      },
+      "healthCheckCustomConfig": {},
+      "name": {},
+      "namespaceId": {
+        "urns": [
+          "urn:pulumi:s::p::example:index:Network::network"
+        ]
+      },
+      "tags": {}
+    },
+    "provider": "urn:pulumi:s::p::pulumi:providers:aws::example-aws::",
+    "supportsResultReporting": true,
+    "type": "aws:servicediscovery/service:Service"
+  },
+  "aws:sns/topic:Topic example-nats-alarms": {
+    "acceptResources": true,
+    "acceptSecrets": true,
+    "acceptsByteString": true,
+    "custom": true,
+    "customTimeouts": {},
+    "inputs": {
+      "kmsMasterKeyId": "arn:example:example-nats-alarms-key",
+      "tags": {
+        "env": "example-env",
+        "project": "example-project",
+        "service": "example-nats"
+      }
+    },
+    "name": "example-nats-alarms",
+    "parent": "urn:pulumi:stack::project::envoy-infra:aws:NatsService::example-nats",
+    "propertyDependencies": {
+      "kmsMasterKeyId": {
+        "urns": [
+          "urn:pulumi:stack::project::envoy-infra:aws:NatsService$aws:kms/key:Key::example-nats-alarms-key"
+        ]
+      },
+      "tags": {}
+    },
+    "provider": "urn:pulumi:s::p::pulumi:providers:aws::example-aws::",
+    "supportsResultReporting": true,
+    "type": "aws:sns/topic:Topic"
+  },
+  "envoy-infra:aws:NatsService example-nats": {
+    "acceptResources": true,
+    "acceptSecrets": true,
+    "acceptsByteString": true,
+    "customTimeouts": {},
+    "inputs": {},
+    "name": "example-nats",
+    "providers": {
+      "aws": "urn:pulumi:s::p::pulumi:providers:aws::example-aws::",
+      "command": "urn:pulumi:s::p::pulumi:providers:command::example-command::",
+      "random": "urn:pulumi:s::p::pulumi:providers:random::example-random::"
+    },
+    "supportsResultReporting": true,
+    "type": "envoy-infra:aws:NatsService"
+  },
+  "outputs": {
+    "alarmTopicArn": "arn:example:example-nats-alarms",
+    "cloudMapNamespaceId": "example-namespace-id",
+    "cloudMapNamespaceName": "example-namespace.internal.example",
+    "clusterArn": "example-cluster-arn",
+    "efsId": "example-nats-efs-id",
+    "executionRoleArn": "example-execution-role-arn",
+    "internalUrl": "nats://example-bus.example-namespace.internal.example:4222",
+    "internalUrls": [
+      "nats://example-bus.example-namespace.internal.example:4222"
+    ],
+    "logGroupName": "/ecs/envoy-nats",
+    "metricNamespace": "example/NATS",
+    "natsReplicas": 1,
+    "securityGroupId": "example-nats-sg",
+    "serviceArn": "arn:aws:ecs:example-region-1:000000000000:service/example-cluster/example-nats-service",
+    "serviceName": "example-nats-service-autonamed",
+    "subnetIds": [
+      "example-subnet-a",
+      "example-subnet-b"
+    ],
+    "taskDefinitionArn": "arn:aws:ecs:example-region-1:000000000000:task-definition/example-nats-task:1",
+    "taskRoleArn": "example-task-role-arn",
+    "vpcId": "example-vpc",
+    "websocketDnsName": "",
+    "websocketUrl": ""
   }
 }

@@ -35,7 +35,7 @@ func certificateBrokerArgs() *envoyaws.SecretsBrokerArgs {
 	return args
 }
 
-func runDefaultBroker(t *testing.T, args *envoyaws.SecretsBrokerArgs) (map[string]pulumitest.Registration, error) {
+func defaultBrokerMocks(t *testing.T) *pulumitest.Mocks {
 	t.Helper()
 	m := newBrokerMocks(t)
 	computed := m.Computed
@@ -56,6 +56,12 @@ func runDefaultBroker(t *testing.T, args *envoyaws.SecretsBrokerArgs) (map[strin
 		}
 		return call(a)
 	}
+	return m
+}
+
+func runDefaultBroker(t *testing.T, args *envoyaws.SecretsBrokerArgs) (map[string]pulumitest.Registration, error) {
+	t.Helper()
+	m := defaultBrokerMocks(t)
 	if err := runBroker(t, m, args); err != nil {
 		return nil, err
 	}

@@ -1,0 +1,1499 @@
+{
+  "aws:cloudwatch/logGroup:LogGroup example-listener-log-group": {
+    "acceptResources": true,
+    "acceptSecrets": true,
+    "acceptsByteString": true,
+    "custom": true,
+    "customTimeouts": {},
+    "inputs": {
+      "name": "/ecs/envoy-listener",
+      "retentionInDays": 7,
+      "tags": {
+        "env": "example-env",
+        "project": "example-project",
+        "service": "example-listener"
+      }
+    },
+    "name": "example-listener-log-group",
+    "parent": "urn:pulumi:stack::project::envoy-infra:aws:WebhookListener::example-listener",
+    "propertyDependencies": {
+      "name": {},
+      "retentionInDays": {},
+      "tags": {}
+    },
+    "provider": "urn:pulumi:s::p::pulumi:providers:aws::example-aws::",
+    "supportsResultReporting": true,
+    "type": "aws:cloudwatch/logGroup:LogGroup"
+  },
+  "aws:cloudwatch/logMetricFilter:LogMetricFilter example-listener-bucket-missing-filter": {
+    "acceptResources": true,
+    "acceptSecrets": true,
+    "acceptsByteString": true,
+    "custom": true,
+    "customTimeouts": {},
+    "inputs": {
+      "logGroupName": "/ecs/envoy-listener",
+      "metricTransformation": {
+        "defaultValue": "0",
+        "name": "BucketsMissing",
+        "namespace": "example/EnvoyListener",
+        "value": "1"
+      },
+      "pattern": "{ ($.level = \"ERROR\" && $.msg = \"listener KV bucket is missing\") || ($.level = \"WARN\" && $.msg = \"listener KV bucket is missing; *\") || ($.level = \"WARN\" && $.msg = \"the known-session bucket is not open; *\" && $.error = \"*bucket is missing*\") }"
+    },
+    "name": "example-listener-bucket-missing-filter",
+    "parent": "urn:pulumi:stack::project::envoy-infra:aws:WebhookListener::example-listener",
+    "propertyDependencies": {
+      "logGroupName": {
+        "urns": [
+          "urn:pulumi:stack::project::envoy-infra:aws:WebhookListener$aws:cloudwatch/logGroup:LogGroup::example-listener-log-group"
+        ]
+      },
+      "metricTransformation": {},
+      "pattern": {}
+    },
+    "provider": "urn:pulumi:s::p::pulumi:providers:aws::example-aws::",
+    "supportsResultReporting": true,
+    "type": "aws:cloudwatch/logMetricFilter:LogMetricFilter"
+  },
+  "aws:cloudwatch/logMetricFilter:LogMetricFilter example-listener-ci-record-refused-filter": {
+    "acceptResources": true,
+    "acceptSecrets": true,
+    "acceptsByteString": true,
+    "custom": true,
+    "customTimeouts": {},
+    "inputs": {
+      "logGroupName": "/ecs/envoy-listener",
+      "metricTransformation": {
+        "defaultValue": "0",
+        "name": "WebhookRefusals",
+        "namespace": "example/EnvoyListener",
+        "value": "1"
+      },
+      "pattern": "%^\\s*\\d{4}/\\d{2}/\\d{2}\\s+\\d{2}:\\d{2}:\\d{2}\\s+github\\s+ci\\s+record\\s+refused|^\\s*\\d{4}/\\d{2}/\\d{2}\\s+\\d{2}:\\d{2}:\\d{2}\\s+github\\s+ci\\s+head\\s+record\\s+refused|^\\s*\\d{4}/\\d{2}/\\d{2}\\s+\\d{2}:\\d{2}:\\d{2}\\s+github\\s+ci\\s+suite\\s+record\\s+refused|^\\s*\\d{4}/\\d{2}/\\d{2}\\s+\\d{2}:\\d{2}:\\d{2}\\s+github\\s+ci\\s+suite\\s+event\\s+record\\s+refused|^\\s*\\d{4}/\\d{2}/\\d{2}\\s+\\d{2}:\\d{2}:\\d{2}\\s+github\\s+ci\\s+status\\s+record\\s+refused|^\\s*\\d{4}/\\d{2}/\\d{2}\\s+\\d{2}:\\d{2}:\\d{2}\\s+github\\s+CI\\s+job\\s+attempt\\s+refused|^\\s*\\d{4}/\\d{2}/\\d{2}\\s+\\d{2}:\\d{2}:\\d{2}\\s+github\\s+dropped\\s+CI\\s+run\\s+note\\s+refused%"
+    },
+    "name": "example-listener-ci-record-refused-filter",
+    "parent": "urn:pulumi:stack::project::envoy-infra:aws:WebhookListener::example-listener",
+    "propertyDependencies": {
+      "logGroupName": {
+        "urns": [
+          "urn:pulumi:stack::project::envoy-infra:aws:WebhookListener$aws:cloudwatch/logGroup:LogGroup::example-listener-log-group"
+        ]
+      },
+      "metricTransformation": {},
+      "pattern": {}
+    },
+    "provider": "urn:pulumi:s::p::pulumi:providers:aws::example-aws::",
+    "supportsResultReporting": true,
+    "type": "aws:cloudwatch/logMetricFilter:LogMetricFilter"
+  },
+  "aws:cloudwatch/logMetricFilter:LogMetricFilter example-listener-durable-refused-filter": {
+    "acceptResources": true,
+    "acceptSecrets": true,
+    "acceptsByteString": true,
+    "custom": true,
+    "customTimeouts": {},
+    "inputs": {
+      "logGroupName": "/ecs/envoy-listener",
+      "metricTransformation": {
+        "defaultValue": "0",
+        "name": "DurableRefusals",
+        "namespace": "example/EnvoyListener",
+        "value": "1"
+      },
+      "pattern": "{ $.level = \"ERROR\" && $.msg = \"subscribe refused, shutting down\" }"
+    },
+    "name": "example-listener-durable-refused-filter",
+    "parent": "urn:pulumi:stack::project::envoy-infra:aws:WebhookListener::example-listener",
+    "propertyDependencies": {
+      "logGroupName": {
+        "urns": [
+          "urn:pulumi:stack::project::envoy-infra:aws:WebhookListener$aws:cloudwatch/logGroup:LogGroup::example-listener-log-group"
+        ]
+      },
+      "metricTransformation": {},
+      "pattern": {}
+    },
+    "provider": "urn:pulumi:s::p::pulumi:providers:aws::example-aws::",
+    "supportsResultReporting": true,
+    "type": "aws:cloudwatch/logMetricFilter:LogMetricFilter"
+  },
+  "aws:cloudwatch/logMetricFilter:LogMetricFilter example-listener-handover-pending-filter": {
+    "acceptResources": true,
+    "acceptSecrets": true,
+    "acceptsByteString": true,
+    "custom": true,
+    "customTimeouts": {},
+    "inputs": {
+      "logGroupName": "/ecs/envoy-listener",
+      "metricTransformation": {
+        "defaultValue": "0",
+        "name": "HandoversPending",
+        "namespace": "example/EnvoyListener",
+        "value": "1"
+      },
+      "pattern": "{ $.level = \"ERROR\" && $.msg = \"listener held a handover: the replaced session has no known-session record\" }"
+    },
+    "name": "example-listener-handover-pending-filter",
+    "parent": "urn:pulumi:stack::project::envoy-infra:aws:WebhookListener::example-listener",
+    "propertyDependencies": {
+      "logGroupName": {
+        "urns": [
+          "urn:pulumi:stack::project::envoy-infra:aws:WebhookListener$aws:cloudwatch/logGroup:LogGroup::example-listener-log-group"
+        ]
+      },
+      "metricTransformation": {},
+      "pattern": {}
+    },
+    "provider": "urn:pulumi:s::p::pulumi:providers:aws::example-aws::",
+    "supportsResultReporting": true,
+    "type": "aws:cloudwatch/logMetricFilter:LogMetricFilter"
+  },
+  "aws:cloudwatch/logMetricFilter:LogMetricFilter example-listener-interest-row-held-filter": {
+    "acceptResources": true,
+    "acceptSecrets": true,
+    "acceptsByteString": true,
+    "custom": true,
+    "customTimeouts": {},
+    "inputs": {
+      "logGroupName": "/ecs/envoy-listener",
+      "metricTransformation": {
+        "defaultValue": "0",
+        "name": "InterestRowsHeld",
+        "namespace": "example/EnvoyListener",
+        "value": "1"
+      },
+      "pattern": "{ $.level = \"ERROR\" && $.msg = \"listener held a session consumer filter: the session's interest row is missing\" }"
+    },
+    "name": "example-listener-interest-row-held-filter",
+    "parent": "urn:pulumi:stack::project::envoy-infra:aws:WebhookListener::example-listener",
+    "propertyDependencies": {
+      "logGroupName": {
+        "urns": [
+          "urn:pulumi:stack::project::envoy-infra:aws:WebhookListener$aws:cloudwatch/logGroup:LogGroup::example-listener-log-group"
+        ]
+      },
+      "metricTransformation": {},
+      "pattern": {}
+    },
+    "provider": "urn:pulumi:s::p::pulumi:providers:aws::example-aws::",
+    "supportsResultReporting": true,
+    "type": "aws:cloudwatch/logMetricFilter:LogMetricFilter"
+  },
+  "aws:cloudwatch/logMetricFilter:LogMetricFilter example-listener-publish-failure-filter": {
+    "acceptResources": true,
+    "acceptSecrets": true,
+    "acceptsByteString": true,
+    "custom": true,
+    "customTimeouts": {},
+    "inputs": {
+      "logGroupName": "/ecs/envoy-listener",
+      "metricTransformation": {
+        "defaultValue": "0",
+        "name": "PublishFailures",
+        "namespace": "example/EnvoyListener",
+        "value": "1"
+      },
+      "pattern": "{ $.level = \"ERROR\" && $.msg = \"listener exception publish failed\" }"
+    },
+    "name": "example-listener-publish-failure-filter",
+    "parent": "urn:pulumi:stack::project::envoy-infra:aws:WebhookListener::example-listener",
+    "propertyDependencies": {
+      "logGroupName": {
+        "urns": [
+          "urn:pulumi:stack::project::envoy-infra:aws:WebhookListener$aws:cloudwatch/logGroup:LogGroup::example-listener-log-group"
+        ]
+      },
+      "metricTransformation": {},
+      "pattern": {}
+    },
+    "provider": "urn:pulumi:s::p::pulumi:providers:aws::example-aws::",
+    "supportsResultReporting": true,
+    "type": "aws:cloudwatch/logMetricFilter:LogMetricFilter"
+  },
+  "aws:cloudwatch/logMetricFilter:LogMetricFilter example-listener-reconnect-hooks-stalled-filter": {
+    "acceptResources": true,
+    "acceptSecrets": true,
+    "acceptsByteString": true,
+    "custom": true,
+    "customTimeouts": {},
+    "inputs": {
+      "logGroupName": "/ecs/envoy-listener",
+      "metricTransformation": {
+        "defaultValue": "0",
+        "name": "ReconnectHooksStalled",
+        "namespace": "example/EnvoyListener",
+        "value": "1"
+      },
+      "pattern": "[date=%^\\d{4}/\\d{2}/\\d{2}$%, time=%^\\d{2}:\\d{2}:\\d{2}$%, level=ERROR, w1=envoy, w2=nats, w3=reconnect, w4=hooks, w5=have, w6=not, w7=succeeded, ...]"
+    },
+    "name": "example-listener-reconnect-hooks-stalled-filter",
+    "parent": "urn:pulumi:stack::project::envoy-infra:aws:WebhookListener::example-listener",
+    "propertyDependencies": {
+      "logGroupName": {
+        "urns": [
+          "urn:pulumi:stack::project::envoy-infra:aws:WebhookListener$aws:cloudwatch/logGroup:LogGroup::example-listener-log-group"
+        ]
+      },
+      "metricTransformation": {},
+      "pattern": {}
+    },
+    "provider": "urn:pulumi:s::p::pulumi:providers:aws::example-aws::",
+    "supportsResultReporting": true,
+    "type": "aws:cloudwatch/logMetricFilter:LogMetricFilter"
+  },
+  "aws:cloudwatch/logMetricFilter:LogMetricFilter example-listener-stream-subject-dropped-filter": {
+    "acceptResources": true,
+    "acceptSecrets": true,
+    "acceptsByteString": true,
+    "custom": true,
+    "customTimeouts": {},
+    "inputs": {
+      "logGroupName": "/ecs/envoy-listener",
+      "metricTransformation": {
+        "defaultValue": "0",
+        "name": "StreamSubjectsDropped",
+        "namespace": "example/EnvoyListener",
+        "value": "1"
+      },
+      "pattern": "[date=%^\\d{4}/\\d{2}/\\d{2}$%, time=%^\\d{2}:\\d{2}:\\d{2}$%, level=WARN, w1=envoy, w2=nats, w3=stream, w4=subject, w5=replaced, w6=by, w7=an, w8=overlapping, w9=one, ...]"
+    },
+    "name": "example-listener-stream-subject-dropped-filter",
+    "parent": "urn:pulumi:stack::project::envoy-infra:aws:WebhookListener::example-listener",
+    "propertyDependencies": {
+      "logGroupName": {
+        "urns": [
+          "urn:pulumi:stack::project::envoy-infra:aws:WebhookListener$aws:cloudwatch/logGroup:LogGroup::example-listener-log-group"
+        ]
+      },
+      "metricTransformation": {},
+      "pattern": {}
+    },
+    "provider": "urn:pulumi:s::p::pulumi:providers:aws::example-aws::",
+    "supportsResultReporting": true,
+    "type": "aws:cloudwatch/logMetricFilter:LogMetricFilter"
+  },
+  "aws:cloudwatch/logMetricFilter:LogMetricFilter example-listener-subscribe-exhausted-filter": {
+    "acceptResources": true,
+    "acceptSecrets": true,
+    "acceptsByteString": true,
+    "custom": true,
+    "customTimeouts": {},
+    "inputs": {
+      "logGroupName": "/ecs/envoy-listener",
+      "metricTransformation": {
+        "defaultValue": "0",
+        "name": "SubscribesExhausted",
+        "namespace": "example/EnvoyListener",
+        "value": "1"
+      },
+      "pattern": "{ $.level = \"ERROR\" && $.msg = \"lease holder cannot deliver from the durable\" }"
+    },
+    "name": "example-listener-subscribe-exhausted-filter",
+    "parent": "urn:pulumi:stack::project::envoy-infra:aws:WebhookListener::example-listener",
+    "propertyDependencies": {
+      "logGroupName": {
+        "urns": [
+          "urn:pulumi:stack::project::envoy-infra:aws:WebhookListener$aws:cloudwatch/logGroup:LogGroup::example-listener-log-group"
+        ]
+      },
+      "metricTransformation": {},
+      "pattern": {}
+    },
+    "provider": "urn:pulumi:s::p::pulumi:providers:aws::example-aws::",
+    "supportsResultReporting": true,
+    "type": "aws:cloudwatch/logMetricFilter:LogMetricFilter"
+  },
+  "aws:cloudwatch/logMetricFilter:LogMetricFilter example-listener-webhook-publish-failure-filter": {
+    "acceptResources": true,
+    "acceptSecrets": true,
+    "acceptsByteString": true,
+    "custom": true,
+    "customTimeouts": {},
+    "inputs": {
+      "logGroupName": "/ecs/envoy-listener",
+      "metricTransformation": {
+        "defaultValue": "0",
+        "name": "PublishFailures",
+        "namespace": "example/EnvoyListener",
+        "value": "1"
+      },
+      "pattern": "[date=%^\\d{4}/\\d{2}/\\d{2}$%, time=%^\\d{2}:\\d{2}:\\d{2}$%, source=github||source=slack, verb=publish, result=failed*, ...]"
+    },
+    "name": "example-listener-webhook-publish-failure-filter",
+    "parent": "urn:pulumi:stack::project::envoy-infra:aws:WebhookListener::example-listener",
+    "propertyDependencies": {
+      "logGroupName": {
+        "urns": [
+          "urn:pulumi:stack::project::envoy-infra:aws:WebhookListener$aws:cloudwatch/logGroup:LogGroup::example-listener-log-group"
+        ]
+      },
+      "metricTransformation": {},
+      "pattern": {}
+    },
+    "provider": "urn:pulumi:s::p::pulumi:providers:aws::example-aws::",
+    "supportsResultReporting": true,
+    "type": "aws:cloudwatch/logMetricFilter:LogMetricFilter"
+  },
+  "aws:cloudwatch/logMetricFilter:LogMetricFilter example-listener-webhook-publish-refused-filter": {
+    "acceptResources": true,
+    "acceptSecrets": true,
+    "acceptsByteString": true,
+    "custom": true,
+    "customTimeouts": {},
+    "inputs": {
+      "logGroupName": "/ecs/envoy-listener",
+      "metricTransformation": {
+        "defaultValue": "0",
+        "name": "WebhookRefusals",
+        "namespace": "example/EnvoyListener",
+        "value": "1"
+      },
+      "pattern": "[date=%^\\d{4}/\\d{2}/\\d{2}$%, time=%^\\d{2}:\\d{2}:\\d{2}$%, source=github||source=slack, verb=publish, result=refused*, ...]"
+    },
+    "name": "example-listener-webhook-publish-refused-filter",
+    "parent": "urn:pulumi:stack::project::envoy-infra:aws:WebhookListener::example-listener",
+    "propertyDependencies": {
+      "logGroupName": {
+        "urns": [
+          "urn:pulumi:stack::project::envoy-infra:aws:WebhookListener$aws:cloudwatch/logGroup:LogGroup::example-listener-log-group"
+        ]
+      },
+      "metricTransformation": {},
+      "pattern": {}
+    },
+    "provider": "urn:pulumi:s::p::pulumi:providers:aws::example-aws::",
+    "supportsResultReporting": true,
+    "type": "aws:cloudwatch/logMetricFilter:LogMetricFilter"
+  },
+  "aws:cloudwatch/metricAlarm:MetricAlarm example-listener-bucket-missing": {
+    "acceptResources": true,
+    "acceptSecrets": true,
+    "acceptsByteString": true,
+    "custom": true,
+    "customTimeouts": {},
+    "inputs": {
+      "alarmActions": [
+        "arn:aws:sns:example-region-1:000000000000:example-alarms"
+      ],
+      "alarmDescription": "ERROR `listener KV bucket is missing`: writes that need the bucket return 503; `/healthz` lists `missing_buckets` and returns 503 `waiting` at startup. For `envoy_known_sessions`, the listener serves without it and logs a missing WARN once per start; the alarm clears after one five-minute period even if it is still missing. Run `envoy-infra buckets create`, with `--break-glass` until the auth service's cutover. Read /ecs/envoy-listener for the bucket.",
+      "comparisonOperator": "GreaterThanOrEqualToThreshold",
+      "evaluationPeriods": 1,
+      "metricName": "BucketsMissing",
+      "namespace": "example/EnvoyListener",
+      "okActions": [
+        "arn:aws:sns:example-region-1:000000000000:example-alarms"
+      ],
+      "period": 300,
+      "statistic": "Sum",
+      "tags": {
+        "env": "example-env",
+        "project": "example-project",
+        "service": "example-listener"
+      },
+      "threshold": 1,
+      "treatMissingData": "notBreaching"
+    },
+    "name": "example-listener-bucket-missing",
+    "parent": "urn:pulumi:stack::project::envoy-infra:aws:WebhookListener::example-listener",
+    "propertyDependencies": {
+      "alarmActions": {
+        "urns": [
+          "urn:pulumi:s::p::example:index:Network::network"
+        ]
+      },
+      "alarmDescription": {},
+      "comparisonOperator": {},
+      "evaluationPeriods": {},
+      "metricName": {},
+      "namespace": {},
+      "okActions": {
+        "urns": [
+          "urn:pulumi:s::p::example:index:Network::network"
+        ]
+      },
+      "period": {},
+      "statistic": {},
+      "tags": {},
+      "threshold": {},
+      "treatMissingData": {}
+    },
+    "provider": "urn:pulumi:s::p::pulumi:providers:aws::example-aws::",
+    "supportsResultReporting": true,
+    "type": "aws:cloudwatch/metricAlarm:MetricAlarm"
+  },
+  "aws:cloudwatch/metricAlarm:MetricAlarm example-listener-durable-refused": {
+    "acceptResources": true,
+    "acceptSecrets": true,
+    "acceptsByteString": true,
+    "custom": true,
+    "customTimeouts": {},
+    "inputs": {
+      "alarmActions": [
+        "arn:aws:sns:example-region-1:000000000000:example-alarms"
+      ],
+      "alarmDescription": "An Envoy listener start refused its durable consumer (`subscribe refused, shutting down`): the durable carries an idle heartbeat or an ack policy other than explicit, which NATS cannot change in place, so every replacement task exits 1 while the old task keeps serving, until the circuit breaker rolls the deployment back and the apply fails. Read /ecs/envoy-listener for the durable and the setting, then recreate the durable by the recipe in cybermonklabs/legion packages/envoy/deploy/README.md (Recreating a listener's durable), which keeps its cursor.",
+      "comparisonOperator": "GreaterThanOrEqualToThreshold",
+      "evaluationPeriods": 1,
+      "metricName": "DurableRefusals",
+      "namespace": "example/EnvoyListener",
+      "okActions": [
+        "arn:aws:sns:example-region-1:000000000000:example-alarms"
+      ],
+      "period": 300,
+      "statistic": "Sum",
+      "tags": {
+        "env": "example-env",
+        "project": "example-project",
+        "service": "example-listener"
+      },
+      "threshold": 1,
+      "treatMissingData": "notBreaching"
+    },
+    "name": "example-listener-durable-refused",
+    "parent": "urn:pulumi:stack::project::envoy-infra:aws:WebhookListener::example-listener",
+    "propertyDependencies": {
+      "alarmActions": {
+        "urns": [
+          "urn:pulumi:s::p::example:index:Network::network"
+        ]
+      },
+      "alarmDescription": {},
+      "comparisonOperator": {},
+      "evaluationPeriods": {},
+      "metricName": {},
+      "namespace": {},
+      "okActions": {
+        "urns": [
+          "urn:pulumi:s::p::example:index:Network::network"
+        ]
+      },
+      "period": {},
+      "statistic": {},
+      "tags": {},
+      "threshold": {},
+      "treatMissingData": {}
+    },
+    "provider": "urn:pulumi:s::p::pulumi:providers:aws::example-aws::",
+    "supportsResultReporting": true,
+    "type": "aws:cloudwatch/metricAlarm:MetricAlarm"
+  },
+  "aws:cloudwatch/metricAlarm:MetricAlarm example-listener-handover-pending": {
+    "acceptResources": true,
+    "acceptSecrets": true,
+    "acceptsByteString": true,
+    "custom": true,
+    "customTimeouts": {},
+    "inputs": {
+      "alarmActions": [
+        "arn:aws:sns:example-region-1:000000000000:example-alarms"
+      ],
+      "alarmDescription": "An Envoy listener held a role handover (`listener held a handover: the replaced session has no known-session record`): the replaced session has no envoy_known_sessions record, and holds unread mail or the mail check failed. The mail does not reach the successor while the handover waits. The successor's agent looks up in Dispatch what was sent to that session. An empty result does not mean that nothing waits: mail sent straight through Envoy and wakes from the secrets broker are not there, so it asks other agents again. A record also ends by age, 30 days after the session was last seen: no fault. It is lost only if that was within 30 days, or if many handovers wait at once. `GET /v1/interests/<previous_session_id>` gives about that time: as last_seen, or as updated_at where it has no last_seen; for 0 or a 404, take its newest `listener subscribe` line. Write no record by hand. Read /ecs/envoy-listener for the role and session ids.",
+      "comparisonOperator": "GreaterThanOrEqualToThreshold",
+      "evaluationPeriods": 1,
+      "metricName": "HandoversPending",
+      "namespace": "example/EnvoyListener",
+      "okActions": [
+        "arn:aws:sns:example-region-1:000000000000:example-alarms"
+      ],
+      "period": 300,
+      "statistic": "Sum",
+      "tags": {
+        "env": "example-env",
+        "project": "example-project",
+        "service": "example-listener"
+      },
+      "threshold": 1,
+      "treatMissingData": "notBreaching"
+    },
+    "name": "example-listener-handover-pending",
+    "parent": "urn:pulumi:stack::project::envoy-infra:aws:WebhookListener::example-listener",
+    "propertyDependencies": {
+      "alarmActions": {
+        "urns": [
+          "urn:pulumi:s::p::example:index:Network::network"
+        ]
+      },
+      "alarmDescription": {},
+      "comparisonOperator": {},
+      "evaluationPeriods": {},
+      "metricName": {},
+      "namespace": {},
+      "okActions": {
+        "urns": [
+          "urn:pulumi:s::p::example:index:Network::network"
+        ]
+      },
+      "period": {},
+      "statistic": {},
+      "tags": {},
+      "threshold": {},
+      "treatMissingData": {}
+    },
+    "provider": "urn:pulumi:s::p::pulumi:providers:aws::example-aws::",
+    "supportsResultReporting": true,
+    "type": "aws:cloudwatch/metricAlarm:MetricAlarm"
+  },
+  "aws:cloudwatch/metricAlarm:MetricAlarm example-listener-interest-row-held": {
+    "acceptResources": true,
+    "acceptSecrets": true,
+    "acceptsByteString": true,
+    "custom": true,
+    "customTimeouts": {},
+    "inputs": {
+      "alarmActions": [
+        "arn:aws:sns:example-region-1:000000000000:example-alarms"
+      ],
+      "alarmDescription": "An Envoy listener held a session consumer's filter (`listener held a session consumer filter: the session's interest row is missing`): its rebuild found the session's row in envoy_interests missing while the session is not gone, so the consumer keeps the filter it had and starts no pull, skipping no followed-topic message. The line is logged at the held rebuild and each minute while the session stays held. The hold ends once the row is stored or the session is gone. Many sessions at once can mean envoy_interests lost rows (a restore, an expiry, damage); during a rolling release a listener of the earlier build deletes the row at a deregistration, holding that session until its next registration, or until it is gone after an unclean stop. Read the session's registration errors and the interest bucket's health, and /ecs/envoy-listener for the line's session_id, writer and cause.",
+      "comparisonOperator": "GreaterThanOrEqualToThreshold",
+      "evaluationPeriods": 1,
+      "metricName": "InterestRowsHeld",
+      "namespace": "example/EnvoyListener",
+      "okActions": [
+        "arn:aws:sns:example-region-1:000000000000:example-alarms"
+      ],
+      "period": 300,
+      "statistic": "Sum",
+      "tags": {
+        "env": "example-env",
+        "project": "example-project",
+        "service": "example-listener"
+      },
+      "threshold": 1,
+      "treatMissingData": "notBreaching"
+    },
+    "name": "example-listener-interest-row-held",
+    "parent": "urn:pulumi:stack::project::envoy-infra:aws:WebhookListener::example-listener",
+    "propertyDependencies": {
+      "alarmActions": {
+        "urns": [
+          "urn:pulumi:s::p::example:index:Network::network"
+        ]
+      },
+      "alarmDescription": {},
+      "comparisonOperator": {},
+      "evaluationPeriods": {},
+      "metricName": {},
+      "namespace": {},
+      "okActions": {
+        "urns": [
+          "urn:pulumi:s::p::example:index:Network::network"
+        ]
+      },
+      "period": {},
+      "statistic": {},
+      "tags": {},
+      "threshold": {},
+      "treatMissingData": {}
+    },
+    "provider": "urn:pulumi:s::p::pulumi:providers:aws::example-aws::",
+    "supportsResultReporting": true,
+    "type": "aws:cloudwatch/metricAlarm:MetricAlarm"
+  },
+  "aws:cloudwatch/metricAlarm:MetricAlarm example-listener-publish-failure": {
+    "acceptResources": true,
+    "acceptSecrets": true,
+    "acceptsByteString": true,
+    "custom": true,
+    "customTimeouts": {},
+    "inputs": {
+      "alarmActions": [
+        "arn:aws:sns:example-region-1:000000000000:example-alarms"
+      ],
+      "alarmDescription": "Envoy listener could not publish to JetStream (`listener exception publish failed` or `<webhook> publish failed`, e.g. `nats: no response from stream`) — a delivery from the Dispatch GitHub App (legion-envoy) waits for Dispatch's redelivery sweep, a Slack event is retried by Slack three times with backoff and lost only if every attempt fails, any other GitHub sender's delivery answered 503 is lost, and delivery-exception notices are lost. A GitHub delivery is counted at its first failure in each listener task; a later failure of it is logged `redelivery <delivery>: github publish failed` and not counted. Read /ecs/envoy-listener for the nats error.",
+      "comparisonOperator": "GreaterThanOrEqualToThreshold",
+      "evaluationPeriods": 1,
+      "metricName": "PublishFailures",
+      "namespace": "example/EnvoyListener",
+      "okActions": [
+        "arn:aws:sns:example-region-1:000000000000:example-alarms"
+      ],
+      "period": 300,
+      "statistic": "Sum",
+      "tags": {
+        "env": "example-env",
+        "project": "example-project",
+        "service": "example-listener"
+      },
+      "threshold": 1,
+      "treatMissingData": "notBreaching"
+    },
+    "name": "example-listener-publish-failure",
+    "parent": "urn:pulumi:stack::project::envoy-infra:aws:WebhookListener::example-listener",
+    "propertyDependencies": {
+      "alarmActions": {
+        "urns": [
+          "urn:pulumi:s::p::example:index:Network::network"
+        ]
+      },
+      "alarmDescription": {},
+      "comparisonOperator": {},
+      "evaluationPeriods": {},
+      "metricName": {},
+      "namespace": {},
+      "okActions": {
+        "urns": [
+          "urn:pulumi:s::p::example:index:Network::network"
+        ]
+      },
+      "period": {},
+      "statistic": {},
+      "tags": {},
+      "threshold": {},
+      "treatMissingData": {}
+    },
+    "provider": "urn:pulumi:s::p::pulumi:providers:aws::example-aws::",
+    "supportsResultReporting": true,
+    "type": "aws:cloudwatch/metricAlarm:MetricAlarm"
+  },
+  "aws:cloudwatch/metricAlarm:MetricAlarm example-listener-reconnect-hooks-stalled": {
+    "acceptResources": true,
+    "acceptSecrets": true,
+    "acceptsByteString": true,
+    "custom": true,
+    "customTimeouts": {},
+    "inputs": {
+      "alarmActions": [
+        "arn:aws:sns:example-region-1:000000000000:example-alarms"
+      ],
+      "alarmDescription": "A NATS connection of an Envoy listener has reconnect hooks that have not all succeeded for a minute (`envoy nats reconnect hooks have not succeeded`). `/healthz` names what failed: `KV watch rebuild`, `cutover marker read`, or both. While the rebuild fails, the interest, role-claim, session and CI caches no longer follow their buckets and serve what they last held. The marker read is the fixed naming mode's read of `envoy.bucket` in `envoy_session_consumers`, on the session consumers' own connection. `/healthz` stays 200 `degraded`, deliberately not a 503, which would replace the only task into the same failure with empty caches. The bus keeps retrying the failed hooks with backoff. Read the line's `error` in /ecs/envoy-listener for each failing bucket read: typically a JetStream that refuses or does not answer consumer creation for the KV streams.",
+      "comparisonOperator": "GreaterThanOrEqualToThreshold",
+      "evaluationPeriods": 1,
+      "metricName": "ReconnectHooksStalled",
+      "namespace": "example/EnvoyListener",
+      "okActions": [
+        "arn:aws:sns:example-region-1:000000000000:example-alarms"
+      ],
+      "period": 300,
+      "statistic": "Sum",
+      "tags": {
+        "env": "example-env",
+        "project": "example-project",
+        "service": "example-listener"
+      },
+      "threshold": 1,
+      "treatMissingData": "notBreaching"
+    },
+    "name": "example-listener-reconnect-hooks-stalled",
+    "parent": "urn:pulumi:stack::project::envoy-infra:aws:WebhookListener::example-listener",
+    "propertyDependencies": {
+      "alarmActions": {
+        "urns": [
+          "urn:pulumi:s::p::example:index:Network::network"
+        ]
+      },
+      "alarmDescription": {},
+      "comparisonOperator": {},
+      "evaluationPeriods": {},
+      "metricName": {},
+      "namespace": {},
+      "okActions": {
+        "urns": [
+          "urn:pulumi:s::p::example:index:Network::network"
+        ]
+      },
+      "period": {},
+      "statistic": {},
+      "tags": {},
+      "threshold": {},
+      "treatMissingData": {}
+    },
+    "provider": "urn:pulumi:s::p::pulumi:providers:aws::example-aws::",
+    "supportsResultReporting": true,
+    "type": "aws:cloudwatch/metricAlarm:MetricAlarm"
+  },
+  "aws:cloudwatch/metricAlarm:MetricAlarm example-listener-stream-subject-dropped": {
+    "acceptResources": true,
+    "acceptSecrets": true,
+    "acceptsByteString": true,
+    "custom": true,
+    "customTimeouts": {},
+    "inputs": {
+      "alarmActions": [
+        "arn:aws:sns:example-region-1:000000000000:example-alarms"
+      ],
+      "alarmDescription": "An Envoy listener start dropped another deployment's `ENVOY_NOTIFICATIONS` subject because it overlaps one of its own (`envoy nats stream subject replaced by an overlapping one`) — that deployment receives nothing on the dropped subject until it starts again; read /ecs/envoy-listener for the dropped and kept subjects, then reconcile the subject lists across the deployments.",
+      "comparisonOperator": "GreaterThanOrEqualToThreshold",
+      "evaluationPeriods": 1,
+      "metricName": "StreamSubjectsDropped",
+      "namespace": "example/EnvoyListener",
+      "okActions": [
+        "arn:aws:sns:example-region-1:000000000000:example-alarms"
+      ],
+      "period": 300,
+      "statistic": "Sum",
+      "tags": {
+        "env": "example-env",
+        "project": "example-project",
+        "service": "example-listener"
+      },
+      "threshold": 1,
+      "treatMissingData": "notBreaching"
+    },
+    "name": "example-listener-stream-subject-dropped",
+    "parent": "urn:pulumi:stack::project::envoy-infra:aws:WebhookListener::example-listener",
+    "propertyDependencies": {
+      "alarmActions": {
+        "urns": [
+          "urn:pulumi:s::p::example:index:Network::network"
+        ]
+      },
+      "alarmDescription": {},
+      "comparisonOperator": {},
+      "evaluationPeriods": {},
+      "metricName": {},
+      "namespace": {},
+      "okActions": {
+        "urns": [
+          "urn:pulumi:s::p::example:index:Network::network"
+        ]
+      },
+      "period": {},
+      "statistic": {},
+      "tags": {},
+      "threshold": {},
+      "treatMissingData": {}
+    },
+    "provider": "urn:pulumi:s::p::pulumi:providers:aws::example-aws::",
+    "supportsResultReporting": true,
+    "type": "aws:cloudwatch/metricAlarm:MetricAlarm"
+  },
+  "aws:cloudwatch/metricAlarm:MetricAlarm example-listener-subscribe-exhausted": {
+    "acceptResources": true,
+    "acceptSecrets": true,
+    "acceptsByteString": true,
+    "custom": true,
+    "customTimeouts": {},
+    "inputs": {
+      "alarmActions": [
+        "arn:aws:sns:example-region-1:000000000000:example-alarms"
+      ],
+      "alarmDescription": "An Envoy listener cannot decide delivery (`lease holder cannot deliver from the durable`): 135 s, again every 5 min, or at an earlier monitor exit. Read `reason` and `waited_ms` in /ecs/envoy-listener. A pod and lease call name a failed read, take or renewal; a never-read copy also alarms, although agent messages still flow. A standby can alarm while another pod delivers. Check `/healthz` and the NATS grant for `envoy_listener`. Reason `another subscriber holds the durable's push binding`: usually a build from before the lease. Find it with `nats consumer info ENVOY_NOTIFICATIONS listener-<machine id>` (push_bound) and stop it. Other reasons name a failed durable call. The holder gives the lease up unless the NATS grant refuses the call.",
+      "comparisonOperator": "GreaterThanOrEqualToThreshold",
+      "evaluationPeriods": 1,
+      "metricName": "SubscribesExhausted",
+      "namespace": "example/EnvoyListener",
+      "okActions": [
+        "arn:aws:sns:example-region-1:000000000000:example-alarms"
+      ],
+      "period": 300,
+      "statistic": "Sum",
+      "tags": {
+        "env": "example-env",
+        "project": "example-project",
+        "service": "example-listener"
+      },
+      "threshold": 1,
+      "treatMissingData": "notBreaching"
+    },
+    "name": "example-listener-subscribe-exhausted",
+    "parent": "urn:pulumi:stack::project::envoy-infra:aws:WebhookListener::example-listener",
+    "propertyDependencies": {
+      "alarmActions": {
+        "urns": [
+          "urn:pulumi:s::p::example:index:Network::network"
+        ]
+      },
+      "alarmDescription": {},
+      "comparisonOperator": {},
+      "evaluationPeriods": {},
+      "metricName": {},
+      "namespace": {},
+      "okActions": {
+        "urns": [
+          "urn:pulumi:s::p::example:index:Network::network"
+        ]
+      },
+      "period": {},
+      "statistic": {},
+      "tags": {},
+      "threshold": {},
+      "treatMissingData": {}
+    },
+    "provider": "urn:pulumi:s::p::pulumi:providers:aws::example-aws::",
+    "supportsResultReporting": true,
+    "type": "aws:cloudwatch/metricAlarm:MetricAlarm"
+  },
+  "aws:cloudwatch/metricAlarm:MetricAlarm example-listener-webhook-refused": {
+    "acceptResources": true,
+    "acceptSecrets": true,
+    "acceptsByteString": true,
+    "custom": true,
+    "customTimeouts": {},
+    "inputs": {
+      "alarmActions": [
+        "arn:aws:sns:example-region-1:000000000000:example-alarms"
+      ],
+      "alarmDescription": "Envoy listener refused a webhook delivery (`<source> publish refused`, answered 422, so every attempt is refused) or a CI write (`github ci record refused`, its `suite`, `suite event`, `status` or `head` form, or `github CI job attempt` or `github dropped CI run note` refused). A CI record past its bound once packed overflows, never settles and is answered 200. A GitHub delivery is counted at its first refusal in each listener task; Dispatch's redelivery sweep asks for a 422 again for 72 hours, each later refusal logged `redelivery <delivery>: <action> refused` and not counted. Read /ecs/envoy-listener for the reason. An envelope past what NATS takes needs a cap in legion's normalizer, not larger NATS limits. `X-GitHub-Delivery is no GUID` means a signed body was replayed under a forged header: if the GitHub App's recent deliveries hold none at that time, rotate the webhook secret.",
+      "comparisonOperator": "GreaterThanOrEqualToThreshold",
+      "evaluationPeriods": 1,
+      "metricName": "WebhookRefusals",
+      "namespace": "example/EnvoyListener",
+      "okActions": [
+        "arn:aws:sns:example-region-1:000000000000:example-alarms"
+      ],
+      "period": 300,
+      "statistic": "Sum",
+      "tags": {
+        "env": "example-env",
+        "project": "example-project",
+        "service": "example-listener"
+      },
+      "threshold": 1,
+      "treatMissingData": "notBreaching"
+    },
+    "name": "example-listener-webhook-refused",
+    "parent": "urn:pulumi:stack::project::envoy-infra:aws:WebhookListener::example-listener",
+    "propertyDependencies": {
+      "alarmActions": {
+        "urns": [
+          "urn:pulumi:s::p::example:index:Network::network"
+        ]
+      },
+      "alarmDescription": {},
+      "comparisonOperator": {},
+      "evaluationPeriods": {},
+      "metricName": {},
+      "namespace": {},
+      "okActions": {
+        "urns": [
+          "urn:pulumi:s::p::example:index:Network::network"
+        ]
+      },
+      "period": {},
+      "statistic": {},
+      "tags": {},
+      "threshold": {},
+      "treatMissingData": {}
+    },
+    "provider": "urn:pulumi:s::p::pulumi:providers:aws::example-aws::",
+    "supportsResultReporting": true,
+    "type": "aws:cloudwatch/metricAlarm:MetricAlarm"
+  },
+  "aws:ecs/service:Service example-listener-service": {
+    "acceptResources": true,
+    "acceptSecrets": true,
+    "acceptsByteString": true,
+    "custom": true,
+    "customTimeouts": {
+      "create": "15m",
+      "update": "15m"
+    },
+    "inputs": {
+      "availabilityZoneRebalancing": "DISABLED",
+      "cluster": "example-cluster-arn",
+      "deploymentCircuitBreaker": {
+        "enable": true,
+        "rollback": true
+      },
+      "deploymentMaximumPercent": 200,
+      "deploymentMinimumHealthyPercent": 100,
+      "desiredCount": 1,
+      "enableExecuteCommand": true,
+      "healthCheckGracePeriodSeconds": 300,
+      "launchType": "FARGATE",
+      "loadBalancers": [
+        {
+          "containerName": "envoy-listener",
+          "containerPort": 9020,
+          "targetGroupArn": "example-target-group-arn"
+        }
+      ],
+      "networkConfiguration": {
+        "assignPublicIp": false,
+        "securityGroups": [
+          "example-listener-sg"
+        ],
+        "subnets": [
+          "example-subnet-a",
+          "example-subnet-b"
+        ]
+      },
+      "serviceRegistries": {
+        "registryArn": "arn:example:example-listener-cloudmap"
+      },
+      "tags": {
+        "env": "example-env",
+        "project": "example-project",
+        "service": "example-listener"
+      },
+      "taskDefinition": "arn:example:example-listener-task",
+      "waitForSteadyState": true
+    },
+    "name": "example-listener-service",
+    "parent": "urn:pulumi:stack::project::envoy-infra:aws:WebhookListener::example-listener",
+    "propertyDependencies": {
+      "availabilityZoneRebalancing": {},
+      "cluster": {
+        "urns": [
+          "urn:pulumi:s::p::example:index:Network::network"
+        ]
+      },
+      "deploymentCircuitBreaker": {},
+      "deploymentMaximumPercent": {},
+      "deploymentMinimumHealthyPercent": {},
+      "desiredCount": {},
+      "enableExecuteCommand": {},
+      "healthCheckGracePeriodSeconds": {},
+      "launchType": {},
+      "loadBalancers": {
+        "urns": [
+          "urn:pulumi:s::p::example:index:Network::network"
+        ]
+      },
+      "networkConfiguration": {
+        "urns": [
+          "urn:pulumi:s::p::example:index:Network::network"
+        ]
+      },
+      "serviceRegistries": {
+        "urns": [
+          "urn:pulumi:stack::project::envoy-infra:aws:WebhookListener$aws:servicediscovery/service:Service::example-listener-cloudmap"
+        ]
+      },
+      "tags": {},
+      "taskDefinition": {
+        "urns": [
+          "urn:pulumi:stack::project::envoy-infra:aws:WebhookListener$aws:ecs/taskDefinition:TaskDefinition::example-listener-task"
+        ]
+      },
+      "waitForSteadyState": {}
+    },
+    "provider": "urn:pulumi:s::p::pulumi:providers:aws::example-aws::",
+    "supportsResultReporting": true,
+    "type": "aws:ecs/service:Service"
+  },
+  "aws:ecs/taskDefinition:TaskDefinition example-listener-task": {
+    "acceptResources": true,
+    "acceptSecrets": true,
+    "acceptsByteString": true,
+    "custom": true,
+    "customTimeouts": {},
+    "dependencies": [
+      "urn:pulumi:stack::project::envoy-infra:aws:WebhookListener$aws:iam/rolePolicy:RolePolicy::example-listener-execution-api-token-read",
+      "urn:pulumi:stack::project::envoy-infra:aws:WebhookListener$aws:iam/rolePolicy:RolePolicy::example-listener-task-ecs-exec",
+      "urn:pulumi:stack::project::envoy-infra:aws:WebhookListener$aws:iam/rolePolicy:RolePolicy::example-listener-task-mint-role-tokens"
+    ],
+    "inputs": {
+      "containerDefinitions": {
+        "lines": [
+          "[",
+          "  {",
+          "    \"name\": \"envoy-listener\",",
+          "    \"image\": \"example.registry/envoy@sha256:0000000000000000000000000000000000000000000000000000000000000000\",",
+          "    \"essential\": true,",
+          "    \"command\": [",
+          "      \"attempts=60\\nfor token_file do\\n    until [ -f \\\"$token_file\\\" ] && [ -r \\\"$token_file\\\" ] && [ -s \\\"$token_file\\\" ]; do\\n        if [ \\\"$attempts\\\" -eq 0 ]; then\\n            printf 'listener role-token file did not become readable: %s\\\\n' \\\"$token_file\\\" >&2\\n            exit 1\\n        fi\\n        attempts=$((attempts - 1))\\n        sleep 2\\n    done\\ndone\\nexec \\\"$0\\\"\",",
+          "      \"/usr/local/bin/envoy-listener\",",
+          "      \"/var/run/secrets/envoy-nats/token\",",
+          "      \"/var/run/secrets/agent-secrets/token\"",
+          "    ],",
+          "    \"portMappings\": [",
+          "      {",
+          "        \"containerPort\": 9020,",
+          "        \"protocol\": \"tcp\"",
+          "      }",
+          "    ],",
+          "    \"environment\": [",
+          "      {",
+          "        \"name\": \"PORT\",",
+          "        \"value\": \"9020\"",
+          "      },",
+          "      {",
+          "        \"name\": \"ENVOY_LISTEN_HOST\",",
+          "        \"value\": \"0.0.0.0\"",
+          "      },",
+          "      {",
+          "        \"name\": \"ENVOY_MACHINE_ID\",",
+          "        \"value\": \"example-machine\"",
+          "      },",
+          "      {",
+          "        \"name\": \"NATS_URLS\",",
+          "        \"value\": \"nats://example-bus.example-namespace.internal.example:4222\"",
+          "      },",
+          "      {",
+          "        \"name\": \"ENVOY_ALLOW_REMOTE_NATS\",",
+          "        \"value\": \"1\"",
+          "      },",
+          "      {",
+          "        \"name\": \"NATS_SERVICE_TOKEN_FILE\",",
+          "        \"value\": \"/var/run/secrets/envoy-nats/token\"",
+          "      },",
+          "      {",
+          "        \"name\": \"ENVOY_AGENT_SECRETS_URL\",",
+          "        \"value\": \"https://broker.example.com\"",
+          "      },",
+          "      {",
+          "        \"name\": \"ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE\",",
+          "        \"value\": \"/var/run/secrets/agent-secrets/token\"",
+          "      },",
+          "      {",
+          "        \"name\": \"ENVOY_PUBLIC_URL\",",
+          "        \"value\": \"https://listener.example.com\"",
+          "      },",
+          "      {",
+          "        \"name\": \"ENVOY_NATS_REPLICAS\",",
+          "        \"value\": \"1\"",
+          "      },",
+          "      {",
+          "        \"name\": \"ENVOY_WEBHOOKS\",",
+          "        \"value\": \"github,slack\"",
+          "      },",
+          "      {",
+          "        \"name\": \"ENVOY_GITHUB_MENTION_TRIGGER\",",
+          "        \"value\": \"@legion\"",
+          "      },",
+          "      {",
+          "        \"name\": \"ENVOY_REVIEWER_APP_ID\",",
+          "        \"value\": \"1234567\"",
+          "      }",
+          "    ],",
+          "    \"secrets\": [",
+          "      {",
+          "        \"name\": \"ENVOY_GITHUB_WEBHOOK_SECRET\",",
+          "        \"valueFrom\": \"arn:aws:secretsmanager:example-region-1:000000000000:secret:example/github-webhook\"",
+          "      },",
+          "      {",
+          "        \"name\": \"ENVOY_SLACK_SIGNING_SECRET\",",
+          "        \"valueFrom\": \"arn:aws:secretsmanager:example-region-1:000000000000:secret:example/slack-signing\"",
+          "      },",
+          "      {",
+          "        \"name\": \"ENVOY_API_TOKEN\",",
+          "        \"valueFrom\": \"arn:aws:secretsmanager:example-region-1:000000000000:secret:example/api-token\"",
+          "      }",
+          "    ],",
+          "    \"healthCheck\": {",
+          "      \"command\": [",
+          "        \"CMD-SHELL\",",
+          "        \"u=\\\"http://$(hostname -i | cut -d' ' -f1):9020\\\"; if [ -e /tmp/has-served ]; then curl -sf \\\"$u/livez\\\"; else h=$(curl -sf \\\"$u/healthz\\\") && case \\\"$h\\\" in *'\\\"status\\\":\\\"starting\\\"'*) ;; *) touch /tmp/has-served;; esac; fi || exit 1\"",
+          "      ],",
+          "      \"interval\": 30,",
+          "      \"timeout\": 5,",
+          "      \"retries\": 3,",
+          "      \"startPeriod\": 300",
+          "    },",
+          "    \"logConfiguration\": {",
+          "      \"logDriver\": \"awslogs\",",
+          "      \"options\": {",
+          "        \"awslogs-group\": \"/ecs/envoy-listener\",",
+          "        \"awslogs-region\": \"example-region-1\",",
+          "        \"awslogs-stream-prefix\": \"envoy-listener\"",
+          "      }",
+          "    },",
+          "    \"entryPoint\": [",
+          "      \"/bin/sh\",",
+          "      \"-ec\"",
+          "    ],",
+          "    \"mountPoints\": [",
+          "      {",
+          "        \"sourceVolume\": \"listener-nats-token\",",
+          "        \"containerPath\": \"/var/run/secrets/envoy-nats\",",
+          "        \"readOnly\": true",
+          "      },",
+          "      {",
+          "        \"sourceVolume\": \"listener-broker-token\",",
+          "        \"containerPath\": \"/var/run/secrets/agent-secrets\",",
+          "        \"readOnly\": true",
+          "      }",
+          "    ]",
+          "  },",
+          "  {",
+          "    \"name\": \"listener-nats-token\",",
+          "    \"image\": \"example.registry/envoy@sha256:0000000000000000000000000000000000000000000000000000000000000000\",",
+          "    \"essential\": true,",
+          "    \"user\": \"0\",",
+          "    \"entryPoint\": [",
+          "      \"envoy-infra\",",
+          "      \"aws-role-token\"",
+          "    ],",
+          "    \"command\": [",
+          "      \"--audience\",",
+          "      \"fixture-nats-login\",",
+          "      \"--file\",",
+          "      \"/var/run/secrets/envoy-nats/token\",",
+          "      \"--owner\",",
+          "      \"envoy\"",
+          "    ],",
+          "    \"environment\": [",
+          "      {",
+          "        \"name\": \"AWS_REGION\",",
+          "        \"value\": \"example-region-1\"",
+          "      }",
+          "    ],",
+          "    \"mountPoints\": [",
+          "      {",
+          "        \"sourceVolume\": \"listener-nats-token\",",
+          "        \"containerPath\": \"/var/run/secrets/envoy-nats\",",
+          "        \"readOnly\": false",
+          "      }",
+          "    ],",
+          "    \"logConfiguration\": {",
+          "      \"logDriver\": \"awslogs\",",
+          "      \"options\": {",
+          "        \"awslogs-group\": \"/ecs/envoy-listener\",",
+          "        \"awslogs-region\": \"example-region-1\",",
+          "        \"awslogs-stream-prefix\": \"listener-nats-token\"",
+          "      }",
+          "    }",
+          "  },",
+          "  {",
+          "    \"name\": \"listener-broker-token\",",
+          "    \"image\": \"example.registry/envoy@sha256:0000000000000000000000000000000000000000000000000000000000000000\",",
+          "    \"essential\": true,",
+          "    \"user\": \"0\",",
+          "    \"entryPoint\": [",
+          "      \"envoy-infra\",",
+          "      \"aws-role-token\"",
+          "    ],",
+          "    \"command\": [",
+          "      \"--audience\",",
+          "      \"fixture-broker-api\",",
+          "      \"--file\",",
+          "      \"/var/run/secrets/agent-secrets/token\",",
+          "      \"--owner\",",
+          "      \"envoy\"",
+          "    ],",
+          "    \"environment\": [",
+          "      {",
+          "        \"name\": \"AWS_REGION\",",
+          "        \"value\": \"example-region-1\"",
+          "      }",
+          "    ],",
+          "    \"mountPoints\": [",
+          "      {",
+          "        \"sourceVolume\": \"listener-broker-token\",",
+          "        \"containerPath\": \"/var/run/secrets/agent-secrets\",",
+          "        \"readOnly\": false",
+          "      }",
+          "    ],",
+          "    \"logConfiguration\": {",
+          "      \"logDriver\": \"awslogs\",",
+          "      \"options\": {",
+          "        \"awslogs-group\": \"/ecs/envoy-listener\",",
+          "        \"awslogs-region\": \"example-region-1\",",
+          "        \"awslogs-stream-prefix\": \"listener-broker-token\"",
+          "      }",
+          "    }",
+          "  }",
+          "]"
+        ]
+      },
+      "cpu": "256",
+      "executionRoleArn": "example-execution-role-arn",
+      "family": "example-listener-family",
+      "memory": "512",
+      "networkMode": "awsvpc",
+      "requiresCompatibilities": [
+        "FARGATE"
+      ],
+      "tags": {
+        "env": "example-env",
+        "project": "example-project",
+        "service": "example-listener"
+      },
+      "taskRoleArn": "arn:example:role/example-listener-task-role",
+      "volumes": [
+        {
+          "name": "listener-nats-token"
+        },
+        {
+          "name": "listener-broker-token"
+        }
+      ]
+    },
+    "name": "example-listener-task",
+    "parent": "urn:pulumi:stack::project::envoy-infra:aws:WebhookListener::example-listener",
+    "propertyDependencies": {
+      "containerDefinitions": {
+        "urns": [
+          "urn:pulumi:s::p::example:index:Network::network",
+          "urn:pulumi:stack::project::envoy-infra:aws:WebhookListener$aws:cloudwatch/logGroup:LogGroup::example-listener-log-group"
+        ]
+      },
+      "cpu": {},
+      "executionRoleArn": {
+        "urns": [
+          "urn:pulumi:s::p::example:index:Network::network"
+        ]
+      },
+      "family": {},
+      "memory": {},
+      "networkMode": {},
+      "requiresCompatibilities": {},
+      "tags": {},
+      "taskRoleArn": {
+        "urns": [
+          "urn:pulumi:stack::project::envoy-infra:aws:WebhookListener$aws:iam/role:Role::example-listener-task-role"
+        ]
+      },
+      "volumes": {}
+    },
+    "provider": "urn:pulumi:s::p::pulumi:providers:aws::example-aws::",
+    "supportsResultReporting": true,
+    "type": "aws:ecs/taskDefinition:TaskDefinition"
+  },
+  "aws:iam/role:Role example-listener-task-role": {
+    "acceptResources": true,
+    "acceptSecrets": true,
+    "acceptsByteString": true,
+    "custom": true,
+    "customTimeouts": {},
+    "inputs": {
+      "assumeRolePolicy": {
+        "lines": [
+          "{",
+          "  \"Version\": \"2012-10-17\",",
+          "  \"Statement\": [",
+          "    {",
+          "      \"Effect\": \"Allow\",",
+          "      \"Principal\": {",
+          "        \"Service\": \"ecs-tasks.amazonaws.com\"",
+          "      },",
+          "      \"Action\": \"sts:AssumeRole\"",
+          "    }",
+          "  ]",
+          "}"
+        ]
+      },
+      "path": "/",
+      "tags": {
+        "env": "example-env",
+        "project": "example-project",
+        "service": "example-listener"
+      }
+    },
+    "name": "example-listener-task-role",
+    "parent": "urn:pulumi:stack::project::envoy-infra:aws:WebhookListener::example-listener",
+    "propertyDependencies": {
+      "assumeRolePolicy": {},
+      "path": {},
+      "tags": {}
+    },
+    "provider": "urn:pulumi:s::p::pulumi:providers:aws::example-aws::",
+    "supportsResultReporting": true,
+    "type": "aws:iam/role:Role"
+  },
+  "aws:iam/rolePolicy:RolePolicy example-listener-execution-api-token-read": {
+    "acceptResources": true,
+    "acceptSecrets": true,
+    "acceptsByteString": true,
+    "custom": true,
+    "customTimeouts": {},
+    "inputs": {
+      "policy": {
+        "lines": [
+          "{",
+          "  \"Version\": \"2012-10-17\",",
+          "  \"Statement\": [",
+          "    {",
+          "      \"Effect\": \"Allow\",",
+          "      \"Action\": [",
+          "        \"secretsmanager:GetSecretValue\"",
+          "      ],",
+          "      \"Resource\": \"arn:aws:secretsmanager:example-region-1:000000000000:secret:example/api-token\"",
+          "    }",
+          "  ]",
+          "}"
+        ]
+      },
+      "role": "example-execution-role"
+    },
+    "name": "example-listener-execution-api-token-read",
+    "parent": "urn:pulumi:stack::project::envoy-infra:aws:WebhookListener::example-listener",
+    "propertyDependencies": {
+      "policy": {
+        "urns": [
+          "urn:pulumi:s::p::example:index:Network::network"
+        ]
+      },
+      "role": {
+        "urns": [
+          "urn:pulumi:s::p::example:index:Network::network"
+        ]
+      }
+    },
+    "provider": "urn:pulumi:s::p::pulumi:providers:aws::example-aws::",
+    "supportsResultReporting": true,
+    "type": "aws:iam/rolePolicy:RolePolicy"
+  },
+  "aws:iam/rolePolicy:RolePolicy example-listener-task-ecs-exec": {
+    "acceptResources": true,
+    "acceptSecrets": true,
+    "acceptsByteString": true,
+    "custom": true,
+    "customTimeouts": {},
+    "inputs": {
+      "policy": {
+        "lines": [
+          "{",
+          "  \"Version\": \"2012-10-17\",",
+          "  \"Statement\": [",
+          "    {",
+          "      \"Effect\": \"Allow\",",
+          "      \"Action\": [",
+          "        \"ssmmessages:CreateControlChannel\",",
+          "        \"ssmmessages:CreateDataChannel\",",
+          "        \"ssmmessages:OpenControlChannel\",",
+          "        \"ssmmessages:OpenDataChannel\"",
+          "      ],",
+          "      \"Resource\": \"*\"",
+          "    }",
+          "  ]",
+          "}"
+        ]
+      },
+      "role": "example-listener-task-role-autonamed"
+    },
+    "name": "example-listener-task-ecs-exec",
+    "parent": "urn:pulumi:stack::project::envoy-infra:aws:WebhookListener::example-listener",
+    "propertyDependencies": {
+      "policy": {},
+      "role": {
+        "urns": [
+          "urn:pulumi:stack::project::envoy-infra:aws:WebhookListener$aws:iam/role:Role::example-listener-task-role"
+        ]
+      }
+    },
+    "provider": "urn:pulumi:s::p::pulumi:providers:aws::example-aws::",
+    "supportsResultReporting": true,
+    "type": "aws:iam/rolePolicy:RolePolicy"
+  },
+  "aws:iam/rolePolicy:RolePolicy example-listener-task-mint-role-tokens": {
+    "acceptResources": true,
+    "acceptSecrets": true,
+    "acceptsByteString": true,
+    "custom": true,
+    "customTimeouts": {},
+    "inputs": {
+      "policy": {
+        "lines": [
+          "{",
+          "  \"Version\": \"2012-10-17\",",
+          "  \"Statement\": [",
+          "    {",
+          "      \"Effect\": \"Allow\",",
+          "      \"Action\": \"sts:GetWebIdentityToken\",",
+          "      \"Resource\": \"*\",",
+          "      \"Condition\": {",
+          "        \"ForAllValues:StringEquals\": {",
+          "          \"sts:IdentityTokenAudience\": [",
+          "            \"fixture-nats-login\",",
+          "            \"fixture-broker-api\"",
+          "          ]",
+          "        },",
+          "        \"Null\": {",
+          "          \"sts:IdentityTokenAudience\": \"false\"",
+          "        },",
+          "        \"NumericLessThanEquals\": {",
+          "          \"sts:DurationSeconds\": 3600",
+          "        },",
+          "        \"StringEquals\": {",
+          "          \"sts:SigningAlgorithm\": \"RS256\",",
+          "          \"sts:SubjectMode\": \"AWSIdentity\"",
+          "        },",
+          "        \"StringEqualsIfExists\": {",
+          "          \"sts:TokenType\": \"AWSIdentity\"",
+          "        }",
+          "      }",
+          "    }",
+          "  ]",
+          "}"
+        ]
+      },
+      "role": "example-listener-task-role-autonamed"
+    },
+    "name": "example-listener-task-mint-role-tokens",
+    "parent": "urn:pulumi:stack::project::envoy-infra:aws:WebhookListener::example-listener",
+    "propertyDependencies": {
+      "policy": {},
+      "role": {
+        "urns": [
+          "urn:pulumi:stack::project::envoy-infra:aws:WebhookListener$aws:iam/role:Role::example-listener-task-role"
+        ]
+      }
+    },
+    "provider": "urn:pulumi:s::p::pulumi:providers:aws::example-aws::",
+    "supportsResultReporting": true,
+    "type": "aws:iam/rolePolicy:RolePolicy"
+  },
+  "aws:servicediscovery/service:Service example-listener-cloudmap": {
+    "acceptResources": true,
+    "acceptSecrets": true,
+    "acceptsByteString": true,
+    "custom": true,
+    "customTimeouts": {},
+    "inputs": {
+      "dnsConfig": {
+        "dnsRecords": [
+          {
+            "ttl": 10,
+            "type": "A"
+          }
+        ],
+        "namespaceId": "example-namespace-id",
+        "routingPolicy": "MULTIVALUE"
+      },
+      "name": "example-hooks",
+      "namespaceId": "example-namespace-id",
+      "tags": {
+        "env": "example-env",
+        "project": "example-project",
+        "service": "example-listener"
+      }
+    },
+    "name": "example-listener-cloudmap",
+    "parent": "urn:pulumi:stack::project::envoy-infra:aws:WebhookListener::example-listener",
+    "propertyDependencies": {
+      "dnsConfig": {
+        "urns": [
+          "urn:pulumi:s::p::example:index:Network::network"
+        ]
+      },
+      "name": {},
+      "namespaceId": {
+        "urns": [
+          "urn:pulumi:s::p::example:index:Network::network"
+        ]
+      },
+      "tags": {}
+    },
+    "provider": "urn:pulumi:s::p::pulumi:providers:aws::example-aws::",
+    "supportsResultReporting": true,
+    "type": "aws:servicediscovery/service:Service"
+  },
+  "envoy-infra:aws:WebhookListener example-listener": {
+    "acceptResources": true,
+    "acceptSecrets": true,
+    "acceptsByteString": true,
+    "customTimeouts": {},
+    "inputs": {},
+    "name": "example-listener",
+    "providers": {
+      "aws": "urn:pulumi:s::p::pulumi:providers:aws::example-aws::",
+      "command": "urn:pulumi:s::p::pulumi:providers:command::example-command::",
+      "random": "urn:pulumi:s::p::pulumi:providers:random::example-random::"
+    },
+    "supportsResultReporting": true,
+    "type": "envoy-infra:aws:WebhookListener"
+  },
+  "outputs": {
+    "alarmTopicArn": "arn:aws:sns:example-region-1:000000000000:example-alarms",
+    "apiTokenSecretArn": "arn:aws:secretsmanager:example-region-1:000000000000:secret:example/api-token",
+    "cloudMapNamespaceId": "example-namespace-id",
+    "cloudMapNamespaceName": "example-namespace.internal.example",
+    "clusterArn": "example-cluster-arn",
+    "executionRoleArn": "example-execution-role-arn",
+    "internalUrl": "http://example-hooks.example-namespace.internal.example:9020",
+    "logGroupName": "/ecs/envoy-listener",
+    "securityGroupId": "example-listener-sg",
+    "serviceArn": "arn:example:example-listener-service",
+    "serviceName": "example-listener-service-autonamed",
+    "subnetIds": [
+      "example-subnet-a",
+      "example-subnet-b"
+    ],
+    "taskDefinitionArn": "arn:example:example-listener-task",
+    "taskRoleArn": "arn:example:role/example-listener-task-role",
+    "vpcId": "example-subnet-vpc"
+  }
+}

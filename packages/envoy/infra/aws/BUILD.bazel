@@ -210,8 +210,11 @@ go_test(
         "@com_github_pulumi_pulumi_sdk_v3//go/property",
         "@com_github_pulumi_pulumi_sdk_v3//go/pulumi",
         "@com_github_pulumi_pulumi_sdk_v3//go/pulumi/internals",
+        "@com_github_pulumi_pulumi_sdk_v3//proto/go",
         "@com_github_stretchr_testify//assert",
         "@com_github_stretchr_testify//require",
+        "@org_golang_google_protobuf//encoding/protojson",
+        "@org_golang_google_protobuf//proto",
     ],
 )
 
