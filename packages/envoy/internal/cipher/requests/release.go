@@ -250,19 +250,20 @@ func (u grantUse) recorded(reason string) []recordedField {
 }
 
 // callReasonOf is the reason a session's call gave (said) as its release records it, beside
-// granted, the reason of the request the grant came of: held to a request's own rules by
-// record.Sanitize, since nothing refused it before the release and a field of the log must not
-// stop one, and with each credential in it replaced by credentialform.Mark (redactedText), since
-// nothing checked it for one either. It is held to those rules again after the redaction, since a
-// mark can be longer than what it replaced. It answers "" when Sanitize leaves nothing or leaves
-// granted itself, so the row and the line name a call's reason only where it says something the
-// grant's does not.
+// granted, the reason of the request the grant came of: with each credential in it replaced by
+// credentialform.Mark (redactedText), since nothing checked it for one, and then held to a
+// request's own rules by record.Sanitize, since nothing refused it before the release and a field
+// of the log must not stop one. The detector reads said whole, before Sanitize deletes its line
+// breaks and tabs and cuts it to record.MaxReasonRunes: deleted, a line break joins a curl command
+// to the word before it, and cut, a credential that runs over the cut is a piece no rule finds. It
+// answers "" when Sanitize leaves nothing or leaves granted itself, so the row and the line name a
+// call's reason only where it says something the grant's does not.
 func callReasonOf(said, granted string) string {
 	cleaned := record.Sanitize(said, record.MaxReasonRunes)
 	if cleaned == granted {
 		return ""
 	}
-	return record.Sanitize(redactedText(cleaned), record.MaxReasonRunes)
+	return record.Sanitize(redactedText(said), record.MaxReasonRunes)
 }
 
 // releaseRead is what one caller wants of the shared read. The session's release asks for every

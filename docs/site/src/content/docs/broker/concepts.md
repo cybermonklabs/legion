@@ -3845,9 +3845,15 @@ names a `google-session` secret the service its runtime proved (`google_session_
 how each was decided, the approver, who decided, the lifetime, the reason the session signed, and
 the detail of a refusal. It answers the free text of each row with each credential the detector
 finds replaced by `[redacted]`: the reason the session signed, the detail of a refusal, and, in
-the row's own detail, the reasons a session, a person or the judge gave, the judge's raw answers
-and errors, a call's reason and a release's command. Each event's `redacted` is `true` where
-anything in it was replaced and `false` where nothing was. The `audit` rows stay as written, so
+the row's own detail, the reasons a session, a person or the judge gave, the decision's own copy
+of its detail, the judge's raw answers, errors and checks, why the judge wrote no decision
+(`not_pending`, `not_applied`, `applied_unknown`), a call's reason and a release's command. A
+text exactly as long as the broker cuts one to (400 characters for a reason, 2,000 for the
+judge's answers and errors) also loses its last word, since the cut may have run through a
+credential that no rule finds until it is whole. A denial the policy made keeps each secret's
+name readable (`LISTED_KEY: requester-not-listed`). Each event's `redacted` is `true` where this
+read hid text in it and `false` where it hid none, which includes a text the write already
+replaced, as a release does in a call's reason. The `audit` rows stay as written, so
 the detector's rules of the day also read rows written before them; a backup of the database and
 the `broker: grant log` lines hold the rows as written. A period's end must be at least an hour
 ago, so that every row of it has committed before the review reads it. Each decision and each

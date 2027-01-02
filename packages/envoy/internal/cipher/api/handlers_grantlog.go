@@ -55,10 +55,11 @@ type grantLogResponse struct {
 // thing a second time, once per row of a whole quarter, and drown the log the review's own
 // pipeline keeps. Before it answers, it passes each row's free text through the credential
 // detector (requests.RedactedGrantLogEvent): the request's reason and decision detail, and in
-// the audit detail the reasons a session, a person or the judge gave, the judge's answers and
-// errors, and a release's command. A session can type a credential into any of them, and every
-// account this route admits reads the answer. Each event says in redacted whether anything in it
-// was replaced. The audit rows themselves stay as written.
+// the audit detail the reasons a session, a person or the judge gave, the decision's detail, the
+// judge's answers, errors and checks, why the judge wrote no decision, a call's reason and a
+// release's command. A session can type a credential into any of them, and every account this
+// route admits reads the answer. Each event says in redacted whether this read replaced anything
+// in it. The audit rows themselves stay as written.
 func (s *server) listGrantLog(w http.ResponseWriter, r *http.Request, _ string) {
 	query := r.URL.Query()
 	since, ok := grantLogBound(w, query.Get("since"), "since")

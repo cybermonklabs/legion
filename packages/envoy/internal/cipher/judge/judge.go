@@ -608,13 +608,15 @@ func (r *Runner) refusalNotApplied(p requests.PendingRequest, modelID string, er
 	}
 }
 
+// refusalOf is the judge's refusal as the request's detail holds it: requests.JudgeRefusalLead, the
+// reason cut to requests.JudgeRefusalReasonRunes, and requests.JudgeRefusalEnd, which the grant
+// log reads the reason back by.
 func refusalOf(row verdictRow) string {
-	const end = ". This request will not be granted. Tell whoever gave you this work."
 	why := row.verdict.Reason
 	if failed := decidingFailure(row.checks); failed != nil && failed.Final {
 		why = failed.Detail
 	}
-	return "the model judge refused this request: " + record.Sanitize(why, maxRawAnswer-len(end)-40) + end
+	return requests.JudgeRefusalLead + record.Sanitize(why, requests.JudgeRefusalReasonRunes) + requests.JudgeRefusalEnd
 }
 
 func (r *Runner) logged(p requests.PendingRequest, row verdictRow) {

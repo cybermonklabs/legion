@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store"
@@ -149,8 +150,8 @@ func detectedSpans(text string, spans func(string) [][]int) []credentialform.Spa
 
 // redactedText is text with each run that holds a credential replaced by one credentialform.Mark:
 // a credential of a known form, or one the detector finds (detectedSpans with credentials.Spans).
-// It is for free text read whole, such as a reason, which no cut ended, so it has no rule at the
-// cut. The detector reads a text's first credentials.ScanBytes and hides the rest of a longer one.
+// It is for free text read whole, before anything cut it, so it has no rule at the cut. The
+// detector reads a text's first credentials.ScanBytes and hides the rest of a longer one.
 func redactedText(text string) string {
 	if text == "" {
 		return text
@@ -158,10 +159,70 @@ func redactedText(text string) string {
 	return credentialform.Replace(text, detectedSpans(text, credentials.Spans))
 }
 
+// The model judge's texts as the broker writes them (package judge): it cuts a model's answer and
+// an error it met to JudgeAnswerRunes and a model's reason to record.MaxReasonRunes, and it writes
+// its refusal of a request as JudgeRefusalLead, the reason cut to JudgeRefusalReasonRunes, and
+// JudgeRefusalEnd. They are here rather than in judge so that the grant log reads those texts back
+// (redactedFreeText) by the numbers the judge writes them with.
+const (
+	JudgeAnswerRunes        = 2000
+	JudgeRefusalLead        = "the model judge refused this request: "
+	JudgeRefusalEnd         = ". This request will not be granted. Tell whoever gave you this work."
+	JudgeRefusalReasonRunes = JudgeAnswerRunes - len(JudgeRefusalEnd) - 40
+)
+
+// storedCuts are the lengths, in runes, that the broker cuts a free text to before it writes it
+// (record.Sanitize): record.MaxReasonRunes for a call's reason, the model judge's reasons and
+// applied_unknown, and JudgeAnswerRunes for the judge model's answers, the errors the judge met
+// and not_applied. refusalCuts are the lengths the reason inside the judge's refusal may have been
+// cut to: the model's reason's, and the refusal's own.
+var (
+	storedCuts  = []int{record.MaxReasonRunes, JudgeAnswerRunes}
+	refusalCuts = []int{record.MaxReasonRunes, JudgeRefusalReasonRunes}
+)
+
+// redactedStored is a stored free text with each credential in it replaced by
+// credentialform.Mark, and, where the text is exactly as long as one of cuts, its last word too
+// (credentials.CutSpans): a cut may have run through a credential there that no rule finds until
+// it is whole, as a GitHub token cut to 35 characters after its prefix is no longer a form
+// credentialform names. A text of that length that no cut ended loses its last word as well, which
+// hides more and never less.
+func redactedStored(text string, cuts []int) string {
+	if text == "" {
+		return text
+	}
+	spans := credentials.Spans
+	if slices.Contains(cuts, utf8.RuneCountInString(text)) {
+		spans = credentials.CutSpans
+	}
+	return credentialform.Replace(text, detectedSpans(text, spans))
+}
+
+// redactedFreeText is a free text as the grant log answers it: read by the lengths the broker cuts
+// one to (storedCuts), and the judge's refusal by the lengths its reason is cut to (refusalCuts,
+// judgeRefusalReason).
+func redactedFreeText(text string) string {
+	if reason, ok := judgeRefusalReason(text); ok {
+		return JudgeRefusalLead + redactedStored(reason, refusalCuts) + JudgeRefusalEnd
+	}
+	return redactedStored(text, storedCuts)
+}
+
+// judgeRefusalReason is the reason inside the model judge's refusal of a request,
+// JudgeRefusalLead, the reason, JudgeRefusalEnd: a cut there runs through the middle of the text,
+// where the last word of the whole is not the one it ended. ok is false for any other text.
+func judgeRefusalReason(text string) (string, bool) {
+	rest, lead := strings.CutPrefix(text, JudgeRefusalLead)
+	reason, end := strings.CutSuffix(rest, JudgeRefusalEnd)
+	return reason, lead && end
+}
+
 // grantLogFreeTextKeys are the keys of an audit row's detail object (store.GrantLogEvent.Raw)
-// whose values are free text: a session, a person or a model wrote them, so they can quote a
-// credential. RedactedGrantLogEvent reads each string under such a key, at any depth. Every other
-// key holds a name, an id, a login, a count, a time or a decision, and is left as stored.
+// whose values are free text: a session, a person, a model or an error the broker met wrote them,
+// so they can quote a credential. RedactedGrantLogEvent reads each string under such a key, at any
+// depth, with redactedFreeText, and under detail with redactedDetail. Every other key the broker
+// writes holds a name, an id, a login, a count, a time, a decision or a policy tag, and is left as
+// stored.
 var grantLogFreeTextKeys = []string{
 	// The reason a session signed into its request (grant.used), the reason a request was
 	// cancelled or a grant or an enrollment revoked or expired (request.cancelled, grant.revoked,
@@ -175,56 +236,74 @@ var grantLogFreeTextKeys = []string{
 	"raw_answer",
 	// An error the judge met, which can quote what it read (request.judged).
 	"error",
+	// The decision's own detail on a decided request's row (request.denied, request.granted): a
+	// person's refusal, the judge's refusal, which quotes the model's reason (JudgeRefusalLead),
+	// or the policy's denial; and the detail of each check the judge ran (checks, in
+	// request.judged), which can hold an error's text and the names a reason gave.
+	"detail",
+	// Why the judge wrote no decision (request.judged): the request's state or scope could not be
+	// read, with the error's text (not_pending); the decision was refused, with the error's text
+	// (not_applied); or whether it applied could not be read, with the error's text
+	// (applied_unknown).
+	"not_pending",
+	"not_applied",
+	"applied_unknown",
 	// The command a release ran with, as the release recorded it (grant.used). A list of strings
 	// under it is read as a release reads a command (redactCommand).
 	"command",
 }
 
 // RedactedGrantLogEvent is event as the grant-log route answers it: each credential in its free
-// text replaced by credentialform.Mark, and Redacted true where anything was replaced. The free
-// text is Reason, Detail, and each string under a key of grantLogFreeTextKeys at any depth of Raw.
-// Raw comes back byte for byte where nothing in it changed, and is encoded again otherwise, with
-// the keys of each object in sorted order. The audit rows stay as written: reading through the
-// detector covers every row, those written before a rule the detector has now among them.
+// text replaced by credentialform.Mark, and Redacted true where this read replaced anything. The
+// free text is Reason, Detail, and each string under a key of grantLogFreeTextKeys at any depth of
+// Raw. Raw comes back byte for byte where nothing in it changed, and is encoded again otherwise,
+// with the keys of each object in sorted order. The audit rows stay as written: reading through
+// the detector covers every row, those written before a rule the detector has now among them. A
+// text the write already redacted (call_reason) reads as it was stored, so Redacted can be false
+// for an event that holds a mark.
 func RedactedGrantLogEvent(event store.GrantLogEvent) store.GrantLogEvent {
-	reason, detail := redactedText(event.Reason), redactedDetail(event.Detail)
-	raw, rawChanged := redactedRaw(event.Raw)
+	deniedByPolicy := event.State == "denied" && (event.DecidedBy == "" || event.DecidedBy == PolicyDeniedActor)
+	reason, detail := redactedFreeText(event.Reason), redactedDetail(event.Detail, deniedByPolicy)
+	raw, rawChanged := redactedRaw(event.Raw, event.Actor == PolicyDeniedActor)
 	event.Redacted = reason != event.Reason || detail != event.Detail || rawChanged
 	event.Reason, event.Detail, event.Raw = reason, detail, raw
 	return event
 }
 
-// deniedName is a part of a denial's decision detail as the broker writes it, "<NAME>: <reason>"
-// (newRequest.decisionDetail), with the secret's name in the first group and the reason in the
-// second.
+// deniedName is a part of a denial's decision detail as the policy writes it, "<NAME>: <reason>"
+// (newRequest.decisionDetail, policyDenial), with the secret's name in the first group and the
+// reason in the second.
 var deniedName = regexp.MustCompile(`^([A-Z][A-Z0-9_]*): (.*)$`)
 
-// redactedDetail is a request's decision detail with each credential in it replaced by
-// credentialform.Mark. The broker writes a denial's detail as "<NAME>: <reason>" parts joined by
-// "; ", and a secret's name such as LISTED_KEY before a colon reads to the detector as a key that
-// a credential is assigned to. So where every part has that shape (or is the fixed text of a deny
-// the policy cannot name), each reason is read without its name. Any other detail, an
-// approver's refusal among them, is read whole, so a credential that runs over a "; " is read
-// whole too.
-func redactedDetail(detail string) string {
+// redactedDetail is a decision's detail with each credential in it replaced by
+// credentialform.Mark. The policy writes its denial's detail as "<NAME>: <reason>" parts joined by
+// "; " (byPolicy: a request denied at its creation, whose row records no decider, or under an
+// approval, PolicyDeniedActor), and a secret's name such as LISTED_KEY before a colon reads to the
+// detector as a key that a credential is assigned to. So there, where every part has that shape
+// (or is the fixed text of a deny the policy cannot name), each reason is read without its name.
+// Any other detail is read whole (redactedFreeText): a person's refusal, so a person who wrote
+// "PASSWORD: <value>" has the value hidden, and the judge's, and one whose parts run a credential
+// over a "; ".
+func redactedDetail(detail string, byPolicy bool) string {
 	parts := strings.Split(detail, "; ")
 	for _, part := range parts {
-		if !deniedName.MatchString(part) && part != unexplainedDenial {
-			return redactedText(detail)
+		if !byPolicy || !deniedName.MatchString(part) && part != unexplainedDenial {
+			return redactedFreeText(detail)
 		}
 	}
 	for i, part := range parts {
 		if named := deniedName.FindStringSubmatch(part); named != nil {
-			parts[i] = named[1] + ": " + redactedText(named[2])
+			parts[i] = named[1] + ": " + redactedFreeText(named[2])
 		}
 	}
 	return strings.Join(parts, "; ")
 }
 
 // redactedRaw is raw with each string under a key of grantLogFreeTextKeys redacted, and whether
-// anything changed. A raw that is not JSON, or in which nothing changed, comes back as it was.
-// Numbers keep their digits (json.Decoder.UseNumber).
-func redactedRaw(raw json.RawMessage) (json.RawMessage, bool) {
+// anything changed; byPolicy is whether the row's actor is the policy (PolicyDeniedActor), whose
+// detail redactedDetail reads part by part. A raw that is not JSON, or in which nothing changed,
+// comes back as it was. Numbers keep their digits (json.Decoder.UseNumber).
+func redactedRaw(raw json.RawMessage, byPolicy bool) (json.RawMessage, bool) {
 	if len(raw) == 0 {
 		return raw, false
 	}
@@ -234,7 +313,7 @@ func redactedRaw(raw json.RawMessage) (json.RawMessage, bool) {
 	if decoder.Decode(&doc) != nil {
 		return raw, false
 	}
-	doc, changed := redactedNode(doc, false)
+	doc, changed := redactedNode(doc, nil, byPolicy)
 	if !changed {
 		return raw, false
 	}
@@ -248,21 +327,23 @@ func redactedRaw(raw json.RawMessage) (json.RawMessage, bool) {
 }
 
 // redactedNode is node with each string under a key of grantLogFreeTextKeys redacted, and whether
-// anything changed: every string where free is true, since a key above it named free text. A list
-// of strings under command is read as a command (redactCommand, with no value handed out).
-func redactedNode(node any, free bool) (any, bool) {
+// anything changed: read is how the key nearest above node reads a string (redactedDetail under
+// detail, redactedFreeText under any other key of the list), nil where no key above it names free
+// text. A list of strings under command is read as a command (redactCommand, with no value handed
+// out).
+func redactedNode(node any, read func(string) string, byPolicy bool) (any, bool) {
 	switch node := node.(type) {
 	case string:
-		if !free {
+		if read == nil {
 			return node, false
 		}
-		redacted := redactedText(node)
+		redacted := read(node)
 		return redacted, redacted != node
 	case []any:
 		changed := false
 		for i, item := range node {
 			var itemChanged bool
-			node[i], itemChanged = redactedNode(item, free)
+			node[i], itemChanged = redactedNode(item, read, byPolicy)
 			changed = changed || itemChanged
 		}
 		return node, changed
@@ -273,7 +354,7 @@ func redactedNode(node any, free bool) (any, bool) {
 			if args, ok := commandArguments(key, value); ok {
 				value, valueChanged = redactedCommand(args)
 			} else {
-				value, valueChanged = redactedNode(value, free || slices.Contains(grantLogFreeTextKeys, key))
+				value, valueChanged = redactedNode(value, readerOf(key, read, byPolicy), byPolicy)
 			}
 			node[key] = value
 			changed = changed || valueChanged
@@ -281,6 +362,17 @@ func redactedNode(node any, free bool) (any, bool) {
 		return node, changed
 	}
 	return node, false
+}
+
+// readerOf is how a string under key is read, given read, the reader of the key above it.
+func readerOf(key string, read func(string) string, byPolicy bool) func(string) string {
+	switch {
+	case key == "detail":
+		return func(detail string) string { return redactedDetail(detail, byPolicy) }
+	case slices.Contains(grantLogFreeTextKeys, key):
+		return redactedFreeText
+	}
+	return read
 }
 
 // commandArguments is the arguments of value where key is command and value is a list of strings.

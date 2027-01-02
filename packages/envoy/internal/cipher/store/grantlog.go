@@ -127,10 +127,13 @@ type GrantLogEvent struct {
 	// credential. Otherwise it answers the object with each credential replaced with [redacted],
 	// encoded again, with the keys of each object in sorted order.
 	Raw json.RawMessage `json:"raw,omitzero"`
-	// Redacted is true where the grant-log route replaced a credential in Reason, in Detail or in
-	// a free-text key of Raw, and false where it found none. The route's response always has it.
-	// LogGrantEvent does not write it: that line is written when the broker decides and passes
-	// through no detector, so false there would claim a check that never ran.
+	// Redacted is true where this read of the grant log hid text: it replaced a credential in
+	// Reason, in Detail or in a free-text key of Raw. It is false where the read replaced nothing,
+	// which includes a text the write already replaced (a call's reason, which a release redacts
+	// before it records it), so false does not say the stored row holds no [redacted]. The
+	// route's response always has it. LogGrantEvent does not write it: that line is written when
+	// the broker decides and passes through no detector, so false there would claim a check that
+	// never ran.
 	Redacted bool `json:"redacted"`
 }
 

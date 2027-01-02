@@ -882,8 +882,11 @@ func routes() []apiRoute {
 		// decided. ?after resumes after an id and ?limit bounds the page, which is a thousand
 		// rows at most. ?until must be at least an hour before now, so that every row of the
 		// period has committed before the review reads it. Each credential in a row's free text
-		// (the reasons, the decision detail, the judge's answers and errors, a release's command)
-		// is answered as [redacted], and each event's redacted says whether anything in it was.
+		// (the reasons, both copies of a decision's detail, the judge's answers, errors and
+		// checks, why the judge wrote no decision, a call's reason and a release's command) is
+		// answered as [redacted], and each event's redacted says whether this read hid text in
+		// it: it can be false where the write already replaced the text, as a release does in a
+		// call's reason.
 		// It is the one route readsGrantLog reaches: the review reads the broker's record and
 		// changes nothing in it.
 		{http.MethodGet, "/v1/grant-log", accountAuth(readsGrantLog, (*server).listGrantLog)},
