@@ -318,6 +318,15 @@ func (r *dispatchBrokerRig) createIssue(project, title, spec string) string {
 	return created.Key
 }
 
+func pathPastVersion(path string) string {
+	rest, versioned := strings.CutPrefix(path, "/api/v")
+	if !versioned {
+		return path
+	}
+	_, route, _ := strings.Cut(rest, "/")
+	return "/" + route
+}
+
 func (r *dispatchBrokerRig) call(method, path string, person bool, body any, want int, into any) {
 	r.t.Helper()
 	var reader io.Reader

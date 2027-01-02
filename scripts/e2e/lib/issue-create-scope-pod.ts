@@ -13,7 +13,7 @@ try {
     broker !== "1" ||
     !project ||
     !title ||
-    (path !== "/api/v1/issues" && path !== "/api/v2/issues")
+    path !== "/api/v2/issues"
   ) {
     throw new Error("invalid probe inputs");
   }
