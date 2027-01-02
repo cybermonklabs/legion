@@ -3,9 +3,9 @@ import { useCallback, useMemo } from "react";
 import { issueListingQuery, listingFirstPageQuery } from "../../api/queries";
 import type { Actor, IssueSummary } from "../../api/types";
 import { claimIsTakeable } from "../../components/list/holder";
+import { openIssueStatuses } from "../../lib/issue-status";
 import { actorLabelText } from "../refs/AgentName";
 import { useAgentRegistry } from "../refs/agent-registry";
-import { openIssueStatuses } from "./board-model";
 import { claimHolders } from "./issue-filters";
 import { agentsOf, buildItems } from "./issues-table-model";
 
