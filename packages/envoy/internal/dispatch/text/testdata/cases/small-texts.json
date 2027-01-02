@@ -144,7 +144,7 @@
     "name": "a backtick in a paragraph and one in the table under it",
     "text": "a ` b\n| CORE-1 ` | c |\n| --- | --- |\n| 1 | 2 |\n",
     "blocks": [["paragraph", "a ` b"], ["table", "| CORE-1 ` | c |\n| --- | --- |\n| 1 | 2 |"]],
-    "go": {"why": "takes the start of a paragraph for the start of the table under it, and looks for code spans over both", "blocks": [["text", "a ` b\n| CORE-1 ` | c |\n| --- | --- |\n| 1 | 2 |"]], "code": ["CORE-1"]}
+    "go": {"why": "looks for code spans over a paragraph and the table under it", "code": ["CORE-1"]}
   },
   {
     "name": "a backtick in front matter",
@@ -364,8 +364,7 @@
   {
     "name": "a table under a paragraph, and a line under the table",
     "text": "Lead.\n| a |\n| --- |\n| 1 |\nafter\n\nEnd.\n",
-    "blocks": [["paragraph", "Lead."], ["table", "| a |\n| --- |\n| 1 |\nafter"], ["paragraph", "End."]],
-    "go": {"why": "takes the start of a paragraph for the start of the table under it", "blocks": [["text", "Lead.\n| a |\n| --- |\n| 1 |\nafter"], ["text", "End."]]}
+    "blocks": [["paragraph", "Lead."], ["table", "| a |\n| --- |\n| 1 |\nafter"], ["paragraph", "End."]]
   },
   {
     "name": "two lists and a rule",

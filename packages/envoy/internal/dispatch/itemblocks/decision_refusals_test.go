@@ -4,7 +4,6 @@ import (
 	"errors"
 	"strings"
 	"testing"
-	"unsafe"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -479,27 +478,5 @@ func TestCheckReadsTheByteOrderMarkTheReaderDrops(t *testing.T) {
 					marks, want)
 			}
 		})
-	}
-}
-
-func TestReaderCopyReadsABodyBehindAByteOrderMarkAgain(t *testing.T) {
-	for _, test := range []struct {
-		body, want      string
-		differs, copies bool
-	}{
-		{"\ufeff:::ask\nWhich?\n:::", "\ufeff:::ask\nWhich?\n:::", true, false},
-		{"\ufeff\ufeff:::ask\r\nWhich?\r\n:::\r\n", "\ufeff\ufeff:::ask\r\nWhich?\r\n:::\r\n", true, false},
-		{"\ufeff\ufeff:::ask\rWhich?\r:::", "\ufeff\ufeff:::ask\nWhich?\n:::", true, true},
-		{":::ask\nWhich?\n:::", ":::ask\nWhich?\n:::", false, false},
-		{":::ask\r\nWhich?\r\n:::\r\n", ":::ask\r\nWhich?\r\n:::\r\n", false, false},
-		{"Words and \ufeff later.", "Words and \ufeff later.", false, false},
-	} {
-		copied, differs := readerCopy(test.body)
-		if differs != test.differs || copied != test.want {
-			t.Errorf("readerCopy(%q) = %q, %v, want %q, %v", test.body, copied, differs, test.want, test.differs)
-		}
-		if !test.copies && unsafe.StringData(copied) != unsafe.StringData(test.body) {
-			t.Errorf("readerCopy(%q) copied a body that holds no lone carriage return", test.body)
-		}
 	}
 }

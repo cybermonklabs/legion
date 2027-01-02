@@ -99,7 +99,7 @@ func (s *Server) PlanReplyBlock(
 			"block %s of %s %s names an issue you may not see, so its words cannot be quoted; leave quote out to answer the whole block",
 			blockID, kind, itemID)
 	}
-	if err := block.SetQuote(text, quote, occurrence); err != nil {
+	if err := block.SetQuote(ctx, s.Deps.Text, text, quote, occurrence); err != nil {
 		return refs.ItemRepair{}, nil, err
 	}
 	return repair, block, nil
