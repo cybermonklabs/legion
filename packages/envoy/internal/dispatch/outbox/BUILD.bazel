@@ -212,22 +212,30 @@ ROLE_ONCE = {
     "outbox_role_once_looked_up_test": "TestALookedUpRoleMessageArrivesOnce",
 }
 
+# Each half of a part of role_orders_test.go.
 # keep
 ROLE_ORDERS = {
-    "outbox_role_orders_messages_test": "TestNoOrderLosesOrRepeatsARolesMessage",
-    "outbox_role_orders_beside_follower_test": "TestNoOrderLosesOrRepeatsAMentionBesideTheCopyOfAFollower",
-    "outbox_role_orders_beside_follower_lost_test": "TestNoOrderLosesOrRepeatsAMentionBesideTheCopyOfAFollowerAfterALostAnswer",
-    "outbox_role_orders_beside_route_test": "TestNoOrderLosesOrRepeatsAMentionBesideTheCopyOfARoute",
-    "outbox_role_orders_beside_route_lost_test": "TestNoOrderLosesOrRepeatsAMentionBesideTheCopyOfARouteAfterALostAnswer",
-    "outbox_role_orders_before_follower_test": "TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfAFollower",
-    "outbox_role_orders_before_follower_lost_test": "TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfAFollowerAfterALostAnswer",
-    "outbox_role_orders_before_route_test": "TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfARoute",
-    "outbox_role_orders_before_route_lost_test": "TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfARouteAfterALostAnswer",
-    "outbox_role_orders_before_looked_up_route_lost_test": "TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfALookedUpRouteAfterALostAnswer",
-    "outbox_role_orders_ended_follower_test": "TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfAFollower",
-    "outbox_role_orders_ended_follower_lost_test": "TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfAFollowerAfterALostAnswer",
-    "outbox_role_orders_ended_route_test": "TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfARoute",
-    "outbox_role_orders_ended_route_lost_test": "TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfARouteAfterALostAnswer",
+    "outbox_role_orders_%s_%s_test" % (part, half): test + where
+    for part, test in {
+        "messages": "TestNoOrderLosesOrRepeatsARolesMessage",
+        "beside_follower": "TestNoOrderLosesOrRepeatsAMentionBesideTheCopyOfAFollower",
+        "beside_follower_lost": "TestNoOrderLosesOrRepeatsAMentionBesideTheCopyOfAFollowerAfterALostAnswer",
+        "beside_route": "TestNoOrderLosesOrRepeatsAMentionBesideTheCopyOfARoute",
+        "beside_route_lost": "TestNoOrderLosesOrRepeatsAMentionBesideTheCopyOfARouteAfterALostAnswer",
+        "before_follower": "TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfAFollower",
+        "before_follower_lost": "TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfAFollowerAfterALostAnswer",
+        "before_route": "TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfARoute",
+        "before_route_lost": "TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfARouteAfterALostAnswer",
+        "before_looked_up_route_lost": "TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfALookedUpRouteAfterALostAnswer",
+        "ended_follower": "TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfAFollower",
+        "ended_follower_lost": "TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfAFollowerAfterALostAnswer",
+        "ended_route": "TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfARoute",
+        "ended_route_lost": "TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfARouteAfterALostAnswer",
+    }.items()
+    for half, where in {
+        "holder_read": "WhereTheHolderIsRead",
+        "no_holder_read": "WhereNoHolderIsRead",
+    }.items()
 }
 
 go_library(
@@ -461,6 +469,7 @@ go_test(
         "role_once_programs_test.go",
         "role_once_test.go",
         "role_orders_test.go",
+        "role_orders_today_test.go",
         "role_orders_world_test.go",
         "role_retry_copy_test.go",
         "role_schema_transaction_test.go",
@@ -500,7 +509,7 @@ go_test(
     # Each excluded root runs in a part below.
     args = [
         "-test.skip",
-        anchored(ALONE + DELIVERY_COST + EXPECTS_REPLY + PUBLISH_ORDER_MODEL + PUBLISH_ORDER_DELIVERY_MODEL + ROLE_ONCE.values() + ROLE_ORDERS.values() + [
+        anchored(ALONE + DELIVERY_COST + EXPECTS_REPLY + PUBLISH_ORDER_MODEL + PUBLISH_ORDER_DELIVERY_MODEL + ROLE_ONCE.values() + ROLE_ORDERS.values() + ["TestTodayEndedRouteLost", "TestTodayBeforeFollowerLost"] + [
             test
             for tests in SMALL_PARTS.values()
             for test in tests
@@ -984,9 +993,36 @@ filegroup(
             anchored([test]),
         ],
         deadline = 60,
-        services = ["postgres"],
         shared = True,
         tags = ["cpu:4"],
     )
     for name, test in ROLE_ORDERS.items()
+]
+
+[
+    go_test_part(
+        name = name,
+        size = "small",
+        timeout = "short",
+        of = "outbox_test",
+        args = [
+            "-test.run",
+            anchored([test]),
+        ],
+        deadline = 60,
+        services = services,
+        shared = True,
+        tags = ["exclusive"],
+    )
+    for name, test, services in [
+        ("alone_%s_today_test" % part, test, ["postgres"])
+        for part, test in {
+            "ended_route_lost": "TestTodayEndedRouteLost",
+            "before_follower_lost": "TestTodayBeforeFollowerLost",
+        }.items()
+    ] + [
+        ("alone_%s_%s_test" % (part, half), ROLE_ORDERS["outbox_role_orders_%s_%s_test" % (part, half)], ["postgres_dispatch"])
+        for part in ["ended_route_lost", "before_follower_lost"]
+        for half in ["holder_read", "no_holder_read"]
+    ]
 ]
