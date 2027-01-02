@@ -147,22 +147,39 @@ func TestLeaveQueuesTheClaimRelease(t *testing.T) {
 
 func TestAGoverningRootStopLeavesTheOperatorsTreeAlone(t *testing.T) {
 	t.Parallel()
-	pool := migratedPool(t)
-	root, child := "LEGION-208", "LEGION-209"
-	seedAt(t, pool, record.Issue{Key: root, Tree: root, Project: "LEGION", Repo: "sjawhar/legion", GitHubRepo: "sjawhar/legion",
-		DefaultBranch: "main", Rank: "U", Status: "in_progress", Generation: 1, LastDispatchSeq: 1}, phase.Implementing)
-	seedAt(t, pool, record.Issue{Key: child, Tree: root, Parent: &root, Project: "LEGION", Repo: "sjawhar/legion", GitHubRepo: "sjawhar/legion",
-		DefaultBranch: "main", Rank: "V", Status: "in_progress", Generation: 1, LastDispatchSeq: 1}, phase.Implementing)
-	seedOperatorTree(t, pool, root)
-	applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))("person-backlog",
-		intake.DispatchIssue{Key: root, Status: "backlog", Type: "issue.updated", Seq: 2, Rank: "U", Title: root,
-			ResolvedRepo: "sjawhar/legion", PersonActor: "smoke", StatusChanged: true})
-	if got := issueRecord(t, pool, root); got.StoppedBy != root {
-		t.Fatalf("the stop of %s was recorded as %q, want its own key", root, got.StoppedBy)
-	}
-	if got := issueRecord(t, pool, child); got.StoppedBy != "" || got.Phase != phase.Implementing {
-		t.Fatalf("the operator's member %s after the governing root stopped is at %s, stopped by %q; want its work left alone",
-			child, got.Phase, got.StoppedBy)
+	for _, prepared := range []bool{false, true} {
+		name := "direct"
+		if prepared {
+			name = "prepared from Dispatch"
+		}
+		t.Run(name, func(t *testing.T) {
+			pool := migratedPool(t)
+			root, child := "LEGION-208", "LEGION-209"
+			seedAt(t, pool, record.Issue{Key: root, Tree: root, Project: "LEGION", Repo: "sjawhar/legion", GitHubRepo: "sjawhar/legion",
+				DefaultBranch: "main", Rank: "U", Status: "in_progress", Generation: 1, LastDispatchSeq: 1}, phase.Implementing)
+			seedAt(t, pool, record.Issue{Key: child, Tree: root, Parent: &root, Project: "LEGION", Repo: "sjawhar/legion", GitHubRepo: "sjawhar/legion",
+				DefaultBranch: "main", Rank: "V", Status: "in_progress", Generation: 1, LastDispatchSeq: 1}, phase.Implementing)
+			seedOperatorTree(t, pool, root)
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			fact := intake.DispatchIssue{Key: root, Status: "backlog", Type: "issue.updated", Seq: 2, Rank: "U", Title: root,
+				ResolvedRepo: "sjawhar/legion", PersonActor: "smoke", StatusChanged: true}
+			if prepared {
+				applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+					ctx = WithDispatchStop(ctx, root, parkStopActor(fact), fact.Seq, []string{root, child})
+					_, err := engine.Apply(ctx, tx, fact)
+					return err
+				})
+			} else {
+				applyFacts(t, pool, engine)("person-backlog", fact)
+			}
+			if got := issueRecord(t, pool, root); got.StoppedBy != root {
+				t.Fatalf("the stop of %s was recorded as %q, want its own key", root, got.StoppedBy)
+			}
+			if got := issueRecord(t, pool, child); got.StoppedBy != "" || got.Phase != phase.Implementing {
+				t.Fatalf("the operator's member %s after the governing root stopped is at %s, stopped by %q; want its work left alone",
+					child, got.Phase, got.StoppedBy)
+			}
+		})
 	}
 }
 
