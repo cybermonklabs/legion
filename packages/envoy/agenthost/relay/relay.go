@@ -220,13 +220,18 @@ func (r *Relay) serve(run context.Context, s *socket) (err error) {
 		case <-ticks.C():
 			ticks.Reset(pingInterval)
 			ctx, cancel := r.clock.WithTimeout(s.ctx, pongLimit)
+			unwatch := context.AfterFunc(run, cancel)
 			err := s.ping(ctx)
-			unanswered := ctx.Err() != nil && s.ctx.Err() == nil
+			unanswered := ctx.Err() != nil && s.ctx.Err() == nil && run.Err() == nil
+			unwatch()
 			cancel()
-			if unanswered {
+			switch {
+			case run.Err() != nil && s.ctx.Err() == nil:
+				r.drain(s)
+				return run.Err()
+			case unanswered:
 				return &CloseError{Code: int(websocket.StatusAbnormalClosure), Reason: "no pong within 20 s"}
-			}
-			if err != nil {
+			case err != nil:
 				return err
 			}
 		}
