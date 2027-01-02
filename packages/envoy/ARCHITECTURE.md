@@ -2643,6 +2643,7 @@ The six share one module, which pins their dependency versions, and one image; t
   On the other channels it also takes the message that the build before sends, which can hold a key.
 
 - Open pages read on connections of their own: a live socket, the check of an open socket's credential, the relay of events and the passes behind the live views take them from the live pages' pool (`store.OnLivePool`), where no statement of a request runs.
+  A read that several pages share, such as who may be kept from a row, starts from the server's lifetime and not from a page, so it takes that mark itself: without it, every open page waits behind the requests.
   So requests that hold every other connection close no open page and hold back no event.
   The server puts the mark on the context of that work and not on single statements, so what a live view calls reads there too, and a viewer's statement keeps its role and its settings there.
   Live work joins no read that a request began (`connwait.BesideRequests`), because that read waits for a connection that requests use up.

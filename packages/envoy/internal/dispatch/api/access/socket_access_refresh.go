@@ -61,7 +61,7 @@ func (s *Server) refreshSocketAccess(checks clock.Clock, before bool) (restricte
 // restrictionsFromNow is access.ReadRestrictions, read after the call and shared by every live view that asks meanwhile.
 func (s *Server) restrictionsFromNow(ctx context.Context) (access.Restrictions, error) {
 	return s.Restrictions.Get(ctx, func() (access.Restrictions, error) {
-		bounded, cancel := context.WithTimeout(s.Lifetime, restrictionsReadLimit)
+		bounded, cancel := context.WithTimeout(store.OnLivePool(s.Lifetime), restrictionsReadLimit)
 		defer cancel()
 		return access.ReadRestrictions(bounded, s.Database())
 	})
