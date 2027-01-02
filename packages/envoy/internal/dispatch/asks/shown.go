@@ -376,6 +376,8 @@ type Filter struct {
 	// Document is a document of Issue, and narrows its asks to those of the document's blocks and quotes,
 	// with the sources of the questions that it copied.
 	Document string
+	// Kind is approval for the requests for an approval, or question for all other asks.
+	Kind     string
 	State    string
 	Projects []string
 	// WaitsOn is a login that the asks wait on.
@@ -420,6 +422,12 @@ func Across(credential []byte, filter Filter, page *Page) Case {
 			s.where(`exists (select 1 from artifacts doc where doc.id = ` + held + `::uuid and doc.kind = 'doc')`)
 			s.where(`(coalesce(a.block_artifact_id, (a.anchor->>'artifact_id')::uuid) = `+held+`::uuid
 			or a.id::text = any(array(`+refs.CopiedAsks(held)+`)))`, rows.BlockArtifactID, rows.Anchor)
+		}
+		switch filter.Kind {
+		case "approval":
+			s.where(`a.kind = 'approval'`, rows.Kind)
+		case "question":
+			s.where(`a.kind <> 'approval'`, rows.Kind)
 		}
 		if len(filter.Projects) > 0 {
 			s.where(`a.project_key = any(`+s.arg(filter.Projects)+`::text[])`, rows.ProjectKey)
