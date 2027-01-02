@@ -191,7 +191,6 @@ if [ "$at" -gt 0 ]; then
   case "$word" in
     git) [ "$next" = push ] || run "$@" ;;
     gerrit) [ "$next" = upload ] || run "$@" ;;
-    lattice) [ "$next" = publish ] || run "$@" ;;
     "" | *[!A-Za-z0-9_-]*) ;;
     *) case "$builtins" in *" $word "*) run "$@" ;; esac ;;
   esac
@@ -230,9 +229,11 @@ while :; do
         break
         ;;
       lattice)
-        final=builtin
-        [ "$next" = publish ] && final=push
-        break
+        if [ -n "${LEGION_LATTICE_WORKSPACE:-}" ]; then
+          final=builtin
+          [ "$next" = publish ] && final=push
+          break
+        fi
         ;;
       "") refuse "jj's command word is empty, which jj runs as an alias named \"\" and this wrapper does not read" ;;
       *[!A-Za-z0-9_-]*) refuse "jj's command word '$word' is no built-in command, and it holds characters this wrapper does not read as an alias name, so it cannot tell whether jj runs it as a push" ;;
