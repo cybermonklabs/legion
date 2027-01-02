@@ -1821,6 +1821,274 @@ for (const [how, { lines, parent, prompt, shown }] of Object.entries(HELD_PROMPT
   })
 }
 
+type HeldOrderStep =
+  | { readonly kind: "report"; readonly event: ModEvent; readonly name: string }
+  | {
+      readonly kind: "line"
+      readonly lines: string
+      readonly name: string
+      readonly placed: string
+    }
+  | { readonly kind: "wait" }
+
+interface HeldOrder {
+  readonly prompts: readonly {
+    readonly line: "after its report" | "before its report" | "never"
+    readonly uuid: string
+  }[]
+  readonly steps: readonly HeldOrderStep[]
+}
+
+function seededDraw(seed: number): (count: number) => number {
+  let state = seed >>> 0
+  return (count) => {
+    state = (state + 0x6d2b79f5) >>> 0
+    let mixed = Math.imul(state ^ (state >>> 15), state | 1)
+    mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), mixed | 61)
+    return ((mixed ^ (mixed >>> 14)) >>> 0) % count
+  }
+}
+
+function heldOrder(seed: number): HeldOrder {
+  const draw = seededDraw(seed)
+  const pick = <T>(items: readonly T[]): T => items[draw(items.length)] as T
+  let reportAt = 1_003
+  const reports = Array.from({ length: 2 + draw(2) }, (_, index) => {
+    const at = reportAt
+    reportAt += pick([0, 1, 2])
+    return { at, uuid: `p${index + 1}` }
+  })
+  const lastReport = reports.at(-1)?.at ?? reportAt
+  const near = (): number => pick(reports).at + pick([-1, 0, 1])
+  const answerAt = lastReport + pick([0, 1, 497])
+  const dropFrom = draw(reports.length + 1)
+  const dropTo = dropFrom === reports.length ? dropFrom : dropFrom + draw(reports.length - dropFrom)
+  const written: {
+    after: number
+    at: number
+    kind: "answer" | "compaction" | "context" | "prompt"
+    uuid: string
+  }[] = []
+  let promptLineAt = 1_000
+  for (const [index, { at, uuid }] of reports.entries()) {
+    if (index >= dropFrom && index <= dropTo) continue
+    promptLineAt = Math.max(promptLineAt, at - pick([0, 2]))
+    written.push({ after: index, at: promptLineAt, kind: "prompt", uuid })
+  }
+  written.splice(
+    dropFrom === reports.length
+      ? draw(written.length + 1)
+      : written.filter(({ after }) => after < dropFrom).length,
+    0,
+    {
+      after: dropFrom === reports.length ? 0 : dropTo + 1,
+      at: near(),
+      kind: "compaction",
+      uuid: "compact",
+    },
+  )
+  written.push({ after: reports.length + 2, at: answerAt, kind: "answer", uuid: "answer-row" })
+  for (let index = 1 + draw(2); index > 0; index -= 1) {
+    written.splice(draw(written.length + 1), 0, {
+      after: 0,
+      at: near(),
+      kind: "context",
+      uuid: `x${index}`,
+    })
+  }
+  let parent = "ready"
+  const lines = written.map(({ at, kind, uuid }): HeldOrderStep => {
+    const parentUuid = parent
+    parent = kind === "compaction" ? "compact-summary" : uuid
+    const text =
+      kind === "prompt"
+        ? journalLine(SESSION, uuid, at, {
+            message: { content: `The prompt ${uuid}.`, role: "user" },
+            parentUuid,
+            type: "user",
+          })
+        : kind === "context"
+          ? contextLine(uuid, parentUuid, at)
+          : kind === "answer"
+            ? responseLine(uuid, parentUuid, at, "The answer.")
+            : journalLine(SESSION, uuid, at, {
+                compactMetadata: { trigger: "auto" },
+                parentUuid,
+                subtype: "compact_boundary",
+                type: "system",
+              }) +
+              journalLine(SESSION, "compact-summary", at, {
+                isCompactSummary: true,
+                isVisibleInTranscriptOnly: true,
+                message: { content: "The summary.", role: "user" },
+                parentUuid: uuid,
+                type: "user",
+              })
+    return { kind: "line", lines: text, name: `${uuid}@${at}`, placed: parent }
+  })
+  const mod: HeldOrderStep[] = [
+    ...reports.map(
+      ({ at, uuid }): HeldOrderStep => ({
+        event: reportedPrompt(uuid, at),
+        kind: "report",
+        name: `${uuid}@${at}`,
+      }),
+    ),
+    {
+      event: stepAt("turn", "The answer.", answerAt, true),
+      kind: "report",
+      name: `step@${answerAt}`,
+    },
+    { event: responseRow("answer-row", "The answer."), kind: "report", name: "reply" },
+  ]
+  const steps: HeldOrderStep[] = []
+  let reported = 0
+  let read = 0
+  const readFirst = new Set<string>()
+  while (reported < mod.length || read < lines.length) {
+    const line = written[read]
+    const lineMayCome = reported >= (line?.after ?? Number.POSITIVE_INFINITY)
+    if (lineMayCome && (reported === mod.length || draw(2) === 0)) {
+      if (line?.kind === "prompt" && reported === line.after) readFirst.add(line.uuid)
+      const next = lines[read++]
+      if (next !== undefined) steps.push(next)
+    } else {
+      const next = mod[reported++]
+      if (next !== undefined) steps.push(next)
+    }
+  }
+  steps.splice(draw(steps.length + 1), 0, { kind: "wait" })
+  steps.push({ kind: "wait" })
+  return {
+    prompts: reports.map(({ uuid }) => ({
+      line: readFirst.has(uuid)
+        ? "before its report"
+        : written.some((line) => line.uuid === uuid)
+          ? "after its report"
+          : "never",
+      uuid,
+    })),
+    steps,
+  }
+}
+
+function heldOrderText({ steps }: HeldOrder): string {
+  return steps
+    .map((step) =>
+      step.kind === "wait" ? "750 ms" : step.kind === "line" ? `line ${step.name}` : step.name,
+    )
+    .join(", ")
+}
+
+async function heldOrderFaults(order: HeldOrder): Promise<string[]> {
+  const configDir = await transcriptState()
+  const path = transcriptPath(configDir, SESSION)
+  await mkdir(dirname(path), { recursive: true })
+  await writeFile(path, "")
+  const placed = spyOn(ClaudePlacement.prototype, "place")
+  const live = running(undefined, SESSION, {
+    now: () => 90_000,
+    transcript: { configDir, sessionId: SESSION },
+  })
+  const state = () => `${heldOrderText(order)}; ${live.warnings.join(" | ")}`
+  const read = async (lines: string, uuid: string, name: string) => {
+    await appendFile(path, lines)
+    await turnsUntil(
+      `the line of ${name}`,
+      () => placed.mock.calls.some(([placedUuid]) => placedUuid === uuid),
+      { state, turn: () => fs.utimes(path, new Date(), new Date()) },
+    )
+  }
+  const replayed = async (reply: string) => {
+    await live.control(SESSION, replayRequest, reply)
+    await turnsUntil(`the replay on ${reply}`, () => live.answered(reply) !== undefined, { state })
+    return idsAndPlaces(live.answered(reply)?.frames ?? [])
+  }
+  try {
+    await live.control(SESSION, watchRequest)
+    await replayed("_INBOX.watched")
+    await read(contextLine("ready", null, 1_000), "ready", "ready@1000")
+    jest.useFakeTimers()
+    try {
+      for (const step of order.steps) {
+        if (step.kind === "wait") {
+          jest.advanceTimersByTime(AGENT_STREAM_HELD_ROW_MS)
+        } else if (step.kind === "line") {
+          await read(step.lines, step.placed, step.name)
+        } else {
+          const seen = live.observed.length
+          live.mod.push(step.event)
+          await turnsUntil(
+            `the report of ${step.name}`,
+            () =>
+              step.event.kind === "step"
+                ? placesById(live.frames(SESSION)).has("a:turn:0")
+                : live.observed.length > seen,
+            { state },
+          )
+        }
+        await settle()
+      }
+    } finally {
+      jest.useRealTimers()
+    }
+    const places = new Map(
+      [...placesById(live.frames(SESSION))].map(([id, seen]) => [id, seen.at(-1) ?? Number.NaN]),
+    )
+    const shown = [...places]
+      .map(([id, at]) => ({ at, id }))
+      .sort((one, other) => one.at - other.at)
+    const replay = await replayed("_INBOX.orders")
+    const listed = (rows: readonly { at: number; id: string }[]) =>
+      rows.map(({ at, id }) => `${id}@${at}`).join(" ")
+    const faults: string[] = []
+    if (listed(replay) !== listed(shown)) {
+      faults.push(`live ${listed(shown)} but a replay ${listed(replay)}`)
+    }
+    for (const [index, { at, id }] of shown.entries()) {
+      const above = shown[index - 1]
+      if (above?.at === at) faults.push(`${above.id} and ${id} share ${at}`)
+    }
+    const reply = places.get("a:turn:0")
+    if (reply === undefined) faults.push("the reply never shows")
+    for (const [index, { line, uuid }] of order.prompts.entries()) {
+      const at = places.get(`u:${uuid}`)
+      if (at === undefined) {
+        faults.push(`${uuid} never shows`)
+        continue
+      }
+      const earlier = order.prompts[index - 1]
+      const earlierAt = earlier === undefined ? undefined : places.get(`u:${earlier.uuid}`)
+      const lineOutranksReport = line === "before its report" && earlier?.line === "never"
+      if (earlierAt !== undefined && earlierAt >= at && !lineOutranksReport) {
+        faults.push(`${uuid} at ${at} stands above ${earlier?.uuid} at ${earlierAt}`)
+      }
+      if (reply !== undefined && at >= reply) faults.push(`${uuid} at ${at} stands below its reply`)
+    }
+    return faults
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+    placed.mockRestore()
+  }
+}
+
+const HELD_ORDERS_PER_TEST = 250
+
+for (const first of [7_001, 7_251, 7_501, 7_751]) {
+  const last = first + HELD_ORDERS_PER_TEST - 1
+  test(`reported rows keep a place of their own, the order of their reports and a place above their reply, live and in a replay, in the orders of seeds ${first} to ${last}`, async () => {
+    const failed: string[] = []
+    for (let seed = first; seed <= last; seed += 1) {
+      const order = heldOrder(seed)
+      const faults = await heldOrderFaults(order)
+      if (faults.length > 0)
+        failed.push(`seed ${seed}: ${heldOrderText(order)}: ${faults.join("; ")}`)
+    }
+    expect(failed).toEqual([])
+  })
+}
+
 test("an engine task notification that Claude Code stores with no origin shows once as one, live and in a replay", async () => {
   const configDir = await transcriptState()
   const path = transcriptPath(configDir, SESSION)

@@ -135,16 +135,18 @@ export class ClaudePlacement {
     const kept = this.#positions.get(uuid)
     if (kept !== undefined) return kept
     const arrival = this.#arrivals.get(uuid)
+    const waits = arrival !== undefined && this.#unplacedSteps.get(arrival.key) === arrival
+    const after = waits ? this.#afterEarlier(arrival, time) : time
     if (arrival !== undefined) this.#unplacedSteps.delete(arrival.key)
     const recorded = this.#options.recordedPlace(uuid)
     const own = takesPlace || this.#anchoredRows.has(uuid)
     const step = this.#awaitingPosition
       .get(uuid)
       ?.find((target): target is StepAnchor => typeof target !== "string" && !target.placed)
-    const next = timelineStep(this.#timeline, recorded, own, step?.position.at ?? time)
+    const next = timelineStep(this.#timeline, recorded, own, step?.position.at ?? after)
     this.#timeline = next.chain
     const at = next.place
-    if (!next.slot) this.#took(at, step)
+    if (!next.slot) this.#took(at, step, waits ? arrival.position.at : at)
     if (recorded === undefined && !own) {
       rememberBoundedEntry(this.#slots, uuid, at, AGENT_STREAM_SEEN_ROWS_MAX)
       return undefined
@@ -260,11 +262,19 @@ export class ClaudePlacement {
     return anchor
   }
 
-  #took(at: number, step: StepAnchor | undefined): void {
-    this.#newest = Math.max(this.#newest ?? at, at)
+  #afterEarlier(arrival: StepAnchor, time: number | undefined): number | undefined {
+    let after = time
+    for (const waiting of this.#unplacedSteps.values()) {
+      if (waiting === arrival) break
+      after = Math.max(after ?? waiting.position.at, waiting.position.at + 1)
+    }
+    return after
+  }
+
+  #took(at: number, step: StepAnchor | undefined, from = at): void {
     let taken = at
     for (const waiting of this.#unplacedSteps.values()) {
-      if (waiting === step || waiting.position.at < taken) continue
+      if (waiting === step || waiting.position.at < from) continue
       if (waiting.position.at > taken) break
       taken += 1
       waiting.position = { at: taken }
@@ -274,6 +284,7 @@ export class ClaudePlacement {
         waiting.position,
       )
     }
+    this.#newest = Math.max(this.#newest ?? taken, taken)
   }
 
   #send(row: ProjectedRow, position?: AgentStreamPosition): boolean {
