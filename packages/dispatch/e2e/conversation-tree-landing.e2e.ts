@@ -30,6 +30,8 @@ const PROJECT = "LAND";
 
 const QUESTION = "Which store keeps the order?";
 
+const NAMED = "dana@example.test";
+
 const DEVICES = [
   { name: "at 1440 px", touch: false, use: { viewport: { height: 900, width: 1440 } } },
   {
@@ -98,15 +100,16 @@ async function expectLanded(page: Page, key: string, id: string): Promise<void> 
   expect(at.searchParams.get("row")).toBe(id);
 }
 
-const readThrough = async (key: string) => (await getMyState())[key]?.last_read_seq ?? 0;
+const readThrough = async (key: string, login?: string) =>
+  (await getMyState(login))[key]?.last_read_seq ?? 0;
 
 async function expectReadAtItsRow(
   page: Page,
   key: string,
-  { post, row }: { readonly post: string; readonly row: string }
+  { login, post, row }: { readonly login?: string; readonly post: string; readonly row: string }
 ): Promise<void> {
   const unread = async () =>
-    ((await listMyReplies({ issue: key, state: "unread" })).rows ?? []).map(
+    ((await listMyReplies({ issue: key, state: "unread" }, { login })).rows ?? []).map(
       (each) => each.thread_id
     );
   await expect.poll(unread, { message: "the seed leaves the thread unread" }).toEqual([post]);
@@ -122,7 +125,7 @@ async function expectReadAtItsRow(
   await expect.poll(unread, { message: "the row on screen marks its thread read" }).toEqual([]);
   expect(writes, "the thread's mark is written once").toHaveLength(1);
   await expect
-    .poll(() => readThrough(key), { message: "the end of the tree marks the issue read" })
+    .poll(() => readThrough(key, login), { message: "the end of the tree marks the issue read" })
     .toBe(head.seq);
 }
 
@@ -247,14 +250,18 @@ for (const device of DEVICES) {
       await expectReadAtItsRow(page, key, { post, row: reply });
     });
 
-    // SLOW(>=2s): one post, a page load, and two read marks read from the server.
-    test("tree-landing-named: a post that names the reader and has no reply, read at the row its link opened, marks its thread read, and the issue", async ({
-      page,
-    }) => {
-      const key = await newIssue("Read a post that names you");
-      const named = "[@alice](dispatch://person/alice), does a late reader see one order?";
-      const post = await comment(key, `dispatch://${key}`, named, false, "bob");
-      await expectReadAtItsRow(page, key, { post, row: post });
+    test.describe("for a person whose login is an email", () => {
+      test.use({ signedIn: NAMED });
+
+      // SLOW(>=2s): one post, a page load, and two read marks read from the server.
+      test("tree-landing-named: a post that names the reader and has no reply, read at the row its link opened, marks its thread read, and the issue", async ({
+        page,
+      }) => {
+        const key = await newIssue("Read a post that names you");
+        const named = `[@Dana](dispatch://person/${NAMED}), does a late reader see one order?`;
+        const post = await comment(key, `dispatch://${key}`, named, false, "bob");
+        await expectReadAtItsRow(page, key, { login: NAMED, post, row: post });
+      });
     });
 
     // SLOW(>=2s): a question and thirty posts seeded, two page loads, each read mark read from the server.
