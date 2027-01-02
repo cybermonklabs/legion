@@ -94,6 +94,14 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			refusedWith(t, map[string]string{"DISPATCH_SEARCH_KEYWORD_LIST": value}, `DISPATCH_SEARCH_KEYWORD_LIST="`+value+`" (expected one or kinds)`)
 		}
 	},
+	"DISPATCH_SEARCH_CONDITION_STOP": func(t *testing.T) {
+		for value, stops := range map[string]bool{"": true, "off": false, "on": true} {
+			boot := resolveWith(t, map[string]string{"DISPATCH_SEARCH_CONDITION_STOP": value})
+			if options := appContextOptions(boot, routes.AppContextOptions{}); boot.SearchConditionStops != stops || options.SearchConditionStops != stops {
+				t.Errorf("DISPATCH_SEARCH_CONDITION_STOP=%q: SearchConditionStops = %v, and the router is handed %v, want %v", value, boot.SearchConditionStops, options.SearchConditionStops, stops)
+			}
+		}
+	},
 	"DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED": func(t *testing.T) {
 		for value, one := range map[string]bool{"": false, "one": true, "kinds": false} {
 			boot := resolveWith(t, map[string]string{"DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED": value})

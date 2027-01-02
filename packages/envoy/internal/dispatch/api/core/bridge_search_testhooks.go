@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/semaphore"
 
 	"github.com/sjawhar/envoy/clock"
@@ -1404,3 +1405,17 @@ var SearchKeyProjectReadableSQLForTest = searchKeyProjectReadableSQL
 var SearchParametersIssueKeyStatementForTest = SearchParameters.issueKeyStatement
 
 func SearchStatementsExactNumberForTest(v *searchStatements) *searchStatements { return v.exactNumber }
+
+func SearchConditionRowsForTest(ctx context.Context, tx pgx.Tx, p SearchParameters, engine searchEngine) (kinds, items []string, matched *int64, err error) {
+	found, err := p.conditionRows(ctx, tx, engine, searchBM25Narrow, nil, p.boundClock().Now().Add(SearchStatementBoundForAPI))
+	return found.kinds, found.items, found.matched, err
+}
+
+func SearchConditionOfKindForTest(p SearchParameters, engine searchEngine, kind int, most int64) (settings []string, statement string, arguments []any) {
+	arguments = append(searchBM25CountArguments(p, engine), most)
+	return searchConditionScan, searchConditionOfKindSQL(p.projectScope(), searchBM25ReadParams(p.conditionWindow()), kind), arguments
+}
+
+var SearchConditionKindsReadForTest = searchConditionKindsRead
+
+func SearchParametersConditionStopsForTest(v *SearchParameters) *bool { return &v.conditionStops }

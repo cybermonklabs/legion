@@ -222,6 +222,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_SEARCH_HEDGE_AFTER":                {"invalid-secret", nil},
 	"DISPATCH_ISSUE_STREAM_BOUND":                {"invalid-secret", nil},
 	"DISPATCH_SEARCH_ADDED_ISSUES":               {"invalid-secret", nil},
+	"DISPATCH_SEARCH_CONDITION_STOP":             {"invalid-secret", nil},
 	"DISPATCH_SEARCH_KEYWORD_LIST":               {"invalid-secret", nil},
 	"DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED":    {"invalid-secret", nil},
 	"DISPATCH_SEARCH_INDEX_JOINS":                {"invalid-secret", nil},
