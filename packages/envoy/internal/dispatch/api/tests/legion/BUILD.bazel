@@ -105,6 +105,7 @@ go_test(
         "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/routes",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/dispatch/store/dpopreplay",
         "//packages/envoy/internal/dispatch/store/sqlstate",
         "//packages/envoy/internal/dispatch/store/sqlstate/sqlstatetest",

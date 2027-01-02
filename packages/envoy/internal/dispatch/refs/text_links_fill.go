@@ -29,8 +29,8 @@ const (
 // TextLinks copies the links that stood in refs, block_refs, comment_block_refs, ask_block_refs and
 // message_block_refs before the triggers of text_links, and compares both places.
 type TextLinks struct {
-	log                    *slog.Logger
-	compareSize, countSize int
+	log         *slog.Logger
+	compareSize int
 }
 
 // NewTextLinks is the copy of the links for a process that logs to log.
@@ -258,7 +258,7 @@ func (c *TextLinks) fillTexts(ctx context.Context, tx pgx.Tx, at textLinksFillPl
 	}
 	started := clock.Real().Now()
 	size := max(at.Size, 1)
-	walked, err := source.textsAfter(ctx, tx, at.ID, size, false)
+	walked, err := source.textsAfter(ctx, tx, at.ID, size)
 	if err != nil {
 		return at, 0, false, err
 	}
@@ -321,14 +321,10 @@ func kindAfter(kind string) string {
 
 const isTextID = ` ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'`
 
-func (s textLinkSource) textsAfter(ctx context.Context, tx pgx.Tx, after string, limit int, copied bool) ([]string, error) {
+func (s textLinkSource) textsAfter(ctx context.Context, tx pgx.Tx, after string, limit int) ([]string, error) {
 	nexts := `(select r.from_id from refs r where r.from_kind = $1 and r.from_id > walk.id::text and r.from_id` + isTextID + `
 				order by r.from_id limit 1)::uuid,
 			(select l.` + s.item + ` from ` + s.links + ` l where l.` + s.item + ` > walk.id order by l.` + s.item + ` limit 1)`
-	if copied {
-		nexts += `,
-			(select t.from_id from text_links t where t.from_kind = $1 and t.from_id > walk.id order by t.from_id limit 1)`
-	}
 	rows, err := tx.Query(ctx, `
 		with recursive walk as (
 			select $2::uuid as id, 0 as step

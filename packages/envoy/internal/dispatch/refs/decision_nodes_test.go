@@ -84,9 +84,13 @@ type typedRow struct {
 func typedRows(t *testing.T, q store.Queryer, artifactID string) []typedRow {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
-		select block_id, kind, to_kind, to_id, coalesce(node_kind, '') || ':' || coalesce(node_address, ''), xmin::text
-		from block_refs where artifact_id = $1 and kind = any($2)
-		order by block_id, kind, to_kind, to_id
+		select l.block_id, l.kind, l.to_kind, l.to_id, `+linkSourceKind+` || ':' || `+linkSourceID+`, l.xmin::text
+		from text_links l `+linkSources+`
+		where l.from_kind = 'artifact' and l.from_id = $1::uuid and l.kind = any($2)
+		union all
+		select substr(decided.from_id, length(a.ref_key) + 2), decided.kind, decided.to_kind, decided.to_id, 'block:' || decided.from_id, decided.at::text
+		from artifacts a cross join lateral (`+decidedBlocks("a.ref_key")+`) decided where a.id = $1::uuid
+		order by 1, 2, 3, 4
 	`, artifactID, typedKinds)
 	if err != nil {
 		t.Fatalf("read the typed rows: %v", err)
@@ -109,7 +113,7 @@ func typedRows(t *testing.T, q store.Queryer, artifactID string) []typedRow {
 func mentionRows(t *testing.T, q store.Queryer, artifactID string) int {
 	t.Helper()
 	var count int
-	if err := q.QueryRow(context.Background(), `select count(*) from block_refs where artifact_id = $1 and kind = 'mentions'`, artifactID).Scan(&count); err != nil {
+	if err := q.QueryRow(context.Background(), `select count(*) from text_links where from_id = $1::uuid and block_id <> '' and kind = 'mentions'`, artifactID).Scan(&count); err != nil {
 		t.Fatalf("count the mention rows: %v", err)
 	}
 	return count
@@ -167,7 +171,7 @@ func writerSources(tx pgx.Tx, artifactID string, author model.Actor) TypedSource
 func pairKeys(pairs []blockPair) []string {
 	keys := make([]string, 0, len(pairs))
 	for _, pair := range pairs {
-		keys = append(keys, fmt.Sprintf("%s %s -> %s %s on %s:%s", pair.blockID, pair.kind, pair.target.Kind, pair.target.ID, pair.nodeKind, pair.nodeAddress))
+		keys = append(keys, fmt.Sprintf("%s %s -> %s %s", pair.blockID, pair.kind, pair.target.Kind, pair.target.ID))
 	}
 	slices.SortFunc(keys, cmp.Compare[string])
 	return keys
@@ -231,18 +235,18 @@ func TestTheReconcilerMovesNoRowTheTypedPassWrote(t *testing.T) {
 	if left := mentionRows(t, database.Pool, document.artifact); left != 1 {
 		t.Fatalf("the typed pass left %d mention rows, want version 1's one standing: it deletes no row of another kind", left)
 	}
-	typedStated := 0
+	decidedStated := 0
 	for _, tuple := range document.tuplesAfter(t, database.Pool, before) {
-		if slices.Contains(typedKinds, tuple.Name()) {
-			typedStated++
+		if tuple.Name() == graphstore.TupleDecidedBy {
+			decidedStated++
 		}
 		if tuple.FromID == document.address("g1") && tuple.Name() == graphstore.TuplePartOf &&
 			(tuple.ToKind != graphstore.KindAsk || tuple.ToID != ask) {
 			t.Errorf("the reading in the answered ask states part_of %s/%s, want the ask's node %s", tuple.ToKind, tuple.ToID, ask)
 		}
 	}
-	if typedStated != len(want) {
-		t.Fatalf("the typed pass stated %d tuples of its kinds, want one for each of its %d rows", typedStated, len(want))
+	if decidedStated != 1 {
+		t.Fatalf("the typed pass stated %d times who decided, want once", decidedStated)
 	}
 
 	before = document.highestTuple(t)
@@ -510,8 +514,8 @@ func TestARetypeOfADecisionPastTheBoundToAnAskNamesItsShapedRowOnTheAsksNode(t *
 	first := document.writeVersion(t, 1, decided.markdown, alice)
 	ask := answeredAsk(t, document, "a1", first.at)
 	indexWhole(t, database, document, 1, decided, first)
-	if got, want := shapedRows(), []string{"a1 -> " + to + " on :"}; !slices.Equal(got, want) {
-		t.Fatalf("the decision's version wrote the shaped rows %v, want %v: a row naming no node", got, want)
+	if got, want := shapedRows(), []string{"a1 -> " + to + " on " + BlockNodeKind + ":" + document.address("a1")}; !slices.Equal(got, want) {
+		t.Fatalf("the decision's version wrote the shaped rows %v, want %v: the decision's block, although its address is no node", got, want)
 	}
 	if ties := currentTies(t, database.Pool, graphstore.KindAsk, ask, graphstore.TupleShaped); len(ties) != 0 {
 		t.Fatalf("the ask's node states %v while its block is a decision, want no shaped tie", ties)

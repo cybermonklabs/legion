@@ -64,7 +64,6 @@ func TestAStaleIndexPassKeepsTheTuplesAnotherWriterStatesOutOfAKeptBlock(t *test
 	}); err != nil {
 		t.Fatalf("append what version 1 stated for the run: %v", err)
 	}
-	requireCurrentOut(t, database.Pool, p1, "mentions", []string{BlockNodeKind + "/" + r1}, "after version 1")
 	for _, block := range []string{r1, p1} {
 		requireCurrentOut(t, database.Pool, block, graphstore.TupleChangedByRun,
 			[]string{graphstore.KindInteraction + "/" + run}, "after version 1, indexed for the run")
@@ -113,7 +112,6 @@ func TestAStaleIndexPassKeepsTheTuplesAnotherWriterStatesOutOfAKeptBlock(t *test
 				tuple.FromID, tuple.Name(), tuple.ToKind, tuple.ToID)
 		}
 	}
-	requireCurrentOut(t, database.Pool, p1, "mentions", nil, "after the stale pass over version 3")
 	requireCurrentOut(t, database.Pool, r1, graphstore.TupleConstrainedBy, constrained, "after the stale pass over version 3")
 	for _, block := range []string{r1, p1} {
 		requireCurrentOut(t, database.Pool, block, graphstore.TupleChangedByRun,
@@ -142,6 +140,7 @@ func citingDocument(from, to int, extra ...string) blockDoc {
 func TestDroppedLinksAreDeletedThroughTheirKey(t *testing.T) {
 	t.Parallel()
 	const links = 5000
+	const dropsNamedLinks = "delete from text_links r using p where"
 	ctx := context.Background()
 	database := parentDatabase(t)
 	document := newParentDocument(t, database, "DROPKEY", "spec")
@@ -182,8 +181,7 @@ func TestDroppedLinksAreDeletedThroughTheirKey(t *testing.T) {
 	stored := func() (blockLinks, references int) {
 		t.Helper()
 		if err := database.Pool.QueryRow(ctx, `
-			select (select count(*) from block_refs where artifact_id = $1::uuid),
-			       (select count(*) from refs where from_kind = 'artifact' and from_id = $1::text)
+			select count(*) filter (where block_id <> ''), count(*) filter (where block_id = '') from text_links where from_id = $1::uuid
 		`, document.artifact).Scan(&blockLinks, &references); err != nil {
 			t.Fatalf("count the stored links: %v", err)
 		}
@@ -192,65 +190,55 @@ func TestDroppedLinksAreDeletedThroughTheirKey(t *testing.T) {
 
 	pastTheBound := "CORE-1/artifact/" + randText(text.MaxTargetBytes-len("CORE-1/#x")) + "#b-x"
 	index(1, citingDocument(1, links+1, pastTheBound), true)
-	if blockLinks, references := stored(); blockLinks != links+1 || references != links+1 {
-		t.Fatalf("version 1 stored %d block links and %d references, want %d of each", blockLinks, references, links+1)
+	if blockLinks, references := stored(); blockLinks != links+1 || references != 0 {
+		t.Fatalf("version 1 stored %d links of blocks and %d of the whole text, want %d and none", blockLinks, references, links+1)
 	}
 	if _, err := database.Pool.Exec(ctx, `
-		insert into refs (from_kind, from_id, to_kind, to_id)
-		select 'comment', gen_random_uuid()::text, 'issue', 'CORE-' || n from generate_series(1, $1::int) n
+		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
+		select 'comment', gen_random_uuid(), '', 'mentions', 'issue', 'CORE-' || n, now() from generate_series(1, $1::int) n
 	`, 4*links); err != nil {
-		t.Fatalf("store the references of other sources: %v", err)
+		t.Fatalf("store the links of other texts: %v", err)
 	}
 	other := newParentDocument(t, database, "DROPTWO", "spec")
 	if _, err := database.Pool.Exec(ctx, `
-		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
-		select $1::uuid, 'b' || n || '-' || k, $2 || '#b' || n || '-' || k, 'issue', 'CORE-' || n, 'mentions', 1
-		from generate_series(1, $3::int) n cross join generate_series(1, 4) k
-	`, other.artifact, other.refKey, links); err != nil {
+		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_version, created_at)
+		select 'artifact', $1::uuid, 'b' || n || '-' || k, 'mentions', 'issue', 'CORE-' || n, 1, now()
+		from generate_series(1, $2::int) n cross join generate_series(1, 4) k
+	`, other.artifact, links); err != nil {
 		t.Fatalf("store the links of another document to the same targets: %v", err)
 	}
-	for _, table := range []string{"block_refs", "refs"} {
-		if _, err := database.Pool.Exec(ctx, "vacuum analyze "+table); err != nil {
-			t.Fatalf("analyze %s: %v", table, err)
-		}
+	if _, err := database.Pool.Exec(ctx, "vacuum analyze text_links"); err != nil {
+		t.Fatalf("analyze text_links: %v", err)
 	}
 
 	later := citingDocument(links/2+1, links+1)
 	sent := index(2, later, false)
-	for _, test := range []struct {
-		marker, index string
-		columns       []string
-	}{
-		{"delete from block_refs", "block_refs_pkey", []string{"artifact_id", "block_id", "to_kind", "to_id", "kind"}},
-		{"delete from refs r", "refs_pkey", []string{"from_kind", "from_id", "to_kind", "to_id"}},
-	} {
-		deletes := 0
-		for _, statement := range sent.Sent {
-			if !strings.Contains(statement.SQL, test.marker) {
-				continue
-			}
-			deletes++
-			plan := explaintest.ExplainBuffered(t, ctx, database.Pool, statement, "force_generic_plan", "json")
-			keyed := slices.ContainsFunc(explaintest.IndexScans(t, plan), func(scan explaintest.IndexScan) bool {
-				return scan.Index == test.index && !slices.ContainsFunc(test.columns, func(column string) bool {
-					return !explaintest.CondNamesFirstKey(scan.Cond, column)
-				})
+	deletes := 0
+	for _, statement := range sent.Sent {
+		if !strings.Contains(statement.SQL, dropsNamedLinks) {
+			continue
+		}
+		deletes++
+		plan := explaintest.ExplainBuffered(t, ctx, database.Pool, statement, "force_generic_plan", "json")
+		keyed := slices.ContainsFunc(explaintest.IndexScans(t, plan), func(scan explaintest.IndexScan) bool {
+			return scan.Index == "text_links_pkey" && !slices.ContainsFunc([]string{"from_kind", "from_id", "block_id", "kind", "to_kind", "to_id"}, func(column string) bool {
+				return !explaintest.CondNamesFirstKey(scan.Cond, column)
 			})
-			if !keyed {
-				t.Errorf("%q searches %s by fewer columns than %v:\n%s\n%s", test.marker, test.index, test.columns, explaintest.Outline(t, plan), plan)
-			}
+		})
+		if !keyed {
+			t.Errorf("the delete of the dropped links does not search by their whole key:\n%s\n%s", explaintest.Outline(t, plan), plan)
 		}
-		if deletes == 0 {
-			t.Errorf("version 2 drops links and references and sends no %q", test.marker)
-		}
+	}
+	if deletes == 0 {
+		t.Errorf("version 2 drops links and sends no %q", dropsNamedLinks)
 	}
 
 	index(2, later, true)
-	if blockLinks, references := stored(); blockLinks != links/2 || references != links/2 {
-		t.Errorf("version 2 left %d block links and %d references, want %d of each", blockLinks, references, links/2)
+	if blockLinks, references := stored(); blockLinks != links/2 || references != 0 {
+		t.Errorf("version 2 left %d links of blocks and %d of the whole text, want %d and none", blockLinks, references, links/2)
 	}
 	for _, statement := range index(3, later, true).Sent {
-		if strings.Contains(statement.SQL, "delete from block_refs") || strings.Contains(statement.SQL, "delete from refs r") {
+		if strings.Contains(statement.SQL, dropsNamedLinks) {
 			t.Errorf("a version that drops no link sends:\n%s", statement.SQL)
 		}
 	}
@@ -304,7 +292,7 @@ func requireCurrentOut(t *testing.T, q store.Queryer, address, kind string, want
 	}
 }
 
-// Postgres expects few rows that wait for a node or a position. Where it reads the rows of the
+// Postgres expects few rows of a text that it has no statistics of. Where it reads the rows of the
 // document for each named link, one of these statements handles over a hundred million rows.
 func TestThousandsOfLinksAreWrittenFromFewRowsEach(t *testing.T) {
 	t.Parallel()
@@ -322,14 +310,12 @@ func TestThousandsOfLinksAreWrittenFromFewRowsEach(t *testing.T) {
 		t.Fatal(err)
 	}
 	position := int64(7)
-	indexing := BlockIndexing{artifactID: document, refKey: refKey, version: 2, namesSurvivingRows: true}
+	indexing := BlockIndexing{artifactID: document, refKey: refKey, version: 2}
 	for i := 1; i <= links; i++ {
-		link := indexedLink{blockPair: blockPair{
+		indexing.added = append(indexing.added, indexedLink{blockPair: blockPair{
 			blockID: fmt.Sprintf("block-%d", i), kind: graphstore.LinkMentions, target: Target{Kind: "issue", ID: fmt.Sprintf("CORE-%d", i)},
-		}, createdAt: time.Now(), sourceSeq: &position}
-		indexing.pairs, indexing.planned = append(indexing.pairs, link.blockPair), append(indexing.planned, link)
+		}, createdAt: time.Now(), sourceSeq: &position})
 	}
-	indexing.copied = indexing.planned
 	for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
 		t.Run(mode, func(t *testing.T) {
 			tx, err := database.Pool.Begin(ctx)
@@ -337,18 +323,13 @@ func TestThousandsOfLinksAreWrittenFromFewRowsEach(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer tx.Rollback(ctx)
-			for _, statement := range []string{`
-				insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-				select 'block', $2 || '#block-' || i, 'paragraph', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0
-				from generate_series(1, $3::int) as i where $1::uuid is not null
-			`, `
-				insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
-				select $1::uuid, 'block-' || i, $2 || '#block-' || i, 'issue', 'CORE-' || i, 'mentions', 1
-				from generate_series(1, $3::int) as i
-			`} {
-				if _, err := tx.Exec(ctx, statement, document, refKey, links); err != nil {
-					t.Fatalf("store the links: %v", err)
-				}
+			if _, err := tx.Exec(ctx, `
+				insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_version, created_at)
+				select 'artifact', $1::uuid, '', 'mentions', 'issue', 'CORE-' || i, null, now() from generate_series(1, $2::int) as i
+				union all
+				select 'artifact', $1::uuid, 'other-' || i, 'mentions', 'issue', 'CORE-' || i, 1, now() from generate_series(1, $2::int) as i
+			`, document, links); err != nil {
+				t.Fatalf("store the links of the whole text and of other blocks: %v", err)
 			}
 			statements := explaintest.BatchedBy(t, func(recorded pgx.Tx) error {
 				return store.RunWrite(ctx, recorded, func(b *store.WriteBatch) error {
@@ -365,16 +346,16 @@ func TestThousandsOfLinksAreWrittenFromFewRowsEach(t *testing.T) {
 			if _, err := tx.Exec(ctx, `select set_config('plan_cache_mode', $1, true)`, mode); err != nil {
 				t.Fatal(err)
 			}
-			writePhase(t, tx, "name the nodes and copy the positions", indexing.queueBlockRefs)
-			var written int
+			writePhase(t, tx, "record the links of the blocks", indexing.queueBlockRefs)
+			var written, whole int
 			if err := tx.QueryRow(ctx, `
-				select count(*) from block_refs
-				where artifact_id = $1 and node_kind = 'block' and node_address = from_node and source_seq = 7
-			`, document).Scan(&written); err != nil {
+				select count(*) filter (where block_id like 'block-%' and source_seq = 7), count(*) filter (where block_id = '')
+				from text_links where from_id = $1::uuid
+			`, document).Scan(&written, &whole); err != nil {
 				t.Fatal(err)
 			}
-			if written != links {
-				t.Errorf("%d links have their node and their position, want %d", written, links)
+			if written != links || whole != 0 {
+				t.Errorf("%d links of the blocks stand with their position and %d of the whole text, want %d and none", written, whole, links)
 			}
 		})
 	}

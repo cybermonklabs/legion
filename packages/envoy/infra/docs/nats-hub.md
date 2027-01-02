@@ -4792,7 +4792,15 @@ replaced session has no known-session record while its subject holds unread mess
 check for them times out or returns `bus.ErrUnreadableSubject` while the parent context remains active.
 Those messages wait until the handover record ends after the stream's retention or the replaced session registers again as the successor's principal, and the successor was told once.
 Each five-minute pass counts it again on unread mail or either check failure while its parent remains active, whether or not the subject holds mail; other immediate read errors return without that alert.
-On a rise, find why `envoy_known_sessions` lost the replaced session's record, and write no known-session record by hand: nothing verifies that a written copy is the session's last registration.
+On a rise, read the lines "listener held a handover" in Cloud Logging: a pod's own log can reach back only minutes.
+The waiting messages do not reach the successor while the handover waits, so its agent looks up in Dispatch what was sent to the replaced session.
+An empty result there does not mean that nothing waits: messages that an agent sent straight through Envoy, and wakes from the secrets broker, are not in Dispatch.
+An agent that expects a message from another agent asks for it again.
+A record in `envoy_known_sessions` also ends by age, 30 days after the session was last seen, and that is no fault.
+Take the record for lost only where the replaced session was last seen within the last 30 days, or where many handovers wait at once.
+`GET /v1/interests/<previous_session_id>` gives about that time: as `last_seen`, or as `updated_at` where it has no `last_seen`.
+Where it answers `404`, or an `updated_at` of `0`, which means that the caller may not see the time, take the time of the newest line "listener subscribe" that names the session.
+Write no known-session record by hand: nothing verifies that a written copy is the session's last registration.
 The listener logs an ERROR at each held rebuild, each minute for each session it still holds and at each pending pass, naming the session and the hold (`session_id`, `writer`, `cause`) or the handover (`role`, `previous_session_id`, `session_id`, `record_ends_at`, when the handover record ends, and `mail_check`, `found mail` or `did not finish`).
 Alert, with no hold, while any session is held, and on each rise of the pending count over three passes:
 

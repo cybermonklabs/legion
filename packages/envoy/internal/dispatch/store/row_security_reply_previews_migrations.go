@@ -24,13 +24,13 @@ func beforeReplyPreviews(source RowSecurityList) RowSecurityList {
 }
 
 func contentBeforeReplyPreviews() RowSecurityList {
-	return contentOnlyRegistry(withDeclaredSurfaces(beforeJoinedStage(beforeReplyPreviews(RowSecurityClasses))))
+	return beforeAgreements(contentOnlyRegistry(withDeclaredSurfaces(beforeJoinedStage(beforeReplyPreviews(RowSecurityClasses)))))
 }
 
 // RowSecurityReplyPreviewsSQL renders the stamp that gives the event of a reply the keys of the message whose first words it
 // holds.
 func RowSecurityReplyPreviewsSQL() (string, error) {
-	changed, err := changedStatements(contentBeforeReplyPreviews(), beforeEventTypes(contentBeforeMadeLater(), milestoneRecordType))
+	changed, err := changedStatements(contentBeforeReplyPreviews(), contentBeforeAgreements())
 	if err != nil {
 		return "", err
 	}

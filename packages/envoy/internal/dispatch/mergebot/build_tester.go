@@ -697,10 +697,20 @@ func (b *Bot) advanceMainBuild(ctx context.Context, store LandStore, repo string
 	return nil
 }
 
+// BuildReadStampEvery is how often at most the bots stamp a push with a good read of its build
+// (RecordBuildRead): well inside StagingStallAfter, so that a build some bot reads never reaches
+// its stall.
+const BuildReadStampEvery = time.Minute
+
 func (t *BuildTester) step(ctx context.Context, b *Bot, s Staging, push StagingPush, dbNow time.Time, cache *causeCache) (bool, error) {
 	read, err := t.Read(ctx, s, push, dbNow)
 	if err != nil {
 		return false, err
+	}
+	if dbNow.Sub(push.BuildReadAt) >= BuildReadStampEvery {
+		if err := b.Stagings.RecordBuildRead(ctx, s.Repo, s.ID, push.N); err != nil {
+			t.log().Warn("dispatch: merge bot: could not record a good read of the build", "repo", s.Repo, "staging", s.ID, "push", push.N, "error", err)
+		}
 	}
 	read = read.forDecision()
 	if err := t.recordBuildResult(ctx, s, push.N, read, dbNow, false); err != nil {

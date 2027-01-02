@@ -5,6 +5,7 @@ import { ySyncPluginKey } from "y-prosemirror";
 
 import type { DocumentJSON } from "./document-json";
 import { BLOCK_ID_ATTR, blockIdOf } from "./editor/schema/block-ids";
+import { PENDING_PICTURE_SETTLE_META } from "./file-insertion";
 
 export function holdEditsToBlock(
   view: EditorView,
@@ -18,6 +19,7 @@ export function holdEditsToBlock(
     filterTransaction: (transaction, editorState) =>
       letGo ||
       transaction.getMeta(ySyncPluginKey) !== undefined ||
+      transaction.getMeta(PENDING_PICTURE_SETTLE_META) !== undefined ||
       (!transaction.docChanged && !transaction.selectionSet) ||
       keepsToBlock(transaction, editorState, heldBlock(), plugin.getState(editorState)),
     state: {

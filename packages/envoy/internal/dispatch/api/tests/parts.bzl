@@ -300,10 +300,16 @@ _PARTS = {
         check = _SKIPS_CHECK,
         tags = ["resources:memory:1400"],
     ),
-    "cut_copies_test": _part(
-        ["cut_copies"],
+    "cut_copies_answers_test": _part(
+        ["cut_copies_answers"],
         check = _SKIPS_CHECK,
-        parallel = 2,
+        parallel = 1,
+        services = ["postgres_dispatch_large"],
+    ),
+    "cut_copies_reads_test": _part(
+        ["cut_copies_reads"],
+        check = _SKIPS_CHECK,
+        parallel = 1,
         services = ["postgres_dispatch_large"],
     ),
     "cut_few_items_test": _part(
@@ -469,6 +475,10 @@ _PARTS = {
         check = _SKIPS_CHECK,
     ),
     "no_database_test": _part(["no_database"], **_NO_DATABASE),
+    "one_list_counted_test": _part(
+        ["one_list_counted"],
+        check = _SKIPS_CHECK,
+    ),
     "one_source_test": _part(
         ["one_source"],
         limit = _SHORT,

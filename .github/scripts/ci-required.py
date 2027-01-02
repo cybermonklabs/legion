@@ -552,6 +552,8 @@ def is_proof_selection_input(path):
 def checked_comparison(base, head):
     if not all(re.fullmatch('[0-9a-f]{40}', revision) for revision in (base, head)):
         sys.exit('Expected two full commit hashes')
+    if git('cat-file', '-t', base).strip() != 'commit':
+        sys.exit('The comparison base is not a commit')
     if git('rev-parse', 'HEAD').strip() != head:
         sys.exit('The checkout does not match the tested commit')
 

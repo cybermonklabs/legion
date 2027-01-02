@@ -14,8 +14,8 @@ func ForgetDocument(ctx context.Context, tx pgx.Tx, artifactID string) error {
 }
 
 func forgetDocument(ctx context.Context, q Execer, artifactID string) error {
-	if _, err := q.Exec(ctx, `delete from refs where from_kind = 'artifact' and from_id = $1`, artifactID); err != nil {
-		return fmt.Errorf("delete the references of the removed document %s: %w", artifactID, err)
+	if _, err := q.Exec(ctx, `delete from text_links where from_kind = 'artifact' and from_id = $1::uuid`, artifactID); err != nil {
+		return fmt.Errorf("delete the links of the removed document %s: %w", artifactID, err)
 	}
 	if _, err := q.Exec(ctx, `
 		with grammar as (delete from refs_grammar_owed where id = $1::uuid),

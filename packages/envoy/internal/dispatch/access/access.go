@@ -477,7 +477,9 @@ func SeenSessions(ctx context.Context, q store.Queryer, ids []string, viewer mod
 //     keeps each project listed, so what the session's person sees does not count.
 //   - A viewer that is not open is passed its own session, and otherwise only one that no
 //     session_projects or session_reached_projects pair puts in a project the viewer does not see,
-//     and that is tied to the viewer's own person and to nobody else. The viewer must also see
+//     that is tied to the viewer's own person and to nobody else, and whose row in agent_sessions
+//     names that person and no such project. The row alone is no proof: a token that Dispatch
+//     made only names its agent. The viewer must also see
 //     every project that its person sees, since a wider credential of the same person can have
 //     served the session.
 //
@@ -571,10 +573,9 @@ func RoleClause(roleExpr, viewerParam string) string {
 // SQL's own `open and not private` arm, as it passes SessionClause, so it reads every conversation
 // as before (R9). A viewer that is not open reads what its own person wrote to an agent, and what came
 // back, as long as it may write to that agent (AddressedSessionClause). A session that its own person
-// alone proved it reads whole, as its agent view watches it: the session's files and their nodes, whose
+// alone proved and used it reads whole, as its agent view watches it: the session's files and their nodes, whose
 // parties are the session alone, and its conversation, with what another agent wrote there that the
-// viewer may write to. Another person's write as the session ties the session to them too, and from that
-// write on each answers as one nobody holds.
+// viewer may write to. Once another person uses the session, each of them reads it as one that nobody holds.
 //
 // A conversation that names no party - null parties, a direct message whose node Dispatch does not
 // hold, or an empty list - says nothing of who may read it: it passes an open viewer while no

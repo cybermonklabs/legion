@@ -229,6 +229,7 @@ bun_test(
     data = ["agent-run.sh"],
     directory = "",
     script = None,
+    tools = ["jq"],
 )
 
 bun_test(

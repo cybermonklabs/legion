@@ -419,7 +419,7 @@ func QueueWholeItemIndex(ctx context.Context, tx pgx.Tx, b *pgx.Batch, kind Item
 		}
 		return nil
 	})
-	query, args, refsRead := heldItemBlockLinksQuery(kind, read.tables, itemID)
+	query, args, refsRead := heldItemBlockLinksQuery(kind, itemID)
 	err = store.QueueReadAsOwner(ctx, tx, b, store.OwnerWritesTextReferences, func(b *pgx.Batch) {
 		b.Queue(query, args...).Query(func(rows pgx.Rows) error {
 			var err error
@@ -457,7 +457,7 @@ func readIndexOf(ctx context.Context, q store.Queryer, kind ItemKind, tables ite
 	if index.stored, index.excerpts, err = storedItemBlocks(ctx, q, kind, tables, itemID); err != nil {
 		return ItemIndex{}, err
 	}
-	if index.held, index.refs, index.refsRead, err = heldItemBlockLinks(ctx, q, kind, tables, itemID); err != nil {
+	if index.held, index.refs, index.refsRead, err = heldItemBlockLinks(ctx, q, kind, itemID); err != nil {
 		return ItemIndex{}, err
 	}
 	return index, nil
@@ -676,15 +676,13 @@ func planItemBlocks(
 	// The links the body drops, in the order the index listed them, then those it adds, in the
 	// order the insert writes them: the targets the delete and the insert move.
 	indexing.pairs = source.pairs(next, ids)
-	// An item's links carry no block types, so a pair is its key (blockPairKey) and no link is
-	// kept while its types change, as a document's typed block attribute can be.
-	written := make(map[blockPairKey]struct{}, len(indexing.pairs))
+	written := make(map[blockPair]struct{}, len(indexing.pairs))
 	for _, pair := range indexing.pairs {
-		written[pair.key()] = struct{}{}
+		written[pair] = struct{}{}
 	}
-	stillHeld := make(map[blockPairKey]struct{}, len(index.held))
+	stillHeld := make(map[blockPair]struct{}, len(index.held))
 	for _, link := range index.held {
-		pair := blockPairKey{blockID: link.blockID, kind: link.kind, target: link.target}
+		pair := blockPair{blockID: link.blockID, kind: link.kind, target: link.target}
 		stillHeld[pair] = struct{}{}
 		if _, still := written[pair]; !still {
 			indexing.dropped = append(indexing.dropped, blockPair{blockID: link.blockID, kind: link.kind, target: link.target})
@@ -692,7 +690,7 @@ func planItemBlocks(
 		}
 	}
 	for _, pair := range indexing.pairs {
-		if _, already := stillHeld[pair.key()]; !already {
+		if _, already := stillHeld[pair]; !already {
 			indexing.moved = append(indexing.moved, pair.target)
 		}
 	}
@@ -1106,8 +1104,8 @@ func scanItemState(row pgx.Row, kind ItemKind, tables itemTables, itemID string)
 // too, with the predicate HeldTargets reads them by (refs, read true): a write of an ask's parts
 // alone reconciles its question's references after them (PlanAskParts), and plans that against
 // these rows rather than a read of its own (ItemIndex.HeldRefs).
-func heldItemBlockLinks(ctx context.Context, q store.Queryer, kind ItemKind, tables itemTables, itemID string) (held []itemBlockLink, refs []Target, read bool, err error) {
-	query, args, read := heldItemBlockLinksQuery(kind, tables, itemID)
+func heldItemBlockLinks(ctx context.Context, q store.Queryer, kind ItemKind, itemID string) (held []itemBlockLink, refs []Target, read bool, err error) {
+	query, args, read := heldItemBlockLinksQuery(kind, itemID)
 	rows, err := queryAsOwner(ctx, q, store.OwnerWritesTextReferences, query, args...)
 	if err != nil {
 		return nil, nil, false, fmt.Errorf("read the block mentions of %s %s: %w", kind, itemID, err)
@@ -1120,17 +1118,17 @@ func heldItemBlockLinks(ctx context.Context, q store.Queryer, kind ItemKind, tab
 
 // heldItemBlockLinksQuery is heldItemBlockLinks' statement and its arguments, and whether it
 // reads the targets of the item's own references too, which it does for an ask alone.
-func heldItemBlockLinksQuery(kind ItemKind, tables itemTables, itemID string) (query string, args []any, refsRead bool) {
+func heldItemBlockLinksQuery(kind ItemKind, itemID string) (query string, args []any, refsRead bool) {
 	if kind == ItemAsk {
 		return `
-			select block_id, kind, to_kind, to_id from ask_block_refs where ask_id = $1::uuid
+			with held as materialized (select block_id, kind, to_kind, to_id from text_links_held($1, $2::uuid))
+			select h.block_id, h.kind, h.to_kind, h.to_id from held h where h.block_id <> ''
 			union all
-			select null, null, to_kind, to_id from refs where from_kind = 'ask' and from_id = $2 and to_kind = any($3)
-		`, []any{itemID, itemID, nodeKinds}, true
+			select distinct null, null, h.to_kind, h.to_id from held h
+			where h.to_kind = any($3) and ` + isLinkOfTheQuestion + `
+		`, []any{string(kind), itemID, nodeKinds}, true
 	}
-	return `
-		select block_id, kind, to_kind, to_id from ` + tables.refs + ` where ` + tables.item + ` = $1::uuid
-	`, []any{itemID}, false
+	return `select block_id, kind, to_kind, to_id from text_links_held($1, $2::uuid) where block_id <> ''`, []any{string(kind), itemID}, false
 }
 
 // scanHeldItemBlockLinks reads the rows heldItemBlockLinksQuery's statement returns: the block
@@ -1348,27 +1346,12 @@ func itemBlockPairs(next []itemblocks.Block, ids []string, located []text.Locate
 }
 
 func (i ItemIndexing) queueBlockRefs(b *store.WriteBatch) {
-	kind, tables, itemID, pairs := i.kind, i.tables, i.itemID, i.pairs
-	if len(i.dropped) > 0 {
-		blockIDs, kinds, toKinds, toIDs := pairColumns(i.dropped)
-		b.Queue(fmt.Sprintf("delete the block mentions %s %s dropped", kind, itemID), `
-			`+namedLinks("", "")+`
-			delete from `+tables.refs+` r using p where r.`+tables.item+` = p.owner_id and `+isLinkOfItsBlock+`
-		`, itemID, blockIDs, kinds, toKinds, toIDs)
+	queueDroppedTextLinks(b, string(i.kind), i.itemID, i.dropped)
+	links := make([]indexedLink, len(i.pairs))
+	for position, pair := range i.pairs {
+		links[position] = indexedLink{blockPair: pair, createdAt: i.at}
 	}
-	if len(pairs) == 0 {
-		return
-	}
-	blockIDs, kinds, toKinds, toIDs := pairColumns(pairs)
-	b.Queue(fmt.Sprintf("record the block mentions of %s %s", kind, itemID), `
-		`+namedLinks("", "")+`
-		insert into `+tables.refs+` (`+tables.item+`, block_id, from_node, to_kind, to_id, kind, created_at, source_seq)
-		select $1::uuid, p.block_id, $6::text || '/' || $1::uuid::text || '#' || p.block_id, p.to_kind, p.to_id, p.kind,
-		       coalesce(case when $8::boolean then r.created_at end, $7::timestamptz), case when $8::boolean then r.source_seq end
-		from p
-		left join refs r on r.from_kind = $6 and r.from_id = any(array[p.owner_id::text]) and `+isNamedTarget+`
-		on conflict (`+tables.item+`, block_id, to_kind, to_id, kind) do nothing
-	`, itemID, blockIDs, kinds, toKinds, toIDs, string(kind), i.at, i.firstIndexing)
+	queueTextLinks(b, string(i.kind), i.itemID, nil, links, i.firstIndexing)
 }
 
 // OwedItemBlock is one comment, message or ask owed a block index: its state row's owed_at is

@@ -44,12 +44,12 @@ func TestWhatHappensToATextDecidesItsMark(t *testing.T) {
 			w.compare(t)
 		}, [4]string{}},
 		{"the job finds a difference", func(t *testing.T, w *linkWorld, id string) {
-			w.save(t, `delete from text_links where from_id = $1`, id)
+			w.spoil(t, `delete from text_links where from_id = $1`, id)
 			w.compare(t)
 		}, [4]string{"differs missing", "", "", "differs missing"}},
 		{"it loses its links in both places", func(t *testing.T, w *linkWorld, id string) {
 			w.withoutTriggers(t, func() { w.save(t, `delete from message_block_refs where message_id = $1`, id) })
-			w.save(t, `delete from text_links where from_id = $1`, id)
+			w.spoil(t, `delete from text_links where from_id = $1`, id)
 			w.compare(t)
 		}, [4]string{}},
 	} {
@@ -158,11 +158,11 @@ func TestTheFillAndASaveThatMeetAtTwoMarksBothGoOn(t *testing.T) {
 		want  []string
 	}{
 		{
-			name:  "a sweep of orphans takes marks away that stood before",
+			name:  "a delete of the old links takes marks away that stood before",
 			stood: true,
 			mark:  `update table_copy_open set at = at where id = $1`,
 			save: func(ctx context.Context, pool Pool) error {
-				_, err := sweepOrphans(ctx, pool)
+				_, err := pool.Exec(ctx, `delete from refs where from_id = any($1)`, []string{low, high})
 				return err
 			},
 		},

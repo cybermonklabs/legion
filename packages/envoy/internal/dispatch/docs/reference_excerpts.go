@@ -430,11 +430,10 @@ func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, versi
 		return model.ReferenceChanges{}, nil, err
 	}
 	return changes, clearOwed, write(ctx, tx, func(b *store.WriteBatch) error {
+		replacement.Queue(b)
 		if excerpts != nil {
-			replacement.QueueWithExcerpts(b, version, excerpts)
 			record.Queue(b)
 		} else {
-			replacement.Queue(b)
 			refs.OweExcerpts(b, artifactID, version)
 		}
 		return nil

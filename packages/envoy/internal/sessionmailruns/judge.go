@@ -416,7 +416,7 @@ func (w *world) judgeAnswer(c call, a answer, first bool) {
 		isDue := lists.free && w.untilStored
 		if w.mailNoList, w.untilStored, w.noListAt = true, true, now; !w.noList && lists.open == nil && !isDue {
 			from, until, waits := lists.from, lists.until, lists.open == nil && !lists.from.IsZero()
-			lists.tries, lists.late, lists.least, lists.sent = p.tries, p.late, 0, time.Time{}
+			lists.tries, lists.before, lists.late, lists.least, lists.sent = p.tries, 0, p.late, 0, time.Time{}
 			lists.fails(now)
 			lists.tries, lists.least, lists.goes, lists.from = 0, 0, 0, now
 			if waits {

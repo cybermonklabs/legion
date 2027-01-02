@@ -330,7 +330,10 @@ const SCOPED_BODY = [
       ["POST", "/api/v2/issues/{key}/tasks/{task}/release/close"],
     ]),
     fields: exclusions(
-      ["attempt ended.[].attempt ended.[].binding_id release_id", "references to other records"],
+      [
+        "attempt ended.[].attempt ended.[].binding_id hand_back.attempt hand_back.binding_id release_id",
+        "references to other records",
+      ],
       ["ended.[].result", "state or routing tags (checkout_mismatch)"]
     ),
   },

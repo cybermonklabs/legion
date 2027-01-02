@@ -31,8 +31,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 const (
@@ -109,8 +109,8 @@ type Deps struct {
 	// session bucket, neither of which the resolution writes to. cmd/dispatch passes one
 	// roles.Buckets for both, reading on the connection the outbox publishes through (Publisher),
 	// so the publisher hold's test of that connection covers these reads too.
-	RoleClaims roles.ClaimStore
-	Sessions   roles.SessionLookup
+	RoleClaims roleresolution.ClaimStore
+	Sessions   roleresolution.SessionLookup
 	// WatchControllerClaims calls wake with a project whose controller role a session claims,
 	// until ctx ends or the watch does, so that project's pending controller feeds are sent at
 	// the claim rather than at their next timed retry (startControllerWakes). It only wakes the
@@ -249,7 +249,7 @@ type Deps struct {
 
 	snapshot        store.Queryer
 	mentionAttempts mentionAttempts
-	roleHolder      func(ctx context.Context, role string) (roles.Resolution, error)
+	roleHolder      func(ctx context.Context, role string) (roleresolution.Resolution, error)
 	counting        bool
 }
 
@@ -1739,10 +1739,10 @@ func readTaskJoinedWakeTargets(ctx context.Context, db store.Queryer, eventIDs [
 	rows, err := db.Query(ctx, `
 		select distinct e.id, source.project_key, source.key
 		from events e
-		join pull_request_heads h on lower(h.repo) = lower(e.payload->>'repository') and h.base_ref = e.payload->>'base'
+		`+store.AttributedPullRequestMergeSourcesJoin("e.payload->>'repository'", "(e.payload->>'number')::int")+`
 		`+store.AttributedPullRequestMergeTargetJoin+`
 		join issues source on source.key = h.issue_key
-		where e.id = any($1::bigint[]) and e.payload->>'state' = 'merged'
+		where e.id = any($1::bigint[]) and e.payload->>'state' = 'merged' and h.base_ref = e.payload->>'base'
 		  and landed.issue_key = e.issue_key and landed.issue_key <> source.key
 		  and lower(landed.repo) = lower(e.payload->>'repository')
 		  and landed.number::text = e.payload->>'number'

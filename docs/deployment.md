@@ -552,7 +552,11 @@ The run then builds and publishes Dispatch's two images alone: `envoy`, the serv
 It skips every other image and the daemon's rollback check, so it needs no `rollback_target`.
 It does not check that Dispatch's own database can take the build or go back from it.
 
-After each manual build, the publisher signs `envoy` and `envoy-merge-window` with a statement of the commit that they were built from.
+To publish the load test's image alone, add `-f images=loadtest`.
+The run then builds and publishes `ghcr.io/cybermonklabs/legion/loadtest` for both architectures, and fails if the selected commit has no `packages/envoy/docker/loadtest.Dockerfile`.
+That image holds no daemon, so the run skips the daemon's rollback check and takes a commit that the check would refuse.
+
+After each manual build of `envoy` and `envoy-merge-window`, the publisher signs both with a statement of the commit that they were built from.
 The certificate itself names the commit of `main` that the publisher ran from.
 The statement has its own type, so a check for a build of `main` still refuses a test image.
 They stay test images: production takes builds of `main` only.
@@ -1655,6 +1659,19 @@ The worker's own thread may call `legion`, `dispatch`, `envoy_send`, `envoy_publ
 The plugin refuses the Envoy tools to a child thread that the worker delegates to.
 Legion approves neither `envoy_role_set`, since the plugin claims the worker's role, nor `slack_post`, so Codex refuses both.
 Legion reports the number of model calls for Codex steps as unknown because the native protocol does not identify each gateway call and its model.
+
+## Implementer on Oh My Pi, run by the pod's launcher
+
+With `acp_roles: [implementer]` and an implementer on Oh My Pi, the pod's launcher runs Oh My Pi itself over the Agent Client Protocol (`omp acp`), and the implementer reads its task with `dispatch task start`.
+The deployment must run under Kubernetes, and `codex_issues` must be empty.
+The model, the provider keys, both extensions and the settings files are those of any other Oh My Pi role: `PI_CONFIG_FILES` names the operator's files, then those of `role_config_files`, then the `config_files` of the project's `memory`.
+In a pod whose launcher does not run Oh My Pi, the implementer runs through the worker shim, as without `acp_roles`, and it moves with its first start in a newer pod.
+The pod's Oh My Pi must say that it keeps the launcher's message IDs. An older one does not, and the launcher then refuses the start.
+Oh My Pi keeps the conversation in the session database (`session_store`), as it does without `acp_roles`, so a new pod goes on with it, and so does an implementer whose conversation began before you set `acp_roles`.
+When the daemon stops the implementer, Oh My Pi gets up to 12 seconds, and never more than `worker_stop_timeout_seconds`, to save what it has not saved yet.
+Where the database does not have the conversation, the implementer does not start, the next starts are refused, and the claim fails.
+The claim keeps the ID of the conversation, and its failure names it.
+Legion never replaces the conversation on its own: only `legion claims retry --claim <claim> --fresh-session` starts the implementer in a new one.
 
 ## No limit on a session's GitHub REST calls
 

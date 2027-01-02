@@ -2318,6 +2318,7 @@ test("on a phone the live view puts the keyboard away and brings it back with th
     await box.evaluate((input: HTMLTextAreaElement) => input.setSelectionRange(6, 6));
     const hide = frontLiveView(page).getByRole("button", { name: "Hide keyboard" });
     await expect(hide).toBeVisible();
+    await expect(hide.locator("svg")).toHaveAttribute("data-icon", "chevron-down");
     await hide.tap();
     await expect(box).not.toBeFocused();
     await expect(box).toHaveValue(DRAFT);
@@ -2328,7 +2329,9 @@ test("on a phone the live view puts the keyboard away and brings it back with th
     );
     await attachScreen(page, testInfo, "keyboard-put-away");
 
-    await frontLiveView(page).getByRole("button", { name: "Show keyboard" }).tap();
+    const show = frontLiveView(page).getByRole("button", { name: "Show keyboard" });
+    await expect(show.locator("svg")).toHaveAttribute("data-icon", "chevron-up");
+    await show.tap();
     await expect(box).toBeFocused();
     await expect(box).toHaveValue(DRAFT);
     expect(

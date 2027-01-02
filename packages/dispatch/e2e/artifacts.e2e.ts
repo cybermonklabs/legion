@@ -33,6 +33,7 @@ import { barAction } from "./filters";
 import { drawer } from "./inbox-drawer";
 import { focusThePage } from "./issue-page-g";
 import { openView, viewPanel, viewTab } from "./issue-views";
+import { pressChord } from "./keyboard";
 import { answerTo } from "./keyed-writes";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { openInboxDrawer } from "./pick-writes";
@@ -1169,8 +1170,7 @@ test("from an open document, the All artifacts link leads back to the list by a 
   await artifacts.focus();
   await page.keyboard.press("Enter");
   await focusThePage(page);
-  await page.keyboard.press("t");
-  await page.keyboard.press("a");
+  await pressChord(page, "t", "a");
   await theDocumentIsOpen();
   expect(await page.evaluate(() => history.length)).toBe(steps);
 });

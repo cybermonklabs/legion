@@ -259,12 +259,12 @@ func (c *core) load(start Start) {
 }
 
 func (c *core) isNewer(named *native.FanoutListEntry, list StoredList) bool {
-	return named == nil || named.LogID != c.logID || named.LogSeq < list.Entry.Seq
+	return named == nil || named.LogID != c.logID || named.LogSeq < list.ownSeq()
 }
 
 func (c *core) accepted(list StoredList) native.FanoutListEntry {
 	return native.FanoutListEntry{
-		LogSeq: list.Entry.Seq, WriteID: list.Entry.WriteID, FirstSeq: list.firstSeq(), WriteBefore: list.Entry.WriteBefore,
+		LogSeq: list.ownSeq(), WriteID: list.Entry.WriteID, FirstSeq: list.firstSeq(), WriteBefore: list.Entry.WriteBefore,
 		StoredAt: list.Entry.StoredAt, LogID: c.logID, RecordsID: c.cfg.RecordsID,
 	}
 }

@@ -93,7 +93,7 @@ func RebuildAll(ctx context.Context, pool Pool, origins text.Origins) (Rebuild, 
 	if _, err := pool.Exec(ctx, `delete from refs_grammar_owed where kind = 'scope' and enqueued_at <= $1`, started); err != nil {
 		return report, fmt.Errorf("clear the scopes owed an index with the whole grammar: %w", err)
 	}
-	if err := pool.QueryRow(ctx, `select count(*) from refs`).Scan(&report.Edges); err != nil {
+	if err := pool.QueryRow(ctx, `select count(*) from text_links`).Scan(&report.Edges); err != nil {
 		return report, fmt.Errorf("count references: %w", err)
 	}
 	return report, nil
@@ -135,24 +135,24 @@ func sweepOrphans(ctx context.Context, pool Pool) (int, error) {
 	defer tx.Rollback(ctx)
 	if err := store.ExecLockWait(ctx, tx, `
 		select 1 from messages m
-		where m.issue_key is null and exists (select from refs r where r.from_kind = 'message' and r.from_id = m.id::text)
+		where m.issue_key is null and exists (select from text_links l where l.from_kind = 'message' and l.from_id = m.id)
 		order by m.id for key share`); err != nil {
-		return 0, fmt.Errorf("hold the direct messages that lose their references: %w", err)
+		return 0, fmt.Errorf("hold the direct messages that lose their links: %w", err)
 	}
 	orphans, err := tx.Exec(ctx, `
-		delete from refs r
+		delete from text_links l
 		where not exists (
-			select 1 from artifacts a where r.from_kind = 'artifact' and a.id::text = r.from_id
+			select 1 from artifacts a where l.from_kind = 'artifact' and a.id = l.from_id
 			union all
-			select 1 from asks k where r.from_kind = 'ask' and k.id::text = r.from_id
+			select 1 from asks k where l.from_kind = 'ask' and k.id = l.from_id
 			union all
-			select 1 from comments c where r.from_kind = 'comment' and c.id::text = r.from_id
+			select 1 from comments c where l.from_kind = 'comment' and c.id = l.from_id
 			union all
-			select 1 from messages m where r.from_kind = 'message' and m.issue_key is not null and m.id::text = r.from_id
+			select 1 from messages m where l.from_kind = 'message' and m.issue_key is not null and m.id = l.from_id
 		)
 	`)
 	if err != nil {
-		return 0, fmt.Errorf("delete orphan references: %w", err)
+		return 0, fmt.Errorf("delete the links of texts that are gone: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `
 		delete from refs_forms_owed o`+goneSourceOwed); err != nil {
@@ -607,8 +607,8 @@ func planReindex(ctx context.Context, tx pgx.Tx, kind, id, body string, origins 
 
 func (p reindexPlan) queue(b *store.WriteBatch) {
 	if !p.found {
-		b.Queue(fmt.Sprintf("delete the references of %s %s, which is gone", p.kind, p.id),
-			`delete from refs where from_kind = $1 and from_id = $2`, p.kind, p.id)
+		b.Queue(fmt.Sprintf("delete the links of %s %s, which is gone", p.kind, p.id),
+			`delete from text_links where from_kind = $1 and from_id = $2::uuid`, p.kind, p.id)
 		queueSettleSourceOwed(b, p.kind, p.id, true)
 		return
 	}

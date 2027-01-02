@@ -2,8 +2,10 @@ package refs
 
 import (
 	"context"
+	"fmt"
 	"math/rand/v2"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -30,6 +32,30 @@ func TestTextLinksFollow(t *testing.T) {
 		w.requireEqual(t, "after a link that stood for the whole text got a block")
 	})
 
+	for name, first := range map[string][]string{
+		"a link after a savepoint whose link was rolled back":            nil,
+		"a link after a savepoint whose link was followed in the middle": {`set constraints all immediate`, `set constraints all deferred`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tx := w.begin(t)
+			savepoint, err := tx.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			w.exec(t, savepoint, `insert into refs (from_kind, from_id, to_kind, to_id) values ('message', $1, 'issue', 'LNK-1')`, direct.ID)
+			for _, statement := range first {
+				w.exec(t, savepoint, statement)
+			}
+			if err := savepoint.Rollback(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			w.exec(t, tx, `insert into refs (from_kind, from_id, to_kind, to_id) values ('message', $1, 'issue', 'LNK-2')`, direct.ID)
+			w.commit(t, tx)
+			w.requireEqual(t, "after a commit that kept the second link alone")
+			w.save(t, `delete from refs where from_id = $1`, direct.ID)
+		})
+	}
+
 	t.Run("a message and a comment with one id", func(t *testing.T) {
 		w.save(t, `insert into messages (id, issue_key, author, body) values ($1, 'LNK-1', '{"kind":"user","id":"alice"}', 'cites')`, comment.ID)
 		w.save(t, `insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id) values ($1, 'b1', '', 'issue', 'LNK-1')`, comment.ID)
@@ -47,6 +73,34 @@ func TestTextLinksFollow(t *testing.T) {
 		w.save(t, `delete from refs where from_id = $1`, direct.ID)
 	})
 
+	t.Run("a row that moves out of a text or into one that the commit already follows", func(t *testing.T) {
+		for _, source := range textLinkSources {
+			var texts []string
+			for _, text := range w.texts {
+				if text.Kind == source.kind {
+					texts = append(texts, text.ID)
+				}
+			}
+			from, to := texts[0], texts[1]
+			for _, table := range []struct{ name, item, more, values, is string }{
+				{"refs", "from_id", "from_kind", "'" + source.kind + "'", "from_kind = '" + source.kind + "' and from_id"},
+				{source.links, source.item, "block_id, from_node" + map[bool]string{true: ", created_version"}[source.kind == "artifact"], "'b1', ''" + map[bool]string{true: ", 1"}[source.kind == "artifact"], source.item},
+			} {
+				for _, followed := range []string{from, to} {
+					for index, text := range []string{from, to} {
+						w.save(t, `insert into `+table.name+` (`+table.item+`, to_kind, to_id, `+table.more+`) select $1, 'issue', 'MOV-' || n || '-' || $2::int, `+table.values+` from generate_series(1, 2) n`, text, index)
+					}
+					tx := w.begin(t)
+					w.exec(t, tx, `update `+table.name+` set created_at = '2026-10-02Z' where `+table.is+` = $1 and to_id like 'MOV-1-%'`, followed)
+					w.exec(t, tx, `update `+table.name+` set `+table.item+` = $2 where `+table.is+` = $1 and to_id like 'MOV-2-%'`, from, to)
+					w.commit(t, tx)
+					w.requireEqual(t, fmt.Sprintf("after a row of %s moved from one %s to another, and the commit had followed the new one: %t", table.name, source.kind, followed == to))
+					w.save(t, `delete from `+table.name+` where to_id like 'MOV-%'`)
+				}
+			}
+		}
+	})
+
 	t.Run("each column of a row is followed", func(t *testing.T) {
 		for _, row := range w.followedRows() {
 			for _, change := range row.changes {
@@ -58,7 +112,7 @@ func TestTextLinksFollow(t *testing.T) {
 	})
 
 	t.Run("a write of the keys alone follows nothing", func(t *testing.T) {
-		w.save(t, `update text_links set created_at = '2020-01-01Z' where from_kind = 'comment' and from_id = $1`, comment.ID)
+		w.spoil(t, `update text_links set created_at = '2020-01-01Z' where from_kind = 'comment' and from_id = $1`, comment.ID)
 		w.save(t, `update comment_block_refs set project_key = 'LNK', from_node = 'x' where comment_id = $1`, comment.ID)
 		w.requireDiffers(t, "after a write of the key and of the node's name", "comment "+comment.ID+" differs created_at")
 		w.save(t, `update comment_block_refs set created_at = created_at where comment_id = $1`, comment.ID)
@@ -81,6 +135,13 @@ func TestTextLinksFollow(t *testing.T) {
 		if counts := w.requireEqual(t, "with two rows of an unknown text"); counts["unknown_text"] != 2 {
 			t.Errorf("the comparison counted %d rows of an unknown text, want 2", counts["unknown_text"])
 		}
+	})
+
+	t.Run("a text whose name ends another name", func(t *testing.T) {
+		ask := w.texts[2].ID
+		w.save(t, `insert into refs (from_kind, from_id, to_kind, to_id) select kind, $1, 'issue', 'LNK-1' from (values (1, 'task'), (2, 'ask')) text (n, kind) order by n`, ask)
+		w.requireEqual(t, "after a commit that changed a task and a question of one id")
+		w.save(t, `delete from refs where from_id = $1`, ask)
 	})
 
 	t.Run("a document that is removed", func(t *testing.T) {
@@ -106,6 +167,56 @@ func TestTextLinksFollow(t *testing.T) {
 		w.exec(t, tx, `insert into ask_block_refs (ask_id, block_id, from_node, to_kind, to_id) values ($1, 'b7', '', 'issue', 'LNK-1')`, w.texts[2].ID)
 		w.commit(t, tx)
 		w.requireEqual(t, "after a write with session_replication_role = replica")
+	})
+}
+
+// A save of a document can change hundreds of thousands of links, and each call that waits for the commit
+// makes the save longer.
+func TestACommitFollowsEachTextInOneCall(t *testing.T) {
+	t.Parallel()
+	w := newLinkWorld(t)
+	document, comment := w.texts[0], w.texts[4]
+	var follow string
+	if err := w.database.Pool.QueryRow(t.Context(), `select pg_get_functiondef('public.text_links_follow_row()'::regprocedure)`).Scan(&follow); err != nil {
+		t.Fatal(err)
+	}
+	counted := strings.Replace(follow, "\nbegin\n", "\nbegin\n  perform nextval('public.follow_calls');\n", 1)
+	if counted == follow {
+		t.Fatalf("text_links_follow_row has no line for the count:\n%s", follow)
+	}
+	w.save(t, `create sequence follow_calls`)
+	w.save(t, counted)
+	calls := func(when string, want int, save func()) {
+		t.Helper()
+		var before, after int
+		read := func(at *int) {
+			if err := w.database.Pool.QueryRow(t.Context(), `select case when is_called then last_value else 0 end from follow_calls`).Scan(at); err != nil {
+				t.Fatal(err)
+			}
+		}
+		read(&before)
+		save()
+		read(&after)
+		if after-before != want {
+			t.Errorf("%s: %d calls waited for the commit, want %d", when, after-before, want)
+		}
+		w.requireEqual(t, when)
+	}
+	calls("a save that adds 50 links by block and 50 for the whole text", 1, func() {
+		tx := w.begin(t)
+		w.exec(t, tx, `insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, created_version) select $1, 'b' || n, '', 'issue', 'MANY-' || n, 1 from generate_series(1, 50) n`, document.ID)
+		w.exec(t, tx, `insert into refs (from_kind, from_id, to_kind, to_id) select 'artifact', $1, 'issue', 'MANY-' || n from generate_series(1, 50) n`, document.ID)
+		w.commit(t, tx)
+	})
+	calls("a save that stamps and deletes them", 1, func() {
+		tx := w.begin(t)
+		w.exec(t, tx, `update block_refs set source_seq = 7 where artifact_id = $1`, document.ID)
+		w.exec(t, tx, `delete from block_refs where artifact_id = $1 and to_id like 'MANY-%'`, document.ID)
+		w.exec(t, tx, `delete from refs where from_id = $1 and to_id like 'MANY-%'`, document.ID)
+		w.commit(t, tx)
+	})
+	calls("a save of two texts", 2, func() {
+		w.save(t, `insert into refs (from_kind, from_id, to_kind, to_id) select kind, id, 'issue', 'MANY-' || n from generate_series(1, 50) n, (values ('artifact', $1), ('comment', $2)) text (kind, id)`, document.ID, comment.ID)
 	})
 }
 

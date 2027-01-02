@@ -127,10 +127,19 @@ func (f TypedFacts) nodeType(id, typ string) graphstore.NodeType {
 }
 
 func (f TypedFacts) withTies(pointers []Pointer) []Pointer {
-	if len(f.ties) == 0 {
+	return f.own(slices.Concat(pointers, f.ties))
+}
+
+// own leaves out each tie to another issue. It is no typed link, so the block only mentions its target.
+func (f TypedFacts) own(pointers []Pointer) []Pointer {
+	if len(f.foreign) == 0 {
 		return pointers
 	}
-	return slices.Concat(pointers, f.ties)
+	return slices.DeleteFunc(pointers, func(pointer Pointer) bool {
+		target, _ := TargetOf(pointer.Target)
+		_, foreign := f.foreign[tieKey{block: pointer.Block, kind: pointer.Kind, target: target}]
+		return foreign
+	})
 }
 
 func (f TypedFacts) pairs(pairs []blockPair) []blockPair {
@@ -139,21 +148,16 @@ func (f TypedFacts) pairs(pairs []blockPair) []blockPair {
 	}
 	kept := make([]blockPair, 0, len(pairs)+len(f.decidedBy))
 	for _, pair := range pairs {
-		if _, foreign := f.foreign[tieKey{block: pair.blockID, kind: pair.kind, target: pair.target}]; foreign {
-			continue
-		}
-		if pair.kind == graphstore.LinkShaped {
-			if ask, onAsk := f.askBlocks[pair.blockID]; onAsk {
-				if ask == "" {
-					continue
-				}
-				pair.nodeKind, pair.nodeAddress = graphstore.KindAsk, ask
+		if ask, onAsk := f.askBlocks[pair.blockID]; pair.kind == graphstore.LinkShaped && onAsk {
+			if ask == "" {
+				continue
 			}
+			pair.ofQuestion = true
 		}
 		kept = append(kept, pair)
 	}
 	for _, decision := range f.decisions {
-		if author, decided := f.decidedBy[decision.id]; decided {
+		if author, decided := f.decidedBy[decision.id]; decided && blockIDFits(f.document.RefKey, decision.id) {
 			kept = append(kept, blockPair{blockID: decision.id, kind: graphstore.LinkDecidedBy, target: author})
 		}
 	}
@@ -161,7 +165,7 @@ func (f TypedFacts) pairs(pairs []blockPair) []blockPair {
 }
 
 func (f TypedFacts) typedPairs() []blockPair {
-	paired, _ := pointerPairs(f.nodes, slices.Concat(f.shaped, f.ties))
+	paired, _ := pointerPairs(f.nodes, f.own(slices.Concat(f.shaped, f.ties)))
 	return f.pairs(paired)
 }
 

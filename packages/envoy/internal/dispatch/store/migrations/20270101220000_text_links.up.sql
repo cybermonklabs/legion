@@ -25,6 +25,15 @@
 -- more can be left. The rows that still differ say what the next call has to do, so a save between two calls
 -- changes nothing about it.
 --
+-- One save can change hundreds of thousands of links of one text, and a deferred call for each of them makes
+-- the commit wait for seconds. PostgreSQL reads the WHEN condition of a deferred trigger before it queues the
+-- call, so the triggers of the five tables let a row through only where no call waits for its text. The
+-- setting dispatch.text_links_queued names those texts. CASE keeps the order there: a text is looked up before
+-- it is added. text_links_follow_row takes its texts off the setting before it follows them, so a later write
+-- of the transaction queues a call again. A savepoint that is rolled back takes the calls and the names back
+-- together. Each changed row reads the setting, so it keeps no more than its last 1,000 characters, about 10 to
+-- 20 texts. A text that fell out of it gets a second call when another of its rows changes.
+--
 -- All texts of one commit share half a second, since a save of a document can change the links of each question
 -- in it. Once their follows took longer, text_links_follow_row only marks each further text as to_build. The
 -- setting dispatch.table_copies_spent holds the milliseconds that a transaction has used, with their fraction. The
@@ -222,65 +231,55 @@ exception when others then
 end;
 $$;
 
-create function public.text_links_changed() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp
-as $$
-begin
-  perform pg_catalog.set_config('dispatch.text_links_followed', '', true);
-  return null;
-end;
-$$;
-
 create function public.text_links_follow_row() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp
 as $$
 declare
-  followed text := coalesce(current_setting('dispatch.text_links_followed', true), '');
   most_milliseconds constant numeric := 500;
-  texts text[];
+  old_text text;
+  new_text text;
   of_text text;
   spent numeric;
   began timestamptz;
 begin
   case tg_table_name
     when 'refs' then
-      if tg_op <> 'INSERT' then texts := array[old.from_kind || ' ' || old.from_id]; end if;
-      if tg_op <> 'DELETE' then texts := texts || (new.from_kind || ' ' || new.from_id); end if;
+      if tg_op <> 'INSERT' then old_text := old.from_kind || ' ' || old.from_id; end if;
+      if tg_op <> 'DELETE' then new_text := new.from_kind || ' ' || new.from_id; end if;
     when 'block_refs' then
-      if tg_op <> 'INSERT' then texts := array['artifact ' || old.artifact_id]; end if;
-      if tg_op <> 'DELETE' then texts := texts || ('artifact ' || new.artifact_id); end if;
+      if tg_op <> 'INSERT' then old_text := 'artifact ' || old.artifact_id; end if;
+      if tg_op <> 'DELETE' then new_text := 'artifact ' || new.artifact_id; end if;
     when 'comment_block_refs' then
-      if tg_op <> 'INSERT' then texts := array['comment ' || old.comment_id]; end if;
-      if tg_op <> 'DELETE' then texts := texts || ('comment ' || new.comment_id); end if;
+      if tg_op <> 'INSERT' then old_text := 'comment ' || old.comment_id; end if;
+      if tg_op <> 'DELETE' then new_text := 'comment ' || new.comment_id; end if;
     when 'ask_block_refs' then
-      if tg_op <> 'INSERT' then texts := array['ask ' || old.ask_id]; end if;
-      if tg_op <> 'DELETE' then texts := texts || ('ask ' || new.ask_id); end if;
+      if tg_op <> 'INSERT' then old_text := 'ask ' || old.ask_id; end if;
+      if tg_op <> 'DELETE' then new_text := 'ask ' || new.ask_id; end if;
     when 'message_block_refs' then
-      if tg_op <> 'INSERT' then texts := array['message ' || old.message_id]; end if;
-      if tg_op <> 'DELETE' then texts := texts || ('message ' || new.message_id); end if;
+      if tg_op <> 'INSERT' then old_text := 'message ' || old.message_id; end if;
+      if tg_op <> 'DELETE' then new_text := 'message ' || new.message_id; end if;
   end case;
-  foreach of_text in array texts loop
-    continue when position(of_text || ',' in followed) > 0
-      or of_text !~ '^(artifact|ask|comment|message) [0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$';
+  foreach of_text in array case when old_text = new_text then array[new_text] else array_remove(array[old_text, new_text], null) end loop
+    perform set_config('dispatch.text_links_queued',
+      replace(current_setting('dispatch.text_links_queued', true), ',' || of_text || ',', ''), true);
+    continue when of_text !~ '^(artifact|ask|comment|message) [0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$';
     spent := coalesce(nullif(current_setting('dispatch.table_copies_spent', true), ''), '0')::numeric;
     if spent > most_milliseconds then
       insert into public.table_copy_open as held (copy, kind, id, why, detail)
       values ('text_links', split_part(of_text, ' ', 1), split_part(of_text, ' ', 2), 'to_build', 'commit')
       on conflict (copy, kind, id) do update set why = excluded.why, detail = excluded.detail, at = excluded.at
-        where held.why <> 'differs';
+        where held.why <> 'differs' and (held.why, held.detail, held.at) is distinct from (excluded.why, excluded.detail, excluded.at);
     else
       began := clock_timestamp();
       perform public.text_links_follow(split_part(of_text, ' ', 1), split_part(of_text, ' ', 2)::uuid, false);
       perform set_config('dispatch.table_copies_spent', (spent + 1000 * extract(epoch from clock_timestamp() - began))::text, true);
     end if;
-    followed := case when length(followed) > 3600 then '' else followed end || of_text || ',';
-    perform set_config('dispatch.text_links_followed', followed, true);
   end loop;
   return null;
 end;
 $$;
 
-revoke execute on function public.text_links_large(text, uuid), public.text_links_follow(text, uuid, boolean), public.text_links_changed(), public.text_links_follow_row() from public;
+revoke execute on function public.text_links_large(text, uuid), public.text_links_follow(text, uuid, boolean), public.text_links_follow_row() from public;
 
 do $$
 begin
