@@ -255,9 +255,9 @@ func listenerBuildDuration(name, value string, fallback time.Duration) time.Dura
 // one refuses to start.
 var retiredSettings = []string{"ENVOY_EDGE_PROJECTS", bus.ListenerRoleEnvVar}
 
-func refuseRetiredSettings(lookup func(string) (string, bool)) error {
+func refuseRetiredSettings(getenv func(string) string) error {
 	for _, name := range retiredSettings {
-		if value, _ := lookup(name); value != "" {
+		if getenv(name) != "" {
 			return fmt.Errorf("%s is set, and this release has no listener of that kind: run none there, or take the setting out", name)
 		}
 	}
@@ -271,7 +271,7 @@ func main() {
 		log.Fatal(err)
 	}
 	eventline.Start(eventline.Listener, instance)
-	if err := refuseRetiredSettings(os.LookupEnv); err != nil {
+	if err := refuseRetiredSettings(os.Getenv); err != nil {
 		fatalListener(err)
 	}
 	cfg, err := config.Load(9020)
@@ -400,8 +400,10 @@ func main() {
 	if err := awaitBuckets(); err != nil {
 		fatalListener(fmt.Sprintf("await the copied KV buckets: %v", err))
 	}
-	_ = client.EnsureClickHouseDurable(starting)
-	client.HoldRetention()
+	if !besideDispatch {
+		_ = client.EnsureClickHouseDurable(starting)
+		client.HoldRetention()
+	}
 
 	publisher := ghrename.Publishing(client, renames, logger)
 	programs, stopPrograms := context.WithCancel(context.Background())

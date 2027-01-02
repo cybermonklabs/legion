@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -53,11 +54,11 @@ func proveNativeFinding(t *testing.T, name string) {
 		t.Fatalf("unknown NATIVE_FINDING_CONTROL %q", control)
 	}
 	var listener *idleRigListener
-	r, client := newConfiguredAttestationRig(t, func(r *tasksRig) {
+	r, client := newAttestationRigOn(t, testnats.StartEndingServiceLogins(t), func(r *tasksRig) {
 		listener = startIdleRigListener(t, r.cfg.NatsURLs[0], "finding-proof", "ENVOY_WEBHOOKS=github",
 			"ENVOY_GITHUB_WEBHOOK_SECRET="+findingWebhookSecret, "ENVOY_REVIEWER_APP_ID=1")
 		r.cfg.EnvoyURL = listener.url
-	})
+	}, nil)
 	bus, err := nats.Connect(r.cfg.NatsURLs[0])
 	if err != nil {
 		t.Fatal(err)

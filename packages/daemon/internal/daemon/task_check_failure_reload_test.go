@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -512,7 +513,7 @@ func TestACIFailureReachesItsReturningCheckerOnce(t *testing.T) {
 	t.Parallel()
 	for _, loseHolder := range []bool{true, false} {
 		t.Run(fmt.Sprintf("holder goes away=%t", loseHolder), func(t *testing.T) {
-			r := newBusRig(t)
+			r := newBusRigOn(newLiveProofOn(t, testnats.StartEndingServiceLogins(t)))
 			issue := r.key(3)
 			seedReloadRoot(r, issue)
 			sessions := &idleWakeRig{t: t, natsURL: r.cfg.NatsURLs[0],
@@ -2739,7 +2740,7 @@ func waitCIFailureRows(t *testing.T, r *busRig, issue, head string, want int) {
 
 func newCIFailureReceiptRig(t *testing.T) (*busRig, string, *idleWakeRig) {
 	t.Helper()
-	r := newBusRig(t)
+	r := newBusRigOn(newLiveProofOn(t, testnats.StartEndingServiceLogins(t)))
 	issue := r.key(3)
 	seedReloadRoot(r, issue)
 	sessions := &idleWakeRig{t: t, natsURL: r.cfg.NatsURLs[0],
