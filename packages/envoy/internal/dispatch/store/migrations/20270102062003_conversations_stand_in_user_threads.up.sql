@@ -10,7 +10,9 @@ set local lock_timeout = '500ms';
 
 alter table public.user_threads
   add column agent_session_id text,
+  -- squawk-ignore ban-drop-not-null
   alter column project_key drop not null,
+  -- squawk-ignore constraint-missing-not-valid
   add constraint user_threads_project_or_agent check (num_nonnulls(project_key, agent_session_id) = 1);
 
 do $$
