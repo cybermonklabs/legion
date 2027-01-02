@@ -151,6 +151,30 @@ func TestConfirmTaskLaunchRequiresMarkedReportBinding(t *testing.T) {
 	}
 }
 
+func TestConfirmTaskWorkerKeyCannotUseTheLegacyQueryOnAMixedReplica(t *testing.T) {
+	t.Parallel()
+	var wroteLegacyLaunch bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet:
+			writeJSON(t, w, json.RawMessage(`{"paths":{"/api/v2/issues/{key}/runs/{run}/reports":{"put":{}}}}`))
+		case r.URL.Query().Get("report_write_route") == "reports":
+			wroteLegacyLaunch = true
+			writeJSON(t, w, json.RawMessage(`{"placement":{"workspace":"issue","place_key":"LEGION-208"},"report_write_route":"reports"}`))
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+			writeJSON(t, w, json.RawMessage(`{"code":"QUERY_VALUE_INVALID","error":"unknown report write route"}`))
+		}
+	}))
+	defer server.Close()
+	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
+	binding := report.Binding{Session: "worker-session", WorkerKey: new(strings.Repeat("A", 43)),
+		TeamRun: "d4fadf1f-93d1-42ba-ae2b-e3d77b14beb7", BindingID: "4639ffd5-d7d4-4a0f-864d-136ef2fc4c3c", ReadinessRevision: 7}
+	if _, err := client.ConfirmTaskLaunch(t.Context(), "LEGION-208", "da744dc4-98bb-43b1-88a5-ae2606370011", 1, binding); err == nil || wroteLegacyLaunch {
+		t.Fatalf("a legacy replica accepted a key-required launch: write=%t, err=%v", wroteLegacyLaunch, err)
+	}
+}
+
 func TestConfirmTaskLaunchTellsADispatchThatKeepsNoTaskTextsFromOneThatDoes(t *testing.T) {
 	bound := time.Date(2026, 12, 29, 6, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {

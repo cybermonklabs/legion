@@ -25,7 +25,7 @@ func TestACPRolesNamesNoRoleByDefault(t *testing.T) {
 }
 
 func TestACPRolesNamesTheImplementerOfAClaudeDeployment(t *testing.T) {
-	for name, file := range map[string]string{"Kubernetes": kubernetesFile, "tmux": minimalFile} {
+	for name, file := range map[string]string{"Kubernetes": kubernetesFile + exchangeAudienceBlock, "tmux": minimalFile} {
 		cfg, err := LoadForValidation(writeConfigFile(t, file+claudeImplementer+"acp_roles: [implementer]\n"), noEnv)
 		if err != nil {
 			t.Fatalf("under %s: %v", name, err)
@@ -119,7 +119,7 @@ func TestACPRolesTakesTheOtherRolesBesideIssuesThatRunCodex(t *testing.T) {
 
 func TestACPRolesTakesAModelKeyFromACommand(t *testing.T) {
 	const command = "cat /etc/model-key"
-	for name, file := range map[string]string{"Kubernetes": kubernetesFile, "tmux": minimalFile} {
+	for name, file := range map[string]string{"Kubernetes": kubernetesFile + exchangeAudienceBlock, "tmux": minimalFile} {
 		cfg, err := LoadForValidation(writeConfigFile(t, file+claudeImplementer+"acp_roles: [implementer]\nmodel_key_command: "+command+"\n"), noEnv)
 		if err != nil {
 			t.Fatalf("under %s: %v", name, err)
@@ -142,7 +142,7 @@ func TestACPRolesRefusesASelectedVirtualWorkspace(t *testing.T) {
 		"no virtual block":   {"", false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			file := kubernetesFile + microVMProjectBlock + tc.virtual + claudeImplementer
+			file := kubernetesFile + microVMProjectBlock + tc.virtual + exchangeAudienceBlock + claudeImplementer
 			if _, err := LoadForValidation(writeConfigFile(t, file), noEnv); err != nil {
 				t.Fatalf("control: without acp_roles, LoadForValidation = %v, want the file loaded", err)
 			}
@@ -163,6 +163,13 @@ func TestACPRolesRefusesASelectedVirtualWorkspace(t *testing.T) {
 func TestACPRolesRefusesWhatTheFirstVersionCannotRun(t *testing.T) {
 	const keptVolume = "    sandbox: {type: microvm, microvm: {compute_class: example-microvm, keep_volume: true}}\n"
 	for name, tc := range map[string]struct{ file, roles, want string }{
+		"a Kubernetes role without a secrets broker": {
+			kubernetesFile + claudeImplementer, "implementer", "runtime.kubernetes.agent_secrets.exchange_audience",
+		},
+		"a Kubernetes role without an exchange audience": {
+			kubernetesFile + strings.Replace(exchangeAudienceBlock, "      exchange_audience: legion-broker-exchange\n", "", 1) + claudeImplementer, "implementer",
+			"runtime.kubernetes.agent_secrets.exchange_audience",
+		},
 		"a role on Codex": {
 			brokeredCodexKubernetes + keptVolume + scopedCodexPod + "worker_backends: {implementer: codex}\n", "implementer",
 			"worker_backends.implementer",

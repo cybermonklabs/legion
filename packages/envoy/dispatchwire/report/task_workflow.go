@@ -490,6 +490,7 @@ type AttemptLaunch struct {
 	ScopeEndedAt      *time.Time        `json:"scope_ended_at,omitempty"`
 	RoleType          string            `json:"role_type,omitempty"`
 	ReportWriteRoute  string            `json:"report_write_route,omitempty" enum:"reports"`
+	WorkerKeyBound    bool              `json:"worker_key_bound,omitempty" description:"The launch requires its original worker's key. The thumbprint is not included."`
 	ReviewBase        string            `json:"-"`
 	BindingID         string            `json:"binding_id,omitempty"`
 	ReviewComparison  *ReviewComparison `json:"-"`
