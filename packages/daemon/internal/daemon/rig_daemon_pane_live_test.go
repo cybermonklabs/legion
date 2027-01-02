@@ -332,13 +332,11 @@ func (c worldCheck) passedAt(head string) bool {
 }
 
 func (d rigDispatch) checks(issue string) ([]worldCheck, error) {
-	var read struct {
-		Checks []worldCheck `json:"checks"`
-	}
-	if err := d.call(http.MethodGet, "/api/v1/issues/"+issue+"/results", nil, &read, http.StatusOK); err != nil {
+	var checks wholeList[worldCheck]
+	if err := d.call(http.MethodGet, "/api/v2/issues/"+issue+"/checks?limit=200", nil, &checks, http.StatusOK); err != nil {
 		return nil, err
 	}
-	return read.Checks, nil
+	return checks, nil
 }
 
 func passAtHead(d rigDispatch, issue, head string, passes []string) error {
@@ -366,7 +364,7 @@ func passAtHead(d rigDispatch, issue, head string, passes []string) error {
 		named = append(named, check)
 	}
 	for _, check := range named {
-		if err := d.call(http.MethodPost, "/api/v1/issues/"+issue+"/results", map[string]any{
+		if err := d.call(http.MethodPost, "/api/v2/issues/"+issue+"/results", map[string]any{
 			"actor": map[string]string{"kind": "session", "id": rigChecksSession}, "check": check.BlockID,
 			"verdict": "pass", "commit": head, "surface": check.Surface, "run": check.Run, "negative_control": check.NegativeControl,
 			"observed": "the world's pass at its head",

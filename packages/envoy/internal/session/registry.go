@@ -110,7 +110,8 @@ type SessionEntry struct {
 	RefusedProjects   []string `json:"refused_projects,omitempty"`
 	ProjectsCheckedAt int64    `json:"projects_checked_at,omitempty"`
 
-	unknown map[string]json.RawMessage
+	unknown        map[string]json.RawMessage
+	uncredentialed bool
 }
 
 // TokenProjects is what a registration or a role claim says of its access token's projects. Named
@@ -201,6 +202,13 @@ func encodeSessionEntry(entry SessionEntry) ([]byte, error) {
 
 func (e SessionEntry) CredentialRecorded() bool {
 	return e.CredentialAt != 0 && e.CredentialAt == e.UpdatedAt
+}
+
+// WithoutCredential returns e marked so that the registration that writes it (PutWithin,
+// PutSettingTold) records no credential, and every reader holds the session's scope as unknown.
+func (e SessionEntry) WithoutCredential() SessionEntry {
+	e.uncredentialed = true
+	return e
 }
 
 func (e SessionEntry) ScopeRecorded() bool {

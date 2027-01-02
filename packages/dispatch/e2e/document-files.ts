@@ -44,6 +44,12 @@ async function handFiles(
   files: readonly DocumentFile[],
   event: { kind: "paste"; html?: string } | { kind: "drop"; point: Point }
 ): Promise<void> {
+  await expect(
+    target
+      .page()
+      .getByRole("article", { exact: true, includeHidden: true, name: "Document" })
+      .filter({ has: target })
+  ).toHaveAttribute("data-document-drawn", "true");
   await target.evaluate(
     (node, { event, files }) => {
       const data = new DataTransfer();

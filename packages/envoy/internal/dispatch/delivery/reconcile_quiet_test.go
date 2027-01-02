@@ -88,7 +88,7 @@ func quietReconcilePass(t *testing.T, prs int) []string {
 	}
 	statements := recorder.Statements()
 	for _, sql := range statements {
-		if sql != writeStoredRows && timelineWrite.MatchString(sql) {
+		if sql != writeStoredRows && sql != markStoredRowsChecked && timelineWrite.MatchString(sql) {
 			t.Errorf("a pass with nothing new wrote the timeline directly: %s", strings.TrimSpace(sql))
 		}
 	}
