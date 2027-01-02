@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/records/records.go
++++ b/packages/envoy/internal/fanout/records/records.go
+@@ -28,7 +28,7 @@
+ 	passReads    = 64
+ 	// processReads is how many sessions all slices of a process read at one time. A store has 120 places for such reads,
+ 	// and one that waits a second for a place fails the whole pass. The rest is for the questions around a pass.
+-	processReads = 96
++	processReads = 1 << 20
+ )
+ 
+ // State reads the places, the rows, the marks and the loss values; *state.State is one.
