@@ -9,11 +9,9 @@ import { issueSummaryQuery } from "./reference-queries";
 export function ItemChip({
   hover,
   issue,
-  titled = true,
 }: {
   readonly hover?: string;
   readonly issue: string;
-  readonly titled?: boolean;
 }): ReactNode {
   const summary = useQuery(issueSummaryQuery(issue)).data;
   return (
@@ -30,14 +28,12 @@ export function ItemChip({
       {summary === undefined ? null : (
         <>
           <StatusMark status={summary.status} testId="item-chip-status" />
-          {titled ? (
-            <span
-              className={`min-w-0 truncate ${textSecondaryOnSurface}`}
-              data-testid="item-chip-title"
-            >
-              {summary.title}
-            </span>
-          ) : null}
+          <span
+            className={`min-w-0 truncate ${textSecondaryOnSurface}`}
+            data-testid="item-chip-title"
+          >
+            {summary.title}
+          </span>
         </>
       )}
     </span>
