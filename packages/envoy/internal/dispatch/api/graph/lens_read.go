@@ -527,7 +527,8 @@ func LensesOn(ctx context.Context, q store.Queryer, who model.Actor, address str
 	if err != nil {
 		return nil, "", err
 	}
-	placed, err := scanLensRows(q.Query(ctx, lensesOnNodeQuery, on.Kind, on.Id, graphstore.StateGone, refs.VisibilityArg(who)))
+	kinds, standing := refs.EndsAt(on.Kind, on.Id)
+	placed, err := scanLensRows(q.Query(ctx, lensesOnNodeQuery, kinds, standing, graphstore.StateGone, refs.VisibilityArg(who)))
 	if err != nil {
 		return nil, "", err
 	}

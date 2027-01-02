@@ -70,7 +70,7 @@ func (h handlers) list(ctx context.Context, in *ops.ListInput) (*ops.ListAnswer,
 	}
 	wantsTrees := texttrees.WantedBy(request.Headers)
 	read := reading{
-		Server: server, in: in, page: page, caller: caller, who: who.Reader(),
+		Server: server, in: in, page: page, caller: caller, who: who,
 		wantsTrees: wantsTrees, trees: server.ReadDisplayTrees(ctx, wantsTrees),
 	}
 	var list ops.NodeList
