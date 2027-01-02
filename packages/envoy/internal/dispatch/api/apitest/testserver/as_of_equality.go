@@ -588,12 +588,27 @@ func WithAsOfValue(t *testing.T, target, value string) string {
 	return parsed.RequestURI()
 }
 
+// SearchPageOf is the page of a search answer of either API version, whose hits /api/v1 names
+// results and /api/v2 items.
+func SearchPageOf(answer apitest.AsOfAnswer) (displaymodel.SearchResponse, error) {
+	var page struct {
+		displaymodel.SearchResponse
+		Items   []displaymodel.SearchResult `json:"items"`
+		Filters json.RawMessage             `json:"filters"`
+	}
+	err := json.Unmarshal(answer.Body, &page)
+	if page.Items != nil {
+		page.Results = page.Items
+	}
+	return page.SearchResponse, err
+}
+
 func (w *AsOfWorld) HiddenShown(read apitest.AsOfRead, caller apitest.AsOfReader, answer apitest.AsOfAnswer) string {
 	if !read.Hidden || (caller.Login != apitest.BrokerTestPerson && caller.Login != apitest.AsOfOtherPerson) {
 		return ""
 	}
-	var page displaymodel.SearchResponse
-	if err := json.Unmarshal(answer.Body, &page); answer.Status != http.StatusOK || err != nil {
+	page, err := SearchPageOf(answer)
+	if answer.Status != http.StatusOK || err != nil {
 		return fmt.Sprintf("the search answered %d %s (%v), want 200 with a page of hits", answer.Status, apitest.AbbreviateAnswer(answer.Body), err)
 	}
 	shown := slices.ContainsFunc(page.Results, func(hit displaymodel.SearchResult) bool { return hit.Kind == "comment" && hit.ID == w.Hidden })
@@ -612,8 +627,8 @@ func (w *AsOfWorld) ResolvedAnswerShown(read apitest.AsOfRead, answer apitest.As
 	if !read.Resolved || answer.Status != http.StatusOK {
 		return ""
 	}
-	var page displaymodel.SearchResponse
-	if err := json.Unmarshal(answer.Body, &page); err != nil {
+	page, err := SearchPageOf(answer)
+	if err != nil {
 		return fmt.Sprintf("the search answered %s (%v), want a page of hits", apitest.AbbreviateAnswer(answer.Body), err)
 	}
 	index := slices.IndexFunc(page.Results, func(hit displaymodel.SearchResult) bool { return hit.Kind == "ask" && hit.ID == w.resolved })

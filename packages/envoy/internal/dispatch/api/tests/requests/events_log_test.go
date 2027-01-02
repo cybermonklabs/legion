@@ -471,6 +471,8 @@ func TestTheEventLogLeavesOutEveryControllerFeed(t *testing.T) {
 				route{target: fmt.Sprintf("/api/v2/events?limit=1&after=%d&before=%d", at.created, at.renamed), v2: true, want: []int64{}},
 				route{target: testserver.WithAsOf(t, fmt.Sprintf("/api/v1/events/log?after=%d", since), cut), cut: cut.String(), want: atCut},
 				route{target: testserver.WithAsOf(t, fmt.Sprintf("/api/v1/events/log?after=%d", at.created), cut), cut: cut.String(), want: []int64{}},
+				route{target: testserver.WithAsOf(t, fmt.Sprintf("/api/v2/events?after=%d", since), cut), v2: true, cut: cut.String(), want: atCut},
+				route{target: testserver.WithAsOf(t, fmt.Sprintf("/api/v2/events?after=%d", at.created), cut), v2: true, cut: cut.String(), want: []int64{}},
 			)
 		}
 		for _, route := range routes {

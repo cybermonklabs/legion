@@ -76,8 +76,8 @@ func (s *Server) ReadablePosts(ctx context.Context, q Queryer, viewer model.View
 	return EventNames{Results: results, Answered: answered, Cited: cited, Attempts: attempts}, errors.Join(unread, unasked, unplaced, uncounted)
 }
 
-func (s *Server) cutEventPayloads(ctx context.Context, viewer model.Viewer, cuts []EventCut, seesEveryProject func() bool) error {
-	names, err := s.ReadablePosts(ctx, s.Deps.Store.Pool, viewer, cuts)
+func (s *Server) cutEventPayloads(ctx context.Context, q Queryer, viewer model.Viewer, cuts []EventCut, seesEveryProject func() bool) error {
+	names, err := s.ReadablePosts(ctx, q, viewer, cuts)
 	if err != nil {
 		return err
 	}
@@ -85,7 +85,7 @@ func (s *Server) cutEventPayloads(ctx context.Context, viewer model.Viewer, cuts
 	if err != nil {
 		return err
 	}
-	sessions, err := s.ProjectVisibleSessions(ctx, s.Database(), named, viewer)
+	sessions, err := s.ProjectVisibleSessions(ctx, q, named, viewer)
 	if err != nil {
 		return err
 	}

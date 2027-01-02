@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Four more `/api/v2` reads answer a past time, as their `/api/v1` forms do: `GET /api/v2/search-results`, `GET /api/v2/events`, `GET /api/v2/issues/{key}/events` and `GET /api/v2/artifacts/{id}/events`. Each takes `as_of`, an RFC 3339 time with an offset, and answers a read-only token that carries a cut as of that cut. The answer names the time in `Dispatch-As-Of`, and in `Dispatch-As-Of-Absent` each member that the records of that time do not give. Before, these routes refused `as_of` with `400 QUERY_KEY_UNKNOWN` and such a token with `403 AS_OF_TOKEN_NOT_SERVED`.
+  At a past time the search refuses `to` and more than one project with `400 AS_OF_NOT_SERVED`. It refuses a time that the fill of the keyword index has not reached with `409 AS_OF_SEARCH_NOT_FILLED`, and `Dispatch-As-Of-Filled-Through` names the time that the fill has reached. `GET /api/v2/events` gives an empty page for an `after` above the newest event at a past time, where the present read refuses it.
+  In the `/api/v2` OpenAPI document a search hit still requires `href` and `snippet`, which an answer at a past time can leave out. An answer at the present holds both.
+time: 2027-01-02T06:30:00.000000000Z
+custom:
+  Issue: INFRA-10462

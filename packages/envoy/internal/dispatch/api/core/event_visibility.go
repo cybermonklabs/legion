@@ -16,13 +16,17 @@ import (
 )
 
 func (s *Server) EventSeesUnknownReplySource(ctx context.Context, viewer model.Viewer) func() bool {
+	return seesUnknownReplySource(ctx, s.Deps.Store.Pool, viewer)
+}
+
+func seesUnknownReplySource(ctx context.Context, q Queryer, viewer model.Viewer) func() bool {
 	return sync.OnceValue(func() bool {
-		misses, err := MissesProject(asof.WithoutCut(ctx), s.Deps.Store.Pool, viewer)
+		misses, err := MissesProject(asof.WithoutCut(ctx), q, viewer)
 		return err == nil && !misses
 	})
 }
 
-func (s *Server) projectEventPage(ctx context.Context, events []model.Event, viewer, planViewer model.Viewer, seesEveryProject func() bool) error {
+func (s *Server) projectEventPage(ctx context.Context, q Queryer, events []model.Event, viewer, planViewer model.Viewer, seesEveryProject func() bool) error {
 	if access.SeesEveryRow(viewer) && access.SeesEveryRow(planViewer) {
 		return nil
 	}
@@ -39,10 +43,10 @@ func (s *Server) projectEventPage(ctx context.Context, events []model.Event, vie
 			return err
 		}
 	}
-	if err := s.cutEventPayloads(ctx, viewer, page.cuts, seesEveryProject); err != nil {
+	if err := s.cutEventPayloads(ctx, q, viewer, page.cuts, seesEveryProject); err != nil {
 		return err
 	}
-	_, err := s.projectRecordedPlans(ctx, page.plans, planViewer)
+	_, err := projectRecordedPlans(ctx, q, page.plans, planViewer)
 	return err
 }
 
@@ -128,15 +132,15 @@ func (s *Server) projectRecordedPlan(ctx context.Context, event *model.Event, vi
 	if err != nil {
 		return false, err
 	}
-	return s.projectRecordedPlans(ctx, []recordedPlan{plan}, viewer)
+	return projectRecordedPlans(ctx, s.Deps.Store.Pool, []recordedPlan{plan}, viewer)
 }
 
-func (s *Server) projectRecordedPlans(ctx context.Context, plans []recordedPlan, viewer model.Viewer) (bool, error) {
+func projectRecordedPlans(ctx context.Context, q Queryer, plans []recordedPlan, viewer model.Viewer) (bool, error) {
 	var tasks []*workflowstore.PlanTask
 	for _, plan := range plans {
 		tasks = append(tasks, plan.references()...)
 	}
-	changed, err := RedactVisiblePlanReferences(WithHeldViewer(asof.WithoutCut(ctx), viewer), s.Deps.Store.Pool, tasks)
+	changed, err := RedactVisiblePlanReferences(WithHeldViewer(asof.WithoutCut(ctx), viewer), q, tasks)
 	if err != nil || !changed {
 		return false, err
 	}

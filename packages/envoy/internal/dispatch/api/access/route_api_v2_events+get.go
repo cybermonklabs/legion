@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -12,7 +13,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/events", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightOpenOnly,
-		Read:  s.DeclaredRead("GET /api/v1/events/log"),
+		Read: core.AnswersAtACut(s.DeclaredRead("GET /api/v1/events/log"), "At a cut the route pages only the events written at or before the cut, and no page reaches past the largest id among them. "+
+			"An after at or above that id answers no items, however far above it is: the answer does not say how far the log reaches now. "+core.AsOfEventLogAtACut),
 		Description: "Page the event log, whatever owns each event (an issue, a document, a project or none), read up to the " +
 			"log's safe horizon. Where a project is hidden from the caller, the page leaves out its events, each event that names " +
 			"an issue of it as its second issue (a child event, result.recorded and result.retracted), each event of a direct " +
@@ -33,9 +35,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			directConversationEventsText + controllerFeedEventsText,
 		Handler:  (&Server{Server: s}).listEventLogV2,
 		Resource: "events", Kind: routing.KindLog, Position: eventIDPosition,
-		Query:    eventLogV2Query{},
-		List:     routing.ListBounds{Default: core.MaxEventReplay, Max: core.MaxEventReplay},
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.LogPage[model.Event]{}},
-		Refusals: core.ListRefusals(core.PositionRefusal),
+		Query:        eventLogV2Query{},
+		List:         routing.ListBounds{Default: core.MaxEventReplay, Max: core.MaxEventReplay},
+		Shape:        core.RouteShape{Status: http.StatusOK, Response: core.LogPage[model.Event]{}},
+		AbsentFields: asof.EventLogFields("/items/*"),
+		Refusals:     core.ListRefusals(core.PositionRefusal),
 	}
 })

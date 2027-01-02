@@ -297,27 +297,26 @@ func TestAnAsksWordingARestoreChangedIsNamedAbsentAtTheCut(t *testing.T) {
 		})
 	}
 
-	t.Run("a search for a word of the undone wording leaves out the ask hit's snippet", func(t *testing.T) {
+	wordSearch := func(t *testing.T, search, hits string) {
 		apitest.FillTextVersionsPast(t, database, afterRestore)
-		search := "/api/v1/search/results?" + apitest.Keywords("tuesday").Encode()
 		for _, trees := range []bool{false, true} {
 			read := world.ReadAt
 			if trees {
 				read = world.ReadTreesAt
 			}
 			doc, absent := read(t, search, afterRestore)
-			results, _ := apitest.MemberOf(doc, "results")
+			results, _ := apitest.MemberOf(doc, hits)
 			index := elementWhere(results, ask.ID, "id")
 			if index < 0 {
 				t.Fatalf("the search at a cut after the restore (trees %t) does not find the ask by the wording of its newest event: %v", trees, doc)
 			}
 			hit := strconv.Itoa(index)
-			if snippet, held := apitest.MemberOf(doc, "results", hit, "snippet"); held || !apitest.NamedAbsent(absent, "/results/"+hit+"/snippet") {
+			if snippet, held := apitest.MemberOf(doc, hits, hit, "snippet"); held || !apitest.NamedAbsent(absent, "/"+hits+"/"+hit+"/snippet") {
 				t.Errorf("the search at a cut after the restore (trees %t) gives the ask hit's snippet %v (%t), with %v absent; want it left out, and named",
 					trees, snippet, held, absent)
 			}
-			tree, held := apitest.MemberOf(doc, "results", hit, "snippet_tree")
-			switch named := apitest.NamedAbsent(absent, "/results/"+hit+"/snippet_tree"); {
+			tree, held := apitest.MemberOf(doc, hits, hit, "snippet_tree")
+			switch named := apitest.NamedAbsent(absent, "/"+hits+"/"+hit+"/snippet_tree"); {
 			case trees && (held || !named):
 				t.Errorf("the search with trees at a cut after the restore gives the ask hit's snippet tree %v (%t), with %v absent; want it left out, and named",
 					tree, held, absent)
@@ -325,7 +324,12 @@ func TestAnAsksWordingARestoreChangedIsNamedAbsentAtTheCut(t *testing.T) {
 				t.Errorf("the search with no trees at a cut after the restore names %v absent, the snippet tree among them, which it does not hold", absent)
 			}
 		}
-	})
+	}
+	for path, hits := range map[string]string{"/api/v1/search/results": "results", "/api/v2/search-results": "items"} {
+		t.Run("a search for a word of the undone wording leaves out the ask hit's snippet, "+path, func(t *testing.T) {
+			wordSearch(t, path+"?"+apitest.Keywords("tuesday").Encode(), hits)
+		})
+	}
 
 	open := apitest.CreatePartAsk(t, handler, issue.Key, "Ship on Wednesday?",
 		map[string]string{"label": "Yes"}, map[string]string{"label": "No"})
