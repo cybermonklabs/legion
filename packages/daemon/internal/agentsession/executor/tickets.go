@@ -71,9 +71,6 @@ func (t *ticketCloses) take(session uuid.UUID) []ticketClose {
 	defer t.mu.Unlock()
 	owed := t.pending[session]
 	delete(t.pending, session)
-	for _, c := range owed {
-		t.beginLocked(c)
-	}
 	return owed
 }
 
