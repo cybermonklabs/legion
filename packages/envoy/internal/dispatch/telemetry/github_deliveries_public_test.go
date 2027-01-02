@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
@@ -100,7 +101,7 @@ func TestLegionReaderReadsNoCICopyOfAPrivateRepository(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("store the snapshot of PV and PB: %v", err)
 	}
-	insert := func(login telemetry.Login, envelopes ...contracts.Envelope) {
+	insert := func(login eventstoreaccess.Login, envelopes ...contracts.Envelope) {
 		t.Helper()
 		if err := store.Client(login).Exec(ctx, "INSERT INTO events.bus_in (stream, subject, body) FORMAT JSONEachRow\n"+githubLaneRows(t, envelopes...)); err != nil {
 			t.Fatalf("insert the rows as %s: %v", login.User, err)
@@ -172,7 +173,7 @@ func TestLegionReaderReadsAPublicRepositorysDeliveriesAlone(t *testing.T) {
 		t.Fatalf("insert the deliveries: %v", err)
 	}
 	for _, read := range []struct {
-		login       telemetry.Login
+		login       eventstoreaccess.Login
 		table, want string
 	}{
 		{telemetrytest.Admin, "github_deliveries", "['installation','private-copy','private-marker','private-pr','public-copy','public-marker','public-pr']"},

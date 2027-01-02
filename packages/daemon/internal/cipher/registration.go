@@ -34,6 +34,7 @@ type PodSessionRenewal struct {
 	Generation int64
 	Binding    bool
 	Taken      func()
+	Verified   func(time.Time)
 	Latest     func() int64
 	Token      func(ctx context.Context) (string, error)
 	After      func(d time.Duration, f func()) (stop func() bool)
@@ -158,7 +159,9 @@ func (k *podSessionKeeper) write() error {
 		k.armLocked(wait, waiting)
 	}
 	k.mu.Unlock()
-	if notify {
+	if err == nil && reason == "" && k.r.Verified != nil {
+		k.r.Verified(expires)
+	} else if notify {
 		k.r.Taken()
 	}
 	return err
@@ -175,7 +178,7 @@ func (k *podSessionKeeper) attempt(ctx context.Context) (time.Time, string, erro
 	if err := ctx.Err(); err != nil {
 		return time.Time{}, "pod token", err
 	}
-	expires, answered, err := k.client.registerPodSession(ctx, k.r.PodUID, token, k.r.Session, k.r.Thumbprint, k.r.Generation)
+	expires, answered, err := k.client.registerPodSession(ctx, k.r.PodUID, token, k.r.Session, k.r.Thumbprint, k.r.Generation, k.r.Verified != nil)
 	stage := "call"
 	if answered {
 		stage = "answered"

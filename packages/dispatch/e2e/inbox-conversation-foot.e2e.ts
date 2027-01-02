@@ -13,6 +13,7 @@ import {
   withOpenedAsk,
 } from "./api";
 import { turnOnCheckIn } from "./check-ins";
+import { holdFirstRequest } from "./editor";
 import { openDisplayMenu, pickDisplay, shutDisplayMenu } from "./filters";
 import { drawer } from "./inbox-drawer";
 import { inboxPane, openFootConversation, readingView, selectRow } from "./inbox-pane";
@@ -25,7 +26,8 @@ import {
   seedCommentThread,
   THREAD_SESSION,
 } from "./inbox-threads";
-import { openInboxDrawer } from "./pick-writes";
+import { keyboardFollowsFocus, PHONE_KEYBOARD } from "./phone-keyboard";
+import { inboxRead, openInboxDrawer } from "./pick-writes";
 import { expect, type Locator, type Page, test } from "./test";
 
 const INBOX = "/?assignee=everyone";
@@ -578,7 +580,7 @@ function scrollReplies(card: Locator, place: number): Promise<void> {
     }, place);
 }
 
-type Conversed = "approval" | "thread";
+type Conversed = "approval" | "question" | "thread";
 
 async function seedTallReplies(
   kind: Conversed
@@ -588,7 +590,7 @@ async function seedTallReplies(
   const say = (body: string) =>
     createComment(
       seeded.key ?? "",
-      kind === "approval" ? { ask_id: root, body } : { body, reply_to: root },
+      kind === "thread" ? { body, reply_to: root } : { ask_id: root, body },
       asSession()
     );
   for (let place = 1; place <= 6; place++) await say(`${replyText(place)}\n\n${WORDS}`);
@@ -706,6 +708,93 @@ for (const config of [
       "the words under the reader do not move"
     ).toBeLessThanOrEqual(1);
   });
+}
+
+interface Typed {
+  readonly caret: readonly [number, number];
+  readonly focused: boolean;
+  readonly top: number;
+  readonly value: string;
+}
+
+function typedBox(box: Locator): Promise<Typed> {
+  return box.evaluate((field) => {
+    if (!(field instanceof HTMLTextAreaElement)) throw new Error("the box is no textarea");
+    return {
+      caret: [field.selectionStart, field.selectionEnd] as const,
+      focused: document.activeElement === field,
+      top: field.getBoundingClientRect().top,
+      value: field.value,
+    };
+  });
+}
+
+function topOf(locator: Locator): Promise<number> {
+  return locator.evaluate((node) => node.getBoundingClientRect().top);
+}
+
+for (const config of [
+  { height: 900, width: 1440 },
+  { height: 844, width: 390 },
+] as const) {
+  const phone = config.width < 1024;
+  for (const placed of ["as they opened", "scrolled by the reader to the newest"] as const) {
+    // SLOW(>=2s): one question with six tall replies seeded, then two more posted while the reader types in its box.
+    test(`at ${config.width} px under Oldest first, with the replies ${placed}, a reader who types in the box while two replies arrive keeps the caret, the words, the question and the first reply in view in place${phone ? " with the keyboard open @phone" : ""}`, async ({
+      page,
+    }) => {
+      const { say, seeded } = await seedTallReplies("question");
+      const card = await openItem(page, config, seeded);
+      await openFootConversation(foot(card));
+      await twoFrames(page);
+      if (placed === "scrolled by the reader to the newest") {
+        await scrollReplies(card, (await drawnReplies(card)).spare);
+        await twoFrames(page);
+        expect((await drawnReplies(card)).inView, "the newest reply in view").toContain("Reply 6");
+      }
+      if (phone) await keyboardFollowsFocus(page, config.height - PHONE_KEYBOARD);
+      const box = foot(card).getByRole("textbox").first();
+      await box.click();
+      await page.keyboard.type("The lease goes back at once");
+      for (let step = 0; step < 8; step++) await page.keyboard.press("ArrowLeft");
+      await twoFrames(page);
+      const question = card.getByText(QUESTION).first();
+      const typed = await typedBox(box);
+      const questionTop = await topOf(question);
+      const replies = await drawnReplies(card);
+      expect(typed.caret, "the caret inside the words").toEqual([19, 19]);
+
+      await say(`${replyText(7)}\n\n${WORDS}`);
+      await say(`${replyText(8)}\n\n${WORDS}`);
+      await expect(
+        conversation(card).getByText(/^Reply 8:/),
+        "both replies arrived"
+      ).toBeAttached();
+      await twoFrames(page);
+      await twoFrames(page);
+      const after = await typedBox(box);
+      expect(after.focused, "the box keeps the focus").toBe(true);
+      expect(after.value, "the words").toBe(typed.value);
+      expect(after.caret, "the caret").toEqual(typed.caret);
+      expect(Math.abs(after.top - typed.top), "the box stays in place").toBeLessThanOrEqual(1);
+      expect(
+        Math.abs((await topOf(question)) - questionTop),
+        "the question stays in place"
+      ).toBeLessThanOrEqual(1);
+      const arrived = await drawnReplies(card);
+      expect(arrived.atTop, "the first reply in view").toBe(replies.atTop);
+      expect(
+        Math.abs(
+          (arrived.topOf[replies.atTop] ?? Number.NaN) - (replies.topOf[replies.atTop] ?? 0)
+        ),
+        "the first reply in view stays in place"
+      ).toBeLessThanOrEqual(1);
+      await page.keyboard.type(" now");
+      await expect(box, "the next keys go in at the caret").toHaveValue(
+        "The lease goes back now at once"
+      );
+    });
+  }
 }
 
 for (const kind of ["approval", "thread"] as const) {
@@ -927,20 +1016,21 @@ async function itemSettles(page: Page, card: Locator, lastWords: RegExp): Promis
     });
 }
 
-for (const [kind, height] of [
-  ["decision", 900],
-  ["decision's thread", 900],
-  ["approval", 1330],
+for (const [kind, height, form] of [
+  ["decision", 900, "line"],
+  ["decision's thread", 900, "line"],
+  ["approval", 900, "line"],
+  ["approval", 1300, "open"],
 ] as const) {
   // SLOW(>=2s): one item seeded with its replies, then watched in every frame from its opening until it has drawn its last part.
-  test(`replies at the foot at 1440 × ${height} px: a ${kind}'s conversation keeps one form, folded, from its first frame until the item has drawn its last part`, async ({
+  test(`replies at the foot at 1440 × ${height} px: a ${kind === "approval" ? "short approval" : kind}'s conversation keeps one form, ${form === "open" ? "open" : "folded"}, from its first frame until the item has drawn its last part`, async ({
     page,
   }) => {
     await watchFootForms(page);
     const seeded = await seedOpening(kind);
     const card = await openItem(page, { height, width: 1440 }, seeded);
     await itemSettles(page, card, kind === "approval" ? /^Step 1:/ : /^Step 60:/);
-    expect(await footForms(page), "the forms the conversation took, frame by frame").toBe("line");
+    expect(await footForms(page), "the forms the conversation took, frame by frame").toBe(form);
   });
 }
 
@@ -961,7 +1051,62 @@ test("replies at the foot at 1440 px: the folded line names who wrote the newest
   await expect(line(card).locator("[data-foot-line-count]")).toContainText("2");
 });
 
-// SLOW(>=2s): a long approval, a question and a thread seeded, then lines pressed, items switched, the page reloaded and a reply sent.
+// SLOW(>=2s): a long approval, a question and a thread seeded, then lines pressed, items switched and the page reloaded.
+test("replies at the foot at 1440 px: the reader's own fold or unfold holds for that item when they come back to it, until the page reloads", async ({
+  page,
+}) => {
+  const approval = await seedApproval();
+  const question = await seedQuestion(2, false);
+  const thread = await seedThread(2, false);
+  const opened = async (seeded: Seeded): Promise<Locator> => {
+    await selectRow(page, seeded.row);
+    const card = inboxPane(page)
+      .locator(seeded === thread ? seeded.card : `article[data-ask-card="${seeded.row}"]`)
+      .first();
+    await expect(card, "the open item").toBeVisible();
+    await expect(line(card), "the line").toBeVisible();
+    return card;
+  };
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await page.goto(INBOX);
+  const pressed = new Map<string, "line" | "open">();
+  for (const seeded of [question, approval]) {
+    const card = await opened(seeded);
+    const rule = await formByTheRule(card);
+    await expect(conversation(card), "the form the rule gives").toHaveAttribute(
+      "data-foot-conversation",
+      rule
+    );
+    const chosen = rule === "open" ? "line" : "open";
+    await line(card).click();
+    await expect(conversation(card), "the reader's press").toHaveAttribute(
+      "data-foot-conversation",
+      chosen
+    );
+    pressed.set(seeded.row, chosen);
+  }
+  const other = await opened(thread);
+  await expect(conversation(other), "another item follows the rule").toHaveAttribute(
+    "data-foot-conversation",
+    await formByTheRule(other)
+  );
+  for (const seeded of [question, approval]) {
+    const card = await opened(seeded);
+    await expect(conversation(card), "the item comes back as the reader left it").toHaveAttribute(
+      "data-foot-conversation",
+      pressed.get(seeded.row) ?? ""
+    );
+  }
+  await page.reload();
+  for (const seeded of [question, approval]) {
+    const card = await opened(seeded);
+    await expect(conversation(card), "after a reload the rule decides again").toHaveAttribute(
+      "data-foot-conversation",
+      await formByTheRule(card)
+    );
+  }
+});
+
 // SLOW(>=2s): a thread with two replies seeded, then its replies folded and a reply sent.
 test("replies at the foot at 1440 px: a reply sent while the replies are folded opens them at that reply", async ({
   page,
@@ -986,6 +1131,90 @@ test("replies at the foot at 1440 px: a reply sent while the replies are folded 
   await expect(
     conversation(replies).getByText("Sent while the replies are folded.")
   ).toBeInViewport();
+});
+
+// SLOW(>=2s): an answered question and a thread seeded, then a Reply held while the reader is on the thread.
+test("replies at the foot at 1440 px: a reply that lands while the reader is on another item opens that item's folded replies at it when the reader comes back", async ({
+  page,
+}) => {
+  const answered = await seedAnswered(2);
+  const other = await seedThread(2, false);
+  const card = await openItem(page, WINDOWS[0] as Config, answered);
+  if ((await conversation(card).getAttribute("data-foot-conversation")) === "open") {
+    await line(card).click();
+  }
+  await expect(conversation(card), "the replies folded").toHaveAttribute(
+    "data-foot-conversation",
+    "line"
+  );
+  const sent = "Sent while the reader reads another item.";
+  const post = await holdFirstRequest(page, /\/comments$/, { method: "POST" });
+  await answerBox(card).fill(sent);
+  await foot(card).getByRole("button", { exact: true, name: "Reply" }).click();
+  const held = await post.held;
+  await selectRow(page, other.row);
+  await expect(inboxPane(page).locator(other.card).first(), "the other item").toBeVisible();
+  let landed = false;
+  const readBack = page.waitForRequest(
+    (request) => landed && request.method() === "GET" && inboxRead(new URL(request.url()))
+  );
+  const response = await held.fetch();
+  await held.fulfill({ response });
+  landed = true;
+  expect(response.status(), "the server took the reply").toBe(201);
+  await (await (await readBack).response())?.finished();
+  await twoFrames(page);
+  await selectRow(page, answered.row);
+  const back = inboxPane(page).locator(answered.card).first();
+  await expect(back, "the answered question again").toBeVisible();
+  await expect(conversation(back), "the reply opened its replies").toHaveAttribute(
+    "data-foot-conversation",
+    "open"
+  );
+  await expect(
+    conversation(back).getByText(sent),
+    "the reply in the open replies"
+  ).toBeInViewport();
+});
+
+// SLOW(>=2s): a question with one reply seeded, then a second posted while the reader types in its box.
+test("replies at the foot at 1440 px under Oldest first: a reply that arrives while the reader types comes in below the few replies there and moves none of them, until the box lets go of the focus", async ({
+  page,
+}) => {
+  const seeded = await seedQuestion(1);
+  const card = await openItem(page, WINDOWS[0] as Config, seeded);
+  await openFootConversation(foot(card));
+  await twoFrames(page);
+  const area = foot(card).locator("[data-foot-replies]");
+  const first = area.getByText(/^Reply 1:/);
+  const box = foot(card).getByRole("textbox").first();
+  await box.click();
+  await page.keyboard.type("The lease goes back at once");
+  await twoFrames(page);
+  expect((await drawnReplies(card)).spare, "the replies fit under the height cap").toBe(0);
+  const before = { box: (await typedBox(box)).top, first: await topOf(first) };
+
+  await createComment(seeded.key ?? "", { ask_id: seeded.row, body: replyText(2) }, agent);
+  await expect(area.getByText(/^Reply 2:/), "the reply arrived").toBeAttached();
+  await twoFrames(page);
+  await twoFrames(page);
+  expect(
+    Math.abs((await topOf(first)) - before.first),
+    "the first reply stays in place"
+  ).toBeLessThanOrEqual(1);
+  const typed = await typedBox(box);
+  expect(typed.focused, "the box keeps the focus").toBe(true);
+  expect(Math.abs(typed.top - before.box), "the box stays in place").toBeLessThanOrEqual(1);
+  expect(
+    (await drawnReplies(card)).spare,
+    "the new reply waits below, inside the replies"
+  ).toBeGreaterThan(0);
+
+  await box.blur();
+  await twoFrames(page);
+  expect((await drawnReplies(card)).spare, "without the focus the replies take their height").toBe(
+    0
+  );
 });
 
 for (const config of WINDOWS) {

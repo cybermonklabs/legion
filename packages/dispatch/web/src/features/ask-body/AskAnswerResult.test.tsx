@@ -1,10 +1,9 @@
 import { afterEach, beforeAll, expect, test } from "bun:test";
+import type { Ask, AskWithTrees } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-
-import type { Ask, AskWithTrees } from "../../api/types";
 import { askAnswerBand, textPrimaryOnSurface } from "../../theme/classes";
 import { textMutedOnSurface, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { answeredAsk } from "../inbox/ask-card-fixture";
