@@ -215,7 +215,6 @@ import {
   withNullAlignmentsAsNone,
 } from "./table-cell-alignment";
 import { proofTableEditingPlugin } from "./table-editing";
-import { hasFrozenTables } from "./table-frame-protection";
 import { shownTableAnchor, type TableFrameOptions, tableFramesPlugin } from "./table-frames";
 import { tableMenuPlugin } from "./table-menu";
 import { relaxTableContentCheck, tableRepairPlugin } from "./table-repair";
@@ -820,12 +819,10 @@ async function theConstruction(
     markOffsets(): Map<string, number> {
       const offsets = new Map<string, number>();
       const rootTop = root.getBoundingClientRect().top;
-      const projected = hasFrozenTables(view);
       for (const span of view.dom.querySelectorAll<HTMLElement>("[data-id]")) {
         const id = span.dataset.id;
         if (id && !offsets.has(id)) {
-          const folded = foldAnchor(span);
-          const anchor = projected ? shownTableAnchor(folded) : folded;
+          const anchor = shownTableAnchor(foldAnchor(span));
           offsets.set(id, anchor.getBoundingClientRect().top - rootTop);
         }
       }

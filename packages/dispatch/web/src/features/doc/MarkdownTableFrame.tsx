@@ -143,10 +143,7 @@ function MarkdownTableFrame({
   }, [active, frame, ordered, recordCopyOrder]);
   useLayoutEffect(() => () => frame.showRows(null), [frame]);
   useLayoutEffect(() => {
-    frame.showAllRows(view.allRows);
-  }, [frame, view.allRows]);
-  useLayoutEffect(() => () => frame.showAllRows(false), [frame]);
-  useLayoutEffect(() => {
+    frame.readPaging();
     frame.resting.hidden = view.open;
     if (view.open && takeSearchFocus(frame)) search.current?.focus({ preventScroll: true });
     frame.headers.forEach(({ cell }, index) => {

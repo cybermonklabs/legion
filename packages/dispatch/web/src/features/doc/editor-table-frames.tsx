@@ -42,6 +42,10 @@ function reportTables(views: MarkdownTableViews, scope: string, stable: boolean)
   const focusSearch = new WeakSet<EditorTableFrame>();
   let reports: readonly DocumentTableFrame[] = [];
   let current = 0;
+  const idKey = (frame: EditorTableFrame): string | undefined => {
+    const id: unknown = frame.node.attrs.blockId;
+    return stable && typeof id === "string" && id !== "" ? `${scope}:id:${id}` : undefined;
+  };
   return {
     read: () => reports,
     subscribe(listener) {
@@ -53,20 +57,29 @@ function reportTables(views: MarkdownTableViews, scope: string, stable: boolean)
     build() {
       const build = ++current;
       return {
+        allRows(frame) {
+          if (build !== current) return false;
+          const key = reports.find((one) => one.frame === frame)?.stateKey ?? idKey(frame);
+          return key !== undefined && views.read(key).allRows;
+        },
         onChange(frames) {
           if (build !== current) return;
-          reports = frames.map((frame, index) => {
-            const id: unknown = frame.node.attrs.blockId;
-            const table =
-              stable && typeof id === "string" && id !== "" ? `id:${id}` : `table:${index}`;
-            return { frame, stateKey: `${scope}:${table}` };
-          });
+          reports = frames.map((frame, index) => ({
+            frame,
+            stateKey: idKey(frame) ?? `${scope}:table:${index}`,
+          }));
           for (const listener of listeners) listener();
         },
         onPress(frame, press) {
           if (build !== current) return;
           const report = reports.find((one) => one.frame === frame);
           if (report === undefined) return;
+          if (press.kind === "all-rows") {
+            views.update(report.stateKey, (view) =>
+              view.allRows ? view : { ...view, allRows: true, page: null }
+            );
+            return;
+          }
           if (press.kind === "search") {
             focusSearch.add(frame);
             views.update(report.stateKey, (view) => ({ ...view, open: true }));

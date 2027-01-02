@@ -18,7 +18,15 @@ export interface TableProtectionState {
   readonly peer: boolean;
 }
 
-export const protectionKey = new PluginKey<TableProtectionState | null>("table-frame-protection");
+export type ChangedRanges = readonly (readonly [number, number])[];
+
+export interface TableFramesState {
+  readonly changed: ChangedRanges;
+  readonly moved: boolean;
+  readonly protection: TableProtectionState | null;
+}
+
+export const protectionKey = new PluginKey<TableFramesState>("table-frame-protection");
 
 const protections = new WeakMap<EditorView, TableProtection>();
 const normalization = new WeakSet<Transaction>();
@@ -28,7 +36,7 @@ export function normalizeTableIn(tr: Transaction): Transaction {
   return tr;
 }
 
-function fromPeer(tr: Transaction): boolean {
+export function fromPeer(tr: Transaction): boolean {
   const sync = tr.getMeta(ySyncPluginKey) as { isChangeOrigin?: boolean } | undefined;
   return sync?.isChangeOrigin === true;
 }
@@ -59,6 +67,15 @@ function positionOf(doc: ProseMirrorNode, node: ProseMirrorNode): number | undef
 export class TableProtection {
   view: EditorView | undefined;
   readonly frozen = new Set<ProtectedTable>();
+  private keyHeld = false;
+
+  holdKey(): void {
+    if (this.keyHeld || !this.selectionTouchesTable()) return;
+    this.keyHeld = true;
+    queueMicrotask(() => {
+      this.keyHeld = false;
+    });
+  }
 
   bind(view: EditorView): void {
     this.view = view;
@@ -83,11 +100,12 @@ export class TableProtection {
   accepts(tr: Transaction, state: EditorState): boolean {
     if (this.frozen.size === 0) return true;
     if (fromPeer(tr)) return true;
+    if (this.keyHeld && tr.docChanged) return false;
     const cells = tr.selectionSet && tr.selection instanceof CellSelection ? tr.selection : null;
     if (!tr.docChanged && cells === null) return true;
     const view = this.view;
     if (view === undefined) return true;
-    const through = state === view.state ? null : protectionKey.getState(state);
+    const through = state === view.state ? null : protectionKey.getState(state)?.protection;
     const sinceView = through?.base === view.state.doc ? through : null;
     if (sinceView?.peer && normalization.has(tr)) return true;
     for (const table of this.frozen) {

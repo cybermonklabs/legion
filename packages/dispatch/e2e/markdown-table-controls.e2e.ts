@@ -460,7 +460,9 @@ test("a reader can sort, search and filter four milestone tables in both documen
         await expect(frames.nth(index).locator("tr:visible:has(> td)")).toHaveCount(
           Math.min(size, 50)
         );
-        await expect(peerTables.nth(index).locator("tr:visible:has(> td)")).toHaveCount(size);
+        await expect(peerTables.nth(index).locator("tr:visible:has(> td)")).toHaveCount(
+          Math.min(size, 50)
+        );
       }
       const selected = frames.nth(3);
       await selected.getByRole("button", { exact: true, name: "Sort by Milestone" }).click();

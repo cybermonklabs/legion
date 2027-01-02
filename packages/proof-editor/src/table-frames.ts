@@ -1,6 +1,6 @@
 import { createButton } from "@legion/design/dom";
 import { DOMSerializer, type Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
-import { Plugin } from "@milkdown/kit/prose/state";
+import { Plugin, type Transaction } from "@milkdown/kit/prose/state";
 import type { EditorView, NodeView, ViewMutationRecord } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import { blockIdOf } from "./editor/schema/block-ids";
@@ -8,10 +8,12 @@ import { insertMenusOf } from "./file-insertion";
 import { resizeObserverOf } from "./scroller-names";
 import { isADocumentLoad } from "./table-editing";
 import {
+  type ChangedRanges,
+  fromPeer,
   keepPageSelection,
   protectionKey,
+  type TableFramesState,
   TableProtection,
-  type TableProtectionState,
 } from "./table-frame-protection";
 import { type AnchoredBlock, portalSlot } from "./typed-block-views";
 
@@ -37,14 +39,16 @@ export interface EditorTableFrame {
   readonly pageSize: number;
   readonly pager: HTMLElement;
   showRows(rows: DocumentFragment | null): void;
-  showAllRows(all: boolean): void;
+  readPaging(): void;
 }
 
 export type TableFramePress =
+  | { readonly kind: "all-rows" }
   | { readonly kind: "search" }
   | { readonly kind: "sort"; readonly column: number };
 
 export interface TableFrameOptions {
+  readonly allRows: (frame: EditorTableFrame) => boolean;
   readonly onChange: (frames: readonly EditorTableFrame[]) => void;
   readonly onPress: (frame: EditorTableFrame, press: TableFramePress) => void;
   readonly anchor?: AnchoredBlock;
@@ -52,10 +56,12 @@ export interface TableFrameOptions {
 
 const FRAME = "[data-markdown-table-frame]";
 const ACTIVE = `${FRAME}[data-markdown-table-active]`;
+const FIRST_PAGE = "data-markdown-table-first-page";
 const HEADER_TEXT = "data-markdown-table-header-text";
 const SORT = "data-markdown-table-sort";
 const MENU_GUTTER = 44 + 4;
 const TABLE_PAGE_SIZE = 50;
+const NO_CHANGES: ChangedRanges = [];
 
 function keepTableMenuRoom(frame: HTMLElement, enabled: boolean): void {
   const win = frame.ownerDocument.defaultView;
@@ -180,6 +186,33 @@ function caretAt(document: Document, event: MouseEvent): { node: Node; offset: n
   return at == null ? null : { node: at.startContainer, offset: at.startOffset };
 }
 
+interface LocalWork {
+  readonly changed: ChangedRanges;
+  readonly moved: boolean;
+}
+
+const NO_WORK: LocalWork = { changed: NO_CHANGES, moved: false };
+
+function throughLocalWork(tr: Transaction, since: LocalWork): LocalWork {
+  const changed =
+    since.changed.length === 0
+      ? since.changed
+      : since.changed.map(
+          ([from, to]) => [tr.mapping.map(from, -1), tr.mapping.map(to, 1)] as const
+        );
+  const root = (tr.getMeta("appendedTransaction") as Transaction | undefined) ?? tr;
+  if (fromPeer(root) || isADocumentLoad(tr)) return { changed, moved: since.moved };
+  if (!tr.docChanged) return { changed, moved: since.moved || tr.selectionSet };
+  const added: (readonly [number, number])[] = [...changed];
+  tr.mapping.maps.forEach((map, index) => {
+    const after = tr.mapping.slice(index + 1);
+    map.forEach((_oldStart, _oldEnd, start, end) => {
+      added.push([after.map(start, -1), after.map(end, 1)]);
+    });
+  });
+  return { changed: added, moved: true };
+}
+
 class TableFrames {
   readonly protection = new TableProtection();
   readonly mounted = new Set<TableFrameView>();
@@ -242,6 +275,25 @@ class TableFrames {
       scrollBox.removeAttribute("aria-label");
     }
     keepTableMenuRoom(frame.dom, view.editable && insertMenusOf(view));
+  }
+
+  revealTouched(view: EditorView, work: LocalWork): boolean {
+    if (!view.editable) return false;
+    const { anchor, head } = view.state.selection;
+    let revealed = false;
+    for (const frame of this.mounted) {
+      if (this.protection.frozen.has(frame)) continue;
+      const hidden = frame.hiddenRows();
+      if (hidden === undefined) continue;
+      const { from, start, to } = hidden;
+      const end = start + frame.node.nodeSize;
+      const caret = work.moved && [anchor, head].some((at) => at > from && at < to);
+      const edit = work.changed.some(([a, b]) => a <= to && b >= from && (a > start || b < end));
+      if (!caret && !edit) continue;
+      frame.revealRows();
+      revealed ||= caret;
+    }
+    return revealed;
   }
 
   startSelection(event: MouseEvent): void {
@@ -313,7 +365,6 @@ class TableFrameView implements NodeView, EditorTableFrame {
   readonly projected: HTMLTableSectionElement;
   private readonly count: HTMLElement;
   private readonly doc: Document;
-  private allRows = false;
   anchor: HTMLElement | undefined;
 
   constructor(
@@ -356,7 +407,7 @@ class TableFrameView implements NodeView, EditorTableFrame {
       true
     );
     this.countRows();
-    this.updateInitialPage();
+    this.readPaging();
     this.syncAnchor();
     frames.watch(this);
   }
@@ -369,17 +420,25 @@ class TableFrameView implements NodeView, EditorTableFrame {
     return this.view.editable;
   }
 
-  updateInitialPage(): void {
+  readPaging(): void {
     this.dom.toggleAttribute(
-      "data-markdown-table-first-page",
-      !this.allRows && this.node.childCount > this.pageSize + 1
+      FIRST_PAGE,
+      this.node.childCount > this.pageSize + 1 && !this.frames.options.allRows(this)
     );
   }
 
-  showAllRows(all: boolean): void {
-    if (this.allRows === all) return;
-    this.allRows = all;
-    this.updateInitialPage();
+  hiddenRows(): { readonly from: number; readonly start: number; readonly to: number } | undefined {
+    if (!this.dom.hasAttribute(FIRST_PAGE)) return undefined;
+    const start = this.getPos();
+    if (start === undefined) return undefined;
+    let from = start + 1;
+    for (let index = 0; index <= this.pageSize; index += 1) from += this.node.child(index).nodeSize;
+    return { from, start, to: start + this.node.nodeSize - 1 };
+  }
+
+  revealRows(): void {
+    this.frames.options.onPress(this, { kind: "all-rows" });
+    this.readPaging();
   }
 
   get headers(): readonly TableFrameHeader[] {
@@ -456,7 +515,7 @@ class TableFrameView implements NodeView, EditorTableFrame {
     if (node !== before) {
       if (node.childCount !== before.childCount) {
         this.countRows();
-        this.updateInitialPage();
+        this.readPaging();
       }
       this.syncAnchor();
       this.frames.changed();
@@ -496,11 +555,15 @@ export function tableFramesPlugin(options: TableFrameOptions, label: string | un
   return $prose(() => {
     const frames = new TableFrames(options, label);
     const { protection } = frames;
-    return new Plugin<TableProtectionState | null>({
+    let seen: TableFramesState | undefined;
+    return new Plugin<TableFramesState>({
       key: protectionKey,
       state: {
-        init: () => null,
-        apply: (tr, prior, state) => protection.through(tr, prior, state),
+        init: () => ({ ...NO_WORK, protection: null }),
+        apply: (tr, prior, state) => ({
+          ...throughLocalWork(tr, prior === seen ? NO_WORK : prior),
+          protection: protection.through(tr, prior.protection, state),
+        }),
       },
       filterTransaction: (tr, state) => isADocumentLoad(tr) || protection.accepts(tr, state),
       props: {
@@ -525,8 +588,10 @@ export function tableFramesPlugin(options: TableFrameOptions, label: string | un
           drop: (view, event) =>
             view.dragging !== null && protection.selectionTouchesTable() && prevent(event),
           paste: (_view, event) => protection.selectionTouchesTable() && prevent(event),
-          keydown: (_view, event) =>
-            protection.selectionInProjection() && !(event.metaKey || event.ctrlKey),
+          keydown: (_view, event) => {
+            protection.holdKey();
+            return protection.selectionInProjection() && !(event.metaKey || event.ctrlKey);
+          },
         },
       },
       view(view) {
@@ -534,20 +599,22 @@ export function tableFramesPlugin(options: TableFrameOptions, label: string | un
         const off = frames.observe(view);
         let editable = view.editable;
         let menus = insertMenusOf(view);
-        for (const frame of frames.mounted) {
-          frame.updateInitialPage();
-          frames.measure(frame);
-        }
+        for (const frame of frames.mounted) frames.measure(frame);
         return {
           destroy: off,
           update() {
+            const current = protectionKey.getState(view.state);
+            const work = current === undefined || current === seen ? NO_WORK : current;
+            seen = current;
+            if (frames.revealTouched(view, work) && view.hasFocus()) {
+              queueMicrotask(() => {
+                if (!view.isDestroyed) view.dispatch(view.state.tr.scrollIntoView());
+              });
+            }
             if (editable === view.editable && menus === insertMenusOf(view)) return;
             editable = view.editable;
             menus = insertMenusOf(view);
-            for (const frame of frames.mounted) {
-              frame.updateInitialPage();
-              frames.measure(frame);
-            }
+            for (const frame of frames.mounted) frames.measure(frame);
             frames.changed();
           },
         };
@@ -568,7 +635,7 @@ export function shownTableAnchor(element: Element): Element {
   const frame = row.closest(FRAME);
   if (frame === null) return element;
   return frame.matches(ACTIVE) ||
-    (frame.hasAttribute("data-markdown-table-first-page") && row.sectionRowIndex > TABLE_PAGE_SIZE)
+    (frame.hasAttribute(FIRST_PAGE) && row.sectionRowIndex > TABLE_PAGE_SIZE)
     ? frame
     : element;
 }
