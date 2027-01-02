@@ -177,6 +177,8 @@ func newUpkeepRemovalBuilds(t *testing.T, title string) *upkeepRemovalBuilds {
 		}
 	})
 	holdHeadUpkeepRecount(t, database)
+	upkeepExec(t, database, `alter table embeddings disable trigger meaning_vectors_insert`)
+	upkeepExec(t, database, `alter table embeddings disable trigger meaning_vectors_update`)
 	run.startEarlier(t, switchWithoutEmbedder())
 	waitForUpkeepGate(t, database, true)
 	requireUpkeepSwitchState(t, database, true)
