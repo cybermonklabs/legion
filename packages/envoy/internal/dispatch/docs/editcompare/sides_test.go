@@ -20,10 +20,11 @@ import (
 )
 
 type secondSide struct {
-	name  string
-	codec doctext.Codec
-	text  textCopy
-	ruled []string
+	name   string
+	engine editorcode.Caller
+	codec  doctext.Codec
+	text   textCopy
+	ruled  []string
 }
 
 func (s secondSide) rules(operation string) bool { return slices.Contains(s.ruled, operation) }
@@ -52,7 +53,7 @@ func (r run) secondSide(t *testing.T) secondSide {
 		t.Fatalf("EDITS_WITH is %q, and is one of bun, v8 and go", r.with)
 	}
 	codec := editorcode.New(engine, pmdoc.ServedSchema)
-	return secondSide{name: name, codec: codec, text: codecCopy{t.Context(), codec}, ruled: ruledOperations(t)}
+	return secondSide{name: name, engine: engine, codec: codec, text: codecCopy{t.Context(), codec}, ruled: ruledOperations(t)}
 }
 
 func ruledOperations(t *testing.T) []string {

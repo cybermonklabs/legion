@@ -9,12 +9,14 @@ go_test(
     srcs = [
         "edits_test.go",
         "judge_test.go",
+        "pieces_test.go",
         "refusal_json_test.go",
         "refusals_test.go",
     ],
     args = [
         "-test.skip",
         anchored([
+            "TestAPieceAnswersAsTheWhole",
             "TestEachEditGetsOneAnswer",
             "TestTheEditorInV8GivesOneAnswer",
         ]),
@@ -44,7 +46,10 @@ go_test_part(
     of = "editcompare_test",
     args = [
         "-test.run",
-        anchored(["TestEachEditGetsOneAnswer"]),
+        anchored([
+            "TestAPieceAnswersAsTheWhole",
+            "TestEachEditGetsOneAnswer",
+        ]),
     ],
     data = ["//packages/proof-editor:reads_doctexttest"],
     deadline = 60,

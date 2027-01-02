@@ -199,6 +199,7 @@ go_library(
         "torn_words.go",
         "tree_work_testhooks.go",
         "typed_addresses.go",
+        "units_named.go",
         "update.go",
         "valid_document.go",
         "version_block_ids.go",
