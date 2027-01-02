@@ -37,8 +37,8 @@ func TestTwoServerBuildsWithOneIndexPageEachRecordTheirOwnCommitAndProtocol(t *t
 				values ($1, '/assets/index-shared.js', 'older-server', $2)`, build, store.OwnerLockProtocol); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := db.Pool.Exec(ctx, `insert into server_processes (instance, dashboard_build, commit, signing_keys, owner_lock_protocol)
-				values (gen_random_uuid(), $1, 'older-server', '{shared-key}', $2)`, build, store.OwnerLockProtocol); err != nil {
+			if _, err := db.Pool.Exec(ctx, `insert into server_processes (instance, dashboard_build, commit, signing_keys, owner_lock_protocol, schema_version)
+				values (gen_random_uuid(), $1, 'older-server', '{shared-key}', $2, 25)`, build, store.OwnerLockProtocol); err != nil {
 				t.Fatal(err)
 			}
 		} else {
@@ -46,7 +46,7 @@ func TestTwoServerBuildsWithOneIndexPageEachRecordTheirOwnCommitAndProtocol(t *t
 				t.Fatal(err)
 			}
 			r, err := processes.Register(ctx, db.Pool, processes.Instance{
-				Commit: "current-server", DashboardBuild: build, SigningKeys: []string{"shared-key"},
+				SchemaVersion: 25, Commit: "current-server", DashboardBuild: build, SigningKeys: []string{"shared-key"},
 			}, nil)
 			if err != nil {
 				t.Fatal(err)

@@ -167,7 +167,7 @@ func heldWait(t *testing.T) (wait, awaitHeld, letGo func()) {
 func holdRegistryEntry(t *testing.T, stop *heldStop) (awaitHeld, letGo func()) {
 	t.Helper()
 	registration, err := processes.Register(t.Context(), stop.database.Pool, processes.Instance{
-		Commit: "held-entry", SigningKeys: []string{"held-entry-key"}, Clock: clocktest.New(stopBegan),
+		SchemaVersion: 25, Commit: "held-entry", SigningKeys: []string{"held-entry-key"}, Clock: clocktest.New(stopBegan),
 	}, nil)
 	if err != nil {
 		t.Fatalf("register the process: %v", err)

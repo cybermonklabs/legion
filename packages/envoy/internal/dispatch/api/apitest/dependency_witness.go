@@ -30,9 +30,6 @@ var dependencyWitness = []string{
 	$$`,
 	`create or replace function dependency_witness_want(changed text, root text, exclusive boolean) returns void language plpgsql volatile as $$
 	begin
-		if not dependency_witness_holds(hashtext('dispatch-issue-dependencies-deployment'), 0, false) then
-			raise exception 'dependency witness: % changed without dispatch-issue-dependencies-deployment', changed;
-		end if;
 		if not dependency_witness_holds(x'54524545'::integer, hashtext(root), exclusive) then
 			raise exception 'dependency witness: % changed without the % dependency-tree lock of %',
 				changed, case when exclusive then 'exclusive' else 'shared' end, root;
@@ -128,6 +125,16 @@ var dependencyWitness = []string{
 		return null;
 	end
 	$$`,
+	`create or replace function dependency_witness_field_changed() returns trigger language plpgsql volatile as $$
+	declare
+		issue text := to_jsonb(case when TG_OP = 'DELETE' then OLD else NEW end)->>TG_ARGV[0];
+	begin
+		if dependency_witness_watches() and not dependency_witness_inserted(issue) then
+			perform dependency_witness_want(TG_TABLE_NAME || ' of ' || issue, dependency_witness_root(issue), true);
+		end if;
+		return null;
+	end
+	$$`,
 	`create or replace trigger dependency_witness_issue_inserted after insert on issues
 		for each row execute function dependency_witness_issue_inserted()`,
 	`create or replace trigger dependency_witness_issue_updated after update on issues for each row
@@ -138,11 +145,19 @@ var dependencyWitness = []string{
 		for each row execute function dependency_witness_link_changed()`,
 	`create or replace trigger dependency_witness_plan_changed after insert or update on workflow_nodes for each row
 		when (NEW.kind = 'plan') execute function dependency_witness_plan_changed()`,
+	`create or replace trigger dependency_witness_repo_changed after update on issues for each row
+		when (OLD.repo is distinct from NEW.repo) execute function dependency_witness_field_changed('key')`,
+	`create or replace trigger dependency_witness_components_changed after insert or update or delete on issue_components
+		for each row execute function dependency_witness_field_changed('issue_key')`,
+	`create or replace trigger dependency_witness_component_changed after insert or update or delete on issue_component_members
+		for each row execute function dependency_witness_field_changed('issue_key')`,
+	`create or replace trigger dependency_witness_advances_changed after insert or update on priority_tuples for each row
+		when (NEW.from_kind = 'issue' and NEW.kind = 'advances') execute function dependency_witness_field_changed('from_id')`,
 }
 
-// InstallDependencyWitness makes database refuse each write of the wait graph whose transaction does not
-// hold the deployment's dependency lock, in any mode, and the lock of each issue tree that the write
-// changes, until t ends.
+// InstallDependencyWitness makes database refuse, until t ends, each write of the wait graph, and of what
+// an existing issue advances, its repository and its components, whose transaction does not hold the lock
+// of each issue tree that the write changes.
 func InstallDependencyWitness(t testing.TB, database *store.Store) {
 	t.Helper()
 	watch := func(watches string) {

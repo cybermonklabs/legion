@@ -158,8 +158,6 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return TakeOf(&AgentArtifacts, mode, Transaction, in["session"])
 	case &ProjectIssueDependencies:
 		return TakeOf(&ProjectIssueDependencies, Exclusive, Transaction, in["project"])
-	case &DeploymentIssueDependencies:
-		return LockDeploymentIssueDependencies(mode)
 	case &DependencyTree:
 		return LockDependencyTree(in["root"], mode)
 	case &IssueCreateExternal:

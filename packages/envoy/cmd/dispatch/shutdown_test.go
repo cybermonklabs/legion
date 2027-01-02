@@ -1042,7 +1042,7 @@ func TestADatabaseSilentAfterTheDrainDoesNotHoldTheExitPastItsDeadline(t *testin
 		t.Fatalf("parse the signing key: %v", err)
 	}
 	registration, err := processes.Register(ctx, pool, processes.Instance{
-		Commit: "test", SigningKeys: keys.Fingerprints(), Clock: clocktest.Held(),
+		SchemaVersion: 25, Commit: "test", SigningKeys: keys.Fingerprints(), Clock: clocktest.Held(),
 	}, nil)
 	if err != nil {
 		t.Fatalf("register the server process: %v", err)
@@ -1113,7 +1113,7 @@ func TestAStopPastItsExitDeadlineStillDeletesItsRegistryRow(t *testing.T) {
 		t.Fatalf("parse the signing key: %v", err)
 	}
 	registration, err := processes.Register(ctx, database.Pool, processes.Instance{
-		Commit: "test", SigningKeys: keys.Fingerprints(), Clock: clocktest.Held(),
+		SchemaVersion: 25, Commit: "test", SigningKeys: keys.Fingerprints(), Clock: clocktest.Held(),
 	}, nil)
 	if err != nil {
 		t.Fatalf("register the server process: %v", err)

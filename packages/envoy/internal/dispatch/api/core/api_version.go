@@ -60,9 +60,17 @@ func MountedRoute(ctx context.Context) (*ApiRoute, bool) {
 	return served.Route, true
 }
 
+type writeNameKey struct{}
+
+// WithWriteName names in the log a write that the server makes on its own, with no route.
+func WithWriteName(ctx context.Context, name string) context.Context {
+	return context.WithValue(ctx, writeNameKey{}, name)
+}
+
 func RouteName(ctx context.Context) string {
 	if served, ok := ctx.Value(MountKey{}).(*Mount); ok {
 		return served.Name
 	}
-	return ""
+	name, _ := ctx.Value(writeNameKey{}).(string)
+	return name
 }

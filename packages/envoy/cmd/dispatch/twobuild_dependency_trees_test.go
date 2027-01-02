@@ -49,7 +49,7 @@ func installWritePauses(t *testing.T, database *store.Store) {
 		end $$`)
 	apitest.SeedExec(t, database, "the pause before a graph write's event", fmt.Sprintf(`
 		create trigger dispatch_test_pause_event before insert on events for each row
-		when (new.type in ('issue.updated', '%s')) execute function dispatch_test_pause_write()`, model.PlanRecordedEventType))
+		when (new.type in ('issue.created', 'issue.updated', '%s')) execute function dispatch_test_pause_write()`, model.PlanRecordedEventType))
 }
 
 func pauseWritesOf(t *testing.T, database *store.Store, applications ...string) pgx.Tx {
@@ -141,7 +141,7 @@ func readSecondWrite(t *testing.T, database *store.Store, first uint32, writers 
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `
 		with dependency(classid, name) as (
-			values (hashtext('dispatch-issue-dependencies-deployment')::oid, 'the deployment''s lock'), (x'54524545'::int::oid, 'a tree''s lock')
+			values (x'54524545'::int::oid, 'a tree''s lock')
 		), locks as (
 			select l.*, dependency.name, writer.query from pg_locks l join pg_stat_activity writer on writer.pid = l.pid
 			left join dependency on l.locktype = 'advisory' and l.objsubid = 2 and l.classid = dependency.classid
@@ -165,7 +165,7 @@ func readSecondWrite(t *testing.T, database *store.Store, first uint32, writers 
 	return read
 }
 
-func raceGraphWrites(t *testing.T, builds *twoBuilds, firstBuild *dispatchProcess, first, second graphWrite, refusal graphRefusal) {
+func sendBeside(t *testing.T, builds *twoBuilds, firstBuild *dispatchProcess, first, second graphWrite) (firstAnswer, secondAnswer httpAnswer) {
 	t.Helper()
 	secondBuild := builds.current()
 	if firstBuild == secondBuild {
@@ -187,15 +187,21 @@ func raceGraphWrites(t *testing.T, builds *twoBuilds, firstBuild *dispatchProces
 	}
 	endPause(t, pause)
 
-	firstAnswer := awaitAnswer(t, firstSent, "the "+firstSide.name+"'s write")
-	secondAnswer := awaitAnswer(t, secondSent, "the "+secondSide.name+"'s write")
+	firstAnswer = awaitAnswer(t, firstSent, "the "+firstSide.name+"'s write")
+	secondAnswer = awaitAnswer(t, secondSent, "the "+secondSide.name+"'s write")
 	t.Logf("the %s's write, first, answered %d %s; the %s's, second, waited for %s and answered %d %s",
 		firstSide.name, firstAnswer.status, firstAnswer.code(), secondSide.name, cmp.Or(beside.Awaited, "no dependency lock"), secondAnswer.status, secondAnswer.code())
 	if firstAnswer.status/100 != 2 {
 		t.Errorf("the %s's write, first, answered %s; want it committed", firstSide.name, firstAnswer)
 	}
+	return firstAnswer, secondAnswer
+}
+
+func raceGraphWrites(t *testing.T, builds *twoBuilds, firstBuild *dispatchProcess, first, second graphWrite, refusal graphRefusal) {
+	t.Helper()
+	_, secondAnswer := sendBeside(t, builds, firstBuild, first, second)
 	if secondAnswer.status != refusal.status || secondAnswer.code() != refusal.code {
-		t.Errorf("the %s's write, second, answered %s; want %d %s", secondSide.name, secondAnswer, refusal.status, refusal.code)
+		t.Errorf("the second write answered %s; want %d %s", secondAnswer, refusal.status, refusal.code)
 	}
 	first.requireStored(t, builds.database, true)
 	second.requireStored(t, builds.database, false)
@@ -337,6 +343,75 @@ func TestTwoBuildsCommitOneOfTwoWritesThatCloseARing(t *testing.T) {
 		series := "envoy_dispatch_advisory_lock_" + timed + `_seconds_count{lock="dependency-tree"}`
 		if metricSample(t, served, series) == 0 {
 			t.Errorf("the /metrics of this build has no count of %s after its writes", series)
+		}
+	}
+	requireNoDeadlock()
+}
+
+func patchingIssue(t *testing.T, issue string, body map[string]any) graphWrite {
+	t.Helper()
+	return graphWrite{method: http.MethodPatch, path: "/api/v1/issues/" + issue, header: asUser(dispatchTestLogin), body: jsonBody(t, body)}
+}
+
+func TestTwoBuildsThatWriteAtOnceKeepTheStoredRowsEqualToTheWalk(t *testing.T) {
+	t.Parallel()
+	builds := newTwoBuilds(t)
+	dispatchSlots.reserve(t, 2)
+	requireNoDeadlock := countGraphDeadlocks(t, builds)
+	previous := builds.startNamed(t, true, previousApplication)
+	current := builds.startNamed(t, false, currentApplication)
+	caseBuild := map[*dispatchProcess]string{previous: "the previous build", current: "this build"}
+	installWritePauses(t, builds.database)
+	const served, stated = "two-builds-served", "two-builds-stated"
+	for _, id := range []string{served, stated} {
+		current.call(t, http.MethodPost, "/api/v2/priorities", jsonBody(t, map[string]string{"id": id, "title": "Priority " + id}), http.StatusCreated)
+	}
+
+	type tree struct{ project, root, moved, below, joined string }
+	fromAnotherTree := func(change map[string]any) func(tree) (one, other graphWrite) {
+		return func(tree tree) (one, other graphWrite) {
+			return patchingIssue(t, tree.root, change), patchingIssue(t, tree.joined, map[string]any{"parent": tree.below})
+		}
+	}
+	for _, row := range []struct {
+		name   string
+		writes func(tree) (one, other graphWrite)
+	}{
+		{"a move and a create below the moved issue", func(tree tree) (one, other graphWrite) {
+			return patchingIssue(t, tree.moved, map[string]any{"parent": tree.joined}), graphWrite{
+				method: http.MethodPost, path: "/api/v1/issues", header: asUser(dispatchTestLogin),
+				body: jsonBody(t, map[string]any{"project": tree.project, "title": "Made below", "parent": tree.below, "force": true}),
+			}
+		}},
+		{"advances and a move into the tree", fromAnotherTree(map[string]any{"advances": []string{served, stated}})},
+		{"components and a move into the tree", fromAnotherTree(map[string]any{"components": map[string]any{"mode": "none", "reason": "It changes no component."}})},
+		{"the repository and a move into the tree", fromAnotherTree(map[string]any{"repo": "example/widget"})},
+	} {
+		for _, first := range []*dispatchProcess{current, previous} {
+			for _, otherFirst := range []bool{false, true} {
+				name := row.name + ", " + caseBuild[first] + " first"
+				if otherFirst {
+					name = row.name + ", the second write first, by " + caseBuild[first]
+				}
+				t.Run(name, func(t *testing.T) {
+					planted := &graphFixture{t: t, process: current}
+					project := planted.project()
+					root, joined := planted.issue(project, "Root", ""), planted.issue(project, "Joined", "")
+					moved := planted.issue(project, "Moved", root)
+					below := planted.issue(project, "Below", moved)
+					patchingIssue(t, root, map[string]any{"advances": []string{served}}).commit(t, current)
+					one, other := row.writes(tree{project: project, root: root, moved: moved, below: below, joined: joined})
+					if otherFirst {
+						one, other = other, one
+					}
+					if _, second := sendBeside(t, builds, first, one, other); second.status/100 != 2 {
+						t.Errorf("the second write answered %s; want it committed", second)
+					}
+					requirePriorityMembersEqualTheWalk(t, builds, name)
+					requireIssueResolvedEqualTheWalk(t, builds, name)
+					requireSoundGraph(t, builds.database, planted.projects)
+				})
+			}
 		}
 	}
 	requireNoDeadlock()

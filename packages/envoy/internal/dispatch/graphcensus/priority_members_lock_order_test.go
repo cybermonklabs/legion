@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/treelocks"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -195,6 +197,37 @@ func TestAChildMadeUnderAMemberAndACommentOfOneSessionCommitAtOnce(t *testing.T)
 	requirePriorityMembersEqual(t, database, "after the child's making and the comment")
 	requireStoredFields(t, database, child, 1, "the child")
 	requireStoredFields(t, database, commented, 1, "the commented issue")
+	requireSessionTitled(t, database)
+}
+
+func TestAMarkedRecomputeBesideACommentThatWaitsForItsSessionsTitleIsRefusedWithoutADeadlock(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := openLockOrderStore(t, "LOCKE", "lock-e")
+	parent := lockOrderMember(t, database, "LOCKE", 1, "lock-e")
+	moved := insertPriorityIssue(t, database, "LOCKE", 2, nil)
+	commented := insertPriorityIssue(t, database, "LOCKE", 3, &moved)
+
+	move := beginLockOrder(t, ctx, database)
+	if err := treelocks.Mark(ctx, move, false); err != nil {
+		t.Fatalf("mark the move: %v", err)
+	}
+	lockOrderExec(t, ctx, move, "move "+moved+" under "+parent, `update issues set parent_key = $1 where key = $2`, parent, moved)
+	appendTitled(t, ctx, move, parent, "issue.updated")
+	comment := beginLockOrder(t, ctx, database)
+	appendTitled(t, ctx, comment, commented, "comment.created")
+
+	fireNow(t, ctx, move, "events_session_title")
+	commentFired := fireBehind(t, ctx, move, comment, "events_session_title")
+	_, err := move.Exec(ctx, `set constraints issues_priority_members_parent immediate`)
+	if state := store.ReadSQLState(err); !state.Is(pgerrcode.SerializationFailure) {
+		t.Errorf("the move's recompute, which reads the issue that the comment holds, answered %v; want SQLSTATE %s", err, pgerrcode.SerializationFailure)
+	}
+	if err := move.Rollback(ctx); err != nil {
+		t.Fatalf("end the move: %v", err)
+	}
+	commitAtOnce(t, ctx, lockOrderCommit{name: "the comment", tx: comment, before: commentFired})
+	requirePriorityMembersEqual(t, database, "after the comment")
 	requireSessionTitled(t, database)
 }
 
