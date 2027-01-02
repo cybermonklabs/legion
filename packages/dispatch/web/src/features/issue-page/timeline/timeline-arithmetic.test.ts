@@ -939,6 +939,22 @@ test("a child task is named by its issue and key, its needs in its own issue and
   ]);
 });
 
+test("a child task resolves a same-issue dependency with a claim key", () => {
+  const tasks = timelineTasks({
+    issue_key: "ROOT-1",
+    tasks: [
+      childTask("CHILD-2", "document", { needs: ["claim/shared"] }),
+      childTask("CHILD-2", "claim/shared"),
+      timelineTask("root", { needs: ["CHILD-2/claim/shared"] }),
+    ],
+  });
+  expect(tasks.map(({ key, needs }) => [key, needs])).toEqual([
+    ["CHILD-2/document", ["CHILD-2/claim/shared"]],
+    ["CHILD-2/claim/shared", []],
+    ["root", ["CHILD-2/claim/shared"]],
+  ]);
+});
+
 test("a task is finished by its done flag where the read has one, with no time too, and by its done time where it has none", () => {
   expect(
     [
@@ -1480,4 +1496,19 @@ test("the one list of counted runs holds the tasks, those under it without runs,
     countedRuns({ ...read, folded_agent_spans: null }).leftOut,
     countedRuns({ ...read, child_issues: [], folded_agent_spans: null }).leftOut,
   ]).toEqual([true, true, true, false]);
+});
+
+test("a claim plan's task is under way as the server records it, with no run, and not started or done likewise", () => {
+  const claimed = (state: "not_started" | "under_way" | "done" | "dropped", done = false) =>
+    timelineTask(`claim/${state}`, {
+      claim: { started_at: hoursFromNow(-1), state, steps: [], task_id: state },
+      done,
+      done_at: done ? hoursFromNow(-1) : null,
+      task_state_known: true,
+    });
+  expect(
+    [claimed("not_started"), claimed("under_way"), claimed("done", true), claimed("dropped")].map(
+      (task) => taskState(task, NOW)
+    )
+  ).toEqual(["not_started", "under_way", "done", "not_started"]);
 });

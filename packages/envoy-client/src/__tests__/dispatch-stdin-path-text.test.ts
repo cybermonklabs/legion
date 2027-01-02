@@ -62,6 +62,10 @@ function textArgs(pair: Pair, text: string): Record<string, string> {
   return pair.words[0] === "milestone" ? { action: "set", [field]: text } : { [field]: text };
 }
 
+function textFileFlag(command: string, flag: string): string {
+  return command === "steps" && flag === "--outline" ? "--file" : `${flag}-file`;
+}
+
 function population(): { readonly rule: Pair[]; readonly others: string[][] } {
   const rule: Pair[] = [];
   const others: string[][] = [];
@@ -71,7 +75,7 @@ function population(): { readonly rule: Pair[]; readonly others: string[][] } {
     const command = commandName(spec.name);
     const texts = declaredTextFlags(spec);
     for (const flag of flags) {
-      const twin = `${flag}-file`;
+      const twin = textFileFlag(command, flag);
       const local = command === LOCAL_FILE.command && flag === LOCAL_FILE.flag;
       if (texts.has(flag) && flags.includes(twin) && !local) rule.push({ words, flag, twin });
       else others.push([...words, flag]);
@@ -206,7 +210,7 @@ describe("a text flag whose whole value is a stdin path", () => {
     }
   });
 
-  test("every declared text flag whose bare - refusal names a -file twin declares that twin, so its pair is tested", () => {
+  test("every declared text flag whose bare - refusal recommends a file flag names its declared twin", () => {
     let pointed = 0;
     for (const spec of dispatchToolSpecs) {
       const flags = commandFlags(spec.name);
@@ -214,9 +218,13 @@ describe("a text flag whose whole value is a stdin path", () => {
       for (const flag of declaredTextFlags(spec)) {
         if (!flags.includes(flag)) continue;
         const parsed = parseCommand([...words, flag, "-"], noFiles);
-        if (problemsNaming(parsed, ` ${flag}-file -`).length === 0) continue;
+        const advice = problemsNaming(parsed, " - reads it from stdin.");
+        if (advice.length === 0) continue;
         pointed += 1;
-        expect(flags, `${words.join(" ")} ${flag}`).toContain(`${flag}-file`);
+        const twin = textFileFlag(commandName(spec.name), flag);
+        const label = `${words.join(" ")} ${flag}`;
+        expect(advice.join("\n"), label).toContain(` ${twin} -`);
+        expect(flags, label).toContain(twin);
       }
     }
     expect(pointed).toBe(rule.length);

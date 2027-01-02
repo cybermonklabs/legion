@@ -229,6 +229,41 @@ Only one flag of a call may read stdin. The command refuses `--body -`, and its 
 send that path as the text; the refusal names the twin, such as `--question-file -`.
 `artifact --path /dev/stdin` still uploads what stdin holds.
 
+## Record steps on an issue outside Legion
+
+The session that holds the issue's ordinary claim can save an outline and record progress.
+Put the tasks in `steps.md`. Each task starts with its short ID in a heading or a top-level list item.
+Indent any named steps and `needs:` entries under the task.
+
+```markdown
+## prepare
+
+## deliver
+
+  - needs: prepare
+  - implementer
+  - reviewer
+```
+
+A task without named steps, such as `prepare`, is itself a step.
+For a task with named steps, give the name or its number, starting at 1.
+Set `ISSUE` to your issue key.
+
+```sh
+dispatch steps --issue "$ISSUE" --file steps.md
+dispatch steps start prepare --issue "$ISSUE"
+dispatch steps done prepare --issue "$ISSUE"
+dispatch steps start deliver implementer --issue "$ISSUE"
+dispatch steps done deliver implementer --issue "$ISSUE"
+dispatch steps drop deliver reviewer --issue "$ISSUE"
+dispatch steps --issue "$ISSUE"
+```
+
+To revise the outline, edit the file and save it again. Dispatch keeps the recorded times for steps that still match.
+Starting before a dependency is done prints a warning and records the start. You can record `done` without a start or use
+`start` to reopen a completed or dropped step. Dropped steps leave the issue's progress count.
+The Plan tab shows the current outline. The timeline shows each recorded step, and History keeps earlier changes.
+
 ## Reading delivery rank
 
 `dispatch delivery-rank --project <KEY>` reads the project's delivery rank without changing Dispatch.

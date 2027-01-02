@@ -40,6 +40,7 @@ type IssueRunTask struct {
 type IssueRuns struct {
 	Issue                string                               `json:"issue"`
 	Tasks                []IssueRunTask                       `json:"tasks" nullable:"false"`
+	ClaimTasks           []model.StepTask                     `json:"claim_tasks,omitempty" nullable:"false"`
 	Runs                 []model.StepRecord                   `json:"runs" nullable:"false"`
 	Attestations         []model.AttestationRecord            `json:"attestations,omitzero" nullable:"false"`
 	Holders              []legionkit.IssueRoleHolderSetRecord `json:"holders,omitzero" nullable:"false"`
@@ -61,6 +62,7 @@ func issueRunsAbsentFields() []asof.AbsentField {
 	fields := []asof.AbsentField{
 		{Pointer: "/holders", Reason: roleHolderAtTheCut},
 		{Pointer: "/holders_revision", Reason: roleHolderAtTheCut},
+		{Pointer: "/claim_tasks", Reason: "Claim plan tasks are shown only in the current read."},
 	}
 	for _, member := range workflowstore.UndatedNativeMembers() {
 		fields = append(fields, asof.AbsentField{Pointer: "/runs/*/" + member, Reason: nativeRunAtTheCut, StillRequired: requiredByStepRecord})
@@ -205,7 +207,16 @@ func issueRunsInSnapshot(ctx context.Context, tx pgx.Tx, key, project string, at
 	}
 	if at != nil {
 		asof.LeaveOut(ctx, "/holders", "/holders_revision")
+		if len(versions) == 0 {
+			asof.LeaveOut(ctx, "/claim_tasks")
+		}
 		return read, nil
+	}
+	if len(versions) == 0 {
+		read.ClaimTasks, err = readClaimPlanStepTasks(ctx, tx, key)
+		if err != nil {
+			return IssueRuns{}, err
+		}
 	}
 	if viewer.Restricted {
 		return read, nil

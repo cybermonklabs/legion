@@ -67,7 +67,7 @@ import { reviewCommand } from "./reviews";
 import { answersCommand, inboxCommand, limitsCommand, whoamiCommand } from "./session";
 import { specFormCommand } from "./spec-form";
 import { specSourceCommand } from "./spec-source";
-import { stepsCommand } from "./steps";
+import { stepsCommand, stepsDryRun } from "./steps";
 
 export type DispatchToolName = (typeof dispatchToolSpecs)[number]["name"];
 
@@ -185,7 +185,7 @@ export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
   dispatch_artifact_rename: acting(artifactRenameCommand),
   dispatch_handoff_write: acting(handoffWriteCommand),
   dispatch_handoff_read: acting(handoffReadCommand),
-  dispatch_steps: acting(stepsCommand),
+  dispatch_steps: { ...acting(stepsCommand), dryRun: stepsDryRun },
   dispatch_plans: acting(plansCommand),
   dispatch_read: { ...reading(readCommand), hostless: "any session" },
   dispatch_answers: readingOnSession(answersCommand),

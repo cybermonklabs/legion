@@ -433,6 +433,7 @@ describe("DispatchClient's writes", () => {
     expect([...new Set(changes.map(({ by }) => by))].sort()).toEqual([
       "acceptCommentDelivery",
       "answerAsk",
+      "changeClaimStep",
       "claimIssue",
       "deleteArtifact",
       "deleteMessage",
@@ -442,6 +443,7 @@ describe("DispatchClient's writes", () => {
       "reportWorkflowRun",
       "resolveAsk",
       "retractResult",
+      "saveClaimPlan",
       "sendRoute",
       "unfollowAsk",
       "writePersonWait",
@@ -450,7 +452,16 @@ describe("DispatchClient's writes", () => {
       [
         "PUT /api/v2/projects/{key}/legion/daemon",
         "DELETE /api/v2/projects/{key}/legion/daemon",
-      ].map((route) => ({ by: "sendRoute", key: null, route }))
+        "PUT /api/v2/issues/{key}/claim-steps/{task}/state",
+      ]
+        .map((route) => ({ by: "sendRoute", key: null, route }))
+        .concat([
+          {
+            by: "changeClaimStep",
+            key: null,
+            route: "PUT /api/v2/issues/{key}/claim-steps/{task}/state",
+          },
+        ])
     );
   });
 

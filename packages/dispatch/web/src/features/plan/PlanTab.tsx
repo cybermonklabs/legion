@@ -28,6 +28,7 @@ import { useReferenceHeadline, useReferenceLabel } from "../refs/reference-targe
 import { parseNodeReference } from "../refs/routes";
 import { theReaderCameBack } from "../shell/PlaceAfterBack";
 import {
+  ClaimPlanOutline,
   StepHistory,
   StepReadNotice,
   TaskSection,
@@ -237,9 +238,11 @@ function Tasks({
   markEmpty: boolean;
 }): ReactNode {
   const [runsRequested, setRunsRequested] = useState(legacy || addressed !== undefined);
+  const wantsRuns = runsRequested || legacy || addressed !== undefined;
   const query = useStepRecords(
     issueKey,
-    active && (runsRequested || legacy || addressed !== undefined)
+    active && (wantsRuns || artifact === undefined),
+    wantsRuns ? "catch-up" : "once-if-unread"
   );
   const receiveRuns = useCallback(() => setRunsRequested(true), []);
   const blocks = useQuery({
@@ -271,7 +274,7 @@ function Tasks({
   const addressedRun = bare?.run;
   const target =
     addressed ?? (bare === undefined ? undefined : (addressedRun?.task ?? tasks[0]?.id));
-  const { cardRuns, otherTasks } = useMemo(
+  const { cardRuns, claimTasks, otherTasks } = useMemo(
     () => planRuns(query.data, artifact, new Set(tasks.map((task) => task.id))),
     [artifact, query.data, tasks]
   );
@@ -311,7 +314,7 @@ function Tasks({
       addressPosition={otherAddressed ? addressPosition : undefined}
       addressReplaced={active && targetRows !== undefined && !otherAddressed}
       addressedTask={otherTarget}
-      label="Other task runs"
+      label={!loadingCards && tasks.length === 0 ? "Steps and runs" : "Other task runs"}
       onOpen={receiveRuns}
       placement={placement(otherAddressed)}
     >
@@ -381,9 +384,20 @@ function Tasks({
 
   return (
     <>
+      {artifact === undefined && claimTasks.length === 0 ? (
+        <EmptyState
+          elementTiming="issue-panel-empty"
+          label="Plan empty state"
+          message={`${issueKey} has no plan document. Make one with:`}
+        >
+          <code>{`dispatch artifact --issue ${issueKey} --name plan.md`}</code>
+          <ReplacingUploadNote />
+        </EmptyState>
+      ) : null}
       {variant === null ? null : <p className={`text-sm ${textMutedOnCanvas}`}>{variant}</p>}
       {awaitingTarget ? notice : null}
       {cards}
+      <ClaimPlanOutline tasks={claimTasks} />
       {other}
     </>
   );
@@ -413,14 +427,6 @@ export function PlanTab({
   if (artifact === undefined) {
     return (
       <div className="space-y-4" data-testid="plan-empty">
-        <EmptyState
-          elementTiming="issue-panel-empty"
-          label="Plan empty state"
-          message={`${issueKey} has no plan document. Make one with:`}
-        >
-          <code>{`dispatch artifact --issue ${issueKey} --name plan.md`}</code>
-          <ReplacingUploadNote />
-        </EmptyState>
         <Tasks
           active={active}
           addressed={addressed}

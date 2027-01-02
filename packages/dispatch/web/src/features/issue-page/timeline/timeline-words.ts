@@ -282,6 +282,23 @@ export const TIMELINE_WORDS = {
       ...(ended === null ? ["still running"] : ended === undefined ? [] : [`ended ${ended}`]),
       ...(result === null ? [] : [result === "failed" && backward ? "sent back" : result]),
     ].join(", "),
+  claim_step: (
+    name: string,
+    hours: string,
+    started: string,
+    ended: string | null,
+    dropped: boolean
+  ) =>
+    [
+      `${name} ${hours}`,
+      `started ${started}`,
+      ended === null ? "still running" : `ended ${ended}`,
+      ...(dropped ? ["dropped"] : []),
+    ].join(", "),
+  claim_step_point: (name: string, at: string, dropped: boolean) =>
+    `${name}, ${dropped ? "dropped" : "done"} ${at}, start not known`,
+  claim_step_unended: (name: string, started: string, dropped: boolean) =>
+    `${name}, started ${started}, ${dropped ? "dropped" : "done"}, end not known`,
   run_of: (run: string, attempt: number) => `${run}, attempt ${attempt}`,
   run_unended: (role: string, started: string, result: string, backward: boolean) =>
     [

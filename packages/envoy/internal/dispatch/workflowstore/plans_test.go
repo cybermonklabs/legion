@@ -88,6 +88,58 @@ func heldPlan(t *testing.T, pool *store.Pool, id string) Plan {
 	return plan
 }
 
+func TestClaimPlanStoreKeepsRevisionsOutOfTheRunPlan(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	seedOpenIssues(t, pool, 1, 1)
+	const issue = "LEG-1"
+	planID := uuid.NewString()
+	write := func(id string, previous, version int, tasks []PlanTask) error {
+		t.Helper()
+		_, err := committed(pool, func(ctx context.Context, tx pgx.Tx) (ClaimPlan, error) {
+			return PutClaimPlan(ctx, tx, issue, previous, ClaimPlan{ID: id, Version: version, Tasks: tasks}, daemon, minute(version))
+		})
+		return err
+	}
+	tasks := []PlanTask{
+		{ID: "build", Steps: []string{"implementer", "reviewer"}},
+		{ID: "join", Steps: []string{"tester"}, Needs: &[]string{"build"}},
+	}
+	if err := write(planID, 0, 1, tasks); err != nil {
+		t.Fatal(err)
+	}
+	if err := write(uuid.NewString(), 1, 2, tasks); !errors.Is(err, ErrTaskStale) {
+		t.Fatalf("another id could replace the claim plan: %v", err)
+	}
+	if err := write(planID, 0, 1, tasks); !errors.Is(err, ErrTaskStale) {
+		t.Fatalf("a stale version was not refused: %v", err)
+	}
+	tasks[0].Needs = &[]string{"join"}
+	if err := write(planID, 1, 2, tasks); !errors.Is(err, ErrPlanInput) {
+		t.Fatalf("a cycle was not refused: %v", err)
+	}
+	tasks[0].Needs = &[]string{}
+	tasks[0].Steps = []string{"reviewer", "implementer"}
+	if err := write(planID, 1, 2, tasks); err != nil {
+		t.Fatal(err)
+	}
+	claim, err := committed(pool, func(ctx context.Context, tx pgx.Tx) (*ClaimPlan, error) {
+		return lockClaimPlan(ctx, tx, issue)
+	})
+	if err != nil || claim == nil || claim.ID != planID || claim.Version != 2 ||
+		!slices.Equal(claim.Tasks[0].Steps, []string{"reviewer", "implementer"}) ||
+		!slices.Equal(*claim.Tasks[1].Needs, []string{"build"}) {
+		t.Fatalf("read the revised plan: %+v (%v)", claim, err)
+	}
+	if selected, err := NewestPlan(t.Context(), pool, issue); err != nil || selected != nil {
+		t.Fatalf("a claim plan appeared in the execution plan selector: %+v (%v)", selected, err)
+	}
+	legion := putPlan(t, pool, defaultPlan(uuid.NewString(), issue, 1), minute(3))
+	if selected, err := NewestPlan(t.Context(), pool, issue); err != nil || selected == nil || selected.ID != legion.ID {
+		t.Fatalf("the ordinary plan interfered with the run plan: %+v (%v)", selected, err)
+	}
+}
+
 // A plan is one node of kind plan, part of its issue by one relation tuple, holding its source, its
 // run and its tasks, each attribute stated by one value tuple.
 func TestAPlanIsANodePartOfItsIssue(t *testing.T) {

@@ -644,5 +644,18 @@ func milestoneTaskKeys(ctx context.Context, q store.Queryer, issue string) ([]st
 			tasks = append(tasks, task.ID)
 		}
 	}
+	if plan == nil {
+		claim, err := readCurrentClaimPlan(ctx, q, issue)
+		if err != nil {
+			return nil, err
+		}
+		if claim != nil {
+			for _, task := range claim.Tasks {
+				if !slices.Contains(tasks, task.ID) {
+					tasks = append(tasks, task.ID)
+				}
+			}
+		}
+	}
 	return tasks, nil
 }

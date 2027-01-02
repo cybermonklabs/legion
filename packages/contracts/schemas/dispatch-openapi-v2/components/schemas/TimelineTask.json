@@ -1,6 +1,9 @@
 {
   "additionalProperties": false,
   "properties": {
+    "claim": {
+      "$ref": "#/components/schemas/TimelineClaimTask"
+    },
     "done": {
       "description": "Completion when task progress is known. A done task can have no visible completion time.",
       "type": "boolean"

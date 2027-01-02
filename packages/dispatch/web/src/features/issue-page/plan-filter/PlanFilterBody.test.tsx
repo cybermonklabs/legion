@@ -2301,6 +2301,54 @@ test("an issue with no plan task and no Legion task draws the empty line and no 
   }
 });
 
+test("the Plan reads an issue without a plan document once, then shows a saved claim outline", async () => {
+  setViewport(1440);
+  const listSteps = spyOn(api, "listSteps").mockResolvedValue(NO_STEPS);
+  const names = spyNames();
+  const client = slotClient({ steps: null });
+  const issue = issueRead();
+  try {
+    await onFakeClock(async () => {
+      const view = renderSlot(client, {
+        ...issue,
+        artifacts: (issue.artifacts ?? []).filter((one) => one.role !== "plan"),
+        plan_artifact_id: "",
+      });
+      try {
+        await tick(301_000, 1_000);
+        expect(listSteps.mock.calls).toEqual([[KEY]]);
+        expect(view.container.textContent).toContain(EMPTY_STATE_LINES.plan);
+
+        listSteps.mockResolvedValue({
+          ...NO_STEPS,
+          claim_tasks: [
+            {
+              claim_plan: { id: "d1143036-08ea-4c92-9882-94cc688fda8f", version: 1 },
+              document: null,
+              needs: [],
+              planned: [{ name: "reviewer", state: "not started", step: 1 }],
+              steps: [],
+              task: "deliver",
+            },
+          ],
+        });
+        act(() =>
+          refreshQueries(client, [{ exact: true, queryKey: issueStepsQuery(KEY).queryKey }])
+        );
+        await tick(0);
+        expect(view.getByRole("region", { name: "Claim plan" }).textContent).toContain("reviewer");
+        expect(view.container.textContent).not.toContain(EMPTY_STATE_LINES.plan);
+      } finally {
+        view.unmount();
+        client.clear();
+      }
+    });
+  } finally {
+    listSteps.mockRestore();
+    names.mockRestore();
+  }
+});
+
 test("an open issue past its due day with no plan task, output or issue under it says the red Late above the empty line and draws no chart; one due today, closed or with no due day says the empty line alone", async () => {
   setViewport(1440);
   const listSteps = spyOn(api, "listSteps").mockResolvedValue(NO_STEPS);
