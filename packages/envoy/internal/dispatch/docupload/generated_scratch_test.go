@@ -217,15 +217,14 @@ func respelled(t *testing.T, codec doctext.Codec, markdown string) (*pmdoc.Rende
 		}
 		tree := &pmdoc.Node{Type: "doc", Children: r.Blocks}
 		pmdoc.EnsureBlockIDs(tree)
-		stored := &pmdoc.RenderedDocument{Tree: tree, Markdown: markdown}
-		for index, block := range r.Blocks {
-			end := len(markdown)
-			if index+1 < len(r.Written.Starts) {
-				end = r.Written.Starts[index+1]
-			}
-			stored.Offsets = codec.(*bunCodec).offsets(block, markdown, r.Written.Starts[index], end, stored.Offsets)
+		written, err := codec.Write(t.Context(), []doctext.Run{{Blocks: tree.Children, Place: doctext.Whole}})
+		if err != nil {
+			t.Fatal(err)
 		}
-		return stored, true
+		if !written[0].Same || strings.TrimRight(written[0].Markdown, "\n")+"\n" != markdown {
+			return nil, false
+		}
+		return &pmdoc.RenderedDocument{Tree: tree, Markdown: markdown, Offsets: written[0].Offsets}, true
 	}
 	return nil, false
 }
@@ -391,5 +390,5 @@ func TestGeneratedLargeBlocks(t *testing.T) {
 			}
 		}
 	}
-	t.Logf("%v %v", counts, tally)
+	t.Logf("%v %v %v", counts, tally, refusedByGoAlone)
 }

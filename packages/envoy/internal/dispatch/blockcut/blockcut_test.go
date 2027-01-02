@@ -132,6 +132,18 @@ func TestACutHoldsTheNodesOfItsText(t *testing.T) {
 	}
 }
 
+func TestACutSaysWhatStandsInTheRestOfItsParagraph(t *testing.T) {
+	t.Parallel()
+	block, text := storedBlock(t, "A \\*b c. Words of it, and more. **Bold** and `a_b` 1.5 end.")
+	cuts, ok := blockcut.OfUpload(block, text, []textparts.Range{rangeIn(t, text, "it,")})
+	if !ok || text[cuts[0].Text.Start:cuts[0].Text.End] != " it, " {
+		t.Fatalf("the change is cut at %+v", cuts)
+	}
+	if got, want := fmt.Sprintf("%q %q", cuts[0].Signs, cuts[0].Marks), `[" *a" "a. " "a.." "0.0"] ["strong" "inlineCode"]`; got != want {
+		t.Errorf("around it stand %s, want %s", got, want)
+	}
+}
+
 func lettersOf(node *pmdoc.Node) string {
 	var out strings.Builder
 	pmdoc.Walk(node, func(node *pmdoc.Node) bool {

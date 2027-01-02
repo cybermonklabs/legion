@@ -14,7 +14,7 @@ func editorsCode() doctext.Codec {
 	return doctexttest.Codec{
 		WriterNumber: doctext.EditorWriter,
 		EditFunc: func(context.Context, []byte) ([]byte, error) {
-			return []byte(`{"parts": [{"same": false}]}`), nil
+			return []byte(`{"paragraphs": [null]}`), nil
 		},
 	}
 }
