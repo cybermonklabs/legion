@@ -400,6 +400,50 @@ test("breaks at the end of a block are left out, as many as they are", async () 
   }
 });
 
+test("an item that opens with breaks alone opens with the block after them", async () => {
+  const { schema } = engine;
+  const paragraph = (words?: string) =>
+    schema.node("paragraph", null, words === undefined ? [] : [schema.text(words)]);
+  const breaks = (count: number) =>
+    schema.node(
+      "paragraph",
+      null,
+      Array.from({ length: count }, () => schema.node("hardbreak"))
+    );
+  const list = (...content: ProseMirrorNode[]) =>
+    schema.node("bullet_list", { spread: true }, [
+      schema.node("list_item", { spread: true }, content),
+    ]);
+  const nested = (...content: ProseMirrorNode[]) =>
+    schema.node("doc", null, [list(paragraph("o"), list(...content))]);
+  const places = (doc: ProseMirrorNode) => {
+    const found: string[][] = [];
+    doc.descendants((node, pos) => {
+      if (!node.isTextblock || node.textContent.trim() === "") return;
+      const at = doc.resolve(pos);
+      const around = Array.from({ length: at.depth + 1 }, (_, depth) => at.node(depth).type.name);
+      found.push([...around, node.type.name, node.textContent]);
+    });
+    return found;
+  };
+  const code = schema.node("code_block", null, [schema.text("c")]);
+  const quote = schema.node("blockquote", null, [paragraph("c")]);
+  for (const [content, written] of [
+    [[breaks(1)], "* o\n\n  *\n"],
+    [[breaks(2)], "* o\n\n  *\n"],
+    [[breaks(2), paragraph("c")], "* o\n\n  * c\n"],
+    [[breaks(3), breaks(2), paragraph("c")], "* o\n\n  * c\n"],
+    [[breaks(2), quote], "* o\n\n  * > c\n"],
+    [[breaks(2), list(paragraph("c"))], "* o\n\n  * * c\n"],
+    [[breaks(2), list(paragraph(), code)], "* o\n\n  * * ```\n      c\n      ```\n"],
+    [[breaks(2), list(breaks(2), paragraph("c"))], "* o\n\n  * * c\n"],
+  ] as const) {
+    const doc = nested(...content);
+    expect(engine.serializeMarkdown(doc)).toBe(written);
+    expect(places(engine.parseMarkdown(written))).toEqual(places(doc));
+  }
+});
+
 test("a line of a second comment, or after a carriage return, opens no block", async () => {
   const { schema } = engine;
   const comment = (value: string) => schema.node("html", { value });

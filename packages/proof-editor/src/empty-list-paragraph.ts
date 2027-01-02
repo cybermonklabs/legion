@@ -2,6 +2,7 @@ import type { Node as ProseMirrorNode } from "@milkdown/prose/model";
 import type { NodeSchema } from "@milkdown/transformer";
 import type { Options as RemarkStringifyOptions } from "remark-stringify";
 
+import { holdsSeveralBreaksAlone } from "./breaks-at-the-end";
 import { withBlockIdSpec } from "./editor/schema/block-ids";
 
 type Join = NonNullable<RemarkStringifyOptions["join"]>[number];
@@ -19,11 +20,31 @@ function withoutEmptyParagraph(item: ProseMirrorNode): ProseMirrorNode {
   return item.copy(item.content.cut(item.child(0).nodeSize));
 }
 
+function opensWithBreaksAlone(item: ProseMirrorNode): boolean {
+  const first = item.firstChild;
+  return first?.type.name === "paragraph" && holdsSeveralBreaksAlone(first);
+}
+
+function openedByWords(item: ProseMirrorNode): ProseMirrorNode {
+  let opened = item;
+  while (
+    opened.attrs.checked == null &&
+    opened.childCount > 1 &&
+    (opensWithEmptyParagraph(opened) || opensWithBreaksAlone(opened))
+  ) {
+    opened = withoutEmptyParagraph(opened);
+  }
+  const list = opened.firstChild;
+  if (list === null || !isListType(list.type.name) || list.firstChild === null) return opened;
+  const sublist = list.copy(list.content.replaceChild(0, openedByWords(list.firstChild)));
+  return opened.copy(opened.content.replaceChild(0, sublist));
+}
+
 function isEmptiedTaskOverSublistOrHeading(item: ProseMirrorNode): boolean {
   const second = item.maybeChild(1)?.type.name;
   return (
     item.attrs.checked != null &&
-    opensWithEmptyParagraph(item) &&
+    (opensWithEmptyParagraph(item) || opensWithBreaksAlone(item)) &&
     (isListType(second) || second === "heading")
   );
 }
@@ -86,7 +107,8 @@ export function sublistOnMarkerLine(base: NodeSchema): NodeSchema {
         const item = isEmptiedTaskOverSublistOrHeading(node)
           ? node.type.create({ ...node.attrs, checked: null }, node.content, node.marks)
           : node;
-        const written = writesSecondBlockOnMarkerLine(item) ? withoutEmptyParagraph(item) : item;
+        const words = opensWithBreaksAlone(item) ? openedByWords(item) : item;
+        const written = writesSecondBlockOnMarkerLine(words) ? withoutEmptyParagraph(words) : words;
         spec.toMarkdown.runner(state, withSpreadSubItemsOnMarkerLine(written));
       },
     },
