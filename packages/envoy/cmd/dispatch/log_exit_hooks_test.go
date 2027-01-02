@@ -117,15 +117,15 @@ func TestASignalledStopExitsByItsBudgetWithStandardErrorHeld(t *testing.T) {
 			if renamed.err != nil || renamed.status != http.StatusOK {
 				t.Fatalf("the rename the ordered stop waited for answered %d (%v), want 200:\n%s", renamed.status, renamed.err, p.Output.String())
 			}
-			written := renamed.at.Sub(signalled)
-			t.Logf("the rename was answered %s after SIGTERM; Dispatch's ordered stop and deferred cleanup ended after %s; Dispatch exited after %s", written, stopped, exited)
+			wrote := renamed.at.Sub(signalled)
+			t.Logf("the rename was answered %s after SIGTERM; Dispatch's ordered stop and deferred cleanup ended after %s; Dispatch exited after %s", wrote, stopped, exited)
 			if stopped < row.held {
 				t.Fatalf("Dispatch's whole stop ended %s after SIGTERM, before the rename's hold of %s:\n%s",
 					stopped, row.held, p.Output.String())
 			}
-			if stopped-written > stopAfterWrite {
+			if stopped-wrote > stopAfterWrite {
 				t.Fatalf("Dispatch's stop went on for %s after the rename it waited for, want at most %s:\n%s",
-					stopped-written, stopAfterWrite, p.Output.String())
+					stopped-wrote, stopAfterWrite, p.Output.String())
 			}
 			if code := p.Cmd.ProcessState.ExitCode(); code != 0 {
 				t.Fatalf("Dispatch exited %d after SIGTERM, want 0 from its ordered stop:\n%s", code, p.Output.String())
