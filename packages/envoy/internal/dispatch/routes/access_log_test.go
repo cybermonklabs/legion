@@ -266,7 +266,11 @@ func TestNoLineHoldsANameThatAnAddressHolds(t *testing.T) {
 		if lines := routeLines(logged, unmatchedRoute)[before:]; len(lines) != 1 {
 			t.Errorf("%s %s, which ended, wrote %d lines, want 1", method, address, len(lines))
 		} else {
-			carries(t, lines[0], "path="+strings.ReplaceAll(address, planted, "{name}"))
+			path := strings.ReplaceAll(address, planted, "{name}")
+			if shown, beyond, hidden := strings.Cut(path, "/{name}/{name}"); hidden {
+				path = shown + "/{name}/{name}" + strings.Repeat("/{name}", strings.Count(beyond, "/"))
+			}
+			carries(t, lines[0], "path="+path)
 		}
 	}
 	if named == 0 {
