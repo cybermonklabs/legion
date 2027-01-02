@@ -1,4 +1,5 @@
 import {
+  type Actor,
   type Advised,
   type Artifact,
   type Comment,
@@ -31,6 +32,7 @@ import {
   parseDispatchRef,
 } from "../dispatch-owner";
 import { ToolInputError } from "../tool-input-errors";
+import { normalizeUUID } from "../uuid";
 import { legionRunsPostedIssue, renderAdvice } from "./advice";
 import { movedApprovalLine, resolveReplyToAsk, setAskFollow } from "./asks";
 import { replyOwnerProblem } from "./check";
@@ -61,7 +63,6 @@ import {
   messageArgumentId,
   messageArgumentProblem,
   messageInReplyTo,
-  normalizeUUID,
   type ReplyTarget,
   refOwnerName,
   refuseItemOffRef,
@@ -132,12 +133,15 @@ export async function resolveMessageArgument(
   const ref = named.ref;
   if (ref === undefined) return named.id;
   const issueKey = ref.owner.issue;
-  const id = await resolveIdPrefix(tool, "message", named.id, issueKey, async () =>
-    (await client.issueMessages(issueKey, read)).flatMap((thread) => [
-      thread.message,
-      ...(thread.replies ?? []),
-    ])
-  );
+  const id = await resolveIdPrefix(tool, "message", named.id, issueKey, async () => {
+    const [threads, comments] = await Promise.all([
+      client.issueMessages(issueKey, read),
+      client.getComments(issueKey, read),
+    ]);
+    const messages = threads.flatMap((thread) => [thread.message, ...(thread.replies ?? [])]);
+    const ids = new Set([...messages, ...comments].map((post) => post.id));
+    return Array.from(ids, (post) => ({ id: post }));
+  });
   const thread = await client
     .getMessageThread(id, session === "" ? undefined : session, read)
     .catch(async (error: unknown) => {
@@ -161,6 +165,21 @@ function messageIssueKey(message: { readonly issue_key: string | null }): string
   return message.issue_key;
 }
 
+async function onNamedComment<T>(
+  { args, client, input }: CommandContext,
+  write: (id: string) => Promise<T>
+): Promise<{
+  readonly answer: T;
+  readonly document: Pick<Artifact, "id" | "project" | "slug"> | undefined;
+}> {
+  const reference = stringArg(args, "comment");
+  const { id, document } = await resolveCommentArgument(input.tool, reference, client);
+  const answer = await write(id).catch((error: unknown) => {
+    throw refuseMissingPost(error, { kind: "comment", id });
+  });
+  return { answer, document };
+}
+
 async function writeOnComment<T extends Pick<Comment, "id" | "issue_key" | "artifact_id">>(
   context: CommandContext,
   write: (id: string) => Promise<T>
@@ -169,23 +188,44 @@ async function writeOnComment<T extends Pick<Comment, "id" | "issue_key" | "arti
   readonly label: string;
   readonly details: Record<string, unknown>;
 }> {
-  const { args, client, input } = context;
-  const reference = stringArg(args, "comment");
-  const { id, document } = await resolveCommentArgument(input.tool, reference, client);
-  const comment = await write(id).catch((error: unknown) => {
-    throw refuseMissingPost(error, { kind: "comment", id });
-  });
-  return { comment, ...(await commentOwnerResult(client, comment, document)) };
+  const { answer: comment, document } = await onNamedComment(context, write);
+  return { comment, ...(await commentOwnerResult(context.client, comment, document)) };
+}
+
+async function resolveUnlessDecided(
+  client: DispatchClient,
+  id: string,
+  actor: Actor
+): Promise<{ readonly comment: Comment; readonly decision?: "accepted" | "rejected" }> {
+  try {
+    return { comment: await client.resolveComment(id, actor) };
+  } catch (error) {
+    if (!dispatchAnswered(error, 409) || error.code !== "ALREADY_ACTIONED") throw error;
+    const { comment } = await client.getComment(id);
+    if (!comment.resolved || comment.suggestion == null) throw error;
+    return { comment, decision: comment.suggestion.accepted === true ? "accepted" : "rejected" };
+  }
 }
 
 export async function resolveCommentCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { client, actor } = context;
-  const { comment, label, details } = await writeOnComment(context, (id) =>
-    client.resolveComment(id, actor)
-  );
+  const {
+    answer: { comment, decision },
+    document,
+  } = await onNamedComment(context, (id) => resolveUnlessDecided(client, id, actor));
+  const { label, details } = await commentOwnerResult(client, comment, document);
+  if (decision === undefined) {
+    return withWriteRecipients(
+      { text: `Resolved comment ${comment.id} on ${label}.`, details },
+      comment
+    );
+  }
+  const by = comment.resolved_by == null ? "" : ` by ${actorText(comment.resolved_by)}`;
+  const at = comment.resolved_at == null ? "" : ` at ${comment.resolved_at}`;
+  const text = `Comment ${comment.id} on ${label} was already resolved${by}${at}: its suggestion was ${decision}.`;
   return withWriteRecipients(
-    { text: `Resolved comment ${comment.id} on ${label}.`, details },
-    comment
+    { text, details },
+    { write_recipients: { known: true, items: [], event_ids: [] } }
   );
 }
 
@@ -200,14 +240,14 @@ export async function reopenCommentCommand(context: CommandContext): Promise<Dis
   );
 }
 
-function acceptedTextLine(lost: boolean | null | undefined): string {
-  if (lost === true) {
-    return " A change made at the same time has already taken the accepted text out of the live document: read it again.";
-  }
+function acceptedText(suggestion: string, lost: boolean | null | undefined): string {
   if (lost === null) {
-    return " Dispatch could not confirm that the live document still holds the accepted text, because the document is being reloaded or holds a tree too deep to read, or because Dispatch ran out of time to check: read it again.";
+    return `The ${suggestion} is accepted, and its thread is resolved. Dispatch did not confirm that the document holds the accepted text: read the document again.`;
   }
-  return "";
+  const text = `Accepted ${suggestion}: its replacement is in the document, as a new version, and its thread is resolved.`;
+  return lost === true
+    ? `${text} A change made at the same time has already taken the accepted text out of the live document: read it again.`
+    : text;
 }
 
 export async function acceptSuggestionCommand(
@@ -219,7 +259,7 @@ export async function acceptSuggestionCommand(
   );
   return withWriteRecipients(
     {
-      text: `Accepted suggestion ${comment.id} on ${label}: its replacement is in the document, as a new version, and its thread is resolved.${acceptedTextLine(comment.lost)}`,
+      text: acceptedText(`suggestion ${comment.id} on ${label}`, comment.lost),
       details,
     },
     comment
@@ -333,7 +373,6 @@ export async function editCommentCommand(context: CommandContext): Promise<Dispa
   const reference = stringArg(args, "comment");
   const { id, document } = await resolveCommentArgument(input.tool, reference, client);
   const comment = await throughPostCorrections(
-    input.tool,
     configUrl,
     client.editComment(id, { body: stringArg(args, "body"), actor }),
     { kind: "comment", id }
@@ -359,7 +398,7 @@ async function throughDelete<T>(
   post: { readonly kind: "comment" | "message"; readonly id: string }
 ): Promise<T> {
   try {
-    return await throughPostCorrections(context.input.tool, context.configUrl, call, post);
+    return await throughPostCorrections(context.configUrl, call, post);
   } catch (error) {
     if (dispatchAnswered(error, 409) && error.code === "DELETE_CONTENDED") {
       throw refusalWithCode(
@@ -399,7 +438,6 @@ export async function editMessageCommand(context: CommandContext): Promise<Dispa
     hostSession
   );
   const message = await throughPostCorrections(
-    input.tool,
     configUrl,
     client.editMessage(id, { body: stringArg(args, "body"), actor }),
     { kind: "message", id }

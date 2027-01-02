@@ -86,7 +86,7 @@ func TestIssueStatePendingPreparationRollsBackOnWriteAndReadbackFailure(t *testi
 			documents := deps.Docs.(*docs.Service)
 			issue := apitest.CreateInteractionIssue(t, handler, "ROLL", "A pending close that must roll back", "Context\n")
 			apitest.RequireTaken(t, "insert the pending block", apitest.SessionRequest(t, handler, http.MethodPost,
-				"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+				"/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 					"actor": apitest.SessionActor(),
 					"ops": []map[string]string{{"op": "insert", "after": "end",
 						"markdown": ":::ask{#rollback-state urgency=\"med\" multiple=\"false\"}\nMay the pending close commit?\n:::\n"}},
@@ -158,7 +158,7 @@ func TestIssueStateCloseKeepsAnUnchangedLatestEditorsCredit(t *testing.T) {
 	handler, database, _ := testserver.ClosedSettlementHandlerSettlingAfter(t, time.Hour)
 	issue := apitest.CreateInteractionIssue(t, handler, "CRED", "An unchanged latest version with a pending ask", "Context\n")
 	edited := apitest.SessionRequest(t, handler, http.MethodPost,
-		"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+		"/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 			"actor": apitest.SessionActor(), "ops": []map[string]string{{"op": "insert", "after": "end",
 				"markdown": ":::ask{#unchanged-credit urgency=\"med\" multiple=\"false\"}\nWho wrote this?\n:::\n"}},
 		})

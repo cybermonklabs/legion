@@ -32,13 +32,10 @@ export async function dateIssueBack(key: string, interval: string): Promise<void
   );
 }
 
-export async function setCreatedAt(
-  table: "comments" | "messages",
-  id: string,
-  iso: string
-): Promise<void> {
-  const change = `UPDATE ${table} SET created_at = ${sqlLiteral(iso)}::timestamptz WHERE id = ${sqlLiteral(id)}::uuid`;
-  await (table === "comments" ? changeItems(change) : sql(change));
+export async function setCreatedAt(table: "comments", id: string, iso: string): Promise<void> {
+  await changeItems(
+    `UPDATE ${table} SET created_at = ${sqlLiteral(iso)}::timestamptz WHERE id = ${sqlLiteral(id)}::uuid`
+  );
 }
 
 export async function setCommentAuthorService(commentId: string, service: string): Promise<void> {

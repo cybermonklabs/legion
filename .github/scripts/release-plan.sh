@@ -95,6 +95,39 @@ read_release() {
   fi
 }
 
+read_release_archive() {
+  local assets name file asset id digest actual
+  requests=$((requests + 1))
+  assets=$(gh api "repos/$repo/releases/tags/$prefix$previous" --jq \
+    'if .draft == false and .prerelease == false then .assets else error("not a public release") end') || return 1
+  for name in "${npm_packages[@]}"; do
+    file=${name#@}
+    file=${file//\//-}-$previous.tgz
+    asset=$(jq -cer --arg file "$file" '
+      if type != "array" then error("invalid release assets") else . end
+      | map(select(.name == $file))
+      | if length == 0 then "absent"
+        elif length == 1 and .[0].state == "uploaded" then .[0]
+        else error("incomplete or ambiguous release archive") end' <<< "$assets") || return 1
+    [[ $asset != absent ]] || continue
+    id=$(jq -r '.id' <<< "$asset")
+    [[ $id =~ ^[0-9]+$ ]] || return 1
+    requests=$((requests + 1))
+    gh api "repos/$repo/releases/assets/$id" -H 'Accept: application/octet-stream' > "$work/previous.tgz" || return 1
+    digest=$(jq -r '.digest // empty' <<< "$asset")
+    if [[ -n $digest ]]; then
+      actual=$(sha256sum < "$work/previous.tgz") || return 1
+      [[ $digest == "sha256:${actual%% *}" ]] || return 1
+    fi
+    tar -xOzf "$work/previous.tgz" package/package.json |
+      jq -es --arg name "$name" --arg version "$previous" \
+        'length == 1 and .[0].name == $name and .[0].version == $version' >/dev/null || return 1
+    archive_args=(--previous-tarball "$work/previous.tgz")
+    version_args=()
+    return 0
+  done
+}
+
 skip_release() {
   local superseded=$1
   printf 'skip=true\nsuperseded=%s\nversion=\nprevious=%s\nnotes=false\n' "$superseded" "$previous"
@@ -237,6 +270,14 @@ for ((index = 0; index < ${#versions[@]}; index++)); do
     *) printf 'Could not determine whether %s is a public release.\n' "$tag" >&2; exit 1 ;;
   esac
 done
+archive_args=(--published-at "$published_at")
+version_args=("$previous")
+if ! $previous_only && ! $shipped && [[ -z $content_decision && $previous != 0.0.0 ]] && (( plugin_count && $# == 0 )); then
+  read_release_archive || {
+    printf 'release-plan.sh: cannot establish prior content from release %s%s\n' "$prefix" "$previous" >&2
+    exit 1
+  }
+fi
 printf 'release-plan.sh: %s: github_requests=%s releases_asked=%s releases_reached=%s\n' \
   "$prefix" "$requests" "$asked" "$reached" >&2
 if $previous_only; then
@@ -303,7 +344,8 @@ if [ -z "$content_decision" ] && [ ${#npm_packages[@]} -gt 0 ] && [ "$#" -eq 0 ]
       content_decision=changed
     fi
   else
-    content_decision=$("$root/release-pack-decision.sh" --published-at "$published_at" "${pre_build_args[@]}" "$package" "$previous" "${npm_packages[@]}") || {
+    content_decision=$("$root/release-pack-decision.sh" "${archive_args[@]}" "${pre_build_args[@]}" \
+      "$package" "${version_args[@]}" "${npm_packages[@]}") || {
       printf 'release-plan.sh: pack comparison failed for %s; cannot establish prior content\n' "$package" >&2
       exit 1
     }
@@ -326,7 +368,7 @@ if [ "$content_decision" = unchanged ] && (( plugin_count )); then
       fi
       continue
     fi
-    if [ "$(printf '%s\n' "${_npm_versions[$name]}" "$previous" | sort -V | tail -n 1)" != "$previous" ]; then
+    if [[ ${_npm_stable[$name]} != "$previous" || ${_npm_versions[$name]} != "$previous" ]]; then
       content_decision=changed
       break
     fi
