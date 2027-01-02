@@ -48,8 +48,8 @@ test("an INFRA-sized Board first load", async ({ browser }, info) => {
     page.on("response", (response) => {
       const url = new URL(response.url());
       if (
-        url.pathname === "/api/v2/projects/LOAD/issues" ||
-        (url.pathname === "/api/v1/issues" && url.searchParams.get("project") === "LOAD")
+        ["/api/v1/issues", "/api/v2/issues"].includes(url.pathname) &&
+        url.searchParams.get("project") === "LOAD"
       ) {
         lists.push({
           limit: url.searchParams.get("limit"),
@@ -95,9 +95,9 @@ test("an INFRA-sized Board first load", async ({ browser }, info) => {
     } else {
       expect(data).toHaveLength(9);
       expect(data.filter((read) => read.status === "done").map((read) => read.limit)).toEqual([
-        "1",
+        "0",
       ]);
-      expect(data.every((read) => read.limit === "50" || read.limit === "1")).toBe(true);
+      expect(data.every((read) => read.limit === "50" || read.limit === "0")).toBe(true);
       expect(receipt.listBytes).toBeLessThan(500_000);
       const mounted = await triage.getByRole("article").count();
       expect(mounted, "Triage mounts no card").toBeGreaterThan(0);

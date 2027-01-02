@@ -37,6 +37,7 @@ import { issueProject } from "../lib/issue-key";
 import { checkInsKey, checkInThreadsKey, issueCheckInQuery } from "./check-ins";
 import { isArtifactDeleted } from "./client";
 import { doneIssuesKey } from "./done-issues";
+import { issueRowsIn } from "./issue-list-refresh";
 import { issueQueryListKey } from "./issue-query";
 import { pageReadRefreshTargets } from "./page-read-refresh";
 import {
@@ -55,7 +56,12 @@ import {
   userAgentStateQuery,
   userStateQuery,
 } from "./queries";
-import { answeredNotFound, type RefreshCheck, type RefreshTarget } from "./query-refresh";
+import {
+  answeredNotFound,
+  type RefreshCheck,
+  type RefreshTarget,
+  type RowNames,
+} from "./query-refresh";
 import type { AgentCommentRow, ShownArtifact } from "./read-shapes";
 import { isViewer } from "./write-events";
 
@@ -931,11 +937,24 @@ function issueMapTargets(ancestors: readonly string[], key: string): RefreshTarg
   return [...ancestors, key].map((owner) => ({ exact: true, queryKey: ["issue-map", owner] }));
 }
 
+function rowsNamedBy(event: DispatchEvent, key: string): RowNames | undefined {
+  const ancestors = payloadStrings(event, "ancestors");
+  const written = event.type === "issue.updated" || event.type === "issue.closed";
+  if (ancestors === undefined && (written || event.type === "issue.created")) return undefined;
+  const changes = issueChanges(event);
+  const reachesBelow =
+    written &&
+    (changes === undefined ||
+      ["advances", "components", "parent", "repo"].some((field) => changes.has(field)));
+  return { keys: [key, ...(ancestors ?? [])], roots: reachesBelow ? [key] : [] };
+}
+
 function issueWriteTargets(
   event: DispatchEvent,
   key: string,
   project: string | undefined,
-  viewer: string | undefined
+  viewer: string | undefined,
+  rows: RowNames | undefined
 ): RefreshTarget[] {
   const changes = issueChanges(event);
   const moved = (field: string) => changes === undefined || changes.has(field);
@@ -953,7 +972,7 @@ function issueWriteTargets(
     moved("labels") ||
     moved("closed_at")
   ) {
-    targets.push(documentIssueQueries);
+    targets.push({ ...documentIssueQueries, rows });
   }
 
   if (changes === undefined || ancestors === undefined) {
@@ -973,8 +992,8 @@ function issueWriteTargets(
   if (titleOrStatus) {
     targets.push(issueSummaryOf(key, event));
   }
-  if (created || closed || titleOrStatus) {
-    targets.push({ exact: true, queryKey: ["agents", "issue-picker"] });
+  if (created || closed || titleOrStatus || moved("rank")) {
+    targets.push({ queryKey: ["agents", "issue-picker"] });
   }
   if (!created && (titleOrStatus || moved("rank"))) {
     targets.push(pinnedRow(key));
@@ -1060,9 +1079,9 @@ function issueWriteTargets(
   }
 
   if (moved("advances") || moved("status") || moved("parent")) {
-    targets.push({ queryKey: ["priorities"] }, { queryKey: ["issues", "advances"] });
+    targets.push({ queryKey: ["priorities"] }, { queryKey: ["issues", "advances"], rows });
   } else if (moved("rank")) {
-    targets.push({ queryKey: ["issues", "advances"] });
+    targets.push({ queryKey: ["issues", "advances"], rows });
   }
 
   if (moved("parent") || moved("blocked_by")) {
@@ -1093,17 +1112,13 @@ function priorityWriteTargets(
     typeof row === "object" &&
     row !== null &&
     ((row as Pick<IssueSummary, "advances">).advances ?? []).some((entry) => entry.id === id);
-  const when: RefreshCheck = (data) => {
-    const pages = (data as { pages?: readonly { issues?: unknown }[] } | undefined)?.pages;
-    if (Array.isArray(pages)) return pages.some((page) => rowsOf(page?.issues).some(advancesIt));
-    return Array.isArray(data) ? data.some(advancesIt) : advancesIt(data);
-  };
+  const when: RefreshCheck = (data) => issueRowsIn(data).some(advancesIt) || advancesIt(data);
   targets.push(
     { queryKey: ["issues", "advances", id] },
     { queryKey: ["issues", "advances", "none"] },
     { queryKey: ["issue"], when },
     { queryKey: ["issues"], when },
-    { exact: true, queryKey: ["agents", "issue-picker"], when }
+    { queryKey: ["agents", "issue-picker"], when }
   );
   return targets;
 }
@@ -1502,6 +1517,7 @@ export const lostConnectionReads: readonly RefreshTarget[] = [
 
 export const accessChangeReads: readonly RefreshTarget[] = [
   ...lostConnectionReads,
+  { queryKey: ["issues", "advances"], discardData: true },
   { queryKey: checkInsKey, discardData: true },
   { queryKey: checkInThreadsKey, discardData: true },
   { queryKey: ["referenced-by"], discardData: true },
@@ -1708,6 +1724,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
 
   const key = event.issue_key;
   const project = event.project;
+  const rows = rowsNamedBy(event, key);
   const issueReference = buildDispatchReference({ key, kind: "issue" });
   const targets: RefreshTarget[] = [
     { exact: true, queryKey: ["issue", key] },
@@ -1716,10 +1733,17 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     {
       ...(movesIssueCounts(event) ? undefined : { matchesKey: (read) => read[3] !== "count" }),
       queryKey: project === undefined ? ["issues", "project"] : ["issues", "project", project],
+      rows,
     },
     {
       ...documentIssueQueries,
+      rows,
       when: (data) => rowsOf<Pick<IssueSummary, "key">>(data).some((row) => row.key === key),
+    },
+    {
+      queryKey: ["issues", "advances"],
+      rows,
+      when: (data) => issueRowsIn(data).some((row) => row.key === key),
     },
   ];
   const approvalGateMoved = movesApprovalGate(event);
@@ -1754,7 +1778,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     event.type === "issue.updated" ||
     event.type === "issue.closed"
   ) {
-    targets.push(...issueWriteTargets(event, key, project, viewer));
+    targets.push(...issueWriteTargets(event, key, project, viewer, rows));
     return targets;
   }
   if (

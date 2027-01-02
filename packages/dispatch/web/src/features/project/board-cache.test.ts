@@ -1,6 +1,11 @@
 import { expect, test } from "bun:test";
 import type { IssueSummary } from "@legion/contracts";
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, useQueries, useQuery } from "@tanstack/react-query";
+import { renderHook, waitFor } from "@testing-library/react";
+import { http } from "msw";
+import { createElement, type ReactNode } from "react";
+import { afterFrameAndTasks } from "../../__tests__/frames";
+import { answerRequests } from "../../__tests__/network";
 import {
   type BoardCellAddress,
   type BoardPages,
@@ -8,8 +13,10 @@ import {
   boardCountQuery,
   boardPageQuery,
 } from "../../api/board-reads";
+import { projectsQuery } from "../../api/queries";
 import { ONE_POPULATION, queryContinuation } from "../../components/row-paging";
-import { cachedBoardCards, placeInBoardCache } from "./board-cache";
+import { issueStatuses } from "../../lib/issue-status";
+import { cachedBoardCards, placeInBoardCache, useBoardProjection } from "./board-cache";
 import { placeInNewLanes } from "./board-lanes";
 import { moveIssue, moveIssueToLane } from "./board-model";
 
@@ -54,8 +61,8 @@ const scope: BoardReadScope = { project: "CORE", filters: {}, lanes: true };
 
 function page(items: IssueSummary[]): BoardPages {
   return {
-    pageParams: [0],
-    pages: [{ items, limit: 50, offset: 0, total: items.length, next: null }],
+    pageParams: [null],
+    pages: [{ items, total: items.length, next: null }],
   };
 }
 
@@ -102,22 +109,25 @@ function keys(client: QueryClient, address: BoardCellAddress): (string[] | undef
   return (cell(client, address)?.pages ?? []).map(({ items }) => items?.map(({ key }) => key));
 }
 
+const behind = (items: readonly IssueSummary[]) => `/api/v2/issues?page_token=${items.at(-1)?.key}`;
+
 function seed(
   client: QueryClient,
   lane: 0 | 3,
   pages: readonly (readonly IssueSummary[])[],
-  { limit = 50, total = pages.flat().length } = {}
+  total = pages.flat().length
 ): void {
+  const loaded = pages.flat().length;
   client.setQueryData<BoardPages>(
     boardPageQuery(scope.project, scope.filters, { lane, status: "todo" }).queryKey,
     {
-      pageParams: pages.map((_, index) => index * limit),
+      pageParams: pages.map((_, page) =>
+        page === 0 ? null : { next: behind(pages[page - 1] ?? []), page }
+      ),
       pages: pages.map((items, index) => ({
         items: [...items],
-        limit,
-        offset: index * limit,
         total,
-        next: null,
+        next: index + 1 < pages.length || loaded < total ? behind(items) : null,
       })),
     }
   );
@@ -130,17 +140,10 @@ const row = (key: string, rank: string) => issue({ key, priority: 0, rank });
 
 test("a card picked into a lane of two loaded pages stands by its rank, and the lane counts it", () => {
   const client = new QueryClient();
-  seed(
-    client,
-    0,
-    [
-      [row("CORE-1", "a"), row("CORE-2", "f")],
-      [row("CORE-3", "k"), row("CORE-4", "t")],
-    ],
-    {
-      limit: 2,
-    }
-  );
+  seed(client, 0, [
+    [row("CORE-1", "a"), row("CORE-2", "f")],
+    [row("CORE-3", "k"), row("CORE-4", "t")],
+  ]);
   seed(client, 3, [[picked]]);
   placeInNewLanes(client, only);
   placeInNewLanes(client, only);
@@ -155,7 +158,7 @@ test("the list of a lane takes a card that may belong behind its loaded cards on
   const above = issue({ key: "CORE-1", priority: 0, rank: "a" });
   const placed = (total: number) => {
     const client = new QueryClient();
-    seed(client, 0, [[above]], { limit: 1, total });
+    seed(client, 0, [[above]], total);
     seed(client, 3, [[picked]]);
     placeInNewLanes(client, only);
     return keys(client, p0);
@@ -166,7 +169,7 @@ test("the list of a lane takes a card that may belong behind its loaded cards on
 
 test("a lane that is loaded to its last card takes two picked cards at once and then has no more to load", () => {
   const client = new QueryClient();
-  seed(client, 0, [[row("CORE-1", "a"), row("CORE-2", "b")]], { limit: 2 });
+  seed(client, 0, [[row("CORE-1", "a"), row("CORE-2", "b")]]);
   seed(client, 3, [[picked, row("CORE-8", "n")]]);
   placeInNewLanes(client, new Set(["CORE-8", "CORE-9"]));
   expect(keys(client, p0)).toEqual([["CORE-1", "CORE-2", "CORE-9", "CORE-8"]]);
@@ -175,14 +178,19 @@ test("a lane that is loaded to its last card takes two picked cards at once and 
   expect(last?.total).toBe(4);
   expect(
     last &&
-      boardPageQuery(scope.project, scope.filters, p0).getNextPageParam(last, pages, 0, pageParams)
+      boardPageQuery(scope.project, scope.filters, p0).getNextPageParam(
+        last,
+        pages,
+        null,
+        pageParams
+      )
   ).toBeUndefined();
 });
 
 test("a card picked into a lane whose next page is being read stays when that read answers without it", async () => {
   const client = new QueryClient();
   const page = Promise.withResolvers<BoardPages["pages"][number]>();
-  seed(client, 0, [[row("CORE-1", "a"), row("CORE-2", "t")]], { limit: 2, total: 3 });
+  seed(client, 0, [[row("CORE-1", "a"), row("CORE-2", "t")]], 3);
   seed(client, 3, [[picked]]);
   const query = {
     ...boardPageQuery(scope.project, scope.filters, p0),
@@ -191,13 +199,13 @@ test("a card picked into a lane whose next page is being read stays when that re
   const after = queryContinuation(
     client,
     query,
-    String,
+    ({ page }) => String(page),
     { data: cell(client, p0), fetchStatus: "idle" },
     ONE_POPULATION
   );
-  const read = after.load("2", after.population);
+  const read = after.load("1", after.population);
   placeInNewLanes(client, only);
-  page.resolve({ items: [row("CORE-3", "x")], limit: 2, offset: 2, total: 3, next: null });
+  page.resolve({ items: [row("CORE-3", "x")], total: 3, next: null });
   expect(await read).toBe("skipped");
   expect(keys(client, p0)).toEqual([["CORE-1", "CORE-9", "CORE-2"]]);
 });
@@ -253,29 +261,44 @@ test("a refused move after a refused pick of its neighbour leaves the neighbour 
 test("a next page that answers while a card picked into the loaded ones waits for its save leaves no card unread", () => {
   const client = new QueryClient();
   const query = boardPageQuery(scope.project, scope.filters, p0);
-  seed(client, 0, [[row("CORE-1", "a"), row("CORE-2", "t")]], { limit: 2, total: 5 });
+  const second = [row("CORE-3", "u"), row("CORE-4", "v")];
+  seed(client, 0, [[row("CORE-1", "a"), row("CORE-2", "t")]], 5);
   seed(client, 3, [[picked]]);
   placeInNewLanes(client, only);
   client.setQueryData<BoardPages>(
     query.queryKey,
     (data) =>
       data && {
-        pageParams: [0, 2],
-        pages: [
-          ...data.pages,
-          {
-            items: [row("CORE-3", "u"), row("CORE-4", "v")],
-            limit: 2,
-            offset: 2,
-            total: 5,
-            next: null,
-          },
-        ],
+        pageParams: [null, { next: data.pages[0]?.next ?? "", page: 1 }],
+        pages: [...data.pages, { items: second, total: 5, next: behind(second) }],
       }
   );
   const { pageParams, pages } = cell(client, p0) ?? { pageParams: [], pages: [] };
   const last = pages.at(-1);
-  expect(last && query.getNextPageParam(last, pages, 2, pageParams)).toBe(4);
+  expect(
+    last && query.getNextPageParam(last, pages, pageParams.at(-1) ?? null, pageParams)
+  ).toEqual({ next: behind(second), page: 2 });
+});
+
+test("a move across two loaded pages keeps each card in one page, in its order, and both pages their size", () => {
+  const client = new QueryClient();
+  seed(
+    client,
+    0,
+    [
+      [row("CORE-1", "a"), row("CORE-2", "b")],
+      [row("CORE-3", "c"), row("CORE-4", "d")],
+    ],
+    5
+  );
+  const previous = cachedBoardCards(client, scope);
+  const moved = moveIssue(previous, "CORE-1", "todo", 2);
+  placeInBoardCache(client, scope, moved?.issues ?? [], previous);
+  expect(keys(client, p0)).toEqual([
+    ["CORE-2", "CORE-3"],
+    ["CORE-1", "CORE-4"],
+  ]);
+  expect(cell(client, p0)?.pages.map(({ total }) => total)).toEqual([5, 5]);
 });
 
 function kept(client: QueryClient, lanes: readonly (0 | 3)[]) {
@@ -289,7 +312,7 @@ function kept(client: QueryClient, lanes: readonly (0 | 3)[]) {
 
 test("a card moved into a lane with more cards than are loaded takes none of them off the board, and its undo leaves both lanes as they were", () => {
   const client = new QueryClient();
-  seed(client, 0, [[row("CORE-1", "a"), row("CORE-2", "b")]], { limit: 2, total: 3 });
+  seed(client, 0, [[row("CORE-1", "a"), row("CORE-2", "b")]], 3);
   seed(client, 3, [[issue({ key: "CORE-8", priority: 3, rank: "c" })]]);
   const before = kept(client, [0, 3]);
   const previous = cachedBoardCards(client, scope);
@@ -330,4 +353,70 @@ test("the undo of a move into a column that is only counted takes the card out o
   restore();
   expect(client.getQueryData(done)?.total).toBe(7);
   expect(kept(client, [0])).toEqual([[{ keys: ["CORE-1", "CORE-2"], total: 2 }]]);
+});
+
+async function boardWithoutIssues(project: string, listed: readonly string[]) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const board: BoardReadScope = { project, filters: {}, lanes: false };
+  let projectReads = 0;
+  answerRequests(
+    http.get("/api/v1/projects", () => {
+      projectReads += 1;
+      return Response.json(listed.map((key) => ({ key, name: key })));
+    }),
+    http.get("/api/v2/issues", ({ request }) =>
+      Response.json(
+        new URL(request.url).searchParams.getAll("project").join() === project
+          ? { items: [], total: 0, next: null }
+          : { items: [issue({ key: `${project}-1` })], total: 1, next: null }
+      )
+    )
+  );
+  const view = renderHook(
+    () => {
+      useQuery(projectsQuery());
+      useQueries({
+        queries: issueStatuses.map((status) => boardCountQuery(project, {}, { status })),
+      });
+      return useBoardProjection(board);
+    },
+    {
+      wrapper: ({ children }: { children: ReactNode }) =>
+        createElement(QueryClientProvider, { client }, children),
+    }
+  );
+  await waitFor(() => expect(projectReads).toBe(2));
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  await afterFrameAndTasks();
+  const { empty, error, loading, snapshot } = view.result.current;
+  view.unmount();
+  client.clear();
+  const columns = Object.values(snapshot);
+  return {
+    cards: columns.flatMap(({ cards }) => cards),
+    counts: columns.flatMap(({ count }) => count ?? []),
+    empty,
+    error,
+    loading,
+  };
+}
+
+test("a full member outside a private project gets no Board cards or counts, and no word that the project is empty", async () => {
+  expect(await boardWithoutIssues("PRIVATE", ["CORE"])).toEqual({
+    cards: [],
+    counts: [],
+    empty: false,
+    error: null,
+    loading: true,
+  });
+});
+
+test("the Board of a listed project without issues says that it is empty, with a count of 0 in each column", async () => {
+  expect(await boardWithoutIssues("CORE", ["CORE"])).toEqual({
+    cards: [],
+    counts: issueStatuses.map(() => 0),
+    empty: true,
+    error: null,
+    loading: false,
+  });
 });

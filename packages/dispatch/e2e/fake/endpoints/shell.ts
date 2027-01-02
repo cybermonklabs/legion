@@ -1,8 +1,19 @@
 import type { AuthenticatedUser } from "@legion/contracts";
 import type { Result } from "../../../web/src/api/paths";
-import { answers, type Endpoint, getEndpoint, singleQuery, UnmodelledQuery } from "../endpoint";
-import { pinnedIssues } from "./issues";
+import {
+  type Ask,
+  answers,
+  type Endpoint,
+  getEndpoint,
+  singleQuery,
+  UnmodelledQuery,
+} from "../endpoint";
+import { pinnedIssuePage, pinnedIssues } from "./issues";
 import { myInbox, myReplies } from "./threads";
+
+function pinnedOnly(ask: Ask): void {
+  if (singleQuery(ask, "pinned") !== "true") throw new UnmodelledQuery("expected pinned=true");
+}
 
 export const shellEndpoints: readonly Endpoint[] = [
   {
@@ -40,10 +51,18 @@ export const shellEndpoints: readonly Endpoint[] = [
   getEndpoint(
     "/api/v1/issues",
     (world, ask) => {
-      if (singleQuery(ask, "pinned") !== "true") throw new UnmodelledQuery("expected pinned=true");
+      pinnedOnly(ask);
       return pinnedIssues(world);
     },
     ["pinned"]
+  ),
+  getEndpoint(
+    "/api/v2/issues",
+    (world, ask) => {
+      pinnedOnly(ask);
+      return pinnedIssuePage(world, ask);
+    },
+    ["limit", "page_token", "pinned", "sort"]
   ),
   getEndpoint(
     "/api/v2/priorities",

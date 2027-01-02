@@ -74,7 +74,6 @@ import {
   type IssueListing,
   type ListingRead,
   listsQueued,
-  readsInPages,
   useIssueTableItems,
 } from "./issues-table-data";
 import {
@@ -271,12 +270,10 @@ export function IssuesTable({
   // Whether the listing's one open read is every row it holds, so the table reads no closed
   // issue beside it (`answeredWhole`).
   const whole = answeredWhole(listing);
-  // Whether the table draws its listing's first page while the whole read is out
-  // (`readsInPages`): the work under one priority, or in flight under none, which opens in the
-  // server's own order, the one its first page is drawn in.
-  const paged = readsInPages(listing);
-  // The sort the table opens with, which its link leaves out (`useTableView`).
-  const defaultSorting = paged ? SERVER_ORDER : undefined;
+  const defaultSorting =
+    "advances" in listing && (listing.statuses === undefined || listing.advances === "none")
+      ? SERVER_ORDER
+      : undefined;
   const { params, view, setFilters, setGrouping, setPagination, setSearch, setSorting } =
     useTableView({ sorting: defaultSorting, stateKey, view: issuesView });
   const inDone = issuesView === "done";
@@ -337,11 +334,7 @@ export function IssuesTable({
   const wantsDone =
     !inDone && !whole && (statusPicked.length === 0 || statusPicked.includes("done"));
   const claimPicked = (filters.find((filter) => filter.id === "claim")?.value ?? []) as string[];
-  // Which claims have lapsed is the agent registry's answer, read only while the Claimed by
-  // filter asks for it: because it is picked, or because its panel is open and counting. It names
-  // the claim holder of every listed issue (`useIssueTableItems`).
   const wantsFree = claimPicked.includes(UNCLAIMED_FACET);
-  const readsRegistry = wantsFree || openFilter === "claim";
   const done = useDoneIssues(project ?? "", {
     enabled: inDone,
     flagged: flags.needsYou || flags.unread,
@@ -353,7 +346,6 @@ export function IssuesTable({
     useIssueTableItems(listing, {
       openRead: done.read ?? openRead,
       readsNames: usesAgentNames(view, openFilter),
-      readsRegistry,
       wantsDone,
     });
   const loading = issues.isPending || userState.isPending;
@@ -364,17 +356,19 @@ export function IssuesTable({
   // rule, which `loadingRest` and `waitingForRows` carry here: a view its read does not answer yet
   // (`viewAnsweredByRead`) draws no row. Nothing counts the rows after the whole read failed
   // either: it would count part of the listing as the whole.
-  const loadingRest = paged && loaded && !issues.allIn;
+  const loadingRest = !inDone && loaded && !issues.allIn;
   const unread = loadingRest && issues.isError ? ISSUES_NOT_LOADED : undefined;
   const rowsIn = issues.data?.length ?? 0;
   const waitingForRows =
     loadingRest &&
-    (flags.needsYou || flags.unread || !viewAnsweredByRead(view, doneLoaded, rowsIn));
+    (flags.needsYou ||
+      flags.unread ||
+      !viewAnsweredByRead(view, issues.firstPageRows ?? rowsIn, issues.queueRows));
   // What the listing's alert says it could not load (`listingError`): closed issues where the
   // read of every issue failed before it answered, while the open read's rows are drawn, and
   // issues where the whole read of a listing read in pages failed, whose missing rows are open
   // issues as well.
-  const closedMissing = wantsDone && listingError?.data === undefined;
+  const closedMissing = wantsDone && !everyIssue.allIn;
   // The issues an address names with `only=`, which the table shows alone until its Filter row
   // is removed. The narrowing is the reader's, so it outranks nothing: every other filter still
   // applies to what is left.
@@ -639,8 +633,7 @@ export function IssuesTable({
   // Held until the whole read of a listing read in pages is in: a link to the table's tenth page
   // of rows names rows the first page may not reach.
   const pagesIn =
-    done.serverPage !== undefined ||
-    ((!wantsDone || everyIssue.data !== undefined) && issues.allIn);
+    done.serverPage !== undefined || ((!wantsDone || everyIssue.allIn) && issues.allIn);
   useEffect(() => {
     if (pagesIn && pagination.pageIndex >= Math.max(pageCount, 1))
       table.setPageIndex(Math.max(pageCount - 1, 0));
@@ -721,7 +714,7 @@ export function IssuesTable({
                 retrying={planFacts.retrying}
               />
             ) : null}
-            {wantsDone && everyIssue.isPending ? (
+            {wantsDone && !everyIssue.allIn && !everyIssue.isError ? (
               <p aria-live="polite" className={textMutedOnCanvas}>
                 Loading closed issues…
               </p>

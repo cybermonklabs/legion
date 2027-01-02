@@ -9,11 +9,12 @@ import { MemoryRouter } from "react-router-dom";
 import { quietConsoleError } from "../__tests__/act-warnings";
 import { referencedByPageAt } from "../__tests__/graph-fixture";
 import { installIntersectionObserver } from "../__tests__/intersection-observer";
+import { issueListAnswer } from "../__tests__/issue-list-answers";
+import { issueSummary } from "../__tests__/issue-picks";
 import { installFakeLiveSockets } from "../__tests__/live-socket-harness";
 import { restorePageVisibility, setPageHidden } from "../__tests__/page-visibility";
 import { useSubagentTranscript } from "../features/agent-view/useSubagentTranscript";
 import { readWholeTree } from "../features/conversation-tree/useConversationTree";
-import { issuePageOf } from "../features/project/issue-page-fixture";
 import {
   AGENT_REGISTRY_POLL_MS,
   AgentRegistryPoller,
@@ -31,7 +32,6 @@ import { resetReadObservation } from "../lib/read-observation";
 import { BACKGROUND_REFILL_MS, BackgroundBudget } from "./background-budget";
 import { createApiClient, isReadRefusal, REQUEST_DEADLINE_MS } from "./client";
 import { useEventFeed } from "./event-feed";
-import { everyIssue } from "./issue-pages";
 import { liveSocketFor } from "./live-socket";
 import { issueQuery as issueRead, whoAmIQuery } from "./queries";
 import { askSignInAgain, DispatchQueryClient, readAfresh } from "./query-client";
@@ -700,32 +700,40 @@ test("a person's next page that cancels a list's refresh leaves the refresh owed
 test("a big list's background walk holds no page slot while it waits, so a person's list starts at once", async () => {
   const rows = Array.from(
     { length: 2_000 },
-    (_, index) =>
-      ({
-        key: `CORE-${index}`,
-        rank: String(index).padStart(4, "0"),
-        status: "todo",
-      }) as IssueSummary
+    (_, index): IssueSummary => ({
+      ...issueSummary,
+      created_at: new Date(Date.UTC(2026, 8, 9) + index * 1_000).toISOString(),
+      key: `CORE-${index}`,
+      rank: String(index).padStart(4, "0"),
+    })
   );
   network.mockImplementation((async (path: string, init?: RequestInit) => {
-    const { searchParams } = new URL(path, "http://dispatch.test");
-    const limit = Number(searchParams.get("limit"));
-    const offset = Number(searchParams.get("offset"));
     const read = new Headers(init?.headers).get("Dispatch-Web-Read");
-    sent.push({ at: Date.now(), path: `${offset}`, read });
-    return Response.json(issuePageOf(rows, { limit, offset }));
+    sent.push({ at: Date.now(), path, read });
+    return Response.json(issueListAnswer(rows, path));
   }) as typeof fetch);
-  const whole = () => everyIssue((each) => createApiClient().listIssuePage(each));
-  grantOnly(1);
-  void readingAs(backgroundRead(), whole);
-  await advance(200);
-  expect(sent.map(({ read }) => read)).toEqual(["background"]);
-  let listed = 0;
-  void whole().then(({ length }) => {
-    listed = length;
+  const background = () => sent.filter(({ read }) => read === "background");
+  let claims = 0;
+  limitBackgroundReads({
+    claim: () => {
+      claims += 1;
+      return claims === 1 ? Promise.resolve(1) : Promise.withResolvers<number>().promise;
+    },
   });
-  await advance(50);
-  expect(listed).toBe(2_000);
+  void readingAs(backgroundRead(), () => createApiClient().listIssues());
+  await advance(200);
+  expect(sent).toHaveLength(1);
+  expect(background()).toHaveLength(1);
+  expect(claims, "the walk waits for its next start").toBe(2);
+  let listed: string[] = [];
+  void createApiClient()
+    .listIssues()
+    .then((issues) => {
+      listed = issues.map(({ key }) => key);
+    });
+  await advance(50, 1);
+  expect(listed).toEqual(rows.map(({ key }) => key));
+  expect(background()).toHaveLength(1);
 });
 
 test("reads that an event names start first, and in each part what people write, then what the page shows, then what is off the screen", async () => {

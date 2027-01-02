@@ -19,8 +19,10 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../__tests__/document-runtime";
+import { doneIssue } from "../__tests__/done-reads";
 import { onFakeClock, tick } from "../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../__tests__/frames";
+import { issueListAnswer } from "../__tests__/issue-list-answers";
 import { installFakeLiveSockets } from "../__tests__/live-socket-harness";
 import { answerRequests } from "../__tests__/network";
 import {
@@ -224,14 +226,15 @@ const doneReads: readonly [string, (client: DispatchQueryClient) => Promise<unkn
     (client) => client.fetchQuery(donePageQuery("CORE", undefined, { limit: 100, offset: 0 })),
     2,
   ],
-  ["the whole list", (client) => client.fetchQuery(everyDoneIssueQuery("CORE", undefined)), 1],
+  ["the whole list", (client) => client.fetchQuery(everyDoneIssueQuery("CORE", undefined)), 4],
   ["the facts of rows", (client) => client.fetchQuery(planFactsQuery("CORE", ["CORE-1"])), 1],
 ];
 
 test.each(doneReads)("%s of Done keeps the purpose of its read", async (_name, read, requests) => {
-  answerWith((url) =>
-    Response.json(url.pathname.startsWith("/api/v1/") ? [] : { items: [], total: 0 })
+  const closedTogether = Array.from({ length: 300 }, (_, index) =>
+    doneIssue(index + 1, { closed_at: "2026-12-01T12:00:00Z" })
   );
+  answerWith((url) => Response.json(issueListAnswer(closedTogether, url)));
   await inBackground(() => read(page()));
   expect(words("/issues")).toEqual(times(requests, "background"));
 });

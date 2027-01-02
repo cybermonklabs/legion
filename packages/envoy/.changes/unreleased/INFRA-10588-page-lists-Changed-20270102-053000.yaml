@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  Dispatch reads issue lists and board columns through the paged issue collection,
+  keeping every issue and the existing order. Tables show their first rows while
+  the rest loads and refresh changed issues together. The composer searches open
+  issues as the person types and reads further pages as they scroll. Linked issue
+  documents can be selected by slug in a bundle of reference reads, and the page
+  does not retry an address that answered 410.
+time: 2027-01-02T05:30:00Z
+custom:
+  Issue: INFRA-10588

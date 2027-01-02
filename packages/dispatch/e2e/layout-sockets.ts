@@ -1,4 +1,5 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import type { Page, TestInfo, WebSocketRoute } from "@playwright/test";
 
 import { answerTo, type LiveClientFrame } from "./fake/live";
@@ -81,7 +82,9 @@ async function record(page: Page, testInfo: TestInfo): Promise<() => void> {
     });
   });
   return () => {
-    writeFileSync(recordingPath(testInfo, ".sockets.json"), `${JSON.stringify(recorded)}\n`);
+    const path = recordingPath(testInfo, ".sockets.json");
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, `${JSON.stringify(recorded)}\n`);
   };
 }
 

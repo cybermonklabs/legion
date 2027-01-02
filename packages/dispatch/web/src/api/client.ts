@@ -16,7 +16,6 @@ import type {
   IssueAskRow,
   IssueAskThreadRow,
   IssueReferencesAnswer,
-  IssueSummaryPage,
   KnownSession,
   NewIssueSettings,
   ParentStatusConflictIssue,
@@ -94,6 +93,7 @@ import { beginRead, endRead } from "../lib/read-observation";
 import type { DeleteRoute } from "./delete-routes";
 import { noteDispatchTime } from "./dispatch-clock";
 import { noteEndedRoute } from "./event-compatibility";
+import { everyIssue, type IssueFilters, type IssuePage, type IssuePageQuery } from "./issue-pages";
 import { setDispatchOrigins } from "./origins";
 import {
   type Answer,
@@ -493,6 +493,15 @@ export function isNoRoute(error: unknown): boolean {
   );
 }
 
+type IssuePageAnswer = Omit<IssuePage, "total"> & { readonly total: number | null };
+
+function issuePage(answer: IssuePageAnswer | readonly unknown[]): IssuePage {
+  if ("length" in answer) throw notOfferedYetError();
+  const { total } = answer;
+  if (total === null) throw new Error("The issue list did not report a total.");
+  return { ...answer, total };
+}
+
 export function notOfferedYetError(): ApiError {
   return new ApiError(404, { code: "NOT_FOUND", error: NO_ROUTE_ROLLING_RELEASE_MESSAGE });
 }
@@ -564,6 +573,7 @@ export function isInvalidQuery(error: unknown): error is ApiError {
 
 export function isRetryableQueryError(error: unknown): boolean {
   return (
+    !(error instanceof ApiError && error.status === 410) &&
     !isUnauthorized(error) &&
     !isSourceNotFound(error) &&
     !isCredentialFeatureOff(error) &&
@@ -1837,26 +1847,44 @@ export class DispatchApiClient {
     );
   }
 
-  async listIssues(
-    query: Omit<Query<"/api/v1/issues", "get">, "project"> & { project?: string } = {}
+  listIssues(
+    query: IssueFilters = {},
+    options: { partsAfter?: Promise<void>; signal?: AbortSignal } = {}
   ) {
-    const answer = await this.read(
-      "/api/v1/issues",
-      {},
+    return everyIssue(
       {
-        ...query,
-        project: query.project === undefined ? undefined : [query.project],
-      }
+        first: (page, ends) => this.listIssuePage(page, { signal: ends }),
+        next: (address, ends) => this.nextIssuePage(address, { signal: ends }),
+      },
+      query,
+      options
     );
-    return Array.isArray(answer) ? answer : (answer.issues ?? []);
   }
+
   async listIssuePage(
-    query: Query<"/api/v1/issues", "get"> & { limit: number; offset: number }
-  ): Promise<IssueSummaryPage> {
-    const answer = await this.read("/api/v1/issues", {}, query);
-    if (Array.isArray(answer)) throw notOfferedYetError();
-    return answer;
+    query: IssuePageQuery,
+    { signal }: { signal?: AbortSignal } = {}
+  ): Promise<IssuePage> {
+    return issuePage(await this.get("/api/v2/issues", {}, query, { signal, trees: false }));
   }
+
+  async nextIssuePage(
+    address: string,
+    { signal }: { signal?: AbortSignal } = {}
+  ): Promise<IssuePage> {
+    const answer = await this.exchange(
+      address,
+      { signal },
+      undefined,
+      (response) => response.json() as Promise<IssuePageAnswer>,
+      undefined,
+      undefined,
+      "exchange",
+      false
+    );
+    return issuePage(answer);
+  }
+
   search(
     query: string,
     options: Omit<Query<"/api/v2/search-results", "get">, "q"> = {},
