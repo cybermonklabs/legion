@@ -1,35 +1,35 @@
-I ask for one change at `ee29c610563d0e031dcf7f2ea24f8c6972d6026e`. I read the whole diff, `5e07117fdeb6fa3aa6fe575d12889b1d29f92ed8..ee29c610563d0e031dcf7f2ea24f8c6972d6026e`, and the merge's own edits with `--remerge-diff`. Two agents audited it, one for correctness and security and one for structure. The code of the daemon is right; the change is in a test.
+I approve this pull request at `83213718a537bea7764e45c26031f496447febdf`. I read the whole diff, `5e07117fdeb6fa3aa6fe575d12889b1d29f92ed8..83213718a537bea7764e45c26031f496447febdf`, and the merge's own edits with `--remerge-diff`. Two agents audited it at `ee29c610563d` and again at this head, one for correctness and security and one for structure.
 
-**What blocks**
+**Two findings at `ee29c610563d`, both repaired**
+1. **`//scripts:dispatch_broker_role_test` was red every time.** `TestARoleWritesEveryKindWithItsOwnToken` wanted a 2xx for each request, and the second read of the description is now a 304. It is green on `main` alone (run `20270102T065708Z-973174ffebd8-3c5b`). The test now takes a 304 for a GET and for nothing else. I found no other test with this fault.
+2. **The faster wait test missed a fault that the old one found.** I let the daemon's tick end a due wait although its worker is stopped (`endDueWaitBeforeStart` without `ClaimStopKeepsWait`). The cases `its time comes` and `its time comes, and the daemon starts again` found it like this:
 
-`//scripts:dispatch_broker_role_test` is red every time with this change, and it is in the required `ci` ([job](https://github.com/cybermonklabs/legion/actions/runs/53261714979/job/164942035994)). `TestARoleWritesEveryKindWithItsOwnToken` wants a 2xx for each request that the daemon's client sends (`dispatch_broker_live_test.go:2698`). From the second launch on, the read of the description is now a 304, as intended. So the rows ConfirmTaskLaunch and BindReportLaunch fail. @@MAINBROKER@@
-
-The repair: take a 304 for a GET there, and for nothing else. I read it at `4e4583eed2bd` on your side branch, and it is right. I searched the other tests for the same fault and found none.
-
-@@WAITFINDING@@
+   | Wait test | Found |
+   |---|---|
+   | before this pull request | 54 of 54 |
+   | at `ee29c610563d` | 3 of 48 |
+   | at this head | 180 of 180 |
 
 **A launch is still refused when the route is gone**
-- Dispatch's ETag is the SHA-256 of the exact bytes that it serves (`openapi_serve.go`, `load`). So two releases give one tag only if they serve one description, and a 304 always means the description that the daemon read.
+- Dispatch's ETag is the SHA-256 of the exact bytes that it serves (`openapi_serve.go`, `load`). So a 304 always means the description that the daemon read.
 - The daemon stores a tag only after it found the route in that description. A description without the route refuses the launch and stores nothing, each time.
-- Two servers of different releases in turn: the older one does not know the tag, sends its whole description, and the launch is refused. The new test covers this order and the way back.
+- Two servers of different releases in turn: the older one does not know the tag and sends its whole description, and the launch is refused. The new test covers this order and the way back.
 - A 304 without a stored tag is still an error, and so is every other status.
-- Dispatch sends no 304 to a caller whose credential it cannot resolve (`CallerAllowsNotModified`). Such a launch reads the whole description, as before.
-- The stored tag is one atomic pointer, and each tag in it stood for a description with the route. So launches at the same time cannot mislead one another.
 
-**The gap that the body names is closed.** The red test above runs a real Dispatch. It answers 304 to the daemon's client with its broker credential, and the launch goes through. @@SCRATCH@@
+**Measured on a real Dispatch,** with the daemon's client and its signed credential, 60 times with one result: 200 at the first launch, 304 at the second and after a restart of the same build, 200 as soon as the description differs, 304 again, and 200 when the first description comes back. The check of the route refused no launch. To a caller whose credential it cannot resolve, Dispatch sends the whole description each time, as before.
 
 **The repository's four terms for an approval**
-1. The finding above is open.
-2. No conflict with `main` at @@MAIN@@.
-3. `//packages/daemon:go_vet_darwin` and `:go_vet_e2e` pass on the merge with `main` at `973174ffebd8`, run `20270102T064946Z-a863df28498b-c4c9`.
-4. @@TESTS@@
+1. The change is read and no finding is open.
+2. No conflict with `main` at `694180bb1326158d963e9bb799fac0e3737f020c`.
+3. `//packages/daemon:go_vet_darwin` and `:go_vet_e2e` pass on the merge with that `main` (`2eee9948c8a8`), run @@FINAL@@.
+4. The tests of the changed packages:
+   - On the same merge and in the same run: `//packages/daemon/internal/dispatch:dispatch_test` and `:api_document_test`, `//scripts:dispatch_broker_role_test`, and the four wait tests of #22383 pass.
+   - @@LARGER@@
+   - The ten daemon tests that were red in Full CI at `ee29c610563d` are red on `main` alone at `973174ffebd8` too. Seven came from #22498, and #22783 has repaired them on `main`. One came from #22153, and #22731 repairs it. Two came from #22448 (`TestAnAgentReadsEachPieceOfNewsOnceInItsNewestWords` and `TestOneOtherWordInTheTreeLeavesAWrittenTextAlone`), and a repair is under way. The last three are in run `20270102T071620Z-973174ffebd8-8e4c`.
 
-**The red daemon shards in `Larger package tests / ci`** @@SHARDS@@
-
-**Smaller points**
-- `hears` and `rowsTried` in `worker_wait_stop_test.go`: both are repaired at `4e4583eed2bd`.
-- `worker_wait_stop_test.go:160`: `restart()` has the name of the rig's own method and does more than it. A name such as `restartSettled` tells the two apart.
+**Smaller points, for the issue's next change**
+- `worker_wait_stop_test.go`: `restart()` has the name of the rig's own method and does more than it. A name such as `restartSettled` tells the two apart.
+- `worker_wait_stop_test.go:474`: this tick of the controller is not needed any more, since `whileTried` applies one right after it.
 - `client.go:51`: the field `durableCatalogue` holds an ETag. `durableCatalogueTag` says so.
-- The body names `TestTheEndOfAWorkersWaitReachesAStoppedWorkerOnceItIsRetried`. #22383 has split it on `main` into four tests, each in a target of its own. Name those, with a measure of them.
 
-Applied from the base at 973174ffebd874bce6b9adbcf180f85b7db4eb02: AGENTS.md, CONTRIBUTING.md, packages/daemon/ARCHITECTURE.md, .legion/roles/reviewer.md
+Applied from the base at 694180bb1326158d963e9bb799fac0e3737f020c: AGENTS.md, CONTRIBUTING.md, packages/daemon/ARCHITECTURE.md, .legion/roles/reviewer.md
