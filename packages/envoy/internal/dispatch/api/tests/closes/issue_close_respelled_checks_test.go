@@ -216,41 +216,8 @@ func (rig *closeWordsRig) setAttribute(t *testing.T, peer *apitest.SyncedPeer, d
 	apitest.WaitForLiveText(t, rig.documents, document, name+`="`+value+`"`)
 }
 
-// The rows of TestACloseCountsAPassOnlyForTheWordsOfItsCheck run in four parts, each part the rows of
-// one route of closeWordsRoutes on a rig of its own, beside the other parts: on one rig the 80 rows
-// ran one after another, past the 60 s that a case may take.
-func TestACloseCountsAPassOnlyForTheWordsOfItsCheckPart1(t *testing.T) {
+func TestACloseCountsAPassOnlyForTheWordsOfItsCheck(t *testing.T) {
 	t.Parallel()
-	requireCloseWordsOfItsCheckPart(t, 1)
-}
-
-func TestACloseCountsAPassOnlyForTheWordsOfItsCheckPart2(t *testing.T) {
-	t.Parallel()
-	requireCloseWordsOfItsCheckPart(t, 2)
-}
-
-func TestACloseCountsAPassOnlyForTheWordsOfItsCheckPart3(t *testing.T) {
-	t.Parallel()
-	requireCloseWordsOfItsCheckPart(t, 3)
-}
-
-func TestACloseCountsAPassOnlyForTheWordsOfItsCheckPart4(t *testing.T) {
-	t.Parallel()
-	requireCloseWordsOfItsCheckPart(t, 4)
-}
-
-// closeWordsParts is the count of the functions TestACloseCountsAPassOnlyForTheWordsOfItsCheckPartN
-// above, one for each route of closeWordsRoutes. A route added there needs a part function added
-// here and this count raised; requireCloseWordsOfItsCheckPart refuses a count that is not the
-// routes', but it cannot see a part function that is missing.
-const closeWordsParts = 4
-
-// requireCloseWordsOfItsCheckPart runs every row of TestACloseCountsAPassOnlyForTheWordsOfItsCheck
-// on closeWordsRoutes[part-1], the part's route.
-func requireCloseWordsOfItsCheckPart(t *testing.T, part int) {
-	if len(closeWordsRoutes) != closeWordsParts {
-		t.Fatalf("closeWordsRoutes holds %d routes, want one for each of the %d parts", len(closeWordsRoutes), closeWordsParts)
-	}
 	rig := newCloseWordsRig(t)
 	if !pmdoc.FragmentReadsAs(strings.Replace(closeWordsSentence, "each call.", closeWordsAnotherSpelling, 1), closeWordsSentence) ||
 		pmdoc.FragmentReadsAs(strings.Replace(closeWordsSentence, "__init__", closeWordsAnotherReading, 1), closeWordsSentence) {
@@ -261,7 +228,6 @@ func requireCloseWordsOfItsCheckPart(t *testing.T, part int) {
 	reworded := closeWordsVerification(apitest.CiCheckOrdinary, closeWordsReworded)
 	branched := closeWordsVerification(apitest.CiCheckOrdinary+` branches="legion/work"`, closeWordsSentence)
 	otherBranches := func(t *testing.T, issue, document string) { rig.uploadRespelled(t, issue, document, branched) }
-	// Each row keeps the pull request number it had when every route ran on one rig.
 	number := 30
 	for _, test := range []struct {
 		name, verification string
@@ -297,11 +263,8 @@ func requireCloseWordsOfItsCheckPart(t *testing.T, part int) {
 		{name: "other branches since the pass, in another spelling, an edit of another block", verification: recorded,
 			change: otherBranches, open: true, edits: closeWordsAnotherBlock, refuses: closeWordsAllButPut},
 	} {
-		for index, route := range closeWordsRoutes {
+		for _, route := range closeWordsRoutes {
 			number++
-			if index != part-1 {
-				continue
-			}
 			number := number
 			t.Run(test.name+"/"+route.name, func(t *testing.T) {
 				t.Parallel()
@@ -326,12 +289,9 @@ func requireCloseWordsOfItsCheckPart(t *testing.T, part int) {
 			})
 		}
 	}
-	for index, route := range closeWordsRoutes {
+	for _, route := range closeWordsRoutes {
 		for _, edit := range []string{"no edit", "an edit of another block"} {
 			number++
-			if index != part-1 {
-				continue
-			}
 			number := number
 			t.Run("another spelling, a failed result, "+edit+"/"+route.name, func(t *testing.T) {
 				t.Parallel()

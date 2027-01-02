@@ -46,31 +46,8 @@ func (patch heldIssuePatch) Write(t *testing.T, rig *testserver.LegionStatusRig,
 	return patch.Hold(t, issuestatetest.ChildStatusRoutes[1].Write(t, rig, as, key, status, dryRun))
 }
 
-// The rows of TestManagingArchitectCannotUndoAStopThatReachedItsChild run in managingStopParts
-// parts, each on rigs of its own beside the others: part p takes each row whose count in the walk
-// leaves p-1 over managingStopParts. On one rig for each project the rows ran one after another,
-// for about 40 s on a four-CPU runner.
-func TestManagingArchitectCannotUndoAStopThatReachedItsChildPart1(t *testing.T) {
+func TestManagingArchitectCannotUndoAStopThatReachedItsChild(t *testing.T) {
 	t.Parallel()
-	requireManagingStopPart(t, 1)
-}
-
-func TestManagingArchitectCannotUndoAStopThatReachedItsChildPart2(t *testing.T) {
-	t.Parallel()
-	requireManagingStopPart(t, 2)
-}
-
-func TestManagingArchitectCannotUndoAStopThatReachedItsChildPart3(t *testing.T) {
-	t.Parallel()
-	requireManagingStopPart(t, 3)
-}
-
-// managingStopParts is the count of the functions
-// TestManagingArchitectCannotUndoAStopThatReachedItsChildPartN above.
-const managingStopParts = 3
-
-func requireManagingStopPart(t *testing.T, part int) {
-	t.Helper()
 	patch := issuestatetest.ChildStatusRoutes[1]
 	for _, project := range testserver.ManagementProjects {
 		t.Run(project.Name, func(t *testing.T) {
@@ -78,7 +55,6 @@ func requireManagingStopPart(t *testing.T, part int) {
 			rig := testserver.ProvenSessionsRigOn(t, project.Serving)
 			stored := testserver.RuleRig{Database: rig.Database}
 			architect := rig.ProvenSession(t, apitest.ChildStatusArchitect)
-			row := 0
 			for _, stopper := range issuestatetest.ManagingStopWriters(t, rig) {
 				for _, stop := range []struct {
 					cause        string
@@ -96,10 +72,6 @@ func requireManagingStopPart(t *testing.T, part int) {
 								continue
 							}
 							name = "after the person resumes the parent"
-						}
-						row++
-						if row%managingStopParts != part%managingStopParts {
-							continue
 						}
 						t.Run(name, func(t *testing.T) {
 							root := rig.Issue(t, []string{"legion"}, "", "in_progress")

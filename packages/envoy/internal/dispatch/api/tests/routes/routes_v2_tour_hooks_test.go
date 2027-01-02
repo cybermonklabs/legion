@@ -4,7 +4,7 @@ package routes_test
 
 import (
 	"cmp"
-	"hash/crc32"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -36,8 +36,25 @@ func witnessed(t *testing.T, tour *testserver.RouteTour) *testserver.RouteTour {
 	return tour
 }
 
-// The parts of TestV2RouteTour (v2RouteTourPart) walk every /api/v2 route the rules of /api/v2 bind,
-// one step at least each, and hold each step to what every route answers alike:
+const tourWalkGroups = 2
+
+func inTourWalkGroups(t *testing.T, walk func(t *testing.T, steps []testserver.TourStep)) {
+	t.Helper()
+	steps := testserver.TourSteps()
+	for group := range tourWalkGroups {
+		t.Run(fmt.Sprintf("group %d of %d", group+1, tourWalkGroups), func(t *testing.T) {
+			t.Parallel()
+			var dealt []testserver.TourStep
+			for index := group; index < len(steps); index += tourWalkGroups {
+				dealt = append(dealt, steps[index])
+			}
+			walk(t, dealt)
+		})
+	}
+}
+
+// TestV2RouteTour walks every /api/v2 route the rules of /api/v2 bind, one step at least each,
+// and holds each step to what every route answers alike:
 //
 //   - contract: each step answers with the expected status. The same response must match the
 //     committed /api/v2 document for that operation and status: required members, declared
@@ -68,454 +85,284 @@ func witnessed(t *testing.T, tour *testserver.RouteTour) *testserver.RouteTour {
 //     strong ETag and Cache-Control: private, no-cache, or its route's own, and answers 304 with no
 //     body to its own tag, and a row that names NoETag carries no ETag. A list read with
 //     continuation=true answers 200 again: its next holds the token of the list that the read keeps.
-var v2TourFamilies = map[string]v2TourFamily{
-	"contract":                            {parts: 6, walk: v2TourContract},
-	"unknown-keys":                        {parts: 4, walk: v2TourUnknownKeys},
-	"undeclared-members":                  {parts: 2, walk: v2TourUndeclaredMembers},
-	"missing-objects":                     {parts: 3, walk: v2TourMissingObjects},
-	"refused-writer-on-a-key-of-no-issue": {parts: 1, walk: v2TourRefusedWriterOnAKeyOfNoIssue},
-	"unauthenticated":                     {parts: 3, walk: v2TourUnauthenticated},
-	"replays":                             {parts: 2, walk: v2TourReplays},
-	"command-sign-in-replays": {parts: 1, walk: func(t *testing.T, _ func(core.ApiRouteForTest) bool) {
-		testCommandSignInReplays(t)
-	}},
-	"conditional-reads": {parts: 2, walk: v2TourConditionalReads},
-}
-
-// v2TourFamily is one family of the tour's checks: the count of its parts, each a top-level test
-// TestV2RouteTour<Family>PartN of its own (below), and the walk of one part.
-// v2RouteTourPart refuses a part outside 1 to the count, but it cannot see a part function that is
-// missing: a part function added or removed needs the count changed with it.
-type v2TourFamily struct {
-	parts int
-	walk  func(t *testing.T, inPart func(core.ApiRouteForTest) bool)
-}
-
-// v2RouteTourPart runs part of family (v2TourFamilies) on a tour of its own: the family's checks of
-// the steps whose routes v2TourPartOf deals to that part. On one top-level test the families ran
-// beside each other for more than two minutes on four CPUs, each case timed with its wait for the
-// others.
-func v2RouteTourPart(t *testing.T, family string, part int) {
-	t.Helper()
-	walk, known := v2TourFamilies[family]
-	if !known || part < 1 || part > walk.parts {
-		t.Fatalf("the tour has no part %d of a family %q: want a family of v2TourFamilies and a part from 1 to its count", part, family)
-	}
-	walk.walk(t, func(route core.ApiRouteForTest) bool { return v2TourPartOf(route, walk.parts) == part })
-}
-
-// v2TourPartOf deals a route to a part from 1 to parts by its name (apptest.RouteName): each route is
-// in one part, and the steps a part sends are those of the routes its contract's visits judge,
-// whatever the order of the steps.
-func v2TourPartOf(route core.ApiRouteForTest, parts int) int {
-	return int(crc32.ChecksumIEEE([]byte(apptest.RouteName(route)))%uint32(parts)) + 1
-}
-
-// The TestV2RouteTour<Family>PartN tests tour every /api/v2 route: each runs one part of one family
-// of the tour's checks (v2RouteTourPart, v2TourFamilies).
-
-func TestV2RouteTourContractPart1(t *testing.T) {
+func TestV2RouteTour(t *testing.T) {
 	t.Parallel()
-	v2RouteTourPart(t, "contract", 1)
-}
-
-func TestV2RouteTourContractPart2(t *testing.T) {
-	t.Parallel()
-	v2RouteTourPart(t, "contract", 2)
-}
-
-func TestV2RouteTourContractPart3(t *testing.T) {
-	t.Parallel()
-	v2RouteTourPart(t, "contract", 3)
-}
-
-func TestV2RouteTourContractPart4(t *testing.T) {
-	t.Parallel()
-	v2RouteTourPart(t, "contract", 4)
-}
-
-func TestV2RouteTourContractPart5(t *testing.T) {
-	t.Parallel()
-	v2RouteTourPart(t, "contract", 5)
-}
-
-func TestV2RouteTourContractPart6(t *testing.T) {
-	t.Parallel()
-	v2RouteTourPart(t, "contract", 6)
-}
-
-func TestV2RouteTourUnknownKeysPart1(t *testing.T) {
-	t.Parallel()
-	v2RouteTourPart(t, "unknown-keys", 1)
-}
-
-func TestV2RouteTourUnknownKeysPart2(t *testing.T) {
-	t.Parallel()
-	v2RouteTourPart(t, "unknown-keys", 2)
-}
-
-func TestV2RouteTourUnknownKeysPart3(t *testing.T) {
-	t.Parallel()
-	v2RouteTourPart(t, "unknown-keys", 3)
-}
-
-func TestV2RouteTourUnknownKeysPart4(t *testing.T) {
-	t.Parallel()
-	v2RouteTourPart(t, "unknown-keys", 4)
-}
-
-func TestV2RouteTourUndeclaredMembersPart1(t *testing.T) {
-	t.Parallel()
-	v2RouteTourPart(t, "undeclared-members", 1)
-}
-
-func TestV2RouteTourUndeclaredMembersPart2(t *testing.T) {
-	t.Parallel()
-	v2RouteTourPart(t, "undeclared-members", 2)
-}
-
-func TestV2RouteTourMissingObjectsPart1(t *testing.T) {
-	t.Parallel()
-	v2RouteTourPart(t, "missing-objects", 1)
-}
-
-func TestV2RouteTourMissingObjectsPart2(t *testing.T) {
-	t.Parallel()
-	v2RouteTourPart(t, "missing-objects", 2)
-}
-
-func TestV2RouteTourMissingObjectsPart3(t *testing.T) {
-	t.Parallel()
-	v2RouteTourPart(t, "missing-objects", 3)
-}
-
-func TestV2RouteTourRefusedWriterOnAKeyOfNoIssuePart1(t *testing.T) {
-	t.Parallel()
-	v2RouteTourPart(t, "refused-writer-on-a-key-of-no-issue", 1)
-}
-
-func TestV2RouteTourUnauthenticatedPart1(t *testing.T) {
-	t.Parallel()
-	v2RouteTourPart(t, "unauthenticated", 1)
-}
-
-func TestV2RouteTourUnauthenticatedPart2(t *testing.T) {
-	t.Parallel()
-	v2RouteTourPart(t, "unauthenticated", 2)
-}
-
-func TestV2RouteTourUnauthenticatedPart3(t *testing.T) {
-	t.Parallel()
-	v2RouteTourPart(t, "unauthenticated", 3)
-}
-
-func TestV2RouteTourReplaysPart1(t *testing.T) {
-	t.Parallel()
-	v2RouteTourPart(t, "replays", 1)
-}
-
-func TestV2RouteTourReplaysPart2(t *testing.T) {
-	t.Parallel()
-	v2RouteTourPart(t, "replays", 2)
-}
-
-func TestV2RouteTourCommandSignInReplaysPart1(t *testing.T) {
-	t.Parallel()
-	v2RouteTourPart(t, "command-sign-in-replays", 1)
-}
-
-func TestV2RouteTourConditionalReadsPart1(t *testing.T) {
-	t.Parallel()
-	v2RouteTourPart(t, "conditional-reads", 1)
-}
-
-func TestV2RouteTourConditionalReadsPart2(t *testing.T) {
-	t.Parallel()
-	v2RouteTourPart(t, "conditional-reads", 2)
-}
-
-func v2TourContract(t *testing.T, inPart func(core.ApiRouteForTest) bool) {
-	visits := apptest.VisitsOf(t, true, func(route core.ApiRouteForTest) bool { return testserver.Toured(route) && inPart(route) })
-	gates := &testserver.GateReads{Timed: map[string]bool{}, Untimed: map[string]string{}}
-	tour := witnessed(t, testserver.NewRouteTourTimed(t, apptest.RegisterModules, gates))
-	contract := testserver.NewTourContract(t)
-	for _, step := range testserver.TourSteps() {
-		if !inPart(tour.StepRoute(t, step)) {
-			continue
-		}
-		t.Run(step.NameMethod(), func(t *testing.T) {
-			route := tour.StepRoute(t, step)
-			tour, request := step.SetupMethod(t, tour)
-			gates.Taken()
-			response := tour.Send(t, route, request, "")
-			visits.Add(route)
-			for sender, sql := range gates.UntimedQuestions(t, tour.Database) {
-				t.Errorf("%s asks only whether the caller may see something, on no open timer: time it (sightkit.AuthTimeOf(ctx).Span)\n\t%.300s", sender, sql)
-			}
-			if response.Code != step.Status {
-				t.Fatalf("answered %d %s, want %d", response.Code, response.Body.String(), step.Status)
-			}
-			contract.Hold(t, route, response)
-		})
-	}
-}
-
-func v2TourUnknownKeys(t *testing.T, inPart func(core.ApiRouteForTest) bool) {
-	tour := witnessedTour(t)
-	testserver.EnsureRelayBeside(t, tour.Database)
-	contract := testserver.NewTourContract(t)
-	for _, step := range testserver.TourSteps() {
-		if !inPart(tour.StepRoute(t, step)) {
-			continue
-		}
-		t.Run(step.NameMethod(), func(t *testing.T) {
-			route := tour.StepRoute(t, step)
-			tour, request := step.SetupMethod(t, tour)
-			write := route.Method != http.MethodGet
-			request.Query = apitest.WithQueryValue(request.Query, "zz_undeclared", "1")
-			sending := tour.Request(t, route, request, "")
-			var before testserver.TourTables
-			if write {
-				before = tour.TablesBeforeRefusal(t)
-			}
-			response := tour.Serve(sending)
-			contract.HoldRefusalAnswer(t, route, response, apicode.QueryKeyUnknown)
-			refusal := apitest.DecodeBody[core.QueryKeyUnknownBody](t, response)
-			if want := testserver.DeclaredQueryKeys(route); response.Code != http.StatusBadRequest || refusal.Code != "QUERY_KEY_UNKNOWN" ||
-				refusal.Key != "zz_undeclared" || !slices.Equal(refusal.Declared, want) {
-				t.Fatalf("answered %d %s, want 400 QUERY_KEY_UNKNOWN naming zz_undeclared and %v", response.Code, response.Body.String(), want)
-			}
-			if write {
-				before.HoldAfterRefusal(t, tour, request, sending, step.NameMethod()+" with an undeclared key")
-			}
-		})
-	}
-}
-
-func v2TourUndeclaredMembers(t *testing.T, inPart func(core.ApiRouteForTest) bool) {
-	tour := witnessedTour(t)
-	steps := testserver.TourSteps()
-	for _, step := range steps {
-		if !inPart(tour.StepRoute(t, step)) {
-			continue
-		}
-		if step.Method == http.MethodGet {
-			continue
-		}
-		if tour.StepRoute(t, step).Body.Kind == requestkit.BodyNoneForTest {
-			continue
-		}
-		t.Run(step.NameMethod(), func(t *testing.T) {
-			route := tour.StepRoute(t, step)
-			tour, request := step.SetupMethod(t, tour)
-			body := request.Body
-			if body == nil {
-				body = map[string]any{}
-			}
-			request.Body = withUndeclaredMember(t, body)
-			if step.RefusesUndeclared {
-				want := cmp.Or(step.UndeclaredCode, apicode.InvalidJSON)
-				sending := tour.Request(t, route, request, "")
-				before := tour.TablesBeforeRefusal(t)
-				response := tour.Serve(sending)
-				if code, text := testserver.RefusalOf(t, response); response.Code != want.Status() || code != want.Name() ||
-					!strings.Contains(text, "zz_undeclared") {
-					t.Fatalf("with a member the route does not declare: answered %d %s, want %d %s naming zz_undeclared",
-						response.Code, response.Body.String(), want.Status(), want.Name())
-				}
-				before.HoldAfterRefusal(t, tour, request, sending, step.NameMethod()+" with an undeclared member")
-				return
-			}
-			if response := tour.Send(t, route, request, ""); response.Code != step.Status {
-				t.Fatalf("with a member the route does not declare: answered %d %s, want %d as without it",
-					response.Code, response.Body.String(), step.Status)
-			}
-		})
-	}
-}
-
-func v2TourMissingObjects(t *testing.T, inPart func(core.ApiRouteForTest) bool) {
-	tour := witnessedTour(t)
-	steps := testserver.TourSteps()
-	contract := testserver.NewTourContract(t)
-	for _, step := range steps {
-		if !inPart(tour.StepRoute(t, step)) {
-			continue
-		}
-		for _, missing := range step.Missing {
-			t.Run(step.NameMethod()+" "+missing.Param, func(t *testing.T) {
-				route := tour.StepRoute(t, step)
-				if !slices.Contains(core.PatternWildcards(route.Pattern), missing.Param) {
-					t.Fatalf("names {%s}, which is no wildcard of %s", missing.Param, route.Pattern)
-				}
-				tour, request := step.SetupMethod(t, tour)
-				if keepsItsAnswer(route, request, missing.Param) {
-					t.Fatalf("names {%s} of %s, which names no object Dispatch stores: it keeps today's answer (ruling A)",
-						missing.Param, route.Pattern)
-				}
-				request = missing.Naming(t, tour, route, request)
-				response := tour.Send(t, route, request, "")
-				contract.HoldRefusalAnswer(t, route, response, missing.Code)
-				if route.ProjectScopedCallers {
-					existing := maps.Clone(request.Path)
-					existing[missing.Param] = tour.Project(t)
-					request.Path = existing
-					if problem := projectScopedMissingProblem(t, response, tour.Send(t, route, request, "")); problem != "" {
-						t.Fatalf("naming {%s}: %s", missing.Param, problem)
+	t.Run("contract", func(t *testing.T) {
+		t.Parallel()
+		visits := apptest.VisitsOf(t, true, testserver.Toured)
+		inTourWalkGroups(t, func(t *testing.T, steps []testserver.TourStep) {
+			gates := &testserver.GateReads{Timed: map[string]bool{}, Untimed: map[string]string{}}
+			tour := witnessed(t, testserver.NewRouteTourTimed(t, apptest.RegisterModules, gates))
+			contract := testserver.NewTourContract(t)
+			for _, step := range steps {
+				t.Run(step.NameMethod(), func(t *testing.T) {
+					route := tour.StepRoute(t, step)
+					tour, request := step.SetupMethod(t, tour)
+					gates.Taken()
+					response := tour.Send(t, route, request, "")
+					visits.Add(route)
+					for sender, sql := range gates.UntimedQuestions(t, tour.Database) {
+						t.Errorf("%s asks only whether the caller may see something, on no open timer: time it (sightkit.AuthTimeOf(ctx).Span)\n\t%.300s", sender, sql)
 					}
+					if response.Code != step.Status {
+						t.Fatalf("answered %d %s, want %d", response.Code, response.Body.String(), step.Status)
+					}
+					contract.Hold(t, route, response)
+				})
+			}
+		})
+	})
+
+	t.Run("unknown-keys", func(t *testing.T) {
+		t.Parallel()
+		inTourWalkGroups(t, func(t *testing.T, steps []testserver.TourStep) {
+			tour := witnessedTour(t)
+			testserver.EnsureRelayBeside(t, tour.Database)
+			contract := testserver.NewTourContract(t)
+			for _, step := range steps {
+				t.Run(step.NameMethod(), func(t *testing.T) {
+					route := tour.StepRoute(t, step)
+					tour, request := step.SetupMethod(t, tour)
+					write := route.Method != http.MethodGet
+					request.Query = apitest.WithQueryValue(request.Query, "zz_undeclared", "1")
+					sending := tour.Request(t, route, request, "")
+					var before testserver.TourTables
+					if write {
+						before = tour.TablesBeforeRefusal(t)
+					}
+					response := tour.Serve(sending)
+					contract.HoldRefusalAnswer(t, route, response, apicode.QueryKeyUnknown)
+					refusal := apitest.DecodeBody[core.QueryKeyUnknownBody](t, response)
+					if want := testserver.DeclaredQueryKeys(route); response.Code != http.StatusBadRequest || refusal.Code != "QUERY_KEY_UNKNOWN" ||
+						refusal.Key != "zz_undeclared" || !slices.Equal(refusal.Declared, want) {
+						t.Fatalf("answered %d %s, want 400 QUERY_KEY_UNKNOWN naming zz_undeclared and %v", response.Code, response.Body.String(), want)
+					}
+					if write {
+						before.HoldAfterRefusal(t, tour, request, sending, step.NameMethod()+" with an undeclared key")
+					}
+				})
+			}
+		})
+	})
+
+	t.Run("undeclared-members", func(t *testing.T) {
+		t.Parallel()
+		tour := witnessedTour(t)
+		steps := testserver.TourSteps()
+		for _, step := range steps {
+			if step.Method == http.MethodGet {
+				continue
+			}
+			if tour.StepRoute(t, step).Body.Kind == requestkit.BodyNoneForTest {
+				continue
+			}
+			t.Run(step.NameMethod(), func(t *testing.T) {
+				route := tour.StepRoute(t, step)
+				tour, request := step.SetupMethod(t, tour)
+				body := request.Body
+				if body == nil {
+					body = map[string]any{}
+				}
+				request.Body = withUndeclaredMember(t, body)
+				if step.RefusesUndeclared {
+					want := cmp.Or(step.UndeclaredCode, apicode.InvalidJSON)
+					sending := tour.Request(t, route, request, "")
+					before := tour.TablesBeforeRefusal(t)
+					response := tour.Serve(sending)
+					if code, text := testserver.RefusalOf(t, response); response.Code != want.Status() || code != want.Name() ||
+						!strings.Contains(text, "zz_undeclared") {
+						t.Fatalf("with a member the route does not declare: answered %d %s, want %d %s naming zz_undeclared",
+							response.Code, response.Body.String(), want.Status(), want.Name())
+					}
+					before.HoldAfterRefusal(t, tour, request, sending, step.NameMethod()+" with an undeclared member")
 					return
 				}
-				wantStatus := http.StatusNotFound
-				if route.PrivacyStoresReach && route.Method == http.MethodPut {
-					wantStatus = missing.Code.Status()
-				}
-				if code, _ := testserver.RefusalOf(t, response); response.Code != wantStatus || code != missing.Code.Name() {
-					t.Fatalf("naming {%s} %q: answered %d %s, want %d %s", missing.Param, missing.Value,
-						response.Code, response.Body.String(), wantStatus, missing.Code.Name())
+				if response := tour.Send(t, route, request, ""); response.Code != step.Status {
+					t.Fatalf("with a member the route does not declare: answered %d %s, want %d as without it",
+						response.Code, response.Body.String(), step.Status)
 				}
 			})
 		}
-	}
-}
+	})
 
-// v2TourRefusedWriterOnAKeyOfNoIssue is one part: it holds that it sent every toured write of a
-// Legion daemon's rule, so it takes every route.
-func v2TourRefusedWriterOnAKeyOfNoIssue(t *testing.T, _ func(core.ApiRouteForTest) bool) {
-	tour := witnessedTour(t)
-	sent, steps := map[string]bool{}, testserver.TourSteps()
-	var daemonWrites []string
-	for _, mount := range writesOfADaemon(apptest.ReadOnlyTable()) {
-		daemonWrites = append(daemonWrites, mount.Name())
-		refusal := core.CallerRuleRefusalCodeForTest(mount.Route.Caller).Name()
-		for _, write := range writesOnNoIssue(t, tour, steps, mount) {
-			answer := write.tour.Send(t, write.route, write.request, "")
-			sent[mount.Name()] = true
-			if code, _ := testserver.RefusalOf(t, answer); answer.Code != http.StatusForbidden || code != refusal {
-				t.Errorf("%s, for %s: a writer the rule refuses, on a key of no issue: answered %d %s, want 403 %s", write.step, mount.Name(),
-					answer.Code, answer.Body.String(), refusal)
+	t.Run("missing-objects", func(t *testing.T) {
+		t.Parallel()
+		tour := witnessedTour(t)
+		steps := testserver.TourSteps()
+		contract := testserver.NewTourContract(t)
+		for _, step := range steps {
+			for _, missing := range step.Missing {
+				t.Run(step.NameMethod()+" "+missing.Param, func(t *testing.T) {
+					route := tour.StepRoute(t, step)
+					if !slices.Contains(core.PatternWildcards(route.Pattern), missing.Param) {
+						t.Fatalf("names {%s}, which is no wildcard of %s", missing.Param, route.Pattern)
+					}
+					tour, request := step.SetupMethod(t, tour)
+					if keepsItsAnswer(route, request, missing.Param) {
+						t.Fatalf("names {%s} of %s, which names no object Dispatch stores: it keeps today's answer (ruling A)",
+							missing.Param, route.Pattern)
+					}
+					request = missing.Naming(t, tour, route, request)
+					response := tour.Send(t, route, request, "")
+					contract.HoldRefusalAnswer(t, route, response, missing.Code)
+					if route.ProjectScopedCallers {
+						existing := maps.Clone(request.Path)
+						existing[missing.Param] = tour.Project(t)
+						request.Path = existing
+						if problem := projectScopedMissingProblem(t, response, tour.Send(t, route, request, "")); problem != "" {
+							t.Fatalf("naming {%s}: %s", missing.Param, problem)
+						}
+						return
+					}
+					wantStatus := http.StatusNotFound
+					if route.PrivacyStoresReach && route.Method == http.MethodPut {
+						wantStatus = missing.Code.Status()
+					}
+					if code, _ := testserver.RefusalOf(t, response); response.Code != wantStatus || code != missing.Code.Name() {
+						t.Fatalf("naming {%s} %q: answered %d %s, want %d %s", missing.Param, missing.Value,
+							response.Code, response.Body.String(), wantStatus, missing.Code.Name())
+					}
+				})
 			}
 		}
-	}
-	slices.Sort(daemonWrites)
-	if reached := slices.Sorted(maps.Keys(sent)); !slices.Equal(reached, daemonWrites) {
-		t.Errorf("sent a refused writer on a key of no issue to %d writes:\n\t%s\nwant every toured write of a Legion daemon's rule, %d:\n\t%s",
-			len(reached), strings.Join(reached, "\n\t"), len(daemonWrites), strings.Join(daemonWrites, "\n\t"))
-	}
-}
+	})
 
-func v2TourUnauthenticated(t *testing.T, inPart func(core.ApiRouteForTest) bool) {
-	tour := witnessedTour(t)
-	steps := testserver.TourSteps()
-	contract := testserver.NewTourContract(t)
-	for _, step := range steps {
-		if !inPart(tour.StepRoute(t, step)) {
-			continue
+	t.Run("refused-writer-on-a-key-of-no-issue", func(t *testing.T) {
+		t.Parallel()
+		tour := witnessedTour(t)
+		sent, steps := map[string]bool{}, testserver.TourSteps()
+		var daemonWrites []string
+		for _, mount := range writesOfADaemon(apptest.ReadOnlyTable()) {
+			daemonWrites = append(daemonWrites, mount.Name())
+			refusal := core.CallerRuleRefusalCodeForTest(mount.Route.Caller).Name()
+			for _, write := range writesOnNoIssue(t, tour, steps, mount) {
+				answer := write.tour.Send(t, write.route, write.request, "")
+				sent[mount.Name()] = true
+				if code, _ := testserver.RefusalOf(t, answer); answer.Code != http.StatusForbidden || code != refusal {
+					t.Errorf("%s, for %s: a writer the rule refuses, on a key of no issue: answered %d %s, want 403 %s", write.step, mount.Name(),
+						answer.Code, answer.Body.String(), refusal)
+				}
+			}
 		}
-		if tour.StepRoute(t, step).Caller.Kind == core.CallerNoneForTest {
-			continue
+		slices.Sort(daemonWrites)
+		if reached := slices.Sorted(maps.Keys(sent)); !slices.Equal(reached, daemonWrites) {
+			t.Errorf("sent a refused writer on a key of no issue to %d writes:\n\t%s\nwant every toured write of a Legion daemon's rule, %d:\n\t%s",
+				len(reached), strings.Join(reached, "\n\t"), len(daemonWrites), strings.Join(daemonWrites, "\n\t"))
 		}
-		t.Run(step.NameMethod(), func(t *testing.T) {
+	})
+
+	t.Run("unauthenticated", func(t *testing.T) {
+		t.Parallel()
+		tour := witnessedTour(t)
+		steps := testserver.TourSteps()
+		contract := testserver.NewTourContract(t)
+		for _, step := range steps {
+			if tour.StepRoute(t, step).Caller.Kind == core.CallerNoneForTest {
+				continue
+			}
+			t.Run(step.NameMethod(), func(t *testing.T) {
+				route := tour.StepRoute(t, step)
+				tour, request := step.SetupMethod(t, tour)
+				request.As = testserver.TourCaller{}
+				response := tour.Send(t, route, request, "")
+				want := cmp.Or(step.NoCredential, apicode.NoIdentity)
+				contract.HoldRefusalAnswer(t, route, response, want)
+				if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusUnauthorized || code != want.Name() {
+					t.Fatalf("with no credential: answered %d %s, want 401 %s", response.Code, response.Body.String(), want.Name())
+				}
+			})
+		}
+	})
+
+	t.Run("replays", func(t *testing.T) {
+		t.Parallel()
+		tour := witnessedTour(t)
+		steps := testserver.TourSteps()
+		for _, step := range steps {
 			route := tour.StepRoute(t, step)
-			tour, request := step.SetupMethod(t, tour)
-			request.As = testserver.TourCaller{}
-			response := tour.Send(t, route, request, "")
-			want := cmp.Or(step.NoCredential, apicode.NoIdentity)
-			contract.HoldRefusalAnswer(t, route, response, want)
-			if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusUnauthorized || code != want.Name() {
-				t.Fatalf("with no credential: answered %d %s, want 401 %s", response.Code, response.Body.String(), want.Name())
+			if !usecases.KeyedMethodForTest(route) {
+				continue
 			}
-		})
-	}
-}
+			t.Run(step.NameMethod(), func(t *testing.T) {
+				tour, request := step.SetupMethod(t, tour)
+				key := uuid.NewString()
+				first := tour.Send(t, route, request, key)
+				if first.Code != step.Status {
+					t.Fatalf("the first send answered %d %s, want %d", first.Code, first.Body.String(), step.Status)
+				}
+				testserver.AwaitArchitectureImports(t, tour.Served)
+				events := tour.EventsBesideReceipts(t)
+				again := tour.Send(t, route, request, key)
+				sameAnswer := again.Body.String() == first.Body.String()
+				if (core.RecoveryRouteHandlerForTest(&route.Recovery) != nil || route.Reread != nil) && first.Body.Len() > 0 && again.Body.Len() > 0 {
+					sameAnswer = apitest.JsonEqual(t, apitest.WithoutMembers(t, again.Body.Bytes(), step.ReplayMoves),
+						string(apitest.WithoutMembers(t, first.Body.Bytes(), step.ReplayMoves)))
+				}
+				if step.NeverKept {
+					if again.Code != step.Status || apitest.Replayed(again) {
+						t.Fatalf("the repeat answered %d %s (replayed %v), want an answer of its own with %d",
+							again.Code, again.Body.String(), apitest.Replayed(again), step.Status)
+					}
+				} else if route.AnswerHoldsSecret && core.RecoveryRouteHandlerForTest(&route.Recovery) == nil {
+					if code, _ := testserver.RefusalOf(t, again); again.Code != http.StatusConflict || code != "KEY_COMMITTED" {
+						t.Fatalf("a repeat of a write whose answer holds a secret answered %d %s, want 409 KEY_COMMITTED",
+							again.Code, again.Body.String())
+					}
+				} else if again.Code != first.Code || !apitest.Replayed(again) || !sameAnswer {
+					t.Fatalf("the repeat answered %d %s (replayed %v), want the first answer %d %s, replayed",
+						again.Code, again.Body.String(), apitest.Replayed(again), first.Code, first.Body.String())
+				}
+				if after := tour.EventsBesideReceipts(t); after != events {
+					t.Fatalf("the repeat appended %d events, want none", after-events)
+				}
+			})
+		}
+	})
 
-func v2TourReplays(t *testing.T, inPart func(core.ApiRouteForTest) bool) {
-	tour := witnessedTour(t)
-	steps := testserver.TourSteps()
-	for _, step := range steps {
-		if !inPart(tour.StepRoute(t, step)) {
-			continue
+	t.Run("command-sign-in-replays", func(t *testing.T) {
+		t.Parallel()
+		testCommandSignInReplays(t)
+	})
+	t.Run("conditional-reads", func(t *testing.T) {
+		t.Parallel()
+		tour := witnessedTour(t)
+		steps := testserver.TourSteps()
+		held := 0
+		for _, step := range steps {
+			if step.Method != http.MethodGet || step.Status != http.StatusOK {
+				continue
+			}
+			t.Run(step.NameMethod(), func(t *testing.T) {
+				route := tour.StepRoute(t, step)
+				tour, request := step.SetupMethod(t, tour)
+				testserver.AwaitBackgroundWrites(t, tour.Served)
+				read := func(gzip bool, ifNoneMatch string) *httptest.ResponseRecorder {
+					sending := tour.Request(t, route, request, "")
+					if gzip {
+						sending.Header.Set("Accept-Encoding", "gzip")
+					}
+					if ifNoneMatch != "" {
+						sending.Header.Set("If-None-Match", ifNoneMatch)
+					}
+					return tour.Serve(sending)
+				}
+				if request.Query.Get("continuation") == "true" {
+					first := read(false, "")
+					if again := read(false, first.Header().Get("ETag")); again.Code != http.StatusOK || again.Body.String() == first.Body.String() {
+						t.Errorf("%s: read 2, naming read 1's tag, answered %d %s, want 200 and the next address of the list that it keeps, which is not read 1's",
+							step.NameMethod(), again.Code, again.Body.String())
+					}
+					return
+				}
+				if requireConditionalReads(t, route, read) {
+					held++
+				}
+			})
 		}
-		route := tour.StepRoute(t, step)
-		if !usecases.KeyedMethodForTest(route) {
-			continue
+		if held == 0 {
+			t.Fatal("UNKNOWN: the subtest held no /api/v2 GET route's JSON answer, so it proves nothing")
 		}
-		t.Run(step.NameMethod(), func(t *testing.T) {
-			tour, request := step.SetupMethod(t, tour)
-			key := uuid.NewString()
-			first := tour.Send(t, route, request, key)
-			if first.Code != step.Status {
-				t.Fatalf("the first send answered %d %s, want %d", first.Code, first.Body.String(), step.Status)
-			}
-			testserver.AwaitArchitectureImports(t, tour.Served)
-			events := tour.EventsBesideReceipts(t)
-			again := tour.Send(t, route, request, key)
-			sameAnswer := again.Body.String() == first.Body.String()
-			if (core.RecoveryRouteHandlerForTest(&route.Recovery) != nil || route.Reread != nil) && first.Body.Len() > 0 && again.Body.Len() > 0 {
-				sameAnswer = apitest.JsonEqual(t, apitest.WithoutMembers(t, again.Body.Bytes(), step.ReplayMoves),
-					string(apitest.WithoutMembers(t, first.Body.Bytes(), step.ReplayMoves)))
-			}
-			if step.NeverKept {
-				if again.Code != step.Status || apitest.Replayed(again) {
-					t.Fatalf("the repeat answered %d %s (replayed %v), want an answer of its own with %d",
-						again.Code, again.Body.String(), apitest.Replayed(again), step.Status)
-				}
-			} else if route.AnswerHoldsSecret && core.RecoveryRouteHandlerForTest(&route.Recovery) == nil {
-				if code, _ := testserver.RefusalOf(t, again); again.Code != http.StatusConflict || code != "KEY_COMMITTED" {
-					t.Fatalf("a repeat of a write whose answer holds a secret answered %d %s, want 409 KEY_COMMITTED",
-						again.Code, again.Body.String())
-				}
-			} else if again.Code != first.Code || !apitest.Replayed(again) || !sameAnswer {
-				t.Fatalf("the repeat answered %d %s (replayed %v), want the first answer %d %s, replayed",
-					again.Code, again.Body.String(), apitest.Replayed(again), first.Code, first.Body.String())
-			}
-			if after := tour.EventsBesideReceipts(t); after != events {
-				t.Fatalf("the repeat appended %d events, want none", after-events)
-			}
-		})
-	}
-}
-
-func v2TourConditionalReads(t *testing.T, inPart func(core.ApiRouteForTest) bool) {
-	tour := witnessedTour(t)
-	steps := testserver.TourSteps()
-	held := 0
-	for _, step := range steps {
-		if !inPart(tour.StepRoute(t, step)) {
-			continue
-		}
-		if step.Method != http.MethodGet || step.Status != http.StatusOK {
-			continue
-		}
-		t.Run(step.NameMethod(), func(t *testing.T) {
-			route := tour.StepRoute(t, step)
-			tour, request := step.SetupMethod(t, tour)
-			testserver.AwaitBackgroundWrites(t, tour.Served)
-			read := func(gzip bool, ifNoneMatch string) *httptest.ResponseRecorder {
-				sending := tour.Request(t, route, request, "")
-				if gzip {
-					sending.Header.Set("Accept-Encoding", "gzip")
-				}
-				if ifNoneMatch != "" {
-					sending.Header.Set("If-None-Match", ifNoneMatch)
-				}
-				return tour.Serve(sending)
-			}
-			if request.Query.Get("continuation") == "true" {
-				first := read(false, "")
-				if again := read(false, first.Header().Get("ETag")); again.Code != http.StatusOK || again.Body.String() == first.Body.String() {
-					t.Errorf("%s: read 2, naming read 1's tag, answered %d %s, want 200 and the next address of the list that it keeps, which is not read 1's",
-						step.NameMethod(), again.Code, again.Body.String())
-				}
-				return
-			}
-			if requireConditionalReads(t, route, read) {
-				held++
-			}
-		})
-	}
-	if held == 0 {
-		t.Fatal("UNKNOWN: the subtest held no /api/v2 GET route's JSON answer, so it proves nothing")
-	}
+	})
 }
 
 func refusalBody(name string, value any) func(*testing.T, *testserver.RouteTour, testserver.TourRequest) testserver.TourRequest {

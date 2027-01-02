@@ -12,6 +12,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -33,9 +34,7 @@ func driveOf(name string) (apitest.RowDrive, bool) {
 	return apitest.RowDrive{}, false
 }
 
-// drivenRows is the rows of class and their drives, and the visits of the rows whose place in the
-// table is part, counted modulo parts: every route of the class is a row, so each is in one part.
-func drivenRows(t *testing.T, class api.ReadWritesForTest, part, parts int) ([]string, map[string]apitest.RowDrive, *apptest.Visits) {
+func drivenRows(t *testing.T, class api.ReadWritesForTest) ([]string, map[string]apitest.RowDrive, *apptest.Visits) {
 	t.Helper()
 	only := map[string]bool{}
 	if class == core.ReadWritesNothingForTest {
@@ -81,13 +80,7 @@ func drivenRows(t *testing.T, class api.ReadWritesForTest, part, parts int) ([]s
 	if len(rows) == 0 {
 		t.Fatal("no row to drive")
 	}
-	dealt := map[string]bool{}
-	for at := part; at < len(rows); at += parts {
-		dealt[rows[at]] = true
-	}
-	return rows, drives, apptest.VisitsOfEntries(t, true, func(route core.ApiRouteForTest) bool {
-		return inClass(route) && dealt[apptest.RouteName(route)]
-	})
+	return rows, drives, apptest.VisitsOfEntries(t, true, inClass)
 }
 
 // TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter: every read row of the table
@@ -127,11 +120,11 @@ func drivenRows(t *testing.T, class api.ReadWritesForTest, part, parts int) ([]s
 // them (readMayWrite), its credential check and the statement its plain drive names, and its answer
 // must equal its writer's.
 //
-// The rows are dealt, in the table's order, to the parts (readRowParts), each a test of its own
-// with a seeded store, a server and a tracer of its own (newDriveWorld), so each part holds a share
-// of the rows' time: one test that drove every row took more than 40 s on 4 CPUs. A part sends
-// its rows one after another, so a window reads its own world's pool alone and holds no statement
-// of a row another part sends beside it.
+// The rows are dealt, in the table's order, to two worlds (driveWorlds says why two), each a
+// seeded store, a server and a tracer of its own (newDriveWorld). The worlds run at once, beside
+// each other inside the test's own -parallel slot, and each sends its rows one after another, so
+// a window reads its own world's pool alone and holds no statement of a row another world sends
+// beside it.
 // A window ends once every goroutine that its request started, registered or not, has left
 // Dispatch's code, so a worker's write counts for the row that started it. Statements between
 // windows are checked too: a timer that holds no goroutine until it fires may write there, and
@@ -150,67 +143,43 @@ func drivenRows(t *testing.T, class api.ReadWritesForTest, part, parts int) ([]s
 // before any row, and each window holds its writes to the closed list (readMayWrite).
 //
 // DISPATCH_READ_DRIVE_ROWS narrows the run to the rows it names, separated by commas (each
-// "GET <pattern>"); unset, every read row runs. The calibration and the pre-check run in each part
-// either way.
+// "GET <pattern>"); unset, every read row runs. The calibration and the pre-check run either way.
 // If this test fails because it is brittle, delete it.
-func TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter1(t *testing.T) {
+func TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter(t *testing.T) {
 	t.Parallel()
-	driveReadRowsPart(t)
+	rows, drives, visits := drivenRows(t, core.ReadWritesNothingForTest)
+	worlds := max(1, min(len(rows), driveWorlds))
+	t.Run("worlds", func(t *testing.T) {
+		var running sync.WaitGroup
+		for first := range worlds {
+			running.Go(func() {
+				t.Run(fmt.Sprintf("world %d of %d", first+1, worlds), func(t *testing.T) {
+					world := newDriveWorld(t)
+					world.Calibrate(t)
+					world.Precheck(t)
+					tally := apitest.DriveTally{Writes: map[string]int{}}
+					for at := first; at < len(rows); at += worlds {
+						name := rows[at]
+						t.Run(name, func(t *testing.T) {
+							world.DriveRead(t, name, drives[name], &tally)
+							visits.AddNamed(name)
+						})
+					}
+					world.Tracer.Settle(t, "after the world's last row")
+					writes := make([]string, 0, len(tally.Writes))
+					for _, write := range slices.Sorted(maps.Keys(tally.Writes)) {
+						writes = append(writes, fmt.Sprintf("%s ×%d", write, tally.Writes[write]))
+					}
+					t.Logf("drove %d read rows in %d read-only windows holding %d statements; their writes: %s; the rows whose read-only request stored a tree: %v",
+						tally.Rows, tally.Windows, tally.Statements, strings.Join(writes, ", "), tally.TreesStored)
+				})
+			})
+		}
+		running.Wait()
+	})
 }
 
-func TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter2(t *testing.T) {
-	t.Parallel()
-	driveReadRowsPart(t)
-}
-
-func TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter3(t *testing.T) {
-	t.Parallel()
-	driveReadRowsPart(t)
-}
-
-func TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter4(t *testing.T) {
-	t.Parallel()
-	driveReadRowsPart(t)
-}
-
-func readRowParts() []func(*testing.T) {
-	return []func(*testing.T){
-		TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter1,
-		TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter2,
-		TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter3,
-		TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter4,
-	}
-}
-
-// driveReadRowsPart drives, in a world of its own, each read row whose place in the table is the
-// part's place in readRowParts, counted modulo the parts.
-func driveReadRowsPart(t *testing.T) {
-	t.Helper()
-	parts := readRowParts()
-	part := slices.IndexFunc(parts, func(test func(*testing.T)) bool { return apitest.TestName(test) == t.Name() })
-	if part < 0 {
-		t.Fatalf("readRowParts does not list %s, so nothing says which rows it drives", t.Name())
-	}
-	rows, drives, visits := drivenRows(t, core.ReadWritesNothingForTest, part, len(parts))
-	world := newDriveWorld(t)
-	world.Calibrate(t)
-	world.Precheck(t)
-	tally := apitest.DriveTally{Writes: map[string]int{}}
-	for at := part; at < len(rows); at += len(parts) {
-		name := rows[at]
-		t.Run(name, func(t *testing.T) {
-			world.DriveRead(t, name, drives[name], &tally)
-			visits.AddNamed(name)
-		})
-	}
-	world.Tracer.Settle(t, "after the world's last row")
-	writes := make([]string, 0, len(tally.Writes))
-	for _, write := range slices.Sorted(maps.Keys(tally.Writes)) {
-		writes = append(writes, fmt.Sprintf("%s ×%d", write, tally.Writes[write]))
-	}
-	t.Logf("drove %d read rows in %d read-only windows holding %d statements; their writes: %s; the rows whose read-only request stored a tree: %v",
-		tally.Rows, tally.Windows, tally.Statements, strings.Join(writes, ", "), tally.TreesStored)
-}
+const driveWorlds = 2
 
 // TestEveryGETThatWritesMakesItsWrite: every GET row of the table that writes (readWritesState),
 // sent with a writing token, the golden machine-login answer with the project scope person and no
@@ -222,7 +191,7 @@ func driveReadRowsPart(t *testing.T) {
 // the row's rows before it and one after.
 func TestEveryGETThatWritesMakesItsWrite(t *testing.T) {
 	t.Parallel()
-	rows, drives, visits := drivenRows(t, core.ReadWritesStateForTest, 0, 1)
+	rows, drives, visits := drivenRows(t, core.ReadWritesStateForTest)
 	worlds := map[string]*routedrives.DriveWorld{}
 	stored := func(t *testing.T, world *routedrives.DriveWorld, drive apitest.RowDrive) int {
 		t.Helper()
