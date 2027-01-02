@@ -2603,10 +2603,10 @@ async function selfTest() {
   ]);
   rmSync(bars);
   await Bun.sleep(500);
-  const later = agentOf(barred, "3");
+  const afterBar = agentOf(barred, "3");
   await Bun.sleep(500);
-  same("who starts after the bar", later.signalCode, null);
-  for (const each of [spared, unnumbered, later]) {
+  same("who starts after the bar", afterBar.signalCode, null);
+  for (const each of [spared, unnumbered, afterBar]) {
     each.kill();
     await each.exited;
   }
