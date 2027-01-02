@@ -42,21 +42,21 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 		}
 	}
 	slices.Sort(mounted)
-	if want := []string{apitest.IntrospectionInvocation, apitest.IntrospectionDocument}; !slices.Equal(mounted, want) {
+	if want := []string{apitest.IntrospectionDocument}; !slices.Equal(mounted, want) {
 		t.Fatalf("mounted caller-introspection inventory = %v, want %v", mounted, want)
 	}
-	read := testserver.IntrospectionRoute(t, table, apitest.IntrospectionInvocation)
+	openAPI := testserver.IntrospectionRoute(t, table, apitest.IntrospectionDocument)
 
 	t.Run("third-route", func(t *testing.T) {
 		getIssues := testserver.IntrospectionRoute(t, table, "GET /api/v2/issues")
 		postIssues := testserver.IntrospectionRoute(t, table, "POST /api/v2/issues")
+		bothVersions := core.ApiRouteRouteRowForTest(&openAPI)
 		deletion := requestkit.MountRowForTest(core.RouteRowForTest{Method: http.MethodDelete, Pattern: "/openapi", Versions: core.OnlyV2ForTest})[0]
-		bothVersions := core.ApiRouteRouteRowForTest(&read)
 		bothVersions.Versions = 0
 		bothVersions.Pattern = strings.TrimPrefix(bothVersions.Pattern, "/api/v2")
-		credentialRoute := read
+		credentialRoute := openAPI
 		credentialRoute.CreatesCredential = true
-		credentialStates := read
+		credentialStates := openAPI
 		credentialStates.CreatesCredentialStates = []string{"approved"}
 		for _, route := range []core.ApiRouteForTest{getIssues, postIssues, deletion, requestkit.MountRowForTest(bothVersions)[0], credentialRoute, credentialStates} {
 			route.CallerIntrospection = true
@@ -69,13 +69,13 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 	})
 
 	t.Run("read-classes", func(t *testing.T) {
-		if faults := api.ReadClassRefusalsForTest([]core.ApiRouteForTest{read}); len(faults) != 0 {
-			t.Fatalf("the invocation read was refused: %v", faults)
+		if faults := api.ReadClassRefusalsForTest([]core.ApiRouteForTest{openAPI}); len(faults) != 0 {
+			t.Fatalf("the read of the document was refused: %v", faults)
 		}
 	})
 
 	t.Run("admission", func(t *testing.T) {
-		driveCallerIntrospectionAdmission(t, []core.ApiRouteForTest{testserver.IntrospectionRoute(t, table, apitest.IntrospectionDocument), read})
+		driveCallerIntrospectionAdmission(t, openAPI)
 	})
 
 	t.Run("deploys-only", func(t *testing.T) {
@@ -87,20 +87,16 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 		judgedCaller := *core.NewRuleCallerForTest(core.RuleCallerFieldsForTest{Actor: actor, Credential: credential, Broker: true})
 		requireCaller(t, rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/me", "deploys-only", nil)),
 			access.MeV2ForTest{Kind: "agent", Service: new(apitest.DeploysTokenService), Session: new(apitest.DeploysTokenSession), Scopes: []string{"deploys"}})
-		for _, route := range []core.ApiRouteForTest{testserver.IntrospectionRoute(t, table, apitest.IntrospectionDocument), read} {
-			t.Run(route.Method+" "+route.Pattern, func(t *testing.T) {
-				if !route.CallerIntrospection || route.DeploysScope {
-					t.Fatal("the admission probe must use CallerIntrospection without DeploysScope")
-				}
-				request := caller.Presenting(t, route.Method, testserver.ReadOnlyProbePath(route.Pattern), "deploys-only", testserver.RouteProbeBodyValue(route))
-				assertIntrospectionAdmits(t, rig.Served, route, request)
-				step := core.NewRuleStepForTest(core.RuleStepFieldsForTest{Route: &route})
-				judged, err := api.ServerJudgeLimitedTokenForTest(rig.Served, t.Context(), nil, judgedCaller, step, nil)
-				want := testserver.LayerVerdict{Passed: true}
-				if got := testserver.JudgeVerdict(t, rig.Served, request, judged, err); got != want {
-					t.Errorf("the limited-token judge answered %+v, want %+v", got, want)
-				}
-			})
+		if !openAPI.CallerIntrospection || openAPI.DeploysScope {
+			t.Fatal("the admission probe must use CallerIntrospection without DeploysScope")
+		}
+		request := caller.Presenting(t, openAPI.Method, testserver.ReadOnlyProbePath(openAPI.Pattern), "deploys-only", testserver.RouteProbeBodyValue(openAPI))
+		assertIntrospectionAdmits(t, rig.Served, openAPI, request)
+		step := core.NewRuleStepForTest(core.RuleStepFieldsForTest{Route: &openAPI})
+		judged, err := api.ServerJudgeLimitedTokenForTest(rig.Served, t.Context(), nil, judgedCaller, step, nil)
+		want := testserver.LayerVerdict{Passed: true}
+		if got := testserver.JudgeVerdict(t, rig.Served, request, judged, err); got != want {
+			t.Errorf("the limited-token judge answered %+v, want %+v", got, want)
 		}
 	})
 
@@ -172,11 +168,6 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 			}
 		}
 		t.Run("restricted-credentials", func(t *testing.T) {
-			const invocation = "/api/v2/me/invocations/restricted"
-			unproven := rig.Serve(apitest.BrokerRequest(t, http.MethodGet, invocation, nil, "DPoP "+token, ""))
-			if unproven.Code != http.StatusUnauthorized || apitest.GateRefusalOf(unproven).Code != "BROKER_TOKEN_PROOF_INVALID" {
-				t.Errorf("GET %s with no proof = %d %s, want 401 BROKER_TOKEN_PROOF_INVALID", invocation, unproven.Code, unproven.Body)
-			}
 			for _, service := range []struct {
 				name, code string
 				status     int
@@ -194,8 +185,6 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 					if document := read(requestkit.OpenAPIV2Path); document.Code != http.StatusOK || !bytes.Equal(document.Body.Bytes(), public[0].Body.Bytes()) {
 						t.Errorf("GET %s = %d %d bytes, want the public document's 200 and %d identical bytes", requestkit.OpenAPIV2Path, document.Code, document.Body.Len(), public[0].Body.Len())
 					}
-					testserver.RequireInvocationRead(t, read(invocation), "restricted", nil, []string{}, []string{}, []*int{})
-					testserver.RequireInvocationRead(t, read(invocation+"%3A1"), "restricted:1", nil, []string{}, []string{}, []*int{})
 					if me := read("/api/v2/me"); me.Code != service.status || apitest.GateRefusalOf(me).Code != service.code {
 						t.Errorf("GET /api/v2/me = %d %s, want %d %s", me.Code, me.Body, service.status, service.code)
 					}
@@ -260,26 +249,22 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 			return row
 		}
 		limited := []string{"APPROVE_ONLY_TOKEN", "RESULTS_ONLY_TOKEN", "AS_OF_TOKEN_NOT_SERVED", "DEPLOYS_ONLY_TOKEN"}
-		holds := func(name string, codes map[string]any, public bool) {
-			for _, code := range limited {
-				if _, exists := codes[code]; exists {
-					t.Errorf("%s lists %s, which the route does not answer", name, code)
-				}
-			}
-			// A publisher's token with no read mark gets it (TestAMalformedServiceTokenIsRefusedOnItsReadsAndCallerIntrospection).
-			if got := fmt.Sprint(codes["READ_ONLY_TOKEN"]); got != "403" {
-				t.Errorf("%s lists READ_ONLY_TOKEN at %s, want 403", name, got)
-			}
-			for _, callerCode := range api.CallerCodes() {
-				_, exists := codes[callerCode.Name()]
-				if want := !public || callerCode == apicode.Unauthorized; exists != want {
-					t.Errorf("%s lists %s: %t, want %t", name, callerCode.Name(), exists, want)
-				}
+		documentCodes := operation("/api/v2/openapi").RefusalCodes
+		for _, code := range limited {
+			if _, exists := documentCodes[code]; exists {
+				t.Errorf("%s lists %s, which the route does not answer", apitest.IntrospectionDocument, code)
 			}
 		}
-		documentCodes := operation("/api/v2/openapi").RefusalCodes
-		holds(apitest.IntrospectionDocument, documentCodes, true)
-		holds(apitest.IntrospectionInvocation, operation("/api/v2/me/invocations/{id}").RefusalCodes, false)
+		// A publisher's token with no read mark gets it (TestAMalformedServiceTokenIsRefusedOnItsReadsAndCallerIntrospection).
+		if got := fmt.Sprint(documentCodes["READ_ONLY_TOKEN"]); got != "403" {
+			t.Errorf("%s lists READ_ONLY_TOKEN at %s, want 403", apitest.IntrospectionDocument, got)
+		}
+		for _, callerCode := range api.CallerCodes() {
+			_, exists := documentCodes[callerCode.Name()]
+			if want := callerCode == apicode.Unauthorized; exists != want {
+				t.Errorf("%s lists %s: %t, want %t", apitest.IntrospectionDocument, callerCode.Name(), exists, want)
+			}
+		}
 		me := operation("/api/v2/me")
 		for _, code := range limited[:2] {
 			if got := me.RefusalCodes[code]; got != float64(http.StatusForbidden) {
@@ -336,10 +321,7 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 				var wantDeployMessage string
 				if row.name == "deploys-only" {
 					wantDeployMessage = row.prefix + strings.Join(listed, ", ") + ")"
-					if len(introspection) != 0 {
-						wantDeployMessage += " and the caller-introspection routes (" + strings.Join(introspection, ", ") + ")"
-					}
-					wantDeployMessage += ": nothing ran"
+					wantDeployMessage += " and the caller-introspection route (" + strings.Join(introspection, ", ") + "): nothing ran"
 				}
 				wantRoutes := append(slices.Clone(listed), introspection...)
 				slices.Sort(wantRoutes)
@@ -373,7 +355,7 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 		t.Run("read-only", func(t *testing.T) {
 			const want = "this request's credential is a read-only token, which may call only the GET routes Dispatch classes as reads" +
 				" (all but GET /api/v1/agents/{session_id}/stream/history, GET /api/v2/agents/{session_id}/stream/history)" +
-				" and the caller-introspection routes (GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran"
+				" and the caller-introspection route (GET /api/v2/openapi): nothing ran"
 			rig.Broker.Says("read-only", apitest.ReadOnlyToken(caller.Jkt))
 			for _, named := range []string{"POST /api/v2/issues", "POST /api/v1/issues", "GET /api/v2/agents/a-session/stream/history"} {
 				method, path, _ := strings.Cut(named, " ")
@@ -390,10 +372,10 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 			rig.Broker.Says("deploys-only", apitest.DeploysOnlyToken(caller.Jkt))
 			omitted := api.ServerRoutesForTest(rig.Served)
 			at := slices.IndexFunc(omitted, func(route core.ApiRouteForTest) bool {
-				return route.Method+" "+route.Pattern == apitest.IntrospectionInvocation
+				return route.Method+" "+route.Pattern == apitest.IntrospectionDocument
 			})
 			if at < 0 || !omitted[at].CallerIntrospection {
-				t.Fatalf("%s is not mounted as caller introspection", apitest.IntrospectionInvocation)
+				t.Fatalf("%s is not mounted as caller introspection", apitest.IntrospectionDocument)
 			}
 			omitted[at].CallerIntrospection = false
 			(*api.ServerDeploysRefusalForTest(rig.Served)) = api.DeploysOnlyRefusalForTest(omitted)
@@ -407,19 +389,19 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 				t.Fatalf("custom mounted server %s, want 403 DEPLOYS_ONLY_TOKEN", why)
 			}
 			message := apitest.GateRefusalOf(response).Error
-			if strings.Contains(message, apitest.IntrospectionInvocation) || !strings.Contains(message, "GET /api/v2/openapi") {
-				t.Fatalf("a refusal must name the caller-introspection routes that its server mounts, and no other: %q", message)
+			if strings.Contains(message, apitest.IntrospectionDocument) || strings.Contains(message, "caller-introspection") || !strings.HasSuffix(message, "): nothing ran") {
+				t.Fatalf("a refusal must name a caller-introspection route only where its server mounts one: %q", message)
 			}
 			response = httptest.NewRecorder()
-			mux.ServeHTTP(response, caller.Presenting(t, http.MethodGet, "/api/v2/me/invocations/omitted", "deploys-only", nil))
+			mux.ServeHTTP(response, caller.Presenting(t, omitted[at].Method, omitted[at].Pattern, "deploys-only", nil))
 			if why := apitest.NotTheGatesRefusal(response, "DEPLOYS_ONLY_TOKEN", ""); why != "" {
-				t.Fatalf("unmarked mounted invocation route %s, want 403 DEPLOYS_ONLY_TOKEN", why)
+				t.Fatalf("the mounted route without its mark %s, want 403 DEPLOYS_ONLY_TOKEN", why)
 			}
 		})
 	})
 }
 
-func driveCallerIntrospectionAdmission(t *testing.T, routes []core.ApiRouteForTest) {
+func driveCallerIntrospectionAdmission(t *testing.T, route core.ApiRouteForTest) {
 	t.Helper()
 	database := storetest.Open(t)
 	if err := testserver.WriteCredentialClassRows(t.Context(), database); err != nil {
@@ -477,13 +459,10 @@ func driveCallerIntrospectionAdmission(t *testing.T, routes []core.ApiRouteForTe
 					t.Fatalf("POST /api/v2/issues = %d %s, want 403 SIGN_IN_REQUIRED", response.Code, response.Body)
 				}
 			}
-			for _, route := range routes {
-				assertIntrospectionAdmits(t, rig.Served, route, class.Request(t, route.Method, testserver.ReadOnlyProbePath(route.Pattern), testserver.RouteProbeBodyValue(route)))
-			}
+			assertIntrospectionAdmits(t, rig.Served, route, class.Request(t, route.Method, testserver.ReadOnlyProbePath(route.Pattern), testserver.RouteProbeBodyValue(route)))
 		})
 	}
 	t.Run("anonymous", func(t *testing.T) {
-		route := routes[0]
 		assertIntrospectionAdmits(t, rig.Served, route, apitest.BrokerRequest(t, route.Method, route.Pattern, nil, "", ""))
 	})
 }

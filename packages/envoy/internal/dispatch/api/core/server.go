@@ -317,11 +317,9 @@ type Deps struct {
 	// /api/v2 thread and Inbox marks - judges it against Clock's now plus agentStateCutoffSkew
 	// (parseAgentStateCutoff). A Define use (recordDefineUse) and a Rewrite request's
 	// writing_check_events row (recordWritingCheck) are dated at Clock's now, whose UTC day a
-	// reader of those records counts them on. GET /api/v1/merge-window/repos/{owner}/{name}/tail
-	// makes its plan at Clock's now, which the window's bounds on its reads of GitHub and of the
-	// queue are judged from (delivery.ReadWindowTail). The Legion board (getLegionBoard) answers the
-	// computed_at of Clock's now and its facts as of it, as the delivery hub computing the same body
-	// does. Nil, which every deployment leaves it, is
+	// reader of those records counts them on. The Legion board (getLegionBoard) answers the computed_at
+	// of Clock's now and its facts as of it, as the delivery hub computing the same body does. Nil,
+	// which every deployment leaves it, is
 	// clock.Real(), for a server Register builds and for one built directly alike
 	// (server.clock); a test passes a clocktest.Fake and moves it.
 	Clock clock.Clock

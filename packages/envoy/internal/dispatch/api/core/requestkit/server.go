@@ -77,7 +77,7 @@ func limitedGateActor(caller core.RuleCaller) model.Actor {
 
 // CallerIntrospectionRefusalSuffix is the end of the message that refuses a results-only, a
 // deploys-only, an approve-only or a read-only token, or Legion's staging publisher: the
-// caller-introspection routes the server mounts, which each of them may also call. The same
+// caller-introspection route the server mounts, which each of them may also call. The same
 // message names both sets of routes on every refusal, /api/v1 and GET /ws/live included.
 func CallerIntrospectionRefusalSuffix(routes []core.ApiRoute) string {
 	var names []string
@@ -89,5 +89,5 @@ func CallerIntrospectionRefusalSuffix(routes []core.ApiRoute) string {
 	if len(names) == 0 {
 		return ": nothing ran"
 	}
-	return " and the caller-introspection routes (" + strings.Join(names, ", ") + "): nothing ran"
+	return " and the caller-introspection route (" + strings.Join(names, ", ") + "): nothing ran"
 }

@@ -109,26 +109,4 @@ func TestADefineUseIsItsReadersWordsAndNoOneElses(t *testing.T) {
 	if want := []ReaderWord{{Word: "cursor", Times: 1, Last: day.Add(time.Hour)}, {Word: "Store", Times: 1, Last: day}}; !sameWords(before, want) {
 		t.Errorf("alice's words before %s = %+v, want %+v", day.Add(90*time.Minute), before, want)
 	}
-
-	for _, page := range []struct {
-		login         string
-		limit, offset int
-		want          []ReaderWord
-		total         int
-	}{
-		{"alice", 2, 0, aliceWords[:2], 3},
-		{"alice", 2, 2, aliceWords[2:], 3},
-		{"alice", 50, 3, []ReaderWord{}, 3},
-		{"bob", 1, 1, bobWords[1:], 2},
-		{"bob", 50, 2, []ReaderWord{}, 2},
-		{"carol", 50, 1, []ReaderWord{}, 0},
-	} {
-		words, total, err := store.ReaderWordsPage(ctx, page.login, time.Time{}, WordsSeen{}, page.limit, page.offset)
-		if err != nil {
-			t.Fatalf("read %s's words, %d from %d: %v", page.login, page.limit, page.offset, err)
-		}
-		if !sameWords(words, page.want) || total != page.total {
-			t.Errorf("%s's words, %d from %d = %+v of %d, want %+v of %d", page.login, page.limit, page.offset, words, total, page.want, page.total)
-		}
-	}
 }

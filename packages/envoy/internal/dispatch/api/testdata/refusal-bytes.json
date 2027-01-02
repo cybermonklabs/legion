@@ -45,7 +45,7 @@
     "headers": {
       "Link": ["\u003c/api/v2/issues\u003e; rel=\"successor-version\""]
     },
-    "body": "{\"code\":\"APPROVE_ONLY_TOKEN\",\"error\":\"this request's credential is an approve-only token, which may call only the routes Dispatch's approve list names (on /api/v1: DELETE /api/v1/me/agent-tokens/{id}, POST /api/v1/artifacts/{id}/blocks/{block_id}/keep, POST /api/v1/artifacts/{id}/reviews, POST /api/v1/artifacts/{id}/versions/{number}/reviews, POST /api/v1/asks/{id}/answer, POST /api/v1/credential-grants/{id}/revoke, POST /api/v1/credential-requests/machine-lookup, POST /api/v1/credential-requests/{id}/approve, POST /api/v1/credential-requests/{id}/deny; on /api/v2: DELETE /api/v2/credential-grants/{id}, DELETE /api/v2/machine-logins/{id}, DELETE /api/v2/me/agent-tokens/{id}, DELETE /api/v2/me/signins/{id}, DELETE /api/v2/tokens/{id}, POST /api/v2/artifacts/{id}/reviews, POST /api/v2/machine-login-lookups, PUT /api/v2/asks/{id}/state (state answered), PUT /api/v2/credential-requests/{id}/state (state approved or denied), PUT /api/v2/issues/{key}/decisions/{block_id}/state (state kept)) and the caller-introspection routes (GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\"}\n",
+    "body": "{\"code\":\"APPROVE_ONLY_TOKEN\",\"error\":\"this request's credential is an approve-only token, which may call only the routes Dispatch's approve list names (on /api/v1: DELETE /api/v1/me/agent-tokens/{id}, POST /api/v1/artifacts/{id}/blocks/{block_id}/keep, POST /api/v1/artifacts/{id}/reviews, POST /api/v1/artifacts/{id}/versions/{number}/reviews, POST /api/v1/asks/{id}/answer, POST /api/v1/credential-grants/{id}/revoke, POST /api/v1/credential-requests/machine-lookup, POST /api/v1/credential-requests/{id}/approve, POST /api/v1/credential-requests/{id}/deny; on /api/v2: DELETE /api/v2/credential-grants/{id}, DELETE /api/v2/machine-logins/{id}, DELETE /api/v2/me/agent-tokens/{id}, DELETE /api/v2/me/signins/{id}, DELETE /api/v2/tokens/{id}, POST /api/v2/artifacts/{id}/reviews, POST /api/v2/machine-login-lookups, PUT /api/v2/asks/{id}/state (state answered), PUT /api/v2/credential-requests/{id}/state (state approved or denied), PUT /api/v2/issues/{key}/decisions/{block_id}/state (state kept)) and the caller-introspection route (GET /api/v2/openapi): nothing ran\"}\n",
     "message_change": {
       "kind": "limited-token message",
       "pull_request": 6997
@@ -821,7 +821,7 @@
     "headers": {
       "Link": ["\u003c/api/v2/issues/NOPE-1\u003e; rel=\"successor-version\""]
     },
-    "body": "{\"code\":\"DEPLOYS_ONLY_TOKEN\",\"error\":\"this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (GET /api/v1/whoami, POST /api/v2/deploys, GET /api/v2/me) and the caller-introspection routes (GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\"}\n",
+    "body": "{\"code\":\"DEPLOYS_ONLY_TOKEN\",\"error\":\"this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (GET /api/v1/whoami, POST /api/v2/deploys, GET /api/v2/me) and the caller-introspection route (GET /api/v2/openapi): nothing ran\"}\n",
     "message_change": {
       "kind": "limited-token message",
       "pull_request": 10744
@@ -1056,7 +1056,7 @@
     "headers": {
       "Link": ["\u003c/api/v2/issues\u003e; rel=\"successor-version\""]
     },
-    "body": "{\"code\":\"READ_ONLY_TOKEN\",\"error\":\"this request's credential is a read-only token, which may call only the GET routes Dispatch classes as reads (all but GET /api/v1/agents/{session_id}/stream/history, GET /api/v2/agents/{session_id}/stream/history) and the caller-introspection routes (GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\"}\n",
+    "body": "{\"code\":\"READ_ONLY_TOKEN\",\"error\":\"this request's credential is a read-only token, which may call only the GET routes Dispatch classes as reads (all but GET /api/v1/agents/{session_id}/stream/history, GET /api/v2/agents/{session_id}/stream/history) and the caller-introspection route (GET /api/v2/openapi): nothing ran\"}\n",
     "message_change": {
       "kind": "limited-token message",
       "pull_request": 10744
@@ -1088,7 +1088,7 @@
     "headers": {
       "Link": ["\u003c/api/v2/issues/NOPE-1\u003e; rel=\"successor-version\""]
     },
-    "body": "{\"code\":\"RESULTS_ONLY_TOKEN\",\"error\":\"this request's credential is a results token, which may call only the routes Dispatch's results list names (POST /api/v1/projects/{key}/results, POST /api/v2/projects/{key}/spec-check-results) and the caller-introspection routes (GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\"}\n",
+    "body": "{\"code\":\"RESULTS_ONLY_TOKEN\",\"error\":\"this request's credential is a results token, which may call only the routes Dispatch's results list names (POST /api/v1/projects/{key}/results, POST /api/v2/projects/{key}/spec-check-results) and the caller-introspection route (GET /api/v2/openapi): nothing ran\"}\n",
     "message_change": {
       "kind": "limited-token message",
       "pull_request": 6997
@@ -1807,7 +1807,7 @@
     "status": 403,
     "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#deploys_only_token\",\"title\":\"Forbidden\",\"status\":403,\"detail\":\"this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (GET /api/v1/whoami, POST /api/v2/deploys, GET /api/v2/me) and the caller-introspection routes (GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\",\"code\":\"DEPLOYS_ONLY_TOKEN\",\"error\":\"this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (GET /api/v1/whoami, POST /api/v2/deploys, GET /api/v2/me) and the caller-introspection routes (GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\"}\n",
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#deploys_only_token\",\"title\":\"Forbidden\",\"status\":403,\"detail\":\"this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (GET /api/v1/whoami, POST /api/v2/deploys, GET /api/v2/me) and the caller-introspection route (GET /api/v2/openapi): nothing ran\",\"code\":\"DEPLOYS_ONLY_TOKEN\",\"error\":\"this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (GET /api/v1/whoami, POST /api/v2/deploys, GET /api/v2/me) and the caller-introspection route (GET /api/v2/openapi): nothing ran\"}\n",
     "message_change": {
       "kind": "limited-token message",
       "pull_request": 10744
@@ -1971,7 +1971,7 @@
     "status": 403,
     "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#results_only_token\",\"title\":\"Forbidden\",\"status\":403,\"detail\":\"this request's credential is a results token, which may call only the routes Dispatch's results list names (POST /api/v1/projects/{key}/results, POST /api/v2/projects/{key}/spec-check-results) and the caller-introspection routes (GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\",\"code\":\"RESULTS_ONLY_TOKEN\",\"error\":\"this request's credential is a results token, which may call only the routes Dispatch's results list names (POST /api/v1/projects/{key}/results, POST /api/v2/projects/{key}/spec-check-results) and the caller-introspection routes (GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\"}\n",
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#results_only_token\",\"title\":\"Forbidden\",\"status\":403,\"detail\":\"this request's credential is a results token, which may call only the routes Dispatch's results list names (POST /api/v1/projects/{key}/results, POST /api/v2/projects/{key}/spec-check-results) and the caller-introspection route (GET /api/v2/openapi): nothing ran\",\"code\":\"RESULTS_ONLY_TOKEN\",\"error\":\"this request's credential is a results token, which may call only the routes Dispatch's results list names (POST /api/v1/projects/{key}/results, POST /api/v2/projects/{key}/spec-check-results) and the caller-introspection route (GET /api/v2/openapi): nothing ran\"}\n",
     "message_change": {
       "kind": "limited-token message",
       "pull_request": 6997
@@ -2165,7 +2165,7 @@
     "status": 403,
     "content_type": "application/json",
     "headers": {},
-    "body": "{\"code\":\"DEPLOYS_ONLY_TOKEN\",\"error\":\"this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (GET /api/v1/whoami, POST /api/v2/deploys, GET /api/v2/me) and the caller-introspection routes (GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\"}\n",
+    "body": "{\"code\":\"DEPLOYS_ONLY_TOKEN\",\"error\":\"this request's credential is a deploys token, which may call only the routes Dispatch's deploys list names (GET /api/v1/whoami, POST /api/v2/deploys, GET /api/v2/me) and the caller-introspection route (GET /api/v2/openapi): nothing ran\"}\n",
     "message_change": {
       "kind": "limited-token message",
       "pull_request": 10744

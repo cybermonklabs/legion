@@ -117,7 +117,7 @@ var (
 )
 
 var (
-	ServiceCallerRequired = both("SERVICE_CALLER_REQUIRED", http.StatusForbidden, "The read is a service's alone and the credential is not one it admits: only a verified service account, or a broker token that names no person and no project, reads the covered repositories, and only the project's read-only broker service reads its exclusion roster.")
+	ServiceCallerRequired = v2Only("SERVICE_CALLER_REQUIRED", http.StatusForbidden, "The read is a service's alone and the credential is not one it admits: only the project's read-only broker service reads its exclusion roster.")
 )
 
 var (

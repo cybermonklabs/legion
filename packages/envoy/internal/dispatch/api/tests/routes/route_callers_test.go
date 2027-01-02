@@ -189,9 +189,6 @@ func TestRegisterRefusesARouteWithNoCallerRule(t *testing.T) {
 		{"a project repositories' reader's rule naming a code", "GET " + access.ProjectRepositoriesPatternForTest, []string{"/api/v2"}, func(row *core.RouteRowForTest) {
 			row.Caller.Refusal = apicode.ProjectRepositoryReaderRequired
 		}},
-		{"a service caller's rule naming a code", "GET /covered-repositories", []string{"/api/v2"}, func(row *core.RouteRowForTest) {
-			row.Caller.Refusal = apicode.ServiceCallerRequired
-		}},
 		{"an unscoped rule naming a code", "GET /legion/admission-blocks", []string{"/api/v2"}, func(row *core.RouteRowForTest) {
 			row.Caller.Refusal = apicode.ProjectScope
 		}},
@@ -513,20 +510,6 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 			{why: "the shared token naming the path's session", caller: shared, path: map[string]string{"session_id": "s-1"}, body: pathSessionBody, decode: true, admitted: true},
 			{why: "the shared token naming no session, which the handler refuses", caller: shared, path: map[string]string{"session_id": "s-1"}, body: "{}", decode: true, admitted: true},
 			{why: "a person at a browser", caller: person, path: map[string]string{"session_id": "s-1"}, body: "{}", decode: true, refusal: apicode.SessionScope},
-		}},
-		{"GET /api/v2/covered-repositories", []callerCase{
-			{why: "a caller that resolves to nobody", caller: unresolved, refusal: apicode.Code{}},
-			{why: "a person at a browser", caller: person, refusal: apicode.ServiceCallerRequired},
-			{why: "a personal token that holds person", caller: personToken, refusal: apicode.ServiceCallerRequired},
-			{why: "the shared token", caller: shared, refusal: apicode.ServiceCallerRequired},
-			{why: "a session's broker token", caller: session("s-1"), dpop: true, refusal: apicode.ServiceCallerRequired},
-			{why: "a verified service account", caller: serviceAccount("system:serviceaccount:other:other"), admitted: true},
-			{why: "a verified service account the project repositories' readers list", caller: serviceAccount(listedReader), admitted: true},
-			{why: "a service account that acts for a person", caller: serviceAccountOf("system:serviceaccount:other:other", new("alice@example.com")), refusal: apicode.ServiceCallerRequired},
-			{why: "a service-account credential that names no service", caller: *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Credential: &model.Credential{ServiceAccount: true}}}), refusal: apicode.ServiceCallerRequired},
-			{why: "a service named on a credential that is no service account's and names no project scope", caller: *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Service: new("example/job"), Credential: &model.Credential{}}}), dpop: true, refusal: apicode.ServiceCallerRequired},
-			{why: "a job's broker token naming its one project", caller: jobToken, dpop: true, refusal: apicode.ServiceCallerRequired},
-			{why: "an account entry's broker token naming no person and no project", caller: accountEntry, dpop: true, admitted: true},
 		}},
 		{"GET /api/v2/legion/admission-blocks", []callerCase{
 			{why: "a caller that resolves to nobody", caller: unresolved, refusal: apicode.Code{}},

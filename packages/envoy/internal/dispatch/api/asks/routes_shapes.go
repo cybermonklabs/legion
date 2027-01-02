@@ -2,13 +2,6 @@
 // How a route states its shape is in core's routes_shapes.go.
 package asks
 
-type relatedChecksQuery struct {
-	Project    string `query:"project"`
-	SourceKind string `query:"source_kind"`
-	From       string `query:"from"`
-	To         string `query:"to"`
-}
-
 type issueAsksQuery struct {
 	State            string `query:"state"`
 	Thread           string `query:"thread" enum:"1"`

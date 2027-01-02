@@ -38,7 +38,7 @@
 ["TestTwoBuildsLeaveADocumentsNodeTheCensusNamesAndItsCureClears"]	120
 ["TestTwoBuildsPassMessagesBothWays"]	120
 ["TestTwoBuildsReadEachOthersSendsToAStoppedLegionAgent"]	120
-["TestTwoBuildsRemoveOnlyAnUntouchedDocumentAndRestoreNone"]	120
+["TestTwoBuildsRemoveOnlyAnUntouchedDocument"]	120
 ["TestTwoBuildsRollBackToTheEarlierBuildAndFindNothingDeleted"]	120
 ["TestTwoBuildsSerialiseOneOwnersWritersBothWays"]	120
 ["TestTwoBuildsWriteTheSameBlockRowsForABodyThatStartsWithAByteOrderMark"]	120

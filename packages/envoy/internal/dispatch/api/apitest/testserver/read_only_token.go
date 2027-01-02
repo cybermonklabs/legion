@@ -72,13 +72,12 @@ func ServedRoutes(served *api.ServerForTest) []core.ApiRouteForTest {
 }
 
 type ReadOnlyWalkToken struct {
-	Name                      string
-	Token                     string
-	Cut                       string
-	Actor                     model.Actor
-	Credential                *model.Credential
-	Personal                  bool
-	ServesCoveredRepositories bool
+	Name       string
+	Token      string
+	Cut        string
+	Actor      model.Actor
+	Credential *model.Credential
+	Personal   bool
 }
 
 func ReadOnlyPersonalTokens(t *testing.T, rig *BrokerTokenRig) []ReadOnlyWalkToken {

@@ -55,7 +55,6 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(issues.ActorAct{}):                        "IssueStateActorAct",
 	reflect.TypeOf(issues.ActorOrigin{}):                     "IssueStateActorOrigin",
 	reflect.TypeOf(issues.StateInput{}):                      "IssueStateInput",
-	reflect.TypeOf(invocations.Response{}):                   "InvocationRead",
 	reflect.TypeOf(invocations.Step{}):                       "InvocationStep",
 	reflect.TypeOf(apilegion.IssueWorkflowRead{}):            "IssueWorkflowSnapshot",
 	reflect.TypeOf(apilegion.ProjectPlansRead{}):             "ProjectPlans",

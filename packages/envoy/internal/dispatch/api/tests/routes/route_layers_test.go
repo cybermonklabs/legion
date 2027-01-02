@@ -93,8 +93,8 @@ func TestTheLimitedTokenJudgeRefusesAServiceCallerAsItsGate(t *testing.T) {
 		want              testserver.LayerVerdict
 	}{
 		{"the Dispatch judge's read-only credential on a write", "PATCH /api/v2/issues/{key}", "/api/v2/issues/D-1", dispatchJudge, true, unauthorized},
-		{"the Dispatch judge's credential that is not read-only on caller introspection", apitest.IntrospectionInvocation, "/api/v2/me/invocations/one", writingJudge, true, unauthorized},
-		{"the Dispatch judge's credential that names a project on caller introspection", apitest.IntrospectionInvocation, "/api/v2/me/invocations/one", projectJudge, true, unauthorized},
+		{"the Dispatch judge's credential that is not read-only on caller introspection", apitest.IntrospectionDocument, "/api/v2/openapi", writingJudge, true, unauthorized},
+		{"the Dispatch judge's credential that names a project on caller introspection", apitest.IntrospectionDocument, "/api/v2/openapi", projectJudge, true, unauthorized},
 		{"the Legion publisher's writing credential on a write", "PATCH /api/v2/issues/{key}", "/api/v2/issues/D-1", writingPublisher, true, publisherRefused},
 		{"the Legion publisher's read-only credential on a read other than its staging records", "GET /api/v2/issues/{key}", "/api/v2/issues/D-1", readingPublisher, true, publisherRefused},
 		{"a service-account token whose subject is the Legion publisher's name, which the gate does not resolve", "PATCH /api/v2/issues/{key}", "/api/v2/issues/D-1",

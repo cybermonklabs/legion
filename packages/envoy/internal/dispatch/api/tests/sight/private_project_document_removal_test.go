@@ -52,7 +52,7 @@ func shortDocumentID(id string) string {
 	return id[:32]
 }
 
-func TestARemovalRestoreOrTextReadOfAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
+func TestARemovalOrTextReadOfAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{})
 	open := rig.Issue(t, apitest.PrivateTestProject, "The documents a removal names", nil)
@@ -76,16 +76,6 @@ func TestARemovalRestoreOrTextReadOfAPrivateProjectsDocumentAnswersAsAMissingOne
 				hiddenDocumentCase{route, "a closed issue's document", closed.ID, short, http.StatusConflict, apicode.IssueClosed},
 				hiddenDocumentCase{route, "a project's document", rig.Private.Document, short, http.StatusBadRequest, apicode.ArtifactProjectDocument},
 				hiddenDocumentCase{route, "a document an earlier build marked deleted", marked.ID, short, http.StatusNoContent, apicode.Code{}})
-		}
-	}
-	for _, route := range []string{"POST /api/v1/artifacts/{id}/restores", "POST /api/v2/artifacts/{id}/restores"} {
-		for _, short := range []bool{false, true} {
-			cases = append(cases,
-				hiddenDocumentCase{route, "a document written in", written.ID, short, http.StatusConflict, apicode.RestoreNotAvailable},
-				hiddenDocumentCase{route, "an untouched document of an open issue", untouched.ID, short, http.StatusConflict, apicode.RestoreNotAvailable},
-				hiddenDocumentCase{route, "a closed issue's document", closed.ID, short, http.StatusConflict, apicode.RestoreNotAvailable},
-				hiddenDocumentCase{route, "a project's document", rig.Private.Document, short, http.StatusConflict, apicode.RestoreNotAvailable},
-				hiddenDocumentCase{route, "a document an earlier build marked deleted", marked.ID, short, http.StatusConflict, apicode.RestoreNotAvailable})
 		}
 	}
 	for _, short := range []bool{false, true} {
@@ -178,7 +168,6 @@ func TestARemovalRestoreOrTextReadOfAPrivateProjectsDocumentAnswersAsAMissingOne
 
 	for _, name := range []string{
 		"GET /api/v1/artifacts/{id}", "GET /api/v1/artifacts/{id}/text", "DELETE /api/v1/artifacts/{id}", "DELETE /api/v2/artifacts/{id}",
-		"POST /api/v1/artifacts/{id}/restores", "POST /api/v2/artifacts/{id}/restores",
 	} {
 		route := testserver.TableRoute(t, name)
 		for index, caller := range callers {
@@ -195,7 +184,7 @@ func TestARemovalRestoreOrTextReadOfAPrivateProjectsDocumentAnswersAsAMissingOne
 			}
 			answer := rig.Answer(caller, route.Method, strings.Replace(route.Pattern, "{id}", other, 1), "", otherKey)
 			compared++
-			want := map[string]int{http.MethodGet: http.StatusOK, http.MethodDelete: http.StatusBadRequest, http.MethodPost: http.StatusConflict}[route.Method]
+			want := map[string]int{http.MethodGet: http.StatusOK, http.MethodDelete: http.StatusBadRequest}[route.Method]
 			switch {
 			case refused:
 				if fault := refusalFault(t, route, answer, code); fault != "" {

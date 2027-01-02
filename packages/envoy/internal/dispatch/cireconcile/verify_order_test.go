@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -438,7 +439,7 @@ func TestVerifyReacquiringTheLeasePlacesAnotherHoldersAnswerAfterOlderReads(t *t
 		}
 		return afterReadListing{Writer: writer, after: func() {
 			listed.Do(func() {
-				if held, err := duty.LeaseHeld(h.ctx, h.pool, VerifyLease); err != nil || !held {
+				if held, err := dutytest.LeaseHeld(h.ctx, h.pool, VerifyLease); err != nil || !held {
 					t.Fatalf("process B's read listing holds the lease = %v, %v; want true", held, err)
 				}
 				h.askRead(reads...)
@@ -529,7 +530,7 @@ func TestVerifyPassLeavesReplenishedRequestsForItsSuccessor(t *testing.T) {
 	if late := taken.since(passEnd); len(late) != 0 {
 		t.Errorf("the verify pass took up %v after its bound fell; want nothing taken up after it", late)
 	}
-	if held, err := duty.LeaseHeld(h.ctx, h.pool, VerifyLease); err != nil || held {
+	if held, err := dutytest.LeaseHeld(h.ctx, h.pool, VerifyLease); err != nil || held {
 		t.Fatalf("verify lease held after the deadline = %t, %v; want false", held, err)
 	}
 	lines := h.lines("ci verify reached its pass deadline; unfinished requests stay queued")

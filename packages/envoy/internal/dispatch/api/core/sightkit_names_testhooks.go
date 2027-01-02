@@ -91,7 +91,6 @@ var (
 	OwnerOfForTest                   = sightkit.OwnerOfForTest
 	PersonCredentialForTest          = sightkit.PersonCredentialForTest
 	ProofStoreFaultForTest           = sightkit.ProofStoreFaultForTest
-	ProvesServiceAloneForTest        = sightkit.ProvesServiceAloneForTest
 	ReadSightRowForTest              = sightkit.ReadSightRowForTest
 	ReadTaskPlanHolderForTest        = sightkit.ReadTaskPlanHolderForTest
 	SeenAskStatementForTest          = sightkit.SeenAskStatementForTest

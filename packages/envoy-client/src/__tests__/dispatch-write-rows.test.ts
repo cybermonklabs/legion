@@ -434,11 +434,6 @@ const CASES: readonly WriteRowCase[] = [
     route: "POST /api/v2/issues/{key}/artifacts",
     call: (client) => client.artifact("ACME-1", content),
   },
-  {
-    method: "restoreArtifact",
-    route: "POST /api/v2/artifacts/{id}/restores",
-    call: (client) => client.restoreArtifact("doc-1", actor),
-  },
 ];
 
 type Echo = "this" | "none" | "other";

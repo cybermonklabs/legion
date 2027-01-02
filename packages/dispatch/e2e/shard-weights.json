@@ -1317,7 +1317,7 @@
         "Define on the margin answers beside the words, and the asking agent's answer comes beside it": 6.5,
         "Define on the reading pane answers beside the words, and the asking agent's answer comes beside it": 6.61,
         "Define on the reply thread answers beside the words, and the asking agent's answer comes beside it": 6.62,
-        "a definition is its reader's alone, and its words are her words": 1.83,
+        "a definition is its reader's alone": 1.83,
         "a spec's read and edit views and a project document's read view define words and change nothing": 3.23,
         "an anchored ask's quote offers no Define and d over it sends no definition, while Quote reply takes it": 1.69,
         "an unresponsive asking session gets no side question, and an answer past the wait is not shown": 2.35,

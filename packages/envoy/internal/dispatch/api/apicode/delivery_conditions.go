@@ -29,6 +29,6 @@ var (
 	// /shadow, on a Dispatch that holds no merge bot records (api.Deps.MergeBot nil).
 	MergeBotUnconfigured = Condition{"merge bot unconfigured"}
 	// MergeBotRepositoryUnserved is a read of a repository outside this process's merge window, GET
-	// /api/v2/merge-bot/shadow or /api/v2/merge-window/tail.
+	// /api/v2/merge-bot/shadow.
 	MergeBotRepositoryUnserved = Condition{"merge bot repository unserved"}
 )

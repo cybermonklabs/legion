@@ -38,9 +38,5 @@ var (
 )
 
 var (
-	ReaderWordsForbidden = v2Only("READER_WORDS_FORBIDDEN", http.StatusForbidden, "A person reads only their own recorded words; an agent's token reads any reader's.")
-)
-
-var (
 	AsOfSearchNotFilled = v1Only(contracts.DispatchAsOfSearchNotFilled, http.StatusConflict)
 )

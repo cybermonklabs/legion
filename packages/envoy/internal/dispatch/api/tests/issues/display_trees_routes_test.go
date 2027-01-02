@@ -50,7 +50,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
-	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -300,7 +299,6 @@ var plainTextFields = []plainTextField{
 	{access.AgentStateRowForTest{}, "MachineLabel", plainProgramWords},
 	{delivery.ForwardMergesResponseForTest{}, "Reason", plainProgramWords},
 	{core.HeldMessages{}, "Reason", plainFixedWord},
-	{core.GoingActionV2{}, "Description", plainProgramWords},
 	{envoy.Session{}, "MachineLabel", plainProgramWords},
 	{model.IssueRouteReach{}, "RouteStatusReason", plainProgramWords},
 	{goingrun.Run{}, "StopReason", plainProgramWords},
@@ -318,7 +316,6 @@ var plainTextFields = []plainTextField{
 	{core.NewIssueSettings{}, "Label", "it is the name of the label that a new issue gets"},
 	{core.RouteIndexEntry{}, "Description", plainProgramWords},
 	{core.RouteIndexV2Entry{}, "Description", plainProgramWords},
-	{toolspec.ToolField{}, "Description", plainProgramWords},
 	{search.SearchRecordReadForTest{}, "Words", "the words that a person typed into the search"},
 	{search.SearchRecordReadForTest{}, "FallbackReason", plainProgramWords},
 	{model.SpecCheckRunRead{}, "Reason", plainProgramWords},

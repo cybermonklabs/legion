@@ -63,7 +63,6 @@ var callerKindMounts = map[string]string{
 	"callerResultSupersession":      "PUT /api/v2/results/{id}/supersession",
 	"callerResultsToken":            "POST /api/v2/projects/{key}/spec-check-results",
 	"callerRoleHolderDaemon":        "PUT /api/v2/issues/{key}/role-holder-session-set",
-	"callerServiceAlone":            "GET /api/v2/covered-repositories",
 	"callerSessionMoveConsumer":     "POST /api/v2/session-moves/assign",
 	"callerSettings":                "DELETE /api/v2/projects/{key}/legion/daemon",
 	"callerSettingsOrController":    "DELETE /api/v2/projects/{key}/architecture-sources/{owner}/{repo}",

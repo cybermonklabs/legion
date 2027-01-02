@@ -16,9 +16,6 @@ var (
 	// DocumentOfConversation is a file of an agent's conversation on a route of a project
 	// document's comments, asks, events or subscribers, which a conversation has none of.
 	DocumentOfConversation = Condition{"file of an agent's conversation"}
-	// DeletedNotDocument is the delete or the restore of an artifact that is a file or an image, or
-	// a file of an agent's conversation: only a document of an issue or a project is deleted.
-	DeletedNotDocument = Condition{"delete of an artifact that is no document"}
 	// SpecRenamed is the title correction of an issue's spec, whose name is fixed.
 	SpecRenamed = Condition{"title correction of the spec"}
 	// RenamedNotDocument is the title correction of an artifact that is a file or an image.
@@ -41,8 +38,6 @@ var (
 	ArtifactTouched = Condition{"document touched"}
 	// ProjectDocumentRemoved is a project's document on the removal of an untouched issue document.
 	ProjectDocumentRemoved = Condition{"removal of a project document"}
-	// RestoreWithheld is a restore of a document, which this Dispatch refuses.
-	RestoreWithheld = Condition{"restore withheld"}
 	// EarlierPageWrite is a write of document text from an earlier page, one that names its build
 	// and not the document-delete capability, made at a count of deletes other than the document's.
 	// Below it, the document was deleted since and the page cannot see the delete, so its text can

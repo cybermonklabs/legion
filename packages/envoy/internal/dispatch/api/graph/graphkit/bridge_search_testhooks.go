@@ -19,6 +19,8 @@ func NearCopyCheckRowIdForTest(v *NearCopyCheckRow) string { return v.id }
 
 func NearCopyCheckRowIssueForTest(v *NearCopyCheckRow) *string { return &v.Issue }
 
+type NearCopyCheckCandidateForTest = nearCopyCheckCandidate
+
 const NearCopyCheckFailedForTest = nearCopyCheckFailed
 
 func NewNearCopyCheckForTest(f core.NearCopyCheckFieldsForTest) *NearCopyCheck {

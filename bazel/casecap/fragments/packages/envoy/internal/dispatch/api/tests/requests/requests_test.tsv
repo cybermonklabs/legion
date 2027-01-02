@@ -39,7 +39,6 @@
 ["TestAPastTimeEventLogPageStopsAtTheCut"]	300
 ["TestAPastTimeEventLogPageUnderTheFallbackHorizonPool"]	300
 ["TestAPastTimeReadStoresNoDisplayTrees"]	300
-["TestAPersonReadsTheirOwnWordsAloneAndAnAgentReadsAnyones"]	300
 ["TestAPersonsPodLoginNamesItsPersonOnV2"]	300
 ["TestAPostDeletedAfterTheCutAnswersItsOwnEventsWithNoBody"]	300
 ["TestAPostDeletedAfterTheCutReadsAsDeletedInEveryThread"]	300
@@ -207,9 +206,7 @@
 ["TestTheIssueReadV2NotesItsShape"]	300
 ["TestTheKeyedLayerKeeps503CheckStatesUnsettledAndReleasesAnyOther503"]	300
 ["TestTheNewTypesAreReadButNotWrittenBeforeTheirNodePass"]	300
-["TestTheReaderWordsArePaged"]	300
 ["TestTheV1StreamFlushesThroughItsSuccessorLink"]	300
-["TestTheV2CatalogueServesEachArgumentsBounds"]	300
 ["TestTheV2ExperimentWriteNamesTheVariantTheV2ReadsAnswer"]	300
 ["TestTheV2IssueReadNamesWhatItBlocksAndCountsItsComments"]	300
 ["TestTheV2MeSaysWhetherTheCredentialMustSignInToWrite"]	300

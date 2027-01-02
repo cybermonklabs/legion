@@ -449,10 +449,8 @@ func requireServiceTokenHeldToItsRoutes(t *testing.T, f judgeDispatchFixture, se
 	if reads != len(own) {
 		t.Errorf("the walk met %d of the %s token's own reads, want %d", reads, service, len(own))
 	}
-	for _, name := range []string{apitest.IntrospectionDocument, apitest.IntrospectionInvocation} {
-		if !slices.Contains(introspection, name) {
-			t.Errorf("the walk met no caller-introspection route %s, only %v", name, introspection)
-		}
+	if want := []string{apitest.IntrospectionDocument}; !slices.Equal(introspection, want) {
+		t.Errorf("the walk met the caller-introspection routes %v, want %v", introspection, want)
 	}
 
 	sockets := http.NewServeMux()

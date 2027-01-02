@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -210,14 +209,6 @@ func (p sightPlanter) plantReasoning(hub apitest.ProjectFixture) {
 	reasoned := p.plantReasoned()
 	p.plantLenses(hub, reasoned)
 	p.plantQuestions(reasoned)
-	for _, kind := range []string{"", "issue", "ask", "decision_block"} {
-		query := url.Values{"project": {apitest.SightHidden}}
-		if kind != "" {
-			query.Set("source_kind", kind)
-		}
-		p.call("GET /api/v1/related-checks", "/api/v1/related-checks", query)
-		p.call("GET /api/v2/related-check-stats", "/api/v2/related-check-stats", query)
-	}
 }
 
 func (p sightPlanter) plantDelivery(hub apitest.ProjectFixture) {
@@ -227,7 +218,6 @@ func (p sightPlanter) plantDelivery(hub apitest.ProjectFixture) {
 	p.plantAdmission(hub)
 	p.plantDeploy()
 	p.plantWindow()
-	apitest.OpenCIPass(p.t, p.tour.Database, uuid.NewString(), time.Minute)
 }
 
 func (p sightPlanter) as(login, method, path string, body any) *httptest.ResponseRecorder {

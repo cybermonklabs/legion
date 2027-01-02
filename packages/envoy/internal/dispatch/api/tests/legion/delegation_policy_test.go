@@ -160,7 +160,7 @@ func TestDelegationPolicyInventory(t *testing.T) {
 				if admitted {
 					callerRefusal = core.CallerRuleRefusalCodeForTest(route.Caller)
 				}
-			case routing.CallerProjectRepositoryReader, routing.CallerServiceAlone, routing.CallerUnscoped, routing.CallerExclusionRosterReader,
+			case routing.CallerProjectRepositoryReader, routing.CallerUnscoped, routing.CallerExclusionRosterReader,
 				routing.CallerAccessAccount, routing.CallerSessionMoveConsumer, routing.CallerBoxSession, routing.CallerProvenSession, routing.CallerPrivacyStore, routing.CallerReportSession, routing.CallerWorkflowWaitSession,
 				routing.CallerReportDaemon, routing.CallerNamedSession:
 				if admitted && !outsideRoster {

@@ -39,7 +39,6 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 	"GET /api/v2/definitions/{id}":              {Target: "/api/v2/definitions/$definition", Statement: apitest.StatementOf(`\bfrom\s+definitions\s+where\s+id\b`)},
 	"GET /api/v2/definitions/{id}/stream":       {Target: "/api/v2/definitions/$definition/stream", Statement: apitest.StatementOf(`\bfrom\s+definitions\s+where\s+id\b`)},
 	"GET /api/v2/me/definitions":                {Target: "/api/v2/me/definitions", Statement: apitest.StatementOf(`\bfrom\s+definitions\s+where\s+person\b`)},
-	"GET /api/v2/words":                         {Target: "/api/v2/words?reader=$person", Statement: apitest.StatementOf(`\bfrom\s+word_questions\s+q\b`)},
 	"GET /api/v2/me/reviews":                    {Target: "/api/v2/me/reviews", Statement: apitest.StatementOf(`\bfrom\s+artifact_reviews\s+review\b`)},
 	"GET /api/v2/block-schema":                  {Target: "/api/v2/block-schema", FromMemory: "the block schema is a constant of the document package"},
 	"GET /api/v2/schema":                        {Target: "/api/v2/schema", Statement: apitest.StatementOf(`\bfrom\s+graph_nodes\s+catalogued\b`)},

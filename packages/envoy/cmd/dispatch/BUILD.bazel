@@ -498,8 +498,6 @@ _LIVE_TESTS = {
     "deploys_test": ["TestDeploysByGeneration"],
     "github_counts_test": [
         "TestGitHubCountsServerCountsResultsAndProxyCallsApart",
-        "TestGitHubCountsServerListsTheCoveredRepositoriesToAService",
-        "TestGitHubCountsServerRefusesTheCoveredRepositoriesToAPerson",
         "TestGitHubQuotaOnRunningDispatch",
     ],
     "results_ci_test": [
@@ -1361,6 +1359,7 @@ go_test(
         "//packages/envoy/internal/dispatch/docs/docstest/schemapage",
         "//packages/envoy/internal/dispatch/docs/roombus",
         "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/duty/dutytest",
         "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/dispatch/embedqueue",
         "//packages/envoy/internal/dispatch/envoy",
@@ -1384,6 +1383,7 @@ go_test(
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/lanerepair",
+        "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/legion/legiontest",
         "//packages/envoy/internal/dispatch/memorybudget",
         "//packages/envoy/internal/dispatch/mergebot",

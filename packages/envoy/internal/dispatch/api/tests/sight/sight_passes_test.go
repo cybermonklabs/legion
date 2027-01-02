@@ -459,7 +459,7 @@ const (
 func sightJudgeWithoutServer(t *testing.T) *sightJudge {
 	t.Helper()
 	f := &routedrives.SightFixture{HiddenSession: apitest.SightHiddenSession, PlantedIDs: map[string][]string{"session": {testserver.SightHiddenAgentSession, sightUUIDSession}, "unmet": {sightUUIDSession}, "comment": {sightTestItem}}}
-	for _, word := range []string{"planted58program", "planted58url", "planted59head", "planted59holder", "planted59source", "planted59queued", "planted59group"} {
+	for _, word := range []string{"planted58program", "planted58url", "planted59head", "planted59holder", "planted59source"} {
 		f.PlantOf("repository", word, "", "")
 	}
 	f.PlantOf("person", "planted55guest", "", "")
@@ -608,7 +608,7 @@ func TestTheWalkPassesAKeyOnlyWhereTheRequestCarriedItOrTheReaderOwnsItsRow(t *t
 // same value in any other field or place is a leak.
 func TestADecidedFieldLetsThroughItsKindAlone(t *testing.T) {
 	t.Parallel()
-	const tail, decisions, comment, claim = "/api/v1/merge-window/repos/{owner}/{name}/tail", "/api/v2/merge-window/decisions", "/api/v2/comments/{id}", "/api/v1/issues/{key}/claim"
+	const decisions, comment, claim = "/api/v2/merge-window/decisions", "/api/v2/comments/{id}", "/api/v1/issues/{key}/claim"
 	const collaborators, events = "/api/v2/issues/{key}/collaborators", "/api/v2/issues/{key}/events"
 	const agent, member = apitest.SightHiddenSession, testserver.SightHiddenAgentSession
 	j := sightJudgeWithoutServer(t)
@@ -623,7 +623,6 @@ func TestADecidedFieldLetsThroughItsKindAlone(t *testing.T) {
 		{"person", "GET /api/v1/people", "[].name"},
 		{"repository", "GET " + decisions, "events[].head"},
 		{"repository", "GET " + decisions, "events[].source_id"},
-		{"repository", "GET " + tail, "building[].head"},
 		{"repository", "GET /api/v2/deploys", "items[].program"},
 		{"repository", "GET /api/v2/deploys", "items[].url"},
 	}
@@ -661,7 +660,6 @@ func TestADecidedFieldLetsThroughItsKindAlone(t *testing.T) {
 		{"an issue in the link of a deploy", "/api/v2/deploys", "", `{"items":[{"url":"https://deploys.example/planted58url?issue=HIDDEN-2"}]}`, []string{"items[].url"}},
 		{"a decision of the merge window", decisions, "", `{"events":[{"head":"planted59head","source_id":"planted59source"}]}`, nil},
 		{"a title in a decision", decisions, "", `{"events":[{"head":"planted59head","title":"planted06original"}]}`, []string{"events[].title"}},
-		{"the name of a check in the tail", tail, "", `{"building":[{"head":"planted59queued","check":"planted06original"}]}`, []string{"building[].check"}},
 	} {
 		j.place = row.place
 		var want []string

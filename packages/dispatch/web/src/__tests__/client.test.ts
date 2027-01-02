@@ -2628,7 +2628,7 @@ test("isRetryableQueryError does not retry a deleted document's 410", async () =
             deleted_at: "2026-11-30T10:00:00Z",
             deleted_by: { id: "alice", kind: "user" },
             error:
-              "artifact launch-notes (Launch notes) was deleted by user alice at 2026-11-30T10:00:00Z; dispatch artifact-restore brings it back",
+              "artifact launch-notes (Launch notes) was deleted by user alice at 2026-11-30T10:00:00Z; this Dispatch does not restore documents yet",
           },
           { status: 410 }
         )

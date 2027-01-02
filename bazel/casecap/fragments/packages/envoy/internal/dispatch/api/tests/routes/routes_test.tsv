@@ -48,7 +48,6 @@
 ["TestTheSeveralProjectMeaningStatementsKeepTheProjectsNamed"]	300
 ["TestTheTwoINFRA979ReadsAnswerAnETagAndA304"]	300
 ["TestTheV1AskAnswersKeepTheirBytes"]	300
-["TestTheV2CIReconcilePassesReadTheirWindowAndTheTablesNewestPass"]	300
 ["TestTheV2RouteIndexReadsItsPageThroughTheDecoder"]	300
 ["TestTheV2SearchNarrowsToTheProjectsAndTheWindowItNames"]	300
 ["TestV2ArchitectureSyncAnswersAnAccessFailureOnTheSourcesRow"]	300
@@ -59,7 +58,6 @@
 ["TestV2DeclaredAuthority"]	300
 ["TestV2LogPositions"]	300
 ["TestV2MarksAnswerWhatEachKindStores"]	300
-["TestV2NearCopyChecksPageAProjectsRowsWithinTheWindow"]	300
 ["TestV2PlanAndRatingWritesOfWhatTheyHoldWriteNothing"]	300
 ["TestV2PostCorrections"]	300
 ["TestV2PrioritiesAtLimitZeroAnswerTheirCountsAlone"]	300

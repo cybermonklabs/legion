@@ -7,35 +7,12 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 func init() { addTourSteps("legion-fence", legionFenceTourSteps) }
 
 func legionFenceTourSteps() []TourStep {
-	alice := TourPerson("alice")
-	projectMissing := []TourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound}}
 	return []TourStep{
-		{
-			Method: http.MethodGet, Pattern: "/projects/{key}/legion/fence", Status: http.StatusOK,
-			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				return TourRequest{Path: map[string]string{"key": tour.Project(t)}, As: alice}
-			},
-			Missing: projectMissing,
-		},
-		{
-			Method: http.MethodGet, Pattern: "/projects/{key}/legion/fence", Name: "a raised fence", Status: http.StatusOK,
-			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				project := tour.Project(t)
-				raise := tour.LegionFenceRaise(t, project, 2)
-				if raised := tour.Send(t, tour.RequireMounted(t, http.MethodPut, "/projects/{key}/legion/fence"), raise, ""); raised.Code != http.StatusOK {
-					t.Fatalf("raise %s's fence to 2: %d %s", project, raised.Code, raised.Body.String())
-				}
-				return TourRequest{Path: map[string]string{"key": project}, As: alice}
-			},
-			Missing: projectMissing,
-		},
 		{
 			Method: http.MethodPut, Pattern: "/projects/{key}/legion/fence", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
