@@ -33,16 +33,15 @@ import (
 
 func TestLegacyOpeningTesterRequiresCurrentRepositoryProof(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		claim   bool
-		replace bool
-		fresh   bool
+		name     string
+		unproved bool
+		replace  bool
+		fresh    bool
 	}{
 		{name: "direct_current"},
 		{name: "direct_replacement", replace: true},
 		{name: "freshly_verified_replacement", replace: true, fresh: true},
-		{name: "merge_bot_current", claim: true},
-		{name: "merge_bot_replacement", claim: true, replace: true},
+		{name: "unproved_after_the_launch", unproved: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := testserver.NewTaskWorkflowRig(t)
@@ -61,29 +60,10 @@ func TestLegacyOpeningTesterRequiresCurrentRepositoryProof(t *testing.T) {
 				Repo: repo, Number: number, HeadSHA: apitest.TaskWorkflowHead, HeadRef: "opening-check", BaseRef: "main",
 				State: "open", EventAt: &at, CheckedAt: &at, PullRepositoryID: originalID, PullRequestID: originalPull,
 				IssueKey: &rig.Issue.Key, AttributionSource: "branch", AttributionComplete: true,
-				URL: "https://github.com/acme/widgets/pull/73",
-			}
-			if !tc.claim {
-				head.VerifiedHeadRepository = repo
+				URL: "https://github.com/acme/widgets/pull/73", VerifiedHeadRepository: repo,
 			}
 			if err := delivery.UpsertPullRequestHead(ctx, rig.Database.Pool, nil, head); err != nil {
 				t.Fatal(err)
-			}
-			if tc.claim {
-				apitest.SeedExec(t, rig.Database, "store only the merge-bot observation on the original opening", `
-					insert into merge_bot_pull_request_claims (repo, number, head_sha, updated_at, body_issue_key, head_in_repo)
-					values ($1, $2, $3, $4, $5, true)`, repo, number, head.HeadSHA, at, rig.Issue.Key)
-				var exactColumns bool
-				if err := rig.Database.Pool.QueryRow(ctx, `select exists (select from information_schema.columns
-					where table_schema = 'public' and table_name = 'merge_bot_pull_request_claims'
-					and column_name = 'verified_pull_repository_id')`).Scan(&exactColumns); err != nil {
-					t.Fatal(err)
-				}
-				if exactColumns {
-					apitest.SeedExec(t, rig.Database, "attach the supplying provider IDs on schemas that record them", `
-						update merge_bot_pull_request_claims set verified_pull_repository_id = $3, verified_pull_request_id = $4
-						where repo = $1 and number = $2`, repo, number, originalID, originalPull)
-				}
 			}
 			if got, err := workflowstore.ReadTaskPullHead(ctx, rig.Database.Pool, repo, number); err != nil || got.InRepository == nil || !*got.InRepository {
 				t.Fatalf("fixture premise: exact opening has current own-repository proof: %+v, %v", got, err)
@@ -163,14 +143,14 @@ func TestLegacyOpeningTesterRequiresCurrentRepositoryProof(t *testing.T) {
 			apitest.SeedExec(t, rig.Database, "restore the zero-ID placement saved before upgrade", `
 				update workflow_run_launches set placement = placement - 'repository_id' - 'pull_id'
 				where issue_key = $1 and run_id = $2 and launch = 1`, rig.Issue.Key, attempt)
-			if tc.claim {
-				marked, err := delivery.NewAttributor().LeaveClosedHeadsUnread(ctx, rig.Database.Pool, repo, head.HeadRef, strings.Repeat("0", 40), "")
-				if err != nil || marked != 1 {
-					t.Fatalf("fixture premise: the ordinary deleted-branch observation marks the open head unread: count=%d err=%v", marked, err)
-				}
+			if tc.unproved {
+				apitest.SeedExec(t, rig.Database, "forget the repository of the branch", `
+					update pull_request_heads set verified_head_repository = null, verified_repository_head_sha = null,
+						verified_repository_event_at = null, verified_repository_pull_repository_id = null, verified_repository_pull_request_id = null
+					where repo = $1 and number = $2`, repo, number)
 				current, err := workflowstore.ReadTaskPullHead(ctx, rig.Database.Pool, repo, number)
 				if err != nil || current.InRepository != nil || current.RepositoryID != originalID || current.PullRequestID != originalPull {
-					t.Fatalf("fixture premise: the same original pull temporarily has unread claim proof: %+v, %v", current, err)
+					t.Fatalf("fixture premise: the same original pull temporarily has no repository proof: %+v, %v", current, err)
 				}
 				workflow, err := workflowstore.ReadTaskWorkflow(ctx, rig.Database.Pool, rig.Issue.Key)
 				if err != nil {
@@ -189,12 +169,12 @@ func TestLegacyOpeningTesterRequiresCurrentRepositoryProof(t *testing.T) {
 				t.Fatalf("reconfirmation rewrote the saved placement or read GitHub: placement=%+v want=%+v reads=%d",
 					p, want, pullReads.Load())
 			}
-			if tc.claim {
+			if tc.unproved {
 				wrongBinding := binding
 				wrongBinding.BindingID = uuid.NewString()
 				apitest.RequireRefused(t,
 					rig.Call(t, http.MethodPut, path, rig.Daemon, wrongBinding), http.StatusConflict, "RUN_REPORT_CONFLICT")
-				apitest.SeedExec(t, rig.Database, "move the unread original pull to a different head", `
+				apitest.SeedExec(t, rig.Database, "move the unproved original pull to a different head", `
 					update pull_request_heads set head_sha = $3 where repo = $1 and number = $2`,
 					repo, number, strings.Repeat("a", len(head.HeadSHA)))
 				apitest.RequireRefused(t,

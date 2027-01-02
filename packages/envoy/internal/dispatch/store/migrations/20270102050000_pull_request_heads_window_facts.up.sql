@@ -11,11 +11,3 @@ alter table public.pull_request_heads
     add column named_issue_head_sha text,
     add column named_issue_event_at timestamptz,
     add constraint pull_request_heads_named_issue_key_check check (octet_length(named_issue_key) <= 21) not valid;
-
-do $$
-begin
-    if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
-        grant select (closed_seen_head_sha, named_issue_key, named_issue_head_sha, named_issue_event_at) on public.pull_request_heads to dispatch_reader;
-    end if;
-end
-$$;

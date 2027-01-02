@@ -125,19 +125,15 @@ func TestTheSettlerKeepsAKnownForkOffTheTargetsBranches(t *testing.T) {
 	writeSettlerBranchHead(t, rig, apitest.CiJobRepository, 1, settlerPartBranch, "", apitest.FormerA, apitest.FormerSecond(0))
 	writeSettlerBranchHead(t, rig, apitest.CiJobRepository, 2, settlerPartBranch, "", apitest.FormerB, apitest.FormerSecond(0))
 	writeSettlerBranchHead(t, rig, apitest.CiJobRepository, 2, settlerPartBranch, apitest.FormerB, apitest.FormerC, apitest.FormerSecond(10))
-	if _, err := rig.Database.Pool.Exec(t.Context(), `
-		insert into merge_bot_pull_request_claims (repo, number, head_sha, updated_at, body_issue_key, head_in_repo)
-		select repo, number, head_sha, event_at, $1, false from pull_request_heads where repo = $2 and number = 2`,
-		rig.Issue, apitest.CiJobRepository); err != nil {
-		t.Fatal(err)
-	}
+	storetest.StoreNamedIssue(t, rig.Database.Pool, apitest.CiJobRepository, 2, rig.Issue)
+	storetest.StoreHeadRepository(t, rig.Database.Pool, apitest.CiJobRepository, 2, "fork/widgets")
 	testserver.SettleOwed(t, rig)
 	requireSettlerCheckSet(t, rig, apitest.FormerA, "p1")
 	requireSettlerCheckSet(t, rig, apitest.FormerC, "w1")
 	requireSettlerCheckSet(t, rig, apitest.FormerB, "w1")
 }
 
-func TestTheSettlerRefreshesScopeWhenAForkClaimOverridesTheWindow(t *testing.T) {
+func TestTheSettlerRefreshesScopeWhenTheRepositoryOfABranchChanges(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesBlock("part", apitest.CiCheckOrdinary+` branches="`+settlerPartBranch+`"`, "Check the part.")+"\n"+
 		apitest.CheckStatesBlock("whole", apitest.CiCheckOrdinary, "Check the other branches."))
@@ -149,8 +145,7 @@ func TestTheSettlerRefreshesScopeWhenAForkClaimOverridesTheWindow(t *testing.T) 
 
 	rig.Exec(t, `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 		values ($1, 'main', $2, '{}', now())`, apitest.CiJobRepository, apitest.FormerA)
-	rig.Exec(t, `insert into pull_request_window_facts (repo, number, head_sha, cross_repository)
-		values ($1, 2, $2, true)`, apitest.CiJobRepository, apitest.FormerC)
+	storetest.StoreHeadRepository(t, rig.Database.Pool, apitest.CiJobRepository, 2, "fork/widgets")
 	consumeScopeMarksAsTheOlderPublisher(t, rig)
 	apidelivery.CheckStatesSettlerPassForTest(rig.Settler, t.Context())
 	requireSettlerCheckSet(t, rig, apitest.FormerC, "whole")
@@ -166,9 +161,7 @@ func TestTheSettlerRefreshesScopeWhenAForkClaimOverridesTheWindow(t *testing.T) 
 	requireSettlerCheckSet(t, rig, apitest.FormerC, "whole")
 	requireSettlerCheckSet(t, rig, apitest.FormerB, "whole")
 
-	rig.Exec(t, `insert into merge_bot_pull_request_claims (repo, number, head_sha, updated_at, body_issue_key, head_in_repo)
-		select repo, number, head_sha, event_at, $1, true from pull_request_heads where repo = $2 and number = 2`,
-		rig.Issue, apitest.CiJobRepository)
+	storetest.StoreHeadRepository(t, rig.Database.Pool, apitest.CiJobRepository, 2, apitest.CiJobRepository)
 	consumeScopeMarksAsTheOlderPublisher(t, rig)
 	apidelivery.CheckStatesSettlerPassForTest(rig.Settler, t.Context())
 	requireSettlerCheckSet(t, rig, apitest.FormerC, "part")
@@ -495,10 +488,9 @@ func TestTheSettlerRepairsLinkedPullMembershipAfterAnOlderPublish(t *testing.T) 
 	rig.Exec(t, `delete from pull_request_heads where repo = $1 and number = 2`, linked)
 	oldPublish("the head row of pull 2 is deleted", own, moved)
 
-	rig.Exec(t, `insert into pull_request_window_facts (repo, number, head_sha, cross_repository)
-		values ($1, 1, $2, true)`, linked, apitest.FormerA)
+	storetest.StoreHeadRepository(t, rig.Database.Pool, linked, 1, "fork/widgets")
 	testserver.SettleOwed(t, rig)
-	requirePulls("a window fact counts only with its window repository", own, moved)
+	requirePulls("the repository of a branch counts only with its window repository", own, moved)
 	rig.Exec(t, `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 		values ($1, 'main', $2, '{}', now())`, linked, apitest.FormerB)
 	fork := own

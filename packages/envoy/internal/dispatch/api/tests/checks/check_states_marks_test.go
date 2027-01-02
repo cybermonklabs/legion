@@ -117,6 +117,9 @@ var ciOnlyColumns = []struct{ column, value string }{
 	{"closed_at", `now()`},
 	{"opened_at", `now()`},
 	{"head_before_sha", `'` + apitest.NewHeadCommit + `'`},
+	{"closed_seen_head_sha", `'` + apitest.HeadCommit + `'`},
+	{"named_issue_head_sha", `'` + apitest.HeadCommit + `'`},
+	{"named_issue_event_at", `now()`},
 }
 
 func markRows() []markRow {

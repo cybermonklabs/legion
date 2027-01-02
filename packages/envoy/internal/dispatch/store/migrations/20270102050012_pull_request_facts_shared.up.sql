@@ -1,5 +1,5 @@
 -- From this file on, the row of a pull request and the old places hold the same facts, whichever release writes: a trigger on
--- each of the three tables passes a change on. merge_bot_claimed_issue and pull_request_head_in_repo read the row, and
+-- each of the three tables passes a change on. merge_bot_claimed_issue reads the row, and
 -- check_scope_owe_branch_repository owes the checks of a pull request whose row learns that it comes from a fork.
 --
 -- The ten copies left out each row that another write held. This one copies what still differs under the locks, lets the row
@@ -89,23 +89,6 @@ create trigger check_scope_owe_branch_repository
             and old.verified_repository_event_at is not distinct from old.event_at
             and lower(old.verified_head_repository) not in (lower(old.repo), lower(coalesce(old.read_via, old.repo))), false))
     execute function public.check_scope_owe_applicability();
-
-create or replace function public.pull_request_head_in_repo(p_repo text, p_number integer) returns boolean
-    language sql stable security definer
-    set search_path to pg_catalog, public, pg_temp
-    as $$
-    select coalesce(
-        (select c.head_in_repo from public.merge_bot_pull_request_claims c
-         where c.repo = p_repo and c.number = p_number),
-        (select lower(h.verified_head_repository) = lower(h.repo)
-         from public.merge_window_repositories w
-         join public.pull_request_heads h on lower(h.repo) = lower(w.repo) and h.number = p_number
-         where lower(w.repo) = lower(p_repo)
-         limit 1),
-        true)
-$$;
-revoke all on function public.pull_request_head_in_repo(text, integer) from public;
-grant execute on function public.pull_request_head_in_repo(text, integer) to dispatch_app;
 
 create or replace function public.merge_bot_claimed_issue(p_head public.pull_request_heads, p_updated_at timestamp with time zone default null) returns text
     language sql stable

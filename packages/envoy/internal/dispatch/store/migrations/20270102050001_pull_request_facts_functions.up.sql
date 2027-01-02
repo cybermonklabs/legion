@@ -220,3 +220,11 @@ revoke all on function public.pull_request_heads_to_window_facts() from public;
 revoke all on function public.pull_request_heads_take_window_sight() from public;
 revoke all on function public.pull_request_heads_to_claims() from public;
 revoke all on function public.pull_request_claims_to_head() from public;
+
+do $$
+begin
+    if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+        grant select (closed_seen_head_sha, named_issue_key, named_issue_head_sha, named_issue_event_at) on public.pull_request_heads to dispatch_reader;
+    end if;
+end
+$$;

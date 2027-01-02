@@ -79,7 +79,7 @@ func TestSignedWindowKeepsAdjacentProviderIDsExact(t *testing.T) {
 	}
 }
 
-func TestSignedProjectedPositiveStoresExactWindowRepositoryProof(t *testing.T) {
+func TestASignedPullRequestStoresTheExactRepositoryOfItsBranch(t *testing.T) {
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
 	ctx := t.Context()
 	const repo, number = row831ExactWindowRepo, row831ExactWindowNumber
@@ -97,28 +97,26 @@ func TestSignedProjectedPositiveStoresExactWindowRepositoryProof(t *testing.T) {
 		t.Fatalf("fixture premise: checked head has no repository proof: head=%+v err=%v", before, err)
 	}
 	item := row831SignedExactWindowEvent(t, repoID, pullID, head, providerAt, new(true))
-	payload, fields := row831DecodeExactWindowPayload(t, item)
 	intake := newIntake(tuningFor(t), nil, r.pool, deliveryTestLeases(t, r.pool), fake.app.newTestClient(), events.NewBroker(), nil, NewAttributor())
 	intake.windowRepos = []string{repo}
-	if err := intake.applyWindow(withReceivedAt(ctx, envelopeReceivedAt(&item)), &item, payload, fields); err != nil {
-		t.Fatal(err)
+	observe := func(item contracts.Envelope, received time.Time) {
+		t.Helper()
+		item.IssuedAt = received.UnixMilli()
+		if _, failures := intake.route(ctx, nil, &item); len(failures) != 0 {
+			t.Fatalf("route the signed pull request: %v", failures)
+		}
 	}
+	received := envelopeReceivedAt(&item)
+	observe(item, received)
 	var exact bool
-	if err := r.pool.QueryRow(ctx, `select cross_repository is false and verified_cross_repository is false
-		and head_sha = $3 and verified_repository_head_sha = $3
-		and event_at = $4 and verified_repository_event_at = $4
-		and verified_pull_repository_id = $5 and verified_pull_request_id = $6
-		from pull_request_window_facts where repo = $1 and number = $2`, repo, number, head, providerAt, repoID, pullID).Scan(&exact); err != nil || !exact {
-		t.Fatalf("projected positive did not store the exact fractional provider time, IDs and queue class: exact=%t err=%v", exact, err)
+	if err := r.pool.QueryRow(ctx, `select head_sha = $3 and event_at = $4 and verified_head_repository = repo
+		and verified_repository_head_sha = $3 and verified_repository_event_at = $4
+		and verified_repository_pull_repository_id = $5 and verified_repository_pull_request_id = $6
+		from pull_request_heads where repo = $1 and number = $2`, repo, number, head, providerAt, repoID, pullID).Scan(&exact); err != nil || !exact {
+		t.Fatalf("the signed positive did not store the exact fractional provider time and IDs: exact=%t err=%v", exact, err)
 	}
 	if after, err := workflowstore.ReadTaskPullHead(ctx, r.pool, repo, number); err != nil || after.InRepository == nil || !*after.InRepository {
-		t.Fatalf("the projected positive did not prove the checked head repository: head=%+v err=%v", after, err)
-	}
-	if _, err := r.pool.Exec(ctx, `update pull_request_heads set verified_head_repository = repo,
-		verified_repository_head_sha = head_sha, verified_repository_event_at = event_at,
-		verified_repository_pull_repository_id = pull_repository_id, verified_repository_pull_request_id = pull_request_id
-		where repo = $1 and number = $2`, repo, number); err != nil {
-		t.Fatal(err)
+		t.Fatalf("the signed positive did not prove the checked head repository: head=%+v err=%v", after, err)
 	}
 
 	const oldRepo = "acme/former-widgets"
@@ -129,15 +127,10 @@ func TestSignedProjectedPositiveStoresExactWindowRepositoryProof(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	received := envelopeReceivedAt(&item)
-	observe := func(at time.Time, ownRepository *bool) {
+	signed := func(at time.Time, ownRepository *bool) {
 		t.Helper()
 		received = received.Add(time.Second)
-		event := row831SignedExactWindowEvent(t, repoID, pullID, head, at, ownRepository)
-		payload, fields := row831DecodeExactWindowPayload(t, event)
-		if err := intake.applyWindow(withReceivedAt(ctx, received), &event, payload, fields); err != nil {
-			t.Fatal(err)
-		}
+		observe(row831SignedExactWindowEvent(t, repoID, pullID, head, at, ownRepository), received)
 	}
 	requireNegative := func(repository, step string) {
 		t.Helper()
@@ -146,14 +139,15 @@ func TestSignedProjectedPositiveStoresExactWindowRepositoryProof(t *testing.T) {
 			t.Errorf("%s: the exact pull must retain its negative repository proof: %+v, %v", step, after, err)
 		}
 	}
-	observe(providerAt, new(false))
-	requireNegative(repo, "signed window deletion")
+	signed(providerAt, new(false))
+	requireNegative(repo, "signed deletion")
 	requireNegative(oldRepo, "signed deletion after a repository rename")
-	observe(providerAt, new(true))
+	signed(providerAt, new(true))
 	requireNegative(repo, "positive copy of the same provider update delivered after deletion")
-	observe(providerAt, new(false))
-	observe(providerAt.Add(time.Second), nil)
-	requireNegative(repo, "later provider update omitting the head repository")
+	signed(providerAt.Add(time.Second), nil)
+	if after, err := workflowstore.ReadTaskPullHead(ctx, r.pool, repo, number); err != nil || after.InRepository != nil {
+		t.Errorf("a later provider update that omits the head repository must leave it unknown: %+v, %v", after, err)
+	}
 }
 
 func TestProjectedWindowRejectsMismatchedFlatSubject(t *testing.T) {

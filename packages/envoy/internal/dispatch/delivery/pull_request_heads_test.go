@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
@@ -1028,22 +1029,64 @@ func TestTheIntakeStoresWhereAClaimsHeadBranchIs(t *testing.T) {
 			t.Fatalf("record #%d: %v", number, err)
 		}
 	}
-	var unsaid int
-	if err := pool.QueryRow(ctx, `select count(*) from merge_bot_pull_request_claims where repo = 'acme/widgets' and number = 23`).Scan(&unsaid); err != nil {
+	for number, want := range map[int]string{22: "HEAD-5 from a fork: true", 23: "unread", 24: "HEAD-5 from a fork: false"} {
+		var got string
+		if err := pool.QueryRow(ctx, `select coalesce(h.named_issue_key || ' from a fork: ' || (`+store.HeadCrossRepository+`)::text, 'unread')
+			from pull_request_heads h where h.repo = 'acme/widgets' and h.number = $1`, number).Scan(&got); err != nil {
+			t.Fatalf("read the issue that #%d names: %v", number, err)
+		}
+		if got != want {
+			t.Errorf("#%d names %q, want %q", number, got, want)
+		}
+	}
+}
+
+func TestTheNamedIssuesProjectClosesThePullRequestsRow(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	closing, err := store.RowSecurityClosingSQLForTest("pull_request_heads")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if unsaid != 0 {
-		t.Fatalf("#23 holds %d claims, want none: its envelope names no head repository", unsaid)
-	}
-	for number, wantInRepo := range map[int]bool{22: false, 24: true} {
-		var key string
-		var inRepo bool
-		if err := pool.QueryRow(ctx, `select body_issue_key, head_in_repo from merge_bot_pull_request_claims
-			where repo = 'acme/widgets' and number = $1`, number).Scan(&key, &inRepo); err != nil {
-			t.Fatalf("read #%d's claim: %v", number, err)
+	for _, statement := range []string{
+		`insert into projects (key, name, default_assignee, owner, visibility) values ('SEEN', 'Seen', 'carol', 'carol', 'private'), ('HIDDEN', 'Hidden', 'carol', 'carol', 'private')`,
+		`insert into issues (key, project_key, number, title, rank, created_by) values ('SEEN-1', 'SEEN', 1, 'Seen', '00000001', '{"kind":"user","id":"carol"}'), ('HIDDEN-1', 'HIDDEN', 1, 'Hidden', '00000002', '{"kind":"user","id":"carol"}')`,
+		`insert into repo_projects (repo, project) values ('acme/widgets', 'SEEN')`,
+		closing,
+	} {
+		if _, err := pool.Exec(ctx, statement, pgx.QueryExecModeSimpleProtocol); err != nil {
+			t.Fatal(err)
 		}
-		if key != "HEAD-5" || inRepo != wantInRepo {
-			t.Fatalf("#%d's claim = %q, head in the repository %t; want HEAD-5 and %t", number, key, inRepo, wantInRepo)
+	}
+	intake := newIntake(tuningFor(t), nil, pool, nil, newFakeGitHub(t).newTestClient(), nil, nil, NewAttributor().WithMergeBotClaims([]string{"acme/widgets"}))
+	for _, event := range []struct {
+		at, body string
+		want     int
+	}{{"2026-02-04T00:00:00Z", "Dispatch: HIDDEN-1", 0}, {"2026-02-04T00:01:00Z", "No issue.", 1}} {
+		if _, err := intake.recordPullRequestHead(ctx, map[string]string{
+			"kind": "pr", "action": "edited", "state": "open", "repo": "acme/widgets", "number": "7", "head_repo": "acme/widgets",
+			"title": "the work", "body": event.body, "head_ref": "work", "head_sha": strings.Repeat("a", 40), "base_ref": "main",
+			"merged": "false", "url": "https://github.com/acme/widgets/pull/7", "updated_at": event.at,
+		}, 7); err != nil {
+			t.Fatalf("record the text %q: %v", event.body, err)
+		}
+		if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+			if err := store.SetViewer(ctx, tx, store.Viewer{Person: "erin", Open: true, Sees: []string{"SEEN"}}); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `set local role `+store.RequestRole); err != nil {
+				return err
+			}
+			var read int
+			if err := tx.QueryRow(ctx, `select count(*) from pull_request_heads`).Scan(&read); err != nil {
+				return err
+			}
+			if read != event.want {
+				t.Errorf("with the text %q, a reader of SEEN alone gets %d rows, want %d", event.body, read, event.want)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
 		}
 	}
 }

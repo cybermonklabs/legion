@@ -72,8 +72,8 @@ func TestABodyBearingWindowEventOrdersTheExactRepositoryObservation(t *testing.T
 		name                   string
 		positiveBeforeDeletion bool
 	}{
-		{name: "GraphQL positive before projected deletion", positiveBeforeDeletion: true},
-		{name: "projected deletion before older flat positive"},
+		{name: "positive before projected deletion", positiveBeforeDeletion: true},
+		{name: "projected deletion before older positive"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -87,24 +87,6 @@ func TestABodyBearingWindowEventOrdersTheExactRepositoryObservation(t *testing.T
 				PullRepositoryID: repoID, PullRequestID: pullID, EventAt: &providerAt, CheckedAt: &providerAt,
 				AttributionComplete: true, AttributionSource: string(sourceNone),
 			}); err != nil {
-				t.Fatal(err)
-			}
-			if tc.positiveBeforeDeletion {
-				pull := windowTestPull(number, "main")
-				pull["fullDatabaseId"], pull["repository"] = pullID, map[string]any{"fullDatabaseId": repoID}
-				pull["updatedAt"], pull["isCrossRepository"], pull["headRefOid"] = providerAt, false, head
-				fake.mu.Lock()
-				fake.pulls = []map[string]any{pull}
-				fake.mu.Unlock()
-				if err := r.Pass(ctx); err != nil {
-					t.Fatalf("store the earlier GraphQL answer: %v", err)
-				}
-				before, err := workflowstore.ReadTaskPullHead(ctx, r.pool, repo, number)
-				if err != nil || before.Head != head || before.InRepository == nil || !*before.InRepository {
-					t.Fatalf("fixture premise: exact prior GraphQL own proof: %+v, %v", before, err)
-				}
-			} else if _, err := r.pool.Exec(ctx, `insert into pull_request_window_facts
-				(repo, number, head_sha, event_at, cross_repository) values ($1,$2,$3,$4,false)`, repo, number, head, providerAt); err != nil {
 				t.Fatal(err)
 			}
 			intake := newIntake(tuningFor(t), nil, r.pool, deliveryTestLeases(t, r.pool), fake.app.newTestClient(), events.NewBroker(), nil, NewAttributor())
@@ -141,19 +123,23 @@ func TestABodyBearingWindowEventOrdersTheExactRepositoryObservation(t *testing.T
 				return item
 			}
 			received := time.Now().UTC().Add(time.Second)
-			deleted := envelope(received, true, true)
-			if _, err := intake.route(ctx, nil, &deleted); err != nil {
-				t.Fatalf("route the ordinary body-bearing deletion: %v", err)
+			positive, deletion := envelope(received.Add(-time.Second), false, false), envelope(received, true, true)
+			route := func(what string, item contracts.Envelope) {
+				t.Helper()
+				if _, err := intake.route(ctx, nil, &item); err != nil {
+					t.Fatalf("route the %s: %v", what, err)
+				}
 			}
+			if tc.positiveBeforeDeletion {
+				route("earlier positive", positive)
+				before, err := workflowstore.ReadTaskPullHead(ctx, r.pool, repo, number)
+				if err != nil || before.Head != head || before.InRepository == nil || !*before.InRepository {
+					t.Fatalf("fixture premise: exact prior own proof: %+v, %v", before, err)
+				}
+			}
+			route("ordinary body-bearing deletion", deletion)
 			if !tc.positiveBeforeDeletion {
-				earlier := envelope(received.Add(-time.Second), false, false)
-				var rawFields map[string]json.RawMessage
-				if err := json.Unmarshal([]byte(earlier.Payload), &rawFields); err != nil {
-					t.Fatal(err)
-				}
-				if err := intake.applyWindow(withReceivedAt(ctx, envelopeReceivedAt(&earlier)), &earlier, flatPayload(rawFields), rawFields); err != nil {
-					t.Fatalf("finish the earlier flat window operation: %v", err)
-				}
+				route("earlier positive after the deletion", positive)
 			}
 			current, err := workflowstore.ReadTaskPullHead(ctx, r.pool, repo, number)
 			if err != nil || current.State != "merged" || current.Head != head || current.EventAt == nil || !current.EventAt.Equal(providerAt) ||
@@ -162,11 +148,6 @@ func TestABodyBearingWindowEventOrdersTheExactRepositoryObservation(t *testing.T
 			}
 			if current.InRepository == nil || *current.InRepository {
 				t.Fatalf("the explicit deletion must disprove own-repository custody: %+v", current)
-			}
-			var queueClassKept bool
-			if err := r.pool.QueryRow(ctx, `select cross_repository is false from pull_request_window_facts where repo=$1 and number=$2`, repo, number).
-				Scan(&queueClassKept); err != nil || !queueClassKept {
-				t.Fatalf("the queue's repository class was lost: kept=%t err=%v", queueClassKept, err)
 			}
 		})
 	}
@@ -276,10 +257,9 @@ func TestPullRepositoryProofWaitsForGitHubToNameTheHeadRepository(t *testing.T) 
 	}
 	var owed bool
 	if err := pool.QueryRow(ctx, `
-		select h.checked_at is null and c.number is null
-		from pull_request_heads h left join merge_bot_pull_request_claims c using (repo, number)
-		where h.repo = $1 and h.number = $2`, gadgetsRepo, number).Scan(&owed); err != nil || !owed {
-		t.Fatalf("the older response must leave the head due without a merge-bot claim: due=%t, err=%v", owed, err)
+		select h.checked_at is null and h.named_issue_key is null
+		from pull_request_heads h where h.repo = $1 and h.number = $2`, gadgetsRepo, number).Scan(&owed); err != nil || !owed {
+		t.Fatalf("the older response must leave the head due without a named issue: due=%t, err=%v", owed, err)
 	}
 	providerResponse.Store(confirmedRepository)
 	if err := reconcile.reconcilePullRequestHeads(ctx, retryAt); err != nil {

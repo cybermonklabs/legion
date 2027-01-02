@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestTaskCutoverResultPullRequestIsIndependentOfLaunchPlacement(t *testing.T) {
@@ -369,20 +370,7 @@ func TestAVerifiedCloseUsesConsistentObservationsOfTheReportedPull(t *testing.T)
 						t.Fatalf("record the pull observation for %s#%d: %v", name, number, err)
 					}
 					if row.eventAt == nil && row.state == "merged" {
-						apitest.SeedExec(t, f.Database, "restore the undated observation's recorded GitHub head repository", `
-							insert into pull_request_window_facts
-								(repo, number, head_sha, cross_repository, verified_cross_repository, verified_pull_repository_id,
-								 verified_pull_request_id, verified_repository_head_sha, verified_repository_received_at)
-							values ($1, $2, $3, false, false, $4, $5, $3, clock_timestamp())
-							on conflict (repo, number) do update set cross_repository = excluded.cross_repository,
-								verified_cross_repository = excluded.verified_cross_repository,
-								verified_pull_repository_id = excluded.verified_pull_repository_id,
-								verified_pull_request_id = excluded.verified_pull_request_id,
-								verified_repository_head_sha = excluded.verified_repository_head_sha,
-								verified_repository_event_at = excluded.verified_repository_event_at,
-								verified_repository_received_at = excluded.verified_repository_received_at
-							where pull_request_window_facts.head_sha = excluded.head_sha and pull_request_window_facts.event_at is null`,
-							strings.ToLower(name), number, row.head, row.repositoryID, row.pullID)
+						storetest.StoreHeadRepository(t, f.Database.Pool, name, number, name)
 					}
 				}
 				record(repo, observation{state: "open", head: apitest.TaskWorkflowHead, eventAt: &before, repositoryID: repositoryID, pullID: pullID})

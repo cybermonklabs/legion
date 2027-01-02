@@ -374,6 +374,7 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 	}
 	for _, query := range []string{
 		"select status from public.request_keys limit 1",
+		"select closed_seen_head_sha, named_issue_key, named_issue_head_sha, named_issue_event_at from public.pull_request_heads limit 1",
 		"select task_base_refresh_after, task_base_route_event_at, task_base_route_read_at, task_repository_refresh_after, verified_repository_pull_repository_id, verified_repository_pull_request_id from public.pull_request_heads limit 1",
 		"select verified_cross_repository, verified_pull_repository_id, verified_pull_request_id, verified_repository_head_sha, verified_repository_event_at, verified_repository_received_at from public.pull_request_window_facts limit 1",
 		"select verified_pull_repository_id, verified_pull_request_id from public.merge_bot_pull_request_claims limit 1",
@@ -413,6 +414,7 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 		"task_base_refresh_after", "task_base_route_event_at", "task_base_route_read_at",
 		"task_repository_refresh_after",
 		"verified_repository_pull_repository_id", "verified_repository_pull_request_id",
+		"closed_seen_head_sha", "named_issue_key", "named_issue_head_sha", "named_issue_event_at",
 	}) {
 		t.Run("missing "+column+" grant", func(t *testing.T) {
 			child, err := tx.Begin(t.Context())

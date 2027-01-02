@@ -12,18 +12,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestTaskPlanBindsOnlyAReadHeadInItsSourceRepository(t *testing.T) {
 	t.Parallel()
 	for _, example := range []struct {
-		name       string
-		read       bool
-		sourceHead bool
-		want       int
+		name     string
+		headRepo string
+		want     int
 	}{
-		{name: "read source branch", read: true, sourceHead: true, want: http.StatusOK},
-		{name: "read fork branch", read: true, want: http.StatusBadRequest},
+		{name: "read source branch", headRepo: "acme/widgets", want: http.StatusOK},
+		{name: "read fork branch", headRepo: "fork/widgets", want: http.StatusBadRequest},
 		{name: "unread branch", want: http.StatusBadRequest},
 	} {
 		t.Run(example.name, func(t *testing.T) {
@@ -39,12 +39,8 @@ func TestTaskPlanBindsOnlyAReadHeadInItsSourceRepository(t *testing.T) {
 				response := rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil)
 				return apitest.DecodeBody[struct{ Plan model.PlanRecord }](t, apitest.WantStatus(t, "read the selected plan", response, http.StatusOK)).Plan
 			}
-			if example.read {
-				apitest.SeedExec(t, rig.Database, "read the repository of the branch", `
-					insert into merge_bot_pull_request_claims (repo, number, head_sha, updated_at, body_issue_key, head_in_repo,
-						verified_pull_repository_id, verified_pull_request_id)
-					select repo, number, head_sha, event_at, $3, $4, pull_repository_id, pull_request_id from pull_request_heads
-					where repo = $1 and number = $2`, repo, number, rig.Issue.Key, example.sourceHead)
+			if example.headRepo != "" {
+				storetest.StoreHeadRepository(t, rig.Database.Pool, repo, number, example.headRepo)
 			}
 			rig.SetPlan(t, map[string]any{"id": "prior", "role": "reviewer"})
 			original := selected().ID

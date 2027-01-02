@@ -84,6 +84,11 @@ func TestAWriteOwesTheChecksOfAnIssueItsWriterDoesNotSee(t *testing.T) {
 			want:      "HIDDEN-1",
 		},
 		{
+			function:  "check_scope_owe_applicability",
+			statement: `update pull_request_heads set verified_head_repository = 'stranger/one', verified_repository_head_sha = head_sha where repo = 'example/one' and number = 7`,
+			want:      "HIDDEN-1",
+		},
+		{
 			function:  "check_scope_owe_window_repository",
 			statement: mergeWindowOfOne,
 			want:      "HIDDEN-1",

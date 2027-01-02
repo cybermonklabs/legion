@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -322,7 +323,7 @@ func TestTheGateKeepsAForkOffTheTargetsBranches(t *testing.T) {
 }
 
 // TestTheGateAnswersBranchlessCIForTheExplicitBodyClaimInLegacyMode: #70's branch names another issue and no
-// link names it, so only its body claims the rig's issue (merge_bot_pull_request_claims). The gate
+// link names it, so only its body claims the rig's issue (pull_request_heads.named_issue_key). The gate
 // takes #70's head from that claim, reads c1's passing go-checks run from the listener's record at
 // that head, lists no check run, and lets the pull request in.
 func TestTheGateAnswersBranchlessCIForTheExplicitBodyClaimInLegacyMode(t *testing.T) {
@@ -338,12 +339,8 @@ func TestTheGateAnswersBranchlessCIForTheExplicitBodyClaimInLegacyMode(t *testin
 		other.Key, "legion/"+other.Key, r.repo); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `
-		insert into merge_bot_pull_request_claims (repo, number, head_sha, updated_at, body_issue_key, head_in_repo)
-		select repo, number, head_sha, event_at, $2, true
-		from pull_request_heads where repo = $1 and number = 70`, r.repo, r.issue); err != nil {
-		t.Fatal(err)
-	}
+	storetest.StoreNamedIssue(t, pool, r.repo, 70, r.issue)
+	storetest.StoreHeadRepository(t, pool, r.repo, 70, r.repo)
 	r.legacy.Set(r.repo, apitest.HeadCommit, apitest.CompletedRun(81, "go-checks", "success"))
 	r.legacy.Deliver(t, r.repo, 70, apitest.HeadCommit)
 	recordAssigneeGateAcceptanceOf(t, r, 70, apitest.HeadCommit)

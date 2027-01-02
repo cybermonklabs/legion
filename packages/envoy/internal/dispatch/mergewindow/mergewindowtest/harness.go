@@ -1028,6 +1028,7 @@ func (h *Harness) Deliver(payload map[string]any) {
 			URL:              fmt.Sprintf("https://github.com/%s/pull/%d", Repo, number),
 			PullRepositoryID: RepositoryID, PullRequestID: PullRequestID(number),
 		}
+		head.VerifiedHeadRepository, _ = payload["head_repo"].(string)
 		now := time.Now()
 		head.CheckedAt, head.AttributionComplete = &now, true
 		if key, _ := payload["issue_key"].(string); key != "" {
@@ -1074,7 +1075,7 @@ func (h *Harness) OpenLinked(n int, issue, head, headRef, baseRef string) {
 }
 
 // OpenFrom is Open from a branch of headRepo, a fork where it is not Repo. The fake GitHub holds
-// the pull request from then on, and answers isCrossRepository for it whatever the event said: an
+// the pull request from then on, and answers its head repository to a read of the pull request: an
 // event that names no head repository leaves it unknown to Dispatch, never to GitHub.
 func (h *Harness) OpenFrom(n int, issue, head, headRef, baseRef, headRepo string) {
 	h.t.Helper()
@@ -1944,7 +1945,7 @@ func (g *GitHub) node(p Pull, query string) map[string]any {
 		stack = map[string]any{"number": p.Stack.Number, "baseRefName": p.Stack.Trunk}
 	}
 	node := map[string]any{"number": p.Number, "state": "OPEN", "headRefOid": p.Head, "headRefName": p.HeadRef, "baseRefName": p.BaseRef,
-		"isCrossRepository": p.Cross, "isDraft": p.Draft, "isInMergeQueue": p.Queued, "stack": stack,
+		"isDraft": p.Draft, "isInMergeQueue": p.Queued, "stack": stack,
 		"title": p.Title, "labels": map[string]any{"nodes": labelNodes(p.Labels)}}
 	if p.Mergeable != "" {
 		node["mergeable"] = p.Mergeable

@@ -737,7 +737,7 @@ func (g *windowOffGitHub) graphQL(query string, variables map[string]any) (kind,
 			withMerge = `,"readinessMerge":` + rollup(merge, 7002)
 		}
 		return `{"number":7,"state":"OPEN","headRefOid":"` + windowOffHead + `","headRefName":"feature","baseRefName":"main",` +
-			`"baseRef":{"target":{"oid":"` + windowOffBase + `"}},"isCrossRepository":false,"isDraft":false,"isInMergeQueue":false,` +
+			`"baseRef":{"target":{"oid":"` + windowOffBase + `"}},"isDraft":false,"isInMergeQueue":false,` +
 			`"mergeable":"MERGEABLE","reviewDecision":"APPROVED","reviewRequests":{"totalCount":0},"stack":null,` +
 			`"labels":{"nodes":[]},"latestOpinionatedReviews":{` + page + `,"nodes":[{` + approval + `}]},` +
 			`"potentialMergeCommit":{"oid":"` + merge + `","parents":{"nodes":[{"oid":"` + windowOffBase + `"},{"oid":"` + windowOffHead + `"}]}` + withMerge + `}` + withHead + `}`
@@ -819,7 +819,7 @@ func (f *windowOffBrokerFixture) pull(number int, rollups bool) string {
 		withMerge = `,"readinessMerge":` + f.rollup(merge, 7002+(number-7)*2)
 	}
 	return fmt.Sprintf(`{"number":%d,"state":"OPEN","updatedAt":%q,"headRefOid":%q,"headRefName":%q,
-		"baseRefName":"main","baseRef":{"target":{"oid":%q}},"isCrossRepository":false,"isDraft":false,"isInMergeQueue":%t,
+		"baseRefName":"main","baseRef":{"target":{"oid":%q}},"isDraft":false,"isInMergeQueue":%t,
 		"mergeable":"MERGEABLE","reviewDecision":"APPROVED","reviewRequests":{"totalCount":0},"stack":null,"lastEditedAt":null,
 		"labels":{%s,"nodes":[]},"latestOpinionatedReviews":{%s,"nodes":[{"databaseId":%d,"state":"APPROVED",
 		"submittedAt":%q,"author":{"id":"alice-node","login":"alice"},"commit":{"oid":%q}}]},

@@ -19,10 +19,8 @@ import (
 // tester follows the mode: the GitHub tester runs in stage mode, the build-service tester in land
 // mode, from the cutover. Every other readiness fact holds in each case.
 //
-// The fork fact is GitHub's isCrossRepository. Where no read or event has given it, it counts as
-// in the repository, and such a pull request cannot be ready: an approval counts only where
-// WindowReconcile.writePull confirmed it (delivery/window_facts.go, unconfirmedReview), and that
-// transaction writes cross_repository from the same read (delivery/window_pull_writes.go). A check
+// The row of a pull request holds the repository of its branch. Where no event or read has given it
+// for the present head, the bot leaves the pull request out (mergebot.LeftOutFactHeadRepository). A check
 // that only a group's run can prove has no result due at the head, so the issue's results list no
 // failing check (c-post-rule's group_only_not_due_at_head proves that reader); the build-service
 // tester takes the pull request on those results.

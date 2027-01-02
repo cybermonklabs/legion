@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -391,12 +392,8 @@ func TestTheGateAnswersBranchlessCIForTheExplicitBodyClaim(t *testing.T) {
 		other.Key, "legion/"+other.Key, r.repo); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `
-		insert into merge_bot_pull_request_claims (repo, number, head_sha, updated_at, body_issue_key, head_in_repo)
-		select repo, number, head_sha, event_at, $2, true
-		from pull_request_heads where repo = $1 and number = 70`, r.repo, r.issue); err != nil {
-		t.Fatal(err)
-	}
+	storetest.StoreNamedIssue(t, pool, r.repo, 70, r.issue)
+	storetest.StoreHeadRepository(t, pool, r.repo, 70, r.repo)
 	r.github.Deliver(t, r.repo, apitest.HeadCommit, apitest.CompletedRun(81, "go-checks", "success"))
 	recordAssigneeGateAcceptanceOf(t, r, 70, apitest.HeadCommit)
 	results, ready := r.readinessAt(t, apitest.HeadCommit, 70)

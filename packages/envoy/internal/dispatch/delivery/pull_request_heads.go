@@ -21,8 +21,8 @@ import (
 
 //carry:part stored_heads.go
 
-// storeNamedIssue keeps the issue that the text of an open pull request names, or ” for none, with the commit and the event
-// of that text.
+// storeNamedIssue keeps the issue that the text of an open pull request names, or an empty text for
+// none, with the commit and the event of that text.
 const storeNamedIssue = `
 	with written as (
 		update pull_request_heads h

@@ -179,8 +179,7 @@ func (w *cutWindow) head(t *testing.T) cutHead {
 	var got cutHead
 	if err := w.h.Store.Pool.QueryRow(t.Context(), `
 		select h.issue_key, h.checked_at is not null, h.attribution_complete, h.head_sha,
-			(select c.body_issue_key from merge_bot_pull_request_claims c
-				where c.repo = h.repo and c.number = h.number and c.head_sha = h.head_sha and c.updated_at is not distinct from h.event_at)
+			case when h.named_issue_head_sha = h.head_sha and h.named_issue_event_at is not distinct from h.event_at then h.named_issue_key end
 		from pull_request_heads h where lower(h.repo) = lower($1) and h.number = 20`, cutRepo).Scan(&issue, &got.read, &got.complete, &got.head, &claim); err != nil {
 		t.Fatalf("read the head row of #20: %v", err)
 	}
@@ -215,7 +214,7 @@ func TestARefreshOfADeletedForkStoresNoClaim(t *testing.T) {
 	}
 	var claim string
 	var inRepo bool
-	if err := w.h.Store.Pool.QueryRow(t.Context(), `select body_issue_key, head_in_repo from merge_bot_pull_request_claims
+	if err := w.h.Store.Pool.QueryRow(t.Context(), `select named_issue_key, lower(verified_head_repository) = lower(repo) from pull_request_heads
 		where lower(repo) = lower($1) and number = 20`, cutRepo).Scan(&claim, &inRepo); err != nil {
 		t.Fatalf("read #20's claim: %v", err)
 	}

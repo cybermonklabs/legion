@@ -165,7 +165,8 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			"pull_request_heads":            {"ExclusiveLock", "RowExclusiveLock", "RowShareLock", "ShareRowExclusiveLock", "ShareUpdateExclusiveLock"},
 			"pull_request_window_facts":     {"ExclusiveLock", "RowExclusiveLock", "ShareRowExclusiveLock"},
 		},
-		"20270102050013_pull_request_heads_named_issue": {
+		"20270102050013_pull_request_head_in_repo_reads_the_row": {},
+		"20270102050014_pull_request_heads_named_issue": {
 			"pull_request_heads": {"ShareUpdateExclusiveLock"},
 		},
 	}

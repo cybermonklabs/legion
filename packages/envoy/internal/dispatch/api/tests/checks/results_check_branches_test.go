@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const (
@@ -144,12 +145,8 @@ func TestResultsKeepAKnownForkOffTheTargetsBranches(t *testing.T) {
 	}
 	writeBranchCheckHead(t, rig, 1, partRef, ciJobCommit, nil)
 	writeBranchCheckHead(t, rig, 2, partRef, ciJobHead, nil)
-	if _, err := rig.Database.Pool.Exec(t.Context(), `
-		insert into merge_bot_pull_request_claims (repo, number, head_sha, updated_at, body_issue_key, head_in_repo)
-		select repo, number, head_sha, event_at, $1, false from pull_request_heads where repo = $2 and number = 2`,
-		rig.Issue, apitest.CiJobRepository); err != nil {
-		t.Fatal(err)
-	}
+	storetest.StoreNamedIssue(t, rig.Database.Pool, apitest.CiJobRepository, 2, rig.Issue)
+	storetest.StoreHeadRepository(t, rig.Database.Pool, apitest.CiJobRepository, 2, "fork/widgets")
 	testserver.RecordStored(t, rig.Handler, rig.Issue, "p1", ciJobCommit)
 	testserver.RecordStored(t, rig.Handler, rig.Issue, "w1", ciJobHead)
 

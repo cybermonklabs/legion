@@ -229,7 +229,7 @@ const PullRequestRepositoryProof = `case
 		  and deleted.verified_repository_event_at = deleted.event_at)
 		then false
 	when h.verified_head_repository is not null
-	     and h.verified_repository_head_sha = h.head_sha and h.verified_repository_event_at = h.event_at
+	     and h.verified_repository_head_sha = h.head_sha and h.verified_repository_event_at is not distinct from h.event_at
 	     and h.verified_repository_pull_repository_id > 0 and h.verified_repository_pull_request_id > 0
 	     and h.verified_repository_pull_repository_id = h.pull_repository_id
 	     and h.verified_repository_pull_request_id = h.pull_request_id

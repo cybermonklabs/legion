@@ -451,7 +451,7 @@ func (g *bootReadsGitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 func bootReadsPullNode(pull bootReadsPull) map[string]any {
 	node := map[string]any{"number": pull.number, "state": "OPEN", "headRefOid": pull.head, "headRefName": pull.branch, "baseRefName": "main",
 		"baseRef": map[string]any{"target": map[string]any{"oid": bootReadsBaseSHA}}, "reviewDecision": "REVIEW_REQUIRED", "mergeable": "MERGEABLE"}
-	node["isCrossRepository"], node["isDraft"], node["isInMergeQueue"], node["stack"] = false, false, false, nil
+	node["isDraft"], node["isInMergeQueue"], node["stack"] = false, false, nil
 	node["title"], node["labels"] = pull.issue+": "+pull.title, map[string]any{"nodes": []any{}}
 	return node
 }

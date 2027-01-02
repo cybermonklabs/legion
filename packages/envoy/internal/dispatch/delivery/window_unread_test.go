@@ -48,20 +48,17 @@ func precedingReadyForReview(t *testing.T, r *WindowReconcile, number int, head 
 			update pull_request_window_facts f
 			set head_sha = case when $3 <> '' then $3 else f.head_sha end,
 				draft = coalesce($4, f.draft),
-				cross_repository = coalesce($5, f.cross_repository),
-				stack_head = case when $6 then $3 else f.stack_head end,
-				stack_base = case when $6 then $7 else f.stack_base end,
-				stack_number = case when $6 then $8 else f.stack_number end,
-				stack_base_ref = case when $6 then $9 else f.stack_base_ref end,
-				event_at = greatest(f.event_at, $10),
-				closed_head = case when $12 and $10::timestamptz is not null and (f.event_at is null or $10 > f.event_at)
-					then null else f.closed_head end,
+				stack_head = case when $5 then $3 else f.stack_head end,
+				stack_base = case when $5 then $6 else f.stack_base end,
+				stack_number = case when $5 then $7 else f.stack_number end,
+				stack_base_ref = case when $5 then $8 else f.stack_base_ref end,
+				event_at = greatest(f.event_at, $9),
 				updated_at = stamp.written_at,
-				unread = array(select distinct u from unnest(f.unread || '{}'::text[]) u where not (u = any($11::text[])) order by u)
+				unread = array(select distinct u from unnest(f.unread || '{}'::text[]) u where not (u = any($10::text[])) order by u)
 			from stamp
-			where f.repo = $1 and f.number = $2 and ($10::timestamptz is null or f.event_at is null or $10 >= f.event_at)`,
-		"acme/widgets", number, head, new(false), (*bool)(nil), false, "main", (*int)(nil), (*string)(nil), (*time.Time)(nil),
-		[]string{"state"}, false); err != nil {
+			where f.repo = $1 and f.number = $2 and ($9::timestamptz is null or f.event_at is null or $9 >= f.event_at)`,
+		"acme/widgets", number, head, new(false), false, "main", (*int)(nil), (*string)(nil), (*time.Time)(nil),
+		[]string{"state"}); err != nil {
 		t.Fatalf("the earlier build's ready_for_review of #%d: %v", number, err)
 	}
 	if err := tx.Commit(ctx); err != nil {

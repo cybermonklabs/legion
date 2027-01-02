@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -463,10 +464,7 @@ func TestLandingWaitsWhenAClaimChangesAtSend(t *testing.T) {
 					}
 					return acceptedIssueResults(), nil
 				}
-				if tag, err := r.p.Exec(t.Context(), `update merge_bot_pull_request_claims
-					set body_issue_key=$2, head_in_repo=false where repo=$1 and number=1`, stagingRepo, tc.old); err != nil || tag.RowsAffected() != 1 {
-					t.Fatalf("seed #1's initial claim: %d rows, %v", tag.RowsAffected(), err)
-				}
+				storetest.StoreNamedIssue(t, r.p, stagingRepo, 1, tc.old)
 				change := func() {
 					t.Helper()
 					sql := `insert into issue_external_links (issue_key,url,kind) values ('NEW-1',$1,'github')`
@@ -480,12 +478,9 @@ func TestLandingWaitsWhenAClaimChangesAtSend(t *testing.T) {
 					}
 				}
 				assertLandingWaitsAtPublisher(t, r, g, after, change)
-				remove, arg := `delete from issue_external_links where issue_key='NEW-1' and url=$1`, url
 				if tc.name == "unread_claim" {
-					remove, arg = `update merge_bot_pull_request_claims c set updated_at=h.event_at
-						from pull_request_heads h where c.repo=$1 and c.number=1 and h.repo=c.repo and h.number=c.number`, stagingRepo
-				}
-				if tag, err := r.p.Exec(t.Context(), remove, arg); err != nil || tag.RowsAffected() != 1 {
+					storetest.StoreNamedIssue(t, r.p, stagingRepo, 1, tc.old)
+				} else if tag, err := r.p.Exec(t.Context(), `delete from issue_external_links where issue_key='NEW-1' and url=$1`, url); err != nil || tag.RowsAffected() != 1 {
 					t.Fatalf("restore #1's attribution: %d rows, %v", tag.RowsAffected(), err)
 				}
 				r.step(t)

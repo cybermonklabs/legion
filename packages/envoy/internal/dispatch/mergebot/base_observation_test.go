@@ -63,7 +63,7 @@ func TestMergeBotChoosesAGroupOnTheLastReadBeforeAPushToTheBase(t *testing.T) {
 	w.h.PushMain(base, nextBase)
 	w.h.Reconcile()
 	w.h.Exec(`update pull_request_window_facts set github_readiness=$2 where repo=$1 and number=1`, mergewindowtest.Repo, old)
-	w.h.Exec(`update pull_request_window_facts set cross_repository=false, updated_at=clock_timestamp()
+	w.h.Exec(`update pull_request_window_facts set updated_at=clock_timestamp()
 		where repo=$1 and number=1`, mergewindowtest.Repo)
 	w.h.Pass()
 	w.bot.Step(t.Context())
