@@ -2381,16 +2381,7 @@ func (w *workflowRuntime) formerAgentStays(ctx context.Context, former store.Sav
 	if now.Sub(since) < formerAgentNoticeAfter {
 		return stays
 	}
-	var wayOut string
-	switch loc := former.ProcessLocator; {
-	case loc != nil && loc.Sandbox != nil:
-		wayOut = fmt.Sprintf(" If the task still waits, and the pod %s/%s still has the UID %s, delete that pod to go on. "+
-			"A pod with another UID is a later one: leave it. The delete ends every agent in the pod. "+
-			"Do not force it while the node of the pod runs, because then the work can go on unseen.", loc.Sandbox.Namespace, loc.Sandbox.Name, loc.Sandbox.PodUID)
-	case loc != nil && loc.Actor != nil:
-		wayOut = fmt.Sprintf(" If the task still waits, and the issue's work is saved elsewhere, `legion actor delete --issue %s --rescued` deletes the actor %s/%s (UID %s) and its volume to go on. "+
-			"The delete ends every agent in the actor.", former.Issue, loc.Actor.Atespace, loc.Actor.Name, loc.Actor.UID)
-	}
+	wayOut := heldEndWayOut("the task", former.ProcessLocator)
 	slot, _ := former.Claim.Slot()
 	if err := noticeKeeper(w.bootStore)(ctx, former.Issue, fmt.Sprintf("former-agent/%s/%d", former.Attempt, former.Launch),
 		fmt.Sprintf("The task %s of %s has waited since %s for the end of its former agent %s (attempt %s, launch %d). "+

@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  Under runtime actors, the notice that a task waits for the end of its former agent now names the
+  issue whose actor the agent ran in. For an outside task that is its team's issue, not the task's
+  own, so the `legion actor delete --issue` that the notice names no longer names another issue's
+  actor. The notice that the end of a task's start is unproved now gives the same way out for an
+  actor as it gave for a pod. Both say that the daemon refuses the delete while a role runs in the
+  actor or a launcher of the actor is not connected.
+time: 2027-01-02T07:14:14Z
+custom:
+  Issue: INFRA-9380
