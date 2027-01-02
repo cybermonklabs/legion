@@ -1826,6 +1826,9 @@ func (names *keyedNames) object(t *testing.T, id string) string {
 	slices.Sort(holders)
 	digest := sha256.Sum256([]byte(strings.Join(holders, "\n")))
 	name := fmt.Sprintf("<object %x>", digest[:6])
+	if strings.Contains(t.Name(), "messages/{id}/replies") {
+		fmt.Printf("OBJECT %s %s\n", name, strings.Join(holders, " || "))
+	}
 	names.objects[id] = name
 	return name
 }
