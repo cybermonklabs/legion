@@ -193,14 +193,18 @@ func (r *storeCheckRun) rewrite(ctx context.Context) {
 		result := telemetry.Carry(previous, read)
 		next := began.Add(r.rewriteEvery)
 		last := !next.Before(end)
+		// The round looks at the bound once: a bound that passed between two looks would publish an
+		// open reading as if there were time left and then stop, so an open rewrite would not end
+		// unknown. A bound that passes after this look ends the next round.
+		timedOut := bounded.Err() != nil
 		switch {
-		case bounded.Err() != nil:
+		case timedOut:
 			result = telemetry.TimedOut(result, unrefused)
 		case last:
 			result = telemetry.TimedOut(result, watched)
 		}
 		r.gauges.publish(telemetry.CheckPhaseRewrite, result)
-		if len(watched) == 0 || last || bounded.Err() != nil {
+		if len(watched) == 0 || last || timedOut {
 			return
 		}
 		previous = result
