@@ -127,7 +127,6 @@ revoke select, insert, update, delete on
   public.merge_bot_target_report_chunks,
   public.merge_bot_tells,
   public.merge_bot_tree_checks,
-  public.merge_window_code_owners,
   public.merge_window_current_file_lists,
   public.merge_window_events,
   public.merge_window_label_writes,
