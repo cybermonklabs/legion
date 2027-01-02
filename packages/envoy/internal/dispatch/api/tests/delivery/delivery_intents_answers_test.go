@@ -250,7 +250,7 @@ func (write answersWrite) Answer(t *testing.T, golden map[string][]byte, session
 	if write.retried == nil {
 		return answersGoldenAttempt(t, golden[write.golden[session]], attempt, session)
 	}
-	return answersGoldenAnswer(t, golden[write.retried[session]])
+	return answersGoldenAnswer(t, golden[write.retried[session]], session, attempt)
 }
 
 func (write answersWrite) pendingAnswer(t *testing.T, pending []byte) []byte {
@@ -507,13 +507,13 @@ func answersGoldenAttempt(t *testing.T, entry []byte, attempt int, session strin
 	return encodeReadAsBefore(t, element)
 }
 
-func answersGoldenAnswer(t *testing.T, entry []byte) []byte {
+func answersGoldenAnswer(t *testing.T, entry []byte, session string, attempt int) []byte {
 	t.Helper()
 	var held readAsBeforeShape
 	if err := json.Unmarshal(entry, &held); err != nil || len(held.Body) == 0 {
 		t.Fatalf("the golden entry %s holds no answer (%v)", entry, err)
 	}
-	return encodeReadAsBefore(t, held.Body)
+	return encodeReadAsBefore(t, json.RawMessage(bytes.Replace(held.Body, fmt.Appendf(nil, `"envelope-%s-%d"`, session, attempt), fmt.Appendf(nil, `"%032x"`, 1), 1)))
 }
 
 func (rig *answersRig) attemptRead(t *testing.T, request *answersRequest) []byte {
