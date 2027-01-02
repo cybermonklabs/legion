@@ -25,7 +25,7 @@ export function heldThroughAnswer(
 interface HeldSendInput {
   readonly client: QueryClient;
   readonly clearDraft: () => void;
-  readonly finishingRetry: RefObject<WritePress | null>;
+  readonly retryPress: RefObject<WritePress | null>;
   readonly formRef: RefObject<HTMLFormElement | null>;
   readonly inline: boolean;
   readonly keepNothing?: () => void;
@@ -39,7 +39,7 @@ interface HeldSendInput {
 export function createHeldSend({
   client,
   clearDraft,
-  finishingRetry,
+  retryPress,
   formRef,
   inline,
   keepNothing,
@@ -57,12 +57,12 @@ export function createHeldSend({
       form !== null &&
       active !== null &&
       form.contains(active) &&
-      focusOnHeldControlLanding(finishingRetry.current, form)
+      focusOnHeldControlLanding(retryPress.current, form)
     ) {
       armHeldControl(active);
       press = pressOfWrite();
     }
-    finishingRetry.current = null;
+    retryPress.current = null;
     keepNothing?.();
     clearDraft();
     pressThroughReads(client, press, () => onSent(answer, press !== null));

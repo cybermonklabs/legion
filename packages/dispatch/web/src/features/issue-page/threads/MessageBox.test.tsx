@@ -262,6 +262,8 @@ test("Retry hands the focus to Send while the reply is out, then to Reply once i
     await afterFrameAndTasks();
     expect(retry).not.toBeInTheDocument();
     expect(composer.getByRole("button", { name: "Sending…" })).toHaveFocus();
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    expect(create).toHaveBeenCalledTimes(2);
     await act(async () => answer.resolve(CREATED));
     await waitFor(() => expect(box(ROOT.id)).toBeUndefined());
     await afterFrameAndTasks();

@@ -1125,6 +1125,8 @@ describe("the boxes and the send (R9, R11)", () => {
           act(() => retry.focus());
           await user.keyboard("{Enter}");
           expect(write).toHaveBeenCalledTimes(2);
+          await user.keyboard("{Control>}{Enter}{/Control}");
+          expect(write).toHaveBeenCalledTimes(2);
         } else {
           await afterFrameAndTasks();
           expect(document.activeElement).toBe(field);

@@ -969,7 +969,7 @@ function threadOpening(
     );
   }
   const reads = [ask, comment, handoff];
-  if (reads.some((read) => !read.isError)) return { kind: "opening" };
+  if (reads.some((read) => read.error === null)) return { kind: "opening" };
   return reads.every((read) => isMissingOrForbidden(read.error))
     ? { kind: "missing" }
     : { kind: "failed" };

@@ -817,7 +817,7 @@ describe("live updates (R14)", () => {
     }
   });
 
-  test("a thread in Waiting on me that Dispatch refuses goes at once, also while the read of a new row's thread is out", async () => {
+  test("a thread in Waiting on me that Dispatch refuses goes at once, also while the read of a new row's thread is out, and stays away once the replies leave it out", async () => {
     const drawn = drawAt(threadsAt());
     const user = userEvent.setup();
     const oldest = Promise.withResolvers<void>();
@@ -845,7 +845,20 @@ describe("live updates (R14)", () => {
       await waitFor(() => expect(drawn.client.getQueryState(queryKey)?.status).toBe("error"));
       await act(afterFrameAndTasks);
       const theirs = [POST.comment, ...(POST.replies ?? [])].map(({ id }) => id);
-      expect(rowIds()).toEqual(before.filter((id) => !theirs.includes(id)));
+      const kept = before.filter((id) => !theirs.includes(id));
+      expect(rowIds()).toEqual(kept);
+
+      const unread = drawn.server.replies.rows ?? [];
+      drawn.server.replies = {
+        ...drawn.server.replies,
+        rows: unread.filter((row) => row.thread_id !== POST.comment.id),
+        total: drawn.server.replies.total - 1,
+      };
+      await act(() =>
+        drawn.client.refetchQueries({ queryKey: dashboardRepliesQuery(KEY).queryKey })
+      );
+      await act(afterFrameAndTasks);
+      expect(rowIds(), "once the unread replies leave it out").toEqual(kept);
     } finally {
       oldest.resolve();
       drawn.done();

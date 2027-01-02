@@ -294,10 +294,14 @@ function useWaitingChoice({
           .flatMap((row) => held.get(row.thread_id) ?? fetched.get(row.thread_id) ?? []),
       }
     : undefined;
+  const readable = ({ thread }: ThreadRecord) => fetched.get(thread)?.length !== 0;
   const lastWhole = useRef<DrawnPages | undefined>(undefined);
   const whole = on && rows !== undefined && ready === asked.length;
   useLayoutEffect(() => {
     if (whole || rows === undefined) lastWhole.current = now;
+    else if (lastWhole.current !== undefined) {
+      lastWhole.current = { ...lastWhole.current, rows: lastWhole.current.rows.filter(readable) };
+    }
     for (const { thread } of now?.rows ?? []) stood.current.add(thread);
   });
   const pages = whole || !on || rows === undefined ? now : (lastWhole.current ?? now);
@@ -309,7 +313,7 @@ function useWaitingChoice({
     olderBuild: false,
     read: unheld.flatMap((row) => fetched.get(row.thread_id) ?? []),
     readKeys: threadKeys,
-    rows: pages?.rows.filter(({ thread }) => fetched.get(thread)?.length !== 0),
+    rows: pages?.rows.filter(readable),
   };
 }
 

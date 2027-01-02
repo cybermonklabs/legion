@@ -687,7 +687,7 @@ export function MentionComposer({
   const field = useRef<MentionFieldHandle | null>(null);
   const replacementField = useRef<MentionFieldHandle | null>(null);
   const [formRef, trackForm] = useSendFormRef();
-  const finishingRetry = useRef<WritePress>(null);
+  const retryPress = useRef<WritePress>(null);
   const frameRef = useRef<HTMLDivElement>(null);
   const lastFocusedField = useRef<HTMLElement | null>(null);
   const optionLabelFields = useRef<Array<MentionFieldHandle | null>>([]);
@@ -1117,7 +1117,7 @@ export function MentionComposer({
       prefilled.current = prefill.body;
       replaceDraft(prefill);
     },
-    finishingRetry,
+    retryPress,
     formRef,
     inline,
     keepNothing: isIssueDocumentCommentKey(mutationKey) ? keepNothing : undefined,
@@ -1382,7 +1382,7 @@ export function MentionComposer({
       refusedKind={refusedKind}
       rereadComment={editRead.retry}
       send={() => {
-        finishingRetry.current = finishing ? pressOfWrite() : null;
+        retryPress.current = pressOfWrite();
         send(undefined);
       }}
       sending={sending}

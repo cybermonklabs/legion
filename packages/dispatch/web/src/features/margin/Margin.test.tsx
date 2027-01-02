@@ -3685,7 +3685,10 @@ for (const press of ["Send", "Retry"] as const) {
   );
 }
 
-test("Save hands the focus on once its write lands", async () => {
+test.each([
+  ["Save", "its write"],
+  ["Retry", "its write, through a second press,"],
+] as const)("%s hands the focus on once %s lands", async (press) => {
   const user = userEvent.setup();
   const restoreWidth = stubViewport(1280);
   const stopFocusFixup = emulateChromiumFocusFixup();
@@ -3706,8 +3709,17 @@ test("Save hands the focus on once its write lands", async () => {
     await user.type(field, changed.body);
     const save = within(card).getByRole("button", { name: "Save" });
     act(() => save.focus());
+    if (press === "Retry") edit.mockRejectedValueOnce(new ApiError(403, { error: "Refused." }));
     await user.keyboard("{Enter}");
     expect(edit).toHaveBeenCalledTimes(1);
+    if (press === "Retry") {
+      const retry = await within(card).findByRole("button", { name: press });
+      act(() => retry.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(edit).toHaveBeenCalledTimes(2));
+      await user.keyboard("{Control>}{Enter}{/Control}");
+      expect(edit).toHaveBeenCalledTimes(2);
+    }
     await act(async () => answer.resolve(changed));
     expect(save).not.toBeInTheDocument();
     await afterFrameAndTasks();
@@ -4015,8 +4027,14 @@ test("the margin of a refused issue draws none of its questions or comments, and
   }
 });
 
-for (const name of ["Send", "Ask"] as const) {
-  test(`${name} in the composer hands the focus on once its write lands`, async () => {
+for (const [name, retried] of [
+  ["Send", false],
+  ["Send", true],
+  ["Ask", false],
+  ["Ask", true],
+] as const) {
+  const press = retried ? `Retry of ${name}` : name;
+  test(`${press} in the composer hands the focus on once its write lands`, async () => {
     const user = userEvent.setup();
     const restoreWidth = stubViewport(1280);
     const stopFocusFixup = emulateChromiumFocusFixup();
@@ -4041,9 +4059,18 @@ for (const name of ["Send", "Ask"] as const) {
       await user.type(within(form).getByLabelText(name === "Ask" ? "Question" : "Comment"), "Why?");
       const send = within(form).getAllByRole("button", { name }).at(-1) as HTMLElement;
       act(() => send.focus());
+      const create = name === "Ask" ? createAsk : createComment;
+      if (retried) create.mockRejectedValueOnce(new ApiError(403, { error: "Refused." }));
       await user.keyboard("{Enter}");
-      if (name === "Ask") expect(createAsk).toHaveBeenCalledTimes(1);
-      else expect(createComment).toHaveBeenCalledTimes(1);
+      expect(create).toHaveBeenCalledTimes(1);
+      if (retried) {
+        const retry = await within(form).findByRole("button", { name: "Retry" });
+        act(() => retry.focus());
+        await user.keyboard("{Enter}");
+        await waitFor(() => expect(create).toHaveBeenCalledTimes(2));
+        await user.keyboard("{Control>}{Enter}{/Control}");
+        expect(create).toHaveBeenCalledTimes(2);
+      }
       await act(async () => {
         sent.resolve(comment);
         asked.resolve(anchoredAsk);

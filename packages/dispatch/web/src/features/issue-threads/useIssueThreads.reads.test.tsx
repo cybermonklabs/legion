@@ -4895,6 +4895,33 @@ for (const status of [403, 404]) {
   });
 }
 
+test("a question open by its address whose read in the pane alone is refused says that the thread is not on this issue, not that it is opening", async () => {
+  const id = "detail-ask";
+  const ownRead = spyOn(api, "getAsk").mockResolvedValue(answered(id));
+  restores.push(
+    ownRead,
+    spyOn(api, "getComment").mockRejectedValue(absent()),
+    spyOn(api, "getHandoff").mockRejectedValue(absent()),
+    spyOn(api, "getIssue").mockRejectedValue(absent()),
+    spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] })
+  );
+  const client = seededClient({});
+  client.setQueryData(askQuery(id).queryKey, answered(id));
+  const restore = drawOpenThread(client, 1_440, `${id}?threads=1`);
+  const note = () => document.querySelector("[data-issue-threads-pane-note]");
+  try {
+    await waitFor(() => expect(document.querySelector(`[data-ask-card="${id}"]`)).not.toBeNull());
+    await afterFrameAndTasks();
+    ownRead.mockRejectedValue(refusal());
+    await act(async () => refreshQueries(client, [{ exact: true, queryKey: ["ask-thread", id] }]));
+    await waitFor(() => expect(note()).not.toBeNull());
+    await act(afterFrameAndTasks);
+    expect(note()).toHaveTextContent("That thread is not on this issue");
+  } finally {
+    restore();
+  }
+});
+
 test("a listed question whose read is refused while another thread is open shows none of its card when the reader comes back and the next read is out", async () => {
   const reads = heldAskReads();
   const page = await drawKeyedThreads(1_440, {
