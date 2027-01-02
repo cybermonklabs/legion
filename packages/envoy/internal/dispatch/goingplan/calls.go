@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
+	"github.com/sjawhar/envoy/internal/dispatch/reponame"
 )
 
 // Source is where a row's value came from: the record the planner read, the text of it the value
@@ -187,10 +188,10 @@ func observeCall(ctx context.Context, lookups Lookups, row Row) (Observation, er
 // own path, where nothing there yet is no record, else, for a record that two or more path values
 // name after the path of a read (a project's spec source by {owner}/{repo}), the item of that read
 // whose member of the last placeholder, else its id, its key or its address, holds those values as
-// the path joins them, where nothing there yet is no record, else the record of the longest path
-// above it that a list names, else, for a change to a member of the record of the placeholder
-// before its last segment, that record in the read its Records declares for the placeholder, else
-// the record callTarget read.
+// the path joins them, a repository that {owner}/{repo} name as its route reads it, where nothing
+// there yet is no record, else the record of the longest path above it that a list names, else, for
+// a change to a member of the record of the placeholder before its last segment, that record in the
+// read its Records declares for the placeholder, else the record callTarget read.
 func changedRecord(ctx context.Context, lookups Lookups, operation goingapi.Operation, values map[string]string, pattern string, record json.RawMessage) (string, json.RawMessage, error) {
 	if pattern == operation.Pattern {
 		return pattern, record, nil
@@ -219,6 +220,11 @@ func changedRecord(ctx context.Context, lookups Lookups, operation goingapi.Oper
 		}
 		if unescaped, err := url.PathUnescape(id); err == nil {
 			id = unescaped
+		}
+		if owner, repo, _ := strings.Cut(id, "/"); strings.Join(segments[last:], "/") == "{owner}/{repo}" {
+			if owner, name, err := reponame.Path(owner, repo); err == nil {
+				id = owner + "/" + name
+			}
 		}
 		records, _, whole, err := listedRecords(ctx, lookups, list, path, nil, id)
 		item, found := goingapi.RecordOf(goingapi.Operation{Of: operation.Pattern}, records, id)
