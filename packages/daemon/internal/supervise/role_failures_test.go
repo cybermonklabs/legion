@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
@@ -91,5 +92,36 @@ func TestEachRefusedSpawnIsAFailedStartOfItsOwnLaunch(t *testing.T) {
 		if i > 0 && f.Launch <= (*got)[i-1].Launch {
 			t.Errorf("record %d names launch %d after launch %d, want each try its own launch", i, f.Launch, (*got)[i-1].Launch)
 		}
+	}
+}
+
+// A lost process of a task of another issue's task graph names that issue beside the task's key, so
+// the record of the claim's issue tells it from a task of the claim's own graph with the same key. A
+// task of the claim's own issue names no other issue.
+func TestALostProcessOfAnOutsideTaskNamesTheIssueThatHoldsTheTask(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, owner, want string
+	}{
+		{"a task of another issue", "ACME-1", "ACME-1"},
+		{"a task of the claim's own issue", "LEGION-209", ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			h, got := roleFailureHarness(t, queuedClaim())
+			h.reach(StateReady)
+			key := test.owner + "/plan-md#produce@1"
+			h.must(RequestDeliver{Claim: testToken, ID: "binding-1", Task: "the task", PlanTask: key,
+				TaskLaunch: &claim.TaskLaunch{Issue: test.owner, Task: key, Attempt: "attempt-1", Launch: 1}})
+			h.must(StreamTurnStart{Claim: testToken, DeliveryID: "binding-1"})
+			h.observe(runtime.Gone)
+			if len(*got) == 0 {
+				t.Fatal("the lost process reached no record")
+			}
+			if lost := (*got)[0]; lost.Kind != RoleProcessLost || lost.Task != key || lost.TaskIssue != test.want {
+				t.Errorf("the record got the %s of task %q of issue %q, want the process_lost of task %q of issue %q",
+					lost.Kind, lost.Task, lost.TaskIssue, key, test.want)
+			}
+		})
 	}
 }

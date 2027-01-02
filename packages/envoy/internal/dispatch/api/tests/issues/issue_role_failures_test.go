@@ -60,7 +60,13 @@ func recordedRoleFailure(t *testing.T, response *httptest.ResponseRecorder, stat
 // as a person reads them.
 func roleFailedEvents(t *testing.T, handler http.Handler, issue string) []roleFailedEvent {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue+"/events", nil, "alice")
+	return roleFailedEventsAs(t, handler, issue, "alice")
+}
+
+// roleFailedEventsAs reads the issue.role_failed events of issue as the person login reads them.
+func roleFailedEventsAs(t *testing.T, handler http.Handler, issue, login string) []roleFailedEvent {
+	t.Helper()
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue+"/events", nil, login)
 	if response.Code != http.StatusOK {
 		t.Fatalf("read the events of %s: status=%d body=%s", issue, response.Code, response.Body.String())
 	}
@@ -95,7 +101,7 @@ func issueEventCount(t *testing.T, database *store.Store, issue string) int {
 }
 
 func sameRoleFailure(a, b model.IssueRoleFailedEventPayload) bool {
-	return a.Key == b.Key && a.Kind == b.Kind && a.Role == b.Role && a.Task == b.Task && a.Session == b.Session &&
+	return a.Key == b.Key && a.Kind == b.Kind && a.Role == b.Role && a.Task == b.Task && a.TaskIssue == b.TaskIssue && a.Session == b.Session &&
 		a.Cause == b.Cause && a.Detail == b.Detail && a.Launch == b.Launch && a.At.Equal(b.At)
 }
 

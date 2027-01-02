@@ -40,6 +40,21 @@ func TestARedactedDispatchPayloadKeepsTheMemberOrderOfAnUntouchedOne(t *testing.
 			untouched: `{"by":"PUB-2"}`,
 		},
 		{
+			name: "agent failure of a task of a hidden issue", kind: "issue.role_failed",
+			hidden:    `{"key":"PUB-1","kind":"process_lost","role":"planner","task":"@plan","task_issue":"PRIV-1","cause":"died","launch":1}`,
+			untouched: `{"key":"PUB-1","kind":"process_lost","role":"planner","cause":"died","launch":1}`,
+		},
+		{
+			name: "agent failure of a task whose key names a hidden issue", kind: "issue.role_failed",
+			hidden:    `{"key":"PUB-1","kind":"process_lost","role":"implementer","task":"PRIV-1/workflow-md#produce@1","cause":"died","launch":1}`,
+			untouched: `{"key":"PUB-1","kind":"process_lost","role":"implementer","cause":"died","launch":1}`,
+		},
+		{
+			name: "agent failure of a task of a visible issue whose key names a hidden one", kind: "issue.role_failed",
+			hidden:    `{"key":"PUB-1","kind":"process_lost","role":"implementer","task":"PUB-2/workflow-md#PRIV-1@1","task_issue":"PUB-2","launch":1}`,
+			untouched: `{"key":"PUB-1","kind":"process_lost","role":"implementer","launch":1}`,
+		},
+		{
 			name: "issue folded into a hidden one", kind: "issue.closed",
 			hidden:    `{"key":"PUB-1","close":{"kind":"folded","folded_into":"PRIV-2","reason":"PRIV-2 has it"},"status":"done"}`,
 			untouched: `{"key":"PUB-1","close":{"kind":"folded"},"status":"done"}`,
