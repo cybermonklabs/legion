@@ -1,13 +1,14 @@
 package pmdoc
 
 import (
-	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"sort"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schema"
 )
 
 type Mark struct {
@@ -629,8 +630,7 @@ func childrenAreInline(children []*Node) bool {
 	return true
 }
 
-//go:embed schema/block-node-types.json
-var blockNodeTypesJSON []byte
+var blockNodeTypesJSON = schema.BlockNodeTypes
 
 var blockNodeTypes = func() map[string]struct{} {
 	var names []string

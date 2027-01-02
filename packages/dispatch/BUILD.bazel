@@ -1078,7 +1078,7 @@ _LOCAL_BUILD_DATA = [path for path in _LOCAL_LANE_DATA if not path.startswith("e
 _BUILD_LABELS = [
     "//packages/contracts:srcs",
     "//packages/design:srcs",
-    "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
+    "//packages/envoy/internal/dispatch/pmdoc/schema:blocks.json",
     "//packages/proof-editor:LICENSE",
     "//packages/proof-editor:srcs",
     "//scripts:third-party-notices.ts",
@@ -2691,8 +2691,8 @@ _LAYOUT_DATA = _BUILT_DATA + _REAL_SERVER_DATA + [
     "//packages/contracts:dist",
     "//packages/contracts:srcs",
     "//packages/design:srcs",
-    "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
     "//packages/envoy/internal/dispatch/pmdoc:testdata/fixtures.json",
+    "//packages/envoy/internal/dispatch/pmdoc/schema:blocks.json",
     "//packages/proof-editor:srcs",
     "//packages/test-fixtures:srcs",
 ]

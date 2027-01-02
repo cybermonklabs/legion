@@ -199,10 +199,6 @@ go_library(
         "whole_addresses.go",
         "work_testhooks.go",
     ],
-    embedsrcs = [
-        "schema/block-node-types.json",
-        "schema/blocks.json",
-    ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/pmdoc",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
@@ -212,6 +208,7 @@ go_library(
         "//packages/envoy/internal/dispatch/bytelru",
         "//packages/envoy/internal/dispatch/excerpt",
         "//packages/envoy/internal/dispatch/memorybudget",
+        "//packages/envoy/internal/dispatch/pmdoc/schema",
         "//packages/envoy/internal/dispatch/text",
         "@com_github_google_uuid//:uuid",
         "@com_github_reearth_ygo//crdt",
@@ -874,7 +871,6 @@ filegroup(
         "testdata/corpus/**",
         "testdata/task-form-near/**",
     ]) + [
-        "schema/blocks.json",
         "testdata/browser-attributes.json",
         "testdata/engine-answers.json",
         "testdata/fixtures.json",
@@ -886,21 +882,9 @@ filegroup(
         "testdata/task-form-near.json",
         "testdata/task-form-paste.json",
         "testdata/typed-fence-lines.json",
+        "//packages/envoy/internal/dispatch/pmdoc/schema:blocks.json",
     ],
     visibility = ["//packages/envoy/internal/dispatch/pmdoc/gen:__pkg__"],
-)
-
-# keep
-exports_files(
-    [
-        "schema/blocks.json",
-    ],
-    visibility = [
-        "//packages/dispatch:__pkg__",
-        "//packages/envoy/cmd/dispatch:__pkg__",
-        "//packages/envoy/internal/dispatch/pmdoc/genviews:__pkg__",
-        "//packages/pi-legion:__pkg__",
-    ],
 )
 
 # keep
@@ -949,11 +933,11 @@ filegroup(
     name = "reads_contracts",
     srcs = [
         "block_views_generated.go",
-        "schema/blocks.json",
         "schema_generated.go",
         "testdata/ask-block-scanner.json",
         "testdata/block-pointer-values.json",
         "testdata/typed-block-id-spellings.json",
+        "//packages/envoy/internal/dispatch/pmdoc/schema:blocks.json",
     ],
     visibility = ["//packages/contracts:__pkg__"],
 )
@@ -961,7 +945,7 @@ filegroup(
 # keep
 filegroup(
     name = "reads_proof_editor",
-    srcs = glob(["schema/**"]) + [
+    srcs = [
         "testdata/block-id-corpus.json",
         "testdata/directive-like-text.json",
         "testdata/engine-answers.json",
@@ -974,6 +958,8 @@ filegroup(
         "testdata/task-form-near.json",
         "testdata/task-form-paste.json",
         "testdata/typed-block-parity.json",
+        "//packages/envoy/internal/dispatch/pmdoc/schema:block-node-types.json",
+        "//packages/envoy/internal/dispatch/pmdoc/schema:blocks.json",
     ],
     visibility = ["//packages/proof-editor:__pkg__"],
 )
@@ -982,7 +968,6 @@ filegroup(
 filegroup(
     name = "reads_dispatch",
     srcs = glob([
-        "schema/**",
         "testdata/corpus/**",
         "testdata/corpus-display/**",
     ]) + [
@@ -992,6 +977,8 @@ filegroup(
         "testdata/task-form-live.json",
         "testdata/task-form-near.json",
         "testdata/task-form-paste.json",
+        "//packages/envoy/internal/dispatch/pmdoc/schema:block-node-types.json",
+        "//packages/envoy/internal/dispatch/pmdoc/schema:blocks.json",
     ],
     visibility = ["//packages/dispatch:__pkg__"],
 )
@@ -1002,7 +989,11 @@ filegroup(
     srcs = glob(
         ["**"],
         exclude = ["**/*_test.go"],
-    ),
+    ) + [
+        "//packages/envoy/internal/dispatch/pmdoc/schema:block-node-types.json",
+        "//packages/envoy/internal/dispatch/pmdoc/schema:blocks.json",
+        "//packages/envoy/internal/dispatch/pmdoc/schema:schema.go",
+    ],
     visibility = ["//packages/pi-legion:__pkg__"],
 )
 
@@ -1036,7 +1027,7 @@ filegroup(
         "testdata/corpus/*.md",
         "testdata/corpus-display/*.md",
         "testdata/diffcorpus/*.md",
-    ]) + ["schema/blocks.json"],
+    ]) + ["//packages/envoy/internal/dispatch/pmdoc/schema:blocks.json"],
     visibility = ["//packages/envoy/internal/dispatch/pmdoc/gen:__pkg__"],
 )
 

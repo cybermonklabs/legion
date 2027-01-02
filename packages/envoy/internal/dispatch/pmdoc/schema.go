@@ -1,7 +1,6 @@
 package pmdoc
 
 import (
-	_ "embed"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -13,11 +12,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schema"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-//go:embed schema/blocks.json
-var blockSchemaJSON []byte
+var blockSchemaJSON = schema.Blocks
 
 func LinkKinds() []string {
 	return slices.Clone(active.Load().linkKinds)

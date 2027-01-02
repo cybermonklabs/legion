@@ -16,7 +16,7 @@ def request_role_tests(data, declare, env):
         of = "dispatch_test",
         data = [
             "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",
-            "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
+            "//packages/envoy/internal/dispatch/pmdoc/schema:blocks.json",
             "//packages/envoy/internal/dispatch/store:files_migrations_any",
             "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",
             "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",

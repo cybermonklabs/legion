@@ -168,7 +168,7 @@ _CONTROLLER_P0_DATA = _SCENARIO_DATA + _CONTROLLER_P0_TESTS + _PLUGIN_SOURCES + 
     "//packages/dispatch-client:dispatch_cli",
     "//packages/envoy-client:srcs",
     "//packages/envoy-client:test_support",
-    "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
+    "//packages/envoy/internal/dispatch/pmdoc/schema:blocks.json",
     "//packages/envoy/internal/dispatch/store/storetest/facts:hand_written_rows.sql",
     "//packages/envoy/internal/testnats:go_files",
     "//packages/envoy/scripts:reads_pi_legion",
@@ -469,7 +469,7 @@ bun_test(
     data = _SCENARIO_DATA + _PLUGIN_FIXTURES + [
         "tsconfig.json",
         "//packages/envoy-client:srcs",
-        "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
+        "//packages/envoy/internal/dispatch/pmdoc/schema:blocks.json",
         "//packages/test-fixtures:srcs",
     ],
     deadline = 60,

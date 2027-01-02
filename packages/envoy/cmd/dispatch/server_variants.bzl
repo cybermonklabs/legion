@@ -224,11 +224,11 @@ def _dispatch_checkout_builds_impl(ctx):
     ctx.actions.write(commit, ctx.attr.stamp + "\n")
     if ctx.attr.stamp not in ctx.attr.stamped[GoArchive].x_defs.values():
         fail("%s: %s is not stamped with %s" % (ctx.label, ctx.attr.stamped.label, ctx.attr.stamp))
-    schema = _changed(ctx, "-S -c -j", _NEWER_SCHEMA, ctx.attr.pmdoc[GoInfo].embedsrcs, "newer", "schema/blocks.json")
+    schema = _changed(ctx, "-S -c -j", _NEWER_SCHEMA, ctx.attr.schema[GoInfo].embedsrcs, "newer", "blocks.json")
     bot = _changed(ctx, "-R -s -j", _STEP_LOG, ctx.attr.mergebot[GoInfo].srcs, "inactive", "bot.go")
     return _lay_out(ctx, {
         "COMMIT": commit,
-        "envoy-dispatch-newer": link_variant(ctx, "newer", ctx.attr.server, ctx.attr.pmdoc, embeds = {"schema/blocks.json": schema}),
+        "envoy-dispatch-newer": link_variant(ctx, "newer", ctx.attr.server, ctx.attr.schema, embeds = {"blocks.json": schema}),
         "envoy-dispatch-observations": ctx.executable.stamped,
         "envoy-dispatch-runtime-inactive": link_variant(ctx, "inactive", ctx.attr.stamped, ctx.attr.mergebot, srcs = {"bot.go": bot}),
         "newer-blocks.json": schema,
@@ -238,7 +238,7 @@ dispatch_checkout_builds = go_variant_rule(
     _dispatch_checkout_builds_impl,
     attrs = {
         "mergebot": attr.label(default = "//packages/envoy/internal/dispatch/mergebot", providers = [GoInfo], doc = "The merge bot, whose bot.go holds its one b.Step(ctx)."),
-        "pmdoc": attr.label(default = "//packages/envoy/internal/dispatch/pmdoc", providers = [GoInfo], doc = "The package that embeds the block schema manifest."),
+        "schema": attr.label(default = "//packages/envoy/internal/dispatch/pmdoc/schema", providers = [GoInfo], doc = "The package that embeds the block schema manifest."),
         "server": _SERVER_ATTR,
         "stamp": attr.string(mandatory = True, doc = "The commit stamped is stamped with."),
         "stamped": program_attr(doc = "The go_binary of the server stamped with stamp.", executable = True, cfg = "target"),

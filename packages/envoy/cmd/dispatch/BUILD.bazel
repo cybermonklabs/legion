@@ -393,7 +393,7 @@ _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [":" + name for name in LINE_SERVE
     "//packages/envoy/internal/dispatch/embedqueue:testdata/main_coverage_query.sql",
     "//packages/envoy/internal/dispatch/embedqueue:testdata/head_coverage_query.sql",
     "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",
-    "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
+    "//packages/envoy/internal/dispatch/pmdoc/schema:blocks.json",
     "//packages/envoy/internal/dispatch/store:files_migrations_any",
     "//packages/envoy/internal/dispatch/store:testdata/dropped_schema.sql",
     "//packages/envoy/internal/dispatch/telemetry:testdata",
@@ -820,7 +820,7 @@ _DISPATCH_TEST_PARTS = [
                 ":dispatch",
                 ":dispatch_test_plain",
                 "//packages/contracts:files_schemas_dispatch_openapiany_all",
-                "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
+                "//packages/envoy/internal/dispatch/pmdoc/schema:blocks.json",
             ],
             deadline = 60,
             env = {
@@ -2039,7 +2039,7 @@ dispatch_build_inner(
         "//packages/envoy/internal/dispatch/embedqueue:testdata/head_coverage_query.sql",
         "//packages/envoy/internal/dispatch/embedqueue:testdata/main_coverage_query.sql",
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",
-        "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
+        "//packages/envoy/internal/dispatch/pmdoc/schema:blocks.json",
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
         "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",
         "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",
@@ -2057,7 +2057,7 @@ dispatch_build_inner(
     of = "dispatch_test",
     data = [
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",
-        "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
+        "//packages/envoy/internal/dispatch/pmdoc/schema:blocks.json",
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
         "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",
         "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",
@@ -2126,7 +2126,7 @@ go_binary(
 
 dispatch_tree_build(
     name = "dispatch_current_build",
-    blocks = "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
+    blocks = "//packages/envoy/internal/dispatch/pmdoc/schema:blocks.json",
     cli = "//plugins/pi-dispatch:dispatch_cli_bundle",
     corpus = ["//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md"],
     server = ":dispatch_test_current",

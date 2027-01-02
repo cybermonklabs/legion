@@ -22,7 +22,7 @@ go_test(
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/pmdoc/genviews/genviews_test.tsv",
     data = [
         "//packages/envoy/internal/dispatch/pmdoc:block_views_generated.go",  # keep
-        "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",  # keep
+        "//packages/envoy/internal/dispatch/pmdoc/schema:blocks.json",  # keep
     ],
     embed = [":genviews_lib"],
 )

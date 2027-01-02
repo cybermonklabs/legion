@@ -1,0 +1,27 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "schema",
+    srcs = ["schema.go"],
+    embedsrcs = [
+        "block-node-types.json",
+        "blocks.json",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/pmdoc/schema",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+# keep
+exports_files(
+    [
+        "block-node-types.json",
+        "blocks.json",
+        "schema.go",
+    ],
+    visibility = [
+        "//packages/dispatch:__pkg__",
+        "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/internal/dispatch/pmdoc:__subpackages__",
+        "//packages/pi-legion:__pkg__",
+    ],
+)
