@@ -170,7 +170,7 @@ func (r *Runtime) relaunch(ctx context.Context, _ *runtime.Locator, spec runtime
 		return fail("compose its start", err)
 	}
 	if runtime.Of(spec.Backend) != runtime.BackendCodex {
-		if frame.SessionDSN, err = readSessionLogin(r.actors.DaemonDSNFile); err != nil {
+		if _, err = readSessionLogin(r.actors.DaemonDSNFile); err != nil {
 			return fail("read the session store's login it starts with", err)
 		}
 	}
