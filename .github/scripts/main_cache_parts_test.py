@@ -70,6 +70,11 @@ class MainGroupsTest(unittest.TestCase):
                 for prefix in ('', '@', '@@'):
                     label = f'{prefix}//{package}:test'
                     self.assertEqual(MODULE['part_of'](label), group, label)
+        for package in ('dispatch/internal', 'dispatch/internal/api/tests/issues', 'dispatch/internal/storetest',
+                        'dispatch/internal/telemetry/reader'):
+            for prefix in ('', '@', '@@'):
+                label = f'{prefix}//{package}:test'
+                self.assertEqual(MODULE['part_of'](label), nearest_declared_part(package), label)
 
     def test_layout_and_its_shards_stay_together_without_expanding_individual_labels(self):
         for prefix in ('', '@', '@@'):
