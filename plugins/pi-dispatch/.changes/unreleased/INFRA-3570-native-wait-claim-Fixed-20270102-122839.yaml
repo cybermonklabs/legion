@@ -1,0 +1,5 @@
+kind: Fixed
+body: "`dispatch read --issue <KEY>` names the claim of each native task wait right after its session: the claim of the launch that declared the wait. It prints `claim unavailable` when the Legion read gives no claim list, and `claim unknown` when the list names no launch of the wait."
+time: 2027-01-02T12:28:39Z
+custom:
+    Issue: INFRA-3570

@@ -151,9 +151,11 @@ A time-cut token cannot read this present-only list.
 
 A live `dispatch read --issue <KEY>` shows the current native task waits and the waits from retained step runs that you can see.
 Each line identifies its attempt and names the wait, its reason, when it was declared and when it is due.
+A native task wait's line also names the claim of the launch that declared it, or says `claim unavailable` when the Legion read gives no claims and `claim unknown` when it names no launch of the wait.
 Dispatch withholds a retained wait's reason if the reason names an issue you cannot read.
 If either source cannot be read, the command names that source as unavailable without hiding the other waits.
 For JSON, read `people.waits` in `/api/v2/issues/<KEY>/workflow` for current entries with `task_wait`, and `legion.retained_waits` in `/api/v2/issues/<KEY>?include=legion` for retained waits.
+`legion.task_launch_claims` in the same read names the claim of each native task launch by its task, attempt, launch and session.
 
 Use `dispatch read --issue <KEY> --view plan` to read the Plan of an issue and its descendants.
 It follows all pages and identifies each task by its issue and block ID.
