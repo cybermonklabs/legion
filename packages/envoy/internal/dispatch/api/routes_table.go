@@ -127,7 +127,7 @@ func (s *server) routesWithBrokerReplays() ([]core.ApiRoute, map[string]bool) {
 	}
 	table := slices.DeleteFunc(s.tableRoutes(), func(row core.ApiRoute) bool { return served[row.Method+" "+row.Pattern] })
 	routes := append(table, operations...)
-	if faults := stampRoutes(routes); len(faults) > 0 {
+	if faults := stampRoutes(routes, s.Deps.Routes != nil); len(faults) > 0 {
 		panic(strings.Join(faults, "; "))
 	}
 	return routes, s.mountBrokerReplays(routes)
@@ -152,7 +152,10 @@ func (s *server) tableRoutes() []core.ApiRoute {
 	return routes
 }
 
-func stampRoutes(routes []core.ApiRoute) []string {
+// stampRoutes does the work of StampRoutes on routes. composed is whether they are everything a server
+// serves: without the modules, the successor that makes a /api/v1 route a computation can be absent, so
+// that route's delegation read is left for the composition to judge.
+func stampRoutes(routes []core.ApiRoute, composed bool) []string {
 	computations := map[string]bool{}
 	note := func(route core.ApiRoute) {
 		if route.Columns && route.Version == core.ApiV2 && route.Kind == routing.KindComputation {
@@ -187,6 +190,9 @@ func stampRoutes(routes []core.ApiRoute) []string {
 	judged := core.RoutesAndEntries(routes)
 	if faults := asks.ApprovePolicyFaults(judged); len(faults) > 0 {
 		return []string{"api: the route table's grants to an approve-only token are invalid: " + strings.Join(faults, "; ")}
+	}
+	if !composed {
+		judged = slices.DeleteFunc(judged, func(route core.ApiRoute) bool { return route.DelegationRead && !route.Columns })
 	}
 	if faults := apiaccess.DelegationPolicyFaults(judged); len(faults) > 0 {
 		return []string{"api: the route table's grants to a delegation-only token are invalid: " + strings.Join(faults, "; ")}
