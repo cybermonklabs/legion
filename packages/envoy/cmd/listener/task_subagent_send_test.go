@@ -7,11 +7,18 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/catchup/listentry"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/presence"
 )
 
 func TestTaskSubagentDirectSend(t *testing.T) {
@@ -117,6 +124,205 @@ func TestTaskSubagentDirectSend(t *testing.T) {
 			requireStatus(t, rig.subscribe(t, token, id), http.StatusBadRequest, "registration of "+id)
 		}
 	})
+}
+
+func TestATaskSubagentOfAnAgentOnTheNewPathSendsAndIsReached(t *testing.T) {
+	t.Parallel()
+	const (
+		peer                = "ses_peer"
+		moved, began        = "ses_moved", "ses_began_there"
+		registered          = "ses_moved_with_a_subagent"
+		replaced, successor = "ses_before_clear", "ses_after_clear"
+		cleared, continued  = "ses_before_stop", "ses_stopped_after_clear"
+		stopped             = "ses_stopped_there"
+		moving, returning   = "ses_moving", "ses_moving_back"
+		again, movedAgain   = "ses_moving_again", "ses_moved_again"
+		back                = "ses_back"
+	)
+	relay := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	records := followMoves(t, relay.sessionConsumerRig)
+	rig := newPrivateRigWith(t, privateRigOptions{relay: relay})
+	rig.readsListEntries(t)
+	rig.placeElsewhere(t, peer, "INFRA")
+	rig.placeElsewhere(t, back, "INFRA")
+	for _, parent := range []string{registered, moving, returning, again} {
+		rig.placeElsewhereFollowing(t, parent, []string{"INFRA"}, contracts.LegacyAgentSubject(taskSubagentOf(parent)))
+	}
+	for _, parent := range []string{moved, registered, movedAgain} {
+		records.put(t, parent, moveEnded(native.SideNative, false))
+	}
+	for _, parent := range []string{moving, again} {
+		records.put(t, parent, moveOpen)
+	}
+	records.put(t, returning, func(r *native.Transfer) { r.To = native.SideLegacy })
+	records.put(t, back, moveEnded(native.SideLegacy, true))
+	records.look(t)
+	for _, parent := range []string{moved, began, registered, successor, continued, stopped, returning} {
+		rig.putListEntry(t, parent, "INFRA", nil)
+	}
+	for before, after := range map[string]string{replaced: successor, cleared: continued} {
+		rig.putListEntry(t, before, "INFRA", func(list *listentry.List) {
+			list.Topics, list.Handover = nil, &listentry.HandoverTo{To: after, Since: 1, OfList: 1}
+		})
+	}
+	for _, parent := range []string{back, again, movedAgain} {
+		rig.putListEntry(t, parent, "INFRA", func(list *listentry.List) {
+			list.Ended, list.CameBy, list.LeftBy = "move", new(uint64(1)), new(uint64(2))
+		})
+	}
+	for _, parent := range []string{moving, returning, again} {
+		if err := rig.deps.sessions.Put(parent, session.SessionEntry{MachineID: "shared-listener", SelfSubscribed: true, Projects: []string{"INFRA"}, Delivery: session.DeliveryConsumer, Epoch: "epoch-1", Capabilities: []string{"aside"}}); err != nil {
+			t.Fatalf("register %s on the old path: %v", parent, err)
+		}
+		startSessionStandIn(t, rig.url, parent, answerDone)
+	}
+	for _, sessionID := range []string{moved, began, registered, successor, movedAgain} {
+		if _, err := presence.Write(testwait.Context(t), rig.harness.client.Conn, sessionID, native.Presence{SessionID: sessionID, ClientInstanceID: "process-1"}); err != nil {
+			t.Fatalf("write the presence of %s: %v", sessionID, err)
+		}
+	}
+	serves, err := native.EncodeReadServiceRecord(native.ReadServiceRecord{Since: time.Now().Add(-time.Hour), Previous: time.Now().Add(-time.Second)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig.putReadServiceRecord(t, serves)
+	rig.rebuildRoutes()
+	shared := rig.harness.config
+	shared.recipients, shared.handoff = rig.deps.delivery.recipients, rig.deps.handoff
+	handle := durableTestHandler(t, shared)
+	acks, err := rig.harness.client.Conn.SubscribeSync(nats.NewInbox())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	send := func(caller, source, target string) sendAnswer {
+		t.Helper()
+		return readSendAnswer(t, rig.call(t, http.MethodPost, rig.namedToken(caller, "INFRA"), sendRoute, marshalled(t, map[string]any{
+			"source_session": source, "target_session": target, "message": "direct message",
+		})))
+	}
+	lastTo := func(address string) (message nats.RawStreamMsg, item contracts.Envelope) {
+		t.Helper()
+		held, err := rig.harness.client.JS().GetLastMsg(bus.Stream, contracts.LegacyAgentSubject(address))
+		if errors.Is(err, nats.ErrMsgNotFound) {
+			return message, item
+		}
+		if err == nil {
+			err = json.Unmarshal(held.Data, &item)
+		}
+		if err != nil {
+			t.Fatalf("read the last message to %s: %v", address, err)
+		}
+		return *held, item
+	}
+	wakes := func(sessionID string) int {
+		t.Helper()
+		awaitNoWakeInFlight(t, rig.deps.wakes)
+		return len(storedWakeCopies(t, rig.harness.client, wakeKindAgent, sessionID)[bus.LegionWakeTopic])
+	}
+	requireSends := func(when string, parents ...string) {
+		t.Helper()
+		for _, parent := range parents {
+			answer := send(parent, taskSubagentOf(parent), peer)
+			if _, item := lastTo(peer); answer.status != http.StatusOK || item.EventID != answer.EventID || item.SourceSession != taskSubagentOf(parent) {
+				t.Errorf("%s, a message from a subagent of %s is answered %d %s, and the last one to its recipient is from %q, want it stored from the subagent", when, parent, answer.status, answer.raw, item.SourceSession)
+			}
+		}
+	}
+	requireAnswered := func(when, parent, state string, recipientState session.State) (message nats.RawStreamMsg, stored bool) {
+		t.Helper()
+		child := taskSubagentOf(parent)
+		answer := send(peer, peer, child)
+		message, item := lastTo(child)
+		stored = answer.status == http.StatusOK && answer.Recipient == child && answer.State == state && answer.RecipientState == string(recipientState) && item.EventID == answer.EventID
+		if !stored {
+			t.Errorf("%s, a message to a subagent of %s is answered %d %s, want it stored with state %q and recipient state %q", when, parent, answer.status, answer.raw, state, recipientState)
+		}
+		return message, stored
+	}
+	requireStored := func(when, parent, state string, recipientState session.State, woken string, want int) {
+		t.Helper()
+		child := taskSubagentOf(parent)
+		message, stored := requireAnswered(when, parent, state, recipientState)
+		if !stored {
+			return
+		}
+		if got := wakes(woken); got != want {
+			t.Errorf("%s, the message to a subagent of %s wakes %s %d times after the send, want %d", when, parent, woken, got, want)
+		}
+		copied := ackedDelivery(acks, "listener-box", message.Sequence, consumerMaxDeliver)
+		copied.Subject, copied.Header, copied.Data = message.Subject, message.Header, message.Data
+		handle(copied)
+		if got, unknown := wakes(woken), wakes(child); got != want || unknown != 0 {
+			t.Errorf("%s, once the listener has handled the message to a subagent of %s, it has woken %s %d times and the subagent's own name %d times, want %d and 0", when, parent, woken, got, unknown, want)
+		}
+	}
+	requireRefused := func(when, caller, source, target string, status int) {
+		t.Helper()
+		before, _ := lastTo(target)
+		woken := len(storedWakeReports(t, rig.harness.client))
+		answer := send(caller, source, target)
+		if answer.status != status || status == http.StatusNotFound && !strings.HasPrefix(answer.Error, contracts.NoLiveSession+" "+target) {
+			t.Errorf("%s, a message from %s to %s is answered %d %s, want %d", when, source, target, answer.status, answer.raw, status)
+		}
+		awaitNoWakeInFlight(t, rig.deps.wakes)
+		if after, _ := lastTo(target); after.Sequence != before.Sequence {
+			t.Errorf("%s, the message from %s to %s is refused and stored at %d", when, source, target, after.Sequence)
+		}
+		if after := len(storedWakeReports(t, rig.harness.client)); after != woken {
+			t.Errorf("%s, the refused message from %s to %s wakes %d sessions, want none", when, source, target, after-woken)
+		}
+	}
+
+	const settled = "while the listener can read who runs"
+	requireSends(settled, moved, began, registered)
+	for _, parent := range []string{moved, began, registered} {
+		requireStored(settled, parent, sessionStateConnected, session.Live, parent, 0)
+		requireRefused(settled, peer, taskSubagentOf(parent), moved, http.StatusForbidden)
+	}
+	requireStored(settled, replaced, sessionStateConnected, session.Live, successor, 0)
+	for _, parent := range []string{stopped, cleared, noTarget} {
+		requireRefused(settled, peer, peer, taskSubagentOf(parent), http.StatusNotFound)
+	}
+
+	const moves = "while the agent moves"
+	requireSends(moves, moving, returning, again)
+	for _, parent := range []string{moving, returning, again} {
+		requireAnswered(moves, parent, sessionStateConnected, session.Live)
+		another := taskSubagentOf(parent) + "2"
+		requireRefused(moves, parent, another, peer, http.StatusForbidden)
+		requireRefused(moves, peer, peer, another, http.StatusNotFound)
+	}
+	requireRefused("before the first list after a second move", movedAgain, taskSubagentOf(movedAgain), peer, http.StatusForbidden)
+	requireRefused("before the first list after a second move", peer, peer, taskSubagentOf(movedAgain), http.StatusNotFound)
+	requireRefused("after the way back", back, taskSubagentOf(back), peer, http.StatusForbidden)
+	requireRefused("after the way back", peer, peer, taskSubagentOf(back), http.StatusNotFound)
+
+	rig.putReadServiceRecord(t, []byte("{"))
+	const serviceAway = "while nobody can say who stopped"
+	requireStored(serviceAway, stopped, "", session.Unresponsive, stopped, 1)
+	requireStored(serviceAway, cleared, "", session.Unresponsive, continued, 1)
+	if got := wakes(cleared); got != 0 {
+		t.Errorf("the message to a subagent of %s wakes it %d times, want its successor alone", cleared, got)
+	}
+	requireRefused(serviceAway, peer, peer, taskSubagentOf(noTarget), http.StatusNotFound)
+
+	if err := rig.harness.client.JS().DeleteKeyValue(native.PresenceBucket); err != nil {
+		t.Fatalf("take the presences away: %v", err)
+	}
+	const unread = "at a listener that cannot read presences"
+	requireSends(unread, moved, began)
+	for _, parent := range []string{moved, began} {
+		requireStored(unread, parent, "", session.Unresponsive, parent, 1)
+	}
+	requireRefused(unread, peer, peer, taskSubagentOf(noTarget), http.StatusNotFound)
+
+	rig.losesTheLog(t)
+	const unplaced = "while the listener cannot read which path serves the agent"
+	requireRefused(unplaced, began, taskSubagentOf(began), peer, http.StatusServiceUnavailable)
+	for _, parent := range []string{moved, began, registered, noTarget} {
+		requireRefused(unplaced, peer, peer, taskSubagentOf(parent), http.StatusServiceUnavailable)
+	}
 }
 
 func TestTaskSubagentDirectSendRejectsSpecialRoutes(t *testing.T) {

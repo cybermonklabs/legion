@@ -301,10 +301,26 @@ func TestAgentRepliesToADirectMessageAreUnreadForItsSenderUntilRead(t *testing.T
 		t.Fatalf("after a stale mark: %#v, want it still read through %s", got, second.CreatedAt)
 	}
 
+	unreadConversations := func(when string, want int) {
+		t.Helper()
+		for _, path := range []string{"/api/v2/agents/s1/comments?unread=true", "/api/v2/me/threads?kind=agent&state=unread"} {
+			answer := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+			if answer.Code != http.StatusOK {
+				t.Fatalf("GET %s: status=%d body=%s", path, answer.Code, answer.Body.String())
+			}
+			if got := len(apitest.DecodeBody[struct {
+				Items []any `json:"items"`
+			}](t, answer).Items); got != want {
+				t.Errorf("%s, GET %s lists %d conversations, want %d", when, path, got, want)
+			}
+		}
+	}
+
 	third := apitest.DecodeBody[model.Message](t, reply("Also: the old URL redirects."))
 	if got := testserver.UnreadReplies(t, handler, "alice", "s1"); got.UnreadReplies != 1 {
 		t.Fatalf("after a third reply: %#v, want one unread reply", got)
 	}
+	unreadConversations("after a third reply", 1)
 	if cleared := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v1/me/agents/s1/state", map[string]any{
 		"cleared_before": third.CreatedAt,
 	}, "alice"); cleared.Code != http.StatusOK {
@@ -315,21 +331,15 @@ func TestAgentRepliesToADirectMessageAreUnreadForItsSenderUntilRead(t *testing.T
 		!apitest.ParseTimestamp(t, *got.ReadThrough).Equal(second.CreatedAt) {
 		t.Fatalf("after a Clear: %#v, want nothing unread, cleared before %s, still read through %s", got, third.CreatedAt, second.CreatedAt)
 	}
+	unreadConversations("after a Clear", 0)
 }
 
-// Three things turn this red and nothing else does: the read-mark write's model.CanonicalLogin
-// (state.go:307), direct_marks' deliberate canonical/raw split, and the arguments the shared read
-// path builds (unreadDirectRepliesArgs). It never calls the conversation window, so it is not
-// window coverage; deleting it as redundant would take all three guards away with every other
-// test still green.
-//
 // It exercises GET /me/agents/state and the read-mark write; it never reads the conversation
 // window.
 //
 // A viewer is one person however their identity source spells their login: the replies to the
 // direct messages they sent count unread under any casing of it, and a read mark written under
-// one casing clears them under another. The Clear is keyed the other way and is
-// TestClearIsKeyedOnTheRawActorID's.
+// one casing clears them under another. The Clear is TestClearIsKeyedOnTheCanonicalPerson's.
 func TestAViewersRepliesCountAndClearWhateverTheCasingOfTheirLogin(t *testing.T) {
 	t.Parallel()
 	handler, _, _, reply, _ := testserver.DirectConversationFrom(t, "Alice")
@@ -352,11 +362,10 @@ func TestAViewersRepliesCountAndClearWhateverTheCasingOfTheirLogin(t *testing.T)
 	}
 }
 
-// The Clear is the other half of that state. user_agent_state (migration 0033) is keyed on the
-// actor id as written, and every identity now names a person by their lowercase email (the
-// trusted header lowercases, the sign-in pool's username is lowercased, migrate-people rewrites
-// the rows older images wrote under a login's display casing), so a viewer's Clear is one row
-// whatever casing reaches the header.
+// The Clear is the other half of that state. user_agents is keyed on the person's canonical login,
+// and every identity names a person by their lowercase email (the trusted header lowercases, the
+// sign-in pool's username is lowercased), so a viewer's Clear is one row whatever casing reaches
+// the header.
 func TestClearIsKeyedOnTheCanonicalPerson(t *testing.T) {
 	t.Parallel()
 	handler, _, _, reply, _ := testserver.DirectConversationFrom(t, "Alice")
@@ -528,7 +537,7 @@ func TestTheWindowReturnsEveryUnreadConversationBesideTheFiftyMostActive(t *test
 	}
 }
 
-// The count and the window read one definition of an unread reply (unreadDirectRepliesCTE), so
+// The count (agentStatesQuery) and the window read one definition of an unread reply, so
 // for every session the count equals the number of unread replies the window shows. The login is
 // mixed-case on purpose: with a login whose raw and canonical forms are the same, a call site
 // passing the raw one would pass this test while the window read zero roots.
@@ -976,21 +985,6 @@ func TestRepliesReadByIDAgainRecordNoEvent(t *testing.T) {
 	}
 }
 
-func readByIDRows(t *testing.T, database *store.Store) []string {
-	t.Helper()
-	read, err := database.Pool.Query(context.Background(), `
-		select login || '/' || reply_id::text from user_agent_reply_read order by 1
-	`)
-	if err != nil {
-		t.Fatalf("read user_agent_reply_read: %v", err)
-	}
-	rows, err := pgx.CollectRows(read, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read user_agent_reply_read: %v", err)
-	}
-	return rows
-}
-
 func seedDirectAnswer(t *testing.T, database *store.Store, login, sessionID string) string {
 	t.Helper()
 	var answer string
@@ -1009,13 +1003,11 @@ func seedDirectAnswer(t *testing.T, database *store.Store, login, sessionID stri
 	return answer
 }
 
-// A reply at or before the session's read mark is read whatever user_agent_reply_read holds, so
-// the write that moves the mark deletes the rows of that viewer's replies from that session it
-// passes, and only those: a reply read by id that the mark has not reached keeps its row and stays
-// read, and so do the viewer's rows for another session and another viewer's rows for this one,
-// though their replies are older than the mark. The login is mixed-case so a delete keyed on
-// another spelling would leave rows.
-func TestAReadMarkDeletesTheRowsOfRepliesItPasses(t *testing.T) {
+// A reply at or before the session's read mark is read, and one that the person read by its id stays
+// read while the mark has not reached it and after the mark passed it. The mark of one session says
+// nothing of another session, and one person's mark nothing of another person's. The login is
+// mixed-case, so a mark keyed on another spelling would leave a reply unread.
+func TestAReadMarkLeavesNothingUnreadThatItPasses(t *testing.T) {
 	t.Parallel()
 	handler, database, _, reply, _ := testserver.DirectConversationFrom(t, "Alice")
 	otherSession := seedDirectAnswer(t, database, "alice", "s2")
@@ -1043,9 +1035,9 @@ func TestAReadMarkDeletesTheRowsOfRepliesItPasses(t *testing.T) {
 	}
 }
 
-// Reading by id a reply the session's read mark has already passed changes nothing: no row comes
-// back for the mark to delete again, and no event goes out. A broadcast page revisited while the
-// session has an unread reply elsewhere sends such replies again.
+// Reading by id a reply the session's read mark has already passed changes nothing, and no event
+// goes out. A broadcast page revisited while the session has an unread reply elsewhere sends such
+// replies again.
 func TestRepliesReadByIDThatAReadMarkPassedRecordNothing(t *testing.T) {
 	t.Parallel()
 	handler, database, _, reply, _ := testserver.DirectConversationFrom(t, "alice")
@@ -1063,14 +1055,8 @@ func TestRepliesReadByIDThatAReadMarkPassedRecordNothing(t *testing.T) {
 
 	apitest.PutAgentState(t, handler, "alice", "s1", map[string]any{"read_replies": []string{answer.ID}})
 	apitest.PutAgentState(t, handler, "alice", "s1", map[string]any{"read_through": answer.CreatedAt})
-	if got := readByIDRows(t, database); len(got) != 0 {
-		t.Fatalf("after a read mark through the answer: rows %v, want none", got)
-	}
 	before := announced()
 	apitest.PutAgentState(t, handler, "alice", "s1", map[string]any{"read_replies": []string{answer.ID}})
-	if got := readByIDRows(t, database); len(got) != 0 {
-		t.Fatalf("after reading by id an answer the mark passed: rows %v, want none", got)
-	}
 	if got := announced(); got != before {
 		t.Fatalf("after reading by id an answer the mark passed: %d events, want still %d", got, before)
 	}

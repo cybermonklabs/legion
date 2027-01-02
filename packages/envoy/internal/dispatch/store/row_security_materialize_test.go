@@ -5,8 +5,11 @@ package store
 import (
 	"io/fs"
 	"os"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // TestContentRowSecurityMigrationMatchesRegistry compares each generated migration with what the registry renders.
@@ -24,11 +27,15 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 	}
 	requireNoOtherContentFile(t, rendered)
 	for name, render := range map[string]func() (string, error){
-		"20270101140020_direct_post_stamps":  RowSecurityDirectPostStampsSQL,
-		"20270101140050_direct_post_lookups": RowSecurityDirectPostLookupsSQL,
-		"20270101160000_going_rows_closed":   RowSecurityClosedRowsSQL,
-		replyPreviewKeysMigration:            RowSecurityReplyPreviewsSQL,
-		"20270102002800_comment_act_tables":  RowSecurityCommentActTablesSQL,
+		"20270101140020_direct_post_stamps":           RowSecurityDirectPostStampsSQL,
+		"20270101140050_direct_post_lookups":          RowSecurityDirectPostLookupsSQL,
+		"20270101160000_going_rows_closed":            RowSecurityClosedRowsSQL,
+		replyPreviewKeysMigration:                     RowSecurityReplyPreviewsSQL,
+		"20270102002800_comment_act_tables":           RowSecurityCommentActTablesSQL,
+		RowSecurityClasses[threadFollows].Leaving:     func() (string, error) { return RowSecurityLeavingSQL(RowSecurityClasses[threadFollows].Leaving) },
+		RowSecurityClasses["user_agent_read"].Leaving: func() (string, error) { return RowSecurityLeavingSQL(RowSecurityClasses["user_agent_read"].Leaving) },
+		RowSecurityClasses[askSnoozes].Leaving:        func() (string, error) { return RowSecurityLeavingSQL(RowSecurityClasses[askSnoozes].Leaving) },
+		dismissedConversationsLeave:                   func() (string, error) { return RowSecurityLeavingSQL(dismissedConversationsLeave) },
 	} {
 		sql, err := render()
 		if err != nil {
@@ -56,6 +63,8 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		{checkInEventsMigration, RowSecurityCheckInEventsSQL, RowSecurityCheckInEventsDownSQL},
 		{"20270101125500_insert_pass", RowSecurityInsertPassSQL, RowSecurityInsertPassDownSQL},
 		{milestoneEventsMigration, RowSecurityMilestoneEventsSQL, RowSecurityMilestoneEventsDownSQL},
+		{claimPlanEventsMigration, rowSecurityClaimPlanEventsSQL, rowSecurityClaimPlanEventsDownSQL},
+		{claimStepEventsMigration, rowSecurityClaimStepEventsSQL, rowSecurityClaimStepEventsDownSQL},
 	} {
 		for _, direction := range []string{"up", "down"} {
 			render := stage.up
@@ -70,6 +79,22 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		}
 	}
 	matchCheckInRowSecurity(t)
+	matchUserAgentsRowSecurity(t)
+}
+
+func matchUserAgentsRowSecurity(t *testing.T) {
+	t.Helper()
+	const path = "migrations/" + userAgentsMigration + ".up.sql"
+	before, rest, started := strings.Cut(heldMigration(t, path), userAgentsRowSecurityStart)
+	_, after, ended := strings.Cut(rest, userAgentsRowSecurityEnd)
+	if !started || !ended {
+		t.Fatalf("%s lacks a line that starts or ends its generated part", path)
+	}
+	protection, err := userAgentsRowSecuritySQL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	matchContentMigration(t, path, before+userAgentsRowSecurityStart+protection+userAgentsRowSecurityEnd+after)
 }
 
 func matchCheckInRowSecurity(t *testing.T) {
@@ -112,9 +137,29 @@ func requireNoOtherContentFile(t *testing.T, rendered map[string]bool) {
 	}
 }
 
-// TestTheReleaseBeforeWritesAfterEachFileOfTheStamps: its servers write while the files are applied, and they name no
-// key. A new row and a changed older one get the project of their issue.
-func TestTheReleaseBeforeWritesAfterEachFileOfTheStamps(t *testing.T) {
+const stampFileParts = 4
+
+// TestTheReleaseBeforeWritesAfterEachFileOfTheStampsPart1 to Part4: its servers write while the files are applied, and they
+// name no key. A new row and a changed older one get the project of their issue. The parts divide the files, since each landing
+// adds some and a test has 60 s.
+func TestTheReleaseBeforeWritesAfterEachFileOfTheStampsPart1(t *testing.T) {
+	writeAfterEachFileOfTheStamps(t, 0)
+}
+
+func TestTheReleaseBeforeWritesAfterEachFileOfTheStampsPart2(t *testing.T) {
+	writeAfterEachFileOfTheStamps(t, 1)
+}
+
+func TestTheReleaseBeforeWritesAfterEachFileOfTheStampsPart3(t *testing.T) {
+	writeAfterEachFileOfTheStamps(t, 2)
+}
+
+func TestTheReleaseBeforeWritesAfterEachFileOfTheStampsPart4(t *testing.T) {
+	writeAfterEachFileOfTheStamps(t, 3)
+}
+
+func writeAfterEachFileOfTheStamps(t *testing.T, part int) {
+	t.Helper()
 	const first, want = 20261229080204, "SEEDA SEEDB"
 	last := migrationBefore(t, first)
 	database := openMigratedTestStore(t, last)
@@ -133,10 +178,13 @@ func TestTheReleaseBeforeWritesAfterEachFileOfTheStamps(t *testing.T) {
 		return held
 	}
 	write("older")
-	for _, migration := range shippedMigrations(t) {
-		if migration.Version < first {
-			continue
-		}
+	files := slices.DeleteFunc(slices.Clone(shippedMigrations(t)), func(file pgmigrate.Migration) bool { return file.Version < first })
+	from, to := part*len(files)/stampFileParts, (part+1)*len(files)/stampFileParts
+	if from > 0 {
+		migrateAbove(t, database, last, files[from-1].Version)
+		last = files[from-1].Version
+	}
+	for _, migration := range files[from:to] {
 		migrateAbove(t, database, last, migration.Version)
 		last = migration.Version
 		write(migration.Name)

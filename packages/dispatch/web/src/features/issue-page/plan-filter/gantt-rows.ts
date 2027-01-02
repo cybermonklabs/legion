@@ -5,8 +5,9 @@ import type { TimelineChildIssue, TimelineTask } from "@legion/contracts/dispatc
 import { roleDocument } from "../../../api/issue-cache";
 import { drawnLine, firstLineOf } from "../first-line";
 import { artifactsBySlug, documentOfNode } from "../issue-artifacts";
-import { nodeWords, type TreeNode } from "../issue-tree";
+import type { TreeNode } from "../issue-tree";
 import { childRuns } from "../timeline/timeline-arithmetic";
+import { nodeWords } from "../tree-words";
 import type { GanttAxis } from "./gantt-time";
 import { type GanttRow, neededIds } from "./plan-order";
 
@@ -93,9 +94,12 @@ export function childTask(child: TimelineChildIssue, tasks: readonly TimelineTas
     in_plan: true,
     key: childTaskKey(child.key),
     label: child.title,
+    large_pull_request: null,
     needs: [],
     outputs: own.flatMap((task) => task.outputs),
     runs: [...runs],
+    sent_back: 0,
+    slow_first_run_hours: null,
     under_way: !done && own.some((task) => task.under_way),
   };
 }
@@ -135,6 +139,8 @@ export interface GanttArrow {
 export interface GanttLayout {
   readonly arrows: readonly GanttArrow[];
   readonly axis: GanttAxis;
+  /** The reader's last look, drawn as a line of round dots with its words (`CheckedMark`). */
+  readonly checked?: { readonly at: number; readonly words: string };
   readonly due?: number;
   readonly finish?: { readonly at: number; readonly late: boolean; readonly words: string };
   readonly now: number;

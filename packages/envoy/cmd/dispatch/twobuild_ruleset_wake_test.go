@@ -69,18 +69,7 @@ func TestTheReleaseBeforeReadsTheRulesOverARulesetWakesFence(t *testing.T) {
 		values ($1, $2, clock_timestamp() - interval '1 hour', $3::jsonb)`, windowOffRepo, releaseBeforeRuleset, witness); err != nil {
 		t.Fatalf("record the release before's row of ruleset %d: %v", releaseBeforeRuleset, err)
 	}
-	_, pemText := githubtest.Key(t)
-	previous := b.startPrevious(t, map[string]string{
-		"DISPATCH_GITHUB_API_BASE":                  githubtest.Server(t, githubtest.Spec{Handle: http.HandlerFunc(github.serve)}),
-		"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": windowOffDeliveryReconcileInterval.String(),
-		"DISPATCH_TEST_CI_RECONCILE_INTERVAL":       "1h",
-		"DISPATCH_TEST_RECONCILE_AT_START":          "1",
-		"DISPATCH_PPROF_PORT":                       "0",
-		"DISPATCH_APP_CLIENT_ID":                    "Iv1.ruleset-wake",
-		"DISPATCH_APP_PEM_B64":                      pemText,
-		"DISPATCH_MERGE_WINDOW_REPOS":               windowOffRepo,
-		"DISPATCH_MERGE_WINDOW_WORKER_URL":          listenWindowOffWorker(t, cleanConflictWorker()),
-	})
+	previous := b.startPrevious(t, releaseBeforeWindowEnv(t, github.serve, "Iv1.ruleset-wake"))
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("GitHub requests the fixture did not answer: %v", github.unanswered())
@@ -154,6 +143,22 @@ func TestTheReleaseBeforeReadsTheRulesOverARulesetWakesFence(t *testing.T) {
 			from pull_request_window_facts where repo = $1 and number = 7`, windowOffRepo).Scan(&r.kind, &r.current, &r.required)
 		return r, err == nil && r.kind == "object" && r.current && slices.Equal(r.required, []string{"build", "lint"})
 	})
+}
+
+func releaseBeforeWindowEnv(t *testing.T, github http.HandlerFunc, appClientID string) map[string]string {
+	t.Helper()
+	_, pemText := githubtest.Key(t)
+	return map[string]string{
+		"DISPATCH_GITHUB_API_BASE":                  githubtest.Server(t, githubtest.Spec{Handle: github}),
+		"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": windowOffDeliveryReconcileInterval.String(),
+		"DISPATCH_TEST_CI_RECONCILE_INTERVAL":       "1h",
+		"DISPATCH_TEST_RECONCILE_AT_START":          "1",
+		"DISPATCH_PPROF_PORT":                       "0",
+		"DISPATCH_APP_CLIENT_ID":                    appClientID,
+		"DISPATCH_APP_PEM_B64":                      pemText,
+		"DISPATCH_MERGE_WINDOW_REPOS":               windowOffRepo,
+		"DISPATCH_MERGE_WINDOW_WORKER_URL":          listenWindowOffWorker(t, cleanConflictWorker()),
+	}
 }
 
 // rulesetWakeGitHub answers the GitHub reads of one open pull request, #7 of acme/window, whose

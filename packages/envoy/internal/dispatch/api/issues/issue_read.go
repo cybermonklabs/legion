@@ -106,7 +106,7 @@ var everyIssueReadPart = IssueReadParts{
 
 type IssueRead struct {
 	Issue             model.Issue                         `json:"-" dispatch:"private"`
-	Progress          model.IssueProgress                 `json:"-" dispatch:"private"`
+	Progress          model.IssueProgressV2               `json:"-" dispatch:"private"`
 	Blocks            []string                            `json:"-" dispatch:"private"`
 	PlanNeeds         *[]model.IssuePlanNeed              `json:"-" dispatch:"private"`
 	PlanNeededBy      *[]model.IssuePlanNeed              `json:"-" dispatch:"private"`
@@ -131,7 +131,7 @@ func (s *Server) ReadIssue(ctx context.Context, who model.Actor, key string, tre
 	}
 	read := IssueDetail{
 		Issue: parts.Issue, Blocks: parts.Blocks, PlanNeeds: parts.PlanNeeds, PlanNeededBy: parts.PlanNeededBy,
-		Progress: parts.Progress, PullRequest: parts.PullRequest,
+		Progress: parts.Progress.IssueProgress, PullRequest: parts.PullRequest,
 		CommentCount: parts.CommentCount, ConversationNodes: parts.ConversationNodes, Children: parts.Children, DesignGates: parts.DesignGates,
 		ApprovalGate: parts.ApprovalGate(),
 	}
@@ -171,9 +171,12 @@ func (s *Server) ReadIssueParts(ctx context.Context, who model.Actor, key string
 			missing = true
 			return nil
 		}
-		read.Issue, read.Progress = issue, progress
+		read.Issue, read.Progress.IssueProgress = issue, progress
 		return err
 	})
+	if parts.Progress && !atCut && core.ContextAPIVersion(ctx) == core.ApiV2 {
+		queueClaimProgress(first, key, &read.Progress)
+	}
 	first.Queue(issuekit.IssueExternalLinksStatement, key).Query(func(rows pgx.Rows) error {
 		scanned, err := issuekit.ScanExternalLinks(rows)
 		links = scanned
@@ -496,16 +499,15 @@ func scanIssueChildren(rows pgx.Rows) ([]model.IssueChild, error) {
 	children := []model.IssueChild{}
 	for rows.Next() {
 		var child model.IssueChild
-		var links, blockers []byte
+		var addresses []string
+		var blockers []byte
 		var claim issuekit.ClaimScan
 		targets := []any{&child.Key, &child.Title, &child.Status,
-			&child.SubtreeDone, &child.SubtreeTotal, &child.ActiveAt, &links, &child.Needs, &blockers}
+			&child.SubtreeDone, &child.SubtreeTotal, &child.ActiveAt, &addresses, &child.Needs, &blockers}
 		if err := rows.Scan(append(targets, claim.Targets()...)...); err != nil {
 			return nil, err
 		}
-		if err := json.Unmarshal(links, &child.ExternalLinks); err != nil {
-			return nil, err
-		}
+		child.ExternalLinks = model.ExternalLinksAt(addresses)
 		if err := json.Unmarshal(blockers, &child.Blockers); err != nil {
 			return nil, fmt.Errorf("decode issue %s blockers: %w", child.Key, err)
 		}

@@ -242,7 +242,7 @@ func TestAPushAndTheCIOfItsOldHeadDoNotDeadlock(t *testing.T) {
 			var claims, parked int
 			if err := pool.QueryRow(ctx, `select
 					(select head_sha from pull_request_heads where repo = $1 and number = $2),
-					(select coalesce(string_agg(head_sha, ','), '') from pull_request_former_heads where repo = $1 and number = $2),
+					(select coalesce(string_agg(distinct head_sha, ','), '') from pull_request_item_heads where repo = lower($1) and number = $2 and left_at is not null),
 					(select conclusion from ci_check_runs where check_run_id = $3),
 					(select count(*) from applied_deliveries where delivery_id = 'crossing-completed'),
 					(select count(*) from ci_event_parked)`, repo, number, int64(runID)).

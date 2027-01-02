@@ -817,23 +817,34 @@ func TestTheHostQueryReadsAProcessTheListingRepeatsOnce(t *testing.T) {
 
 func startStandIn(t *testing.T, name string) *exec.Cmd {
 	t.Helper()
-	sleep, err := exec.LookPath("sleep")
+	shell, err := exec.LookPath("sh")
 	if err != nil {
-		t.Fatalf("no sleep binary to run as a stand-in writer: %v", err)
+		t.Fatalf("no shell binary to run as a stand-in writer: %v", err)
 	}
-	raw, err := os.ReadFile(sleep)
+	raw, err := os.ReadFile(shell)
 	if err != nil {
-		t.Fatalf("read sleep: %v", err)
+		t.Fatalf("read shell: %v", err)
 	}
 	binary := filepath.Join(t.TempDir(), name)
 	if err := os.WriteFile(binary, raw, 0o755); err != nil {
 		t.Fatalf("write the stand-in: %v", err)
 	}
-	process := exec.Command(binary, "300")
+	process := exec.Command(binary, "-c", "printf .; read -r unused")
+	if _, err := process.StdinPipe(); err != nil {
+		t.Fatalf("keep the stand-in running: %v", err)
+	}
+	ready, err := process.StdoutPipe()
+	if err != nil {
+		t.Fatalf("open the stand-in readiness pipe: %v", err)
+	}
 	if err := process.Start(); err != nil {
 		t.Fatalf("start the stand-in: %v", err)
 	}
 	t.Cleanup(func() { _ = process.Process.Kill(); _ = process.Wait() })
+	var signal [1]byte
+	if _, err := io.ReadFull(ready, signal[:]); err != nil {
+		t.Fatalf("wait for the stand-in to run: %v", err)
+	}
 	return process
 }
 

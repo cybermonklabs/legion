@@ -58,7 +58,7 @@ func TestAWriteStoresAnUnusualLinkBehindItsUsualAddress(t *testing.T) {
 			t.Errorf("%s, sent %v, stores %v, want %v", key, sent, got, want)
 		}
 	}
-	stored := []model.ExternalLink{{URL: storedDiff, Kind: "github_pr"}}
+	stored := linksOf(storedDiff)
 	requireStored(keys[0], []model.ExternalLink{{URL: unusualDiff, Kind: "github_pr"}}, stored)
 	requireStored(keys[0], []model.ExternalLink{{URL: unusualDiff, Kind: "github_pr"}}, stored)
 	requireStored(keys[0], append(slices.Clone(stored), model.ExternalLink{URL: unusualDiff}), stored)
@@ -69,7 +69,7 @@ func TestAWriteStoresAnUnusualLinkBehindItsUsualAddress(t *testing.T) {
 	if code, text := testserver.RefusalOf(t, taken); taken.Code != http.StatusConflict || code != "EXTERNAL_LINK_TAKEN" || text != storedDiff+" is already linked from "+keys[0] {
 		t.Errorf("the same typed link from %s: %d %s %q, want 409 EXTERNAL_LINK_TAKEN naming %s", keys[2], taken.Code, code, text, keys[0])
 	}
-	requireStored(keys[2], linksOf("https://github.com/acme/web/pull/12"), linksOf("https://github.com/acme/web/pull/12"))
+	requireStored(keys[2], linksOf("https://github.com/acme/web/pull/12"), []model.ExternalLink{{URL: "https://github.com/acme/web/pull/12", Kind: "github_pr"}})
 }
 
 // TestAClosedIssueWithAnOlderUnusualLinkLosesAnotherLink: a link that stood before the repair is no new link when a save
@@ -137,7 +137,7 @@ func TestTheStoredLinksAreRewrittenOnceNoOlderServerServes(t *testing.T) {
 		apitest.SeedExec(t, database, "link "+row[1], `insert into issue_external_links (issue_key, url, kind) values ($1, $2, $3)`, row[0], row[1], row[2])
 		before[row[0]+" "+row[1]] = model.ExternalLink{URL: row[1], Kind: row[2]}
 	}
-	older, err := processes.Register(t.Context(), database.Pool, processes.Instance{Commit: "older", SigningKeys: []string{"the key of an older build"}}, nil)
+	older, err := processes.Register(t.Context(), database.Pool, processes.Instance{SchemaVersion: 25, Commit: "older", SigningKeys: []string{"the key of an older build"}}, nil)
 	if err != nil {
 		t.Fatalf("register a server of an older build: %v", err)
 	}

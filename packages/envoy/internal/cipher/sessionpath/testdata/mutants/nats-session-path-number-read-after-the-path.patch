@@ -4,8 +4,8 @@
 # must fail: TestThePathAndItsPlaceAreOfOneMoment/an-introspection
 --- a/packages/envoy/internal/cipher/sessionpath/store.go
 +++ b/packages/envoy/internal/cipher/sessionpath/store.go
-@@ -143,10 +143,9 @@
- 	if now.found && !now.row.path.Known() {
+@@ -212,10 +212,9 @@
+ 	if now.found && !now.row.path.isStored() {
  		return rowAndNewestChange{}, ErrUnknownPath
  	}
 -	if newest.Place > 0 {

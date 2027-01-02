@@ -5,6 +5,7 @@ import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-quer
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, api, priorityPatchRequest } from "../../api/client";
 import { prioritiesQuery } from "../../api/queries";
+import { NOTHING_KEPT, type WriteAnswer } from "../../components/field-arrival";
 import { useIsHuman } from "../../hooks/useIsHuman";
 import { isConflict } from "../writes/conflicts";
 import { endedWithoutVerdict } from "../writes/keyed-write";
@@ -13,7 +14,6 @@ import { useWriteSelection, useWrites } from "../writes/useWrites";
 import { EVERY_WRITE } from "../writes/write-groups";
 import { ofKind } from "../writes/write-kind";
 import type { Write } from "../writes/write-rows";
-import { NOTHING_KEPT, type WriteAnswer } from "./field-arrival";
 import {
   EDITED_TEXTS,
   type EditedText,

@@ -1,0 +1,22 @@
+kind: Fixed
+body: |-
+  The broker refuses a new request whose reason holds something the credential detector takes for
+  a credential: a token, a key, a password or a private key. It answers `400
+  REASON_HOLDS_CREDENTIAL` with one fixed message, "the reason holds something that looks like a
+  credential; remove it and send the request again", before it stores, shows or sends the
+  request: no request, record, grant or audit row, not the request object's jti, no approval page
+  or Inbox entry, and no log line or notification holding the reason, a part of it, its length or
+  where the match was. On POST /v1/requests, session authentication still records the jti of the
+  call's Proof header before the broker reads the reason, as on every session call; that row
+  holds nothing of the reason. The check covers a session's request (POST /v1/requests, with
+  fresh_grant, replaces or github_app, and a request a live grant answers), a person's machine
+  login and Dispatch sign-in (POST /v1/oauth/device_authorization, refused invalid_request with
+  the same code and message), and a service's token login (POST /v1/launcher-credentials/token).
+  The detector is unchanged, so a harmless example it flags is refused too and needs rewording: a
+  curl example whose -b or --cookie names a cookie file (leave the option out), or an approval
+  cited as an Authorization: header (cite it in prose). A reason the detector finds nothing in is
+  taken as before, and the signed request stays as it was sent; a launcher signs an empty reason,
+  which passes. Requests stored before this change keep their rows.
+time: 2027-01-02T09:44:56Z
+custom:
+  Issue: INFRA-7964

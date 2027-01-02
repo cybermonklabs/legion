@@ -3,7 +3,6 @@ package storetest
 import (
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -32,9 +31,12 @@ func TestOnlyARowWithAPartPassesItsCondition(t *testing.T) {
 	direct := insert(`insert into comments (author, body, direct_session_id) values ('{"kind":"user","id":"bob"}', 'Hi', 's1')`)
 	LetThreadRowsLackAPart(t, database)
 	PlantSnoozeAlone(t, database, "bob", "ask", ask)
-	PlantConversation(t, database, "bob", direct, ConversationMark{ReadThrough: time.Now()})
+	if _, err := database.Pool.Exec(t.Context(), `insert into user_threads (login, thread_id, kind, agent_session_id, read_through)
+		select 'bob', id, 'comment', direct_session_id, created_at from comments where id = $1`, direct); err != nil {
+		t.Fatalf("mark the conversation: %v", err)
+	}
 	if rows := ThreadRowsOf(t, database, "bob"); len(rows) != 3 {
-		t.Fatalf("bob holds the rows %v, want the comment's and the two planted ones", rows)
+		t.Fatalf("bob holds the rows %v, want those of the comment, the ask and the conversation", rows)
 	}
 
 	rows, err := database.Pool.Query(t.Context(), `select thread_id::text from user_threads u where login = $1 and `+store.ProjectThreadPartSQL("u"), "bob")

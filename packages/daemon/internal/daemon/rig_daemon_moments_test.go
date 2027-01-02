@@ -78,7 +78,7 @@ func (r *rigDaemon) seedRigDispatch(file rigWorldFile) (createdIssue, string) {
 			r.t.Fatalf("Dispatch made issue %s, want %s", issue.Key, key)
 		}
 		if approve {
-			r.person(http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, nil)
+			r.person(http.MethodPost, documentReviewsPath(issue.PrimaryArtifactID), map[string]string{"state": "approved"}, http.StatusCreated, nil)
 		}
 		changes := map[string]any{"status": status}
 		if key == r.key || key == file.Parent || key == file.RootIssue {
@@ -104,7 +104,7 @@ func (r *rigDaemon) seedRigDispatch(file rigWorldFile) (createdIssue, string) {
 		r.person(http.MethodPost, "/api/v2/projects/"+r.cfg.Project+"/artifacts",
 			map[string]string{"name": "merge-holds.md", "content": "# Merge holds\n\n## Holds\n"}, http.StatusCreated, nil)
 	}
-	r.person(http.MethodPost, "/api/v2/issues/"+r.key+"/artifacts",
+	r.person(http.MethodPost, issueDocumentsPath(r.key),
 		map[string]string{"name": "verification.md", "content": doneByChecksVerification}, http.StatusCreated, nil)
 	r.person(http.MethodGet, "/api/v2/issues/"+r.key, nil, http.StatusOK, issue)
 	return issue.createdIssue, issue.PrimaryArtifactID
@@ -199,7 +199,7 @@ func (r *rigDaemon) enterMomentChild(file rigWorldFile, person func(method, path
 		r.moveMomentIssue(file.Child.Issue, "todo", "in_progress", first)
 		r.childStarted = true
 		if file.Child.Comment != "" {
-			person(http.MethodPost, "/api/v2/issues/"+file.Child.Issue+"/comments", map[string]string{"body": file.Child.Comment}, http.StatusCreated, nil)
+			person(http.MethodPost, issueCommentsPath(file.Child.Issue), map[string]string{"body": file.Child.Comment}, http.StatusCreated, nil)
 		}
 	}
 }
@@ -260,7 +260,7 @@ func fakeMomentFile(name string) rigWorldFile {
 func (r *rigDaemon) wantChildCommentAfterMove(issue string) {
 	r.t.Helper()
 	var events wholeList[doneByChecksEvent]
-	r.person(http.MethodGet, "/api/v2/issues/"+issue+"/events?limit=200", nil, http.StatusOK, &events)
+	r.person(http.MethodGet, issueEventsPath(issue, "limit=200"), nil, http.StatusOK, &events)
 	target := "role:" + string(r.token(claim.RoleArchitect))
 	var move, comment int64
 	var commentID string

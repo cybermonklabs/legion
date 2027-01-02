@@ -415,8 +415,8 @@ func (f *QuoteFinder) stepMatches(step quoteStep, kept matchFilter) (matches []q
 		return keptMatches(kept, f.doc, f.whole(), step.match(f.whole())), false
 	}
 	held := f.parts.holding(step.form, step.needle)
-	if !held.across || !strings.HasSuffix(step.needle, " ") {
-		matches = matchesIn(f.parts.textblockPlaces(held.textblocks), step, kept)
+	if !held.pastText {
+		matches = matchesIn(textblockPlaces(held.textblocks), step, kept)
 		if len(matches) > 0 || !held.across {
 			return matches, false
 		}

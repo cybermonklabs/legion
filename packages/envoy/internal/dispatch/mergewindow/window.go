@@ -247,6 +247,10 @@ func (w *window) draft(i int) bool {
 	return p.Draft && !p.Queued && !QueuePlaceUnread(p)
 }
 
+func (w *window) readDraft(i int) bool {
+	return w.settledDraft(i) && w.readiness[i].Unread == "" && stackReadNow(&w.prs[i]) && w.chain[i] != nil && !w.stackUnread(i)
+}
+
 func (w *window) mayLandOnDefault(i int) bool {
 	return w.s.DefaultBranch == "" || !w.trunkKnown[i] || w.trunk[i] == w.s.DefaultBranch
 }

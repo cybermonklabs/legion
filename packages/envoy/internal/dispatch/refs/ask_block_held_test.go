@@ -15,7 +15,14 @@ func indexOwedAsk(t *testing.T, tx pgx.Tx, askID string) {
 	if owed := formsOwed(t, tx); !slices.Equal(owed, []string{"ask " + askID}) {
 		t.Fatalf("the forms queue owes %v, want the ask alone", owed)
 	}
-	drainOwedFrom(t, tx, RefsFormsOwed, "ask", askID)
+	ctx := context.Background()
+	listed, err := ListOwedAfter(ctx, tx, Owed{}, 10)
+	if err != nil || len(listed) != 1 || listed[0].Kind != "ask" || listed[0].ID != askID {
+		t.Fatalf("list what the forms queue owes = %#v (%v), want the ask alone", listed, err)
+	}
+	if indexed, err := ReindexOwed(ctx, tx.Begin, listed[0], testOrigins); err != nil || !indexed {
+		t.Fatalf("re-index the ask = %v (%v), want it indexed", indexed, err)
+	}
 }
 
 // The document's block index decides whether a block holds an ask (AskBlockHeldSQL): an ask whose

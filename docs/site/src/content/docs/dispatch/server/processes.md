@@ -24,17 +24,17 @@ Do not roll Dispatch back past `legion-envoy-v102.3.0` (`42f3fd732fbc`), the dep
 A build without cybermonklabs/legion#20182 reads the follows of a comment's thread from `comment_thread_follows`, and this version stores them in `graph_tuples` alone.
 A build before `legion-envoy-v102.0.0` also reads or writes columns of `events` that this version has removed ([Migrations](/legion/dispatch/running-dispatch/#migrations)).
 A build whose keyed layer lets an unresolved caller reach the handler can run a write without recording its key, so retrying a lost answer can write twice.
-A priority change of an existing issue must take the deployment's dependency lock and its issue tree's lock as well as its owner lock: without the first a writer of an earlier build, and without the second one of its own build, can change the dependency graph while the priority write decides.
+A priority change of an existing issue must take its issue tree's lock as well as its owner lock: without the tree's lock, another writer can change the dependency graph while the priority write decides.
 
 The qualified-need floor requires every serving process to support block schema 25.
 The deployment owner confirms that a compatible process is ready, fences incompatible registrations, and verifies the departure of every incompatible listener in its serving inventory, including any whose registry rows were pruned.
 Until the deployment records that confirmation, Dispatch refuses a new need into another issue with `400 PLAN_INPUT` and refuses a take of a task that needs another issue with `503 TASK_TAKE_FLEET_BEHIND`.
-After confirmation, the database refuses registration below block schema 25, even after qualified authoring is disabled or all qualified needs are removed.
+The database refuses registration below block schema 25 before and after that confirmation, with or without a stored qualified need.
 
 **A rollout that adds a project to `DISPATCH_PARENT_STATUS_RULE_PROJECTS` leaves a window until the last process of the previous configuration stops.**
 An older build, or any build that does not list the project, can still accept writes that break the rule there after the new process repairs its trees.
-The next `envoy-dispatch migrate` run, step-off start, or step-on start of a process whose roles include `worker` repairs them ([The parent status repair](#parent-status-repair)).
-A restart of a step-on process without `worker`, such as an `api` pod, repairs nothing.
+The next `envoy-dispatch migrate` run, or the next start of a process whose roles include `worker`, repairs them ([The parent status repair](#parent-status-repair)).
+A restart of a process without `worker`, such as an `api` pod, repairs nothing.
 
 A model or thinking switch is a person's one-line direct post `/model <value>` or `/effort <value>`, as the live view sends.
 It must be a person's own Send or Aside, not one an agent wrote for them, on no issue and no broadcast's copy.
@@ -125,7 +125,7 @@ What several processes share, and what each keeps of its own:
   It checks before each batch, and a batch that has started finishes.
 
 - <a id="parent-status-repair"></a>The parent status repair reopens each closed issue of a listed project with an open descendant, and changes no links.
-  A read or reopen that fails in the parent status repair, other than by a stop signal, ends the migrate run or the step-off boot with exit 1 and writes no new receipt: on Kubernetes the migrate Job's failure stops the Deployment's update (elsewhere, do not roll out after a failed run), and a failed step-off boot keeps that process from serving.
+  A read or reopen that fails in the parent status repair, other than by a stop signal, ends the migrate run with exit 1 and writes no new receipt: on `gcp:Dispatch` the migrate Job's failure stops the Deployment's update (elsewhere, do not roll out after a failed run).
   Fix the failure and run it again.
   To restore serving with the rule disabled for the affected project, remove its key from `DISPATCH_PARENT_STATUS_RULE_PROJECTS` and run it again.
   If the open descendant of an issue that the repair could not reopen should be closed, or no longer belongs below that issue, close it or change its parent before retrying the repair.
@@ -355,7 +355,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 - **Posts beside the build before this one.**
   Every stored message is a comment with the same id, and triggers carry each act of the build before this one, which still reads and writes messages, from a message to its comment ([store README](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md), "Every stored message is a comment with the same id").
   Nothing that either build stores is lost, since the comments keep every post.
-  A process of this build serves only once the copy of the moved posts is done, whatever its roles: `envoy-dispatch migrate`, or a step-off boot before it listens, runs it after every migration as its first release pass (`moved-posts-copy`, `store.CopyMovedPosts`), and `/readyz` and `migrate wait` name `pass moved-posts-copy` until then.
+  A process of this build serves only once the copy of the moved posts is done, whatever its roles: `envoy-dispatch migrate` runs it after every migration as its first release pass (`moved-posts-copy`, `store.CopyMovedPosts`), and `/readyz` and `migrate wait` name `pass moved-posts-copy` until then.
   Each delete, and each attempt at an old message's own recipient, goes back to the message, so the earlier build shows no deleted text and does not run a taken command again.
   A rollback starts the earlier build and runs no down script.
   While the two serve, or after a rollback, each sees the other's posts with these costs:
@@ -500,7 +500,8 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   The room writers of both builds take the lock on one key, `hashtext` of the document, so their writes exclude each other.
 
 - Read version text only through `internal/dispatch/versions`: a delta row holds no `markdown`.
-  Put each new compatibility registration in a table of its own without a foreign key to `server_processes`, as version forms and rank lock order are, because a new column or such a key would lock the registry and wait for heartbeats.
+  Put each new compatibility registration in a column of `server_processes`, nullable and with no default, so that the migration rewrites no row, and give that migration a short `lock_timeout`, because each heartbeat waits behind it.
+  The question whether an older build still serves ends when the rollback floor passes the release that added the column: remove the question and its registration then.
   Keep version-form metadata separate from `artifact_versions` to avoid an `ALTER TABLE` lock that queues behind older readers; a foreign key would also lock that existing table.
 
 - **NATS.**
@@ -541,10 +542,8 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   An `after` read misses a delivery that the build before changed with no receipt or event, until the next read of the whole list.
 
 - **Writes of the wait graph.**
-  This build's write of a parent, a blocker, a plan's needs, a create, a close, a reopen or a priority locks the issue trees that it reads and changes, and holds the deployment's dependency lock shared.
-  An earlier build takes that lock exclusive, so its write waits for every open graph write of this build, and this build's writes wait for it.
-  Two builds that serve together therefore commit no ring of waits together, and writes on unrelated trees stop waiting for each other's dependency locks once no process of an earlier build is left.
-  Keep the shared take while a build that takes the lock exclusive can still serve, a rollback included; the database functions that confirm or fence a rollout take it exclusive too.
+  Both builds lock the issue trees that a write of a parent, a blocker, a plan's needs, a create, a close, a reopen or a priority reads and changes, so two builds that serve together commit no ring of waits together.
+  No write takes a lock that every graph write shares, so a build that locks no trees must not serve beside this one: the rollback floor above is later than the first release that locks them.
 
 - **Owner locks.**
   Both builds must take the same owner lock before reading an issue, document or project for a write, so each decides from the other's committed changes.

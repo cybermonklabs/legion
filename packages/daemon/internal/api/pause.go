@@ -151,10 +151,7 @@ func (s *server) pauseProject(w http.ResponseWriter, r *http.Request, answer Ans
 		return
 	}
 	began, err := s.pause.Pause(r.Context(), by, reason)
-	var (
-		standing  *store.AlreadyPausedError
-		releasing *store.ProjectReleasingError
-	)
+	var standing *store.AlreadyPausedError
 	switch {
 	case err == nil:
 		s.writeAnswer(w, r, answer, http.StatusOK, ProjectPauseResponse{Pause: pauseViewOf(began)})
@@ -168,12 +165,6 @@ func (s *server) pauseProject(w http.ResponseWriter, r *http.Request, answer Ans
 				"the project is already paused (%s); this pause changed nothing", describePause(standing.Standing))},
 			Pause: &view,
 		})
-	case errors.As(err, &releasing):
-		release := releasing.Release
-		s.log.Info("api: refused a pause: a project release runs", "release", release.ID, "by", string(by.Kind), "by_session", by.Session)
-		s.writeFailure(w, r, http.StatusConflict, pause.CodeReleasing, fmt.Sprintf(
-			"project release %d runs (started %s, bound %s). Pause once the release has finished (legion project release reads it)",
-			release.ID, release.StartedAt.UTC().Format(time.RFC3339), release.BoundAt.UTC().Format(time.RFC3339)))
 	default:
 		s.logRequestFailure(r, err, "api: the project's pause failed", "by", string(by.Kind), "by_session", by.Session)
 		s.writeFailure(w, r, http.StatusInternalServerError, "PAUSE_FAILED", "the project's pause failed: "+err.Error())
@@ -186,7 +177,10 @@ func (s *server) resumeProject(w http.ResponseWriter, r *http.Request, answer An
 		return
 	}
 	ended, released, err := s.pause.Resume(r.Context(), by)
-	var notPaused *store.NotPausedError
+	var (
+		notPaused *store.NotPausedError
+		releasing *store.ProjectReleasingError
+	)
 	switch {
 	case err == nil:
 		s.writeAnswer(w, r, answer, http.StatusOK, ProjectResumeResponse{Pause: pauseViewOf(ended), Released: len(released)})
@@ -205,6 +199,12 @@ func (s *server) resumeProject(w http.ResponseWriter, r *http.Request, answer An
 				describePause(last), last.EndedAt.UTC().Format(time.RFC3339), describeActor(last.EndedBy))
 		}
 		s.writeAnswer(w, r, AnswerRefusal, http.StatusConflict, body)
+	case errors.As(err, &releasing):
+		release := releasing.Release
+		s.log.Info("api: refused a resume: a project release runs", "release", release.ID, "by", string(by.Kind), "by_session", by.Session)
+		s.writeFailure(w, r, http.StatusConflict, pause.CodeReleasing, fmt.Sprintf(
+			"project release %d runs (started %s, bound %s), so the project stays paused; this resume changed nothing. Resume once the release has finished (legion project release reads it)",
+			release.ID, release.StartedAt.UTC().Format(time.RFC3339), release.BoundAt.UTC().Format(time.RFC3339)))
 	default:
 		s.logRequestFailure(r, err, "api: the project's resume failed", "by", string(by.Kind), "by_session", by.Session)
 		s.writeFailure(w, r, http.StatusInternalServerError, "RESUME_FAILED", "the project's resume failed: "+err.Error())

@@ -187,7 +187,7 @@ func (s *Store) BuildSearchIndexes(ctx context.Context) ([]SearchIndexBuildResul
 // BuildSearchIndexesInStep builds small search indexes and drops none, because a concurrent drop
 // can wait behind any open transaction that read the table. It leaves an INVALID leftover and each
 // change of a definition, whose swap ends in a drop, to the background pass and returns
-// ErrIndexBuildDeferred. Small-table boot and migrate call it.
+// ErrIndexBuildDeferred. envoy-dispatch migrate calls it where search_items is small.
 func (s *Store) BuildSearchIndexesInStep(ctx context.Context) ([]SearchIndexBuildResult, error) {
 	return s.buildSearchIndexesWith(ctx, searchIndexes, true)
 }
@@ -796,8 +796,8 @@ func (s *Store) searchIndexesMissingFor(ctx context.Context, q Queryer) ([]missi
 // SearchIndexesReady is whether BuildSearchIndexes has nothing to do: each of searchIndexes is on
 // search_items valid, ready and live under its name with the definition this build builds, and no
 // index stands under a swap's other names (searchIndexCatalog's settled), and each index on an
-// expression but a bm25 index has statistics where it holds rows. The boot builds nothing
-// where it holds, and the background build's task ends on it; a search of the present reads an
+// expression but a bm25 index has statistics where it holds rows. envoy-dispatch migrate builds
+// nothing where it holds, and the background build's task ends on it; a search of the present reads an
 // index of another definition under the name all the same (missingSearchIndexes).
 func (s *Store) SearchIndexesReady(ctx context.Context) (bool, error) {
 	ranking, err := s.SearchRanking(ctx, s.Pool)

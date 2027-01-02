@@ -35,6 +35,8 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "POST", pattern: "/api/v2/issues/{key}/close", commands: ["issue-update"] },
   { method: "PUT", pattern: "/api/v2/issues/{key}/claim", commands: ["claim"] },
   { method: "DELETE", pattern: "/api/v2/issues/{key}/claim", commands: ["claim"] },
+  { method: "PUT", pattern: "/api/v2/issues/{key}/claim-plan", commands: ["steps"] },
+  { method: "PUT", pattern: "/api/v2/issues/{key}/claim-steps/{task}/state", commands: ["steps"] },
   { method: "POST", pattern: "/api/v1/issues/{key}/asks", commands: ["ask"] },
   { method: "POST", pattern: "/api/v1/artifacts/{id}/asks", commands: ["ask"] },
   { method: "POST", pattern: "/api/v2/artifacts/{id}/asks", commands: ["ask"] },
@@ -176,7 +178,6 @@ const V1_SETTING_WRITE_ROUTES: readonly WriteRoute[] = (
     ["/api/v1/projects/{key}/proven-sessions", ["PUT", "DELETE"]],
     ["/api/v1/projects/{key}/legion/daemon", ["PUT", "DELETE"]],
     ["/api/v1/projects/{key}/architecture-sources/{owner}/{repo}", ["PUT", "DELETE"]],
-    ["/api/v1/projects/{key}/spec-sources/{owner}/{repo}", ["PUT", "DELETE"]],
   ] as const
 ).flatMap(([pattern, methods]) =>
   methods.map((method) => ({ method, pattern, commands: ["config"] }))

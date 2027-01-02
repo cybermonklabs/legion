@@ -19,8 +19,9 @@ After a change of an entry, write them with `go test -tags testhooks ./internal/
 A file that `main` holds stays as it is: the changed function goes into a new migration.
 When a pull request that changes this package is ready for review, the required `ci` runs these three tests and the other checks on two lists in [`BUILD.bazel`](BUILD.bazel), each list in its own small target.
 A check of the entries on neither list runs only in the medium `store_test`, which the required `ci` does not run.
-`store_generated_sql_test` (`_GENERATED_SQL`) runs the checks that parse or render SQL: the two tests above that compare the triggers with the generator, the checks of the propagation and stamp SQL that the entries render, and the two that check the function list: `sqlfunctions_generated.go` against the migrations, and the classes the migrations give their functions against a migrated database.
-It runs the plain build, because the server runs neither the parser nor the renderer, and the race detector slows these checks down: it makes the SQL parser slow ([`ARCHITECTURE.md`](../../../ARCHITECTURE.md)), and `TestEveryTableWhoseRowsAWriteLocksHasAPlaceAndItsPrimaryKey`, which installs the propagation and the stamps that the entries render, took 22.2 s under it against 8.9 s in the plain build.
+`store_generated_sql_test` (`_GENERATED_SQL`) runs the checks that parse or render SQL: the checks of the propagation and stamp SQL that the entries render, and the two that check the function list: `sqlfunctions_generated.go` against the migrations, and the classes the migrations give their functions against a migrated database.
+The two tests above that compare the triggers with the generator take longest, so each has a target of its own: `store_generated_content_sql_test` and `store_generated_database_sql_test`.
+All three run the plain build, because the server runs neither the parser nor the renderer, and the race detector slows these checks down: it makes the SQL parser slow ([`ARCHITECTURE.md`](../../../ARCHITECTURE.md)), and `TestEveryTableWhoseRowsAWriteLocksHasAPlaceAndItsPrimaryKey`, which installs the propagation and the stamps that the entries render, took 22.2 s under it against 8.9 s in the plain build.
 `store_table_classes_test` (`_TABLE_CLASSES`) runs `TestEveryTableIsClassedForRowSecurity`, `TestEveryTableStatesWhatItHolds` and the other tests in its list under the race detector.
 A new check of the entries that the required `ci` must run goes on one of these lists: on `_GENERATED_SQL` when it parses or renders SQL, and else on `_TABLE_CLASSES`.
 
@@ -64,8 +65,9 @@ The names begin with `conversation:` because a node of the graph names those who
 A trigger shares the row that it takes keys from (`for key share`). That conflicts with the delete of the row and with a change of a unique key of it, and with no other update.
 The removal of a document (`api/documents/artifact_removal.go`) is the one place that deletes in this order.
 
-Where a deployment runs the migrate step (`envoy-dispatch migrate` under `DISPATCH_MIGRATE_STEP=on`) as a Job before its rollout, the Job's `activeDeadlineSeconds` bounds the whole run, its retries included, and counts the pod's start too: the wait for a node, the image pull and the start of the cloud-sql-proxy sidecar.
-It ends the pod and not a statement that PostgreSQL already runs: a concurrent index build runs on and holds its lock, and the next Job waits for that lock.
+Where a deployment runs the migrate step (`envoy-dispatch migrate`) as a Job before its rollout, the Job's `activeDeadlineSeconds` bounds the whole run, its retries included, and counts the pod's start too: the wait for a node, the image pull and the start of the cloud-sql-proxy sidecar.
+At the deadline the step gets SIGTERM, cancels the statement that it runs and exits 1.
+Only a search index build that PostgreSQL already runs goes on and holds its key, and the next step leaves the search indexes to the workers while it does.
 The run's own work has what is left of that deadline after its pod has started and after any earlier attempt in the same Job, so plan everything that one run does, every pending migration and release pass included, against the deadline less the slowest start of the migrate pod seen on earlier applies.
 A run that outlasts the deadline fails the Job, so the apply fails without rolling the app, and the earlier build serves on.
 Data work that could outlast it runs outside a migration, in committed batches that a later attempt resumes: as a background job of the server, as the boot repairs do (`bootRepairJobs` in `packages/envoy/cmd/dispatch/boot_repairs.go`, each attempt under its lease through `duty.Exclusive`), or, where the release must not serve before it is done, as a release pass (`releasePasses` in `packages/envoy/cmd/dispatch/release_passes.go`), which runs in the same `envoy-dispatch migrate` run and under the same deadline.
@@ -179,7 +181,7 @@ So in the release that declares a marked index, unique or not, no other migratio
 A background statement that is tried again, and whose delay gives no wrong answer, may need the index, as the write of a repository's default branch does ([`delivery/repository_branches.go`](../delivery/repository_branches.go)).
 Put no marked build on a table that a release's own pass vacuums, as `store.FillPersonNodes` vacuums `person_nodes`, while that pass stands: the vacuum waits for the build, and nothing makes the build give way to it.
 A store opened with `store.WithIndexBuildBudget` gives the small builds of one run one budget, which each build's whole statement spends, its waits and its work alike.
-The server's start and `envoy-dispatch migrate` open theirs with it (`storeOpenOptions` in `cmd/dispatch/startup_database.go`), and so do the operator's commands that migrate (`openMigratedWithoutBlockSchema` in `cmd/dispatch/subcommands.go`), each with `store.SmallIndexBuildBudget`, 30 s.
+`envoy-dispatch migrate` opens its store with it (`storeOpenOptions` in `cmd/dispatch/startup_database.go`), and so do the operator's commands that migrate (`openMigratedWithoutBlockSchema` in `cmd/dispatch/subcommands.go`), each with `store.SmallIndexBuildBudget`, 30 s.
 Before the runner sets the session up for a small build, the step bounds each of the build's lock waits by what is left of the budget.
 Right before the build's statement, it reads what is left again and sets the session's `statement_timeout` to it, so PostgreSQL ends the build at the budget's end, in a lock wait or in any phase; `pgmigrate` gives the session's earlier `statement_timeout` back on return.
 Where less than 100 ms is left (`indexBuildBudgetFloor`), the step sends no build: the statements that give the session's settings back run under the same `statement_timeout`, and a remainder of 0 ms, which `statement_timeout` reads as no bound, is never set.
@@ -193,7 +195,7 @@ Where another process recorded the version after the run read it as not recorded
 **A unique index on a large table is built concurrently too.**
 `CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS`, in a migration of its own with the same first line, takes `SHARE UPDATE EXCLUSIVE` on the table, which no ordinary read or write waits on, where a build inside a transaction takes `SHARE` and holds off every write for the whole build.
 A unique build can fail with SQLSTATE `23505` and leave an INVALID index; remove the duplicate keys before retrying, or each build can fail again.
-Where the step builds it, the migration's version is not recorded and the migrate run, or a step-off boot, fails; at the next attempt a run with no budget drops that index and builds it again, and a run with the budget finds that index standing and records the build as owed (above), so the background job builds it.
+Where the step builds it, the migration's version is not recorded and the migrate run fails; at the next attempt a run with no budget drops that index and builds it again, and a run with the budget finds that index standing and records the build as owed (above), so the background job builds it.
 Postgres can go on refusing a write that repeats a key through that INVALID index (the `CREATE INDEX` documentation, "Building Indexes Concurrently"), so such a migration ships a `.down.sql` that drops its index with `DROP INDEX CONCURRENTLY IF EXISTS`, and when a release that failed so is rolled back, an operator runs it.
 Where the background job builds it, a unique violation is a failure no retry fixes: the job writes `dispatch: an index build failed` with `sqlstate` 23505, drops the INVALID index at once where no other build of the table runs, and builds the index no more until another process of the job starts ([Background index builds](background-index-builds.md)).
 Whatever its table's size, a marked unique build can be recorded as owed, by its size or by the budget, so two rules hold for every one.
@@ -284,7 +286,7 @@ Every other function takes two.
 **A migration must leave the release before it able to read and write the schema.**
 The app Deployment in `envoy-infra:gcp:Dispatch` rolls above one replica (`minDispatchReplicas` in `infra/gcp/dispatch.go`) unless `replaceUnderHold` selects `Recreate` in `infra/gcp/dispatch_kube.go`.
 With `roles`, each entry has a Deployment of its own, so two builds can serve at once even at one replica each.
-During a roll the new build's required migrations run, in `envoy-dispatch migrate` before the rollout or at the new build's boot with `DISPATCH_MIGRATE_STEP` off, while the previous build is still serving, and the previous build's queries also run against the new schema if that build is restarted for a compatible rollback.
+During a roll the new build's required migrations run in `envoy-dispatch migrate`, before the rollout, while the previous build is still serving, and the previous build's queries also run against the new schema if that build is restarted for a compatible rollback.
 Spread a schema change over two or more releases: the expanding migration adds with a default or a backfill, and its release writes both shapes.
 Stop writing the old shape no earlier than the release after the one that stops reading it, and drop it no earlier than the release after that and once no running build uses it, because a migration runs while an earlier release still serves, and a run applies every migration that is pending.
 An old place that only triggers keep can go earlier, as the list below says.
@@ -406,29 +408,35 @@ If two tables hold one thing, merge them ([Merging two tables](#merging-two-tabl
 The head of the file gives the form of a line, and `TestEveryTableStatesWhatItHolds` compares the file with the schema.
 The test compares words, so only a reader can see that two sentences mean one thing.
 A dropped table also leaves `RowSecurityClasses`.
-If the tests of the migrations that are made from that list then find a difference, move its entry to `droppedTables` (`row_security_migrations.go`), because those migrations never change.
+If the tests of the migrations that are made from that list then find a difference, move its entry to `droppedTables` (`row_security_classes.go`), because those migrations never change.
 
 **Before you add a table that keeps a list's answer, write down each input of the list's access rule.**
 Where a row of the table lacks one, such as the session that received a message, the table can answer only while `access.SeesEveryRow` holds.
 That is false for almost every reader as soon as one project is private, also for that project's members.
 So keep the read from the sources for them, with its tests and its time limits.
 
-**A migration drops a table that the key fill walks only while no step of the fill has begun, or once the table's own row in `key_fills` has a `done_at`.**
-A step has begun once its row has a `started_at` that differs from its `done_at`.
-The migration that makes a table can set both to one time, because a new table has no row to fill, and that is no beginning.
+**A migration drops a table that the key fill walks only after a migration before it has ended the table's step: the table's row in `key_fills` then has both `started_at` and `done_at`.**
 `select table_name from key_fills` in production and `keyFills()` (`key_fill.go`) in the release that runs name the tables that it walks; read both again right before the merge.
-Leave the rows of `check_ins`, `embedding_issue_sources` and `search_coverage_issues` out of the first condition, because each has a `started_at` also where the fill has not begun: the migration of `check_ins` writes its row, and [the removal of the older search upkeep](#removing-the-older-search-upkeep) writes the other two.
-In the first case the migration also ends the table's row there: it sets `done_at`, inserts the row where there is none, and leaves `started_at` empty.
-It does not delete the row, because an older server adds a missing one again at each start (`NameKeyFillSteps`), and a row without a `done_at` keeps the fill from being done.
-From the merge until every server runs the new build, start no fill and let no paused one go on: a server of the release before still lists the table, and its fill would stop with SQLSTATE 42P01.
+The migration before the drop sets both to one time, and inserts the row where there is none, as `20270101142001` does for `project_role_holder_marks`.
+Without it, the fill of a server that still lists the table misses it at each try, and stops.
+A server of the release before still lists the table, and its fill passes over a step at once only where the row has both: with `done_at` alone the first try misses the table, and a server that ends in the pause before the next try leaves the fill stopped.
+The migration does not delete the row, because an older server adds a missing one again at each start (`NameKeyFillSteps`), and a row without a `done_at` keeps the fill from being done.
+The table's entry moves from `RowSecurityClasses` to `droppedTables`, because the key fill ends the row of each table there again where a restore has opened it (`endStepsOfLeavingTables`).
+Both migrations may run while the fill runs, except while it is inside the table's own step: there it can miss the table once, and it passes over the step at the next try, a second later.
+If its server ends within that second, the fill stays paused with a stop that names SQLSTATE 42P01.
+No row is lost, and `envoy-dispatch key-fill clear-stop` and then `paused = false` in `key_fill_control` let it go on.
+So right before the merge, and again right before the deploy, read the table's row in production: the row has both `started_at` and `done_at`, or the fill is paused.
+A row with neither time, and no row at all, are not safe: the fill can begin the step between that read and the drop, and its server can end in the second after the miss.
 
 **A table that takes keys from another one leaves the key fill a release before the one that drops it.**
 Its entry in `RowSecurityClasses` names that release's migration in `Leaving`, and the key fill and the propagations then pass it by.
 That migration writes each propagation that named the table again without it, and ends the table's row in `key_fills` with the statement of `endKeyFillStep`.
 The key fill ends such a row again wherever a restore has opened it, and no other step waits for it.
 When the next release drops the table, no function of the database and no server that still runs gives it keys from another table any more.
-The migration that drops it also deletes its row in `key_fills`: no release knows the row after that, so nothing would end it once a restore had opened it again.
-That release moves the table's entry to `droppedTables` with the form that the `init` functions gave it, and keeps `Leaving` in it, so the migration of the release before still renders as it did.
+Its row in `key_fills` stays, as ended, until the rollback floor is a release that walks the table no more, and a later migration deletes it.
+Without the row, a server of an older release adds it again, at its start or when its fill reaches the step, and its fill then tries the dropped table and stops with SQLSTATE 42P01.
+While the row stays, the key fill ends it again wherever a restore has opened it, because `droppedTables` names the table.
+The release that drops the table moves its entry to `droppedTables` with the form that the `init` functions gave it, and keeps `Leaving` in it, so the migration of the release before still renders as it did.
 It also takes the table out of `contentRelations`, and the table's stamp out of `onePlanFunctions`, which leaves it in `firstOnePlanFunctions`.
 Where the table holds direct posts, the files `direct_post_columns_other`, `direct_post_policy_other` and `direct_post_stamps` name it in a list, and `standingContentTables` has to keep it there.
 Two migrations with which tables leave can write one function again, and the later one leaves out the tables of both.
@@ -1558,6 +1566,8 @@ It lists `user_threads_login_thread_project` as it lists `issues_rank_order`: a 
 Its replacement `user_threads_login_thread_part` (`20270101060329`) has the same keys in the same order and also includes `read_through`, so it can serve each read of the old index, also in a process of an earlier build.
 It lists `check_states_unpublished` and `check_state_sets_unpublished` too, which the newest baseline makes and no migration drops.
 No release from the rollback floor on reads them, so they have no replacement, and they do not need that proof either.
+It lists `events_repo_project` too, which the newest baseline makes and no migration drops, so the index goes only through its entry here.
+No release from the rollback floor on reads that index, so it has no replacement and needs no such proof either.
 The two older repeat keys of `graph_tuples` wait in the same way for `graph_tuples_repeat_key`, which a marked build makes, so they stand while that build is owed ([Retire the two older repeat keys of graph_tuples](#retire-the-two-older-repeat-keys-of-graph_tuples)).
 During the roll of a release that retires an owed index, and after a rollback to the release before, that release still owes it: its job builds the index again, and each of its processes can write the overdue line at its start and every hour, until it stops.
 Where the retiring release also drops the index's column or table, that build fails, and the job of the release before writes `dispatch: an index build failed` in place of the build.
@@ -1893,6 +1903,41 @@ Before you drop the message tables:
 - Leave `comment_deliveries_error_author` and `comment_deliveries_error_receipts` as they are, although they read `messages`.
   The second one gives an error's text in `events` the projects of whoever wrote it, and without it people read that text who may not read the delivery.
   The key fill of a server that goes back to this build stops there for the missing table and opens nothing.
+
+## Document words
+
+`document_words` holds a row for each word of a document's newest version, with the places of the word there.
+A search that needs the places of a few words in thousands of documents can then read the rows of those words alone, where `document_search.search` gives it the whole word list of each document.
+No search reads the table yet.
+
+- The rows of a document share a number, `no`, which `document_search.words_no` names.
+  `document_search.words_version` names the version that the rows were made from.
+  They count only while `words_version` is the document's newest version, `number`.
+  So a save needs to change nothing: it moves `number`, and the rows are out of use until the background step has made them those of the new version.
+
+- A document keeps its number, and the step writes only the rows of the words whose places or weights changed (`StoreDocumentWords`).
+  The index is sorted by word and then by number, so a new row takes the room of an old one.
+  With a new number for each version, every new row would go to the end of its word, and the room of the old rows would stay empty.
+
+- The table is closed to requests, because a row does not say whose document it belongs to.
+
+- The step and the triggers find the rows of a version by its stored words (`versions.SearchOf`).
+  A row that they miss stays under the document's number, and a search finds the document by a word that it no longer has.
+  So where the stored words of a version change, the trigger `artifact_versions_changed_words` first deletes the rows by the old words.
+  A migration that makes the words of every stored version anew empties `document_words`, `words_no` and `words_version` first, in the same transaction, because the trigger would delete the rows one document at a time.
+  The first fill then starts again.
+
+- `StoreDocumentWords` and the function of the two triggers, `document_words_remove`, are the two writers.
+  Both hold the document's own advisory lock, `document-words`: the step tries it and stops where another transaction has it, and the trigger waits for it.
+  Without the lock, a step that is still open while the document is removed would leave rows that belong to no document.
+
+- The index `document_words_word` is not unique and holds `places`, because a search is fast only while it reads the index alone.
+  A row holds at most 64 places, and a word with more has several rows, so that an entry stays below the 2,704 bytes that a B-tree takes.
+  PostgreSQL reads the index alone only where the table was vacuumed since its last change, so the table is vacuumed after one row in a hundred was written or removed.
+
+- `words_no` and `words_version` have no index.
+  `words_version` changes with each version, and `words_no` with the first rows of a document.
+  An index would take each of these writes out of its page, and each would then write the document's whole word list into `document_search_vector` again.
 
 ## Meaning vectors
 

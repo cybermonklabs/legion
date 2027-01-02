@@ -299,13 +299,14 @@ export const issueFieldWrites = ({
         external_links: z
           .array(z.string({ min: 1 }))
           .describe(
-            "In the CLI, --external-link merges URLs by exact match. Use --clear-external-links to remove every link. The CLI sends an empty list for that flag."
+            "In the CLI, --external-link merges URLs by exact match. Use --clear-external-links to remove every link. The CLI sends an empty list for that flag. " +
+              "Dispatch takes the kind of a link, such as github_pr, from its URL."
           )
           .optional(),
         remove_external_link: z
           .string({ min: 1 })
           .describe(
-            "Remove one exact URL and keep all other links, including their kind and order. " +
+            "Remove one exact URL and keep all other links. " +
               "The URL must already be linked. This uses expected_sequence or the sequence from the command's own read. " +
               "Without a valid sequence, nothing is written. On ISSUE_CHANGED, read the issue again before retrying. " +
               "Remove a URL separately from external_links or a close. Use dispatch issue-update --remove-external-link; no route of the catalogue takes this field."

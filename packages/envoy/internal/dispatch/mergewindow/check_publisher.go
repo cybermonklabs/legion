@@ -27,6 +27,10 @@ type HeadPost struct {
 	Current                          func(ctx context.Context, q store.Queryer) (bool, error)
 }
 
+type PublicationTables struct{ Verdicts, Attempts string }
+
+var CheckRunTables = PublicationTables{"check_run_verdicts", "check_run_post_attempts"}
+
 type CheckPublisher struct {
 	Pool      *store.Pool
 	GitHub    *githubapp.Client
@@ -77,7 +81,7 @@ func (p *CheckPublisher) Publish(ctx context.Context, lease *pgxpool.Conn, repo 
 	if prefix == "" {
 		prefix = "dispatch: check publisher:"
 	}
-	j := publicationJournal{p.Tables, p.CheckName, prefix}
+	j := publicationJournal{checkName: p.CheckName, logPrefix: prefix, createsTakeHalf: true, everyWriteHolds: true}
 	p.once.Do(func() { p.evaluator = &Evaluator{Pool: p.Pool, GitHub: p.GitHub, Log: p.Log, Clock: p.Clock} })
 	e := p.evaluator
 	m := &member{ctx: ctx, repo: repo, owner: owner, name: name, now: e.clock().Now(), log: e.log().With("repo", repo, "check_name", p.CheckName)}
@@ -139,7 +143,7 @@ func (p *CheckPublisher) Publish(ctx context.Context, lease *pgxpool.Conn, repo 
 	// here is a first run, so comparePosts orders the groups' runs before the others.
 	slices.SortStableFunc(pass.creates, comparePosts)
 	slices.SortStableFunc(pass.patches, func(a, b change) int {
-		return cmp.Or(writeOrder(a, b, true), failureFirst(a, b))
+		return cmp.Or(writeOrder(a, b, j.createsTakeHalf), failureFirst(a, b))
 	})
 	pass.left = len(pass.patches) + len(pass.creates)
 	firstOrdinary := slices.IndexFunc(pass.creates, func(c change) bool { return !c.group })

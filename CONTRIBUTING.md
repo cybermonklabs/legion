@@ -20,6 +20,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   If a route or an operation goes, it also selects the test that `REMOVED_ROUTE_READERS` in that script names, and each small, non-manual test that holds `//packages/contracts:api_documents` or `//packages/contracts:api_generated` itself or through one rule of its own package.
   If no test holds them, or no BUILD or `.bzl` file names one of the two targets, the selection fails.
   A change to a file below `packages/envoy/internal/dispatch/store/migrations` also selects `//packages/envoy/cmd/dispatch:dispatch_previous_schema_test`, which runs the previous release of Dispatch's server on the schema that the migrations make, and `//packages/envoy/internal/dispatch/api/tests/issues:source_guards_test`, which reads the SQL of each migration.
+  A change to a file of Envoy or of Dispatch's server that `SERVER_FILES` in that script names also selects the small Bun tests that it names for the file, such as `//packages/envoy-client:bun_test_dispatch` for `packages/envoy/internal/dispatch/asof/testdata/absent-fields.json`.
   A change in or below `agentsession` or `taskgraph` of `packages/daemon/internal/core` also selects each `step_*_test` of its `lean` package, which compares the Go code with its Lean model, and the `modules_test` there, which checks that its `modules.bzl` is current.
   A change in or below `lean` of `packages/daemon/internal/core`, whose tools both use, selects both.
   A change in `tests/models`, or in `packages/daemon` or a package below it, also selects `//packages/daemon/internal/platform/pg/lockorder:lockorder_test`, which wants a place for each class of advisory lock in the order that the model `lock-order` states.
@@ -41,9 +42,10 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 - The required `ci` job runs all five Biome parts on every pull request.
   Each part checks its share of the tree for lint, format, and assist errors.
 
-- A change in a package of `packages/envoy`, but not in one of `packages/envoy/infra`, also selects `//packages/envoy/checks/dead-code:deadcode_test`, since any program there can call Dispatch's server, and the tests of `//packages/envoy/checks/graph-kinds` and `//packages/envoy/checks/subject-order`.
+- A change in a package of `packages/envoy`, but not in one of `packages/envoy/infra`, also selects `//packages/envoy/checks/dead-code:deadcode_test`, since any program there can call Dispatch's server, and the tests of `//packages/envoy/checks/graph-kinds`, `//packages/envoy/checks/marks` and `//packages/envoy/checks/subject-order`.
   A change in a package of that server, under `packages/envoy/cmd/dispatch` or `packages/envoy/internal/dispatch`, also selects `//packages/envoy/checks/dead-code:unused_test`.
   A change to a mutant patch under `packages/envoy`, or to a file that one names, also selects the tests that check that each patch still applies.
+  A change to a file that a patch in a `faults` directory of `packages/envoy` names also selects the control of that patch, which has the name `control_<patch>`, where the package of the patch has a `control_run_inventory_test`.
 
 - A change to `BUILD` or `BUILD.bazel` also selects `//:gazelle_test`, and so does a change to a path that `GAZELLE_INPUTS` in the comparison base's `.github/scripts/ci-required.py` names, a change to a Go source outside its package's `testdata` directory, or a file added to or deleted from a directory whose file names Gazelle reads for a Go package.
   See [Which tests a CI job ran](docs/testing/which-tests-a-ci-job-ran.md) for how to rename the Gazelle or architecture notes test.
@@ -63,7 +65,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   It selects the write-fence model, `//packages/envoy/internal/dispatch/legion/fencemodel:formal_model_dispatch_fence`, for changes to its implementation, model or configuration.
   It selects the issue key census part, `//packages/envoy/internal/dispatch/api/tests/issues:issue_key_census_test`, for a change to a Bazel package in `packages/envoy/internal/dispatch/api` other than the test packages below `api/tests/`, to the census package, or to a package that the comparison base's `packages/envoy/internal/dispatch/api/testdata/issue_key_census_inputs.txt` names.
   That part's check fails unless the part ran `TestTheIssueKeyCensusPartsHoldEveryRow` by that name (`REQUIRED_CASES` in `packages/envoy/internal/dispatch/api/tests/parts.bzl`), and the package's medium `issues_test`, which `Full CI` runs, keeps that test as well.
-  For a change to a Bazel package in `packages/envoy/internal/dispatch/api` other than the test packages below `api/tests/`, it also selects the twelve parts of each world of the sight walk, `sight_walk_1_test` to `sight_walk_12_test` and `limited_walk_1_test` to `limited_walk_12_test` of `//packages/envoy/internal/dispatch/api/tests/sight`, which check that no route of Dispatch shows a caller what it may not see.
+  For a change to a Bazel package in `packages/envoy/internal/dispatch/api` other than the test packages below `api/tests/`, it also selects the sixteen parts of each world of the sight walk, `sight_walk_1_test` to `sight_walk_16_test` and `limited_walk_1_test` to `limited_walk_16_test` of `//packages/envoy/internal/dispatch/api/tests/sight`, which check that no route of Dispatch shows a caller what it may not see.
   A change to a guide that `is_guide` in that `ci-required.py` accepts selects `//scripts:bun_test_semantic_line_breaks_guides`.
   A change to `packages/envoy/natsgrant` selects each shard of `//packages/envoy/infra/core:core_test` and of `//packages/envoy/infra/gcp:gcp_test`.
   A change to the root Bazel package or to `bazel/tools` selects `//packages/daemon:worker_omp_pin_test`.
@@ -176,8 +178,10 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   [Which tests a CI job ran](docs/testing/which-tests-a-ci-job-ran.md) gives the rule and what it leaves out.
   It does not block merging.
   Where it signs in to the build service, it runs the shards of the daemon test (`RUNNER_BOUND` in `.github/scripts/ci-larger-parts.py`) there; elsewhere one GitHub runner cannot finish them, so the job leaves them out and warns that they are not judged.
-  After merging, `Main cache` checks the test inventory, builds the affected targets and runs their small tests without these omissions.
-  It also runs the affected shards of the daemon test, at most 14 shards to a job.
+  After merging, `Main cache` checks the test inventory, builds the affected targets and runs their tests of every size without these omissions.
+  It runs the affected shards of the daemon test too, at most 14 shards to a job.
+  It leaves out the tests in `bazel/main-run-exceptions.tsv` alone, which gives the reason for each.
+  The test inventory refuses a test that this run leaves out and that the list does not name, such as a new test with the tag `manual`.
   Explicit timeouts already in the budget ledger still apply.
   GitHub checks the merge of the pull request and its base, and Bazel compares it with that merge commit's first parent.
   The job takes its helper scripts from that parent too, once it has found the parent in the target branch's history.
@@ -206,7 +210,9 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The Dispatch layout suite and its shards run with `design`, `envoy-client` and `proof-editor`, apart from the other Dispatch web tests.
   The Dispatch multiprocess suites, their tests and their helpers share a job with `event-jobs`.
   The agent-session tests and `//scripts:e2e_control_runs` run together so Bazel can reuse their validation results.
-  The shards of the daemon test run in the jobs `runner-bound-1` to `runner-bound-K`, which test every size of test; the other jobs run only small tests.
+  The launcher's tests run with them, because they need the processors of the job's own runner.
+  The shards of the daemon test run in the jobs `runner-bound-1` to `runner-bound-K`.
+  Each job runs tests of every size.
   One `main-cache` job builds and tests each nonempty part.
   The run succeeds, and so becomes the next comparison base, only when every part does.
   The GitHub `ci` job builds and tests without restoring a Bazel repository cache; where it can sign in to the build service, Bazel sends the actions that may run remotely there, as `bazel/remote/README.md` says.

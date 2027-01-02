@@ -1,0 +1,4 @@
+{
+  "code": "PROJECT_RELEASE_ALREADY_RAN",
+  "error": "this daemon process already ran project release 3, which did not finish under pause 7; nothing was recorded, stopped or deleted. A daemon process runs one release: restart the daemon, then run the release again"
+}

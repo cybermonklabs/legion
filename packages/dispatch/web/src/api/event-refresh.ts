@@ -28,7 +28,7 @@ import type {
 import { ISSUE_KEY_PATTERN } from "@legion/contracts/dispatch-block-ref";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
-import { partialMatchKey, type QueryClient } from "@tanstack/react-query";
+import { partialMatchKey, type QueryClient, type QueryState } from "@tanstack/react-query";
 import { askProject } from "../features/inbox/list-row";
 import { routeItem } from "../features/refs/block-reference";
 import { edgeCase } from "../features/refs/edge-names";
@@ -44,6 +44,7 @@ import { pageReadRefreshTargets } from "./page-read-refresh";
 import {
   agentCommentsQuery,
   artifactReviewsQuery,
+  heldIssueQuery,
   inboxKey,
   inboxThreadsKey,
   myAsksKey,
@@ -964,6 +965,15 @@ function listIsCut(data: unknown): boolean {
   return (read?.total ?? 0) > (read?.issues?.length ?? 0);
 }
 
+const milestoneReads: RefreshTarget = {
+  queryKey: ["issue"],
+  matchesKey: (key) => key.length === 3 && key[2] === "milestones",
+};
+
+function milestoneRows(match: (row: MilestoneRead) => boolean): RefreshTarget {
+  return { ...milestoneReads, when: (data) => rowsOf<MilestoneRead>(data).some(match) };
+}
+
 function issueWriteTargets(
   event: DispatchEvent,
   key: string,
@@ -1207,6 +1217,8 @@ export const QUESTION_MAP_RULES: Record<
   "document.retired": "none",
   "github_repository.invalidated": "none",
   "handoff.recorded": "none",
+  "issue.claim_plan_changed": "none",
+  "issue.claim_step_changed": "none",
   "issue.claimed": "none",
   "issue.closed": "none",
   "issue.created": "none",
@@ -1347,9 +1359,63 @@ function changesCollaborators(event: DispatchEvent): boolean {
   }
 }
 
+function movesLegionLabel(event: DispatchEvent): boolean {
+  if (event.type !== "issue.updated" && event.type !== "issue.closed") return false;
+  const change = payloadValue(event, "legion_label_change");
+  return change === "added" || change === "removed";
+}
+
+function claimReadsOnDescendants(key: string, project: string | undefined): RefreshTarget {
+  return {
+    queryKey: ["issue"],
+    matchesKey: (read) =>
+      typeof read[1] === "string" &&
+      read[1] !== key &&
+      (read.length === 2 ||
+        (read.length === 3 &&
+          (read[2] === "full" ||
+            read[2] === "steps" ||
+            read[2] === "timeline" ||
+            read[2] === "milestones"))),
+    when: (_data, query, client) => {
+      if (client === undefined) return true;
+      let issue = query.queryKey[1];
+      const seen = new Set<string>();
+      while (typeof issue === "string" && !seen.has(issue)) {
+        if (issue === key) return true;
+        seen.add(issue);
+        const held = client.getQueryState<IssueDetails>(heldIssueQuery(client, issue).queryKey);
+        if (held?.data === undefined || held.isInvalidated || held.fetchStatus !== "idle") {
+          return true;
+        }
+        if (project !== undefined && held.data.project !== project) return false;
+        if (held.data.parent === null) return false;
+        issue = held.data.parent;
+      }
+      return true;
+    },
+  };
+}
+
+function changesClaimPlanSource(event: DispatchEvent): boolean {
+  switch (event.type) {
+    case "issue.claim_plan_changed":
+      return true;
+    case "issue.closed":
+    case "issue.updated":
+      return movesLegionLabel(event);
+    case "workflow.task.changed":
+      return event.payload.task === "@plan";
+    default:
+      return false;
+  }
+}
+
 function changesSteps(event: DispatchEvent): boolean {
   switch (event.type) {
     case "handoff.recorded":
+    case "issue.claim_plan_changed":
+    case "issue.claim_step_changed":
     case "issue.claimed":
     case "issue.closed":
     case "issue.released":
@@ -1358,7 +1424,12 @@ function changesSteps(event: DispatchEvent): boolean {
       return true;
     case "issue.updated": {
       const changes = issueChanges(event);
-      return changes === undefined || changes.has("status") || changes.has("route");
+      return (
+        changesClaimPlanSource(event) ||
+        changes === undefined ||
+        changes.has("status") ||
+        changes.has("route")
+      );
     }
     default:
       return false;
@@ -1373,14 +1444,39 @@ function movesChild(
   );
 }
 
-function timelinesListing(keys: readonly string[]): RefreshTarget {
+function mayBeAncestor(client: QueryClient, ancestor: string, child: string): boolean {
+  const seen = new Set<string>();
+  let issue: string | null = child;
+  while (issue !== null && !seen.has(issue)) {
+    if (issue === ancestor) return true;
+    seen.add(issue);
+    const held: QueryState<IssueDetails> | undefined = client.getQueryState(
+      heldIssueQuery(client, issue).queryKey
+    );
+    if (held?.data === undefined || held.isInvalidated || held.fetchStatus !== "idle") return true;
+    issue = held.data.parent;
+  }
+  return issue !== null;
+}
+
+function timelinesListing(keys: readonly string[], claimChild?: string): RefreshTarget {
   return {
     queryKey: ["issue"],
     matchesKey: (queryKey) => queryKey.length === 3 && queryKey[2] === "timeline",
-    when: (data) =>
-      (data as IssueTimeline | undefined)?.child_issues.some((child) =>
-        keys.includes(child.key)
-      ) === true,
+    when: (data, query, client) => {
+      const timeline = data as IssueTimeline | undefined;
+      if (timeline?.child_issues.some((child) => keys.includes(child.key))) return true;
+      if (timeline === undefined || claimChild === undefined) return false;
+      if (timeline.tasks?.some((task) => task.issue_key === claimChild)) return true;
+      const issue = query?.queryKey[1];
+      return (
+        timeline.omitted_child_issues > 0 &&
+        typeof issue === "string" &&
+        issue !== claimChild &&
+        client !== undefined &&
+        mayBeAncestor(client, issue, claimChild)
+      );
+    },
   };
 }
 
@@ -1423,13 +1519,20 @@ function changesListedTimeline(event: DispatchEvent): boolean {
     case "artifact.restored":
     case "artifact.version":
     case "document.retired":
+    case "issue.claim_plan_changed":
+    case "issue.claim_step_changed":
     case "issue.closed":
     case "workflow.report.accepted":
     case "workflow.task.changed":
       return true;
     case "issue.updated": {
       const changes = issueChanges(event);
-      return changes === undefined || changes.has("title") || changes.has("status");
+      return (
+        changesClaimPlanSource(event) ||
+        changes === undefined ||
+        changes.has("title") ||
+        changes.has("status")
+      );
     }
     default:
       return false;
@@ -1688,6 +1791,9 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       { exact: true, queryKey: ["issue", key] },
       { exact: true, queryKey: ["issue", key, "full"] },
       { exact: true, queryKey: ["issue", key, "milestones"] },
+      milestoneRows(
+        (row) => row.waits_for?.milestones?.includes(`${key}/${event.payload.id}`) === true
+      ),
     ];
   }
   if (event.type === "priority.updated") {
@@ -1802,12 +1908,27 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   if (changesSteps(event)) {
     targets.push({ exact: true, queryKey: ["issue", key, "steps"] });
   }
+  if (changesClaimPlanSource(event)) {
+    targets.push({ exact: true, queryKey: ["issue", key, "milestones"] });
+  }
+  if (movesLegionLabel(event)) {
+    targets.push(claimReadsOnDescendants(key, project));
+    for (const ancestor of payloadStrings(event, "ancestors") ?? []) {
+      targets.push({ exact: true, queryKey: ["issue", ancestor, "timeline"] });
+    }
+  }
   const written = writtenBySession(event);
   if (changesTimeline(event) || written) {
     targets.push({ exact: true, queryKey: ["issue", key, "timeline"] });
   }
   if (movesChild(event)) targets.push(timelinesListing([key, event.payload.child_key]));
-  else if (changesListedTimeline(event) || written) targets.push(timelinesListing([key]));
+  else if (changesListedTimeline(event) || written) {
+    const claimChild =
+      event.type === "issue.claim_plan_changed" || event.type === "issue.claim_step_changed"
+        ? key
+        : undefined;
+    targets.push(timelinesListing([key], claimChild));
+  }
   if (event.type === "decision.kept") {
     targets.push({ queryKey: ["decisions", key] });
     return targets;
@@ -2043,6 +2164,8 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   }
   if (
     event.type === "child.status" ||
+    event.type === "issue.claim_plan_changed" ||
+    event.type === "issue.claim_step_changed" ||
     event.type === "workflow.report.accepted" ||
     event.type === "issue.eligibility_changed" ||
     event.type === "workflow.task.changed" ||
@@ -2353,17 +2476,16 @@ export function newVersionTargets(
 
 function milestoneMemberTargets(event: DispatchEvent): RefreshTarget[] {
   const key = event.issue_key;
-  if ((event.type !== "issue.updated" && event.type !== "issue.closed") || key === null) return [];
+  if ((event.type !== "issue.updated" && event.type !== "issue.closed") || typeof key !== "string")
+    return [];
   return [
-    {
-      matchesKey: (queryKey) => queryKey.length === 3 && queryKey[2] === "milestones",
-      queryKey: ["issue"],
-      when: (data) =>
-        Array.isArray(data) &&
-        data.some((milestone: Partial<MilestoneRead>) =>
-          [...(milestone.issues ?? []), ...(milestone.waits_for?.issues ?? [])].includes(key)
-        ),
-    },
+    milestoneRows(
+      (row) =>
+        row.issues?.includes(key) === true ||
+        row.issue_details?.some((member) => member.key === key) === true ||
+        row.waits_for?.issues?.includes(key) === true ||
+        row.waits_for?.milestones?.some((ref) => ref.startsWith(`${key}/`)) === true
+    ),
   ];
 }
 
@@ -2379,17 +2501,7 @@ function milestoneAskTargets(event: DispatchEvent): RefreshTarget[] {
   if (!MILESTONE_ASK_EVENTS.has(event.type)) return [];
   const id = payloadString(event, "id");
   if (id === undefined) return [];
-  return [
-    {
-      matchesKey: (queryKey) => queryKey.length === 3 && queryKey[2] === "milestones",
-      queryKey: ["issue"],
-      when: (data) =>
-        Array.isArray(data) &&
-        data.some((milestone: Partial<MilestoneRead>) =>
-          (milestone.waits_for?.asks ?? []).includes(id)
-        ),
-    },
-  ];
+  return [milestoneRows((row) => row.waits_for?.asks?.includes(id) === true)];
 }
 
 export function eventRefreshTargets(event: DispatchEvent, signedInLogin?: string): RefreshTarget[] {

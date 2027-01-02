@@ -18,14 +18,24 @@ function projectKeys(projects: readonly Project[]): ReadonlySet<string> {
   return keys;
 }
 
-export function useProjectKeys(): ReadonlySet<string> | undefined {
+export function useProjectKeys(fetchProjects = false): ReadonlySet<string> | undefined {
   const projects = useQuery({
     ...projectsQuery(),
-    enabled: false,
+    enabled: fetchProjects,
     select: projectKeys,
     subscribed: !useContext(ReferenceReadsHeld),
   });
-  return projects.data ?? (projects.fetchStatus === "fetching" ? PROJECTS_PENDING : undefined);
+  const pending = projects.fetchStatus === "fetching" || (fetchProjects && projects.isPending);
+  return projects.data ?? (pending ? PROJECTS_PENDING : undefined);
+}
+
+/** Holds the project list where a check-in's report stands: a phone's shut drawer and a hidden
+ *  sidebar draw no list, and without one every key-shaped word (SHA-256, UTF-8) in the report is
+ *  read as an issue and asks Dispatch for a summary that is not there. A page with no check-in
+ *  reads nothing of its own. Nothing redraws when the list changes; the readers above take it
+ *  from the cache. */
+export function useHoldProjectKeys(): void {
+  useQuery({ ...projectsQuery(), notifyOnChangeProps: [] });
 }
 
 export function keyMayNameIssue(key: string, projects: ReadonlySet<string> | undefined): boolean {

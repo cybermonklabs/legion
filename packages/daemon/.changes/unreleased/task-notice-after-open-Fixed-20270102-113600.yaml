@@ -1,0 +1,9 @@
+kind: Fixed
+body: >-
+  An agent that the launcher starts again after an interrupted turn now hears of the interruption
+  first. The daemon told it that its task waits as soon as its session was registered. That message
+  could arrive before the launcher's own words, and the agent then went on without them. The daemon
+  now waits until the launcher says that the agent's conversation is open.
+time: 2027-01-02T11:35:11Z
+custom:
+    Issue: task-notice-after-open

@@ -16,24 +16,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
-const (
-	deploymentHeld     = "the deployment"
-	deploymentHeldMode = "ShareLock"
-)
-
 func dependencyLocksOf(t *testing.T, database *store.Store, backend uint32) map[string]string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
 		select case classid
 			when $2::int::oid then 'the tree of ' || coalesce((select string_agg(key, ' or ') from issues where hashtext(key)::oid = objid), objid::text)
-			when hashtext('dispatch-issue-dependencies-deployment')::oid then $3
 			when hashtext('dispatch-issue-dependencies')::oid then 'a project'
 			when hashtext('dispatch-delivery-evidence-deployment')::oid then 'the delivery evidence, which no write takes'
 			else 'the lock class ' || classid end, mode
 		from pg_locks
 		where pid = $1 and granted and locktype = 'advisory' and objsubid = 2 and classid in
-			($2::int::oid, hashtext('dispatch-issue-dependencies-deployment')::oid, hashtext('dispatch-issue-dependencies')::oid, hashtext('dispatch-delivery-evidence-deployment')::oid)`,
-		backend, advisorystore.DependencyTreeLockNamespace, deploymentHeld)
+			($2::int::oid, hashtext('dispatch-issue-dependencies')::oid, hashtext('dispatch-delivery-evidence-deployment')::oid)`,
+		backend, advisorystore.DependencyTreeLockNamespace)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,9 +60,6 @@ func (kind dependencyKind) locks(roles dependencyRoles) map[string]string {
 	for _, role := range kind.ownKeys {
 		want["the tree of "+roles.key(role)] = "ExclusiveLock"
 	}
-	if !kind.noDeploymentLock {
-		want[deploymentHeld] = deploymentHeldMode
-	}
 	return want
 }
 
@@ -78,9 +69,7 @@ func TestEachDependencyWriteHoldsTheTreesOfItsRow(t *testing.T) {
 		roles := kind.seed(t, rig, fmt.Sprintf("HELD%d", i+1))
 		want, before := kind.locks(roles), rig.graph(t)
 		t.Run("witnessed", func(t *testing.T) {
-			if !kind.noDeploymentLock {
-				apitest.InstallDependencyWitness(t, rig.Database)
-			}
+			apitest.InstallDependencyWitness(t, rig.Database)
 			write := start(t, rig.Handler, kind.request(roles), appendsEvent)
 			if held := dependencyLocksOf(t, rig.Database, write.arrives(t)); !maps.Equal(held, want) {
 				t.Errorf("%s holds\n%v\nwant\n%v", kind.name, held, want)

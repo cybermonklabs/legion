@@ -192,13 +192,21 @@ func (w *TaskWorkflow) RecordTaskDecision(ctx context.Context, tx pgx.Tx, a *Tas
 	if !production && delivered && len(unmerged) == 0 && a.Current && w.InputsCurrent(a) {
 		decision = report.TaskPass
 	}
+	var failedAttempts []string
+	if decision == report.TaskFail {
+		failedAttempts = append([]string{}, failed...)
+	}
 	if _, err := tx.Exec(ctx, `update workflow_run_reports set task_decision = $2, check_serial = nullif($3, 0),
-		tested_commit = coalesce(nullif($4, ''), tested_commit), checks_not_passed = $5 where id = $1`,
-		r.ID, decision, serial, tested.Head, tested.NotPassed); err != nil {
+		tested_commit = coalesce(nullif($4, ''), tested_commit), checks_not_passed = $5,
+		failed_attempts = $6::text[]::uuid[] where id = $1`,
+		r.ID, decision, serial, tested.Head, tested.NotPassed, failedAttempts); err != nil {
 		return err
 	}
 	changed := a.Report == nil || a.Report.ID != r.ID
 	a.Report, a.Decision, a.CheckSerial, a.ChecksNotPassed = &r, decision, serial, tested.NotPassed
+	state := w.byAttempt[a.ID]
+	state.failedAttempts = failedAttempts
+	w.byAttempt[a.ID] = state
 	if changed {
 		if err := w.rebindBranchPull(ctx, tx, a); err != nil {
 			return err

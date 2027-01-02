@@ -97,6 +97,7 @@ go_library(
         "//packages/envoy/internal/dispatch/asks/routes",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/brokercall",
         "//packages/envoy/internal/dispatch/checkinreport",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/displaymodel",
@@ -162,7 +163,10 @@ filegroup(
 # keep
 filegroup(
     name = "reads_envoy_client",
-    srcs = glob(["testdata/**"]),
+    srcs = glob([
+        "testdata/main-answer-shapes/*.shape.json",
+        "testdata/status-change/*.json",
+    ]),
     visibility = ["//packages/envoy-client:__pkg__"],
 )
 

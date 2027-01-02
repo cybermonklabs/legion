@@ -661,12 +661,17 @@ function owe(
   const lacked =
     state.lacks.get(hash) ??
     (query.state.isInvalidated && !state.paying.has(hash) ? "whole" : undefined);
-  query.invalidate();
+  const inactive = !query.isActive() && query.state.fetchStatus === "idle";
   if (
-    query.isStatic() ||
-    heldAfterSearchTimeout(query) ||
-    (!query.isActive() && query.state.fetchStatus === "idle")
+    inactive &&
+    query.meta?.retryOnEventAfterError === true &&
+    query.state.status === "error" &&
+    query.state.data === undefined
   ) {
+    query.setState({ error: null, status: "pending" });
+  }
+  query.invalidate();
+  if (query.isStatic() || heldAfterSearchTimeout(query) || inactive) {
     lackAll(state, hash);
     return;
   }

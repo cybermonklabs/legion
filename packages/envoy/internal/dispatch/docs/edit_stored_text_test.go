@@ -366,7 +366,7 @@ func TestABatchBehindParagraphsWithNothingToWriteStoresWhatTheReadOfTheWholeText
 				return id
 			})
 			stored := func(start *batchTree) (string, error) {
-				batch, err := runBatch(start, ops, nil, blockReadBacks{}, notInTransaction)
+				batch, err := runBatch(start, ops, nil, newBlockReadBacks(), notInTransaction)
 				if err != nil {
 					return "", err
 				}

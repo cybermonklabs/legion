@@ -49,7 +49,7 @@ func openConfiguredStore(ctx context.Context, boot bootConfig, extra ...store.Op
 }
 
 func openServerStore(ctx context.Context, boot bootConfig, leaseCallers *store.LeaseCallers, idleSessionEnded func(store.EndedSession), extra ...store.OpenOption) (*store.Store, error) {
-	database, err := openConfiguredStore(ctx, boot, append(append(storeOpenOptions(boot), extra...), store.WithLeaseCallers(leaseCallers), store.WithDecorator(asof.Decorate),
+	database, err := openConfiguredStore(ctx, boot, append(append(boot.storeOptions(), extra...), store.WithLeaseCallers(leaseCallers), store.WithDecorator(asof.Decorate),
 		store.WithIdleSessionEnded(idleSessionEnded), store.WithIdentity(uuid.New()), store.WithSystemPart())...)
 	if err != nil {
 		return nil, err
@@ -93,34 +93,20 @@ func (startup *startupState) openDatabase() {
 
 	idleSessionEnded := registerIdleSessionMetric(startup.met, slog.Default())
 	acquireWaits := store.WithAcquireWaits(startup.met)
-	var database *store.Store
-	if boot.MigrateStep {
-		database = openStepDatabase(ctx, boot, startup.leaseCallers, idleSessionEnded, acquireWaits)
-		if database == nil {
-			startup.exitBoot()
-		}
-		startIndexBuildOverdueCheck(ctx, &startup.runner, database, boot)
-		go startup.gate.poll(ctx, database.Pool, release)
-		select {
-		case <-startup.gate.prerequisites:
-		case <-ctx.Done():
-			startup.exitBoot()
-		}
-		if err := database.DecideSearchRanking(ctx); err != nil {
-			slog.Error("dispatch: decide how keyword search ranks", "error", err)
-			startup.exitBoot()
-		}
-	} else {
-		database, err = openServerStore(ctx, boot, startup.leaseCallers, idleSessionEnded, acquireWaits)
-		if err != nil {
-			slog.Error("dispatch: open database", "error", err)
-			startup.exit(1)
-		}
-		if err := database.Migrate(ctx); err != nil {
-			slog.Error("dispatch: migrate database", "error", explainMigrateError(err))
-			startup.exit(1)
-		}
-		startIndexBuildOverdueCheck(ctx, &startup.runner, database, boot)
+	database := openStepDatabase(ctx, boot, startup.leaseCallers, idleSessionEnded, acquireWaits)
+	if database == nil {
+		startup.exitBoot()
+	}
+	startIndexBuildOverdueCheck(ctx, &startup.runner, database, boot, startup.gate.prerequisites)
+	go startup.gate.poll(ctx, database.Pool, release)
+	select {
+	case <-startup.gate.prerequisites:
+	case <-ctx.Done():
+		startup.exitBoot()
+	}
+	if err := database.DecideSearchRanking(ctx); err != nil {
+		slog.Error("dispatch: decide how keyword search ranks", "error", err)
+		startup.exitBoot()
 	}
 	if err := events.RaiseIDs(ctx, database.Pool); err != nil {
 		slog.Error("dispatch: raise event ids", "error", err)
@@ -145,16 +131,7 @@ func (startup *startupState) openDatabase() {
 		slog.Error("dispatch: record the display tree build", "error", err)
 		startup.exitBoot()
 	}
-	if !boot.MigrateStep {
-		if err := ensureTextTreePartitionAtBoot(ctx, database.Pool, pmdoc.DisplayTreeVersionNow(), textTreePartitionBootWindow); err != nil {
-			slog.Error(textTreePartitionBootFailedLine, "error", err, "version", pmdoc.DisplayTreeVersionNow())
-		}
-	}
 	logExtensionVersions(ctx, database.Pool, slog.Default(), "pg_textsearch")
-	var searchIndexesInBackground bool
-	if !boot.MigrateStep {
-		searchIndexesInBackground = buildSearchIndexesAtBoot(ctx, database, &startup.runner, boot)
-	}
 
 	applyStagedSetting(boot)
 	pmdoc.CreateHeldPlanFields(boot.CreateHeldPlanFields)
@@ -173,37 +150,6 @@ func (startup *startupState) openDatabase() {
 	}
 	attributor := delivery.NewAttributor().WithMergeWindow(mergeWindow).
 		WithMergeBotClaims(mergeBotRepositories(boot.MergeBotModes, mergeWindow))
-
-	releaseEnv := releasePassEnv{
-		Database: database, Build: release.ReleaseBuild, WebDistDir: webDistDir, DashboardTimeout: dashboardPublishTimeout,
-	}
-	if !boot.MigrateStep {
-		for _, pass := range [...]struct {
-			index   int
-			failure string
-		}{
-			{movedPostsCopyReleasePass, "dispatch: copy the moved posts to the comment side"},
-			{movedPostWritersReleasePass, "dispatch: give comments what the messages that they were made from say about their writers"},
-			{workflowStepOrderReleasePass, "dispatch: fill workflow step order for the runs stored before this release"},
-			{workflowTaskAttemptKeysReleasePass, "dispatch: fill workflow task attempt keys for the attempts stored before this release"},
-			{personNodesReleasePass, "dispatch: fill person_nodes for the ties stored before this release"},
-		} {
-			if err := releasePasses[pass.index].run(ctx, releaseEnv); err != nil {
-				slog.Error(pass.failure, "error", err)
-				startup.exit(1)
-			}
-		}
-
-		if outside, err := database.AsksOutsideAnchorArtifactIndex(ctx); err != nil {
-			slog.Warn("dispatch: count the anchored asks left out of asks_anchor_artifact_id", "error", err)
-		} else if outside > 0 {
-			slog.Warn("dispatch: anchored asks left out of asks_anchor_artifact_id: their anchor's artifact_id is not a lower-case document id, so settlement records no mark for them", "count", outside)
-		}
-		if err := releasePasses[dashboardReleasePass].run(ctx, releaseEnv); err != nil {
-			slog.Error("dispatch: publish dashboard assets", "error", err)
-			startup.exit(1)
-		}
-	}
 
 	if startup.runner.allows(jobRecipientsCatchUp) {
 		pass, err := database.CatchUpRecipients(poolguard.WithTransactionTracking(ctx), model.PersonWordsEventTypesSQL)
@@ -229,14 +175,12 @@ func (startup *startupState) openDatabase() {
 	startup.webDistDir = webDistDir
 	startup.release = release
 	startup.dashboardEntry = dashboardEntry
-	startup.releaseEnv = releaseEnv
 	startup.fileStore = fileStore
-	startup.searchIndexesInBackground = searchIndexesInBackground
 }
 
-func startIndexBuildOverdueCheck(ctx context.Context, runner *jobRunner, database *store.Store, boot bootConfig) {
+func startIndexBuildOverdueCheck(ctx context.Context, runner *jobRunner, database *store.Store, boot bootConfig, prerequisites <-chan struct{}) {
 	runner.startJob(jobIndexBuildOverdueCheck, func() {
-		platform.RunIndexBuildOverdueCheck(ctx, database, cmp.Or(boot.IndexBuildOverdueEvery, platform.IndexBuildOverdueEvery),
+		platform.RunIndexBuildOverdueCheck(ctx, database, prerequisites, cmp.Or(boot.IndexBuildOverdueEvery, platform.IndexBuildOverdueEvery),
 			cmp.Or(boot.IndexBuildOverdue, platform.IndexBuildOverdueAfter))
 	})
 }
@@ -329,15 +273,15 @@ func explainMigrateError(err error) error {
 	case s.Is(pgerrcode.InsufficientPrivilege) && strings.Contains(s.PgError().Message, `extension "vector"`):
 		return fmt.Errorf(
 			"%w (this database's own migration role cannot CREATE EXTENSION; the deployment's bootstrap, "+
-				"run as the cluster's master role, must install the vector extension before Dispatch boots "+
-				"against this database for the first time - not something retrying the migration fixes)",
+				"run as the cluster's master role, must install the vector extension before `envoy-dispatch "+
+				"migrate` first runs on this database - not something retrying the migration fixes)",
 			err,
 		)
 	case s.Is(pgerrcode.InsufficientPrivilege) && s.PgError().Message == "permission denied to create role":
 		return fmt.Errorf(
 			"%w (this database's own migration role cannot CREATE ROLE, and a role that the migration makes does not exist "+
 				"yet: dispatch_reader, dispatch_app, dispatch_open or dispatch_row_limited; the deployment's bootstrap, run as the cluster's "+
-				"master role, must make all four before Dispatch boots - on AWS, apply the Dispatch component version whose "+
+				"master role, must make all four before `envoy-dispatch migrate` runs - on AWS, apply the Dispatch component version whose "+
 				"bootstrap makes them before moving the image to this release; not something retrying the migration fixes)",
 			err,
 		)
@@ -345,12 +289,20 @@ func explainMigrateError(err error) error {
 		return fmt.Errorf(
 			"%w (a migration sets a default of this database (ALTER DATABASE ... SET), which needs the database owner's rights, and "+
 				"this database's own migration role is neither the owner nor a member of the owner's role with INHERIT; make the role "+
-				"the database's owner, or grant it the owner's role with INHERIT TRUE, before Dispatch boots - not something retrying "+
+				"the database's owner, or grant it the owner's role with INHERIT TRUE, before `envoy-dispatch migrate` runs again - not something retrying "+
 				"the migration fixes)",
 			err,
 		)
 	}
 	return err
+}
+
+func withPostgresHint(err error) string {
+	refusal := store.ReadSQLState(err).PgError()
+	if refusal == nil || refusal.Hint == "" {
+		return err.Error()
+	}
+	return err.Error() + "\nhint: " + refusal.Hint
 }
 
 const dashboardPublishTimeout = 60 * time.Second

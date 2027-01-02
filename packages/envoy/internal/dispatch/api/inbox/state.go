@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/marks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -39,7 +40,7 @@ func (s *Server) getUserState(w http.ResponseWriter, r *http.Request) {
 		seen, args = ` and `+access.ProjectClause(access.KeyProjectSQL("issue_key"), "$2"), append(args, access.VisibilityArgument(viewer))
 	}
 	rows, err := s.Deps.Store.Pool.Query(r.Context(), `
-		select issue_key, pinned, last_read_seq, dismissed, seq
+		select issue_key, pinned, last_read_seq, pinned_items, seq
 		from user_issue_state where login = $1`+seen+` order by issue_key
 	`, args...)
 	if err != nil {
@@ -51,12 +52,12 @@ func (s *Server) getUserState(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var key string
 		var value model.UserIssueState
-		var dismissed []byte
-		if err := rows.Scan(&key, &value.Pinned, &value.LastReadSeq, &dismissed, &value.Seq); err != nil {
+		var pinnedItems []byte
+		if err := rows.Scan(&key, &value.Pinned, &value.LastReadSeq, &pinnedItems, &value.Seq); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		if err := json.Unmarshal(dismissed, &value.Dismissed); err != nil {
+		if err := json.Unmarshal(pinnedItems, &value.Dismissed); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -175,17 +176,17 @@ func (s *Server) writeUserIssueStateIn(ctx context.Context, tx pgx.Tx, actor mod
 		return model.UserIssueState{}, model.Event{}, err
 	}
 	value := model.UserIssueState{Dismissed: []string{}}
-	var encodedDismissed []byte
+	var pinnedItems []byte
 	err = store.LockOwnerAndRead(ctx, tx, store.ProjectOwner(project), `
-		select pinned, last_read_seq, dismissed, seq
+		select pinned, last_read_seq, pinned_items, seq
 		from user_issue_state where login = $1 and issue_key = $2
-	`, []any{actor.ID, key}, &value.Pinned, &value.LastReadSeq, &encodedDismissed, &value.Seq)
+	`, []any{actor.ID, key}, &value.Pinned, &value.LastReadSeq, &pinnedItems, &value.Seq)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 	case err != nil:
 		return model.UserIssueState{}, model.Event{}, err
 	default:
-		if err := json.Unmarshal(encodedDismissed, &value.Dismissed); err != nil {
+		if err := json.Unmarshal(pinnedItems, &value.Dismissed); err != nil {
 			return model.UserIssueState{}, model.Event{}, err
 		}
 	}
@@ -205,10 +206,6 @@ func (s *Server) writeUserIssueStateIn(ctx context.Context, tx pgx.Tx, actor mod
 	if input.Seq != nil {
 		value.Seq = *input.Seq
 	}
-	encodedDismissed, err = core.EncodeJSON(value.Dismissed)
-	if err != nil {
-		return model.UserIssueState{}, model.Event{}, err
-	}
 	changed := []string{}
 	if previous.Pinned != value.Pinned {
 		changed = append(changed, "pinned")
@@ -219,13 +216,7 @@ func (s *Server) writeUserIssueStateIn(ctx context.Context, tx pgx.Tx, actor mod
 	if !slices.Equal(previous.Dismissed, value.Dismissed) {
 		changed = append(changed, "dismissed")
 	}
-	if _, err := tx.Exec(ctx, `
-		insert into user_issue_state (login, issue_key, pinned, last_read_seq, dismissed, seq)
-		values ($1, $2, $3, $4, $5, $6)
-		on conflict (login, issue_key) do update set
-			pinned = excluded.pinned, last_read_seq = excluded.last_read_seq,
-			dismissed = excluded.dismissed, seq = excluded.seq
-	`, actor.ID, key, value.Pinned, value.LastReadSeq, encodedDismissed, value.Seq); err != nil {
+	if err := marks.WriteIssueState(ctx, tx, actor.ID, key, value); err != nil {
 		return model.UserIssueState{}, model.Event{}, err
 	}
 	return value, model.UserStateUpdated.New(
@@ -326,7 +317,15 @@ func (s *Server) writeUserAgentState(ctx context.Context, actor model.Actor, ses
 		if err := capCutoffs(ctx, tx, write.clearedBefore, write.readThrough); err != nil {
 			return err
 		}
-		return core.LockPersonMarks(ctx, tx, model.CanonicalLogin(actor.ID), core.MarksAlone)
+		login := model.CanonicalLogin(actor.ID)
+		if err := core.LockPersonMarks(ctx, tx, login); err != nil {
+			return err
+		}
+		conversations, err := conversationsOfReplies(ctx, tx, login, write.readReplies)
+		if err != nil {
+			return err
+		}
+		return lockInboxAgentRoots(ctx, tx, conversations)
 	})
 	if err != nil {
 		return UserAgentState{}, err
@@ -433,52 +432,38 @@ func (s *Server) writeUserAgentStateIn(ctx context.Context, tx pgx.Tx, actor mod
 	if err := requireMarkableAgent(ctx, tx, sessionID, write.readReplies); err != nil {
 		return false, err
 	}
+	login := model.CanonicalLogin(actor.ID)
 	clearedBefore, readThrough, readReplies := write.clearedBefore, write.readThrough, write.readReplies
 	announce := clearedBefore != nil || readThrough != nil || write.pinned != nil
 	if clearedBefore != nil {
-		if _, err := tx.Exec(ctx, `
-			insert into user_agent_state (login, session_id, cleared_before)
-			values ($1, $2, least($3::text::timestamptz, now()))
-			on conflict (login, session_id) do update set cleared_before = excluded.cleared_before
-		`, actor.ID, sessionID, *clearedBefore); err != nil {
+		if err := marks.ClearAgent(ctx, tx, login, sessionID, *clearedBefore); err != nil {
 			return false, err
 		}
 	}
 	if readThrough != nil {
-		if _, err := tx.Exec(ctx, `
-			insert into user_agent_read (login, session_id, read_through)
-			values ($1, $2, least($3::text::timestamptz, now()))
-			on conflict (login, session_id) do update set
-				read_through = greatest(user_agent_read.read_through, excluded.read_through)
-		`, model.CanonicalLogin(actor.ID), sessionID, *readThrough); err != nil {
+		if err := marks.ReadAgent(ctx, tx, login, sessionID, *readThrough); err != nil {
 			return false, err
 		}
 	}
 	if write.pinned != nil {
-		pin := `delete from user_agent_pin where login = $1 and session_id = $2`
+		pin := marks.UnpinAgent
 		if *write.pinned {
-			pin = `
-				insert into user_agent_pin (login, session_id, pinned_at)
-				values ($1, $2, now())
-				on conflict (login, session_id) do update set pinned_at = excluded.pinned_at
-			`
+			pin = marks.PinAgent
 		}
-		if _, err := tx.Exec(ctx, pin, model.CanonicalLogin(actor.ID), sessionID); err != nil {
+		if err := pin(ctx, tx, login, sessionID); err != nil {
 			return false, err
 		}
 	}
 	if len(readReplies) > 0 {
-		login, sessions := model.CanonicalLogin(actor.ID), slices.Repeat([]string{sessionID}, len(readReplies))
-		inserted, err := tx.Exec(ctx, inboxReadMarkAgentReplies, login, sessions, readReplies)
+		credential, err := core.CredentialArgumentIn(ctx)
 		if err != nil {
 			return false, err
 		}
-		announce = announce || inserted.RowsAffected() > 0
-	}
-	if readThrough != nil {
-		if err := pruneAgentReplies(ctx, tx, model.CanonicalLogin(actor.ID), []string{sessionID}); err != nil {
+		moved, err := readConversations(ctx, tx, actor, readReplies, credential)
+		if err != nil {
 			return false, err
 		}
+		announce = announce || len(moved) > 0
 	}
 	return announce, nil
 }
@@ -494,93 +479,21 @@ func foreignReplySQL(seen string) string {
 		limit 1`
 }
 
-const (
-	agentReplyIsCovered = `user_agent_reply_read.login = $1 and user_agent_reply_read.session_id = any($2::text[])
-		and user_agent_read.login = $1 and user_agent_read.session_id = user_agent_reply_read.session_id
-		and comments.id = user_agent_reply_read.reply_id
-		and comments.created_at <= user_agent_read.read_through`
-
-	lockCoveredAgentReplies = `
-	select 1 from user_agent_reply_read, comments, user_agent_read
-	where ` + agentReplyIsCovered + `
-	order by user_agent_reply_read.reply_id
-	for no key update of user_agent_reply_read`
-
-	deleteCoveredAgentReplies = `
-	delete from user_agent_reply_read using comments, user_agent_read
-	where ` + agentReplyIsCovered
-)
-
-func pruneAgentReplies(ctx context.Context, tx pgx.Tx, login string, sessions []string) error {
-	if _, err := store.LockRows(ctx, tx, lockCoveredAgentReplies, login, sessions); err != nil {
-		return fmt.Errorf("lock the agent replies the read marks cover: %w", err)
+func conversationsOfReplies(ctx context.Context, tx pgx.Tx, login string, replies []string) ([]string, error) {
+	if len(replies) == 0 {
+		return nil, nil
 	}
-	if _, err := tx.Exec(ctx, deleteCoveredAgentReplies, login, sessions); err != nil {
-		return fmt.Errorf("prune the agent replies the read marks cover: %w", err)
-	}
-	return nil
-}
-
-type UserAgentState struct {
-	ClearedBefore *string `json:"cleared_before,omitempty"`
-	ReadThrough   *string `json:"read_through,omitempty"`
-	UnreadReplies int     `json:"unread_replies"`
-	PinnedAt      *string `json:"pinned_at,omitempty"`
-}
-
-type UserAgentStates map[string]UserAgentState
-
-var everyUserAgentStates, seenUserAgentStates = userAgentStatesQuery(""), userAgentStatesQuery("$4")
-
-func userAgentStatesQuery(viewer string) string {
-	return `
-	with` + core.UnreadDirectRepliesCTE(viewer) + `,
-	unread as (
-		select session_id, count(*)::int as unread from unread_direct_replies group by session_id
-	),
-	pinned as (
-		select session_id, pinned_at from user_agent_pin
-		where login = $1 and ($3::text is null or session_id = $3::text)
-	)
-	select coalesce(direct_marks.session_id, unread.session_id, pinned.session_id),
-	       direct_marks.cleared_before, direct_marks.read_through,
-	       coalesce(unread.unread, 0), pinned.pinned_at
-	from direct_marks
-	full join unread on unread.session_id = direct_marks.session_id
-	full join pinned on pinned.session_id = coalesce(direct_marks.session_id, unread.session_id)
-	order by 1
-`
-}
-
-func (s *Server) LoadUserAgentStates(ctx context.Context, login string, sessionID *string) (UserAgentStates, error) {
-	viewer, err := s.RequestViewer(ctx)
+	rows, err := tx.Query(ctx, `
+		select distinct root.id::text from comments reply join comments root on root.id = reply.reply_to
+		where reply.id = any($2::uuid[]) and root.direct_session_id is not null
+		  and root.author->>'kind' = 'user' and lower(root.author->>'id') = $1
+	`, login, replies)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read the conversations of the replies: %w", err)
 	}
-	statement, args := everyUserAgentStates, core.UnreadDirectRepliesArgs(login, sessionID)
-	if !access.SeesEveryRow(viewer) {
-		statement, args = seenUserAgentStates, append(args, access.VisibilityArgument(viewer))
-	}
-	rows, err := s.Deps.Store.Pool.Query(ctx, statement, args...)
+	conversations, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read the conversations of the replies: %w", err)
 	}
-	defer rows.Close()
-	states := UserAgentStates{}
-	for rows.Next() {
-		var session string
-		var clearedBefore, readThrough, pinnedAt *time.Time
-		var state UserAgentState
-		if err := rows.Scan(&session, &clearedBefore, &readThrough, &state.UnreadReplies, &pinnedAt); err != nil {
-			return nil, err
-		}
-		state.ClearedBefore = apiform.TimestampPtr(clearedBefore)
-		state.ReadThrough = apiform.TimestampPtr(readThrough)
-		state.PinnedAt = apiform.TimestampPtr(pinnedAt)
-		states[session] = state
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return s.LeaveOutUnseenAgents(ctx, states)
+	return conversations, nil
 }

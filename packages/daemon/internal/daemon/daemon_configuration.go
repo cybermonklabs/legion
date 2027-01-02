@@ -186,6 +186,7 @@ type plan struct {
 	launchMarks             *launchMarks
 	pauseFlag               *pauseFlag
 	taskConfirmed           func(context.Context, supervise.Claim)
+	engine                  *workflow.Engine
 	taskStartDue            func(supervise.Claim, func())
 	launchStarted           func(c supervise.Claim) bool
 	workerEvent             func(context.Context, workerevent.Event) error
@@ -247,6 +248,7 @@ type plan struct {
 	orderProcessStart       runtime.OrderProcessStart
 	codexIssues             *codexIssuePolicy
 	release                 *projectRelease
+	carriedRelease          *store.ProjectRelease
 	enqueue                 func(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error)
 	holdOutbox              func(record.OutboxRow) bool
 	outboxLaneCount         func(int)

@@ -120,7 +120,7 @@ func personReadReach(t *testing.T) {
 
 func probeEachRouteAcrossProjects(t *testing.T, table []core.ApiRouteForTest) {
 	broker := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{})
-	const sourceRemoval = "/projects/{key}/spec-sources/{owner}/{repo}"
+	const sourceRemoval = "/projects/{key}/architecture-sources/{owner}/{repo}"
 	onlyACase := testserver.OnlyACaseOf(t, broker.Served, http.MethodDelete, sourceRemoval)
 	handler := testserver.BesideRows(broker.Served, broker.Handler, onlyACase)
 	table = slices.Concat(table, requestkit.MountRowForTest(onlyACase))
@@ -214,11 +214,6 @@ func probeEachRouteAcrossProjects(t *testing.T, table []core.ApiRouteForTest) {
 		t.Fatalf("the table holds no row of %v, so the request about another project each was written for went to no route",
 			slices.Sorted(maps.Keys(reasoning)))
 	}
-	if sources := apitest.ListSpecSources(t, handler, "TEST"); !slices.ContainsFunc(sources, func(source apitest.SpecSourceRead) bool {
-		return source.Repo == owned.specSource
-	}) {
-		t.Errorf("GET /api/v1/projects/TEST/spec-sources lists %v after the probe, without the source %s it sent under OTH", apitest.SpecSourceStrings(sources), owned.specSource)
-	}
 	if len(probed) < 5 {
 		t.Fatalf("only %d route(s) were probed with another project's identifier, which is too few to prove anything", len(probed))
 	}
@@ -283,7 +278,6 @@ type crossProject struct {
 	documentSlug                    string
 	step, retro, plan               string
 	architectureSource              string
-	specSource                      string
 	attestationKey, attestations    string
 	wait                            crossProjectWait
 	tradeoff, premortem, constraint lensOrConstraint
@@ -457,12 +451,6 @@ func seedTwoProjects(t *testing.T, broker *testserver.BrokerTokenRig) crossProje
 		values ('TEST', $1, 'main', 1, '{"kind":"system","id":"test"}')`, owned.architectureSource); err != nil {
 		t.Fatalf("seed an architecture source: %v", err)
 	}
-	owned.specSource = "acme/spec"
-	if _, err := database.Pool.Exec(t.Context(), `
-		insert into spec_sources (project_key, repo, branch, created_by)
-		values ('TEST', $1, 'main', '{"kind":"system","id":"test"}')`, owned.specSource); err != nil {
-		t.Fatalf("seed a spec source: %v", err)
-	}
 	attested := apitest.NamedAttestationPath("/api/v2", issue.Key, "acme/widgets/7")
 	apitest.RequireAttestationResponse(t, apitest.SessionRequest(t, handler, http.MethodPut, attested, apitest.AttestationBody(apitest.DaemonSessionOf("TEST"), owned.step, "pass")))
 	owned.attestationKey = strings.TrimPrefix(attested, "/api/v2/issues/"+issue.Key+"/pull-request-attestations/")
@@ -503,7 +491,7 @@ func crossProjectPath(t *testing.T, route core.ApiRouteForTest, owned crossProje
 		return "", false
 	}
 	switch unversionedRoute(route) {
-	case "PUT /projects/{key}/architecture-sources/{owner}/{repo}", "PUT /projects/{key}/spec-sources/{owner}/{repo}":
+	case "PUT /projects/{key}/architecture-sources/{owner}/{repo}":
 		return "", false
 	}
 	for _, place := range []struct{ named, wildcard, object string }{
@@ -517,7 +505,6 @@ func crossProjectPath(t *testing.T, route core.ApiRouteForTest, owned crossProje
 		{"/issues/{key}/workflow/waits/{id}", "{id}", owned.wait.id},
 		{"/issues/{key}/waits/{id}", "{id}", owned.wait.id},
 		{"/projects/{key}/architecture-sources/{owner}/{repo}", "{owner}/{repo}", owned.architectureSource},
-		{"/projects/{key}/spec-sources/{owner}/{repo}", "{owner}/{repo}", owned.specSource},
 		{"/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
 			"{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}", owned.attestationKey},
 	} {
@@ -575,6 +562,8 @@ func reasoningCrossProject(owned crossProject) map[string]reasoningProbe {
 			body: map[string]any{}},
 		"PUT /api/v2/issues/{key}/nodes/{id}/state": {target: nodeV2(owned.tradeoff, "state"), refused: "NOT_FOUND",
 			body: map[string]any{"state": graphstore.StateSettled}},
+		"POST /api/v2/issues/{key}/node-operations": {target: underV2 + "/node-operations", refused: "NOT_FOUND",
+			body: map[string]any{"ops": []map[string]any{{"op": "state", "node": owned.tradeoff.address, "state": graphstore.StateOvertaken}}}},
 		"POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert": {
 			target: under + "/artifacts/" + owned.slug + "/premortem-convert", refused: "ARTIFACT_NOT_FOUND",
 			body: map[string]any{"prevented_by": []any{}, "dry_run": true},

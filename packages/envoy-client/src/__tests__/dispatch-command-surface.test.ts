@@ -38,7 +38,6 @@ import {
   projectBody,
   reviewBody,
   SESSION,
-  specSourceBody,
   stepsBody,
   UUID,
   versionBody,
@@ -506,7 +505,12 @@ function answerFor(
     if (rest === "") return response(commentBody());
     if (rest === "state" && method === "PUT") {
       const { state } = JSON.parse(String(body)) as { state: string };
-      return response({ ...commentBody(), ...(state === "accepted" ? { lost: false } : {}) });
+      const accepted = {
+        lost: false,
+        sentence: "The deploy runs on Monday.",
+        before_version: { number: 2, exact: true },
+      };
+      return response({ ...commentBody(), ...(state === "accepted" ? accepted : {}) });
     }
     if (rest === "followers" && method === "GET") return response(commentFollowersBody());
     if (rest.startsWith("followers")) {
@@ -548,25 +552,11 @@ function answerFor(
     if (rest === "legion/daemon")
       return response({ project: segments[3], state_url: "https://daemon.internal.example" });
     if (segments[1] === "v2" && rest === "architecture-sources") return page(architectureSource());
-    if (segments[1] === "v2" && rest === "spec-sources")
-      return page(specSourceBody(segments[3], "acme/app", "main"));
     if (segments[1] === "v2" && rest === "architecture-syncs" && method === "POST")
       return page(architectureSource());
     if (rest.startsWith("architecture-sources/") && method === "DELETE")
       return new Response(null, { status: 204 });
     if (rest.startsWith("architecture-sources/")) return response(architectureSource());
-    if (segments[1] === "v2" && rest.startsWith("spec-sources/") && method === "PUT") {
-      const sent = typeof body === "string" ? (JSON.parse(body) as { branch?: unknown }) : {};
-      return response(
-        specSourceBody(
-          segments[3],
-          segments.slice(5).join("/"),
-          typeof sent.branch === "string" ? sent.branch : ""
-        )
-      );
-    }
-    if (segments[1] === "v2" && rest.startsWith("spec-sources/") && method === "DELETE")
-      return new Response(null, { status: 204 });
     if (rest === "artifacts") return response([]);
     if (segments[1] === "v2" && rest === "plans") return page(finishedIssueBody());
     if (rest === "proven-sessions") return response(projectBody(method === "PUT"));

@@ -19,6 +19,7 @@ import (
 
 type releaseRecord struct {
 	stop             []store.ProjectReleaseClaim
+	live             []store.ProjectReleaseClaim
 	claims           *outboxClaimStore
 	finished         chan json.RawMessage
 	finishFails      int
@@ -37,7 +38,17 @@ type releaseRecord struct {
 	forgot       []string
 }
 
-func (*releaseRecord) PauseRefusesProjectRelease(context.Context, string) error { return nil }
+func (*releaseRecord) PauseRefusesProjectReleaseFrom(context.Context, string, int64) error {
+	return nil
+}
+
+func (*releaseRecord) OpenPause(context.Context, string) (store.Pause, bool, error) {
+	return store.Pause{}, false, nil
+}
+
+func (s *releaseRecord) StartProjectReleaseFromPause(ctx context.Context, dispatchProject string, _ int64, now func() time.Time, bound time.Duration) (store.ProjectRelease, []store.ProjectReleaseClaim, error) {
+	return s.StartProjectRelease(ctx, dispatchProject, now, bound)
+}
 
 func (s *releaseRecord) StartProjectRelease(_ context.Context, dispatchProject string, now func() time.Time, bound time.Duration) (store.ProjectRelease, []store.ProjectReleaseClaim, error) {
 	project, err := claim.ProjectToken(dispatchProject)
@@ -78,8 +89,8 @@ func (*releaseRecord) ReadProjectRelease(context.Context, string) (store.Project
 	return store.ProjectRelease{}, false, nil
 }
 
-func (*releaseRecord) ProjectReleaseStopSet(context.Context, string) ([]store.ProjectReleaseClaim, error) {
-	return nil, nil
+func (s *releaseRecord) ProjectReleaseStopSet(context.Context, string) ([]store.ProjectReleaseClaim, error) {
+	return s.live, nil
 }
 
 func (s *releaseRecord) ReadClaim(_ context.Context, token claim.Token) (supervise.Claim, bool, error) {

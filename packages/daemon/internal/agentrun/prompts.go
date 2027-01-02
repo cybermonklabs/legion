@@ -63,6 +63,24 @@ func (c *calls) read(update acpclient.Update, turns bool, facts ToolCall) (ended
 	return false
 }
 
+func (c *calls) hear(said HiddenCall) (ended bool) {
+	i := slices.IndexFunc(*c, func(known call) bool { return string(known.id) == said.ID })
+	begun := call{id: acp.ToolCallId(said.ID), title: said.Title, since: time.Now(), facts: ToolCall{Name: said.Name, Waits: true}}
+	switch {
+	case said.Over && i >= 0:
+		ended = (*c)[i].counts()
+		(*c)[i].closed = true
+	case said.Over:
+	case i < 0:
+		*c = append(*c, begun)
+	case (*c)[i].closed:
+		(*c)[i] = begun
+	default:
+		(*c)[i].facts.Waits = true
+	}
+	return ended
+}
+
 func closes(status acp.ToolCallStatus) bool {
 	return status == acp.ToolCallStatusCompleted || status == acp.ToolCallStatusFailed
 }

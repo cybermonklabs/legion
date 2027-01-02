@@ -599,6 +599,8 @@ describe.skipIf(skipped)("over NATS", () => {
     useRowGuard(WAIT_MS)
     const setup = await realSetUp()
     const obs = observeConsumer(setup as unknown as ObservableSetup)
+    const configDir = setup.env["CLAUDE_CONFIG_DIR"] as string
+    const hostFile = claudeHostRecordsPath(configDir, setup.session)
 
     let round2StoredId = ""
     let round2CardMarks: readonly string[] = []
@@ -652,8 +654,6 @@ describe.skipIf(skipped)("over NATS", () => {
         await until("the refused confirmation of the saved gap", () =>
           obs.denied() > 0 ? true : undefined,
         )
-        const configDir = setup.env["CLAUDE_CONFIG_DIR"] as string
-        const hostFile = claudeHostRecordsPath(configDir, setup.session)
         await waitForSavedPosition(hostFile, setup.session, 100)
         const aliveAfter = child.alive()
         const requestsAfter = setup.standin.messages.length
@@ -827,7 +827,8 @@ describe.skipIf(skipped)("over NATS", () => {
         const subscriptionResume = obs.firstResumeSeq()
         console.log("RETENTION_SUBSCRIPTION_RESUME", "claude", round, subscriptionResume)
         const attemptResume2 = obs.firstAttemptResumeSeq()
-        expect(attemptResume2).toBeGreaterThanOrEqual(0)
+        expect(attemptResume2).toBe(0)
+        expect(subscriptionResume).toBe(0)
 
         expect(obs.denied()).toBeGreaterThan(0)
         expect(obs.attemptedConfirmation()).toBe(true)
@@ -871,15 +872,14 @@ describe.skipIf(skipped)("over NATS", () => {
           await waitForSavedPosition(records, setup.session, 0)
         }
 
+        if (round === 1) await waitForSavedPosition(hostFile, setup.session, 0)
         if (round === 3) {
           await until("the confirmed gap", () => (obs.confirmed() ? true : undefined))
           const transcript = await transcriptOf(setup)
           const transcriptText = await readFile(transcript, "utf8")
 
-          const configDir3 = setup.env["CLAUDE_CONFIG_DIR"] as string
-          const hostFile3 = claudeHostRecordsPath(configDir3, setup.session)
           const relayPos3 = await readHostRelayPosition(
-            hostFile3,
+            hostFile,
             setup.session,
             setup.session,
             "standin-stream",
@@ -900,7 +900,7 @@ describe.skipIf(skipped)("over NATS", () => {
           const attemptResume = obs.firstAttemptResumeSeq()
           expect(attemptResume).toBe(100)
 
-          const round3Stored = await hostStoredGapId(hostFile3)
+          const round3Stored = await hostStoredGapId(hostFile)
           expect(round3Stored).toBe(round2StoredId)
           const round3Marks = readGapNoticeCardMarks(transcriptText)
           expect(round3Marks).toEqual(round2CardMarks)
@@ -949,6 +949,15 @@ describe.skipIf(skipped)("over NATS", () => {
 
         const exitCode = await child.end()
         expect(exitCode).toBe(0)
+        if (round === 1) {
+          const initial = await readHostRelayPosition(
+            hostFile,
+            setup.session,
+            setup.session,
+            "standin-stream",
+          )
+          expect(initial?.sequence).toBe(0)
+        }
         console.log("RETENTION_COMPLETION", "claude", round, exitCode)
       }
     }

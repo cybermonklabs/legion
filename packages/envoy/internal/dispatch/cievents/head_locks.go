@@ -104,16 +104,15 @@ func lockHeadRows(ctx context.Context, tx pgx.Tx, rows ciRows) error {
 				join pull_request_heads h on lower(h.repo) = c.repo and h.head_sha = c.head_sha
 			union
 			select h.repo, h.number from commits c
-				join pull_request_former_heads f on lower(f.repo) = c.repo and f.head_sha = c.head_sha
-				join pull_request_heads h on lower(h.repo) = c.repo and h.number = f.number
+				join pull_request_item_heads i on i.left_at is not null and i.repo = c.repo and i.head_sha = c.head_sha
+				join pull_request_heads h on lower(h.repo) = i.repo and h.number = i.number
 			union
 			select h.repo, h.number from commits c
 				join pull_request_heads h on h.read_via is not null and lower(h.read_via) = c.repo and h.head_sha = c.head_sha
 			union
 			select h.repo, h.number from commits c
-				join pull_request_former_heads f on f.head_sha = c.head_sha
-				join pull_request_heads h on lower(h.repo) = lower(f.repo) and h.number = f.number
-					and h.read_via is not null and lower(h.read_via) = c.repo
+				join pull_request_item_heads i on i.left_at is not null and i.read_via <> '' and i.read_via = c.repo and i.head_sha = c.head_sha
+				join pull_request_heads h on lower(h.repo) = i.repo and h.number = i.number
 		) held using (repo, number)
 		order by p.repo, p.number for key share of p`, rows.kinds, rows.ids, rows.repos, rows.shas)
 	store.QueueLockWait(batch, "retained heads", ciCommits+`select 1 from pull_request_item_heads p join (

@@ -32,6 +32,7 @@ import {
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { ApiError, api, priorityPatchRequest } from "../../api/client";
 import { advancesIssuesQuery, prioritiesQuery, priorityHistoryQuery } from "../../api/queries";
+import { SAVE_AFTER_MS } from "../../components/InPlaceField";
 import { KeymapProvider } from "../../components/KeymapProvider";
 import { inIssueListOrder } from "../../lib/issue-order";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
@@ -40,7 +41,6 @@ import { issuePageOf } from "../project/issue-page-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/useWrites";
-import { SAVE_AFTER_MS } from "./InPlaceField";
 import { PriorityPage } from "./PriorityPage";
 import { PRIORITIES_PATH } from "./priority-routes";
 

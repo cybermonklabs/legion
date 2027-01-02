@@ -264,6 +264,7 @@ type MarkdownBodyProps = {
   chips?: boolean;
   knownIssueKeys?: readonly string[];
   elementTiming?: string | undefined;
+  fetchProjectKeys?: boolean;
   inheritBlockProse?: boolean;
   keepsPlace?: boolean;
   localizeAgentTimestamps?: boolean;
@@ -305,6 +306,7 @@ function PaintedBody({
   editor,
   knownIssueKeys,
   elementTiming,
+  fetchProjectKeys = false,
   inheritBlockProse = false,
   keepsPlace,
   localizeAgentTimestamps = false,
@@ -338,7 +340,7 @@ function PaintedBody({
   const reading = useTextReferences(
     resolveReferences ? referenceText : "",
     resolveReferences ? source : undefined,
-    { wholeText },
+    { fetchProjectKeys, wholeText },
     knownIssueKeys
   );
   const held = useContext(ReferenceReadsHeld);

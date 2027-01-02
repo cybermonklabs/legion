@@ -87,8 +87,6 @@ begin
     where (exists (select from jsonb_to_recordset(v_writes) w(head_sha text) where w.head_sha is not null)
             or exists (select from public.pull_request_heads h
                 where regexp_replace(lower(h.repo), '\.git$', '') = v_repo and h.number = p_number)
-            or exists (select from public.pull_request_former_heads f
-                where regexp_replace(lower(f.repo), '\.git$', '') = v_repo and f.number = p_number)
             or exists (select from public.delivery_pull_requests d
                 where regexp_replace(lower(d.repo), '\.git$', '') = v_repo and d.number = p_number))
         and not exists (select from public.pull_request_items i where i.repo = v_repo and i.number = p_number)

@@ -899,11 +899,12 @@ export function createLegionTool(deps: {
         "- `pause (reason)`: Pause the project without naming an issue. Legion holds new admissions, starts and task delivery. " +
         "Running agents keep their processes, conversations and pods. The controller can still receive work during its own pause. " +
         "`stop` still works during a pause. `fresh_session`, `compact`, `retry` and `replace_pod` are refused for held roles. " +
-        "A release in progress can prevent a pause. A second pause does not replace the current one.\n" +
+        "A second pause does not replace the current one.\n" +
         "- `resume`: End the project's pause, including one the operator started. " +
         "Legion releases eligible work. Starts follow the configured wake rate, or happen immediately if none is set. " +
         "Roles on issues in `backlog` stay stopped. " +
-        "The result shows the ended pause and how many items it released. A project without an active pause does not resume.\n" +
+        "The result shows the ended pause and how many items it released. A project without an active pause does not resume. " +
+        "On `PROJECT_RELEASING`, a project release still runs: resume once it has finished.\n" +
         "- `set_p0_bound (bound or unbounded, reason)` and `clear_p0_bound (reason)`: Override or restore the configured limit on P0 slots. Neither takes an issue. " +
         "Change it only on a person's instruction and cite it in `reason`. P0 priority comes from the issue or its nearest ancestor with a priority. " +
         "P0 issues start outside the regular admission cap. The new limit applies on the change's admission pass without a restart. " +

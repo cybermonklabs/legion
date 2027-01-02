@@ -189,8 +189,8 @@ func TestOrdinaryRefreshIgnoresARetainedMergeabilityBarrier(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := r.pool.Exec(ctx, `with live as (
-		insert into server_processes (instance, signing_keys, owner_lock_protocol)
-		values (gen_random_uuid(), '{key}', $1) returning instance
+		insert into server_processes (instance, signing_keys, owner_lock_protocol, schema_version)
+		values (gen_random_uuid(), '{key}', $1, 25) returning instance
 	) insert into server_process_mergeable_barriers (instance, read_since)
 		select instance, clock_timestamp() from live`, store.OwnerLockProtocol); err != nil {
 		t.Fatal(err)

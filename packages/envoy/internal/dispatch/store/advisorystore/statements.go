@@ -7,6 +7,9 @@ const (
 	PersonMarksNamespace   int32 = 0x4D41524B
 	TestHookNamespace      int32 = 0x484F4F4B
 	ProjectCopiesNamespace int32 = 0x434F5059
+	// DocumentWordsNamespace, "WORD" in ASCII, is the first key of the lock of a document's rows in
+	// document_words (DocumentWords). The trigger document_words_remove takes it as a number.
+	DocumentWordsNamespace int32 = 0x574F5244
 	// LeaseNamespace, "LOOP" in ASCII, is the first key of a duty lease (DutyLease).
 	LeaseNamespace                 int32 = 0x4C4F4F50
 	MergeWindowPostBudgetNamespace int32 = 0x4d575254
@@ -31,13 +34,11 @@ const (
 	SessionFirstUseNamespace       int32 = 0x53455353
 	// SourceValueNamespace, "SEST" in ASCII, is the first key of the lock on a value by which rows find
 	// a parent (SourceValue).
-	SourceValueNamespace     int32 = 0x53455354
-	FenceGateNamespace       int32 = 0x46454E43
-	FenceActivationNamespace int32 = 0x46454E41
-	FenceActivationKey       int32 = 0
-	SessionOwnerName               = "dispatch-session-owner"
-	SessionTieName                 = "dispatch-session-tie"
-	DashboardAssetsName            = "dispatch-dashboard-assets"
+	SourceValueNamespace int32 = 0x53455354
+	FenceGateNamespace   int32 = 0x46454E43
+	SessionOwnerName           = "dispatch-session-owner"
+	SessionTieName             = "dispatch-session-tie"
+	DashboardAssetsName        = "dispatch-dashboard-assets"
 )
 
 const (
@@ -64,14 +65,9 @@ const (
 	projectIssueDependenciesSQL = `
 		select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies'), hashtext($1))
 	`
-	deploymentIssueDependenciesSQL = `
-		select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies-deployment'), 0)
-	`
-	deploymentIssueDependenciesShared = `
-		select pg_advisory_xact_lock_shared(hashtext('dispatch-issue-dependencies-deployment'), 0)
-	`
-	issueRankSQL  = `select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`
-	issueRanksTry = `with recursive keys as (
+	milestoneWaitsSQL = `select pg_advisory_xact_lock(hashtext('dispatch-milestone-waits'), 0)`
+	issueRankSQL      = `select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`
+	issueRanksTry     = `with recursive keys as (
 		select min(p) as p, hashtext('issue-rank:' || p)::bigint as k,
 			row_number() over (order by hashtext('issue-rank:' || p)::bigint) as n
 		from unnest($1::text[]) as p group by k
@@ -100,6 +96,7 @@ const (
 	deliverySessionGroupsSQL = `select pg_advisory_xact_lock(hashtext('delivery-session-groups'))`
 	projectCopiesSQL         = `select pg_advisory_xact_lock($1, hashtext($2))`
 	projectCopiesTry         = `select pg_try_advisory_xact_lock($1, hashtext($2))`
+	documentWordsTry         = `select pg_try_advisory_xact_lock($1, hashtext($2))`
 	projectArtifactsSQL      = `select pg_advisory_xact_lock(hashtext('project-artifacts:' || $1))`
 	projectArtifactsTry      = `select pg_try_advisory_xact_lock(hashtext('project-artifacts:' || $1))`
 	documentRoomTransaction  = `select pg_advisory_xact_lock(hashtext($1))`
@@ -219,7 +216,6 @@ const (
 	sessionFirstUseSQL     = `select pg_advisory_xact_lock($1, hashtext($2::text))`
 	sessionFirstUsesTry    = `pg_try_advisory_xact_lock(1397052243, hashtext(named.session))`
 	searchUpkeepRecountTry = `select pg_try_advisory_xact_lock(hashtext('search-upkeep-recount'))`
-	fenceActivationShared  = `select pg_advisory_xact_lock_shared($1, $2)`
 	fenceGateExclusive     = `select pg_advisory_xact_lock($1, hashtext($2::text))`
 	fenceGateIfWrote       = `select pg_advisory_xact_lock_shared($1, hashtext($2::text))
 		where txid_current_if_assigned() is not null and current_setting('transaction_isolation') = 'read committed'`

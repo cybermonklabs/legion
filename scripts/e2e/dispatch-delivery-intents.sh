@@ -29,8 +29,8 @@
 #   message-direct-during-registration
 #                              a message left pending, the server restarted while a live peer it
 #                              does not share keys with holds it at admission, and a second
-#                              message sent while it waits: no publisher hold and no send before
-#                              admission, then one copy of each
+#                              message sent while it waits and on each 503 until it is ready: no
+#                              publisher hold and no send before admission, then one copy of each
 #   message-direct-killed      the same as message-direct with the server SIGKILLed on its answer:
 #                              still one copy
 #   broadcast                  a broadcast to both sessions: one copy each
@@ -57,16 +57,17 @@
 #   controller-feed            an event of the controller feed while no controller runs: nothing in
 #                              the stream until a session claims the role, then one copy
 #
-# The last three run at DISPATCH_SESSION_DELIVERY=envoy too, where Dispatch reaches sessions through
+# The last four run at DISPATCH_SESSION_DELIVERY=envoy too, where Dispatch reaches sessions through
 # NATS alone, with the endpoints of a second listener at which no session registers. Its ENVOY_URL is
-# then a proxy of the driver's that refuses and records every request but the read of a role's holder,
-# and a recorded request fails the case, as does a message of Dispatch's on the subject of the
-# listener's send route:
+# then a server of the driver's that refuses and records every request, and a recorded request fails
+# the case, as does a message of Dispatch's to a session on the subject of the listener's send route:
 #
 #   native-running             a message, a mention and a followed issue's event: one copy of each
 #   native-stopped             a message to a session that has stopped: one copy once it starts again
 #   native-private             a comment on a private project that mentions two sessions: one copy for
 #                              the one whose token names the project, and none for the other
+#   native-role                two messages to a role: one copy of the one whose mode the holder
+#                              takes, and the other fails with the name of the holder
 #
 # --timing runs no case: it sends 200 direct messages to a running session and prints p50, p95 and
 # p99 of the server's own time of each create, read from the server's own access lines
@@ -510,6 +511,7 @@ status=0
     DELIVERY_INTENTS_E2E_ROLE_SERVICE_LOG=$work/logs/role-service.log \
     DELIVERY_INTENTS_E2E_ROLE_SERVICE_PID_FILE=$work/role-service.pid \
     DELIVERY_INTENTS_E2E_ROLE_SERVICE_TOKEN_FILE=$work/role-service-nats-token \
+    DELIVERY_INTENTS_E2E_SERVE_DISPATCH=$root/packages/envoy/scripts/serve-dispatch.sh \
     DELIVERY_INTENTS_E2E_TOKEN_BROKER_ADDRESS=$token_broker_address \
     DELIVERY_INTENTS_E2E_TIMING_BOUNDS=$([ -n "$timing" ] && [ -z "$build_from" ] && echo 1 || echo 0) \
     bun --no-env-file "$driver" "$dispatch_url" "$nats_url" "$listener_url"

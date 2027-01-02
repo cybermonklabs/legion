@@ -488,8 +488,8 @@ func writeTargetDrives(targets hiddenTargetFixtures) map[string]writeTargetDrive
 		},
 		"PATCH /api/v2/comments/{id}": {
 			tool:     "dispatch_edit_comment",
-			pathArgs: map[string]any{"body": "An edited comment."},
-			refused:  map[string]any{"body": apitest.TheDecisionBlock},
+			pathArgs: map[string]any{"body": "An edited comment.", "words_revision": nil},
+			refused:  map[string]any{"body": apitest.TheDecisionBlock, "words_revision": nil},
 		},
 		"DELETE /api/v2/comments/{id}": {
 			tool:    "dispatch_delete_comment",

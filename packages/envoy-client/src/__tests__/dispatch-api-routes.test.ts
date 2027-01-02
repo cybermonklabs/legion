@@ -5,7 +5,7 @@ import { WRITE_ROUTES, writeRoute } from "../dispatch-commands/api";
 import { DispatchClient } from "../dispatch-http";
 import { CALLS, type ClientMethod, clientMethodNames } from "./dispatch-client-calls";
 
-const NO_COMMAND: Readonly<Partial<Record<ClientMethod, string>>> = {
+const UNMAPPED_WRITES: Readonly<Partial<Record<ClientMethod, string>>> = {
   deliveryReply: "the plugins' answer to a delivery they took (src/delivery.ts)",
   acceptMessageDelivery:
     "Oh My Pi's acceptance of a person's direct message as its user's turn (pi-shared's accept-user-turn.ts)",
@@ -114,7 +114,7 @@ test("every write DispatchClient sends has a row in dispatch api's table", async
     );
     await CALLS[name](client).catch(() => undefined);
 
-    if (NO_COMMAND[name] !== undefined) {
+    if (UNMAPPED_WRITES[name] !== undefined) {
       expect({ name, writes: writes.length > 0 }).toEqual({ name, writes: true });
       continue;
     }
@@ -232,9 +232,6 @@ test("settings write routes name dispatch config", () => {
   expect(writeRoute("PUT", "/api/v2/projects/CORE/legion/daemon")?.commands).toContain("config");
   expect(writeRoute("DELETE", "/api/v2/projects/CORE/legion/daemon")?.commands).toContain("config");
   expect(writeRoute("PATCH", "/api/v2/projects/CORE")?.commands).toContain("config");
-  expect(writeRoute("PUT", "/api/v2/projects/CORE/spec-sources/acme/repo")?.commands).toContain(
-    "config"
-  );
 });
 
 test("config writes are rows in the shared route table", () => {
@@ -270,26 +267,6 @@ test("config writes are rows in the shared route table", () => {
       "DELETE",
       "/api/v2/projects/CORE/architecture-sources/acme/repo",
       "/api/v2/projects/{key}/architecture-sources/{owner}/{repo}",
-    ],
-    [
-      "PUT",
-      "/api/v1/projects/CORE/spec-sources/acme/repo",
-      "/api/v1/projects/{key}/spec-sources/{owner}/{repo}",
-    ],
-    [
-      "DELETE",
-      "/api/v1/projects/CORE/spec-sources/acme/repo",
-      "/api/v1/projects/{key}/spec-sources/{owner}/{repo}",
-    ],
-    [
-      "PUT",
-      "/api/v2/projects/CORE/spec-sources/acme/repo",
-      "/api/v2/projects/{key}/spec-sources/{owner}/{repo}",
-    ],
-    [
-      "DELETE",
-      "/api/v2/projects/CORE/spec-sources/acme/repo",
-      "/api/v2/projects/{key}/spec-sources/{owner}/{repo}",
     ],
     ["PUT", "/api/v2/settings/new-issue", "/api/v2/settings/new-issue"],
     ["DELETE", "/api/v2/settings/new-issue", "/api/v2/settings/new-issue"],

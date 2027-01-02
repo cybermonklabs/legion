@@ -15,9 +15,8 @@ import (
 // Trees are the issue trees that a transaction holds, and the Holder of its later reads: it takes
 // no more locks.
 type Trees struct {
-	Rounds int
-
 	tx     pgx.Tx
+	rounds int
 	held   map[int32]advisorystore.Mode
 	read   map[string]struct{}
 	absent map[string]struct{}
@@ -27,9 +26,6 @@ type Trees struct {
 func NoTrees(tx pgx.Tx) *Trees {
 	return &Trees{tx: tx, held: map[int32]advisorystore.Mode{}, read: map[string]struct{}{}, absent: map[string]struct{}{}}
 }
-
-// Count is how many trees the transaction holds.
-func (t *Trees) Count() int { return len(t.held) }
 
 // Hold answers an error for an issue that the write may not go on with. One that the round looked for
 // and did not find, and that exists now, is a ConflictError, also in a tree that the transaction
@@ -49,31 +45,29 @@ func (t *Trees) Hold(ctx context.Context, issues []string) error {
 	if len(unheld) == 0 {
 		return nil
 	}
-	return &ConflictError{Rounds: t.Rounds, Trees: rootsOf(unheld)}
+	return &ConflictError{Rounds: t.rounds, Trees: rootsOf(unheld)}
 }
 
 // Created tells the trees that the transaction itself made issue. No other transaction can name or
 // change it before the commit, so a check reads it with no lock and it is no late issue.
 func (t *Trees) Created(issue string) { t.read[issue] = struct{}{} }
 
-// Covers says whether the transaction holds each tree that write names, in the mode that write needs.
-// It runs no Walk.
-func (t *Trees) Covers(ctx context.Context, write Write) (bool, error) {
-	missing, _, err := t.Missing(ctx, write)
+// Covers says whether the transaction holds the tree of each issue that named names, in the mode that
+// it needs.
+func (t *Trees) Covers(ctx context.Context, named Named) (bool, error) {
+	missing, _, err := t.Missing(ctx, named)
 	return len(missing) == 0, err
 }
 
-// Missing names, by its root, each tree that write names and that the transaction does not hold in the
-// mode that write needs. If one is missing, needed is how many trees write names, held or not. It runs
-// no Walk.
-func (t *Trees) Missing(ctx context.Context, write Write) (missing []string, needed int, err error) {
-	wanted := write.named(ctx)
-	unheld, err := t.unheld(ctx, wanted)
-	if err != nil || len(unheld) == 0 {
+// Missing names, by its root, each tree that named needs and that the transaction does not hold in the
+// mode that it needs. needed is how many trees named needs, held or not.
+func (t *Trees) Missing(ctx context.Context, named Named) (missing []string, needed int, err error) {
+	wanted := named.needs(ctx)
+	roots, err := wanted.roots(ctx, t.tx)
+	if err != nil {
 		return nil, 0, err
 	}
-	locks, _, err := locksOf(ctx, t.tx, wanted)
-	return rootsOf(unheld), len(locks), err
+	return rootsOf(t.unheldIn(roots, t.unread(wanted), wanted)), len(locksOf(wanted, roots)), nil
 }
 
 func rootsOf(unheld map[string][]string) []string {
@@ -86,17 +80,26 @@ func covers(held, wanted advisorystore.Mode) bool {
 	return held == advisorystore.Exclusive || held == wanted
 }
 
-func (t *Trees) unheld(ctx context.Context, wanted needs) (map[string][]string, error) {
+func (t *Trees) unread(wanted needs) []string {
 	unread := make([]string, 0, len(wanted))
 	for issue, need := range wanted {
 		if _, read := t.read[issue]; !read || need.mode != advisorystore.Shared {
 			unread = append(unread, issue)
 		}
 	}
+	return unread
+}
+
+func (t *Trees) unheld(ctx context.Context, wanted needs) (map[string][]string, error) {
+	unread := t.unread(wanted)
 	roots, err := readRoots(ctx, t.tx, unread)
 	if err != nil {
 		return nil, err
 	}
+	return t.unheldIn(roots, unread, wanted), nil
+}
+
+func (t *Trees) unheldIn(roots map[string]treeRoot, unread []string, wanted needs) map[string][]string {
 	unheld := map[string][]string{}
 	for _, issue := range unread {
 		at, exists := roots[issue]
@@ -116,7 +119,7 @@ func (t *Trees) unheld(ctx context.Context, wanted needs) (map[string][]string, 
 			t.read[issue] = struct{}{}
 		}
 	}
-	return unheld, nil
+	return unheld
 }
 
 type treeRoot struct {

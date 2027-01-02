@@ -339,12 +339,6 @@ func (l RowSecurityList) betweenWalks(parent string, steps []propagationStep) st
 // declaredRowSecurityClasses is the registry before its init functions change it.
 var declaredRowSecurityClasses = cloneRowSecurityClasses(RowSecurityClasses)
 
-var droppedTables = RowSecurityList{
-	"search_builtin_ranking":          {Class: RowSecurityServer, Holds: "that a boot ranked keyword search with PostgreSQL's built-in text search", Surface: "relationships", Activated: true},
-	"task_run_starts_fill_unreadable": {Class: RowSecurityServer, Holds: "a document version whose text or tasks an earlier release's fill of task run starts could not read, with the class of the error"},
-	"word_records_cursor":             {Class: RowSecurityServer, Holds: "the event that a pass reached", Surface: "content", Activated: true},
-}
-
 // contentInstalledRegistry is the registry that the installed content stages were rendered from.
 func contentInstalledRegistry() RowSecurityList {
 	classes := beforeAgreements(beforeLaterStages(beforeDirectPosts(RowSecurityClasses)))
@@ -413,15 +407,20 @@ func beforeCheckIns(classes RowSecurityList, other ...string) RowSecurityList {
 }
 
 func beforeEventTypes(classes RowSecurityList, kinds ...string) RowSecurityList {
-	without := func(types []string) []string {
-		return slices.DeleteFunc(slices.Clone(types), func(kind string) bool { return slices.Contains(kinds, kind) })
-	}
 	ownerless := ownerlessEventTypes
 	if classes.holdDirectPosts() {
 		ownerless = slices.Concat(ownerless, directPostEventTypes)
 	}
+	return beforeEventTypesFrom(classes, judgedBeforeCommentActs(), ownerless,
+		append([]string{claimPlanEventType, claimStepEventType}, kinds...)...)
+}
+
+func beforeEventTypesFrom(classes RowSecurityList, judged, ownerless []string, kinds ...string) RowSecurityList {
+	without := func(types []string) []string {
+		return slices.DeleteFunc(slices.Clone(types), func(kind string) bool { return slices.Contains(kinds, kind) })
+	}
 	events := classes["events"]
-	events.EveryProjectWhen = eventsOfEveryProject(without(judgedBeforeCommentActs()), without(ownerless))
+	events.EveryProjectWhen = eventsOfEveryProject(without(judged), without(ownerless))
 	events.Parents = withRecordParent(events.Parents, without(recordEventTypes))
 	classes["events"] = events
 	return classes
@@ -429,9 +428,15 @@ func beforeEventTypes(classes RowSecurityList, kinds ...string) RowSecurityList 
 
 const checkInTableMigration = "20270101114856_check_ins"
 
-func checkInRowSecuritySQL() (string, error) {
-	const name = "check_ins"
-	classes := RowSecurityList{name: RowSecurityClasses[name], "issues": RowSecurityClasses["issues"]}
+func checkInRowSecuritySQL() (string, error) { return newTableRowSecuritySQL("check_ins", "issues") }
+
+// newTableRowSecuritySQL renders the keys, the stamp and the policies of a table for the migration that creates it. parents are
+// the tables that its keys come from.
+func newTableRowSecuritySQL(name string, parents ...string) (string, error) {
+	classes := RowSecurityList{}
+	for _, table := range append([]string{name}, parents...) {
+		classes[table] = RowSecurityClasses[table]
+	}
 	statements, err := rowSecuritySQL(classes, []string{name})
 	if err != nil {
 		return "", err
@@ -449,6 +454,14 @@ const checkInKeyFillDone = `
 -- Every row is stamped from the first insert, so there is no earlier row for the key fill.
 insert into public.key_fills (table_name, started_at, done_at) values ('check_ins', now(), now());
 `
+
+const (
+	userAgentsMigration        = "20270102043727_user_agents"
+	userAgentsRowSecurityStart = "-- Each row belongs to the person who made the marks.\n"
+	userAgentsRowSecurityEnd   = "\n-- A person has two rows where an older build wrote their login in two spellings. The later time wins.\n"
+)
+
+func userAgentsRowSecuritySQL() (string, error) { return newTableRowSecuritySQL("user_agents") }
 
 const checkInEventsMigration = "20270101114857_events_check_in_judged"
 
@@ -485,6 +498,47 @@ func RowSecurityMilestoneEventsDownSQL() (string, error) {
 	const head = "-- Restores events_row_security_stamp as " + replyPreviewKeysMigration + ".up.sql made it.\n" +
 		"-- Run it only once no process serves a build that writes milestone.recorded.\n"
 	return eventsStampSQL(head, beforeEventTypes(contentBeforeCommentActs(), milestoneRecordType))
+}
+
+const claimPlanEventsMigration = "20270102055254_events_claim_plan_judged"
+
+func contentBeforeClaimPlanEvents() RowSecurityList {
+	return beforeClaimPlanEvents(contentNewestRegistry())
+}
+
+func beforeClaimPlanEvents(classes RowSecurityList) RowSecurityList {
+	return withoutClaimEvents(classes, claimPlanEventType, claimStepEventType)
+}
+
+func contentWithoutClaimEvents(kinds ...string) RowSecurityList {
+	return withoutClaimEvents(contentNewestRegistry(), kinds...)
+}
+
+func withoutClaimEvents(classes RowSecurityList, kinds ...string) RowSecurityList {
+	ownerless := slices.Concat(ownerlessEventTypes, directPostEventTypes, commentActTypes)
+	return beforeEventTypesFrom(classes, judgedEventTypes, ownerless, kinds...)
+}
+
+func rowSecurityClaimPlanEventsSQL() (string, error) {
+	const head = "-- Use the issue's project for claim plan changes so its readers can refresh the plan.\n"
+	return eventsStampSQL(head, contentWithoutClaimEvents(claimStepEventType))
+}
+
+func rowSecurityClaimPlanEventsDownSQL() (string, error) {
+	const head = "-- Restore the stamp after the last writer of claim plan changes has stopped.\n"
+	return eventsStampSQL(head, contentBeforeClaimPlanEvents())
+}
+
+const claimStepEventsMigration = "20270102071008_events_claim_step_judged"
+
+func rowSecurityClaimStepEventsSQL() (string, error) {
+	const head = "-- Use the issue's project for claim step changes so its readers can see the work recorded there.\n"
+	return eventsStampSQL(head, contentNewestRegistry())
+}
+
+func rowSecurityClaimStepEventsDownSQL() (string, error) {
+	const head = "-- Restore the stamp after the last writer of claim step changes has stopped.\n"
+	return eventsStampSQL(head, contentWithoutClaimEvents(claimStepEventType))
 }
 
 func withRecordParent(parents from, types []string) from {

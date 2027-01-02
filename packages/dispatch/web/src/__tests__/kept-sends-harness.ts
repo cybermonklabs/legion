@@ -120,7 +120,8 @@ export function keptLongAgo(
   label: string,
   made: string,
   carried: WriteMethod | null,
-  state: KeptState
+  state: KeptState,
+  path = "/api/v1/asks/ask-1/comments"
 ): void {
   window.sessionStorage.setItem(
     `dispatch.write:${key}`,
@@ -135,7 +136,7 @@ export function keptLongAgo(
       made,
       presentation: "indicator",
       pressedAt: Date.now() - KEPT_SEND_RESUME_MS - 1,
-      request: { body: { body: "Yes" }, method: "POST", path: "/api/v1/asks/ask-1/comments" },
+      request: { body: { body: "Yes" }, method: "POST", path },
       sent: carried !== null,
       state,
       target: null,

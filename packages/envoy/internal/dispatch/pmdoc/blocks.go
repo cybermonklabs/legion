@@ -11,30 +11,33 @@ import (
 var ErrMoveInsideItself = errors.New("move anchor lies inside the moved block")
 
 func findBlock(doc *Node, blockID string) ([]int, Range, bool) {
-	var found []int
-	var r Range
-	walk(doc, func(node *Node, path []int, pos, end int) bool {
-		if id, held := node.Attrs.BlockID.Get(); node.Type == "doc" || isInlineNodeType(node.Type) || !held || id != blockID {
-			return true
+	return findBlockFrom(doc, nil, 0, blockID)
+}
+
+func findBlockFrom(root *Node, at []int, from int, blockID string) (path []int, r Range, found bool) {
+	if root == nil {
+		return nil, Range{}, false
+	}
+	walkFrom(root, at, from, func(node *Node, at []int, pos, end int) bool {
+		id, named := node.Attrs.BlockID.Get()
+		if found = named && id == blockID && node.Type != "doc" && !isInlineNodeType(node.Type); found {
+			path, r = slices.Clone(at), Range{From: pos, To: end}
 		}
-		found = append([]int(nil), path...)
-		r = Range{From: pos, To: end}
-		return false
+		return !found
 	})
-	return found, r, found != nil
+	return path, r, found
 }
 
 func (d ValidDocument) findBlock(blockID string) ([]int, Range, bool) {
-	index, held := d.blockHolding(blockID)
-	if !held {
-		return nil, Range{}, false
+	reads := d.NodeReads()
+	reads.idSearches++
+	for index, block := range d.doc.Children {
+		if path, r, found := reads.findBlock(block, []int{index}, blockID); found {
+			start := d.blockStarts()[index]
+			return path, Range{From: start + r.From, To: start + r.To}, true
+		}
 	}
-	start := d.blockStarts()[index]
-	path, r, found := findBlock(&Node{Type: "doc", Children: d.doc.Children[index : index+1 : index+1]}, blockID)
-	if found {
-		path[0] = index
-	}
-	return path, Range{From: r.From + start, To: r.To + start}, found
+	return nil, Range{}, false
 }
 
 func (d ValidDocument) BlockRange(blockID string) (Range, error) {
@@ -758,7 +761,7 @@ func (d ValidDocument) InsertInto(blockID string, parse func(parent string) (*No
 	for _, child := range fragment.Children {
 		block.Children = append(block.Children, cloneNode(child))
 	}
-	if err := validateNode(block, len(path)); err != nil {
+	if err := d.validateInPlaceOf(holder, block, len(path)); err != nil {
 		return nil, nil, err
 	}
 	if typ, typed := typedBlock(block.Type); typed && keepsAnyOrder(block.Type) {

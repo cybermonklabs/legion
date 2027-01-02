@@ -400,6 +400,10 @@ _PARTS = {
         ["dependency_unrelated_trees"],
         check = _SKIPS_CHECK,
     ),
+    "dependency_unrelated_writes_test": _part(
+        ["dependency_unrelated_writes"],
+        check = _SKIPS_CHECK,
+    ),
     "dispatch_cli_test": _part(
         ["dispatch_cli"],
         limit = _limit("small", "moderate", 60),
@@ -897,7 +901,7 @@ _PARTS = {
         plain = True,
         tags = _MEMORY + ["cpu:4"],
     )
-    for group in ["caller_writes_%d" % part for part in range(1, 19)] + ["document_refusals_%d" % part for part in range(1, 5)] + ["held_refusals_%d" % part for part in range(1, 5)] + ["sight_walk_%d" % part for part in range(1, 13)] + ["limited_walk_%d" % part for part in range(1, 13)]
+    for group in ["caller_writes_%d" % part for part in range(1, 19)] + ["document_refusals_%d" % part for part in range(1, 5)] + ["held_refusals_%d" % part for part in range(1, 5)] + ["sight_walk_%d" % part for part in range(1, 17)] + ["limited_walk_%d" % part for part in range(1, 17)]
 } | {
     # Each test keeps three servers and their databases until it ends, so two run at one time: four
     # fill the room that a small test's PostgreSQL has in /dev/shm.

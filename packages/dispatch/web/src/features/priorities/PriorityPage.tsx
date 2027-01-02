@@ -5,6 +5,7 @@ import { memo, type ReactNode, Suspense, useEffect, useMemo, useState } from "re
 import { Link, useParams } from "react-router-dom";
 import { prioritiesQuery, userStateQuery } from "../../api/queries";
 import { EmptyState } from "../../components/EmptyState";
+import { HEADING_BOX, InPlaceField } from "../../components/InPlaceField";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
 import { useKeymapScope } from "../../hooks/keymap";
@@ -19,7 +20,6 @@ import {
 import { selectIssues } from "../project/issues-table-model";
 import { buildProjectPath } from "../refs/page-routes";
 import { useLoadedEngine } from "../refs/parsed-references";
-import { HEADING_BOX, InPlaceField } from "./InPlaceField";
 import { PriorityDescription } from "./PriorityDescription";
 import { PriorityIssuesTable } from "./PriorityIssuesTable";
 import { PriorityMargin } from "./PriorityMargin";

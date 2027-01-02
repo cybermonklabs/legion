@@ -85,10 +85,24 @@ func TestATurnIsCancelledAtTheLimitOfItsCall(t *testing.T) {
 			tool: "Bash", due: 6*time.Hour + 5*time.Minute,
 		},
 		"a wait for a subagent": {
-			play: func(turn *agentruntest.Turn) string {
-				return turn.Use("Agent", "a child", map[string]any{"prompt": "Look."})
-			},
+			play: func(turn *agentruntest.Turn) string { return turn.Delegate("a child", nil) },
 			tool: "Agent", due: 4 * time.Hour,
+		},
+		"a wait of a skill for its subagent": {
+			play: func(turn *agentruntest.Turn) string {
+				call := turn.Use("Skill", "a skill", map[string]any{"skill": "look"})
+				turn.Begin(call, "a child", nil)
+				return call
+			},
+			tool: "Skill", due: 4 * time.Hour,
+		},
+		"a command whose task Claude Code names too": {
+			play: func(turn *agentruntest.Turn) string {
+				call := turn.Use("Bash", "make", map[string]any{"command": "make"})
+				turn.Begin(call, "make", map[string]any{"task_type": "local_bash"})
+				return call
+			},
+			tool: "Bash", due: time.Hour,
 		},
 		"a wait for a job": {
 			play: func(turn *agentruntest.Turn) string {
@@ -98,7 +112,7 @@ func TestATurnIsCancelledAtTheLimitOfItsCall(t *testing.T) {
 		},
 		"a tool call beside a wait": {
 			play: func(turn *agentruntest.Turn) string {
-				turn.Use("Agent", "a child", nil)
+				turn.Delegate("a child", nil)
 				return turn.Use("mcp__db__query", "a query", nil)
 			},
 			tool: "mcp__db__query", due: time.Hour,
@@ -115,6 +129,47 @@ func TestATurnIsCancelledAtTheLimitOfItsCall(t *testing.T) {
 				return journal.ModelCall
 			},
 			tool: journal.ModelCall, due: 50*time.Minute + 2*time.Hour,
+		},
+		"a call of the model after a wait for a subagent": {
+			play: func(turn *agentruntest.Turn) string {
+				call := turn.Delegate("a child", nil)
+				time.Sleep(3 * time.Hour)
+				turn.Return(call, "completed")
+				return journal.ModelCall
+			},
+			tool: journal.ModelCall, due: 5 * time.Hour,
+		},
+		"a call of the model after a subagent that failed": {
+			play: func(turn *agentruntest.Turn) string {
+				call := turn.Delegate("a child", nil)
+				time.Sleep(3 * time.Hour)
+				turn.Change(call, map[string]any{"status": "failed"})
+				return journal.ModelCall
+			},
+			tool: journal.ModelCall, due: 5 * time.Hour,
+		},
+		"a call of the model after a subagent went to the background": {
+			play: func(turn *agentruntest.Turn) string {
+				call := turn.Delegate("a child", nil)
+				time.Sleep(3 * time.Hour)
+				turn.Change(call, map[string]any{"is_backgrounded": true})
+				return journal.ModelCall
+			},
+			tool: journal.ModelCall, due: 5 * time.Hour,
+		},
+		"a call of the model beside a subagent in the background": {
+			play: func(turn *agentruntest.Turn) string {
+				turn.Delegate("a child", map[string]any{"is_backgrounded": true})
+				return journal.ModelCall
+			},
+			tool: journal.ModelCall, due: 2 * time.Hour,
+		},
+		"a call of the model beside the subagent of a subagent": {
+			play: func(turn *agentruntest.Turn) string {
+				turn.Delegate("a child", map[string]any{"parent_task_id": "a1"})
+				return journal.ModelCall
+			},
+			tool: journal.ModelCall, due: 2 * time.Hour,
 		},
 		"a call of the model that wrote something": {
 			play: func(turn *agentruntest.Turn) string {
@@ -187,6 +242,10 @@ func TestOneNewTurnNamesTheCancelledCallAlsoWhileTheDaemonIsDown(t *testing.T) {
 			},
 			due: 37 * time.Minute, want: []string{"`read the project board` (Bash)", "within 37m0s", "- `read the release`"},
 		},
+		"a wait for a subagent": {
+			begin: func(turn *agentruntest.Turn) { turn.Delegate("look for the cause", nil) },
+			due:   4 * time.Hour, want: []string{"the tool call `look for the cause` (Agent)", "within 4h0m0s"},
+		},
 		"a call of the model": {
 			begin: func(*agentruntest.Turn) {},
 			due:   2 * time.Hour, want: []string{"a call of the model", "within 2h0m0s"},
@@ -248,11 +307,14 @@ func TestATurnThatEndsAsCompletedAfterTheCancelIsOverOnlyWhenTheCallWasAnswered(
 	const completed, interrupted = launcherwire.EndReasonCompleted, launcherwire.EndReasonInterrupted
 	for name, tc := range map[string]struct {
 		tool     bool
+		subagent bool
 		answered func(turn *agentruntest.Turn, call string)
 		due      time.Duration
 	}{
 		"the tool call is still open":  {tool: true, due: time.Hour},
 		"the tool call was answered":   {tool: true, due: time.Hour, answered: (*agentruntest.Turn).Answer},
+		"the subagent still works":     {subagent: true, due: 4 * time.Hour},
+		"the subagent returned":        {subagent: true, due: 4 * time.Hour, answered: func(turn *agentruntest.Turn, call string) { turn.Return(call, "completed") }},
 		"the model said nothing more":  {due: 2 * time.Hour},
 		"the model answered after all": {due: 2 * time.Hour, answered: func(turn *agentruntest.Turn, _ string) { turn.Say("Here it is.") }},
 	} {
@@ -267,6 +329,9 @@ func TestATurnThatEndsAsCompletedAfterTheCancelIsOverOnlyWhenTheCallWasAnswered(
 					var call string
 					if tc.tool {
 						call = turn.Use("Bash", "make", nil)
+					}
+					if tc.subagent {
+						call = turn.Delegate("a child", nil)
 					}
 					<-turn.Done()
 					if tc.answered != nil {
@@ -741,7 +806,7 @@ func TestACallUnderTheIDOfAnEarlierOneHasItsOwnLimit(t *testing.T) {
 				"_meta": map[string]any{"claudeCode": map[string]any{"toolName": tool}},
 			})
 		}
-		begin("Agent")
+		begin("TaskOutput")
 		pass(50 * time.Minute)
 		r.agent.Send(map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "call_0", "status": "completed"})
 		begin("Bash")
@@ -773,7 +838,7 @@ func TestACallFromBeforeTheConversationWasOpenHasItsLimit(t *testing.T) {
 		r.wrap = func(program agentrun.Program) agentrun.Program {
 			return worksAtOnce{program, func() {
 				r.agent.Work(func(turn *agentruntest.Turn) agentruntest.Outcome {
-					call = turn.Use("Agent", "a child", nil)
+					call = turn.Delegate("a child", nil)
 					return turn.Hold()
 				})
 			}}
@@ -964,7 +1029,7 @@ func TestACallOfASubagentIsNoCallOfTheTurn(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		call := ""
-		r := limited(t, begins(func(turn *agentruntest.Turn) { call = turn.Use("Agent", "a child", nil) }))
+		r := limited(t, begins(func(turn *agentruntest.Turn) { call = turn.Delegate("a child", nil) }))
 		r.launch()
 		r.turn("m1", "Do it.").next()
 		r.agent.Send(map[string]any{
@@ -976,6 +1041,101 @@ func TestACallOfASubagentIsNoCallOfTheTurn(t *testing.T) {
 		pass(2 * time.Second)
 		r.wantCancelFor(call, "Agent")
 	})
+}
+
+func TestAWaitForASubagentEndsWithItsTurn(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct{ told, stop bool }{
+		"the cancel stops the subagent":                                  {told: true},
+		"the cancel stops the subagent, and Claude Code does not say so": {},
+		"a person stops the turn":                                        {stop: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				var call string
+				var late func()
+				r := limited(t, func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					if turn.Text() == "Do it." {
+						call = turn.Delegate("look for the cause", nil)
+						late = func() { turn.Return(call, "stopped") }
+						outcome := turn.Hold()
+						if tc.told {
+							turn.Change(call, map[string]any{"status": "killed"})
+						}
+						return outcome
+					}
+					return turn.Hold()
+				})
+				r.launch()
+				r.turn("m1", "Do it.").next()
+				if tc.stop {
+					pass(time.Hour)
+					wantStop(t, r.stopTurn(r.running()).next(), launcherwire.StopOutcomeStopped)
+					r.turn("m2", question).next()
+				} else {
+					pass(4*time.Hour + time.Second)
+					r.wantCancelFor(call, "Agent")
+					wantPrompts(t, r, "Do it.", "the tool call `look for the cause` (Agent)")
+				}
+				pass(time.Hour)
+				late()
+				pass(time.Hour - time.Minute)
+				if ends := r.daemon.ends(); len(ends) != 1 {
+					t.Fatalf("the ends are %+v a minute before the limit of the model call in the next turn, want only the one of the first turn", ends)
+				}
+				pass(2 * time.Minute)
+				if ends := r.daemon.ends(); len(ends) != 2 || ends[1].Overdue == nil || ends[1].Overdue.ID != journal.ModelCall {
+					t.Fatalf("the ends are %+v at the limit of the model call in the next turn, want that call in the second one", ends)
+				}
+			})
+		})
+	}
+}
+
+func TestASubagentOfAnotherAgentIsNoCallOfTheTurn(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		tasks []map[string]any
+		turns bool
+	}{
+		"a workflow started it in the turn": {tasks: []map[string]any{{"task_id": "w1", "task_type": "local_workflow", "description": "Look"}}, turns: true},
+		"it began between two turns":        {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := limited(t, func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					if turn.Text() == "Do it." {
+						return agentruntest.Outcome{}
+					}
+					return turn.Hold()
+				})
+				r.launch()
+				r.turn("m1", "Do it.").next()
+				pass(time.Second)
+				r.daemon.set(func(d *daemon) { d.got = nil })
+				if tc.turns {
+					r.turn("m2", question).next()
+				}
+				r.agent.Tasks(tc.tasks...)
+				r.agent.Raw(map[string]any{
+					"type": "system", "subtype": "task_started", "task_id": "a1", "task_type": "local_agent", "tool_use_id": "toolu_1",
+					"description": "Look", "is_backgrounded": false,
+				})
+				if !tc.turns {
+					pass(3 * time.Hour)
+					r.turn("m2", question).next()
+				}
+				pass(2*time.Hour - time.Second)
+				r.wantNoCancel("a second before the limit of a call of the model")
+				pass(2 * time.Second)
+				r.wantCancelFor(journal.ModelCall, journal.ModelCall)
+			})
+		})
+	}
 }
 
 type runsBeside struct{ agentrun.Program }

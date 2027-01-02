@@ -1,0 +1,97 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "done_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "due_date": {
+      "format": "date",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "expected_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "id": {
+      "type": "string"
+    },
+    "issue_closed_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "issue_key": {
+      "type": "string"
+    },
+    "issue_status": {
+      "enum": [
+        "triage",
+        "icebox",
+        "backlog",
+        "todo",
+        "in_progress",
+        "testing",
+        "needs_review",
+        "retro",
+        "done"
+      ],
+      "type": "string"
+    },
+    "issue_title": {
+      "type": "string"
+    },
+    "missing": {
+      "description": "The issue is visible and the milestone has been removed.",
+      "type": "boolean"
+    },
+    "name": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "ref": {
+      "description": "The bare milestone ID on this issue, or KEY/id on another issue.",
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "not_started",
+        "under_way",
+        "blocked",
+        null
+      ],
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "ref",
+    "issue_key",
+    "issue_title",
+    "issue_status",
+    "issue_closed_at",
+    "id",
+    "name",
+    "missing",
+    "done_at",
+    "status",
+    "expected_at",
+    "due_date"
+  ],
+  "type": "object"
+}

@@ -125,23 +125,6 @@ func TestPlainFieldWritesStoreLineFeeds(t *testing.T) {
 			requireLineFeeds(t, "the edited title", titleOf(t, key), again)
 		}
 	}
-	externalLink := func(prefix string) func(t *testing.T) {
-		return func(t *testing.T) {
-			key := issue(t)
-			address := "https://example.com/tracker/" + key
-			patch(t, prefix+"/issues/"+key, map[string]any{
-				"external_links": []map[string]string{{"url": address, "kind": sent}},
-			}, "link the issue")
-			var link, kind string
-			if err := database.Pool.QueryRow(t.Context(), `select url, kind from issue_external_links where issue_key = $1`, key).Scan(&link, &kind); err != nil {
-				t.Fatalf("read the external link of %s: %v", key, err)
-			}
-			if link != address {
-				t.Errorf("the link's URL is stored as %q, want %q as sent", link, address)
-			}
-			requireLineFeeds(t, "the link's kind", kind, sent)
-		}
-	}
 	resultTexts := func(prefix string) func(t *testing.T) {
 		return func(t *testing.T) {
 			result := recorded(t, record(t, prefix, resultIssue(t), map[string]any{
@@ -282,8 +265,6 @@ func TestPlainFieldWritesStoreLineFeeds(t *testing.T) {
 		{"POST /api/v2/issues: title", issueTitle("/api/v2")},
 		{"PATCH /api/v1/issues/{key}: title", issueTitleEdited("/api/v1")},
 		{"PATCH /api/v2/issues/{key}: title", issueTitleEdited("/api/v2")},
-		{"PATCH /api/v1/issues/{key}: external_links kind", externalLink("/api/v1")},
-		{"PATCH /api/v2/issues/{key}: external_links kind", externalLink("/api/v2")},
 		{"POST /api/v1/issues/{key}/results: surface, run and negative_control", resultTexts("/api/v1")},
 		{"POST /api/v2/issues/{key}/results: surface, run and negative_control", resultTexts("/api/v2")},
 		{"POST /api/v1/results/{id}/retract: reason", retractionReason("/api/v1", http.StatusCreated)},

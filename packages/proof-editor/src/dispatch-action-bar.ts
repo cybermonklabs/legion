@@ -223,7 +223,16 @@ class ActionBarController {
   private readonly handlePointerDown = (event: PointerEvent) => {
     this.lastPointerType = event.pointerType;
     this.pointerDown = true;
-    if (this.isTouchSelection()) this.hideBar();
+    if (this.isTouchSelection()) {
+      this.hideBar();
+    } else if (
+      event.button === 0 &&
+      this.view.editable &&
+      event.target instanceof Element &&
+      this.view.dom.contains(event.target.closest("td, th"))
+    ) {
+      this.bar.style.pointerEvents = "none";
+    }
   };
 
   private readonly handleMouseDown = (event: MouseEvent) => {
@@ -241,6 +250,10 @@ class ActionBarController {
     if (!this.pointerDown) return;
     this.pointerDown = false;
     if (this.isTouchSelection()) this.scheduleTouchBar();
+  };
+
+  private readonly restoreBarPointerEvents = () => {
+    if (this.bar.style.pointerEvents === "none") this.bar.style.pointerEvents = "";
   };
 
   private readonly handleEditorFocusIn = () => {
@@ -277,6 +290,9 @@ class ActionBarController {
 
     document.addEventListener("selectionchange", this.handleSelectionChange);
     document.addEventListener("pointerup", this.handlePointerUp);
+    document.addEventListener("mouseup", this.restoreBarPointerEvents);
+    document.addEventListener("pointercancel", this.restoreBarPointerEvents);
+    window.addEventListener("blur", this.restoreBarPointerEvents);
     document.addEventListener("touchend", this.handlePointerUp);
     document.addEventListener("touchcancel", this.handlePointerUp);
     view.dom.addEventListener("pointerdown", this.handlePointerDown);
@@ -296,6 +312,9 @@ class ActionBarController {
     this.view.dom.removeEventListener("proof-table-view-change", this.onTableViewChange);
     document.removeEventListener("selectionchange", this.handleSelectionChange);
     document.removeEventListener("pointerup", this.handlePointerUp);
+    document.removeEventListener("mouseup", this.restoreBarPointerEvents);
+    document.removeEventListener("pointercancel", this.restoreBarPointerEvents);
+    window.removeEventListener("blur", this.restoreBarPointerEvents);
     document.removeEventListener("touchend", this.handlePointerUp);
     document.removeEventListener("touchcancel", this.handlePointerUp);
     this.view.dom.removeEventListener("pointerdown", this.handlePointerDown);

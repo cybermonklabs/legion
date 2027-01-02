@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  An issue's ordinary claim holder can record when work starts, finishes or is dropped.
+  Dispatch records the times and shows the current claim steps in progress and timeline reads.
+time: 2027-01-02T04:58:45Z
+custom:
+  Issue: INFRA-10248

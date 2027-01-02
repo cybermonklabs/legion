@@ -500,11 +500,65 @@ describe("the topics of a session with two live processes", () => {
     }).toEqual({ session: "ses_next", followed: false, saved: [OTHER_TEAM] })
   })
 
-  test("a follow of a topic that is followed already says that it is not saved while the saved list cannot be read", async () => {
-    const { scheduler, second, two, fail } = await twoProcesses({ isFollowedFirst: true })
-    fail(unreadable)
-    const { warnings } = await acted(scheduler, second, "follow", () => two.follow([TEAM]))
-    expect(warnings).toEqual([FOLLOW_NOT_SAVED])
+  const repeated = {
+    of: "a topic that is followed already",
+    says: "that it is not saved",
+    topic: TEAM,
+    named: { added: [], already: [TEAM], warnings: [FOLLOW_NOT_SAVED] },
+  }
+  test.each([
+    { ...repeated, since: "before it", isAskedFirst: false },
+    { ...repeated, since: "the listener was asked", isAskedFirst: true },
+    {
+      of: "a new topic",
+      says: "nothing of that",
+      topic: OTHER_TEAM,
+      named: { added: [OTHER_TEAM], already: [], warnings: [] },
+      since: "the listener was asked",
+      isAskedFirst: true,
+    },
+  ])(
+    "a follow of $of says $says where the saved list cannot be read since $since",
+    async ({ topic, named, isAskedFirst }) => {
+      const { scheduler, listener, second, two, fail } = await twoProcesses({
+        isFollowedFirst: true,
+      })
+      const asksOfSecond = () =>
+        listener.log().filter(({ process, op }) => process === "p2" && op === "subscribe").length
+      const before = asksOfSecond()
+      fail(async (...read) =>
+        isAskedFirst && asksOfSecond() === before ? undefined : await unreadable(...read),
+      )
+      const answer = await acted(scheduler, second, "follow", () => two.follow([topic]))
+      expect(asksOfSecond()).toBeGreaterThan(before)
+      expect(answer).toEqual({ ...named, refused: [] })
+    },
+  )
+
+  test("a follow names no topic, and says why, where the session changes after the listener has answered", async () => {
+    const world = await twoProcesses({ isFollowedFirst: true })
+    const { scheduler, stateDirectory, listener, second, two, pass, holdReads } = world
+    const asked = listener.holdNext(
+      ({ process, op }) => process === "p2" && op === "subscribe",
+      "after-apply",
+    )
+    const { pending } = await act(scheduler, second, "follow", () => two.follow([TEAM]))
+    await asked.reached
+    const release = holdReads(second)
+    asked.release()
+    await scheduler.settle()
+    await acted(scheduler, second, "clear", () => second.handOff(stateDirectory, "ses_next"))
+    for (let waited = 0; waited < 200 && second.session() !== "ses_next"; waited += 1) {
+      await pass(1_000, second)
+    }
+    release()
+    expect(await scheduler.settled("the follow", pending)).toEqual({
+      added: [],
+      already: [],
+      refused: [],
+      warnings: [],
+      registration_error: "the session changed while this subscribe was under way",
+    })
   })
 })
 

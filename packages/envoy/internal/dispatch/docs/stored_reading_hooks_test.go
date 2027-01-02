@@ -397,7 +397,8 @@ func TestASettlementStoresTheReadingThatAWriteLeftOut(t *testing.T) {
 				t.Fatal(err)
 			}
 			versioned(t, document, func(ctx context.Context) error {
-				return document.service.AcceptSuggestion(ctx, document.id, "", "s1", "Kept, as suggested.", closedDocumentWriter)
+				_, err := document.service.AcceptSuggestion(ctx, document.id, "", "s1", "Kept, as suggested.", closedDocumentWriter)
+				return err
 			})
 		}},
 		{name: "a reworded question", write: func(t *testing.T, document closedDocument) {
@@ -967,7 +968,7 @@ func requireStoredReadingsOfTheCorpusQuarter(t *testing.T, quarter int) {
 
 //nolint:paralleltest // it counts the read-backs of the whole process (pmdoc.CountReadBacksForTest) and sets pmdoc's block ID generator (pmdoc.SetBlockIDGenerator in installCounterIDs).
 func TestEditsAnswerAlikeWithAndWithoutTheStoredReading(t *testing.T) {
-	const seeds, edits = 10, 10
+	const seeds, edits = 16, 10
 	read := countWholeReads(t)
 	stored, spared := 0, 0
 	bothWays(t, func(t *testing.T, forgets bool) []closedAnswer {

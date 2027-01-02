@@ -60,9 +60,6 @@ type footnoteMarks struct {
 }
 
 func (m *footnoteMarks) beside(parts []changedPart, free int) (next []documentText, fits bool) {
-	if free < 0 {
-		return nil, false
-	}
 	next = make([]documentText, len(parts))
 	for index, part := range parts {
 		next[index] = part.next

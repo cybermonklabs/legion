@@ -1,0 +1,19 @@
+kind: Fixed
+body: |-
+  When a root is admitted again and both its Verification document and its spec were approved at an
+  older version, the daemon keeps both approvals and tells the new architect of each. Before, it kept
+  one and lost the other. The second one comes in a catch-up right after the start or the catch-up
+  that tells the first. A start whose turn a provider error ended, and that another task then
+  replaced, no longer loses the approval that it named: a catch-up tells the architect of it. The same
+  holds for the approval and the decisions that a start named before a task launch took it over.
+  When the daemon's store cannot take a task back at once, the task stays until it can, so that no
+  approval and no answer that the task named is lost.
+  Migration `20270102021500_kept_approvals` adds the table `kept_approvals`, with a row for each design
+  step of a root. An earlier release goes on with `readmitted_approvals`, where the daemon keeps one of
+  the approvals for it, and this release takes over at its start what an earlier release wrote there. So a
+  rollback needs no step of its own. An earlier release tells the approval that this release left it, and
+  any that a start or a catch-up already names. The other one comes in a catch-up once the daemon is on
+  this release again. So can one that the earlier release told, or an older one of the same document.
+time: 2026-12-29T16:42:44Z
+custom:
+  Issue: INFRA-8537

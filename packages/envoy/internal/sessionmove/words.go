@@ -88,6 +88,14 @@ func refusalReason(code string, to native.Side) Reason {
 	return Reason{code, text}
 }
 
+func sessionEnded(path Path) Reason {
+	next := "At its next connection it gets native where its program can run it and new sessions get native"
+	if path.newest() != nil {
+		next = "It had gone back to the old path, so it gets no new one. Start a new session in its place"
+	}
+	return Reason{"session_ended", "its old path has ended, by a person's decision or while it was long away. " + next}
+}
+
 func wrongPath(path string, wanted native.Side) *Reason {
 	return &Reason{"other_path", fmt.Sprintf("another request has set its path to %s. Set it to %s with the operator's own entry, then run the same command again", path, wanted)}
 }
@@ -98,6 +106,8 @@ func sideWords(path string) string {
 		return "The sign-in service has not named a side."
 	case PathNone:
 		return "The sign-in service stores no path for it."
+	case PathEnded:
+		return "The sign-in service says that it has ended."
 	}
 	return fmt.Sprintf("The sign-in service says %s.", path)
 }
@@ -109,6 +119,8 @@ func refused(sessionID, path, record string, reasons ...Reason) Result {
 		who = "the sign-in service has not named a side of " + sessionID
 	case path == PathNone:
 		who = "the sign-in service stores no path for " + sessionID
+	case path == PathEnded:
+		who = fmt.Sprintf("the sign-in service says that %s has ended", sessionID)
 	case record == "":
 		who = fmt.Sprintf("%s serves %s", path, sessionID)
 	default:
@@ -143,7 +155,7 @@ func (r *run) recordWords() string {
 		return noRecord
 	}
 	side := sideOf(entry.Record, r.path)
-	if entry.Revision == 0 || string(side) == r.path || side == native.SideLegacy && r.path == PathNone {
+	if entry.Revision == 0 || string(side) == r.path || side == native.SideLegacy && (r.path == PathNone || r.path == PathEnded) {
 		return ""
 	}
 	return fmt.Sprintf("says %s", side)

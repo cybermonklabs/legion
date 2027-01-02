@@ -51,11 +51,11 @@ func (e *Evaluator) readPass(ctx context.Context, lease *pgxpool.Conn, repo stri
 	var retry, mintRetry, mintGiveWay, notReadSince *time.Time
 	err := lease.QueryRow(ctx, `select completed, pending, retry_at, failures, watched_at,
 		mint_retry_at, mint_give_way_since, not_read_since,
-		exists (select 1 from merge_window_post_attempts a where a.repo=$1 and a.head_sha=any($2::text[])
-			and a.unresolved and (a.observe_after is null or a.observe_after<=$3)),
+		exists (select 1 from check_run_post_attempts a where a.repo=$1 and a.head_sha=any($2::text[])
+			and a.check_name=$4 and a.unresolved and (a.observe_after is null or a.observe_after<=$3)),
 		coalesce((select input from merge_window_decision_inputs where repo=$1), ''),
 		coalesce((select judgement from merge_window_decision_inputs where repo=$1), 0)
-		from merge_window_passes where repo=$1`, repo, heads, now).Scan(&s.completed, &s.pending, &retry, &s.failures, &s.watched,
+		from merge_window_passes where repo=$1`, repo, heads, now, windowJournal.checkName).Scan(&s.completed, &s.pending, &retry, &s.failures, &s.watched,
 		&mintRetry, &mintGiveWay, &notReadSince, &s.observe, &s.decided, &s.judgement)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return passState{watched: now}, nil
@@ -299,7 +299,7 @@ func staleStack(a conflicts.Answer) bool {
 	return a.Verdict == conflicts.VerdictError && strings.HasPrefix(a.Error, conflicts.StackNotUpToDatePrefix)
 }
 
-func (j publicationJournal) beginPublication(ctx context.Context, lease *pgxpool.Conn, attempt int64, repo, head string, create, invalidate bool, hold time.Time) error {
+func (j publicationJournal) beginPublication(ctx context.Context, lease *pgxpool.Conn, attempt int64, repo, head string, appID int64, create, invalidate bool, hold time.Time) error {
 	tx, err := lease.Begin(ctx)
 	if err != nil {
 		return err
@@ -309,12 +309,13 @@ func (j publicationJournal) beginPublication(ctx context.Context, lease *pgxpool
 	if !hold.IsZero() {
 		held = &hold
 	}
-	if _, err = j.exec(ctx, tx, `update merge_window_post_attempts set repo=$2, head_sha=$3, unresolved=true, creates_run=$4,
-		success_held_until=$5, observe_after=$5 where id=$1/*check*/`, attempt, repo, head, create, held); err != nil {
+	if _, err = tx.Exec(ctx, `update check_run_post_attempts set repo=$2, head_sha=$3, unresolved=true, creates_run=$4,
+		success_held_until=$5, observe_after=$5 where `+inTurn(`id=$1`), attempt, repo, head, create, held); err != nil {
 		return err
 	}
 	if invalidate {
-		if _, err = j.exec(ctx, tx, `update merge_window_verdicts set confirmed=false where repo=$1 and head_sha=$2/*check*/`, repo, head); err != nil {
+		if _, err = tx.Exec(ctx, `update check_run_verdicts set confirmed=false, app_id=case when app_id=0 then $4 else app_id end
+			where repo=$1 and head_sha=$2 and check_name=$3`, repo, head, j.checkName, appID); err != nil {
 			return err
 		}
 	}
@@ -327,11 +328,11 @@ func (j publicationJournal) refusePublication(ctx context.Context, lease *pgxpoo
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if _, err = j.exec(ctx, tx, `update merge_window_post_attempts set unresolved=false where id=$1/*check*/`, attempt); err != nil {
+	if _, err = tx.Exec(ctx, `update check_run_post_attempts set unresolved=false where `+inTurn(`id=$1 and unresolved`), attempt); err != nil {
 		return err
 	}
 	if invalidate {
-		if _, err = j.exec(ctx, tx, `update merge_window_verdicts set confirmed=$3 where repo=$1 and head_sha=$2/*check*/`, repo, head, confirmed); err != nil {
+		if _, err = tx.Exec(ctx, `update check_run_verdicts set confirmed=$3 where repo=$1 and head_sha=$2 and check_name=$4`, repo, head, confirmed, j.checkName); err != nil {
 			return err
 		}
 	}
@@ -341,10 +342,10 @@ func (j publicationJournal) refusePublication(ctx context.Context, lease *pgxpoo
 func (j publicationJournal) cancelUnsent(lease *pgxpool.Conn, attempt int64, invalidate, confirmed bool) error {
 	ctx, cancel := duty.LeaseCall()
 	defer cancel()
-	_, err := j.exec(ctx, lease, `with unsent as (
-		delete from merge_window_post_attempts where id=$1/*check*/ returning repo, head_sha)
-		update merge_window_verdicts v set confirmed=$3 from unsent
-		where $2 and v.repo=unsent.repo and v.head_sha=unsent.head_sha/*check*/`, attempt, invalidate, confirmed)
+	_, err := lease.Exec(ctx, `with unsent as (
+		delete from check_run_post_attempts where `+inTurn(`id=$1`)+` returning repo, head_sha, check_name)
+		update check_run_verdicts v set confirmed=$3 from unsent
+		where $2 and v.repo=unsent.repo and v.head_sha=unsent.head_sha and v.check_name=unsent.check_name`, attempt, invalidate, confirmed)
 	return err
 }
 
@@ -357,7 +358,7 @@ func (j publicationJournal) confirmPublication(ctx context.Context, lease *pgxpo
 	if err = j.storeVerdict(ctx, tx, repo, head, row); err != nil {
 		return err
 	}
-	if _, err = j.exec(ctx, tx, `update merge_window_post_attempts set unresolved=false where id=$1/*check*/`, attempt); err != nil {
+	if _, err = tx.Exec(ctx, `update check_run_post_attempts set unresolved=false where `+inTurn(`id=$1 and unresolved`), attempt); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -366,12 +367,12 @@ func (j publicationJournal) confirmPublication(ctx context.Context, lease *pgxpo
 func (j publicationJournal) publicationReceipt(e *Evaluator, attempt, id int64) {
 	ctx, cancel := duty.LeaseCallOn(e.clock())
 	defer cancel()
-	statement := `update merge_window_post_attempts set received_run_id=$2, observe_after=null
-		where id=$1 and unresolved/*check*/`
-	if !j.named() {
+	statement := `update check_run_post_attempts set received_run_id=$2, observe_after=null
+		where ` + inTurn(`id=$1 and unresolved`)
+	if j.wakes {
 		statement += ` returning pg_notify('` + MergeWindowChannel + `', '')`
 	}
-	_, err := j.exec(ctx, e.Pool, statement, attempt, id)
+	_, err := e.Pool.Exec(ctx, statement, attempt, id)
 	if err != nil {
 		e.log().Error(j.logPrefix+" record an unconfirmed write's receipt", "attempt", attempt, "error", err)
 	}
@@ -393,14 +394,14 @@ func (b *publicationReadBudget) take() error {
 }
 
 func (j publicationJournal) observePublications(e *Evaluator, ctx context.Context, lease *pgxpool.Conn, repo, owner, name string, held func() string, heads []string, posted map[string]verdictRow, now time.Time, reads *publicationReadBudget) (map[string]bool, bool) {
-	if _, err := j.exec(ctx, lease, `update merge_window_post_attempts set
+	if _, err := lease.Exec(ctx, `update check_run_post_attempts set
 		observe_after=case when not(head_sha=any($2::text[])) then 'infinity'::timestamptz
 			when received_run_id=0 and success_held_until>$3 then success_held_until
 			else null::timestamptz end
-		where repo=$1 and unresolved/*check*/ and (
+		where `+inTurn(`repo=$1 and check_name=$4 and unresolved and (
 			(head_sha=any($2::text[]) and observe_after='infinity'::timestamptz)
-			or (not(head_sha=any($2::text[])) and observe_after is distinct from 'infinity'::timestamptz))`,
-		repo, heads, now); err != nil {
+			or (not(head_sha=any($2::text[])) and observe_after is distinct from 'infinity'::timestamptz))`),
+		repo, heads, now, j.checkName); err != nil {
 		e.log().Error(j.logPrefix+" defer inactive publication intents", "error", err)
 		return allUnread(heads), false
 	}
@@ -413,18 +414,18 @@ func (j publicationJournal) observePublications(e *Evaluator, ctx context.Contex
 		settled       []int64
 		held          bool
 	}
-	rows, err := j.query(ctx, lease, `select a.head_sha,
+	rows, err := lease.Query(ctx, `select a.head_sha,
 		coalesce(array_agg(a.id) filter (where a.received_run_id>0 and a.creates_run),'{}'::bigint[]),
 		coalesce(array_agg(a.received_run_id) filter (where a.received_run_id>0 and a.creates_run),'{}'::bigint[]),
 		coalesce(array_agg(a.id) filter (where a.received_run_id>0),'{}'::bigint[]),
 		coalesce(array_agg(a.id) filter (where a.received_run_id=0 and a.creates_run),'{}'::bigint[]),
 		coalesce(array_agg(a.id) filter (where a.attempted_at<=$5 and not(a.creates_run and a.received_run_id>0)),'{}'::bigint[]),
-		exists (select 1 from merge_window_post_attempts h where h.repo=$1 and h.head_sha=a.head_sha and h.unresolved/*h.check*/
+		exists (select 1 from check_run_post_attempts h where h.repo=$1 and h.head_sha=a.head_sha and h.check_name=$6 and h.unresolved
 			and h.received_run_id=0 and h.success_held_until>$3)
-		from merge_window_post_attempts a
-		where a.repo=$1 and a.head_sha=any($2::text[]) and a.unresolved/*a.check*/ and (a.observe_after is null or a.observe_after<=$3)
+		from check_run_post_attempts a
+		where a.repo=$1 and a.head_sha=any($2::text[]) and a.check_name=$6 and a.unresolved and (a.observe_after is null or a.observe_after<=$3)
 		group by a.head_sha order by min(coalesce(a.observe_after,'-infinity'::timestamptz)),a.head_sha limit $4`,
-		repo, heads, now, publicationReadsPerPass, now.Add(-CheckCreateSettledAfter))
+		repo, heads, now, publicationReadsPerPass, now.Add(-CheckCreateSettledAfter), j.checkName)
 	if err != nil {
 		e.log().Error(j.logPrefix+" read unresolved publications", "error", err)
 		return allUnread(heads), false
@@ -439,8 +440,8 @@ func (j publicationJournal) observePublications(e *Evaluator, ctx context.Contex
 		return allUnread(heads), false
 	}
 	unread := map[string]bool{}
-	more, err := j.query(ctx, lease, `select distinct head_sha from merge_window_post_attempts
-		where repo=$1 and head_sha=any($2::text[]) and unresolved/*check*/`, repo, heads)
+	more, err := lease.Query(ctx, `select distinct head_sha from check_run_post_attempts
+		where repo=$1 and head_sha=any($2::text[]) and check_name=$3 and unresolved`, repo, heads, j.checkName)
 	if err == nil {
 		var head string
 		_, err = pgx.ForEachRow(more, []any{&head}, func() error {
@@ -491,11 +492,11 @@ func (j publicationJournal) observePublications(e *Evaluator, ctx context.Contex
 			unread[head], all = true, false
 			e.log().Error(j.logPrefix+" observe an unresolved publication", "head", head, "error", readErr)
 			if reads.remaining < before || (appErr != nil && appAttempted) {
-				if _, err := j.exec(ctx, lease, `update merge_window_post_attempts set observe_after=$3
-					where repo=$1 and head_sha=$2 and unresolved/*check*/
+				if _, err := lease.Exec(ctx, `update check_run_post_attempts set observe_after=$3
+					where `+inTurn(`repo=$1 and head_sha=$2 and check_name=$6 and unresolved
 						and (received_run_id=0 or id=any($4::bigint[]))
-						and (observe_after is null or observe_after<=$5)`,
-					repo, head, e.clock().Now().Add(PassInterval), o.knownReceipts, now); err != nil {
+						and (observe_after is null or observe_after<=$5)`),
+					repo, head, e.clock().Now().Add(PassInterval), o.knownReceipts, now, j.checkName); err != nil {
 					e.log().Error(j.logPrefix+" defer a failed publication observation", "head", head, "error", err)
 				}
 			}
@@ -515,23 +516,24 @@ func (j publicationJournal) observePublications(e *Evaluator, ctx context.Contex
 				row.confirmed = false
 			} else if latest.title != row.title || latest.summary != row.summary {
 				row.summary = ""
-				if !j.named() && (latest.legacyGiveWay() || latest.gaveWay() || strings.HasPrefix(row.title, gaveWayPrefix)) {
+				if j.window() && (latest.legacyGiveWay() || latest.gaveWay() || strings.HasPrefix(row.title, gaveWayPrefix)) {
 					row.title = latest.title
 				}
 			}
-			if _, err := j.exec(ctx, lease, `update merge_window_verdicts set confirmed=$3,summary_sha256=$4,title=$5 where repo=$1 and head_sha=$2/*check*/`,
-				repo, head, row.confirmed, row.summary, row.title); err != nil {
+			if _, err := lease.Exec(ctx, `update check_run_verdicts set confirmed=$3,summary_sha256=$4,title=$5,
+				app_id=case when app_id=0 and check_run_id=$7 then $8 else app_id end where repo=$1 and head_sha=$2 and check_name=$6`,
+				repo, head, row.confirmed, row.summary, row.title, j.checkName, latest.id, appID); err != nil {
 				e.log().Error(j.logPrefix+" invalidate an observed publication", "head", head, "error", err)
 				unread[head], all = true, false
 				continue
 			}
 			posted[head] = row
 		}
-		if _, err := j.exec(ctx, lease, `update merge_window_post_attempts set
+		if _, err := lease.Exec(ctx, `update check_run_post_attempts set
 			unresolved=not((id=any($4::bigint[]) and received_run_id=any($5::bigint[])) or id=any($6::bigint[])),
 			observe_after=case when creates_run and received_run_id>0 and not(id=any($4::bigint[])) then null
 				when received_run_id=0 and success_held_until>$7 then success_held_until else $3::timestamptz end
-			where repo=$1 and head_sha=$2 and unresolved/*check*/`, repo, head, now.Add(PassInterval), o.receipts, observation.ids, o.settled, now); err != nil {
+			where `+inTurn(`repo=$1 and head_sha=$2 and check_name=$8 and unresolved`), repo, head, now.Add(PassInterval), o.receipts, observation.ids, o.settled, now, j.checkName); err != nil {
 			e.log().Error(j.logPrefix+" schedule publication observation", "head", head, "error", err)
 			unread[head], all = true, false
 		} else {
@@ -573,7 +575,7 @@ func (j publicationJournal) recoverLostCreates(e *Evaluator, ctx context.Context
 	}
 	defer tx.Rollback(ctx)
 	for _, attempt := range found {
-		if _, err := j.exec(ctx, tx, `update merge_window_post_attempts set received_run_id=$2 where id=$1 and unresolved and received_run_id=0/*check*/`,
+		if _, err := tx.Exec(ctx, `update check_run_post_attempts set received_run_id=$2 where `+inTurn(`id=$1 and unresolved and received_run_id=0`),
 			attempt, observed.byExternalID[createExternalID(head, attempt)]); err != nil {
 			return nil, err
 		}

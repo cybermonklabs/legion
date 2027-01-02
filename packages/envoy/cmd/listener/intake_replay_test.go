@@ -60,7 +60,7 @@ func withIntakeReplayQueues(t *testing.T, test func(*testing.T, *queuetest.Fixtu
 
 func openIntakeReplayRoutes(t *testing.T, gate *startingGate, client *bus.Client, publisher webhook.Publisher, lane webhook.CILane, ci *cistore.Store, merge webhook.MergeStateObserver, stamp *clocktest.Fake, secret string, opts ...webhook.GitHubOption) {
 	t.Helper()
-	guard := openIntakeRepeatGuard(testwait.Context(t), client, 1, gate.logger.Slog())
+	guard := openIntakeRepeatGuard(testwait.Context(t), client, 1, gate.logger.Slog(), webhook.WithSettleClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	hooks := webhookRoutes(&webhook.WebhookConfig{
 		GitHub:     &webhook.GitHubWebhook{Secret: secret, MergeWindowAppID: intakeReplayApp},
 		Slack:      &webhook.SlackWebhook{Secret: secret},
@@ -691,7 +691,7 @@ func TestIntakeReplayRetriesUntilRepeatBucketIsMade(t *testing.T) {
 		return "", false
 	}))
 	logger := logging.NewWithWriter("test", io.Discard)
-	guard := openIntakeRepeatGuard(ctx, client, 1, logger.Slog())
+	guard := openIntakeRepeatGuard(ctx, client, 1, logger.Slog(), webhook.WithSettleClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	hooks := webhookRoutes(&webhook.WebhookConfig{
 		GitHub:     &webhook.GitHubWebhook{Secret: webhookSecret},
 		Slack:      &webhook.SlackWebhook{Secret: webhookSecret},

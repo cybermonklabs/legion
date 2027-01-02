@@ -1,6 +1,6 @@
 import type { Artifact, IssueSteps, StepRecord } from "@legion/contracts";
 import { newestTimeFirst } from "../../lib/timestamps";
-import { type StepTaskRows, stepTaskRows } from "../steps/steps-model";
+import { claimTasksOf, type StepTaskRows, stepTaskRows } from "../steps/steps-model";
 
 type ReadTask = Parameters<typeof stepTaskRows>[0];
 
@@ -8,11 +8,16 @@ export function planRuns(
   steps: IssueSteps | undefined,
   artifact: Artifact | undefined,
   taskIds: ReadonlySet<string>
-): { cardRuns: ReadonlyMap<string, StepTaskRows>; otherTasks: readonly StepTaskRows[] } {
+): {
+  cardRuns: ReadonlyMap<string, StepTaskRows>;
+  claimTasks: readonly StepTaskRows[];
+  otherTasks: readonly StepTaskRows[];
+} {
   const cardRuns = new Map<string, StepTaskRows>();
   const otherTasks: StepTaskRows[] = [];
   const version = artifact?.versions?.at(-1)?.number;
   const conversations = new Set(steps?.conversation_sessions ?? []);
+  const claimTasks = claimTasksOf(steps).map((task) => stepTaskRows(task, conversations));
   const withVersions = (task: ReadTask): StepTaskRows => {
     const planVersions = new Map<string, string>();
     for (const run of task.steps ?? []) {
@@ -27,6 +32,7 @@ export function planRuns(
   };
 
   for (const task of steps?.tasks ?? []) {
+    if (task.claim_plan != null) continue;
     if (artifact === undefined || !taskIds.has(task.task)) {
       otherTasks.push(withVersions(task));
       continue;
@@ -51,7 +57,7 @@ export function planRuns(
       otherTasks.push(withVersions({ ...task, needs: null, planned: [], steps: other }));
     }
   }
-  return { cardRuns, otherTasks };
+  return { cardRuns, claimTasks, otherTasks };
 }
 
 export function newestRun(steps: IssueSteps): StepRecord | undefined {

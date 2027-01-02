@@ -211,6 +211,6 @@ func (in *Intake) keepPart(ctx context.Context, subject string, envelope *contra
 	if errors.As(f.err, &window) {
 		return in.parkPastCap(ctx, subject, window)
 	}
-	return saveOwedEnvelope(ctx, in.pool, envelope.SourceEventID, subject, envelope.Payload,
+	return saveOwedEnvelope(ctx, in.pool, envelope.SourceEventID, subject, owedPullSizePayload(envelope),
 		githubapp.ShownErr(f.err).Error(), envelopeReceivedAt(envelope))
 }
