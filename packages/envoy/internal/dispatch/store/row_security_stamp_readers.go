@@ -33,7 +33,7 @@ func (a afresh) copiedHomes(classes RowSecurityList, name string, edge RowSecuri
 }
 
 func (a afresh) writerHomes(classes RowSecurityList, name string) []rowHome {
-	return []rowHome{classes.writtenHome(name, a)}
+	return []rowHome{classes.writtenHome(name, "", a)}
 }
 
 func (afresh) unfilledCopies(rows func() (string, error)) (string, error) { return rows() }
