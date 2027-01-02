@@ -55,7 +55,7 @@ func TestOnlyRightAnswersPass(t *testing.T) {
 		"right, in a restore":            {settings: map[string]string{"BROKER_NATS_SESSION_PROFILES": "restore"}, told: untold},
 		"the broker names no path":       {settings: startsOnNative, told: untold, session: errPathNotTold.Error()},
 		"a database user who only reads": {told: onLegacy, onlyReads: true, session: "read-only transaction"},
-		"the account's token is not verified": {settings: cuts, told: onLegacy, service: "token did not verify", change: func(a *answers) {
+		"the account's token is not verified": {settings: cuts, told: onLegacy, service: "service token not verified", change: func(a *answers) {
 			a.today.ServiceToken = func(context.Context, string) (identity.Caller, error) {
 				return identity.Caller{}, errors.New("the token did not verify")
 			}
