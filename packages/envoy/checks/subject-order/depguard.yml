@@ -2533,6 +2533,7 @@ linters:
             - "!**/internal/dispatch/api/apitest/issuestatetest/*.go"
             - "!**/internal/dispatch/api/apitest/issuestest/*.go"
             - "!**/internal/dispatch/api/apitest/locksteps/*.go"
+            - "!**/internal/dispatch/api/apitest/routedrives/*.go"
             - "!**/internal/dispatch/api/apitest/testserver/*.go"
             - "!**/internal/dispatch/api/asks/*.go"
             - "!**/internal/dispatch/api/checkins/*.go"

@@ -264,9 +264,9 @@ func (kv KeyValue) StoredKeys(ctx context.Context, keys string, through uint64) 
 	if reads, ok := kv.legacy.(StoredKeyReads); ok {
 		return reads.StoredKeys(ctx, keys, through)
 	}
-	ctx, cancel := kv.boundedRead(ctx)
-	defer cancel()
 	listed, err := storedKeys(subjectsPrefix(kv.Bucket()), through, func(offset int) (subjectsPage, error) {
+		ctx, cancel := kv.boundedRead(ctx)
+		defer cancel()
 		return kv.subjectsPageAt(ctx, keys, offset)
 	})
 	if err != nil {

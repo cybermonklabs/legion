@@ -1,12 +1,11 @@
 import { expect, jest, spyOn, test } from "bun:test";
+import type { DispatchEvent, UserIssueState } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor } from "@testing-library/react";
-
 import { jump, realClock } from "../../__tests__/fake-clock";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { answerIssueStates } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
-import type { DispatchEvent, UserIssueState } from "../../api/types";
 import { TreeFoot } from "./TreeFoot";
 import { KEY, sampleNodes } from "./tree-fixtures";
 import type { ConversationTreeRead } from "./useConversationTree";
