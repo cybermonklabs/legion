@@ -63,6 +63,7 @@ var sightScopedByTheHandler = map[string]string{
 
 var sightReceivedByTheCaller = map[string][2]string{
 	"GET /api/v2/issues/{key}/workflow": {"people", "notices"},
+	apitest.InternalWorkflowRead:        {"people", "notices"},
 }
 
 type sightCounts map[string]int

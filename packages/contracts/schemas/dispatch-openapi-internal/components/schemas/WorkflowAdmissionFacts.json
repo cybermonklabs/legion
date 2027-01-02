@@ -12,8 +12,8 @@
     },
     "rank": {
       "type": [
-        "null",
-        "string"
+        "string",
+        "null"
       ]
     }
   },

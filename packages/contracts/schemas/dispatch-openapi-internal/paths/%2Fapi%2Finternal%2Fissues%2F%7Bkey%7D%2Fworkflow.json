@@ -1,12 +1,20 @@
 {
   "get": {
-    "description": "Read one issue's selected plan, current custody, attempts, launches, report evidence, applicable check states, recorded delivery, open failure rounds, approval basis and exact asks and waits in one database snapshot. A task's ready field describes a new take. Its launch_ready field tells the holder whether the current attempt still meets the input requirements for confirmation at the returned readiness revision. Daemons sending Legion-Task-Return: grouped use an explicit Return. For other proven daemons, ready can also offer settled failed work for an ordinary take. A historical run that an agent of a private project recorded is left out of the attempts for a caller who cannot see that project, and step.attempt counts the runs that are left. The authenticated person or proven session sees only the notices it can receive. Dispatch-Trees: 1 adds display trees beside the stored text of the returned asks, answers, resolutions and reviews, field_trees beside an attempt's report, as the run report read does, and text_tree and role_prompt_tree beside the text and role_prompt of the plan's tasks and of each attempt's definition.",
+    "description": "Read one issue's selected plan, current custody, attempts, launches, report evidence, applicable check states, recorded delivery, open failure rounds, approval basis and exact asks and waits in one database snapshot. A task's ready field describes a new take. Its launch_ready field tells the holder whether the current attempt still meets the input requirements for confirmation at the returned readiness revision. A historical run that an agent of a private project recorded is left out of the attempts for a caller who cannot see that project, and step.attempt counts the runs that are left. The authenticated person or proven session sees only the notices it can receive.",
     "operationId": "getApiInternalIssuesByKeyWorkflow",
     "parameters": [
       {
         "name": "key",
         "in": "path",
         "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "Legion-Task-Return",
+        "in": "header",
+        "description": "grouped says that the caller returns a task with an explicit Return. For any other proven daemon, ready can also offer settled failed work for an ordinary take.",
         "schema": {
           "type": "string"
         }
@@ -46,6 +54,13 @@
           "Dispatch-Caller": {
             "style": "simple",
             "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          "Vary": {
+            "style": "simple",
+            "description": "The request headers that the answer depends on.",
             "schema": {
               "type": "string"
             }
@@ -99,9 +114,6 @@
       }
     },
     "x-auth": "any",
-    "x-cli": {
-      "no_command": "program-only:task-workflow"
-    },
     "x-programs": [
       "the Legion daemon",
       "the plugins' legion tool"
@@ -115,11 +127,13 @@
       "BROKER_TOKEN_PROOF_INVALID": 401,
       "BROKER_TOKEN_RATE_LIMITED": 429,
       "BROKER_UNAVAILABLE": 503,
+      "CAP_EXCEEDED": 400,
       "DEPLOYS_ONLY_TOKEN": 403,
       "DOC_NEWER_CONTENT": 409,
       "DOC_SCHEMA": 409,
       "IDENTITY_ERROR": 500,
       "INTERNAL": 500,
+      "INVALID_INPUT": 400,
       "INVALID_MARKDOWN": 400,
       "INVALID_QUERY": 400,
       "INVALID_UTF8": 400,
