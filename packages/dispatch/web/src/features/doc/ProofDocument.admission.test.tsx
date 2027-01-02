@@ -1189,33 +1189,50 @@ test("a page with no connection dot tells each refusal in the document's line: t
   }
 });
 
-test("the words of a refused edit go once another tab discards the edit, and stay for an edit that only this tab keeps", async () => {
+test("the words of a refused edit stay while another tab applies it and is refused, and go once it is discarded", async () => {
   const { callbacks, connections, refuseUpdate, sync, view } = renderProofDocument();
   const line = () => within(view.container).queryByRole("status");
-  const refuse = (keptInTab: number) =>
-    act(async () => {
-      refuseUpdate(
-        Promise.resolve({
-          changed: true,
-          dropped: 1,
-          kept: 1,
-          keptInTab,
-          reason: "DOC_TOO_LARGE",
-        })
-      );
-    });
   try {
     await sync();
-    await refuse(0);
-    await waitFor(() => expect(connections).toHaveLength(2));
-    act(() => callbacks[1]?.onPending({ count: 0, kept: 1, readOnly: false, stored: true }));
-    expect(line()).toHaveTextContent("It is kept in this browser.");
-    act(() => callbacks[1]?.onPending({ count: 0, kept: 0, readOnly: false, stored: true }));
-    expect(line()).toBeNull();
-    await refuse(1);
-    await waitFor(() => expect(connections).toHaveLength(3));
-    act(() => callbacks[2]?.onPending({ count: 0, kept: 0, readOnly: false, stored: true }));
-    expect(line()).toHaveTextContent("It is kept in this tab.");
+    for (const [index, { kept, keptInTab, words }] of [
+      { kept: 1, keptInTab: 0, words: "It is kept in this browser." },
+      { kept: 1, keptInTab: 1, words: "It is kept in this tab." },
+      { kept: 0, keptInTab: 0, words: "It could not be kept in this browser" },
+    ].entries()) {
+      await act(async () => {
+        refuseUpdate(
+          Promise.resolve({
+            changed: true,
+            dropped: 1,
+            kept,
+            keptInTab,
+            reason: "DOC_TOO_LARGE",
+          })
+        );
+      });
+      await waitFor(() => expect(connections).toHaveLength(index + 2));
+      const pending = (count: number, stillKept: number) =>
+        act(() =>
+          callbacks[index + 1]?.onPending({
+            count,
+            kept: stillKept,
+            readOnly: false,
+            stored: true,
+          })
+        );
+      pending(0, kept);
+      expect(line()).toHaveTextContent(words);
+      pending(1, 0);
+      expect(line()).toHaveTextContent(words);
+      pending(0, kept);
+      expect(line()).toHaveTextContent(words);
+      pending(0, 0);
+      if (kept > 0) {
+        expect(line()).toBeNull();
+      } else {
+        expect(line()).toHaveTextContent(words);
+      }
+    }
   } finally {
     view.unmount();
   }

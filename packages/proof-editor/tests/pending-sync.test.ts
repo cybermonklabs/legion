@@ -9,6 +9,7 @@ import * as Y from "yjs";
 import { keptEntries } from "../src/kept-text";
 import { documentContainsSnapshot } from "../src/parking";
 import {
+  applyKeptRows,
   discardPendingEdits,
   listKeptForInbox,
   listKeptRows,
@@ -2375,7 +2376,7 @@ test("a refusal of content a recovery row holds parks that row and adds one that
 
   page.sync.refusalSeen(new Map([[8101, refusedAt]]));
   await page.sync.frameReceived(syncStatusFrame(false));
-  expect(await page.sync.refused()).toEqual(outcome(0, true));
+  expect(await page.sync.refused()).toEqual(outcome(1));
 
   expect(await rowsOf(artifact)).toContainEqual(recoveryKey);
   const [row, ...others] = await recoveryRows(artifact);
@@ -2513,12 +2514,23 @@ test("an edit that another tab sent too, and set apart at its refusal, counts as
   expect(await refuse(page.sync, [[page.doc.clientID, refusedAt]])).toEqual(outcome(1));
 });
 
-function replaceText(doc: Y.Doc, index: number): void {
+function replaceText(doc: Y.Doc, index: number, replacement = "replacement"): void {
   doc.transact(() => {
     const text = blockText(doc, index);
     text.delete(0, text.length);
-    text.insert(0, "replacement");
+    text.insert(0, replacement);
   });
+}
+
+async function openRetaining(artifact: string, server: Y.Doc) {
+  const page = await retainingPage(artifact, server);
+  await admit(page.sync, false);
+  return page;
+}
+
+async function parkedKeys(artifact: string): Promise<PendingKey[]> {
+  const { rows } = await listKeptRows(artifact, undefined);
+  return sortedKeys(rows.filter((row) => row.parked).map((row) => row.key)) as PendingKey[];
 }
 
 async function sendsNoDeletion(artifact: string, server: Y.Doc): Promise<void> {
@@ -2556,38 +2568,192 @@ test("a refused replacement that two tabs restored leaves the document's text an
   expect(rows.filter((row) => row.parked).map((row) => row.key)).toEqual([key]);
 });
 
-test("a refused replacement that a tab holds only through its recovery row, since another tab set it apart, leaves the document's text", async () => {
+async function firstOfTwoRefusedInTwoTabs(artifact: string, server: Y.Doc) {
+  const first = await openRetaining(artifact, server);
+  const second = await openRetaining(artifact, server);
+  expect(await refuse(first.sync, [[9001, 0]])).toEqual(outcome(1));
+  first.sync.destroy();
+  const firstAgain = await openRetaining(artifact, server);
+  expect(await refuse(second.sync, [[9001, 0]])).toEqual(outcome(1));
+  second.sync.destroy();
+  return firstAgain;
+}
+
+for (const reopened of ["before", "after"] as const) {
+  test(`a second refused replacement, which the recovery rows of two tabs hold, leaves the document's text and is kept once: a tab opened ${reopened} the other tab set it apart`, async () => {
+    const artifact = artifactId();
+    const server = serverWith("shared", 100);
+    appendParagraph(server, "second");
+    const keys: PendingKey[] = [];
+    for (const [index, client] of [9001, 9002].entries()) {
+      const change = changeOf(browserDoc(client, server), (doc) => replaceText(doc, index));
+      keys.push(await storedRow(artifact, client, change));
+    }
+    const firstAgain = await firstOfTwoRefusedInTwoTabs(artifact, server);
+    const secondAgain = reopened === "before" ? await openRetaining(artifact, server) : undefined;
+
+    expect(await refuse(firstAgain.sync, [[9002, 0]])).toEqual(outcome(1));
+    firstAgain.sync.destroy();
+    if (secondAgain !== undefined) {
+      expect(await refuse(secondAgain.sync, [[9002, 0]])).toEqual(outcome(1));
+      secondAgain.sync.destroy();
+    }
+
+    await sendsNoDeletion(artifact, server);
+    expect(await parkedKeys(artifact)).toEqual(keys);
+  });
+}
+
+async function sendsNothingLonger(artifact: string, server: Y.Doc): Promise<void> {
+  const longest = shown(server).length;
+  const next = await retainingPage(artifact, server);
+  const provided = sentByProvider(next.doc);
+  await admit(next.sync, false);
+  for (const update of [...provided, ...next.sent]) {
+    Y.applyUpdate(server, update);
+    expect(shown(server).length).toBeLessThanOrEqual(longest);
+  }
+}
+
+test("a replacement that recovery rows hold beside two refused edits is sent with what it deletes", async () => {
   const artifact = artifactId();
   const server = serverWith("shared", 100);
   appendParagraph(server, "second");
-  for (const [index, client] of [9001, 9002].entries()) {
-    await storedRow(
-      artifact,
-      client,
-      changeOf(browserDoc(client, server), (doc) => replaceText(doc, index))
-    );
+  appendParagraph(server, "a long text");
+  const keys: PendingKey[] = [];
+  for (const [index, client, text] of [
+    [0, 9001, "refused one"],
+    [1, 9002, "refused two"],
+    [2, 9003, "as long now"],
+  ] as const) {
+    const change = changeOf(browserDoc(client, server), (doc) => replaceText(doc, index, text));
+    keys.push(await storedRow(artifact, client, change));
   }
-  const open = async () => {
-    const page = await retainingPage(artifact, server);
-    await admit(page.sync, false);
-    return page;
-  };
-  const first = await open();
-  const second = await open();
+  const firstAgain = await firstOfTwoRefusedInTwoTabs(artifact, server);
+  firstAgain.sync.destroy();
+  const third = await openRetaining(artifact, server);
+  expect(await refuse(third.sync, [[9002, 0]])).toEqual(outcome(1));
+  third.sync.destroy();
+
+  await sendsNothingLonger(artifact, server);
+  expect(shown(server)).toContain(">as long now<");
+  expect(shown(server)).not.toContain("refused");
+  expect(await parkedKeys(artifact)).toEqual(keys.slice(0, 2));
+});
+
+test("a replacement with a row of its own is sent with what it deletes, though a recovery row that is set apart holds it too", async () => {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  const author = browserDoc(9003, server);
+  await storedRow(
+    artifact,
+    9003,
+    changeOf(author, (doc) => replaceText(doc, 0, "spared"))
+  );
+  const refused = browserDoc(9004, author);
+  appendParagraph(refused, "refused");
+  const recoveryKey = await storedRecovery(artifact, 9004, Y.encodeStateAsUpdate(refused));
+  const page = await openRetaining(artifact, server);
+  expect(await refuse(page.sync, [[9004, 0]])).toEqual(outcome(1));
+  page.sync.destroy();
+
+  await sendsNothingLonger(artifact, server);
+  expect(shown(server)).toContain(">spared<");
+  expect(shown(server)).not.toContain("refused");
+  expect(await parkedKeys(artifact)).toEqual([recoveryKey]);
+});
+
+async function typedThenReplaced(artifact: string, server: Y.Doc) {
+  const author = browserDoc(9003, server);
+  const typed = changeOf(author, (doc) => typeInto(doc, " typed"));
+  const replacedAt = Y.getState(author.store, 9003);
+  await storedRow(artifact, 9003, typed);
+  const replacement = changeOf(author, (doc) => replaceText(doc, 0));
+  const key = await storedRow(artifact, 9003, replacement);
+  return { author, key, replacedAt };
+}
+
+async function savesWhatWasTyped(artifact: string, server: Y.Doc): Promise<void> {
+  const next = await retainingPage(artifact, server);
+  const provided = sentByProvider(next.doc);
+  await admit(next.sync, false);
+  for (const update of [...provided, ...next.sent]) {
+    Y.applyUpdate(server, update);
+  }
+  expect(paragraphText(server).toString()).toBe("shared typed");
+}
+
+test("text typed before a refused replacement took it out is sent, though the recovery row of an earlier refusal held the replacement", async () => {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  const { key, replacedAt } = await typedThenReplaced(artifact, server);
+  const refusedKey = await storedRow(
+    artifact,
+    9001,
+    changeOf(browserDoc(9001, server), (doc) => appendParagraph(doc, "refused"))
+  );
+  const first = await openRetaining(artifact, server);
   expect(await refuse(first.sync, [[9001, 0]])).toEqual(outcome(1));
   first.sync.destroy();
-  const firstAgain = await open();
+  const second = await openRetaining(artifact, server);
+  expect(await refuse(second.sync, [[9003, replacedAt]])).toEqual(outcome(1));
+  second.sync.destroy();
+
+  await savesWhatWasTyped(artifact, server);
+  expect(await parkedKeys(artifact)).toEqual([refusedKey, key]);
+});
+
+test("a recovery row that no longer holds the text a set apart edit took out is set apart, and that text is sent", async () => {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  const { author, key } = await typedThenReplaced(artifact, server);
+  const recoveryKey = await storedRecovery(artifact, 9004, Y.encodeStateAsUpdate(author));
+  await (await storeFor(artifact, 9003)).park([key]);
+
+  await savesWhatWasTyped(artifact, server);
+  expect(await parkedKeys(artifact)).toEqual([key, recoveryKey]);
+});
+
+test("a refused edit that is applied again before another tab handles its refusal is still sent, and counts as one edit kept", async () => {
+  const artifact = artifactId();
+  const server = serverWith("shared", 100);
+  const refused = changeOf(browserDoc(9001, server), (doc) => appendParagraph(doc, "refused"));
+  const key = await storedRow(artifact, 9001, refused);
+  const first = await openRetaining(artifact, server);
+  const second = await openRetaining(artifact, server);
+  expect(await refuse(first.sync, [[9001, 0]])).toEqual(outcome(1));
+  first.sync.destroy();
+  await applyKeptRows([key], { deleteCount: undefined, login: undefined });
+
   expect(await refuse(second.sync, [[9001, 0]])).toEqual(outcome(1));
   second.sync.destroy();
-  expect(await refuse(firstAgain.sync, [[9002, 0]])).toEqual(outcome(1));
-  firstAgain.sync.destroy();
-  const secondAgain = await open();
-  expect(shown(secondAgain.doc)).toContain("replacement");
 
-  expect(await refuse(secondAgain.sync, [[9002, 0]])).toEqual(outcome(0, true));
-  secondAgain.sync.destroy();
+  expect(await parkedKeys(artifact)).toEqual([]);
+  expect((await openRetaining(artifact, server)).sent).toContainEqual(refused);
+});
 
-  await sendsNoDeletion(artifact, server);
+test("a refused edit that another tab set apart is not reported lost where the browser cannot read which edits are set apart", async () => {
+  const logged = quietConsoleError();
+  try {
+    const artifact = artifactId();
+    const server = serverWith("shared", 100);
+    await storedRow(
+      artifact,
+      9001,
+      changeOf(browserDoc(9001, server), (doc) => appendParagraph(doc, "refused"))
+    );
+    const first = await openRetaining(artifact, server);
+    const second = await retainingPage(artifact, server, (store) => ({
+      ...store,
+      setApart: () => Promise.reject(new Error("the store could not be read")),
+    }));
+    await admit(second.sync, false);
+    expect(await refuse(first.sync, [[9001, 0]])).toEqual(outcome(1));
+
+    expect(await refuse(second.sync, [[9001, 0]])).toEqual(outcome(1, true, 1, 1));
+  } finally {
+    logged.mockRestore();
+  }
 });
 
 test("a page with no IndexedDB keeps its rows in memory through a refusal: the next admission sends the independent row and nothing of the refused row or the row after it", async () => {
@@ -3321,7 +3487,7 @@ test("what only the second of two overlapping recovery rows holds is sent by the
     await deleteStoredRowsOf(artifact);
     await refuseStep2(page, server);
 
-    expect(await refuse(page.sync, [[9681, 0]])).toEqual(outcome(0, true));
+    expect(await refuse(page.sync, [[9681, 0]])).toEqual(outcome(2, true, 2, 2));
 
     const { rows } = await listKeptRows(artifact, keptWriter.login);
     expect(
@@ -3593,7 +3759,7 @@ test("what a recovery row holds beside refused content is sent by the next admis
     expect(shown(page.doc)).toContain(">refused<");
     await refuseStep2(page, server);
 
-    expect(await refuse(page.sync, [[9691, 0]])).toEqual(outcome(0, true));
+    expect(await refuse(page.sync, [[9691, 0]])).toEqual(outcome(1, true, 1, 1));
 
     const next = await writerPage(artifact, 9694, server);
     const provided = sentByProvider(next.doc);
@@ -3928,7 +4094,7 @@ for (const kind of ["ordinary", "recovery"] as const) {
       }
       sync.frameWritten(updateFrame(restoredBytes.at(-1) ?? Uint8Array.of(0, 0)));
       await sync.frameReceived(syncStatusFrame(false));
-      expect(await refuse(sync, [[7001, 0]])).toEqual(outcome(kind === "ordinary" ? 1 : 0, true));
+      expect(await refuse(sync, [[7001, 0]])).toEqual(outcome(1));
       expect(sent).toEqual(sentBeforeAnswers);
       const recovery = await recoveryUpdate(artifact);
       const recovered = browserDoc(6002, server);
