@@ -135,14 +135,15 @@ const renderings = (
     cell: ({ row }) => {
       const key = row.original.issue.key;
       return (
-        <span className="flex items-center gap-1 font-semibold whitespace-nowrap">
+        <span className="flex items-center gap-1 font-semibold">
           <Link
             aria-label={key}
-            className={`${linkText} ${linkHoverText}`}
+            className={`min-w-0 [overflow-wrap:anywhere] ${linkText} ${linkHoverText}`}
             to={buildIssuePath({ key, kind: "issue" })}
             {...referenceTriggerProps({ key, kind: "issue" })}
           >
-            {key}
+            {issueProject(key)}-<wbr />
+            {issueNumber(key)}
           </Link>
           {issueIsUnread(row.original.issue, userState?.[key]?.last_read_seq ?? 0) ? (
             <UnreadDot />

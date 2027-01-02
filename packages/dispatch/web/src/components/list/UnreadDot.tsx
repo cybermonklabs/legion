@@ -7,5 +7,11 @@ export function issueIsUnread(issue: IssueSummary, lastReadSequence: number): bo
 }
 
 export function UnreadDot(): ReactNode {
-  return <span aria-hidden className={`size-2 rounded-full ${badgeBlocking.bg}`} title="Unread" />;
+  return (
+    <span
+      aria-hidden
+      className={`size-2 shrink-0 rounded-full ${badgeBlocking.bg}`}
+      title="Unread"
+    />
+  );
 }

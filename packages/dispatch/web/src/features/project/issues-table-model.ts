@@ -256,6 +256,7 @@ export const ISSUE_TABLE_COLUMNS: LayoutColumns = {
       flexibleMin: phoneMin("title"),
     },
     flexible: "title" satisfies ColumnId,
+    breaks: "key" satisfies ColumnId,
   },
 };
 

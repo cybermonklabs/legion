@@ -124,6 +124,25 @@ test("the line's pixel goes to the last pinned column that is shown, in both for
   expect(widthsFor(1000, needs, long).sizing).toMatchObject({ key: 131 });
 });
 
+test("a long value gives up what the next pinned column needs to stay, down to its column's own size", () => {
+  const pins = HEADED.pins && { ...HEADED.pins, breaks: "key" };
+  const pinnedFor = (title: number, columns: LayoutColumns = { ...FITTED, pins }) => {
+    const needs = { count: 76, key: 60, owner: 112, title };
+    using table = drawTable(640, needs, { columns, values: { key: 200 } });
+    const { pinned, sizing } = table.drawn();
+    return { key: sizing.key, pinned };
+  };
+  const both = ["key", "title"];
+  expect(pinnedFor(180), "both have room").toEqual({ key: 200, pinned: both });
+  expect(pinnedFor(200), "the title is 16 px short").toEqual({ key: 184, pinned: both });
+  expect(pinnedFor(280), "the key is at its size").toEqual({ key: 104, pinned: both });
+  expect(pinnedFor(281), "no room for both").toEqual({ key: 201, pinned: ["key"] });
+  expect(pinnedFor(200, FITTED), "a value that may not break").toEqual({
+    key: 201,
+    pinned: ["key"],
+  });
+});
+
 test("a heading that is narrower in the form for a phone does not choose the form, a long value does", () => {
   const form = (boxWidth: number, heading: number, value: number) =>
     widthsFor(

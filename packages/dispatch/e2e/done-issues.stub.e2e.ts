@@ -1,6 +1,6 @@
 /** @stack stub How tall the rows of a project's done issues are, how wide the keys of its issues, which
- *  labels a done issue shows and where in its row, and where its tables end, with and without the bar
- *  of a selection: what the browser draws of a fixed answer. */
+ *  labels a done issue shows and where in its row, which columns stay on a sideways scroll, and where
+ *  its tables end, with and without the bar of a selection: what the browser draws of a fixed answer. */
 import { expect, type Page } from "@playwright/test";
 
 import type { Result } from "../web/src/api/paths";
@@ -154,7 +154,7 @@ const drawnRows = (page: Page) =>
           if (height === 0) return "not drawn";
           return bottom <= foot ? "whole" : top >= foot ? "left out" : "cut";
         }),
-        dotBeside: dot !== undefined && dot.top < keyBox.bottom && dot.bottom > keyBox.top,
+        dotBeside: dot?.width === 8 && dot.top < keyBox.bottom && dot.bottom > keyBox.top,
         edges:
           Number.parseFloat(style.paddingTop) +
           Number.parseFloat(style.paddingBottom) +
@@ -193,17 +193,22 @@ const drawnRows = (page: Page) =>
     })
   );
 
+const openView = async (page: Page, view: "Done" | "Open") => {
+  if (view === "Open") {
+    await page.route("**/api/v1/issues?*open=true*", (route) =>
+      route.fulfill({ json: rows.map((row) => ({ ...row, closed_at: null, status: "todo" })) })
+    );
+  }
+  await page.goto(`/projects/WAREHOUSES/issues${view === "Done" ? "?view=done" : ""}`);
+  await expect(page.locator(`[data-agent-name="${AUTHOR}"]`).first()).toContainText("Builder");
+};
+
 for (const view of ["Done", "Open"] as const) {
   // SLOW(>=2s): 2.0 to 3.2 s in a gVisor pod - one load of the page at each of two widths
   test(`in ${view} no key breaks${view === "Done" ? ", and no row is taller than two lines" : ""} @phone`, async ({
     hasTouch,
     page,
   }) => {
-    if (view === "Open") {
-      await page.route("**/api/v1/issues?*open=true*", (route) =>
-        route.fulfill({ json: rows.map((row) => ({ ...row, closed_at: null, status: "todo" })) })
-      );
-    }
     const sizes = hasTouch
       ? [page.viewportSize() ?? { height: 0, width: 0 }, { height: 1180, width: 820 }]
       : [
@@ -212,13 +217,14 @@ for (const view of ["Done", "Open"] as const) {
         ];
     for (const size of sizes) {
       await page.setViewportSize(size);
-      await page.goto(`/projects/WAREHOUSES/issues${view === "Done" ? "?view=done" : ""}`);
-      await expect(page.locator(`[data-agent-name="${AUTHOR}"]`).first()).toContainText("Builder");
+      await openView(page, view);
       const drawn = await drawnRows(page);
       expect(drawn.map(({ key }) => key)).toEqual(rows.map(({ key }) => key));
       for (const row of drawn) {
         const name = `${row.key} at ${size.width} px`;
-        expect.soft(row, name).toMatchObject({ dotBeside: true, keyLines: 1, whole: true });
+        const keyLines =
+          view === "Open" && size.width === 820 && row.key === "WAREHOUSES-10498" ? 2 : 1;
+        expect.soft(row, name).toMatchObject({ dotBeside: true, keyLines, whole: true });
         if (view === "Done") {
           expect.soft(row.counts, `${name}: no count is cut`).not.toContain("cut");
           if (row.key === "WAREHOUSES-10498" && size.width === 1440)
@@ -239,6 +245,36 @@ for (const view of ["Done", "Open"] as const) {
         expect(foot && size.height - foot.y - foot.height, "the room under the pager").toBeLessThan(
           40
         );
+      }
+    }
+  });
+}
+
+for (const [view, widths] of [
+  ["Done", [860, 960]],
+  ["Open", [740, 840]],
+] as const) {
+  test(`in ${view} Title stays in its place where the longest key leaves it no room, and a key takes two lines at most`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await openView(page, view);
+    for (const width of widths) {
+      await page.setViewportSize({ height: 900, width });
+      const title = page.locator("tr[data-issue-row] [data-issue-link]").first();
+      const box = page.getByTestId("issues-table-scroll");
+      const left = async () => (await title.boundingBox())?.x;
+      await expect.poll(async () => (await drawnRows(page))[0]?.keyLines).toBe(2);
+      const before = await left();
+      await box.evaluate((node) => node.scrollTo({ left: 200 }));
+      expect.soft(await left(), `Title's place at ${width} px`).toBe(before);
+      await box.evaluate((node) => node.scrollTo({ left: 0 }));
+      for (const row of await drawnRows(page)) {
+        const name = `${row.key} at ${width} px`;
+        expect.soft(row, name).toMatchObject({ dotBeside: true, whole: true });
+        expect.soft(row.keyLines, name).toBeLessThanOrEqual(2);
+        if (view === "Done")
+          expect.soft(row.height, name).toBeLessThanOrEqual(2 * row.lineHeight + row.edges);
       }
     }
   });
