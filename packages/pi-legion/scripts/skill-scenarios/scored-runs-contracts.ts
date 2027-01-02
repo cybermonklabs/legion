@@ -10,6 +10,7 @@ import {
   OWNER_WALK_FORMS,
   OWNER_WALK_KINDS,
   SEPARATE_POD_KINDS,
+  SEPARATE_POD_SOURCES,
 } from "./run-name-parts";
 import { scoredFacts } from "./scored-scenarios";
 
@@ -933,10 +934,13 @@ export const OwnerWalkWorld = z
 export type OwnerWalkWorld = z.infer<typeof OwnerWalkWorld>;
 
 export type SeparatePodKind = (typeof SEPARATE_POD_KINDS)[number];
+export const SeparatePodSource = z.enum(SEPARATE_POD_SOURCES);
+export type SeparatePodSource = z.infer<typeof SeparatePodSource>;
 
 export const SeparatePodWorld = z.strictObject({
   scenario: z.literal("separate-pod"),
   kind: z.enum(SEPARATE_POD_KINDS),
+  source: SeparatePodSource.optional(),
   issue: issueKey,
   task: nonEmpty,
   workspace: absolutePath,
@@ -950,6 +954,7 @@ export type RecordedPlan = z.infer<typeof RecordedPlan>;
 export const SeparatePodFixture = z.strictObject({
   scenario: z.literal("separate-pod"),
   kind: z.enum(SEPARATE_POD_KINDS),
+  source: SeparatePodSource.optional(),
   project: z.string().regex(PROJECT_KEY_PATTERN),
   subject: issueKey,
   issues: z
