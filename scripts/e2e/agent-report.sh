@@ -253,12 +253,15 @@ judge_late() {
     def when: try (sub("[.][0-9]+"; "") | fromdateiso8601) catch null;
     def unmet: ($matched[0] | type) != "object" or $matched[0] == {} or any($matched[0][]; . < 1);
     def read: (.published | type) == "array" and (.at | type) == "number";
-    def notices: [.published[]? | .text = (.payload.reason? // null) | select(.text | strings | contains("has no final answer yet"))];
+    def notices: [.published[]? | select(.to | strings | test("(^|-)architect$")) | .text = (.payload.reason? // null)
+      | select(.text | strings | contains("has no final answer yet"))];
+    def took: (.status | type) == "number" and .status >= 200 and .status <= 299;
     ($during[0]) as $d | ($later[0]) as $l | ($published_before[0]) as $before | ($published_after[0]) as $after |
     ([$disk_during[0].reports[]? | select(.answer == null and (.attempt | IN($d[]?.id)))] | first) as $saved |
     ($saved.saved_at | if type == "string" then when else null end) as $at |
-    ($before | notices) as $first | ([$first[].key] | unique) as $keys |
-    [$after | notices | .[] | select(.key | IN($keys[]) | not)] as $second |
+    ($before | notices) as $first | ([$first[] | select(took) | .key] | unique) as $taken |
+    ([([$first[].key | sub(":r[0-9]+$"; "")] | unique | length), ($taken | length)] | max) as $messages |
+    [$after | notices | .[] | select(.key | IN($first[].key) | not)] as $second |
     [$l[]? | select(.receipt != null)] as $receipts |
     [
       (if unmet then "UNKNOWN the fault met no request of the issue" else empty end),
@@ -275,9 +278,8 @@ judge_late() {
     if $missing != [] then $missing[]
     else
       (if $first == [] then "the architect heard nothing of the report in \(($before.at - $at) / 60 | floor) minutes after its save"
-        elif ($keys | length) > 1 then "the architect got \($keys | length) messages about the report, want one"
-        elif all($first[]; (.status | type) != "number" or .status < 200 or .status > 299)
-          then "Envoy took no message to the architect" else empty end),
+        elif $messages > 1 then "the architect got \($messages) messages about the report, want one"
+        elif $taken == [] then "Envoy took no message to the architect" else empty end),
       ($first[] | select(.at < $at + 1770) | "the architect heard at \(.at | floor | todate), before 30 minutes after the save at \($saved.saved_at)"),
       ($first[] | select(.text | test("The last try: [^ ]") | not) | "the message to the architect does not give the last error"),
       (if $second != [] then "a second message about the report came after the daemon restarted" else empty end),
@@ -945,8 +947,8 @@ self_test() {
   local zero=1798761600 saved2='{"key":"k","attempt":"a","launch":1,"saved_at":"2027-01-01T00:00:00.123Z","facts":["k"],"answer":null}'
   local notice="The report for the attempt a of T-1, launch 1, that the implementer of T-1 saved at 2027-01-01T00:00:00Z has no final answer yet. The last try: dial tcp: connection refused"
   local printed='{"key":"k","saved":true,"sent":false}'$'\n''dispatch report: connect ECONNREFUSED; the report is saved'
-  # message AT KEY [STATUS]: one message that the daemon sent, AT seconds after the save.
-  message() { jq -cn --argjson at "$((zero + $1))" --arg key "$2" --arg reason "${4:-$notice}" --argjson status "${3:-200}" '{$at, to: "s", $key, text: "message-refused on T-1", payload: {$reason}, $status}'; }
+  # message AT KEY [STATUS] [REASON] [ROLE]: one message that the daemon sent to an agent, AT seconds after the save.
+  message() { jq -cn --argjson at "$((zero + $1))" --arg key "$2" --arg reason "${4:-$notice}" --argjson status "${3:-200}" --arg role "${5:-architect}" '{$at, to: "notifications.role.legion-p-t-1-\($role)", $key, text: "message-refused on T-1", payload: {$reason}, $status}'; }
   # published AT MESSAGE...: what the daemon sent, read AT seconds after the save.
   published() { jq -cn --argjson at "$((zero + $1))" '{$at, published: $ARGS.positional | map(fromjson)}' --args "${@:2}"; }
   late() {
@@ -975,6 +977,10 @@ self_test() {
     late "$each" "" published-after.json "$(published 2460 "$(message 1860 unanswered/k)")"
     late "$each" "the architect heard nothing of the report in 35 minutes" published-before.json "$(published 2100)" published-after.json "$(published 2460)"
     late "$each" "the architect heard nothing" published-before.json "$(published 2100 "$(message 1860 other "" "T-1 waits")")"
+    late "$each" "the architect heard nothing" published-before.json "$(published 2100 "$(message 1860 unanswered/k 200 "" implementer)")"
+    late "$each" "" published-before.json "$(published 2100 "$(message 1860 unanswered/k 404)" "$(message 1870 unanswered/k:r1)")" \
+      published-after.json "$(published 2460 "$(message 1860 unanswered/k 404)" "$(message 1870 unanswered/k:r1)")"
+    late "$each" "the architect got 2 messages" published-before.json "$(published 2100 "$(message 1860 unanswered/k)" "$(message 1870 unanswered/k:r1)")"
     late "$each" "the architect got 2 messages" published-before.json "$(published 2100 "$(message 1860 unanswered/k)" "$(message 1900 unanswered/l)")"
     late "$each" "before 30 minutes after the save" published-before.json "$(published 2100 "$(message 900 unanswered/k)")"
     late "$each" "" published-before.json "$(published 2100 "$(message 1790 unanswered/k)")"

@@ -47,7 +47,7 @@ Then nobody can send it, and the run passes only when the judge says so.
 
 In `refused` the first summary of the agent holds an ask block, which a report cannot hold: Dispatch refuses it with 400 `DECISION_BLOCK_IN_BODY` at every send.
 A pull request that does not exist does not do for this case: Dispatch keeps such a report pending (503 `RUN_REPORT_PULL_IDENTITY_UNAVAILABLE`) and does not refuse it.
-The architect hears of a refusal in a message of Dispatch (`read ISSUE messages architect`), and Envoy must have taken it: its delivery is `sent`, or `queued` for an agent that is in a turn or stopped.
+The architect hears of a refusal in a message of Dispatch (`read ISSUE messages architect`), and Envoy must have taken it: its delivery is `sent`, or `queued` for an agent that does not run now.
 
 **Who sends.**
 Every case also judges each request with a report or a declared wait that reached Dispatch or the fault (`read ISSUE sent`): its sender, its launch and the run of the agent whose login it has.

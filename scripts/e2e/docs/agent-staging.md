@@ -130,6 +130,7 @@ Times are in Unix seconds.
 - `work`: Dispatch's workflow of the issue.
   The project's default steps can start an implementer before the architect has registered its plan, and the registration ends it.
   The attempt of that implementer stands in `before_plan`, apart from the others, and `conversation` leaves out its sessions.
+  An implementer that starts without the plan after the plan's first one stands with the others.
 
 - `pod`: `name`, `uid`, `node`, `phase`, and `ready` and `restarts` of the launcher's container, or null without a pod.
 

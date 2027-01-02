@@ -687,6 +687,7 @@ async function filesOf(pod: Pod, find: string): Promise<[string, string][]> {
 
 type Attempt = {
   definition: { role: string; block_id?: string };
+  started_at?: string;
   launches: { agent_key?: string; session?: string; ended_at?: string | null }[];
 };
 type Workflow = { attempts: Attempt[]; before_plan?: Attempt[] };
@@ -728,8 +729,13 @@ async function dispatch(...args: string[]): Promise<string> {
   });
 }
 function plannedIn(work: Workflow): Workflow {
-  const early = ({ definition }: Attempt) =>
-    definition.role === "implementer" && !definition.block_id;
+  const implementers = work.attempts.filter(({ definition }) => definition.role === "implementer");
+  const planned = implementers.filter(({ definition }) => definition.block_id);
+  const plan = Math.min(...planned.map(({ started_at }) => Date.parse(started_at ?? "")));
+  const early = (attempt: Attempt) =>
+    implementers.includes(attempt) &&
+    !attempt.definition.block_id &&
+    Date.parse(attempt.started_at ?? "") < plan;
   return {
     ...work,
     attempts: work.attempts.filter((attempt) => !early(attempt)),
@@ -3035,15 +3041,21 @@ async function selfTest() {
     ),
     { all: ["s1", "s3"], runs: true }
   );
-  const attempt = (role: string, session: string, block_id?: string) => ({
+  const attempt = (role: string, second: number, session: string, block_id?: string) => ({
     definition: { role, block_id },
+    started_at: `2027-01-01T00:00:0${second}Z`,
     launches: [{ agent_key: role, session }, {}],
   });
-  const planner = attempt("planner", "s0");
-  const early = attempt("implementer", "s1");
-  const ofThePlan = attempt("implementer", "s2", "T-1/plan-md#work@1");
-  same("the attempts of the plan", plannedIn({ attempts: [planner, early, ofThePlan] }), {
-    attempts: [planner, ofThePlan],
+  const planner = attempt("planner", 0, "s0");
+  const early = attempt("implementer", 1, "s1");
+  const ofThePlan = attempt("implementer", 2, "s2", "T-1/plan-md#work@1");
+  const extra = attempt("implementer", 3, "s3");
+  same("the attempts of the plan", plannedIn({ attempts: [planner, early, ofThePlan, extra] }), {
+    attempts: [planner, ofThePlan, extra],
+    before_plan: [early],
+  });
+  same("the attempts of an issue without its plan", plannedIn({ attempts: [planner, early] }), {
+    attempts: [planner],
     before_plan: [early],
   });
   const ended = launched({ agent_key: "a", session: "s1", ended_at: "x" }, { agent_key: "a" });
