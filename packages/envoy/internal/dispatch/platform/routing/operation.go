@@ -64,7 +64,7 @@ type BodyForm struct {
 
 // AnswerForm is what the output's type does not state of the answers (AnswerSet). PassedOn describes each
 // range of statuses, such as 2XX, that the answer passes on from another server: the document states the
-// ranges in place of the status of the operation's success.
+// ranges in place of the status of the operation's success, so the output has neither a Body nor a header.
 type AnswerForm struct {
 	Headers            map[string]string
 	Nullable           bool
@@ -199,6 +199,9 @@ func (op Operation[I, O]) answers() (AnswerSet, error) {
 	}
 	if answers.Headers, err = outputHeaders(output, op.Answers.Headers); err != nil {
 		return answers, err
+	}
+	if len(op.Answers.PassedOn) > 0 && (typ != nil || len(answers.Headers) > 0) {
+		return answers, errors.New("its Answers pass on the statuses of another server, and its output has a Body or a header, of which the document would say nothing: give the output neither")
 	}
 	if typ != nil && typ.Kind() == reflect.Pointer {
 		typ = typ.Elem()

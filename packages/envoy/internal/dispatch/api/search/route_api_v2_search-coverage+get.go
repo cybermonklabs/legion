@@ -8,14 +8,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/search-coverage", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightFiltered, OnRequestPool: true,
-		OwnerRules: []store.OwnerRule{ownerrule.ReadsSearchCoverage},
+		OwnerRules: []ownerrule.Rule{ownerrule.ReadsSearchCoverage},
 		Read:       core.ReadNoHistory,
 		Description: "Meaning search's coverage: the configured " +
 			"embedder's identity, its place (bedrock, azure, or dev for a local harness) and model, all three null " +

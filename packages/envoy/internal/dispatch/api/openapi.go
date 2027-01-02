@@ -944,22 +944,19 @@ type authorityExtension struct {
 }
 
 func CallerCodes() []apicode.Code {
-	return []apicode.Code{
-		apicode.Unauthorized, apicode.TokenRevoked, apicode.TokenExpired, apicode.OIDCTokenInvalid, apicode.OIDCIssuerUnavailable,
-		apicode.BrokerTokenNotActive, apicode.BrokerTokenKeyMismatch, apicode.BrokerTokenProofInvalid,
-		apicode.BrokerTokenNotASession, apicode.BrokerTokenRateLimited, apicode.BrokerUnavailable,
-		apicode.ProofStoreUnavailable, apicode.TransactionTimeout,
-		apicode.NoIdentity, apicode.SigninUnavailable, apicode.IdentityError,
-	}
+	return append(presentedTokenCodes(), apicode.TransactionTimeout, apicode.NoIdentity, apicode.SigninUnavailable, apicode.IdentityError)
 }
 
 func tokenCodes() []apicode.Code {
+	return append(presentedTokenCodes(), apicode.ApproveOnlyToken, apicode.ResultsOnlyToken, apicode.ReadOnlyToken,
+		apicode.DelegationOnlyToken, apicode.DeploysOnlyToken, apicode.SignInRequired)
+}
+
+func presentedTokenCodes() []apicode.Code {
 	return []apicode.Code{
 		apicode.Unauthorized, apicode.TokenRevoked, apicode.TokenExpired, apicode.OIDCTokenInvalid, apicode.OIDCIssuerUnavailable,
 		apicode.BrokerTokenNotActive, apicode.BrokerTokenKeyMismatch, apicode.BrokerTokenProofInvalid,
 		apicode.BrokerTokenNotASession, apicode.BrokerTokenRateLimited, apicode.BrokerUnavailable, apicode.ProofStoreUnavailable,
-		apicode.ApproveOnlyToken, apicode.ResultsOnlyToken, apicode.ReadOnlyToken, apicode.DelegationOnlyToken, apicode.DeploysOnlyToken,
-		apicode.SignInRequired,
 	}
 }
 

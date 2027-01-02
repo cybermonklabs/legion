@@ -589,8 +589,8 @@ func TestTheDocumentStatesTheBodyOfARequestThatItsModuleReads(t *testing.T) {
 		{"no body, in a request that the decoder reads", false, nil, ""},
 	} {
 		set := routing.NewSet("batches", routing.Policy{})
-		routing.Declare(set, routing.Operation[struct{ routing.Chain }, noteOutput]{
-			Huma:    huma.Operation{Method: http.MethodPost, Path: "/batches", Description: "Hand on a batch.", RequestBody: test.body},
+		routing.Declare(set, routing.Operation[struct{ routing.Chain }, struct{ Status int }]{
+			Huma:    huma.Operation{Method: http.MethodPost, Path: "/batches", DefaultStatus: http.StatusOK, Description: "Hand on a batch.", RequestBody: test.body},
 			Policy:  routing.Policy{Undecoded: test.undecoded},
 			Answers: routing.AnswerForm{PassedOn: map[string]string{"2XX": "The other server took the batch."}},
 		})

@@ -75,6 +75,32 @@ func TestAnOperationStatesNoFieldThatIsOverwritten(t *testing.T) {
 	}
 }
 
+func TestAnOperationThatPassesAnswersOnStatesNoneOfItsOwn(t *testing.T) {
+	handOn := huma.Operation{Method: http.MethodPost, Path: "/scratch", Description: "Hand a scratch on."}
+	answers := AnswerForm{PassedOn: map[string]string{"2XX": "The other server took it."}}
+	for what, test := range map[string]struct {
+		declare func(*Set)
+		refused bool
+	}{
+		"a status alone": {func(set *Set) {
+			Declare(set, Operation[struct{ Chain }, struct{ Status int }]{Huma: handOn, Answers: answers})
+		}, false},
+		"a Body": {func(set *Set) {
+			Declare(set, Operation[struct{ Chain }, struct{ Body []string }]{Huma: handOn, Answers: answers})
+		}, true},
+		"a header": {func(set *Set) {
+			Declare(set, Operation[struct{ Chain }, struct {
+				Location string `header:"Location" doc:"Where the scratch is."`
+			}]{Huma: handOn, Answers: answers})
+		}, true},
+	} {
+		said := refusalOf(func() { test.declare(NewSet("scratch", Policy{})) })
+		if strings.Contains(said, "has a Body or a header") != test.refused || (said != "") != test.refused {
+			t.Errorf("an output with %s, whose statuses are another server's, is declared with %q, want a refusal: %t", what, said, test.refused)
+		}
+	}
+}
+
 func refusalOf(declare func()) (said string) {
 	defer func() { said, _ = recover().(string) }()
 	declare()
