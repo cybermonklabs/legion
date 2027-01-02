@@ -1,0 +1,19 @@
+set -uo pipefail
+root=$(git rev-parse --show-toplevel) || exit 1; status=0
+[[ $(git -C "$root" rev-parse HEAD) == @HEAD@ ]] || { echo "HEAD is $(git -C "$root" rev-parse HEAD)"; exit 1; }
+work=$(mktemp -d "${TMPDIR:-/tmp}/answered.XXXXXX") || exit 1
+(cd "$root" && bun install --frozen-lockfile) >"$work/install" 2>&1 || { tail -30 "$work/install"; exit 1; }
+(cd "$root/packages/dispatch" && bun run build:contracts) >"$work/contracts" 2>&1 || { tail -30 "$work/contracts"; exit 1; }
+suite() { # <name> <directory> <command...>
+	local n=$1 d=$2 rc; shift 2; (cd "$root/$d" && "$@") >"$work/$n" 2>&1; rc=$?
+	echo "ANSWERED $n exit $rc: $(grep -aE '^ *[0-9]+ (pass|fail|error)' "$work/$n" | tr -s ' \n' ' ')"; grep -aE '^\(fail\)|error: |error TS' "$work/$n" | sort | uniq -c | cut -c1-260 | sed -n 1,20p; return $rc
+}
+pages() { suite "$1" packages/dispatch bun run test:web web/src/features/doc/connection.test.ts; }
+all() { suite "$1" packages/dispatch bun run test:web web/src/features/doc web/src/features/inbox web/src/features/kept-edits; }
+suite editor packages/proof-editor bun test --timeout 47000 --preload @legion/test-fixtures/row-deadline src/tests tests || status=1
+suite editor-types packages/proof-editor bun run typecheck || status=1
+mapfile -t changed < <(git -C "$root" diff --name-only --diff-filter=AM 95fb237fba90d3483f9d7ae839fc6366c3204950 HEAD | grep -E '\.(ts|tsx|json)$')
+(cd "$root" && bunx biome check --diagnostic-level=warn --max-diagnostics=none "${changed[@]}") >"$work/biome" 2>&1; rc=$?; echo "ANSWERED biome over ${#changed[@]} changed files exit $rc"; tail -30 "$work/biome" | cut -c1-200; ((rc == 0)) || status=1
+guides=$(git -C "$root" diff --name-only --diff-filter=AM 95fb237fba90d3483f9d7ae839fc6366c3204950 HEAD | grep -E '(AGENTS|ARCHITECTURE)\.md$'); echo "ANSWERED guides: $(echo $guides)"
+(cd "$root" && bun scripts/semantic-line-breaks.ts $guides) >"$work/breaks" 2>&1; rc=$?; echo "ANSWERED line breaks exit $rc"; git -C "$root" status --short | head; ((rc == 0)) || { status=1; tail -20 "$work/breaks" | cut -c1-200; }
+echo "ANSWERED STATUS $status"; exit $status
