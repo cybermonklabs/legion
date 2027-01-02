@@ -158,9 +158,6 @@ func (m *Machine) queueRelaunch(ctx context.Context) error {
 	if !ended.Tells() || m.claim.Pending != nil || m.claim.Role == claim.RoleController {
 		return nil
 	}
-	if held, err := m.importedDeliveryHeld(ctx); held || err != nil {
-		return err
-	}
 	m.log.Info("supervise: the claim holds no task; a delivery of the daemon's own tells its agent what the relaunch ended",
 		"cause", ended.Cause, "ended", ended.Generation)
 	return m.queue(ctx, RequestDeliver{Claim: m.claim.Token, ID: relaunchTaskID(), Task: RelaunchSentence(ended)})
