@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { EVERY_ESCAPE_BYTES } from "../src/server-writing.js";
 
 const usage =
   "usage: bun scripts/engine-answers.ts --engine <engine.js> --out <path> [<file of texts>...]";
@@ -24,6 +25,18 @@ interface Answer {
 interface Given {
   readonly markdown: string;
   readonly pm_json?: TreeNode;
+}
+
+interface Piece {
+  readonly markdown: string;
+  readonly source: string;
+  readonly place: string;
+  readonly footnotes?: readonly string[];
+}
+
+interface ServerTexts {
+  readonly texts: readonly { readonly markdown: string; readonly written?: Partial<Given> }[];
+  readonly pieces: readonly Piece[];
 }
 
 const FIXED_TEXT = `# The fixed text
@@ -74,15 +87,20 @@ const scope = globalThis as unknown as {
 scope.engineClock = () => 0;
 await import(resolve(values.engine));
 const engine = scope.dispatchEngine;
-const schema = resolve(
-  import.meta.dir,
-  "../../envoy/internal/dispatch/pmdoc/schema/blocks.json"
-);
+const schema = resolve(import.meta.dir, "../../envoy/internal/dispatch/pmdoc/schema/blocks.json");
 engine.install(await Bun.file(schema).text());
 await Bun.sleep(0);
 if (!engine.ready()) throw new Error("the engine waits for more than its own promises");
 
 const exchanges: Exchange[] = [];
+
+function exchange(request: Readonly<Record<string, unknown>>): Answer {
+  const json = JSON.stringify(request);
+  const answer = JSON.parse(engine.call(json)) as Answer;
+  const kept = answer.error === undefined ? answer : { error: { message: answer.error.message } };
+  exchanges.push({ request: json, answer: JSON.stringify(kept) });
+  return answer;
+}
 
 function ask(request: Readonly<Record<string, unknown>>): Answer {
   const text = JSON.stringify(request);
@@ -90,18 +108,26 @@ function ask(request: Readonly<Record<string, unknown>>): Answer {
     { length: text.split(":::").length - 1 },
     (_, index) => `b-${String(index + 1).padStart(6, "0")}`
   );
-  const json = JSON.stringify({ ...request, ids });
-  const answer = JSON.parse(engine.call(json)) as Answer;
-  const kept = answer.error === undefined ? answer : { error: { message: answer.error.message } };
-  exchanges.push({ request: json, answer: JSON.stringify(kept) });
-  return answer;
+  return exchange({ ...request, ids });
+}
+
+function readPiece({ markdown, source, place, footnotes }: Piece): void {
+  const piece = { markdown, source, place, footnotes, writeBack: true };
+  exchange({ op: "read-pieces", pieces: [piece] });
+}
+
+function readWhole(markdown: string): void {
+  for (const source of ["sent", "stored"]) readPiece({ markdown, source, place: "whole" });
 }
 
 function exercise({ markdown, pm_json: given }: Given): void {
+  readWhole(markdown);
   const tree = ask({ op: "read", markdown }).doc ?? given;
   if (given !== undefined) ask({ op: "write", doc: given });
   if (tree === undefined) return;
   ask({ op: "write", doc: tree });
+  const runs = [{ blocks: tree.content, place: "whole", readBack: true }];
+  exchange({ op: "write-runs", runs });
   const paragraph = tree.content?.find(
     ({ type, content }) => type === "paragraph" && content?.[0]?.text !== undefined
   );
@@ -126,8 +152,23 @@ if (positionals.length === 0) {
   }
 }
 for (const path of positionals) {
-  const file = (await Bun.file(path).json()) as readonly Given[] | { readonly cases: readonly Given[] };
-  for (const given of "cases" in file ? file.cases : file) exercise(given);
+  const file = (await Bun.file(path).json()) as
+    | readonly Given[]
+    | { readonly cases: readonly Given[] }
+    | ServerTexts;
+  if ("pieces" in file) {
+    for (const { markdown, written } of file.texts) {
+      readWhole(markdown);
+      if (written?.markdown !== undefined) readWhole(written.markdown);
+    }
+    for (const piece of file.pieces) readPiece(piece);
+    for (const bytes of [EVERY_ESCAPE_BYTES - 1, EVERY_ESCAPE_BYTES]) {
+      const markdown = `a_b ${"w".repeat(bytes - "a\\_b ".length)}\n`;
+      readPiece({ markdown, source: "stored", place: "whole" });
+    }
+  } else {
+    for (const given of "cases" in file ? file.cases : file) exercise(given);
+  }
 }
 await Bun.write(values.out, `${JSON.stringify(exchanges)}\n`);
 console.log(`wrote ${exchanges.length} requests and their answers to ${values.out}`);

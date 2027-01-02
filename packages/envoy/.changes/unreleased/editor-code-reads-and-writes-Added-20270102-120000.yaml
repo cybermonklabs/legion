@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  With `DISPATCH_EDITOR_CODE=on`, Dispatch's server and `dispatch migrate` read and write Markdown with the document editor's own code.
+  What they take and refuse does not change, and a refusal keeps its words, with one addition: a document sent with more than 100 comments, suggestions or asks open at one place is refused.
+  Leave the setting unset for now: not every part of the server that edits a stored document works with that code yet.
+time: 2027-01-02T12:00:00Z
+custom:
+  Issue: INFRA-8402

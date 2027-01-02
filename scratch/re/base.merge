@@ -1,0 +1,18 @@
+9a73e49a43323f7c433857c01c10fa934c2895a3
+packages/envoy/cmd/dispatch/startup_state.go
+packages/envoy/internal/dispatch/doctext/BUILD.bazel
+packages/envoy/internal/dispatch/pmdoc/BUILD.bazel
+
+Auto-merging MODULE.bazel
+Auto-merging packages/envoy/ARCHITECTURE.md
+Auto-merging packages/envoy/cmd/dispatch/startup_state.go
+CONFLICT (content): Merge conflict in packages/envoy/cmd/dispatch/startup_state.go
+Auto-merging packages/envoy/internal/dispatch/doctext/BUILD.bazel
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/doctext/BUILD.bazel
+Auto-merging packages/envoy/internal/dispatch/pmdoc/BUILD.bazel
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/pmdoc/BUILD.bazel
+Auto-merging packages/proof-editor/ARCHITECTURE.md
+Auto-merging packages/proof-editor/docs/copied-files.md
+Auto-merging packages/proof-editor/docs/upstream.md
+Auto-merging packages/proof-editor/package.json
+Auto-merging packages/proof-editor/src/lib.ts

@@ -7,14 +7,40 @@ const WRITTEN_ALIGNMENTS: ReadonlySet<unknown> = new Set(["left", "center", "rig
 
 const RESYNC_WINDOW = 8;
 
-export function withoutUnwrittenMarks(node: ProseMirrorNode): ProseMirrorNode {
+function inlineAsWritten(node: ProseMirrorNode): ProseMirrorNode[] {
+  const { text, hardbreak } = node.type.schema.nodes;
+  if (node.type === hardbreak && node.attrs.isInline) return [node.type.schema.text(" ")];
+  const isCode = node.marks.some((mark) => mark.type.name === "inlineCode");
+  if (node.type !== text || isCode || !node.text?.includes("\n")) return [node];
+  return node.text
+    .split("\n")
+    .flatMap((line, index) => [
+      ...(index > 0 ? [hardbreak.create({ isInline: false })] : []),
+      ...(line === "" ? [] : [node.type.schema.text(line, node.marks)]),
+    ]);
+}
+
+function withoutLastBreaks(children: readonly ProseMirrorNode[]): readonly ProseMirrorNode[] {
+  const written = [...children];
+  while (written.at(-1)?.type.name === "hardbreak") written.pop();
+  return written.at(-1)?.type.name === "html" ? children : written;
+}
+
+export function asWritten(node: ProseMirrorNode): ProseMirrorNode {
   const marks = node.marks.filter((mark) => WRITTEN_MARKS.has(mark.type.name));
   const marked = marks.length === node.marks.length ? node : node.mark(marks);
+  if (marked.text?.includes("\0")) {
+    return marked.type.schema.text(marked.text.replaceAll("\0", "\ufffd"), marked.marks);
+  }
   if (marked.isLeaf) return marked;
-  const children = marked.children.map(withoutUnwrittenMarks);
-  return children.every((child, index) => child === marked.child(index))
+  const given = marked.children.map(asWritten);
+  const { paragraph, heading } = marked.type.schema.nodes;
+  const holdsWords = marked.type === paragraph || marked.type === heading;
+  const children = holdsWords ? withoutLastBreaks(given.flatMap(inlineAsWritten)) : given;
+  return children.length === marked.childCount &&
+    children.every((child, index) => child === marked.child(index))
     ? marked
-    : marked.copy(Fragment.fromArray(children));
+    : marked.copy(Fragment.fromArray([...children]));
 }
 
 function isList({ type: { name } }: ProseMirrorNode): boolean {
@@ -63,7 +89,8 @@ function sameValue(left: unknown, right: unknown): boolean {
 
 function writtenValue(node: ProseMirrorNode, name: string): unknown {
   const value = node.attrs[name];
-  return name === "alignment" && !WRITTEN_ALIGNMENTS.has(value) ? null : value;
+  if (name === "alignment") return WRITTEN_ALIGNMENTS.has(value) ? value : null;
+  return value ?? node.type.spec.attrs?.[name]?.default ?? null;
 }
 
 function attributeReasons(want: ProseMirrorNode, got: ProseMirrorNode, pairing: boolean): string[] {
@@ -73,7 +100,7 @@ function attributeReasons(want: ProseMirrorNode, got: ProseMirrorNode, pairing: 
       return [];
     }
     const wanted = writtenValue(want, name);
-    const read = got.attrs[name];
+    const read = writtenValue(got, name);
     if (sameValue(wanted, read)) return [];
     if (want.type.name === "list_item" && name === "checked" && read === null) {
       return ["a task item reads back as a plain list item"];

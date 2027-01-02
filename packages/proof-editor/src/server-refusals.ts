@@ -1,3 +1,9 @@
+import type {
+  RefusedTypedBlock,
+  TextCounts,
+  TextRefusalKind,
+  WideRow,
+} from "@legion/contracts/dispatch-editor-text";
 import { htmlBlockNames } from "micromark-util-html-tag-name";
 import { maxBlockNesting } from "./block-nesting.js";
 import { type BlockSchema, typedBlockRefusal } from "./block-schema.js";
@@ -12,24 +18,11 @@ import {
   type Seat,
   startOf,
 } from "./block-seats.js";
-import type { Counts } from "./markdown-counts.js";
+import { maxDirectiveNesting } from "./directive-container.js";
+import { deepestMarks } from "./mark-depth.js";
 import { TYPED_BLOCK_OPENING } from "./paragraph-lines.js";
 import { typedDefinitionRefusal, unclosedTypedBlock } from "./strict-typed-refusals.js";
 import { type MdastNode, openingLineOf } from "./typed-block-drawing.js";
-
-export type RefusalKind = "html" | "schema" | "elements" | "cells" | "row" | "typed";
-
-export interface WideRow {
-  readonly cells: number;
-  readonly width: number;
-  readonly opening: string;
-}
-
-export interface RefusedTypedBlock {
-  readonly name: string;
-  readonly attributes: Readonly<Record<string, string>>;
-  readonly line: number;
-}
 
 interface RefusedForm {
   readonly row?: WideRow;
@@ -37,10 +30,10 @@ interface RefusedForm {
 }
 
 export class ServerRefusal extends Error {
-  readonly kind: RefusalKind;
+  readonly kind: TextRefusalKind;
   readonly form: RefusedForm;
 
-  constructor(kind: RefusalKind, reason: string, form: RefusedForm = {}) {
+  constructor(kind: TextRefusalKind, reason: string, form: RefusedForm = {}) {
     super(reason);
     this.kind = kind;
     this.form = form;
@@ -204,17 +197,40 @@ const OPENS_A_CONTAINER =
 
 const OPENS_A_LIST = /^(?:[-+*]|[0-9]{1,9}[.)])(?:[ \t]|$)/;
 
-function paragraphLineRefusal(seat: Seat, lines: Lines): ServerRefusal | undefined {
+export function* linesOfWords(
+  seat: Seat,
+  lines: Lines
+): Generator<{ offset: number; written: string }> {
   const ancestors = ancestorsOf(seat);
-  const nesting = ancestors.filter(({ type }) => CONTAINERS[type]).length;
   const from = lines.lineOf(startOf(seat.node));
   const to = lines.lineOf(endOf(seat.node));
   for (let line = from; line <= to; line++) {
     const { offset, indent } =
       line === from ? { offset: startOf(seat.node), indent: 0 } : lines.wordsOf(line, ancestors);
-    if (indent >= 4) continue;
-    const written = lines.restOfLine(offset);
+    if (indent < 4) yield { offset, written: lines.restOfLine(offset) };
+  }
+}
+
+function paragraphLineRefusal(seat: Seat, lines: Lines): ServerRefusal | undefined {
+  for (const { written } of linesOfWords(seat, lines)) {
     if (opensAFootnoteWithASpace(written)) return SCHEMA(FOOTNOTE_LABEL_WITH_A_SPACE);
+  }
+  return undefined;
+}
+
+function blockOpenedTooDeep(seat: Seat, lines: Lines): ServerRefusal | undefined {
+  if (seat.node.type !== "paragraph") return undefined;
+  const around = ancestorsOf(seat).filter(({ type }) => CONTAINERS[type]);
+  const nesting = around.length;
+  const isInTypedBlocks =
+    around.filter(({ type }) => type === "containerDirective").length >= maxDirectiveNesting;
+  if (!isInTypedBlocks && nesting + 2 <= maxBlockNesting) return undefined;
+  for (const { offset, written } of linesOfWords(seat, lines)) {
+    if (isInTypedBlocks && TYPED_BLOCK_OPENING.test(written)) {
+      return SCHEMA(
+        `line ${lines.numberOf(offset)} opens a typed block inside ${maxDirectiveNesting} typed blocks; a document nests at most ${maxDirectiveNesting} typed blocks`
+      );
+    }
     const opens = OPENS_A_LIST.test(written) ? 2 : 1;
     if (nesting + opens > maxBlockNesting && OPENS_A_CONTAINER.test(written)) {
       return SCHEMA(
@@ -244,8 +260,7 @@ function codeRefusal({ node, siblings, index }: Seat, lines: Lines): ServerRefus
         : undefined;
   if (held === undefined) return undefined;
   const next = siblings[index + 1];
-  const split =
-    next !== undefined && isIndentedCode(next, lines.text) && lines.followsRightAfter(next, node);
+  const split = next !== undefined && isIndentedCode(next, lines.text);
   return split || node.value?.includes("\n")
     ? SCHEMA(
         `an indented code block right after a ${held}, which the browser editor's parser splits after its first line`
@@ -384,11 +399,17 @@ function paragraphRefusal(seat: Seat, lines: Lines): ServerRefusal | undefined {
   return paragraphLinesRefusal(seat, lines);
 }
 
+const CONTINUES_A_PARAGRAPH = /^("(?:[^"\\]|\\.)*") (continues .* lines around it)(; .*)$/;
+
 function paragraphLinesRefusal(seat: Seat, lines: Lines): ServerRefusal | undefined {
   const directive = lines.directiveLineIn(seat);
-  return directive === undefined
-    ? paragraphLineRefusal(seat, lines)
-    : SCHEMA(`line ${lines.numberOf(directive.offset)}: ${directive.reason}`);
+  if (directive === undefined) return paragraphLineRefusal(seat, lines);
+  const [, written, continues, advice] = CONTINUES_A_PARAGRAPH.exec(directive.reason) ?? [];
+  return SCHEMA(
+    written === undefined
+      ? directive.reason
+      : `line ${lines.numberOf(directive.offset)}, ${written}, ${continues}, and inline text holds no block${advice}`
+  );
 }
 
 function definitionRefusal(seat: Seat): ServerRefusal | undefined {
@@ -505,33 +526,89 @@ export function refusedReference(tree: MdastNode, keyOf: (label: string) => stri
   return undefined;
 }
 
-function inlineNesting(node: MdastNode): number {
-  const { children = [], type } = node;
-  if (children.length === 0) return type === "inlineCode" || type === "image" ? 1 : 0;
-  return 1 + Math.max(...children.map(inlineNesting));
+const SIGNS_OF_MARKS = /[[*_~`<]/g;
+
+const IMAGES: ReadonlySet<string> = new Set(["image", "imageReference"]);
+
+const LINKS: ReadonlySet<string> = new Set(["link", "linkReference"]);
+
+function couldNestTooDeep(written: string, around: number): boolean {
+  const signs = written.match(SIGNS_OF_MARKS)?.length ?? 0;
+  return around + signs >= MAX_INLINE_NESTING;
 }
 
-function wordsIn(node: MdastNode): readonly MdastNode[] {
+function descriptionOf(image: MdastNode, text: string): string {
+  const described = text.slice(startOf(image) + 1, endOf(image));
+  return `\\${described.replace(/(\r\n?|\n)[\t >]+/g, "$1")}`;
+}
+
+const OPENS_A_MARK = /^\s*<span\b.*\s(?:data-proof="(?:comment|suggestion)"|data-dispatch="ask")/s;
+
+const CLOSES_A_MARK = /^\s*<\/span>\s*$/i;
+
+interface AroundWords {
+  readonly text: string;
+  readonly marks: number;
+  readonly spans: number | undefined;
+}
+
+function imageNestsTooDeep(image: MdastNode & { alt?: string | null }, around: AroundWords) {
+  const { text, marks } = around;
+  const description = descriptionOf(image, text);
+  if (!image.alt || !couldNestTooDeep(description.slice(2), marks + 1)) return false;
+  return marks + 1 + deepestMarks(description) > MAX_INLINE_NESTING;
+}
+
+function nestsTooDeep(node: MdastNode, around: AroundWords): boolean {
+  const { children = [], type } = node;
+  if (IMAGES.has(type)) return imageNestsTooDeep(node, around);
+  if (children.length === 0 && type !== "inlineCode") return false;
+  const { marks, spans = 0 } = around;
+  const holdsAnImageAlone =
+    LINKS.has(type) && children.length === 1 && IMAGES.has(children[0].type);
+  if (marks + (holdsAnImageAlone ? 0 : spans) >= MAX_INLINE_NESTING) return true;
+  return holdTooManyMarks(children, { ...around, marks: marks + 1 });
+}
+
+function holdTooManyMarks(run: readonly MdastNode[], around: AroundWords): boolean {
+  let { spans } = around;
+  return run.some((node) => {
+    if (around.spans === undefined || spans === undefined || node.type !== "html") {
+      return nestsTooDeep(node, { ...around, spans });
+    }
+    const tag = node.value ?? "";
+    if (OPENS_A_MARK.test(tag)) spans += 1;
+    else if (CLOSES_A_MARK.test(tag)) spans = Math.max(around.spans, spans - 1);
+    return around.marks + spans > MAX_INLINE_NESTING;
+  });
+}
+
+function runsOfWords(node: MdastNode): readonly (readonly MdastNode[])[] {
   const { children = [] } = node;
   return node.type === "table"
-    ? children.flatMap((row) => (row.children ?? []).flatMap(wordsIn))
-    : children;
+    ? children.flatMap((row) => (row.children ?? []).flatMap(runsOfWords))
+    : [children];
 }
 
 export function refusedNesting(
   blocks: readonly MdastNode[],
-  lines: Lines
+  lines: Lines,
+  countsSpans: boolean
 ): ServerRefusal | undefined {
-  return firstIn(blocks, ({ node }) => {
-    if (!HOLD_WORDS[node.type]) return undefined;
-    if (!wordsIn(node).some((word) => inlineNesting(word) > MAX_INLINE_NESTING)) return undefined;
+  return firstIn(blocks, (seat) => {
+    const { node } = seat;
+    const deepBlock = blockOpenedTooDeep(seat, lines);
+    if (deepBlock !== undefined || !HOLD_WORDS[node.type]) return deepBlock;
+    if (!couldNestTooDeep(lines.text.slice(startOf(node), endOf(node)), 0)) return undefined;
+    const words = { text: lines.text, marks: 0, spans: countsSpans ? 0 : undefined };
+    if (!runsOfWords(node).some((run) => holdTooManyMarks(run, words))) return undefined;
     return SCHEMA(
       `line ${lines.numberOf(startOf(node))} starts text nested inside more than ${MAX_INLINE_NESTING} inline marks; a document nests at most ${MAX_INLINE_NESTING} inline marks (emphasis, strong, strikethrough, links, images and code)`
     );
   });
 }
 
-export function refusedSize({ elements, cells }: Counts): ServerRefusal | undefined {
+export function refusedSize({ elements, cells }: TextCounts): ServerRefusal | undefined {
   if (elements > MAX_ELEMENTS) {
     return new ServerRefusal(
       "elements",

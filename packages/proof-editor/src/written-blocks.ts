@@ -1,7 +1,7 @@
 import type { Node as ProseMirrorNode } from "@milkdown/prose/model";
 import type { NodeSchema } from "@milkdown/transformer";
 import type { Handle } from "mdast-util-to-markdown";
-import { isIdentifiedBlock } from "./editor/schema/block-ids.js";
+import { blockIdOf, isIdentifiedBlock } from "./editor/schema/block-ids.js";
 import type { MarkdownParsedSpec } from "./proof-schema.js";
 
 type WriterState = Parameters<NodeSchema["toMarkdown"]["runner"]>[0];
@@ -19,6 +19,8 @@ const WITHOUT_A_PLACE = new Set([
   "table_cell",
 ]);
 
+const HAVE_A_MARKER = new Set(["footnote_definition", "list_item"]);
+
 interface TracedBlock {
   readonly block: ProseMirrorNode;
   readonly atTop: boolean;
@@ -27,11 +29,14 @@ interface TracedBlock {
   written: string;
 }
 
-export interface WrittenBlock {
+interface PlacedBlock {
   readonly block: ProseMirrorNode;
-  readonly atTop: boolean;
   readonly from: number;
   readonly to: number;
+}
+
+export interface WrittenBlock extends PlacedBlock {
+  readonly atTop: boolean;
 }
 
 function namingBlock(state: WriterState, block: ProseMirrorNode): WriterState {
@@ -123,4 +128,55 @@ export class BlockTrace {
       return { block, atTop, from, to };
     });
   }
+}
+
+function behindTheMarker(markdown: string, next: number): number {
+  let lineStart = markdown.lastIndexOf("\n", next - 1) + 1;
+  let lineEnd = next;
+  while (lineStart > 0 && !/[^ \t>]/.test(markdown.slice(lineStart, lineEnd))) {
+    lineEnd = lineStart - 1;
+    lineStart = markdown.lastIndexOf("\n", lineEnd - 1) + 1;
+  }
+  return lineEnd;
+}
+
+export function placesOfBlocks(
+  blocks: readonly ProseMirrorNode[],
+  written: readonly WrittenBlock[],
+  markdown: string
+): PlacedBlock[] {
+  const places = new Map<ProseMirrorNode | string, WrittenBlock>();
+  for (const place of written) {
+    const id = blockIdOf(place.block);
+    if (id !== null) places.set(id, place);
+    places.set(place.block, place);
+  }
+  const placeOf = (block: ProseMirrorNode) =>
+    places.get(block) ?? places.get(blockIdOf(block) ?? block);
+  const placed: PlacedBlock[] = [];
+  const walk = (siblings: readonly ProseMirrorNode[], parent: string) => {
+    let before: WrittenBlock | undefined;
+    let following = 0;
+    for (const [at, block] of siblings.entries()) {
+      const own = placeOf(block);
+      if (own !== undefined) {
+        placed.push(own);
+        before = own;
+      } else if (block.type.name === "paragraph" && block.childCount === 0) {
+        following = Math.max(following, at + 1);
+        let next: WrittenBlock | undefined;
+        for (; following < siblings.length; following++) {
+          next = placeOf(siblings[following]);
+          if (next !== undefined) break;
+        }
+        const opensAfterAMarker = at === 0 && HAVE_A_MARKER.has(parent);
+        const beside = next?.from ?? before?.to;
+        const empty = next && opensAfterAMarker ? behindTheMarker(markdown, next.from) : beside;
+        if (empty !== undefined) placed.push({ block, from: empty, to: empty });
+      }
+      if (!block.isTextblock) walk(block.children, block.type.name);
+    }
+  };
+  walk(blocks, "doc");
+  return placed;
 }

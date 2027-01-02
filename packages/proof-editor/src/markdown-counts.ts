@@ -1,10 +1,5 @@
+import type { TextCounts } from "@legion/contracts/dispatch-editor-text";
 import type { MdastNode } from "./typed-block-drawing.js";
-
-export interface Counts {
-  readonly elements: number;
-  readonly nodes: number;
-  readonly cells: number;
-}
 
 const ESCAPED = /\\[!-/:-@[-`{-~]|&(?:#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]*);/g;
 
@@ -70,7 +65,7 @@ function linesIn(text: string): number {
   return count;
 }
 
-export class MarkdownCount implements Counts {
+export class MarkdownCount implements TextCounts {
   elements = 0;
   nodes = 0;
   cells = 0;

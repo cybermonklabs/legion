@@ -1,89 +1,55 @@
-import type { Node as ProseMirrorNode } from "@milkdown/prose/model";
+import type {
+  BrokenBlock,
+  SourceBlock,
+  TextContext,
+  TextCounts,
+  TextPiece,
+  TextPlace,
+  TextReading,
+  TextRefusal,
+} from "@legion/contracts/dispatch-editor-text";
+import type { Node as ProseMirrorNode, Schema } from "@milkdown/prose/model";
 import type { RemarkParser } from "@milkdown/transformer";
 import type { BlockSchema } from "./block-schema.js";
 import { Lines } from "./block-seats.js";
 import type { HeadlessProofEditor } from "./lib-headless.js";
 import { lineFeedText } from "./line-feeds.js";
-import { type Counts, MarkdownCount } from "./markdown-counts.js";
+import { MarkdownCount } from "./markdown-counts.js";
 import { withEvenRows } from "./part-reading.js";
 import type { MarkdownParsedSpec } from "./proof-schema.js";
 import { BlockRecord, type ReadBlock } from "./read-blocks.js";
-import { definitionsIn, spellDefinitionsInline } from "./server-definitions.js";
+import {
+  type Definition,
+  definitionsIn,
+  referencesIn,
+  spellDefinitionsInline,
+} from "./server-definitions.js";
 import {
   opensHtmlBeforeDefinitions,
-  type RefusalKind,
-  type RefusedTypedBlock,
   refusedBlocks,
   refusedNesting,
   refusedReference,
   refusedSize,
   refusedSpacing,
   ServerRefusal,
-  type WideRow,
 } from "./server-refusals.js";
-import { closingFenceOf, type MdastNode, openingLineOf } from "./typed-block-drawing.js";
+import {
+  closingFenceOf,
+  fitsContentRule,
+  type MdastNode,
+  openingLineOf,
+} from "./typed-block-drawing.js";
 import { contentBreak } from "./typed-content.js";
 import { utf8Offsets } from "./utf8-offsets.js";
 
-export type Place = "whole" | "opening" | "inside";
-
-export interface Context {
-  readonly place: Place;
-  readonly footnotes?: readonly string[];
-}
-
-export interface PieceOfText extends Context {
-  readonly markdown: string;
-  readonly source: "sent" | "stored";
-}
-
-export interface SourceBlock {
-  readonly path: string;
-  readonly type: string;
-  readonly id: string | null;
-  readonly from: number;
-  readonly to: number;
-  readonly attributes?: Readonly<Record<string, string>>;
-}
-
-export interface BrokenBlock {
-  readonly type: string;
-  readonly id: string | null;
-  readonly line: number;
-  readonly rule: string;
-  readonly broke: string;
-}
-
 interface TreeFacts {
   readonly links: boolean;
-  readonly counts: Counts;
+  readonly counts: TextCounts;
   readonly broken: readonly BrokenBlock[];
 }
 
-interface ReadText extends TreeFacts {
-  readonly blocks: readonly ProseMirrorNode[];
-  readonly starts: readonly number[];
-  readonly source: readonly SourceBlock[];
-}
-
-export interface RefusedBlock {
-  readonly index: number;
-  readonly from: number;
-  readonly to: number;
-}
-
-export interface TextRefusal {
-  readonly kind: RefusalKind;
-  readonly reason: string;
-  readonly row?: WideRow;
-  readonly typed?: RefusedTypedBlock;
-  readonly block?: RefusedBlock;
-}
-
-export type PieceReading =
-  | (ReadText & { readonly kind: "answered" })
-  | (ReadText & { readonly kind: "open"; readonly refused?: TextRefusal })
-  | (ReadText & { readonly kind: "refused"; readonly refused: TextRefusal });
+type PieceReading = TextReading<ProseMirrorNode>;
+type ReadText = Omit<Extract<PieceReading, { kind: "answered" }>, "kind" | "written">;
 
 export const STAND_IN = "x";
 
@@ -108,6 +74,7 @@ const BLOCK_TYPES: Readonly<Record<string, string>> = {
   footnoteDefinition: "footnote_definition",
   heading: "heading",
   html: "paragraph",
+  listItem: "list_item",
   paragraph: "paragraph",
   table: "table",
   thematicBreak: "hr",
@@ -152,11 +119,11 @@ class TextOfAPiece {
   readonly lead: readonly string[];
   readonly #given: string;
   readonly #mark: number;
-  readonly #source: PieceOfText["source"];
+  readonly #source: TextPiece["source"];
   readonly #sourceAt: (offset: number) => number;
   #bytes: ((offset: number) => number) | undefined;
 
-  constructor({ markdown, place, source }: PieceOfText) {
+  constructor({ markdown, place, source }: TextPiece) {
     const dropsMark = place === "whole" || (place === "opening" && source === "stored");
     this.#given = markdown;
     this.#source = source;
@@ -229,10 +196,50 @@ function endOf(node: MdastNode, source: string): number {
   return Math.max(endBeforeBlankLines(source, start, end), floor);
 }
 
-function spanOf(node: MdastNode | undefined, source: string): { from: number; to: number } {
-  const start = node?.position?.start?.offset;
-  if (node === undefined || start === undefined) return { from: -1, to: -1 };
-  const to = endOf(node, source);
+interface Span {
+  readonly from: number;
+  readonly to: number;
+}
+
+const NOWHERE: Span = { from: -1, to: -1 };
+
+const CLOSING_BAR = /(?:^|[^\\])(?:\\\\)*\|$/;
+
+function cellSpan(cell: MdastNode, source: string): Span {
+  const { start, end } = offsetsOf(cell);
+  const opened = source.slice(start, end).replace(/^\|?[ \t]*/, "");
+  const words = opened.replace(CLOSING_BAR, (bar) => bar.slice(0, -1)).replace(/[ \t]*$/, "");
+  const from = end - opened.length;
+  return words === "" ? NOWHERE : { from, to: from + words.length };
+}
+
+const OPENS_WITH_A_PARAGRAPH = new Set([
+  "blockquote",
+  "containerDirective",
+  "footnoteDefinition",
+  "listItem",
+]);
+
+function emptyPlaceIn(container: MdastNode, source: string): Span {
+  if (!OPENS_WITH_A_PARAGRAPH.has(container.type)) return NOWHERE;
+  const lineEnd = source.indexOf("\n", offsetsOf(container).start);
+  let at = lineEnd < 0 ? source.length : lineEnd;
+  if (container.type === "containerDirective") {
+    at += /^\n?[> \t]*/.exec(source.slice(at))?.[0].length ?? 0;
+  }
+  const [first] = container.children ?? [];
+  const from = first === undefined ? at : spanOf({ node: first }, source).from;
+  const place = Math.min(at, from < 0 ? at : from);
+  return { from: place, to: place };
+}
+
+function spanOf({ node, within }: Pick<ReadBlock, "node" | "within">, source: string): Span {
+  if (node === undefined) return within === undefined ? NOWHERE : emptyPlaceIn(within, source);
+  const start = node.position?.start?.offset;
+  if (start === undefined) return NOWHERE;
+  if (node.type === "tableCell") return cellSpan(node, source);
+  const lastInItem = node.type === "listItem" ? node.children?.at(-1) : undefined;
+  const to = endOf(lastInItem ?? node, source);
   if (node.type === "paragraph" && /^\[[ xX]\]/.test(source.slice(start, start + 3))) {
     return { from: node.children?.[0]?.position?.start?.offset ?? start, to };
   }
@@ -247,12 +254,16 @@ function textStartsAt({ lead }: Within): number {
   return lead.reduce((length, block) => length + block.length + 2, 0);
 }
 
-function ownBlocksOf(tree: MdastNode, within: Within): readonly MdastNode[] {
+function startsIn(within: Within): (node: MdastNode) => boolean {
   const from = textStartsAt(within);
-  return (tree.children ?? []).filter((child) => {
-    const start = child.position?.start?.offset ?? 0;
+  return ({ position }) => {
+    const start = position?.start?.offset ?? 0;
     return start >= from && start < from + within.text.length;
-  });
+  };
+}
+
+function ownBlocksOf(tree: MdastNode, within: Within): readonly MdastNode[] {
+  return (tree.children ?? []).filter(startsIn(within));
 }
 
 function swallowsTheStandIn(tree: MdastNode, within: Within): boolean {
@@ -261,11 +272,15 @@ function swallowsTheStandIn(tree: MdastNode, within: Within): boolean {
   return tree.children?.at(-1)?.position?.start?.offset !== stands;
 }
 
-function linesOf(within: Within): Lines {
-  const from = textStartsAt(within);
-  return new Lines(composed(within), 2 * within.lead.length, (offset) =>
-    within.piece.endsInCr(offset - from)
-  );
+function linesOf(
+  within: Within,
+  endsInCr = (offset: number) => within.piece.endsInCr(offset - textStartsAt(within))
+): Lines {
+  return new Lines(composed(within), 2 * within.lead.length, endsInCr);
+}
+
+function isDrawnAsText(schema: Schema, { type, name = "", children = [] }: MdastNode): boolean {
+  return type === "containerDirective" && !fitsContentRule(schema, name, children);
 }
 
 interface ReadApart {
@@ -285,7 +300,7 @@ export class PieceReader {
   readonly #schema: BlockSchema;
   readonly #record: BlockRecord;
   #within: Within | undefined;
-  #origin: PieceOfText["source"] | "old" = "stored";
+  #origin: TextPiece["source"] | "old" = "stored";
   #facts: TreeFacts = UNREAD;
   #endsOpen = false;
   #swallowed = false;
@@ -300,36 +315,41 @@ export class PieceReader {
 
   readonly wrapRemark = (remark: RemarkParser): RemarkParser => this.#record.wrapRemark(remark);
 
-  countsOf(markdown: string, place: Place): Counts {
+  countsOf(markdown: string, place: TextPlace): TextCounts {
     const piece = new TextOfAPiece({ markdown, place, source: "stored" });
     const within = { piece, lead: piece.lead, text: piece.text, notes: [] };
     const tree = this.#record.treeOf(composed(within));
     return this.#factsOf(ownBlocksOf(tree, within), within).counts;
   }
 
-  blocksOf(editor: HeadlessProofEditor, piece: PieceOfText): readonly ProseMirrorNode[] {
+  blocksOf(
+    editor: HeadlessProofEditor,
+    piece: TextPiece
+  ): { readonly blocks: readonly ProseMirrorNode[]; readonly counts: TextCounts } {
     const text = new TextOfAPiece(piece);
     try {
-      const blocks = this.#parse(editor, this.#withinItsDocument(text, piece), piece.source);
-      return blocks.length > 0 ? blocks : [editor.schema.nodes.paragraph.create()];
+      const read = this.#parse(editor, this.#withinItsDocument(text, piece), piece.source);
+      const blocks = read.length > 0 ? read : [editor.schema.nodes.paragraph.create()];
+      return { blocks, counts: this.#facts.counts };
     } finally {
       this.#within = undefined;
     }
   }
 
-  read(editor: HeadlessProofEditor, piece: PieceOfText): PieceReading {
+  read(editor: HeadlessProofEditor, piece: TextPiece): PieceReading {
     const text = new TextOfAPiece(piece);
     const within = this.#withinItsDocument(text, piece);
     const unclosed = piece.place === "opening" && opensFrontMatterAlone(text.text);
     const isOpen = () => piece.place !== "whole" && (unclosed || this.#endsOpen);
     try {
       const blocks = this.#parse(editor, within, piece.source);
-      const read = blocks.length > 0 ? this.#readText(text, blocks) : this.#emptyText(editor);
+      const read =
+        blocks.length > 0 ? this.#readText(editor, text, blocks) : this.#emptyText(editor);
       return { kind: isOpen() ? "open" : "answered", ...read };
     } catch (error) {
-      const refused = refusalOf(error);
-      const kind = isOpen() ? "open" : "refused";
-      return { kind, ...this.#readRefused(editor, text, piece, refused) };
+      const wasOpen = isOpen();
+      const { isUnread, ...read } = this.#readRefused(editor, text, piece, refusalOf(error));
+      return { kind: (isUnread ? unclosed : wasOpen) ? "open" : "refused", ...read };
     } finally {
       this.#within = undefined;
     }
@@ -347,7 +367,7 @@ export class PieceReader {
     const refuse = (refusal: ServerRefusal | undefined) => {
       if (refusal !== undefined) throw refusal;
     };
-    refuse(refusedNesting(own, lines));
+    refuse(refusedNesting(own, lines, this.#origin === "sent"));
     if (this.#origin === "sent") refuse(refusedSize(this.#facts.counts));
     if (this.#origin === "sent" && this.#facts.links && !opensHtmlBeforeDefinitions(own, lines)) {
       const { counts } = this.#facts;
@@ -375,7 +395,7 @@ export class PieceReader {
     return this.#swallowed || (notes.length > 0 && this.#endsOpen);
   }
 
-  #withinItsDocument(piece: TextOfAPiece, { place, footnotes = [] }: Context): Within {
+  #withinItsDocument(piece: TextOfAPiece, { place, footnotes = [] }: TextContext): Within {
     const { lead, text } = piece;
     if (place === "whole") return { piece, lead, text, notes: [] };
     return { piece, lead, text, notes: [...this.#definitionsFor(text, footnotes), STAND_IN] };
@@ -399,7 +419,7 @@ export class PieceReader {
   #parse(
     editor: HeadlessProofEditor,
     piece: Within,
-    source: PieceOfText["source"] | "old"
+    source: TextPiece["source"] | "old"
   ): readonly ProseMirrorNode[] {
     this.#origin = source;
     const parse = (within: Within) => {
@@ -426,24 +446,61 @@ export class PieceReader {
     };
   }
 
-  #readText(piece: TextOfAPiece, blocks: readonly ProseMirrorNode[]): ReadText {
+  #readText(
+    editor: HeadlessProofEditor,
+    piece: TextOfAPiece,
+    blocks: readonly ProseMirrorNode[]
+  ): ReadText {
+    const facts = this.#facts;
     const source = this.#placesOf(piece, this.#record.blocksOf(blocks, this.#own().lead.length));
     const starts = source.filter(({ path }) => !path.includes(".")).map(({ from }) => from);
-    return { ...this.#facts, blocks, starts, source };
+    const written = facts.broken.length > 0 ? this.#blocksAsWritten(editor) : undefined;
+    return {
+      ...facts,
+      blocks,
+      starts,
+      source: written === undefined ? source : this.#placesOf(piece, written),
+    };
+  }
+
+  #blocksAsWritten(editor: HeadlessProofEditor): readonly ReadBlock[] | undefined {
+    const { own, readable, itemOf } = this.#apart(editor);
+    const drawn = new Set(nodesIn(own).filter((node) => isDrawnAsText(editor.schema, node)));
+    if (drawn.size === 0) return undefined;
+    const holdsDrawn = (node: MdastNode) => nodesIn([node]).some((inside) => drawn.has(inside));
+    const listed = (node: MdastNode): (readonly ReadBlock[])[] => {
+      if (!holdsDrawn(node)) {
+        return readable(node).map(({ read }) => read);
+      }
+      const inside = (node.children ?? []).flatMap((child) => {
+        const isWhole = node.type === "list" && !holdsDrawn(child);
+        return isWhole ? [itemOf(node, child).read] : listed(child);
+      });
+      const type = blockTypeOf(node) as string;
+      const { nodes } = editor.schema;
+      const opensWith = inside[0] && nodes[inside[0][0].type];
+      if (opensWith === undefined || !nodes[type].contentMatch.matchType(opensWith)) {
+        inside.unshift([{ path: "0", type: "paragraph", id: null, within: node }]);
+      }
+      const block = { path: "0", type, id: node.attributes?.id ?? null, node };
+      return [[block, ...inside.flatMap((read, index) => underPath(`0.${index}`, read))]];
+    };
+    return own.flatMap(listed).flatMap((read, index) => underPath(`${index}`, read));
   }
 
   #placesOf(piece: TextOfAPiece, read: readonly ReadBlock[]): SourceBlock[] {
-    return read.map(({ path, type, id, node }) => {
-      const { from, to } = this.#bytesOf(piece, node);
+    return read.map((block) => {
+      const { path, type, id, node } = block;
+      const { from, to } = this.#bytesOf(piece, block);
       if (node?.type !== "containerDirective") return { path, type, id, from, to };
       const { id: _, ...attributes } = node.attributes ?? {};
       return { path, type, id, from, to, attributes };
     });
   }
 
-  #bytesOf(piece: TextOfAPiece, node: MdastNode | undefined): { from: number; to: number } {
+  #bytesOf(piece: TextOfAPiece, block: Pick<ReadBlock, "node" | "within">): Span {
     const within = this.#own();
-    const span = spanOf(node, composed(within));
+    const span = spanOf(block, composed(within));
     const offset = textStartsAt(within);
     const byteAt = (at: number) => (at < 0 ? -1 : piece.byteAt(at - offset));
     return { from: byteAt(span.from), to: byteAt(span.to) };
@@ -452,21 +509,72 @@ export class PieceReader {
   #readRefused(
     editor: HeadlessProofEditor,
     piece: TextOfAPiece,
-    { source: origin }: PieceOfText,
+    { source: origin }: TextPiece,
     given: TextRefusal
-  ): ReadText & { readonly refused: TextRefusal } {
+  ): ReadText & { readonly refused: TextRefusal; readonly isUnread: boolean } {
     const facts = this.#facts;
+    if (given.kind === "elements" || given.kind === "cells") {
+      return { ...facts, refused: given, isUnread: true, blocks: [], starts: [], source: [] };
+    }
+    const { own, isRefused, readable } = this.#apart(editor);
+    const lines = linesOf(this.#own());
+    const nesting = (nodes: readonly MdastNode[]) =>
+      refusedNesting(nodes, lines, origin === "sent");
+    const isTooDeep = nesting(own) !== undefined;
+    const index = own.findIndex((node) =>
+      isTooDeep ? nesting([node]) !== undefined : isRefused(node)
+    );
+    const block = own[index] && { index, ...this.#bytesOf(piece, { node: own[index] }) };
+    const refused = block === undefined ? given : { ...given, block };
+    if (origin === "sent" || isTooDeep) {
+      return { ...facts, refused, isUnread: isTooDeep, blocks: [], starts: [], source: [] };
+    }
+    const blocks: ProseMirrorNode[] = [];
+    const starts: number[] = [];
+    const read: ReadBlock[] = [];
+    for (const node of own) {
+      for (const apart of readable(node)) {
+        read.push(...underPath(`${blocks.length}`, apart.read));
+        blocks.push(apart.block);
+        starts.push(this.#bytesOf(piece, apart.read[0]).from);
+      }
+    }
+    const source = this.#sourceOfAnOldText(editor, piece) ?? this.#placesOf(piece, read);
+    return { ...facts, refused, isUnread: false, blocks, starts, source };
+  }
+
+  #treeWithoutDefinitions(within: Within): MdastNode | undefined {
+    if (this.#origin !== "sent") return undefined;
+    const tree = this.#record.treeOf(composed(within));
+    try {
+      spellDefinitionsInline(tree, linesOf(within));
+      return tree;
+    } catch (error) {
+      refusalOf(error);
+      return undefined;
+    }
+  }
+
+  #apart(editor: HeadlessProofEditor) {
     const within = this.#own();
     const text = composed(within);
-    const tree = this.#record.treeOf(text);
+    const tree = this.#treeWithoutDefinitions(within) ?? this.#record.treeOf(text);
     const own = ownBlocksOf(tree, within);
-    const refusedNodes = new Set(
-      refusedBlocks(own, linesOf(within), this.#schema).map(({ seat }) => seat.node)
-    );
-    const definitions = definitionsIn(tree.children ?? []).map(({ node }) => node);
+    const holdsOneOf = (lines: Lines) => {
+      const refused = new Set(refusedBlocks(own, lines, this.#schema).map(({ seat }) => seat.node));
+      return (node: MdastNode) => nodesIn([node]).some((inside) => refused.has(inside));
+    };
+    const holdsRefused = holdsOneOf(linesOf(within));
+    const holdsUnread = holdsOneOf(linesOf(within, () => false));
+    const isOwn = startsIn(within);
+    const definitions = definitionsIn(tree.children ?? []).map(({ node }): Definition => node);
     const parse = (children: readonly MdastNode[]): ReadApart[] => {
+      const named = new Set(
+        referencesIn({ type: "root", children: [...children] }).map(({ identifier }) => identifier)
+      );
+      const used = definitions.filter(({ identifier }) => named.has(identifier));
       const copy: MdastNode = JSON.parse(
-        JSON.stringify({ type: "root", children: [...children, ...definitions] })
+        JSON.stringify({ type: "root", children: [...children, ...used] })
       );
       const read = this.#record.insteadOfTheText(copy, () => editor.parseMarkdown(text));
       const tops = withEvenRows(read).children;
@@ -480,7 +588,7 @@ export class PieceReader {
       });
     };
     const alone = (node: MdastNode): ReadApart[] | undefined => {
-      if (nodesIn([node]).some((inside) => refusedNodes.has(inside))) return undefined;
+      if (holdsUnread(node)) return undefined;
       try {
         return parse([node]);
       } catch (error) {
@@ -511,6 +619,7 @@ export class PieceReader {
       return shell(item, "list_item", attrs, (item.children ?? []).flatMap(readable));
     };
     const readable = (node: MdastNode): ReadApart[] => {
+      if (!isOwn(node)) return [];
       const read = alone(node);
       if (read !== undefined) return read;
       const { children = [] } = node;
@@ -520,34 +629,25 @@ export class PieceReader {
             shell(
               node,
               blockTypeOf(node) as string,
-              {},
+              { order: null, spread: null },
               children.map((item) => itemOf(node, item))
             ),
           ];
-        case "blockquote":
         case "containerDirective":
-        case "footnoteDefinition":
           return children.flatMap(readable);
+        case "blockquote":
+        case "footnoteDefinition": {
+          const inside = children.flatMap(readable);
+          if (inside.length === 0) return [];
+          const { label = null } = node as { label?: string | null };
+          const attrs = node.type === "blockquote" ? {} : { label };
+          return [shell(node, blockTypeOf(node) as string, attrs, inside)];
+        }
       }
       return [];
     };
-    const index = own.findIndex((node) => alone(node) === undefined);
-    const block = own[index] && { index, ...this.#bytesOf(piece, own[index]) };
-    const refused = block === undefined ? given : { ...given, block };
-    if (origin === "sent") return { ...facts, refused, blocks: [], starts: [], source: [] };
-    const blocks: ProseMirrorNode[] = [];
-    const starts: number[] = [];
-    const read: ReadBlock[] = [];
-    for (const node of own) {
-      const { from } = this.#bytesOf(piece, node);
-      for (const apart of readable(node)) {
-        read.push(...underPath(`${blocks.length}`, apart.read));
-        blocks.push(apart.block);
-        starts.push(from);
-      }
-    }
-    const source = this.#sourceOfAnOldText(editor, piece) ?? this.#placesOf(piece, read);
-    return { ...facts, refused, blocks, starts, source };
+    const isRefused = (node: MdastNode) => holdsRefused(node) || alone(node) === undefined;
+    return { own, isRefused, readable, itemOf };
   }
 
   #sourceOfAnOldText(
@@ -555,7 +655,7 @@ export class PieceReader {
     piece: TextOfAPiece
   ): readonly SourceBlock[] | undefined {
     try {
-      return this.#readText(piece, this.#parse(editor, this.#own(), "old")).source;
+      return this.#readText(editor, piece, this.#parse(editor, this.#own(), "old")).source;
     } catch (error) {
       refusalOf(error);
       return undefined;
@@ -570,9 +670,13 @@ export class PieceReader {
     const look = (node: MdastNode) => {
       if (node.type === "definition") links = true;
       if (node.type === "containerDirective") {
-        const children = (node.children ?? []).flatMap((child) => blockTypeOf(child) ?? []);
+        const own = (node.children ?? []).flatMap((child) => blockTypeOf(child) ?? []);
         const type = node.name ?? "";
-        const wrong = contentBreak(this.#schema, type, children);
+        const wrong = contentBreak(
+          this.#schema,
+          type,
+          own.length > 0 ? ["paragraph", ...own] : own
+        );
         const line = (node.position?.start?.line ?? 1) - linesBefore;
         if (wrong !== undefined) {
           broken.push({ type, id: node.attributes?.id ?? null, line, ...wrong });

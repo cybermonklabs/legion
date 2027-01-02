@@ -71,7 +71,7 @@ func migrateCommand(ctx context.Context, args []string, env settingValues, stdou
 }
 
 func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdout io.Writer) error {
-	codec, err := documentCodec(boot.EditorCode)
+	codec, err := commandDocumentCodec(ctx, boot.EditorCode)
 	if err != nil {
 		return err
 	}

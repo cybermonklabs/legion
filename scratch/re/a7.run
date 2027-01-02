@@ -1,0 +1,21 @@
+legion-remote-test: source bundle: steps 20270102T132521Z-03152266f274-ab5b auth=1.7 list=1.2 mirror=3.1 refs=122.9 bundles=8.1 lookup=4.6 lock=0.1 fetch=65.3 upload=49.4
+legion-remote-test: source bundle: staged 20270102T132521Z-03152266f274-ab5b in 257 s; the pod reads in/legion-remote-test/src/history-b31216acb54cf2a005c183c4292decfe125b1f6a-20270102.bundle, in/legion-remote-test/src/run-2919bd5b7aca0b31913c821e6bb92f698be3e4aa11b223530c3f93f66b6e131f.bundle and 1 tip pack(s) from the build I/O bucket of its region over Private Google Access
+legion-remote-test: job builds/legion-rt-vn9zn: sh at 03152266f274 on build (gvisor), test container 8 CPU 40Gi; run 20270102T132521Z-03152266f274-ab5b
+legion-remote-test: following the log into /legion/scratch/tmp/re/a7.log
+legion-remote-test: the manager theorem-multikueue placed the Job on the worker theorem-us-central1
+legion-remote-test: waiting: pod lookup unavailable on theorem-us-central1
+legion-remote-test: attempt 1: pod legion-rt-vn9zn-swvpw on node gke-theorem-us-centr-nap-c2d-highmem--a9fa7375-qzck runs the test
+legion-remote-test: the follow of pod legion-rt-vn9zn-swvpw still ran, and had read no new line for 60 s while the pod ran: the runner stopped it and follows it again from 2027-01-02T13:32:28.391863321Z, and again after each 60 s with no new line
+legion-remote-test: the follow of pod legion-rt-vn9zn-swvpw still ran, and had read no new line for 60 s while the pod ran: the runner stopped it and follows it again from 2027-01-02T13:38:18.024854206Z, and again after each 60 s with no new line
+legion-remote-test: waiting: pod legion-rt-vn9zn-swvpw on theorem-us-central1 Running terminated Completed
+legion-remote-test: job ended: SuccessCriteriaMet:CompletionsReached Complete:CompletionsReached 
+---- the last 5 lines of /legion/scratch/tmp/re/a7.log ----
+legion-remote-test: usage: 727 s, mean 1.46 cores, busiest minute 2.69 cores, memory peak 2.12 GiB (the gVisor sandbox cgroup), PostgreSQL data peak 0.04 GiB of its 8Gi memory-backed volume
+legion-remote-test: 13:43:41Z +787s disk: /work/src 2.4G, /work/gopath 375M, /work/gocache 371M, /work/tmp 0, /work/home 1.2M, /work/cache 29M, 
+legion-remote-test: 13:43:47Z +793s go cache: not stored: gs://theorem-build-io-us-central1/out/legion/gocache/v2/go1.27.5/sh.tar.gz no longer matches generation 1798896578870107; a prior upload attempt may already have succeeded
+legion-remote-test: 13:43:47Z +793s pod legion-rt-vn9zn-swvpw ends with LEGION_REMOTE_TEST_EXIT=0
+LEGION_REMOTE_TEST_EXIT=0
+----
+legion-remote-test: full log: /legion/scratch/tmp/re/a7.log (copied from gs://theorem-build-io/out/legion/20270102T132521Z-03152266f274-ab5b/pod.log)
+legion-remote-test: exit 0: the Job ended Complete on the manager theorem-multikueue, so the test command passed
+legion-remote-test: job cleanup: deleted job builds/legion-rt-vn9zn on the manager theorem-multikueue

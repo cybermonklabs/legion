@@ -69,7 +69,7 @@ var subcommands = []subcommand{
 		return lensKindAdd(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
 	{name: "stored-order", run: func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
-		codec, err := commandDocumentCodec(env)
+		codec, err := envDocumentCodec(ctx, env)
 		if err != nil {
 			fmt.Fprintf(stdout, "stored-order: %v\n", err)
 			return 1
@@ -77,7 +77,7 @@ var subcommands = []subcommand{
 		return storedOrder(ctx, args, env.get("DATABASE_URL"), codec, stdout)
 	}},
 	{name: "load-card-corpus", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
-		codec, err := commandDocumentCodec(env)
+		codec, err := envDocumentCodec(ctx, env)
 		if err != nil {
 			fmt.Fprintf(stderr, "load-card-corpus: %v\n", err)
 			return 2

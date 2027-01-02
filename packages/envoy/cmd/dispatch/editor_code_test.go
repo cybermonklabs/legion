@@ -1,21 +1,6 @@
 package main
 
-import (
-	"errors"
-	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/editorengine"
-)
-
-func TestABuildWithoutTheEditorsCodeStartsWithItOffAndNotOn(t *testing.T) {
-	t.Parallel()
-	if engine, err := startEditorCode(t.Context(), false, 24<<30, 18<<30); engine != nil || err != nil {
-		t.Errorf("off: %v, %v", engine, err)
-	}
-	if _, err := startEditorCode(t.Context(), true, 24<<30, 18<<30); !errors.Is(err, editorengine.ErrUnavailable) {
-		t.Errorf("on: %v, want %v", err, editorengine.ErrUnavailable)
-	}
-}
+import "testing"
 
 func TestTheInstancesFitBesideGosMemoryLimit(t *testing.T) {
 	t.Parallel()

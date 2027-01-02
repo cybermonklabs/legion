@@ -1,0 +1,15 @@
+feat(dispatch): read and write documents with the editor's code when it is on (INFRA-8402)
+
+Dispatch's server reads Markdown with a Go copy of the document editor's
+rules, and the two can disagree. With `DISPATCH_EDITOR_CODE=on`, the
+editor's own code now reads and writes each document on the server.
+
+- `read-pieces` reads a text or a piece of one, with the place of each
+  block, its counts and the first refusal. `write-runs` writes blocks and
+  says whether the text reads back the same.
+- It refuses the texts that the Go code refuses, in the same words, and
+  spells stored texts as the Go code spells them.
+- `doctext/editorcode` is the `doctext.Codec` over that code. It checks
+  each part of an answer.
+
+The setting stays off by default.

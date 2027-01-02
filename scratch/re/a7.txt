@@ -1,0 +1,1010 @@
+legion-remote-test: 13:30:34Z +0s ref 03152266f274e88ba567f805044d14cc01455e8b, run 20270102T132521Z-03152266f274-ab5b, class build, image us-west1-docker.pkg.dev/theorem-agent-infra/legion/remote-test@sha256:1b08b1b3a486c8410ef06bcb86590ab77f12298406bfe34151c257f8432427f2, 8 CPUs visible, kernel 4.19.0-gvisor, AppArmor none
+legion-remote-test: 13:30:34Z +0s bucket: theorem-build-io-us-central1, this pod's BUILD_IO_BUCKET
+legion-remote-test: 13:30:35Z +1s image holds 20 of the 21 apt packages, not postgresql-client-18
+legion-remote-test: 13:30:40Z +6s deb set: postgresql-client-18 from gs://theorem-build-io-us-central1/out/legion/assets/debs/d13c5d8dcf6892a5358f378f22cde42e8eb3395e07447cf703fb380cc4fb1e06.tar, installed by apt from its signed PGDG index, nothing fetched
+legion-remote-test: 13:30:40Z +6s image holds node 22.23.5 (sha256 cdeb8670a0c8…) at this runner's pin: download skipped
+legion-remote-test: 13:30:41Z +7s asset copy: go1.27.5.linux-amd64.tar.gz from gs://theorem-build-io-us-central1/out/legion/assets/sha256/174b28eaedab…, no fetch from go.dev
+go version go1.27.5 linux/amd64
+legion-remote-test: 13:30:44Z +10s image holds jj 0.46.0-sami.20261125-112159 (sha256 30d788fe0794…), not this runner's pin (.github/ci-tools.yaml, sha256 02edb411aecc…): downloading
+legion-remote-test: 13:30:45Z +11s tool jj: ar-ghcr-remote served 29635304 bytes sha256 02edb411aecc
+legion-remote-test: 13:30:45Z +11s toolchain: go1.27.5, bun 1.4.4, node v22.23.5, npm 10.9.9, git version 2.53.0, tmux 3.5a, jj 0.48.0-sami.20261222-110855-05b1cbef8b0ddf7bbbe64211e4a135ba1769f84e
+legion-remote-test: 13:30:45Z +11s image holds gh 2.98.0 (sha256 3b8ac6b30336…), and this run installs no gh (no --pr-base): removed it, so the pod has no gh
+legion-remote-test: 13:31:10Z +36s source: from the build I/O bucket over Private Google Access, no fetch from github.com: in/legion-remote-test/src/history-b31216acb54cf2a005c183c4292decfe125b1f6a-20270102.bundle, in/legion-remote-test/src/run-2919bd5b7aca0b31913c821e6bb92f698be3e4aa11b223530c3f93f66b6e131f.bundle and 1 tip pack(s); 259373 non-blob objects across the staged histories
+legion-remote-test: 13:31:17Z +43s checked out 03152266f274e88ba567f805044d14cc01455e8b scratch: work of the editor's reading, for a Job (INFRA-8402)
+legion-remote-test: 13:31:17Z +43s instruction counter: the checkout has no bazel/qemu/packages.lock.json, so none is installed
+legion-remote-test: 13:31:17Z +43s services: PostgreSQL 18.6 (Debian 18.6-1.pgdg12+2), max_connections 1255, shared_preload_libraries [pg_textsearch], nats-server 2.15.4 with JetStream
+legion-remote-test: 13:31:18Z +44s the sidecar allows 10 prepared transactions
+legion-remote-test: 13:31:22Z +48s go cache: restored gs://theorem-build-io-us-central1/out/legion/gocache/v2/go1.27.5/sh.tar.gz, generation 1798896578870107: 82832991 compressed bytes, 3777 entries, in 4 s; expired test results and refreshed trim.txt
+legion-remote-test: 13:31:31Z +57s go module cache: gs://theorem-build-io-us-central1/out/legion/gomod/5af21bd0ff3c0548d369c91d35297247a7ea9f4c53eaf12e81de309de1ae46d9.tar as the command's first GOPROXY, file:///work/gomodproxy
+legion-remote-test: 13:31:31Z +57s setup done: since the pod started its network received 1451004753 bytes and sent 1279989 bytes, every interface but lo
+legion-remote-test: 13:31:31Z +57s running in . as uid 1000: /work/bin/rt-npm-cache bun install --frozen-lockfile >/dev/null 2>&1; S=/tmp/scratch; mkdir -p $S/dump; mv packages/proof-editor/tests/scratch/* $S/; rm -r packages/proof-editor/tests/scratch; cp $S/given.json $S/dump/; (cd packages/envoy; echo UPDATE; go test -tags testhooks -count=1 ./internal/dispatch/doctext -run TestTheGoCopyAnswersAsTheFixturesSay -update 2>&1 | tail -3; git diff -U0 -- internal/dispatch/doctext/testdata | grep '^[-+]' | cut -c1-200 | head -60; echo FIXTURE $(gzip -9c internal/dispatch/doctext/testdata/server-text.json | base64 -w0)); cp $S/dump_test.go packages/envoy/internal/dispatch/doctext/dump_test.go; cp $S/given.json packages/envoy/internal/dispatch/doctext/testdata/given.json; (cd packages/envoy; go test -tags testhooks -count=1 -run TestDumpGo -v ./internal/dispatch/doctext/ > $S/dump.txt 2>&1; grep -v DUMP $S/dump.txt | tail -5; grep -o 'DUMP [A-Za-z0-9+/=]*' $S/dump.txt | cut -c6- | tr -d '\n' | base64 -d | gunzip > $S/dump/go.jsonl; wc -l $S/dump/go.jsonl; echo GODUMP $(gzip -9c $S/dump/go.jsonl | base64 -w0)); rm packages/envoy/internal/dispatch/doctext/dump_test.go packages/envoy/internal/dispatch/doctext/testdata/given.json; (cd packages/proof-editor; echo TYPES; bun run typecheck 2>&1 | tail -30; bun scripts/build-engine-bundle.ts --out engine.js && bun scripts/engine-answers.ts --engine engine.js --out answers/answers.json ../envoy/internal/dispatch/doctext/testdata/server-text.json; mkdir -p ../envoy/internal/dispatch/doctext/editorcode/answers; cp answers/answers.json ../envoy/internal/dispatch/doctext/editorcode/answers/; echo TESTS; timeout 1100 bun test --timeout 60000 tests 2>&1 | grep -v '^(pass)' | cut -c1-400 > /tmp/t; grep -n '(fail)\|^ *[0-9]* pass\|^ *[0-9]* fail' /tmp/t | head -80; tail -200 /tmp/t); (cd packages/envoy; echo GO; go vet -tags testhooks ./internal/dispatch/doctext/... ./internal/dispatch/pmdoc/ ./cmd/dispatch/ 2>&1 | head -40; go test -tags testhooks -count=1 ./internal/dispatch/doctext/... 2>&1 | cut -c1-900 | head -300); for p in open cell empty kinds; do echo "== $p"; PKGS=$PWD/packages timeout 300 bun $S/$p.ts 2>&1 | cut -c1-600; done; export PKGS=$PWD/packages CMP=$S; for p in 0 1 2 3 4 5 6 7; do OUT=$S/out$p.json PART=$p/8 SHOW=0 bun $S/cmp.ts > $S/log$p 2>&1 & done; wait; tail -q -n 2 $S/log*; echo CAUSES; bun $S/merge.ts $S/out?.json
+legion-remote-test: the test command runs on CPUs 0-7
+UPDATE
+go: downloading github.com/yuin/goldmark v1.8.6
+go: downloading golang.org/x/text v0.45.0
+ok  	github.com/sjawhar/envoy/internal/dispatch/doctext	0.480s
+FIXTURE
+=== RUN   TestDumpGo
+--- PASS: TestDumpGo (3.15s)
+PASS
+ok  	github.com/sjawhar/envoy/internal/dispatch/doctext	3.176s
+7010 /tmp/scratch/dump/go.jsonl
+GODUMP
+TYPES
+$ bun ../contracts/scripts/gen-api.ts && bun x --no-install tsgo --noEmit
+tests/server-writing.test.ts(340,24): error TS2352: Conversion of type 'Reading' to type '{ written: { offsets: { id: string; type: string; }[]; }; }' may be a mistake because neither type sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first.
+  Property 'written' is missing in type 'ReadText<Node> & { readonly kind: "refused"; readonly refused: TextRefusal; }' but required in type '{ written: { offsets: { id: string; type: string; }[]; }; }'.
+error: script "typecheck" exited with code 1
+wrote engine.js (407954 bytes)
+wrote 1536 requests and their answers to answers/answers.json
+TESTS
+527: 5529 pass
+528: 0 fail
+  toString: [Function: toString],
+}
+
+tests/progressive-build-host.test.ts:
+
+tests/progressive-build.test.ts:
+
+tests/proof-doc.test.ts:
+
+tests/proof-marks.test.ts:
+
+tests/quote-anchor.test.ts:
+
+tests/quote-selection.test.ts:
+
+tests/read-only-directives.test.ts:
+
+tests/record-mark-history.test.ts:
+
+tests/record-mark-retype.test.ts:
+[marks] Range appears to anchor mid-word; attempting to re-resolve. {
+  quote: "ick",
+  actual: "ick",
+}
+[marks] Re-resolved range still anchors mid-word; rejecting mark.
+[marks] Rejecting replace suggestion because quote could not be resolved safely.
+[marks] Rejecting replace suggestion because range crosses table cell boundary. {
+  range: {
+    from: 4,
+    to: 17,
+  },
+  quotePreview: "alpha\nbeta",
+}
+[marks] Rejecting replace suggestion because range crosses table cell boundary. {
+  range: {
+    from: 4,
+    to: 16,
+  },
+  quotePreview: "a1\nc1",
+}
+
+tests/record-mark-target.test.ts:
+
+tests/reference-decorations.test.ts:
+
+tests/reference-picker.test.ts:
+
+tests/refusal-trace.test.ts:
+
+tests/refused-marks.test.ts:
+
+tests/scroller-names.test.ts:
+
+tests/server-refusals.test.ts:
+
+tests/server-text.test.ts:
+
+tests/server-writing.test.ts:
+
+tests/set-document-json.test.ts:
+
+tests/shared-undo.test.ts:
+
+tests/span-escape.test.ts:
+
+tests/tab-stays.test.ts:
+
+tests/table-alignment-mixed-release.test.ts:
+
+tests/table-alignment-paths.test.ts:
+setMarkdown over a table whose 4 shared cells store no alignment: the load changed the stored alignment of 4 ([{"cell":"table 0, row 0, column 0","from":"not stored","to":"none"},{"cell":"table 0, row 0, column 1","from":"not stored","to":"none"},{"cell":"table 0, row 1, column 0","from":"not stored","to":"none"},{"cell":"table 0, row 1, column 1","from":"not stored","to":"none"}]), the first type
+
+tests/table-alignment-peers.test.ts:
+
+tests/table-commands.test.ts:
+
+tests/table-menu.test.ts:
+
+tests/table-quote-drag.test.ts:
+
+tests/table-repair.test.ts:
+
+tests/table-short-row-paste.test.ts:
+
+tests/task-check-outside-item.test.ts:
+
+tests/task-form-body.test.ts:
+
+tests/task-form-comment.test.ts:
+
+tests/task-form-paste.test.ts:
+
+tests/textarea-history.test.ts:
+
+tests/two-editors.test.ts:
+
+tests/typed-block-drawing.test.ts:
+
+tests/typed-block-parity.test.ts:
+
+tests/typing-over-task-words.test.ts:
+
+tests/typing-undo-caret.test.ts:
+
+tests/undo-same-text.test.ts:
+
+tests/unload-fallback.test.ts:
+
+tests/update-summary.test.ts:
+
+tests/upstream-pin.test.ts:
+
+tests/uuid.test.ts:
+
+tests/whole-addresses.test.ts:
+
+tests/whole-text-input-composition.test.ts:
+
+tests/whole-text-input.test.ts:
+
+tests/write-at-the-caret.test.ts:
+
+tests/written-words.test.ts:
+
+tests/y-relative-position.test.ts:
+
+tests/y-selection-in-view.test.ts:
+
+tests/y-undo-selection.test.ts:
+y-undo-selection: {"before":{"anchor":{"offset":5,"pos":76,"text":"Alpha"},"head":{"offset":5,"pos":76,"text":"Alpha"}},"typed":{"anchor":{"offset":16,"pos":87,"text":"Alpha beta gamma"},"head":{"offset":16,"pos":87,"text":"Alpha beta gamma"}},"undo":{"anchor":{"offset":5,"pos":76,"text":"Alpha"},"head":{"offset":5,"pos":76,"text":"Alpha"}},"redo":{"anchor":{"offset":0,"pos":89,"text":"Omega is th
+
+tests/y-walk-equivalence.test.ts:
+y-walk-equivalence remote: ["\"Nested item where a caret stands deep\":12@99","\"Nested item where a caret stands deep\":12@112","\"Nested item where a caret stands deep\":12@150","\"Nested item where a caret stands deep\":12@131","\"Nested item where a caret stands deep\":12@131","all 0-237","all 0-207"]
+y-walk-equivalence local: ["\"Closing paragraph where the caret stays put.\":8@138","\"Closing paragraph where the caret stays put.\":8@150","\"Closing paragraph where the caret stays put.\":8@157","\"Closing paragraph where the caret stays put.\":8@138","\"Closing !paragraph where the caret stays put.\":9@139"]
+y-walk-equivalence appended: ["\"Closing paragraph where the caret stays put.\":4@134","\"Closing paragraph where the caret stays put.\":4@147","\"Closing paragraph where the caret stays put.\":13@151"]
+y-walk-equivalence nested: ["\"Closing paragraph where the caret stays put.\":4@134","\"Closing paragraph where the caret stays put.\":4@134"]
+y-walk-equivalence nested-quiet: ["\"Closing paragraph where the caret stays put.\":4@134","\"Closing paragraph where the caret stays put.\":4@134"]
+[yjs] Changed the client-id because another client seems to be using it.
+y-walk-equivalence early-all: ["\"Closing paragraph where the caret stays put.\":4@134","\"Closing paragraph where the caret stays put.\":4@138","\"Closing paragraph where the caret stays put.\":40@174"]
+[yjs] Changed the client-id because another client seems to be using it.
+y-walk-equivalence early-one: ["\"Closing paragraph where the caret stays put.\":4@134","\"Closing paragraph where the caret stays put.\":4@138","\"Closing paragraph where the caret stays put.\":4@142"]
+y-walk-equivalence fitted: ["\"Closing paragraph where the caret stays put.\":4@134","\"Closing paragraph where the caret stays put.\":2@182","\"Closing paragraph where the caret stays put.\":2@186"]
+y-walk-equivalence host: ["\"Closing paragraph where the caret stays put.\":4@134","\"Closing paragraph where the caret stays put.\":4@139"]
+y-walk-equivalence host-observer: ["\"Closing paragraph where the caret stays put.\":4@134","\"Closing paragraph where the caret stays put.\":4@139"]
+y-walk-equivalence formatted: ["\"Closing paragraph where the caret stays put.\":4@134","\"Closing paragraph where the caret stays put.\":4@146","\"Closing paragraph where the caret stays put.\":4@150"]
+y-walk-equivalence undo: ["\"Second typed paragraph.\":12@49","\"Second typed paragraph.\":12@62","\"Closing paragraph where the caret stays put.\":4@153","\"Second paragraph.\":6@56","\"Closing paragraph where the caret stays put.\":1@150","\"Closing paragraph Later where the caret stays put.\":10@159","\"Closing paragraph Later where the caret stays put.\":2@155","\"Closing paragraph Later where
+
+tests/yjs-undo.test.ts:
+
+tests/zz-fold-host.test.ts:
+
+src/tests/autolink-backslash.test.ts:
+
+=== Autolink backslash ===
+
+src/tests/block-ids-cost.test.ts:
+
+=== Block ids cost ===
+  10,000 blocks, one character inserted: 5 nodes read in 0.4ms
+
+src/tests/block-ids.test.ts:
+
+=== Block ids ===
+
+src/tests/block-schema.test.ts:
+
+=== Block schema ===
+
+src/tests/dispatch-action-bar-position.test.ts:
+
+=== dispatch-action-bar positionBar ===
+
+src/tests/dispatch-links.test.ts:
+
+=== dispatch-links ===
+
+src/tests/headless-no-dom.test.ts:
+
+=== Headless entry without DOM ===
+
+src/tests/raw-html-import.test.ts:
+
+=== Raw HTML Import Policy ===
+
+src/tests/reference-links-import.test.ts:
+
+=== Reference-style links import ===
+
+src/tests/soft-break-import.test.ts:
+
+=== Soft Break Import Normalization ===
+
+src/tests/typed-block-commands.test.ts:
+
+=== Typed block commands ===
+
+ 5529 pass
+ 0 fail
+ 45197 expect() calls
+Ran 5529 tests across 175 files. [337.18s]
+GO
+go: downloading github.com/google/go-github/v93 v93.0.0
+go: downloading github.com/jackc/pgerrcode v0.0.0-20250907135507-afb5586c32a6
+go: downloading github.com/jackc/pgx/v5 v5.13.0
+go: downloading github.com/nats-io/nats.go v1.56.1-0.20261214110948-3817e088bf1f
+go: downloading golang.org/x/oauth2 v0.38.0
+go: downloading golang.org/x/sys v0.51.0
+go: downloading github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
+go: downloading github.com/santhosh-tekuri/jsonschema/v6 v6.0.3
+go: downloading github.com/stretchr/testify v1.12.1
+go: downloading gopkg.in/yaml.v3 v3.0.1
+go: downloading github.com/grafana/ai-sdk v0.1.0-alpha.5
+go: downloading github.com/grafana/ai-sdk/providers/openai-compatible v0.1.0-alpha.2
+go: downloading github.com/coder/acp-go-sdk v0.20.0
+go: downloading github.com/danielgtaylor/huma/v2 v2.41.0
+go: downloading github.com/swaggest/jsonschema-go v0.3.78
+go: downloading github.com/swaggest/openapi-go v0.2.61
+go: downloading golang.org/x/sync v0.25.0
+go: downloading github.com/nats-io/nuid v1.0.1
+go: downloading github.com/synadia-io/orbit.go/jetstreamext v0.4.0
+go: downloading golang.org/x/crypto v0.61.0
+go: downloading github.com/klauspost/compress v1.21.0
+go: downloading github.com/nats-io/nkeys v0.5.1
+go: downloading github.com/aws/aws-sdk-go-v2 v1.47.4
+go: downloading github.com/aws/aws-sdk-go-v2/config v1.33.10
+go: downloading github.com/aws/aws-sdk-go-v2/service/bedrockruntime v1.63.1
+go: downloading github.com/aws/smithy-go v1.28.6
+go: downloading golang.org/x/time v0.16.0
+go: downloading github.com/jackc/pgpassfile v1.0.0
+go: downloading github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761
+go: downloading github.com/jackc/puddle/v2 v2.2.3
+go: downloading cloud.google.com/go/storage v1.71.0
+go: downloading cloud.google.com/go v0.123.0
+go: downloading github.com/aws/aws-sdk-go-v2/service/s3 v1.113.4
+go: downloading google.golang.org/api v0.312.0
+go: downloading github.com/go-jose/go-jose/v4 v4.1.6
+go: downloading github.com/coreos/go-oidc/v3 v3.21.0
+go: downloading github.com/pganalyze/pg_query_go/v6 v6.2.5
+go: downloading github.com/wasilibs/go-pgquery v0.0.0-20261027025405-3048dd293555
+go: downloading google.golang.org/protobuf v1.36.12
+go: downloading github.com/google/go-querystring v1.2.0
+--- FAIL: TestAPieceKeepsItsReferencesToFootnotesOutsideIt (0.30s)
+    gocopy_test.go:501: with more marks in its label than a text can hold: Source is [{Path:0 Type:paragraph SavedID: From:0 To:413 Typed:<nil>} {Path:1 Type:bullet_list SavedID: From:415 To:420 Typed:<nil>} {Path:1.0 Type:list_item SavedID: From:415 To:420 Typed:<nil>} {Path:1.0.0 Type:paragraph SavedID: From:417 To:420 Typed:<nil>}], want that of the piece without footnotes outside it, []
+FAIL
+FAIL	github.com/sjawhar/envoy/internal/dispatch/doctext	6.319s
+--- FAIL: TestEveryFunctionOfPmdocHasAClass (0.22s)
+    callers_test.go:68: name pmdoc.AuthoredAttributes once in testdata/pmdoc.json: under goes where it reads or writes Markdown or applies a rule of the editor, else under stays
+    callers_test.go:68: name pmdoc.BrokenContentRefusal once in testdata/pmdoc.json: under goes where it reads or writes Markdown or applies a rule of the editor, else under stays
+    callers_test.go:68: name pmdoc.DecodeBlocks once in testdata/pmdoc.json: under goes where it reads or writes Markdown or applies a rule of the editor, else under stays
+    callers_test.go:68: name pmdoc.EncodeBlocks once in testdata/pmdoc.json: under goes where it reads or writes Markdown or applies a rule of the editor, else under stays
+    callers_test.go:68: name pmdoc.Node.Unknown once in testdata/pmdoc.json: under goes where it reads or writes Markdown or applies a rule of the editor, else under stays
+    callers_test.go:68: name pmdoc.Schema.JSON once in testdata/pmdoc.json: under goes where it reads or writes Markdown or applies a rule of the editor, else under stays
+    callers_test.go:68: name pmdoc.ValidateBlocks once in testdata/pmdoc.json: under goes where it reads or writes Markdown or applies a rule of the editor, else under stays
+    callers_test.go:68: name pmdoc.WideRowRefusal once in testdata/pmdoc.json: under goes where it reads or writes Markdown or applies a rule of the editor, else under stays
+    callers_test.go:68: name pmdoc.WrittenAttributes once in testdata/pmdoc.json: under goes where it reads or writes Markdown or applies a rule of the editor, else under stays
+--- FAIL: TestEveryCallThatGoesHasATask (6.70s)
+    callers_test.go:99: no task moves this call, so it would go on reading or writing with the Go copy. Use doctext.Codec, or name the call in testdata/calls: internal/dispatch/docs/ci_check.go	checkWords.of	pmdoc.RenderWithBlockOffsets
+FAIL
+FAIL	github.com/sjawhar/envoy/internal/dispatch/doctext/callers	6.710s
+ok  	github.com/sjawhar/envoy/internal/dispatch/doctext/doctexttest	0.064s
+--- FAIL: TestTheEditorsCodeReadsAndWritesAsTheGoCode (3.41s)
+    bun_test.go:191: corpus-errors/item-callout-definition-then-blank-line-and-text.md: "- x\n  :::callout{}\n  [^g]: d\n\n  more\n  :::\n": the blocks are
+        [{"attrs":{"spread":false},"content":[{"attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"content":[{"text":"x","type":"text"}],"type":"paragraph"},{"attrs":{"label":"g"},"content":[{"content":[{"text":"d","type":"text"}],"type":"paragraph"}],"type":"footnote_definition"},{"content":[{"text":"more","type":"text"}],"type":"paragraph"}],"type":"list_item"}],"type":"bullet_list"}], want
+        [{"content":[{"attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"content":[{"text":"x","type":"text"}],"type":"paragraph"},{"attrs":{"label":"g"},"content":[{"content":[{"text":"d","type":"text"}],"type":"paragraph"}],"type":"footnote_definition"},{"content":[{"text":"more","type":"text"}],"type":"paragraph"}],"type":"list_item"}],"type":"bullet_list"}]
+    bun_test.go:191: corpus-errors/item-callout-holding-a-definition-opening-on-a-later-line.md: "- :::callout{}\n  [^f]:\n      t\n  :::\n": the blocks are
+        [{"attrs":{"spread":false},"content":[{"attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"attrs":{"label":"f"},"content":[{"content":[{"text":"t","type":"text"}],"type":"paragraph"}],"type":"footnote_definition"}],"type":"list_item"}],"type":"bullet_list"}], want
+        [{"content":[{"attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"attrs":{"label":"f"},"content":[{"content":[{"text":"t","type":"text"}],"type":"paragraph"}],"type":"footnote_definition"}],"type":"list_item"}],"type":"bullet_list"}]
+    bun_test.go:191: corpus-errors/item-callout-opening-with-a-blank-line-before-a-definition.md: "- x\n  :::callout{}\n\n  [^g]: d\n": the blocks are
+        [{"attrs":{"spread":false},"content":[{"attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"content":[{"text":"x","type":"text"}],"type":"paragraph"},{"attrs":{"label":"g"},"content":[{"content":[{"text":"d","type":"text"}],"type":"paragraph"}],"type":"footnote_definition"}],"type":"list_item"}],"type":"bullet_list"}], want
+        [{"content":[{"attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"content":[{"text":"x","type":"text"}],"type":"paragraph"},{"attrs":{"label":"g"},"content":[{"content":[{"text":"d","type":"text"}],"type":"paragraph"}],"type":"footnote_definition"}],"type":"list_item"}],"type":"bullet_list"}]
+    bun_test.go:191: corpus-errors/item-callout-opening-with-a-blank-line-before-an-empty-definition-at-the-end.md: "- x\n  :::callout{}\n\n  [^g]:": the blocks are
+        [{"attrs":{"spread":false},"content":[{"attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"content":[{"text":"x","type":"text"}],"type":"paragraph"}],"type":"list_item"}],"type":"bullet_list"}], want
+        [{"content":[{"attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"content":[{"text":"x","type":"text"}],"type":"paragraph"}],"type":"list_item"}],"type":"bullet_list"}]
+    bun_test.go:191: corpus-errors/item-callout-quote-then-two-blank-lines-before-a-list-and-definition.md: "- x\n  :::callout{}\n  > z\n\n\n  - y\n  [^g]: d\n  ```\n": the blocks are
+        [{"attrs":{"spread":false},"content":[{"attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"content":[{"text":"x","type":"text"}],"type":"paragraph"},{"content":[{"content":[{"text":"z","type":"text"}],"type":"paragraph"}],"type":"blockquote"},{"attrs":{"spread":false},"content":[{"attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"content":[{"text":"y","type":"text"}],"type":"paragraph"}],"type":"list_item"}],"type":"bullet_list"},{"attrs":{"label":"g"},"content":[{"content":[{"text":"d","type":"text"}],"type":"paragraph"}],"type":"footnote_definition"},{"type":"code_block"}],"type":"list_item"}],"type":"bullet_list"}], want
+        [{"content":[{"attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"content":[{"text":"x","type":"text"}],"type":"paragraph"},{"content":[{"content":[{"text":"z","type":"text"}],"type":"paragraph"}],"type":"blockquote"},{"attrs":{"spread":false},"content":[{"attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"content":[{"text":"y","type":"text"}],"type":"paragraph"}],"type":"list_item"}],"type":"bullet_list"},{"attrs":{"label":"g"},"content":[{"content":[{"text":"d","type":"text"}],"type":"paragraph"}],"type":"footnote_definition"},{"type":"code_block"}],"type":"list_item"}],"type":"bullet_list"}]
+    bun_test.go:191: corpus-errors/item-paragraph-then-a-tab-indented-closing-block-tag-a-tab-ends.md: "- a\n\n  \t</div\t>\n": the blocks are
+        [{"attrs":{"spread":false},"content":[{"attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"content":[{"text":"a","type":"text"}],"type":"paragraph"}],"type":"list_item"}],"type":"bullet_list"}], want
+        [{"content":[{"attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"content":[{"text":"a","type":"text"}],"type":"paragraph"}],"type":"list_item"}],"type":"bullet_list"}]
+    bun_test.go:191: corpus-errors/item-paragraph-then-a-tab-indented-unfinished-block-tag.md: "- a\n\n  \t<div x\n": the blocks are
+        [{"attrs":{"spread":false},"content":[{"attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"content":[{"text":"a","type":"text"}],"type":"paragraph"}],"type":"list_item"}],"type":"bullet_list"}], want
+        [{"content":[{"attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"content":[{"text":"a","type":"text"}],"type":"paragraph"}],"type":"list_item"}],"type":"bullet_list"}]
+    bun_test.go:191: corpus-errors/item-text-block-opening-with-a-closing-tag-a-tab-ends.md: "- </a\t>\n  text\n": the blocks are
+        [{"attrs":{"spread":false},"content":[{"attrs":{"label":"•","listType":"bullet","spread":false},"type":"list_item"}],"type":"bullet_list"}], want
+        [{"content":[{"attrs":{"label":"•","listType":"bullet","spread":false},"type":"list_item"}],"type":"bullet_list"}]
+    bun_test.go:191: corpus-errors/item-text-then-callout-holding-a-definition-opening-on-a-later-line.md: "- x\n  :::callout{}\n  [^f]:\n      t\n  :::\n- y\n": the blocks are
+        [{"attrs":{"spread":false},"content":[{"attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"content":[{"text":"x","type":"text"}],"type":"paragraph"},{"attrs":{"label":"f"},"content":[{"content":[{"text":"t","type":"text"}],"type":"paragraph"}],"type":"footnote_definition"}],"type":"list_item"},{"attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"content":[{"text":"y","type":"text"}],"type":"paragraph"}],"type":"list_item"}],"type":"bullet_list"}], want
+        [{"content":[{"attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"content":[{"text":"x","type":"text"}],"type":"paragraph"},{"attrs":{"label":"f"},"content":[{"content":[{"text":"t","type":"text"}],"type":"paragraph"}],"type":"footnote_definition"}],"type":"list_item"},{"attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"content":[{"text":"y","type":"text"}],"type":"paragraph"}],"type":"list_item"}],"type":"bullet_list"}]
+    bun_test.go:191: corpus-errors/item-unclosed-callout-holding-a-definition-opening-on-a-later-line.md: "- :::callout{}\n  [^f]:\n      t\n": the blocks are
+        [{"attrs":{"spread":false},"content":[{"attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"attrs":{"label":"f"},"content":[{"content":[{"text":"t","type":"text"}],"type":"paragraph"}],"type":"footnote_definition"}],"type":"list_item"}],"type":"bullet_list"}], want
+        [{"content":[{"attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"attrs":{"label":"f"},"content":[{"content":[{"text":"t","type":"text"}],"type":"paragraph"}],"type":"footnote_definition"}],"type":"list_item"}],"type":"bullet_list"}]
+    bun_test.go:191: corpus-errors/ordered-item-callout-holding-a-definition-opening-on-a-later-line.md: "1. :::callout{}\n   [^f]:\n       t\n   :::\n": the blocks are
+        [{"attrs":{"order":1,"spread":false},"content":[{"attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"attrs":{"label":"f"},"content":[{"content":[{"text":"t","type":"text"}],"type":"paragraph"}],"type":"footnote_definition"}],"type":"list_item"}],"type":"ordered_list"}], want
+        [{"content":[{"attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"attrs":{"label":"f"},"content":[{"content":[{"text":"t","type":"text"}],"type":"paragraph"}],"type":"footnote_definition"}],"type":"list_item"}],"type":"ordered_list"}]
+    bun_test.go:191: corpus-errors/ordered-item-nested-callout-opening-with-a-blank-line-before-a-definition.md: "10. x\n    ::::callout{}\n    :::callout{}\n\n    [^g]: d\n": the blocks are
+        [{"attrs":{"order":1,"spread":false},"content":[{"attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"content":[{"text":"x","type":"text"}],"type":"paragraph"},{"attrs":{"label":"g"},"content":[{"content":[{"text":"d","type":"text"}],"type":"paragraph"}],"type":"footnote_definition"}],"type":"list_item"}],"type":"ordered_list"}], want
+        [{"content":[{"attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"content":[{"text":"x","type":"text"}],"type":"paragraph"},{"attrs":{"label":"g"},"content":[{"content":[{"text":"d","type":"text"}],"type":"paragraph"}],"type":"footnote_definition"}],"type":"list_item"}],"type":"ordered_list"}]
+    bun_test.go:191: corpus-errors/ordered-item-nested-callout-opening-with-a-whitespace-line-before-a-rule-and-definition.md: "10. x\n    :::::callout{}\n    :::callout{}\n \n    ***\n    [^g]": the blocks are
+        [{"attrs":{"order":1,"spread":false},"content":[{"attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"content":[{"text":"x","type":"text"}],"type":"paragraph"},{"type":"hr"},{"attrs":{"label":"g"},"content":[{"content":[{"text":"d","type":"text"}],"type":"paragraph"}],"type":"footnote_definition"}],"type":"list_item"}],"type":"ordered_list"}], want
+        [{"content":[{"attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"content":[{"text":"x","type":"text"}],"type":"paragraph"},{"type":"hr"},{"attrs":{"label":"g"},"content":[{"content":[{"text":"d","type":"text"}],"type":"paragraph"}],"type":"footnote_definition"}],"type":"list_item"}],"type":"ordered_list"}]
+    bun_test.go:191: corpus-errors/quoted-callout-item-definition-then-blank-line-and-text.md: "> :::callout{}\n> - [^g]: d\n>\n>   y\n> :::\n": the blocks are
+        [{"content":[{"attrs":{"spread":false},"content":[{"attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"attrs":{"label":"g"},"content":[{"content":[{"text":"d","type":"text"}],"type":"paragraph"}],"type":"footnote_definition"},{"content":[{"text":"y","type":"text"}],"type":"paragraph"}],"type":"list_item"}],"type":"bullet_list"}],"type":"blockquote"}], want
+        [{"content":[{"content":[{"attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"attrs":{"label":"g"},"content":[{"content":[{"text":"d","type":"text"}],"type":"paragraph"}],"type":"footnote_definition"},{"content":[{"text":"y","type":"text"}],"type":"paragraph"}],"type":"list_item"}],"type":"bullet_list"}],"type":"blockquote"}]
+    bun_test.go:191: corpus-errors/quoted-callout-item-empty-definition-before-next-item.md: "> :::callout{}\n> - [^g]:\n> - y\n> :::\n": the blocks are
+        [{"content":[{"attrs":{"spread":false},"content":[{"attrs":{"label":"•","listType":"bullet","spread":false},"type":"list_item"},{"attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"content":[{"text":"y","type":"text"}],"type":"paragraph"}],"type":"list_item"}],"type":"bullet_list"}],"type":"blockquote"}], want
+        [{"content":[{"content":[{"attrs":{"label":"•","listType":"bullet","spread":false},"type":"list_item"},{"attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"content":[{"text":"y","type":"text"}],"type":"paragraph"}],"type":"list_item"}],"type":"bullet_list"}],"type":"blockquote"}]
+    bun_test.go:191: corpus-errors/quoted-callout-quoted-item-empty-definition-before-text.md: "> :::callout{}\n> >- [^f]:\n> >   ->\n> :::\n": the blocks are
+        [{"content":[{"content":[{"attrs":{"spread":false},"content":[{"attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"content":[{"text":"-\u003e","type":"text"}],"type":"paragraph"}],"type":"list_item"}],"type":"bullet_list"}],"type":"blockquote"}],"type":"blockquote"}], want
+        [{"content":[{"content":[{"content":[{"attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"content":[{"text":"-\u003e","type":"text"}],"type":"paragraph"}],"type":"list_item"}],"type":"bullet_list"}],"type":"blockquote"}],"type":"blockquote"}]
+    bun_test.go:191: corpus-errors/quoted-item-callout-empty-definition-before-text.md: "> - x\n>   :::callout{}\n>   [^g]:\n>   y\n>   :::\n": the blocks are
+        [{"content":[{"attrs":{"spread":false},"content":[{"attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"content":[{"text":"x","type":"text"}],"type":"paragraph"},{"content":[{"text":"y","type":"text"}],"type":"paragraph"}],"type":"list_item"}],"type":"bullet_list"}],"type":"blockquote"}], want
+        [{"content":[{"content":[{"attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"content":[{"text":"x","type":"text"}],"type":"paragraph"},{"content":[{"text":"y","type":"text"}],"type":"paragraph"}],"type":"list_item"}],"type":"bullet_list"}],"type":"blockquote"}]
+    bun_test.go:191: corpus-errors/quoted-item-callout-holding-a-definition-opening-on-a-later-line.md: "> - :::callout{}\n>   [^f]:\n>       t\n>   :::\n": the blocks are
+        [{"content":[{"attrs":{"spread":false},"content":[{"attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"attrs":{"label":"f"},"content":[{"content":[{"text":"t","type":"text"}],"type":"paragraph"}],"type":"footnote_definition"}],"type":"list_item"}],"type":"bullet_list"}],"type":"blockquote"}], want
+        [{"content":[{"content":[{"attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"attrs":{"label":"f"},"content":[{"content":[{"text":"t","type":"text"}],"type":"paragraph"}],"type":"footnote_definition"}],"type":"list_item"}],"type":"bullet_list"}],"type":"blockquote"}]
+    bun_test.go:191: corpus-errors/quoted-ordered-item-callout-quoted-item-empty-definition-before-text.md: ">1. :::callout{}\n>    >- [^f]:\n>    >   ->": the blocks are
+        [{"content":[{"attrs":{"order":1,"spread":false},"content":[{"attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"content":[{"attrs":{"spread":false},"content":[{"attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"content":[{"text":"-\u003e","type":"text"}],"type":"paragraph"}],"type":"list_item"}],"type":"bullet_list"}],"type":"blockquote"}],"type":"list_item"}],"type":"ordered_list"}],"type":"blockquote"}], want
+        [{"content":[{"content":[{"attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"content":[{"content":[{"attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"content":[{"text":"-\u003e","type":"text"}],"type":"paragraph"}],"type":"list_item"}],"type":"bullet_list"}],"type":"blockquote"}],"type":"list_item"}],"type":"ordered_list"}],"type":"blockquote"}]
+    bun_test.go:191: corpus-errors/quoted-paragraph-then-a-tab-indented-block-tag.md: "> A quote\n> \t<div>\n": the blocks are
+        [{"content":[{"content":[{"text":"A quote","type":"text"}],"type":"paragraph"}],"type":"blockquote"}], want
+        []
+    bun_test.go:191: corpus-errors/quoted-paragraph-then-a-tab-indented-comment.md: "> A quote\n> \t<!-- c -->\n": the blocks are
+        [{"content":[{"content":[{"text":"A quote","type":"text"}],"type":"paragraph"}],"type":"blockquote"}], want
+        []
+    bun_test.go:191: corpus-errors/referenced-item-callout-holding-a-definition-opening-on-a-later-line.md: "Text[^f].\n\n- x\n  :::callout{kind=\"note\" title=\"T\"}\n  [^f]:\n ": the blocks are
+        [{"content":[{"text":"Text","type":"text"},{"attrs":{"label":"f"},"type":"footnote_reference"},{"text":".","type":"text"}],"type":"paragraph"},{"attrs":{"spread":false},"content":[{"attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"content":[{"text":"x","type":"text"}],"type":"paragraph"},{"attrs":{"label":"f"},"content":[{"content":[{"text":"note","type":"text"}],"type":"paragraph"}],"type":"footnote_definition"}],"type":"list_item"}],"type":"bullet_list"}], want
+        [{"content":[{"text":"Text","type":"text"},{"attrs":{"label":"f"},"type":"footnote_reference"},{"text":".","type":"text"}],"type":"paragraph"},{"content":[{"attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"content":[{"text":"x","type":"text"}],"type":"paragraph"},{"attrs":{"label":"f"},"content":[{"content":[{"text":"note","type":"text"}],"type":"paragraph"}],"type":"footnote_definition"}],"type":"list_item"}],"type":"bullet_list"}]
+    bun_test.go:199: CR LF, stored, whole: "one\r\ntwo\r\n\r\n- a\r\n  b\r\n\r\n```\r\nx\r\n\r\ny\r\n```\r\n\r\n:::callout{#c1 k": the blocks are
+        [{"content":[{"text":"one two","type":"text"}],"type":"paragraph"},{"attrs":{"spread":false},"content":[{"attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"content":[{"text":"a b","type":"text"}],"type":"paragraph"}],"type":"list_item"}],"type":"bullet_list"},{"content":[{"text":"x\n\ny","type":"text"}],"type":"code_block"},{"content":[{"text":"hi","type":"text"}],"type":"paragraph"},{"content":[{"text":"last","type":"text"}],"type":"paragraph"}], want
+        [{"content":[{"text":"one two","type":"text"}],"type":"paragraph"},{"attrs":{"spread":false},"content":[{"attrs":{"label":"•","listType":"bullet","spread":false},"content":[{"content":[{"text":"a b","type":"text"}],"type":"paragraph"}],"type":"list_item"}],"type":"bullet_list"},{"content":[{"text":"x\n\ny","type":"text"}],"type":"code_block"},{"attrs":{"blockId":"c1","kind":"note","title":"T"},"content":[{"content":[{"text":"hi","type":"text"}],"type":"paragraph"}],"type":"callout"},{"content":[{"text":"last","type":"text"}],"type":"paragraph"}]
+    bun_test.go:199: a typed block that is not closed, stored, inside: ":::callout{#c1 kind=\"note\" title=\"T\"}\nhi\n": the blocks are
+        [{"content":[{"text":"hi","type":"text"}],"type":"paragraph"},{"content":[{"text":"x","type":"text"}],"type":"paragraph"}], want
+        [{"content":[{"text":"hi","type":"text"}],"type":"paragraph"}]
+    bun_test.go:199: an old opener, stored, whole: ":::requirement\nOld.\n:::\n": the blocks are
+        [{"content":[{"text":"Old.","type":"text"}],"type":"paragraph"}], want
+        [{"content":[{"text":"Old. :::","type":"text"}],"type":"paragraph"}]
+FAIL
+FAIL	github.com/sjawhar/envoy/internal/dispatch/doctext/editorcode	3.442s
+FAIL
+== open
+OPEN warm sent 416 answered  41 ms 13338
+OPEN 10 marks 1 pieces sent 597 answered  16 ms 1802
+OPEN 100 marks 1 pieces sent 5997 refused line 1 starts text nested inside more than 100 inline marks; a document nests at most 100  36 ms undefined
+OPEN 300 marks 1 pieces sent 18197 refused line 1 starts text nested inside more than 100 inline marks; a document nests at most 100  45 ms undefined
+OPEN 1000 marks 1 pieces sent 60897 refused line 1 starts text nested inside more than 100 inline marks; a document nests at most 100  111 ms undefined
+OPEN 3000 marks 1 pieces sent 184897 refused line 1 starts text nested inside more than 100 inline marks; a document nests at most 100  288 ms undefined
+OPEN 99 marks 1000 pieces sent 11931 answered  178 ms 10796429
+OPEN 99 marks 5000 pieces sent 35931 answered  704 ms 53960429
+OPEN 99 marks 10000 pieces sent 65931 answered  1226 ms 107915429
+OPEN 1 marks 5000 pieces sent 30060 answered  369 ms 1125146
+OPEN 0 marks 5000 pieces sent 30001 answered  312 ms 545056
+OPEN 10 marks 1 pieces stored 597 answered  3 ms 1802
+OPEN 100 marks 1 pieces stored 5997 answered  27 ms 16382
+OPEN 300 marks 1 pieces stored 18197 answered  412 ms 49382
+OPEN 1000 marks 1 pieces stored 60897 answered  14512 ms 164882
+== cell
+"| one\\ |\n| --- |\n" true
+"| one\\ | b |\n| --- | --- |\n| c\\ | d\\ |\n" true
+"a\\\n" true
+"[p](<https://x.test/a(b)>)\n" true
+"![p](<https://x.test/a(b)> \"t\")\n" true
+{
+  kind: "schema",
+  reason: "line 35 opens a typed block inside 32 typed blocks; a document nests at most 32 typed blocks",
+  block: {
+    index: 1,
+    from: 3,
+    to: 1984,
+  },
+} 0
+{
+  kind: "schema",
+  reason: "line 35 opens a typed block inside 32 typed blocks; a document nests at most 32 typed blocks",
+  block: {
+    index: 1,
+    from: 3,
+    to: 1984,
+  },
+} 0
+"a_b [c](<https://x.test/d_(e)> \"f\") ![g](<h(i).png>)\n" true
+"[a](<b)>) a_b\n" true
+"| [a](<b(|)>) | | - |\n" true
+"https://x.test/a(b) x\n" true
+"https://x.test/(b) x\n" true
+== empty
+ok  true "" wrote /0 0 read /0 0
+ok  true "-\n  ```\n  x\n  ```\n" wrote /0.0.0 1 read /0.0.0 1
+ok  true "- # a\n-\n" wrote /0.0.0 2; /0.1.0 7 read /0.0.0 2; /0.1.0 7
+ok  true "-\n  ***\n" wrote /0.0.0 1 read /0.0.0 1
+ok  true "1. - x\n" wrote /0.0.0 3 read /0.0.0 3
+ok  true "> -\n>   ```\n>   x\n>   ```\n" wrote /0.0.0.0 3 read /0.0.0.0 3
+ok  true "- - # a\n" wrote /0.0.0 2; /0.0.1.0.0 4 read /0.0.0 2; /0.0.1.0.0 4
+ok  true ">\n" wrote /0.0 1 read /0.0 1
+ok  true ":::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\n\n\n- x\n:::\n" wrote /0.0 56 read /0.0 56
+ok  true "-\n  :::callout{#c1 kind=\"note\" title=\"T\"}\n\n  :::\n- a\n\n  :::callout{#c2 kind=\"note\" title=\"T\"}\n\n  :::\n" wrote /0.0.0 1; /0.0.1.0 42; /0.1.1.0 94 read /0.0.0 1; /0.0.1.0 42; /0.1.1.0 94
+ok  true "> # a\n" wrote  read 
+ok  true "[^a]: # b\n\nx[^a]\n" wrote  read 
+ok  true "-\n  > x\n" wrote /0.0.0 1 read /0.0.0 1
+ok  true "-\n  | a |\n  | --- |\n" wrote /0.0.0 1 read /0.0.0 1
+ok  true ":::callout{#c1 kind=\"note\" title}\n\n:::\n" wrote /0.0 34 read /0.0 34
+ok  true "- [ ] \\# a\n" wrote  read 
+ok  true "-\n\n# b\n" wrote /0.0.0 1 read /0.0.0 1
+== kinds
+"*************\n\n```\nb" refused schema  kind,links,counts,broken,refused,blocks,starts,source
+"*******************\n" open schema  kind,links,counts,broken,refused,blocks,starts,source
+"<div>\n\n```\nb" open html code_block("b") kind,links,counts,broken,refused,blocks,starts,source
+"```\nb" open undefined code_block("b") kind,links,counts,broken,blocks,starts,source
+"x[^a\\_b]\n" answered undefined paragraph("x", footnote_reference) kind,links,counts,broken,blocks,starts,source
+"x[^a_b]\n" answered undefined paragraph("x", footnote_reference) kind,links,counts,broken,blocks,starts,source
+    1 written with more ~ \
+
+    1 written with more ~ \
+
+    1 written with more . ? = < >
+
+    1 written with more . ? = < >
+
+    1 written with more . ~ \ /
+
+    1 written with more . ~ \ /
+
+    1 written with more - =
+
+    1 written with more - =
+
+CAUSES
+  785 written with other blanks or order
+     2 sent own-11 ">\n"
+         go "> \n"
+         ts ">\n"
+     2 stored own-11 ">\n"
+         go "> \n"
+         ts ">\n"
+     3 sent gen-1194 "- \n"
+         go "- \n"
+         ts "-\n"
+     3 sent gen-1563 "- \n"
+         go "- \n"
+         ts "-\n"
+     3 sent gen-1932 "- \n"
+         go "- \n"
+         ts "-\n"
+     3 sent gen-2301 "- \n"
+         go "- \n"
+         ts "-\n"
+  305 place of code_block to
+    22 sent corpus/fence-in-a-quote-unclosed-over-a-tab-line.md ">    ```\n>\t\n>    x\n>\t\n"
+         go "0.0 code_block 5-21"
+         ts "0.0 code_block 5-18"
+    22 sent gen-106 "######    \n\n\n\n~~~\nc\n\n\n"
+         go "1 code_block 14-21"
+         ts "1 code_block 14-19"
+    22 sent gen-1213 "######    \n\n\n\n~~~\nc\n\n\n"
+         go "1 code_block 14-21"
+         ts "1 code_block 14-19"
+    22 sent gen-123 "- ~~~\n  c\n\ntext\n===\n\n\n"
+         go "0.0.1 code_block 2-10"
+         ts "0.0.1 code_block 2-9"
+    22 sent gen-1230 "- ~~~\n  c\n\ntext\n===\n\n\n"
+         go "0.0.1 code_block 2-10"
+         ts "0.0.1 code_block 2-9"
+    22 sent gen-1582 "######    \n\n\n\n~~~\nc\n\n\n"
+         go "1 code_block 14-21"
+         ts "1 code_block 14-19"
+  259 place of table_row from
+    36 sent gen-1132 "  | a | b |\n  | - | - |\n  | 1 | 2 |\n"
+         go "0.1 table_row 24-35"
+         ts "0.1 table_row 26-35"
+    36 sent gen-1501 "  | a | b |\n  | - | - |\n  | 1 | 2 |\n"
+         go "0.1 table_row 24-35"
+         ts "0.1 table_row 26-35"
+    36 sent gen-1870 "  | a | b |\n  | - | - |\n  | 1 | 2 |\n"
+         go "0.1 table_row 24-35"
+         ts "0.1 table_row 26-35"
+    36 sent gen-21 "  | a | b |\n  | - | - |\n  | 1 | 2 |\n"
+         go "0.1 table_row 24-35"
+         ts "0.1 table_row 26-35"
+    36 sent gen-2239 "  | a | b |\n  | - | - |\n  | 1 | 2 |\n"
+         go "0.1 table_row 24-35"
+         ts "0.1 table_row 26-35"
+    36 sent gen-2608 "  | a | b |\n  | - | - |\n  | 1 | 2 |\n"
+         go "0.1 table_row 24-35"
+         ts "0.1 table_row 26-35"
+  252 written with fewer = "
+    32 sent own-17 ":::callout{#c1 kind=\"note\"}\n:::\n"
+         go ":::callout{#c1 kind=\"note\" title=\"\"}\n\n:::\n"
+         ts ":::callout{#c1 kind=\"note\" title}\n\n:::\n"
+    32 stored own-17 ":::callout{#c1 kind=\"note\"}\n:::\n"
+         go ":::callout{#c1 kind=\"note\" title=\"\"}\n\n:::\n"
+         ts ":::callout{#c1 kind=\"note\" title}\n\n:::\n"
+    37 sent own-16 ":::callout{#c1 kind=\"note\"}\n\n- a\n:::\n"
+         go ":::callout{#c1 kind=\"note\" title=\"\"}\n- a\n:::\n"
+         ts ":::callout{#c1 kind=\"note\" title}\n- a\n:::\n"
+    37 stored own-16 ":::callout{#c1 kind=\"note\"}\n\n- a\n:::\n"
+         go ":::callout{#c1 kind=\"note\" title=\"\"}\n- a\n:::\n"
+         ts ":::callout{#c1 kind=\"note\" title}\n- a\n:::\n"
+    44 sent gen-1011 ":::callout{#c79 kind=\"note\"}\n~~s~~ one\\\n:::\n"
+         go ":::callout{#c79 kind=\"note\" title=\"\"}\n~~s~~ one\\\n:::\n"
+         ts ":::callout{#c79 kind=\"note\" title}\n~~s~~ one\\\n:::\n"
+    44 sent gen-1380 ":::callout{#c79 kind=\"note\"}\n~~s~~ one\\\n:::\n"
+         go ":::callout{#c79 kind=\"note\" title=\"\"}\n~~s~~ one\\\n:::\n"
+         ts ":::callout{#c79 kind=\"note\" title}\n~~s~~ one\\\n:::\n"
+  205 place of table_header_row from
+    36 sent gen-1132 "  | a | b |\n  | - | - |\n  | 1 | 2 |\n"
+         go "0.0 table_header_row 0-11"
+         ts "0.0 table_header_row 2-11"
+    36 sent gen-1501 "  | a | b |\n  | - | - |\n  | 1 | 2 |\n"
+         go "0.0 table_header_row 0-11"
+         ts "0.0 table_header_row 2-11"
+    36 sent gen-1870 "  | a | b |\n  | - | - |\n  | 1 | 2 |\n"
+         go "0.0 table_header_row 0-11"
+         ts "0.0 table_header_row 2-11"
+    36 sent gen-21 "  | a | b |\n  | - | - |\n  | 1 | 2 |\n"
+         go "0.0 table_header_row 0-11"
+         ts "0.0 table_header_row 2-11"
+    36 sent gen-2239 "  | a | b |\n  | - | - |\n  | 1 | 2 |\n"
+         go "0.0 table_header_row 0-11"
+         ts "0.0 table_header_row 2-11"
+    36 sent gen-2608 "  | a | b |\n  | - | - |\n  | 1 | 2 |\n"
+         go "0.0 table_header_row 0-11"
+         ts "0.0 table_header_row 2-11"
+  203 place of list_item to
+    22 sent gen-123 "- ~~~\n  c\n\ntext\n===\n\n\n"
+         go "0.0 list_item 0-10"
+         ts "0.0 list_item 0-9"
+    22 sent gen-1230 "- ~~~\n  c\n\ntext\n===\n\n\n"
+         go "0.0 list_item 0-10"
+         ts "0.0 list_item 0-9"
+    22 sent gen-1599 "- ~~~\n  c\n\ntext\n===\n\n\n"
+         go "0.0 list_item 0-10"
+         ts "0.0 list_item 0-9"
+    22 sent gen-1968 "- ~~~\n  c\n\ntext\n===\n\n\n"
+         go "0.0 list_item 0-10"
+         ts "0.0 list_item 0-9"
+    22 sent gen-2337 "- ~~~\n  c\n\ntext\n===\n\n\n"
+         go "0.0 list_item 0-10"
+         ts "0.0 list_item 0-9"
+    22 sent gen-2706 "- ~~~\n  c\n\ntext\n===\n\n\n"
+         go "0.0 list_item 0-10"
+         ts "0.0 list_item 0-9"
+  158 written with fewer \
+     5 sent gen-1101 "## -\n"
+         go "## \\-\n"
+         ts "## -\n"
+     5 sent gen-1470 "## -\n"
+         go "## \\-\n"
+         ts "## -\n"
+     5 sent gen-1839 "## -\n"
+         go "## \\-\n"
+         ts "## -\n"
+     5 sent gen-2208 "## -\n"
+         go "## \\-\n"
+         ts "## -\n"
+     5 sent gen-2577 "## -\n"
+         go "## \\-\n"
+         ts "## -\n"
+     5 sent gen-2946 "## -\n"
+         go "## \\-\n"
+         ts "## -\n"
+  132 written with more *
+    28 sent gen-1254 "- [x] ~~s~~\n\n[^1]:\n\n    - n\n"
+         go "- [x] ~~s~~\n\n[^1]: - n\n"
+         ts "- [x] ~~s~~\n\n[^1]: * n\n"
+    28 sent gen-147 "- [x] ~~s~~\n\n[^1]:\n\n    - n\n"
+         go "- [x] ~~s~~\n\n[^1]: - n\n"
+         ts "- [x] ~~s~~\n\n[^1]: * n\n"
+    28 sent gen-1623 "- [x] ~~s~~\n\n[^1]:\n\n    - n\n"
+         go "- [x] ~~s~~\n\n[^1]: - n\n"
+         ts "- [x] ~~s~~\n\n[^1]: * n\n"
+    28 sent gen-1992 "- [x] ~~s~~\n\n[^1]:\n\n    - n\n"
+         go "- [x] ~~s~~\n\n[^1]: - n\n"
+         ts "- [x] ~~s~~\n\n[^1]: * n\n"
+    28 sent gen-2361 "- [x] ~~s~~\n\n[^1]:\n\n    - n\n"
+         go "- [x] ~~s~~\n\n[^1]: - n\n"
+         ts "- [x] ~~s~~\n\n[^1]: * n\n"
+    28 sent gen-2730 "- [x] ~~s~~\n\n[^1]:\n\n    - n\n"
+         go "- [x] ~~s~~\n\n[^1]: - n\n"
+         ts "- [x] ~~s~~\n\n[^1]: * n\n"
+  129 written with more < >
+    26 sent gen-1200 "- # ~~s~~ <u@x.test> a\n  \n"
+         go "- # ~~s~~ [u@x.test](mailto:u@x.test) a\n"
+         ts "- # ~~s~~ <u@x.test> a\n"
+    26 sent gen-1569 "- # ~~s~~ <u@x.test> a\n  \n"
+         go "- # ~~s~~ [u@x.test](mailto:u@x.test) a\n"
+         ts "- # ~~s~~ <u@x.test> a\n"
+    26 sent gen-1938 "- # ~~s~~ <u@x.test> a\n  \n"
+         go "- # ~~s~~ [u@x.test](mailto:u@x.test) a\n"
+         ts "- # ~~s~~ <u@x.test> a\n"
+    26 sent gen-2307 "- # ~~s~~ <u@x.test> a\n  \n"
+         go "- # ~~s~~ [u@x.test](mailto:u@x.test) a\n"
+         ts "- # ~~s~~ <u@x.test> a\n"
+    26 sent gen-2676 "- # ~~s~~ <u@x.test> a\n  \n"
+         go "- # ~~s~~ [u@x.test](mailto:u@x.test) a\n"
+         ts "- # ~~s~~ <u@x.test> a\n"
+    26 sent gen-462 "- # ~~s~~ <u@x.test> a\n  \n"
+         go "- # ~~s~~ [u@x.test](mailto:u@x.test) a\n"
+         ts "- # ~~s~~ <u@x.test> a\n"
+  117 place of blockquote to
+    49 sent corpus/quoted-typed-block-ending-with-no-line-feed.md "> :::callout{#c1 kind=\"note\" title=\"T\"}\n> - x\n>\n>"
+         go "0 blockquote 0-47"
+         ts "0 blockquote 0-49"
+    49 stored corpus/quoted-typed-block-ending-with-no-line-feed.md "> :::callout{#c1 kind=\"note\" title=\"T\"}\n> - x\n>\n>"
+         go "0 blockquote 0-47"
+         ts "0 blockquote 0-49"
+   154 sent corpus/quoted-unclosed-fence-at-the-document-end.md "An unclosed fence in a quote, ending in a blank line before a line of the quote's marker alone that ends the document with no line feed.\n\n> ~~~\n> code\n>\n>"
+         go "1 blockquote 138-152"
+         ts "1 blockquote 138-154"
+   154 stored corpus/quoted-unclosed-fence-at-the-document-end.md "An unclosed fence in a quote, ending in a blank line before a line of the quote's marker alone that ends the document with no line feed.\n\n> ~~~\n> code\n>\n>"
+         go "1 blockquote 138-152"
+         ts "1 blockquote 138-154"
+   169 sent gen-1330 "> :::ask{#broken2}\n> W\n> \n> - a\n> \n> after\n> :::\n> \n> > | x \\| y a | a_b |\n> > | - | :-: |\n> > | [^1] [l](/u) ~~s~~ | |\n> - - - a\n>       code\n>   ~~~\n>   c\n- # a   `c`\n"
+         go "0 blockquote 0-156"
+         ts "0 blockquote 0-157"
+   169 sent gen-1330 "> :::ask{#broken2}\n> W\n> \n> - a\n> \n> after\n> :::\n> \n> > | x \\| y a | a_b |\n> > | - | :-: |\n> > | [^1] [l](/u) ~~s~~ | |\n> - - - a\n>       code\n>   ~~~\n>   c\n- # a   `c`\n"
+         go "0.1 blockquote 54-119"
+         ts "0.1 blockquote 54-122"
+  109 written with more >
+    13 sent gen-1100 "> -     code\n"
+         go "> - ```\n>   code\n>   ```\n"
+         ts "> -\n>   ```\n>   code\n>   ```\n"
+    13 sent gen-1469 "> -     code\n"
+         go "> - ```\n>   code\n>   ```\n"
+         ts "> -\n>   ```\n>   code\n>   ```\n"
+    13 sent gen-1838 "> -     code\n"
+         go "> - ```\n>   code\n>   ```\n"
+         ts "> -\n>   ```\n>   code\n>   ```\n"
+    13 sent gen-2207 "> -     code\n"
+         go "> - ```\n>   code\n>   ```\n"
+         ts "> -\n>   ```\n>   code\n>   ```\n"
+    13 sent gen-2576 "> -     code\n"
+         go "> - ```\n>   code\n>   ```\n"
+         ts "> -\n>   ```\n>   code\n>   ```\n"
+    13 sent gen-2945 "> -     code\n"
+         go "> - ```\n>   code\n>   ```\n"
+         ts "> -\n>   ```\n>   code\n>   ```\n"
+  106 written same: go true ts false
+    42 sent gen-1164 "> 2. `c` see [a] 1 ~~s~~\n> - [ ] a one\\ #\n"
+         go "> 2. `c` see [a] 1 ~~s~~\n> - [ ] a one\\ #\n"
+         ts ["> 2. `c` see [a] 1 ~~s~~\n>\n> - [ ] a one\\ #\n","an ordered list reads back with spread true, not false"]
+    42 sent gen-1533 "> 2. `c` see [a] 1 ~~s~~\n> - [ ] a one\\ #\n"
+         go "> 2. `c` see [a] 1 ~~s~~\n> - [ ] a one\\ #\n"
+         ts ["> 2. `c` see [a] 1 ~~s~~\n>\n> - [ ] a one\\ #\n","an ordered list reads back with spread true, not false"]
+    42 sent gen-1902 "> 2. `c` see [a] 1 ~~s~~\n> - [ ] a one\\ #\n"
+         go "> 2. `c` see [a] 1 ~~s~~\n> - [ ] a one\\ #\n"
+         ts ["> 2. `c` see [a] 1 ~~s~~\n>\n> - [ ] a one\\ #\n","an ordered list reads back with spread true, not false"]
+    42 sent gen-2271 "> 2. `c` see [a] 1 ~~s~~\n> - [ ] a one\\ #\n"
+         go "> 2. `c` see [a] 1 ~~s~~\n> - [ ] a one\\ #\n"
+         ts ["> 2. `c` see [a] 1 ~~s~~\n>\n> - [ ] a one\\ #\n","an ordered list reads back with spread true, not false"]
+    42 sent gen-2640 "> 2. `c` see [a] 1 ~~s~~\n> - [ ] a one\\ #\n"
+         go "> 2. `c` see [a] 1 ~~s~~\n> - [ ] a one\\ #\n"
+         ts ["> 2. `c` see [a] 1 ~~s~~\n>\n> - [ ] a one\\ #\n","an ordered list reads back with spread true, not false"]
+    42 sent gen-426 "> 2. `c` see [a] 1 ~~s~~\n> - [ ] a one\\ #\n"
+         go "> 2. `c` see [a] 1 ~~s~~\n> - [ ] a one\\ #\n"
+         ts ["> 2. `c` see [a] 1 ~~s~~\n>\n> - [ ] a one\\ #\n","an ordered list reads back with spread true, not false"]
+  100 place of bullet_list to
+    22 sent gen-123 "- ~~~\n  c\n\ntext\n===\n\n\n"
+         go "0 bullet_list 0-10"
+         ts "0 bullet_list 0-9"
+    22 sent gen-1230 "- ~~~\n  c\n\ntext\n===\n\n\n"
+         go "0 bullet_list 0-10"
+         ts "0 bullet_list 0-9"
+    22 sent gen-1599 "- ~~~\n  c\n\ntext\n===\n\n\n"
+         go "0 bullet_list 0-10"
+         ts "0 bullet_list 0-9"
+    22 sent gen-1968 "- ~~~\n  c\n\ntext\n===\n\n\n"
+         go "0 bullet_list 0-10"
+         ts "0 bullet_list 0-9"
+    22 sent gen-2337 "- ~~~\n  c\n\ntext\n===\n\n\n"
+         go "0 bullet_list 0-10"
+         ts "0 bullet_list 0-9"
+    22 sent gen-2706 "- ~~~\n  c\n\ntext\n===\n\n\n"
+         go "0 bullet_list 0-10"
+         ts "0 bullet_list 0-9"
+   90 place of ordered_list to
+   103 sent gen-1142 "\n\n1.   ~~~\n     c\n     \n     - [x] **x** y # a\n   \n   - - # a #\n     \n     - - a\n     \n     ---\n\n~~~\nc\n"
+         go "0 ordered_list 2-50"
+         ts "0 ordered_list 2-46"
+   103 sent gen-1511 "\n\n1.   ~~~\n     c\n     \n     - [x] **x** y # a\n   \n   - - # a #\n     \n     - - a\n     \n     ---\n\n~~~\nc\n"
+         go "0 ordered_list 2-50"
+         ts "0 ordered_list 2-46"
+   103 sent gen-1880 "\n\n1.   ~~~\n     c\n     \n     - [x] **x** y # a\n   \n   - - # a #\n     \n     - - a\n     \n     ---\n\n~~~\nc\n"
+         go "0 ordered_list 2-50"
+         ts "0 ordered_list 2-46"
+   103 sent gen-2249 "\n\n1.   ~~~\n     c\n     \n     - [x] **x** y # a\n   \n   - - # a #\n     \n     - - a\n     \n     ---\n\n~~~\nc\n"
+         go "0 ordered_list 2-50"
+         ts "0 ordered_list 2-46"
+   103 sent gen-2618 "\n\n1.   ~~~\n     c\n     \n     - [x] **x** y # a\n   \n   - - # a #\n     \n     - - a\n     \n     ---\n\n~~~\nc\n"
+         go "0 ordered_list 2-50"
+         ts "0 ordered_list 2-46"
+   103 sent gen-2987 "\n\n1.   ~~~\n     c\n     \n     - [x] **x** y # a\n   \n   - - # a #\n     \n     - - a\n     \n     ---\n\n~~~\nc\n"
+         go "0 ordered_list 2-50"
+         ts "0 ordered_list 2-46"
+   56 place of callout to
+   193 sent corpus/generated-indented-code-g21-g8243-round6.md "Text[^f] and[^g].\n\n    indented\n>\n>           x\n>        \n>       \n> x\n> \n> x\n\n:::callout{}\n:::callout{kind=\"note\" title=\"T\"}\n\n[^g]:Text[^f] and[^g].\n    Text[^f] and[^g].\n    \n:
+         go "3.0 callout 92-180"
+         ts "3.0 callout 92-171"
+   193 stored corpus/generated-indented-code-g21-g8243-round6.md "Text[^f] and[^g].\n\n    indented\n>\n>           x\n>        \n>       \n> x\n> \n> x\n\n:::callout{}\n:::callout{kind=\"note\" title=\"T\"}\n\n[^g]:Text[^f] and[^g].\n    Text[^f] and[^g].\n    \n:
+         go "3.0 callout 92-180"
+         ts "3.0 callout 92-171"
+   220 sent corpus/generated-indented-code-g22-g6846-round6.md ":::callout{kind=\"note\" title=\"T\"}\n:::callout{}\n[^f]:\n    ===\n~~~\n    code\n    1. x\n       indented\n\n:::\n\n:::callout{kind=\"note\" title=\"T\"}\n>\n>     code\n>     ```\n> \n>     \n> 
+         go "0.0 callout 34-103"
+         ts "0.0 callout 34-98"
+   220 stored corpus/generated-indented-code-g22-g6846-round6.md ":::callout{kind=\"note\" title=\"T\"}\n:::callout{}\n[^f]:\n    ===\n~~~\n    code\n    1. x\n       indented\n\n:::\n\n:::callout{kind=\"note\" title=\"T\"}\n>\n>     code\n>     ```\n> \n>     \n> 
+         go "0.0 callout 34-103"
+         ts "0.0 callout 34-98"
+   304 sent corpus/generated-indented-code-g22-g9654-round6.md "y\n===\n\n\n-\n  :::callout{kind=\"note\" title=\"T\"}\n  ~~~\n  code\n\n  x\n  \n  1. x\n   x\n\n  :::\n  [^g]:\n  ```\n      code\n      ```\n  ~~~\n      code\n:::\n      [^g]:```\n          code\
+         go "4.0 callout 211-263"
+         ts "4.0 callout 211-270"
+   304 stored corpus/generated-indented-code-g22-g9654-round6.md "y\n===\n\n\n-\n  :::callout{kind=\"note\" title=\"T\"}\n  ~~~\n  code\n\n  x\n  \n  1. x\n   x\n\n  :::\n  [^g]:\n  ```\n      code\n      ```\n  ~~~\n      code\n:::\n      [^g]:```\n          code\
+         go "4.0 callout 211-263"
+         ts "4.0 callout 211-270"
+   41 written with more > <
+    26 sent gen-1179 "> 2. <u@x.test>\n\n> [x]: u\n"
+         go "> 2. [u@x.test](mailto:u@x.test)\n\n> \\[x]: u\n"
+         ts "> 2. <u@x.test>\n\n> \\[x]: u\n"
+    26 sent gen-1548 "> 2. <u@x.test>\n\n> [x]: u\n"
+         go "> 2. [u@x.test](mailto:u@x.test)\n\n> \\[x]: u\n"
+         ts "> 2. <u@x.test>\n\n> \\[x]: u\n"
+    26 sent gen-1917 "> 2. <u@x.test>\n\n> [x]: u\n"
+         go "> 2. [u@x.test](mailto:u@x.test)\n\n> \\[x]: u\n"
+         ts "> 2. <u@x.test>\n\n> \\[x]: u\n"
+    26 sent gen-2286 "> 2. <u@x.test>\n\n> [x]: u\n"
+         go "> 2. [u@x.test](mailto:u@x.test)\n\n> \\[x]: u\n"
+         ts "> 2. <u@x.test>\n\n> \\[x]: u\n"
+    26 sent gen-2655 "> 2. <u@x.test>\n\n> [x]: u\n"
+         go "> 2. [u@x.test](mailto:u@x.test)\n\n> \\[x]: u\n"
+         ts "> 2. <u@x.test>\n\n> \\[x]: u\n"
+    26 sent gen-441 "> 2. <u@x.test>\n\n> [x]: u\n"
+         go "> 2. [u@x.test](mailto:u@x.test)\n\n> \\[x]: u\n"
+         ts "> 2. <u@x.test>\n\n> \\[x]: u\n"
+   18 place of footnote_definition to
+   304 sent corpus/generated-indented-code-g22-g9654-round6.md "y\n===\n\n\n-\n  :::callout{kind=\"note\" title=\"T\"}\n  ~~~\n  code\n\n  x\n  \n  1. x\n   x\n\n  :::\n  [^g]:\n  ```\n      code\n      ```\n  ~~~\n      code\n:::\n      [^g]:```\n          code\
+         go "4 footnote_definition 206-263"
+         ts "4 footnote_definition 206-270"
+   304 stored corpus/generated-indented-code-g22-g9654-round6.md "y\n===\n\n\n-\n  :::callout{kind=\"note\" title=\"T\"}\n  ~~~\n  code\n\n  x\n  \n  1. x\n   x\n\n  :::\n  [^g]:\n  ```\n      code\n      ```\n  ~~~\n      code\n:::\n      [^g]:```\n          code\
+         go "4 footnote_definition 206-263"
+         ts "4 footnote_definition 206-270"
+   456 sent corpus/unclosed-fences-before-the-next-block.md "Unclosed fences at the end of a list item or definition, before the next block.\n\nNext.\n\n* ```\n  x\n\n> q\n\nNext.\n\n* ```\n  x\n\n1. b\n\nNext.\n\n* ```\n  x\n\n- b\n\nNext.\n\n* a\n  * ```\n  
+         go "18 footnote_definition 230-246"
+         ts "18 footnote_definition 230-245"
+   456 sent corpus/unclosed-fences-before-the-next-block.md "Unclosed fences at the end of a list item or definition, before the next block.\n\nNext.\n\n* ```\n  x\n\n> q\n\nNext.\n\n* ```\n  x\n\n1. b\n\nNext.\n\n* ```\n  x\n\n- b\n\nNext.\n\n* a\n  * ```\n  
+         go "22 footnote_definition 266-282"
+         ts "22 footnote_definition 266-281"
+   456 sent corpus/unclosed-fences-before-the-next-block.md "Unclosed fences at the end of a list item or definition, before the next block.\n\nNext.\n\n* ```\n  x\n\n> q\n\nNext.\n\n* ```\n  x\n\n1. b\n\nNext.\n\n* ```\n  x\n\n- b\n\nNext.\n\n* a\n  * ```\n  
+         go "32 footnote_definition 350-366"
+         ts "32 footnote_definition 350-365"
+   456 stored corpus/unclosed-fences-before-the-next-block.md "Unclosed fences at the end of a list item or definition, before the next block.\n\nNext.\n\n* ```\n  x\n\n> q\n\nNext.\n\n* ```\n  x\n\n1. b\n\nNext.\n\n* ```\n  x\n\n- b\n\nNext.\n\n* a\n  * ```\n  
+         go "18 footnote_definition 230-246"
+         ts "18 footnote_definition 230-245"
+   17 written with more \
+    15 sent own-3 "b\n\n[x]: u\n-\n\né\n"
+         go "b\n\n\\[x]: u\n\n- \n\né\n"
+         ts "b\n\n\\[x]: u\n\n\\-\n\né\n"
+   167 sent gen-1135 "- | a |\n  | - |\n\n- 1. [^1]:\n     \n         - n\n  \n  [^1]:\n  \n      - n\n\n1. \n   - ```\n     c\n     ```\n     [x]: u\n     - \n     ```go\n     [x] a  \n     ```\n\n> [x]: u\n> \n"
+         go "- | a |\n  | --- |\n\n- 1. [^1]:\n         - n\n\n  [^1]: - n\n\n1. - ```\n     c\n     ```\n\n     \\[x]: u\n\n     - \n     ```go\n     [x] a  \n     ```\n\n> \\[x]: u\n"
+         ts "-\n  | a |\n  | --- |\n\n- 1. [^1]:\n         - n\n\n  [^1]: - n\n\n1.\n   -\n     ```\n     c\n     ```\n\n     \\[x]: u\n\n     \\-\n\n     ```go\n     [x] a  \n     ```\n\n> \\[x]: u\n"
+   167 sent gen-1504 "- | a |\n  | - |\n\n- 1. [^1]:\n     \n         - n\n  \n  [^1]:\n  \n      - n\n\n1. \n   - ```\n     c\n     ```\n     [x]: u\n     - \n     ```go\n     [x] a  \n     ```\n\n> [x]: u\n> \n"
+         go "- | a |\n  | --- |\n\n- 1. [^1]:\n         - n\n\n  [^1]: - n\n\n1. - ```\n     c\n     ```\n\n     \\[x]: u\n\n     - \n     ```go\n     [x] a  \n     ```\n\n> \\[x]: u\n"
+         ts "-\n  | a |\n  | --- |\n\n- 1. [^1]:\n         - n\n\n  [^1]: - n\n\n1.\n   -\n     ```\n     c\n     ```\n\n     \\[x]: u\n\n     \\-\n\n     ```go\n     [x] a  \n     ```\n\n> \\[x]: u\n"
+   167 sent gen-1873 "- | a |\n  | - |\n\n- 1. [^1]:\n     \n         - n\n  \n  [^1]:\n  \n      - n\n\n1. \n   - ```\n     c\n     ```\n     [x]: u\n     - \n     ```go\n     [x] a  \n     ```\n\n> [x]: u\n> \n"
+         go "- | a |\n  | --- |\n\n- 1. [^1]:\n         - n\n\n  [^1]: - n\n\n1. - ```\n     c\n     ```\n\n     \\[x]: u\n\n     - \n     ```go\n     [x] a  \n     ```\n\n> \\[x]: u\n"
+         ts "-\n  | a |\n  | --- |\n\n- 1. [^1]:\n         - n\n\n  [^1]: - n\n\n1.\n   -\n     ```\n     c\n     ```\n\n     \\[x]: u\n\n     \\-\n\n     ```go\n     [x] a  \n     ```\n\n> \\[x]: u\n"
+   167 sent gen-2242 "- | a |\n  | - |\n\n- 1. [^1]:\n     \n         - n\n  \n  [^1]:\n  \n      - n\n\n1. \n   - ```\n     c\n     ```\n     [x]: u\n     - \n     ```go\n     [x] a  \n     ```\n\n> [x]: u\n> \n"
+         go "- | a |\n  | --- |\n\n- 1. [^1]:\n         - n\n\n  [^1]: - n\n\n1. - ```\n     c\n     ```\n\n     \\[x]: u\n\n     - \n     ```go\n     [x] a  \n     ```\n\n> \\[x]: u\n"
+         ts "-\n  | a |\n  | --- |\n\n- 1. [^1]:\n         - n\n\n  [^1]: - n\n\n1.\n   -\n     ```\n     c\n     ```\n\n     \\[x]: u\n\n     \\-\n\n     ```go\n     [x] a  \n     ```\n\n> \\[x]: u\n"
+   167 sent gen-2611 "- | a |\n  | - |\n\n- 1. [^1]:\n     \n         - n\n  \n  [^1]:\n  \n      - n\n\n1. \n   - ```\n     c\n     ```\n     [x]: u\n     - \n     ```go\n     [x] a  \n     ```\n\n> [x]: u\n> \n"
+         go "- | a |\n  | --- |\n\n- 1. [^1]:\n         - n\n\n  [^1]: - n\n\n1. - ```\n     c\n     ```\n\n     \\[x]: u\n\n     - \n     ```go\n     [x] a  \n     ```\n\n> \\[x]: u\n"
+         ts "-\n  | a |\n  | --- |\n\n- 1. [^1]:\n         - n\n\n  [^1]: - n\n\n1.\n   -\n     ```\n     c\n     ```\n\n     \\[x]: u\n\n     \\-\n\n     ```go\n     [x] a  \n     ```\n\n> \\[x]: u\n"
+   16 written with more * < >
+    65 sent gen-1294 "x \\| y a **x** y\n[a]: /u \"t\"\n- [ ] <u@x.test> b c\n[^1]:\n\n    - n\n"
+         go "x | y a **x** y \\[a]: /u \"t\"\n\n- [ ] [u@x.test](mailto:u@x.test) b c\n\n[^1]: - n\n"
+         ts "x | y a **x** y \\[a]: /u \"t\"\n\n- [ ] <u@x.test> b c\n\n[^1]: * n\n"
+    65 sent gen-1663 "x \\| y a **x** y\n[a]: /u \"t\"\n- [ ] <u@x.test> b c\n[^1]:\n\n    - n\n"
+         go "x | y a **x** y \\[a]: /u \"t\"\n\n- [ ] [u@x.test](mailto:u@x.test) b c\n\n[^1]: - n\n"
+         ts "x | y a **x** y \\[a]: /u \"t\"\n\n- [ ] <u@x.test> b c\n\n[^1]: * n\n"
+    65 sent gen-187 "x \\| y a **x** y\n[a]: /u \"t\"\n- [ ] <u@x.test> b c\n[^1]:\n\n    - n\n"
+         go "x | y a **x** y \\[a]: /u \"t\"\n\n- [ ] [u@x.test](mailto:u@x.test) b c\n\n[^1]: - n\n"
+         ts "x | y a **x** y \\[a]: /u \"t\"\n\n- [ ] <u@x.test> b c\n\n[^1]: * n\n"
+    65 sent gen-2032 "x \\| y a **x** y\n[a]: /u \"t\"\n- [ ] <u@x.test> b c\n[^1]:\n\n    - n\n"
+         go "x | y a **x** y \\[a]: /u \"t\"\n\n- [ ] [u@x.test](mailto:u@x.test) b c\n\n[^1]: - n\n"
+         ts "x | y a **x** y \\[a]: /u \"t\"\n\n- [ ] <u@x.test> b c\n\n[^1]: * n\n"
+    65 sent gen-2401 "x \\| y a **x** y\n[a]: /u \"t\"\n- [ ] <u@x.test> b c\n[^1]:\n\n    - n\n"
+         go "x | y a **x** y \\[a]: /u \"t\"\n\n- [ ] [u@x.test](mailto:u@x.test) b c\n\n[^1]: - n\n"
+         ts "x | y a **x** y \\[a]: /u \"t\"\n\n- [ ] <u@x.test> b c\n\n[^1]: * n\n"
+    65 sent gen-2770 "x \\| y a **x** y\n[a]: /u \"t\"\n- [ ] <u@x.test> b c\n[^1]:\n\n    - n\n"
+         go "x | y a **x** y \\[a]: /u \"t\"\n\n- [ ] [u@x.test](mailto:u@x.test) b c\n\n[^1]: - n\n"
+         ts "x | y a **x** y \\[a]: /u \"t\"\n\n- [ ] <u@x.test> b c\n\n[^1]: * n\n"
+   16 written refused by go alone
+   139 sent gen-1085 "> 1. [^1]:\n>    \n>        - n\n>    - \n>    -\n> :::callout{#c51 kind=\"note\"}\n> a   - -\n> :::\n> \n> \n\n:::callout{#c19 kind=\"note\"}\none\\ a\n:::\n"
+         go "outside Proof schema: the markdown the document would be stored as reads back otherwise (a list item reads back with spread false, not true)"
+         ts undefined
+   139 sent gen-1454 "> 1. [^1]:\n>    \n>        - n\n>    - \n>    -\n> :::callout{#c51 kind=\"note\"}\n> a   - -\n> :::\n> \n> \n\n:::callout{#c19 kind=\"note\"}\none\\ a\n:::\n"
+         go "outside Proof schema: the markdown the document would be stored as reads back otherwise (a list item reads back with spread false, not true)"
+         ts undefined
+   139 sent gen-1823 "> 1. [^1]:\n>    \n>        - n\n>    - \n>    -\n> :::callout{#c51 kind=\"note\"}\n> a   - -\n> :::\n> \n> \n\n:::callout{#c19 kind=\"note\"}\none\\ a\n:::\n"
+         go "outside Proof schema: the markdown the document would be stored as reads back otherwise (a list item reads back with spread false, not true)"
+         ts undefined
+   139 sent gen-2192 "> 1. [^1]:\n>    \n>        - n\n>    - \n>    -\n> :::callout{#c51 kind=\"note\"}\n> a   - -\n> :::\n> \n> \n\n:::callout{#c19 kind=\"note\"}\none\\ a\n:::\n"
+         go "outside Proof schema: the markdown the document would be stored as reads back otherwise (a list item reads back with spread false, not true)"
+         ts undefined
+   139 sent gen-2561 "> 1. [^1]:\n>    \n>        - n\n>    - \n>    -\n> :::callout{#c51 kind=\"note\"}\n> a   - -\n> :::\n> \n> \n\n:::callout{#c19 kind=\"note\"}\none\\ a\n:::\n"
+         go "outside Proof schema: the markdown the document would be stored as reads back otherwise (a list item reads back with spread false, not true)"
+         ts undefined
+   139 sent gen-2930 "> 1. [^1]:\n>    \n>        - n\n>    - \n>    -\n> :::callout{#c51 kind=\"note\"}\n> a   - -\n> :::\n> \n> \n\n:::callout{#c19 kind=\"note\"}\none\\ a\n:::\n"
+         go "outside Proof schema: the markdown the document would be stored as reads back otherwise (a list item reads back with spread false, not true)"
+         ts undefined
+   16 written with more > * <
+   169 sent gen-1364 "a | b\n- | -\n1 | 2\n\n> - ```go\n>   [l](/u) one\\ [^1]\n>   ```\n> \n> :::ask{#q56}\n> Which?\n> \n> - a\n> - b\n> :::\n> | `c` a   | b c    |\n> | - | :-: |\n> | a_b <u@x.test> a | |\n"
+         go "a | b\n\n- | - 1 | 2\n\n> - ```go\n>   [l](/u) one\\ [^1]\n>   ```\n>\n> :::ask{#q56 urgency=\"med\" multiple=\"false\"}\n> Which?\n>\n> - a\n> - b\n> :::\n>\n> | `c` a | b c |\n> | --- | :---: |\n> | a_b [u@x.test](mailto:u@x.test) a |  |\n"
+         ts "a | b\n\n- | - 1 | 2\n\n> *\n>   ```go\n>   [l](/u) one\\ [^1]\n>   ```\n>\n> :::ask{#q56 urgency=\"med\" multiple=\"false\"}\n> Which?\n>\n> - a\n> - b\n> :::\n>\n> | `c` a | b c |\n> | --- | :---: |\n> | a_b <u@x.test> a |  |\n"
+   169 sent gen-1733 "a | b\n- | -\n1 | 2\n\n> - ```go\n>   [l](/u) one\\ [^1]\n>   ```\n> \n> :::ask{#q56}\n> Which?\n> \n> - a\n> - b\n> :::\n> | `c` a   | b c    |\n> | - | :-: |\n> | a_b <u@x.test> a | |\n"
+         go "a | b\n\n- | - 1 | 2\n\n> - ```go\n>   [l](/u) one\\ [^1]\n>   ```\n>\n> :::ask{#q56 urgency=\"med\" multiple=\"false\"}\n> Which?\n>\n> - a\n> - b\n> :::\n>\n> | `c` a | b c |\n> | --- | :---: |\n> | a_b [u@x.test](mailto:u@x.test) a |  |\n"
+         ts "a | b\n\n- | - 1 | 2\n\n> *\n>   ```go\n>   [l](/u) one\\ [^1]\n>   ```\n>\n> :::ask{#q56 urgency=\"med\" multiple=\"false\"}\n> Which?\n>\n> - a\n> - b\n> :::\n>\n> | `c` a | b c |\n> | --- | :---: |\n> | a_b <u@x.test> a |  |\n"
+   169 sent gen-2102 "a | b\n- | -\n1 | 2\n\n> - ```go\n>   [l](/u) one\\ [^1]\n>   ```\n> \n> :::ask{#q56}\n> Which?\n> \n> - a\n> - b\n> :::\n> | `c` a   | b c    |\n> | - | :-: |\n> | a_b <u@x.test> a | |\n"
+         go "a | b\n\n- | - 1 | 2\n\n> - ```go\n>   [l](/u) one\\ [^1]\n>   ```\n>\n> :::ask{#q56 urgency=\"med\" multiple=\"false\"}\n> Which?\n>\n> - a\n> - b\n> :::\n>\n> | `c` a | b c |\n> | --- | :---: |\n> | a_b [u@x.test](mailto:u@x.test) a |  |\n"
+         ts "a | b\n\n- | - 1 | 2\n\n> *\n>   ```go\n>   [l](/u) one\\ [^1]\n>   ```\n>\n> :::ask{#q56 urgency=\"med\" multiple=\"false\"}\n> Which?\n>\n> - a\n> - b\n> :::\n>\n> | `c` a | b c |\n> | --- | :---: |\n> | a_b <u@x.test> a |  |\n"
+   169 sent gen-2471 "a | b\n- | -\n1 | 2\n\n> - ```go\n>   [l](/u) one\\ [^1]\n>   ```\n> \n> :::ask{#q56}\n> Which?\n> \n> - a\n> - b\n> :::\n> | `c` a   | b c    |\n> | - | :-: |\n> | a_b <u@x.test> a | |\n"
+         go "a | b\n\n- | - 1 | 2\n\n> - ```go\n>   [l](/u) one\\ [^1]\n>   ```\n>\n> :::ask{#q56 urgency=\"med\" multiple=\"false\"}\n> Which?\n>\n> - a\n> - b\n> :::\n>\n> | `c` a | b c |\n> | --- | :---: |\n> | a_b [u@x.test](mailto:u@x.test) a |  |\n"
+         ts "a | b\n\n- | - 1 | 2\n\n> *\n>   ```go\n>   [l](/u) one\\ [^1]\n>   ```\n>\n> :::ask{#q56 urgency=\"med\" multiple=\"false\"}\n> Which?\n>\n> - a\n> - b\n> :::\n>\n> | `c` a | b c |\n> | --- | :---: |\n> | a_b <u@x.test> a |  |\n"
+   169 sent gen-257 "a | b\n- | -\n1 | 2\n\n> - ```go\n>   [l](/u) one\\ [^1]\n>   ```\n> \n> :::ask{#q56}\n> Which?\n> \n> - a\n> - b\n> :::\n> | `c` a   | b c    |\n> | - | :-: |\n> | a_b <u@x.test> a | |\n"
+         go "a | b\n\n- | - 1 | 2\n\n> - ```go\n>   [l](/u) one\\ [^1]\n>   ```\n>\n> :::ask{#q56 urgency=\"med\" multiple=\"false\"}\n> Which?\n>\n> - a\n> - b\n> :::\n>\n> | `c` a | b c |\n> | --- | :---: |\n> | a_b [u@x.test](mailto:u@x.test) a |  |\n"
+         ts "a | b\n\n- | - 1 | 2\n\n> *\n>   ```go\n>   [l](/u) one\\ [^1]\n>   ```\n>\n> :::ask{#q56 urgency=\"med\" multiple=\"false\"}\n> Which?\n>\n> - a\n> - b\n> :::\n>\n> | `c` a | b
+   16 written with fewer \ = "
+   184 sent gen-1091 "\n\n1. - - [ ] - *b* é\n     | b c see [a] 1 www.x.test | *b* ~~s~~    |\n     | - | :-: |\n     | *b* a   | |\n     text\n     ===\n   > :::callout{#c40 kind=\"note\"}\n   > www.x.test\n   > :::\n"
+         go "1. - - [ ] \\- *b* é | b c see [a] 1 www.x.test | *b* ~~s~~    | | - | :-: | | *b* a   | | text ===\n   > :::callout{#c40 kind=\"note\" title=\"\"}\n   > www.x.test\n   > :::\n"
+         ts "1. - - [ ] - *b* é | b c see [a] 1 www.x.test | *b* ~~s~~    | | - | :-: | | *b* a   | | text ===\n   > :::callout{#c40 kind=\"note\" title}\n   > www.x.test\n   > :::\n"
+   184 sent gen-1460 "\n\n1. - - [ ] - *b* é\n     | b c see [a] 1 www.x.test | *b* ~~s~~    |\n     | - | :-: |\n     | *b* a   | |\n     text\n     ===\n   > :::callout{#c40 kind=\"note\"}\n   > www.x.test\n   > :::\n"
+         go "1. - - [ ] \\- *b* é | b c see [a] 1 www.x.test | *b* ~~s~~    | | - | :-: | | *b* a   | | text ===\n   > :::callout{#c40 kind=\"note\" title=\"\"}\n   > www.x.test\n   > :::\n"
+         ts "1. - - [ ] - *b* é | b c see [a] 1 www.x.test | *b* ~~s~~    | | - | :-: | | *b* a   | | text ===\n   > :::callout{#c40 kind=\"note\" title}\n   > www.x.test\n   > :::\n"
+   184 sent gen-1829 "\n\n1. - - [ ] - *b* é\n     | b c see [a] 1 www.x.test | *b* ~~s~~    |\n     | - | :-: |\n     | *b* a   | |\n     text\n     ===\n   > :::callout{#c40 kind=\"note\"}\n   > www.x.test\n   > :::\n"
+         go "1. - - [ ] \\- *b* é | b c see [a] 1 www.x.test | *b* ~~s~~    | | - | :-: | | *b* a   | | text ===\n   > :::callout{#c40 kind=\"note\" title=\"\"}\n   > www.x.test\n   > :::\n"
+         ts "1. - - [ ] - *b* é | b c see [a] 1 www.x.test | *b* ~~s~~    | | - | :-: | | *b* a   | | text ===\n   > :::callout{#c40 kind=\"note\" title}\n   > www.x.test\n   > :::\n"
+   184 sent gen-2198 "\n\n1. - - [ ] - *b* é\n     | b c see [a] 1 www.x.test | *b* ~~s~~    |\n     | - | :-: |\n     | *b* a   | |\n     text\n     ===\n   > :::callout{#c40 kind=\"note\"}\n   > www.x.test\n   > :::\n"
+         go "1. - - [ ] \\- *b* é | b c see [a] 1 www.x.test | *b* ~~s~~    | | - | :-: | | *b* a   | | text ===\n   > :::callout{#c40 kind=\"note\" title=\"\"}\n   > www.x.test\n   > :::\n"
+         ts "1. - - [ ] - *b* é | b c see [a] 1 www.x.test | *b* ~~s~~    | | - | :-: | | *b* a   | | text ===\n   > :::callout{#c40 kind=\"note\" title}\n   > www.x.test\n   > :::\n"
+   184 sent gen-2567 "\n\n1. - - [ ] - *b* é\n     | b c see [a] 1 www.x.test | *b* ~~s~~    |\n     | - | :-: |\n     | *b* a   | |\n     text\n     ===\n   > :::callout{#c40 kind=\"note\"}\n   > www.x.test\n   > :::\n"
+         go "1. - - [ ] \\- *b* é | b c see [a] 1 www.x.test | *b* ~~s~~    | | - | :-: | | *b* a   | | text ===\n   > :::callout{#c40 kind=\"note\" title=\"\"}\n   > www.x.test\n   > :::\n"
+         ts "1. - - [ ] - *b* é | b c see [a] 1 www.x.test | *b* ~~s~~    | | - | :-: | | *b* a   | | text ===\n   > :::callout{#c40 kind=\"note\" title}\n   > www.x.test\n   > :::\n"
+   184 sent gen-2936 "\n\n1. - - [ ] - *b* é\n     | b c see [a] 1 www.x.test | *b* ~~s~~    |\n     | - | :-: |\n     | *b* a   | |\n     text\n     ===\n   > :::callout{#c40 kind=\"note\"}\n   > www.x.test\n   > :::\n"
+         go "1. - - [ ] \\- *b* é | b c see [a] 1 www.x.test | *b* ~~s~~    | | - | :-: | | *b* a   | | text ===\n   > :::callout{#c40 kind=\"note\" title=\"\"}\n   > www.x.test\n   > :::\n"
+         ts "1. - - [ ] - *b* é | b c see [a] 1 www.x.test | *b* ~~s~~    | | - | :-: | | *b* a   | | text =
+   16 written with more )
+    93 sent gen-1115 "\n\n1. | [l](/u) [^1] | a      |\n   | - | :-: |\n   | a_b see [a] 1 é | |\n\n- 1. `c` `c` é\n  \n  \n"
+         go "1. | [l](/u) [^1] | a |\n   | --- | :---: |\n   | a_b see [a] 1 é |  |\n\n- 1. `c` `c` é\n"
+         ts "1.\n   | [l](/u) [^1] | a |\n   | --- | :---: |\n   | a_b see [a] 1 é |  |\n\n- 1) `c` `c` é\n"
+    93 sent gen-1484 "\n\n1. | [l](/u) [^1] | a      |\n   | - | :-: |\n   | a_b see [a] 1 é | |\n\n- 1. `c` `c` é\n  \n  \n"
+         go "1. | [l](/u) [^1] | a |\n   | --- | :---: |\n   | a_b see [a] 1 é |  |\n\n- 1. `c` `c` é\n"
+         ts "1.\n   | [l](/u) [^1] | a |\n   | --- | :---: |\n   | a_b see [a] 1 é |  |\n\n- 1) `c` `c` é\n"
+    93 sent gen-1853 "\n\n1. | [l](/u) [^1] | a      |\n   | - | :-: |\n   | a_b see [a] 1 é | |\n\n- 1. `c` `c` é\n  \n  \n"
+         go "1. | [l](/u) [^1] | a |\n   | --- | :---: |\n   | a_b see [a] 1 é |  |\n\n- 1. `c` `c` é\n"
+         ts "1.\n   | [l](/u) [^1] | a |\n   | --- | :---: |\n   | a_b see [a] 1 é |  |\n\n- 1) `c` `c` é\n"
+    93 sent gen-2222 "\n\n1. | [l](/u) [^1] | a      |\n   | - | :-: |\n   | a_b see [a] 1 é | |\n\n- 1. `c` `c` é\n  \n  \n"
+         go "1. | [l](/u) [^1] | a |\n   | --- | :---: |\n   | a_b see [a] 1 é |  |\n\n- 1. `c` `c` é\n"
+         ts "1.\n   | [l](/u) [^1] | a |\n   | --- | :---: |\n   | a_b see [a] 1 é |  |\n\n- 1) `c` `c` é\n"
+    93 sent gen-2591 "\n\n1. | [l](/u) [^1] | a      |\n   | - | :-: |\n   | a_b see [a] 1 é | |\n\n- 1. `c` `c` é\n  \n  \n"
+         go "1. | [l](/u) [^1] | a |\n   | --- | :---: |\n   | a_b see [a] 1 é |  |\n\n- 1. `c` `c` é\n"
+         ts "1.\n   | [l](/u) [^1] | a |\n   | --- | :---: |\n   | a_b see [a] 1 é |  |\n\n- 1) `c` `c` é\n"
+    93 sent gen-2960 "\n\n1. | [l](/u) [^1] | a      |\n   | - | :-: |\n   | a_b see [a] 1 é | |\n\n- 1. `c` `c` é\n  \n  \n"
+         go "1. | [l](/u) [^1] | a |\n   | --- | :---: |\n   | a_b see [a] 1 é |  |\n\n- 1. `c` `c` é\n"
+         ts "1.\n   | [l](/u) [^1] | a |\n   | --- | :---: |\n   | a_b see [a] 1 é |  |\n\n- 1) `c` `c` é\n"
+   10 place of paragraph from
+   330 sent corpus/task-markers.md "Task markers.\n\n- [x](https://u.test)b\n\nPara.\n\n- [x]b\n\nPara.\n\n- [X](u) b\n\nPara.\n\n- [x]\n\nPara.\n\n- [x]   \n\nPara.\n\n- [x] \tb\n\nPara.\n\n- [x]  b\n\nPara.\n\n- [x]\n  b\n\nPara.\n\n
+         go "15.0.0 paragraph 150-154"
+         ts "15.0.0 paragraph 153-154"
+   330 sent corpus/task-markers.md "Task markers.\n\n- [x](https://u.test)b\n\nPara.\n\n- [x]b\n\nPara.\n\n- [X](u) b\n\nPara.\n\n- [x]\n\nPara.\n\n- [x]   \n\nPara.\n\n- [x] \tb\n\nPara.\n\n- [x]  b\n\nPara.\n\n- [x]\n  b\n\nPara.\n\n
+         go "29.0.0 paragraph 267-271"
+         ts "29.0.0 paragraph 270-271"
+   330 sent corpus/task-markers.md "Task markers.\n\n- [x](https://u.test)b\n\nPara.\n\n- [x]b\n\nPara.\n\n- [X](u) b\n\nPara.\n\n- [x]\n\nPara.\n\n- [x]   \n\nPara.\n\n- [x] \tb\n\nPara.\n\n- [x]  b\n\nPara.\n\n- [x]\n  b\n\nPara.\n\n
+         go "31.0.0 paragraph 286-290"
+         ts "31.0.0 paragraph 289-290"
+   330 sent corpus/task-markers.md "Task markers.\n\n- [x](https://u.test)b\n\nPara.\n\n- [x]b\n\nPara.\n\n- [X](u) b\n\nPara.\n\n- [x]\n\nPara.\n\n- [x]   \n\nPara.\n\n- [x] \tb\n\nPara.\n\n- [x]  b\n\nPara.\n\n- [x]\n  b\n\nPara.\n\n
+         go "33.0.0 paragraph 305-309"
+         ts "33.0.0 paragraph 308-309"
+   330 sent corpus/task-markers.md "Task markers.\n\n- [x](https://u.test)b\n\nPara.\n\n- [x]b\n\nPara.\n\n- [X](u) b\n\nPara.\n\n- [x]\n\nPara.\n\n- [x]   \n\nPara.\n\n- [x] \tb\n\nPara.\n\n- [x]  b\n\nPara.\n\n- [x]\n  b\n\nPara.\n\n
+         go "35.0.0 paragraph 325-329"
+         ts "35.0.0 paragraph 323-329"
+   330 stored corpus/task-markers.md "Task markers.\n\n- [x](https://u.test)b\n\nPara.\n\n- [x]b\n\nPara.\n\n- [X](u) b\n\nPara.\n\n- [x]\n\nPara.\n\n- [x]   \n\nPara.\n\n- [x] \tb\n\nPara.\n\n- [x]  b\n\nPara.\n\n- [x]\n  b\n\nPara.\n\n
+         go "15.0.0 paragraph 150-154"
+         ts "15.0.0 paragraph 153-154"
+    9 places: other blocks
+    15 sent own-3 "b\n\n[x]: u\n-\n\né\n"
+         go ["0 paragraph 0-1","1 paragraph 3-9","2 bullet_list 10-11","2.0 list_item 10-11","2.0.0 paragraph 11-11","3 paragraph 13-15"]
+         ts ["0 paragraph 0-1","1 paragraph 3-9","2 paragraph 10-11","3 paragraph 13-15"]
+   167 sent gen-1135 "- | a |\n  | - |\n\n- 1. [^1]:\n     \n         - n\n  \n  [^1]:\n  \n      - n\n\n1. \n   - ```\n     c\n     ```\n     [x]: u\n     - \n     ```go\n     [x] a  \n     ```\n\n> [x]: u\n> \n"
+         go ["0 bullet_list 0-70","0.0 list_item 0-15","0.0.0 paragraph 2-2","0.0.1 table 2-15","0.0.1.0 table_header_row 2-7","0.0.1.0.0 table_header 4-5","0.0.1.0.0.0 paragraph 4-5","0.0.1.1 table_row -1--1","0.1 list_item 17-70","0.1.0 paragraph 19-19","0.1.1 ordered_list 19-46","0.1.1.0 list_item 19-46","0.
+         ts ["0 bullet_list 0-70","0.0 list_item 0-15","0.0.0 paragraph 2-2","0.0.1 table 2-15","0.0.1.0 table_header_row 2-7","0.0.1.0.0 table_header 4-5","0.0.1.0.0.0 paragraph 4-5","0.0.1.1 table_row -1--1","0.1 list_item 17-70","0.1.0 paragraph 19-19","0.1.1 ordered_list 19-46","0.1.1.0 list_item 19-46","0.
+   167 sent gen-1504 "- | a |\n  | - |\n\n- 1. [^1]:\n     \n         - n\n  \n  [^1]:\n  \n      - n\n\n1. \n   - ```\n     c\n     ```\n     [x]: u\n     - \n     ```go\n     [x] a  \n     ```\n\n> [x]: u\n> \n"
+         go ["0 bullet_list 0-70","0.0 list_item 0-15","0.0.0 paragraph 2-2","0.0.1 table 2-15","0.0.1.0 table_header_row 2-7","0.0.1.0.0 table_header 4-5","0.0.1.0.0.0 paragraph 4-5","0.0.1.1 table_row -1--1","0.1 list_item 17-70","0.1.0 paragraph 19-19","0.1.1 ordered_list 19-46","0.1.1.0 list_item 19-46","0.
+         ts ["0 bullet_list 0-70","0.0 list_item 0-15","0.0.0 paragraph 2-2","0.0.1 table 2-15","0.0.1.0 table_header_row 2-7","0.0.1.0.0 table_header 4-5","0.0.1.0.0.0 paragraph 4-5","0.0.1.1 table_row -1--1","0.1 list_item 17-70","0.1.0 paragraph 19-19","0.1.1 ordered_list 19-46","0.1.1.0 list_item 19-46","0.
+   167 sent gen-1873 "- | a |\n  | - |\n\n- 1. [^1]:\n     \n         - n\n  \n  [^1]:\n  \n      - n\n\n1. \n   - ```\n     c\n     ```\n     [x]: u\n     - \n     ```go\n     [x] a  \n     ```\n\n> [x]: u\n> \n"
+         go ["0 bullet_list 0-70","0.0 list_item 0-15","0.0.0 paragraph 2-2","0.0.1 table 2-15","0.0.1.0 table_header_row 2-7","0.0.1.0.0 table_header 4-5","0.0.1.0.0.0 paragraph 4-5","0.0.1.1 table_row -1--1","0.1 list_item 17-70","0.1.0 paragraph 19-19","0.1.1 ordered_list 19-46","0.1.1.0 list_item 19-46","0.
+         ts ["0 bullet_list 0-70","0.0 list_item 0-15","0.0.0 paragraph 2-2","0.0.1 table 2-15","0.0.1.0 table_header_row 2-7","0.0.1.0.0 table_header 4-5","0.0.1.0.0.0 paragraph 4-5","0.0.1.1 table_row -1--1","0.1 list_item 17-70","0.1.0 paragraph 19-19","0.1.1 ordered_list 19-46","0.1.1.0 list_item 19-46","0.
+   167 sent gen-2242 "- | a |\n  | - |\n\n- 1. [^1]:\n     \n         - n\n  \n  [^1]:\n  \n      - n\n\n1. \n   - ```\n     c\n     ```\n     [x]: u\n     - \n     ```go\n     [x] a  \n     ```\n\n> [x]: u\n> \n"
+         go ["0 bullet_list 0-70","0.0 list_item 0-15","0.0.0 paragraph 2-2","0.0.1 table 2-15","0.0.1.0 table_header_row 2-7","0.0.1.0.0 table_header 4-5","0.0.1.0.0.0 paragraph 4-5","0.0.1.1 table_row -1--1","0.1 list_item 17-70","0.1.0 paragraph 19-19","0.1.1 ordered_list 19-46","0.1.1.0 list_item 19-46","0.
+         ts ["0 bullet_list 0-70","0.0 list_item 0-15","0.0.0 paragraph 2-2","0.0.1 table 2-15","0.0.1.0 table_header_row 2-7","0.0.1.0.0 table_header 4-5","0.0.1.0.0.0 paragraph 4-5"
+    2 written with fewer = " \
+   165 sent gen-20 "- - a_b\n\n- :::callout{#c19 kind=\"note\"}\n  a\n  :::\n  >     code\n  > \n  > # # `c`\n  > - **x** y a   **x** y\n  \n\n######  ~~s~~ a_b\n\n  | a | b |\n  | - | - |\n  | 1 | 2 |\n"
+         go "- - a_b\n\n- :::callout{#c19 kind=\"note\" title=\"\"}\n  a\n  :::\n  > ```\n  > code\n  > ```\n  >\n  > # \\# `c`\n  >\n  > - **x** y a   **x** y\n\n###### ~~s~~ a_b\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n"
+         ts "- - a_b\n\n-\n  :::callout{#c19 kind=\"note\" title}\n  a\n  :::\n  > ```\n  > code\n  > ```\n  >\n  > # # `c`\n  >\n  > - **x** y a   **x** y\n\n###### ~~s~~ a_b\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n"
+   165 stored gen-20 "- - a_b\n\n- :::callout{#c19 kind=\"note\"}\n  a\n  :::\n  >     code\n  > \n  > # # `c`\n  > - **x** y a   **x** y\n  \n\n######  ~~s~~ a_b\n\n  | a | b |\n  | - | - |\n  | 1 | 2 |\n"
+         go "- - a_b\n\n- :::callout{#c19 kind=\"note\" title=\"\"}\n  a\n  :::\n  > ```\n  > code\n  > ```\n  >\n  > # \\# `c`\n  >\n  > - **x** y a   **x** y\n\n###### ~~s~~ a_b\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n"
+         ts "- - a_b\n\n-\n  :::callout{#c19 kind=\"note\" title}\n  a\n  :::\n  > ```\n  > code\n  > ```\n  >\n  > # # `c`\n  >\n  > - **x** y a   **x** y\n\n###### ~~s~~ a_b\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n"
+    2 written with more / * ? = < >
+  1022 sent corpus/bare-address-after-punctuation.md "see www\\.x.test b\n\nsee HTTP\\://x.test b\n\nsee http\\://x.test b\n\nx;https://x.test b\n\nx#https://x.test b\n\nx&https://x.test b\n\n\\*https://x.test b\n\n\\(www.x.test b\n\n\"www.a.test/?u=htt
+         go "see www.x.test b\n\nsee HTTP://x.test b\n\nsee http://x.test b\n\nx;https://x.test b\n\nx#https://x.test b\n\nx&https://x.test b\n\n\\*https://x.test b\n\n(www.x.test b\n\n\"www.a.test/?u=https://b.test\"\n\n\"https://x.test\" b\n\nx;https://x.test/a_ b\n\nx;https://x.test/a<b c\n\nx;https://a.test
+         ts "see www.x.test b\n\nsee HTTP://x.test b\n\nsee http://x.test b\n\nx;https://x.test b\n\nx#https://x.test b\n\nx&https://x.test b\n\n\\*https://x.test b\n\n(www.x.test b\n\n\"[www.a.test/?u=](http://www.a.test/?u=)https://b.test\"\n\n\"https://x.test\" b\n\nx;<https://x.test/a>_ b\n\nx;https://x.tes
+  1022 stored corpus/bare-address-after-punctuation.md "see www\\.x.test b\n\nsee HTTP\\://x.test b\n\nsee http\\://x.test b\n\nx;https://x.test b\n\nx#https://x.test b\n\nx&https://x.test b\n\n\\*https://x.test b\n\n\\(www.x.test b\n\n\"www.a.test/?u=htt
+         go "see www.x.test b\n\nsee HTTP://x.test b\n\nsee http://x.test b\n\nx;https://x.test b\n\nx#https://x.test b\n\nx&https://x.test b\n\n\\*https://x.test b\n\n(www.x.test b\n\n\"www.a.test/?u=https://b.test\"\n\n\"https://x.test\" b\n\nx;https://x.test/a_ b\n\nx;https://x.test/a<b c\n\nx;https://a.test
+         ts "see www.x.test b\n\nsee HTTP://x.test b\n\nsee http://x.test b\n\nx;https://x.test b\n\nx#https://x.test b\n\nx&https://x.test b\n\n\\*https://x.test b\n\n(www.x.test b\n\n\"[www.a.test/?u=](http://www.a.test/?u=)https://b.test\"\n\n\"https://x.test\" b\n\nx;<https://x.test/a>_ b\n\nx;https://x.tes
+    2 written with fewer & # ;
+   242 sent corpus/emphasis-beside-a-tilde.md "An asterisk beside a tilde opens or closes emphasis as the browser's engine says, a tilde being punctuation: the first paragraph emphasizes its tilde, and the two after it pair nothing.\n\nPlain b*~*
+         go "An asterisk beside a tilde opens or closes emphasis as the browser's engine says, a tilde being punctuation: the first paragraph emphasizes its tilde, and the two after it pair nothing.\n\nPlain &#98;*~* text.\n\nPlain ~\\*\\*b<* end.\n\nPlain \\*b\\*\\*~~ end.\n"
+         ts "An asterisk beside a tilde opens or closes emphasis as the browser's engine says, a tilde being punctuation: the first paragraph emphasizes its tilde, and the two after it pair nothing.\n\nPlain b*~* text.\n\nPlain ~\\*\\*b<* end.\n\nPlain \\*b\\*\\*~~ end.\n"
+   242 stored corpus/emphasis-beside-a-tilde.md "An asterisk beside a tilde opens or closes emphasis as the browser's engine says, a tilde being punctuation: the first paragraph emphasizes its tilde, and the two after it pair nothing.\n\nPlain b*~*
+         go "An asterisk beside a tilde opens or closes emphasis as the browser's engine says, a tilde being punctuation: the first paragraph emphasizes its tilde, and the two after it pair nothing.\n\nPlain &#98;*~* text.\n\nPlain ~\\*\\*b<* end.\n\nPlain \\*b\\*\\*~~ end.\n"
+         ts "An asterisk beside a tilde opens or closes emphasis as the browser's engine says, a tilde being punctuation: the first paragraph emphasizes its tilde, and the two after it pair nothing.\n\nPlain b*~* text.\n\nPlain ~\\*\\*b<* end.\n\nPlain \\*b\\*\\*~~ end.\n"
+    2 written with fewer * & # ;
+   328 sent corpus/nested-marks.md "A mark opened inside the same mark adds nothing, and its close ends the mark for the rest of the text around it, as the browser editor reads it.\n\n*_a b_*\n\n_*a b*_\n\n****a b****\n\n__**a b**__\n\
+         go "A mark opened inside the same mark adds nothing, and its close ends the mark for the rest of the text around it, as the browser editor reads it.\n\n*a b*\n\n*a b*\n\n**a b**\n\n**a b**\n\n*x y* z\n\n*x y&#32;*[*l*](https://e.com/u)*&#32;z* w\n\n*a&#32;****b****&#32;c*\n\n*\"about&#32;*[*#1896*](htt
+         ts "A mark opened inside the same mark adds nothing, and its close ends the mark for the rest of the text around it, as the browser editor reads it.\n\n*a b*\n\n*a b*\n\n**a b**\n\n**a b**\n\n*x y* z\n\n*x y [l](https://e.com/u) z* w\n\n*a **b** c*\n\n*\"about [#1896](https://github.com/METR/hawk/pull/
+   328 stored corpus/nested-marks.md "A mark opened inside the same mark adds nothing, and its close ends the mark for the rest of the text around it, as the browser editor reads it.\n\n*_a b_*\n\n_*a b*_\n\n****a b****\n\n__**a b**__\n\
+         go "A mark opened inside the same mark adds nothing, and its close ends the mark for the rest of the text around it, as the browser editor reads it.\n\n*a b*\n\n*a b*\n\n**a b**\n\n**a b**\n\n*x y* z\n\n*x y&#32;*[*l*](https://e.com/u)*&#32;z* w\n\n*a&#32;****b****&#32;c*\n\n*\"about&#32;*[*#1896*](htt
+         ts "A mark opened inside the same mark adds nothing, and its close ends the mark for the rest of the text around it, as the browser editor reads it.\n\n*a b*\n\n*a b*\n\n**a b**\n\n**a b**\n\n*x y* z\n\n*x y [l](https://e.com/u) z* w\n\n*a **b** c*\n\n*\"about [#1896](https://github.com/METR/hawk/pull/
+    2 written with more ~ \
+   476 sent corpus/strikethrough-run-lengths.md "A run of tildes pairs only with a closer of its own length, one or two, and a run directly after\nan escaped tilde may open or close.\n\nPlain ~a~~ text.\n\nPlain ~~a~ text.\n\nPlain ~\\~~ end.\n\nPl
+         go "A run of tildes pairs only with a closer of its own length, one or two, and a run directly after an escaped tilde may open or close.\n\nPlain &#126;a&#126;&#126; text.\n\nPlain &#126;&#126;a&#126; text.\n\nPlain ~~&#126;~~ end.\n\nPlain ~~a~~ text.\n\nPlain ~~a~~ text.\n\n~~a &#126;b~~ c&#126;\n\n~
+         ts "A run of tildes pairs only with a closer of its own length, one or two, and a run directly after an escaped tilde may open or close.\n\nPlain ~a~~ text.\n\nPlain ~~a~ text.\n\nPlain ~~\\~~~ end.\n\nPlain ~~a~~ text.\n\nPlain ~~a~~ text.\n\n~~a ~b~~ c\\~\n\n~~a b~~ c\n\n~~a\\~\\~b~~\n\n~~a\\~\\~ \\~
+   476 stored corpus/strikethrough-run-lengths.md "A run of tildes pairs only with a closer of its own length, one or two, and a run directly after\nan escaped tilde may open or close.\n\nPlain ~a~~ text.\n\nPlain ~~a~ text.\n\nPlain ~\\~~ end.\n\nPl
+         go "A run of tildes pairs only with a closer of its own length, one or two, and a run directly after an escaped tilde may open or close.\n\nPlain &#126;a&#126;&#126; text.\n\nPlain &#126;&#126;a&#126; text.\n\nPlain ~~&#126;~~ end.\n\nPlain ~~a~~ text.\n\nPlain ~~a~~ text.\n\n~~a &#126;b~~ c&#126;\n\n~
+         ts "A run of tildes pairs only with a closer of its own length, one or two, and a run directly after an escaped tilde may open or close.\n\nPlain ~a~~ text.\n\nPlain ~~a~ text.\n\nPlain ~~\\~~~ end.\n\nPlain ~~a~~ text.\n\nPlain ~~a~~ text.\n\n~~a ~b~~ c\\~\n\n~~a b~~ c\n\n~~a\\~\\~b~~\n\n~~a\\~\\~ \\~
+    2 written with more . ? = < >
+   434 sent corpus/bare-addresses-each-with-its-own-host.md "A bare web address after punctuation or an escaped scheme colon, one per block, each with a host of its own: a reader tells two links on a page apart by their accessible names, which are the addresse
+         go "A bare web address after punctuation or an escaped scheme colon, one per block, each with a host of its own: a reader tells two links on a page apart by their accessible names, which are the addresses themselves.\n\nsee http://lower.test b\n\nx;https://semi.test b\n\nx#https://hash.test b\n\nx&http
+         ts "A bare web address after punctuation or an escaped scheme colon, one per block, each with a host of its own: a reader tells two links on a page apart by their accessible names, which are the addresses themselves.\n\nsee http://lower.test b\n\nx;https://semi.test b\n\nx#https://hash.test b\n\nx&http
+   434 stored corpus/bare-addresses-each-with-its-own-host.md "A bare web address after punctuation or an escaped scheme colon, one per block, each with a host of its own: a reader tells two links on a page apart by their accessible names, which are the addresse
+         go "A bare web address after punctuation or an escaped scheme colon, one per block, each with a host of its own: a reader tells two links on a page apart by their accessible names, which are the addresses themselves.\n\nsee http://lower.test b\n\nx;https://semi.test b\n\nx#https://hash.test b\n\nx&http
+         ts "A bare web address after punctuation or an escaped scheme colon, one per block, each with a host of its own: a reader tells two links on a page apart by their accessible names, which are the addresses themselves.\n\nsee http://lower.test b\n\nx;https://semi.test b\n\nx#https://hash.test b\n\nx&http
+    2 written with more = -
+   133 sent corpus/heading-line-breaks.md "First line\\\nsecond line\n===\n\nText.\n\nAnother  \nbreak\n---\n\nText.\n\n- item\n\n  Heading\\\n  in an item\n  ---\n\n> Heading\\\n> in a quote\n> ===\n"
+         go "First line\\\nsecond line\n===\n\nText.\n\nAnother\\\nbreak\n---\n\nText.\n\n- item\n\n  Heading\\\n  in an item\n  ---\n\n> Heading\\\n> in a quote\n> ===\n"
+         ts "First line\\\nsecond line\n===========\n\nText.\n\nAnother\\\nbreak\n-----\n\nText.\n\n- item\n\n  Heading\\\n  in an item\n  ----------\n\n> Heading\\\n> in a quote\n> ==========\n"
+   133 stored corpus/heading-line-breaks.md "First line\\\nsecond line\n===\n\nText.\n\nAnother  \nbreak\n---\n\nText.\n\n- item\n\n  Heading\\\n  in an item\n  ---\n\n> Heading\\\n> in a quote\n> ===\n"
+         go "First line\\\nsecond line\n===\n\nText.\n\nAnother\\\nbreak\n---\n\nText.\n\n- item\n\n  Heading\\\n  in an item\n  ---\n\n> Heading\\\n> in a quote\n> ===\n"
+         ts "First line\\\nsecond line\n===========\n\nText.\n\nAnother\\\nbreak\n-----\n\nText.\n\n- item\n\n  Heading\\\n  in an item\n  ----------\n\n> Heading\\\n> in a quote\n> ==========\n"
+    2 written with more . ~ \ /
+   290 sent corpus/writer-spells-a-flanked-letter-after-a-backslash.md "A letter right after a literal backslash, beside an emphasis run, is one the writer spells as a\ncharacter reference.\n\np \\~\\a*~* q\n\np \\a*~*\\* q\n\np \\*\\a*~a* q\n\np \\a*_a* q\n\nPlain a_~`c
+         go "A letter right after a literal backslash, beside an emphasis run, is one the writer spells as a character reference.\n\np &#126;\\\\&#97;*&#126;* q\n\np \\\\&#97;*&#126;*\\* q\n\np \\*\\\\&#97;*&#126;a* q\n\np \\\\&#97;*\\_a* q\n\nPlain a\\_~~`c`&#126;&#126;~~[~~www.a.com/&#126;x\\\\&#126;&#126;\\\
+         ts "A letter right after a literal backslash, beside an emphasis run, is one the writer spells as a character reference.\n\np ~\\\\&#x61;*\\~* q\n\np \\\\&#x61;*\\~*\\* q\n\np \\*\\\\&#x61;*\\~a* q\n\np \\\\&#x61;*\\_a* q\n\nPlain a\\_~~`c`\\~\\~www.a.com/~x\\~~\\~~ end.\n\n**]\\(u)\\~\\\\\\~***b***\n\
+   290 stored corpus/writer-spells-a-flanked-letter-after-a-backslash.md "A letter right after a literal backslash, beside an emphasis run, is one the writer spells as a\ncharacter reference.\n\np \\~\\a*~* q\n\np \\a*~*\\* q\n\np \\*\\a*~a* q\n\np \\a*_a* q\n\nPlain a_~`c
+         go "A letter right after a literal backslash, beside an emphasis run, is one the writer spells as a character reference.\n\np &#126;\\\\&#97;*&#126;* q\n\np \\\\&#97;*&#126;*\\* q\n\np \\*\\\\&#97;*&#126;a* q\n\np \\\\&#97;*\\_a* q\n\nPlain a\\_~~`c`&#126;&#126;~~[~~www.a.com/&#126;x\\\\&#126;&#126;\\\
+         ts "A letter right after a literal backslash, beside an emphasis run, is one the writer spells as a character reference.\n\np ~\\\\&#x61;*\\~* q\n\np \\\\&#x61;*\\~*\\* q\n\np \\*\\\\&#x61;*\\~a* q\n\np \\\\&#x61;*\\_a* q\n\nPlain a\\_~~`c`\\~\\~www.a.com/~x\\~~\\~~ end.\n\n**]\\(u)\\~\\\\\\~***b***\n\
+    2 written with more - =
+  2577 sent corpus/list-item-headings-with-hard-breaks.md "Level 1, the text a after the break, in a bullet item:\n\n* x\\\n  a\n  =\n\nLevel 1, the text a after the break, in an ordered item:\n\n1. x\\\n   a\n   =\n\nLevel 1, the text a after the break, in 
+         go "Level 1, the text a after the break, in a bullet item:\n\n- x\\\n  a\n  ===\n\nLevel 1, the text a after the break, in an ordered item:\n\n1. x\\\n   a\n   ===\n\nLevel 1, the text a after the break, in an item of a sublist under the words p:\n\n- p\n  - x\\\n    a\n    ===\n\nLevel 1, the text a a
+         ts "Level 1, the text a after the break, in a bullet item:\n\n- x\\\n  a\n  =\n\nLevel 1, the text a after the break, in an ordered item:\n\n1. x\\\n   a\n   =\n\nLevel 1, the text a after the break, in an item of a sublist under the words p:\n\n- p\n  - x\\\n    a\n    =\n\nLevel 1, the text a after t
+  2577 stored corpus/list-item-headings-with-hard-breaks.md "Level 1, the text a after the break, in a bullet item:\n\n* x\\\n  a\n  =\n\nLevel 1, the text a after the break, in an ordered item:\n\n1. x\\\n   a\n   =\n\nLevel 1, the text a after the break, in 
+         go "Level 1, the text a after the break, in a bullet item:\n\n- x\\\n  a\n  ===\n\nLevel 1, the text a after the break, in an ordered item:\n\n1. x\\\n   a\n   ===\n\nLevel 1, the text a after the break, in an item of a sublist under the words p:\n\n- p\n  - x\\\n    a\n    ===\n\nLevel 1, the text a a
+         ts "Level 1, the text a after the break, in a bullet item:\n\n- x\\\n  a\n  =\n\nLevel 1, the text a after the break, in an ordered item:\n\n1. x\\\n   a\n   =\n\nLevel 1, the text a after the break, in an item of a sublist under the words p:\n\n- p\n  - x\\\n    a\n    =\n\nLevel 1, the text a after t
+    1 written with fewer " =
+   140 sent gen-1 "[a]: /u \"t\"\n\na | b\n- | -\n1 | 2\n\n| é | see [a] 1 |\n| - | :-: |\n| a   | |\n\n> - \n> -\n> \n> - \n> -\n> \n> :::callout{#c33 kind=\"note\"}\n> *b*\n> :::\n"
+         go "a | b\n\n- | - 1 | 2\n\n| é | see [a](/u \"t\") 1 |\n| --- | :---: |\n| a |  |\n\n> - \n>\n> - \n>\n> - \n>\n> - \n>\n> :::callout{#c33 kind=\"note\" title=\"\"}\n> *b*\n> :::\n"
+         ts "a | b\n\n- | - 1 | 2\n\n| é | see [a](/u \"t\") 1 |\n| --- | :---: |\n| a |  |\n\n> -\n>\n> -\n>\n> -\n>\n> -\n>\n> :::callout{#c33 kind=\"note\" title}\n> *b*\n> :::\n"
+legion-remote-test: 13:43:38Z +784s the test command exited 0
+legion-remote-test: usage: 727 s, mean 1.46 cores, busiest minute 2.69 cores, memory peak 2.12 GiB (the gVisor sandbox cgroup), PostgreSQL data peak 0.04 GiB of its 8Gi memory-backed volume
+legion-remote-test: 13:43:41Z +787s disk: /work/src 2.4G, /work/gopath 375M, /work/gocache 371M, /work/tmp 0, /work/home 1.2M, /work/cache 29M, 
+legion-remote-test: 13:43:47Z +793s go cache: not stored: gs://theorem-build-io-us-central1/out/legion/gocache/v2/go1.27.5/sh.tar.gz no longer matches generation 1798896578870107; a prior upload attempt may already have succeeded
+legion-remote-test: 13:43:47Z +793s pod legion-rt-vn9zn-swvpw ends with LEGION_REMOTE_TEST_EXIT=0
+LEGION_REMOTE_TEST_EXIT=0

@@ -14,40 +14,17 @@ const CONTAINERS: ReadonlySet<string> = new Set([
   "listItem",
 ]);
 
-const referredInCell = new WeakMap<State, Map<string, boolean>>();
-
-function referringKey(name: string): string {
-  return name.toLowerCase().toUpperCase();
-}
-
-export function noteFootnoteReferences(root: Parent, state: State): void {
-  const referred = new Map<string, boolean>();
-  const visit = (node: Written, inCell: boolean): void => {
-    if (node.type === "footnoteReference") {
-      const key = referringKey(state.associationId(node));
-      referred.set(key, inCell || referred.get(key) === true);
-    } else if ("children" in node) {
-      for (const child of node.children) visit(child, inCell || node.type === "tableCell");
-    }
-  };
-  visit(root, false);
-  referredInCell.set(state, referred);
-}
-
 function writtenName(node: Definition | Reference, state: State): string {
   const name = state.associationId(node);
-  const inCell = referredInCell.get(state)?.get(referringKey(name));
-  const unreferred = node.type === "footnoteDefinition" && inCell === undefined;
   const { stack } = state;
-  state.stack = unreferred ? ["label"] : ["phrasing", "reference"];
-  let written = state.safe(name, { before: OPENING, after: "]" });
-  state.stack = stack;
-  if (unreferred) {
-    written = written.replace(/&(?:#\w+|\w+);/g, (code) =>
+  state.stack = ["label"];
+  const written = state
+    .safe(name, { before: OPENING, after: "]" })
+    .replace(/&(?:#\w+|\w+);/g, (code) =>
       state.associationId({ identifier: code }) === code ? code : `\\${code}`
-    );
-  }
-  if (inCell) written = written.replaceAll("|", "\\|");
+    )
+    .replaceAll("|", "\\|");
+  state.stack = stack;
   return written.replace(
     /(\\*)([\t\n\r ])/g,
     (_, slashes: string, blank: string) =>

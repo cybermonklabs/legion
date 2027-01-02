@@ -82,6 +82,38 @@ describe("write", () => {
     expect(written.markdown).toBe(document);
   });
 
+  test("keeps the backslash of a bracket that names a footnote", () => {
+    const markdown = "a \\[^b] **c** [^b]\n\n[^b]: note";
+    expect(write(read(markdown)).markdown).toBe(markdown);
+  });
+
+  test("writes a lone carriage return in literal text as a line feed", () => {
+    const words = (text: string) => ({ type: "paragraph", content: [{ type: "text", text }] });
+    const inCode = (type: string, text: string) => ({ type, content: [{ type: "text", text }] });
+    const html = (value: string) => ({
+      type: "paragraph",
+      content: [{ type: "html", attrs: { value } }],
+    });
+    const span = { type: "text", text: "x\ry", marks: [{ type: "inlineCode" }] };
+    for (const [blocks, markdown, lines] of [
+      [
+        [words("a"), inCode("code_block", "x\ry"), words("b")],
+        "a\n\n```\nx\ny\n```\n\nb",
+        [0, 2, 7],
+      ],
+      [[inCode("code_block", "x\r\ry"), words("b")], "```\nx\n\ny\n```\n\nb", [0, 6]],
+      [[inCode("code_block", "x\r\ny"), words("b")], "```\nx\r\ny\n```\n\nb", [0, 5]],
+      [[html("<div>\rx\n</div>"), words("b")], "<div>\nx\n</div>\n\nb", [0, 4]],
+      [[inCode("frontmatter", "a: 1\rb: 2"), words("b")], "---\na: 1\nb: 2\n---\n\nb", [0, 5]],
+      [[{ type: "paragraph", content: [span] }, words("b")], "`x\ny`\n\nb", [0, 3]],
+    ] as const) {
+      expect(write({ type: "doc", content: [...blocks] } as DocumentJSON)).toMatchObject({
+        markdown,
+        lines: [...lines],
+      });
+    }
+  });
+
   test("gives the line on which each block starts", () => {
     const { markdown, lines } = write(read(document));
     const blocks = read(document).content ?? [];
@@ -161,7 +193,7 @@ describe("upload", () => {
   test("reads a label that no footnote has as plain text", () => {
     const unnamed = upload({ markdown: "See this[^a].", opens: false });
     expect(texts(unnamed.content)).toEqual(["See this[^a]."]);
-    expect(unnamed).toMatchObject({ same: true, markdown: "See this\\[^a]." });
+    expect(unnamed).toMatchObject({ same: true, markdown: "See this[^a]." });
   });
 });
 
@@ -185,5 +217,40 @@ describe("edit blocks", () => {
     const changes = [{ from: 5, to: 10, with: "one\n\ntwo" }];
     const given = { block, markdown: words, changes };
     expect(() => answer({ op: "edit blocks", blocks: [given] })).toThrow("not one line of words");
+  });
+});
+
+describe("line ends", () => {
+  const fed = (markdown: string) => markdown.replace(/\r\n?/g, "\n");
+
+  test.each([
+    ["CR LF everywhere", "a\r\n\r\n```js\r\nx\r\n\r\ny\r\n```\r\n\r\nb\r\n"],
+    ["a lone CR in code", "a\n\n```js\nx\ry\n```\n\nb\n"],
+    ["two CR in code", "a\n\n```js\nx\r\ry\n```\n\nb\n"],
+    ["a lone CR in HTML", "a\n\n<div>\nx\ry\n</div>\n\nb\n"],
+    ["a lone CR in a paragraph", "a\n\nx\ry\n\nb\n"],
+    ["a CR before CR LF", "a\n\nx\r\r\ny\n\nb\n"],
+  ])("reads %s as line feeds", (_name, markdown) => {
+    const part = upload({ markdown, opens: true });
+    expect(part).toEqual(upload({ markdown: fed(markdown), opens: true }));
+    expect(part.markdown).not.toContain("\r");
+    expect(read(markdown)).toEqual(read(fed(markdown)));
+  });
+
+  test("takes the words of a change with line feeds", () => {
+    const words = "The quick fox";
+    const block = read(words).content?.[0] as DocumentJSON;
+    const given = (op: "edit blocks" | "upload blocks", inserted: string) => {
+      const changes = [{ from: 4, to: 9, with: inserted }];
+      const { parts } = answer<{ readonly parts: readonly WrittenPart[] }>({
+        op,
+        ids,
+        blocks: [{ block, markdown: words, changes, uncut: true }],
+      });
+      return parts;
+    };
+    for (const op of ["edit blocks", "upload blocks"] as const) {
+      expect(given(op, "a\r\nb\rc")).toEqual(given(op, "a\nb\nc"));
+    }
   });
 });

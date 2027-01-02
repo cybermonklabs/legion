@@ -42,7 +42,7 @@ func prepareStartup(build buildOptions) *startupState {
 		slog.Error("dispatch: resolve boot config", "error", err)
 		os.Exit(1)
 	}
-	editorCode, err := startEditorCode(context.Background(), boot.EditorCode, memory, goLimit)
+	codec, err := startDocumentCodec(context.Background(), boot.EditorCode, memory, goLimit)
 	if err != nil {
 		slog.Error("dispatch: DISPATCH_EDITOR_CODE is on, and the editor's code does not start", "error", err)
 		os.Exit(1)
@@ -103,12 +103,6 @@ func prepareStartup(build buildOptions) *startupState {
 		slog.Warn("dispatch: dev sign-in mounted: any email signs in at /auth/_dev/signin without the sign-in issuer; "+cookies, "origin", serverURL)
 	}
 
-	codec, err := documentCodec(boot.EditorCode)
-	if err != nil {
-		slog.Error("dispatch: the code that reads and writes Markdown", "error", err)
-		os.Exit(1)
-	}
-
 	signals, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	ctx, cancelWork := context.WithCancelCause(context.Background())
 	state := &startupState{
@@ -130,7 +124,6 @@ func prepareStartup(build buildOptions) *startupState {
 		leases:          leases,
 		declaredCallers: declaredCallers,
 		met:             metrics.New(),
-		editorCode:      editorCode,
 		log:             log,
 		natsLog:         slog.Default(),
 		stopping:        stopProgress{clock: clock.Real()},
