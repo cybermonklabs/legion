@@ -3173,8 +3173,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So it does until it has read the newest list of every session, at each start and each time its reader has to begin anew, and after the log was replaced or went back.
   That somebody follows a topic it says at once, and that can rest on a list that has changed since.
   What a session follows ends with its next list, or once the log has dropped the list: each minute the index forgets the lists below the log's first number.
+  Each time it has read every newest list anew, it also forgets a session whose list the log no longer gave it, as after the log was replaced; until then a topic of that session still counts as followed.
   While the newest list of any session cannot be decoded, each topic counts as followed, until that session stores a readable list or the log drops this one; the index names no such session, and one WARN does.
   The leader answers for a list that it cannot read as if the log held none there and none after it, so the index misses what that list follows, and nothing tells the session.
+  So it goes too with a list that the index had read before the leader lost it, from the next time that the index reads the lists anew.
 
 - To answer a check settlement request, the listener reads retained or live settlements through a temporary JetStream pull consumer on `ENVOY_NOTIFICATIONS` and matches the exact repository, pull request and full head SHA.
   The listener uses `AckNone` for this consumer, sends no acknowledgments and saves no resume position.

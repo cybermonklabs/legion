@@ -53,8 +53,9 @@ type ListFollowers struct {
 }
 
 type keptList struct {
-	place  uint64
-	topics []string
+	place   uint64
+	topics  []string
+	reading *listReading
 }
 
 type listReading struct {
@@ -70,7 +71,8 @@ type logIdentity struct {
 }
 
 // OpenListFollowers reads the newest list of each session and then each new one, until ctx ends. It returns
-// at once, so the first answers can wait for that reading.
+// at once, so the first answers can wait for that reading. After a break, and where the log was replaced or went
+// back, it reads them all anew, and then forgets each session whose list the log no longer gave it.
 func OpenListFollowers(ctx context.Context, client *bus.Client, clk clock.Clock, logger *slog.Logger) *ListFollowers {
 	f := &ListFollowers{
 		client: client, clock: clk, logger: logger,
@@ -182,8 +184,13 @@ func (f *ListFollowers) read(ctx context.Context) error {
 		return fmt.Errorf("pull the session lists: %w", err)
 	}
 	defer messages.Stop()
-	reading := &listReading{log: log, whole: consumer.CachedInfo().NumPending == 0, again: again}
-	f.change(func() { f.reading = reading })
+	reading := &listReading{log: log, again: again}
+	f.change(func() {
+		f.reading = reading
+		if consumer.CachedInfo().NumPending == 0 {
+			f.complete(reading)
+		}
+	})
 	for due := uint64(1); ; due++ {
 		msg, err := messages.Next(jetstream.NextContext(ctx))
 		if err != nil {
@@ -218,7 +225,7 @@ func (f *ListFollowers) apply(reading *listReading, session string, meta *jetstr
 		f.logger.Warn("listener cannot decode the newest list of a session, so it takes each CI event as followed",
 			slog.String("session_id", session), slog.Uint64("log_seq", meta.Sequence.Stream), slog.String("error", err.Error()))
 	}
-	kept := keptList{place: meta.Sequence.Stream}
+	kept := keptList{place: meta.Sequence.Stream, reading: reading}
 	if (listentry.Entry{List: list}).Kind() == listentry.OwnList {
 		for _, topic := range list.Topics {
 			if _, pull := mergestate.NamesPullRequest(topic); pull || contracts.IsGithubCIKindSubject(topic) {
@@ -235,9 +242,20 @@ func (f *ListFollowers) apply(reading *listReading, session string, meta *jetstr
 			f.index.set(session, Interest{Topics: kept.topics})
 			f.lists[session] = kept
 		}
-		reading.whole = reading.whole || meta.NumPending == 0
+		if meta.NumPending == 0 && !reading.whole {
+			f.complete(reading)
+		}
 		reading.reached = max(reading.reached, meta.Sequence.Stream)
 	})
+}
+
+func (f *ListFollowers) complete(reading *listReading) {
+	reading.whole = true
+	for session, list := range f.lists {
+		if list.reading != reading {
+			f.forget(session)
+		}
+	}
 }
 
 func (f *ListFollowers) forget(session string) {
