@@ -1717,7 +1717,8 @@ type taskSourceEvent struct {
 // issue and no other.
 //
 // The slot is read when the event is sent. A holder that another plan took out of it in the seconds
-// before is not found, and its daemon learns of the event at its next hourly read of the source.
+// before is not found. Its daemon, if it still runs the task, learns of the event at its next hourly
+// read of the source.
 //
 // The lateral with offset 0 takes the team's issue out of the attempt before the join. Under the row
 // rules Postgres gives an index no condition that holds the operator ->>, which is not leakproof, and

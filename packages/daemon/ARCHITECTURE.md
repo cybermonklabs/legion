@@ -386,8 +386,9 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A changed rank order stands on the `project.updated` of each project that it moves.
   An event that can end, stop or ready a task which a team of this project holds for another project's issue wakes the team's own issue.
   That wake names no source, so the daemon reads again each source that it tracks for the team, and each that Dispatch lists for it (`discoverOutsideGrants`, `internal/daemon/task_reconcile.go`).
-  Dispatch's list leaves out a closed grant and a source that the daemon may not see.
-  A source's read that Dispatch answers with `ISSUE_NOT_FOUND` ends the work for it here as the close of its grant does, and keeps the session (`endHiddenSourceTasks`); no other failed read ends anything.
+  Dispatch's list leaves out a grant that was released or replaced, and a source that the daemon may not see. A closed grant stays in it.
+  No wake comes when a source becomes hidden, so the hourly pass also reads each source that an open launch of this project is for (`readRoster`).
+  A source's read that Dispatch answers with `ISSUE_NOT_FOUND` ends this project's work for it as the close of its grant does, and keeps the session (`endHiddenSourceTasks`); no other failed read ends anything.
 
 - The daemon reads three wake subjects, the shared one and its project's own public and private ones, each through a consumer of its own, whatever the project's privacy and the daemon's NATS grant.
   One wake can stand on two of them with one event id, and it acts once by that id.

@@ -3414,6 +3414,11 @@ func (q *taskIssueQueue) readRoster(ctx context.Context) error {
 		}
 		for _, take := range pending {
 			q.trackOutsideIssue(take.Source, take.Team)
+			// No wake comes when a source becomes hidden, and Dispatch's list of grants leaves it out.
+			if _, exists := kept[take.Source]; take.Launched && !exists {
+				listed = append(listed, dispatch.IssueSummary{Key: take.Source})
+				kept[take.Source] = 0
+			}
 		}
 		returns, err := q.work.pendingTaskReturns(ctx, "")
 		if err != nil {
@@ -3469,7 +3474,8 @@ func (q *taskIssueQueue) outsideGrants(ctx context.Context) ([]dispatch.OutsideT
 
 func (q *taskIssueQueue) discoverOutsideGrants(ctx context.Context, team string) error {
 	grants, err := q.outsideGrants(ctx)
-	// Dispatch's list leaves out a closed grant and a hidden source, and the wake can be about either.
+	// Dispatch's list leaves out a grant that was released or replaced, and a hidden source. The wake can be
+	// about either.
 	sources := make(map[string]int64)
 	for _, source := range q.outsideOfTeam(team) {
 		sources[source] = 0
