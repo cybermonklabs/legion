@@ -14,10 +14,11 @@ import (
 )
 
 const contractAccount = "fleet@example-project.iam.gserviceaccount.com"
+const contractUniqueID = "100000000000000000001"
 
 func TestGoogleRunsTheIdentityContract(t *testing.T) {
 	machine := map[string]any{
-		"email": contractAccount, "email_verified": true,
+		"email": contractAccount, "email_verified": true, "sub": contractUniqueID,
 		"google": map[string]any{"compute_engine": map[string]any{
 			"project_id": "example-project", "zone": "example-zone-a", "instance_name": "example-vm-1", "instance_id": "1234567890",
 		}},
@@ -26,7 +27,7 @@ func TestGoogleRunsTheIdentityContract(t *testing.T) {
 		New: func(t *testing.T, issuer string, keys *oidc.Keys, audience string) identity.Provider {
 			p, err := google.New(google.Config{
 				Issuer: issuer, Keys: keys, Audience: audience, PersonAudience: audience, SignInDomain: "example.com",
-				Machines: []google.GoogleEntry{{Account: contractAccount, Service: "example-fleet"}},
+				Machines: []google.GoogleEntry{{Account: contractAccount, UniqueID: contractUniqueID, Service: "example-fleet"}},
 			})
 			if err != nil {
 				t.Fatalf("google.New: %v", err)
@@ -35,7 +36,7 @@ func TestGoogleRunsTheIdentityContract(t *testing.T) {
 		},
 		Kind:     google.Kind,
 		Audience: "https://broker.example",
-		Subject:  "1234567890",
+		Subject:  contractUniqueID,
 		Claims:   machine,
 		Want:     identity.Account{Kind: google.Kind, Address: contractAccount},
 		Trades: []identitytest.TradeFixture{
