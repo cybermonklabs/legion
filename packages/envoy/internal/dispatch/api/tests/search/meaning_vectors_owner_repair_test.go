@@ -19,13 +19,13 @@ import (
 func TestMaintenancePassRepairsMeaningVectorOwner(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
+	giveEmbeddings(t, database)
 	ctx := context.Background()
 	apitest.SeedExec(t, database, "source and destination projects", `insert into projects (key, name, default_assignee) values ('MVFROM', 'From', 'alice'), ('MVTO', 'To', 'alice')`)
 	apitest.SeedExec(t, database, "source issue", `insert into issues (key, project_key, number, title, status, created_by, rank)
 		values ('MVFROM-1', 'MVFROM', 1, 'Issue', 'todo', '{"kind":"user","id":"alice"}', 'U')`)
-	apitest.SeedExec(t, database, "issue embedding", `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
-		values ('issue', 'MVFROM-1', 'test', 'v1', 'v1', ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, 'test', now())
-		on conflict (kind,id) do update set embedded_hash = excluded.embedded_hash, embedding=excluded.embedding, model=excluded.model, embedded_at=excluded.embedded_at`)
+	apitest.SeedExec(t, database, "issue embedding", `insert into embeddings_given (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+		values ('issue', 'MVFROM-1', 'test', 'v1', 'v1', ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, 'test', now())`)
 	apitest.SeedExec(t, database, "clear creation repair", `delete from meaning_vectors_owner_repairs`)
 	apitest.SeedExec(t, database, "turn off the key-prefix guard, which refuses the move of an issue's project under its old key", `alter table issues disable trigger issues_key_has_project_prefix`)
 	apitest.SeedExec(t, database, "move issue", `update issues set project_key='MVTO' where key='MVFROM-1'`)
@@ -108,12 +108,13 @@ func TestMaintenancePassWarnsWhenRepairStatisticsAreUnavailable(t *testing.T) {
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestMaintenancePassTellsAFailedOwnerBesideUnavailableStatisticsAsAnError(t *testing.T) {
 	database := storetest.Open(t)
+	giveEmbeddings(t, database)
 	ctx := testwait.Context(t)
 	apitest.SeedExec(t, database, "a project with two issues", `insert into projects (key, name, default_assignee) values ('MVFROM', 'From', 'alice')`)
 	apitest.SeedExec(t, database, "the issues", `insert into issues (key, project_key, number, title, status, created_by, rank)
 		select 'MVFROM-' || n, 'MVFROM', n, 'Issue', 'todo', '{"kind":"user","id":"alice"}', 'U' || n from generate_series(1, 2) n`)
-	apitest.SeedExec(t, database, "their embeddings", `update embeddings set embedded_hash = content_hash, embedding = array_fill(0.01::real, array[1536])::vector, model = 'test', embedded_at = now() where kind = 'issue'`)
-	apitest.SeedExec(t, database, "copies that the repair has to write", `delete from meaning_vectors`)
+	apitest.SeedExec(t, database, "their embeddings", `update embeddings_with_vectors set embedded_hash = content_hash, embedding = array_fill(0.01::real, array[1536])::vector, model = 'test', embedded_at = now() where kind = 'issue'`)
+	apitest.SeedExec(t, database, "copies that the repair has to write", `update meaning_vectors set project_key = 'MVLEFT'`)
 	apitest.SeedExec(t, database, "the queue of both", `with gone as (delete from meaning_vectors_owner_repairs)
 		insert into meaning_vectors_owner_repairs (kind, owner_id, seen_at) select 'issue', 'MVFROM-' || n, clock_timestamp() from generate_series(1, 2) n`)
 	apitest.SeedExec(t, database, "a copy that fails", `create function public.refuse_the_copy() returns trigger language plpgsql as $$ begin

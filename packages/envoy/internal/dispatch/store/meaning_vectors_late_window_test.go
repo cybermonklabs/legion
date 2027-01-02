@@ -1,155 +1,54 @@
 package store
 
 import (
-	"context"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+const vectorsThatStand = `select coalesce(string_agg(project_key || ' ' || model || ' ' || round((embedding::real[])[1]::numeric, 2), '; ' order by project_key), '')
+	from meaning_vectors where kind = $1 and id = $2`
+
+// A repair can find that a moved window has no vector under its new project, and come to copy it only after a store
+// has written one there. The older vector still stands under the project before, and can be of the same model.
 func TestMeaningVectorRepairDoesNotOverwriteNewWindow(t *testing.T) {
 	t.Parallel()
 	for _, control := range []bool{false, true} {
-		name := "locked source set"
-		if control {
-			name = "owner-wide rescan control"
-		}
-		t.Run(name, func(t *testing.T) {
+		t.Run(map[bool]string{false: "the vector under the owner's project first", true: "control: the other one first"}[control], func(t *testing.T) {
 			t.Parallel()
 			db := openLabelTestStore(t)
 			ctx := testwait.Context(t)
 			const artifact = "33333333-3333-4333-8333-333333333333"
-			if _, err := db.Pool.Exec(ctx, `insert into artifacts(id,project_key,slug,name,kind,created_by)
-				values ($1::uuid,'LABL','doc','Document','doc','{"kind":"user","id":"alice"}')`, artifact); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := db.Pool.Exec(ctx, `insert into embeddings(kind,id,text_snapshot,content_hash,embedded_hash,embedding,model,embedded_at)
-				values ('document_block',$1 || '#b1','test','v1','v1',
-				('[' || array_to_string(array_fill(0.01::real,array[1536]),',') || ']')::vector,'v1',now())`, artifact); err != nil {
-				t.Fatal(err)
-			}
-			var definition string
-			if err := db.Pool.QueryRow(ctx, `select pg_get_functiondef('public.meaning_vectors_repair_owner(text,text)'::regprocedure)`).Scan(&definition); err != nil {
-				t.Fatal(err)
-			}
-			const marker = "  select * into v_metadata from public.meaning_vectors_owner(p_kind, v_probe);"
-			if strings.Count(definition, marker) != 1 {
-				t.Fatal("repair source-lock barrier marker missing or repeated")
-			}
-			definition = strings.Replace(definition, marker, "  perform pg_advisory_xact_lock(hashtext(current_database()), 9101);\n"+marker, 1)
-			const lockedFrom = `    from unnest(v_locked_kinds, v_locked_ids) as k(kind, id)
-    join public.embeddings e on e.kind = k.kind and e.id = k.id
-   where e.embedding is not null and e.model is not null`
-			const oldFrom = `    from public.embeddings e
-   where e.kind = p_kind and (p_kind = 'issue' and e.id = p_owner
-          or e.kind in ('document_block', 'comment_block', 'message_block', 'ask_part') and split_part(e.id, '#', 1) = p_owner)
-     and e.embedding is not null and e.model is not null`
+			const window = artifact + "#b1"
+			execFixture(t, ctx, db, "make the destination", `insert into projects (key, name, default_assignee) values ('MVTO', 'Destination', 'alice@example.test')`)
+			execFixture(t, ctx, db, "make the document", `insert into artifacts(id,project_key,slug,name,kind,created_by)
+				values ($1::uuid,'LABL','doc','Document','doc','{"kind":"user","id":"alice"}')`, artifact)
+			execFixture(t, ctx, db, "embed its window", `insert into embeddings_given(kind,id,text_snapshot,content_hash,embedded_hash,embedding,model,embedded_at)
+				values ('document_block',$1,'test','v1','v1',`+readableCopiesVector+`,'model',now())`, window)
+			execFixture(t, ctx, db, "move the document", `update artifacts set project_key = 'MVTO' where id = $1::uuid`, artifact)
+			execFixture(t, ctx, db, "store the window again", storedVectors("document_block", "0.02", "model", window))
+			requireSwitchText(t, db.Pool, "the vectors before the repair", "LABL model 0.01; MVTO model 0.02", vectorsThatStand, "document_block", window)
 			if control {
-				if strings.Count(definition, lockedFrom) != 1 {
-					t.Fatal("control could not replace the locked source set")
+				var definition string
+				if err := db.Pool.QueryRow(ctx, `select pg_get_functiondef('public.meaning_vectors_owner_copy(text,text,text)'::regprocedure)`).Scan(&definition); err != nil {
+					t.Fatal(err)
 				}
-				definition = strings.Replace(definition, lockedFrom, oldFrom, 1)
-			}
-			if _, err := db.Pool.Exec(ctx, definition); err != nil {
-				t.Fatal(err)
-			}
-			barrier, err := db.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer barrier.Rollback(context.Background())
-			var barrierPID int
-			if err := barrier.QueryRow(ctx, `select pg_backend_pid()`).Scan(&barrierPID); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := barrier.Exec(ctx, `select pg_advisory_xact_lock(hashtext(current_database()), 9101)`); err != nil {
-				t.Fatal(err)
-			}
-			repair, err := db.Pool.Acquire(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer repair.Release()
-			var repairPID int
-			if err := repair.QueryRow(ctx, `select pg_backend_pid()`).Scan(&repairPID); err != nil {
-				t.Fatal(err)
-			}
-			done := make(chan error, 1)
-			go func() {
-				_, err := repair.Exec(ctx, `select public.meaning_vectors_repair_owner('document_block',$1)`, artifact)
-				done <- err
-			}()
-			received := false
-			defer func() {
-				if !received {
-					_, _ = db.Pool.Exec(context.Background(), `select pg_cancel_backend($1)`, repairPID)
-					<-done
+				const first = `order by v.project_key = v_owner.project_key desc`
+				if strings.Count(definition, first) != 1 {
+					t.Fatalf("meaning_vectors_owner_copy does not hold %q once:\n%s", first, definition)
 				}
-			}()
-			testwait.Eventually(t, "repair source locks before the new window", func() bool {
-				var blocked bool
-				return db.Pool.QueryRow(ctx, `select $1 = any(pg_blocking_pids($2))`, barrierPID, repairPID).Scan(&blocked) == nil && blocked
-			})
-			if _, err := db.Pool.Exec(ctx, `insert into embeddings(kind,id,text_snapshot,content_hash,embedded_hash,embedding,model,embedded_at)
-				values ('document_block',$1 || '#b2','test','v1','v1',
-				('[' || array_to_string(array_fill(0.01::real,array[1536]),',') || ']')::vector,'v1',now())`, artifact); err != nil {
-				t.Fatal(err)
+				execFixture(t, ctx, db, "turn the order", strings.Replace(definition, first, strings.TrimSuffix(first, " desc"), 1))
 			}
-			writer, err := db.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer writer.Rollback(context.Background())
-			var writerPID int
-			if err := writer.QueryRow(ctx, `select pg_backend_pid()`).Scan(&writerPID); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := writer.Exec(ctx, `update embeddings set model='v2',embedding=('[' || array_to_string(array_fill(0.02::real,array[1536]),',') || ']')::vector
-				where kind='document_block' and id=$1`, artifact+"#b2"); err != nil {
-				t.Fatal(err)
-			}
-			if err := barrier.Commit(ctx); err != nil {
-				t.Fatal(err)
-			}
-			var repairErr error
-			blocked := false
-			testwait.Eventually(t, "repair to finish or wait for the new window writer", func() bool {
-				select {
-				case repairErr = <-done:
-					received = true
-					return true
-				default:
-				}
-				return db.Pool.QueryRow(ctx, `select $1 = any(pg_blocking_pids($2))`, writerPID, repairPID).Scan(&blocked) == nil && blocked
-			})
-			if err := writer.Commit(ctx); err != nil {
-				t.Fatal(err)
-			}
-			if !received {
-				repairErr = testwait.Receive(t, "repair after writer commits", done)
-				received = true
-			}
-			if repairErr != nil {
-				t.Fatal(repairErr)
-			}
-			var count int
-			var model string
-			var isV1, isV2 bool
-			if err := db.Pool.QueryRow(ctx, `select count(*), min(model),
-				bool_and(embedding=('[' || array_to_string(array_fill(0.01::real,array[1536]),',') || ']')::halfvec),
-				bool_and(embedding=('[' || array_to_string(array_fill(0.02::real,array[1536]),',') || ']')::halfvec)
-				from meaning_vectors where kind='document_block' and id=$1 and project_key='LABL'`, artifact+"#b2").Scan(&count, &model, &isV1, &isV2); err != nil {
-				t.Fatal(err)
-			}
-			t.Logf("blocked=%t rows=%d model=%s vector-v1=%t vector-v2=%t", blocked, count, model, isV1, isV2)
+			execFixture(t, ctx, db, "copy the window", `select pg_advisory_xact_lock(hashtextextended('meaning_vectors:document_block/`+artifact+`', 0));
+				select meaning_vectors_owner_copy('document_block', '`+artifact+`', '`+window+`')`)
 			if control {
-				if !blocked || count != 1 || model != "v1" || !isV1 || isV2 {
-					t.Fatalf("rescan control did not overwrite v2 with v1")
-				}
-			} else if count != 1 || model != "v2" || isV1 || !isV2 {
-				t.Fatalf("repair overwrote the new window's v2 vector")
+				requireSwitchText(t, db.Pool, "control: the vectors after the copy", "LABL model 0.01; MVTO model 0.01", vectorsThatStand, "document_block", window)
+				return
 			}
+			requireSwitchText(t, db.Pool, "the vectors after the copy", "LABL model 0.01; MVTO model 0.02", vectorsThatStand, "document_block", window)
+			repairRun(t, db, 20, 1)
+			requireSwitchText(t, db.Pool, "the vectors after the repair", "MVTO model 0.02", vectorsThatStand, "document_block", window)
 		})
 	}
 }

@@ -38,8 +38,7 @@ import (
 // that can answer a full search of the present reads on a corpus database: the fused statement, which
 // answers it with its meaning half (it holds an embedding distance, `<=>`), and the keyword
 // statement that follows a meaning statement that ran out of time, read from a keywords_only
-// search, which runs that same statement every time. It is the measurement of check
-// ce-placement-reads of dispatch://INFRA-5540 (root R10 with no reranker set):
+// search, which runs that same statement every time.
 // scripts/search-reads-compare.sh copies this file into a base checkout, runs it from the base and
 // from this one against the same database, and compares the two builds' numbers. It sets no bound of
 // its own and is env-gated, so CI never runs it.
@@ -369,12 +368,12 @@ func corpusQueryEmbedder(t *testing.T, database *store.Store) embed.Embedder {
 	ctx := context.Background()
 	var identity, text string
 	if err := database.Pool.QueryRow(ctx, `
-		select model from embeddings where embedding is not null
+		select model from embeddings where embedded_hash is not null
 		 group by model order by count(*) desc, model limit 1`).Scan(&identity); err != nil {
 		t.Fatalf("read the corpus's embedder identity: %v", err)
 	}
 	if err := database.Pool.QueryRow(ctx, `
-		select embedding::text from embeddings where embedding is not null and model = $1
+		select embedding::text from meaning_vectors where model = $1
 		 order by kind, id limit 1`, identity).Scan(&text); err != nil {
 		t.Fatalf("read a stored vector: %v", err)
 	}

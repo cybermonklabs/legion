@@ -344,6 +344,8 @@ func openStoreBeforeTheSwitchFunctions(t *testing.T) *Store {
 	if err := runDownScript(t, store, upkeepSwitchFunctionsFile, psqlStops); err != nil {
 		t.Fatalf("%s.down.sql: %v", upkeepSwitchFunctionsFile, err)
 	}
+	// The functions of that release read the vector in the row of its text.
+	switchExec(t, store.Pool, "alter table public.embeddings add column embedding public.vector(1536)")
 	return store
 }
 

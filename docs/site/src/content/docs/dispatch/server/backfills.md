@@ -19,7 +19,7 @@ Empty, the default, asks for no watch.
 Before each commit the job checks that the batch changed nothing but keys; the counts that the server's triggers add to `embeddings_write_counts` for each write of `embeddings` are no fault.
 A batch that would change anything else is rolled back, and the job pauses itself with the reason in `stopped_because` of that row, until somebody has repaired the cause and cleared the stop with `envoy-dispatch key-fill clear-stop`.
 A step whose statement fails at every try stops the job in the same way.
-[Running the key fill](#running-the-key-fill), below, has the operator's steps, and says what happens while the meaning vector fill runs too.
+[Running the key fill](#running-the-key-fill), below, has the operator's steps.
 It starts each table with batches of 64 blocks.
 A batch has half the connection's current PostgreSQL `deadlock_timeout`, 500 ms by default, to take its progress-row lock, fill its rows and commit.
 The server's `transaction_timeout` bounds that whole span, including time between statements and the commit, rather than giving each statement a new budget.
@@ -106,10 +106,6 @@ A step that writes the same number of rows in three passes over its table one af
 `duty` is the share of its own time that the job spends in batches, from 0.001 to 1 (default `0.25`): the job sleeps at least the batch's duration times (1/duty − 1), and never less than the batch's duration, so a `duty` above 0.5 has no further effect.
 `wal_bytes_per_second` is the write-ahead log (WAL) rate that the job paces to, above 0 (default `2097152`, 2 MiB).
 WAL is measured for the whole cluster, including other writers.
-The meaning vector fill has a duty and a rate of its own, and neither fill knows of the other.
-So with both running at their defaults, they can spend up to half of the time in batches and average up to 4 MiB of WAL a second between them.
-Where their batches overlap, each also counts the other's WAL and sleeps longer, so both take longer to finish.
-Run one at a time where the database has little room.
 A batch gives way to the migrations.
 During the fill the migration runner's log can therefore say that another runner holds the migration lock, and its migration begins a few seconds later.
 
@@ -131,21 +127,17 @@ To run the fill, as the tables' owner:
    The query leaves out each step that is recorded as started and ended at one moment, because the fill did not run it.
    The migration of `check_ins` records its own, and the worker records `embedding_issue_sources` and `search_coverage_issues` when it drops their tables with the older search upkeep.
 
-2. If the meaning vector fill is running, pause it with `update meaning_vectors_fill set paused = true;`, which also holds back each partition's first index build.
-
-3. Start the key fill at the pace that the row holds with `update key_fill_control set paused = false;`, or give the pace in the same statement:
+2. Start the key fill at the pace that the row holds with `update key_fill_control set paused = false;`, or give the pace in the same statement:
    `update key_fill_control set duty = 0.25, wal_bytes_per_second = 2097152, paused = false;`.
    The first batch can start up to five and a half minutes later, when the job next reads the row.
 
-4. Watch the `dispatch: key fill` log, replication lag and free storage, and read `select table_name, next_block, filled, unsourced, done_at from key_fills order by table_name;`.
+3. Watch the `dispatch: key fill` log, replication lag and free storage, and read `select table_name, next_block, filled, unsourced, done_at from key_fills order by table_name;`.
    To change the pace, for example to half the default, run `update key_fill_control set duty = 0.125, wal_bytes_per_second = 1048576;`.
    It holds from the next batch; a sleep that has begun keeps its length.
    To pause the fill, run `update key_fill_control set paused = true;`.
    Set `paused = false` to go on from the last committed batch.
    If the log says that the watch has ended, repair or restart the program that watches the fill, as above: the fill then goes on by itself.
    If `select stopped_because from key_fill_control;` gives a text, the fill has stopped itself: repair the cause and clear the stop, as above.
-
-5. Once every table has its `done_at`, set `paused = false` on `meaning_vectors_fill` if step 2 paused it.
 
 ### Backfilling the node and tuple store
 

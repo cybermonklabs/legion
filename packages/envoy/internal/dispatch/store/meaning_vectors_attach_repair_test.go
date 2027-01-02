@@ -35,7 +35,7 @@ func TestMeaningVectorAttachRepairsConcurrentSourceRemoval(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				exec(`insert into embeddings (kind,id,text_snapshot,content_hash,embedded_hash,embedding,model,embedded_at)
+				exec(`insert into embeddings_given (kind,id,text_snapshot,content_hash,embedded_hash,embedding,model,embedded_at)
 					values ('issue','LABL-1','test','hash', 'hash', ('[' || array_to_string(array_fill(0.01::real,array[1536]),',') || ']')::vector, 'first', now())`)
 				exec(`delete from meaning_vectors_owner_repairs`)
 				if control {
@@ -89,14 +89,14 @@ func TestMeaningVectorAttachRepairsConcurrentSourceRemoval(t *testing.T) {
 				}
 				statement := `delete from embeddings where kind='issue' and id='LABL-1'`
 				if operation == "clear" {
-					statement = `update embeddings set embedded_hash = null, embedding=null where kind='issue' and id='LABL-1'`
+					statement = `update embeddings set embedded_hash = null, model = null, embedded_at = null where kind='issue' and id='LABL-1'`
 				}
 				done := make(chan error, 1)
 				go func() {
 					_, err := writer.Exec(ctx, statement)
 					done <- err
 				}()
-				testwait.Eventually(t, "source sync to wait on the old default partition", func() bool {
+				testwait.Eventually(t, "the removal of the source to wait on the old default partition", func() bool {
 					var waiting bool
 					err := db.Pool.QueryRow(ctx, `select exists (select 1 from pg_stat_activity where pid=$1 and `+lockwaittest.WaitingOn("relation")+`)
 						and exists (select 1 from pg_locks where pid=$1 and not granted and relation='public.meaning_vectors_default'::regclass)`, pid).Scan(&waiting)
@@ -115,7 +115,7 @@ func TestMeaningVectorAttachRepairsConcurrentSourceRemoval(t *testing.T) {
 					t.Fatal(err)
 				}
 				if got := repairCount(t, db, `select count(*) from meaning_vectors where kind='issue' and id='LABL-1'`); got != 1 {
-					t.Fatalf("racing sync left %d copies before repair, want 1", got)
+					t.Fatalf("racing removal left %d copies before repair, want 1", got)
 				}
 				wantRepairs := 1
 				if control {

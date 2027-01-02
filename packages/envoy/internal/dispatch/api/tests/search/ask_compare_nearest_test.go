@@ -57,6 +57,7 @@ func newNearestWorld(t *testing.T) *nearestWorld {
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	w := &nearestWorld{handler: handler, database: database, deps: deps, random: rand.New(rand.NewPCG(7, 11)),
 		before: time.Now().Add(time.Hour).UTC().Truncate(time.Microsecond)}
+	giveEmbeddings(t, database)
 	for _, project := range []string{"DEMO", "ELDER"} {
 		apitest.CreateSuggestionProject(t, handler, project)
 	}
@@ -151,7 +152,7 @@ func (w *nearestWorld) seed(t *testing.T, row nearestRow) string {
 func (w *nearestWorld) store(t *testing.T, ask string, number int, identity string, window []float32) {
 	t.Helper()
 	apitest.SeedExec(t, w.database, "a question's vector", `
-		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
+		insert into embeddings_given (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
 		values ('ask_part', 'ask/' || $1 || '#b' || $2::int, 'a window', 'a hash', 'a hash', $3, $4::vector, now(), array['b' || $2::int])`,
 		ask, number, identity, embed.Literal(window))
 }
@@ -160,7 +161,7 @@ func (w *nearestWorld) place(t *testing.T, ask string, window []float32) {
 	t.Helper()
 	apitest.WindowTexts(t, w.database, "ask_part", "ask/"+ask)
 	apitest.SeedExec(t, w.database, "the vectors of an ask", `
-		update embeddings set embedding = $2::vector, model = $3, embedded_hash = content_hash, embedded_at = now()
+		update embeddings_with_vectors set embedding = $2::vector, model = $3, embedded_hash = content_hash, embedded_at = now()
 		 where kind = 'ask_part' and split_part(id, '#', 1) = 'ask/' || $1`, ask, embed.Literal(window), w.embedder.Identity())
 }
 
@@ -403,8 +404,8 @@ func TestAPrivateProjectGivesNoNearestQuestion(t *testing.T) {
 	}
 }
 
-// With sequential scans and sorts off, Postgres walks the shared index for each statement that can
-// use it, which the control shows.
+// With sequential scans and sorts off, Postgres walks a graph for each statement that can use one,
+// which the control shows.
 func TestTheNearestReadWalksNoSharedIndex(t *testing.T) {
 	t.Parallel()
 	w := newNearestWorld(t)
@@ -412,14 +413,15 @@ func TestTheNearestReadWalksNoSharedIndex(t *testing.T) {
 		w.seed(t, nearestRow{issue: w.other, windows: [][]float32{w.vector()}})
 		w.seed(t, nearestRow{issue: w.cousin, windows: [][]float32{w.vector()}})
 	}
+	graphs(t, w.database)
 	walksNone := func(t testing.TB, plan json.RawMessage) {
 		t.Helper()
 		read := false
 		for _, scan := range explaintest.Scans(t, plan) {
-			read = read || scan.Relation == "embeddings"
+			read = read || strings.HasPrefix(scan.Relation, "meaning_vectors")
 		}
 		for _, scan := range explaintest.IndexScans(t, plan) {
-			if strings.HasPrefix(scan.Index, "embeddings_cosine") {
+			if strings.HasSuffix(scan.Index, store.MeaningVectorGraphSuffix) {
 				t.Errorf("the statement walks %s:\n%s", scan.Index, explaintest.Outline(t, plan))
 			}
 		}
@@ -429,10 +431,11 @@ func TestTheNearestReadWalksNoSharedIndex(t *testing.T) {
 	}
 	pushed := []string{"set enable_seqscan = off", "set enable_sort = off", "set enable_bitmapscan = off"}
 	control := explaintest.AnalyzedPlanUnder(t, t.Context(), w.database.Pool, `
-		select id from embeddings where kind = 'ask_part' and embedding is not null order by embedding <=> $1::vector limit 20`,
+		select id from `+meaningVectorPartitionOf(t, w.database, "DEMO")+` where kind = 'ask_part'
+		 order by embedding_prefix <=> subvector($1::vector, 1, 1024)::halfvec(1024) limit 20`,
 		pushed, embed.Literal(w.windows[0]))
 	explaintest.RequireControlFails(t, "the nearest windows of every project", "the control",
-		"a walk of the shared index from a read of the project's own vectors", control, func(tb testing.TB) { walksNone(tb, control) })
+		"a walk of a graph from a read of the project's own vectors", control, func(tb testing.TB) { walksNone(tb, control) })
 	for name, settings := range map[string][]string{"as the server plans it": nil, "with the walk made cheap": pushed} {
 		t.Run(name, func(t *testing.T) {
 			walksNone(t, explaintest.AnalyzedPlanUnder(t, t.Context(), w.database.Pool, searchkit.NearestAsksSQLForTest, settings,

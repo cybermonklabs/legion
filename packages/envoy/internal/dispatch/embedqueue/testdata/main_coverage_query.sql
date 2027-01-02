@@ -15,7 +15,7 @@
 		from embeddings e where e.kind = 'ask_part') s where not (s.text !~ '[^[:space:]]')) item),
 		judged as (
 			select item.kind, item.written_at, e.pending_since, coalesce(e.dead, false) as dead,
-			       coalesce($1::text <> '' and e.embedding is not null and e.model = $1::text and e.embedded_hash = item.hash, false) as current
+			       coalesce($1::text <> '' and e.model = $1::text and e.embedded_hash = item.hash, false) as current
 			from items item
 			left join embeddings e on e.kind = item.kind and e.id = item.id
 		)

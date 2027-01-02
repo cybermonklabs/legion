@@ -45,11 +45,11 @@ func TestMeaningVectorIndexesWaitForFillAndRepairLeftovers(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	exec(`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+	exec(`insert into embeddings_given (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
 	      values ('issue', 'LABL-1', 'test', 'hash', 'hash', ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, 'test', now())`)
 	exec(`insert into issues (key, project_key, number, title, created_by, rank)
 	      values ('LABL-2', 'LABL', 2, 'Another', '{"kind":"user","id":"alice"}', '00000002')`)
-	exec(`update embeddings set embedded_hash = content_hash, embedding = ('[' || array_to_string(array_fill(0.02::real, array[1536]), ',') || ']')::vector,
+	exec(`update embeddings_with_vectors set embedded_hash = content_hash, embedding = ('[' || array_to_string(array_fill(0.02::real, array[1536]), ',') || ']')::vector,
 	      model = 'test', embedded_at = now() where kind = 'issue' and id = 'LABL-2'`)
 	exec(`insert into projects (key,name,default_assignee) values ('SMAL','Smaller','alice@example.test')`)
 	exec(`insert into meaning_vectors (project_key,kind,id,owner_id,author_kind,model,embedding)
@@ -127,6 +127,26 @@ func TestMeaningVectorIndexesWaitForFillAndRepairLeftovers(t *testing.T) {
 	slices.Sort(built)
 	if err != nil || !slices.Equal(built, partitionGraphs("meaning_vectors_p_late")) {
 		t.Fatalf("new project's next pass built %v, error %v", built, err)
+	}
+}
+
+func TestAReadOfTheFinishedFillNeedsItsProgressRow(t *testing.T) {
+	t.Parallel()
+	db := openLabelTestStore(t)
+	ctx := context.Background()
+	for _, want := range []bool{true, false} {
+		if _, err := db.Pool.Exec(ctx, `update meaning_vectors_fill set done = $1`, want); err != nil {
+			t.Fatal(err)
+		}
+		if done, err := db.MeaningVectorsFillDone(ctx); err != nil || done != want {
+			t.Fatalf("the read answers done %t (%v), want %t", done, err, want)
+		}
+	}
+	if _, err := db.Pool.Exec(ctx, `delete from meaning_vectors_fill`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.MeaningVectorsFillDone(ctx); !errors.Is(err, ErrMeaningVectorsFillProgressGone) {
+		t.Fatalf("the read with no progress row: %v, want %v", err, ErrMeaningVectorsFillProgressGone)
 	}
 }
 
@@ -217,7 +237,7 @@ func TestAPartitionsFirstGraphBuildFindsItsRepeatsMarked(t *testing.T) {
 	if err := db.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_repeat_queue where project_key = 'LABL'`).Scan(&queued); err != nil || queued != 0 {
 		t.Fatalf("after LABL's first build the queue holds %d of its rows (%v), want none", queued, err)
 	}
-	execFixture(t, ctx, db, "embed a window that repeats b1", `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+	execFixture(t, ctx, db, "embed a window that repeats b1", `insert into embeddings_given (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
 		values ('document_block', $1 || '#b5', 'text', 'same', 'same', `+readableCopiesVector+`, 'model', now())`, textRepeatDocument)
 	execFixture(t, ctx, db, "drop LABL's document graph", `drop index `+MeaningGraphName("meaning_vectors_p_labl", "document"))
 	if built, err := db.BuildMeaningVectorIndexes(ctx, GraphBuildBudget{}); err != nil || !slices.Equal(built, []string{MeaningGraphName("meaning_vectors_p_labl", "document")}) {

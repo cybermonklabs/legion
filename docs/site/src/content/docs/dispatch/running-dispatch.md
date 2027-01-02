@@ -1881,10 +1881,10 @@ A statement still at work at the last look can keep its locks until it ends, and
 | --- | ---: | ---: |
 | `api` or `api,rooms` | 76 | 0 |
 | `rooms` | 70 | 0 |
-| `worker` or `rooms,worker` | 141 | 51 |
-| `api,worker` or `all` | 141 | 51 |
+| `worker` or `rooms,worker` | 140 | 50 |
+| `api,worker` or `all` | 140 | 50 |
 
-All 51 lease callers run in `worker`.
+All 50 lease callers run in `worker`.
 They include the key fill, the anchor artifact spelling fill, the keyword fill and its hold renewal, one for the search word counts' walk and the BM25 counts fill after it, one for the search coverage report, and one for the object pass.
 The merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator each have a caller.
 The CI intake's three holds and renewals use six callers.
@@ -1957,11 +1957,11 @@ The scenario and seed proof driver independently requires a loopback PostgreSQL 
 ## Embedding write counts
 
 Migration `20261224022140_embeddings_write_counts` and the triggers the server installs after it count each committed write to `embeddings` by class and by the hour its transaction started.
-`embeddings_write_counts` holds one row for each class a write statement wrote, at most five a statement: `class`, one of `insert`, `delete`, `update_embed` (an update that gives a row its first vector: the old `embedding` null, the new one not), `update_vector` (an update that replaces or removes a vector: the old `embedding` not null and distinct from the new one) and `update_keep` (an update that leaves it); `n`, how many rows of that class the statement wrote; and `at`, the writing transaction's `now()`, which `embeddings_write_counts_at` indexes.
-A first vector adds an element to each HNSW graph of `embeddings` whose predicate the row meets and kills none, while a replaced or removed vector can leave a dead element in each graph that held the row, as a delete of a row that holds one can; `update_vector` and `delete` together are therefore a conservative count of the changes that can leave dead elements, since a delete of a row with no vector, or of a row no graph holds, counts too.
+`embeddings_write_counts` holds one row for each class a write statement wrote, at most five a statement: `class`, one of `insert`, `delete`, `update_embed` (an update after which the text has a vector and had none before: the old `embedded_at` null, the new one not), `update_vector` (an update that replaces or removes the text's vector: the old `embedded_at` not null and distinct from the new one) and `update_keep` (an update that leaves it); `n`, how many rows of that class the statement wrote; and `at`, the writing transaction's `now()`, which `embeddings_write_counts_at` indexes.
+The vector itself stands in `meaning_vectors`, and a store writes `embedded_at` with it.
+A first vector adds an element to the HNSW graph of its project and kind and kills none, while a replaced or removed vector can leave a dead element there; `update_vector` and `delete` together are therefore a conservative count of the changes that can leave dead elements, since a delete of a text with no vector, or of one that no graph holds, counts too.
 Three statement-level `AFTER` triggers on `embeddings` (`embeddings_write_counts_insert`, `embeddings_write_counts_update` and `embeddings_write_counts_delete`) share the function `embeddings_write_counts_append()`, which reads only the statement's transition tables and appends inside the writing transaction, so a write that rolls back counts nothing, whatever path or build wrote it.
 An `INSERT ... ON CONFLICT DO UPDATE` counts the rows it inserted as inserts and the rows it updated as updates.
-An updated row whose old and new rows name the same TOAST value of the vector (`pg_column_toast_chunk_id`) keeps its vector, and the function reads neither; every other updated row, one whose new vector the statement wrote or whose vector is null on either side, takes the explicit tests: a null old vector and a new one is `update_embed`, and otherwise `IS DISTINCT FROM` tells `update_vector` from `update_keep`.
 The hourly counts are the rows summed by the UTC hour of `at` and by class:
 
 ```sql

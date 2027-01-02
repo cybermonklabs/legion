@@ -137,7 +137,7 @@ func sweepStaleMeaningVectorBatch(ctx context.Context, tx pgx.Tx) (int64, bool, 
 		     select 1 from public.embeddings e
 		      cross join lateral public.meaning_vectors_owner(e.kind, e.id) o
 		      where e.kind = v.kind and e.id = v.id
-		        and e.embedded_hash is not null and e.model is not null
+		        and `+meaningVectorSourceHasVector+`
 		        and o.project_key = v.project_key
 		   )`, kinds, owners)
 	if err != nil {

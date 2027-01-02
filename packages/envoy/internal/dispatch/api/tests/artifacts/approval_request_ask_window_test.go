@@ -74,7 +74,7 @@ func TestAnApprovalRequestLeavesItsAskToTheWindowArm(t *testing.T) {
 
 	var windows, current int
 	if err := database.Pool.QueryRow(ctx, `
-		select count(*), count(*) filter (where embedding is not null and embedded_hash = content_hash)
+		select count(*), count(*) filter (where embedded_hash = content_hash)
 		from embeddings where kind = $1 and split_part(id, '#', 1) = $2
 	`, refs.ItemAsk.WindowKind(), ownerKey).Scan(&windows, &current); err != nil {
 		t.Fatalf("read the windows of ask %s: %v", askID, err)

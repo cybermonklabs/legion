@@ -1,7 +1,7 @@
 with window_inputs as (
     select coalesce(q.kind, e.kind) as kind,
            coalesce(q.text_snapshot, e.text_snapshot) as body,
-           coalesce(e.embedding is not null and e.embedded_hash = coalesce(q.content_hash, e.content_hash), false) as matched,
+           coalesce(e.embedded_hash = coalesce(q.content_hash, e.content_hash), false) as matched,
            e.model, coalesce(q.dead, false) as dead, q.pending_since, e.pending_since as stored_since
     from (select * from embeddings where kind in ('document_block', 'comment_block', 'message_block', 'ask_part')) e
     full join (select * from embedding_queue where kind in ('document_block', 'comment_block', 'message_block', 'ask_part')) q

@@ -49,7 +49,7 @@ func activeIdentityRow(t *testing.T, database *store.Store) string {
 
 func vectorsByModel(t *testing.T, database *store.Store) map[string]int {
 	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), `select model, count(*) from embeddings where embedding is not null group by model`)
+	rows, err := database.Pool.Query(context.Background(), `select model, count(*) from embeddings where embedded_hash is not null group by model`)
 	if err != nil {
 		t.Fatalf("count vectors: %v", err)
 	}

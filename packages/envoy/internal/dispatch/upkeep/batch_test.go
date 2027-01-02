@@ -130,7 +130,7 @@ func TestEachOwedWriteIsAppliedOnce(t *testing.T) {
 			if q := number(t, f, `select count(*) from embedding_queue where kind = 'issue' and id = $1`, issue.Key); q != 0 {
 				t.Fatalf("the original vector satisfies the final write, but %d queue rows remain", q)
 			}
-			if got := textAt(t, f, `select embedded_hash from embeddings where kind = 'issue' and id = $1 and embedding is not null`, issue.Key); got != hash(original) {
+			if got := textAt(t, f, `select embedded_hash from embeddings where kind = 'issue' and id = $1`, issue.Key); got != hash(original) {
 				t.Fatalf("stored vector hash = %q, want original %q", got, hash(original))
 			}
 			if n := number(t, f, `select count(*) from embeddings where kind = 'issue' and id = $1

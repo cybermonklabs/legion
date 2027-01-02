@@ -532,7 +532,7 @@ func testEveryWriteKeepsTheCounts(t *testing.T, dropped, running bool) {
 		return 0
 	})
 	checkWrite("a foreign vector is cleared and its text waits", func(tx pgx.Tx) int64 {
-		mustExec(t, tx, `update embeddings set embedding=null, embedded_hash=null, model=null
+		mustExec(t, tx, `update embeddings set embedded_hash=null, model=null, embedded_at=null
 			where kind='document_block' and id='document_block/oracle#foreign'`)
 		mustExec(t, tx, `insert into embedding_queue (kind,id,text_snapshot,content_hash,pending_since)
 			select kind,id,text_snapshot,content_hash,pending_since from embeddings
@@ -542,15 +542,12 @@ func testEveryWriteKeepsTheCounts(t *testing.T, dropped, running bool) {
 	})
 
 	checkWrite("the seed's vector writes (cmd/dispatch-seed)", func(tx pgx.Tx) int64 {
-		literal := embed.Literal(oneVector())
 		mustExec(t, tx, `
 			update embeddings e
-			   set embedding = v.embedding::vector, model = $1, embedded_hash = e.content_hash,
-			       embedded_at = $2, pending_since = $2
-			  from unnest($3::text[], $4::text[], $5::text[]) as v (kind, id, embedding)
+			   set model = $1, embedded_hash = e.content_hash, embedded_at = $2, pending_since = $2
+			  from unnest($3::text[], $4::text[]) as v (kind, id)
 			 where e.kind = v.kind and e.id = v.id`, configuredIdentity, time.Now(),
-			[]string{"document_block", "message_block"}, []string{"document_block/oracle#pending", "message_block/oracle#pending"},
-			[]string{literal, literal})
+			[]string{"document_block", "message_block"}, []string{"document_block/oracle#pending", "message_block/oracle#pending"})
 		mustExec(t, tx, `delete from embedding_queue q using embeddings e
 			where e.kind = q.kind and e.id = q.id and e.embedded_hash = q.content_hash
 			and (q.kind,q.id) in (('document_block','document_block/oracle#pending'),('message_block','message_block/oracle#pending'))`)
