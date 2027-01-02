@@ -72,6 +72,7 @@ func TestTheReleaseForecastOfANativelyHeldArchitectIsTheRostersStart(t *testing.
 		name          string
 		stopMark      bool
 		staleTake     bool
+		answeredTake  string
 		releaseClosed bool
 		wantBoots     bool
 		wantUnknown   bool
@@ -166,6 +167,20 @@ func TestTheReleaseForecastOfANativelyHeldArchitectIsTheRostersStart(t *testing.
 			},
 		},
 		{
+			name:         "ready_slot_whose_take_at_its_readiness_dispatch_refused",
+			answeredTake: "refused",
+			work: func(team string) (*dispatch.WorkflowPlan, []dispatch.WorkflowTaskSlot, []dispatch.WorkflowAttempt) {
+				return plan(task), []dispatch.WorkflowTaskSlot{ready}, []dispatch.WorkflowAttempt{reopened(team)}
+			},
+		},
+		{
+			name:         "ready_slot_whose_take_at_its_readiness_dispatch_granted",
+			answeredTake: "granted",
+			work: func(team string) (*dispatch.WorkflowPlan, []dispatch.WorkflowTaskSlot, []dispatch.WorkflowAttempt) {
+				return plan(task), []dispatch.WorkflowTaskSlot{ready}, []dispatch.WorkflowAttempt{reopened(team)}
+			},
+		},
+		{
 			name:        "ready_slot_whose_task_has_two_newest_attempts",
 			wantUnknown: true,
 			work: func(team string) (*dispatch.WorkflowPlan, []dispatch.WorkflowTaskSlot, []dispatch.WorkflowAttempt) {
@@ -217,6 +232,19 @@ func TestTheReleaseForecastOfANativelyHeldArchitectIsTheRostersStart(t *testing.
 				if err != nil || !pending || take.ReadinessRevision != 1 || !owner.StopHoldsTake(take.ReservedOutboxRow) || stop < owner.StoppedStartRow {
 					t.Fatalf("the premise: a pending take at readiness revision 1 that the stop at row %d holds, and the outbox past the stop; take %+v, pending %t, outbox at %d, %v",
 						owner.StoppedStartRow, take, pending, stop, err)
+				}
+			}
+			if tc.answeredTake != "" {
+				var attempt *string
+				if tc.answeredTake == "granted" {
+					attempt = new(rosterParityFresh)
+				}
+				if _, err := st.Pool().Exec(ctx, `insert into task_take_requests (issue, task_key, team_run, readiness_revision, refused, attempt)
+					values ($1, 'build', $2::uuid, 1, $3, $4::uuid)`, owner.Issue, team, tc.answeredTake == "refused", attempt); err != nil {
+					t.Fatalf("store the take of %s that Dispatch %s at readiness revision 1: %v", owner.Issue, tc.answeredTake, err)
+				}
+				if take, pending, err := st.PendingTaskTake(ctx, owner.Issue, "build"); err != nil || pending {
+					t.Fatalf("the premise: no pending take of %s beside the one Dispatch %s; pending %t %+v, %v", owner.Issue, tc.answeredTake, pending, take, err)
 				}
 			}
 			stored, found, err := st.ReadClaim(ctx, owner.Token)
