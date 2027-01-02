@@ -84,7 +84,7 @@ export function findForbiddenMatches(text: string) {
 }
 
 export const LEGION_CODEGRAPH_RULE =
-  "In a Legion issue pod only the launcher's warm-up builds and updates this CodeGraph index; a session never does. Before a query or a `status` call, run `find <project>/.codegraph/legion-warm.lock -mmin -1 2>/dev/null`: while it prints the path, the warm-up is building, so read the source and make no `codegraph` call. Read a file changed since the build, and any project with no index, from the source with your usual tools.";
+  "In a Legion issue pod only the launcher's warm-up builds and updates this CodeGraph index; a session never does. Before a local query or a `status` call, run `find <project>/.codegraph/legion-warm.lock -mmin -1 2>/dev/null`: while it prints the path, the warm-up is building, so read the source and make no local `codegraph` call. A call with `repo` or `ref` asks the hosted CodeGraph service, not this index, so the warm-up does not stop it. Read a file changed since the build, and any project with no index, from the source with your usual tools.";
 
 export const CHANGED_FILE =
   "Read it from the source: only the launcher's warm-up updates the index.";

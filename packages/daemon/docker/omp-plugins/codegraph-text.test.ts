@@ -229,6 +229,20 @@ describe("A — registered tool and prompt", () => {
     expect(hook({ systemPrompt: `original\n\n${marker}` })).toBeUndefined();
     expect(hook({ systemPrompt: ["original", marker, "last"] })).toBeUndefined();
   });
+  test("A5 — the warm-up rule stops only local calls; a call with repo or ref stays allowed", async () => {
+    const { tool } = registration();
+    const help = textOf(await route({ action: "help" }));
+    for (const [where, text] of [
+      ["guidelines", tool.promptGuidelines.join("\n")],
+      ["help", help],
+    ] as const) {
+      expect(text, where).toContain("make no local `codegraph` call");
+      expect(text, where).toContain(
+        "A call with `repo` or `ref` asks the hosted CodeGraph service, not this index, so the warm-up does not stop it."
+      );
+      expect(text, where).not.toContain("make no `codegraph` call");
+    }
+  });
 });
 
 // If this test fails because it is brittle, delete it.
