@@ -170,6 +170,7 @@ func TestARetrospectiveWakeDoesNotReplaceAnUnavailableConversation(t *testing.T)
 	h.m.Wait()
 	h.wantCalls("Resume", 1)
 	h.wantCalls("Spawn", 1)
+	h.wantBudgets(Budgets{})
 	if after := h.claim(); after.Session != before.Session || after.SessionFile != before.SessionFile || after.Locator != nil {
 		t.Fatalf("the refused resume replaced %s or started a process: %+v", before.Session, after)
 	}

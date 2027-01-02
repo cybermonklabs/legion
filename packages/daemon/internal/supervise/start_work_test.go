@@ -723,11 +723,14 @@ func TestARetainedRetroWakeCanResumeTheOriginalOwnerUntilItsFirstWorkingTurn(t *
 func TestANewRunsTaskOutlivesTheWokenProcessThatTookIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		wake bool
+		name  string
+		wake  bool
+		phase phase.Phase
 	}{
-		{name: "ordinary start"},
-		{name: "retrospective wake", wake: true},
+		{name: "ordinary start", phase: phase.Planning},
+		{name: "retrospective wake", wake: true, phase: phase.Planning},
+		{name: "ordinary start of a reopened root"},
+		{name: "retrospective wake of a reopened root", wake: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newBareHarness(t)
@@ -736,7 +739,7 @@ func TestANewRunsTaskOutlivesTheWokenProcessThatTookIt(t *testing.T) {
 			h.token = c.Token
 			wakeStands := true
 			h.deps.StepStands = func(_ context.Context, _ Claim, d Delivery) (bool, error) {
-				return d.Phase == phase.Planning || wakeStands, nil
+				return d.Generation == 2 || wakeStands, nil
 			}
 			h.deps.RetroWakeHolds = func(context.Context, Claim, Delivery) (bool, error) { return wakeStands, nil }
 			if _, err := h.store.PutClaim(h.ctx, c); err != nil {
@@ -760,7 +763,7 @@ func TestANewRunsTaskOutlivesTheWokenProcessThatTookIt(t *testing.T) {
 			if held := h.claim().Pending; held != nil {
 				t.Fatalf("after ready the claim holds %s, want the old wake dropped", held.ID)
 			}
-			h.must(RequestDeliver{Claim: c.Token, ID: "outbox:42", Row: 42, Task: "Plan the next change.", Phase: phase.Planning, Generation: 2})
+			h.must(RequestDeliver{Claim: c.Token, ID: "outbox:42", Row: 42, Task: "Plan the next change.", Phase: tc.phase, Generation: 2})
 			if got := len(h.prompts()); got != 1 {
 				t.Fatalf("the live process received %d prompts, want the new run's task alone", got)
 			}

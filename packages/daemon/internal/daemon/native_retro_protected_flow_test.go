@@ -516,6 +516,11 @@ func (f *nativeRetroProtectedFlow) publish(r *nativeRetroFindingRig, detail stri
 }
 
 func (f *nativeRetroProtectedFlow) replyCount(r *nativeRetroFindingRig, finding nativeRetroFinding) int {
+	n, _ := f.findingReplies(r, finding)
+	return n
+}
+
+func (f *nativeRetroProtectedFlow) findingReplies(r *nativeRetroFindingRig, finding nativeRetroFinding) (int, string) {
 	r.t.Helper()
 	ctx, cancel := context.WithTimeout(r.t.Context(), 4*time.Second)
 	defer cancel()
@@ -524,6 +529,7 @@ func (f *nativeRetroProtectedFlow) replyCount(r *nativeRetroFindingRig, finding 
 		r.t.Fatalf("read the original Dispatch thread %s: %v", f.conversation, err)
 	}
 	var n int
+	var id string
 	for _, reply := range thread.Replies {
 		if reply.Body != nativeRetroReplyBody(finding.id, finding.text) {
 			continue
@@ -532,8 +538,9 @@ func (f *nativeRetroProtectedFlow) replyCount(r *nativeRetroFindingRig, finding 
 			r.t.Fatalf("reply to finding %s came from %s, not original architect %s", finding.id, reply.Author.ID, r.original.Session)
 		}
 		n++
+		id = reply.ID
 	}
-	return n
+	return n, id
 }
 
 func (f *nativeRetroProtectedFlow) awaitReply(r *nativeRetroFindingRig, finding nativeRetroFinding) {
@@ -568,6 +575,40 @@ func (f *nativeRetroProtectedFlow) assertReplay(r *nativeRetroFindingRig, findin
 	launches, err := r.st.TaskLaunches(ctx, r.issue.key, launch.Task)
 	if err != nil || len(launches) != 1 || launches[0].Session != r.retro.Session {
 		r.t.Fatalf("finding replay changed the original retrospective launch: %v", err)
+	}
+}
+
+func (f *nativeRetroProtectedFlow) replayReplyAcrossRestart(r *nativeRetroFindingRig, finding nativeRetroFinding) {
+	r.t.Helper()
+	count, replyID := f.findingReplies(r, finding)
+	if count != 1 {
+		r.t.Fatalf("capture the original reply before restart: got %d, want one", count)
+	}
+	subject := "notifications.dispatch.issue." + r.cfg.Project + "." + r.issue.key + ".comment.created"
+	original := r.storedAfter(subject, finding.wake.Sequence+1, func(data []byte) bool {
+		var item idleRigEnvelope
+		var event scratchEvent
+		var payload struct {
+			ID string `json:"id"`
+		}
+		return json.Unmarshal(data, &item) == nil && json.Unmarshal([]byte(item.Payload), &event) == nil &&
+			event.Type == "comment.created" && event.Actor == (scratchActor{Kind: "session", ID: r.original.Session}) &&
+			json.Unmarshal(event.Payload, &payload) == nil && payload.ID == replyID
+	})
+	ctx := r.t.Context()
+	await := func(seq uint64) {
+		r.t.Helper()
+		name := consumernames.DaemonConsumerName(r.cfg.Project, consumernames.DaemonDispatch)
+		testwait.WithinPolling(r.t, 15*time.Second, testwait.Poll, "daemon to acknowledge the authenticated reply", func() bool {
+			durable, err := r.js.Consumer(ctx, "ENVOY_NOTIFICATIONS", name)
+			return err == nil && durable.CachedInfo().AckFloor.Stream >= seq
+		})
+	}
+	await(original.Sequence)
+	r.restart()
+	await(r.replay(original))
+	if got, id := f.findingReplies(r, finding); got != 1 || id != replyID {
+		r.t.Fatalf("restart and reply replay changed the original reply: count %d, reply %q, want exactly %q", got, id, replyID)
 	}
 }
 
@@ -653,7 +694,15 @@ func runProtectedRetroFinding(t *testing.T, exitBeforeClose, keepWorking bool, r
 	close(gate.release)
 	for _, finding := range findings {
 		flow.awaitReply(r, finding)
+	}
+	if !exitBeforeClose && !keepWorking {
+		flow.replayReplyAcrossRestart(r, finding)
+	}
+	for _, finding := range findings {
 		flow.assertReplay(r, finding)
+	}
+	if !exitBeforeClose && !keepWorking {
+		r.requireProcessStarts(2)
 	}
 	if keepWorking {
 		r.requireLiveRetro()

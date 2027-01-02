@@ -2832,7 +2832,7 @@ func (m *Machine) launchWorkStands(ctx context.Context, start StartWork, require
 	}
 	p := m.claim.Pending
 	retro := start.RetroWakeBinding != ""
-	if retro && (m.claim.StopHolds() || p == nil || p.RetroWake() || p.TaskLaunch != nil || p.Phase == "") {
+	if retro && (m.claim.StopHolds() || p == nil || p.RetroWake() || p.TaskLaunch != nil) {
 		return err
 	}
 	holds, readErr := m.pendingWorkHolds(ctx)
@@ -3114,6 +3114,9 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			m.logFarSideError(ctx, slog.LevelWarn, podFailedLine, err, "generation", m.claim.Generation, "retryAfter", m.deps.Timeouts.Probe)
 			m.relaunchAtProbe(l)
 			return m.persist(starting)
+		}
+		if m.claim.Start.ResumeSession != "" && errors.Is(err, ErrStartLeft) {
+			return m.startLeft(ctx, errors.Join(err, m.stopPrevious(starting)))
 		}
 		if !errors.Is(err, wait.ErrWaiting) {
 			m.recordStartFailure(starting, err)
