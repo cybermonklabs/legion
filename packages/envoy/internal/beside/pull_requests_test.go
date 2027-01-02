@@ -181,7 +181,66 @@ func TestPullRequestViewKeepsTheNewestGitHubUpdate(t *testing.T) {
 	i.Receive(frame(t, 4, checksSettled(t, "new-head", headB, false, lint)))
 	i.done(1, 2)
 	i.waitPut("old-head", "new-head")
-	require.Greater(t, i.pulls.heads["o.r.pr.5@"+headB].headAt, i.pulls.heads["o.r.pr.5@"+headA].headAt)
+	newerHead, _ := i.pulls.heads.get("o.r.pr.5@" + headB)
+	olderHead, _ := i.pulls.heads.get("o.r.pr.5@" + headA)
+	require.Greater(t, newerHead.headAt, olderHead.headAt)
+}
+
+func TestPullRequestViewKeepsTheNewest1024HeadsAndSuppressedSettlements(t *testing.T) {
+	t.Parallel()
+	const kept = 1024
+	head := func(n int) string { return fmt.Sprintf("%07x%033x", n, 0) }
+
+	t.Run("heads", func(t *testing.T) {
+		var view pullRequests
+		for n := range kept + 1 {
+			view.learnHeads("o.r.pr.5", pullRequestLifecycle{HeadSHA: head(n)}, int64(n+1))
+		}
+		resolve := func(n int) string {
+			return view.settlementKey(pullRequestView{Pull: "o.r.pr.5", Commit: head(n)[:7], ShortSHA: true})
+		}
+		require.Empty(t, resolve(0), "the oldest head should no longer resolve")
+		require.Equal(t, "o.r.pr.5@"+head(1), resolve(1))
+		require.Equal(t, "o.r.pr.5@"+head(kept), resolve(kept))
+	})
+
+	t.Run("settlements", func(t *testing.T) {
+		i := startMail(t)
+		i.following(pullTopic + ".>")
+		var seq uint64
+		send := func(event listenerwire.Envelope) {
+			seq++
+			i.Receive(frame(t, seq, event))
+		}
+		push := func(before, after string) {
+			at := time.Unix(int64(seq+1), 0).UTC().Format(time.RFC3339Nano)
+			send(pullRequestPush(t, fmt.Sprintf("push-%d", seq), before, after, at))
+		}
+		suppress := func(n int) {
+			push(head(n), headA)
+			send(checksSettled(t, fmt.Sprintf("settlement-%d", n), head(n), false, checkRun{"lint", "passed", "current"}))
+		}
+		for n := range kept + 1 {
+			suppress(n)
+		}
+		i.read(func() { require.Empty(t, i.put) })
+
+		push(head(0), headA)
+		push(headA, head(0))
+		i.read(func() { require.Empty(t, i.put, "the oldest suppressed settlement should be evicted") })
+
+		push(headA, head(kept))
+		i.read(func() {
+			require.Len(t, i.put, 1)
+			require.Equal(t, "settlement-1024", i.put[0].ID)
+		})
+		suppress(kept + 1)
+		push(headA, head(1))
+		i.read(func() {
+			require.Len(t, i.put, 2, "re-offering a settlement should free a place in the cache")
+			require.Equal(t, "settlement-1", i.put[1].ID)
+		})
+	})
 }
 
 func withGeneration(e listenerwire.Envelope, generation int) listenerwire.Envelope {

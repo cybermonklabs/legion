@@ -16,6 +16,7 @@ import (
 
 const (
 	removalsPage         = 200
+	removalsStartupWait  = 3 * time.Second
 	removalsLongestWait  = time.Hour
 	followClockAllowance = 2 * time.Second
 	removalNotFound      = "UNSUBSCRIBE_REQUEST_NOT_FOUND"
@@ -155,7 +156,10 @@ func (a *asked) askedForPullAfter(base string, at time.Time) bool {
 }
 
 func (l *link) readRemovalsAtStart(ctx context.Context) {
-	if l.removalsRead(ctx) {
+	first, cancel := context.WithTimeout(ctx, removalsStartupWait)
+	read := l.removalsRead(first)
+	cancel()
+	if read {
 		return
 	}
 	go func() {

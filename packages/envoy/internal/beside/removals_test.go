@@ -123,15 +123,21 @@ func (d *unsubscribeRequests) await(t *testing.T, step string) []string {
 
 func startRemovalsPod(t *testing.T, d *unsubscribeRequests, state map[string]any) *pod {
 	t.Helper()
+	p := newRemovalsPod(t, d, d.watch, state)
+	p.startProgram(t)
+	return p
+}
+
+func newRemovalsPod(t *testing.T, dispatch http.Handler, watch func(*http.Request, []byte) bool, state map[string]any) *pod {
+	t.Helper()
 	server := listenerservertest.Start(t)
-	p := &pod{hub: startHub(t), server: server, listener: front(t, server, d.watch), dispatch: httptest.NewServer(d)}
+	p := &pod{hub: startHub(t), server: server, listener: front(t, server, watch), dispatch: httptest.NewServer(dispatch)}
 	t.Cleanup(p.dispatch.Close)
 	p.wire = testnats.StartProxy(t, server.NATSURL())
 	p.socket, p.state, p.agentSocket = p.listen(), t.TempDir(), testtmp.Socket(t, "agent")
 	raw, err := json.Marshal(state)
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(Settings{StateDir: p.state}.askedFile(), raw, 0o600))
-	p.startProgram(t)
 	return p
 }
 
@@ -253,6 +259,82 @@ func TestAStartReadThatDispatchDoesNotAnswerIsAskedAgainAndCarriedOut(t *testing
 			require.NotContains(t, registered, removedIssue)
 			own, _ := p.saved(t)
 			require.Equal(t, []string{team}, own.Topics)
+		})
+	}
+}
+
+func TestASlowStartReadLetsRegistrationProceedAndRetriesTheRemoval(t *testing.T) {
+	t.Parallel()
+	d := &unsubscribeRequests{}
+	d.ask("dispatch-7", time.Now(), removedIssueBase, removedIssue)
+	started := make(chan struct{})
+	retry := make(chan struct{})
+	var firstList sync.Once
+	dispatch := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			first := false
+			firstList.Do(func() { first = true })
+			if first {
+				close(started)
+				<-r.Context().Done()
+				return
+			}
+			select {
+			case <-retry:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		d.ServeHTTP(w, r)
+	})
+	p := newRemovalsPod(t, dispatch, d.watch, map[string]any{
+		"topics": []string{team, removedIssue},
+		"since":  map[string]int64{removedIssue: time.Now().Add(-time.Minute).UnixMilli()},
+	})
+	p.startProgram(t)
+	testwait.Receive(t, "the first Dispatch list request", started)
+	firstRegistration := "subscribe " + team + " " + removedIssueBase + " " + removedIssue
+	require.Eventually(t, func() bool {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		return slices.Contains(d.steps, firstRegistration)
+	}, 6*time.Second, 10*time.Millisecond, "the first registration should proceed while Dispatch is slow")
+	close(retry)
+	steps := d.await(t, "report dispatch-7")
+	require.Equal(t, firstRegistration, firstWith(steps, "subscribe "))
+	require.Contains(t, steps, "unsubscribe "+removedIssueBase+" "+removedIssue)
+	own, _ := p.saved(t)
+	require.Equal(t, []string{team}, own.Topics)
+}
+
+func TestAnOldUnsubscribeRequestKeepsALegacyRefollow(t *testing.T) {
+	t.Parallel()
+	modified := time.Now().Add(-time.Minute).Truncate(time.Second)
+	requested := modified.Add(-5 * time.Second)
+	for _, name := range []string{"missing since", "partial since"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			d := &unsubscribeRequests{}
+			d.ask("dispatch-7", requested, keptIssue)
+			d.ask("dispatch-8", modified.Add(5*time.Second), removedIssue)
+			state := map[string]any{"topics": []string{team, keptIssue, removedIssue}}
+			since := modified.UnixMilli()
+			if name == "partial since" {
+				since = modified.Add(-time.Hour).UnixMilli()
+				state["since"] = map[string]int64{team: since}
+			}
+			p := newRemovalsPod(t, d, d.watch, state)
+			file := Settings{StateDir: p.state}.askedFile()
+			require.NoError(t, os.Chtimes(file, modified, modified))
+			p.startProgram(t)
+			d.await(t, "report dispatch-7")
+			d.await(t, "report dispatch-8")
+			require.ElementsMatch(t, []string{"notifications.agent." + hubSession, team, keptIssueBase, keptIssue}, p.registered(t).Topics)
+			raw, err := os.ReadFile(file)
+			require.NoError(t, err)
+			var own asked
+			require.NoError(t, json.Unmarshal(raw, &own))
+			require.Equal(t, map[string]int64{team: since, keptIssue: modified.UnixMilli()}, own.Since)
 		})
 	}
 }

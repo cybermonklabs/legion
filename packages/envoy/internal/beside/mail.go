@@ -71,7 +71,7 @@ type Mail struct {
 	recent         []*Received
 	pulls          pullRequests
 	checksChanged  chan struct{}
-	replacedChecks map[string]*delivery
+	replacedChecks remembered[*delivery]
 }
 
 // Received is a message as the agent's inbox shows it.
@@ -278,8 +278,8 @@ func (m *Mail) show(d *delivery) {
 		if d.checksNotice {
 			d.pullView.Result.issued = 0
 		}
-		if restored := d.pullView.RestoredHead; restored != "" {
-			defer m.reofferChecks(restored)
+		if head := d.pullView.LearnedHead; head != "" {
+			defer m.reofferChecks(head)
 		}
 		if d.pullView.Closed && m.closeWasReopened(d.pullView, follows) {
 			d.pullView = pullRequestView{}
@@ -481,21 +481,18 @@ func (m *Mail) checksSaved(d *delivery) bool {
 
 func (m *Mail) keepReplacedCheck(d *delivery) {
 	key := d.replacedCheck
-	if m.replacedChecks == nil {
-		m.replacedChecks = make(map[string]*delivery)
-	}
-	if earlier := m.replacedChecks[key]; earlier == nil || d.pullView.Result.issued >= earlier.pullView.Result.issued {
-		m.replacedChecks[key] = d
+	if earlier, known := m.replacedChecks.get(key); !known || d.pullView.Result.issued >= earlier.pullView.Result.issued {
+		m.replacedChecks.put(key, d)
 	}
 	m.reofferChecks(key)
 }
 
 func (m *Mail) reofferChecks(key string) {
-	saved := m.replacedChecks[key]
-	if saved == nil || m.pulls.replaced(key) || m.open[saved.key] != nil {
+	saved, known := m.replacedChecks.get(key)
+	if !known || m.pulls.replaced(key) || m.open[saved.key] != nil {
 		return
 	}
-	delete(m.replacedChecks, key)
+	m.replacedChecks.delete(key)
 	d := &delivery{key: saved.key, topic: saved.topic, envelope: saved.envelope, checksNotice: saved.checksNotice}
 	m.open[d.key] = d
 	m.show(d)

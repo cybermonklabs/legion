@@ -18,22 +18,22 @@ import (
 const pullRequestsKept = 1024
 
 type pullRequestView struct {
-	Skip         bool
-	Text         string
-	Unfollow     []string
-	Pull         string
-	Position     lifecyclePosition
-	Closed       bool
-	Reopened     bool
-	Merged       bool
-	Checks       bool
-	Named        bool
-	Commit       string
-	ShortSHA     bool
-	Result       shownSettlement
-	Short        checkResult
-	Full         *checkResult
-	RestoredHead string
+	Skip        bool
+	Text        string
+	Unfollow    []string
+	Pull        string
+	Position    lifecyclePosition
+	Closed      bool
+	Reopened    bool
+	Merged      bool
+	Checks      bool
+	Named       bool
+	Commit      string
+	ShortSHA    bool
+	Result      shownSettlement
+	Short       checkResult
+	Full        *checkResult
+	LearnedHead string
 }
 
 type pullRequestHead struct {
@@ -90,7 +90,7 @@ type queuedSettlement struct {
 
 type pullRequests struct {
 	clock           uint64
-	heads           map[string]pullRequestHead
+	heads           remembered[pullRequestHead]
 	lifecycleEvents remembered[lifecyclePosition]
 	reopened        remembered[lifecyclePosition]
 	shown           remembered[shownChecks]
@@ -179,7 +179,7 @@ func (p *pullRequests) lifecycle(e listenerwire.Envelope, pr pullRequestTopic, f
 	}
 	view := pullRequestView{}
 	if !replay {
-		view.RestoredHead = p.learnHeads(pull, event, at)
+		view.LearnedHead = p.learnHeads(pull, event, at)
 	}
 	switch event.Action {
 	case "closed":
@@ -205,30 +205,24 @@ func (p *pullRequests) learnHeads(pull string, event pullRequestLifecycle, at in
 	if event.Action == "synchronize" {
 		headSHA = firstOf(headSHA, event.After)
 	}
-	key := pull + "@" + headSHA
-	wasReplaced := p.replaced(key)
-	if (headSHA != "" || event.Action == "synchronize" && event.Before != "") && p.heads == nil {
-		p.heads = make(map[string]pullRequestHead)
-	}
+	key := ""
 	if headSHA != "" {
-		head := p.heads[key]
+		key = pull + "@" + headSHA
+		head, _ := p.heads.get(key)
 		head.headAt = max(head.headAt, at)
-		p.heads[key] = head
+		p.heads.put(key, head)
 	}
 	if event.Action == "synchronize" && event.Before != "" {
 		key := pull + "@" + event.Before
-		head := p.heads[key]
+		head, _ := p.heads.get(key)
 		head.replacedAt = max(head.replacedAt, at)
-		p.heads[key] = head
+		p.heads.put(key, head)
 	}
-	if headSHA != "" && wasReplaced && !p.replaced(key) {
-		return key
-	}
-	return ""
+	return key
 }
 
 func (p *pullRequests) replaced(key string) bool {
-	head := p.heads[key]
+	head, _ := p.heads.get(key)
 	return head.replacedAt > head.headAt
 }
 
@@ -380,7 +374,7 @@ func (p *pullRequests) settlementKey(view pullRequestView) string {
 		}
 		return true
 	}
-	for key := range p.heads {
+	for key := range p.heads.values {
 		if !uniquelyMatches(key) {
 			return ""
 		}
@@ -867,5 +861,12 @@ func (k *remembered[V]) put(key string, value V) {
 	if len(k.order) > pullRequestsKept {
 		delete(k.values, k.order[0])
 		k.order = slices.Delete(k.order, 0, 1)
+	}
+}
+
+func (k *remembered[V]) delete(key string) {
+	delete(k.values, key)
+	if at := slices.Index(k.order, key); at >= 0 {
+		k.order = slices.Delete(k.order, at, at+1)
 	}
 }

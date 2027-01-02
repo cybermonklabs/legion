@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"maps"
 	"net/http"
 	"net/url"
@@ -90,7 +91,40 @@ type news struct {
 }
 
 func readAsked(file string) (asked, error) {
-	return readJSONState[asked](file)
+	var a asked
+	if file == "" {
+		return a, nil
+	}
+	f, err := os.Open(file)
+	if errors.Is(err, os.ErrNotExist) {
+		return a, nil
+	}
+	if err != nil {
+		return a, err
+	}
+	defer func() { _ = f.Close() }()
+	raw, err := io.ReadAll(f)
+	if err != nil {
+		return a, err
+	}
+	if err := json.Unmarshal(raw, &a); err != nil {
+		return a, err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		return a, err
+	}
+	modified := info.ModTime().UnixMilli()
+	for _, topic := range a.Topics {
+		if _, known := a.Since[topic]; known {
+			continue
+		}
+		if a.Since == nil {
+			a.Since = make(map[string]int64, len(a.Topics))
+		}
+		a.Since[topic] = modified
+	}
+	return a, nil
 }
 
 func readJSONState[T any](file string) (T, error) {
