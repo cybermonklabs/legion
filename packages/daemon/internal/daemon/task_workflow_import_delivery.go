@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -97,12 +98,27 @@ func (r *outbox) deliverRetainedTaskWait(ctx context.Context, row record.OutboxR
 	if told {
 		source = "its time came"
 	}
+	by := "wait-due:" + held.ID
 	return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `update step_starts set declared_wait = declared_wait ||
+		rows, err := tx.Query(ctx, `update step_starts set declared_wait = declared_wait ||
 			jsonb_build_object('endedAt', $4::timestamptz, 'endCause', $5::text, 'endedBy', $6::text)
-			where issue = $1 and declared_wait->>'id' = $2 and declared_wait->>'session' = $3 and not (declared_wait ? 'endedAt')`,
-			row.Issue, held.ID, held.Session, r.now(), source, "wait-due:"+held.ID)
-		return err
+			where issue = $1 and declared_wait->>'id' = $2 and declared_wait->>'session' = $3 and not (declared_wait ? 'endedAt')
+			returning task, (attempt).starts, claim`,
+			row.Issue, held.ID, held.Session, r.now(), source, by)
+		if err != nil {
+			return err
+		}
+		var task, token string
+		var attempt int64
+		ended, err := pgx.ForEachRow(rows, []any{&task, &attempt, &token}, func() error { return nil })
+		if err != nil || ended.RowsAffected() != 1 {
+			return err
+		}
+		pg.OnCommit(ctx, func() {
+			r.log.Info("wait: ended", "issue", row.Issue, "task", task, "attempt", attempt, "claim", token,
+				"wait", held.ID, "cause", source, "ended_by", by)
+		})
+		return nil
 	})
 }
 
