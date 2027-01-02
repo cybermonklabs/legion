@@ -105,3 +105,4 @@ Order: last change -> TS half of sends -> role half. (session tests in between w
 10:27Z #22968 ci GREEN at bee1836d; READY to TRAIN once approved. Kit: kit3.py, ren1.py, ren2.py, ren3.py APPLIED in sess-half (never again), uncommitted
 10:30Z kit4, kit5, kit6 APPLIED (never again)
 2027-01-02T10:34:19Z kit7 applied and committed: sess-half b366be4991d9 (does not compile yet; items 1-12 of the handoff)
+2027-01-02T10:35:58Z INFRA-9354 impl: take fences as fc394bdb3afe2a49f8b2f4cc92a6de9352087323 (branch legion/INFRA-9354.scratch-fences-main-1) in place of 5c811306f3c0: BUILD files + 2 tests

@@ -241,7 +241,8 @@
 //packages/envoy/internal/dispatch/api/tests/checks:gate_answers_test
 //packages/envoy/internal/dispatch/api/tests/checks:listener_results_test
 //packages/envoy/internal/dispatch/api/tests/checks:no_database_test
-//packages/envoy/internal/dispatch/api/tests/checks:open_head_states_test
+//packages/envoy/internal/dispatch/api/tests/checks:open_head_states_1_test
+//packages/envoy/internal/dispatch/api/tests/checks:open_head_states_2_test
 //packages/envoy/internal/dispatch/api/tests/checks:plan_deliveries_test
 //packages/envoy/internal/dispatch/api/tests/checks:published_states_test
 //packages/envoy/internal/dispatch/api/tests/checks:read_only_results_test
@@ -558,7 +559,6 @@
 //packages/envoy/internal/dispatch/api/tests/sight:limited_walk_9_test
 //packages/envoy/internal/dispatch/api/tests/sight:live_visibility_test
 //packages/envoy/internal/dispatch/api/tests/sight:no_database_test
-//packages/envoy/internal/dispatch/api/tests/sight:ownerless_comments_test
 //packages/envoy/internal/dispatch/api/tests/sight:private_projects_lists_test
 //packages/envoy/internal/dispatch/api/tests/sight:reads_rest_on_test
 //packages/envoy/internal/dispatch/api/tests/sight:session_answers_attempts_test
