@@ -305,6 +305,25 @@ describe("the servers of each path", () => {
   );
 
   test(
+    "without a record, a session whose list Envoy knew hears of the lost record at a gap of its mailbox",
+    inRow(async () => {
+      const { host, envoy } = await start("record-gone");
+      const gap = {
+        gap_id: "f".repeat(32),
+        kind: "lost",
+        session: RECORDED_SESSION,
+        mailbox_id: "mailbox-a",
+        since: Date.now(),
+      };
+      await envoy.library.save({ knewList: true, gap });
+      await until(
+        "the line on the lost record",
+        rowProbe(() => host.shown("messages that it handled was lost").length > 0)
+      );
+    })
+  );
+
+  test(
     "each path dials only the servers of its own setting",
     inRow(async () => {
       const native = ["nats://native-a.example.com:4222", "nats://native-b.example.com:4222"];
