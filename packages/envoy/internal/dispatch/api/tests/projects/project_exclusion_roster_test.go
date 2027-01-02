@@ -12,12 +12,23 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 func TestProjectExclusionRosterAdmitsOnlyTheProjectReader(t *testing.T) {
 	t.Parallel()
+	for _, prefix := range []string{"/api/v2", core.InternalPrefix} {
+		t.Run(prefix, func(t *testing.T) {
+			t.Parallel()
+			requireOnlyTheRosterReader(t, prefix)
+		})
+	}
+}
+
+func requireOnlyTheRosterReader(t *testing.T, prefix string) {
+	t.Helper()
 	const service = "receipt-worker"
-	const target = "/api/v2/projects/ACME/exclusion-roster"
+	target := prefix + "/projects/ACME/exclusion-roster"
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
 		ExclusionRosterReaders: map[string]string{"ACME": service},
 	})
@@ -45,7 +56,7 @@ func TestProjectExclusionRosterAdmitsOnlyTheProjectReader(t *testing.T) {
 			code                         apicode.Code
 		}{
 			{"listed reader", target, service, service, http.StatusOK, apicode.Code{}},
-			{"other project", "/api/v2/projects/OTHER/exclusion-roster", service, service, unlisted.status, unlisted.code},
+			{"other project", prefix + "/projects/OTHER/exclusion-roster", service, service, unlisted.status, unlisted.code},
 			{"other service", target, "other-worker", service, unlisted.status, unlisted.code},
 			{"other session", target, service, "other-session", unlisted.status, unlisted.code},
 			{"wrong requested session", target + "?session=other-session", service, service, http.StatusForbidden, apicode.ActorSessionMismatch},
@@ -92,7 +103,7 @@ func TestProjectExclusionRosterAdmitsOnlyTheProjectReader(t *testing.T) {
 				return rig.Serve(caller.Presenting(t, http.MethodGet, path, token, nil))
 			},
 		} {
-			got, missing := read(target), read("/api/v2/projects/NONE/exclusion-roster")
+			got, missing := read(target), read(prefix+"/projects/NONE/exclusion-roster")
 			if code, _ := testserver.RefusalOf(t, got); got.Code != unlisted.status || code != unlisted.code.Name() || strings.Contains(got.Body.String(), "Acme Work") {
 				t.Errorf("%s reads the %s project's roster: %d %s, want %d %s", who, visibility, got.Code, got.Body, unlisted.status, unlisted.code.Name())
 			}

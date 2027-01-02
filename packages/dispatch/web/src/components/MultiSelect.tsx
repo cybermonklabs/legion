@@ -402,7 +402,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
 
   const search = (text: string) => {
     letGo(opening);
-    awaiting.current = { query: text };
+    awaiting.current = null;
     searchFor(text);
     onQueryChange?.(text);
   };
@@ -541,7 +541,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
       row.click();
       return;
     }
-    if (keys(event, { ends: menuKeys === true && !modified && !event.shiftKey })) return;
+    if (keys(event, { ends: menuKeys === true && !event.shiftKey })) return;
     if (event.key === "Tab") {
       event.preventDefault();
       if (anchorRef !== undefined) giveBack();
@@ -649,9 +649,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
                     {triggerText}
                   </span>
                 )}
-                <span className={open ? "rotate-180" : undefined}>
-                  <Icon name="chevron-down" />
-                </span>
+                <Icon name={open ? "chevron-up" : "chevron-down"} />
               </span>
             ) : single ? (
               <span

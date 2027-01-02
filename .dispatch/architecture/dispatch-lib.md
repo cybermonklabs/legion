@@ -25,6 +25,13 @@ paths:
   - packages/envoy/internal/dispatch/subjectnames
   - packages/envoy/internal/dispatch/subjectnames/subjectnamestest
   - packages/envoy/internal/dispatch/writingcheck/plainwords
+  - packages/envoy/internal/cputest
+  - packages/envoy/internal/gitblob
+  - packages/envoy/internal/junit
+  - packages/envoy/internal/ordertest
+  - packages/envoy/internal/runnerlog
+  - packages/envoy/internal/stacktest
+  - packages/envoy/internal/testbaseline
   - packages/envoy/dispatchwire
   - packages/envoy/dispatchwire/events
   - packages/envoy/dispatchwire/report
