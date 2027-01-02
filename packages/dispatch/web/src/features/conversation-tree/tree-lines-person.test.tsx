@@ -15,7 +15,15 @@ import { assembleTree } from "./assemble";
 import ConversationTreeTab from "./ConversationTreeTab";
 import type { ConversationNode } from "./conversation-wire";
 import { keptLinesEntry, rowLineKey } from "./kept-lines";
-import { conversationPage, IDS, KEY, onShortWait, READER, treeNode } from "./tree-fixtures";
+import {
+  conversationPage,
+  IDS,
+  KEY,
+  onShortWait,
+  READ_MARK_ANSWERS,
+  READER,
+  treeNode,
+} from "./tree-fixtures";
 import {
   forgetTreeLineStores,
   type LinesPage,
@@ -2060,7 +2068,10 @@ for (const kept of [undefined, "Words from before."]) {
       const line = { after: null, key: "line:kept", kind: "post", parent: null, text: kept };
       window.localStorage.setItem(keptLinesEntry("alice", KEY), JSON.stringify([line]));
     }
-    answerRequests(http.get("/api/v1/issues/:key/asks", () => Response.json([])));
+    answerRequests(
+      ...READ_MARK_ANSWERS,
+      http.get("/api/v1/issues/:key/asks", () => Response.json([]))
+    );
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const known = Promise.withResolvers<void>();
     const who = spyOn(api, "whoAmI").mockImplementation(async () => {

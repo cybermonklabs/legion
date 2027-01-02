@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	apicheckins "github.com/sjawhar/envoy/internal/dispatch/api/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
@@ -678,7 +679,7 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 		routes++
 		read := storedTextReads[name]
 		if read.target == "" {
-			drive, held := testserver.ReadRowDrives[name]
+			drive, held := routedrives.ReadRowDrives[name]
 			if !held {
 				t.Errorf("%s answers registered stored text but has no request target", name)
 				continue
@@ -714,7 +715,7 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 	})
 }
 
-func requireWorkflowQuestionTrees(t *testing.T, world *testserver.DriveWorld) {
+func requireWorkflowQuestionTrees(t *testing.T, world *routedrives.DriveWorld) {
 	t.Helper()
 	target := world.Fill(t, "/api/v2/issues/$workflowIssue/workflow")
 	internal := strings.Replace(target, "/api/v2", core.InternalPrefix, 1)

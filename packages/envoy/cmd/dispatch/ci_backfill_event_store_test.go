@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -56,9 +57,37 @@ func (s *fakeEventStore) publish(messages int) {
 			s.t.Errorf("publish a message for the event store: %v", err)
 		}
 	}
+	s.awaitCounted()
+}
+
+// awaitCounted returns once the hub counts each stored message for the event store: it does so a moment
+// after it has acknowledged the message, and a reading in that moment is too low.
+func (s *fakeEventStore) awaitCounted() {
+	s.t.Helper()
+	var counted, stored uint64
+	var err error
+	if !testwait.HeldBeforeGiveUp(s.t, func() bool {
+		var stream *nats.StreamInfo
+		if stream, err = s.js.StreamInfo(lanerepair.AnswersStream, &nats.StreamInfoRequest{SubjectsFilter: "notifications.github.>"}); err != nil {
+			return false
+		}
+		stored = 0
+		for _, messages := range stream.State.Subjects {
+			stored += messages
+		}
+		var reader *nats.ConsumerInfo
+		if reader, err = s.sub.ConsumerInfo(); err != nil {
+			return false
+		}
+		counted = reader.Delivered.Consumer + reader.NumPending
+		return counted >= stored
+	}) {
+		s.t.Errorf("the hub counts %d of %d messages for the event store: %v", counted, stored, err)
+	}
 }
 
 func (s *fakeEventStore) waiting() int {
+	s.awaitCounted()
 	info, err := s.sub.ConsumerInfo()
 	if err != nil {
 		s.t.Errorf("read the event store's consumer: %v", err)
@@ -243,14 +272,19 @@ func TestAPausedRunAsksForNothingAndPublishesNothing(t *testing.T) {
 	onTheWay.suites[0]["latest_check_runs_count"] = 2
 	rig.github.head(beta, onTheWay)
 	events := startFakeEventStore(t, rig.js)
-	paused := make(chan struct{})
+	paused, betaAsked := make(chan struct{}), make(chan struct{})
+	betaAsks := sync.OnceFunc(func() { close(betaAsked) })
 	var once bool
 	rig.github.onRequest = func(request backfillRequest) {
 		switch {
 		case strings.HasSuffix(request.path, beta+"/check-runs"):
+			betaAsks()
 			<-paused
 		case strings.HasSuffix(request.path, "/check-suites/11/check-runs") && !once:
 			once = true
+			if _, asked := testwait.Received(t, betaAsked); !asked {
+				t.Error("beta never asked for its check runs")
+			}
 			events.publish(eventStorePausedAt)
 		}
 	}
@@ -603,6 +637,11 @@ func startPausedHub(t *testing.T, options ...envoybustest.ConnectOption) *paused
 	h := &pausedHub{t: t, js: js, clock: clocktest.New(backfillStart), events: startFakeEventStore(t, js), decided: make(chan uint64)}
 	h.clock.MoveAtEachArm(t)
 	h.run = &ciBackfillRun{pace: &backfillPace{clock: h.clock}, out: h, err: h, gate: eventStoreGate{limits: usualLimits}, lane: newBackfillLane(client)}
+	read := h.run.lane.eventStore
+	h.run.lane.eventStore = func(ctx context.Context) (bus.CIConsumerState, error) {
+		h.events.awaitCounted()
+		return read(ctx)
+	}
 	return h
 }
 
@@ -714,9 +753,8 @@ func TestNoAnswerFollowsTheDecisionToPause(t *testing.T) {
 			if hub.late != 0 {
 				t.Errorf("%d messages came in after a decision to pause, want none", hub.late)
 			}
-			// The hub counts a message for a consumer a moment after it has acknowledged it.
-			if hub.pauses < want/pausedAt || hub.behind < pausedAt-1 || hub.behind > pausedAt+5 {
-				t.Errorf("the run paused %d times with at most %d messages behind, want at least %d pauses and at most %d messages",
+			if hub.pauses < want/pausedAt || hub.behind != pausedAt-1 {
+				t.Errorf("the run paused %d times with at most %d messages behind, want at least %d pauses and %d messages",
 					hub.pauses, hub.behind, want/pausedAt, pausedAt-1)
 			}
 			if stored := int(hub.lastSeq()); stored != want {
@@ -759,11 +797,18 @@ func TestAFailedPublishIsRepeatedOnlyOnceThePausedRunGoesOn(t *testing.T) {
 	}
 }
 
-// quickAcknowledgements gives the stream a fifth of the time to acknowledge a message.
-type quickAcknowledgements struct{}
+// lostAcknowledgements ends the wait for an acknowledgement after a fifth of the time while the stream
+// gives none, and lets a slow machine take as long as the test may for each other one.
+type lostAcknowledgements struct {
+	clock.Clock
+	lost atomic.Bool
+}
 
-func (quickAcknowledgements) WithTimeout(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(ctx, bound/5)
+func (c *lostAcknowledgements) WithTimeout(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
+	if c.lost.Load() {
+		return context.WithTimeout(ctx, bound/5)
+	}
+	return c.Clock.WithTimeout(ctx, bound)
 }
 
 // The stream stores acme's answer at its first attempt and acknowledges none of the lost ones.
@@ -778,8 +823,10 @@ func TestNoAnswerGoesOutWhileAnotherIsUnacknowledged(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			hub := startPausedHub(t, envoybustest.WithPublishAcknowledgementClock(quickAcknowledgements{}))
+			acknowledgements := &lostAcknowledgements{Clock: clocktest.TimeoutsAtGiveUp(t, clock.Real())}
+			hub := startPausedHub(t, envoybustest.WithPublishAcknowledgementClock(acknowledgements))
 			hub.limit(func(c *nats.StreamConfig) { c.NoAck = true })
+			acknowledgements.lost.Store(true)
 			acme, sent := &backfillInstallation{owner: "acme"}, make(chan struct{})
 			attempts, stored := 0, uint64(0)
 			var first time.Time
@@ -798,6 +845,7 @@ func TestNoAnswerGoesOutWhileAnotherIsUnacknowledged(t *testing.T) {
 						open, stored = time.Since(first), max(stored, hub.lastSeq())
 						if attempts == test.lost {
 							hub.limit(func(c *nats.StreamConfig) { c.NoAck = false })
+							acknowledgements.lost.Store(false)
 						}
 						ended(err)
 					}, err
