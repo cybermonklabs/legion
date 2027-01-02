@@ -228,7 +228,11 @@ func (s Store) reach(ctx context.Context, tx pgx.Tx, reply signinends.Reply) err
 	if err != nil {
 		return fmt.Errorf("signinlist: delete the positions that are applied: %w", err)
 	}
-	if slices.ContainsFunc(reached, func(at signinends.Position) bool { return !slices.Contains(reply.Seen, at) }) {
+	found := make(map[signinends.Position]bool, len(reply.Seen))
+	for _, at := range reply.Seen {
+		found[at] = true
+	}
+	if slices.ContainsFunc(reached, func(at signinends.Position) bool { return !found[at] }) {
 		return ErrSuperseded
 	}
 	return nil

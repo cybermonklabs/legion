@@ -29,10 +29,11 @@ const UnknownKind signinends.Kind = "room"
 
 // Service is the list and what a test does to it. It is a signinends.Client itself, and Start serves it over HTTP.
 // Hold is how long Changes waits for an entry while there is none, and PageSize is the most entries of a page. Kinds
-// are those that the program in the same process names, and nil is each but UnknownKind. Set them before the first
-// request.
+// are those that the program in the same process names, and nil is each but UnknownKind. Wait is how long each reply
+// over HTTP has the program wait before its next request. Set them before the first request.
 type Service struct {
 	Hold     time.Duration
+	Wait     time.Duration
 	PageSize int
 	Kinds    []signinends.Kind
 
@@ -333,7 +334,9 @@ func (s *Service) content(question signinclienttest.Question) signinclienttest.F
 	var restart *signinends.RestartError
 	switch {
 	case errors.As(err, &restart):
-		return question.Answer(string(restart.Reason), signinclienttest.Position(restart.Latest))
+		content := question.Answer(string(restart.Reason), signinclienttest.Position(restart.Latest))
+		content["wait_ms"] = s.Wait.Milliseconds()
+		return content
 	case err != nil:
 		return nil
 	}
@@ -342,6 +345,7 @@ func (s *Service) content(question signinclienttest.Question) signinclienttest.F
 		ends = append(ends, signinclienttest.Entry{Number: entry.Number, EntryID: entry.ID, Time: entry.Time, Kind: string(entry.Kind), Parts: entry.Parts})
 	}
 	content := question.Answer(outcome, signinclienttest.Position(at), ends...)
+	content["wait_ms"] = s.Wait.Milliseconds()
 	if outcome == "page" {
 		content["more"] = question.Snapshot.After+int64(len(entries)) != at.Number
 	}

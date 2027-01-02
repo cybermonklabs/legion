@@ -72,6 +72,7 @@ func (s *rightsStand) listed(t *testing.T, kind string) (holder, other rightHold
 func TestAnEndAtTheSignInServiceIsCutWithinTenSeconds(t *testing.T) {
 	t.Parallel()
 	service, settings := startSignInService(t)
+	service.Wait = time.Minute
 	s := newRightsStandWith(t, deployedTimesBuild(), func(s *rightsStand) { s.env = append(s.env, settings...) })
 	for _, broker := range s.brokers {
 		broker.AwaitRecord(t, signinlist.CountsMessage, nil)

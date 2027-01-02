@@ -38,7 +38,7 @@ const (
 	doubtedMessage     = "broker: the sign-in service's list of ends has gone back, contradicts itself or has begun another history, so no session gets in until somebody has looked at the service and runs envoy-broker " + ClearDoubtCommand
 )
 
-const voidedMessage = "broker: other brokers have applied the sign-in service's list of ends each time while this one read it whole, so this one has not ended the stop of the list"
+const voidedMessage = "broker: each time that this broker read the sign-in service's whole list of ends, the stored state of the list had moved meanwhile or the database's clock had gone back, so this broker has not ended the stop of the list"
 
 // CountsMessage is what the log says each time the list begins to count.
 const CountsMessage = "broker: the sign-in service has confirmed its list of ends, so sessions get in by it"
@@ -158,9 +158,10 @@ func (l *List) read(ctx context.Context) (time.Duration, error) {
 	return wait, err
 }
 
-// forgotten says that a position of before is gone, as after a ClearDoubt.
+// forgotten says that the positions of before are gone, as after a ClearDoubt, which deletes all of them. So it looks
+// for one alone, since a long stop can store very many.
 func forgotten(before, now []signinends.Position) bool {
-	return slices.ContainsFunc(before, func(at signinends.Position) bool { return !slices.Contains(now, at) })
+	return len(before) > 0 && !slices.Contains(now, before[0])
 }
 
 func (l *List) start(ctx context.Context) (signinends.Start, error) {
