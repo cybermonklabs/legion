@@ -1,0 +1,6 @@
+Run 15, the control: 20270102T125423Z-31b5184c4b74-c263, the same commit with 20270101050002 as it was before its repair (scratch commit 31b5184c4b74). Archive sha256 0e153e954bd89f019da3765179228f4c166d53293206c34ad1f9b32f52d18aee. Launched by INFRA-7486's reviewer-6.
+--- FAIL: TestZZTheLastBatchOfASeedThatEndsDuringTheCopyIsRead (0.00s)
+--- FAIL: TestZZTheLastBatchOfASeedThatEndsDuringTheCopyIsRead/previous-release (16.60s)
+--- FAIL: TestZZTheLastBatchOfASeedThatEndsDuringTheCopyIsRead/rollback-floor (20.58s)
+    twobuild_reference_queue_test.go:913: LAST BATCH of previous build (42f3fd732fbc): this build read all it owes, and these have no link: [the document of the last batch]
+    twobuild_reference_queue_test.go:913: LAST BATCH of previous build (ed1e51c4ebf4): this build read all it owes, and these have no link: [the document of the last batch]

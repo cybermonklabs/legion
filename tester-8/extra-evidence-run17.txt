@@ -1,0 +1,85 @@
+Run 17: 20270102T133031Z-e50bf9253514-c919 at #21499's head 53c2def9cbb6 (test commit e50bf9253514), beside v107.3.1 (3dcf7b911259) and v102.3.0 (42f3fd732fbc). Launched by INFRA-7486's reviewer-6. The two tests that fail made a project key that is too long and stopped before they tested anything; run 18 holds their repaired form.
+20270102T133031Z-e50bf9253514-c919 200
+sha256 5dc08bea89e353881ea05fd75ee5eb09d5c7749c1def1fae7ff4cedaf8e0f00c
+PASS 42
+FAIL 6
+SKIP 0
+== cases
+--- FAIL: TestZZALinkToARetiredDecisionsDocumentIsReadAlike (0.00s)
+--- FAIL: TestZZALinkToARetiredDecisionsDocumentIsReadAlike/previous-release (7.58s)
+--- FAIL: TestZZALinkToARetiredDecisionsDocumentIsReadAlike/rollback-floor (7.89s)
+--- FAIL: TestZZQuestionsWrittenWhileTheStepRunsAreReadByThisBuildAlone (0.00s)
+--- FAIL: TestZZQuestionsWrittenWhileTheStepRunsAreReadByThisBuildAlone/previous-release (9.15s)
+--- FAIL: TestZZQuestionsWrittenWhileTheStepRunsAreReadByThisBuildAlone/rollback-floor (7.19s)
+--- PASS: TestTextsThatNameAQuestionWrittenLaterKeepTheirLinksAcrossBuilds (20.59s)
+--- PASS: TestTextsThatWaitInThePreviousBuildsQueueAreReadAgain (0.00s)
+--- PASS: TestTextsThatWaitInThePreviousBuildsQueueAreReadAgain/control:_its_rows_are_gone (16.90s)
+--- PASS: TestTextsThatWaitInThePreviousBuildsQueueAreReadAgain/its_rows_stand (12.41s)
+--- PASS: TestZZATextInEachQueueIsReadAfterTheStep (0.00s)
+--- PASS: TestZZATextInEachQueueIsReadAfterTheStep/previous-release (0.00s)
+--- PASS: TestZZATextInEachQueueIsReadAfterTheStep/previous-release/the_older_build_alone_reads,_with_no_step (46.79s)
+--- PASS: TestZZATextInEachQueueIsReadAfterTheStep/previous-release/the_older_build_alone_reads_after_the_step (47.24s)
+--- PASS: TestZZATextInEachQueueIsReadAfterTheStep/previous-release/this_build_reads_after_the_step (17.96s)
+--- PASS: TestZZATextInEachQueueIsReadAfterTheStep/rollback-floor (0.00s)
+--- PASS: TestZZATextInEachQueueIsReadAfterTheStep/rollback-floor/the_older_build_alone_reads,_with_no_step (47.03s)
+--- PASS: TestZZATextInEachQueueIsReadAfterTheStep/rollback-floor/the_older_build_alone_reads_after_the_step (50.52s)
+--- PASS: TestZZATextInEachQueueIsReadAfterTheStep/rollback-floor/this_build_reads_after_the_step (21.12s)
+--- PASS: TestZZEachBuildAloneReadsTheScopeThatTheOtherWrote (0.00s)
+--- PASS: TestZZEachBuildAloneReadsTheScopeThatTheOtherWrote/previous-release (0.00s)
+--- PASS: TestZZEachBuildAloneReadsTheScopeThatTheOtherWrote/previous-release/control:_the_older_build_wrote_it,_the_trigger_owes_its_queue_alone (19.09s)
+--- PASS: TestZZEachBuildAloneReadsTheScopeThatTheOtherWrote/previous-release/control:_this_build_wrote_it,_the_trigger_owes_its_queue_alone (20.87s)
+--- PASS: TestZZEachBuildAloneReadsTheScopeThatTheOtherWrote/previous-release/the_older_build_wrote_it,_this_one_reads (16.68s)
+--- PASS: TestZZEachBuildAloneReadsTheScopeThatTheOtherWrote/previous-release/the_older_build_wrote_it_after_a_return,_this_one_reads_after_a_second_upgrade (19.70s)
+--- PASS: TestZZEachBuildAloneReadsTheScopeThatTheOtherWrote/previous-release/this_build_wrote_it,_the_older_one_reads (18.17s)
+--- PASS: TestZZEachBuildAloneReadsTheScopeThatTheOtherWrote/rollback-floor (0.00s)
+--- PASS: TestZZEachBuildAloneReadsTheScopeThatTheOtherWrote/rollback-floor/control:_the_older_build_wrote_it,_the_trigger_owes_its_queue_alone (22.67s)
+--- PASS: TestZZEachBuildAloneReadsTheScopeThatTheOtherWrote/rollback-floor/control:_this_build_wrote_it,_the_trigger_owes_its_queue_alone (15.07s)
+--- PASS: TestZZEachBuildAloneReadsTheScopeThatTheOtherWrote/rollback-floor/the_older_build_wrote_it,_this_one_reads (20.43s)
+--- PASS: TestZZEachBuildAloneReadsTheScopeThatTheOtherWrote/rollback-floor/the_older_build_wrote_it_after_a_return,_this_one_reads_after_a_second_upgrade (13.78s)
+--- PASS: TestZZEachBuildAloneReadsTheScopeThatTheOtherWrote/rollback-floor/this_build_wrote_it,_the_older_one_reads (21.33s)
+--- PASS: TestZZEachWriteOwesWhatItOwedBefore (0.00s)
+--- PASS: TestZZEachWriteOwesWhatItOwedBefore/previous-release (11.60s)
+--- PASS: TestZZEachWriteOwesWhatItOwedBefore/rollback-floor (14.60s)
+--- PASS: TestZZTheCopyOfTheTextsThatWait (0.00s)
+--- PASS: TestZZTheCopyOfTheTextsThatWait/previous-release (0.00s)
+--- PASS: TestZZTheCopyOfTheTextsThatWait/previous-release/control:_the_copy_of_one_scope_is_taken_back (14.95s)
+--- PASS: TestZZTheCopyOfTheTextsThatWait/previous-release/the_step_copied_the_scope (14.85s)
+--- PASS: TestZZTheCopyOfTheTextsThatWait/rollback-floor (0.00s)
+--- PASS: TestZZTheCopyOfTheTextsThatWait/rollback-floor/control:_the_copy_of_one_scope_is_taken_back (17.91s)
+--- PASS: TestZZTheCopyOfTheTextsThatWait/rollback-floor/the_step_copied_the_scope (17.68s)
+--- PASS: TestZZTheLastBatchOfASeedThatEndsDuringTheCopyIsRead (0.00s)
+--- PASS: TestZZTheLastBatchOfASeedThatEndsDuringTheCopyIsRead/previous-release (11.72s)
+--- PASS: TestZZTheLastBatchOfASeedThatEndsDuringTheCopyIsRead/rollback-floor (14.78s)
+--- PASS: TestZZTheLongestWriteWhileTheStepRuns (0.00s)
+--- PASS: TestZZTheLongestWriteWhileTheStepRuns/previous-release (13.82s)
+--- PASS: TestZZTheLongestWriteWhileTheStepRuns/rollback-floor (16.21s)
+== lines
+COMPARED 332 writes, 39 of which owed a text before; 35 not run
+COMPARED 343 writes, 41 of which owed a text before; 38 not run
+CONTROL misses the three links, and its witness has them: control: the older build wrote it, the trigger owes its queue alone
+CONTROL misses the three links, and its witness has them: control: this build wrote it, the trigger owes its queue alone
+CONTROL without the copy misses the three links, and its witness has them: previous build (3dcf7b911259)
+CONTROL without the copy misses the three links, and its witness has them: previous build (42f3fd732fbc)
+COPIED and linked: previous build (3dcf7b911259)
+COPIED and linked: previous build (42f3fd732fbc)
+EACH QUEUE of previous build (3dcf7b911259), after the step: false, read by previous build (3dcf7b911259): 26 of 35 texts linked, not read: [the message of refs_forms_owed the message of refs_grammar_owed the message of block_grammar_owed the message of refs_decisions_forms_owed the message of refs_decisions_forms_seed_owed the message of refs_store_forms_owed the message of refs_result_forms_owed the message of refs
+EACH QUEUE of previous build (3dcf7b911259), after the step: true, read by current build: 34 of 35 texts linked, not read: [the message of refs_forms_owed]; messages are read as comments: true; CONTROL: the four texts of no queue have no link
+EACH QUEUE of previous build (3dcf7b911259), after the step: true, read by previous build (3dcf7b911259): 34 of 35 texts linked, not read: [the message of refs_forms_owed]; messages are read as comments: true; CONTROL: the four texts of no queue have no link
+EACH QUEUE of previous build (42f3fd732fbc), after the step: false, read by previous build (42f3fd732fbc): 35 of 35 texts linked, not read: []; messages are read as comments: false; CONTROL: the four texts of no queue have no link
+EACH QUEUE of previous build (42f3fd732fbc), after the step: true, read by current build: 35 of 35 texts linked, not read: []; messages are read as comments: true; CONTROL: the four texts of no queue have no link
+EACH QUEUE of previous build (42f3fd732fbc), after the step: true, read by previous build (42f3fd732fbc): 35 of 35 texts linked, not read: []; messages are read as comments: false; CONTROL: the four texts of no queue have no link
+LAST BATCH of previous build (3dcf7b911259): the seed of documents ended during the copy; the step owed 3 texts, and both documents have their link
+LAST BATCH of previous build (42f3fd732fbc): the seed of documents ended during the copy; the step owed 3 texts, and both documents have their link
+LINKED the older build wrote it after a return, this one reads after a second upgrade
+LINKED the older build wrote it, this one reads
+LINKED this build wrote it, the older one reads
+MEASURED asks: 29 writes, 0 refused, the longest took 255.026934ms
+MEASURED asks: 62 writes, 0 refused, the longest took 287.841663ms
+MEASURED comments: 44 writes, 0 refused, the longest took 210.982165ms
+MEASURED comments: 81 writes, 0 refused, the longest took 330.393413ms
+MEASURED document edits: 30 writes, 0 refused, the longest took 236.140125ms
+MEASURED document edits: 61 writes, 0 refused, the longest took 378.767112ms
+MEASURED messages: 41 writes, 0 refused, the longest took 193.908656ms
+MEASURED messages: 80 writes, 0 refused, the longest took 368.309662ms
+NOT COMPARED a comment in a question's thread: broadcast_id changes: refused by a key that #11493 adds, as the release with #11493 refuses it before the step: ERROR: insert or update on table "comments" violates foreign key constraint "comments_broadcast_id_fkey" (SQLSTATE 23503)
+NOT COMPARED a comment: broadcast_id changes: refused by a key that #11493 adds, as the release with #11493 refuses it before the step: ERROR: insert or update on table "comments" violates foreign key constraint "comments_broadcast_id_fkey" (SQLSTATE 23503)

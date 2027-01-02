@@ -1,0 +1,13 @@
+Run 11: 20270102T111313Z-2f13584787fc-785b at ccb40e6b5f84 (scratch commit 2f13584787fc), beside v106.1.0 (ed1e51c4ebf4) and v102.0.0 (328134a6d864). Archive sha256 ef4fcb9309c7061fd237cd026ce627f4bb12a8e27e1bd73ec14c6ccb0c89e69d
+Each old queue holds a comment, a question, a message and a document (block_grammar_owed takes no document: its constraint allows comment, ask and message). 9 x 4 - 1 = 35 texts. The documents lost their links by hand before the step, as an index that an older rule made.
+--- PASS: TestZZATextInEachQueueIsReadAfterTheStep (0.00s)
+--- PASS: TestZZATextInEachQueueIsReadAfterTheStep/previous-release (0.00s)
+--- PASS: TestZZATextInEachQueueIsReadAfterTheStep/previous-release/the_older_build_alone_reads,_with_no_step (20.18s)
+--- PASS: TestZZATextInEachQueueIsReadAfterTheStep/previous-release/this_build_reads_after_the_step (20.19s)
+--- PASS: TestZZATextInEachQueueIsReadAfterTheStep/rollback-floor (0.00s)
+--- PASS: TestZZATextInEachQueueIsReadAfterTheStep/rollback-floor/the_older_build_alone_reads,_with_no_step (48.38s)
+--- PASS: TestZZATextInEachQueueIsReadAfterTheStep/rollback-floor/this_build_reads_after_the_step (20.60s)
+twobuild_reference_queue_test.go:824: EACH QUEUE of previous build (328134a6d864), read by current build: 35 of 35 texts linked, not read: []; messages are read as comments: true; CONTROL: the four texts of no queue have no link
+twobuild_reference_queue_test.go:824: EACH QUEUE of previous build (328134a6d864), read by previous build (328134a6d864): 35 of 35 texts linked, not read: []; messages are read as comments: false; CONTROL: the four texts of no queue have no link
+twobuild_reference_queue_test.go:824: EACH QUEUE of previous build (ed1e51c4ebf4), read by current build: 34 of 35 texts linked, not read: [the message of refs_forms_owed]; messages are read as comments: true; CONTROL: the four texts of no queue have no link
+twobuild_reference_queue_test.go:824: EACH QUEUE of previous build (ed1e51c4ebf4), read by previous build (ed1e51c4ebf4): 26 of 35 texts linked, not read: [the message of refs_forms_owed the message of refs_grammar_owed the message of block_grammar_owed the message of refs_decisions_forms_owed the message of refs_decisions_forms_seed_owed the message of refs_store_forms_owed the message of refs_result_forms_owed the message of refs_one_source_owed the message of refs_one_source_seed_owed]; messages are read as comments: true; CONTROL: the four texts of no queue have no link

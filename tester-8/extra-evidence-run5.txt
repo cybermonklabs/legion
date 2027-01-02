@@ -1,0 +1,104 @@
+# Run 5: 20270102T063823Z-f8a1bfc57dfb-52ef, exit 0. Head dff8d3c7a5a4 plus the tester's tests (f8a1bfc57dfb), before #11493.
+previous-release = v102.6.0 (750766b91417), rollback-floor = v102.0.0 (328134a6d864).
+--- PASS: TestTextsThatNameAQuestionWrittenLaterKeepTheirLinksAcrossBuilds (28.67s)
+--- PASS: TestTextsThatWaitInThePreviousBuildsQueueAreReadAgain/its_rows_stand (17.50s)
+--- PASS: TestTextsThatWaitInThePreviousBuildsQueueAreReadAgain/control:_its_rows_are_gone (21.41s)
+--- PASS: TestTextsThatWaitInThePreviousBuildsQueueAreReadAgain (0.00s)
+--- PASS: TestZZEachBuildAloneReadsTheScopeThatTheOtherWrote/previous-release/the_older_build_wrote_it,_this_one_reads (21.42s)
+--- PASS: TestZZEachBuildAloneReadsTheScopeThatTheOtherWrote/previous-release/this_build_wrote_it,_the_older_one_reads (23.08s)
+--- PASS: TestZZEachBuildAloneReadsTheScopeThatTheOtherWrote/rollback-floor/the_older_build_wrote_it,_this_one_reads (23.66s)
+--- PASS: TestZZEachBuildAloneReadsTheScopeThatTheOtherWrote/previous-release/the_older_build_wrote_it_after_a_return,_this_one_reads_after_a_second_upgrade (24.09s)
+--- PASS: TestZZEachBuildAloneReadsTheScopeThatTheOtherWrote/previous-release/control:_the_older_build_wrote_it,_the_trigger_owes_its_queue_alone (24.41s)
+--- PASS: TestZZEachBuildAloneReadsTheScopeThatTheOtherWrote/previous-release/control:_this_build_wrote_it,_the_trigger_owes_its_queue_alone (25.23s)
+--- PASS: TestZZEachBuildAloneReadsTheScopeThatTheOtherWrote/previous-release (0.00s)
+--- PASS: TestZZEachBuildAloneReadsTheScopeThatTheOtherWrote/rollback-floor/this_build_wrote_it,_the_older_one_reads (25.23s)
+--- PASS: TestZZEachBuildAloneReadsTheScopeThatTheOtherWrote/rollback-floor/control:_this_build_wrote_it,_the_trigger_owes_its_queue_alone (27.41s)
+--- PASS: TestZZEachBuildAloneReadsTheScopeThatTheOtherWrote/rollback-floor/control:_the_older_build_wrote_it,_the_trigger_owes_its_queue_alone (14.62s)
+--- PASS: TestZZEachBuildAloneReadsTheScopeThatTheOtherWrote/rollback-floor/the_older_build_wrote_it_after_a_return,_this_one_reads_after_a_second_upgrade (14.80s)
+--- PASS: TestZZEachBuildAloneReadsTheScopeThatTheOtherWrote/rollback-floor (0.00s)
+--- PASS: TestZZEachBuildAloneReadsTheScopeThatTheOtherWrote (0.00s)
+--- PASS: TestZZTheCopyOfTheTextsThatWait/previous-release/control:_the_copy_of_one_scope_is_taken_back (19.83s)
+--- PASS: TestZZTheCopyOfTheTextsThatWait/previous-release/the_step_copied_the_scope (20.63s)
+--- PASS: TestZZTheCopyOfTheTextsThatWait/previous-release (0.00s)
+--- PASS: TestZZTheCopyOfTheTextsThatWait/rollback-floor/the_step_copied_the_scope (22.34s)
+--- PASS: TestZZTheCopyOfTheTextsThatWait/rollback-floor/control:_the_copy_of_one_scope_is_taken_back (23.00s)
+--- PASS: TestZZTheCopyOfTheTextsThatWait/rollback-floor (0.00s)
+--- PASS: TestZZTheCopyOfTheTextsThatWait (0.00s)
+--- PASS: TestZZEachWriteOwesWhatItOwedBefore/previous-release (17.24s)
+--- PASS: TestZZEachWriteOwesWhatItOwedBefore/rollback-floor (19.50s)
+--- PASS: TestZZEachWriteOwesWhatItOwedBefore (0.00s)
+--- PASS: TestZZTheLongestWriteWhileTheStepRuns/previous-release (18.43s)
+--- PASS: TestZZTheLongestWriteWhileTheStepRuns/rollback-floor (21.21s)
+--- PASS: TestZZTheLongestWriteWhileTheStepRuns (0.00s)
+twobuild_reference_queue_test.go:306: OWED the older build wrote it, this one reads: refs_forms_owed scope the document; refs_grammar_owed scope the document
+twobuild_reference_queue_test.go:327: LINKED the older build wrote it, this one reads
+twobuild_reference_queue_test.go:306: OWED this build wrote it, the older one reads: refs_forms_owed scope the document; refs_grammar_owed scope the document
+twobuild_reference_queue_test.go:306: OWED the older build wrote it, this one reads: refs_forms_owed scope the document; refs_grammar_owed scope the document
+twobuild_reference_queue_test.go:306: OWED the older build wrote it after a return, this one reads after a second upgrade: refs_forms_owed scope the document; refs_grammar_owed scope the document
+twobuild_reference_queue_test.go:306: OWED control: the older build wrote it, the trigger owes its queue alone: refs_grammar_owed scope fbf432e8-405e-4f99-b79f-3d550789cb3a; refs_grammar_owed scope the document
+twobuild_reference_queue_test.go:327: LINKED this build wrote it, the older one reads
+twobuild_reference_queue_test.go:306: OWED control: this build wrote it, the trigger owes its queue alone: refs_forms_owed scope 82581544-f96c-4e56-9c4e-1ed67c806dc4; refs_forms_owed scope the document
+twobuild_reference_queue_test.go:327: LINKED the older build wrote it, this one reads
+twobuild_reference_queue_test.go:306: OWED this build wrote it, the older one reads: refs_forms_owed scope the document; refs_grammar_owed scope the document
+twobuild_reference_queue_test.go:327: LINKED the older build wrote it after a return, this one reads after a second upgrade
+twobuild_reference_queue_test.go:336: CONTROL misses the three links, and its witness has them: control: the older build wrote it, the trigger owes its queue alone
+twobuild_reference_queue_test.go:336: CONTROL misses the three links, and its witness has them: control: this build wrote it, the trigger owes its queue alone
+twobuild_reference_queue_test.go:327: LINKED this build wrote it, the older one reads
+twobuild_reference_queue_test.go:306: OWED control: this build wrote it, the trigger owes its queue alone: refs_forms_owed scope 1a15e3be-c792-4677-8b57-f4f0680be2f3; refs_forms_owed scope the document
+twobuild_reference_queue_test.go:336: CONTROL misses the three links, and its witness has them: control: this build wrote it, the trigger owes its queue alone
+twobuild_reference_queue_test.go:306: OWED control: the older build wrote it, the trigger owes its queue alone: refs_grammar_owed scope 589bdcae-4079-4238-b8f7-250ddf28482a; refs_grammar_owed scope the document
+twobuild_reference_queue_test.go:336: CONTROL misses the three links, and its witness has them: control: the older build wrote it, the trigger owes its queue alone
+twobuild_reference_queue_test.go:306: OWED the older build wrote it after a return, this one reads after a second upgrade: refs_forms_owed scope the document; refs_grammar_owed scope the document
+twobuild_reference_queue_test.go:327: LINKED the older build wrote it after a return, this one reads after a second upgrade
+twobuild_reference_queue_test.go:399: CONTROL without the copy misses the three links, and its witness has them: previous build (750766b91417)
+twobuild_reference_queue_test.go:385: COPIED and linked: previous build (750766b91417)
+twobuild_reference_queue_test.go:385: COPIED and linked: previous build (328134a6d864)
+twobuild_reference_queue_test.go:399: CONTROL without the copy misses the three links, and its witness has them: previous build (328134a6d864)
+twobuild_reference_queue_test.go:552: COMPARED 324 writes, 30 of which owed a text before; 35 not run
+twobuild_reference_queue_test.go:552: COMPARED 324 writes, 30 of which owed a text before; 35 not run
+twobuild_reference_queue_test.go:605: MEASURED comments: 54 writes, 0 refused, the longest took 364.266767ms
+twobuild_reference_queue_test.go:605: MEASURED messages: 55 writes, 0 refused, the longest took 347.350547ms
+twobuild_reference_queue_test.go:605: MEASURED asks: 36 writes, 0 refused, the longest took 530.018296ms
+twobuild_reference_queue_test.go:605: MEASURED document edits: 38 writes, 0 refused, the longest took 502.657076ms
+twobuild_reference_queue_test.go:605: MEASURED asks: 47 writes, 0 refused, the longest took 324.583337ms
+twobuild_reference_queue_test.go:605: MEASURED document edits: 52 writes, 0 refused, the longest took 357.483127ms
+twobuild_reference_queue_test.go:605: MEASURED comments: 73 writes, 0 refused, the longest took 264.806968ms
+twobuild_reference_queue_test.go:605: MEASURED messages: 73 writes, 0 refused, the longest took 362.418967ms
+      2 DIFFERENCE a comment in a question's thread: body is written as it was: block owed comment ID, and refs_forms_owed does not now
+      2 DIFFERENCE a comment: body is written as it was: block owed comment ID, and refs_forms_owed does not now
+      2 DIFFERENCE an ask: question is written as it was: block owed ask ID, and refs_forms_owed does not now
+      2 NOT RUN a block's question: answer changes: ERROR: new row for relation "asks" violates check constraint "asks_answer_state_check" (SQLSTATE 23514)
+      2 NOT RUN a block's question: approval changes: ERROR: new row for relation "asks" violates check constraint "asks_approval_kind_check" (SQLSTATE 23514)
+      2 NOT RUN a block's question: artifact_id changes: ERROR: new row for relation "asks" violates check constraint "asks_one_owner" (SQLSTATE 23514)
+      2 NOT RUN a block's question: handed_back_reply_id changes: ERROR: new row for relation "asks" violates check constraint "asks_handed_back_reply_approval" (SQLSTATE 23514)
+      2 NOT RUN a block's question: kind changes: ERROR: new row for relation "asks" violates check constraint "asks_kind_check" (SQLSTATE 23514)
+      2 NOT RUN a block's question: node_address changes: ERROR: insert or update on table "asks" violates foreign key constraint "asks_node" (SQLSTATE 23503)
+      2 NOT RUN a block's question: node_kind changes: ERROR: insert or update on table "asks" violates foreign key constraint "asks_node" (SQLSTATE 23503)
+      2 NOT RUN a block's question: resolution changes: ERROR: new row for relation "asks" violates check constraint "asks_resolution_state_check" (SQLSTATE 23514)
+      2 NOT RUN a block's question: state changes: ERROR: new row for relation "asks" violates check constraint "asks_state_check" (SQLSTATE 23514)
+      2 NOT RUN a block's question: turn changes: ERROR: new row for relation "asks" violates check constraint "asks_turn_agent" (SQLSTATE 23514)
+      2 NOT RUN a comment in a question's thread: answers changes: ERROR: insert or update on table "comments" violates foreign key constraint "comments_answers_fkey" (SQLSTATE 23503)
+      2 NOT RUN a comment in a question's thread: artifact_id changes: ERROR: new row for relation "comments" violates check constraint "comments_one_owner_or_session" (SQLSTATE 23514)
+      2 NOT RUN a comment in a question's thread: direct_session_id changes: ERROR: new row for relation "comments" violates check constraint "comments_one_owner_or_session" (SQLSTATE 23514)
+      2 NOT RUN a comment in a question's thread: node_address changes: ERROR: insert or update on table "comments" violates foreign key constraint "comments_node" (SQLSTATE 23503)
+      2 NOT RUN a comment in a question's thread: node_kind changes: ERROR: insert or update on table "comments" violates foreign key constraint "comments_node" (SQLSTATE 23503)
+      2 NOT RUN a comment in a question's thread: turn changes: ERROR: new row for relation "comments" violates check constraint "comments_turn_value" (SQLSTATE 23514)
+      2 NOT RUN a comment: answers changes: ERROR: insert or update on table "comments" violates foreign key constraint "comments_answers_fkey" (SQLSTATE 23503)
+      2 NOT RUN a comment: artifact_id changes: ERROR: new row for relation "comments" violates check constraint "comments_one_owner_or_session" (SQLSTATE 23514)
+      2 NOT RUN a comment: direct_session_id changes: ERROR: new row for relation "comments" violates check constraint "comments_one_owner_or_session" (SQLSTATE 23514)
+      2 NOT RUN a comment: node_address changes: ERROR: insert or update on table "comments" violates foreign key constraint "comments_node" (SQLSTATE 23503)
+      2 NOT RUN a comment: node_kind changes: ERROR: insert or update on table "comments" violates foreign key constraint "comments_node" (SQLSTATE 23503)
+      2 NOT RUN a comment: turn changes: ERROR: new row for relation "comments" violates check constraint "comments_turn_requires_ask" (SQLSTATE 23514)
+      2 NOT RUN a message: broadcast_id changes: ERROR: insert or update on table "messages" violates foreign key constraint "messages_broadcast_id_fkey" (SQLSTATE 23503)
+      2 NOT RUN a message: in_reply_to changes: ERROR: insert or update on table "messages" violates foreign key constraint "messages_in_reply_to_fkey" (SQLSTATE 23503)
+      2 NOT RUN an ask: answer changes: ERROR: new row for relation "asks" violates check constraint "asks_answer_state_check" (SQLSTATE 23514)
+      2 NOT RUN an ask: approval changes: ERROR: new row for relation "asks" violates check constraint "asks_approval_kind_check" (SQLSTATE 23514)
+      2 NOT RUN an ask: artifact_id changes: ERROR: new row for relation "asks" violates check constraint "asks_one_owner" (SQLSTATE 23514)
+      2 NOT RUN an ask: handed_back_reply_id changes: ERROR: new row for relation "asks" violates check constraint "asks_handed_back_reply_approval" (SQLSTATE 23514)
+      2 NOT RUN an ask: kind changes: ERROR: new row for relation "asks" violates check constraint "asks_kind_check" (SQLSTATE 23514)
+      2 NOT RUN an ask: node_address changes: ERROR: insert or update on table "asks" violates foreign key constraint "asks_node" (SQLSTATE 23503)
+      2 NOT RUN an ask: node_kind changes: ERROR: insert or update on table "asks" violates foreign key constraint "asks_node" (SQLSTATE 23503)
+      2 NOT RUN an ask: resolution changes: ERROR: new row for relation "asks" violates check constraint "asks_resolution_state_check" (SQLSTATE 23514)
+      2 NOT RUN an ask: state changes: ERROR: new row for relation "asks" violates check constraint "asks_state_check" (SQLSTATE 23514)
+      2 NOT RUN an ask: turn changes: ERROR: new row for relation "asks" violates check constraint "asks_turn_agent" (SQLSTATE 23514)
+      2 NOT RUN the links of a document go: it wrote no row

@@ -1,0 +1,18 @@
+Run 18: 20270102T134147Z-588b86fa574d-200d at #21499's head 53c2def9cbb6 (test commit 588b86fa574d), beside v107.3.1 (3dcf7b911259) and v102.3.0 (42f3fd732fbc): the two newest tests, repaired. Launched by INFRA-7486's reviewer-6.
+20270102T134147Z-588b86fa574d-200d 200
+sha256 c012447bae8f02d722dd7c4845a4f1aaf76b7a56b93bd576c5d71f467d8cf48c
+PASS 6
+FAIL 0
+SKIP 0
+== cases
+--- PASS: TestZZALinkToARetiredDecisionsDocumentIsReadAlike (0.00s)
+--- PASS: TestZZALinkToARetiredDecisionsDocumentIsReadAlike/previous-release (15.66s)
+--- PASS: TestZZALinkToARetiredDecisionsDocumentIsReadAlike/rollback-floor (19.94s)
+--- PASS: TestZZQuestionsWrittenWhileTheStepRunsAreReadByThisBuildAlone (0.00s)
+--- PASS: TestZZQuestionsWrittenWhileTheStepRunsAreReadByThisBuildAlone/previous-release (23.63s)
+--- PASS: TestZZQuestionsWrittenWhileTheStepRunsAreReadByThisBuildAlone/rollback-floor (26.80s)
+== lines
+DURING THE STEP of previous build (3dcf7b911259): 18 questions written, 11 of them started before the step ended and 5 of these after refs_forms_owed had its rule; this build alone linked each of their 54 texts
+DURING THE STEP of previous build (42f3fd732fbc): 18 questions written, 18 of them started before the step ended and 12 of these after refs_forms_owed had its rule; this build alone linked each of their 54 texts
+RETIRED DECISIONS of previous build (3dcf7b911259): both builds read [artifact 046d5e29-268f-41e1-9fdb-74a65f6c9b06 issue RETDT46FLQ-1] from the comment of each; the trigger had owed []
+RETIRED DECISIONS of previous build (42f3fd732fbc): both builds read [artifact d05e9ac9-ff64-407d-af4e-fd7c8d80dd9d issue RETDOHV8E4-1] from the comment of each; the trigger had owed []

@@ -1,0 +1,6 @@
+Run 10: 20270102T111044Z-ccb40e6b5f84-f8bd at ccb40e6b5f840b0f5f3b4702974c1af66ce301e6 itself, beside v102.0.0 (328134a6d8647e883f0ed6560cbe0c73fed35528). Archive sha256 bc0733fa7771fa7750d3813476243fe47a1eca199658be1a558f047174da3009
+Both servers serve at once in TestTextsThatNameAQuestionWrittenLaterKeepTheirLinksAcrossBuilds; then the older one starts alone.
+--- PASS: TestTextsThatNameAQuestionWrittenLaterKeepTheirLinksAcrossBuilds (24.53s)
+--- PASS: TestTextsThatWaitInThePreviousBuildsQueueAreReadAgain (0.00s)
+--- PASS: TestTextsThatWaitInThePreviousBuildsQueueAreReadAgain/control:_its_rows_are_gone (20.36s)
+--- PASS: TestTextsThatWaitInThePreviousBuildsQueueAreReadAgain/its_rows_stand (16.10s)
