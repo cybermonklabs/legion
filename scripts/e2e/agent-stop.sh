@@ -364,7 +364,7 @@ dispatch_reads() {
   dispatch_as_run api --path "/api/v2/issues/$issue$1" 2>>"$evidence/errors"
 }
 stop_issue() {
-  if [ -z "$case" ]; then
+  if [ -z "$case" ] && ! on_copy; then
     dispatch issue-update --issue "$issue" --status backlog
     return
   fi
