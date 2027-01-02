@@ -64,6 +64,9 @@ func TestOldestUnsentIsTheOldestOwedEvent(t *testing.T) {
 		fake.Set(created.Add(after))
 		unsent.readAt(ctx, database.Pool, fake.Now())
 	}
+	step(100*time.Millisecond, "")
+	fake.Set(created.Add(4100 * time.Millisecond))
+	requireOldestUnsent(t, unsent, 0, true, "an event 100 ms old at the read, 4 s after that read")
 	step(12*time.Second, "")
 	requireOldestUnsent(t, unsent, 12, true, "one event owed for 12 s")
 	step(18*time.Second, `update event_delivery_state set next_attempt_at = now() + interval '30 seconds', attempt_count = 1 where id = $1`)

@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  `envoy_dispatch_outbox_oldest_unsent_seconds` no longer adds up to five seconds to an event that is
+  sent at once.
+time: 2027-01-02T08:15:00Z
+custom:
+  Issue: INFRA-7159

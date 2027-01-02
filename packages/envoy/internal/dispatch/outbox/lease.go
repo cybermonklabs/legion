@@ -195,7 +195,7 @@ func New(deps Deps) *Outbox {
 	}
 	if deps.Metrics != nil {
 		deps.Metrics.NewOptionalGaugeFunc(OldestUnsentMetric,
-			"The age in whole seconds of the oldest event, delivery or expired role copy the outbox still owes, one in back-off included: served by each process that runs the outbox, 0 when it owes none, and no sample when its last read failed or is older than 30 s.",
+			"The age in whole seconds, when the gauge last read it, of the oldest event, delivery or expired role copy the outbox still owes, one in back-off included: read every 5 s, served by each process that runs the outbox, 0 when it owes none, and no sample when its last read failed or is older than 30 s.",
 			o.unsent.value)
 		o.backlog.register(deps.Metrics, o.Publishing)
 	}
