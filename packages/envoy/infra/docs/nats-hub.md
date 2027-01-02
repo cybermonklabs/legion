@@ -2264,7 +2264,7 @@ A hub takes the change so:
 - A deployment that builds a listener's user itself from the Go package `natsgrant` changes that user when its Go module moves, and the component's own users when the component moves.
   Each server restarts once where the deployment adds the denies to that user itself, with `natsgrant.FamilyDeny` or `ProtectedConsumers.Deny`, since the user then loses some of them.
   Take the module and the component in one update, which is then one restart.
-  A user that has `natsgrant.Listener` alone never had these denies, so the hub reloads.
+  A user that has `natsgrant.Listener` alone never had these denies, so a clustered hub without accounts reloads.
 
 Take this release in the order listeners, auth service, hub.
 Any order works, since no program sends a call that goes.

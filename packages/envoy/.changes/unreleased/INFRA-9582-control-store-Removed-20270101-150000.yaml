@@ -5,14 +5,12 @@ body: |-
   (`natsgrant.DispatchControlReads`) and the names `topology.ControlStream`, `ControlSubjects` and
   `ControlPrefix`. No program read or wrote the store, and a hub that has it keeps it. The layout
   steps place it nowhere, and in a hold the operator's logins lose their rows for it: its snapshot
-  with the acknowledgements, and its restore with the chunks. Each can still delete it while it is in
-  the login's own account. The reviewed tables lose the rows of
-  `notifications.envoy.control.catchup.>`, which no stream keeps. The denies of
-  `notifications.envoy.control.>` stay, since the records of the login levels hold them.
+  with the acknowledgements, and its restore with the chunks. They can still delete it. The reviewed
+  tables lose the rows of `notifications.envoy.control.catchup.>`, which no stream keeps. The denies
+  of `notifications.envoy.control.>` stay, since the records of the login levels hold them.
   A clustered hub without accounts that has a `dispatchMachineId` user takes the smaller grant by a
   reload, a hub at the containment cut takes the change by a restart, as does one at the first hold
-  that has such a user. A `gcp:NatsHub` that has such a user replaces its VM once, and an
-  `aws:NatsService` that has one replaces the task of each server once, one after the other.
+  that has such a user, and a `gcp:NatsHub` that has such a user replaces its VM once.
   `verify.Input` names the auth service's user in `AuthServiceUser`, in place of `StaticKinds`.
 time: 2027-01-01T15:00:00Z
 custom:
