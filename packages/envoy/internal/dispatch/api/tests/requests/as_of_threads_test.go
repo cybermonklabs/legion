@@ -996,7 +996,7 @@ func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 	ask("BUSY", 1, since.Add(time.Minute), "asks-here", true)
 	ask("QUIET", 5, since.Add(-time.Hour), "asks-rarely", false)
 	sinceThen := "&since=" + url.QueryEscape(since.Format(time.RFC3339))
-	const project, agent = "/api/v1/asks/open?project=", "/api/v1/asks/open?author_session="
+	const project, agent, v2 = "/api/v1/asks/open?project=", "/api/v1/asks/open?author_session=", "/api/v2/asks?sort=created_at&include=thread&"
 	want := map[string]askroutes.OpenAsksResponse{
 		project + "BUSY" + sinceThen:      {Count: 40, OpenedSince: true},
 		project + "QUIET":                 {Count: 5},
@@ -1004,6 +1004,9 @@ func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 		agent + "asks-here":               {Count: 40},
 		agent + "asks-here" + sinceThen:   {Count: 40, OpenedSince: true},
 		agent + "asks-rarely" + sinceThen: {Count: 5},
+		v2 + "project=BUSY":               {Count: 40},
+		v2 + "project=QUIET":              {Count: 5},
+		v2 + "author_session=asks-here":   {Count: 40},
 	}
 	read := func(target string, tables ...string) apitest.RowsRead {
 		t.Helper()

@@ -112,6 +112,7 @@ Dispatch does not compare a read-only token's cut with `now()`, because the brok
 
 On a route that answers `as_of`, unless the caller's read-only token carries a cut, `asOfGate` rejects a query that names `as_of` and does not decode (`400 INVALID_AS_OF`), because `url.ParseQuery` can drop the pair that names the requested cut.
 A client must require `Dispatch-As-Of` when it asks for a cut, because a build without past-time support can ignore the query parameter and answer the present.
+`GET /api/v2/issues/{key}/asks` and `GET /api/v2/artifacts/{id}/asks` take no `as_of` (`400 QUERY_KEY_UNKNOWN`) and refuse a token that carries a cut (`403 AS_OF_TOKEN_NOT_SERVED`); their `/api/v1` routes answer both.
 
 ## Search at a cut
 
@@ -150,7 +151,8 @@ In the event log on 2026-11-19, an event was up to 249 s older than an event wit
 A shadow gives every row its table held at the cut, so a statement that keeps few of them can first pick those by a test of the present rows, and then read only the picked rows at the cut.
 The pick can hold a row too many, which the statement's own test of the row at the cut leaves out, and never one too few.
 `GET /api/v1/asks/open` picks, of the asks of its project or its session that the caller may see, those that are open now or that closed after the cut by their row's own time (`asof.OpenAskCandidates`).
-With `since` it also asks if any ask of that project or session, closed or not, opened from then to the cut, and builds such asks one by one until one existed at the cut (`asof.AskCandidatesSince`).
+`GET /api/v2/asks` picks the same asks by the same condition, for its rows and for its counts.
+With `since`, `GET /api/v1/asks/open` also asks if any ask of that project or session, closed or not, opened from then to the cut, and builds such asks one by one until one existed at the cut (`asof.AskCandidatesSince`).
 A row's time can be a server's clock, and an event's is the database's, so the pick keeps an ask whose row closed up to an hour before the cut.
 The pick of the documents allows the same hour for another reason.
 A document's first version carries the start of its transaction and its row the time of the insert, so the row is later by the time that the transaction had run.

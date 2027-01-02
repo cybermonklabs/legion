@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -16,7 +17,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/asks/{id}", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
-		Read:  s.DeclaredRead("GET /api/v1/asks/{id}"),
+		Read: core.AnswersAtACut(s.DeclaredRead("GET /api/v1/asks/{id}"), "At a cut the route reads the ask at its newest state event at or before the cut, with its newest reply then, "+
+			"and include=thread the replies, the edits, the answers and the followers that it had then. An ask opened after the cut is 404 ASK_NOT_FOUND."),
 		Judge: &routing.JudgeAdmission{Queries: []url.Values{{}}},
 		Description: "Read one ask, as the lists of asks answer it, with the block position of its anchor. " + conversationkit.AskRowText +
 			" Its thread's claimant is the session holding its issue's claim and route its issue's route, whom a person's " +
@@ -28,10 +30,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			(&Server{Server: s}).AskRoutes().GetV2(w, r, core.V2Query[askroutes.AskReadV2Query](r), !core.JudgeCalls(r.Context()))
 		},
 		Resource: "asks", Kind: routing.KindItem, Key: "{id}",
-		Query:       askroutes.AskReadV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: displaymodel.AskV2{}},
-		IDs:         v2AskIDs(),
-		Authorities: []routing.AuthorityRule{conversationkit.AskMarkAuthority},
-		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, core.AskMissingRefusal, core.ActingSessionMismatchRefusal},
+		Query:        askroutes.AskReadV2Query{},
+		Shape:        core.RouteShape{Status: http.StatusOK, Response: displaymodel.AskV2{}},
+		IDs:          v2AskIDs(),
+		AbsentFields: append(askroutes.LeftOutV2(""), asof.AbsentField{Pointer: "/anchor_block", Reason: asof.ReasonAnchorBlock}),
+		Authorities:  []routing.AuthorityRule{conversationkit.AskMarkAuthority},
+		Refusals:     []apicode.Refusal{core.UndeclaredKeyRefusal, core.AskMissingRefusal, core.ActingSessionMismatchRefusal},
 	}
 })

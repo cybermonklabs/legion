@@ -86,6 +86,8 @@ func TestRouteDeclarationsMarksWhatEachRowDeclares(t *testing.T) {
 		"GET /api/v2/artifacts/{id}":                    {answersAsOf: true},
 		"GET /api/v2/agents/{session_id}/answers":       {answersAsOf: true},
 		"GET /api/v2/artifacts/{id}/versions":           {answersAsOf: true},
+		"GET /api/v2/asks":                              {answersAsOf: true},
+		"GET /api/v2/asks/{id}":                         {answersAsOf: true},
 		"POST /api/v2/issues/{key}/lenses":              {releasesRefusals: true},
 		"POST /api/v2/issues/{key}/risks":               {releasesRefusals: true},
 		"POST /api/v2/issues/{key}/constraints":         {releasesRefusals: true},
