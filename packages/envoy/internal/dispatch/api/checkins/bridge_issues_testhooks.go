@@ -9,3 +9,5 @@ type SessionCheckInViewForTest = sessionCheckInView
 type CheckInReportFormViewForTest = checkInReportFormView
 
 type CheckInReportFormTaskForTest = checkInReportFormTask
+
+type CheckInFormQuestionForTest = checkInFormQuestion

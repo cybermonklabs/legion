@@ -272,8 +272,7 @@ func (s *Server) reminderTasks(r *http.Request, issueKey, id string, credential 
 	if err != nil {
 		return nil, err
 	}
-	var found int
-	switch err := pool.QueryRow(r.Context(), `select 1 `+visibleCheckInReminder, canonical, credential, issueKey).Scan(&found); {
+	switch err := visibleReminderCheckIn(r.Context(), pool, canonical, credential, issueKey); {
 	case errors.Is(err, pgx.ErrNoRows):
 		return nil, nil
 	case err != nil:
@@ -290,6 +289,12 @@ func (s *Server) reminderTasks(r *http.Request, issueKey, id string, credential 
 		}
 	}
 	return tasks, nil
+}
+
+func visibleReminderCheckIn(ctx context.Context, q core.Queryer, id string, credential []byte, issueKey string) error {
+	defer core.AuthTimeOf(ctx).Span()()
+	var found int
+	return q.QueryRow(ctx, `select 1 `+visibleCheckInReminder, id, credential, issueKey).Scan(&found)
 }
 
 func checkInReminderOtherSession(id string) error {

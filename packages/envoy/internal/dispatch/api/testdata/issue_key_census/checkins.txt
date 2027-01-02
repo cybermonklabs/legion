@@ -19,6 +19,7 @@ checkins.checkInReportInput actor.project none
 checkins.checkInReportInput actor.proven none
 checkins.checkInReportInput actor.service none
 checkins.checkInReportInput check_in_id none
+checkins.checkInReportInput due_at none
 checkins.checkInReportInput fields.blocked[].cause none
 checkins.checkInReportInput fields.blocked[].what none
 checkins.checkInReportInput fields.doing[] none

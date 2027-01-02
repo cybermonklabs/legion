@@ -344,6 +344,7 @@ var plainTextFields = []plainTextField{
 	{apicheckins.CheckInReportFormViewForTest{}, "Title", plainIssueTitle},
 	{apicheckins.CheckInReportFormViewForTest{}, "Person", "it is a person's name in the people list, or a login"},
 	{apicheckins.CheckInReportFormTaskForTest{}, "Name", "it is the first line of a task's text, which the form writes as plain text"},
+	{apicheckins.CheckInFormQuestionForTest{}, "Text", "it is a person's comment on one line, which the form gives the agent as plain text; the comment's own read carries its tree"},
 	{checkinreport.Report{}, "Overall", plainReportPart},
 	{checkinreport.Report{}, "Finished", plainReportPart},
 	{checkinreport.Report{}, "Doing", plainReportPart},
