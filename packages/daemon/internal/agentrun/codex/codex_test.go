@@ -72,7 +72,7 @@ func TestCommandHoldsTheRolesSettings(t *testing.T) {
 	if len(logs) == 0 || logs[len(logs)-1] != "APP_SERVER_LOGS=" {
 		t.Errorf("the adapter gets %q, want no log: it writes the environment of each tool server into it", logs)
 	}
-	kept := `"model_instructions_file":"` + settings.RoleText + `","approval_policy":"never","sandbox_mode":"danger-full-access","check_for_update_on_startup":false,` +
+	kept := `"model_instructions_file":"` + settings.RoleText + `","approval_policy":"never","sandbox_mode":"danger-full-access","allow_login_shell":false,"check_for_update_on_startup":false,` +
 		`"features":{"code_mode":true,"multi_agent_v2":{"enabled":true,"non_code_mode_only":false,"wait_agent_enabled":true}},` +
 		`"tools":{"experimental_request_user_input":{"enabled":false}}`
 	wantConfig(t, command.Environment, `{"model":"openai/gpt-5.4-nano",`+kept+`}`)
@@ -508,5 +508,59 @@ func TestBlocksThatCodexGivesToTheModel(t *testing.T) {
 		if got := program.Takes(tc.block); got != tc.want {
 			t.Errorf("%s: %t, want %t", name, got, tc.want)
 		}
+	}
+}
+
+func TestACopyOnlyReadsBeforeItGetsItsFirstPrompt(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		mode string
+		want bool
+	}{
+		"the program takes the mode":     {want: true},
+		"the program keeps its own mode": {mode: "agent-full-access"},
+		"the answer does not say a mode": {mode: "none"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			program, settings := prepare(t)
+			agent := &agentruntest.Agent{
+				ConfigDir: t.TempDir(),
+				Settings:  map[string]string{"mode": "agent-full-access"},
+				Copies: func(copied *agentruntest.Copy) {
+					if tc.mode == "none" {
+						copied.Settings = nil
+					} else if tc.mode != "" {
+						copied.Settings["mode"] = tc.mode
+					}
+				},
+			}
+			session, err := program.Open(t.Context(), agentruntest.Connect(t, agent), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			copied, _, err := program.Fork(t.Context(), session)
+			var methods []string
+			for _, request := range agent.Requests()[2:] {
+				methods = append(methods, request.Method)
+			}
+			if !tc.want {
+				if err == nil || copied != nil || !slices.Equal(methods, []string{acp.AgentMethodSessionFork, acp.AgentMethodSessionDelete}) {
+					t.Fatalf("got the copy %v (%v) after %q, want none, and that the program deletes it", copied, err, methods)
+				}
+				return
+			}
+			if err != nil || copied.ID() == session.ID() || !slices.Equal(methods, []string{acp.AgentMethodSessionFork}) {
+				t.Fatalf("got the copy %v (%v) after %q", copied, err, methods)
+			}
+			var asked any
+			if err := json.Unmarshal(agent.Requests()[2].Params, &asked); err != nil {
+				t.Fatal(err)
+			}
+			want := fmt.Sprintf(`{"configOptions":[{"configId":"mode","value":"read-only"}],"cwd":%q,"sessionId":%q}`, settings.Directory, session.ID())
+			if got := asJSON(t, asked); got != want {
+				t.Fatalf("the program got\n%s\nwant\n%s", got, want)
+			}
+		})
 	}
 }

@@ -296,6 +296,8 @@ with `MaxDeliver` set it fails with messages missing on v2.10.29.
   After the drain completes, a second write at that release's revision always clears `subscribed` and clears `stale_binding` if a durable read proves it unbound.
   The server can count the drained subscription for a moment longer, so where the released record carries `stale_binding` the stop reads again every 20 ms (`handBackReadEvery`), for 250 ms at most (`handBackReadWait`).
   Elsewhere the answer clears nothing, and the stop reads once.
+  Where the first release failed, or its record could not be cleared after the drain, the stop reads and clears once more after its second release by the same rule.
+  It waits then for a late end of the binding only if no earlier read proved the durable unbound.
   A conflict leaves the newer holder alone.
   An unfinished drain or exhausted stop budget leaves the flags unchanged.
   `unsettled` remains until the outstanding-message hold ends, so a stop during that hold hands the debt on.
@@ -378,7 +380,7 @@ On SIGTERM or SIGINT, once `/v1` serves (`shutdownListener`):
    A message on the broker's lane or the notice lane is read again first: if that read fails once the handling is cancelled, the message goes back.
    Every message not handled (queued, or held by a settle hold) is NAKed with the 2 s hand-back delay in stream order; the session relays then stop and wait for what the first wait left of 250 ms (`handBackRelayWritesWait`, inside `handBackMax`) for in-flight answer writes and owed role receipts before the lease is marked released and `unsettled` (2 s at most).
    The subscription then stays until the lease record names another holder `subscribed`, 3 s after the NAKs at most and 1.25 s after the release at least (the floor that holds the deliver subject while a standby subscribes), and then drains (2 s at most); when every part of the hand-over went through, the clean-hand-back mark is written (one bucket call, 250 ms at most, `handBackMarkWait`).
-   The stop budget bounds both of these relay waits, the release, the post-drain durable reads (250 ms at most together) and the post-drain lease clear (250 ms at most), while the flush and drain use their own bounds.
+   The stop budget bounds both of these relay waits, the release, the post-drain durable reads (250 ms at most together) and the post-drain lease clear (250 ms at most), both a second time where the first release or its clear failed, while the flush and drain use their own bounds.
    These bounds add up to 11.25 s (`handBackMax`), so a hand-back whose every step runs to its bound outlasts the 10 s budget.
    The stopped relays' settle is not in `handBackMax`: the shutdown's next step waits up to 750 ms (`relaySettleGrace`) for each stopped relay to settle the frame it had unanswered.
    The budget also bounds how long the shutdown waits for the receive stop.

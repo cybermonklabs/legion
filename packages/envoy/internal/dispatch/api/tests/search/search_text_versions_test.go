@@ -217,28 +217,28 @@ func TestTheKeywordTableHoldsEachVersionOfEachItem(t *testing.T) {
 
 	history.requireVersion("the session's reply through the delivery callback", keywordItem{"comment", callbackReply.ID},
 		func(v keywordVersion) bool { return v.eventType == "comment.answered" }, "started by its comment.answered")
-	history.requireVersion("a reply to the issue message", keywordItem{"message", messageReply.ID},
-		func(v keywordVersion) bool { return v.eventType == "message.answered" }, "started by its message.answered")
+	history.requireVersion("a reply to the issue message", keywordItem{"comment", messageReply.ID},
+		func(v keywordVersion) bool { return v.eventType == "comment.created" }, "started by its comment.created")
 	history.requireVersion("a comment longer than an event carries whole", keywordItem{"comment", longComment.ID},
 		func(v keywordVersion) bool { return v.truncated && v.bodyFrom == "history" }, "whole from its body history, its event's body cut")
 	history.requireVersion("the long comment's edit", keywordItem{"comment", longComment.ID},
 		func(v keywordVersion) bool { return v.truncated && v.bodyFrom == "row" }, "whole from its row, its event's body cut")
-	history.requireVersion("an issue message longer than an event carries whole", keywordItem{"message", longMessage.ID},
+	history.requireVersion("an issue message longer than an event carries whole", keywordItem{"comment", longMessage.ID},
 		func(v keywordVersion) bool { return v.truncated && v.bodyFrom == "row" }, "whole from its row, its event's body cut")
-	history.requireVersion("a second issue message longer than an event carries whole", keywordItem{"message", editedLongMessage.ID},
+	history.requireVersion("a second issue message longer than an event carries whole", keywordItem{"comment", editedLongMessage.ID},
 		func(v keywordVersion) bool { return v.truncated && v.bodyFrom == "history" }, "whole from its body history, its event's body cut")
-	history.requireVersion("the issue message's edit", keywordItem{"message", message.ID},
-		func(v keywordVersion) bool { return v.eventType == "message.edited" }, "started by its message.edited")
+	history.requireVersion("the issue message's edit", keywordItem{"comment", message.ID},
+		func(v keywordVersion) bool { return v.eventType == "comment.edited" }, "started by its comment.edited")
 	history.requireVersion("the comment's delete", keywordItem{"comment", comment.ID},
 		func(v keywordVersion) bool {
 			return v.eventType == "comment.deleted" && v.body == "" && v.bodyFrom == "event"
 		},
 		"of the empty body, started by its comment.deleted")
-	history.requireVersion("the issue message's delete", keywordItem{"message", message.ID},
+	history.requireVersion("the issue message's delete", keywordItem{"comment", message.ID},
 		func(v keywordVersion) bool {
-			return v.eventType == "message.deleted" && v.body == "" && v.bodyFrom == "event"
+			return v.eventType == "comment.deleted" && v.body == "" && v.bodyFrom == "event"
 		},
-		"of the empty body, started by its message.deleted")
+		"of the empty body, started by its comment.deleted")
 	if rows := textversionstest.RowsOf(t, database, unchanging...); rows != 0 {
 		t.Errorf("the status-only issue.updated and the comment.resolved (events %v) have %d rows, want none", unchanging, rows)
 	}

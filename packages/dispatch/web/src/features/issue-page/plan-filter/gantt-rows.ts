@@ -1,25 +1,20 @@
-import type {
-  ArtifactBlock,
-  BlockAttributeValue,
-  IssueDetails,
-  IssueSteps,
-  StepTask,
-} from "@legion/contracts";
+import type { ArtifactBlock, BlockAttributeValue, IssueDetails } from "@legion/contracts";
 import { MINUTES_ATTRIBUTE_MAX } from "@legion/contracts/dispatch-api-limits";
+import type { TimelineChildIssue, TimelineTask } from "@legion/contracts/dispatch-api-v2";
 
 import { roleDocument } from "../../../api/issue-cache";
-import { compareTimestamps } from "../../../lib/timestamps";
 import { drawnLine, firstLineOf } from "../first-line";
 import { artifactsBySlug, documentOfNode } from "../issue-artifacts";
 import { nodeWords, type TreeNode } from "../issue-tree";
-import { neededIssues } from "../needed-issues";
-import { PLAN_WORDS } from "../page-words";
+import { childRuns } from "../timeline/timeline-arithmetic";
+import type { GanttAxis } from "./gantt-time";
 import { type GanttRow, neededIds } from "./plan-order";
 
 /**
- * Pure adapters for the chart's rows. Plan tasks get estimates from their plan blocks and
- * actual times from Legion's steps. Issue rows get estimates and starts from their caller.
- * Neither adapter reads a clock or makes a request; planChart owns every layout rule.
+ * Pure adapters for the chart's rows. Plan tasks get estimates from their plan blocks, for the
+ * task list's order. The timeline draws a task of the issue and an issue under it as one kind of
+ * row: an issue under it stands as a task of its own (`childTask`), with that issue's runs.
+ * Neither adapter reads a clock or makes a request.
  */
 
 /**
@@ -47,184 +42,99 @@ export function estimateWords(minutes: number): string {
   return rest === 0 ? `${hours}h` : `${hours}h${rest}m`;
 }
 
-export interface GanttIssue {
-  readonly blocked_by?: readonly string[] | null;
-  readonly closed_at: string | null;
-  readonly key: string;
-  readonly needs?: readonly string[] | null;
-  readonly title: string;
-}
-
-export interface IssueTimes {
-  readonly estimate?: number;
-  readonly start?: number;
-}
-
-export function issueRows(
-  issues: readonly GanttIssue[],
-  times: ReadonlyMap<string, IssueTimes>
-): readonly GanttRow[] {
-  return issues.map((issue) => {
-    const held = times.get(issue.key);
-    return {
-      dependsOn: neededIssues(issue),
-      ...(issue.closed_at === null ? {} : { end: Date.parse(issue.closed_at) }),
-      ...(held?.estimate === undefined ? {} : { estimate: held.estimate }),
-      key: issue.key,
-      label: issue.title,
-      ...(held?.start === undefined ? {} : { start: held.start }),
-    };
-  });
-}
-
 export interface PlanTaskReads {
   readonly issue: IssueDetails;
   /** The plan's blocks read (artifactBlocksQuery); undefined while out or refused. */
   readonly blocks: readonly ArtifactBlock[] | undefined;
-  readonly steps: IssueSteps | undefined;
   /** The whole plan's tasks in writtenOrder, before the words filter. */
   readonly tasks: readonly TreeNode[];
 }
 
-export const DEFAULT_TASK = "default";
-
-/** The earliest start of a task's records, where one has started. */
-function startOf(task: StepTask): string | undefined {
-  let earliest: string | undefined;
-  for (const record of task.steps ?? []) {
-    const started = record.started_at;
-    if (started !== null && (earliest === undefined || compareTimestamps(started, earliest) < 0)) {
-      earliest = started;
-    }
-  }
-  return earliest;
-}
-
-/** The end of a stopped last record once another task started after it: the task's architect
- *  replaced it there. Null otherwise. */
-function replacedAt(task: StepTask, read: readonly StepTask[]): string | null {
-  const last = task.steps?.at(-1);
-  const stopped = last?.result === "stopped" ? last.ended_at : null;
-  if (stopped === null) return null;
-  const replaced = read.some((other) => {
-    const started = other.task === task.task ? undefined : startOf(other);
-    return started !== undefined && compareTimestamps(started, stopped) > 0;
-  });
-  return replaced ? stopped : null;
-}
-
-/** The end of the task's newest passed merge, unless a step of the task started after it, which
- *  puts the task back at work. A retro, before or after the merge, changes neither; a failed,
- *  stopped or running merge is no end. Null where no merge ends the task. */
-function mergedAt(task: StepTask): string | null {
-  let merged: string | null = null;
-  for (const record of task.steps ?? []) {
-    const ended = record.ended_at;
-    if (record.kind !== "merge" || record.result !== "passed" || ended === null) continue;
-    if (merged === null || compareTimestamps(ended, merged) > 0) merged = ended;
-  }
-  if (merged === null) return null;
-  const end = merged;
-  const again = (task.steps ?? []).some(
-    (record) =>
-      record.kind === "step" &&
-      record.started_at !== null &&
-      compareTimestamps(record.started_at, end) > 0
-  );
-  return again ? null : end;
-}
-
-/**
- * The earliest record starts the task. Its merge (`mergedAt`) or a replacement (`replacedAt`)
- * ends it, and else the issue's close, once it has a record: one whose start never landed ends
- * there too, with no start. A step record's own end never ends it (spec R7): on an open issue,
- * with no merge and no replacement, it is open. Only a task with no record of its own never ran:
- * on a closed issue it carries the close instead.
- */
-function actualTimes(
-  task: StepTask,
-  read: readonly StepTask[],
-  closedAt: string | null
-): Pick<GanttRow, "closed" | "end" | "start"> {
-  const start = startOf(task);
-  const recorded = (task.steps?.length ?? 0) > 0;
-  const end = mergedAt(task) ?? replacedAt(task, read) ?? (recorded ? closedAt : null);
-  return {
-    ...(end === null && closedAt !== null ? { closed: Date.parse(closedAt) } : {}),
-    ...(end === null ? {} : { end: Date.parse(end) }),
-    ...(start === undefined ? {} : { start: Date.parse(start) }),
-  };
-}
-
-/**
- * One row per plan task, then one per unmatched Legion task. Only a block of this issue's plan
- * document matches an estimate or a Legion task. While the issue runs the default plan, tasks
- * without their own Legion task plan from default's start and are marked ended once it ends. A
- * replaced default carries none: the issue then runs an owner's plan, so such a task has not
- * started and plans as any row with no start does. On a closed issue, a task that never ran -
- * neither it nor a default that carries it has a record - carries the close, once the steps read
- * has answered; while it stands refused, such a task is ended, with no time.
- * None of them gets an actual bar.
- */
-export function planTaskRows({ issue, blocks, steps, tasks }: PlanTaskReads): readonly GanttRow[] {
-  const read = steps?.tasks ?? [];
+/** One row per task of the plan, in the order handed over, with the estimate of a block of
+ *  this issue's plan document and the tasks it needs. */
+export function planTaskRows({ issue, blocks, tasks }: PlanTaskReads): readonly GanttRow[] {
   const plan = roleDocument(issue, "plan");
   const bySlug = artifactsBySlug(issue);
   const byBlock = new Map((blocks ?? []).map((block) => [block.id, block]));
-  const timesOf = (one: StepTask) => actualTimes(one, read, issue.closed_at);
-  const carrier = read.find((one) => one.task === DEFAULT_TASK && replacedAt(one, read) === null);
-  const closed = issue.closed_at === null ? undefined : Date.parse(issue.closed_at);
-  // With no default to carry them, the tasks carry what a default that never ran would: the
-  // close. Only an answered steps read says that nothing ran; while it stands refused, a task of
-  // a closed issue is ended, with no time.
-  const carried: Pick<GanttRow, "closed" | "end" | "start"> =
-    carrier !== undefined
-      ? timesOf(carrier)
-      : steps === undefined || closed === undefined
-        ? {}
-        : { closed };
   const notTasks = new Set(tasks.flatMap((task) => (task.type === "plan_task" ? [] : [task.id])));
-  const matched = new Set<StepTask>();
-  const rows = tasks.map((task): GanttRow => {
+  return tasks.map((task): GanttRow => {
     const held = documentOfNode(task.id, bySlug);
     const block = task.type === "plan_task" && held?.artifact.id === plan?.id ? held : undefined;
-    const legion = block === undefined ? undefined : read.find((one) => one.task === block.blockId);
-    if (legion !== undefined) matched.add(legion);
     const estimate = estimateMinutes(
       block === undefined
         ? undefined
         : byBlock.get(block.blockId)?.attributes?.find((attribute) => attribute.name === "size")
             ?.value
     );
-    const times =
-      legion === undefined
-        ? {
-            ...(carried.start === undefined ? {} : { plansFrom: carried.start }),
-            ...(carried.end !== undefined || (steps === undefined && closed !== undefined)
-              ? { ended: true }
-              : {}),
-            ...(carried.closed === undefined ? {} : { closed: carried.closed }),
-          }
-        : timesOf(legion);
     return {
       dependsOn: neededIds(task).filter((id) => !notTasks.has(id)),
       ...(estimate === undefined ? {} : { estimate }),
       key: task.id,
       label: drawnLine(firstLineOf(nodeWords(task))),
-      ...times,
     };
   });
-  const legionRows = read.flatMap((one): GanttRow[] =>
-    matched.has(one)
-      ? []
-      : [
-          {
-            dependsOn: [],
-            key: one.task,
-            label: one.task === DEFAULT_TASK ? PLAN_WORDS.legion_run : one.task,
-            ...(one === carrier ? carried : timesOf(one)),
-          },
-        ]
-  );
-  return [...rows, ...legionRows];
+}
+
+export function childTaskKey(key: string): string {
+  return `#${key}`;
+}
+
+export function childTask(child: TimelineChildIssue, tasks: readonly TimelineTask[]): TimelineTask {
+  const own = tasks.filter((task) => task.issue_key === child.key);
+  // With tasks left out of the read, their sum is not the child's estimate.
+  const estimates =
+    own.length < child.tasks ? [] : own.flatMap((task) => task.estimate_minutes ?? []);
+  const runs = childRuns(child, own);
+  return {
+    done: child.status === "done" || child.closed_at !== null,
+    done_at: child.closed_at,
+    estimate_minutes: estimates.length === 0 ? null : estimates.reduce((sum, one) => sum + one, 0),
+    in_plan: true,
+    key: childTaskKey(child.key),
+    label: child.title,
+    needs: [],
+    outputs: own.flatMap((task) => task.outputs),
+    runs: [...runs],
+  };
+}
+
+/** One shape on the time axis. */
+export interface GanttSpan {
+  readonly from: number;
+  readonly to: number;
+}
+
+/** One row as the chart draws it: its row, and the time still expected of it, which is late
+ *  where it makes the issue late. */
+export interface GanttBars {
+  readonly kind: "row";
+  readonly row: GanttRow;
+  readonly late?: boolean;
+  readonly planned?: GanttSpan;
+  /** A heading between rows: its label only, with no track, and on a phone no card. */
+  readonly heading?: boolean;
+  /** A row over a group of rows, drawn on a band; `open` where its rows follow it. */
+  readonly summary?: "closed" | "open";
+  /** A row of an open group, a step in under the group's row, and on a phone in its card. */
+  readonly member?: "inside" | "last";
+}
+
+/** An arrow from the end of the row depended on to the start of the dependent. One the chart
+ *  draws at rest is `rest`; the rest it draws only into the row the reader points at or stands
+ *  on. */
+export interface GanttArrow {
+  readonly from: string;
+  readonly fromAt: number;
+  readonly rest: boolean;
+  readonly to: string;
+  readonly toAt: number;
+}
+
+export interface GanttLayout {
+  readonly arrows: readonly GanttArrow[];
+  readonly axis: GanttAxis;
+  readonly due?: number;
+  readonly finish?: { readonly at: number; readonly late: boolean; readonly words: string };
+  readonly now: number;
+  readonly rows: readonly GanttBars[];
 }

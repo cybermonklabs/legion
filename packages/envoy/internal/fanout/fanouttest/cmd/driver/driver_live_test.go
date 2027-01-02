@@ -384,7 +384,7 @@ func TestASessionThatTheDayEndsWhileItIsGoneEndsAtItsReturn(t *testing.T) {
 	s := startServers(t, 64<<20)
 	s.startsFanout()
 	s.startsReadService()
-	d := startDrivers(t, s, 1, 4*sets)
+	d, began := startDrivers(t, s, 1, 4*sets), time.Now()
 	d.tell(driver.AskCome)
 	for _, name := range []string{"changes", "ends"} {
 		d.lists("the first list", name, follows("DEMO"))
@@ -399,6 +399,15 @@ func TestASessionThatTheDayEndsWhileItIsGoneEndsAtItsReturn(t *testing.T) {
 	d.waits("the ended sessions to go", func(state driver.State) bool { return state.Here == 3*sets && state.Returning == 0 })
 	if words := d.words(); words["not ended"] != 0 {
 		t.Errorf("the library's words are %v, and each end got through", words)
+	}
+	ends := slices.DeleteFunc(d.table(driver.WordsFile), func(line []string) bool { return line[2] != "ended" })
+	for _, line := range ends {
+		if asked, named := strings.CutPrefix(line[3], "asked_ns="); !named || !strings.HasPrefix(line[0], "ends") || d.number(asked) > d.number(line[1]) || d.number(asked) < began.UnixNano() {
+			t.Errorf("the record says %q of an end, want a session that the day ended, when it asked and when it had the answer", line)
+		}
+	}
+	if len(ends) != sets {
+		t.Errorf("the record has the times of %d ends, want those of %d", len(ends), sets)
 	}
 	d.tell(driver.AskEnd)
 	if err := testwait.Receive(t, "the driver to end", d.ended[0]); err != nil {

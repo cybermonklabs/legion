@@ -99,7 +99,7 @@ func TestEveryDocumentWriteRefusesACICheckThatBreaksARule(t *testing.T) {
 		apitest.RequireRefused(t, apitest.ApplyOp(t, handler, id, map[string]any{
 			"op": "insert", "after": "end", "markdown": apitest.CiCheckBlock("c2", markdown),
 		}), http.StatusBadRequest, "INVALID_CI_CHECK", want)
-		apitest.RequireRefused(t, apitest.ApplyOp(t, handler, id, map[string]any{
+		apitest.RequireRefused(t, apitest.ApplyOpFrom(t, handler, id, apitest.UploadBase(t, handler, id), map[string]any{
 			"op": "retype", "block": "c1", "type": "check", "attributes": attributes,
 		}), http.StatusBadRequest, "INVALID_CI_CHECK", refusal("c1"))
 		broken.FailNextLoad(id)
@@ -160,7 +160,7 @@ func TestEveryDocumentWriteRefusesACICheckNamingCIOK(t *testing.T) {
 			apitest.RequireRefused(t, apitest.ApplyOp(t, handler, id, map[string]any{
 				"op": "insert", "after": "end", "markdown": apitest.CiCheckBlock("c2", markdown),
 			}), http.StatusBadRequest, "INVALID_CI_CHECK", want)
-			apitest.RequireRefused(t, apitest.ApplyOp(t, handler, id, map[string]any{
+			apitest.RequireRefused(t, apitest.ApplyOpFrom(t, handler, id, apitest.UploadBase(t, handler, id), map[string]any{
 				"op": "retype", "block": "c1", "type": "check",
 				"attributes": map[string]any{"negative_control": apitest.CiCheckNegativeControl, "ci_check": ciOK},
 			}), http.StatusBadRequest, "INVALID_CI_CHECK", refusal("c1"))
@@ -192,7 +192,7 @@ func TestACICheckOnACheckHoldingAResultIsRefused(t *testing.T) {
 
 	apitest.RequireRefused(t, apitest.UploadVerification(t, handler, issue.Key, apitest.CiCheckBlock("c1", apitest.CiCheckKept)),
 		http.StatusBadRequest, "INVALID_CI_CHECK", want)
-	apitest.RequireRefused(t, apitest.ApplyOp(t, handler, id, map[string]any{
+	apitest.RequireRefused(t, apitest.ApplyOpFrom(t, handler, id, apitest.UploadBase(t, handler, id), map[string]any{
 		"op": "retype", "block": "c1", "type": "check",
 		"attributes": map[string]any{"negative_control": apitest.CiCheckNegativeControl, "ci_check": apitest.CiCheckRun},
 	}), http.StatusBadRequest, "INVALID_CI_CHECK", want)
@@ -212,7 +212,7 @@ func TestACICheckOnACheckHoldingAResultIsRefused(t *testing.T) {
 		t.Fatalf("the fresh check reads %+v, want ci_check %q and no result", check, apitest.CiCheckRun)
 	}
 
-	if response := apitest.ApplyOp(t, handler, id, map[string]any{"op": "delete", "block": "c1"}); response.Code != http.StatusOK {
+	if response := apitest.ApplyOpFrom(t, handler, id, apitest.UploadBase(t, handler, id), map[string]any{"op": "delete", "block": "c1"}); response.Code != http.StatusOK {
 		t.Fatalf("delete c1: status=%d body=%s, want 200", response.Code, response.Body.String())
 	}
 	apitest.RequireRefused(t, apitest.ApplyOp(t, handler, id, map[string]any{
@@ -242,7 +242,7 @@ func TestAnEditBesideABrokenCICheckIsNotRefused(t *testing.T) {
 		t.Fatalf("a replacement carrying the broken check on: status=%d body=%s, want 201", response.Code, response.Body.String())
 	}
 
-	apitest.RequireRefused(t, apitest.ApplyOp(t, handler, id, map[string]any{
+	apitest.RequireRefused(t, apitest.ApplyOpFrom(t, handler, id, apitest.UploadBase(t, handler, id), map[string]any{
 		"op": "retype", "block": "c1", "type": "check",
 		"attributes": map[string]any{"run": "go test ./internal/...", "negative_control": apitest.CiCheckNegativeControl, "ci_check": apitest.CiCheckRun},
 	}), http.StatusBadRequest, "INVALID_CI_CHECK", ciCheckRefusal("c1", ciCheckBreaks[0].rule))
@@ -422,7 +422,7 @@ func TestEveryDocumentWriteRefusesACIRepoThatBreaksARule(t *testing.T) {
 			apitest.RequireRefused(t, apitest.ApplyOp(t, handler, id, map[string]any{
 				"op": "insert", "after": "end", "markdown": apitest.CiCheckBlock("c2", test.markdown),
 			}), http.StatusBadRequest, "INVALID_CI_CHECK", want)
-			apitest.RequireRefused(t, apitest.ApplyOp(t, handler, id, map[string]any{
+			apitest.RequireRefused(t, apitest.ApplyOpFrom(t, handler, id, apitest.UploadBase(t, handler, id), map[string]any{
 				"op": "retype", "block": "c1", "type": "check", "attributes": test.attributes,
 			}), http.StatusBadRequest, "INVALID_CI_CHECK", ciRepoRefusal("c1", test.repo, test.rule))
 			broken.FailNextLoad(id)
@@ -463,7 +463,7 @@ func TestThisBuildHoldsTheCIRepoRulesInADocumentThatHoldsOne(t *testing.T) {
 	if response := apitest.ApplyOp(t, handler, id, map[string]any{"op": "replace", "find": "Intro.", "with": "Introduction."}); response.Code != http.StatusOK {
 		t.Fatalf("edit beside scoped check: status=%d body=%s", response.Code, response.Body.String())
 	}
-	if response := apitest.ApplyOp(t, handler, id, map[string]any{
+	if response := apitest.ApplyOpFrom(t, handler, id, apitest.UploadBase(t, handler, id), map[string]any{
 		"op": "retype", "block": "c2", "type": "check",
 		"attributes": map[string]any{"run": "Read the source head.", "negative_control": apitest.CiCheckNegativeControl, "ci_repo": "acme/widgets"},
 	}); response.Code != http.StatusOK {

@@ -20,7 +20,8 @@ var keyRepairStamps = map[string][]string{
 // A stamp keeps the keys that a row has, so the first update takes them away with the stamp off, and the second has the stamp
 // read the sources. Both stand in one block, because the lock of its first statement keeps every other writer waiting until
 // the stamp is on again. The block calls itself the key fill, which the guards of the comment marks ask for. It stands in one
-// line, because a log holds each line by itself.
+// line, because a log holds each line by itself. It is one quoted literal and not in $$, because a row's condition can hold
+// what anybody wrote, such as a block's id, and $$ in there would end the block and run the rest as a statement.
 //
 // The release that installs the checks of RowSecurityKeyCheck has to change this: they refuse a row without keys.
 func KeyRepair(name string, rows []string) string {
@@ -30,8 +31,8 @@ func KeyRepair(name string, rows []string) string {
 	}
 	relation, which := pgx.Identifier{"public", name}.Sanitize(), "("+strings.Join(rows, ") or (")+")"
 	key, home := table.KeyColumn(), "null"
-	if column := keyCountIssues[name]; column != "" {
-		home = "(select p.project_key from public.issues p where p.key = " + relation + "." + column + ")"
+	if item, named := keyCountItems[name]; named {
+		home = item.projectSQL(relation)
 	} else if name == "issues" {
 		home = "split_part(key, '-', 1)"
 	}
@@ -42,12 +43,12 @@ func KeyRepair(name string, rows []string) string {
 		if home == "null" {
 			return ""
 		}
-		return "update " + relation + " set " + key + " = " + home + " where " + which + ";"
+		return "update " + relation + " set " + key + " = coalesce(" + home + ", " + key + ") where " + which + ";"
 	}
 	empty := []string{key + " = " + home}
 	for _, column := range RowSecurityColumns(RowSecurityClasses, name) {
 		switch column.Name {
-		case table.OwnerColumn(), table.PartiesColumn(), table.TargetColumn(), "copied_project_keys", "copied_owner_required", "copied_parties":
+		case table.OwnerColumn(), table.PartiesColumn(), table.TargetColumn():
 			empty = append(empty, column.Name+" = null")
 		}
 	}
@@ -66,9 +67,9 @@ func KeyRepair(name string, rows []string) string {
 		off += "alter table " + relation + " disable trigger " + stamp + "; "
 		on += "alter table " + relation + " enable trigger " + stamp + "; "
 	}
-	return "do $$ declare places tid[]; begin " +
-		"perform set_config('lock_timeout', '2s', true), set_config('" + keyFillTable + "', " + QuoteLiteral(name) + ", true); " + off +
-		"with emptied as (update " + relation + " set " + strings.Join(empty, ", ") + " where " + which + " returning ctid) select array_agg(ctid) into places from emptied; " +
-		"set constraints all immediate; " + on +
-		"update " + relation + " set " + key + " = " + key + " where ctid = any(places); end $$;"
+	return "do " + QuoteLiteral("declare places tid[]; begin "+
+		"perform set_config('lock_timeout', '2s', true), set_config('"+keyFillTable+"', "+QuoteLiteral(name)+", true); "+off+
+		"with emptied as (update "+relation+" set "+strings.Join(empty, ", ")+" where "+which+" returning ctid) select array_agg(ctid) into places from emptied; "+
+		"set constraints all immediate; "+on+
+		"update "+relation+" set "+key+" = "+key+" where ctid = any(places); end") + ";"
 }

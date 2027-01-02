@@ -129,7 +129,7 @@ const holdLine = "test hold: delivery write held before commit";
  *  it does after the server is admitted, before it sends anything (cmd/dispatch/startup_outbox.go). */
 const outboxHoldLine = "dispatch outbox: took the publisher hold";
 /** The route of a person's send to one session, as its access line names it. */
-const agentMessageRoute = "/api/v1/agents/{session_id}/messages";
+const agentMessageRoute = "/api/v2/agents/{session_id}/comments";
 /** The bounds --timing holds the server's own time of a message create to at this build. */
 const p95BoundMs = 500;
 const p99BoundMs = 2_000;
@@ -850,17 +850,17 @@ function comment(key: string, target: string, marker: string): Promise<unknown> 
 /** The person's send to one session, answered with the attempt as the relay settled it, or
  *  pending. */
 function agentMessage(session: string, marker: string): Promise<unknown> {
-  return asPerson("POST", `/api/v1/agents/${encodeURIComponent(session)}/messages`, {
+  return asPerson("POST", `/api/v2/agents/${encodeURIComponent(session)}/comments`, {
     body: `${marker} - a direct message.`,
     delivery: "aside",
   });
 }
 
 function roleMessage(marker: string): Promise<unknown> {
-  return asPerson("POST", `/api/v1/issues/${encodeURIComponent(issueKey)}/messages`, {
-    body: `${marker} - a direct message to role:${role}.`,
+  return asPerson("POST", `/api/v1/issues/${encodeURIComponent(issueKey)}/comments`, {
+    body: `${marker} - a message to role:${role}.`,
     delivery: "aside",
-    target: `role:${role}`,
+    mentions: [{ target: `role:${role}` }],
   });
 }
 
@@ -903,11 +903,11 @@ function deliveryState(answer: unknown): string {
  *  answered, or, after an answer of pending, the one the message reads. */
 async function settledState(created: unknown): Promise<string> {
   let state = deliveryState(created);
-  const path = `/api/v1/messages/${encodeURIComponent(String((created as Json).id))}`;
+  const path = `/api/v1/comments/${encodeURIComponent(String((created as Json).id))}`;
   const deadline = Date.now() + copyWaitMs;
   while (state === "pending" && Date.now() < deadline) {
     await Bun.sleep(200);
-    state = deliveryState(((await asPerson("GET", path)) as Json).message);
+    state = deliveryState(((await asPerson("GET", path)) as Json).comment);
   }
   return state;
 }

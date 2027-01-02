@@ -189,7 +189,11 @@ for (const [width, height] of [
       )
     );
     expect(text).toMatchObject({ height, width: button?.width });
-    const [wrapped, cut] = await row(page, "page", "narrow").evaluateAll((faces) =>
+    const [wrapped, cut, wrappedChoice, shortChoice] = await row(
+      page,
+      "page",
+      "narrow"
+    ).evaluateAll((faces) =>
       faces.map((face) => {
         const words = document.createRange();
         words.selectNodeContents(face);
@@ -206,6 +210,9 @@ for (const [width, height] of [
     expect(wrapped).toMatchObject({ inColumn: true, whole: true });
     expect(wrapped?.height).toBeGreaterThan(height);
     expect(cut).toMatchObject({ height, inColumn: true });
+    expect(wrappedChoice).toMatchObject({ inColumn: true, whole: true });
+    expect(wrappedChoice?.height).toBeGreaterThan(height);
+    expect(shortChoice).toMatchObject({ height, inColumn: true, whole: true });
   });
 }
 
@@ -375,7 +382,7 @@ test.describe("with a touch screen", () => {
   for (const width of [1440, 390]) {
     test(`each chip keeps a 44 px target of its own at ${width} px`, async ({ page }) => {
       await open(page, width);
-      await expectOwnTouchTargets(page, 82);
+      await expectOwnTouchTargets(page, 86);
     });
   }
 });

@@ -652,6 +652,17 @@ class RequiredTest(RequiredFixture):
             with self.subTest(package=package):
                 self.assertEqual(expected, related({package}, {lean: '100644'}, set(), False))
 
+    def test_the_lock_classes_follow_the_daemon_and_the_model(self):
+        related = runpy.run_path(str(SCRIPT))['related_targets']
+        classes = 'packages/daemon/internal/platform/pg/lockorder'
+        selected = {f'//{classes}:lockorder_test'}
+        for package, expected in (
+            ('packages/daemon', selected), ('packages/daemon/internal/admit', selected), ('packages/daemon/cmd/legiond', selected),
+            ('tests/models', selected), ('packages/envoy/internal/store', set()),
+        ):
+            with self.subTest(package=package):
+                self.assertEqual(expected, related({package}, {classes: '100644'}, set(), False))
+
     def test_a_change_of_the_server_selects_the_dead_code_and_import_checks(self):
         server = 'packages/envoy/cmd/dispatch'
         dead_code = 'packages/envoy/checks/dead-code'

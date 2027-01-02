@@ -8,14 +8,14 @@ import { commentThreadPage } from "../../__tests__/comment-fixture";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { answerRequests } from "../../__tests__/network";
 import { api } from "../../api/client";
-import * as readersPlace from "../doc/readers-place";
+import { KeymapProvider } from "../../components/KeymapProvider";
+import * as readersPlace from "../../lib/readers-place";
 import { DocumentRuntime } from "../doc/runtime";
 import { IssuePage } from "../issue-page/IssuePage";
 import { MarginProvider } from "../margin/margin-context";
 import { DESKTOP_WIDTH, issue, stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
-import { KeymapProvider } from "../shell/KeymapProvider";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -52,7 +52,6 @@ test("the address of a handoff opens the Conversation tab with that handoff's ca
     spyOn(api, "listIssueAskThreads").mockResolvedValue([]),
     spyOn(api, "listComments").mockResolvedValue([]),
     spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage([])),
-    spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "listHandoffs").mockResolvedValue(listed),
     spyOn(api, "listAgents").mockResolvedValue([]),
     spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),

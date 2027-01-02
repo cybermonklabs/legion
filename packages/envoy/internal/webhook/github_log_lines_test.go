@@ -343,8 +343,7 @@ func TestGitHubCheckRunLineKeepsRecordObservationSeparateFromPublicationsAndErro
 		wantPublished       int
 		result, observation string
 	}{
-		{"readiness_and_copy", ciCopyStatusApp, true, 3, "stored", "redelivery"},
-		{"copy_only", "5341240", true, 2, "stored", "redelivery"},
+		{"copies_on", ciCopyStatusApp, true, 2, "stored", "redelivery"},
 		{"copies_off", ciCopyStatusApp, false, 0, "duplicate", "redelivery"},
 	} {
 		t.Run(setting.name, func(t *testing.T) {

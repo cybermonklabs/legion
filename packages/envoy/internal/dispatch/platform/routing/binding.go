@@ -33,9 +33,11 @@ import (
 // request the decoder does not read. ErrorWriter answers an error as the server's error writer
 // does, for WriteError. Problem is the server's refusal for an error that a typed handler returned,
 // for ProblemFor; its error line names operation as its site. Refused is told the refusal that a
-// typed handler returned as its error, which Huma writes itself, so that the server keeps the same
-// record of it as of one that its own writers write. LeaveOut takes members out of an answer at a
-// past time, for the function LeaveOut.
+// typed handler or its body's own check returned ready-made, which Huma writes itself, so that the
+// server keeps the same record of it as of one that its own writers write. DropAnswer lets go of the
+// request's Idempotency-Key, with no answer kept under it, where the request was refused before its
+// handler began (MarkRefused). LeaveOut takes members out of an answer at a past time, for the function
+// LeaveOut.
 type Request struct {
 	Query       any
 	Values      map[string][]string
@@ -52,12 +54,18 @@ type Request struct {
 	ErrorWriter func(w http.ResponseWriter, r *http.Request, err error)
 	Problem     func(ctx context.Context, operation string, err error) *Problem
 	Refused     func(refusal *Problem)
+	DropAnswer  func()
 	LeaveOut    func(members ...string)
 
-	writer   http.ResponseWriter
-	address  *url.URL
-	handling bool
+	writer            http.ResponseWriter
+	address           *url.URL
+	handling, refused bool
 }
+
+// MarkRefused notes that the request was refused before its handler. Huma asks the error constructor for the refusal of
+// a typed handler's error too, and that one is the handler's own answer: once the handler has begun,
+// MarkRefused does nothing.
+func (request *Request) MarkRefused() { request.refused = request.refused || !request.handling }
 
 // Writer is the writer that the chain gave the operation's handler, and nil for a value that
 // Compose did not put on its request. Huma asks for the refusal of a typed handler's error with the
@@ -143,12 +151,16 @@ func NewCallers(optional func() (any, bool, error), from func(supplied any) (any
 // before the server answers it from what it stored under the key. The first runs before the key is
 // looked up. The second gets the body of the stored success, before it is answered again, and answers what this
 // caller gets: that body, or a cut of it. An error of either refuses the request, and a nil hook checks nothing.
+//
+// Recovery answers the repeat of a write that was committed and whose answer was lost. A binding without
+// one has such a repeat refused, since the server knows only that the write stands.
 type Hooks struct {
 	Project                func(ctx context.Context, path PathValues) (project string, private bool, err error)
 	DocumentOwner          func(ctx context.Context, path PathValues) (project string, private bool, err error)
 	ID                     func(ctx context.Context, viewer any, path PathValues, hole, prefix string) (id string, err error)
 	AuthorizeRequestKey    func(ctx context.Context, request *Request) error
 	AuthorizeStoredSuccess func(ctx context.Context, request *Request, stored []byte) (answer []byte, err error)
+	Recovery               *Recovery
 }
 
 // PathValues is the values of a route pattern's wildcards, as an *http.Request holds them.
@@ -166,6 +178,7 @@ type HookNeeds struct {
 type Binding struct {
 	facts    OperationFacts
 	shape    inputShape
+	output   reflect.Type
 	hooks    Hooks
 	typed    bool
 	handled  bool
@@ -197,18 +210,17 @@ func Bind[I, O any](op Operation[I, O], h func(context.Context, *I) (*O, error),
 		if !ok {
 			return nil, fmt.Errorf("%s %s: the request reached its handler with no request value", facts.Ref.Method, facts.Ref.Path)
 		}
-		if err := fill(reflect.ValueOf(input).Elem(), request); err != nil {
-			return nil, err
+		var output *O
+		err := fill(reflect.ValueOf(input).Elem(), request)
+		if err != nil {
+			request.MarkRefused()
+		} else {
+			request.handling = true
+			output, err = h(ctx, input)
 		}
-		request.handling = true
-		output, err := h(ctx, input)
-		if refusal, refused := errors.AsType[*Problem](err); refused {
-			if refusal.code == "" {
-				return nil, fmt.Errorf("the handler answered an error that Huma made, %d %q, which has no code of the API", refusal.status, refusal.message)
-			}
-			if request.Refused != nil {
-				request.Refused(refusal)
-			}
+		err = coded(err)
+		if refusal, refused := errors.AsType[*Problem](err); refused && request.Refused != nil {
+			request.Refused(refusal)
 		}
 		if output != nil {
 			if status := reflect.ValueOf(output).Elem().FieldByName("Status"); status.IsValid() && status.Kind() == reflect.Int && status.IsZero() {
@@ -217,7 +229,7 @@ func Bind[I, O any](op Operation[I, O], h func(context.Context, *I) (*O, error),
 		}
 		return output, err
 	}
-	return Binding{facts: facts, shape: shape, hooks: hooks, typed: true, handled: h != nil, register: func(api huma.API, facts OperationFacts) {
+	return Binding{facts: facts, shape: shape, output: reflect.TypeFor[O](), hooks: hooks, typed: true, handled: h != nil, register: func(api huma.API, facts OperationFacts) {
 		register(api, facts, shape, func(ctx context.Context, input *I) (*O, error) {
 			return handle(ctx, input, shape.complete)
 		}, func(ctx context.Context) (*O, error) {
@@ -230,7 +242,7 @@ func Bind[I, O any](op Operation[I, O], h func(context.Context, *I) (*O, error),
 // chain gives it, and reads its input with Operation.Input; Huma's own read and write steps never run.
 func BindHandler[I, O any](op Operation[I, O], h http.HandlerFunc, hooks Hooks) Binding {
 	facts, shape := op.Facts(), op.input()
-	return Binding{facts: facts, shape: shape, hooks: hooks, handled: h != nil, handler: h, register: func(api huma.API, facts OperationFacts) {
+	return Binding{facts: facts, shape: shape, output: reflect.TypeFor[O](), hooks: hooks, handled: h != nil, handler: h, register: func(api huma.API, facts OperationFacts) {
 		register[I, O](api, facts, shape, nil, func(context.Context) (*O, error) {
 			return nil, fmt.Errorf("%s %s: Huma reached the handler step of a generated operation", facts.Ref.Method, facts.Ref.Path)
 		})
@@ -314,6 +326,11 @@ func Compose(api huma.API, layer Layer, bindings []Binding) error {
 				return fmt.Errorf("%s %s of module %s at %s: %w", facts.Ref.Method, facts.Ref.Path, facts.Module, at.Huma.Path, err)
 			}
 		}
+		if recovery := binding.hooks.Recovery; recovery != nil {
+			if err := recovery.fits(binding); err != nil {
+				return fmt.Errorf("%s %s of module %s: %w", facts.Ref.Method, facts.Ref.Path, facts.Module, err)
+			}
+		}
 		needs := layer.Needs(facts)
 		for _, hook := range []struct {
 			name   string
@@ -348,10 +365,7 @@ func (binding Binding) serve(api huma.API, layer Layer, facts OperationFacts) {
 	registered := facts
 	registered.Huma.RequestBody = nil
 	if facts.Reader == ReadByHuma {
-		// The chain holds the body to the policy's limit and the server's deadlines, before Huma has it.
 		registered.Huma.MaxBodyBytes = -1
-		// passedOver names the keys that the operation declares, which Huma's own refusal does not. Huma's stays
-		// behind it, so that no key passes if the two ever read the input otherwise.
 		registered.Huma.RejectUnknownQueryParameters = true
 		registered.Huma.Middlewares = append(huma.Middlewares{func(ctx huma.Context, next func(huma.Context)) {
 			if err := binding.shape.passedOver(ctx, !facts.Policy.NoSession); err != nil {
@@ -373,7 +387,8 @@ func (binding Binding) serve(api huma.API, layer Layer, facts OperationFacts) {
 func (binding Binding) innermost(layer Layer, reader Reader, operation *huma.Operation, answer func(huma.Context)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var raw []byte
-		if value := layer.Request(r); value != nil {
+		value := layer.Request(r)
+		if value != nil {
 			value.writer, value.address = w, r.URL
 			if binding.reader != nil {
 				request := r
@@ -395,6 +410,9 @@ func (binding Binding) innermost(layer Layer, reader Reader, operation *huma.Ope
 		}
 		asked.Body = io.NopCloser(bytes.NewReader(raw))
 		answer(readContext{requestContext: humago.NewContext(operation, asked, w), query: r.URL.Query()})
+		if value != nil && value.refused && value.DropAnswer != nil {
+			value.DropAnswer()
+		}
 	})
 }
 
@@ -482,14 +500,17 @@ type RawOrJSON[T any] struct {
 	Body               any
 }
 
-// JSONOf names the type of an answer's JSON where the output's Body is an any. An output embeds it.
+// JSONOf names the type of an answer's JSON where the output's Body does not. An output embeds it.
 type JSONOf[T any] struct{}
 
 func (JSONOf[T]) jsonType() reflect.Type { return reflect.TypeFor[T]() }
 
-// answerType is the type that output answers as JSON, or nil where it answers bytes, a stream or
+// answerType is the type that output answers as JSON, or nil where it answers only bytes or a stream, or
 // nothing.
 func answerType(output reflect.Type) (typ reflect.Type, err error) {
+	if named, ok := reflect.Zero(output).Interface().(interface{ jsonType() reflect.Type }); ok {
+		return named.jsonType(), nil
+	}
 	body, has := output.FieldByName("Body")
 	if !has || body.Type.Kind() == reflect.Func || body.Type == reflect.TypeFor[[]byte]() {
 		return nil, nil
@@ -497,11 +518,7 @@ func answerType(output reflect.Type) (typ reflect.Type, err error) {
 	if body.Type.Kind() != reflect.Interface {
 		return body.Type, nil
 	}
-	named, ok := reflect.Zero(output).Interface().(interface{ jsonType() reflect.Type })
-	if !ok {
-		return nil, fmt.Errorf("the Body of its output %s is an %s, and the output embeds no routing.JSONOf that names its JSON", output, body.Type)
-	}
-	return named.jsonType(), nil
+	return nil, fmt.Errorf("the Body of its output %s is an %s, and the output embeds no routing.JSONOf that names its JSON", output, body.Type)
 }
 
 // Stream is an answer whose body function sets its headers and status, then writes and flushes
@@ -510,8 +527,9 @@ type Stream = huma.StreamResponse
 
 // Answer is one decoded answer of an operation: its status and headers, and its output, whose
 // body is the JSON answer decoded into the output type's Body, or a raw answer's bytes; for a
-// stream, its frames. WriteRecipients is the write_recipients member that the server adds to a
-// write's answer, as its JSON, which no output type states; it is nil where the answer holds none.
+// stream, its frames. A JSONOrEvents is one of the two: its Value, or the frames. WriteRecipients is
+// the write_recipients member that the server adds to a write's answer, as its JSON, which no output
+// type states; it is nil where the answer holds none.
 type Answer[O any] struct {
 	Status          int
 	Header          http.Header
@@ -561,14 +579,19 @@ func (op Operation[I, O]) decode(status int, header http.Header, body []byte, st
 		}
 		return nil
 	}
+	media, _, _ := mime.ParseMediaType(header.Get("Content-Type"))
+	either, both := any(output).(jsonOrEvents)
 	switch {
 	case !bodyField.IsValid(), status == http.StatusNoContent, status == http.StatusNotModified:
+	case both && media != EventStreamType:
+		if err := decodeInto(either.json()); err != nil {
+			return answer, err
+		}
 	case bodyField.Kind() == reflect.Func:
 		answer.Frames = splitFrames(body)
 	case bodyField.Type() == reflect.TypeFor[[]byte]():
 		bodyField.SetBytes(body)
 	case bodyField.Kind() == reflect.Interface:
-		media, _, _ := mime.ParseMediaType(header.Get("Content-Type"))
 		typ, err := answerType(value.Type())
 		if err != nil {
 			return answer, err

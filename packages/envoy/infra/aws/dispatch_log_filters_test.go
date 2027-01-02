@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/infra/aws/rendering"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 	"github.com/sjawhar/envoy/infra/render"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/poolguard"
@@ -83,7 +82,7 @@ func TestDispatchLogFiltersCountTheLinesDispatchWrites(t *testing.T) {
 	logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
 	ctx, release := poolguard.HoldsConnection(t.Context())
 	defer release()
-	_, err = store.NewPool(nil).Begin(ctx)
+	_, err = poolguard.ForConcurrentRead(ctx)
 	require.ErrorIs(t, err, poolguard.ErrNestedAcquire)
 
 	const poolMessage = "dispatch: second pooled connection requested while one is held"
@@ -104,7 +103,7 @@ func TestDispatchLogFiltersCountTheLinesDispatchWrites(t *testing.T) {
 
 	var cloud logtest.Buffer
 	logtest.SetDefault(t, logging.NewCloudHandler(&cloud))
-	_, err = store.NewPool(nil).Begin(ctx)
+	_, err = poolguard.ForConcurrentRead(ctx)
 	require.ErrorIs(t, err, poolguard.ErrNestedAcquire)
 	poolJSONPattern := dispatchFilter(t, children, "nested-pool-acquire-json-filter")
 	var cloudWritten, cloudCounted []string

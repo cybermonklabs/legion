@@ -25,13 +25,41 @@ var keyCountWrittenAt = map[string]string{"doc_checkpoints": "", "post_body_hist
 //     and elsewhere only where it has kept no second project of that source. Nobody reads a row with NobodyTarget, so that
 //     one lacks nothing.
 //   - Strict says that it has one too many, or lacks a person who may read its source, so fewer people do.
+//   - Unsure says that the row can be right or wrong, and nothing stored tells which: a search of an agent without a project
+//     that has one now. The agent can have got it before the search or after.
 //   - Baseless says that the row claims a source that it has not.
 type keyCountSources struct {
-	From, Astray, Follows, Open, Strict, Baseless string
+	From, Astray, Follows, Open, Strict, Unsure, Baseless string
 }
 
-// keyCountIssues names the column that holds the issue of a row whose writer gives it the issue's project.
-var keyCountIssues = map[string]string{"issue_facts": "issue_key", "issue_filings": "issue_key", "issue_folds": "key", "issue_last_event": "key"}
+// keyCountItem names the columns that hold the item of a row whose writer gives it that item's project: an issue's key, and a
+// document's id for a row that names no issue.
+type keyCountItem struct{ issue, document string }
+
+// keyCountItems is compared where the column is set and the item is there. The parent of an issue that was not made
+// (near_copy_checks.parent_key) is not here, because it can stand in another project.
+var keyCountItems = map[string]keyCountItem{
+	"core_outage_items":       {issue: "dispatch_issue"},
+	"issue_component_members": {issue: "issue_key"},
+	"issue_facts":             {issue: "issue_key"},
+	"issue_filings":           {issue: "issue_key"},
+	"issue_folds":             {issue: "key"},
+	"issue_last_event":        {issue: "key"},
+	"legion_current":          {issue: "issue_key"},
+	"legion_observations":     {issue: "issue_key"},
+	"near_copy_checks":        {issue: "issue_key"},
+	"related_checks":          {issue: "source_issue_key", document: "source_artifact_id"},
+}
+
+// projectSQL reads the project of the item that row names. A file in an agent's conversation is left out, because it follows
+// its newest version.
+func (item keyCountItem) projectSQL(row string) string {
+	project := "(select p.project_key from public.issues p where p.key = " + row + "." + item.issue + ")"
+	if item.document != "" {
+		project = "coalesce(" + project + ", (select p.subject_project from public.artifacts p where p.id = " + row + "." + item.document + " and p.session_id is null))"
+	}
+	return project
+}
 
 // asWritten reads the second projects that row t had to take when it was written, where its source can have got one since:
 // a receipt without an error holds no word of the agent whose error the attempt got later, and a run that its writer placed
@@ -54,15 +82,17 @@ func (read asWritten) projects(edge RowSecurityParent, project string) string {
 
 func (l RowSecurityList) countedSources(name string) (keyCountSources, error) {
 	table := l[name]
-	asks := keyCountSources{Astray: "false", Follows: "false", Open: "false", Strict: "false", Baseless: "false"}
-	if table.Placed == issuesProject {
-		column, known := keyCountIssues[name]
-		if !known {
-			return asks, fmt.Errorf("%s takes the project of an issue, and keyCountIssues does not say which column names that", name)
-		}
-		asks.Astray = "exists (select from public.issues p where p.key = t." + column + " and p.project_key is distinct from t." + table.KeyColumn() + ")"
-	} else if name == "issues" {
-		asks.Astray = "exists (select from public.projects p where p.key = split_part(t.key, '-', 1) and p.key <> t.project_key)"
+	asks := keyCountSources{Astray: "false", Follows: "false", Open: "false", Strict: "false", Unsure: "false", Baseless: "false"}
+	if item, known := keyCountItems[name]; known {
+		asks.Astray = item.projectSQL("t") + " <> t." + table.KeyColumn()
+	} else if table.Placed == issuesProject {
+		return asks, fmt.Errorf("%s takes the project of an issue, and keyCountItems does not say which column names that", name)
+	}
+	switch name {
+	case "issues":
+		asks.Astray = "split_part(t.key, '-', 1) <> t.project_key"
+	case "search_records":
+		asks.Unsure = "t.caller_kind = 'session' and t.maker_project_key is null and exists (select from public.agent_sessions s where s.id = t.caller_id and s.project_key is not null)"
 	}
 	if table.TargetOnly || table.sourceRuled() || len(table.CustomKeyColumns) != 0 {
 		return asks, nil

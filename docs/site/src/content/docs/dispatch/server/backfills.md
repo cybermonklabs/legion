@@ -158,7 +158,7 @@ Any login but the owner gets a refusal and no smaller count.
 To see a wrong row days before the fill ends, name tables behind the options, as in `envoy-dispatch key-fill count --duty 0.25 comments issue_links`.
 That counts only these, also while the fill goes on with others or is paused, and its exit codes speak of these alone.
 It counts a table once the fill has ended the steps of this table and of every table that its keys come from, and otherwise names the steps that are left and ends with 4.
-Most tables are ready as soon as their own step has ended: in January 2027 that was 149 of 156, and three more, `artifacts`, `going_requests` and `going_request_posts`, a few steps later.
+Most tables are ready as soon as their own step has ended: in January 2027 that was 152 of 159, and three more, `artifacts`, `going_requests` and `going_request_posts`, a few steps later.
 Only `events` and the tables whose keys come from there (`outbox_role_copy_expiries`, `project_access_changes` and `word_questions`) wait for the last step but one.
 A table whose keys no release judges yet, such as `graph_tuples`, cannot be named.
 Count all tables once the fill has ended, whatever you have counted before.
@@ -176,6 +176,7 @@ Six numbers of each table have to be 0:
 - The rows in another project than the row that they were made from, or with another owner or reader: an event, a delivery, an older text or a document's update keeps the keys of its source as a copy.
   No statement of the server moves a source to another project, except that a file in an agent's conversation follows its newest version, so a difference is wrong, also where somebody moved an item by hand.
   An issue has to stand in the project that its key begins with.
+  A row that only names an issue, such as a check for near copies, has to stand in the project of that issue.
 
 - The rows that lack a second project or owner of their source, such as the project of a quoted message.
   More people can read them than their source.
@@ -189,21 +190,32 @@ Below them it prints a statement that gives these rows the keys of their sources
 To put such rows right:
 
 1. Look at why they differ, and correct the source where that is the wrong one.
+   A message that went to its recipient's project because nobody knew its writer then goes to its writer's project by the repair, as a new message would.
 
 2. Run the printed statement as the tables' owner.
-   It is one `do` block for all tables but those of an issue, where it is an `update`.
+   It is one `do` block, or one `update` for `issues` and for a table whose rows take their project from no other row.
    Run it whole and never its parts one by one: it switches the trigger that keeps the stored keys off and on again, and its lock keeps every other save waiting until it has ended.
    A part of its own would switch the trigger off for everybody.
 
 3. Count again, because the count shows no more than five rows of each table, and a copy can only be right once its source is.
 
-A table without a printed statement says by itself which project its rows belong to, so nothing in the database can tell what is right there.
+Some wrong rows come without a printed statement:
 
-Three numbers do not change how the count ends:
+- Those that only `envoy-dispatch key-fill begin-again` repairs, such as an agent's session in `agent_sessions` whose project an older server did not store.
+  The count says so in a line of its own.
+
+- Those of a table whose rows say by themselves which project they belong to, so nothing in the database can tell what is right there.
+
+Four numbers do not change how the count ends.
+Nothing can judge the rows of the first two, so the count shows up to five of each table for you to look at, and the last line says how many there are:
 
 - The rows that stand in no project and whose writer nobody knows, such as the title of a session without its entry in `events`.
   Expect 0 there, or a few old rows.
   If there are more, something writes rows without naming their writer: find out what, before the first private project.
+
+- The searches of an agent without a project that has one now (`search_records`).
+  Such a search is right if the agent got its project only later, and nothing stored tells when that was, so look at each.
+  If the agent had its project at `searched_at`, set `maker_project_key` to it.
 
 - The rows that fewer people can read than their source, because they have a second project too many or lack a reader that the source got later.
   In three tables this is how it should be, so expect many there: a run keeps each project that it was told of (`going_runs`), and a failed delivery also carries the project of the agent that wrote its reason (`comment_deliveries` and `message_deliveries`).
@@ -216,8 +228,8 @@ The last lines say how the count ended, and `N of M tables read` has to name the
 
 | Exit code | Meaning |
 | --- | --- |
-| 0 | No key is wrong. This is one of the conditions for `envoy-dispatch row-security on`, which `envoy-dispatch row-security status` lists for a person to check. |
-| 1 | A key is wrong, a row is not complete, or the count is not: a table could not be read, it had less than half of the rows that PostgreSQL expects (asked only where that is 1,000 or more), or the program does not judge one that has a column for a key yet. The count names it. |
+| 0 | No key is known to be wrong, which is not always nothing to look at: rows that nothing can judge end with 0 too. The last line gives their number, and the lines above show up to five of each table. 0 is one of the conditions for `envoy-dispatch row-security on`, which `envoy-dispatch row-security status` lists for a person to check. |
+| 1 | A key is wrong, a row is not complete, or the count is not: a table could not be read, it had less than half of the rows that PostgreSQL expects (asked only where that is 1,000 or more), or the program does not judge one that has a column for a key yet. Also a replica that is still behind after 15 minutes, and a database in which no server is registered. The count names it. |
 | 2 | The words of the command are wrong, or this release judges no keys of a named table. Nothing was read. |
 | 4 | Something is in the way: a server of another build, a migration, a lock, a step of the fill that is left, or a pause. |
 
@@ -234,8 +246,9 @@ What to do next:
 - **After 4:** count again once the named thing has gone.
   A pause does not pass by itself: set `paused = false` in `key_fill_control` first.
 
-Every count of all tables ends with 1 until a release judges the last ones, the graph's among them.
-The key fill leaves `search_items` out, so the count names its rows as unfinished until a release takes the key columns of that table away, and such a line is no fault.
+Every count of all tables ends with 1 until a release judges the last tables, the graph's among them.
+In production the step of `search_items` is closed by hand before the fill begins, so the count names that table's rows as unfinished there until a release takes its key columns away, and such a line is no fault.
+Everywhere else the fill walks that table like the others.
 A table that the database no longer has is passed over, and a line says so.
 A table whose keys come from one that is gone ends the count with 1, because nobody can judge its rows.
 
@@ -293,7 +306,8 @@ Raise `refs.BlockIndexMarkingRule` when what a pass or its tick owes changes (wh
 Block-index event reads stop at the safe horizon because event ids are not commit order and an uncapped cursor can pass an event that is still committing.
 Every tick with a proven safe horizon reads its events, also with no other build live, because an earlier build writes rows with no node and sets no mark.
 Events also owe the object pass, because that build can hold every period of the shared lease while it serves.
-The object pass runs in a loop of its own, under the lease `object-nodes`: it reads four tables and every document node to their end, which takes more than a minute at ten times production's rows, and large documents wait for the block index's lease.
+The object pass runs in a loop of its own, under the lease `object-nodes`: it reads three tables (the issues, the documents and the asks) and every document node to their end, which takes more than a minute at ten times production's rows, and large documents wait for the block index's lease.
+For the comments the pass reads no table whole (`graphcensus.writeCommentPass`): it takes the comments naming no node through an index of those alone (`comments_naming_no_node`), and one batch of 200 direct posts a run from a cursor.
 One process of a build runs it ten minutes after the build's last pass ended (`block_index_event_cursors.object_nodes_finished_at`), at each tick while another build serves, and once events owe it.
 It logs `dispatch: object pass` when it wrote something.
 The tick takes document revision rows before nodes, matching the block writers' lock order to avoid a cycle.
@@ -306,6 +320,22 @@ The comment backfill locks the owner and rereads the row, so that a cached batch
 
 An eventless conversation upload from a build that writes no node can appear as `missing` in the census until the periodic object pass reaches it.
 The orphan sweep leaves a document's block descendants alone because physical removal accepts no stored writing.
+
+Release 1, which makes every stored message a comment with the same id, gives its block-index loop a second tick, the moved posts' tick (`docs.Service.ReconcileMovedPosts`).
+It marks the copied posts owed their embedding windows (`oweMovedWindows`), 32 at a time in id order from the cursor `moved_posts_copy.windows_cursor`, which is null once every post has been reached.
+That tick runs in a process whose roles include `worker`, on the lease connection of the job `block index reconciliation`.
+Its lease is its own, `moved-posts`, which the release before never takes, so a process of that release that serves each period of the shared `block-index` lease first does not hold it back.
+A tick that marked any logs `dispatch: moved posts` with `windows_owed`, the copied posts it marked.
+The block-index tick's window arm and the embedding queue then window and embed an old post as they do any comment.
+It marks a group only while no embedding waits and fewer than 32 comments wait for windows, so an issue, document or comment written now waits behind one group at most, and nobody waits for the old posts.
+They are done at about one group a minute at best, some 25 hours for 49,000, and on a server whose writes keep the queue filled they can take days.
+A group is 32 since a post holds about two windows, so a group's fit in one call of the embedder (96 texts).
+A comment whose windows fail each time stays owed, and 32 of those hold the old posts back until they are repaired.
+A post whose windows were written since the copy, a deleted post and a post with no issue are passed over.
+A deployment with no embedder never empties the queue, so its old posts wait until it has one.
+Before any process of release 1 serves, the release pass that copies the moved posts (`moved-posts-copy`) records, once every step of the copy has ended and before it marks the copy done, the block texts of each post that the release before had indexed (`docs.DrainCopiedBlockTexts`).
+Where the drain fails, the pass fails and leaves the copy not done, and its next run goes on from the posts still queued.
+The store's [rolling-release notes](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases) give the locks and the record in full.
 
 ### The recipients' catch-up pass
 
@@ -357,7 +387,7 @@ Two settings drive it, each read once at boot:
 
 **The first delta row sets how far back a rollback can go.**
 From it on, also in the middle of a roll, no build before `legion-envoy-v42.0.0` is a rollback target, since it reads a delta row as a file version.
-The [rollback floor](/legion/dispatch/server/processes/#two-builds-at-once) is above it, so every release that Dispatch may be rolled back to reads delta rows.
+The [rollback floor](/legion/dispatch/server/processes/#running-more-than-one-process) is above it, so every release that Dispatch may be rolled back to reads delta rows.
 A roll from a build before `legion-envoy-v42.0.0` writes that row once every process of that build is replaced.
 A roll from `legion-envoy-v42.0.0` or later writes it while both builds serve, about 30 seconds after the first `worker` process starts, and both builds read it.
 A deployment that must keep a rollback past `legion-envoy-v42.0.0` open starts every process with `DISPATCH_VERSION_PASS=off` until it no longer needs it.

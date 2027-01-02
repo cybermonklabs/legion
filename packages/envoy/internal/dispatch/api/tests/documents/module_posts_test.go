@@ -86,11 +86,13 @@ var _ = scopedReadInventoryByModule.Add("scopedReadInventoryByModule", map[strin
 			target: scopedItem("/api/v2/messages/", "mR", ""), texts: scopedMessageThreadV2, expect: scopedNames("mR", "mRr")},
 		{route: "/api/v2/messages/{id}", form: "with its blocks", kinds: []string{"message"},
 			target: scopedItem("/api/v2/messages/", "mS", "?include=blocks"), texts: scopedMessageThreadV2, expect: scopedNames("mS", "mSr")},
-		{route: "/api/v2/messages/{id}", form: "a reply with its blocks", kinds: []string{"message"},
+		{route: "/api/v2/messages/{id}", form: "a reply with its blocks", kinds: []string{"comment"},
 			target: scopedItem("/api/v2/messages/", "mSr", "?include=blocks"),
 			texts:  []scopedTextAt{{path: "blocks.item"}, {path: "blocks.item.parent"}}, expect: scopedNames("mSr", "mS")},
-		{route: "/api/v2/messages/{id}", form: "a short id", kinds: []string{"message"}, status: http.StatusConflict,
+		{route: "/api/v2/messages/{id}", form: "a short id", kinds: []string{"comment"}, status: http.StatusConflict,
 			target: scopedFixed("/api/v2/messages/" + scopedReadMessagePrefix), texts: scopedCandidates, expect: scopedNames("pm1", "pm2")},
+		{route: "/api/v2/agents/{session_id}/comments", kinds: []string{"comment"},
+			target: scopedFixed("/api/v2/agents/" + scopedReadSession + "/comments?limit=200"), texts: scopedConversationItems, expect: scopedAgentConversations()},
 		{route: "/api/v2/agents/{session_id}/messages", kinds: []string{"message"},
 			target: scopedFixed("/api/v2/agents/" + scopedReadSession + "/messages?limit=200"), texts: scopedMessageItems, expect: scopedAgentConversations()},
 		{route: "/api/v2/broadcasts/{id}", kinds: []string{"message"},
@@ -126,6 +128,13 @@ var _ = contentWriteProbesByModule.Add("contentWriteProbesByModule", map[string]
 			}},
 			{"POST /api/v2/comments/{id}/replies", f.threads.ID, http.StatusCreated, func(t *testing.T) *httptest.ResponseRecorder {
 				return apitest.BearerRequest(t, f.handler, http.MethodPost, "/api/v2/comments/"+f.mentioned(t)+"/replies", f.reply)
+			}},
+			{"POST /api/v2/comments/{id}/direct-replies", f.threads.ID, http.StatusCreated, func(t *testing.T) *httptest.ResponseRecorder {
+				return apitest.BearerRequest(t, f.handler, http.MethodPost, "/api/v2/comments/"+f.directPost(t)+"/direct-replies", f.reply)
+			}},
+			{"PUT /api/v2/comments/{id}/deliveries/{attempt}/state", f.threads.ID, http.StatusOK, func(t *testing.T) *httptest.ResponseRecorder {
+				return apitest.BearerRequest(t, f.handler, http.MethodPut, "/api/v2/comments/"+f.directPost(t)+"/deliveries/1/state",
+					map[string]any{"actor": map[string]any{"kind": "session", "id": apitest.TourRecipient}, "state": "accepted"})
 			}},
 			{"PUT /api/v2/comments/{id}/followers/{session_id}", f.threads.ID, http.StatusOK,
 				f.request(http.MethodPut, "/api/v2/comments/"+f.followedThread+"/followers/"+f.threadFollower, nil)},

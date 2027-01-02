@@ -45,7 +45,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			(&Server{Server: s}).rereadDeletedComment(arg0, arg1, arg2, arg3, arg4)
 		},
 		Refusals: core.DocumentRefusals(core.PlanDocumentWriteRefusals(
-			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, CommentMissingRefusal, commentDocumentMissingRefusal, core.DocumentDeletedRefusal, core.NotAuthorRefusal, core.PostDeletedRefusal, deleteRacedSendRefusal,
+			core.UndeclaredKeyRefusal, CorrectionOfDirectRefusal, core.OwnerBusyRefusal, CommentMissingRefusal, commentDocumentMissingRefusal, core.DocumentDeletedRefusal, core.NotAuthorRefusal, core.PostDeletedRefusal, deleteRacedSendRefusal,
 			core.EditLostRefusal, core.DocumentPastSizeBoundRefusal,
 		)...),
 	}

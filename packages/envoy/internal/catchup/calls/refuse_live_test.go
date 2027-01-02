@@ -104,9 +104,8 @@ func TestARefusalWritesItsThreeStepsInOrder(t *testing.T) {
 	require.Equal(t, record, first[0].subject)
 	require.Equal(t, "refusal.catchup."+word, first[0].id)
 
-	status, err := stopsAt(recordsBucket + "session." + session)
-	require.NoError(t, err)
-	require.Equal(t, native.SessionRefuseStatusRefused, status, "both writes stand, so only the mark is missing")
+	_, err = stopsAt(recordsBucket + "session." + session)
+	require.ErrorAs(t, err, &again, "both writes stand, but a page would still bring the copy")
 	require.Equal(t, reserved, s.refused(session))
 	both := s.letters()
 	require.Len(t, both, 2)
@@ -118,7 +117,7 @@ func TestARefusalWritesItsThreeStepsInOrder(t *testing.T) {
 	require.Equal(t, word, told.EventID)
 	require.Zero(t, s.fate(Rejected))
 
-	status, err = s.refusalOf(s.replica, session, fullScope, session, copied.Seq)
+	status, err := s.refusalOf(s.replica, session, fullScope, session, copied.Seq)
 	require.NoError(t, err)
 	require.Equal(t, native.SessionRefuseStatusRefused, status)
 	require.Equal(t, both, s.letters(), "the sender hears once")

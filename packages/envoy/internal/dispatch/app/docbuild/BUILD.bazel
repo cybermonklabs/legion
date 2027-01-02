@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "docbuild",
+    srcs = ["docbuild.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/app/docbuild",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/api/humaserve",
+        "//packages/envoy/internal/dispatch/app/humadoc",
+        "//packages/envoy/internal/dispatch/platform/routing",
+    ],
+)

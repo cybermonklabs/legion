@@ -142,6 +142,40 @@ func TestAClaudeAgentRunResumesTheRegisteredConversationWithoutATranscript(t *te
 	}
 }
 
+type codexSpecs struct {
+	*testSpecs
+	program string
+}
+
+func (s codexSpecs) SpawnSpec(ctx context.Context, c Claim) (runtime.SpawnSpec, error) {
+	spec, err := s.testSpecs.SpawnSpec(ctx, c)
+	spec.Backend, spec.AgentProgram = runtime.BackendCodex, s.program
+	return spec, err
+}
+
+func TestOnlyTheLauncherGoesOnWithACodexConversationThatHasNoFile(t *testing.T) {
+	t.Parallel()
+	for _, program := range []string{"codex", ""} {
+		recorded := byIDClaim(StateQueued, 2)
+		recorded.SessionRun.Backend = runtime.BackendCodex
+		r := newByIDRig(t, recorded, func(h *harness) { h.deps.Specs = codexSpecs{h.specs, program} })
+		err := r.handle(RequestSpawn{Claim: testToken})
+		starts := r.starts(0)
+		if c := r.claim(); c.Session != idSession || c.Abandoned.Session != "" {
+			t.Errorf("program %q: the conversation was forgotten: session %q, abandoned %q", program, c.Session, c.Abandoned.Session)
+		}
+		if program == "" {
+			if len(starts) != 0 {
+				t.Errorf("the daemon's own bridge made %s, want none: it cannot read the session database", startsText(starts))
+			}
+			continue
+		}
+		if err != nil || len(starts) != 1 || starts[0].Method != "Resume" || starts[0].Spec.ResumeSession != idSession {
+			t.Errorf("the starts are %s with %v, want one Resume of %s", startsText(starts), err, idSession)
+		}
+	}
+}
+
 type plansRoleSpecs struct{ agentClaudeSpecs }
 
 func (s plansRoleSpecs) SpawnSpec(ctx context.Context, c Claim) (runtime.SpawnSpec, error) {

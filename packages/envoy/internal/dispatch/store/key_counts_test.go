@@ -48,7 +48,7 @@ func TestTheKeyCountsNameEachTableThatHoldsAWrongKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	changeRow(t, database, `update key_fills set started_at = now(), done_at = now()`)
-	seedContentProjects(t, database)
+	seedIssuesUnderTheirProject(t, database)
 	for _, statement := range []string{
 		`insert into comments (issue_key, author, body) values ('KEYCASE-1', '{"kind":"user","id":"carol"}', 'counted')`,
 		`insert into issue_links (issue_key, target_key, kind) values ('KEYCASE-1', 'KEYCASE-2', 'blocked_by')`,
@@ -254,7 +254,8 @@ func testCancelledRange(t *testing.T, lockTimeout string, statement time.Duratio
 func TestTheKeyCountLeavesAMessageWhereItsAgentWroteIt(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	seedContentProjects(t, database)
+	seedIssuesUnderTheirProject(t, database)
+	messagesAlone(t, database)
 	changeRow(t, database, `insert into key_fills (table_name, started_at) values ('messages', now()) on conflict (table_name) do update set started_at = excluded.started_at`)
 	contentExec(t, database, `insert into agent_sessions (id, target_project_keys) values ('placed-later', '{}')`)
 	contentExec(t, database, `insert into messages (author, body, target) values ('{"kind":"session","id":"placed-later"}', 'before', 'person:alice')`)
@@ -492,7 +493,8 @@ func TestTheKeyCountFindsWhatAnOlderServerLeftAndAReceiptOnceItsDeliveryIsRight(
 	t.Parallel()
 	const id = "9f000000-0000-4000-8000-000000000005"
 	database := openTestStore(t)
-	seedContentProjects(t, database)
+	seedIssuesUnderTheirProject(t, database)
+	messagesAlone(t, database)
 	fillClock(t, database)
 	fill := func() {
 		t.Helper()
@@ -664,6 +666,7 @@ func TestTheKeyCountComparesARowWithWhatPlacedIt(t *testing.T) {
 	)
 	database := openTestStore(t)
 	seedContentProjects(t, database)
+	messagesAlone(t, database)
 	changeRow(t, database, `insert into key_fills (table_name, started_at) values ('messages', now()), ('artifacts', now()) on conflict (table_name) do update set started_at = excluded.started_at`)
 	contentExec(t, database, `insert into agent_sessions (id, project_key, placed_by_broker, target_project_keys) values ('host', 'SEEDA', true, '{SEEDA}')`)
 	contentExec(t, database, `insert into agent_sessions (id, target_project_keys) values ('late', '{}')`)
@@ -740,6 +743,7 @@ func TestTheKeyCountNamesARowWhoseWriterNobodyKnows(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	seedContentProjects(t, database)
+	messagesAlone(t, database)
 	beginKeyFills(t, database)
 	contentExec(t, database, `insert into agent_sessions (id, project_key, placed_by_broker, target_project_keys) values ('host', 'SEEDA', true, '{SEEDA}')`)
 	contentExec(t, database, `insert into session_titles (session_id, title, titled_at) values ('host', 'a title of no entry', now())`)
@@ -753,7 +757,7 @@ func TestTheKeyCountNamesARowWhoseWriterNobodyKnows(t *testing.T) {
 		union all select 4, writer_origin, project_key from artifact_versions) stored`, "unknown none, unknown none, recipient SEEDA, conversation SEEDA")
 	conn := keyCountConn(t, database)
 	for table, unjudged := range map[string]int64{"session_titles": 1, "messages": 1, "artifact_versions": 0} {
-		if count, err := testKeyCounter().Count(t.Context(), conn, table); err != nil || count.Unjudged != unjudged || count.Wrong() {
+		if count, err := testKeyCounter().Count(t.Context(), conn, table); err != nil || count.Unjudged != unjudged || int64(len(count.SomeUnjudged)) != unjudged || count.Wrong() {
 			t.Errorf("rows without a known writer: the count is %+v (%v), want %d of them named and none wrong", count, err, unjudged)
 		}
 	}
@@ -788,6 +792,7 @@ func TestARowThatBelongsToItsWriterAloneChangesItsOriginWithItsProject(t *testin
 	)
 	database := openTestStore(t)
 	seedContentProjects(t, database)
+	messagesAlone(t, database)
 	if err := database.NameKeyFillSteps(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -834,6 +839,7 @@ func TestTheKeyCountJudgesARowWhoseWriterNamedNoProjectThatExists(t *testing.T) 
 	t.Parallel()
 	database := openTestStore(t)
 	seedContentProjects(t, database)
+	messagesAlone(t, database)
 	changeRow(t, database, `insert into key_fills (table_name, started_at) values ('messages', now()), ('artifacts', now()) on conflict (table_name) do update set started_at = excluded.started_at`)
 	contentExec(t, database, `insert into agent_sessions (id, project_key, placed_by_broker, target_project_keys) values ('host', 'SEEDA', true, '{SEEDA}'), ('other', 'SEEDB', true, '{SEEDB}')`)
 	contentExec(t, database, `insert into agent_sessions (id, target_project_keys) values ('late', '{}')`)
@@ -1052,7 +1058,7 @@ var withoutRuleYet = map[string][]string{
 		"priority_nodes", "priority_tuples", "workflow_nodes", "workflow_tuples",
 	},
 	"they are deleted": {
-		"ask_block_refs", "block_refs", "ci_merged_head_runs", "comment_block_refs", "delivery_changes",
+		"ask_block_refs", "block_refs", "comment_block_refs", "delivery_changes",
 		"delivery_pull_requests", "delivery_run_jobs", "delivery_run_warnings", "delivery_runs",
 		"delivery_session_group_members", "merge_bot_pull_request_claims", "pull_request_former_heads", "refs",
 	},
