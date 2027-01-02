@@ -171,11 +171,17 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 		}
 	}
 
-	apply("ask", intake.DispatchAskOpened{Key: root, Ask: "ask-person", Kind: record.AskQuestion, AuthorSession: "ses-architect", Mark: record.EventMark{Seq: 10}})
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.PutGate(ctx, tx, record.DesignGate{Issue: root, ArtifactID: "artifact-800", LatestVersion: 2}); err != nil {
+			return err
+		}
+		if err := records.PutRootAsk(ctx, tx, record.RootAsk{Issue: root, Ask: "ask-approval", Kind: record.AskApproval, Artifact: "artifact-800",
+			Open: true, Seq: 10, WaitingOn: "human", WaitingOnSeq: 11}); err != nil {
+			return err
+		}
 		return records.Declare(ctx, tx, root, record.EventMark{Seq: 11})
 	}); err != nil {
-		t.Fatalf("record the hand-back a question made before questions stopped starting waits: %v", err)
+		t.Fatalf("record the approval request the architect handed back to the person: %v", err)
 	}
 	apply("awaiting-tick", intake.ControllerTick{})
 	var rootAfterWait *record.Issue
@@ -187,7 +193,8 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 		t.Fatalf("root after hand-back = %#v, %v; want awaiting_person", rootAfterWait, err)
 	}
 	assertOpen("awaiting person")
-	apply("answer", intake.DispatchAskClosed{Key: root, Ask: "ask-person", Kind: record.AskQuestion, State: "answered", Actor: dispatch.Actor{Kind: "user", ID: "person"}, Mark: record.EventMark{Seq: 12}})
+	apply("answer", intake.DispatchArtifact{Key: root, ArtifactID: "artifact-800", Kind: intake.DispatchArtifactChangesRequested, Version: 2,
+		Reason: "name the rollback path", Mark: record.EventMark{Seq: 12}})
 	apply("answer-tick", intake.ControllerTick{})
 	assertOpen("answer and re-admission")
 	forwardIssue := issues[1]

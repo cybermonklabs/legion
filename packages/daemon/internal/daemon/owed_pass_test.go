@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -1210,7 +1211,8 @@ func TestATaskConfirmationOwesItsPass(t *testing.T) {
 	r := &admissionStateRig{stateRig: newStateRig(t)}
 	logged := &syncBuffer{}
 	clock := clocktest.New(owedPassStart)
-	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
+	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()},
+		quietLogger(), workflowtest.Core)
 	r.admission = admit.New(r.records, engine, 1, "LEGION", jsonLogger(logged))
 	r.admission.UseClock(clock.Now)
 	r.handlers = []intake.Handler{blockers.NewMirror(r.records, "LEGION"), engine, r.admission}
@@ -1226,8 +1228,11 @@ func TestATaskConfirmationOwesItsPass(t *testing.T) {
 
 	r.running(t, root, "A")
 	r.seed(t, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		if err := records.PutRootAsk(ctx, tx, record.RootAsk{Issue: root, Ask: "ask-q", Kind: record.AskQuestion,
-			Open: true, Seq: 5, WaitingOn: "human", WaitingOnSeq: 5, ByTree: true}); err != nil {
+		if err := records.PutGate(ctx, tx, record.DesignGate{Issue: root, ArtifactID: "artifact-208", LatestVersion: 2}); err != nil {
+			return err
+		}
+		if err := records.PutRootAsk(ctx, tx, record.RootAsk{Issue: root, Ask: "ask-approval", Kind: record.AskApproval, Artifact: "artifact-208",
+			Open: true, Seq: 5, WaitingOn: "human", WaitingOnSeq: 5}); err != nil {
 			return err
 		}
 		if err := records.Declare(ctx, tx, root, record.EventMark{Seq: 5}); err != nil {

@@ -414,10 +414,18 @@ func toldInPlacePath(r *mainPathRig) string {
 		r.apply("opened:"+ask, intake.DispatchAskOpened{Key: r.key, Ask: ask, Kind: record.AskQuestion,
 			AuthorSession: "ses-architect", Mark: record.EventMark{Seq: r.nextSeq()}})
 	}
+	handedBack := r.nextSeq()
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.Declare(ctx, tx, r.key, record.EventMark{Seq: r.seq})
+		if err := r.records.PutGate(ctx, tx, record.DesignGate{Issue: r.key, ArtifactID: "artifact-451", LatestVersion: 2}); err != nil {
+			return err
+		}
+		if err := r.records.PutRootAsk(ctx, tx, record.RootAsk{Issue: r.key, Ask: "ask-approval", Kind: record.AskApproval, Artifact: "artifact-451",
+			Open: true, Seq: handedBack, WaitingOn: "human", WaitingOnSeq: handedBack}); err != nil {
+			return err
+		}
+		return r.records.Declare(ctx, tx, r.key, record.EventMark{Seq: handedBack})
 	}); err != nil {
-		r.t.Fatalf("record the hand-back the questions made before questions stopped starting waits: %v", err)
+		r.t.Fatalf("record the approval request the architect handed back to the person: %v", err)
 	}
 	r.apply("replied:ask-a", intake.DispatchAskReply{Key: r.key, Ask: "ask-a", WaitingOn: "agent", Actor: alice,
 		Mark: record.EventMark{Seq: r.nextSeq()}})
