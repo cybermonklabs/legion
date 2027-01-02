@@ -87,6 +87,8 @@ type name struct {
 	// copies are the symbols that the files have by that name, and node is the one that counts.
 	copies []int32
 	node   int32
+	// only are, while the files are read, those that one package alone can have.
+	only []int32
 	// more are the other copies that the program can have as well: it does not show which one it took.
 	more []int32
 	// at is where that stands in the program, or 0, and against what speaks against it.
@@ -96,10 +98,10 @@ type name struct {
 
 // has notes that a file has a symbol by that name. What only one package can have stands before the copies that each makes for itself.
 func (n *name) has(o *object, i int) {
-	if o.oneOfMany(i) || len(n.copies) == 0 {
+	if o.oneOfMany(i) {
 		n.copies = append(n.copies, int32(o.first+i))
 	} else {
-		n.copies = slices.Insert(n.copies, 0, int32(o.first+i))
+		n.only = append(n.only, int32(o.first+i))
 	}
 }
 
@@ -313,6 +315,8 @@ func (o *object) isText(i int) bool { return o.kind(i) == textKind || o.kind(i) 
 // version is the way in which a function takes its values, which belongs to its name.
 func (o *object) version(i int) uint16 { return binary.LittleEndian.Uint16(o.symbol(i)[8:]) }
 
+func (o *object) nameless(i int) bool { return binary.LittleEndian.Uint32(o.symbol(i)) == 0 }
+
 // oneOfMany says that each package that needs the symbol defines it, and size how large it is.
 func (o *object) oneOfMany(i int) bool { return o.symbol(i)[11]&1 != 0 }
 func (o *object) size(i int) uint32    { return binary.LittleEndian.Uint32(o.symbol(i)[13:]) }
@@ -445,7 +449,8 @@ func (p *Program) link() (err error) {
 		}
 		for i := o.starts[3]; i < o.starts[5]; i++ {
 			version, here := o.version(i), i < o.defined()
-			if here && version == staticABI {
+			if here && (version == staticABI || o.nameless(i)) {
+				// Nothing else can name it. There are millions without a name, and they are no copies of one thing.
 				o.used = append(o.used, ^int32(o.first+i))
 				continue
 			}
@@ -470,13 +475,21 @@ func (p *Program) link() (err error) {
 	// A file can also mean by its name what another package has for itself and numbers, as with go:linkname.
 	for _, o := range p.objects {
 		for i := range o.starts[1] {
+			if o.nameless(i) {
+				continue
+			}
 			if at, is := known[o.version(i)][string(o.called(i))]; is && o.version(i) != staticABI {
 				p.names[at].has(o, i)
 			}
 		}
 	}
 	for i := range p.names {
-		if n := &p.names[i]; len(n.copies) > 0 {
+		n := &p.names[i]
+		if len(n.only) > 0 {
+			slices.Reverse(n.only)
+			n.copies, n.only = append(n.only, n.copies...), nil
+		}
+		if len(n.copies) > 0 {
 			n.node = n.copies[0]
 		}
 	}
@@ -564,10 +577,6 @@ func unnumbered(name []byte) []byte {
 	}
 	if at == len(name) || from == word || !bytes.HasSuffix(name[:from], []byte("..")) {
 		return name
-	}
-	if bytes.HasSuffix(name[:at], unnamedValue) {
-		// Copies of one function in several packages have such values each, under the names of their packages.
-		return unnamedValue
 	}
 	return name[:at]
 }
@@ -854,7 +863,12 @@ func (w *walk) sum(node int, inside map[int]sum) sum {
 	if at := w.p.of[node]; at > 0 && w.p.functions[at-1].declared {
 		b = append(b, w.p.functions[at-1].label...)
 	} else {
-		b = append(b, unnumbered(o.called(i))...)
+		name := unnumbered(o.called(i))
+		if bytes.HasSuffix(name, unnamedValue) {
+			// Copies of one function in several packages have such values each, under the names of their packages.
+			name = unnamedValue
+		}
+		b = append(b, name...)
 	}
 	// Its kind, its size and what its place has to be a multiple of.
 	b = append(append(b, 0, s[10]), s[13:]...)

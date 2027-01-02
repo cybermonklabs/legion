@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"iter"
 	"slices"
 	"strings"
 )
@@ -26,6 +27,8 @@ type proof struct {
 	waits []int32
 	// against says of a symbol what speaks against it.
 	against map[int]error
+	// thread is how far from the end that stands which each thread has for itself, or 0.
+	thread int32
 	// tried are answers of fits.
 	tried map[try]bool
 	// builtins are where the functions stand that the compiler calls by a number.
@@ -77,7 +80,7 @@ const (
 // prove looks for all functions of the project's own files in the program, and for what each package does at its start, and for all that those name.
 // Where whole is true it does so with every function of every file.
 func (p *Program) prove(l *linked, whole bool) *proof {
-	v := &proof{p: p, l: l, whole: whole, at: make([]uint64, len(p.of)), against: map[int]error{}, builtins: map[uint32]uint64{}, known: make([]bool, l.functions.number)}
+	v := &proof{p: p, l: l, whole: whole, at: make([]uint64, len(p.of)), against: map[int]error{}, tried: map[try]bool{}, builtins: map[uint32]uint64{}, known: make([]bool, l.functions.number)}
 	for _, o := range p.objects {
 		if !o.own && !whole {
 			continue
@@ -242,6 +245,41 @@ func (v *proof) fits(n int, at uint64, deep int) bool {
 	return !o.isText(i) || v.fitTables(o, i, at, deep)
 }
 
+// alike says whether two copies are the same in their files, so that it does not matter which one the program has.
+func (v *proof) alike(x, y, deep int) bool {
+	if x == y {
+		return true
+	}
+	o, i := v.p.at(x)
+	q, j := v.p.at(y)
+	if s, r := o.symbol(i), q.symbol(j); deep == 0 || o.fixed(i) || q.fixed(j) || s[10] != r[10] || !bytes.Equal(s[13:], r[13:]) || !bytes.Equal(o.content(i), q.content(j)) {
+		return false
+	}
+	if a, b := unnumbered(o.called(i)), unnumbered(q.called(j)); !bytes.Equal(a, b) && !(bytes.HasSuffix(a, unnamedValue) && bytes.HasSuffix(b, unnamedValue)) {
+		return false
+	}
+	next, stop := iter.Pull2(q.lines(j))
+	defer stop()
+	for what, r := range o.lines(i) {
+		other, s, ok := next()
+		if !ok || !bytes.Equal(what, other) {
+			return false
+		}
+		to, and := o.node(r), q.node(s)
+		if to < 0 || and < 0 {
+			if to >= 0 || and >= 0 || o.calls(r) != q.calls(s) {
+				return false
+			}
+			continue
+		}
+		if !v.alike(to, and, deep-1) {
+			return false
+		}
+	}
+	_, _, more := next()
+	return !more
+}
+
 // try is a question to fits.
 type try struct {
 	n    int
@@ -249,11 +287,9 @@ type try struct {
 	deep int
 }
 
-// fitsAgain remembers the answers, once nothing more becomes known.
+// fitsAgain remembers the answers. A no stays one. A yes can become a no when more is known: then something speaks against what was taken, and it counts as
+// changed.
 func (v *proof) fitsAgain(n int, at uint64, deep int) bool {
-	if v.tried == nil {
-		return v.fits(n, at, deep)
-	}
 	was, is := v.tried[try{n, at, deep}]
 	if !is {
 		was = v.fits(n, at, deep)
@@ -322,15 +358,24 @@ func (v *proof) copyAt(name *name, at uint64, table bool) error {
 
 // several finds the copies that count together, because the program does not show which one it has. All is known now that can be.
 func (v *proof) several() {
-	v.p.others, v.tried = map[int][]int32{}, map[try]bool{}
+	v.p.others = map[int][]int32{}
+	clear(v.tried)
 	for i := range v.p.names {
 		n := &v.p.names[i]
 		if n.at == 0 || n.against != nil || len(n.copies) < 2 {
 			continue
 		}
 		for _, other := range n.copies {
-			if other != n.node && v.fits(int(other), n.at, steps) {
-				n.more = append(n.more, other)
+			if other == n.node {
+				continue
+			}
+			if err := readable(func() error {
+				if !v.alike(int(n.node), int(other), steps) && v.fits(int(other), n.at, steps) {
+					n.more = append(n.more, other)
+				}
+				return nil
+			}); err != nil {
+				v.against[int(other)], v.against[int(n.node)] = err, err
 			}
 		}
 		if len(n.more) > 0 {
@@ -547,10 +592,13 @@ func (v *proof) leads(o *object, what []byte, r ref, at uint64) (to uint64, know
 		}
 		return 0, true, nil
 	case kind == toThread && size == 4 && !v.l.arm:
-		// What each thread has for itself: the linker knows one such thing, and it stands right before the end.
-		if int32(binary.LittleEndian.Uint32(code)) != -8+int32(add) || r.pkg != 0 && !threadLocal(o.calls(r)) {
+		// What each thread has for itself: Go knows one such thing. It stands right before the end, or further from it where C code has some too, and
+		// at the same distance for all.
+		far := int32(binary.LittleEndian.Uint32(code)) - int32(add)
+		if far > -8 || far%8 != 0 || v.thread != 0 && far != v.thread || r.pkg != 0 && !threadLocal(o.calls(r)) {
 			return 0, false, errElsewhere
 		}
+		v.thread = far
 		return 0, true, nil
 	case kind == toThreadARM && size == 4:
 		if binary.LittleEndian.Uint32(code)>>5&0xffff != 16 || r.pkg != 0 && !threadLocal(o.calls(r)) {
