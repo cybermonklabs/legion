@@ -230,7 +230,7 @@ func TestLostIncarnationRecovery(t *testing.T) {
 		if res.Status != event.StatusOK {
 			t.Fatalf("the session could not launch after the recovery: %+v", res)
 		}
-		gen := f.r.e.openGenerationOf(f.r.sid)
+		gen := f.r.e.currentGeneration(f.r.sid)
 		started, ok := f.r.log.started(t, f.r.sid, "two")
 		switch {
 		case gen == nil || gen.scope != scopeDelegated:
@@ -571,7 +571,7 @@ func newLiveLostFixture(t *testing.T, root string, refuseHandoff bool, crash fun
 			_ = syscall.Kill(pid, syscall.SIGKILL)
 		}
 	})
-	f.gen = r.e.openGenerationOf(r.sid)
+	f.gen = r.e.currentGeneration(r.sid)
 	if f.gen == nil || f.gen.scope != scopeDelegated || f.gen.instance == nil || f.gen.reaper == nil || f.gen.launcher == nil {
 		t.Fatalf("the earlier incarnation's generation is %+v; this fixture needs its own leaf and reaper", f.gen)
 	}
