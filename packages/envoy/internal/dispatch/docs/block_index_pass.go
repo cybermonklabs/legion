@@ -677,18 +677,6 @@ var indexedVersionRead = `
 	order by v.number desc limit 1
 `
 
-// versionRendering is the stored text of a version, as a pass compares the text it read with it.
-type versionRendering struct {
-	markdown string
-	stamp    *int
-	declared int
-	digest   string
-}
-
-func (v versionRendering) holds(schema pmdoc.Schema, rendering string) bool {
-	return holdsRenderingUnder(schema, v.markdown, v.stamp, v.declared, v.digest, rendering)
-}
-
 // preparePass reads the number of the newest version before the document, so that an edit between
 // the two reads can only make the text newer than the version, which the check of the number under
 // the lock finds. It answers false for a document with no version.
@@ -699,9 +687,9 @@ func (v versionRendering) holds(schema pmdoc.Schema, rendering string) bool {
 // text gives it.
 func (s *Service) preparePass(ctx context.Context, q refs.BatchQueryer, artifactID string, earlier refs.TextAges) (pass preparedPass, found bool, err error) {
 	pass.artifactID = artifactID
-	var stored versionRendering
+	stored := &versionReading{}
 	var changed, settles bool
-	err = q.QueryRow(ctx, indexedVersionRead, artifactID).Scan(&pass.version, &stored.markdown, &stored.stamp, &stored.declared, &stored.digest,
+	err = q.QueryRow(ctx, indexedVersionRead, artifactID).Scan(&pass.version, &stored.Text, &stored.RendererVersion, &stored.SchemaVersion, &stored.digest,
 		&pass.cursor, &pass.versionAt, &pass.issueKey, &changed, &settles)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
@@ -749,7 +737,7 @@ func (s *Service) preparePass(ctx context.Context, q refs.BatchQueryer, artifact
 
 // readPage takes the document as the open page or its stored edits hold it now. changed says that a
 // stored edit after the version changed the text, so no older build's spelling explains a difference.
-func (s *Service) readPage(ctx context.Context, q store.Queryer, pass *preparedPass, stored versionRendering, changed bool) error {
+func (s *Service) readPage(ctx context.Context, q store.Queryer, pass *preparedPass, stored *versionReading, changed bool) error {
 	schema := pmdoc.ServedSchema()
 	read, rendered, hasState, err := s.stampedText(ctx, q, pass.artifactID)
 	pass.read, pass.late = read, rendered.loaded.Version != 0 && rendered.loaded.Version < read.Version
@@ -764,7 +752,7 @@ func (s *Service) readPage(ctx context.Context, q store.Queryer, pass *preparedP
 		return err
 	case !hasState:
 		pass.text = textUnreadable
-	case stored.holds(schema, rendered.markdown):
+	case stored.holdsUnder(schema, rendered.markdown):
 		pass.text = textSame
 	case !changed && olderRendering(stored, pass.cursor, rendered.loaded):
 		pass.text = textOlder
@@ -773,7 +761,7 @@ func (s *Service) readPage(ctx context.Context, q store.Queryer, pass *preparedP
 	}
 	pass.markdown, pass.blocks = rendered.markdown, rendered.offsets
 	if pass.text == textUnreadable {
-		pass.markdown, pass.blocks = stored.markdown, nil
+		pass.markdown, pass.blocks = stored.Text, nil
 	}
 	return nil
 }
@@ -781,12 +769,9 @@ func (s *Service) readPage(ctx context.Context, q store.Queryer, pass *preparedP
 // olderRendering says that an older build wrote the text of the version whose place in the stored edits is cursor,
 // and that the document was read from those edits at that place or a later one. Only the owner's lock shows whether
 // an edit changed it since.
-func olderRendering(stored versionRendering, cursor int64, loaded DocumentStamp) bool {
-	if stored.stamp != nil && *stored.stamp >= pmdoc.RendererVersion || loaded.Version == 0 || loaded.Version < cursor {
-		return false
-	}
-	_, err := versions.Stored{Text: stored.markdown, RendererVersion: stored.stamp, SchemaVersion: stored.declared}.Tree()
-	return err == nil
+func olderRendering(stored *versionReading, cursor int64, loaded DocumentStamp) bool {
+	return (stored.RendererVersion == nil || *stored.RendererVersion < pmdoc.RendererVersion) &&
+		loaded.Version != 0 && loaded.Version >= cursor && stored.parses()
 }
 
 // readStoredEdits takes the document of the newest version from the stored edits, with the number
@@ -810,14 +795,14 @@ func (s *Service) readStoredEdits(ctx context.Context, q store.Queryer, pass *pr
 // readStoredVersion takes the document of the newest version from the version's own text, with the
 // ids that the document read or the index holds for the same words. It leaves pass as it is where
 // this build cannot read that text: an index with no blocks would take away the rows that stand.
-func (s *Service) readStoredVersion(ctx context.Context, q store.Queryer, pass *preparedPass, stored versionRendering) error {
+func (s *Service) readStoredVersion(ctx context.Context, q store.Queryer, pass *preparedPass, stored *versionReading) error {
 	indexed, err := indexedBlocks(ctx, q, pass.artifactID)
 	if err != nil {
 		return err
 	}
 	markdown, blocks := "", []pmdoc.BlockOffset(nil)
-	if err = pmdoc.AdmitDeclared(stored.declared, stored.markdown); err == nil {
-		markdown, blocks, _, err = closedVersionBlocks(stored.markdown, pass.markdown, pass.blocks, indexed)
+	if err = pmdoc.AdmitDeclared(stored.SchemaVersion, stored.Text); err == nil {
+		markdown, blocks, _, err = closedVersionBlocks(stored.Text, pass.markdown, pass.blocks, indexed)
 	}
 	if err != nil {
 		s.log().Warn("dispatch: block index cannot read back the text of the document's latest version",

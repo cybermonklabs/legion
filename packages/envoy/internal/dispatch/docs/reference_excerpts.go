@@ -715,7 +715,8 @@ func (s *Service) reconcileReferenceExcerpts(ctx context.Context, retryBase time
 		var excerpts map[refs.Target]model.GraphExcerpt
 		var cut *string
 		schema := pmdoc.ServedSchema()
-		markdown, blocks, hasState, err := s.indexedRead(ctx, document.FromID)
+		rendered, hasState, err := s.indexedDocument(ctx, document.FromID)
+		markdown, blocks := rendered.markdown, rendered.offsets
 		switch {
 		case ctx.Err() != nil:
 			return documents, false, undeferred, overtaken, ctx.Err()
@@ -757,7 +758,7 @@ func (s *Service) reconcileReferenceExcerpts(ctx context.Context, retryBase time
 			}
 		}
 		s.serviceSeams.runAfterExcerptRead(document.FromID)
-		outcome, err := s.recordReconciledExcerpts(ctx, document, excerpts, cut, schema)
+		outcome, err := s.recordReconciledExcerpts(ctx, document, excerpts, cut, rendered.loaded, schema)
 		if err != nil && ctx.Err() != nil {
 			return documents, false, undeferred, overtaken, ctx.Err()
 		}
@@ -805,16 +806,16 @@ const (
 	excerptOvertaken
 )
 
-func (s *Service) recordReconciledExcerpts(ctx context.Context, document refs.ExcerptDrift, excerpts map[refs.Target]model.GraphExcerpt, cut *string, schema pmdoc.Schema) (excerptRecordOutcome, error) {
+func (s *Service) recordReconciledExcerpts(ctx context.Context, document refs.ExcerptDrift, excerpts map[refs.Target]model.GraphExcerpt, cut *string, loaded DocumentStamp, schema pmdoc.Schema) (excerptRecordOutcome, error) {
 	for {
-		outcome, more, err := s.recordExcerptBatch(ctx, document, excerpts, cut, schema)
+		outcome, more, err := s.recordExcerptBatch(ctx, document, excerpts, cut, loaded, schema)
 		if err != nil || !more {
 			return outcome, err
 		}
 	}
 }
 
-func (s *Service) recordExcerptBatch(ctx context.Context, document refs.ExcerptDrift, excerpts map[refs.Target]model.GraphExcerpt, cut *string, schema pmdoc.Schema) (outcome excerptRecordOutcome, more bool, err error) {
+func (s *Service) recordExcerptBatch(ctx context.Context, document refs.ExcerptDrift, excerpts map[refs.Target]model.GraphExcerpt, cut *string, loaded DocumentStamp, schema pmdoc.Schema) (outcome excerptRecordOutcome, more bool, err error) {
 	outcome = excerptSkipped
 	err = s.underDocumentLock(ctx, "reference-excerpts", document.FromID, func(ctx context.Context, tx pgx.Tx, owner artifactOwner, _ bool) (documentWork, error) {
 		s.serviceSeams.runAfterExcerptLock(document.FromID)
@@ -829,9 +830,16 @@ func (s *Service) recordExcerptBatch(ctx context.Context, document refs.ExcerptD
 		if err != nil {
 			return documentLeft, err
 		}
-		if stored == nil || cut != nil && !holdsRenderingUnder(schema, *stored, stamp, declared, digest, *cut) {
+		if stored == nil {
 			outcome = excerptReadMismatch
 			return documentLeft, nil
+		}
+		reading := &versionReading{Stored: versions.Stored{Number: document.Version, Text: *stored, RendererVersion: stamp, SchemaVersion: declared}, digest: digest}
+		if cut != nil && !reading.holdsUnder(schema, *cut) {
+			if older, err := isUnchangedOlderRendering(ctx, tx, document, reading, loaded); err != nil || !older {
+				outcome = excerptReadMismatch
+				return documentLeft, err
+			}
 		}
 		_, left, err := refs.RecordExcerpts(ctx, tx, document.FromID, document.Version, excerpts, s.excerptBatchSize)
 		if err != nil {
@@ -848,4 +856,20 @@ func (s *Service) recordExcerptBatch(ctx context.Context, document refs.ExcerptD
 		return documentDone, nil
 	})
 	return outcome, more, err
+}
+
+// isUnchangedOlderRendering says that an older build wrote the text of the version in other words, and that no
+// edit changed the document since.
+func isUnchangedOlderRendering(ctx context.Context, tx pgx.Tx, document refs.ExcerptDrift, reading *versionReading, loaded DocumentStamp) (bool, error) {
+	var cursor int64
+	if err := tx.QueryRow(ctx, `
+		select doc_update_version from artifact_versions where artifact_id = $1 and number = $2
+	`, document.FromID, document.Version).Scan(&cursor); err != nil {
+		return false, fmt.Errorf("read the stored update that version %d of %s holds: %w", document.Version, document.FromID, err)
+	}
+	if !olderRendering(reading, cursor, loaded) {
+		return false, nil
+	}
+	changed, err := contentChangedSinceVersion(ctx, tx, document.FromID, cursor)
+	return !changed, err
 }

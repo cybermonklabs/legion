@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natslevel"
+	"github.com/sjawhar/envoy/topology"
 )
 
 var operatorPhases = []natsgrant.OperatorPhase{
@@ -131,12 +132,16 @@ func TestNoSignedUserMayAnswerWhereItIsAsked(t *testing.T) {
 // refuses it.
 func TestEveryAdmittedKindIsDeniedTheBarriers(t *testing.T) {
 	t.Parallel()
+	barriers := []string{bus.NotificationsHoldBarrier, bus.MailboxHoldBarrier}
+	for n := range topology.RoleMailStreams {
+		barriers = append(barriers, n.HoldBarrier())
+	}
 	for _, admitted := range everyAdmittedGrant(t) {
 		if admitted.name == fmt.Sprintf("%s (%s)", config.NATSOperator, natsgrant.OperatorPhaseHeld) {
 			continue
 		}
 		grant := admitted.grant
-		for _, barrier := range []string{bus.NotificationsHoldBarrier, bus.MailboxHoldBarrier, bus.RoleMailboxHoldBarrier} {
+		for _, barrier := range barriers {
 			require.False(t, matchesAny(grant.Publish, barrier, true) && !matchesAny(grant.PublishDeny, barrier, false),
 				"%s may publish %s: allow %q, deny %q", admitted.name, barrier, grant.Publish, grant.PublishDeny)
 		}
