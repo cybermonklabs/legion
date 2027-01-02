@@ -674,7 +674,12 @@ export function headRoom(page: Page): Promise<number> {
     const column = document.querySelector<HTMLElement>('[data-testid="inbox-pane-scroller"]');
     const lines =
       column?.querySelectorAll<HTMLElement>("[data-pane-head-line], [data-pane-stuck-line]") ?? [];
-    return Array.from(lines).reduce((room, line) => room + line.getBoundingClientRect().height, 0);
+    const strip =
+      column === null ? 0 : Number.parseFloat(getComputedStyle(column).scrollPaddingTop);
+    return Array.from(lines).reduce(
+      (room, line) => room + line.getBoundingClientRect().height,
+      Number.isNaN(strip) ? 0 : strip
+    );
   });
 }
 
@@ -691,4 +696,38 @@ export function sectionBarTop(page: Page): Promise<number> {
     }
     return Number.parseFloat(bar.style.top);
   });
+}
+
+export async function watchBlockPlaces(page: Page, blockId: string): Promise<void> {
+  await page.addInitScript((id) => {
+    const places: { block: number; heading: number | null }[] = [];
+    Object.assign(window, { blockPlaces: places });
+    const read = () => {
+      const column = document.querySelector<HTMLElement>('[data-testid="inbox-pane-scroller"]');
+      const block = column?.querySelector<HTMLElement>(`[data-dispatch-ask-block="${id}"]`);
+      if (column != null && block?.checkVisibility({ visibilityProperty: true }) === true) {
+        const headings = [...column.querySelectorAll("h1[data-block-id], h2[data-block-id]")];
+        const heading = headings
+          .filter((one) => one.compareDocumentPosition(block) & Node.DOCUMENT_POSITION_FOLLOWING)
+          .at(-1);
+        places.push({
+          block: Math.round(block.getBoundingClientRect().top),
+          heading: heading === undefined ? null : Math.round(heading.getBoundingClientRect().top),
+        });
+      }
+      requestAnimationFrame(read);
+    };
+    requestAnimationFrame(read);
+  }, blockId);
+}
+
+export async function blockPlaces(
+  page: Page
+): Promise<readonly { block: number; heading: number | null }[]> {
+  const places = await page.evaluate(() => Reflect.get(window, "blockPlaces") as unknown);
+  if (!Array.isArray(places) || places.length === 0) {
+    throw new Error("the column drew no question block to follow");
+  }
+  const seen = new Map(places.map((place) => [JSON.stringify(place), place]));
+  return [...seen.values()];
 }

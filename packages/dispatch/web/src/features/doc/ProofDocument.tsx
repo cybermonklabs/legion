@@ -115,6 +115,7 @@ import { AnchoredThread } from "./AnchoredThread";
 import { AskBlockCard } from "./AskBlockCard";
 import { aDialogIsOpen, afterTheLastDialog } from "./after-dialogs";
 import type { RequirementBlockHost } from "./ask-block";
+import { useAskBlockQuestion } from "./ask-block-question";
 import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "./block-id";
 import { watchBlockPlaces } from "./block-places";
 import { useBuildBehind } from "./build-behind";
@@ -159,7 +160,13 @@ import { RequirementMarks } from "./requirement-marks";
 import { DocumentRuntime } from "./runtime";
 import { compiledBlockSchema, compiledSchemaCreatable } from "./schema";
 import { readLineText, useSpecMarks } from "./spec-marks";
-import { type AskBlockHost, type ServedAsk, servedAskOfBlock } from "./typed-block-drawing";
+import {
+  type AskBlockHost,
+  type AskBlockSlots,
+  askBlockFacts,
+  type ServedAsk,
+  servedAskOfBlock,
+} from "./typed-block-drawing";
 import { UnsavedInput } from "./UnsavedInput";
 import { VersionView } from "./VersionView";
 
@@ -250,6 +257,12 @@ export interface DocumentToolbar {
   approvedVersion?: number | undefined;
 }
 
+export interface HostedBlock {
+  readonly blockId: string;
+  readonly onSlots: (slots: AskBlockSlots | undefined) => void;
+  readonly onUndrawn: () => void;
+}
+
 export interface ProofDocumentProps {
   anchoredThread?: {
     readonly blockId: string;
@@ -263,7 +276,7 @@ export interface ProofDocumentProps {
   onFirstText?: (hasWords: boolean) => void;
   highlight: Highlight | undefined;
   highlightTerm?: string;
-  hostedBlockId?: string;
+  hostedBlock?: HostedBlock;
   insertions?: "files" | "menus";
   isClosed: boolean;
   owner: MarginOwner;
@@ -359,7 +372,7 @@ export function ProofDocument({
   onFirstText,
   highlight,
   highlightTerm = "",
-  hostedBlockId,
+  hostedBlock,
   insertions,
   isClosed,
   owner,
@@ -589,6 +602,17 @@ export function ProofDocument({
   const { define, definition } = useDocumentDefine(root, definePlace, blockAsks, defineRetryKey);
   const blocksReadOnly = isClosed || schemaReadOnly;
   const [askBlockHosts, setAskBlockHosts] = useState<readonly AskBlockHost[]>([]);
+  const hostedHost =
+    hostedBlock === undefined
+      ? undefined
+      : askBlockHosts.find((host) => String(host.node.attrs.blockId) === hostedBlock.blockId);
+  const hostedHeader = hostedHost?.header;
+  const hostedFooter = hostedHost?.footer;
+  const hostedUndrawn =
+    hostedBlock !== undefined && hostedHeader === undefined && loadError !== undefined;
+  useEffect(() => {
+    if (hostedUndrawn) hostedBlock?.onUndrawn();
+  }, [hostedBlock, hostedUndrawn]);
   const servedAsk = useMemo(() => {
     const asks = asksQuery.data ?? [];
     const byBlock = new Map<string, ServedAsk | undefined>();
@@ -599,6 +623,20 @@ export function ProofDocument({
       return byBlock.get(blockId);
     };
   }, [artifact.id, asksQuery.data, liveTextQuery.data]);
+  const hostedServed = hostedBlock === undefined ? undefined : servedAsk(hostedBlock.blockId);
+  const hostedNode = hostedHost?.node;
+  const hostedFacts = useMemo(
+    () => (hostedNode === undefined ? undefined : askBlockFacts(hostedNode, hostedServed)),
+    [hostedNode, hostedServed]
+  );
+  const hostedQuestion = useAskBlockQuestion(hostedHost, hostedFacts, hostedHost !== undefined);
+  useLayoutEffect(() => {
+    if (hostedBlock === undefined || hostedHeader === undefined || hostedFooter === undefined) {
+      return;
+    }
+    hostedBlock.onSlots({ footer: hostedFooter, header: hostedHeader, question: hostedQuestion });
+    return () => hostedBlock.onSlots(undefined);
+  }, [hostedBlock, hostedFooter, hostedHeader, hostedQuestion]);
   const documentProject = owner.kind === "document" ? owner.project : undefined;
   const documentSlug = owner.kind === "document" ? owner.slug : undefined;
   const blockOwner = useMemo<DocumentOwner | undefined>(
@@ -1632,7 +1670,7 @@ export function ProofDocument({
         // biome-ignore lint/plugin/literal-style: not a gap: the room of a block count, a button 44 px wide with 4 px before it
         className={`dispatch-doc relative${!page || hasBlockReferences ? " pr-12" : ""}`}
         {...{ [DOCUMENT_DRAWN_ATTRIBUTE]: editorHandle !== undefined || undefined }}
-        data-read-only={isClosed || schemaReadOnly}
+        data-read-only={editorAccess(page, isClosed, schemaReadOnly) !== "edit"}
         hidden={version !== undefined || admissionHidesEditor}
       >
         <div ref={root} />
@@ -1664,7 +1702,7 @@ export function ProofDocument({
           />
           {askBlockHosts.map((host) => {
             const blockId = String(host.node.attrs.blockId);
-            if (blockId === hostedBlockId) return null;
+            if (blockId === hostedBlock?.blockId) return null;
             return (
               <AskBlockCard
                 ask={blockAsks.find((candidate) => candidate.block_id === blockId)}

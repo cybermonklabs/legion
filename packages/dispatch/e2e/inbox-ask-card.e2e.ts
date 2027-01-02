@@ -10,6 +10,7 @@ import {
   createMessage,
   createProject,
   editArtifact,
+  getAsk,
   getInbox,
   getIssue,
   latestVersion,
@@ -44,6 +45,7 @@ import {
   readingView,
   selectRow,
 } from "./inbox-pane";
+import { headRoom } from "./inbox-pane-scroll";
 import {
   agentRowId,
   asSession,
@@ -2140,35 +2142,9 @@ async function seedType(type: CardType, documentEnd = ""): Promise<Seeded> {
     return { card: "article[data-inbox-thread-card]", row: replyRowId(root.id) };
   }
   if (type === "decision") {
-    const issue = await createIssue({
-      project: "HOLD",
-      spec: [
-        "# Lease handover",
-        "",
-        LONG_SPEC,
-        "",
-        `:::ask{#${BLOCK} urgency="med" multiple="false" state="open"}`,
-        "Which window does the mirror hold the lease for?",
-        "",
-        "- One minute",
-        "- One hour",
-        ":::",
-        "",
-        LONG_SPEC,
-        "",
-        ...(documentEnd === "" ? [] : [documentEnd, ""]),
-      ].join("\n"),
-      title: "Lease handover",
-    });
-    let ask = "";
-    await expect
-      .poll(async () => {
-        ask = (await getInbox()).find((row) => row.block_id === BLOCK)?.id ?? "";
-        return ask;
-      })
-      .not.toBe("");
-    await seedReplies(issue.key, ask);
-    return { card: "article[data-ask-card]", row: ask };
+    const seeded = await seedDecision([LONG_SPEC], documentEnd);
+    await seedReplies(seeded.key, seeded.row);
+    return seeded;
   }
   if (type === "approval") {
     const issue = await createIssue({
@@ -2186,6 +2162,57 @@ async function seedType(type: CardType, documentEnd = ""): Promise<Seeded> {
   const ask = await createAsk(issue.key, { options: OPTIONS, question: TALL_QUESTION }, agent);
   await seedReplies(issue.key, ask.id);
   return { card: "article[data-ask-card]", row: ask.id };
+}
+
+const LEASE_QUESTION = "Which window does the mirror hold the lease for?";
+const WINDOW_HEADING = "Lease window";
+const WINDOW_SECTION = [
+  LONG_SPEC,
+  "",
+  `## ${WINDOW_HEADING}`,
+  "",
+  "The mirror holds the lease while the ledger moves.",
+];
+
+interface SeededDecision extends Seeded {
+  readonly artifact: string;
+  readonly key: string;
+}
+
+async function seedDecision(before: readonly string[], end = ""): Promise<SeededDecision> {
+  const issue = await createIssue({
+    project: "HOLD",
+    spec: [
+      "# Lease handover",
+      "",
+      ...before,
+      "",
+      `:::ask{#${BLOCK} urgency="med" multiple="false" state="open"}`,
+      LEASE_QUESTION,
+      "",
+      "- One minute",
+      "- One hour",
+      ":::",
+      "",
+      LONG_SPEC,
+      "",
+      ...(end === "" ? [] : [end, ""]),
+    ].join("\n"),
+    title: "Lease handover",
+  });
+  let ask = "";
+  await expect
+    .poll(async () => {
+      ask = (await getInbox()).find((row) => row.block_id === BLOCK)?.id ?? "";
+      return ask;
+    })
+    .not.toBe("");
+  return {
+    artifact: issue.primary_artifact_id,
+    card: "article[data-ask-card]",
+    key: issue.key,
+    row: ask,
+  };
 }
 
 function scroller(page: Page): Locator {
@@ -2817,6 +2844,201 @@ for (const width of [1440, 390]) {
   });
 }
 
+async function copiesOf(card: Locator, text: string): Promise<{ all: number; inView: number }> {
+  return card.evaluate((frame, words) => {
+    const column = frame.querySelector("[data-inbox-pane-scroller]")?.getBoundingClientRect();
+    if (column === undefined) throw new Error("the card draws no reading column");
+    const walk = document.createTreeWalker(frame, NodeFilter.SHOW_TEXT);
+    let all = 0;
+    let inView = 0;
+    for (let node = walk.nextNode(); node !== null; node = walk.nextNode()) {
+      const holder = node.parentElement;
+      if (holder === null || !(node.textContent ?? "").includes(words)) continue;
+      if (!holder.checkVisibility({ visibilityProperty: true })) continue;
+      all += 1;
+      const box = holder.getBoundingClientRect();
+      if (box.bottom > column.top && box.top < column.bottom) inView += 1;
+    }
+    return { all, inView };
+  }, text);
+}
+
+function decisionBlock(card: Locator): Locator {
+  return card.locator(`[data-dispatch-ask-block="${BLOCK}"]`);
+}
+
+async function openDecision(page: Page, width: number, seeded: SeededDecision): Promise<Locator> {
+  const card = await openType(page, width, seeded);
+  await expect(
+    decisionBlock(card).getByText(LEASE_QUESTION, { exact: true }),
+    "the question in its block"
+  ).toBeInViewport({ ratio: 1 });
+  await expect(
+    decisionBlock(card).getByRole("radio").last(),
+    "the last option in the block"
+  ).toBeInViewport({ ratio: 1 });
+  return card;
+}
+
+async function headBottom(page: Page): Promise<number> {
+  const column = page.getByTestId("inbox-pane-scroller").filter({ visible: true }).first();
+  const [{ top }, room] = await Promise.all([boxOf(column, "the reading column"), headRoom(page)]);
+  return top + room;
+}
+
+async function savedAnswer(ask: string) {
+  const { answer } = (await getAsk(ask)).ask;
+  return answer == null ? null : { selected: answer.selected, text: answer.text ?? null };
+}
+
+for (const width of [1440, 1024, 390]) {
+  // SLOW(>=2s): a question and a decision seeded, both opened from the list, then the decision answered.
+  test(`a decision at ${width} px stands once, in its block under its section's heading, with its box where a question's is, and the foot's Answer sends the option pressed in the block${width < 1024 ? " @phone" : ""}`, async ({
+    page,
+  }) => {
+    const plain = await seedQuestion();
+    await createProject({ key: "HOLD", name: "Hold" });
+    const seeded = await seedDecision(WINDOW_SECTION);
+    const question = await openType(page, width, { card: "article[data-ask-card]", row: plain.id });
+    const plainBox = await boxOf(heldFoot(question).getByRole("textbox"), "a question's box");
+
+    const card = await openDecision(page, width, seeded);
+    const block = decisionBlock(card);
+    const hour = block.getByRole("radio", { exact: true, name: "One hour" });
+    expect(await copiesOf(card, LEASE_QUESTION), "the question's copies in the pane").toEqual({
+      all: 1,
+      inView: 1,
+    });
+    expect(await copiesOf(card, "One hour"), "the option's copies in the pane").toEqual({
+      all: 1,
+      inView: 1,
+    });
+    const heading = await boxOf(
+      card.getByRole("heading", { exact: true, name: WINDOW_HEADING }),
+      "the section's heading"
+    );
+    const head = await headBottom(page);
+    expect(heading.top - head, "the heading stands under the head").toBeGreaterThan(-1);
+    expect(heading.top - head, "the heading stands under the head").toBeLessThanOrEqual(8);
+    await expect(block.locator("[data-ask-answer]"), "a box in the block").toHaveCount(0);
+    expect(
+      (await boxOf(heldFoot(card).getByRole("textbox"), "the decision's box")).top,
+      "the box stands where a question's does"
+    ).toBeCloseTo(plainBox.top, 0);
+
+    await scrollTo(page, 0);
+    await expect(
+      card.getByRole("heading", { exact: true, name: "Lease handover" })
+    ).toBeInViewport();
+    expect(
+      await copiesOf(card, LEASE_QUESTION),
+      "the question's copies with the document's start in view"
+    ).toEqual({ all: 1, inView: 0 });
+
+    await hour.click();
+    await expect(hour).toBeChecked();
+    await heldFoot(card).getByRole("button", { exact: true, name: "Answer" }).click();
+    await expect
+      .poll(() => savedAnswer(seeded.row), { message: "the answer the server holds" })
+      .toEqual({ selected: ["One hour"], text: null });
+  });
+}
+
+for (const width of [1440, 1024, 390]) {
+  // SLOW(>=2s): a decision in a long document seeded, read to its end, then brought back.
+  test(`at ${width} px Skip to the answer from the document's end brings the decision's question and options back into view, with the focus on the first option`, async ({
+    page,
+  }) => {
+    await createProject({ key: "HOLD", name: "Hold" });
+    const seeded = await seedDecision(WINDOW_SECTION);
+    const card = await openDecision(page, width, seeded);
+    const block = decisionBlock(card);
+    await scrollTo(page, 1);
+    await expect(block.getByRole("radio").first()).not.toBeInViewport();
+    const menu = await openCardMore(await headControls(page));
+    await expect(
+      menu.getByRole("menuitem", { name: "Show in the document" }),
+      "a second way back"
+    ).toHaveCount(0);
+    await menu.getByRole("menuitem", { name: "Skip to the answer" }).click();
+    await expect(block.getByRole("radio").first()).toBeFocused();
+    await expect(block.getByText(LEASE_QUESTION, { exact: true })).toBeInViewport({ ratio: 1 });
+    await expect(block.getByRole("radio").last()).toBeInViewport({ ratio: 1 });
+    const head = await headBottom(page);
+    const question = await boxOf(block.getByText(LEASE_QUESTION, { exact: true }), "the question");
+    expect(question.top, "the question stands below the head").toBeGreaterThanOrEqual(head - 1);
+  });
+}
+
+// SLOW(>=2s): a decision in a long document seeded, then answered with the keyboard alone.
+test("a decision is answered with the keyboard: a digit picks the option in its block, Enter goes to the foot's box, and Ctrl+Enter sends both", async ({
+  page,
+}) => {
+  await createProject({ key: "HOLD", name: "Hold" });
+  const seeded = await seedDecision(WINDOW_SECTION);
+  const card = await openDecision(page, 1440, seeded);
+  await page.keyboard.press("2");
+  await expect(
+    decisionBlock(card).getByRole("radio", { exact: true, name: "One hour" })
+  ).toBeChecked();
+  await page.keyboard.press("Enter");
+  await expect(heldFoot(card).getByRole("textbox")).toBeFocused();
+  await page.keyboard.type("Only for the slow region.");
+  await page.keyboard.press("Control+Enter");
+  await expect
+    .poll(() => savedAnswer(seeded.row), { message: "the answer the server holds" })
+    .toEqual({ selected: ["One hour"], text: "Only for the slow region." });
+});
+
+const REWORDED_LEASE = "How long does the mirror keep the lease while the ledger moves?";
+
+for (const width of [1440, 390]) {
+  // SLOW(>=2s): a decision in a long document seeded, rewritten by the fake model, then read back.
+  test(`at ${width} px a decision's rewrite and its earlier wording stand in its block, once each, and the question does not move`, async ({
+    page,
+  }) => {
+    await createProject({ key: "HOLD", name: "Hold" });
+    const seeded = await seedDecision(WINDOW_SECTION);
+    await setModelRules([
+      rewriteRule(rewriteText(REWORDED_LEASE, [{ label: "One minute" }, { label: "One hour" }]), {
+        held: true,
+      }),
+    ]);
+    const card = await openDecision(page, width, seeded);
+    const block = decisionBlock(card);
+    const placed = await boxOf(block.getByText(LEASE_QUESTION, { exact: true }), "the question");
+    await rewriteAsk(seeded.row);
+    await expect(badgeOf(block), "the block says it is being rewritten").toHaveText("Rewriting…");
+    await expect.poll(releaseModelCalls).toBeGreaterThan(0);
+    await expect(badgeOf(block)).toHaveText("Rewritten", { timeout: 20_000 });
+    const reworded = block.getByText(REWORDED_LEASE, { exact: true });
+    await expect(reworded).toBeInViewport({ ratio: 1 });
+    expect((await boxOf(reworded, "the new wording")).top, "the question's place").toBeCloseTo(
+      placed.top,
+      0
+    );
+    expect(await copiesOf(card, REWORDED_LEASE), "the new wording's copies").toEqual({
+      all: 1,
+      inView: 1,
+    });
+    expect((await copiesOf(card, LEASE_QUESTION)).all, "the old wording's copies").toBe(0);
+
+    await badgeOf(block).click();
+    await expect(badgeOf(block)).toHaveText("Original");
+    const original = block.getByText(LEASE_QUESTION, { exact: true });
+    await expect(original).toBeInViewport({ ratio: 1 });
+    expect((await boxOf(original, "the earlier wording")).top, "the question's place").toBeCloseTo(
+      placed.top,
+      0
+    );
+    expect(await copiesOf(card, LEASE_QUESTION), "the earlier wording's copies").toEqual({
+      all: 1,
+      inView: 1,
+    });
+    expect((await copiesOf(card, REWORDED_LEASE)).all, "the new wording's copies").toBe(0);
+  });
+}
+
 for (const width of [1440, 390]) {
   // SLOW(>=2s): one thread to an agent seeded, then three replies sent from its foot.
   test(`at ${width} px a reply to an agent says Reply sent only once the agent's session took it, and else that it waits or why it failed`, async ({
@@ -3037,3 +3259,110 @@ test("an inherited priority's origin is centred on the priority it follows and s
     }
   }
 });
+
+for (const width of [1440, 1024, 390]) {
+  // SLOW(>=2s): a decision in a long document seeded and answered, then opened by a reply under it.
+  test(`at ${width} px a reply under an answered decision opens at the decision, which stands once, in its block, with its answer as the result and the other option under Not chosen`, async ({
+    page,
+  }) => {
+    await setLiveSessions([THREAD_SESSION]);
+    await createProject({ key: "HOLD", name: "Hold" });
+    const seeded = await seedDecision(WINDOW_SECTION);
+    await answerAsk(seeded.row, {
+      expected_edited_at: null,
+      selected: ["One hour"],
+      text: "Only for the slow region.",
+    });
+    await createComment(
+      seeded.key,
+      { ask_id: seeded.row, body: "The slow region now holds it for an hour." },
+      asSession()
+    );
+    await page.setViewportSize({ height: 900, width });
+    await page.goto(INBOX);
+    await selectRow(page, replyRowId(seeded.row));
+    const card = inboxPane(page).locator("article[data-ask-card]").first();
+    const block = decisionBlock(card);
+    await expect(block.getByText(LEASE_QUESTION, { exact: true })).toBeInViewport({ ratio: 1 });
+    await expect(block.getByText("Only for the slow region.")).toBeInViewport({ ratio: 1 });
+    await expect(block.locator("[data-ask-record] [data-ask-result-headline]")).toContainText(
+      "One hour"
+    );
+    await expect(block.getByRole("list", { name: "Not chosen" }).getByRole("listitem")).toHaveText([
+      "One minute",
+    ]);
+    expect((await copiesOf(card, "One hour")).all, "the answer's copies").toBe(1);
+    await expect(
+      card.locator("[data-ask-card-head]").filter({ hasText: "One hour" }),
+      "the answer in the head"
+    ).toHaveCount(0);
+    expect(await copiesOf(card, LEASE_QUESTION), "the question's copies").toEqual({
+      all: 1,
+      inView: 1,
+    });
+    await expect(block.getByRole("radio"), "an option to pick").toHaveCount(0);
+  });
+}
+
+for (const width of [1440, 1024, 390]) {
+  // SLOW(>=2s): a decision in a long document seeded, read while its document is refused, then retried and answered.
+  test(`at ${width} px a decision whose document cannot be read draws its question with the reason and a Retry, keeps what is typed once the document lands, and is answered`, async ({
+    page,
+  }) => {
+    await createProject({ key: "HOLD", name: "Hold" });
+    const seeded = await seedDecision(WINDOW_SECTION);
+    const text = (url: URL) => url.pathname === `/api/v1/artifacts/${seeded.artifact}/text`;
+    await page.route(text, (route) =>
+      route.fulfill({
+        body: JSON.stringify({ error: "the document store is down" }),
+        contentType: "application/json",
+        status: 503,
+      })
+    );
+    const card = await openType(page, width, seeded);
+    const refusal = card.getByRole("alert");
+    await expect(refusal).toContainText("Could not open spec.md.");
+    const asked = await boxOf(card.locator("[data-ask-byline]"), "who asked");
+    const reason = await boxOf(refusal, "the reason");
+    expect(Math.round(asked.top - reason.bottom), "the step under the reason").toBe(
+      width < 768 ? 8 : 12
+    );
+    await expect(card.getByText(LEASE_QUESTION, { exact: true })).toBeInViewport({ ratio: 1 });
+    await expect(card.getByRole("radio").last()).toBeInViewport({ ratio: 1 });
+    expect((await copiesOf(card, LEASE_QUESTION)).all, "the question's copies").toBe(1);
+    await expect(decisionBlock(card), "no document is drawn").toHaveCount(0);
+
+    await card.getByRole("radio", { exact: true, name: "One hour" }).click();
+    const box = heldFoot(card).getByRole("textbox");
+    await box.fill("Only for the slow region.");
+    await page.unroute(text);
+    const lands = Promise.withResolvers<void>();
+    await page.route(text, async (route) => {
+      await lands.promise;
+      await route.continue().catch(() => undefined);
+    });
+    await refusal.getByRole("button", { exact: true, name: "Retry" }).click();
+    await box.click();
+    await box.press("End");
+    const typing = await box.elementHandle();
+    lands.resolve();
+    const block = decisionBlock(card);
+    await expect(block.getByText(LEASE_QUESTION, { exact: true })).toBeInViewport({ ratio: 1 });
+    await expect(refusal).toHaveCount(0);
+    expect((await copiesOf(card, LEASE_QUESTION)).all, "the question's copies").toBe(1);
+    await expect(block.getByRole("radio", { exact: true, name: "One hour" })).toBeChecked();
+    await expect(box).toHaveValue("Only for the slow region.");
+    expect(
+      await typing?.evaluate((field) =>
+        field instanceof HTMLTextAreaElement
+          ? [field.isConnected, field === document.activeElement, field.selectionStart]
+          : []
+      ),
+      "the box typed in before the document landed: still drawn, focused, its caret at the end"
+    ).toEqual([true, true, "Only for the slow region.".length]);
+    await heldFoot(card).getByRole("button", { exact: true, name: "Answer" }).click();
+    await expect
+      .poll(() => savedAnswer(seeded.row), { message: "the answer the server holds" })
+      .toEqual({ selected: ["One hour"], text: "Only for the slow region." });
+  });
+}

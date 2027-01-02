@@ -17,6 +17,7 @@ export interface AnswerQuote {
   readonly define: () => (() => void) | undefined;
   readonly form: AskAnswerForm;
   readonly name: MutationKey | undefined;
+  readonly parts?: () => readonly Element[];
   readonly root: Element | null;
   readonly takesAnswer: boolean;
   readonly text: string;
@@ -28,6 +29,7 @@ export function useAnswerQuote({
   define,
   form,
   name,
+  parts,
   root,
   takesAnswer,
   text,
@@ -42,7 +44,7 @@ export function useAnswerQuote({
       words.set(quoted);
     });
   const rootRef = useMemo(() => ({ current: root }), [root]);
-  useQuoteTarget(rootRef, takesAnswer ? { define, quote: quoteIntoAnswer } : null);
+  useQuoteTarget(rootRef, takesAnswer ? { define, parts, quote: quoteIntoAnswer } : null);
   useQuoteIntake(name === undefined ? undefined : hashKey(name), (blocks) => {
     if (takesAnswer) quoteIntoAnswer(blocks);
   });

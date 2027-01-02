@@ -1,4 +1,4 @@
-import type { Ask, AskOption, TextRewrite, TextWording } from "@legion/contracts";
+import type { Ask, TextRewrite, TextWording } from "@legion/contracts";
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import {
   createContext,
@@ -11,23 +11,11 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { compareTimestamps } from "../../lib/timestamps";
-import type { DocumentWitness } from "../doc/typed-block-drawing";
+import type { AskBlockQuestion, EditorQuestion } from "../doc/typed-block-drawing";
 import { renderWithEngine } from "../refs/markdown-engine";
 import { QuestionScroll } from "./question-scroll";
 
-interface EditorQuestion {
-  readonly blockId: string;
-  readonly document: ProseMirrorNode;
-  readonly multiple: boolean;
-  readonly options: readonly AskOption[];
-  readonly text: string;
-  readonly witness: DocumentWitness | undefined;
-}
-
-export const BlockQuestionSlot = createContext<{
-  readonly slot: HTMLElement | null;
-  readonly editorQuestion: EditorQuestion;
-} | null>(null);
+export const BlockQuestionSlot = createContext<AskBlockQuestion | null>(null);
 
 function comparable(text: string): string {
   return text
