@@ -23,7 +23,7 @@ body: |-
   A park that follows a `todo` which the daemon wrote for a person stops the root whole. Before, the run ended and the root kept its slot.
   A person's stop of a root that an issue above it already stopped counts also when the daemon reads an older `todo` later. Before, that `todo` started the root.
   A park, a removed label and a close stop a root also where Dispatch refuses the root's event log. Before, a root with a parent could run on.
-  The retro of a closed root goes on when the daemon reads that close late, unless a person parked the root in between, or when a session sets the closed root to `todo`. Before, its agent and its pod could be taken away.
+  The retro of a closed root goes on when the daemon reads that close late, unless the root was parked or stopped in between, or when a session sets the closed root to `todo`. Before, its agent and its pod could be taken away.
 time: 2026-12-30T15:05:00Z
 custom:
   Issue: INFRA-8526
