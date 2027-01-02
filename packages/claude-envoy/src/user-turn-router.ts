@@ -71,6 +71,7 @@ import {
 } from "./recorded-user-turns"
 import type { TakenMessage } from "./taken-messages"
 import type { UserTurnState } from "./user-turn-state"
+import type { HostWriteReceipts } from "./write-receipts"
 
 export const COMMAND_WAITING_MS = 10_000
 
@@ -220,6 +221,7 @@ export interface UserTurnRouterOptions {
   readonly commandWaitingMs?: number
   readonly records?: ClaudeRecordRuntime
   readonly lateRowMs?: number
+  readonly writeReceipts?: HostWriteReceipts | undefined
 }
 
 export interface UserTurnMod<Effort> {
@@ -431,10 +433,20 @@ export function createModUserTurnRouter<Effort>(
   }
 
   const writes = routerWrites(options.taken, state, warn)
-  const record = (row: string, messageId: string): void => {
+  const receipts = options.records === undefined ? options.writeReceipts : undefined
+  const receiptRows = (postIds?: readonly string[]): void => {
+    void receipts?.inTranscript(rowRecipient, postIds, (postId) =>
+      mod.holdsRow(rowRecipient, state.taggedRowsOf(postId)),
+    )
+  }
+  void receipts?.ledger.serve(rowRecipient).then(() => receiptRows())
+  const record = (row: string, messageId: string, tagged = false): void => {
     void writes.track(
-      state.delivered(row, messageId).then(
-        () => writes.take({ sessionId: rowRecipient, messageId }),
+      state.delivered(row, messageId, tagged).then(
+        () => {
+          receiptRows([messageId])
+          return writes.take({ sessionId: rowRecipient, messageId })
+        },
         (error: unknown) =>
           warn(
             `could not record which Dispatch message a row of this session is — ${messageFor(error)}`,
@@ -461,7 +473,10 @@ export function createModUserTurnRouter<Effort>(
     messageId: string,
   ): Promise<MessageEnd> => {
     const as = await end
-    if (as === "taken") await mod.rowOnDisk(sessionId, state.rowsOf(messageId))
+    if (as === "taken") {
+      await mod.rowOnDisk(sessionId, state.rowsOf(messageId))
+      receiptRows([messageId])
+    }
     return as
   }
 
@@ -487,6 +502,7 @@ export function createModUserTurnRouter<Effort>(
       handle: state.handle,
       handled: state.handled,
       rendered,
+      writeReceipts: inPane ? undefined : options.writeReceipts?.promises(rendered.delivery?.body),
       warn: (refusal) => {
         const { delivery } = refusal
         if (refusal.reason === "handled") {
@@ -841,10 +857,11 @@ export function createModUserTurnRouter<Effort>(
           forgetMessage(id)
           endWait(id)
         }
+        receiptRows()
       }
       if (event.kind !== "append") return
       if (event.dispatchMessageId !== undefined) {
-        record(event.uuid, event.dispatchMessageId)
+        record(event.uuid, event.dispatchMessageId, true)
         forgetMessage(event.dispatchMessageId)
         return
       }

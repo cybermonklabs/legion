@@ -16,6 +16,7 @@ import {
 import { messageFor } from "@legion/envoy-client/errors";
 import { z } from "zod";
 import { type AcceptedUserTurn, handledAttemptKey } from "./dispatch-user-turn";
+import type { WritePromise } from "./write-receipts";
 
 export { isUserTurnCandidate };
 
@@ -89,6 +90,7 @@ export interface UserTurnAcceptOptions {
   readonly checkRecipient: () => void;
   readonly warn: (refusal: UserTurnRefusal) => void;
   readonly retained?: UserTurnAcceptance | undefined;
+  readonly writeReceipts?: { readonly promise: (promise: WritePromise) => void } | undefined;
 }
 
 const AcceptedPostSchema = /* @__PURE__ */ lazySchema("AcceptedPostSchema", () =>
@@ -219,9 +221,11 @@ export async function acceptUserTurn(
         : request.proof === undefined
           ? undefined
           : { token: request.proof, key: request.key };
+    const promises = delivery.resource === "comment" ? options.writeReceipts : undefined;
     const take = {
       actor: { id: options.actorId, kind: "session" as const },
       ...(firstHandling === undefined ? {} : { firstHandling }),
+      ...(promises === undefined ? {} : { writeReceipt: "required" as const }),
     };
     const args = [
       delivery.id,
@@ -232,9 +236,11 @@ export async function acceptUserTurn(
       request?.key,
     ] as const;
     let accepted: unknown;
+    let pending = false;
     if (delivery.resource === "comment") {
       const { comment_id: id, ...answer } = await dispatch.acceptCommentDelivery(...args);
       accepted = { id, ...answer };
+      pending = answer.write_receipt === "pending";
     } else {
       const { message_id: id, ...answer } = await dispatch.acceptMessageDelivery(...args);
       accepted = { id, ...answer };
@@ -258,6 +264,12 @@ export async function acceptUserTurn(
       options.warn({ delivery, reason: "no-body" });
       return undefined;
     }
+    if (pending)
+      promises?.promise({
+        sessionId: options.actorId,
+        commentId: delivery.id,
+        attempt: delivery.attempt,
+      });
     return { delivery, turn };
   } catch (error) {
     if (

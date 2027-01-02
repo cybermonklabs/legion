@@ -656,6 +656,7 @@ import {
   type TurnClaim,
   UnwrittenFrames,
 } from "../src/unwritten-frames";
+import { type OmpWriteReceipts, ompWriteReceipts } from "../src/write-receipts";
 import { CHECK_IN_MESSAGE, CheckInReminders } from "./check-in-reminders";
 import { registerEnvoyMessageRenderer } from "./envoy-message-renderer";
 import { registerEnvoyWhoamiCommand } from "./envoy-whoami-command";
@@ -1399,6 +1400,7 @@ interface EnvoyExtensionLater {
   cardWake: CardWake;
   checkIns: CheckInReminders;
   unwritten: UnwrittenFrames;
+  writeReceipts: OmpWriteReceipts;
   leaveSubagentTopics: () => void;
   undoPendingFollows: () => void;
   pendingFollowSubjects: () => {
@@ -1576,6 +1578,13 @@ export default async function envoyExtension(
     ownDispatchClient,
     cardDelivery: () => later.cardWake.deliveryFor(false, vars.activeSessionContext),
     ...legionManagedPart,
+  });
+  later.writeReceipts = ompWriteReceipts({
+    pi,
+    manager: () => vars.activeSessionContext?.sessionManager,
+    dispatch: (session, timeoutMs) => timedDispatchClient(timeoutMs, () => session),
+    isCommand: (body) => body.startsWith("/") || shellCommandFrom(body) !== undefined,
+    warn: (text) => logger.warn(text),
   });
   const dispatchTurnsAndAsksPart = installDispatchTurnsAndAsks(setup, vars);
   const markLegionManagedPart = installMarkLegionManaged({ ...setup, ...envoyClientPart }, vars);
@@ -2221,6 +2230,7 @@ function installSessionRestore(
       entries,
     });
     later.ledger?.restore({ ledger: [] });
+    void later.writeReceipts.serve();
     later.unwritten.restoreNotices(replayNotices(entries));
     markPicturesShown(shownPictures(vars.sessionID), transcriptPictures(live));
     if (previousSessionID !== vars.sessionID) {
@@ -3578,6 +3588,7 @@ function installPersonTurns(
       stoppedAt: () => owner.stoppedAt,
       rendered,
       warn: warnNotTaken,
+      writeReceipts: later.writeReceipts.promises(owner.sessionID, rendered.delivery.body),
     });
 
   const replyToMovedSend = (owner: Relay, delivery: DispatchDelivery): void => {
@@ -8838,6 +8849,7 @@ function installAgentStream(
       () => context.sessionManager.getBranch?.() ?? []
     );
     if (mayMatchDispatch) settleWritten(host, unwritten.written(message));
+    void later.writeReceipts.check();
     const tag = storedTag(message);
     if (tag !== undefined && !isCardTag(tag)) {
       void recordsFor({ vars, session: host })
@@ -9614,6 +9626,10 @@ function installMailHarness(
           resumesTake: isNew,
           rendered,
           warn: warnNotTaken,
+          writeReceipts:
+            rendered.delivery === undefined
+              ? undefined
+              : later.writeReceipts.promises(session, rendered.delivery.body),
         }),
       readWhole,
       async prepareCard(message, whole) {
@@ -13060,6 +13076,7 @@ function installRunHooks(
     if (lastReply?.stopReason === "aborted") unwritten.runAborted();
     endInjectedUserTurns(vars.sessionID);
     settleWritten(id, unwritten.textTurnsEnded());
+    void later.writeReceipts.check();
     endRunAnnouncement({ vars, event, id, lastReply });
     const ask = sideTurn(context);
     if (

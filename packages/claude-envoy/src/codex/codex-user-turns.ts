@@ -27,6 +27,7 @@ import {
   type UserTurnRouter,
   type UserTurnRouterOptions,
 } from "../user-turn-router"
+import type { HostWriteReceipts } from "../write-receipts"
 import type { CodexInboxItem } from "./codex-inbox"
 
 export interface CodexUserTurnOptions {
@@ -39,6 +40,7 @@ export interface CodexUserTurnOptions {
   readonly ask: (question: string, sessionId: string) => Promise<string>
   readonly warn: (text: string) => void
   readonly shellCommand?: UserTurnRouterOptions["shellCommand"]
+  readonly writeReceipts?: HostWriteReceipts | undefined
   readonly managedAcceptance?:
     | ((sessionId: string) =>
         | (UserTurnAcceptance & {
@@ -226,6 +228,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
         },
         rendered,
         retained,
+        writeReceipts: options.writeReceipts?.promises(delivery.body),
         warn: (refusal) => {
           if (refusal.reason === "landed") {
             warn(acceptLanded(refusal.delivery.id, refusal.error))

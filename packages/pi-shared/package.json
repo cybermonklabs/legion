@@ -97,6 +97,10 @@
       "types": "./src/stop-told.ts",
       "bun": "./src/stop-told.ts"
     },
+    "./write-receipts": {
+      "types": "./src/write-receipts.ts",
+      "bun": "./src/write-receipts.ts"
+    },
     "./shell-command": {
       "types": "./src/shell-command.ts",
       "bun": "./src/shell-command.ts"

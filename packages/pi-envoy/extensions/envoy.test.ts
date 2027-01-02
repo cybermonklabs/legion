@@ -114,6 +114,7 @@ import {
 import { CONTROLLER_START_TAG } from "@legion/pi-shared/startup-turn";
 import { testAgentRoster } from "@legion/pi-shared/test/host-registry";
 import { shellQuote } from "@legion/pi-shared/test/test-paths";
+import { WRITE_RECEIPT_ENTRY } from "@legion/pi-shared/write-receipts";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { captureEnvironment, restoreEnvironment } from "@legion/test-fixtures/environment";
@@ -30313,6 +30314,263 @@ describe("an envelope that carries the role field", () => {
         holder: "ses_holder",
         holder_state: answer.holder_state,
       });
+    });
+  }
+});
+
+describe("a direct post's write receipt", () => {
+  const SESSION = "ses_delivery";
+  const STATE_PATH = `/api/v2/comments/${DIRECT_MESSAGE_ID}/deliveries/1/state`;
+  const SLASH_BODY = "/work/src/foo.ts is broken, please fix it";
+  const promised = { session_id: SESSION, comment_id: DIRECT_MESSAGE_ID, attempt: 1 } as const;
+  const marks = (fixture: PiFixture) =>
+    fixture.lines
+      .filter((line) => "customType" in line && line.customType === WRITE_RECEIPT_ENTRY)
+      .map((line) => ("data" in line ? line.data : undefined));
+  const row = (body = DIRECT_MESSAGE_BODY) => ({
+    content: [{ text: body, type: "text" }],
+    role: "user",
+    tag: DIRECT_MESSAGE_ID,
+    timestamp: 11,
+  });
+  const storedPost = (body: string, receipt: Record<string, string> = {}) => ({
+    ...storedAttempt(1, "steer"),
+    message_id: undefined,
+    comment_id: DIRECT_MESSAGE_ID,
+    target: `session:${SESSION}`,
+    accepted_as: "user_turn",
+    accepted_at: "2026-09-30T00:00:02Z",
+    body,
+    ...receipt,
+  });
+  const keyed = (answer: Response, init: RequestInit) => {
+    const key = new Headers(init.headers).get("Idempotency-Key");
+    if (key !== null) answer.headers.set("Idempotency-Key", key);
+    return answer;
+  };
+  const written = {
+    path: STATE_PATH,
+    body: { actor: { id: SESSION, kind: "session" }, state: "written" },
+  };
+  const turnOver = async () => {
+    for (let step = 0; step < 20; step += 1) await new Promise<void>((done) => setImmediate(done));
+  };
+
+  async function bootReceipts(
+    query: string,
+    options: {
+      readonly writeReceipt?: "pending";
+      readonly body?: string;
+      readonly entries?: readonly unknown[];
+      readonly receipt?: (count: number) => Response;
+      readonly sendUserInput?: false;
+      readonly sessionFile?: false;
+      readonly storeConfirms?: false;
+    } = {}
+  ) {
+    const takes: unknown[] = [];
+    const receipts: { readonly path: string; readonly body: unknown; readonly saves: number }[] =
+      [];
+    const store = { saves: 0 };
+    const body = options.body ?? DIRECT_MESSAGE_BODY;
+    const booted = await bootDirectSession(query, {
+      dispatch: (url, init) => {
+        if (init?.method !== "PUT" || !url.pathname.endsWith("/state")) return undefined;
+        const sent = JSON.parse(init.body?.toString() ?? "null") as {
+          readonly state?: string;
+          readonly write_receipt?: string;
+        };
+        if (sent.state === "accepted" && url.pathname === STATE_PATH) {
+          takes.push(sent);
+          const promise =
+            options.writeReceipt === undefined || sent.write_receipt !== "required"
+              ? {}
+              : { write_receipt: options.writeReceipt, write_receipt_at: "2026-09-30T00:00:02Z" };
+          return keyed(
+            takes.length === 1
+              ? Response.json(storedPost(body, promise))
+              : Response.json(
+                  { code: "ACCEPT_ALREADY_ACCEPTED", error: "refused" },
+                  { status: 409 }
+                ),
+            init
+          );
+        }
+        receipts.push({ path: url.pathname, body: sent, saves: store.saves });
+        const answer =
+          options.receipt?.(receipts.length) ??
+          Response.json(
+            storedPost(body, { write_receipt: "written", write_receipt_at: "2026-09-30T00:00:03Z" })
+          );
+        return keyed(answer, init);
+      },
+      ...(options.storeConfirms !== false && {
+        flushSyncThenConfirm: async () => {
+          store.saves += 1;
+        },
+      }),
+      ...(options.sessionFile !== false && {
+        sessionFile: `/sessions/2026-09-30T00-00-00-000Z_${SESSION}.jsonl`,
+      }),
+      ...(options.entries !== undefined && { entries: options.entries }),
+      idle: () => true,
+      ...(options.sendUserInput !== false && {
+        sendUserInput: async (): Promise<UserInputResult> => ({ handled: "prompt" }),
+      }),
+    });
+    const post = (slug: string) =>
+      booted.agent.push(commentEnvelope("steer", slug, { body }), "", DIRECT_SEND_RELAY_HEADERS);
+    const hostWrites = async (message: object) => {
+      await booted.fixture.handlers.get("message_start")?.({ message }, booted.context);
+      await booted.fixture.handlers.get("message_end")?.({ message }, booted.context);
+    };
+    const runEnds = async () => {
+      await booted.fixture.handlers.get("agent_end")?.({ messages: [] }, booted.context);
+      await turnOver();
+    };
+    return { ...booted, hostWrites, post, receipts, runEnds, store, takes };
+  }
+
+  test("a typed post's receipt is sent once its row is saved, and only once", async () => {
+    const { delivered, fixture, hostWrites, inputs, post, receipts, runEnds, store, takes } =
+      await bootReceipts("comment-receipt-typed", { writeReceipt: "pending" });
+    post("comment-receipt-typed");
+    await settled("the post to be handed to the host", delivered(1));
+    expect(inputs).toEqual([
+      { text: DIRECT_MESSAGE_BODY, options: expect.objectContaining({ tag: DIRECT_MESSAGE_ID }) },
+    ]);
+    expect(takes).toEqual([
+      expect.objectContaining({ state: "accepted", write_receipt: "required" }),
+    ]);
+    await until("the kept promise", () => marks(fixture).length === 1);
+    expect(marks(fixture)).toEqual([{ ...promised, state: "promised" }]);
+
+    const saves = store.saves;
+    await hostWrites(row());
+    await until("the written receipt", () => receipts.length === 1);
+    expect(receipts).toEqual([{ ...written, saves: expect.any(Number) }]);
+    expect(receipts[0]?.saves).toBeGreaterThan(saves);
+    await until("the ended mark", () => marks(fixture).length === 2);
+    expect(marks(fixture).at(-1)).toEqual({ ...promised, state: "ended" });
+
+    await hostWrites(row());
+    await runEnds();
+    expect(receipts).toHaveLength(1);
+  });
+
+  test("a post the host says it took, whose row never reaches the file, stays pending", async () => {
+    const { delivered, fixture, hostWrites, post, receipts, runEnds } = await bootReceipts(
+      "comment-receipt-no-row",
+      { writeReceipt: "pending" }
+    );
+    post("comment-receipt-no-row");
+    await settled("the post to be handed to the host", delivered(1));
+    await until("the kept promise", () => marks(fixture).length === 1);
+    await hostWrites({ ...row(), tag: undefined });
+    await hostWrites({ content: [{ text: "On it.", type: "text" }], role: "assistant" });
+    await runEnds();
+    expect(receipts).toEqual([]);
+    expect(marks(fixture)).toEqual([{ ...promised, state: "promised" }]);
+
+    await hostWrites(row());
+    await until("the written receipt once the row is there", () => receipts.length === 1);
+  });
+
+  test("a take answered by a server that predates receipts keeps no promise and sends no receipt", async () => {
+    const { delivered, fixture, hostWrites, inputs, post, receipts, runEnds, takes } =
+      await bootReceipts("comment-receipt-older-server");
+    post("comment-receipt-older-server");
+    await settled("the post to be handed to the host", delivered(1));
+    expect(takes).toEqual([expect.objectContaining({ write_receipt: "required" })]);
+    await hostWrites(row());
+    await runEnds();
+    expect(receipts).toEqual([]);
+    expect(marks(fixture)).toEqual([]);
+    expect(inputs.map(({ text }) => text)).toEqual([DIRECT_MESSAGE_BODY]);
+  });
+
+  test("a receipt Dispatch refuses for good ends and is not sent again", async () => {
+    const { delivered, fixture, hostWrites, post, receipts, runEnds } = await bootReceipts(
+      "comment-receipt-refused",
+      {
+        receipt: () =>
+          Response.json({ code: "WRITE_RECEIPT_UNACCEPTED", error: "refused" }, { status: 409 }),
+        writeReceipt: "pending",
+      }
+    );
+    post("comment-receipt-refused");
+    await settled("the post to be handed to the host", delivered(1));
+    await hostWrites(row());
+    await until("the ended mark", () => marks(fixture).length === 2);
+    expect(marks(fixture).at(-1)).toEqual({ ...promised, state: "ended" });
+
+    await hostWrites(row());
+    await runEnds();
+    expect(receipts).toHaveLength(1);
+  });
+
+  for (const [what, host, body] of [
+    ["a session with no file", { sessionFile: false }, DIRECT_MESSAGE_BODY],
+    ["a host that cannot confirm a save", { storeConfirms: false }, DIRECT_MESSAGE_BODY],
+    ["a host that cannot type a person's input", { sendUserInput: false }, DIRECT_MESSAGE_BODY],
+    ["a post that starts with a slash, which the host takes as a prompt", {}, SLASH_BODY],
+    ["a post that starts with a slash and a space, which the host takes as text", {}, "/ why?"],
+    ["a post shaped as a shell command", {}, "!pwd"],
+  ] as const) {
+    test(`${what} asks for no receipt and sends none`, async () => {
+      const slug = `comment-receipt-unasked-${what.replaceAll(" ", "-").replaceAll(",", "")}`;
+      const { delivered, fixture, hostWrites, post, receipts, runEnds, takes } = await bootReceipts(
+        slug,
+        { body, writeReceipt: "pending", ...host }
+      );
+      post(slug);
+      await settled("the post to be handed to the host", delivered(1));
+      expect(takes).toEqual([expect.not.objectContaining({ write_receipt: expect.anything() })]);
+      await hostWrites(row(body));
+      await runEnds();
+      expect(receipts).toEqual([]);
+      expect(marks(fixture)).toEqual([]);
+    });
+  }
+
+  test("a direct message asks for no receipt and sends none", async () => {
+    const { accepts, agent, delivered, fixture, hostWrites, receipts, runEnds } =
+      await bootReceipts("comment-receipt-message", { writeReceipt: "pending" });
+    agent.push(
+      directDispatchEnvelope("steer", "comment-receipt-message"),
+      "",
+      DIRECT_SEND_RELAY_HEADERS
+    );
+    await settled("the Send to be handed to the host", delivered(1));
+    expect(accepts).toHaveLength(1);
+    expect(accepts[0]?.body).not.toHaveProperty("write_receipt");
+    await hostWrites(row());
+    await runEnds();
+    expect(receipts).toEqual([]);
+    expect(marks(fixture)).toEqual([]);
+  });
+
+  const mark = (state: "promised" | "ended", session = SESSION) => ({
+    type: "custom",
+    customType: WRITE_RECEIPT_ENTRY,
+    data: { ...promised, session_id: session, state },
+  });
+  const savedRow = { type: "message", id: "row-1", message: row() };
+  for (const [label, file, sent] of [
+    ["a kept promise whose row the file holds is sent", [mark("promised"), savedRow], 1],
+    ["an ended promise is not sent again", [mark("promised"), savedRow, mark("ended")], 0],
+    ["a kept promise whose row the file lacks is not sent", [mark("promised")], 0],
+    ["another session's promise is not sent", [mark("promised", "ses_other"), savedRow], 0],
+  ] as const) {
+    test(`a session that starts again on its file: ${label}`, async () => {
+      const { receipts, runEnds } = await bootReceipts(
+        `comment-receipt-restart-${label.replaceAll(" ", "-").replaceAll("'", "")}`,
+        { entries: file }
+      );
+      if (sent === 1) await until("the written receipt", () => receipts.length === 1);
+      await runEnds();
+      expect(receipts).toHaveLength(sent);
+      if (sent === 1) expect(receipts[0]).toMatchObject(written);
     });
   }
 });
