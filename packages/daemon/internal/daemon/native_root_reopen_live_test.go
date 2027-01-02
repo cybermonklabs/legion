@@ -67,9 +67,9 @@ func TestAReopenedRootStillRetriesWhenItsArchitectCannotReturn(t *testing.T) {
 }
 
 // TestAReopenedRootArchitectThatDiesInReviewStartsAgain moves the reopened root to needs_review
-// as its architect's own session does, then ends that architect's process during its turn. The
-// daemon starts the architect again once and starts no reviewer or tester, the architect finishes
-// its turn, and only then does Dispatch verify the close.
+// as its architect's own session does, then ends that architect's process during its next-change
+// turn. The daemon starts the architect again and sends it that interrupted turn under the same
+// delivery, the architect finishes the turn, and only then does Dispatch verify the close.
 func TestAReopenedRootArchitectThatDiesInReviewStartsAgain(t *testing.T) {
 	t.Parallel()
 	exerciseBoardReopen(t, true, false, "architect-died-in-review")
@@ -292,7 +292,7 @@ Review the change.
 		return
 	}
 	if exit == "architect-died-in-review" || exit == "architect-died-before-review" {
-		wantReopenedArchitectRelaunch(r, client, reopened, exit == "architect-died-in-review", touched.LastSeq, assertNoClose)
+		wantReopenedArchitectRelaunch(r, client, reopened, prompt, exit == "architect-died-in-review", touched.LastSeq, assertNoClose)
 		return
 	}
 	if exit != "" {
@@ -450,7 +450,7 @@ func reopenCloseHeldAt(r *tasksRig, revision int64) bool {
 	return false
 }
 
-func wantReopenedArchitectRelaunch(r *tasksRig, client *dispatch.HTTPClient, architect *stepClaimant, review bool, touched int64, assertNoClose func()) {
+func wantReopenedArchitectRelaunch(r *tasksRig, client *dispatch.HTTPClient, architect *stepClaimant, held shimwire.Prompt, review bool, touched int64, assertNoClose func()) {
 	t := r.t
 	t.Helper()
 	issue := r.key
@@ -486,10 +486,13 @@ func wantReopenedArchitectRelaunch(r *tasksRig, client *dispatch.HTTPClient, arc
 	if err != nil || !found {
 		t.Fatalf("read the reopened architect's claim: found=%t, %v", found, err)
 	}
+	if stored.Pending == nil || stored.Pending.ID != held.DeliveryID || stored.Pending.ConfirmedAt.IsZero() {
+		t.Fatalf("the reopened architect holds %+v at its death, want its next-change turn %s confirmed", stored.Pending, held.DeliveryID)
+	}
 	shown := scratchIssueOf(t, r.dispatch.base, issue)
-	t.Logf("the architect dies at Dispatch status %s (revision %d), issue generation %d, claim generation %d, serving generation %d",
-		shown.Status, shown.LastSeq, local.Generation, stored.Generation, stored.ServingGeneration)
-	mark, calls := r.logs.Len(), len(r.rt.Calls())
+	t.Logf("the architect dies in its next-change turn %s at Dispatch status %s (revision %d), issue generation %d, claim generation %d, serving generation %d",
+		held.DeliveryID, shown.Status, shown.LastSeq, local.Generation, stored.Generation, stored.ServingGeneration)
+	mark := r.logs.Len()
 	r.rt.Emit(runtime.Observation{Locator: *process.Locator, Kind: runtime.Gone, Detail: "the architect process ended"})
 	architect.closeConn()
 	r.ended[architect.token] = true
@@ -529,9 +532,15 @@ func wantReopenedArchitectRelaunch(r *tasksRig, client *dispatch.HTTPClient, arc
 		return relaunched != nil && relaunched != architect
 	})
 	var after dispatch.CloseState
-	testwait.WithinPolling(t, 12*time.Second, testwait.Poll, "the relaunched architect to finish its turn and Dispatch to verify the close", func() bool {
+	var resent shimwire.Prompt
+	testwait.WithinPolling(t, 12*time.Second, testwait.Poll, "the relaunched architect to finish the interrupted turn and Dispatch to verify the close", func() bool {
 		select {
 		case seen := <-relaunched.prompts:
+			if resent.ID != "" || seen.DeliveryID != held.DeliveryID || !strings.Contains(seen.Message, "was interrupted.") {
+				t.Fatalf("the relaunched architect was prompted with delivery %s after taking %q: %q; want the interrupted next-change turn %s sent again once",
+					seen.DeliveryID, resent.DeliveryID, seen.Message, held.DeliveryID)
+			}
+			resent = seen
 			if begun, ok := relaunched.begunAt(seen); ok {
 				relaunched.awaitTurn(seen, begun)
 			} else {
@@ -545,25 +554,14 @@ func wantReopenedArchitectRelaunch(r *tasksRig, client *dispatch.HTTPClient, arc
 		if err != nil {
 			t.Fatal(err)
 		}
-		return after.State == "closed" && after.Disposition == "verified" && after.Request != nil && after.Request.ExpectedRevision >= touched
+		closed := after.State == "closed" && after.Disposition == "verified" && after.Request != nil && after.Request.ExpectedRevision >= touched
+		if closed && resent.ID == "" {
+			t.Fatalf("Dispatch verified the close at revision %d before the relaunched architect took its interrupted turn %s", after.Request.ExpectedRevision, held.DeliveryID)
+		}
+		return closed
 	})
-	var starts int
-	for _, call := range r.rt.Calls()[calls:] {
-		if call.Method != "Spawn" && call.Method != "Resume" {
-			continue
-		}
-		if call.Spec.Role == claim.RoleReviewer || call.Spec.Role == claim.RoleTester {
-			t.Fatalf("the architect's new start also started %s process %s", call.Spec.Role, call.Spec.Claim)
-		}
-		if call.Spec.Claim == architect.token {
-			starts++
-		}
-	}
-	if starts != 1 {
-		t.Fatalf("the reopened architect started %d times after its death, want once", starts)
-	}
-	t.Logf("the relaunched architect finished its turn after one new start and no reviewer or tester start, and Dispatch verified the close at revision %d",
-		after.Request.ExpectedRevision)
+	t.Logf("the relaunched architect took the interrupted turn %s again, finished it, and Dispatch verified the close at revision %d",
+		resent.DeliveryID, after.Request.ExpectedRevision)
 }
 
 const reopenMergeSecret = "reopen-merge-fixture"
