@@ -16,7 +16,7 @@
  
    /// The classes that no serving transaction waits for: three are asked for with a try, and the migrate
    /// lock is taken before the daemon serves.
-@@ -181,6 +182,7 @@
+@@ -182,6 +183,7 @@
    pure def issueRows(t: Txn): Set[Lock] = t.work.issues.map(i => exclusive(ISSUE_ROW, i))
  
    pure def ordered(t: Txn): Set[Lock] = barriers(t).union(treeKeys(t)).union(t.work.locks)

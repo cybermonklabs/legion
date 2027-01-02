@@ -1,6 +1,6 @@
 --- a/tests/models/lock-order/lock_order.qnt
 +++ b/tests/models/lock-order/lock_order.qnt
-@@ -200,7 +200,8 @@
+@@ -201,7 +201,8 @@
      else {
        val missing = ordered(t).exclude(t.held)
        val first = missing.filter(l => missing.forall(m => not(comesBefore(m, l))))

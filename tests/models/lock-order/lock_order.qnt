@@ -38,12 +38,12 @@ module lock_order {
   /// lock is taken before the daemon serves.
   pure val NEVER_WAITED_FOR: Set[str] = Set("daemon", "merge_read", "claim_index_build", "migrate")
 
-  /// The classes that guard one short check of their own rows, whatever the tree or the project.
-  pure val LEAVES: Set[str] = Set(
-    "pull_request", "pause.issue", "outbox.lifecycle", "outbox.catch-up", "hook-prompts-message",
-    "intake_give_up_notice", "agentsession.descendants", "agentsession.workspace", "session_evidence_table",
-    "selected_claims.owner",
-  )
+  /// The classes that keep projects, tasks, trees and passes of admission apart.
+  pure val WIDE: Set[str] = Set("leader", "engine", "barrier", "tree", "admission")
+
+  /// Every other class guards one short check of its own rows, whatever the tree or the project.
+  pure val LEAVES: Set[str] =
+    LOCK_ORDER.foldl(Set(), (found, class) => found.union(Set(class))).exclude(WIDE).exclude(ROWS)
 
   /// Two projects on one database, their trees, and an issue that begins in each tree.
   pure val PROJECT_OF: str -> str = Map("P1" -> "P", "P2" -> "P", "Q1" -> "Q")
@@ -101,7 +101,7 @@ module lock_order {
   /// shares with the other such fact. No transaction of the daemon takes them all: it stands for each
   /// that takes some.
   pure def leafFact(issue: str): Work =
-    write("P", TREES, Set(issue), LEAVES.map(c => exclusive(c, "all"))
+    write(PROJECT_OF.get(FIRST_TREES.get(issue)), TREES, Set(issue), LEAVES.map(c => exclusive(c, "all"))
       .union(Set(exclusive("engine", issue), exclusive("outbox row", issue))))
 
   /// A sweep of the messages that a consumer moved past: it tells the architects of i1 and i2 in one transaction.
@@ -119,6 +119,7 @@ module lock_order {
     "fact of i2 that widens" -> { ...write("P", TREES, Set("i2"), Set()), widens: true },
     "fact of i1 with every leaf" -> leafFact("i1"),
     "fact of i2 with every leaf" -> leafFact("i2"),
+    "fact of j1 with every leaf" -> leafFact("j1"),
     "fact of i1 that drops catch-ups" -> write("P", TREES, Set("i1"),
       Set(exclusive("outbox.catch-up", "i1"), exclusive("outbox row", "i1"))),
     "lease of a catch-up of i1" -> write("P", NO_BARRIER, Set(),

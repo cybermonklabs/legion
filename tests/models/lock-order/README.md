@@ -47,6 +47,7 @@ The `migrate` lock is taken before the daemon serves.
 
 `TestEveryAdvisoryLockClassHasAPlaceInTheLockOrderModel` in `platform/pg/lockorder` reads the two lists.
 It fails when the daemon's code has an advisory lock class that they do not name.
+The three facts that take every class that guards one check take a new class of `LOCK_ORDER` too, unless `WIDE` or `ROWS` names it.
 
 ## What the model states
 
@@ -61,14 +62,14 @@ The issues i1, i2 and j1 begin in these trees.
 | `runsAgain` | It finds that it needs more than it holds: every row of the project, or a tree of another project. It writes nothing, lets every lock go and runs again with the wider scope (`treelock.Take`, `treelock.Next`, `store.TransactScoped`). |
 | `commits` | It lets every lock go. A move gives its issue another tree. |
 
-`WORKS` has 20 transactions:
+`WORKS` has 21 transactions:
 
 | Transactions | Scope |
 | --- | --- |
 | Facts of one tree and of two trees, and facts that drop catch-ups | Tree keys |
 | A fact of P that also writes an issue of Q | Tree keys of both projects, after a first run that finds the second |
 | Facts that find that they need the whole project | Tree keys, then the exclusive barrier |
-| Facts that take every class from `pull_request` to the end | Tree keys |
+| A fact of each tree that takes every class that guards one check | Tree keys |
 | A fact that takes a slot, and an admission pass of each project | The exclusive barrier, then `admission` |
 | Moves of an issue to another tree, in one project and between two | The exclusive barrier of each project |
 | The lease of an outbox row that holds a catch-up | No barrier |
@@ -115,7 +116,7 @@ Each goes when the daemon takes its locks in the order above.
 
 | Fault | Today |
 | --- | --- |
-| `pass-takes-no-barrier` | `store.TransactAdmission` takes the lock of admission and no barrier. A pass avoids most of the circles: it skips an issue that another transaction has locked (`LockCurrentIssue`), and most facts that need admission take its lock before they write (`admissionFirst`, `admit/handlers.go`). |
+| `pass-takes-no-barrier` | `store.TransactAdmission` takes the lock of admission and no barrier. A pass avoids most of the circles: it skips an issue that another transaction has locked (`LockCurrentIssue`), and most facts that need admission take its lock before they write (`admissionFirst`, `admit/handlers.go`). No two transactions that the daemon runs today are known to close such a circle. |
 | `exclusive-takes-a-global-lock` | `legion_take_exclusive` takes `legion.apply_fact` after the barrier. |
 | `facts-write-the-stream-position` | A fact from a stream writes the position of its consumer (`RecordStreamPosition`, `record/intake_sql.go`). |
 | `facts-run-exclusive` | `applyFact` in `intake/facts.go` runs each fact under the exclusive barrier. |
@@ -125,14 +126,11 @@ Main also has no transaction that takes the barriers of two projects.
 
 ## Bounds
 
-At `ci`, any two of the 20 transactions run beside each other, each once.
+At `ci`, any two of the 21 transactions run beside each other, each once.
 At `deep`, any three do.
 
 A wait that needs more transactions than that is not checked.
 Such a circle would still need a transaction that asks for a lock out of order.
-
-Only transactions of P take the classes from `pull_request` to the end.
-So no run has two projects that wait for each other at the lock of one check.
 
 ## Assumptions
 
@@ -181,6 +179,8 @@ bazel test //packages/daemon/internal/platform/pg/lockorder:lockorder_test
 ```
 
 The first target runs the `ci` depth.
-TLC goes through every state of the pairs: 20,305 states.
-The simulation draws seeded behaviours and looks for the planted faults of the properties that are not witnesses.
+TLC goes through every state of the pairs: 26,001 states.
+The simulation draws seeded behaviours.
+The `stage` of each fault in `manifest.json` names which of the two looks for it.
+TLC looks for the faults that the simulation can miss in 2,000 samples.
 `models run lock-order --depth deep` also checks `everyTransactionEnds`, with the tools that [Tools](../README.md#tools) names.

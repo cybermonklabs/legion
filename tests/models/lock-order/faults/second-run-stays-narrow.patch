@@ -1,6 +1,6 @@
 --- a/tests/models/lock-order/lock_order.qnt
 +++ b/tests/models/lock-order/lock_order.qnt
-@@ -265,7 +265,7 @@
+@@ -266,7 +266,7 @@
    action runsAgain(i: str): bool = {
      val t = txns.get(i)
      val projects = t.projects.union(t.trees.map(r => PROJECT_OF.get(r)))

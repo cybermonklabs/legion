@@ -1,6 +1,6 @@
 --- a/tests/models/lock-order/lock_order.qnt
 +++ b/tests/models/lock-order/lock_order.qnt
-@@ -295,7 +295,7 @@
+@@ -296,7 +296,7 @@
      all {
        txns' = together.mapBy(i => {
          val w = WORKS.get(i)

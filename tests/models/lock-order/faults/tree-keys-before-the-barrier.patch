@@ -4,13 +4,13 @@
    pure val LOCK_ORDER: List[str] = List(
      "leader",
      "engine",
-+    "tree",
-     "barrier",
--    "tree",
+-    "barrier",
+     "tree",
++    "barrier",
      "admission",
      "pull_request",
      "pause.issue",
-@@ -186,7 +186,7 @@
+@@ -187,7 +187,7 @@
    pure def canRead(t: Txn): bool = and {
      not(t.read),
      t.scope != NO_BARRIER,

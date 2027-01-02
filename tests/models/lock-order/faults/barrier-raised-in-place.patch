@@ -1,6 +1,6 @@
 --- a/tests/models/lock-order/lock_order.qnt
 +++ b/tests/models/lock-order/lock_order.qnt
-@@ -268,7 +268,7 @@
+@@ -269,7 +269,7 @@
      val scope = if (outside(t)) t.scope else EXCLUSIVE
      all {
        outside(t) or (mustWiden(t) and mayWrite(t)),

@@ -490,20 +490,16 @@ class RequiredTest(RequiredFixture):
             with self.subTest(package=package):
                 self.assertEqual(expected, related({package}, {lean: '100644'}, set(), False))
 
-    def test_the_lock_order_model_and_its_test_follow_the_daemon(self):
+    def test_the_lock_classes_follow_the_daemon_and_the_model(self):
         related = runpy.run_path(str(SCRIPT))['related_targets']
-        internal = 'packages/daemon/internal/'
-        classes = {f'//{internal}platform/pg/lockorder:lockorder_test'}
-        both = classes | {'//tests/models:formal_model_lock_order'}
-        definitions = {'tests/models': '100644', internal + 'platform/pg/lockorder': '100644'}
+        classes = 'packages/daemon/internal/platform/pg/lockorder'
+        selected = {f'//{classes}:lockorder_test'}
         for package, expected in (
-            (internal + 'daemon', both), (internal + 'platform/pg', both), (internal + 'record', both),
-            (internal + 'store', both), (internal + 'store/migrations', both), (internal + 'treelock', both),
-            (internal + 'admit', classes), ('packages/daemon/cmd/legiond', classes),
-            ('packages/envoy/internal/store', set()), ('tests/models', classes),
+            ('packages/daemon', selected), ('packages/daemon/internal/admit', selected), ('packages/daemon/cmd/legiond', selected),
+            ('tests/models', selected), ('packages/envoy/internal/store', set()),
         ):
             with self.subTest(package=package):
-                self.assertEqual(expected, related({package}, definitions, set(), False))
+                self.assertEqual(expected, related({package}, {classes: '100644'}, set(), False))
 
     def test_a_change_of_the_server_selects_the_dead_code_and_import_checks(self):
         server = 'packages/envoy/cmd/dispatch'

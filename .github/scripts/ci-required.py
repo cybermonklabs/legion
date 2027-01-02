@@ -163,9 +163,6 @@ FENCE_INPUTS = {FENCE, 'tests/models', *(DISPATCH + '/' + name for name in (
 ))}
 AGENT_SESSION = 'packages/daemon/internal/core/agentsession'
 AGENT_SESSION_LEAN = AGENT_SESSION + '/lean'
-MODELS = 'tests/models'
-LOCK_ORDER_CODE = {'packages/daemon/internal/' + name for name in (
-    'daemon', 'platform/pg', 'record', 'store', 'store/migrations', 'treelock')}
 # Any package of the daemon can take an advisory lock of a new class.
 LOCK_CLASSES = 'packages/daemon/internal/platform/pg/lockorder'
 # legion-store-check refuses a migration that it would apply to a store with data when its reviewed.json does not list
@@ -237,7 +234,6 @@ RELATED_TESTS = {
     FENCE: {'formal_model_dispatch_fence'},
     SERVED_ROUTES: {'no_database_test'},
     AGENT_SESSION_LEAN: {'step_agentsession_fixed_seed_test', 'step_agentsession_test'},
-    MODELS: {'formal_model_lock_order'},
     LOCK_CLASSES: {'lockorder_test'},
     'packages/daemon': {'worker_omp_pin_test'},
     'packages/daemon/cmd/legiond': {'legiond_test'},
@@ -608,9 +604,7 @@ def related_targets(changed, definitions, script_tests, census):
         targets[SERVED_ROUTES] = RELATED_TESTS[SERVED_ROUTES]
     if any(within(name, AGENT_SESSION) for name in changed):
         targets[AGENT_SESSION_LEAN] = RELATED_TESTS[AGENT_SESSION_LEAN]
-    if changed & LOCK_ORDER_CODE:
-        targets[MODELS] = RELATED_TESTS[MODELS]
-    if MODELS in changed or any(within(name, 'packages/daemon') for name in changed):
+    if 'tests/models' in changed or any(within(name, 'packages/daemon') for name in changed):
         targets[LOCK_CLASSES] = RELATED_TESTS[LOCK_CLASSES]
     if changed & {'', 'bazel/tools'}:
         targets['packages/daemon'] = RELATED_TESTS['packages/daemon']

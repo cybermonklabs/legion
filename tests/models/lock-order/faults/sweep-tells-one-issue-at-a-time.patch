@@ -1,6 +1,6 @@
 --- a/tests/models/lock-order/lock_order.qnt
 +++ b/tests/models/lock-order/lock_order.qnt
-@@ -194,12 +194,20 @@
+@@ -195,12 +195,20 @@
  
    pure def mayWrite(t: Txn): bool = t.read and barriers(t).union(treeKeys(t)).subseteq(t.held)
  

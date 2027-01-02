@@ -952,7 +952,7 @@
           "name": "tree-keys-unsorted",
           "patch": "tests/models/lock-order/faults/tree-keys-unsorted.patch",
           "violates": "noWaitCycle",
-          "stage": "simulate"
+          "stage": "exhaustive"
         },
         {
           "name": "tree-keys-before-the-barrier",
@@ -976,7 +976,7 @@
           "name": "row-dropped-before-its-lock",
           "patch": "tests/models/lock-order/faults/row-dropped-before-its-lock.patch",
           "violates": "noWaitCycle",
-          "stage": "simulate"
+          "stage": "exhaustive"
         },
         {
           "name": "second-run-stays-narrow",
@@ -1005,7 +1005,7 @@
         },
         "deep": {
           "simulate": { "samples": 200000, "steps": 60, "module": "lock_order_deep" },
-          "exhaustive": { "workers": 4, "heap": "4G", "module": "lock_order_deep", "timeout": "25m", "timeouts": { "transpile": "2m" } }
+          "exhaustive": { "workers": 4, "heap": "4G", "module": "lock_order_deep", "timeout": "25m", "timeouts": { "fault": "10m", "transpile": "2m" } }
         }
       },
       "inputs": []
