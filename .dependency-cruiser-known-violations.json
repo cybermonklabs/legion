@@ -1700,12 +1700,6 @@
   {
     "rule": "shared-imports-no-feature",
     "from": "packages/dispatch/web/src/components/list/IssueCard.tsx",
-    "to": "packages/dispatch/web/src/features/refs/Planned.tsx",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "shared-imports-no-feature",
-    "from": "packages/dispatch/web/src/components/list/IssueCard.tsx",
     "to": "packages/dispatch/web/src/features/refs/page-routes.ts",
     "owner": "INFRA-7732"
   },
