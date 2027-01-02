@@ -135,6 +135,7 @@ func (s *Server) projectsAwaitingRankOrder(ctx context.Context) ([]string, error
 }
 
 func (s *Server) serveRankOrder(ctx context.Context, project string) error {
+	_ = s.Clock().Sleep(ctx, 700*time.Millisecond)
 	switched, reread, err := s.rankRereadsOwed(ctx, project)
 	if err != nil {
 		return err

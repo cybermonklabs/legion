@@ -203,6 +203,13 @@ func (s *servedFence) fingerprint(t *testing.T) map[string]string {
 		}
 		fingerprint[name] = digest
 	}
+	for _, table := range []string{"events", "projects"} {
+		var held string
+		if err := s.database.Pool.QueryRow(context.Background(), `select coalesce(string_agg(to_jsonb(t)::text, chr(10) order by to_jsonb(t)::text), '') from `+table+` t`).Scan(&held); err != nil {
+			t.Fatal(err)
+		}
+		fingerprint["rows of "+table] = held
+	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("fingerprint the writes' tables: %v", err)
 	}
@@ -220,7 +227,21 @@ func (s *servedFence) requireNothingStored(t *testing.T, what string, before map
 	after := s.fingerprint(t)
 	for _, table := range slices.Sorted(maps.Keys(after)) {
 		if before[table] != after[table] {
-			t.Errorf("%s changed the rows of %s", what, table)
+			if !strings.HasPrefix(table, "rows of ") {
+				t.Errorf("%s changed the rows of %s", what, table)
+				continue
+			}
+			old, now := strings.Split(before[table], "\n"), strings.Split(after[table], "\n")
+			for _, row := range old {
+				if !slices.Contains(now, row) {
+					t.Logf("CHANGED %s GONE %s", table, row)
+				}
+			}
+			for _, row := range now {
+				if !slices.Contains(old, row) {
+					t.Logf("CHANGED %s NEW %s", table, row)
+				}
+			}
 		}
 	}
 	if s.bucket != nil {
