@@ -365,12 +365,40 @@ describe("collect and resolve with local readers", () => {
     expect(summary("BLIND"), "unread project reported as empty").toEqual(
       expect.arrayContaining([`unknown: BLIND ${day}`, "verdict: unknown"])
     );
+    expect(
+      Object.fromEntries(
+        resolved.map((row) => [
+          row.task,
+          { kind: row.kind, class: row.class, causes: row.causes, final: row.final },
+        ])
+      )
+    ).toEqual({
+      retro: {
+        kind: "retro",
+        class: "against-R23",
+        causes: [],
+        final: expect.objectContaining({ reader: "1", own: true, confirmed: {} }),
+      },
+      own: {
+        kind: "merge",
+        class: "against-R23",
+        causes: [],
+        final: expect.objectContaining({ reader: "1", own: true, confirmed: {} }),
+      },
+      mixed: {
+        kind: "merge",
+        class: "mixed",
+        causes: [{ cause: "ci", state: "established", step: null }],
+        final: expect.objectContaining({ reader: "resolver", own: true, confirmed: { ci: true } }),
+      },
+    });
     expect(summary("ACME")).toEqual(
       expect.arrayContaining([
         "against R23: 2",
         "mixed: 1",
         "pending: 0",
         "unexplained: 0",
+        "last steps passed: 1",
         "unknown: none",
         "verdict: fail",
       ])
@@ -379,6 +407,8 @@ describe("collect and resolve with local readers", () => {
       expect.arrayContaining([
         "against R23: 0",
         "last steps passed: 0",
+        `unknown: BLIND ${day}`,
+        "verdict: unknown",
       ])
     );
     expect(readFileSync(path.join(out, "summary.txt"), "utf8").split("\n")).toEqual(
