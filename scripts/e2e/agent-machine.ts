@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { existsSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
 const usage = `usage: bun scripts/e2e/agent-machine.ts --config LEGION_YAML --run-dir DIR [OPTIONS]
@@ -71,7 +71,11 @@ const said = ({ argv }: Process) => argv.join(" ").trim();
 const nameOf = ({ pid, start }: Process) => `${pid}:${start}`;
 const writerOf = (all: Process[], name: string) => all.find(({ argv }) => argv.includes(name) && argv.at(-2)?.startsWith("/"));
 const daemons = () =>
-  processes().filter(({ argv }) => /(^|\/)legiond$/.test(argv[0]) && argv.some((word) => word === config || word === `--config=${config}`));
+  processes().filter(
+    ({ pid, argv }) =>
+      argv.some((word) => word === config || word === `--config=${config}`) &&
+      basename(readlinkSync(`/proc/${pid}/exe`)) === "legiond"
+  );
 
 async function run(argv: string[], env: Record<string, string | undefined> = process.env): Promise<string> {
   const child = Bun.spawn(argv, { env, stdin: "ignore", stderr: "pipe" });
