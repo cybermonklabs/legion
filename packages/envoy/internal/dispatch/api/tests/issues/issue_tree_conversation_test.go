@@ -20,6 +20,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -1862,4 +1863,22 @@ func TestConversationCarriesTheNewestFailedAttemptOfEachMentionOfAComment(t *tes
 			}
 		}
 	}
+	delete(ids, "deleted")
+	comments := slices.Sorted(maps.Values(ids))
+	storetest.RequireSameReadByIndex(t, c.database, store.Viewer{Person: "alice", Open: true}, func(ctx context.Context, pool *store.Pool) []string {
+		t.Helper()
+		rows, err := pool.Query(ctx, `select comment_id || ' ' || target || ' ' || attempt from (`+api.NewestFailedMentionsSQLForTest+`) failed
+			order by 1`, comments)
+		if err != nil {
+			t.Fatalf("read the newest failed mentions: %v", err)
+		}
+		failed, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("collect the newest failed mentions: %v", err)
+		}
+		if len(failed) != len(wanted) {
+			t.Errorf("%d mentions failed, want %d: %v", len(failed), len(wanted), failed)
+		}
+		return failed
+	})
 }

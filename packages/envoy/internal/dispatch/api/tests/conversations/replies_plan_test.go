@@ -15,8 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -258,6 +260,20 @@ func TestAPersonsDirectRootsAreReadThroughTheirIndex(t *testing.T) {
 			t.Logf("the plan of %s:\n%s", read.name, planJSON)
 		})
 	}
+	roots := func(ctx context.Context, pool *store.Pool) []string {
+		t.Helper()
+		var found []string
+		for _, state := range []string{inboxsql.MyAgentInboxRoots, inboxsql.MyAgentUnreadRoots("")} {
+			if err := pool.QueryRow(ctx, state+` select array(select root_id::text from roots order by root_id)`, person...).Scan(&found); err != nil {
+				t.Fatalf("read the roots of the person: %v", err)
+			}
+			if len(found) != 20 {
+				t.Errorf("the person has %d roots, want the 20 conversations they began", len(found))
+			}
+		}
+		return found
+	}
+	storetest.RequireSameReadByIndex(t, database, store.Viewer{Person: "person-7", Open: true}, roots)
 }
 
 func planSortKeys(t *testing.T, planJSON json.RawMessage) []string {

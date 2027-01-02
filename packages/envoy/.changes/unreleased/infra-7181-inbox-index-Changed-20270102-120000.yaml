@@ -1,0 +1,5 @@
+kind: Changed
+body: Once Dispatch reads these as the caller, an ask's edits and answers, the recipient of a thread, the failed mentions in an issue's conversation and a person's conversations with agents in the Inbox stay as quick as they are now. They used to compare a stored value with one worked out in the same step, and the rules about who may see a row keep PostgreSQL from searching an index that way.
+time: 2027-01-02T12:00:00.000000000Z
+custom:
+  Issue: INFRA-7181

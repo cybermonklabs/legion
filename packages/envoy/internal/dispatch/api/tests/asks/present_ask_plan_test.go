@@ -119,9 +119,10 @@ func TestPresentAskReadsDoNotUseEventsAskState(t *testing.T) {
 					t.Logf("control: %s reads %s (%s)", s.read.route, index, scan.Type)
 				}
 			}
-			if scansEvents {
+			usesKeys := strings.Contains(s.sql, "public.dispatch_ask_event_keys(")
+			if scansEvents || usesKeys {
 				readEvents[s.read.route]++
-				if payloadKeys != nil && s.read.route == singleAskRoute {
+				if payloadKeys != nil && s.read.route == singleAskRoute && !usesKeys {
 					payloadKeys.RequireIndexKeyed(t, plan, apitest.AskPayloadIndex, s.read.route+": "+s.sql, explaintest.CondRequired)
 				}
 			}
