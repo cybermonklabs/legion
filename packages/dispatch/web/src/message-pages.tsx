@@ -44,7 +44,7 @@ export function SignInPage(): ReactNode {
       <p className={`mt-2 text-sm ${textSecondaryOnSurface}`}>
         Sign in to review your team&apos;s open decisions.
       </p>
-      <div className="mt-6 flex">
+      <div className="mt-6 flex flex-wrap items-center gap-3">
         <ButtonLink
           aria-describedby={notKeptWordsId}
           href={addressPath("/auth/start", query)}
@@ -56,8 +56,8 @@ export function SignInPage(): ReactNode {
         >
           Sign in with Google
         </ButtonLink>
+        <PasskeySignIn />
       </div>
-      <PasskeySignIn />
       <KeptWrites notKeptWordsId={notKeptWordsId} />
     </ShellMessagePage>
   );
