@@ -162,7 +162,12 @@ func newClusteredHubListener(ctx *pulumi.Context, comp *ClusteredNatsHub, s clus
 
 func clusteredHubListenerIngress(s clusteredHubSettings) networkingv1.NetworkPolicyIngressRuleArray {
 	if c := s.listener.credential; c != nil && c.front != nil {
-		return c.front.ingress(core.DefaultListenerPort)
+		for _, e := range c.roleFront {
+			if e == "ENVOY_ROLE_FRONT=enforce" {
+				return c.front.ingress(core.DefaultListenerPort)
+			}
+		}
+		return append(c.front.ingress(core.DefaultListenerPort), ingressFrom(core.DefaultListenerPort, namespacePeers(s.listener.clientNamespaces)))
 	}
 	var ingress networkingv1.NetworkPolicyIngressRuleArray
 	if s.tailnet != nil {
