@@ -67,7 +67,6 @@ func OfEdit(block *pmdoc.Node, text string, changes []pmdoc.Range) (cuts []Cut, 
 const (
 	mostBlanks  = 64
 	wordsBeside = 24
-	leastWords  = 5
 	leaf        = "\ufffc"
 )
 
@@ -265,11 +264,8 @@ func wordsAround(text string, at int, within textparts.Range) textparts.Range {
 }
 
 func lone(own, other string, words textparts.Range) (int, bool) {
-	if words.End-words.Start < leastWords {
-		return 0, false
-	}
 	key := own[words.Start:words.End]
-	if strings.Index(own, key) != words.Start || strings.Contains(own[words.Start+1:], key) {
+	if key == "" || strings.Index(own, key) != words.Start || strings.Contains(own[words.Start+1:], key) {
 		return 0, false
 	}
 	at := strings.Index(other, key)

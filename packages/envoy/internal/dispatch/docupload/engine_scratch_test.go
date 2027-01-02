@@ -63,7 +63,9 @@ func (c *bunCodec) Edit(_ context.Context, request []byte) ([]byte, error) {
 	defer c.mu.Unlock()
 	answered, err := c.call(json.RawMessage(request))
 	var given struct{ Blocks []wordsGiven }
-	var answer struct{ Parts []struct{ Pieces []json.RawMessage } }
+	var answer struct {
+		Parts []struct{ Pieces []json.RawMessage }
+	}
 	if err != nil || json.Unmarshal(request, &given) != nil || json.Unmarshal(answered, &answer) != nil {
 		return answered, err
 	}

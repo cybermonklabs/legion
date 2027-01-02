@@ -60,7 +60,7 @@ func TestAChangeIsCutAtWordsThatStandOnce(t *testing.T) {
 		{"a whole cell", "| h one | h two |\n| --- | --- |\n| the first words here | other |", []string{"other"}, ""},
 		{"across two list items", "- one plain item\n- another item with words", []string{"item\n- another"}, ""},
 		{"a heading", "## Words of a heading that is long", []string{"heading"}, ""},
-		{"after letters of two bytes", "Zwölf Bären über Köln. Der *schöne* Tag.", []string{"schöne"}, `" Köln. Der *schöne* Tag." starts false, ends true, nested false, changes 0 to 1`},
+		{"after letters of two bytes", "Zwölf Bären über Köln. Der *schöne* Tag.", []string{"schöne"}, `" Der *schöne* Tag." starts false, ends true, nested false, changes 0 to 1`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
