@@ -25,6 +25,13 @@ dispatch-exit 2 check create --issue DSP-1 --serves dispatch://requirement/01234
 stderr '--negative-control-file -'
 fake-idle dispatch
 
+# leaf: check create old-forms
+fake-mark dispatch
+dispatch-exit 2 check --issue DSP-1 --serves dispatch://requirement/01234567-0000-4000-8000-000000000001 --text 'Count the rows.' --negative-control 'Drop one.'
+! stdout .
+stderr 'dispatch check create'
+fake-idle dispatch
+
 # leaf: check create output,whole
 dispatch-exit 0 check create --issue DSP-1 --serves dispatch://requirement/01234567-0000-4000-8000-000000000001 --text 'Reload the page and count the rows.' --negative-control 'Drop the last row on save: the count must fail.'
 cmp stdout written.txt

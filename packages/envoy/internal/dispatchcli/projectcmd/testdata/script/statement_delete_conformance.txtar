@@ -19,6 +19,13 @@ stderr 'Did you mean this\?'
 stderr 'delete'
 fake-idle dispatch
 
+# leaf: statement delete old-forms
+fake-mark dispatch
+dispatch-exit 2 requirement --node dispatch://requirement/01234567-0000-4000-8000-000000000001 --delete --issue DSP-1
+! stdout .
+stderr 'dispatch statement delete'
+fake-idle dispatch
+
 # leaf: statement delete output,whole
 dispatch-exit 0 statement delete dispatch://requirement/01234567-0000-4000-8000-000000000001 --issue DSP-1
 cmp stdout written.txt

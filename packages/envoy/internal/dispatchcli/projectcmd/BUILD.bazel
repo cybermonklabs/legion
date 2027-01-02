@@ -69,6 +69,7 @@ go_test(
         "//packages/envoy/dispatchwire/tools",
         "//packages/envoy/internal/dispatchcli",
         "//packages/envoy/internal/dispatchcli/cmdtest",
+        "//packages/envoy/internal/dispatchcli/migrationcmd",
         "@com_github_rogpeppe_go_internal//testscript",
         "@com_github_spf13_cobra//:cobra",
     ],
