@@ -129,7 +129,7 @@ While the role service keeps a mention, an agent that holds both the mentioned r
 A mention that an agent was handed goes to the role's next holder if the agent gives the role up before it reads the mention. An agent that also follows the issue then gets no copy of the comment, and finds it in Dispatch alone.
 A session that follows the issue sees the comment twice, as the mention and as its own copy, when it takes the role after another session was handed the mention and gave the role up without reading it, before this session's own copy went.
 The role service takes no message for a role until its stores hold the record that says who serves that role (`packages/envoy/cmd/role-service/README.md`, "Which side serves a role").
-With `DISPATCH_SESSION_DELIVERY=envoy` beside it, Dispatch also asks the role service who holds a role, and an event waits until it says so.
+An event for a role waits until the role service says who holds the role.
 While a message or such a question waits, Dispatch logs a warning, `dispatch outbox: role sends wait`.
 It logs an error, `dispatch outbox: role sends are not taken`, when somebody has to act. Its `reason` says why:
 
