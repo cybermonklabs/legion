@@ -1,0 +1,181 @@
+name: INFRA-8862 start replaces 3ec84c871ff5
+on:
+  push:
+    branches: [scratch/INFRA-8862-starts-3ec84c871ff5]
+permissions:
+  contents: read
+  actions: read
+env:
+  TESTED_SHA: 3ec84c871ff5ed4b2acf37341b0dc6f1cced557d
+  BASE_SHA: 1a5507dc0038ef186b10a0dd3266c89167995ee2
+  IMAGE_RUN: ${{ github.run_id }}
+  REGISTRY_IMAGE: registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
+jobs:
+  image: {"runs-on":"ubuntu-24.04","timeout-minutes":45,"permissions":{"contents":"read"},"defaults":{"run":{"working-directory":".release-source"}},"env":{"RELEASE_SHA":"3ec84c871ff5ed4b2acf37341b0dc6f1cced557d","RELEASE_PLAN":"{}"},"steps":[{"uses":"actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1","with":{"ref":"${{ github.workflow_sha }}","persist-credentials":false,"sparse-checkout-cone-mode":false,"sparse-checkout":"/.bazelversion\n/.bun-version\n/.github/actions/install-changie/\n/.github/actions/remote-cache-drain/\n/.github/actions/setup-bazel/\n/.github/actions/setup-bun/\n/.github/actions/worker-notice-sources/\n/.github/ci-tools.yaml\n/.github/release-version-args.json\n/.github/scripts/\n"}},{"uses":"actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1","with":{"ref":"${{ env.RELEASE_SHA }}","path":".release-source","fetch-depth":"${{ false && 1 || 0 }}","filter":"${{ true && 'blob:none' || '' }}","persist-credentials":false}},{"uses":"./.github/actions/install-changie"},{"uses":"./.github/actions/setup-bun"},{"uses":"./.github/actions/worker-notice-sources","id":"worker_notices","with":{"source-directory":".release-source"}},{"name":"Plan the test image's Legion version","id":"version","env":{"GH_TOKEN":"${{ github.token }}"},"run":"\"$GITHUB_WORKSPACE/.github/scripts/release-resolve-version.sh\" legion legion-v packages/daemon \"$RUNNER_TEMP/release-notes.md\" >> \"$GITHUB_OUTPUT\""},{"name":"Plan the test image's plugin versions","id":"plugins","env":{"GH_TOKEN":"${{ github.token }}"},"run":"export RELEASE_SOURCE_ROOT=\"$GITHUB_WORKSPACE/.release-source\"\nresolve=\"$GITHUB_WORKSPACE/.github/scripts/release-resolve-version.sh\"\npi_envoy=$(\"$resolve\" --resolved pi_envoy pi-envoy-v packages/pi-envoy) || exit 1\npi_legion=$(\"$resolve\" --resolved pi_legion pi-legion-v packages/pi-legion) || exit 1\npi_dispatch=$(\"$resolve\" --resolved pi_dispatch pi-dispatch-v plugins/pi-dispatch) || exit 1\nprintf 'pi_envoy=%s\\npi_legion=%s\\npi_dispatch=%s\\n' \"$pi_envoy\" \"$pi_legion\" \"$pi_dispatch\" >> \"$GITHUB_OUTPUT\"\n"},{"name":"Read the worker image versions","id":"image","env":{"VERSION":"${{ false && fromJSON(env.RELEASE_PLAN).legion.version || steps.version.outputs.version }}","PI_LEGION":"${{ false && fromJSON(env.RELEASE_PLAN).pi_legion.resolved_version || steps.plugins.outputs.pi_legion }}","PI_ENVOY":"${{ false && fromJSON(env.RELEASE_PLAN).pi_envoy.resolved_version || steps.plugins.outputs.pi_envoy }}","PI_DISPATCH":"${{ false && fromJSON(env.RELEASE_PLAN).pi_dispatch.resolved_version || steps.plugins.outputs.pi_dispatch }}"},"run":"image=$(.github/scripts/repo-paths.sh worker_image)\nomp_pin=$(<.omp-pin)\nprintf 'omp_version=%s\\nname=%s\\nlabel=%s\\n' \"${omp_pin##*@}\" \"$image\" \"${VERSION:-sha-${RELEASE_SHA::12}}\" >> \"$GITHUB_OUTPUT\"\nprintf 'pi_legion=%s\\npi_envoy=%s\\npi_dispatch=%s\\n' \"$PI_LEGION\" \"$PI_ENVOY\" \"$PI_DISPATCH\" >> \"$GITHUB_OUTPUT\"\n"},{"name":"Read the contract rank","id":"contract_order","run":"stamp=$(bash scripts/daemon-contract-order.sh --stamp \"$RELEASE_SHA\")\nprintf 'stamp=%s\\n' \"$stamp\" >> \"$GITHUB_OUTPUT\"\n"},{"uses":"docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069","with":{"cleanup":false,"driver-opts":"provenance-add-gha=false\nimage=docker.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea\n"}},{"uses":"docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc","env":{"DOCKER_BUILD_SUMMARY":"false"},"with":{"context":".release-source","build-contexts":"${{ steps.worker_notices.outputs.build-contexts }}","file":".release-source/packages/daemon/docker/worker.Dockerfile","platforms":"linux/amd64","provenance":false,"outputs":"type=oci,dest=${{ runner.temp }}/worker.oci.tar","labels":"org.opencontainers.image.revision=${{ env.RELEASE_SHA }}\norg.opencontainers.image.version=${{ steps.image.outputs.label }}\ndev.legion.omp-version=${{ steps.image.outputs.omp_version }}\n","build-args":"LEGION_REVISION=${{ env.RELEASE_SHA }}\nLEGION_CONTRACT_ORDER=${{ false && fromJSON(env.RELEASE_PLAN).contract_order || steps.contract_order.outputs.stamp }}\nPI_LEGION_VERSION=${{ steps.image.outputs.pi_legion }}\nPI_ENVOY_VERSION=${{ steps.image.outputs.pi_envoy }}\nPI_DISPATCH_VERSION=${{ steps.image.outputs.pi_dispatch }}\n"}},{"id":"archive","run":"digest=$(tar -xOf \"$RUNNER_TEMP/worker.oci.tar\" index.json |\n  jq -er '.manifests | select(length == 1) | .[0].digest | select(test(\"^sha256:[0-9a-f]{64}$\"))')\nprintf 'digest=%s\\n' \"$digest\" >> \"$GITHUB_OUTPUT\"\n"},{"uses":"actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1","with":{"ref":"${{ github.workflow_sha }}","path":".release-workflow","sparse-checkout":".github/scripts/worker-image-check.sh\npackages/daemon/docker/tool-namespace-check.py\n","sparse-checkout-cone-mode":false,"persist-credentials":false}},{"name":"Check tool shutdown in the worker image","working-directory":".release-workflow","run":".github/scripts/worker-image-check.sh \"$RUNNER_TEMP/worker.oci.tar\""},{"uses":"actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9","with":{"name":"worker-oci","path":"${{ runner.temp }}/worker.oci.tar","if-no-files-found":"error"}},{"name":"Check this job holds no credential","run":".github/scripts/release-push.sh no-credential"}]}
+  proof:
+    needs: image
+    if: ${{ 'head-waits, no-round-added, head-added, head-drift, head-floor, head-named, head-again, any-round-drift, any-round-floor' != 'none' }}
+    name: ${{ matrix.job }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        job: [head-waits, no-round-added, head-added, head-drift, head-floor, head-named, head-again, any-round-drift, any-round-floor]
+    env:
+      GOMAXPROCS: "2"
+    steps:
+      - name: Free runner disk
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          docker image prune -af >/dev/null
+          df -h /
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: packages/daemon/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ""
+          cache: false
+      - name: Show what this branch adds to the tested commit
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/evidence"
+          echo "EVIDENCE_DIR=$RUNNER_TEMP/evidence" >>"$GITHUB_ENV"
+          [[ $(git rev-parse HEAD^) == "$TESTED_SHA" ]]
+          {
+            echo "tested=$TESTED_SHA base=$BASE_SHA scratch=$(git rev-parse HEAD) run=$GITHUB_RUN_ID attempt=$GITHUB_RUN_ATTEMPT"
+            git diff --stat "$TESTED_SHA" HEAD
+            uname -srm
+          } | tee "$RUNNER_TEMP/evidence/inputs.txt"
+          ! git diff --name-only "$TESTED_SHA" HEAD |
+            grep -vE '^(\.github/infra-8862/|\.github/workflows/infra-8862-starts\.yaml$|packages/daemon/internal/daemon/start_replaces_[a-z_]+_test\.go$)'
+      - name: Serve the worker image that a release run built
+        if: env.IMAGE_RUN != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/evidence" "$RUNNER_TEMP/oci"
+          gh run download "$IMAGE_RUN" -R "$GITHUB_REPOSITORY" -n worker-oci -D "$RUNNER_TEMP/oci"
+          archive=$RUNNER_TEMP/oci/worker.oci.tar
+          digest=$(tar -xOf "$archive" index.json | jq -er '.manifests | select(length == 1) | .[0].digest')
+          docker run -d --name kind-registry -p 127.0.0.1:5000:5000 "$REGISTRY_IMAGE"
+          curl -fsS --retry 30 --retry-connrefused --retry-all-errors --retry-delay 1 http://127.0.0.1:5000/v2/ >/dev/null
+          skopeo copy --all --preserve-digests --dest-tls-verify=false "oci-archive:$archive" docker://localhost:5000/legion-worker:tested
+          rm -f "$archive"
+          docker pull "localhost:5000/legion-worker@$digest" >/dev/null
+          docker run --rm --network none --entrypoint /opt/legion/bin/legion "localhost:5000/legion-worker@$digest" version | tee "$RUNNER_TEMP/evidence/served-image.txt"
+          echo "SERVED_IMAGE=localhost:5000/legion-worker@$digest" >>"$GITHUB_ENV"
+          cat >"$RUNNER_TEMP/route.sh" <<'ROUTE'
+          done=" "
+          while :; do
+            for node in $(docker ps --filter label=io.x-k8s.kind.role=control-plane --format '{{.Names}}'); do
+              case $done in *" $node "*) continue ;; esac
+              docker exec "$node" test -d /etc/containerd 2>/dev/null || continue
+              docker exec "$node" mkdir -p /etc/containerd/certs.d/localhost:5000 || continue
+              printf '[host."http://kind-registry:5000"]\n' | docker exec -i "$node" cp /dev/stdin /etc/containerd/certs.d/localhost:5000/hosts.toml || continue
+              docker network connect kind kind-registry 2>/dev/null || true
+              docker inspect --format '{{json .NetworkSettings.Networks}}' kind-registry | jq -e 'has("kind")' >/dev/null || continue
+              echo "$(date -u +%FT%TZ) registry route set on $node"
+              done="$done$node "
+            done
+            sleep 2
+          done
+          ROUTE
+          nohup bash "$RUNNER_TEMP/route.sh" >"$RUNNER_TEMP/evidence/registry-route.log" 2>&1 &
+      - name: Run the case
+        run: bash .github/infra-8862/start-replaces-kind.sh "${{ matrix.job }}"
+      - name: Keep the evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: starts-${{ matrix.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.EVIDENCE_DIR }}
+          if-no-files-found: error
+  others:
+    if: ${{ false }}
+    name: ${{ matrix.script }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {script: automatic-upgrade-kind, args: "--positive"}
+    env:
+      GOMAXPROCS: "2"
+    steps:
+      - name: Free runner disk
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          docker image prune -af >/dev/null
+          df -h / /mnt
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.TESTED_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: packages/daemon/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ""
+          cache: false
+      - name: Serve the worker image that a release run built
+        if: env.IMAGE_RUN != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/evidence" "$RUNNER_TEMP/oci"
+          gh run download "$IMAGE_RUN" -R "$GITHUB_REPOSITORY" -n worker-oci -D "$RUNNER_TEMP/oci"
+          archive=$RUNNER_TEMP/oci/worker.oci.tar
+          digest=$(tar -xOf "$archive" index.json | jq -er '.manifests | select(length == 1) | .[0].digest')
+          docker run -d --name kind-registry -p 127.0.0.1:5000:5000 "$REGISTRY_IMAGE"
+          curl -fsS --retry 30 --retry-connrefused --retry-all-errors --retry-delay 1 http://127.0.0.1:5000/v2/ >/dev/null
+          skopeo copy --all --preserve-digests --dest-tls-verify=false "oci-archive:$archive" docker://localhost:5000/legion-worker:tested
+          rm -f "$archive"
+          docker pull "localhost:5000/legion-worker@$digest" >/dev/null
+          docker run --rm --network none --entrypoint /opt/legion/bin/legion "localhost:5000/legion-worker@$digest" version | tee "$RUNNER_TEMP/evidence/served-image.txt"
+          echo "SERVED_IMAGE=localhost:5000/legion-worker@$digest" >>"$GITHUB_ENV"
+          cat >"$RUNNER_TEMP/route.sh" <<'ROUTE'
+          done=" "
+          while :; do
+            for node in $(docker ps --filter label=io.x-k8s.kind.role=control-plane --format '{{.Names}}'); do
+              case $done in *" $node "*) continue ;; esac
+              docker exec "$node" test -d /etc/containerd 2>/dev/null || continue
+              docker exec "$node" mkdir -p /etc/containerd/certs.d/localhost:5000 || continue
+              printf '[host."http://kind-registry:5000"]\n' | docker exec -i "$node" cp /dev/stdin /etc/containerd/certs.d/localhost:5000/hosts.toml || continue
+              docker network connect kind kind-registry 2>/dev/null || true
+              docker inspect --format '{{json .NetworkSettings.Networks}}' kind-registry | jq -e 'has("kind")' >/dev/null || continue
+              echo "$(date -u +%FT%TZ) registry route set on $node"
+              done="$done$node "
+            done
+            sleep 2
+          done
+          ROUTE
+          nohup bash "$RUNNER_TEMP/route.sh" >"$RUNNER_TEMP/evidence/registry-route.log" 2>&1 &
+      - name: Run the proof at the tested commit
+        run: |
+          set -euo pipefail
+          [[ $(git rev-parse HEAD) == "$TESTED_SHA" ]]
+          export AUTOMATIC_UPGRADE_KIND_EVIDENCE_DIR="$RUNNER_TEMP/evidence" ROUND_READ_FULL_CHECKOUT_EVIDENCE_DIR="$RUNNER_TEMP/evidence"
+          mkdir -p "$RUNNER_TEMP/evidence"
+          echo "EVIDENCE_DIR=$RUNNER_TEMP/evidence" >>"$GITHUB_ENV"
+          [ -z "${SERVED_IMAGE:-}" ] || export LEGION_E2E_IMAGE="$SERVED_IMAGE"
+          bun install --frozen-lockfile --ignore-scripts
+          bash "scripts/e2e/${{ matrix.script }}.sh" ${{ matrix.args }} 2>&1 | tee "$RUNNER_TEMP/evidence/output.log"
+      - name: Keep the evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: other-${{ matrix.script }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.EVIDENCE_DIR }}
+          if-no-files-found: error
