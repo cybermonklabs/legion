@@ -6,9 +6,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -62,8 +65,36 @@ func TestAResizedRecordsStoreStillKeepsItsSafetySettings(t *testing.T) {
 	require.NoError(t, json.Unmarshal(body, &config))
 	config.MaxBytes *= 2
 	require.NoError(t, checkRecordsSettings(config))
+	config.Replicas = 2
+	require.ErrorIs(t, checkRecordsSettings(config), ErrRecordsSettings)
+	config.Replicas = 3
 	config.Discard = jetstream.DiscardOld
 	require.ErrorIs(t, checkRecordsSettings(config), ErrRecordsSettings)
+}
+
+func TestTheRecordsOfAHubWithOneServerAreReadAndWritten(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	conn := testnats.Connect(t, url, nats.ReconnectBufSize(-1))
+	config := topology.SessionRecords().Config()
+	config.Replicas = 1
+	config.Metadata = map[string]string{bus.StreamIDMetadataKey: "records-a"}
+	testnats.CreateStreamOn(t, conn, config)
+	s, err := New(oneSet(conn), NewPlaces(), SignIn, new(bus.LeaderAsks))
+	require.NoError(t, err)
+
+	body := []byte(`{"v":1}`)
+	at, err := s.ReadRecord(testnats.Context(t), "session.ses_a")
+	require.NoError(t, err)
+	wrote, err := s.WriteRecord(testnats.Context(t), 5*time.Second, at, body, false)
+	require.NoError(t, err)
+	require.Equal(t, WriteOutcome{Attempt: Stored, Operation: Stored}, wrote.WriteOutcome)
+	wrote, err = s.WriteRecord(testnats.Context(t), 5*time.Second, at, []byte(`{"v":1,"late":true}`), false)
+	require.NoError(t, err)
+	require.NotEqual(t, Stored, wrote.Attempt, "the second write names a revision that no longer stands")
+	got, err := s.ReadRecord(testnats.Context(t), "session.ses_a")
+	require.NoError(t, err)
+	require.Equal(t, body, got.Value.Data)
 }
 
 func TestRepairedSettingsDoNotStayRefusedFromACachedSnapshot(t *testing.T) {
