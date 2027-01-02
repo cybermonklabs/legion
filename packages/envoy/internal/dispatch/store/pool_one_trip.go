@@ -71,13 +71,16 @@ func (c baseConn) SendTxBatchUnnamed(ctx context.Context, tx pgx.Tx, batch *pgx.
 		return pgx.FailedBatchResults(batch, err)
 	}
 	defer sent()
+	if err := opened.switchRole(ctx); err != nil {
+		return pgx.FailedBatchResults(batch, err)
+	}
 	if err := opened.inner.SendBatch(ctx, &pgx.Batch{}).Close(); err != nil {
 		return pgx.FailedBatchResults(batch, err)
 	}
 	if recorded.Len() == 0 {
 		return &unnamedResults{}
 	}
-	return opened.state.attempt.results(sendUnnamed(ctx, recorded, c.p.batchTracer, opened.inner.Conn()))
+	return opened.state.attempt.results(opened.followRole(recorded, sendUnnamed(ctx, recorded, c.p.batchTracer, opened.inner.Conn())))
 }
 
 type preparedResults struct {
