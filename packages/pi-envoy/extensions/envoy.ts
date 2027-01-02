@@ -4036,6 +4036,15 @@ function nativeOf({ way, nativeMail }: EnvoyExtensionState): NativeMail | undefi
     : undefined;
 }
 
+async function nativeState(
+  context: SessionContext,
+  { sessionID, records }: NativeMail
+): Promise<SavedFollows["state"]> {
+  const borrowed = borrowedFollows(context.sessionManager.getEntries(), sessionID);
+  const view = await records.view();
+  return ownFollows(savedFollows(view), borrowed).state ?? unlistedFollows(view, borrowed);
+}
+
 function withoutPath({ way }: EnvoyExtensionState): LoggableError {
   return noPathYet(way?.transport.status());
 }
@@ -5870,8 +5879,18 @@ function installDelivery(
         returned,
         async () => {
           await later.registrations.onWire(id);
+          const native = nativeOf(vars);
+          const context = vars.activeSessionContext;
+          const saved =
+            native?.sessionID === id && context !== undefined
+              ? ((await nativeState(context, native))?.topics ?? [])
+              : [];
           if (vars.shuttingDown || !sessionOpen(id)) return;
-          await releaseFollows(id, { topics: returned, isFollowed, warnings });
+          await releaseFollows(id, {
+            topics: returned,
+            isFollowed: (topic) => isFollowed(topic) || parentTopicHeld(topic, saved),
+            warnings,
+          });
         },
         later.sharedInterestTurns
       )
@@ -10321,15 +10340,6 @@ function installReconcile(
   later.ensureHeartbeat = ensureHeartbeat;
 
   let openedOver: object | undefined;
-  const nativeState = async (
-    context: SessionContext,
-    { sessionID, records }: NativeMail
-  ): Promise<SavedFollows["state"]> => {
-    const borrowed = borrowedFollows(context.sessionManager.getEntries(), sessionID);
-    const view = await records.view();
-    return ownFollows(savedFollows(view), borrowed).state ?? unlistedFollows(view, borrowed);
-  };
-
   const listFollows = async (handle: TaskHandle, relay: Relay): Promise<void> => {
     const { unlisted } = relay;
     if (unlisted === undefined) return;

@@ -529,6 +529,45 @@ describe("the explorer over Pi hosts in simulated processes", () => {
     expect(await playSteps(await opening(1), steps)).toEqual([]);
   });
 
+  test.each([
+    {
+      owed: "an unfollow",
+      steps: ["p1:follow:team", "p1:unfollow:team:fail", "start", "p1:follow:team", "kill:p1"],
+    },
+    {
+      owed: "a person's removal",
+      steps: ["p1:dispatch-removal:between-follows", "start", "call:p1:1:release", "kill:p1"],
+    },
+  ])(
+    "a topic that one process follows again stays on the row after it is killed, where a second process had sent $owed that it still owed",
+    async ({ steps }) => {
+      expect(await playSteps(openRun(1), ["start", ...steps])).toEqual([]);
+    }
+  );
+
+  test.each([
+    {
+      end: "the process lives on",
+      steps: ["p1:follow:team:hold", "p1:unfollow:team:fail", "call:p1:1:release"],
+    },
+    {
+      end: "a second process had sent it",
+      steps: [
+        "p1:follow:team:hold",
+        "p1:unfollow:team:fail",
+        "start",
+        "call:p1:1:release",
+        "kill:p1",
+      ],
+    },
+    {
+      end: "the process that asked first is killed",
+      steps: ["p1:follow:team", "start", "p2:unfollow:team:fail", "kill:p1"],
+    },
+  ])("a topic whose unfollow is still owed leaves the row: $end", async ({ steps }) => {
+    expect(await playSteps(openRun(1), ["start", ...steps])).toEqual([]);
+  });
+
   test("a topic followed again in a second process stays followed after a third one starts and both have ended", async () => {
     expect(await playSteps(await opening(1), FOLLOWED_AGAIN_ELSEWHERE)).toEqual([]);
   });
