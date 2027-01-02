@@ -61,6 +61,7 @@ type taskIssueQueue struct {
 	lifecycleHandlers []intake.Handler
 	beforeSnapshot    func(context.Context, string)
 	ready             <-chan struct{}
+	beforeReady       func(context.Context, intake.IssueHint)
 	life              context.Context
 	retained          func(context.Context, string) ([]string, error)
 	mu                sync.Mutex
@@ -141,6 +142,9 @@ func (q *taskIssueQueue) offerIssue(ctx context.Context, hint intake.IssueHint, 
 			q.mu.Unlock()
 			ctx = pg.ForConcurrentWorker(ctx)
 			if q.ready != nil {
+				if q.beforeReady != nil {
+					q.beforeReady(ctx, current)
+				}
 				select {
 				case <-ctx.Done():
 					return ctx.Err()
@@ -2027,6 +2031,8 @@ func (q *taskIssueQueue) childTodoSuperseded(ctx context.Context, snapshot dispa
 }
 
 type missedStopScan struct {
+	stopsOnly       bool
+	shown           *dispatch.Issue
 	through         int64
 	took            bool
 	seen            *record.Issue

@@ -33,6 +33,12 @@ func LeadingEndsOfOneStop(project string, rows []OutboxRow) int {
 	return len(rows)
 }
 
+// EndedClaim is the claim whose session a stop's row ends, where the end cuts a turn off. It is false for any other row.
+func EndedClaim(project string, row OutboxRow) (claim.Token, bool) {
+	_, ended, ok := cutSession(project, row)
+	return ended, ok
+}
+
 func cutSession(project string, row OutboxRow) (SuperviseRequest, claim.Token, bool) {
 	if row.Kind != OutboxKindSupervise {
 		return SuperviseRequest{}, "", false

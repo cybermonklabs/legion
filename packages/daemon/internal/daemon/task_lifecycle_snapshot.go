@@ -191,9 +191,15 @@ func (q *taskIssueQueue) recoverSnapshotLifecycle(ctx context.Context, snapshot 
 	events = slices.DeleteFunc(events, func(event *report.TaskLifecycleEvent) bool { return event == nil })
 	slices.SortFunc(events, func(a, b *report.TaskLifecycleEvent) int { return cmp.Compare(a.Seq, b.Seq) })
 	var current *dispatch.Issue
+	if shown := scan.shown; shown != nil && shown.Key == snapshot.Issue && shown.LastSeq == snapshot.Revision {
+		current = shown
+	}
 	for _, event := range events {
 		if event.Seq <= local.LastDispatchSeq || event.Seq > through || event.ID == applied {
 			continue
+		}
+		if scan.stopsOnly && (event == verifiedClose || event == lifecycle.Resumed || event.Cause == "" || event.Cause == "cancelled") {
+			return nil
 		}
 		if event == verifiedClose {
 			if err := q.applyTaskCloseFact(ctx, snapshot, observedClose.Event, observedClose.Fact); err != nil {
@@ -240,6 +246,9 @@ func (q *taskIssueQueue) recoverSnapshotLifecycle(ctx context.Context, snapshot 
 			if err != nil {
 				return err
 			}
+			if waiting && scan.stopsOnly {
+				return nil
+			}
 			if waiting {
 				scan.waiting = append(scan.waiting, intake.TaskStopNotice{Event: event.ID, Fact: stop})
 			}
@@ -260,6 +269,9 @@ func (q *taskIssueQueue) recoverSnapshotLifecycle(ctx context.Context, snapshot 
 			return err
 		}
 		scan.stopped = scan.stopped || stopped
+	}
+	if scan.stopsOnly {
+		return nil
 	}
 	todo := lifecycle.UnattributedTodo
 	fact := lifecycle.Readmission

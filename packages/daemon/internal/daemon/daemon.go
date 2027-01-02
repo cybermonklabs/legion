@@ -487,6 +487,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	s.supervisor.keepOverMachines = o.keepOverMachines
 	if workflow != nil {
 		workflow.overSupervisor.Store(s.supervisor)
+		s.supervisor.deps.RefreshHeld = workflow.noticeHeldRefresh
 	}
 	if o.bootSupervisor != nil {
 		o.bootSupervisor(s.supervisor)
@@ -524,6 +525,11 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		workflow.renameAtBoot(pg.Track(ctx, pg.ClassBoot), s.runtime)
 		workflow.noteRepositoryCachesOf(s.runtime)
 		plan.nats.log(log, cfg.ScopedNATSIntake)
+		stops := newBootStops(workflow, s)
+		if o.outboxNow != nil {
+			stops.outbox.now = o.outboxNow
+		}
+		workflow.stopsAtBoot, workflow.taskIssues.beforeReady = stops.take, stops.received
 		probing := pg.Track(ctx, pg.ClassBoot)
 		err := bootprobe.Run(probing, "connect Envoy NATS", readinessRetry, log,
 			readinessAttempt(func(attempt context.Context) error {
@@ -585,6 +591,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			abandonStart()
 			return err
 		}
+		s.wg.Go(func() { s.supervisor.early.tellTo(workflow.claimDurableState) })
 		if o.bootAgentRuns != nil {
 			o.bootAgentRuns(plan.agentRuns)
 		}
