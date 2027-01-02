@@ -71,6 +71,22 @@ func cutMainMeaningQuery(t testing.TB, versions store.TextVersions, ranksFirst b
 		cutMainMeaningBody(cut, cutMainWords(t, words+"-lists", cut), scope, searchkit.SearchMeaningSeenParamForTest)
 }
 
+// keepMainsWords gives the keyword table of database the column body again, with the words of each version, which main's
+// statement reads there. A fill that runs after it leaves the column of its rows null.
+func keepMainsWords(t testing.TB, database *store.Store) {
+	t.Helper()
+	if err := storetest.WithoutStatementTimeout(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(t.Context(), `alter table public.search_text_versions add column body text;
+			update public.search_text_versions v set body = `+store.TextVersionWords("v"), pgx.QueryExecModeSimpleProtocol)
+		return err
+	}); err != nil {
+		t.Fatalf("give main's statement the words that it reads: %v", err)
+	}
+	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, "vacuum (full, analyze) public.search_text_versions"); err != nil {
+		t.Fatalf("write the keyword table anew with main's words: %v", err)
+	}
+}
+
 func cutMainWords(t testing.TB, name, cut string) string {
 	t.Helper()
 	text, err := os.ReadFile("testdata/words-main-3925a28f-" + name + ".sql")
@@ -219,6 +235,7 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 	t.Parallel()
 	built := newCutReadsCorpus(t, cutScenarioCounts, cutReadsCorpusOptions{unindexed: true})
 	database, cut := built.database, built.cut
+	keepMainsWords(t, database)
 	args := searchMeaningArgumentsAtACut(t, database, cut, *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: searchAtCutQuery, Project: built.project, Limit: searchkit.SearchDefaultLimit,
 		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer}), true, (&apitest.FakeEmbedder{}).Identity())
 	liveSQL, err := asof.Bind(searchkit.SearchAsOfMeaningScopedQueryForTest(store.TextVersions{Cut: cut.Time()}, true, 0), cut)
@@ -248,6 +265,7 @@ func TestASearchAtACutOfManyTextsOfOneRankAnswersAsMainDoes(t *testing.T) {
 	t.Parallel()
 	built := newCutReadsCorpus(t, cutReadsFewerCounts, cutReadsCorpusOptions{})
 	ctx, database := t.Context(), built.database
+	keepMainsWords(t, database)
 	var at time.Time
 	if err := database.Pool.QueryRow(ctx, `select percentile_disc(0.85) within group (order by created_at) from corpus.events`).Scan(&at); err != nil {
 		t.Fatal(err)
@@ -415,6 +433,7 @@ func holdCrossingCut(t *testing.T, every int) {
 		counts.projects = cutScenarioCounts.projects
 		database := newCutReadsCorpus(t, counts, cutReadsCorpusOptions{ties: true, compact: true}).database
 		written := fillCutScenario(t, database, true, every)
+		keepMainsWords(t, database)
 		if every > 0 {
 			cutReadsChangeEvery(t, database, every, written.crossingAsk)
 		}
@@ -580,6 +599,7 @@ func cutScenarioFilled(t *testing.T) storetest.Filled {
 				return err
 			}
 			fillCutScenario(t, database, false, 0)
+			keepMainsWords(t, database)
 			asOfSyntheticFinish(t, database, "128MB", 0)
 			if apitest.RetiredGraphStands(t, database) {
 				t.Fatal("the historical corpus rebuilt the retired embeddings_cosine index")

@@ -1334,6 +1334,13 @@ If it leaves `repack_trigger`, it continues copying writes to the log table, and
 After confirming no repack is running, `DROP EXTENSION pg_repack CASCADE` then `CREATE EXTENSION pg_repack` removes those leftovers.
 Set `lock_timeout = '1s'` for that cleanup and retry rather than queuing every search behind the trigger drop's ACCESS EXCLUSIVE request.
 
+### The disk of search_text_versions
+
+A dropped column frees no disk: a row keeps the bytes of the column until the row is written anew.
+Each row of `search_text_versions` older than the migration `20270102110000_search_text_versions_without_body` still has its words that way, and most of them never change again, so a plain `VACUUM` gives back little.
+To give the disk back, run the command above with `--table=public.search_text_versions`, at any time after that migration has run.
+Dispatch goes on beside it, and the rules above on free disk, on the login and on the client's version hold for this table too; those on bm25 indexes and on the lease do not.
+
 ### A server without pg_repack
 
 `VACUUM FULL` writes the live rows to a new heap, which has no HOT chains, and builds every index of the table on it.

@@ -25,9 +25,9 @@ var itemCopies = map[string]itemCopy{
 	"embeddings": {standing: "message_block", item: "split_part(id, '#', 1)",
 		insert: `insert into embeddings (kind, id, text_snapshot, content_hash) values ($1, $2::text || '#w1', 'a word', 'hash')`},
 	"search_text_versions": {standing: "message", item: "id",
-		insert: `insert into search_text_versions (kind, id, project_key, event_id, event_seq, started_at, body, body_from, search)
+		insert: `insert into search_text_versions (kind, id, project_key, event_id, event_seq, started_at, body_from, search)
 			values ($1, $2::text, coalesce((select i.project_key from messages m join issues i on i.key = m.issue_key where m.id::text = $2::text), ''),
-				1, 1, now(), 'a word', 'event', to_tsvector('english', 'a word'))`},
+				1, 1, now(), 'event', to_tsvector('english', 'a word'))`},
 }
 
 // markedElsewhere names the test that stores rows without an item in a table that itemCopies cannot fill by kind.

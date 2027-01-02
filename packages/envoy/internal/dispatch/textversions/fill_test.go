@@ -702,8 +702,8 @@ func TestTheKeywordFillReadsAMovedPostsMessageEventsAsItsComment(t *testing.T) {
 	post := writePost(t, database, broker, kindMessage, first)
 	created := readLoggedEvents(t, database, post.event)[0]
 	if _, err := database.Pool.Exec(ctx, `
-		insert into search_text_versions (kind, id, issue_key, project_key, event_id, event_seq, started_at, body, body_from, search)
-		values ('message', $1, $2, $3, $4, $5, $6, $7::text, 'event', search_vector('', search_text($7::text)))`,
+		insert into search_text_versions (kind, id, issue_key, project_key, event_id, event_seq, started_at, body_from, search)
+		values ('message', $1, $2, $3, $4, $5, $6, 'event', search_vector('', search_text($7::text)))`,
 		post.id, textversionstest.Issue, textversionstest.Project, created.ID, created.Seq, created.CreatedAt, first); err != nil {
 		t.Fatalf("write the base fill's row of the message: %v", err)
 	}
@@ -724,7 +724,7 @@ func TestTheKeywordFillReadsAMovedPostsMessageEventsAsItsComment(t *testing.T) {
 		event int64
 		body  string
 	}
-	rows, err := database.Pool.Query(ctx, `select kind, event_id, body from search_text_versions where id = $1 order by event_seq`, post.id)
+	rows, err := database.Pool.Query(ctx, `select v.kind, v.event_id, `+store.TextVersionWords("v")+` from search_text_versions v where v.id = $1 order by v.event_seq`, post.id)
 	if err != nil {
 		t.Fatalf("read the moved post's rows: %v", err)
 	}
@@ -1054,11 +1054,11 @@ func fillWithinTheBound(t *testing.T, database *store.Store, want []textversions
 	return batches
 }
 
-const batchTextQuery = `
+var batchTextQuery = `
 	select coalesce((select sum(octet_length(e.payload::text)) from events e
 	                  where e.id between $1 and $2 and e.type = any($3)), 0)
 	     + coalesce((select sum(case when v.kind = 'issue' then coalesce(octet_length(a.markdown), 0)
-	                                 when v.body_from <> 'event' then octet_length(v.body)
+	                                 when v.body_from <> 'event' then octet_length(` + store.TextVersionWords("v") + `)
 	                                 else 0 end)
 	                   from search_text_versions v
 	                   left join artifact_versions a on a.artifact_id = v.spec_artifact_id and a.number = v.spec_version

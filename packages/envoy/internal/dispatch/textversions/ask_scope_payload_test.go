@@ -122,17 +122,17 @@ func TestAnAskPayloadWithItsScopeGivesTheSameVersion(t *testing.T) {
 }
 
 type storedVersionRow struct {
-	Kind, ID, ProjectKey, Body, BodyFrom, Search string
-	IssueKey, SpecArtifactID                     *string
-	SpecVersion                                  *int32
-	EventID                                      int64
-	EventSeq                                     int32
+	Kind, ID, ProjectKey, BodyFrom, Search string
+	IssueKey, SpecArtifactID               *string
+	SpecVersion                            *int32
+	EventID                                int64
+	EventSeq                               int32
 }
 
 func readStoredVersionRows(t *testing.T, database *store.Store) []storedVersionRow {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `
-		select kind, id, issue_key, project_key, event_id, event_seq, body, body_from,
+		select kind, id, issue_key, project_key, event_id, event_seq, body_from,
 		       spec_artifact_id::text, spec_version, search::text
 		from search_text_versions
 		order by event_id, kind, id
@@ -145,7 +145,7 @@ func readStoredVersionRows(t *testing.T, database *store.Store) []storedVersionR
 	for rows.Next() {
 		var row storedVersionRow
 		if err := rows.Scan(&row.Kind, &row.ID, &row.IssueKey, &row.ProjectKey, &row.EventID, &row.EventSeq,
-			&row.Body, &row.BodyFrom, &row.SpecArtifactID, &row.SpecVersion, &row.Search); err != nil {
+			&row.BodyFrom, &row.SpecArtifactID, &row.SpecVersion, &row.Search); err != nil {
 			t.Fatalf("scan search_text_versions: %v", err)
 		}
 		out = append(out, row)

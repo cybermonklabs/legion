@@ -116,7 +116,7 @@ func TestTheReReadLeavesTheRowsAFillOfThisBuildAloneWrites(t *testing.T) {
 func createdBody(t *testing.T, database *store.Store, event int64) string {
 	t.Helper()
 	var body string
-	if err := database.Pool.QueryRow(t.Context(), `select body from search_text_versions where event_id = $1`, event).Scan(&body); err != nil {
+	if err := database.Pool.QueryRow(t.Context(), `select `+store.TextVersionWords("v")+` from search_text_versions v where v.event_id = $1`, event).Scan(&body); err != nil {
 		t.Fatalf("read the row of event %d: %v", event, err)
 	}
 	return body
@@ -125,8 +125,8 @@ func createdBody(t *testing.T, database *store.Store, event int64) string {
 func keywordRows(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select format('%s %s seq %s event %s issue %s project %s at %s body %s (%s bytes) from %s spec %s/%s search %s (%s bytes)',
-		              kind, id, event_seq, event_id, coalesce(issue_key, '-'), project_key, started_at, md5(body), octet_length(body),
+		select format('%s %s seq %s event %s issue %s project %s at %s from %s spec %s/%s search %s (%s bytes)',
+		              kind, id, event_seq, event_id, coalesce(issue_key, '-'), project_key, started_at,
 		              body_from, coalesce(spec_artifact_id::text, '-'), coalesce(spec_version::text, '-'),
 		              md5(search::text), octet_length(search::text))
 		  from search_text_versions

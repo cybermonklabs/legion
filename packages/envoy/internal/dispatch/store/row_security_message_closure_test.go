@@ -148,8 +148,8 @@ func TestAFilledMessagePassesLateCopiedProtectionThroughItsCanonicalEdges(t *tes
 		{"search_items", "current search", `insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
 			values ('message', $1, now(), 'message', $1, 'filled summary', ''::tsvector)`,
 			`where kind = 'message' and id = '` + closureMessage + `'`, `{"subject_project":"ALPHA","target_project_keys":["ALPHA"]}`, `{"subject_project":"ALPHA","target_project_keys":["ALPHA","BETA"]}`, []any{closureMessage}},
-		{"search_text_versions", "text version", `insert into search_text_versions (kind, id, project_key, event_id, event_seq, started_at, body, body_from, search)
-			values ('message', $1, 'ALPHA', 1, 1, now(), 'filled summary', 'row', ''::tsvector)`,
+		{"search_text_versions", "text version", `insert into search_text_versions (kind, id, project_key, event_id, event_seq, started_at, body_from, search)
+			values ('message', $1, 'ALPHA', 1, 1, now(), 'row', ''::tsvector)`,
 			`where kind = 'message' and id = '` + closureMessage + `'`, `{"subject_project":"ALPHA","target_project_keys":["ALPHA"]}`, `{"subject_project":"ALPHA","target_project_keys":["ALPHA","BETA"]}`, []any{closureMessage}},
 		{"user_agent_thread_dismissed", "dismissal", `insert into user_agent_thread_dismissed (login, message_id, dismissed_at) values ('erin', $1::uuid, now())`,
 			`where message_id = '` + closureMessage + `' and login = 'erin'`, alpha, widened, []any{closureMessage}},

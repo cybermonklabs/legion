@@ -35,8 +35,8 @@ func (rig *DirectPostRig) GiveSearchableText(t *testing.T, posts map[string]stri
 			t.Fatalf("give %s a search vector: %v", what, err)
 		}
 		if _, err := rig.Database.Pool.Exec(context.Background(), `
-			insert into search_text_versions (kind, id, issue_key, project_key, event_id, event_seq, started_at, body, body_from, search)
-			select 'comment', c.id::text, null, 'REL', 0, 0, c.created_at, c.body, 'event', search_vector('', search_text(c.body))
+			insert into search_text_versions (kind, id, issue_key, project_key, event_id, event_seq, started_at, body_from, search)
+			select 'comment', c.id::text, null, 'REL', 0, 0, c.created_at, 'event', search_vector('', search_text(c.body))
 			  from comments c where c.id = $1::uuid`, id); err != nil {
 			t.Fatalf("write the keyword table's version of %s: %v", what, err)
 		}

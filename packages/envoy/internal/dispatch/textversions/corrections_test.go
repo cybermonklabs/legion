@@ -150,7 +150,7 @@ func requireWholeFromHistory(t *testing.T, database *store.Store, got decided, l
 	}
 	var stored, bodyFrom string
 	if err := database.Pool.QueryRow(t.Context(), `
-		select body, body_from from search_text_versions where kind = 'comment' and id = $1 and event_id = $2
+		select `+store.TextVersionWords("v")+`, v.body_from from search_text_versions v where v.kind = 'comment' and v.id = $1 and v.event_id = $2
 	`, id, event).Scan(&stored, &bodyFrom); err != nil {
 		t.Fatalf("read the comment row of event %d: %v", event, err)
 	}

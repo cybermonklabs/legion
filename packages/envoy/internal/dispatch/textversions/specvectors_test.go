@@ -738,8 +738,8 @@ func insertBesideThePass(ctx context.Context, conn *pgx.Conn) error {
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
 	_, err = tx.Exec(ctx, `
-		insert into search_text_versions (kind, id, issue_key, project_key, event_id, event_seq, started_at, body, body_from, search)
-		values ('comment', gen_random_uuid()::text, 'ACME-1', 'ACME', 0, 1, now(), 'A row written beside the pass.', 'event',
+		insert into search_text_versions (kind, id, issue_key, project_key, event_id, event_seq, started_at, body_from, search)
+		values ('comment', gen_random_uuid()::text, 'ACME-1', 'ACME', 0, 1, now(), 'event',
 		        to_tsvector('english', 'A row written beside the pass.'))`)
 	return err
 }
@@ -1397,8 +1397,8 @@ func keywordBytes(t *testing.T, database *store.Store) map[string]kindBytes {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `
 		select v.kind, count(*), count(distinct v.id), count(*) filter (where l.latest),
-		       sum(pg_column_size(v.body) + pg_column_size(v.search)),
-		       coalesce(sum(pg_column_size(v.body) + pg_column_size(v.search)) filter (where l.latest), 0)
+		       sum(pg_column_size(v.search)),
+		       coalesce(sum(pg_column_size(v.search)) filter (where l.latest), 0)
 		  from search_text_versions v
 		  cross join lateral (select not exists (select from search_text_versions n
 		                                          where n.kind = v.kind and n.id = v.id and n.event_seq > v.event_seq) as latest) l
@@ -1534,7 +1534,7 @@ func issueRowsWithWholes(t *testing.T, database *store.Store, wholes []wholeVect
 		  left join search_text_versions_spec s on s.id = v.id and s.event_seq = v.event_seq
 		  cross join lateral (select coalesce((select w.whole::tsvector from unnest($1::text[], $2::int[], $3::text[]) w(id, seq, whole)
 		                                        where w.id = v.id and w.seq = v.event_seq),
-		                                      issue_search_vector(v.id, v.body, av.markdown)) as whole offset 0) e
+		                                      issue_search_vector(v.id, `+store.TextVersionWordsOf("issue", "v")+`, av.markdown)) as whole offset 0) e
 		  cross join lateral (select ts_filter(e.whole, '{a}') as head, setweight(av.search, 'C') as spec offset 0) p
 		 where v.kind = 'issue'`+filter+`
 		 order by v.id, v.event_seq`, arguments...)
@@ -1579,7 +1579,7 @@ func requireTheRelationGivesTheWholeVector(t *testing.T, database *store.Store, 
 	t.Helper()
 	var whole, stored bool
 	if err := database.Pool.QueryRow(t.Context(), `
-		select r.search = (select issue_search_vector(v.id, v.body, av.markdown)
+		select r.search = (select issue_search_vector(v.id, `+store.TextVersionWordsOf("issue", "v")+`, av.markdown)
 		                     from search_text_versions v
 		                     left join artifact_versions av on av.artifact_id = v.spec_artifact_id and av.number = v.spec_version
 		                    where v.kind = 'issue' and v.id = $1 and v.event_seq = $2),

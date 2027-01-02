@@ -22,9 +22,9 @@ import (
 )
 
 const insertVersionSQL = `
-	insert into search_text_versions (kind, id, issue_key, project_key, event_id, event_seq, started_at, body, body_from, search)
+	insert into search_text_versions (kind, id, issue_key, project_key, event_id, event_seq, started_at, body_from, search)
 	select r.kind, r.id, 'ACME-1', 'ACME', r.seq, r.seq, timestamptz '2026-11-01 10:00:00+00' + r.minute * interval '1 minute',
-	       'version ' || r.seq, 'event', to_tsvector('english', 'version ' || r.seq)
+	       'event', to_tsvector('english', 'version ' || r.seq)
 	  from unnest($1::text[], $2::text[], $3::integer[], $4::integer[]) as r (kind, id, seq, minute)`
 
 func insertVersion(ctx context.Context, q textversionstest.Execer, kind, id string, seq, minute int) error {
@@ -755,9 +755,9 @@ func TestTheWriteOfAnEndStaysInItsPage(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	const writeVersions = `
-		insert into search_text_versions (kind, id, issue_key, project_key, event_id, event_seq, started_at, body, body_from, search)
+		insert into search_text_versions (kind, id, issue_key, project_key, event_id, event_seq, started_at, body_from, search)
 		select 'comment', $1 || item, 'ACME-1', 'ACME', item * 10 + $2::integer, $2::integer, timestamptz '2026-11-01 10:00:00+00' + $2::integer * interval '1 minute',
-		       text.body, 'event', to_tsvector('english', text.body)
+		       'event', to_tsvector('english', text.body)
 		  from generate_series(1, 400, $3::integer) item,
 		       lateral (select string_agg('word' || item * 7 + place, ' ') as body from generate_series(1, 30) place) text`
 	const edits, everyItem, oneItemAPage = 20, 1, 20

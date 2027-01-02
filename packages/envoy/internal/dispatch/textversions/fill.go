@@ -546,8 +546,7 @@ func (f *filler) batch(ctx context.Context, safe int64, log string) (batchResult
 
 // insertVersionsQuery is the statement that writes the rows of decided versions, given as
 // parallel arrays, on a database of form, and counts those that it wrote. It calls
-// search_text_version_add for each, which alone knows whether the table keeps the words (r.body), so
-// that the column can go without a change here. The function passes over a version that the table holds
+// search_text_version_add for each. The function passes over a version that the table holds
 // where $12 is true, and fails on it otherwise. A row's vector is
 // made with the functions the items' own search triggers call, so the vector of a version of an
 // unchanged item equals the item's search column: an issue's from its key, its title and the text

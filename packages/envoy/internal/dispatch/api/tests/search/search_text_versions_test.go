@@ -551,8 +551,8 @@ func keywordTableRows(t *testing.T, database *store.Store, upTo int64) []string 
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `
 		select concat_ws(' | ', kind, id, issue_key, project_key, event_id, event_seq, started_at, body_from,
-		                 spec_artifact_id, spec_version, md5(body), search::text)
-		  from search_text_versions
+		                 spec_artifact_id, spec_version, md5(`+store.TextVersionWords("v")+`), search::text)
+		  from search_text_versions v
 		 where event_id <= $1
 		 order by kind, id, event_seq`, upTo)
 	if err != nil {

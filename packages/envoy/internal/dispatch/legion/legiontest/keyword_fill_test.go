@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/filltest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
@@ -36,11 +37,11 @@ func TestTheKeywordFillReadsEveryEventOfTheSeededHistory(t *testing.T) {
 	}
 
 	rows, err := database.Pool.Query(t.Context(), `
-		select i.key, i.title, v.body
+		select i.key, i.title, v.words
 		  from issues i
-		  left join lateral (select body from search_text_versions
-		                      where kind = 'issue' and id = i.key
-		                      order by event_seq desc limit 1) v on true
+		  left join lateral (select `+store.TextVersionWordsOf("issue", "n")+` as words from search_text_versions n
+		                      where n.kind = 'issue' and n.id = i.key
+		                      order by n.event_seq desc limit 1) v on true
 		 where i.project_key = $1
 		 order by i.number`, fixture.Project)
 	if err != nil {

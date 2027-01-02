@@ -185,8 +185,8 @@ func TestTheKeywordRelationGivesOneVersionPerItemAtEachTime(t *testing.T) {
 	} {
 		body := fmt.Sprintf("%s %s version %d", row.kind, row.id, row.seq)
 		if _, err := store.Pool.Exec(ctx, `
-			insert into search_text_versions (kind, id, issue_key, project_key, event_id, event_seq, started_at, body, body_from, search)
-			values ($1, $2, 'CORE-1', 'CORE', $3, $4, $5, $6, 'event', to_tsvector('english', $6))`,
+			insert into search_text_versions (kind, id, issue_key, project_key, event_id, event_seq, started_at, body_from, search)
+			values ($1, $2, 'CORE-1', 'CORE', $3, $4, $5, 'event', to_tsvector('english', $6))`,
 			row.kind, row.id, int64(row.seq), int32(row.seq), start(row.minute), body); err != nil {
 			t.Fatalf("insert %s: %v", body, err)
 		}
@@ -300,8 +300,8 @@ func TestTheKeywordRelationAnswersEachDeletedPostsDeletedAt(t *testing.T) {
 	}
 	for _, r := range rows {
 		if _, err := store.Pool.Exec(ctx, `
-			insert into search_text_versions (kind, id, issue_key, project_key, event_id, event_seq, started_at, body, body_from, search)
-			values ($1, $2, 'CORE-1', 'CORE', $3, $4, $5, $6, 'event', to_tsvector('english', $6))`,
+			insert into search_text_versions (kind, id, issue_key, project_key, event_id, event_seq, started_at, body_from, search)
+			values ($1, $2, 'CORE-1', 'CORE', $3, $4, $5, 'event', to_tsvector('english', $6))`,
 			r.kind, r.id, int64(r.seq), int32(r.seq), at(r.minute), r.body); err != nil {
 			t.Fatalf("insert the version of %s %s at seq %d: %v", r.kind, r.id, r.seq, err)
 		}
@@ -357,10 +357,10 @@ func TestTheKeywordRelationUsesItsIndexes(t *testing.T) {
 		         case when k.kind = 'issue' then 'CORE-' || n.item else md5(k.kind || n.item)::uuid::text end as id
 		    from (values ('issue', 300), ('comment', 2000), ('message', 300), ('ask', 300)) as k (kind, items),
 		         generate_series(1, k.items) as n (item))
-		insert into search_text_versions (kind, id, issue_key, project_key, event_id, event_seq, started_at, body, body_from, search)
+		insert into search_text_versions (kind, id, issue_key, project_key, event_id, event_seq, started_at, body_from, search)
 		select i.kind, i.id, 'CORE-' || (i.item % 300 + 1), 'CORE', row_number() over (), v.seq,
 		       timestamptz '2026-10-20 00:00:00+00' + (i.item % 1000) * interval '30 minutes' + v.seq * interval '2 days',
-		       b.body, 'event', to_tsvector('english', b.body)
+		       'event', to_tsvector('english', b.body)
 		  from items i, generate_series(1, 4) as v (seq),
 		       lateral (select case when i.item % 400 = 0 then 'Rotate the signing key, step ' || v.seq
 		                            else 'Notes on the release train, item ' || i.item || ', step ' || v.seq end as body) b;
@@ -512,16 +512,16 @@ func TestAVersionRowAnswersItsWholeVector(t *testing.T) {
 	const comment = "7f6ac2b4-5b0a-4c1e-9a43-2d2c6f1d1e01"
 	started := time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC)
 	if _, err := store.Pool.Exec(ctx, `
-		insert into search_text_versions (kind, id, issue_key, project_key, event_id, event_seq, started_at, body, body_from,
+		insert into search_text_versions (kind, id, issue_key, project_key, event_id, event_seq, started_at, body_from,
 		                                  spec_artifact_id, spec_version, search)
-		select 'issue', i.key, i.key, 'CORE', i.number, i.number, $1::timestamptz, i.title, 'event', a.id, v.number,
+		select 'issue', i.key, i.key, 'CORE', i.number, i.number, $1::timestamptz, 'event', a.id, v.number,
 		       case when i.key in ('CORE-1', 'CORE-4') then ts_filter(w.whole, '{a}') || strip(v.search) else w.whole end
 		  from issues i
 		  join artifacts a on a.issue_key = i.key and a.is_primary
 		  join artifact_versions v on v.artifact_id = a.id,
 		       lateral (select issue_search_vector(i.key, i.title, v.markdown) as whole) w
 		union all
-		select 'comment', $2, 'CORE-1', 'CORE', 5, 5, $1, b.body, 'event', null, null, to_tsvector('english', b.body)
+		select 'comment', $2, 'CORE-1', 'CORE', 5, 5, $1, 'event', null, null, to_tsvector('english', b.body)
 		  from (select 'The old signing key expires on Friday.' as body) b`, started, comment); err != nil {
 		t.Fatalf("write the keyword versions: %v", err)
 	}
@@ -581,8 +581,8 @@ func TestAVersionRowAnswersItsWholeVector(t *testing.T) {
 		t.Fatalf("delete CORE-4's spec version: %v (%d rows)", err, tag.RowsAffected())
 	}
 	if _, err := store.Pool.Exec(ctx, `
-		insert into search_text_versions (kind, id, issue_key, project_key, event_id, event_seq, started_at, body, body_from, search)
-		select kind, id, issue_key, project_key, event_id + 10, event_seq + 10, started_at + interval '2 hours', body, body_from, search
+		insert into search_text_versions (kind, id, issue_key, project_key, event_id, event_seq, started_at, body_from, search)
+		select kind, id, issue_key, project_key, event_id + 10, event_seq + 10, started_at + interval '2 hours', body_from, search
 		  from search_text_versions where kind = 'issue'`); err != nil {
 		t.Fatalf("replace each issue version, as the pass narrows no other: %v", err)
 	}

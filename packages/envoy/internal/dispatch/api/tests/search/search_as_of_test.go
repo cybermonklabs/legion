@@ -32,7 +32,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/filltest"
-	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -87,7 +86,6 @@ func (w *searchAtCutWorld) Cut(t *testing.T) asof.Cut {
 func (w *searchAtCutWorld) Fill(t *testing.T, cut asof.Cut) {
 	t.Helper()
 	w.Settle(t)
-	textversionstest.DropStoredWords(t, w.database)
 	apitest.FillTextVersionsPast(t, w.database, cut)
 }
 
@@ -248,8 +246,8 @@ func TestASearchAtACutCountsNoDirectPost(t *testing.T) {
 			  from generate_series(0, $2::int) n
 			returning id, body, created_at
 		)
-		insert into search_text_versions (kind, id, issue_key, project_key, event_id, event_seq, started_at, body, body_from, search)
-		select 'comment', id::text, null, 'DRCT', 0, 0, created_at, body, 'event', search_vector('', search_text(body)) from posts`,
+		insert into search_text_versions (kind, id, issue_key, project_key, event_id, event_seq, started_at, body_from, search)
+		select 'comment', id::text, null, 'DRCT', 0, 0, created_at, 'event', search_vector('', search_text(body)) from posts`,
 		apitest.DirectSession, contracts.SearchKindDepth)
 	cut := w.Cut(t)
 	w.Fill(t, cut)
@@ -1032,8 +1030,7 @@ func TestASeededCrossProjectAskAtACutIsFoundBySearchesOfEveryProjectAlone(t *tes
 	}
 	parameters := searchkit.SearchParameters{Text: searchAtCutQuery, Project: other, Limit: searchkit.SearchDefaultLimit,
 		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer}
-	apitest.SeedExec(t, w.database, "the column that main's statement reads", `alter table search_text_versions add column body text`)
-	apitest.SeedExec(t, w.database, "the words in that column", `update search_text_versions v set body = `+store.TextVersionWords("v"))
+	keepMainsWords(t, w.database)
 	mainSQL, err := asof.Bind(cutMainMeaningQuery(t, store.TextVersions{Cut: cut.Time()}, true, searchkit.MeaningOneProjectForTest), cut)
 	if err != nil {
 		t.Fatalf("bind main's statement of one project to the cut: %v", err)

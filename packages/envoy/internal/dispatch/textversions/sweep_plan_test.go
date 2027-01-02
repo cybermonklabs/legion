@@ -25,8 +25,8 @@ func TestABatchOfTheFirstSweepReadsItsKeysFromTheCursor(t *testing.T) {
 	ctx := t.Context()
 	database := storetest.Open(t)
 	if _, err := database.Pool.Exec(ctx, `
-		insert into search_text_versions (kind, id, project_key, event_id, event_seq, started_at, body, body_from, search)
-		select 'issue', lpad(n::text, 36, '0'), 'CORE', n, 1, now(), '', 'event', ''
+		insert into search_text_versions (kind, id, project_key, event_id, event_seq, started_at, body_from, search)
+		select 'issue', lpad(n::text, 36, '0'), 'CORE', n, 1, now(), 'event', ''
 		  from generate_series(1, $1::int) n`, sweepPlanRows); err != nil {
 		t.Fatalf("seed the text versions: %v", err)
 	}

@@ -8,7 +8,6 @@ go_library(
         "rows.go",
         "shape.go",
         "textversionstest.go",
-        "words.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest",
     visibility = ["//packages/envoy:__subpackages__"],

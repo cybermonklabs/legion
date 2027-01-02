@@ -62,7 +62,7 @@ func TestTheAskOpenedVersionFollowsItsRewrittenQuestion(t *testing.T) {
 		t.Helper()
 		var body string
 		if err := database.Pool.QueryRow(t.Context(),
-			`select body from search_text_versions where kind = 'ask' and id = $1`, askID).Scan(&body); err != nil {
+			`select `+store.TextVersionWords("v")+` from search_text_versions v where v.kind = 'ask' and v.id = $1`, askID).Scan(&body); err != nil {
 			t.Fatal(err)
 		}
 		if !strings.HasPrefix(body, whole+" ") {
@@ -95,8 +95,8 @@ func TestTheAskOpenedVersionFollowsItsRewrittenQuestion(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = held.Rollback(context.Background()) })
 		if _, err := held.Exec(t.Context(), `
-			insert into search_text_versions (kind, id, project_key, event_id, event_seq, started_at, body, body_from, search)
-			select 'ask', $1, coalesce(e.project_key, ''), e.id, e.seq, e.created_at, '', 'event', ''::tsvector
+			insert into search_text_versions (kind, id, project_key, event_id, event_seq, started_at, body_from, search)
+			select 'ask', $1, coalesce(e.project_key, ''), e.id, e.seq, e.created_at, 'event', ''::tsvector
 			  from events e where e.type = 'ask.opened' and e.payload->>'id' = $1`, askID); err != nil {
 			t.Fatal(err)
 		}

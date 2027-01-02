@@ -99,6 +99,8 @@ These tables hold content, and a read at a cut uses only the rows that the cut a
   The history read of one post takes as many of its first rows as the post has such events at the cut (`asof.CommentHistoryRowsAtCut`, `asof.MessageHistoryRowsAtCut`).
 
 - `search_text_versions` and `search_text_versions_spec`: the version of each item that held at the cut (`store.TextVersions.SQL`).
+  A row holds the vector of the version's words and not the words.
+  The snippet takes them from the event, the comment or the kept edition that has them (`store.TextVersionWords`).
   A meaning arm at a cut takes the version of the highest `event_seq` of those that started at or before the cut, which is the same version.
 
 - `text_trees`: the tree of a text that the read shapes, by that text's sum and the block schema that the server serves now.

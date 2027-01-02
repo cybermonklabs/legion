@@ -168,10 +168,10 @@ func TestRetainedSpecMarksRequireExactIssueHistory(t *testing.T) {
 	database := openTestStore(t)
 	seedContentProjects(t, database)
 	contentExec(t, database, `insert into search_text_versions
-		(kind, id, issue_key, project_key, event_id, event_seq, started_at, body, body_from, search) values
-		('issue', 'RETAINED-1', 'RETAINED-1', 'SEEDA', 100, 7, now(), 'retained issue source', 'row', to_tsvector('simple', 'retained issue source')),
-		('issue', 'RETAINED-1', 'RETAINED-1', 'SEEDB', 101, 8, now(), 'later retained source', 'row', to_tsvector('simple', 'later retained source')),
-		('issue', 'RETAINED-2', 'RETAINED-2', 'SEEDA', 102, 8, now(), 'other retained source', 'row', to_tsvector('simple', 'other retained source')),
+		(kind, id, issue_key, project_key, event_id, event_seq, started_at, body_from, search) values
+		('issue', 'RETAINED-1', 'RETAINED-1', 'SEEDA', 100, 7, now(), 'row', to_tsvector('simple', 'retained issue source')),
+		('issue', 'RETAINED-1', 'RETAINED-1', 'SEEDB', 101, 8, now(), 'row', to_tsvector('simple', 'later retained source')),
+		('issue', 'RETAINED-2', 'RETAINED-2', 'SEEDA', 102, 8, now(), 'row', to_tsvector('simple', 'other retained source')),
 		('comment', 'COMMENT-HISTORY', null, 'SEEDA', 103, 7, now(), 'comment source', 'row', to_tsvector('simple', 'comment source'))`)
 	contentWant(t, database, `select count(*)::text from issues where key in ('RETAINED-1', 'RETAINED-2')`, "0")
 	const insert = `insert into search_text_versions_spec (id, event_seq, spec_vector, fill_token)
@@ -190,8 +190,8 @@ func TestRetainedSpecMarksRequireExactIssueHistory(t *testing.T) {
 		{"COMMENT-HISTORY", 7},
 	} {
 		t.Run(fmt.Sprintf("%s/%d", missing.id, missing.sequence), func(t *testing.T) {
-			source := fmt.Sprintf(`insert into search_text_versions (kind, id, issue_key, project_key, event_id, event_seq, started_at, body, body_from, search)
-				values ('issue', $1, $1, 'SEEDB', 900, %d, now(), 'stored later', 'row', to_tsvector('simple', 'stored later'))`, missing.sequence)
+			source := fmt.Sprintf(`insert into search_text_versions (kind, id, issue_key, project_key, event_id, event_seq, started_at, body_from, search)
+				values ('issue', $1, $1, 'SEEDB', 900, %d, now(), 'row', to_tsvector('simple', 'stored later'))`, missing.sequence)
 			missingSourceClosesRow(t, database, "search_text_versions_spec", source, missing.id, true, insert, missing.id, missing.sequence)
 			missingSourceClosesRow(t, database, "search_text_versions_spec", source, missing.id, false,
 				`update search_text_versions_spec set id = $1, event_seq = $2`, missing.id, missing.sequence)

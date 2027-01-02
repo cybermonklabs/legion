@@ -271,8 +271,8 @@ func belowDirectPost(id string) []belowPost {
 			values ('comment', $1::uuid, 'session:direct-unplaced', 1, 'direct-unplaced', 'direct-' || $1, 'direct', 'btw')`, "post_id = $1::uuid"},
 		{"embeddings", `insert into embeddings (kind, id, text_snapshot, content_hash) values ('comment_block', 'comment/' || $1 || '#b1', 'words', 'x')`, "id = '" + block + "' and $1::text is not null"},
 		{"embedding_window_states", `insert into embedding_window_states (kind, owner_key, block_state) values ('comment_block', 'comment/' || $1, 'x')`, "owner_key = 'comment/' || $1::text"},
-		{"search_text_versions", `insert into search_text_versions (kind, id, project_key, event_id, event_seq, started_at, body, body_from, search)
-			values ('comment', $1, '', 1, 1, now(), 'words', 'row', ''::tsvector)`, "kind = 'comment' and id = $1::text"},
+		{"search_text_versions", `insert into search_text_versions (kind, id, project_key, event_id, event_seq, started_at, body_from, search)
+			values ('comment', $1, '', 1, 1, now(), 'row', ''::tsvector)`, "kind = 'comment' and id = $1::text"},
 	}
 	for kind, id := range map[string]string{"comment.created": "id", "comment.answered": "id", "comment.edited": "id", "comment.deleted": "id", "comment.delivery": "comment_id", "comment.accepted": "comment_id", "comment.withdrawn": "comment_id"} {
 		rows = append(rows, belowPost{"events", `insert into events (type, actor, payload, notify, seq)

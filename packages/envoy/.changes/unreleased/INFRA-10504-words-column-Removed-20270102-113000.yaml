@@ -1,0 +1,5 @@
+kind: Removed
+body: The column `body` of `search_text_versions` is gone. A search at a past time already takes the words from the event, comment or message that holds them. The table gives its disk back only once it is written anew, so run `pg_repack` on it after the upgrade (`packages/envoy/internal/dispatch/store/README.md`, "The disk of search_text_versions").
+time: 2027-01-02T11:30:00Z
+custom:
+  Issue: INFRA-10504

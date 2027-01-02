@@ -25,8 +25,9 @@ type postKeywordVersion struct {
 func keywordVersions(t *testing.T, database *store.Store, kind, id string) []postKeywordVersion {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `
-		select e.type, v.body, v.body_from, v.started_at, v.search = search_vector('', search_text(v.body))
+		select e.type, w.words, v.body_from, v.started_at, v.search = search_vector('', search_text(w.words))
 		  from search_text_versions v join events e on e.id = v.event_id
+		  cross join lateral (select `+store.TextVersionWords("v")+` as words) w
 		 where v.kind = $1 and v.id = $2
 		 order by v.event_seq`, kind, id)
 	if err != nil {

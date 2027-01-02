@@ -273,8 +273,8 @@ func seedRereadLog(b *testing.B, database *store.Store, eventCount, postCount in
 func writeSeedRow(b *testing.B, tx pgx.Tx, kind, id string, event int64, body, from string) {
 	b.Helper()
 	if _, err := tx.Exec(context.Background(), `
-		insert into search_text_versions (kind, id, issue_key, project_key, event_id, event_seq, started_at, body, body_from, search)
-		select $1, $2, e.issue_key, $3, e.id, e.seq, e.created_at, $5, $6, search_vector('', search_text($5))
+		insert into search_text_versions (kind, id, issue_key, project_key, event_id, event_seq, started_at, body_from, search)
+		select $1, $2, e.issue_key, $3, e.id, e.seq, e.created_at, $6, search_vector('', search_text($5))
 		  from events e where e.id = $4`, kind, id, textversionstest.Project, event, body, from); err != nil {
 		b.Fatalf("write the row of event %d: %v", event, err)
 	}

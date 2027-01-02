@@ -50,11 +50,11 @@ func TestPastTimeSearchAppliesTheConversationFilesOwnerRule(t *testing.T) {
 			select a.artifact_id, 2, 'ask.opened', a.author, to_jsonb(a), false
 			from asks a where a.id = $2::uuid returning id, created_at
 		)
-		insert into search_text_versions (kind, id, project_key, event_id, event_seq, started_at, body, body_from, search)
-		select 'comment', c.id::text, 'HOME', e.id, 1, e.created_at, c.body, 'event', to_tsvector('english', c.body)
+		insert into search_text_versions (kind, id, project_key, event_id, event_seq, started_at, body_from, search)
+		select 'comment', c.id::text, 'HOME', e.id, 1, e.created_at, 'event', to_tsvector('english', c.body)
 		from comments c cross join comment_event e where c.id = $1::uuid
 		union all
-		select 'ask', a.id::text, 'HOME', e.id, 2, e.created_at, body, 'event', to_tsvector('english', body)
+		select 'ask', a.id::text, 'HOME', e.id, 2, e.created_at, 'event', to_tsvector('english', body)
 		from asks a cross join ask_event e cross join lateral (select a.question || ' ' || ask_search_suffix(a.options, a.answer) as body) text
 		where a.id = $2::uuid`, comment, ask)
 	const identity = "owner-rule"
@@ -134,8 +134,8 @@ func TestPastTimeSearchAppliesTheConversationFilesOwnerRule(t *testing.T) {
 			from written a join reserved r on r.id = a.artifact_id
 			returning id, seq, created_at, payload
 		), written_versions as (
-			insert into search_text_versions (kind, id, project_key, event_id, event_seq, started_at, body, body_from, search)
-			select 'ask', a.id::text, 'HOME', e.id, e.seq, e.created_at, a.question, 'event', to_tsvector('english', a.question)
+			insert into search_text_versions (kind, id, project_key, event_id, event_seq, started_at, body_from, search)
+			select 'ask', a.id::text, 'HOME', e.id, e.seq, e.created_at, 'event', to_tsvector('english', a.question)
 			from written a join written_events e on e.payload->>'id' = a.id::text
 			returning id
 		)

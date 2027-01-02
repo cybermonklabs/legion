@@ -403,8 +403,8 @@ const (
 		('` + catalogueDirectMessageID + `', null, '{"kind":"user","id":"a"}', 'catalogueword', null, null, 'session:cat-session') on conflict do nothing`
 	catalogueDirectPost = `insert into public.comments (id, author, body, direct_session_id) values
 		('` + catalogueDirectPostID + `', '{"kind":"user","id":"a"}', 'catalogueword', 'cat-session') on conflict do nothing`
-	catalogueTextVersion = `insert into public.search_text_versions (kind, id, project_key, event_id, event_seq, started_at, body, body_from, search)
-		values ('comment', '` + catalogueCommentID + `', 'CAT', 1, 1, now(), 'catalogueword', 'event', 'catalogueword') on conflict do nothing`
+	catalogueTextVersion = `insert into public.search_text_versions (kind, id, project_key, event_id, event_seq, started_at, body_from, search)
+		values ('comment', '` + catalogueCommentID + `', 'CAT', 1, 1, now(), 'event', 'catalogueword') on conflict do nothing`
 	catalogueEmbedding = `insert into public.embeddings (kind, id, text_snapshot, content_hash)
 		values ('document_block', 'cat-window#0', 'catalogueword', 'catalogue hash') on conflict do nothing`
 	catalogueQueuedWindow = `insert into public.embedding_queue (kind, id, text_snapshot, content_hash)

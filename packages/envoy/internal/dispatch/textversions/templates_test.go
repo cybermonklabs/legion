@@ -63,7 +63,7 @@ func fillSweepTemplate(ctx context.Context, database *store.Store) error {
 		return fmt.Errorf("fill the halved spec's events: %w", err)
 	}
 	rows, err := database.Pool.Query(ctx, `
-		select v.id, v.event_seq, issue_search_vector(v.id, v.body, av.markdown)::text
+		select v.id, v.event_seq, issue_search_vector(v.id, `+store.TextVersionWordsOf("issue", "v")+`, av.markdown)::text
 		  from search_text_versions v
 		  left join artifact_versions av on av.artifact_id = v.spec_artifact_id and av.number = v.spec_version
 		 where v.kind = 'issue' and v.id = $1

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -55,8 +56,11 @@ func TestEachVersionFindsItsWordsInTheirOnePlace(t *testing.T) {
 	toHorizon()
 
 	rows, err := database.Pool.Query(t.Context(), `
-		select v.kind || ' ' || v.id || ' at ' || v.event_seq, v.body_from, v.body = `+store.TextVersionWords("v")+` is true
-		  from search_text_versions v`)
+		select v.kind || ' ' || v.id || ' at ' || v.event_seq, v.body_from, (v.search = case v.kind
+		         when 'issue' then issue_search_vector(v.id, w.words, a.markdown) else search_vector('', search_text(w.words)) end) is true
+		  from search_text_versions v
+		  left join artifact_versions a on a.artifact_id = v.spec_artifact_id and a.number = v.spec_version
+		  cross join lateral (select `+store.TextVersionWords("v")+` as words) w`)
 	if err != nil {
 		t.Fatalf("read the words of every version: %v", err)
 	}
@@ -66,7 +70,7 @@ func TestEachVersionFindsItsWordsInTheirOnePlace(t *testing.T) {
 	if _, err := pgx.ForEachRow(rows, []any{&row, &source, &same}, func() error {
 		sources = append(sources, source)
 		if !same {
-			t.Errorf("the version of %s, whose words came from %q, finds other words in their one place", row, source)
+			t.Errorf("the version of %s, whose words came from %q, finds words in their one place that do not make its vector", row, source)
 		}
 		return nil
 	}); err != nil {
@@ -78,11 +82,10 @@ func TestEachVersionFindsItsWordsInTheirOnePlace(t *testing.T) {
 	}
 }
 
-func TestTheFillNeedsNoStoredWords(t *testing.T) {
+func TestTheFillFindsTheWordsBeforeAnEventInTheirOnePlace(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	textversionstest.SeedIssue(t, database)
-	textversionstest.DropStoredWords(t, database)
 	broker := events.NewBroker()
 	fill := testFiller(database, events.NewHorizon(database.Pool), io.Discard)
 	fillRows := func() (rows int) {
@@ -151,14 +154,17 @@ func TestAnEditStartsAVersionWhileTheWordsBeforeItAreNotYetKept(t *testing.T) {
 		t.Fatalf("fill the keyword table: %v", err)
 	}
 
-	var versions, begun int
-	if err := database.Pool.QueryRow(t.Context(), `
-		select count(*), count(*) filter (where starts_with(v.body, `+store.TextVersionWords("v")+`))
-		  from search_text_versions v where v.kind = 'comment' and v.id = $1`, comment.id).Scan(&versions, &begun); err != nil {
+	rows, err := database.Pool.Query(t.Context(), `select `+store.TextVersionWords("v")+`
+		  from search_text_versions v where v.kind = 'comment' and v.id = $1 order by v.event_seq`, comment.id)
+	if err != nil {
 		t.Fatalf("read the comment's versions: %v", err)
 	}
-	if versions != 3 || begun != 3 {
-		t.Errorf("a comment with two edits has %d versions, of which %d find their own words or the start of them; want 3 and 3", versions, begun)
+	read, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the comment's versions: %v", err)
+	}
+	if !slices.EqualFunc(read, []string{first, second, first}, func(got, whole string) bool { return got != "" && strings.HasPrefix(whole, got) }) {
+		t.Errorf("a comment with two edits has the versions %q, want three that find their own words or the start of them", read)
 	}
 }
 
@@ -202,11 +208,10 @@ func TestANewTitleStartsAVersionOfAnIssueWhoseLogLacksItsStart(t *testing.T) {
 	}
 }
 
-func TestTheReReadNeedsNoStoredWords(t *testing.T) {
+func TestTheReReadFindsTheWordsOfAVersionInTheirOnePlace(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	textversionstest.SeedIssue(t, database)
-	textversionstest.DropStoredWords(t, database)
 	broker := events.NewBroker()
 	horizon := events.NewHorizon(database.Pool)
 	long := longCommentBody()

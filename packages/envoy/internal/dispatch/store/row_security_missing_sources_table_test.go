@@ -68,7 +68,7 @@ var unstoredItems = map[string]columnValues{
 	"going_plans":           {"run_id": unstoredRowID(42), "plan": 9},
 	"going_plan_rows":       {"run_id": unstoredRowID(42), "plan": 1, "row": 9},
 	"going_request_sources": {"request_id": unstoredRowID(51), "kind": "issue", "item_id": "KXB-1"},
-	"search_text_versions":  {"kind": "issue", "id": "KXB-1", "issue_key": "KXB-1", "project_key": "KXB", "event_seq": 9, "body": "late"},
+	"search_text_versions":  {"kind": "issue", "id": "KXB-1", "issue_key": "KXB-1", "project_key": "KXB", "event_seq": 9},
 	"workflow_run_reports":  {"id": unstoredID, "issue_key": "KXB-1"},
 	"graph_nodes":           {"kind": "lens", "id": "late"},
 }
@@ -285,10 +285,10 @@ func unstoredSources(tables []string) []unstoredSource {
 	add("embedding_window_states", "its issue", columnValues{"kind": "issue", "owner_key": unstoredIssue}, "issues")
 	for _, post := range []struct{ kind, source string }{{"ask", "asks"}, {"comment", "comments"}, {"message", "messages"}} {
 		for _, project := range []any{nil, "KXA"} {
-			add("search_text_versions", fmt.Sprintf("a %s, with project %v", post.kind, project), columnValues{"kind": post.kind, "id": unstoredID, "project_key": project, "event_seq": 1, "body": "words"}, post.source)
+			add("search_text_versions", fmt.Sprintf("a %s, with project %v", post.kind, project), columnValues{"kind": post.kind, "id": unstoredID, "project_key": project, "event_seq": 1}, post.source)
 		}
 	}
-	add("search_text_versions", "its issue", columnValues{"kind": "issue", "id": unstoredIssue, "issue_key": unstoredIssue, "event_seq": 1, "body": "words"}, "issues")
+	add("search_text_versions", "its issue", columnValues{"kind": "issue", "id": unstoredIssue, "issue_key": unstoredIssue, "event_seq": 1}, "issues")
 	add("search_text_versions_spec", "its version", columnValues{"id": "KXB-1", "event_seq": 9}, "search_text_versions")
 	for _, table := range []string{"kept_delivery_expiries", "delivery_intents"} {
 		for kind, source := range map[string]string{"comment": "comments", "message": "messages", "broadcast": "messages"} {

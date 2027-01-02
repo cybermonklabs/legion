@@ -33,8 +33,8 @@ var textSearchTables = []textSearchTable{
 			select md5($1::text || n)::uuid, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'A message', to_tsvector('english', $2::text)
 			from generate_series(1, $3::int) n`},
 	{name: "search_text_versions", function: "dispatch_text_version_search_keys", key: "id", index: "search_text_versions_search", targets: true,
-		insert: `insert into search_text_versions (kind, id, project_key, event_id, event_seq, started_at, body, body_from, search)
-			select 'comment', md5($1::text || n)::uuid::text, 'SEEDA', 1, 1, now(), 'A version', 'row', to_tsvector('english', $2::text)
+		insert: `insert into search_text_versions (kind, id, project_key, event_id, event_seq, started_at, body_from, search)
+			select 'comment', md5($1::text || n)::uuid::text, 'SEEDA', 1, 1, now(), 'row', to_tsvector('english', $2::text)
 			from generate_series(1, $3::int) n`},
 }
 
