@@ -1,6 +1,6 @@
-/** @stack stub How tall the rows of a project's done issues are, how wide the keys of its issues, and
- *  where its tables end, with and without the bar of a selection: what the browser draws of a fixed
- *  answer. */
+/** @stack stub How tall the rows of a project's done issues are, how wide the keys of its issues, which
+ *  labels a done issue shows and where in its row, and where its tables end, with and without the bar
+ *  of a selection: what the browser draws of a fixed answer. */
 import { expect, type Page } from "@playwright/test";
 
 import type { Result } from "../web/src/api/paths";
@@ -150,7 +150,8 @@ const drawnRows = (page: Page) =>
       const foot = title.parentElement?.getBoundingClientRect().bottom ?? 0;
       return {
         counts: [...row.querySelectorAll("[data-testid^=issue-progress-]")].map((count) => {
-          const { bottom, top } = count.getBoundingClientRect();
+          const { bottom, height, top } = count.getBoundingClientRect();
+          if (height === 0) return "not drawn";
           return bottom <= foot ? "whole" : top >= foot ? "left out" : "cut";
         }),
         dotBeside: dot !== undefined && dot.top < keyBox.bottom && dot.bottom > keyBox.top,
@@ -179,6 +180,13 @@ const drawnRows = (page: Page) =>
           }
         ),
         keyLines: new Set([...words.getClientRects()].map(({ top }) => Math.round(top))).size,
+        labelsOffMiddle: [...(row.querySelector("[data-layout-group=labels]")?.children ?? [])].map(
+          (label) => {
+            const drawn = label.getBoundingClientRect();
+            const room = row.getBoundingClientRect();
+            return Math.abs(drawn.top + drawn.bottom - room.top - room.bottom) / 2;
+          }
+        ),
         lineHeight: Number.parseFloat(getComputedStyle(title).lineHeight),
         whole: (dot ?? keyBox).right <= cell.getBoundingClientRect().right,
       };
@@ -217,6 +225,10 @@ for (const view of ["Done", "Open"] as const) {
             expect.soft(row.counts, `${name}: a count is drawn`).toContain("whole");
           expect.soft(row.labels, `${name}: two labels and a count`).toEqual(LABELS_DRAWN[row.key]);
           const target = size.width < 768 ? TOUCH_TARGET : 0;
+          if (target > 0)
+            expect
+              .soft(Math.max(...row.labelsOffMiddle), `${name}: each label is in the row's middle`)
+              .toBeLessThanOrEqual(1);
           expect
             .soft(row.height, name)
             .toBeLessThanOrEqual(Math.max(2 * row.lineHeight, target) + row.edges);

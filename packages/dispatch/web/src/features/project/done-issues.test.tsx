@@ -304,8 +304,7 @@ test("a search for the name of an agent says that the names are still being read
 
 test("a search says that nothing matches once the read of the agents' names has failed", async () => {
   const answer = Promise.withResolvers<void>();
-  const { issues } = byAgents(3);
-  answerDoneReads({ issues });
+  answerDoneReads({ issues: [doneIssue(1, { created_by: agentOf(1) })] });
   answerRequests(
     http.get("/api/v1/agents/states", async () => {
       await answer.promise;
