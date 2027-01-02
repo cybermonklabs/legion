@@ -44,6 +44,7 @@ access.PatchProjectV2Input default_assignee none
 access.PatchProjectV2Input default_repository none decoded as null or an owner/name GitHub repository, else refused; holds no issue key
 access.PatchProjectV2Input gated_steps[] none
 access.PatchProjectV2Input proven_sessions none
+access.projectAccessInput add_daemon_person none
 access.projectAccessInput owner none
 access.projectAccessInput visibility none
 core.ProjectControllerInput actor.act.agent none
