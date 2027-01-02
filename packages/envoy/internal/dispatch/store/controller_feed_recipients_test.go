@@ -109,7 +109,7 @@ func TestTheMigrationGivesEachWaitingFeedItsMarkAndItsControllersRole(t *testing
 	}
 }
 
-func TestAControllerFeedRecordsItsProjectsControllerRole(t *testing.T) {
+func TestAControllerFeedRecordsItsControllersRoleAlsoWhereItsCauseHasNoMark(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	ctx := t.Context()
@@ -149,19 +149,20 @@ func TestAControllerFeedRecordsItsProjectsControllerRole(t *testing.T) {
 				from issues where key = $1`, cause.issue, cause.kind, cause.changed)
 			run(`reset role`)
 			run(`set constraints events_controller_feed immediate`)
-			var feeds int
+			var feeds, marks int
 			var rows []string
 			if err := tx.QueryRow(ctx, `
-				select count(distinct feed.id),
+				select count(distinct feed.id), count(distinct w.event_id),
 					coalesce(array_agg(concat_ws(' ', r.addressee_kind, r.addressee, r.reason, r.place, r.person_words, r.at_commit, r.follows_thread, r.event_at = feed.created_at, r.first_try_unknown))
 						filter (where r.event_id is not null), '{}')
 				from events feed
+				left join event_recipients_written w on w.event_id = feed.id
 				left join event_recipients r on r.event_id = feed.id
-				where feed.type = 'controller.feed' and feed.project_key = 'A1B'`).Scan(&feeds, &rows); err != nil {
+				where feed.type = 'controller.feed' and feed.project_key = 'A1B'`).Scan(&feeds, &marks, &rows); err != nil {
 				t.Fatal(err)
 			}
-			if want := []string{"role " + role + " controller 1 f t f t f"}; feeds != 1 || !slices.Equal(rows, want) {
-				t.Errorf("the write left %d feeds with the rows %q, want one feed with %q", feeds, rows, want)
+			if want := []string{"role " + role + " controller 1 f t f t f"}; feeds != 1 || marks != 1 || !slices.Equal(rows, want) {
+				t.Errorf("the write left %d feeds with %d marks and the rows %q, want one feed with one mark and %q", feeds, marks, rows, want)
 			}
 		})
 	}
@@ -179,6 +180,6 @@ func TestOnlyTheControllerFeedsFunctionInsertsAnEventInTheDatabase(t *testing.T)
 		t.Fatal(err)
 	}
 	if want := []string{"append_controller_feed"}; !slices.Equal(inserting, want) {
-		t.Errorf("the functions that insert an event are %v, want %v: a function that inserts one also writes the rows of its recipients (event_recipients), as the write of any other event does", inserting, want)
+		t.Errorf("the functions that insert an event are %v, want %v: a function that inserts one also writes its mark (event_recipients_written) and its rows (event_recipients), since the outbox finds an event's recipients in its rows alone", inserting, want)
 	}
 }

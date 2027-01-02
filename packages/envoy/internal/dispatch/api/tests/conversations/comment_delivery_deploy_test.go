@@ -55,12 +55,12 @@ func aMentionThePreviousBuildDelivered(t *testing.T, body string) deployedMentio
 	comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": body, "mentions": []map[string]any{{"target": "session:s1"}},
 	}))
-	if sends, _, _ := framesOf(state, "s1", body); sends != 0 {
-		t.Fatalf("the stopping process sent the mention itself %d times, so the frame the previous build sent is not the test's", sends)
+	apitest.AsAnOlderBuildsAttempts(t, database, comment.ID, 0)
+	if !unclaimedPending(t, database, comment.ID, "session:s1") {
+		t.Fatal("the stopping process sent the mention itself, so the frame the previous build sent is not the test's")
 	}
-	apitest.SeedExec(t, database, "the previous build's mark of its send", `
-		update delivery_intents set first_tried_at = now() where post_id = $1`, comment.ID)
 	handPreviousBuildsFrame(t, listener.URL, "s1", body, comment.ID+":session:s1:steer")
+	ageAttempts(t, database, comment.ID)
 	next, stopNext := context.WithCancel(t.Context())
 	mux := http.NewServeMux()
 	deployed := api.RegisterForTest(mux, next, deps)
@@ -75,9 +75,10 @@ func aMentionThePreviousBuildDelivered(t *testing.T, body string) deployedMentio
 }
 
 // A mention the previous build delivered is handed to its session once when this build's relay
-// resends the attempt that build left in the queue, marked as tried: the resend goes under the key
-// the frame that landed went under, so the recipient's host drops it and the attempt records a
-// duplicate.
+// adopts and resends the attempt that build left behind: the resend goes under the key the frame
+// that landed went under, so the recipient's host drops it and the attempt records a duplicate. The
+// attempt is old before the outbox starts: an outbox adopts when it takes its hold, and then once a
+// minute.
 func TestAMentionThePreviousBuildDeliveredIsDroppedAsARepeatAfterTheDeploy(t *testing.T) {
 	t.Parallel()
 	const body = "The build that sent this one is gone."

@@ -102,4 +102,3 @@
 20270102062300_agreements_old_places_cut.up.sql
 20270102062301_drop_decision_keeps.up.sql
 20270102101000_attempt_send_columns.up.sql
-20270102102010_attempt_in_one_row.up.sql

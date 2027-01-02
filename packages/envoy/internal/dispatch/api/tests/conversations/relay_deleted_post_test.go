@@ -48,7 +48,14 @@ func TestAPostDeletedWhileTheRelayResolvesItIsNotSent(t *testing.T) {
 		"body": "Look at the pool.", "mentions": []map[string]any{{"target": "session:s1"}},
 	}))
 	ctx := context.Background()
-	intent := testserver.IntentOfPost(t, database, comment.ID)
+	var intentID string
+	if err := database.Pool.QueryRow(ctx, `select id::text from delivery_intents where post_id = $1`, comment.ID).Scan(&intentID); err != nil {
+		t.Fatalf("read the mention's intent: %v", err)
+	}
+	intent, _, err := conversations.LoadPendingIntentForTest(ctx, database.Pool, intentID)
+	if err != nil {
+		t.Fatalf("read the pending intent: %v", err)
+	}
 	relayed := make(chan error, 1)
 	go func() {
 		_, err := api.ServerBackgroundForTest(s).RelayIntent(ctx, intent, nil, model.Fence{})

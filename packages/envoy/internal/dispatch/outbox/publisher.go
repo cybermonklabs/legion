@@ -53,9 +53,7 @@ const (
 	// that then record its owners one by one (settleAndRecord). It bounds the one read a turn
 	// starts with too (readPriorSends): a holder that waits longer sends nothing meanwhile, so it
 	// gives the turn up. The ends of a batch's refused copies (endUntakenSends) have it once
-	// together, before the batch's record has it. The cursor of a reader of answers waits a minute
-	// for a copy's row that lands after its event was sent (sessionanswers.lateRowWait), which holds
-	// while this bound stays well below that.
+	// together, before the batch's record has it.
 	recordTimeout = 5 * time.Second
 	// claimTimeout bounds the expiry pass's claim (claimExpiredCopies), which runs outside the
 	// pass's own context so that one ending mid-statement cannot leave its rows claimed for the
@@ -193,16 +191,17 @@ type Deps struct {
 	Metrics *metrics.Registry
 	// Clock is the clock of these timers of the outbox (Outbox.clock): the retry timer its holder
 	// arms to the earliest back-off of an unpublished event (Outbox.nextRetry), the one the intent
-	// pass beside it arms to the earliest back-off of a delivery intent it can take
-	// (Outbox.intentPasses), the NATS-loss grace (natsLossGrace), the standby's wait for the current
-	// hold to lapse, and the kept lanes' probes: the bound of each read through KeptLanes and the
-	// expiry pass's wait for its probe (probeTimeout both). Nil is the real clock, as cmd/dispatch
-	// leaves it; a test outside this package sets a fake here and moves it. The ticker of the expiry
-	// pass that runs while nothing wakes the holder (keptExpiryReadEvery) and the bounds of the
-	// outbox's database statements (recordTimeout, claimTimeout, through context.WithTimeout) and
-	// the renewal of the intents' claims (intentClaimRenewEvery) run on the wall clock, and the
-	// publisher hold's deadline and the role forward's fence are read on clocks of their own
-	// (Outbox.holdClock, clock below).
+	// pass beside it arms to the moment it is next due - the earliest back-off of a delivery intent
+	// it can take, or its next adoption (Outbox.intentPasses) - the NATS-loss grace (natsLossGrace),
+	// the standby's wait for the current hold to lapse, and the kept lanes' probes: the bound of each
+	// read through KeptLanes and the expiry pass's wait for its probe (probeTimeout both). Nil is
+	// the real clock, as cmd/dispatch leaves it; a test outside this package sets a fake here and
+	// moves it. The ticker of the expiry pass that runs while nothing wakes the holder
+	// (keptExpiryReadEvery) and the bounds of the outbox's database statements (recordTimeout,
+	// claimTimeout, through context.WithTimeout) and the renewal of the intents' claims
+	// (intentClaimRenewEvery) run on the wall clock, and the publisher hold's
+	// deadline and the role forward's fence are read on clocks of their own (Outbox.holdClock,
+	// clock below).
 	Clock clock.Clock
 	// Logger is where the outbox writes each line of settling an event a batch sent (settleEvent):
 	// the ERROR line of an event it backs off (backOff), for a publish that failed or a row it could
@@ -628,11 +627,11 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 					}
 				}
 			}
-			inARole, err := sessionsInARole(record, deps, due)
+			reads, err := readGraphFacts(record, deps, due)
 			if err != nil {
 				return fmt.Errorf("record the batch's outcome: %w", err)
 			}
-			holds, recorded, err := recordBatch(record, deps, outcomes, holder, deliveredGraph(due, inARole, time.Now()))
+			holds, recorded, err := recordBatch(record, deps, outcomes, holder, deliveredGraph(due, reads, time.Now()))
 			if err != nil {
 				return err
 			}
@@ -831,7 +830,8 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	// and an event it published or whose owed keys it wrote may be the earlier event the copy
 	// rule held an intent of a later one behind (relayIntentLane). A batch that wakes it for
 	// neither costs it the pass's two reads: the intents due now and the moment it is next due
-	// for, both through comment_deliveries_send_due (loadDuePassIntents, nextIntentPass).
+	// for, both through delivery_intents_pending (loadDuePassIntents, nextIntentPass). The
+	// adoption adds its read to one pass in adoptEvery (intentPasses).
 	if deps.wakeIntents != nil {
 		deps.wakeIntents()
 	}
@@ -1118,7 +1118,7 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) (result
 			// Sent to nobody and recorded nowhere: the mention's own intent delivered this comment
 			// to that session (D4, decidePostIntentCopy). The subject goes into neither
 			// published_destinations nor refused_destinations - that record is what says the
-			// session was sent the event (deliveryaudit) - and the
+			// session was sent the event (deliveryaudit, deliveredGraph) - and the
 			// event is published all the same, this copy being nothing it still owes (owedKeys).
 		case waiting:
 			// Sent to nobody yet: a mention of this comment is still being sent to that session,
@@ -1399,7 +1399,8 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 		owedKnown, owedIDs, owed, owedSeqs, refusedIDs, refusedSubjects, refusedErrors, invalidDirectSubject, batched, reachedBatched, deps.take,
 		recipientIDs, recipientKinds, recipientAddressees, recipientReasons, recipientPlaces, recipientFollows, recipientBatched,
 		recipientTries, recipientTryReasons, rolesend.MaybeStored, recipientTryUnknown, deps.triesOpenedAt, accounted}
-	arms, stored, err := graphstore.WriteArms(len(args)+1, reached.nodes, nil, reached.claims)
+	arms, stored, err := graphstore.WriteArmsWhere(len(args)+1, reached.nodes, reached.tuples, reached.claims,
+		graphstore.ConditionalTuples{Where: `(select mine from event_record_hold)`, Tuples: reached.batched})
 	if err != nil {
 		return false, recordedEvents{}, fmt.Errorf("record the batch's outcome: %w", err)
 	}
@@ -1407,7 +1408,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 		arms = ",\n" + arms
 	}
 	args = append(args, stored...)
-	var recordedWarnings []int64
+	var recordedWarnings, unrecorded []int64
 	batch := &pgx.Batch{}
 	batch.Queue(`
 		with event_record_hold as (
@@ -1480,14 +1481,16 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 		)`+arms+`
 		select mine, (select array_agg(event_id) from recorded where closed),
 			(select array_agg(recorded.event_id) from recorded where recorded.closed and exists (
-				select 1 from comment_deliveries sent where sent.send_event_id = recorded.event_id
-				  and delivery_attempt_wait_key(sent.comment_id, sent.target, sent.attempt) <> all($34::text[])
+				select 1 from delivery_intents i where i.event_id = recorded.event_id and i.id <> all($34::text[]::uuid[])
 			)),
 			(select array_agg(warning_id) from recorded where warning_id is not null),
-			(select array_agg(event_id) from recorded)
+			(select array_agg(event_id) from recorded),
+			(select array_agg(recorded.event_id) from recorded where recorded.closed and not exists (
+				select from event_recipients_written w where w.event_id = recorded.event_id
+			))
 		from event_record_hold
 	`, args...).QueryRow(func(row pgx.Row) error {
-		return row.Scan(&holds, &events.closed.ids, &events.closed.unaccountedIntent, &recordedWarnings, &events.updated)
+		return row.Scan(&holds, &events.closed.ids, &events.closed.unaccountedIntent, &recordedWarnings, &events.updated, &unrecorded)
 	})
 	if err := deps.lanes.statement(func() error {
 		if deadline, ok := ctx.Deadline(); ok {
@@ -1503,6 +1506,9 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	deps.EventsPublished.Add(int64(len(events.closed.ids)))
 	for _, id := range recordedWarnings {
 		deps.log().Warn("dispatch outbox: invalid direct session destination", "event_id", id)
+	}
+	for _, id := range unrecorded {
+		deps.log().Warn("dispatch outbox: published an event whose write recorded no recipients", "event_id", id)
 	}
 	return holds, events, nil
 }
@@ -2164,10 +2170,12 @@ func targetedMessage(event model.Event) bool {
 }
 
 func intentCommentOf(intents []eventIntent) string {
-	if len(intents) == 0 {
-		return ""
+	for _, one := range intents {
+		if one.intent.PostKind == model.IntentPostComment {
+			return one.intent.PostID
+		}
 	}
-	return intents[0].intent.PostID
+	return ""
 }
 
 func intentTargetsOf(intents []eventIntent) []string {

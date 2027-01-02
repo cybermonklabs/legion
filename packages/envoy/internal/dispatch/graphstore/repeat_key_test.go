@@ -344,7 +344,6 @@ type repeatWriter struct {
 	name     string
 	recorded string
 	build    func(event int64) (string, []any, error)
-	sent     func(event int64) ([]any, error)
 	write    func(ctx context.Context, tx pgx.Tx, event int64) error
 }
 
@@ -359,11 +358,6 @@ func sends(name, recorded string, build func(event int64) (string, []any, error)
 	}}
 }
 
-func (w repeatWriter) recordedWith(params func(event int64) ([]any, error)) repeatWriter {
-	w.sent = params
-	return w
-}
-
 func (w repeatWriter) of62_8_0(t *testing.T) repeatWriter {
 	t.Helper()
 	sent, err := os.ReadFile("testdata/sent_by_62_8_0/" + w.recorded)
@@ -371,10 +365,6 @@ func (w repeatWriter) of62_8_0(t *testing.T) repeatWriter {
 		t.Fatalf("read the statement a server of 62.8.0 sends: %v", err)
 	}
 	return sends(w.name+" of 62.8.0", "", func(event int64) (string, []any, error) {
-		if w.sent != nil {
-			params, err := w.sent(event)
-			return string(sent), params, err
-		}
 		_, params, err := w.build(event)
 		return string(sent), params, err
 	})
@@ -443,10 +433,11 @@ func racedFrame(event int64) Tuple {
 }
 
 var (
-	racedArms = sends("the relation, value and claim arms", "arms.sql", func(event int64) (string, []any, error) {
+	racedArms = sends("the relation, conditional, value and claim arms", "arms.sql", func(event int64) (string, []any, error) {
 		relation, conditional, value := racedTuples(event)
-		return armsStatement(WriteArms(1, nil, []Tuple{relation, conditional, value}, []Claim{racedClaim(event)}))
-	}).recordedWith(racedParamsOfFourArms)
+		return armsStatement(WriteArmsWhere(1, nil, []Tuple{relation, value}, []Claim{racedClaim(event)},
+			ConditionalTuples{Where: "true", Tuples: []Tuple{conditional}}))
+	})
 	racedNodeArm = sends("the arm of a node", "node.sql", func(event int64) (string, []any, error) {
 		return armsStatement(WriteArms(1, []Node{racedNode(event)}, nil, nil))
 	})
@@ -464,24 +455,6 @@ var (
 		return Write(ctx, tx, nil, racedTuplesAndClaim(event))
 	}}
 )
-
-func racedParamsOfFourArms(event int64) ([]any, error) {
-	relation, conditional, value := racedTuples(event)
-	var params []any
-	for _, arm := range []struct {
-		tuples []Tuple
-		claims []Claim
-	}{
-		{tuples: []Tuple{relation}}, {tuples: []Tuple{conditional}}, {tuples: []Tuple{value}}, {claims: []Claim{racedClaim(event)}},
-	} {
-		_, args, err := WriteArms(1, nil, arm.tuples, arm.claims)
-		if err != nil {
-			return nil, err
-		}
-		params = append(params, args...)
-	}
-	return params, nil
-}
 
 func claimBefore(event int64) (string, []any, error) {
 	return armsStatement(WriteArms(1, nil, nil, []Claim{heldBy(racedRole(event), "before", event-1)}))

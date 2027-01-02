@@ -208,8 +208,9 @@ func TestARetryOfARefusedSwitchIsRefusedAgainAndQueuesNothing(t *testing.T) {
 // and changes no model, so it is stored for the session and recorded queued like any other message
 // (spec R6). The rule is judged at each send, so an attempt's connected_only carries only what its
 // request asked, which only the agents route takes; a request that asks it holds any message to a
-// running session, a switch or not. A row's stranded attempts stand in the queue, as the sender that
-// stopped left them.
+// running session, a switch or not. A row leaves its stranded attempts first, before the outbox
+// starts at the first wait for a settled attempt: an outbox adopts such attempts when it takes its
+// hold, and then once a minute.
 func TestTheSwitchRuleCaseByCase(t *testing.T) {
 	t.Parallel()
 	const line = "/model anthropic/claude-x"
@@ -474,7 +475,6 @@ func (rig switchRuleRig) strand(t *testing.T, author, body, delivery string, con
 	`, messageID, delivery, author, model.ConnectedOnlyColumn(connectedOnly)); err != nil {
 		t.Fatalf("strand the message's attempt: %v", err)
 	}
-	apitest.QueueStrandedMessage(t, rig.database, messageID, 0)
 	return messageID
 }
 

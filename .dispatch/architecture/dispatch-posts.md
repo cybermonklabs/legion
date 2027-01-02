@@ -5,7 +5,6 @@ depends_on:
   contracts: build
   dispatch-api: build
   dispatch-asks: build
-  dispatch-attempts: build
   dispatch-lib: build
   dispatch-model: build
   dispatch-outbox: build

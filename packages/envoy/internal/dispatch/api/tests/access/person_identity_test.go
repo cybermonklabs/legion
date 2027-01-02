@@ -227,8 +227,14 @@ func TestAPersonAndTheirProvedSessionAreOneNodeAndSeeOnlyTheirOwn(t *testing.T) 
 			t.Errorf("the store holds no %s node %s (err %v)", kind, id, err)
 		}
 	}
-	if got, want := apitest.ReachedBy(t, rig.Database, byTwin), []string{"role " + apitest.IdentityRole}; !slices.Equal(got, want) {
-		t.Errorf("the twin's comment reached %q, want %q, the role and no session", got, want)
+	delivered := rig.CurrentOut(t, graphstore.KindComment, byTwin, graphstore.TupleDeliveredTo)
+	if len(delivered) == 0 {
+		t.Fatalf("the twin's comment on an issue routed to the role was delivered nowhere, so the role's delivery proves nothing")
+	}
+	for _, to := range delivered {
+		if to.ToKind != graphstore.KindRole || to.ToID != apitest.IdentityRole {
+			t.Errorf("the twin's comment was delivered to %s %s, want the role and no person or session", to.ToKind, to.ToID)
+		}
 	}
 
 	before := map[string]personNodesPage{

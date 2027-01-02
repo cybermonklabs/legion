@@ -209,7 +209,6 @@ func (r *workerAloneRig) seedResume() {
 		returning id::text`, []any{resumeSession.SessionID}, &message)
 	r.exec(`insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
 		select id, 1, 'steer', $2, 'pending', author from messages where id = $1::uuid`, message, resumeSession.SessionID)
-	r.exec(`update comment_deliveries set send_key = $2, send_queued_at = created_at, send_tries = 0 where comment_id = $1::uuid`, message, message+":steer")
 	backDatePendingAttempts(r.t, r.db)
 	r.owed = commentDelivery("the worker's owed delivery", message+":steer")
 	r.scan(`with comment as (
