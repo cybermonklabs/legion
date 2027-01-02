@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 
+import { afterFrameAndTasks } from "../__tests__/frames";
 import { installResizeObserver, type ResizeControl } from "../__tests__/scroll-box";
 import { FittingTabs, TABS_END_ATTRIBUTE } from "./FittingTabs";
+import { tabButtonId } from "./Tabs";
 
 const NAMES = ["Alpha", "Bravo", "Charlie", "Delta", "Echo"] as const;
 type Name = (typeof NAMES)[number];
@@ -48,7 +50,13 @@ afterEach(() => {
   sizes.restore();
 });
 
-function Row({ asMenu = false, chosen = (_: Name) => {}, end = false, left = () => {} }) {
+function Row({
+  asMenu = false,
+  busy = false,
+  chosen = (_: Name) => {},
+  end = false,
+  left = () => {},
+}) {
   const [active, setActive] = useState<Name>("Alpha");
   return (
     <>
@@ -66,7 +74,14 @@ function Row({ asMenu = false, chosen = (_: Name) => {}, end = false, left = () 
       >
         {end ? <div {...{ [TABS_END_ATTRIBUTE]: "" }}>Keys</div> : null}
       </FittingTabs>
-      <div aria-labelledby={`view-${active}-tab`} role="tabpanel" />
+      <div
+        aria-busy={busy || undefined}
+        aria-labelledby={`view-${active}-tab`}
+        id={`view-${active}-panel`}
+        role="tabpanel"
+      >
+        <input aria-label="In the view" />
+      </div>
     </>
   );
 }
@@ -231,4 +246,45 @@ test("a tab that leaves the row with the focus hands the focus to the menu that 
   expect(screen.getByRole("tab", { name: "Charlie 7" })).toHaveFocus();
   resizeTo(2 * TAB + BARE_BUTTON + TAB);
   expect(screen.getByRole("button", { name: "Charlie 7" })).toHaveFocus();
+});
+
+async function frames(count: number): Promise<void> {
+  for (let frame = 0; frame < count; frame += 1) await afterFrameAndTasks();
+}
+
+function scriptTab(name: Name): HTMLElement {
+  const tab = document.getElementById(tabButtonId("view", name));
+  if (tab === null) throw new Error(`no tab ${name}`);
+  return tab;
+}
+
+test("a tab a script chooses while the focus is lost takes the focus once its view is drawn, the tab in the row and the menu's button when it is off the row", async () => {
+  room = 3 * TAB + BARE_BUTTON + MORE;
+  render(<Row />);
+  act(() => scriptTab("Bravo").click());
+  await frames(4);
+  expect(screen.getByRole("tab", { name: "Bravo" })).toHaveFocus();
+
+  act(() => (document.activeElement as HTMLElement).blur());
+  act(() => scriptTab("Echo").click());
+  await frames(4);
+  expect(menuButton()).toHaveAccessibleName("Echo");
+  expect(menuButton()).toHaveFocus();
+});
+
+test("a tab a script chooses waits while its view is busy, and takes no focus the view or the reader took first", async () => {
+  room = 5 * TAB;
+  const { rerender } = render(<Row busy />);
+  act(() => scriptTab("Bravo").click());
+  await frames(4);
+  expect(document.body).toHaveFocus();
+  rerender(<Row />);
+  await frames(4);
+  expect(screen.getByRole("tab", { name: "Bravo" })).toHaveFocus();
+
+  act(() => (document.activeElement as HTMLElement).blur());
+  act(() => scriptTab("Delta").click());
+  act(() => screen.getByRole("textbox", { name: "In the view" }).focus());
+  await frames(4);
+  expect(screen.getByRole("textbox", { name: "In the view" })).toHaveFocus();
 });

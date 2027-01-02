@@ -9,6 +9,7 @@ import { nextFrames } from "./frames";
 import { seedReviewList } from "./issue-layout-seed";
 import { gotoIssue } from "./issue-page";
 import {
+  DESKTOP,
   focusThePage,
   openIssue,
   PHONE,
@@ -125,6 +126,46 @@ test("at 390 px a focused row stands below the view row that stays at the top, a
       }),
       "after t s something covers the view row's one control"
     ).toBe(true);
+  });
+});
+
+// SLOW(>=2s): eighty posts seeded and loaded at 1440 px, a focused row, t s and t c.
+test("at 1440 px t s from a focused row of the tree leaves the focus on the Spec tab, not on the page, and t c takes it back into the tree", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  await phase(browser, seedLongTree, async (page, seeded) => {
+    await page.setViewportSize(DESKTOP);
+    await openIssue(page, seeded.key);
+    const rows = page.locator('[role="tree"] [data-tree-row]');
+    await expect(rows).toHaveCount(TREE_POSTS);
+    const row = rows.nth(2);
+    await row.focus();
+    await expect(row, "the tree's row took no focus").toBeFocused();
+    await pressChord(page, "t", "s");
+    await expect(page, "t s did not open Spec").toHaveURL(
+      new RegExp(`${presetPath(seeded.key, "spec")}$`)
+    );
+    await expect(
+      page.getByTestId("issue-tabs").getByRole("tab", { name: /^Spec( \d+)?$/ }),
+      "t s from a focused row left the focus off the Spec tab"
+    ).toBeFocused();
+    await pressChord(page, "t", "c");
+    await expect(page, "t c did not open Conversation").toHaveURL(
+      new RegExp(`${presetPath(seeded.key, "conversation")}$`)
+    );
+    await expect
+      .poll(
+        () =>
+          page.evaluate(
+            () =>
+              document.activeElement
+                ?.closest('[role="tree"] [data-tree-row]')
+                ?.getAttribute("data-tree-row") ?? null
+          ),
+        { message: "t c left the focus outside the tree" }
+      )
+      .not.toBeNull();
   });
 });
 

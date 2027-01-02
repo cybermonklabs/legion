@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  On the one issue page, a key chord that opens a view, such as t s, gives the focus to the control
+  that names the view when the focus would otherwise be lost: the tab in the view row, or the view
+  menu's button on a narrow screen. A view that takes the focus itself, such as Conversation or
+  Plan, keeps it. Before, t s from the page or from a row of the tree left the focus on the page.
+time: 2027-01-02T13:24:41Z
+custom:
+  Issue: INFRA-1253

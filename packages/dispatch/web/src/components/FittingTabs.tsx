@@ -18,12 +18,15 @@ import { flushSync } from "react-dom";
 
 import { borderTransparent } from "../theme/shell-classes";
 import { countRoomOf } from "./count-room";
+import { focusLost } from "./focus-place";
 import { useKeptCounts } from "./kept-counts";
 import { usePanelNesting } from "./panel-nesting";
 import { OFF_THE_ROW, type TabDefinition, Tabs, TabWords } from "./Tabs";
 import { MENU_BUTTON } from "./tab-in-reach";
 
 const FEWEST_IN_A_ROW = 2;
+const SETTLED_FRAMES = 2;
+const FRAMES_TO_SELECT = 30;
 const ALONE =
   "h-auto! min-h-9 min-w-0 max-w-full shrink! text-left whitespace-normal! wrap-anywhere md:min-h-7";
 
@@ -57,6 +60,7 @@ export function FittingTabs<Id extends string>({
   const offRow = new Set(under.map((tab) => tab.id));
   const kept = useKeptCounts(tabs, subject);
   useFocusStaysOnTheRow(row);
+  useLostFocusFindsTheChosenView(row);
   return (
     <Tabs
       activeTab={activeTab}
@@ -254,4 +258,65 @@ function useFocusStaysOnTheRow(row: RefObject<HTMLDivElement | null>): void {
     const next = held.matches(MENU_BUTTON) ? '[role="tab"]:not([inert])' : MENU_BUTTON;
     row.current.querySelector<HTMLElement>(next)?.focus({ preventScroll: true });
   });
+}
+
+function useLostFocusFindsTheChosenView(row: RefObject<HTMLDivElement | null>): void {
+  useLayoutEffect(() => {
+    const box = row.current;
+    if (box === null) return;
+    const listening = new AbortController();
+    let watching: AbortController | undefined;
+    box.addEventListener(
+      "click",
+      (event) => {
+        const tab =
+          event.target instanceof Element
+            ? event.target.closest<HTMLElement>('[role="tab"]')
+            : null;
+        if (event.isTrusted || tab === null) return;
+        watching?.abort();
+        watching = new AbortController();
+        giveLostFocus(box, tab, watching);
+      },
+      { capture: true, signal: listening.signal }
+    );
+    return () => {
+      listening.abort();
+      watching?.abort();
+    };
+  }, [row]);
+}
+
+function giveLostFocus(row: HTMLElement, tab: HTMLElement, watching: AbortController): void {
+  const { signal } = watching;
+  document.addEventListener("focusin", () => watching.abort(), { capture: true, signal });
+  let frames = 0;
+  let settled = 0;
+  let chosen = false;
+  const frame = () => {
+    if (signal.aborted || !tab.isConnected) return;
+    const selected = tab.getAttribute("aria-selected") === "true";
+    frames += 1;
+    if ((chosen && !selected) || (!selected && frames > FRAMES_TO_SELECT)) {
+      watching.abort();
+      return;
+    }
+    chosen ||= selected;
+    const panel = document.getElementById(tab.getAttribute("aria-controls") ?? "");
+    const drawn =
+      panel !== null &&
+      panel.closest('[hidden], [aria-busy="true"]') === null &&
+      panel.querySelector('[aria-busy="true"]') === null;
+    settled = chosen && drawn ? settled + 1 : 0;
+    if (settled < SETTLED_FRAMES) {
+      requestAnimationFrame(frame);
+      return;
+    }
+    watching.abort();
+    if (!focusLost() && document.activeElement?.closest("[hidden], [inert]") == null) return;
+    const control =
+      tab.closest("[inert]") === null ? tab : row.querySelector<HTMLElement>(MENU_BUTTON);
+    control?.focus({ preventScroll: true });
+  };
+  requestAnimationFrame(frame);
 }
