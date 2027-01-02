@@ -1,5 +1,5 @@
 Fault: the daemon keeps the start of a hold in memory, so a restart forgets the hold it had recorded and starts it again.
-Expect: the hold of \S+ after the restart is .* want the first hold at
+Expect: the controller's request for \S+ at .*want a fresh round
 diff --git a/packages/daemon/internal/daemon/daemon_supervision.go b/packages/daemon/internal/daemon/daemon_supervision.go
 index f1fa3c8d08dd..af30362ad747 100644
 --- a/packages/daemon/internal/daemon/daemon_supervision.go

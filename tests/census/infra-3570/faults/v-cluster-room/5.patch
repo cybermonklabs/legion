@@ -1,5 +1,5 @@
 Fault: the project's pods share one hold that starts with the first, so every pod is released at the first pod's bound.
-Expect: a second before its own bound \S+ holds round
+Expect: the hold of \S+ started at .*want its own start at
 diff --git a/packages/daemon/internal/store/pod_update_room.go b/packages/daemon/internal/store/pod_update_room.go
 index 26dca316b0ba..762ab587d707 100644
 --- a/packages/daemon/internal/store/pod_update_room.go
