@@ -207,6 +207,7 @@ go_test(
         "staging_cleanup_test.go",
         "staging_completion_test.go",
         "staging_conclusion_readiness_test.go",
+        "staging_conflict_skip_test.go",
         "staging_cooldown_test.go",
         "staging_export_test.go",
         "staging_failed_alone_test.go",

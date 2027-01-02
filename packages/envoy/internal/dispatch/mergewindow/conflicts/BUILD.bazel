@@ -57,6 +57,7 @@ go_test(
         "review_comparison_test.go",
         "sha256_test.go",
         "stage_push_again_test.go",
+        "stage_skip_test.go",
         "stage_test.go",
         "staging_refs_test.go",
         "stall_test.go",

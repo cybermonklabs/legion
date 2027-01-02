@@ -1,0 +1,192 @@
+package mergebot_test
+
+import (
+	"net/http/httptest"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+)
+
+const conflictSkipRepo = "o/r"
+
+// conflictSkipRig stages real commits of an origin with the real conflict worker: a base whose
+// a.txt has three lines, and members the test makes on it.
+type conflictSkipRig struct {
+	*stagingRig
+	o      *mergewindowtest.Origin
+	work   string
+	base   string
+	worker *conflicts.Client
+}
+
+func newConflictSkipRig(t *testing.T) *conflictSkipRig {
+	t.Helper()
+	o := mergewindowtest.NewOrigin(t)
+	work := o.Clone(t)
+	base := o.Commit(t, work, o.SHA("main"), "staging base", map[string]string{"a.txt": "one\ntwo\nthree\n"})
+	server := httptest.NewServer(conflicts.NewHandler(t.TempDir(), o.URL(), 2))
+	t.Cleanup(server.Close)
+	r := &conflictSkipRig{stagingRig: newStagingRig(t), o: o, work: work, base: base, worker: conflicts.NewClient(server.URL, server.Client())}
+	r.b.Modes = mergebot.Modes{conflictSkipRepo: mergebot.ModeStage}
+	r.b.Builder = r.worker
+	r.g.noRuns = true
+	return r
+}
+
+func (r *conflictSkipRig) member(t *testing.T, number int, parent, message string, files map[string]string) mergebot.Member {
+	t.Helper()
+	return mergebot.Member{Number: number, Head: r.o.Commit(t, r.work, parent, message, files)}
+}
+
+// stageAlone is the worker's staging commit of members alone, with no bot: the commit a staging of
+// exactly those members holds.
+func (r *conflictSkipRig) stageAlone(t *testing.T, members ...mergebot.Member) conflicts.StageAnswer {
+	t.Helper()
+	req := conflicts.StageRequest{Repo: conflictSkipRepo, Base: r.base}
+	for _, m := range members {
+		below := ""
+		if m.Lower != 0 {
+			i := slices.IndexFunc(members, func(l mergebot.Member) bool { return l.Number == m.Lower })
+			below = members[i].Head
+		}
+		req.Members = append(req.Members, conflicts.StageMember{Number: m.Number, Head: m.Head, Below: below})
+	}
+	answer, err := r.worker.Stage(t.Context(), req)
+	if err != nil || answer.Conflict != nil || answer.SHA == "" {
+		t.Fatalf("control: the staging of %+v alone = %+v, %v", members, answer, err)
+	}
+	return answer
+}
+
+// stage records a group of members at the base and takes one staging step.
+func (r *conflictSkipRig) stage(t *testing.T, members ...mergebot.Member) {
+	t.Helper()
+	r.group.Repo, r.group.BaseSHA, r.group.Members = conflictSkipRepo, r.base, members
+	r.recordGroup(t)
+	r.step(t)
+}
+
+func (r *conflictSkipRig) stagings(t *testing.T) []mergebot.Staging {
+	t.Helper()
+	var now time.Time
+	if err := r.p.QueryRow(t.Context(), `select now()`).Scan(&now); err != nil {
+		t.Fatal(err)
+	}
+	all, err := r.s.DayStagings(t.Context(), conflictSkipRepo, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return all
+}
+
+type conflictSkipLeft struct {
+	Number       int
+	Head, Reason string
+	Test         string
+}
+
+func (r *conflictSkipRig) left(t *testing.T) []conflictSkipLeft {
+	t.Helper()
+	rows, err := r.p.Query(t.Context(), `select number,head,reason,test from merge_bot_staging_left where repo=$1 order by number`, conflictSkipRepo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []conflictSkipLeft
+	for rows.Next() {
+		var l conflictSkipLeft
+		if err := rows.Scan(&l.Number, &l.Head, &l.Reason, &l.Test); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, l)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// requireRest asserts that the one staging is still in flight, holds exactly want as its members,
+// holds the commit that want staged alone gives, and pushed it to its ref.
+func (r *conflictSkipRig) requireRest(t *testing.T, want []mergebot.Member, alone conflicts.StageAnswer) {
+	t.Helper()
+	all := r.stagings(t)
+	if len(all) != 1 || all[0].Verdict != "" || !all[0].EndedAt.IsZero() {
+		t.Fatalf("stagings = %+v; want one staging, still in flight; %s", all, r.logs.String())
+	}
+	s := all[0]
+	if !slices.EqualFunc(s.Members, want, func(a, b mergebot.Member) bool { return a.Number == b.Number && a.Head == b.Head }) {
+		t.Fatalf("staging members = %+v; want %+v", s.Members, want)
+	}
+	if s.SHA != alone.SHA || s.Tree != alone.Tree || !slices.Equal(s.Commits, alone.Commits) {
+		t.Fatalf("staging commit %s at tree %s with commits %v; want the staging of the rest alone, %s at tree %s with commits %v",
+			s.SHA, s.Tree, s.Commits, alone.SHA, alone.Tree, alone.Commits)
+	}
+	if len(s.Pushes) != 1 || s.Pushes[0].SentAt.IsZero() {
+		t.Fatalf("staging pushes = %+v; want its first push sent; %s", s.Pushes, r.logs.String())
+	}
+	if got := r.o.Git(t, r.work, "ls-remote", "origin", "refs/heads/"+s.Pushes[0].Ref); got != alone.SHA+"\trefs/heads/"+s.Pushes[0].Ref {
+		t.Fatalf("origin ref %s = %q, want %s", s.Pushes[0].Ref, got, alone.SHA)
+	}
+}
+
+// Two members of one staging conflict with each other. The later one leaves with the conflict and
+// its files, the staging commit is built from the other members, and the staging goes on to its
+// push: one conflict no longer ends the staging of the whole group.
+func TestMergeBotStagingAConflictingMemberLeavesAndTheRestRun(t *testing.T) {
+	r := newConflictSkipRig(t)
+	first := r.member(t, 1, r.base, "first member", map[string]string{"a.txt": "ONE\ntwo\nthree\n"})
+	clash := r.member(t, 2, r.base, "second member, in conflict with the first", map[string]string{"a.txt": "uno\ntwo\nthree\n"})
+	third := r.member(t, 3, r.base, "third member", map[string]string{"b.txt": "third\n"})
+	alone := r.stageAlone(t, first, third)
+
+	r.stage(t, first, clash, third)
+
+	r.requireRest(t, []mergebot.Member{first, third}, alone)
+	if got, want := r.left(t), []conflictSkipLeft{{2, clash.Head, mergebot.LeftConflict, "a.txt"}}; !slices.Equal(got, want) {
+		t.Fatalf("departures = %+v; want %+v", got, want)
+	}
+}
+
+// A stack layer above a member that does not merge leaves with it, and the members outside the
+// stack still run.
+func TestMergeBotStagingALayerAboveAConflictingMemberLeavesWithIt(t *testing.T) {
+	r := newConflictSkipRig(t)
+	first := r.member(t, 1, r.base, "first member", map[string]string{"a.txt": "ONE\ntwo\nthree\n"})
+	clash := r.member(t, 2, r.base, "second member, in conflict with the first", map[string]string{"a.txt": "uno\ntwo\nthree\n"})
+	upper := r.member(t, 3, clash.Head, "layer above the second member", map[string]string{"upper.txt": "upper\n"})
+	upper.Lower = clash.Number
+	fourth := r.member(t, 4, r.base, "fourth member", map[string]string{"b.txt": "fourth\n"})
+	alone := r.stageAlone(t, first, fourth)
+
+	r.stage(t, first, clash, upper, fourth)
+
+	r.requireRest(t, []mergebot.Member{first, fourth}, alone)
+	want := []conflictSkipLeft{{2, clash.Head, mergebot.LeftConflict, "a.txt"}, {3, upper.Head, mergebot.LeftLayerBelow, "#2"}}
+	if got := r.left(t); !slices.Equal(got, want) {
+		t.Fatalf("departures = %+v; want %+v", got, want)
+	}
+}
+
+// The staging ends in conflict only where no member merges.
+func TestMergeBotStagingEndsInConflictOnlyWhereNoMemberMerges(t *testing.T) {
+	r := newConflictSkipRig(t)
+	clash := r.member(t, 1, r.o.SHA("main"), "member in conflict with the base", map[string]string{"a.txt": "uno\n"})
+	upper := r.member(t, 2, clash.Head, "layer above it", map[string]string{"upper.txt": "upper\n"})
+	upper.Lower = clash.Number
+
+	r.stage(t, clash, upper)
+
+	all := r.stagings(t)
+	if len(all) != 1 || all[0].Verdict != mergebot.StagingConflict || all[0].SHA != "" || len(all[0].Pushes) != 0 {
+		t.Fatalf("stagings = %+v; want one staging that ended in conflict with no commit; %s", all, r.logs.String())
+	}
+	want := []conflictSkipLeft{{1, clash.Head, mergebot.LeftConflict, "a.txt"}, {2, upper.Head, mergebot.LeftLayerBelow, "#1"}}
+	if got := r.left(t); !slices.Equal(got, want) {
+		t.Fatalf("departures = %+v; want %+v", got, want)
+	}
+}

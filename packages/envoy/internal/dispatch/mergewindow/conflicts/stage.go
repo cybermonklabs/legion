@@ -40,13 +40,14 @@ type StageConflict struct {
 }
 
 type StageAnswer struct {
-	Commits  []string       `json:"commits"`
-	SHA      string         `json:"sha"`
-	Tree     string         `json:"tree"`
-	Conflict *StageConflict `json:"conflict"`
-	Changed  bool           `json:"staging_changed"`
-	Pushed   bool           `json:"pushed"`
-	Method   int            `json:"method"`
+	Commits   []string        `json:"commits"`
+	SHA       string          `json:"sha"`
+	Tree      string          `json:"tree"`
+	Conflict  *StageConflict  `json:"conflict"`
+	Conflicts []StageConflict `json:"conflicts,omitempty"`
+	Changed   bool            `json:"staging_changed"`
+	Pushed    bool            `json:"pushed"`
+	Method    int             `json:"method"`
 }
 
 type DeleteRefsRequest struct {
