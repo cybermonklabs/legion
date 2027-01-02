@@ -2,6 +2,7 @@ import type { Agent, AgentPodRow } from "@legion/contracts";
 import {
   Checkbox,
   Chip,
+  ChipText,
   CopyWordsButton,
   DisclosureButton,
   XL_CLEARANCE_FOR_28,
@@ -11,7 +12,6 @@ import { Link } from "react-router-dom";
 import { CappedGroup } from "../../components/CappedGroup";
 import { heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
-import { LabelPill } from "../../components/Pill";
 import { PinButton } from "../../components/PinButton";
 import { TruncatedText } from "../../components/TruncatedText";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -235,18 +235,14 @@ export function AgentRow({
         </span>
         {(agent.roles ?? []).length === 0 ? null : (
           <CappedGroup
-            className={`flex min-w-0 max-w-full flex-wrap items-center gap-1 [&>span]:min-w-0 [&>span]:max-w-full ${pressClearanceAroundMore}`}
+            className={`flex min-w-0 max-w-full flex-wrap items-center gap-1 ${pressClearanceAroundMore}`}
             label="roles"
             name="roles"
             onOpenChange={onRolesOpen}
             open={rolesOpen}
           >
             {(agent.roles ?? []).map((role) => (
-              <LabelPill key={role}>
-                <TruncatedText className="min-w-0" title={role}>
-                  {role}
-                </TruncatedText>
-              </LabelPill>
+              <ChipText key={role} label={role} title={role} tone="label" />
             ))}
           </CappedGroup>
         )}

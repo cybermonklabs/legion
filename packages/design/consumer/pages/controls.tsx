@@ -31,7 +31,7 @@ import { type ReactNode, useId, useState } from "react";
 export const title = "Controls";
 
 const NAMED_ICON_ROWS = [
-  ["icons", ["clock", "chevron-down", "more", "order", "pin"]],
+  ["icons", ["clock", "clock-paused", "chevron-down", "more", "order", "pin"]],
   [
     "icons-more",
     ["assign", "decline", "close-issue", "copy", "chevron-left", "chevron-right", "chevron-up"],
@@ -39,7 +39,7 @@ const NAMED_ICON_ROWS = [
   ["icons-solid", ["dots", "funnel", "info", "sliders", "triangle-right", "triangle-down"]],
   ["icons-signs", ["check", "check-box", "pencil", "square-plus", "warning"]],
   ["icons-marks", ["arrow-left", "arrow-up-right", "calendar", "grip", "rows", "shift"]],
-  ["icons-places", ["inbox", "agents", "priorities", "project", "settings"]],
+  ["icons-places", ["inbox", "agents", "people", "priorities", "project", "settings"]],
 ] as const satisfies readonly (readonly [string, readonly IconName[]])[];
 
 const IN_A_NAMED_ROW = new Set<IconName>(NAMED_ICON_ROWS.flatMap(([, names]) => [...names]));
