@@ -812,28 +812,32 @@ func TestTheRelayOfAHeldSessionRestartsAtThePaceOfItsWaitUntilTheSessionRegister
 func TestOnlyANewRegistrationOrClaimEndsTheWaitOfAHeldSession(t *testing.T) {
 	t.Parallel()
 	was := session.SessionEntry{SessionID: "ses_held_wait", AdmissionToken: "first", UpdatedAt: 1}
-	registered, sameMoment, claimed, recorded := was, was, was, was
+	registered, sameMoment, claimed, gap := was, was, was, was
 	registered.AdmissionToken, registered.UpdatedAt = "second", 2
 	sameMoment.AdmissionToken = "second"
 	claimed.UpdatedAt = 2
-	recorded.ClaimedAt = 2
+	recorded := claimed
+	recorded.ClaimedAt = claimed.UpdatedAt
+	gap.RepositoryGap = "unread"
 	relays := &sessionRelays{delivery: &sessionDelivery{}}
 	for _, held := range []bool{false, true} {
 		if held {
 			relays.delivery.rowsHeld.add(was.SessionID, filterAfterRestart, rowAbsent)
 		}
 		for _, row := range []struct {
-			name string
-			now  session.SessionEntry
-			want bool
+			name     string
+			was, now session.SessionEntry
+			want     bool
 		}{
-			{"the entry written back unchanged", was, !held},
-			{"a registration", registered, true},
-			{"a registration in the same millisecond", sameMoment, true},
-			{"a role claim", claimed, true},
-			{"the second write of a role claim whose first was not seen alone", recorded, true},
+			{"the entry written back unchanged", was, was, !held},
+			{"a registration", was, registered, true},
+			{"a registration in the same millisecond", was, sameMoment, true},
+			{"the first write of a role claim", was, claimed, true},
+			{"the second write of a role claim", claimed, recorded, true},
+			{"the end of a repository gap alone", gap, was, false},
+			{"the end of a repository gap with both writes of a role claim", gap, recorded, held},
 		} {
-			if got := relays.registeredAgain(was.SessionID, was, row.now); got != row.want {
+			if got := relays.registeredAgain(was.SessionID, row.was, row.now); got != row.want {
 				t.Errorf("%s, with the session held %t: registered again is %t, want %t", row.name, held, got, row.want)
 			}
 		}
