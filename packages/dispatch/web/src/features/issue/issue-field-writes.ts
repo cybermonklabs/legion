@@ -1,3 +1,4 @@
+import type { Issue, IssuePriority } from "@legion/contracts";
 import {
   type Mutation,
   matchMutation,
@@ -6,7 +7,6 @@ import {
   type QueryClient,
   type QueryKey,
 } from "@tanstack/react-query";
-
 import { issuePatchRequest, type WriteRequest } from "../../api/client";
 import { mergeIssue } from "../../api/issue-cache";
 import {
@@ -17,7 +17,6 @@ import {
 import { boardMoveMutationKey, inboxKey } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import { pressThroughReads } from "../../api/read-bound";
-import type { Issue, IssuePriority } from "../../api/types";
 import type { WritePress } from "../../components/focus-place";
 import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
 import { placeInNewLanes } from "../project/board-lanes";

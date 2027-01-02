@@ -1023,7 +1023,7 @@ type replayCase struct {
 	lines     []string
 	long      []string
 	reports   []replayReport
-	records   []string
+	records   []replayStoreEntry
 	unplaced  []string
 	crashed   bool
 	clone     bool
@@ -1087,7 +1087,7 @@ var (
 	replayElapsed = regexp.MustCompile(`^[0-9]+\.[0-9]{3}s$`)
 )
 
-const replayNameDelimiters = " \t'(),.;:=/?[]"
+const replayNameDelimiters = " \t\n'(),.;:=/?[]"
 
 const replaySplitLine = 4096
 
@@ -1159,8 +1159,8 @@ func (test *replayCase) classify(line, kind string) {
 			test.clone = true
 			return
 		}
-		if replayStoreRecord(line) {
-			test.records = append(test.records, line)
+		if entry, ok := replayStoreRecord(line); ok {
+			test.records = append(test.records, entry)
 			return
 		}
 	}
@@ -1240,8 +1240,8 @@ func (test *replayCase) unpackaged() []error {
 		return nil
 	}
 	var problems []error
-	for _, record := range test.records {
-		problems = append(problems, fmt.Errorf("UNKNOWN: an output event with a store logger record has no Package: %q", record))
+	for _, entry := range test.records {
+		problems = append(problems, fmt.Errorf("UNKNOWN: an output event with a store logger record has no Package: %q", entry.line))
 	}
 	return problems
 }

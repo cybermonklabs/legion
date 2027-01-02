@@ -594,7 +594,7 @@ func TestTheLastSeenBucketsOpenWaitsForItsMakerAndOpensTheBucketOnceItIsMade(t *
 		_, err := sessions.Get(lapsed)
 		return errors.Is(err, natsgo.ErrKeyNotFound)
 	})
-	if got := sessions.LastSeen(t.Context(), lapsed); got != registered.UpdatedAt {
+	if got := sessions.LastSeenEntry(t.Context(), lapsed).UpdatedAt; got != registered.UpdatedAt {
 		t.Fatalf("the registry answers the lapsed %s with last_seen %d, want its registration's %d, kept in process", lapsed, got, registered.UpdatedAt)
 	}
 	if _, err := js.KeyValue(bus.LastSeenBucket); !errors.Is(err, natsgo.ErrBucketNotFound) {
@@ -713,7 +713,7 @@ func TestTheLastSeenBucketFollowsAConnectionTheBusClientReplaced(t *testing.T) {
 		_, err := sessions.Get(after)
 		return errors.Is(err, natsgo.ErrKeyNotFound)
 	})
-	if got := sessions.LastSeen(t.Context(), after); got != at {
+	if got := sessions.LastSeenEntry(t.Context(), after).UpdatedAt; got != at {
 		t.Fatalf("the registry answers the lapsed %s with last_seen %d, want its record's %d; the last log line: %s", after, got, at, lastOutputLine(logs.String()))
 	}
 }

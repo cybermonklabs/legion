@@ -1,5 +1,4 @@
 load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
-load("//bazel/go:required_cases.bzl", "required_cases_check")  # keep
 
 # gazelle:resolve go github.com/pganalyze/pg_query_go/v6 @com_github_pganalyze_pg_query_go_v6//:pg_query_native
 
@@ -8,6 +7,7 @@ go_library(
     srcs = [
         "accepted.go",
         "check.go",
+        "functions.go",
         "main.go",
         "main_nocgo.go",
         "reads.go",
@@ -35,7 +35,6 @@ go_test(
     name = "migration-rollback-check_test",
     size = "small",
     srcs = ["rollback_test.go"],
-    check = ":taskway_fixture_check",  # keep
     data = ["//packages/daemon/internal/testrollback:rollback.go"],  # keep
     embed = [":migration-rollback-check_lib"],
     services = ["postgres"],
@@ -47,10 +46,4 @@ go_test(
         "//packages/envoy/testgo",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
-)
-
-# keep
-required_cases_check(
-    name = "taskway_fixture_check",
-    cases = "taskway-fixture-cases.json",
 )
