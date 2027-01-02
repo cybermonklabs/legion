@@ -1,9 +1,9 @@
+import type { Ask, Comment, CreateCommentInput } from "@legion/contracts";
 import {
   createArtifactCommentRequest,
   createCommentRequest,
   type WriteRequest,
 } from "../../api/client";
-import type { Ask, Comment, CreateCommentInput } from "../../api/types";
 
 export function askArtifactId(ask: Pick<Ask, "artifact_id">): string {
   if (ask.artifact_id === null || ask.artifact_id === undefined) {

@@ -30,14 +30,6 @@ func WithOwnerRules(ctx context.Context, route string, rules []ownerrule.Rule) c
 	return context.WithValue(ctx, ownerRulesKey{}, &declaredRules{route: route, rules: rules})
 }
 
-// RouteOf is the route whose owner rules ctx declares, or "" for the work of no route.
-func RouteOf(ctx context.Context) string {
-	if declared, _ := ctx.Value(ownerRulesKey{}).(*declaredRules); declared != nil {
-		return declared.route
-	}
-	return ""
-}
-
 func checkOwnerRule(ctx context.Context, rule ownerrule.Rule) error {
 	declared, _ := ctx.Value(ownerRulesKey{}).(*declaredRules)
 	if declared == nil || slices.Contains(declared.rules, rule) {
@@ -66,13 +58,36 @@ func requireBatchRules(ctx context.Context, batch *pgx.Batch) error {
 const (
 	switchToOwnerSQL = `select set_config('role', 'none', true)`
 	switchBackSQL    = `select ` + keptRoleSQL
+	lockAsOwnerSQL   = `set local role none`
 )
+
+// BeginLocked opens a transaction as BeginSet does, with lock, one LOCK statement, behind settings in the message of
+// the begin, where the tables' owner takes it under rule. On a request pool it comes before the statement that gives the
+// transaction its reader and its role, which takes the snapshot of a repeatable-read transaction. So such a transaction
+// reads nothing older than its lock, on a request pool as on the system pool.
+func (p *Pool) BeginLocked(ctx context.Context, options pgx.TxOptions, settings string, rule ownerrule.Rule, lock string) (pgx.Tx, error) {
+	if err := checkOwnerRule(ctx, rule); err != nil {
+		return nil, err
+	}
+	if statementClasses.of(lock).class != Lock || strings.Contains(lock, ";") {
+		return nil, fmt.Errorf("store: BeginLocked takes one LOCK statement, not %q", lock)
+	}
+	if err := p.guard(ctx); err != nil {
+		return nil, err
+	}
+	if settings != "" {
+		settings += "; "
+	}
+	return p.conn.BeginTx(ctx, BeginOptions{TxOptions: options, Settings: settings + lockAsOwnerSQL + "; " + lock})
+}
 
 // AsOwner runs a declared operation on the same transaction and gives back the role that the transaction got at its start.
 // It does not ask the database for the role again, since a second answer could differ from the first.
 // Failed restoration rolls back tx, and the whole transaction where that fails, as it does once fn ended the savepoint that
 // tx is. Nested owner operations and system transactions do not switch roles.
 // It refuses an fn that leaves a savepoint of tx.Begin open: a later rollback to it would bring the owner's role back.
+// Where the role is lost after every statement of fn held, AsOwner answers that and gives what fn answered as text alone,
+// since a caller that matched a refusal of fn would take it for the outcome of work that is rolled back.
 func AsOwner(ctx context.Context, tx pgx.Tx, rule ownerrule.Rule, fn func(pgx.Tx) error) error {
 	if err := checkOwnerRule(ctx, rule); err != nil {
 		return err
@@ -101,13 +116,19 @@ func AsOwner(ctx context.Context, tx pgx.Tx, rule ownerrule.Rule, fn func(pgx.Tx
 	}()
 	failed := fn(tx)
 	role.asOwner = false
-	if !level.isWithin(state.active) {
+	held := TxStatus(tx) == 'T' && !ConnClosed(tx)
+	lost := func(err error) error {
 		giveUp()
-		return errors.Join(failed, fmt.Errorf("the operation of the rule %q left a savepoint open", rule))
+		if held && failed != nil {
+			return fmt.Errorf("%w, after the operation answered: %v", err, failed)
+		}
+		return errors.Join(failed, err)
+	}
+	if !level.isWithin(state.active) {
+		return lost(fmt.Errorf("the operation of the rule %q left a savepoint open", rule))
 	}
 	if _, err := tx.Exec(ctx, switchBackSQL); err != nil {
-		giveUp()
-		return errors.Join(failed, fmt.Errorf("give the transaction its role back after the rule %q: %w", rule, err))
+		return lost(fmt.Errorf("give the transaction its role back after the rule %q: %w", rule, err))
 	}
 	return failed
 }
@@ -138,21 +159,6 @@ func stateOf(tx pgx.Tx) *transactionState {
 	return &transactionState{}
 }
 
-// TransactionContext returns the context returned by this transaction's viewer source, and nil when no source ran.
-func TransactionContext(tx pgx.Tx) context.Context { return stateOf(tx).viewerContext }
-
-// WithViewerOf returns ctx under which a transaction takes the viewer that tx resolved, and resolves none. It is for a
-// transaction that imports the snapshot of tx: the access lists of that snapshot are the ones tx read, so a resolve
-// there could answer nothing else. Where tx resolved no viewer, it returns ctx as it is.
-func WithViewerOf(ctx context.Context, tx pgx.Tx) context.Context {
-	viewer := stateOf(tx).viewer
-	if viewer == nil {
-		return ctx
-	}
-	ctx = context.WithValue(ctx, scopeKey{}, &scope{fixed: true, viewer: func(context.Context) (*PreparedViewer, error) { return viewer, nil }})
-	return WithTransactionViewerSource(ctx, nil)
-}
-
 func requestRoleOf(tx pgx.Tx) *txRole {
 	role := stateOf(tx).role
 	if role == nil || role.asOwner {
@@ -160,6 +166,10 @@ func requestRoleOf(tx pgx.Tx) *txRole {
 	}
 	return role
 }
+
+// RunsAsRequest reports whether the statements of tx run in a database role of requests, and not as the tables' owner. It is false for no
+// transaction.
+func RunsAsRequest(tx pgx.Tx) bool { return requestRoleOf(tx) != nil }
 
 // OwnerReadProvider preserves a Queryer decorator's accounting and bounds during an owner-authorized read.
 type OwnerReadProvider interface {

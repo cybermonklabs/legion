@@ -318,8 +318,7 @@ func callerRowsBesideTheTable(room string) map[string]callerRow {
 			noCaller: "it takes a browser's policy reports from every caller, reading no credential",
 			probes:   []callerProbe{{method: http.MethodPost, path: cspReportsRoute, body: "{}"}},
 		},
-		"POST /api/v2/rum/forward":       {takes: cookieOnly, probes: []callerProbe{{method: http.MethodPost, path: rumForwardPath, body: "{}"}}},
-		"POST /api/internal/rum/forward": {takes: cookieOnly, probes: []callerProbe{{method: http.MethodPost, path: "/api/internal/rum/forward", body: "{}"}}},
+		"POST /api/v2/rum/forward": {takes: cookieOnly, probes: []callerProbe{{method: http.MethodPost, path: rumForwardPath, body: "{}"}}},
 		"/": {
 			noCaller: "the dashboard's files, and the JSON refusal of a path no route answers, read no credential",
 			probes:   []callerProbe{{method: http.MethodGet, path: "/"}, {method: http.MethodGet, path: "/api/v1/no-such-route"}},
@@ -331,6 +330,7 @@ var probeWildcard = regexp.MustCompile(`\{([a-z_]+)(?:\.\.\.)?\}`)
 
 var stateProbeBodies = map[string]string{
 	"PUT /api/v2/asks/{id}/state":                          `{"state":"resolved"}`,
+	"PUT /api/v2/comments/{id}/deliveries/{attempt}/state": `{"state":"accepted"}`,
 	"PUT /api/v2/comments/{id}/state":                      `{"state":"open"}`,
 	"PUT /api/v2/going-runs/{id}/state":                    `{"state":"stopped"}`,
 	"PUT /api/v2/messages/{id}/deliveries/{attempt}/state": `{"state":"accepted"}`,

@@ -4,6 +4,7 @@ import type { Actor, ArtifactBlock, Ask, AskOption } from "@legion/contracts";
 import {
   answerAsk,
   createAsk,
+  createComment,
   createHandoff,
   createIssue,
   createIssueArtifact,
@@ -17,7 +18,6 @@ import {
   getMessage,
   listComments,
   listIssueAsks,
-  listIssueMessages,
   putIssueRoleHolders,
 } from "@legion/dispatch-e2e/api";
 import { until } from "@legion/test-fixtures/wait";
@@ -131,7 +131,7 @@ async function seedSpecIssue(file: string, source: string, spec?: string): Promi
   const steps: Step[] = entries.map((entry) => ({
     at: entry.at,
     write: async () => {
-      await createMessage(issue.key, { body: entry.body }, person);
+      await createComment(issue.key, { body: entry.body }, person);
     },
   }));
   const seeded: string[] = [];
@@ -316,7 +316,7 @@ export async function approve(file: string): Promise<void> {
 
 interface AgentText {
   id: string;
-  kind: "message" | "comment" | "ask";
+  kind: "comment" | "ask";
   body: string;
   origin_session_title: string | null;
   created_at: string;
@@ -392,18 +392,6 @@ export async function captureSpec(file: string, runDir: string): Promise<void> {
       if (option.description) lines.push(option.description);
     }
     add(ask.id, "ask", ask.author, lines.join("\n"), ask.created_at, null);
-  }
-  for (const thread of await listIssueMessages(fixture.issue, reader)) {
-    for (const message of [thread.message, ...(thread.replies ?? [])]) {
-      add(
-        message.id,
-        "message",
-        message.author,
-        message.body,
-        message.created_at,
-        message.deleted_at
-      );
-    }
   }
   for (const comment of await listComments(fixture.issue, undefined, reader)) {
     add(
@@ -504,7 +492,6 @@ export async function implementHandoff(
   await putIssueRoleHolders(issue, [{ role: "implementer", session: IMPLEMENTER.id }]);
   await agentPost(`/api/v2/issues/${encodeURIComponent(issue)}/results`, {
     check: "k1",
-    role: "implementer",
     verdict: "pass",
     commit,
     surface: "cli",

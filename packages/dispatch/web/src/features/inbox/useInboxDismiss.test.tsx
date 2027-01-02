@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import type { InboxDismissResponse } from "@legion/contracts";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -14,13 +15,12 @@ import {
 import { answerInboxDismisses } from "../../__tests__/send-answers";
 import { KEPT_ORDERS, walkKeptRefusals } from "../../__tests__/walk-kept-refusals";
 import { ApiError, api, inboxDismissRequest } from "../../api/client";
-import type { InboxDismissResponse } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import type { InboxShow } from "../refs/routes";
 import { replyRow } from "../threads/replies-fixture";
 import { SendInterruptedError } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { AS_OF, renderInbox, seedInbox } from "./dismiss-fixture";
 import {
   dismissKeptText,

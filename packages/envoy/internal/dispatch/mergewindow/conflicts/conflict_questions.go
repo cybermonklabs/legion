@@ -4,43 +4,7 @@ import (
 	"bytes"
 	"context"
 	"os"
-	"path/filepath"
 )
-
-func (r *repository) borrowComparison(ctx context.Context) (string, error) {
-	r.compMu.Lock()
-	if n := len(r.compPool); n > 0 {
-		dir := r.compPool[n-1]
-		r.compPool = r.compPool[:n-1]
-		r.compMu.Unlock()
-		return dir, nil
-	}
-	r.compMu.Unlock()
-
-	if err := os.MkdirAll(r.scratch, 0o700); err != nil {
-		return "", err
-	}
-	dir, err := os.MkdirTemp(r.scratch, "comparison-")
-	if err != nil {
-		return "", err
-	}
-	g := gitRunner{repo: r, dir: dir}
-	if err := g.initBare(ctx); err != nil {
-		_ = os.RemoveAll(dir)
-		return "", err
-	}
-	if err := os.MkdirAll(filepath.Join(dir, "refs", "heads"), 0o700); err != nil {
-		_ = os.RemoveAll(dir)
-		return "", err
-	}
-	return dir, nil
-}
-
-func (r *repository) returnComparison(dir string) {
-	r.compMu.Lock()
-	r.compPool = append(r.compPool, dir)
-	r.compMu.Unlock()
-}
 
 func (r *repository) landOne(ctx context.Context, token string, key landingKey) {
 	r.objects.RLock()
@@ -52,6 +16,18 @@ func (r *repository) landOne(ctx context.Context, token string, key landingKey) 
 	defer r.returnComparison(dir)
 	g := &gitRunner{repo: r, dir: dir, via: remote{token: token}, shared: true}
 	_, _ = r.land(ctx, g, key.base, key.below, key.head)
+}
+
+type pendingStep struct {
+	index  int
+	parent string
+	change string
+}
+
+type judgeResult struct {
+	verdict Verdict
+	files   []string
+	err     error
 }
 
 func (r *repository) judgeBatch(ctx context.Context, token, base string, questions []Question, batchCompare bool, finish func(i int, res judgeResult)) {

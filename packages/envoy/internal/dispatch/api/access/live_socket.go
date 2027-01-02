@@ -52,13 +52,13 @@ func newLiveSocket(ctx context.Context, conn *gws.Conn, credential *model.Creden
 
 type LiveSocketReadKey struct{}
 
-func (s *Server) LiveSocketViewerOf(r *http.Request) (*http.Request, model.Viewer, bool, error) {
+func (s *Server) LiveSocketViewerOf(r *http.Request) (*http.Request, error) {
 	epoch := s.SocketAccess.Epoch()
 	r, viewer, resolved, err := s.RequestViewerOf(r)
 	if err == nil && resolved {
 		r = r.WithContext(context.WithValue(r.Context(), LiveSocketReadKey{}, core.LiveSocketRead{Epoch: epoch, Viewer: &viewer}))
 	}
-	return r, viewer, resolved, err
+	return r, err
 }
 
 func (s *Server) liveSocketReader(ctx context.Context, socket *core.LiveSocket, renew bool) (model.Actor, <-chan struct{}, error) {
@@ -155,6 +155,7 @@ func (s *Server) ServeLiveSocket(w http.ResponseWriter, r *http.Request) {
 	socket.Hooks = s.LiveSocketHooks
 	socket.Shut.AfterAgeStarts(aged)
 	socket.RelayClock, socket.RelayLatency = s.Clock(), s.AgentFrameRelayLatency
+	socket.Delivery = s.Deps.Events.Delivery()
 	if retired {
 		s.Log().Info("dispatch: live socket closed: its page's build is retired", "live_entry", live, "web_build", accesslog.ClipShown(build))
 		socket.CloseUnserved(contracts.LiveSocketBuildRetiredClose, liveSocketBuildRetiredReason)

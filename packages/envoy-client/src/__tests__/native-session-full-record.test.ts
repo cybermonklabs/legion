@@ -14,10 +14,12 @@ import {
   ack,
   answerTo,
   beat,
+  comes,
   copy,
   currentReceipt,
   gap,
   giveGap,
+  known,
   list,
   messages,
   page,
@@ -209,4 +211,18 @@ test("GP2: a gap that is still open when the ordinary page comes is confirmed wi
   save(rig, gap(1));
   expect(currentReceipt(rig).gaps).toEqual([gapIdOf(gap(1))]);
   expect(currentReceipt(rig).places.get(session)?.seq).toBe(1n);
+});
+
+test("GP2: the lost receipt for room goes again to the mailbox of the flagged page, also while another one is the present one", () => {
+  const rig = new Rig().start();
+  ack(rig.answer("mail", page()));
+  beat(rig, { ...known(), mailbox_id: "m2" });
+  ack(rig.answer("mail", page([], 0n, { mailbox_id: "m2" })));
+  const before = rig.calls("receipt").length;
+  giveGap(comes(rig, copy(1), "m1").answer("mail", full([gap(1)])), "handled");
+  for (let second = 1; second <= 60; second++) rig.advance(second * 1_000);
+  const sent = rig.calls("receipt").slice(before);
+  expect(sent.length).toBeGreaterThan(2);
+  for (const { request } of sent)
+    expect(request.request).toMatchObject({ mailbox_id: "m1", gaps: [gapIdOf(gap(1))] });
 });

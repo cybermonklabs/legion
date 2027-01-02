@@ -3,7 +3,6 @@
 package access_test
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"slices"
@@ -12,14 +11,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -38,6 +38,7 @@ func TestSessionDeliveryFramesStripThreadLoginsPerRecipient(t *testing.T) {
 			Event struct {
 				Type    string `json:"type"`
 				Payload struct {
+					ReplyTo      string   `json:"reply_to"`
 					ThreadLogins []string `json:"thread_logins"`
 				} `json:"payload"`
 			} `json:"event"`
@@ -83,6 +84,7 @@ func TestSessionDeliveryFramesStripThreadLoginsPerRecipient(t *testing.T) {
 	}
 	f.MakePrivate(t, "FRAMES")
 	apitest.SeedExec(t, f.Database, "record authenticated session ties", `insert into session_owners (session_id, login) values ('s1', $1), ('s2', $2)`, apitest.AccessRestricted, apitest.AccessOwner)
+	roots := map[string]string{}
 	for _, kind := range []string{"comment", "message"} {
 		path := "/api/v1/issues/" + issue + "/" + kind + "s"
 		root := f.Send(t, http.MethodPost, path, map[string]string{
@@ -95,6 +97,7 @@ func TestSessionDeliveryFramesStripThreadLoginsPerRecipient(t *testing.T) {
 		} else {
 			id = apitest.DecodeBody[model.Message](t, root).ID
 		}
+		roots[kind] = id
 		apitest.SeedExec(t, f.Database, "subscribe without naming the login", `
 			insert into user_threads (login, thread_id, kind, project_key, issue_key, read_through, replied_at, last_reply_id)
 			values ($1, $2, $3, 'FRAMES', $4, now() - interval '1 day', now(), $2)
@@ -120,19 +123,14 @@ func TestSessionDeliveryFramesStripThreadLoginsPerRecipient(t *testing.T) {
 	for _, kind := range []string{"comment", "message"} {
 		for _, session := range []string{"s1", "s2", "s3"} {
 			at := slices.IndexFunc(deliveries, func(frame deliveredFrame) bool {
-				return frame.Target == session && strings.HasPrefix(frame.Payload.Event.Type, kind+".")
+				return frame.Target == session && frame.Payload.Event.Type == "comment.created" &&
+					frame.Payload.Event.Payload.ReplyTo == roots[kind]
 			})
 			if at < 0 {
-				t.Errorf("missing %s frame for %s: %+v", kind, session, deliveries)
+				t.Errorf("missing the frame of the %s reply for %s: %+v", kind, session, deliveries)
 				continue
 			}
 			logins := deliveries[at].Payload.Event.Payload.ThreadLogins
-			if kind == "message" {
-				if len(logins) != 0 {
-					t.Errorf("message frame for %s unexpectedly carries logins %q", session, logins)
-				}
-				continue
-			}
 			if slices.Contains(logins, subscriber) != (session == "s2") || slices.Contains(logins, named) != (session != "s3") || session == "s3" && len(logins) != 0 {
 				t.Errorf("%s frame for %s carries %q; want known names only, full audience for s2 and none for s3", kind, session, logins)
 			}
@@ -191,60 +189,19 @@ func TestTheRelayChecksItsDeadlineAfterReadingTheSessionAudience(t *testing.T) {
 		t.Fatalf("the intent before its first relay is %+v, want pending and untried", intent)
 	}
 	fake := clocktest.New(now)
-	callStore, pid := apitest.OneConnectionStoreOn(t, f.Database.Pool.Config())
+	audience := &apitest.StatementHook{SQL: "from public.session_owners tied", Before: func() { fake.Set(created.Add(72*time.Hour + time.Second)) }}
 	deps := f.Deps
-	deps.Store, deps.Clock = callStore, fake
-	relay := testserver.RelayOf(deps)
-	holder, err := f.Database.Pool.Begin(ctx)
+	deps.Clock = fake
+	deps.Store = storetest.Reopened(t, f.Database, func(config *pgxpool.Config) { config.ConnConfig.Tracer = audience })
+	outcome, err := testserver.RelayOf(deps)(ctx, intent, nil, model.Fence{})
 	if err != nil {
-		t.Fatalf("begin the audience query's lock holder: %v", err)
-	}
-	defer func() { _ = holder.Rollback(ctx) }()
-	if _, err := holder.Exec(ctx, `lock table public.session_owners in access exclusive mode`); err != nil {
-		t.Fatalf("hold the actual receiving-session audience query: %v", err)
-	}
-	type relayResult struct {
-		outcome model.IntentOutcome
-		err     error
-	}
-	answered := make(chan relayResult, 1)
-	done := make(chan struct{})
-	relayCtx, cancel := context.WithCancel(ctx)
-	testcleanup.Add(t, func() {
-		cancel()
-		_ = holder.Rollback(ctx)
-		testwait.Receive(t, "the audience-held relay to stop", done)
-	})
-	go func() {
-		defer close(done)
-		outcome, err := relay(relayCtx, intent, nil, model.Fence{})
-		answered <- relayResult{outcome: outcome, err: err}
-	}()
-	if answer, early := storetest.WaitForQueuedBehind(t, holder, pid, answered); early {
-		t.Fatalf("the relay answered %+v, %v before its actual audience query queued behind the lock", answer.outcome, answer.err)
-	}
-	var query string
-	if err := holder.QueryRow(ctx, `
-		select query from pg_stat_activity where datname = current_database() and pid = $1
-	`, pid()).Scan(&query); err != nil {
-		t.Fatalf("read the held relay's statement: %v", err)
-	}
-	if !strings.Contains(query, "from public.session_owners tied") {
-		t.Fatalf("the relay waits in %q, want its receiving-session audience query", query)
-	}
-	fake.Set(created.Add(72*time.Hour + time.Second))
-	if err := holder.Rollback(ctx); err != nil {
-		t.Fatalf("release the audience query after the send bound: %v", err)
-	}
-	answer := testwait.Receive(t, "the relay to settle after its audience query crosses the send bound", answered)
-	if answer.err != nil {
-		t.Fatalf("relay the audience-held intent: %v", answer.err)
+		t.Fatalf("relay the intent whose audience read crosses the send bound: %v", err)
 	}
 	if sends := received.Sent(); len(sends) != 0 {
 		t.Errorf("the listener received %d send request(s) after audience preparation crossed the 72-hour bound, want none: %+v", len(sends), sends)
 	}
-	if !answer.outcome.Settled || answer.outcome.State != model.IntentFailed || answer.outcome.Retry {
-		t.Errorf("the relay answered %+v, want a settled failed intent without a retry", answer.outcome)
+	if !outcome.Settled || outcome.State != model.IntentFailed || outcome.Retry {
+		t.Errorf("the relay answered %+v, want a settled failed intent without a retry", outcome)
 	}
 	const pastBound = "not sent: the relay could not send it within 72 hours of its write"
 	stored := testserver.IntentsOf(t, f.Database, replyID)[0]
@@ -252,7 +209,7 @@ func TestTheRelayChecksItsDeadlineAfterReadingTheSessionAudience(t *testing.T) {
 		stored.LastError == nil || !strings.HasPrefix(*stored.LastError, pastBound) {
 		t.Errorf("the intent after the audience query is %+v, want past-bound failure with %q", stored, pastBound)
 	}
-	attempt, err := conversations.LoadCommentDeliveryForTest(ctx, f.Database.Pool, replyID, "session:s1", intent.Attempt)
+	attempt, err := conversationkit.LoadCommentDeliveryForTest(ctx, f.Database.Pool, replyID, "session:s1", intent.Attempt)
 	if err != nil {
 		t.Fatalf("read the audience-held attempt: %v", err)
 	}

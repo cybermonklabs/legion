@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
@@ -151,7 +151,10 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 	malformed := []string{core.AsOfParameterForTest + "=" + asOf + "%", core.AsOfParameterForTest + "=%zz", core.AsOfParameterForTest + "=" + asOf + ";x"}
 
 	walked, refused, undeclared, answered := 0, 0, 0, 0
-	for _, route := range apptest.ReadOnlyTable() {
+	table := apptest.ReadOnlyTable()
+	rows := core.RoutesAndEntries(table)
+	visits := apptest.VisitsOfEntries(t, true, apptest.EveryRoute)
+	for _, route := range rows {
 		name := route.Method + " " + route.Pattern
 		recorder := &apitest.CutRecorder{}
 		route.Handler = recorder.Handler
@@ -175,6 +178,7 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 				}
 			}
 			undeclared++
+			visits.Add(route)
 			walked++
 			continue
 		}
@@ -197,6 +201,7 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 				}
 			}
 			refused++
+			visits.Add(route)
 			walked++
 			continue
 		}
@@ -212,10 +217,11 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 				name, present.Code, strings.TrimSpace(present.Body.String()), recorder.Runs)
 		}
 		answered++
+		visits.Add(route)
 		walked++
 	}
-	if walked == 0 || walked != mounted {
-		t.Fatalf("walked %d rows, want every one of the %d the server mounts", walked, mounted)
+	if walked == 0 || walked != len(rows) || len(table) != mounted {
+		t.Fatalf("walked %d of %d rows of %d routes, want every one of the %d routes the server mounts", walked, len(rows), len(table), mounted)
 	}
 	t.Logf("walked the table's %d rows (test hooks in): %d refused as_of %s, %d refused it as a key they do not declare, %d ran their handler under the cut",
 		walked, refused, contracts.DispatchAsOfNotServed, undeclared, answered)

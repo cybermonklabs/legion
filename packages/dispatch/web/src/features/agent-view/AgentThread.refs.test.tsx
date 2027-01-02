@@ -4,21 +4,21 @@ import {
   type ThreadMessageLike,
   useExternalStoreRuntime,
 } from "@assistant-ui/react";
-import type { AgentStreamCommand } from "@legion/contracts";
+import type { AgentStreamCommand, ArtifactWithTrees, GraphReferences } from "@legion/contracts";
+import type { SearchResult } from "@legion/contracts/dispatch-api-v2";
 // biome-ignore lint/style/noRestrictedImports: the plain Enter goes the way the input method's Enters went (`pressInputMethodKey`), so only the composition mark differs
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { graphNode } from "../../__tests__/graph-fixture";
 import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { plannerAgent, RELAY_OWNER, searchResponse } from "../../__tests__/search-fixture";
 import { userOnFakeClock } from "../../__tests__/user";
 import { api } from "../../api/client";
-import type { ArtifactWithTrees, GraphReferences, SearchResult } from "../../api/types";
 import { NO_SESSION_SENDS } from "../conversation/useSessionSends";
+import * as listUnderField from "../refs/list-under-field";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { REF_PICKER_WORDS, type RefPickerKind } from "../refs/ref-picker";
 import {
@@ -233,11 +233,15 @@ test("the highlighted row stays in the list's view when agents that come later m
   await type(user, input, "@");
   await waitFor(() => expect(drawnRows()).toEqual(["People: alice@example.com", "Date"]));
   const chosen = screen.getByRole("option", { selected: true });
-  const shown = spyOn(chosen, "scrollIntoView");
-  agents.resolve([planner]);
-  await waitFor(() => expect(drawnRows()[0]).toBe("Agents: Planner"));
-  expect(screen.getByRole("option", { selected: true })).toBe(chosen);
-  await waitFor(() => expect(shown).toHaveBeenCalledWith({ block: "nearest" }));
+  const shown = spyOn(listUnderField, "showInList");
+  try {
+    agents.resolve([planner]);
+    await waitFor(() => expect(drawnRows()[0]).toBe("Agents: Planner"));
+    expect(screen.getByRole("option", { selected: true })).toBe(chosen);
+    await waitFor(() => expect(shown).toHaveBeenCalledWith(chosen));
+  } finally {
+    shown.mockRestore();
+  }
 });
 
 test("as the window changes its height, a list keeps the highlighted row in its view, and a list that the person scrolled by hand stays where it is", async () => {

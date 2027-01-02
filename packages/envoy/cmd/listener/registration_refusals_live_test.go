@@ -996,7 +996,7 @@ func (s *relayedSession) loseConsumer(t *testing.T) consumerSeries {
 		t.Fatalf("before the delete the listener counts %g sessions without a consumer and %g finds, want 0 and 0", series.without, series.missing)
 	}
 	name, _ := bus.SessionConsumerName(s.sessionID)
-	if err := s.publisher.JS().DeleteConsumer(bus.Stream, name); err != nil {
+	if err := deleteStoredConsumer(t, s.publisher.Conn, name); err != nil {
 		t.Fatalf("delete the session's consumer %s: %v", name, err)
 	}
 	s.store(t, "stored while the session has no consumer")

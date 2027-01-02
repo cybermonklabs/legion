@@ -1,13 +1,14 @@
-import type { ReactNode } from "react";
-
-import type { AskOptionWithTrees } from "../../api/types";
+import type { AskOptionWithTrees } from "@legion/contracts";
+import { type ReactNode, useId } from "react";
 import type { TextSource } from "../refs/text-references";
-import { AskRecordRow } from "./AskOptionRow";
+import { AskRecordRow, settledInk } from "./AskOptionRow";
 import { ASK_RECORD_WORDS } from "./ask-body-words";
 import { type AskPalette, type AskTextRenderer, markdownText } from "./ask-text";
 
 export function AskOptionList({
   bare = false,
+  heading,
+  label = ASK_RECORD_WORDS.options,
   options,
   palette = "main",
   quiet = false,
@@ -15,8 +16,11 @@ export function AskOptionList({
   rowClassName,
   selected,
   source,
+  spaced = true,
 }: {
   bare?: boolean;
+  heading?: string;
+  label?: string;
   options: AskOptionWithTrees[];
   palette?: AskPalette;
   quiet?: boolean;
@@ -24,12 +28,24 @@ export function AskOptionList({
   rowClassName?: string;
   selected: readonly string[];
   source?: TextSource;
+  spaced?: boolean;
 }): ReactNode {
+  const headingId = useId();
   if (options.length === 0) {
     return null;
   }
-  return (
-    <ul aria-label={ASK_RECORD_WORDS.options} className={quiet ? "mt-1" : "mt-2 space-y-1"}>
+  const list = (
+    <ul
+      aria-label={heading === undefined ? label : undefined}
+      aria-labelledby={heading === undefined ? undefined : headingId}
+      className={
+        bare
+          ? "grid grid-cols-[minmax(0,1fr)] gap-x-3 gap-y-2 @min-[30rem]/ask-options:grid-cols-[fit-content(40%)_minmax(0,1fr)]"
+          : quiet
+            ? "mt-1"
+            : "mt-2 space-y-1"
+      }
+    >
       {options.map((option) => (
         <AskRecordRow
           bare={bare}
@@ -44,5 +60,16 @@ export function AskOptionList({
         />
       ))}
     </ul>
+  );
+  if (!bare) return list;
+  return (
+    <div className={spaced ? "@container/ask-options mt-3" : "@container/ask-options"}>
+      {heading === undefined ? null : (
+        <p className={`mb-1 text-xs ${settledInk[palette]}`} id={headingId}>
+          {heading}
+        </p>
+      )}
+      {list}
+    </div>
   );
 }

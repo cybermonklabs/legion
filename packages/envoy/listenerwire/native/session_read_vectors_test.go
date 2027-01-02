@@ -69,6 +69,8 @@ func TestSessionReadVectors(t *testing.T) {
 		"ci_references": runCIReference,
 		"one_requests":  sessionMailCodec(native.DecodeSessionReadOneRequest, native.EncodeSessionReadOneRequest, plainReadOneRequest),
 		"one_answers":   runReadOneAnswer,
+		"read_requests": sessionMailCodec(native.DecodeSessionReadRequest, native.EncodeSessionReadRequest, plainReadRequest),
+		"page_answers":  sessionMailCodec(native.DecodeSessionReadPageAnswer, native.EncodeSessionReadPageAnswer, plainPageAnswer),
 	})
 }
 

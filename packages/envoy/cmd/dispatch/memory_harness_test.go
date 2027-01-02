@@ -398,6 +398,12 @@ func (h *memoryHarness) writeOwedBlockIndex(t *testing.T, service *docs.Service)
 			}
 			return readWith(fmt.Sprintf("write the block index a starting server would write: %v; the documents owed one:", err), owed), false
 		}
+		if _, err := service.ReconcileMovedPosts(reading); err != nil {
+			if reading.Err() == nil {
+				t.Fatalf("write the moved posts' texts and windows a starting server would write: %v", err)
+			}
+			return readWith(fmt.Sprintf("write the moved posts' texts and windows a starting server would write: %v; the documents owed one:", err), owed), false
+		}
 		cursors = tick.Cursor
 		documents += tick.Documents
 		items += tick.Items
@@ -635,7 +641,7 @@ func (p *memoryServer) tryPeakAboveIdle(during func() error) (int64, error) {
 	written := p.output.Len()
 	operationErr := during()
 	peak, err := p.tryResident("VmHWM")
-	return peak - p.idle, errors.Join(operationErr, err, noBlockIndexPass(p.outputFrom(written), opened))
+	return peak - p.idle, errors.Join(operationErr, err, noPassIn(p.outputFrom(written), opened))
 }
 
 func (p *memoryServer) refuseWriter() error {
@@ -645,17 +651,17 @@ func (p *memoryServer) refuseWriter() error {
 	return fmt.Errorf("%s opens a measured window on a server started with startWriter, which runs at Go's default GOGC and takes no reading: start a measured server with start", p.testName)
 }
 
-func noBlockIndexPass(window string, opened time.Time) error {
-	if line, found := blockIndexPassIn(window, opened); found {
-		return fmt.Errorf("the server indexed blocks inside the measured window, so what it measured is that pass's memory: %s", line)
+func noPassIn(window string, opened time.Time) error {
+	if line, found := passIn(window, opened); found {
+		return fmt.Errorf("the server ran a pass of the block index, of the moved posts or of the object nodes inside the measured window, so what it measured is that pass's memory: %s", line)
 	}
 	return nil
 }
 
-func blockIndexPassIn(window string, opened time.Time) (string, bool) {
+func passIn(window string, opened time.Time) (string, bool) {
 	since := opened.Truncate(time.Millisecond)
 	for _, line := range dispatchlog.EmbeddedServerLines(window) {
-		if !strings.HasPrefix(line.Message, "dispatch: block index") {
+		if !strings.HasPrefix(line.Message, "dispatch: block index") && !strings.HasPrefix(line.Message, "dispatch: moved posts") && line.Message != "dispatch: object pass" {
 			continue
 		}
 		if stamp, err := parseLineTime(line); err == nil && stamp.Before(since) {
@@ -666,8 +672,8 @@ func blockIndexPassIn(window string, opened time.Time) (string, bool) {
 	return "", false
 }
 
-func (p *memoryServer) holdBlockIndexLease() (func() error, error) {
-	return tryHoldBlockIndexLease(p.waitCtx, p.testName, p.database.Pool, p.outputTail)
+func (p *memoryServer) holdPassLeases() (func() error, error) {
+	return tryHoldPassLeases(p.waitCtx, p.testName, p.database.Pool, p.outputTail)
 }
 
 func reportMemoryWindowError(t *testing.T, name string, err error) {

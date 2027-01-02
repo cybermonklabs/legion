@@ -12,11 +12,11 @@ import (
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
-	Method:     http.MethodPut,
-	Pattern:    "/api/v1/issues/{key}/plans/{id}",
-	Caller:     routing.Caller{Kind: routing.CallerIssuePlan, Record: "a plan"},
-	Sight:      routing.SightPath,
-	OwnerRules: []ownerrule.Rule{store.OwnerAttributesTaskPulls},
+	Method:  http.MethodPut,
+	Pattern: "/api/v1/issues/{key}/plans/{id}",
+	Caller:  routing.Caller{Kind: routing.CallerIssuePlan, Record: "a plan"},
+	Sight:   routing.SightPath, FullMembersOnly: true,
+	OwnerRules: []ownerrule.Rule{store.OwnerAttributesTaskPulls, store.OwnerJudgesChecks},
 	Description: "Write the plan for one generation of the issue. " +
 		"The source is owner, with artifact_id and version, or default, with neither. " +
 		"In a positional plan, each task of the tasks array has a unique id and steps (role or role:key, with + between joined steps). " +
@@ -48,7 +48,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		DependencyConflictText +
 		"For a plan that lists steps, the actor must be session legion-daemon:<PROJECT> of the issue's project, or a broker-proven session legion-daemon:<P> " +
 		"of another project with legion-status. A credential with no proven session and no person may name the issue project's daemon. " +
-		"A person or a broker session without legion-status cannot write (403 STEP_WRITER). " +
+		"A person or a broker session without legion-status cannot write: 403 ACTOR_SESSION_MISMATCH where a broker session without the scope person names a writer other than itself, " +
+		"or an agent token without the scope person names a Legion daemon's session or another person's, and 403 STEP_WRITER otherwise. " +
 		planEventText + " Returns the stored plan with 200. " +
 		"Plan validation refuses invalid fields, unknown needs or attesters, duplicate attesters and attester places below 1 with 400 PLAN_INPUT. " +
 		planInputText +

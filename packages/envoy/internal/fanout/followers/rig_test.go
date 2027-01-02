@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/fanout/route"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
@@ -54,14 +55,11 @@ type sliceMemory struct {
 	state   *route.State
 	seq     uint64
 	unknown map[string]bool
-	topics  map[string][]string
-	asked   string
-	matched []Follower
 	decoded map[string]route.ListEntry
 }
 
 func newSliceMemory(slice int) *sliceMemory {
-	s := &sliceMemory{slice: slice, unknown: map[string]bool{}, topics: map[string][]string{}}
+	s := &sliceMemory{slice: slice, unknown: map[string]bool{}}
 	s.state = route.New(s, s)
 	s.state.Owns(func(session string) bool { return topology.FanoutSliceOf(session) == slice })
 	return s
@@ -76,7 +74,6 @@ func (s *sliceMemory) DecodeList(subject string, _ map[string][]string, body []b
 		}
 	}
 	entry.WriteID = fmt.Sprint(s.seq)
-	s.topics[entry.Session] = entry.Topics
 	return entry, nil
 }
 
@@ -95,11 +92,8 @@ func decodeList(body []byte) (route.ListEntry, error) {
 	}, nil
 }
 
-func (s *sliceMemory) Judge(j route.Judgement) (route.Answer, []byte, error) {
-	if !s.unknown[j.Session] {
-		s.matched = append(s.matched, Follower{Session: j.Session, Topics: route.MatchingTopics(s.topics[j.Session], s.asked), Projects: j.Rights.Projects()})
-	}
-	return route.Withheld, nil, nil
+func (s *sliceMemory) Judge(route.Judgement) visible.Verdict {
+	return visible.Verdict{Answer: visible.Withheld}
 }
 
 func (s *sliceMemory) apply(subject string, body []byte) error {
@@ -111,13 +105,13 @@ func (s *sliceMemory) apply(subject string, body []byte) error {
 type memory struct {
 	mu      sync.Mutex
 	slices  map[int]*sliceMemory
-	private PrivateList
+	private visible.PrivateList
 	wide    []Follower
 	onRead  func(slice int)
 }
 
 func newMemory(owned ...int) *memory {
-	m := &memory{slices: map[int]*sliceMemory{}, private: PrivateList{Readable: true, Synced: true, ReadStart: Now()}}
+	m := &memory{slices: map[int]*sliceMemory{}, private: visible.PrivateList{State: visible.ListWhole}}
 	for _, slice := range owned {
 		m.slices[slice] = newSliceMemory(slice)
 	}
@@ -145,17 +139,20 @@ func (m *memory) Read(slice int, topic string) Reading {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	s := m.slices[slice]
-	s.asked, s.matched = topic, nil
-	if _, err := s.state.Apply(route.Message{LogID: rigLog, Seq: s.seq, StoredAt: rigStart, Subject: topic}); err != nil {
-		panic(err)
+	seq, following := s.state.Followers(topic, rigStart)
+	var followers []Follower
+	for _, f := range following {
+		if !s.unknown[f.Session] {
+			followers = append(followers, Follower{Session: f.Session, Topics: f.Topics, Projects: f.Rights.Projects()})
+		}
 	}
 	if m.onRead != nil {
 		m.onRead(slice)
 	}
-	return Reading{LogID: rigLog, LogSeq: s.seq, Followers: append(s.matched, m.wide...), Unresolved: len(s.unknown) > 0}
+	return Reading{LogID: rigLog, LogSeq: seq, Followers: append(followers, m.wide...), Unresolved: len(s.unknown) > 0}
 }
 
-func (m *memory) PrivateList() PrivateList {
+func (m *memory) PrivateList() visible.PrivateList {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.private
@@ -205,7 +202,7 @@ authorization { users = [
 		t.Fatal(err)
 	}
 	for _, m := range memories {
-		server, err := Serve(r.connect("answering"), m, Now)
+		server, err := Serve(r.connect("answering"), m)
 		if err != nil {
 			t.Fatal(err)
 		}

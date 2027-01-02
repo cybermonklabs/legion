@@ -65,22 +65,24 @@ func (r *backfillRig) heldStatus(sha, name string) heldStatus {
 	return status
 }
 
-func (r *backfillRig) whole(sha string) bool {
+func (r *backfillRig) record(sha string) cievents.Head {
 	r.t.Helper()
 	head, err := cievents.Read(context.Background(), r.db.Pool, backfillRepo, sha)
 	if err != nil {
 		r.t.Fatalf("read the record of %s: %v", sha, err)
 	}
+	return head
+}
+
+func (r *backfillRig) whole(sha string) bool {
+	r.t.Helper()
+	head := r.record(sha)
 	return head.Known && head.Whole()
 }
 
 func (r *backfillRig) known(sha string) bool {
 	r.t.Helper()
-	head, err := cievents.Read(context.Background(), r.db.Pool, backfillRepo, sha)
-	if err != nil {
-		r.t.Fatalf("read the record of %s: %v", sha, err)
-	}
-	return head.Known
+	return r.record(sha).Known
 }
 
 func (r *backfillRig) recordSnapshot() string {
@@ -109,11 +111,11 @@ func (r *backfillRig) recordSnapshot() string {
 
 // Five heads: B1, an open head with no row; B2, one whose record
 // holds a row and a gap; B3, an open pull request's current head whole but for one status context
-// that reads incomplete after a recorded lane gap; B4, a whole head; B5, the head of a pull request
-// merged 31 days before. The backfill reads B1, B2 and B3, never B4 or B5, takes statuses from the
+// that reads incomplete after a recorded lane gap; B4, a whole head that a backfill covered; B5, the
+// head of a pull request merged 31 days before. The backfill reads B1, B2 and B3, never B4 or B5, takes statuses from the
 // commit's status list, each context's newest status, paces its calls, counts them as GitHub
 // sees them by its User-Agent, and a second run stores nothing new.
-func TestTheBackfillReadsOnlyHeadsWithNoRowOrNotWhole(t *testing.T) {
+func TestTheBackfillReadsNoWholeHeadThatABackfillCovered(t *testing.T) {
 	rig := newBackfillRig(t, backfillStart)
 	rig.startIntake()
 	acme := rig.github.installation("acme", 7, 15000)
@@ -143,6 +145,7 @@ func TestTheBackfillReadsOnlyHeadsWithNoRowOrNotWhole(t *testing.T) {
 		statuses: []map[string]any{fakeStatus(31, "ci/gapped", "success", 120, "legion-bot[bot]", 77)},
 	})
 	rig.storeRun(b4, 401, 41, "build", false)
+	rig.cover(b4)
 	rig.github.head(b5, &fakeHead{runs: []map[string]any{fakeCheckRun(501, 51, b5, "build", "completed", "success")}})
 	acme.low[3] = 20 * time.Minute
 
@@ -158,7 +161,7 @@ func TestTheBackfillReadsOnlyHeadsWithNoRowOrNotWhole(t *testing.T) {
 	}
 	for _, sha := range []string{b4, b5} {
 		if named := headRequests(requests, sha); len(named) != 0 {
-			t.Errorf("head %s was read (%v); it is whole, or merged 31 days before", sha, named)
+			t.Errorf("head %s was read (%v); it is whole and covered, or merged 31 days before", sha, named)
 		}
 	}
 	for _, request := range requests {
@@ -369,7 +372,7 @@ func TestTheBackfillPublishesEachContextsNewestStatusAlone(t *testing.T) {
 	rig.github.head(stopped, &fakeHead{statuses: list()})
 	rig.github.head(whole, &fakeHead{statuses: list()})
 	rig.recordGap()
-	code, out := rig.run()
+	code, out := rig.run("--statuses-only")
 	if code != 0 {
 		t.Fatalf("the backfill exited %d:\n%s", code, out)
 	}
@@ -474,8 +477,8 @@ func TestTheStatusListIsPagedToTheEndOrEveryHeldContext(t *testing.T) {
 }
 
 // A cold-start head, whose record holds no row and so no context, has its status list read to the
-// end: three pages, with contexts found only on pages 2 and 3 published too. A list of 12 pages
-// is read to its 10th and counted in <p>.
+// end: three pages, with contexts found only on pages 2 and 3 published too, and then the cover.
+// A list of 12 pages is read to its 10th and counted in <p>, and gets no cover.
 func TestAnEmptyWantPagesTheStatusListToTheEnd(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -484,7 +487,7 @@ func TestAnEmptyWantPagesTheStatusListToTheEnd(t *testing.T) {
 		pages             string
 		published, capped int
 	}{
-		{"three pages", 250, "[1 2 3]", 3, 0},
+		{"three pages", 250, "[1 2 3]", 4, 0},
 		{"twelve pages", 1150, "[1 2 3 4 5 6 7 8 9 10]", 10, 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -642,9 +645,9 @@ func TestTheBackfillStopsOnAMissingRateLimitHeader(t *testing.T) {
 	}
 }
 
-// Three heads listed at the start: one made whole before the backfill reaches it is skipped, said
-// and counted, and no request names it; a head that loses its wholeness after the start is not
-// added.
+// Three heads listed at the start: one covered and made whole before the backfill reaches it is
+// skipped, said and counted, and no request names it; a covered head that loses its wholeness after
+// the start is not added.
 func TestTheBackfillFixesItsHeadsAtStartAndSkipsOnesMadeWhole(t *testing.T) {
 	rig := newBackfillRig(t, backfillStart)
 	rig.github.installation("acme", 7, 15000)
@@ -653,6 +656,7 @@ func TestTheBackfillFixesItsHeadsAtStartAndSkipsOnesMadeWhole(t *testing.T) {
 		rig.openPR(n+1, sha)
 	}
 	rig.storeRun(h4, 401, 41, "build", false)
+	rig.cover(h4)
 	var once sync.Once
 	rig.github.onRequest = func(request backfillRequest) {
 		if !strings.Contains(request.path, h3) {
@@ -664,6 +668,9 @@ func TestTheBackfillFixesItsHeadsAtStartAndSkipsOnesMadeWhole(t *testing.T) {
 				if _, err := rig.db.Pool.Exec(context.Background(), sql); err != nil {
 					t.Errorf("%s: %v", sql, err)
 				}
+			}
+			if _, err := rig.db.Pool.Exec(context.Background(), coverHead, backfillRepo, h2); err != nil {
+				t.Errorf("cover %s: %v", h2, err)
 			}
 		})
 	}

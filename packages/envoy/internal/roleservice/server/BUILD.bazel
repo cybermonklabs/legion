@@ -67,6 +67,7 @@ go_test(
         anchored(PLAIN_CASES + SIDES_CASES.values()),
     ],  # keep
     embed = [":server"],
+    shards = 1,  # keep
     deps = [
         "//packages/envoy/cipheraddr",
         "//packages/envoy/internal/bus",
@@ -75,7 +76,6 @@ go_test(
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/listenertest",
         "//packages/envoy/internal/logtest",
@@ -120,6 +120,7 @@ go_test_part(
     data = [
         "//packages/envoy/cmd/cipherd",
         "//packages/envoy/cmd/listener",
+        "//packages/envoy/cmd/listener:testdata/dispatch-frames.json",
         "//packages/envoy/cmd/role-service",
     ],
     env = {"ENVOY_TEST_BINARIES": json.encode([

@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/envoy/internal/fanout/copywrite/copywrite.go
 --- a/packages/envoy/internal/fanout/copywrite/copywrite.go
 +++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
-@@ -195,7 +195,7 @@
+@@ -238,7 +238,7 @@
  		s = &session{name: name}
  		w.sessions[name] = s
  	}
@@ -9,4 +9,4 @@ diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/en
 +	if len(s.queue) > 1 {
  		return false
  	}
- 	place(s)
+ 	damaged := s.damaged

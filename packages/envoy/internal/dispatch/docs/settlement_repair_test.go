@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"runtime"
 	"slices"
 	"strings"
@@ -341,6 +342,41 @@ func TestARoomThatFailsWhileASettlementCommitsIntoItRecovers(t *testing.T) {
 	testwait.Receive(t, "the settlement to return once its room failed under its commit", settled)
 	awaitRecovered(t, service, artifactID)
 
+	requireNextSettlementStamps(t, service, artifactID, "before\n\nadded\n")
+}
+
+func TestASaveWhoseDocumentFailsBeforeItsLockLeavesTheReopenedDocumentAlone(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	generation := owedStamp(t, service, artifactID)
+	ctx := context.Background()
+	holder, err := service.store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the other writer: %v", err)
+	}
+	defer holder.Rollback(ctx)
+	if _, _, err := lockArtifactOwner(ctx, holder, artifactID); err != nil {
+		t.Fatalf("take the lock that the save waits for: %v", err)
+	}
+	settled := make(chan struct{})
+	go func() {
+		defer close(settled)
+		service.settleRoom(artifactID, generation)
+	}()
+	storetest.WaitForLockWaiters(t, holder, 1)
+	service.failRoom(artifactID, errors.New("injected room failure"))
+	awaitRecovered(t, service, artifactID)
+	openWithNoPage(t, service, artifactID)
+	reopened := service.srv.GetDoc(artifactID)
+	before := reopened.StateVector()
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("let the save take its lock: %v", err)
+	}
+	testwait.Receive(t, "the save whose document failed to return", settled)
+	if after := reopened.StateVector(); !maps.Equal(after, before) {
+		t.Errorf("the save of the failed document wrote into the one opened after it: %v, want %v", after, before)
+	}
 	requireNextSettlementStamps(t, service, artifactID, "before\n\nadded\n")
 }
 

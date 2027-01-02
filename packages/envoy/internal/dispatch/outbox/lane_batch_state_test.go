@@ -50,6 +50,8 @@ type laneStateSender struct {
 	requests []*laneStateAnswer
 	keeps    []*laneStateAnswer
 	probing  chan struct{}
+	clock    func() time.Time
+	read     map[<-chan error]time.Time
 }
 
 func newLaneStateSender(t *testing.T, batches int) *laneStateSender {
@@ -86,8 +88,21 @@ func (s *laneStateSender) giveLocked(slot *laneStateAnswer, err error) {
 	if s.stopped || slot.given {
 		return
 	}
+	s.answerLocked(slot, err)
+}
+
+func (s *laneStateSender) answerLocked(slot *laneStateAnswer, err error) {
 	slot.given = true
+	if err == nil && s.clock != nil {
+		s.read[slot.answer] = s.clock()
+	}
 	slot.answer <- err
+}
+
+func (s *laneStateSender) AcknowledgedAt(answer <-chan error) time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.read[answer]
 }
 
 func (s *laneStateSender) give(slot *laneStateAnswer, err error) {
@@ -153,8 +168,7 @@ func (s *laneStateSender) PublishBatchAsync(_ context.Context, items []envoybust
 		}
 		for i, slot := range batch.slots {
 			if !slot.given {
-				slot.given = true
-				slot.answer <- envoybustest.BatchItemAnswer(i, ended)
+				s.answerLocked(slot, envoybustest.BatchItemAnswer(i, ended))
 			}
 		}
 		s.mu.Unlock()
@@ -241,7 +255,7 @@ func (s *laneStateSender) requestTaken(index int) bool {
 }
 
 func laneStateTopic(owner string) string {
-	return "notifications.dispatch.issue." + owner + ".message.created"
+	return contracts.DispatchIssueSubject("TT", owner, "message.created")
 }
 
 func laneStateChainOf(owner string, dests ...destination) *chain {
@@ -436,7 +450,7 @@ func laneStateWakes(count int) ([]contracts.Envelope, *chain) {
 		wakes[index] = contracts.Envelope{
 			EventID: fmt.Sprintf("T-1-%d", index), SourceEventID: fmt.Sprint(index + 1),
 			DedupeKey: fmt.Sprintf("T-1-%d:dependency:T-9", index),
-			Topic:     contracts.LegacyDispatchIssueSubject("T-9", report.TaskDependencyChangedEvent),
+			Topic:     contracts.DispatchIssueSubject("TT", "T-9", report.TaskDependencyChangedEvent),
 			Payload:   fmt.Sprintf(`{"id":%d,"issue_key":"T-9"}`, index+1),
 		}
 		dests[index] = destination{subject: wakes[index].Topic, id: "T-9", envelope: &wakes[index]}
@@ -649,19 +663,19 @@ func TestALaneBatchSettlesItsOwnerWithoutWaitingForAnotherOwner(t *testing.T) {
 	})
 }
 
-// TestAnEventWhoseFirstCopyWaitsOnAMentionIsNotHeldByItself puts two copies of one event on one
-// chain, the first of which waits on a mention. The second is held behind it, and the event must
-// wait for the mention's delay: an event that counts as its own blocker is released, with no time at
-// which it is looked at again.
-func TestAnEventWhoseFirstCopyWaitsOnAMentionIsNotHeldByItself(t *testing.T) {
+// TestAnEventWhoseFirstCopyWaitsOnAControllerIsNotHeldByItself puts two copies of one event on one
+// chain, the first of which waits on a running controller. The second is held behind it, and the
+// event must wait for that copy's delay: an event that counts as its own blocker is released, with
+// no time at which it is looked at again.
+func TestAnEventWhoseFirstCopyWaitsOnAControllerIsNotHeldByItself(t *testing.T) {
 	t.Parallel()
-	subject := contracts.LegacyAgentSubject("ses-mentioned")
+	subject := contracts.LegacyAgentSubject("ses-addressed")
 	c := laneStateChainOf("T-1",
 		destination{subject: subject, intent: &model.DeliveryIntent{ID: "waiting"}}, destination{subject: subject})
 	event, second := c.sends[0].event, c.sends[1]
 	second.event, event.sends = event, c.sends
 	deps := Deps{Intents: func(context.Context, model.DeliveryIntent, *model.SendTurn, model.Fence) (model.IntentOutcome, error) {
-		return model.IntentOutcome{LeftToLaterRelease: true, Unsent: true}, nil
+		return model.IntentOutcome{}, errNoRunningController
 	}}
 
 	sendChains(t.Context(), deps, unfenced{}, uuid.Nil, &laneStateSender{}, []*chain{c}, func([]string) {})
@@ -670,7 +684,7 @@ func TestAnEventWhoseFirstCopyWaitsOnAMentionIsNotHeldByItself(t *testing.T) {
 		t.Fatalf("setup: the second copy settled in state %d, want it held by its own event's first copy", second.state)
 	}
 	if settled := deps.settleEvent(event, false); settled.state != blocked || settled.delay == nil || *settled.delay != mentionPendingDelay {
-		t.Fatalf("the event settled %+v, want it blocked for the mention's delay, %s", settled, mentionPendingDelay)
+		t.Fatalf("the event settled %+v, want it blocked for the waiting copy's delay, %s", settled, mentionPendingDelay)
 	}
 }
 

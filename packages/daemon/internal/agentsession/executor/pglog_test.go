@@ -1,8 +1,10 @@
 package executor
 
 import (
+	"context"
 	"crypto/sha256"
 	"math"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -17,8 +19,9 @@ import (
 
 type pgLog struct {
 	*sessionlog.PG
-	mu     sync.Mutex
-	epochs map[uuid.UUID]int64
+	mu      sync.Mutex
+	epochs  map[uuid.UUID]int64
+	appends map[uuid.UUID][][]event.Kind
 }
 
 func newTestLog(t *testing.T) *pgLog {
@@ -32,13 +35,35 @@ func newTestLog(t *testing.T) *pgLog {
 	if _, err := l.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	return &pgLog{PG: l, epochs: map[uuid.UUID]int64{}}
+	return &pgLog{PG: l, epochs: map[uuid.UUID]int64{}, appends: map[uuid.UUID][][]event.Kind{}}
 }
 
-func (p *pgLog) session(t *testing.T) uuid.UUID {
+func (p *pgLog) AppendResult(ctx context.Context, sid uuid.UUID, evs ...event.Event) ([]int64, error) {
+	seqs, err := p.PG.AppendResult(ctx, sid, evs...)
+	if err == nil {
+		kinds := make([]event.Kind, len(evs))
+		for i, ev := range evs {
+			kinds[i] = ev.Kind
+		}
+		p.mu.Lock()
+		p.appends[sid] = append(p.appends[sid], kinds)
+		p.mu.Unlock()
+	}
+	return seqs, err
+}
+
+func (p *pgLog) appendsOf(sid uuid.UUID) [][]event.Kind {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.appends[sid])
+}
+
+func (p *pgLog) session(t *testing.T, work string) uuid.UUID {
 	t.Helper()
 	ctx := testwait.Context(t)
-	sid, err := p.Create(ctx, event.Person("test-owner@example.com"), sessionlog.SessionSpec{Agent: "executor-test"})
+	sid, err := p.Create(ctx, event.Person("test-owner@example.com"), sessionlog.SessionSpec{
+		Agent: "executor-test", Workspace: &event.WorkspaceRef{ExecutorID: "executor-test", Dir: work},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

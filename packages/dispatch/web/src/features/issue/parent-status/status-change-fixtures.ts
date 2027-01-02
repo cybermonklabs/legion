@@ -1,10 +1,9 @@
 import type { Mock } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-
+import type { StatusChangeAnswer, StatusChangeInput } from "@legion/contracts";
 import { answerRoute } from "../../../__tests__/send-answers";
 import { ApiError, type WriteBounds } from "../../../api/client";
-import type { StatusChangeAnswer, StatusChangeInput } from "../../../api/types";
 
 interface Recorded {
   readonly status: number;

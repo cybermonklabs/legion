@@ -26,6 +26,7 @@ const (
 	heldUnreadCause   = "a read that could not list the keys its bucket holds"
 	lostFencesCause   = "a read of a recreated bucket that missed a record"
 	scheduledCause    = "a scheduled read"
+	missedCause       = "a copy that did not get a later record of its bucket"
 )
 
 const unrepairedDelay = bus.RepairGrace

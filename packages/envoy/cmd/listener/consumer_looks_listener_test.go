@@ -6,6 +6,7 @@ import (
 	"maps"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -144,6 +145,22 @@ func (r *landedCreateRig) holdLoop(t *testing.T) (release func()) {
 	return release
 }
 
+func (r *landedCreateRig) holdReconnects(t *testing.T) (hold func(runID string)) {
+	t.Helper()
+	var held atomic.Pointer[string]
+	r.relays.beforeReconnectWait = func(sessionID string) {
+		runID := held.Load()
+		if sessionID != landedCreateSession || runID == nil {
+			return
+		}
+		_ = testwait.InHelper(t.Name(), "the relay loop to end the run whose term ended", func() bool {
+			view, ok := r.relayOf(landedCreateSession)
+			return !ok || view.owner != *runID
+		})
+	}
+	return func(runID string) { held.Store(&runID) }
+}
+
 func (r *landedCreateRig) replaceElsewhere(t *testing.T, mode consumernames.Mode) {
 	t.Helper()
 	r.leavesRequest(t)
@@ -186,6 +203,7 @@ func TestTheRestartCountBetweenTwoPassesOfTheLoop(t *testing.T) {
 			t.Run(fmt.Sprintf("names %s, %s", mode, row.name), func(t *testing.T) {
 				t.Parallel()
 				r, _ := newLandedCreateRig(t, mode)
+				hold := r.holdReconnects(t)
 				startSessionStandIn(t, r.url, landedCreateSession, func(relayedFrame) []string { return []string{bus.RelayReplyReceived} })
 				since := streamLastSeq(t, r.harness.client)
 				r.relays.runExited(r.run, relayCancelNotOurs)
@@ -217,6 +235,7 @@ func TestTheRestartCountBetweenTwoPassesOfTheLoop(t *testing.T) {
 					}
 					r.replaceElsewhere(t, mode)
 				case loopHeld, loopHeldUnseen:
+					hold(old.owner)
 					r.relays.clearOwned(nil)
 					r.replaceElsewhere(t, mode)
 					evidence := &bindEvidence{heldBefore: true}
@@ -435,7 +454,7 @@ func TestAStartOnTheGainsListStandsAfterACall(t *testing.T) {
 
 func (r *landedCreateRig) remake(t *testing.T, name string) {
 	t.Helper()
-	if err := r.harness.client.JS().DeleteConsumer(bus.Stream, name); err != nil {
+	if err := deleteStoredConsumer(t, r.admin, name); err != nil {
 		t.Fatalf("delete the session's consumer: %v", err)
 	}
 	r.subscribe(t, consumerRegistration(landedCreateSession, "epoch-1"))

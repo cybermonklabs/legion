@@ -11,8 +11,8 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/me/signins", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
-		Sight: routing.SightOwn,
-		Read:  core.ReadNoHistory,
+		Sight: routing.SightOwn, OnRequestPool: true,
+		Read: core.ReadNoHistory,
 		Description: "The caller's own sign-ins on their machines (`agent-secrets login`), from the secrets broker, " +
 			"newest first: one per box key they have not revoked, " +
 			"naming the machine's account, the key's thumbprint, when the person signed in there and " +
@@ -20,9 +20,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"session. Needs the person scope. " + BrokerPageText + ". " + BrokerRelayText + ".",
 		Handler:  (&Server{Server: s}).listSignInsV2,
 		Resource: "signins", Kind: routing.KindCollection, Key: "{id}",
-		Query:       BrokerListV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[cipherwire.PersonSignInResp]{}, Refusals: BrokerRefusalAnswers(brokerSignInsCall)},
-		Refusals:    core.ListRefusals(BrokerRefusals(nil, brokerSignInsCall)...),
-		RefusalForm: routing.RefusalProblem,
+		Query:    BrokerListV2Query{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[cipherwire.PersonSignInResp]{}, Refusals: BrokerRefusalAnswers(brokerSignInsCall)},
+		Refusals: core.ListRefusals(BrokerRefusals(nil, brokerSignInsCall)...),
 	}
 })

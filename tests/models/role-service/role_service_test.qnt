@@ -1,7 +1,7 @@
 // -*- mode: Bluespec; -*-
-/// Orders of events that are too long for the simulator to meet by chance. Each run ends with the
-/// property that the planted faults on it break, and each step before that can also be taken with
-/// one of those faults.
+/// Orders of events that are too long for the simulator to meet by chance. Each run checks the property
+/// that the planted faults on it break, and each step before that check can also be taken with one of
+/// those faults. A run of a message plays the order of an engine test to its end, which README.md names.
 module role_service_test {
   import role_service(BUDGETS = Set()).* from "./role_service"
 
@@ -15,7 +15,13 @@ module role_service_test {
     val mine = acts.filter(a => a.of == who)
     if (mine == Set()) settle(now, "nothing") else crash(mine.getOnlyElement())
   action does(what: str): bool = nextWrite(acts.filter(a => a.todo[0] == what).getOnlyElement())
+  action doesIf(what: str): bool =
+    val mine = acts.filter(a => a.todo[0] == what)
+    if (mine == Set()) settle(now, "nothing") else nextWrite(mine.getOnlyElement())
+  /// Of two acts that are the same, one does its next write.
+  action twinDoes(what: str): bool = nextWrite(acts.filter(a => a.todo[0] == what and a.twin).getOnlyElement())
   action softClaim(s: str): bool = claim(s, false, false, false)
+  def message: Message = now.mail.get(MAIL)
 
   run holds = begin({ messages: Set(MAIL), sends: 2, holders: 3, suspends: 1, losses: 1 }).then(softClaim("a")).then(does(LEASE))
   run told = holds.then(suspend("a")).then(keepKey("a")).then(nextOf("a"))
@@ -45,11 +51,57 @@ module role_service_test {
     holds.then(suspend("a")).then(keepKey("a")).then(does(KEY)).then(crashOf("a"))
       .then(release("a")).then(nextOf("a")).then(lose("leases")).expect(noAgentShutOut)
 
-  /// The end of a first copy is slow. The holder confirms that copy meanwhile, and the sender, who had
-  /// no answer, sends the message again.
+  /// A copy of the message is stored, and its outcome recorded.
+  run stored = holds.then(send(MAIL, false, false)).then(does(STORED))
+
+  /// The pass decides that the first copy expired, tells the sender, notes the gap, and is slow to
+  /// delete the copy. A receipt of that copy finishes the same end. The outcome goes by its age, the
+  /// sender sends the message again, and then the slow delete names the first copy.
   run slowEndOfAnOldCopyTest =
-    holds.then(send(MAIL, false, false)).then(crashOf(MAIL)).then(expire(MAIL))
-      .then(receipt(MAIL, false)).then(does(CONFIRM))
-      .then(send(MAIL, false, false)).then(does(STORED))
-      .then(does(ENDED)).then(does(GAP)).then(does(DELETE)).expect(noMessageEndsUntold)
+    stored.then(expire(MAIL)).then(does(NOTICE)).then(does(GAP))
+      .then(receipt(MAIL, false)).then(does(DECIDE)).then(does(NOTICE)).then(does(GAP)).then(twinDoes(DELETE))
+      .then(age(MAIL)).then(send(MAIL, false, false)).then(does(STORED))
+      .then(does(DELETE)).expect(noMessageEndsUntold)
+
+  /// A send stores its copy and stops before it records its outcome. The sender sends again, and the
+  /// holder confirms the copy before the repeat stores it again. The copy that is stored again goes with
+  /// no second end: the pass and the repeat each only delete it.
+  run storedAgainAfterItsReceiptTest =
+    holds.then(send(MAIL, false, false)).then(crashOf(MAIL))
+      .then(send(MAIL, false, false)).then(receipt(MAIL, false)).then(does(DECIDE)).then(does(DELETE))
+      .then(does(COPY)).then(expire(MAIL)).then(doesIf(NOTICE)).expect(theFirstEndDecides)
+      .then(does(STORED)).then(twinDoes(DELETE)).then(does(DELETE))
+      .expect(not(message.copy) and message.stored == 2 and message.received == 1 and message.told == NO_END)
+
+  /// A receipt decides that its copy was confirmed and stops before it deletes the copy. The pass finishes
+  /// that end, before the outcome goes by its age: the sender hears of no expiry.
+  run receiptLeftUndoneTest =
+    stored.then(receipt(MAIL, false)).then(does(DECIDE)).then(crashOf(MAIL))
+      .then(expire(MAIL)).then(nextOf(MAIL)).then(age(MAIL))
+      .expect(noMessageEndsUntold)
+      .expect(message.received == 1 and message.told == NO_END and now.lease.kind == "held")
+
+  /// A refusal decides its end and stops before it tells the sender. The pass finishes that end: the
+  /// sender hears once that the holder refused the message, and of no expiry.
+  run refusalLeftUndoneTest =
+    stored.then(refusal(MAIL, false)).then(crashOf(MAIL)).then(expire(MAIL)).then(nextOf(MAIL)).then(nextOf(MAIL))
+      .expect(noMessageEndsUntold)
+      .expect(message.told == "recipient_refused" and not(message.copy))
+
+  /// A receipt of the first copy waits while the pass ends that copy, the outcome goes by its age, and
+  /// the message is sent again. The late receipt decides nothing for the second copy, and the pass tells
+  /// the sender that the second one expired.
+  run lateReceiptOfAnOldCopyTest =
+    stored.then(receipt(MAIL, false)).then(expire(MAIL)).then(does(NOTICE)).then(does(GAP)).then(does(DELETE))
+      .then(age(MAIL)).then(send(MAIL, false, false)).then(does(STORED))
+      .then(does(DECIDE)).then(doesIf(DELETE)).then(expire(MAIL)).then(nextOf(MAIL)).then(nextOf(MAIL)).then(nextOf(MAIL))
+      .expect(noMessageEndsUntold)
+      .expect(message.stored == 2 and message.told == "expired")
+
+  /// The receipt of a copy lands while the pass ends it, so the pass decides after the receipt. The
+  /// receipt decides: the sender hears of no expiry, the lease notes no gap, and the copy ends once.
+  run receiptWhileThePassEndsItsCopyTest =
+    stored.then(receipt(MAIL, false)).then(does(DECIDE)).then(expire(MAIL)).expect(theFirstEndDecides)
+      .then(twinDoes(DELETE)).then(does(DELETE))
+      .expect(message.received == 1 and message.told == NO_END and now.lease.kind == "held" and not(message.copy))
 }

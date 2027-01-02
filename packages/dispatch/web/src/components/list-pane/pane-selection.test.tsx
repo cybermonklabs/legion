@@ -1,15 +1,14 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type { MyReplyRow } from "@legion/contracts";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: user-event cannot send bare travel, a cancelled touch, or a move with its settle timer held.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-
 import { answerInboxDismisses } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { inboxKey, inboxThreadsQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { MyReplyRow } from "../../api/types";
 import { inboxEntryState } from "../../features/inbox/entry-state";
 import { Inbox } from "../../features/inbox/Inbox";
 import {
@@ -30,9 +29,9 @@ import {
   shortRow,
 } from "../../features/inbox/inbox-page-fixture";
 import { warmMarkdownRenderer } from "../../features/refs/markdown-engine";
-import { KeymapProvider } from "../../features/shell/KeymapProvider";
 import { replyRow } from "../../features/threads/replies-fixture";
 import { useHistoryEntry } from "../../lib/page-address";
+import { KeymapProvider } from "../KeymapProvider";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();

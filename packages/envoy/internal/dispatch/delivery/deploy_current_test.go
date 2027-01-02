@@ -37,11 +37,11 @@ func admitReceipts(t *testing.T, ctx context.Context, pool *store.Pool) {
 
 func pointerOf(t *testing.T, ctx context.Context, pool *store.Pool, program string) int64 {
 	t.Helper()
-	deploy, err := CurrentDeployByPointer(ctx, pool, "acme/widgets", program)
+	id, err := pointedDeploy(ctx, pool, "acme/widgets", program)
 	if err != nil {
 		t.Fatalf("read the pointer of %s: %v", program, err)
 	}
-	return deploy.ID
+	return id
 }
 
 func currentRowsOf(t *testing.T, ctx context.Context, pool *store.Pool, program string) int {
@@ -181,7 +181,7 @@ func TestAnOldServersWriteIsReconciledBeforeTheSwitch(t *testing.T) {
 	if err != nil || !done.Switched || len(done.Reconciled) != 1 || done.Reconciled[0].Latest != plantedID {
 		t.Fatalf("the switch with a reconcile answered %+v, %v; want the planted pair corrected and the switch thrown", done, err)
 	}
-	byPointer, err := CurrentDeployByPointer(ctx, pool, "acme/widgets", "renderer")
+	byPointer, err := pointedDeploy(ctx, pool, "acme/widgets", "renderer")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,8 +189,8 @@ func TestAnOldServersWriteIsReconciledBeforeTheSwitch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if byPointer.ID != plantedID || byLatest.ID != plantedID {
-		t.Fatalf("after the reconcile the readers answer %d and %d; want the planted row %d", byPointer.ID, byLatest.ID, plantedID)
+	if byPointer != plantedID || byLatest.ID != plantedID {
+		t.Fatalf("after the reconcile the readers answer %d and %d; want the planted row %d", byPointer, byLatest.ID, plantedID)
 	}
 }
 

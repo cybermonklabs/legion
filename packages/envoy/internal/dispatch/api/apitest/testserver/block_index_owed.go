@@ -106,6 +106,11 @@ func (r owedSpecRig) Post(path string, body any, login string) *httptest.Respons
 	return apitest.DispatchRequest(r.t, r.Handler, http.MethodPost, r.Routes.Under(r.Issue, path), body, login)
 }
 
+func (r owedSpecRig) PostLens(body any, login string) *httptest.ResponseRecorder {
+	r.t.Helper()
+	return apitest.DispatchRequest(r.t, r.Handler, http.MethodPost, r.Routes.Lenses(r.Issue), body, login)
+}
+
 func (r owedSpecRig) Reconcile() {
 	r.t.Helper()
 	ReconcileBlockIndexPass(r.t, r.Deps)
@@ -116,7 +121,7 @@ func (r owedSpecRig) Reconcile() {
 
 func (r owedSpecRig) RequireOwed(name string, response *httptest.ResponseRecorder) apitest.RefusalAnswer {
 	r.t.Helper()
-	refusal := apitest.RequireRefusedNaming(r.t, name, response, http.StatusConflict, "BLOCK_INDEX_OWED", r.Spec, strconv.Itoa(r.Owed))
+	refusal := apitest.RequireRefused(r.t, response, http.StatusConflict, "BLOCK_INDEX_OWED", r.Spec, strconv.Itoa(r.Owed))
 	if got, want := response.Header().Get("Retry-After"), strconv.Itoa(int(docs.BlockIndexOwedWait/time.Second)); got != want {
 		r.t.Fatalf("%s: Retry-After %q, want %q, the wait for the pass and for one run of it", name, got, want)
 	}

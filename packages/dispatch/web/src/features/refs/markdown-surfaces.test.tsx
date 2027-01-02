@@ -14,6 +14,8 @@ import {
   type ThreadMessageLike,
   useExternalStoreRuntime,
 } from "@assistant-ui/react";
+import type { Comment, CommentRead, DisplayTree, IssueReferenceSummary } from "@legion/contracts";
+import type { BroadcastSummary, SearchResult } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the hover sites below arm the reference card's hover-intent timer under a held clock and name the pointer type, which user-event's `hover` cannot send.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -21,19 +23,12 @@ import userEvent from "@testing-library/user-event";
 import type { Window as HappyDOMWindow } from "happy-dom";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter } from "react-router-dom";
-
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
+import { pictureDocument } from "../../__tests__/document-rows";
 import { fixture } from "../../__tests__/pmdoc-fixtures";
 import { ApiError, api } from "../../api/client";
-import type {
-  BroadcastSummary,
-  Comment,
-  CommentRead,
-  DisplayTree,
-  IssueReferenceSummary,
-  SearchResult,
-} from "../../api/types";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { AgentThread } from "../agent-view/AgentThread";
 import { dispatchMetadata, type KeyedMessage, turnKey } from "../agent-view/dispatch-marks";
 import { BroadcastsPage } from "../agents/BroadcastsPage";
@@ -45,7 +40,6 @@ import { firstAnswer } from "../inbox/ask-card-fixture";
 import { ThreadCard } from "../margin/ThreadCard";
 import type { Thread } from "../margin/useMarginItems";
 import { searchAnswer } from "../search/search-fixture";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import { ShellSearch } from "../shell/ShellDialogs";
 import fixtures from "./__fixtures__/display-trees.json";
 import { warmMarkdownRenderer } from "./markdown-engine";
@@ -619,7 +613,7 @@ test("the broadcasts list shows each broadcast's first line formatted", async ()
 
 const PICTURE = "The broken layout: ![shot.png](dispatch://CORE-1/artifact/shot-png@v1)";
 
-const PICTURE_SRC = "/api/v1/issues/CORE-1/artifacts/shot-png/versions/1";
+const PICTURE_SRC = "/api/v2/artifacts/artifact-shot-png/versions/1";
 
 const PICTURE_WORDS = "The broken layout: shot.png";
 
@@ -671,9 +665,11 @@ async function expectThumbnail(
 
 const STORED_ID = "3f0c6f3e-6f0a-4f43-9d7c-0d5c6f1c2b7a";
 
+const OLD_ADDRESS = "/api/v1/issues/CORE-1/artifacts/shot-png/versions/1";
+
 const OLD_ADDRESSES = [
-  `![by slug](${PICTURE_SRC}) and ![by id](/api/v2/artifacts/${STORED_ID}/versions/2)`,
-  `[the page](${PICTURE_SRC}) and [the bytes](/api/v2/artifacts/${STORED_ID}/versions/2)`,
+  `![by slug](${OLD_ADDRESS}) and ![by id](/api/v2/artifacts/${STORED_ID}/versions/2)`,
+  `[the page](${OLD_ADDRESS}) and [the bytes](/api/v2/artifacts/${STORED_ID}/versions/2)`,
 ].join("\n\n");
 
 const OLD_ADDRESS_TEXTS: readonly (readonly [string, ReactNode])[] = [
@@ -744,7 +740,10 @@ describe("a Dispatch picture on every surface", () => {
   beforeEach(() => {
     pageBefore = window.location.href;
     testWindow.happyDOM.setURL("https://dispatch.test/issues/CORE-1/conversation");
-    getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
+    getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
+      ...issue,
+      documents: [pictureDocument("shot-png")],
+    });
     whoAmI = spyOn(api, "whoAmI").mockRejectedValue(
       new ApiError(401, { code: "NO_IDENTITY", error: "no identity" })
     );

@@ -110,8 +110,8 @@ Both name one machine ID, Dispatch's.
 An older broker refuses this entry too: `packages/envoy/infra/docs/gcp-dispatch-inputs.md`, "NATS workload identity", gives the order of the change.
 
 The `session-move/-/*=<account>` kind admits the tool that moves a session from one message path to the other, which may also call `/v1/nats/sessions`.
-It takes no machine ID and only the scope `*`, and its grant (`natsgrant.SessionMove`) writes the records of moves and reads what a move is decided on, with replies under `_INBOX_envoy._session_move`.
-What runs under this account can write the record of any session and read every message of the notification stream, so let only an administrator start it, and run nothing else under it.
+It takes no machine ID and only the scope `*`, and its grant (`natsgrant.SessionMove`) writes the records of moves, reads what a move is decided on and asks the read service to end the list of a session, with replies under `_INBOX_envoy._session_move`.
+What runs under this account can write the record of any session, end the list of any session and read every message of the notification stream, so let only an administrator start it, and run nothing else under it.
 The auth service sees only the account, so the deployment keeps that rule.
 A broker that gives the kind no rights admits no login of the tool, and one that does not know it refuses to start, so deploy this release before adding the entry.
 
@@ -127,9 +127,21 @@ webhook-listener, dispatch, dispatch-listener and edge-listener entry's machine 
 Two machine ids that spell one durable, or an id that spells `listener-ci-repairs`, are refused.
 The auth service refuses a missing, empty, malformed or inconsistent list before it serves.
 With the auth service off, it reads neither list.
+A `wake-advisories` entry also requires `BROKER_NATS_WAKE_READERS`, the wake readers its grant enrolls,
+parted by spaces: each a wake reader of a project of `BROKER_NATS_LEGION_PROJECTS` or the session
+watch's `theorem-session-watch-wake`, none listed twice (`config.ParseNATSWakeReaders`).
 The existing partial-configuration refusals still apply: seed files set without hub URLs do not leave the service off.
 Its `NATS auth service` start record names both lists as `legion_projects` and `listener_machine_ids`.
 Render both variables before deploying a release that requires them; an older release ignores them.
+
+With `BROKER_NATIVE_NATS_URLS` set beside `BROKER_NATS_URLS`, the same process also answers a second set of hub servers, those with `accountLayout: native`.
+It has a connection and a login level of its own for them, and the series of these servers carry the label `hub="native"`.
+`BROKER_NATIVE_NATS_SERVER_NAMES` names each of those servers, as `BROKER_NATS_SERVER_NAMES` names today's.
+With these names the broker cuts the connections of an ended right on both sets, and the end counts as done once every server of both has answered.
+Without them it asks today's servers alone, and each end stays open until no login from before it can be left.
+Nothing of the second set holds up the start, `GET /healthz` or a rollout.
+Those servers let in sessions on the mail path `native` alone. `BROKER_NATS_PATHS_LET_IN` says which paths today's servers let in: `legacy,native`, the default, or `legacy`.
+`packages/envoy/infra/docs/nats-hub.md`, "Two sets of servers", gives the order of a rollout and the way back.
 
 **Introspection and strict readers**
 

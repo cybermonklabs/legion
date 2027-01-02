@@ -1,7 +1,13 @@
 import { expect, spyOn, test } from "bun:test";
 import { IDEMPOTENCY_KEY_HEADER, IDEMPOTENCY_KEY_PATTERN } from "@legion/contracts";
 import { keyedLayer } from "../../test/keyed-layer";
-import { leastAnswerFor } from "../../test/route-answers";
+import {
+  answersOf,
+  instance,
+  leastAnswerFor,
+  milestonePatchBody,
+  routeOf,
+} from "../../test/route-answers";
 import { bearerCredential } from "../bearer";
 import { DISPATCH_WRITE_RETRY, DispatchClient } from "../dispatch-http";
 import { CALLS, type ClientMethod, clientMethodNames } from "./dispatch-client-calls";
@@ -11,6 +17,7 @@ const NO_REQUEST_KEY_REASON =
 const UNKEYED: Readonly<Partial<Record<ClientMethod, string>>> = {
   deliveryRankAcross: NO_REQUEST_KEY_REASON,
   deliveryRank: NO_REQUEST_KEY_REASON,
+  compareAsk: "it opens nothing, and the command sends no second one",
   sendRoute:
     "dispatch api's write of the route its caller names, sent through one #send as written, so the caller decides whether to send it again",
   closeIssue:
@@ -31,6 +38,7 @@ const KEYED_PUTS_AND_DELETES: readonly string[] = [
   "deleteMessage",
   "followAsk",
   "releaseIssueClaim",
+  "reportHeldMessages",
   "reportUnsubscribeRequest",
   "reportWorkflowRun",
   "resolveAsk",
@@ -38,10 +46,43 @@ const KEYED_PUTS_AND_DELETES: readonly string[] = [
   "unfollowAsk",
   "writePersonWait",
 ] satisfies ClientMethod[];
-const STATUS_CHANGES: readonly string[] = [
-  "changeIssueStatus",
-  "dryRunStatusChange",
-] satisfies ClientMethod[];
+const PATCH_ISSUE = "PATCH /api/v2/issues/{key}";
+
+function issuePatchResponse(path: string, body: RequestInit["body"]): Response {
+  if (typeof body !== "string") throw new Error(`${PATCH_ISSUE} needs a JSON body`);
+  const input = JSON.parse(body) as {
+    readonly milestones?: Readonly<Record<string, { readonly name?: string } | null>>;
+    readonly include_children?: boolean;
+    readonly unlink_children?: boolean;
+    readonly include_parent?: boolean;
+    readonly dry_run?: boolean;
+  };
+  const statusChange =
+    input.include_children || input.unlink_children || input.include_parent || input.dry_run;
+  const component =
+    input.milestones !== undefined
+      ? "IssueMilestoneAnswer"
+      : statusChange
+        ? "StatusChangeAnswer"
+        : "IssuePatchAnswerWithWriteAdvice";
+  const [answer] = answersOf(PATCH_ISSUE, component);
+  if (answer === undefined) throw new Error(`${PATCH_ISSUE} declares no ${component} answer`);
+  if (input.milestones === undefined) {
+    return Response.json(instance(answer.schema, "least", 0, answer.held), {
+      status: answer.status,
+    });
+  }
+  const entries = Object.entries(input.milestones);
+  const [entry] = entries;
+  if (entry === undefined || entries.length !== 1) {
+    throw new Error("A milestone client call must change one milestone");
+  }
+  const [id, fields] = entry;
+  const key = decodeURIComponent(path.slice(path.lastIndexOf("/") + 1));
+  return Response.json(milestonePatchBody(answer, "least", key, id, fields), {
+    status: answer.status,
+  });
+}
 
 // If this test fails because it is brittle, delete it.
 test("every DispatchClient method reaches Dispatch through its one request function, every POST and PATCH and each PUT and DELETE that Dispatch keys under a key, every POST, PATCH, ask state and claim answered", async () => {
@@ -53,6 +94,7 @@ test("every DispatchClient method reaches Dispatch through its one request funct
     for (const [name, call] of Object.entries(CALLS)) {
       const requests: {
         readonly method: string;
+        readonly path: string;
         readonly key: string | null;
         readonly body: unknown;
       }[] = [];
@@ -62,21 +104,21 @@ test("every DispatchClient method reaches Dispatch through its one request funct
         (method === "PUT" && ANSWERED_PUTS.includes(name));
       const recording = keyedLayer(async (url: RequestInfo | URL, init?: RequestInit) => {
         const method = init?.method ?? "GET";
+        const path = new URL(String(url)).pathname;
         requests.push({
           method,
+          path,
           key: new Headers(init?.headers).get(IDEMPOTENCY_KEY_HEADER),
           body:
             BODY_KEYED.includes(name) && typeof init?.body === "string"
               ? JSON.parse(init.body)
               : undefined,
         });
-        const written = isAnswered(method)
-          ? leastAnswerFor(
-              method,
-              new URL(String(url)).pathname,
-              STATUS_CHANGES.includes(name) ? 1 : 0
-            )
-          : undefined;
+        if (!isAnswered(method)) return Response.json({});
+        if (method === "PATCH" && routeOf(method, path) === PATCH_ISSUE) {
+          return issuePatchResponse(path, init?.body);
+        }
+        const written = leastAnswerFor(method, path);
         return written === undefined
           ? Response.json({})
           : Response.json(written.body, { status: written.status });
@@ -96,6 +138,11 @@ test("every DispatchClient method reaches Dispatch through its one request funct
       if (wrote && error !== undefined) unanswered.push({ name, error });
 
       expect({ name, requested: requests.length > 0 }).toEqual({ name, requested: true });
+      if (name === "recordCheckInReminder") {
+        expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
+          "POST /api/v2/issues/DSP-1/check-in/reminders",
+        ]);
+      }
       for (const { method, key, body } of requests) {
         if (BODY_KEYED.includes(name) && method === "POST") {
           expect({ name, request_id: (body as { request_id?: unknown })?.request_id }).toEqual({

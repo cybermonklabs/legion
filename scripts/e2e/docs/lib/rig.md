@@ -6,12 +6,17 @@ Some call sites that [`lib/loopback-dsn.py`](./loopback-dsn.md#libloopback-dsnpy
 [`lib/loopback-dsn.sh`](./loopback-dsn.md#libloopback-dsnsh) says which call sites have those helpers through this file, which source them on their own, and which have them through [`lib/live-daemon-proof.sh`](./live-daemon-proof.md#liblive-daemon-proofsh).
 
 ```sh
-. "$root/scripts/e2e/lib/rig.sh"     # sourced, never run
+case ${BASH_SOURCE[0]} in */*) e2e_script_dir=${BASH_SOURCE[0]%/*} ;; *) e2e_script_dir=. ;; esac
+. "$e2e_script_dir/lib/rig.sh" # from a driver in scripts/e2e
 ```
 
 The caller sets `root` (the checkout), `work` (the run's scratch directory), `evidence` (each service started by `start_process` logs to `$evidence/logs/<name>.log`) and `timeout_hook` (empty, or a function a timed-out wait runs before it fails), and defines `note` and `fail`, which exits.
 A caller that sweeps, or checks that no process of its run remains, also exports `LEGION_E2E_RUN=$work` once its transcript runs, names it in every start that gives its program exactly the settings it names (`env -i`, a `--setting` list, `start_with_settings`), and gives it to every pane of a tmux daemon it starts (`runtime.tmux.pane_env`, since a pane inherits no `LEGION_*` name of the daemon's): the processes that carry that mark are the run's ([`marked_processes`](./process-tree.md#libprocess-treesh)), and no process that only works under `$work` or names it on its command line is.
 Stage 1 calls `real_bin_path`, `keep_port`, `start_kept` and `held_only_by`.
+
+The rigs' [Docker check](./rig-services.md#librig-servicessh) sees only commands that execute with the refusal program first on their search path and visible in their mount namespace.
+Run the rig branch you change.
+Use `rig_docker` to run a Docker command after choosing that backend.
 
 Each item below names a function, then what it does.
 
@@ -21,6 +26,15 @@ Each item below names a function, then what it does.
   After SECONDS of wall time, each poll's own run included, it runs `timeout_hook` and fails naming WHAT.
   It says what it waits for on entry and every 60 s.
   A poll that never returns would hold the wait, so callers bound their remote calls.
+  A poll that knows waiting cannot help can set `until_true_stop` to the reason in the wait's shell.
+  Each Docker wait keeps a private journal.
+  Before a bounded call starts, it registers an identifier that belongs to its poll.
+  The wait closes registration before it checks the results.
+  A poll's context survives an ordinary child shell that sources the same adapter.
+  A caller that deliberately clears its environment, for example with `env -i`, is outside what the wait can see.
+  The wait accepts success or retries only if each registered call has exactly one valid, complete result and there are no other results.
+  A poll with no registered calls and no results can still retry.
+  The wait removes its journal before it returns or reports failure.
   A guard that writes `$evidence/pane-endpoint-violation.txt` makes the next wait abort, naming the violation
 
 - `start_process NAME CMD…`
@@ -72,7 +86,7 @@ Each item below names a function, then what it does.
   Its unix socket is in a short directory of its own under `/tmp` (`mktemp -d /tmp/rig-keep.XXXXXX`), which `rig_keeper_socket[NAME]` names, not in `$work`: a unix socket's path holds at most 107 bytes, and a long `TMPDIR` puts `$work` past it.
   The caller's cleanup stops it (`NAME_pid`), and the keeper removes its socket's directory as it stops (`--remove-socket-dir`).
   A configuration can name the port before its service starts, and a restart cannot lose it.
-  Between two servers the port listens unanswered, so every poll of it carries a timeout
+  Before its first server starts, a connection to the port waits for that server; between two servers the keeper resets each connection, so a poll of a stopped server fails at once
 
 - `start_kept NAME KEEPER FD_ENV [--setting K=V]… [--env K=V]… -- CMD…`
 
@@ -128,6 +142,10 @@ Each item below names a function, then what it does.
 
   waits, bounded, for CMD to succeed while PID lives, and fails naming NAME's log the moment PID exits
 
+- `start_event_bus NATSD STORE`
+
+  starts NATSD (`packages/envoy/internal/testnats/cmd/natsd`) as the service `nats` on a port of its own choice, with its JetStream store in STORE, waits until it has provisioned `ENVOY_NOTIFICATIONS`, and sets `nats_url`
+
 - `stop_pid PID` (in [`lib/process-tree.sh`](./process-tree.md#libprocess-treesh), which this rig sources)
 
   TERM, then KILL after 10 s, each sent through `freeze_if` held to the start time recorded for PID when the run learned it (`record_start`; `start_process` records each service, and a script records each `$!` and pid file it reads), so a pid whose process ended and passed to another process since, another user's or another run's, gets no signal; best effort, so a failed cleanup never hides the check that failed.
@@ -164,5 +182,5 @@ Each item below names a function, then what it does.
   One `bun -e` prints the release (`Bun.version`, which `packages/claude-envoy/scripts/build.ts` holds to the pin too) and the path on stdout, and only stdout is read, so a warning on stderr is part of neither.
   It refuses a `$root` that holds no `.bun-version` file, and a `PATH` with no `bun` on it, the second naming the release the file pins.
   It also refuses a bun that cannot run with that run's own stderr, which it keeps in a scratch file under `$work`, another release naming REASON, what the caller runs on the pinned one, and a path that is no absolute executable.
-  The Claude Code backend proof, [`lib/tmux-proof.sh`](./tmux-proof.md#libtmux-proofsh)'s `proof_prerequisites`, [`single-node-acceptance.sh`](../single-node-acceptance.md#single-node-acceptancesh) and pi-legion's skill-scenario rig each call it once, before the first Bun they start.
+  The Claude Code backend proof, [`single-node-acceptance.sh`](../single-node-acceptance.md#single-node-acceptancesh), `proof_prerequisites` of [`lib/tmux-proof.sh`](./tmux-proof.md#libtmux-proofsh) and pi-legion's skill-scenario rig each call it once, before the first Bun they start.
   A test that runs the skill-scenario rig's functions without its top sets `bun_bin` with `bunBinLine` (`packages/pi-legion/scripts/skill-scenarios/rig-test-fixtures.ts`).

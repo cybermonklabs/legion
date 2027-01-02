@@ -287,6 +287,7 @@ func TestACheckWithoutARoleGoesToAReviewer(t *testing.T) {
 		refusal    string
 	}{
 		{name: "no role", attributes: map[string]string{"attests": "work", "agent": "ada", "merges": "false"}, role: "reviewer"},
+		{name: "a reviewer", attributes: map[string]string{"attests": "work", "role": "reviewer"}, role: "reviewer"},
 		{name: "a tester", attributes: map[string]string{"attests": "work", "role": "tester"}, role: "tester"},
 		{name: "an implementer", attributes: map[string]string{"attests": "work", "role": "implementer"}, role: "implementer"},
 		{name: "a role of the repository", attributes: map[string]string{"attests": "work", "role": "auditor"}, role: "auditor"},
@@ -313,9 +314,26 @@ func TestACheckWithoutARoleGoesToAReviewer(t *testing.T) {
 			}
 		})
 	}
-	p, err := FromBlocks("plan-md", planDocument, 1, []Block{{ID: "check", Type: "plan_task", Attributes: map[string]string{"attests": "work"}, Text: "Check it."}})
-	if err != nil || p.TaskForm() {
-		t.Fatalf("a plan that names no role reads as %+v, %v; want it without a runnable task, as before", p.Tasks, err)
+	for _, tc := range []struct {
+		name  string
+		roles []Block
+	}{
+		{name: "without a role definition"},
+		{name: "with a reviewer definition", roles: []Block{
+			{ID: "custom-review", Type: RoleBlockType, Attributes: map[string]string{"type": string(TypeReview)}, Text: "Review the change."},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			blocks := append([]Block{
+				{ID: "work", Type: TaskBlockType, Text: "Build it."},
+				{ID: "check", Type: TaskBlockType, Attributes: map[string]string{"attests": "work"}, Text: "Check it."},
+			}, tc.roles...)
+			p, err := FromBlocks("plan-md", planDocument, 1, blocks)
+			if err != nil || p.TaskForm() || len(p.Tasks) != 2 || p.Tasks[1].Authored != nil {
+				t.Fatalf("the plan without any task role became a task-form plan: %+v, %v", p, err)
+			}
+		})
 	}
 }
 

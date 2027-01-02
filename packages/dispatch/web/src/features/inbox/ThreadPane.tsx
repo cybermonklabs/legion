@@ -1,14 +1,15 @@
+import type { MyReplyRow, MyReplyThreadRow } from "@legion/contracts";
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
-import type { ReactNode } from "react";
-
-import type { MyReplyRow, MyReplyThreadRow } from "../../api/types";
+import { type ReactNode, useContext } from "react";
 import type { ProofDocumentProps } from "../doc/ProofDocument";
 import { unreadWrites } from "../threads/thread-layout";
+import { ListedAskContext } from "../writes/read-hold";
 import { ASK_CARD_FRAME, AskCard, type AskCardHead } from "./AskCard";
 import { AskCardHeadFrame } from "./AskCardHeadFrame";
 import { isDecisionAsk } from "./ask-decision";
 import { useInboxAskRead, useInboxOpenResult } from "./inbox-open-timing";
 import { rowApprovalGate, threadOwner } from "./list-row";
+import { ListedReadContext, useListedRead } from "./listed-read";
 import { type DocumentAtBlock, DocumentPane, KeptPaneFocus, PaneFrame } from "./PaneDocument";
 import { PaneCardColumn } from "./pane-card-column";
 import { PANE_FILL, usePaneScroll } from "./pane-scroll";
@@ -187,6 +188,8 @@ export function AskThreadPane({
   thread: MyReplyThreadRow;
 }): ReactNode {
   const { open, thread: read } = useInboxAskRead(thread.thread_id);
+  const copy = useContext(ListedAskContext);
+  const listed = useListedRead(read, copy?.ask.id === thread.thread_id ? copy : undefined);
   const issueHead = useReplyAskIssueHead(thread);
   const ask = read.data?.ask;
   const acts = useReplyAskActs(ask);
@@ -257,14 +260,16 @@ export function AskThreadPane({
   }
   return (
     <KeptPaneFocus item={thread.thread_id}>
-      <ThreadBodyPane
-        askHead={head}
-        body="ask"
-        carded={ask !== undefined}
-        frame={frame}
-        quote={false}
-        thread={thread}
-      />
+      <ListedReadContext value={listed}>
+        <ThreadBodyPane
+          askHead={head}
+          body="ask"
+          carded={listed.data !== undefined}
+          frame={frame}
+          quote={false}
+          thread={thread}
+        />
+      </ListedReadContext>
     </KeptPaneFocus>
   );
 }

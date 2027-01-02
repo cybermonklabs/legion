@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `POST /api/v2/markdown-round-trips` takes `file`, base64, in place of `markdown`. A file gets the answer that `POST /api/v2/markdown-file-round-trips` gives it.
+
+  - A body with neither `markdown` nor `file` is now refused `400 INVALID_INPUT`. Before, it was answered 200 with the empty markdown. Send `"markdown": ""` or an empty file to ask about the empty text.
+  - A body holds at most 6,292,480 bytes, whichever member it names. `POST /api/v2/markdown-file-round-trips` refuses a body past 1,399,128 bytes for its size alone. Here a file larger than one document is refused `413 REQUEST_TOO_LARGE` for its text, with the header `Dispatch-Text-Refusal`, and a small file with much else in its body is answered.
+  - A body with both is refused `400 INVALID_INPUT`. Before, its `file` was ignored.
+time: 2027-01-01T17:00:00Z
+custom:
+  Issue: INFRA-10464

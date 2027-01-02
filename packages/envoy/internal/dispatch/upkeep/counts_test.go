@@ -115,59 +115,57 @@ func TestNoWriteDoesUpkeepInItsOwnTransactionWithoutTheKeptTriggers(t *testing.T
 	requireItemState(t, f, nil)
 	requireHeadCounts(t, f)
 
-	var message model.Message
-	must(t, json.Unmarshal(f.request(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages",
-		map[string]string{"body": "A message whose existing window must be removed."}, http.StatusCreated), &message))
-	if message.ID == "" || message.DeletedAt != nil {
-		t.Fatalf("the message was not created live: %+v", message)
+	comment = f.createComment(t, issue.Key)
+	if comment.DeletedAt != nil {
+		t.Fatalf("the comment was not created live: %+v", comment)
 	}
 	tx := begin(t, f, pgx.ReadCommitted)
-	written, err := refs.WriteItemWindows(t.Context(), tx, refs.ItemMessage, message.ID)
+	written, err := refs.WriteItemWindows(t.Context(), tx, refs.ItemComment, comment.ID)
 	must(t, err)
 	if !written {
-		t.Fatal("the message's windows were not written")
+		t.Fatal("the comment's windows were not written")
 	}
 	must(t, tx.Commit(t.Context()))
 	drain(t, w, f)
-	windows := number(t, f, `select count(*) from embedding_queue where kind='message_block'
-		and id like $1 and text_snapshot ~ '[^[:space:]]'`, "message/"+message.ID+"#%")
-	const messageCount = `select coalesce(sum(items), 0)::bigint from search_upkeep_counts where kind='message_block'`
-	if counted := number(t, f, messageCount); windows == 0 || counted != windows {
-		t.Fatalf("the live message has %d pending windows and %d counted windows, want the same nonzero count", windows, counted)
+	windows := number(t, f, `select count(*) from embedding_queue where kind='comment_block'
+		and id like $1 and text_snapshot ~ '[^[:space:]]'`, "comment/"+comment.ID+"#%")
+	const commentCount = `select coalesce(sum(items), 0)::bigint from search_upkeep_counts where kind='comment_block'`
+	if counted := number(t, f, commentCount); windows == 0 || counted != windows {
+		t.Fatalf("the live comment has %d pending windows and %d counted windows, want the same nonzero count", windows, counted)
 	}
-	data := f.request(t, http.MethodDelete, "/api/v1/messages/"+message.ID, nil, http.StatusOK)
-	var deleted model.Message
+	data := f.request(t, http.MethodDelete, "/api/v1/comments/"+comment.ID, nil, http.StatusOK)
+	var deleted model.Comment
 	must(t, json.Unmarshal(data, &deleted))
-	if deleted.ID != message.ID || deleted.DeletedAt == nil || deleted.Body != "" {
-		t.Fatalf("the message delete did not tombstone %s: %+v", message.ID, deleted)
+	if deleted.ID != comment.ID || deleted.DeletedAt == nil || deleted.Body != "" {
+		t.Fatalf("the comment delete did not tombstone %s: %+v", comment.ID, deleted)
 	}
 	const eventTransaction = `select xmin::text from events where type=$1 and payload->>'id'=$2`
-	if n := number(t, f, `select count(*) from events where type='message.deleted' and payload->>'id'=$1`, message.ID); n != 1 {
-		t.Fatalf("the message delete wrote %d matching events, want 1", n)
+	if n := number(t, f, `select count(*) from events where type='comment.deleted' and payload->>'id'=$1`, comment.ID); n != 1 {
+		t.Fatalf("the comment delete wrote %d matching events, want 1", n)
 	}
-	deletionXID := textAt(t, f, eventTransaction, "message.deleted", message.ID)
+	deletionXID := textAt(t, f, eventTransaction, "comment.deleted", comment.ID)
 	if n := number(t, f, `select coalesce(sum(items), 0)::bigint from search_upkeep_marks
-		where source='window' and kind='message_block' and xid::text=$1`, deletionXID); n != -windows {
-		t.Fatalf("the message delete marked %d removed windows in transaction %s, want %d", n, deletionXID, -windows)
+		where source='window' and kind='comment_block' and xid::text=$1`, deletionXID); n != -windows {
+		t.Fatalf("the comment delete marked %d removed windows in transaction %s, want %d", n, deletionXID, -windows)
 	}
 	if n := number(t, f, `select count(*) from (`+upkeepRows+`) u where u.xmin::text=$1`, deletionXID); n != 0 {
-		t.Fatalf("the message delete wrote %d upkeep rows in its own transaction %s", n, deletionXID)
+		t.Fatalf("the comment delete wrote %d upkeep rows in its own transaction %s", n, deletionXID)
 	}
-	if n := number(t, f, messageCount); n != windows {
-		t.Fatalf("the message delete changed the window count to %d before the worker ran, want %d", n, windows)
+	if n := number(t, f, commentCount); n != windows {
+		t.Fatalf("the comment delete changed the window count to %d before the worker ran, want %d", n, windows)
 	}
 	if n := number(t, f, `select count(*) from (
 		select kind, id from embeddings union all select kind, id from embedding_queue
-	) e where kind='message_block' and id like $1`, "message/"+message.ID+"#%"); n != 0 {
-		t.Fatalf("the message delete left %d windows", n)
+	) e where kind='comment_block' and id like $1`, "comment/"+comment.ID+"#%"); n != 0 {
+		t.Fatalf("the comment delete left %d windows", n)
 	}
 	drain(t, w, f)
-	if n := number(t, f, messageCount); n != 0 {
-		t.Fatalf("the worker left %d counted windows for the deleted message, want 0", n)
+	if n := number(t, f, commentCount); n != 0 {
+		t.Fatalf("the worker left %d counted windows for the deleted comment, want 0", n)
 	}
 	if n := number(t, f, `select count(*) from search_upkeep_counts
-		where kind='message_block' and xmin::text<>$1`, deletionXID); n == 0 {
-		t.Fatal("the worker did not apply the message's window deletion in another transaction")
+		where kind='comment_block' and xmin::text<>$1`, deletionXID); n == 0 {
+		t.Fatal("the worker did not apply the comment's window deletion in another transaction")
 	}
 	requireItemState(t, f, nil)
 	requireHeadCounts(t, f)
@@ -219,13 +217,13 @@ func TestNoWriteDoesUpkeepInItsOwnTransactionWithoutTheKeptTriggers(t *testing.T
 		if n := number(t, f, documentCount); n != countedBefore {
 			t.Fatalf("%s changed the document count to %d before the worker ran, want %d", label, n, countedBefore)
 		}
-		if n := number(t, f, `select count(*) from search_upkeep_enqueues where write_xid::text=$1`, xid); n != 0 {
+		if n := number(t, f, `select count(*) from enqueues where write_xid::text=$1`, xid); n != 0 {
 			t.Fatalf("%s applied %d enqueues before the worker ran", label, n)
 		}
 		drain(t, w, f)
 		requireQueue(t, f, issue.Key, currentText(t, f, issue.Key))
-		if n := number(t, f, `select count(*) from search_upkeep_enqueues
-			where write_xid::text=$1 and kind='issue' and id=$2 and content_hash=$3
+		if n := number(t, f, `select count(*) from enqueues
+			where write_xid::text=$1 and id=$2 and content_hash=$3
 				and outcome='queued' and xmin::text<>$1`, xid, issue.Key, hash(currentText(t, f, issue.Key))); n != 1 {
 			t.Fatalf("%s applied %d matching enqueues in another transaction, want 1", label, n)
 		}

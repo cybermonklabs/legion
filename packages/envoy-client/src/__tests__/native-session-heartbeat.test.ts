@@ -14,7 +14,7 @@ import {
   session,
 } from "../../test/native/session-bench";
 import { heartbeatFence, heartbeatMail, status } from "../native/session";
-import { ask } from "../native/wait";
+import { ask, PAUSES } from "../native/wait";
 
 const DAY = 86_400_000;
 
@@ -149,11 +149,11 @@ for (const lane of ["mail", "receipt"] as const) {
 }
 
 test("HB4: session calls use the shared wait with a 30 second ceiling", () => {
-  let wait = ask(1, 0, () => 0, undefined, 30_000);
+  let wait = ask(1, 0, () => 0, undefined, PAUSES);
   const pauses = [wait.until];
   for (let call = 2; call <= 5; call++) {
     const now = wait.until;
-    wait = ask(call, now, () => 0, wait, 30_000);
+    wait = ask(call, now, () => 0, wait, PAUSES);
     pauses.push(wait.until - now);
   }
   expect(pauses).toEqual([5000, 10000, 20000, 30000, 30000]);

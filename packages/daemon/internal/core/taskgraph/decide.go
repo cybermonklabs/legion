@@ -12,12 +12,14 @@ const (
 	Launch
 	Release
 	RequestClose
+	Return
 )
 
 type Action struct {
 	Kind    ActionKind
 	Task    string
 	Attempt string
+	Retry   *Retry
 }
 
 type Issue struct {
@@ -31,6 +33,9 @@ type Issue struct {
 	Slots             []Slot
 	SelectedWork      []TaskSettlement
 	AllTasksCancelled bool
+	FailureRounds     []FailureRound
+	FailureAttempts   map[string]FailureAttempt
+	CIFailures        map[string][]string
 }
 
 type TaskSettlement struct {
@@ -48,6 +53,11 @@ type Slot struct {
 	Cancelled          bool
 	Releasing          bool
 	ContinueAfterClose bool
+	// RetroWorker says the slot's claim is the agent of an open retro after the close of the issue. A closed
+	// issue keeps such a slot, as it keeps a retro's, and the process its launch runs, until that retro ends:
+	// the retro still uses the claim's session, as workflow's close spares the agent of each open retro
+	// (keptRetroAgents). Nothing starts the slot again for the retro.
+	RetroWorker bool
 }
 
 func Decide(issue Issue) []Action {
@@ -62,7 +72,8 @@ func Decide(issue Issue) []Action {
 		}
 		action := Action{Task: slot.Key, Attempt: slot.Attempt}
 		afterClose := issue.Closed && (slot.Role == "retro" || slot.ContinueAfterClose)
-		if slot.Cancelled || slot.Releasing || issue.Stopped || issue.Closed && !afterClose {
+		retroWorkerAfterClose := issue.Closed && slot.RetroWorker
+		if slot.Cancelled || slot.Releasing || issue.Stopped || issue.Closed && !afterClose && !retroWorkerAfterClose {
 			if own {
 				action.Kind = Release
 				actions = append(actions, action)
@@ -72,19 +83,28 @@ func Decide(issue Issue) []Action {
 		if !(issue.Runnable && issue.Admitted || afterClose && own) {
 			continue
 		}
+		if own {
+			if retry := decideReturn(issue, slot.Attempt); retry != nil {
+				action.Kind, action.Retry = Return, retry
+				actions = append(actions, action)
+				continue
+			}
+		}
 		if slot.Ready || own && slot.LaunchReady {
 			action.Kind = Launch
 			actions = append(actions, action)
 		}
 	}
-	if issue.Runnable && issue.Selected && (issue.AllTasksCancelled || selectedWorkFinished(issue.SelectedWork)) {
+	if issue.Runnable && issue.Selected && !slices.ContainsFunc(actions, func(action Action) bool {
+		return action.Kind == Return
+	}) && selectedWorkSettled(issue.SelectedWork, issue.AllTasksCancelled) {
 		actions = append(actions, Action{Kind: RequestClose})
 	}
 	return actions
 }
 
-func selectedWorkFinished(tasks []TaskSettlement) bool {
-	finished := false
+func selectedWorkSettled(tasks []TaskSettlement, allCancelled bool) bool {
+	settled := allCancelled
 	for _, task := range tasks {
 		if task.Cancelled {
 			continue
@@ -92,9 +112,9 @@ func selectedWorkFinished(tasks []TaskSettlement) bool {
 		if !task.Finished {
 			return false
 		}
-		finished = true
+		settled = true
 	}
-	return finished
+	return settled
 }
 
 type Role struct {
@@ -159,4 +179,75 @@ func DefaultGraph(roles []Role, ownerAlone, existingPullRequest bool) []Task {
 		}
 	}
 	return tasks
+}
+
+type FailureRound struct {
+	ID         string
+	Members    []string
+	Failed     []string
+	Reports    []string
+	Released   []string
+	Superseded bool
+}
+
+type FailureAttempt struct {
+	Receipt       string
+	Decision      string
+	Selected      string
+	Current       bool
+	Delivered     bool
+	Excused       bool
+	ReturnHeld    bool
+	LeftHead      bool
+	Failed        []string
+	InputsChanged bool
+}
+
+type Retry struct {
+	Round    string
+	Findings []string
+	CI       []string
+}
+
+func decideReturn(issue Issue, id string) *Retry {
+	attempt := issue.FailureAttempts[id]
+	if !attempt.Current || attempt.Delivered || attempt.ReturnHeld || attempt.InputsChanged || attempt.Receipt == "" {
+		return nil
+	}
+	retry := Retry{CI: issue.CIFailures[id]}
+	for _, round := range issue.FailureRounds {
+		if round.Superseded || !slices.Contains(round.Failed, id) {
+			continue
+		}
+		retry.Round = round.ID
+		for _, member := range round.Members {
+			result, exists := issue.FailureAttempts[member]
+			if !exists || !roundMemberSettled(round, member, result) {
+				if len(retry.CI) == 0 {
+					return nil
+				}
+			}
+			if result.Decision == "fail" && slices.Contains(result.Failed, id) &&
+				slices.Contains(round.Reports, result.Receipt) && !slices.Contains(retry.Findings, result.Receipt) {
+				retry.Findings = append(retry.Findings, result.Receipt)
+			}
+		}
+		break
+	}
+	if retry.Round == "" || len(retry.Findings) == 0 && len(retry.CI) == 0 {
+		return nil
+	}
+	slices.Sort(retry.Findings)
+	return &retry
+}
+
+func roundMemberSettled(round FailureRound, id string, attempt FailureAttempt) bool {
+	if attempt.Excused {
+		return true
+	}
+	if slices.Contains(round.Released, id) && (attempt.Receipt == "" || attempt.Decision == "waiting") {
+		return slices.Contains(round.Members, attempt.Selected) && !slices.Contains(round.Released, attempt.Selected)
+	}
+	return attempt.Receipt != "" && (attempt.Decision != "waiting" || attempt.LeftHead) &&
+		slices.Contains(round.Reports, attempt.Receipt)
 }

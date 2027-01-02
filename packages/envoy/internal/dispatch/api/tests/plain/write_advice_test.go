@@ -93,6 +93,12 @@ Which transport?
 	if err := json.Unmarshal(projectAdvice["decision_blocks"], &projectCount); err != nil || projectCount != 2 {
 		t.Fatalf("project decision_blocks = %d err=%v", projectCount, err)
 	}
+	if _, added := projectAdvice["decision_blocks_added"]; added {
+		t.Fatalf("project upload included decision_blocks_added: %s", projectUpload.Body.String())
+	}
+	contract := testserver.NewTourContractOf(t, core.ApiV1ForTest)
+	contract.Hold(t, testserver.TableRoute(t, "POST /api/v1/projects/{key}/artifacts"), projectUpload)
+
 	issueUpload := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+with.Key+"/artifacts", map[string]string{
 		"name": "questions.md", "content": withBlocks,
 	}, "alice")
@@ -103,6 +109,10 @@ Which transport?
 	if issueUploadAdvice.IssueStatus != "triage" {
 		t.Fatalf("issue artifact status = %q, want triage", issueUploadAdvice.IssueStatus)
 	}
+	if issueUploadAdvice.DecisionBlocksAdded != nil {
+		t.Fatalf("issue upload included decision_blocks_added: %s", issueUpload.Body.String())
+	}
+	contract.Hold(t, testserver.TableRoute(t, "POST /api/v1/issues/{key}/artifacts"), issueUpload)
 }
 
 func TestWriteAdviceOmitsDecisionBlocksWhenMarkdownCannotBeParsed(t *testing.T) {
@@ -507,6 +517,10 @@ func TestWriteAdviceReportsIssueStatusAtWriteTime(t *testing.T) {
 	if editAdvice.IssueStatus != "in_progress" || editAdvice.DecisionBlocks != nil {
 		t.Fatalf("edit advice = %#v, want in-progress status without decision_blocks", editAdvice)
 	}
+	if editAdvice.DecisionBlocksAdded == nil || *editAdvice.DecisionBlocksAdded != 0 {
+		t.Fatalf("edit advice = %#v, want zero added ask blocks after replacing text", editAdvice)
+	}
+	testserver.NewTourContractOf(t, core.ApiV1ForTest).Hold(t, testserver.TableRoute(t, "POST /api/v1/artifacts/{id}/edits"), edited)
 	inProgress := apitest.SessionRequest(t, handler, http.MethodPost, path, map[string]any{"body": "in-progress write", "actor": actor})
 	if advice := testserver.AdviceFromResponse(t, inProgress.Code, inProgress.Body.String()); advice.IssueStatus != "in_progress" {
 		t.Fatalf("post-patch message status = %q", advice.IssueStatus)
@@ -956,7 +970,7 @@ func TestWriteAdviceFailureDoesNotAbortWrite(t *testing.T) {
 	}
 	var messages int
 	if err := database.Pool.QueryRow(context.Background(), `
-		select count(*) from messages where issue_key = $1 and body = 'must still commit'
+		select count(*) from comments where issue_key = $1 and body = 'must still commit'
 	`, issue.Key).Scan(&messages); err != nil {
 		t.Fatalf("count committed messages: %v", err)
 	}
@@ -992,4 +1006,27 @@ func TestDocumentEditAdviceKeepsCountWhenIssueAdviceFails(t *testing.T) {
 	if len(rawAdvice) != 2 || len(checks) != 1 || checks[0].BlockID != "window" || checks[0].Suggestions == nil {
 		t.Fatalf("count-only advice fields = %#v, want decision_blocks_added and the block's check alone", rawAdvice)
 	}
+}
+
+func TestACommentAnswerThatCountsNoBlocksHoldsToTheV1Document(t *testing.T) {
+	t.Parallel()
+	handler := testserver.NewTestHandler(t)
+	apitest.CreateAdviceProject(t, handler, "HOLDS")
+	issue := testserver.CreateAdviceIssue(t, handler, "HOLDS", "A comment answer", nil)
+	response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+		"body": "A comment that changes no document.", "actor": apitest.AdviceSessionActor("session-holds"),
+	})
+	if response.Code != http.StatusCreated {
+		t.Fatalf("comment: status=%d body=%s", response.Code, response.Body.String())
+	}
+	advice := apitest.RawAdviceFields(t, "the comment answer", response.Body.String())
+	if advice["issue_status"] == nil {
+		t.Fatalf("the comment answer's advice is %s, want the issue's status in it", response.Body.String())
+	}
+	for _, member := range []string{"decision_blocks", "decision_blocks_added"} {
+		if _, sent := advice[member]; sent {
+			t.Fatalf("the comment answer's advice holds %s, and this test needs an answer that leaves it out: %s", member, response.Body.String())
+		}
+	}
+	testserver.NewTourContractOf(t, core.ApiV1ForTest).Hold(t, testserver.TableRoute(t, "POST /api/v1/issues/{key}/comments"), response)
 }

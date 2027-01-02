@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -9,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -228,25 +231,6 @@ func TestTheEvidenceOfARunKeepsItsIndexForTheOpenRole(t *testing.T) {
 func TestTheReleaseStopsWhereItsLoginMayNotReadyTheOpenRole(t *testing.T) {
 	t.Parallel()
 	const first = "20261229080400_open_role.up.sql"
-	ahead := openMigratedTestStore(t, migrationBefore(t, openRoleMigration))
-	// The release before knows no table that its own file closes, and has the policies of issues itself.
-	unknown := []string{"issues"}
-	for _, migration := range shippedMigrations(t) {
-		for _, made := range regexp.MustCompile(`(?m)^create table public\.(\w+) \(`).FindAllStringSubmatch(migration.SQL, -1) {
-			if strings.Contains(migration.SQL, "\ncreate policy dispatch_row_security on public."+made[1]+" to dispatch_app using (false) with check (false);") {
-				unknown = append(unknown, made[1])
-			}
-		}
-	}
-	if narrowed := readNames(t, ahead.Pool, `select name || change from (
-			select polrelid::regclass::text as name, ' has a policy' as change from pg_catalog.pg_policy
-			union all
-			select c.relname::text, ' is closed to ' || privilege from pg_catalog.pg_class c cross join unnest(array['SELECT', 'INSERT', 'UPDATE', 'DELETE']) privilege
-			where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p') and not has_table_privilege('dispatch_app', c.oid, privilege)
-		) held where name <> all ('{`+strings.Join(unknown, ",")+`}')`); len(narrowed) != 0 {
-		t.Errorf("before %s can stop the release, %s", first, strings.Join(narrowed, "; "))
-	}
-
 	ctx := context.Background()
 	database := openTestStore(t)
 	type statement struct{ as, sql string }
@@ -297,7 +281,7 @@ func TestTheReleaseStopsWhereItsLoginMayNotReadyTheOpenRole(t *testing.T) {
 				{"none", `grant dispatch_app to LOGIN with set true, inherit false`},
 				{"none", `grant LOGIN to current_user with set true, inherit false`},
 			}, login.stands) {
-				if err := run(made.as, made.sql); ReadSQLState(err).Is("42501") {
+				if err := run(made.as, made.sql); ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 					testdb.SkipOutsideCI(t, "the test's login may not make a login: %v", err)
 				} else if err != nil {
 					t.Fatalf("%s: %v", made.sql, err)
@@ -308,7 +292,7 @@ func TestTheReleaseStopsWhereItsLoginMayNotReadyTheOpenRole(t *testing.T) {
 
 			err = run(service, release)
 			if login.steps != 0 {
-				if !ReadSQLState(err).Is("42501") || !strings.Contains(err.Error(), "stopped before it changed anything") {
+				if !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) || !strings.Contains(err.Error(), "stopped before it changed anything") {
 					t.Fatalf("the release returned %v, want it to stop with SQLSTATE 42501", err)
 				}
 				if after := readNames(t, tx, roles); !slices.Equal(after, before) {

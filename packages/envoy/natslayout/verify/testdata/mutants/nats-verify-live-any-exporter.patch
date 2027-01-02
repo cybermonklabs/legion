@@ -4,12 +4,12 @@
 # must fail: TestTheLiveNamesHaveExactlyOneCrossing/containment/stream-from-serving-instead
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -1074,7 +1074,7 @@
+@@ -947,7 +947,7 @@
  			}
  			switch {
  			case !natsgrant.SubjectsOverlap(i.Subject, live) && !natsgrant.SubjectsOverlap(local, live):
--			case a.Name == natslayout.ClientsAccount && i.From == holder && i.Subject == live && local == live:
-+			case a.Name == natslayout.ClientsAccount && i.Subject == live && local == live:
- 				crossings++
+-			case slices.Contains(readers, a.Name) && i.From == holder && i.Subject == crossing && local == crossing:
++			case slices.Contains(readers, a.Name) && i.Subject == crossing && local == crossing:
+ 				crossings[a.Name]++
  			default:
- 				j.refuse(RuleCatchupLiveExport, a.Name, local, "the stream import of %s from %s reaches %s, which only %s takes, from %s, the holder of %s, under its own name", i.Subject, i.From, live, natslayout.ClientsAccount, holder, native.MailboxStream)
+ 				j.refuse(RuleCatchupLiveExport, a.Name, local, "the stream import of %s from %s reaches %s, which only %s takes, from %s, the holder of %s, under its own name", i.Subject, i.From, live, strings.Join(readers, " and "), holder, native.MailboxStream)

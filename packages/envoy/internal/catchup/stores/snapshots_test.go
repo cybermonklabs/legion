@@ -567,7 +567,7 @@ func TestALookWaitsForNoOtherKind(t *testing.T) {
 func TestAnIndexIsAskedForBesideTheQuestionsOfAnotherKind(t *testing.T) {
 	t.Parallel()
 	const (
-		signIns   = 5
+		signIns   = indexQuestions
 		moves     = "KV_" + native.TransfersBucket
 		ofSignIns = "$KV." + native.TransfersBucket + ".ses_in"
 		ofAChange = "$KV." + native.TransfersBucket + ".ses_a"

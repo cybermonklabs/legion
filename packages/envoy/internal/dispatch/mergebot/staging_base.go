@@ -18,7 +18,7 @@ func (t *BuildTester) buildBaseFiles(ctx context.Context, s Staging) []BaseFile 
 			t.log().Warn("cannot read the base build", "repo", s.Repo, "base", s.BaseSHA, "staging", ref.Staging, "push", ref.Push, "error", err)
 			return BuildRead{}, false, err
 		}
-		i := slices.IndexFunc(events, BuildEvent.ReplayableResult)
+		i := slices.IndexFunc(events, func(e BuildEvent) bool { return e.Kind == BuildResult })
 		if i < 0 {
 			return BuildRead{}, false, nil
 		}

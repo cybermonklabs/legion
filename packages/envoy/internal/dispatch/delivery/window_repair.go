@@ -124,8 +124,8 @@ func (r *WindowReconcile) keepReadAtWhileCaughtUp(ctx context.Context, full stri
 
 const windowGapKeep = 7 * 24 * time.Hour
 
-// Sweep is one pass over the repositories. A complete one reads each repository whole, and so does
-// every pass with no event feed. Any other repairs each repository, and reads whole only one that
+// Sweep is one pass over the repositories. With no event feed it reads each repository whole.
+// With one it repairs each repository, and reads whole only one that
 // owes its cold start or its slow reconcile (windowColdStartOwed), or whose base has moved. The
 // answer says whether every repository was taken up for a whole read; the error names each one
 // whose read failed.
@@ -151,11 +151,17 @@ const windowGapKeep = 7 * 24 * time.Hour
 // is a failure of the pass, logged as not started. Each repository logs its result and failed
 // stage; the pass's line counts the repositories read completely (complete_reads); every call is
 // counted under the window caller.
-func (r *WindowReconcile) Sweep(ctx context.Context, complete bool) (bool, error) {
-	if r == nil || len(r.repos) == 0 {
+func (r *WindowReconcile) Sweep(ctx context.Context) (bool, error) {
+	if r == nil {
 		return true, nil
 	}
-	complete = complete || r.events == nil
+	return r.sweep(ctx, r.events == nil)
+}
+
+func (r *WindowReconcile) sweep(ctx context.Context, complete bool) (bool, error) {
+	if len(r.repos) == 0 {
+		return true, nil
+	}
 	outer := githubapp.WithInstallationReadRetry(githubrate.WithCaller(store.WithBackgroundPass(ctx), mergewindow.GitHubCaller), pageRetry(r.clock))
 	ctx, cancel := r.clock.WithTimeout(outer, windowPassTimeout)
 	defer cancel()
@@ -437,6 +443,8 @@ func (r *WindowReconcile) endWindowRepairs(ctx context.Context, repo string, bat
 						and w.default_branch = read.base and w.base_moved_at >= read.read_at)
 					and not exists (select from merge_window_base_force_pushes b where b.repo = d.repo
 						and b.base_ref = read.base and b.invalidated_at >= read.read_at)
+					and not exists (select from merge_window_base_moves_owed o where o.repo = d.repo
+						and o.base_ref = read.base and o.owed_at >= read.read_at)
 					else f.closed_head = read.head
 						and not exists (select from pull_request_heads h where lower(h.repo) = lower(d.repo) and h.number = d.number
 							and h.state = 'open')
@@ -446,7 +454,7 @@ func (r *WindowReconcile) endWindowRepairs(ctx context.Context, repo string, bat
 	return err
 }
 
-func markWindowLostBaseMove(ctx context.Context, pool *store.Pool, repo, branch, prior string) (bool, error) {
+func markWindowLostBaseMove(ctx context.Context, pool *store.Pool, repo, branch, prior string, priorMovedAt *time.Time) (bool, error) {
 	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{})
 	if err != nil {
 		return false, err
@@ -460,11 +468,12 @@ func markWindowLostBaseMove(ctx context.Context, pool *store.Pool, repo, branch,
 	}
 	var still bool
 	if err := tx.QueryRow(ctx, `
-		select coalesce((select default_branch = $2 and base_sha = $3 from merge_window_repositories where repo = $1 for update), false)`,
-		repo, branch, prior).Scan(&still); err != nil || !still {
+		select coalesce((select default_branch = $2 and base_sha = $3 and base_moved_at is not distinct from $4::timestamptz
+			from merge_window_repositories where repo = $1 for update), false)`,
+		repo, branch, prior, priorMovedAt).Scan(&still); err != nil || !still {
 		return false, err
 	}
-	if _, err := markWindowBaseForcePush(ctx, tx, repo, branch, nil, false); err != nil {
+	if _, err := markWindowBaseForcePush(ctx, tx, repo, branch, nil, false, false); err != nil {
 		return false, err
 	}
 	return true, tx.Commit(ctx)
@@ -510,16 +519,29 @@ func markWindowOwedBaseMove(ctx context.Context, tx pgx.Tx, repo, ref string) er
 		return err
 	}
 	defer rollbackOnItsOwnContext(ctx, branch)
-	var uncertain bool
-	err = branch.QueryRow(ctx, `select uncertain from merge_window_base_moves_owed where repo = $1 and base_ref = $2 for update`, repo, ref).Scan(&uncertain)
+	var uncertain, rewritten bool
+	var uncertainAt, rewrittenAt *time.Time
+	err = branch.QueryRow(ctx, `
+		select uncertain or coalesce(pushed_owed_at = owed_at and uncertain_pushed_at is not null, false), not uncertain,
+			case when pushed_owed_at = owed_at then nullif(uncertain_pushed_at, '-infinity') end,
+			case when pushed_owed_at = owed_at then nullif(rewrite_pushed_at, '-infinity') end
+		from merge_window_base_moves_owed where repo = $1 and base_ref = $2 for update`, repo, ref).Scan(&uncertain, &rewritten, &uncertainAt, &rewrittenAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if _, err := markWindowBaseForcePush(ctx, branch, repo, ref, nil, uncertain); err != nil {
-		return err
+	if uncertain {
+		if _, err := markWindowBaseForcePush(ctx, branch, repo, ref, uncertainAt, true, false); err != nil {
+			return err
+		}
+	}
+	if rewritten {
+		older := uncertain && uncertainAt == nil && rewrittenAt != nil
+		if _, err := markWindowBaseForcePush(ctx, branch, repo, ref, rewrittenAt, false, older); err != nil {
+			return err
+		}
 	}
 	if _, err := branch.Exec(ctx, `delete from merge_window_base_moves_owed where repo = $1 and base_ref = $2`, repo, ref); err != nil {
 		return err

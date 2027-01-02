@@ -18,7 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/results"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -153,8 +154,8 @@ func blockTextReads(t *testing.T, database *store.Store, document refstest.Seede
 	if err != nil {
 		t.Fatalf("resolve what alice may read: %v", err)
 	}
-	search := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: textsWords, Limit: searchkit.SearchDefaultLimitForTest, Who: caller.Recorded(), Viewer: viewer})
-	present := searchkit.SearchKindsStatementsForTest(searchkit.SearchKindsForTest(0))
+	search := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: textsWords, Limit: searchkit.SearchDefaultLimit, Who: caller.Recorded(), Viewer: viewer})
+	present := searchkit.SearchKindsStatementsForTest(searchkit.SearchKinds(0))
 	hit := func(row map[string]any) string {
 		if fmt.Sprint(row["id"]) != document.ID {
 			return ""
@@ -211,25 +212,25 @@ func blockTextReads(t *testing.T, database *store.Store, document refstest.Seede
 					}
 				}
 				return "no reading"
-			}, issues.DecisionEntriesReadForTest(), "BHP-1", refs.VisibilityArg(model.Actor{Kind: "user", ID: "alice"}), issues.EntryFactKindsForTest, pmdoc.WaitingTypes()),
+			}, nodes.DecisionEntriesReadForTest(), "BHP-1", refs.VisibilityArg(model.Actor{Kind: "user", ID: "alice"}), nodes.EntryFactKindsForTest, pmdoc.WaitingTypes()),
 			Want:  kept + ": " + document.Item(3, latest),
 			Takes: takesKept,
 		},
 		{Name: "approvedCheckHistorySQL", Read: sent(approved, checkkit.ApprovedCheckHistorySQLForTest, approvedArguments...), Want: approvedWant, Takes: approvedTakes},
-		{Name: "approvedCheckIndexSQL", Read: sent(approved, issues.ApprovedCheckIndexSQLForTest, approvedArguments...), Want: approvedWant, Takes: approvedTakes},
+		{Name: "approvedCheckIndexSQL", Read: sent(approved, results.ApprovedCheckIndexSQLForTest, approvedArguments...), Want: approvedWant, Takes: approvedTakes},
 		{
 			Name: "indexedCheckBlock of a kept block",
 			Read: func(ctx context.Context, tx *explaintest.RecordedTx) (string, error) {
-				check, err := issues.IndexedCheckBlockForTest(ctx, tx, issues.CheckBlockRefForTest{ArtifactID: document.ID, BlockID: kept})
-				return fmt.Sprintf("approved at %d", issues.IndexedCheckApprovalCandidateForTest(&check)), err
+				check, err := results.IndexedCheckBlockForTest(ctx, tx, results.CheckBlockRefForTest{ArtifactID: document.ID, BlockID: kept})
+				return fmt.Sprintf("approved at %d", results.IndexedCheckApprovalCandidateForTest(&check)), err
 			},
 			Want: fmt.Sprintf("approved at %d", pin),
 		},
 		{
 			Name: "indexedCheckBlock of a dropped block",
 			Read: func(ctx context.Context, tx *explaintest.RecordedTx) (string, error) {
-				check, err := issues.IndexedCheckBlockForTest(ctx, tx, issues.CheckBlockRefForTest{ArtifactID: document.ID, BlockID: dropped})
-				return fmt.Sprintf("approved at %d", issues.IndexedCheckApprovalCandidateForTest(&check)), err
+				check, err := results.IndexedCheckBlockForTest(ctx, tx, results.CheckBlockRefForTest{ArtifactID: document.ID, BlockID: dropped})
+				return fmt.Sprintf("approved at %d", results.IndexedCheckApprovalCandidateForTest(&check)), err
 			},
 			Want: "approved at 0",
 		},
@@ -299,10 +300,10 @@ func placeSeededBlocks(t *testing.T, database *store.Store, document *refstest.S
 	who := model.Actor{Kind: "user", ID: "alice", Viewer: model.ServerViewer}
 	node := graphstore.Node{Visibility: graphstore.VisibilityProject, State: graphstore.StateLive, Project: "BHP", MadeAt: at, MadeBy: who, SourceEvent: graphstore.NoEvent}
 	askNode, readingNode := node, node
-	askNode.Kind, askNode.ID, askNode.Supertag = graphstore.KindAsk, ask, graphstore.KindAsk
-	readingNode.Kind, readingNode.ID, readingNode.Supertag = refs.BlockNodeKind, reading, refs.ReadingSupertag
+	askNode.Type, askNode.ID = graphstore.TypeAsk, ask
+	readingNode.Type, readingNode.ID = graphstore.TypeReading, reading
 	if err := graphstore.Write(ctx, tx, []graphstore.Node{askNode, readingNode}, []graphstore.Tuple{{
-		FromKind: refs.BlockNodeKind, FromID: reading, Kind: graphstore.TuplePartOf, ToKind: graphstore.KindAsk, ToID: ask,
+		FromKind: refs.BlockNodeKind, FromID: reading, Kind: graphstore.LinkPartOf, ToKind: graphstore.KindAsk, ToID: ask,
 		At: at, Who: who, SourceEvent: graphstore.NoEvent, Asserted: true,
 	}}); err != nil {
 		t.Fatalf("state the reading's node: %v", err)

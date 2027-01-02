@@ -22,6 +22,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 )
 
+const (
+	routeToHidden    = "role:legion-hidden-planner"
+	routeToNoProject = "role:legion-nowhere-planner"
+	routeToOwnRole   = "role:legion-hidden-scribe"
+)
+
 type heldRoute struct {
 	route, issue, ask string
 	seen, unseen      string
@@ -103,6 +109,9 @@ func TestARouteThatAHiddenAgentHoldsReachesNobodyForWhoMayNotSeeIt(t *testing.T)
 		{route: "session:" + apitest.SightHiddenSession, seen: live, unseen: nobody},
 		{route: "role:hidden-silent", seen: silent, unseen: nobody},
 		{route: "session:" + reasonOtherAgent, seen: silent, unseen: nobody},
+		{route: routeToHidden, seen: "live " + reasonOpenAgent, unseen: nobody},
+		{route: routeToNoProject, seen: "live " + reasonOpenAgent, unseen: nobody},
+		{route: routeToOwnRole, unseen: nobody},
 		{route: "role:open", seen: "live " + reasonOpenAgent, unseen: "live " + reasonOpenAgent},
 		{route: "role:vacant", seen: nobody, unseen: nobody},
 	}
@@ -112,13 +121,13 @@ func TestARouteThatAHiddenAgentHoldsReachesNobodyForWhoMayNotSeeIt(t *testing.T)
 		w.read(t, w.outsider, "/api/v1/issues?project="+apitest.SightSeen)
 		return slices.ContainsFunc(trace.Take(), func(statement apitest.ListReadStatement) bool { return statement.Sql == access.RosterSessionsSQL })
 	}
-	check := func(w *reasonWorld, when string, told func(reasonReader) bool) {
+	check := func(w *reasonWorld, when string, told func(reasonReader, string) bool) {
 		t.Helper()
 		for _, reader := range []reasonReader{w.member, w.outsider, w.restricted, w.inside, w.agent} {
 			want, kept := map[string]string{}, map[string][]string{"live": {}, "holder_unresponsive": {}, "no_holder": {}}
 			for _, held := range routes {
 				reach := held.unseen
-				if told(reader) {
+				if told(reader, held.route) {
 					reach = held.seen
 				}
 				status, _, _ := strings.Cut(reach, " ")
@@ -173,16 +182,34 @@ func TestARouteThatAHiddenAgentHoldsReachesNobodyForWhoMayNotSeeIt(t *testing.T)
 	}
 	w := newReasonWorld(t, trace, func(w *reasonWorld) {
 		w.listener.set(func(l *reasonListener) {
-			l.roles = map[string][]string{apitest.SightHiddenSession: {"hidden-live"}, reasonOtherAgent: {"hidden-silent"}, reasonOpenAgent: {"open"}}
+			l.titles[w.agent.session] = reasonOpenTitle
+			l.roles = map[string][]string{
+				apitest.SightHiddenSession: {"hidden-live"}, reasonOtherAgent: {"hidden-silent"}, w.agent.session: {strings.TrimPrefix(routeToOwnRole, "role:")},
+				reasonOpenAgent: {"open", strings.TrimPrefix(routeToHidden, "role:"), strings.TrimPrefix(routeToNoProject, "role:")},
+			}
 			l.states = map[string]reasonState{reasonOtherAgent: {state: envoy.StateUnresponsive, seen: time.Now()}}
 		})
+		apitest.SeedSession(t, w.Rig.Database, w.agent.session, apitest.SightSeen)
+		for _, held := range routes {
+			if held.route == routeToOwnRole {
+				held.seen = "live " + w.agent.session
+			}
+		}
 		w.routedIssues(t, routes)
-		check(w, "while nothing is private", func(reader reasonReader) bool { return reader.name != w.restricted.name })
+		check(w, "while nothing is private", func(reader reasonReader, _ string) bool { return reader.name != w.restricted.name })
 		if asksWhomTheReaderSees(w) {
 			t.Error("a list reads which agents its reader sees while nothing is private")
 		}
 	})
-	check(w, "while the agents' project is private", func(reader reasonReader) bool { return reader.told })
+	check(w, "while the agents' project is private", func(reader reasonReader, route string) bool {
+		switch route {
+		case routeToNoProject:
+			return false
+		case routeToOwnRole:
+			return reader.told || reader.name == w.agent.name
+		}
+		return reader.told
+	})
 	if !asksWhomTheReaderSees(w) {
 		t.Error("a list does not read which agents its reader sees while a project is private")
 	}

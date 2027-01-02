@@ -223,7 +223,10 @@ async function withOldAddresses(use: (handle: EditorHandle) => void): Promise<vo
     awareness: null,
     blockSchema: compiledBlockSchema,
     onAskBlockHosts: () => {},
-    watchPicture: () => () => {},
+    watchPicture: (_route, onPicture) => {
+      onPicture(artifactVersionUrl("artifact-shot", 1));
+      return () => {};
+    },
     user: { color: "#f59e0b", name: "alice" },
     ydoc: new Y.Doc(),
   });
@@ -239,7 +242,9 @@ async function withOldAddresses(use: (handle: EditorHandle) => void): Promise<vo
 test("a document draws a picture and a link at an old file address by the page's own address", async () => {
   await withOldAddresses(({ view }) => {
     const drawn = within(view.dom);
-    expect(drawn.getByAltText("by slug").parentElement).toHaveAttribute(
+    const bySlug = drawn.getByAltText("by slug");
+    expect(bySlug).toHaveAttribute("src", artifactVersionUrl("artifact-shot", 1));
+    expect(bySlug.parentElement).toHaveAttribute(
       "data-dispatch-doc-picture",
       "dispatch://CORE-1/artifact/shot-png@v1"
     );

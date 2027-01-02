@@ -190,7 +190,7 @@ func deliveredGraph(events []*batchEvent, reads *graphReads, at time.Time) graph
 			toKind = graphstore.KindSession
 		}
 		write.claims = append(write.claims, graphstore.Claim{
-			FromKind: graphstore.KindRole, FromID: role, Kind: graphstore.TupleHeldBy,
+			FromKind: graphstore.KindRole, FromID: role, Kind: graphstore.LinkHeldBy,
 			ToKind: toKind, ToID: claim.holder,
 			At: claim.resolvedAt, Who: graphWriter, SourceEvent: claim.event,
 		})
@@ -221,8 +221,8 @@ func deliveredGraph(events []*batchEvent, reads *graphReads, at time.Time) graph
 			partOf(graphstore.KindPage, page, graphstore.KindSession, session, at, cause))
 	}
 	// A role name carries no length bound (model's roleRoutePattern), and the shared agent bearer
-	// can route an issue to one: a role of 1,400 bytes once failed graph_tuples_once with
-	// "index row size ... exceeds ... 2704" and the issue's outbox never drained again. The record
+	// can route an issue to one: a name past what an index row of graph_tuples holds fails the write
+	// with "index row size ... exceeds ... 2704", and the issue's outbox never drains. The record
 	// goes on without it. Every node, page and tuple whose address is past the store's bound is
 	// left out, so the record still commits and the stream drains; the role's row keeps answering
 	// from the old arm, and the census counts the address as a class of its own rather than a
@@ -300,7 +300,7 @@ func addressedRoles(event model.Event) []string {
 // reached, caused by the event that carried it.
 func deliveredTo(fromKind, fromID, toKind, toID string, at time.Time, event int64) graphstore.Tuple {
 	return graphstore.Tuple{
-		FromKind: fromKind, FromID: fromID, Kind: graphstore.TupleDeliveredTo,
+		FromKind: fromKind, FromID: fromID, Kind: graphstore.LinkDeliveredTo,
 		ToKind: toKind, ToID: toID,
 		At: at, Who: graphWriter, SourceEvent: event, Asserted: true,
 	}
@@ -310,7 +310,7 @@ func deliveredTo(fromKind, fromID, toKind, toID string, at time.Time, event int6
 // session under the role it claimed, each ending when the store is told a different one.
 func partOf(fromKind, fromID, toKind, toID string, at time.Time, event int64) graphstore.Claim {
 	return graphstore.Claim{
-		FromKind: fromKind, FromID: fromID, Kind: graphstore.TuplePartOf,
+		FromKind: fromKind, FromID: fromID, Kind: graphstore.LinkPartOf,
 		ToKind: toKind, ToID: toID,
 		At: at, Who: graphWriter, SourceEvent: event,
 	}

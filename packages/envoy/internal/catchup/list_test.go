@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/calls"
 	"github.com/sjawhar/envoy/internal/catchup/duties"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
+	"github.com/sjawhar/envoy/internal/catchup/search"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -56,8 +57,15 @@ type fakeCalls struct {
 	mail    func(caller calls.Caller, request native.SessionMailRequest) (native.SessionMailPage, error)
 	receipt func(caller calls.Caller, request native.SessionReceiptRequest) (native.SessionPlaces, error)
 	refuse  func(caller calls.Caller, request native.SessionRefuseRequest) (native.SessionRefuseResult, error)
+	page    func(ctx context.Context, request native.SessionReadRequest) (calls.StoredPage, search.Cleanup, error)
+	one     func(asked native.SessionReadOneRequest) (calls.StoredOne, error)
 	stands  func(session string) (native.HeartbeatMail, error)
 	follows func()
+	owed    func(session string, programs []map[string]uint64) (*calls.Owed, error)
+	report  func(session string, stopped lists.Case) (calls.Report, error)
+	again   func(request calls.GiveAgainRequest) (calls.Given, error)
+	place   func(session string) (calls.PlaceSet, error)
+	ends    func(session string, request native.MoveEndRequest) (native.MoveEndResult, error)
 	asked   atomic.Int64
 }
 
@@ -88,6 +96,16 @@ func (f *fakeCalls) Refuse(_ context.Context, _ stores.Conns, caller calls.Calle
 	return f.refuse(caller, request)
 }
 
+func (f *fakeCalls) ReadPage(ctx context.Context, _ stores.Conns, _ calls.Searcher, _ calls.Caller, request native.SessionReadRequest) (calls.StoredPage, search.Cleanup, error) {
+	f.asked.Add(1)
+	return f.page(ctx, request)
+}
+
+func (f *fakeCalls) ReadOne(_ context.Context, _ stores.Conns, _ calls.Caller, asked native.SessionReadOneRequest) (calls.StoredOne, error) {
+	f.asked.Add(1)
+	return f.one(asked)
+}
+
 func (f *fakeCalls) MailStands(_ context.Context, _ stores.Conns, session string) (native.HeartbeatMail, *calls.Followed, error) {
 	f.asked.Add(1)
 	mail, err := f.stands(session)
@@ -106,20 +124,47 @@ func (f *fakeCalls) NamesStand(context.Context, *stores.Store, string) error { r
 
 func (f *fakeCalls) GoThrough(context.Context, *stores.Store, string) error { return nil }
 
+func (f *fakeCalls) OldestOwed(_ context.Context, _ stores.Conns, session string, programs []map[string]uint64) (*calls.Owed, error) {
+	return f.owed(session, programs)
+}
+
+func (f *fakeCalls) Report(_ context.Context, _ stores.Conns, session string, stopped lists.Case) (calls.Report, error) {
+	f.asked.Add(1)
+	return f.report(session, stopped)
+}
+
+func (f *fakeCalls) GiveAgain(_ context.Context, _ stores.Conns, request calls.GiveAgainRequest) (calls.Given, error) {
+	f.asked.Add(1)
+	return f.again(request)
+}
+
+func (f *fakeCalls) SetPlace(_ context.Context, _ stores.Conns, session string) (calls.PlaceSet, error) {
+	f.asked.Add(1)
+	return f.place(session)
+}
+
+func (f *fakeCalls) EndByMove(_ context.Context, _ stores.Conns, session string, request native.MoveEndRequest) (native.MoveEndResult, error) {
+	f.asked.Add(1)
+	return f.ends(session, request)
+}
+
 type waveClock struct{ *clocktest.Fake }
 
 func (waveClock) AfterFunc(d time.Duration, end func()) clock.Timer {
 	return clock.Real().AfterFunc(d, end)
 }
 
+const benchOldMailBytes = 2 << 30
+
 type benchWith struct {
-	calls    *fakeCalls
-	grant    *natsgrant.Permissions
-	prepare  func(*catchup.Service)
-	notReady string
-	asksEnd  bool
-	twoSets  bool
-	dials    func(set topology.ServerSet, url string) string
+	calls     *fakeCalls
+	grant     *natsgrant.Permissions
+	prepare   func(*catchup.Service)
+	notReady  string
+	asksEnd   bool
+	noOldMail bool
+	twoSets   bool
+	dials     func(set topology.ServerSet, url string) string
 }
 
 type bench struct {
@@ -157,7 +202,10 @@ func startBench(t *testing.T, with benchWith) *bench {
 		return url, conn
 	}
 	url, stored := start(topology.LogServers)
-	values := catchup.Values{NATSURLs: []string{url}, TokenFile: tokenFile(t, benchToken)}
+	values := catchup.Values{NATSURLs: []string{url}, TokenFile: tokenFile(t, benchToken), OldMailBytes: benchOldMailBytes}
+	if with.noOldMail {
+		values.OldMailBytes = 0
+	}
 	b := &bench{
 		clock: clocktest.New(time.Now()), logs: &logtest.Buffer{}, calls: cmp.Or(with.calls, &fakeCalls{}),
 		conn: stored, answers: make(chan *natsgo.Msg, 64),
@@ -591,14 +639,16 @@ func TestAReplicaKeepsItsDutiesUntilItStops(t *testing.T) {
 		})
 	}})
 	first, second := testwait.Receive(t, "the first duty", begun), testwait.Receive(t, "the second duty", begun)
-	third := testwait.Receive(t, "the third duty", begun)
-	require.ElementsMatch(t, []string{"renewal", "lists", "looks"}, []string{first.name, second.name, third.name})
+	third, fourth := testwait.Receive(t, "the third duty", begun), testwait.Receive(t, "the fourth duty", begun)
+	require.ElementsMatch(t, []string{"renewal", "lists", "looks", "backlog"}, []string{first.name, second.name, third.name, fourth.name})
 	require.Regexp(t, `^[0-9a-f]{32}$`, first.settings.Holder)
 	require.Equal(t, first.settings.Holder, second.settings.Holder)
 	require.Equal(t, first.settings.Holder, third.settings.Holder)
+	require.Equal(t, first.settings.Holder, fourth.settings.Holder)
 	require.NotNil(t, first.work)
 	require.NotNil(t, second.work)
 	require.NotNil(t, third.work)
+	require.NotNil(t, fourth.work)
 
 	conns, release := first.settings.Hold()
 	require.Same(t, b.service.StorageLogin(), conns.Log)
@@ -623,7 +673,25 @@ func TestAReplicaKeepsItsDutiesUntilItStops(t *testing.T) {
 	require.Error(t, first.ctx.Err())
 	require.Error(t, second.ctx.Err())
 	require.Error(t, third.ctx.Err())
+	require.Error(t, fourth.ctx.Err())
 	require.Empty(t, begun)
+	require.NotContains(t, b.logs.String(), "ENVOY_CATCHUP_OLD_MAIL_GIB")
+}
+
+func TestAReplicaWithoutMemoryForOldMailLeavesItToTheOthers(t *testing.T) {
+	t.Parallel()
+	begun := make(chan string, 4)
+	b := startBench(t, benchWith{noOldMail: true, prepare: func(s *catchup.Service) {
+		s.KeepDutiesBy(func(ctx context.Context, _ duties.Settings, name string, _ duties.Work) {
+			begun <- name
+			<-ctx.Done()
+		})
+	}})
+	first, second, third := testwait.Receive(t, "the first duty", begun), testwait.Receive(t, "the second duty", begun), testwait.Receive(t, "the third duty", begun)
+	require.ElementsMatch(t, []string{"renewal", "lists", "looks"}, []string{first, second, third})
+	require.NoError(t, b.stop())
+	require.Empty(t, begun)
+	require.Equal(t, 1, strings.Count(b.logs.String(), "ENVOY_CATCHUP_OLD_MAIL_GIB is not set"))
 }
 
 func TestASessionCountsAsPresentUntilItsAbsenceIsKnown(t *testing.T) {

@@ -14,9 +14,11 @@ import (
 	"syscall"
 )
 
+const inheritedToolDirectory = "-inherited-dir"
+
 // RunHeld runs the held child's mode named by args (os.Args[1:]), using file for built-in tools.
 // If no held mode matches, ok is false and the caller runs the supervisor.
-func RunHeld(args []string, file func(name string, stdin io.Reader, stdout io.Writer) int) (code int, ok bool) {
+func RunHeld(args []string, file func(name, receipt string, reply int64, state, stages *os.Root, stdin io.Reader, stdout io.Writer) int) (code int, ok bool) {
 	if len(args) == 0 {
 		return 0, false
 	}
@@ -25,10 +27,31 @@ func RunHeld(args []string, file func(name string, stdin io.Reader, stdout io.Wr
 	if unprivileged {
 		rest = rest[1:]
 	}
+	if mode != ModeExec && mode != ModeFile {
+		return 0, false
+	}
+	if len(rest) < 2 || (mode == ModeFile && len(rest) != 4) {
+		return 125, true
+	}
+	dir := rest[0]
+	rest = rest[1:]
+	if dir != inheritedToolDirectory || unprivileged {
+		ready := os.NewFile(4, "directory-ready")
+		if err := enterToolDirectory(dir); err != nil {
+			fmt.Fprintf(ready, "%q: %v\n", dir, err)
+			_ = ready.Close()
+			return 125, true
+		}
+		_, err := ready.WriteString("\n")
+		_ = ready.Close()
+		if err != nil {
+			return 125, true
+		}
+	}
 	switch {
 	case mode == ModeExec:
 		return ExecHeld(unprivileged, rest), true
-	case mode == ModeFile && len(rest) == 1:
+	case mode == ModeFile:
 		if err := Gate(); err != nil {
 			return 125, true
 		}
@@ -38,7 +61,28 @@ func RunHeld(args []string, file func(name string, stdin io.Reader, stdout io.Wr
 				return 126, true
 			}
 		}
-		return file(rest[0], os.Stdin, os.Stdout), true
+		reply, err := strconv.ParseInt(rest[2], 10, 64)
+		if err != nil || reply <= 0 {
+			fmt.Fprintln(os.Stderr, "toolwrap: invalid file tool reply sequence")
+			return 125, true
+		}
+		stateFD := os.NewFile(5, "session-file-state")
+		state, err := os.OpenRoot("/proc/self/fd/5")
+		_ = stateFD.Close()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "toolwrap: open session file state: %v\n", err)
+			return 125, true
+		}
+		defer state.Close()
+		stageFD := os.NewFile(6, "executor-file-stages")
+		stages, err := os.OpenRoot("/proc/self/fd/6")
+		_ = stageFD.Close()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "toolwrap: open executor staging state: %v\n", err)
+			return 125, true
+		}
+		defer stages.Close()
+		return file(rest[0], rest[1], reply, state, stages, os.Stdin, os.Stdout), true
 	}
 	return 0, false
 }

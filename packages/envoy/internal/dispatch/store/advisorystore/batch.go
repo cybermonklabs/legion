@@ -21,17 +21,14 @@ type batchKey struct{}
 // Batch tracks only the advisory items of a pgx.Batch. Its zero value is ready to use. Queue
 // lock takes beside the caller's other statements, then send through Batch.Send. For a write
 // batch that already owns its queue and callbacks, track each advisory item with Track. The
-// queued query keeps its args; metadata travels separately in the context. A statement over keys
-// of several takes (QueueKeys) is an advisory item of the batch too.
+// queued query keeps its args; metadata travels separately in the context.
 type Batch struct {
 	takes map[*pgx.QueuedQuery]*attempt
-	keys  map[*pgx.QueuedQuery]*KeyAnswer
+	keys  batchKeys
 }
 
 // Queue adds one take, which Track gives its timed statement (timedStatement). Close normally
-// reads the result; use the returned item if consuming that result manually, which a part that
-// holds a statement over keys refuses (Send). In particular, read a multi-owner result through
-// QueuedTake.Query.
+// reads the result; use the returned item if consuming that result manually.
 func (b *Batch) Queue(batch *pgx.Batch, t Take) QueuedTake {
 	return b.Track(batch.Queue(t.statement.sql, t.args...), t)
 }
@@ -62,14 +59,13 @@ func (b *Batch) Track(q *pgx.QueuedQuery, t Take) QueuedTake {
 	item := QueuedTake{a}
 	fn := q.Fn
 	q.Fn = func(results pgx.BatchResults) error {
-		a.sent.called()
 		var err error
 		switch {
 		case fn != nil && !a.sent.failing():
 			r := &takeResults{BatchResults: results, item: item}
 			err = fn(r)
 			a.sent.closeOpened(err, r.rows)
-		case t.statement.Mode == Tried && !t.owners:
+		case t.statement.Mode == Tried && t.keys == nil:
 			_, err = item.try(results)
 		default:
 			_, err = item.exec(results)
@@ -90,40 +86,30 @@ func (b *Batch) Track(q *pgx.QueuedQuery, t Take) QueuedTake {
 // server's clock as the take starts (liftWithClock), and whose save has pgx prepare all of them
 // under the lift before it sends the part (liftedPrepare); a take that does not wait goes out
 // behind the server's clock alone. The take's own statement answers the clock at its grant
-// (timedStatement). The takes of another part of the same write batch are another send's. Each
-// statement over keys goes out right behind a probe of the registry's own, the part's clock
-// statement (clockSQL) in a part with takes and a select of 1 elsewhere, whose answer tells whether
-// Postgres ran the statement where both go out in one pgx batch (Batch.QueueKeys). A part with no
-// take and no statement over keys goes out as it is, except that while the batch holds a statement
-// over keys, the context of each part's send carries them all, so a part whose context ends counts
-// as cancelled each of them that has not answered, those of a later part included (TraceBatchEnd).
+// (timedStatement). The takes of another part of the same write batch are another send's. A part
+// with no take goes out as it is.
 // Batch.Send's rule for its sender: the sender sends a part on one transaction, under the context
 // that Batch.Send hands it, as one pgx batch or as several, which together hold the part's queued
 // queries, or copies of them, in their order, and nothing else; it runs nothing else on the
 // transaction between the pgx batches of the part; and it sends no pgx batch of the part after one
 // failed, that is, after pgx's Close of one answered an error, so that the results it returns
 // answer that failure on Close. A copy serves as its query: a take is known by its timed text
-// (openTake), and a statement over keys and its probe by their callbacks and the statement's
-// rewriter. To a sender that keeps the rule the registry answers exactly: a take whose statement a
-// later pgx batch runs is timed and recorded there as in one pgx batch, against the part's T0,
+// (openTake). To a sender that keeps the rule the registry answers exactly: a take whose statement
+// a later pgx batch runs is timed and recorded there as in one pgx batch, against the part's T0,
 // which the first pgx batch carried, except that one that is the first statement of its pgx batch
 // and that a fatal failure of the server's ends while it waits observes no wait (TraceBatchQuery);
-// a take whose statement has not run when the returned results close, or when its connection ends
-// before that, is not (TraceBatchEnd); and a statement over keys answers by its own pgx batch
-// (Batch.QueueKeys). Any other sender, such as one that sends a pgx batch of a part after one
-// failed, adds or reorders statements, runs other statements on the transaction between the pgx
-// batches of a part, sends under another context, or sends across the end of the transaction, gets
-// no exact answer from the registry, and rolls the transaction back on any failure.
-// Close the returned results as usual. Close alone reads the results of a part that holds a
-// statement over keys: their Exec, Query and QueryRow, and the readers of a QueuedTake given them,
-// read nothing and answer an error.
-// Before the last take or statement over keys, Send wraps the caller's callbacks
-// (sentPart.callback): it retains their first error, skips their later callbacks, closes the rows a
-// callback opened through Query or QueryRow and left open, and lets pgx keep reading. Close answers
-// that error.
+// and a take whose statement has not run when the returned results close, or when its connection
+// ends before that, is not (TraceBatchEnd). Any other sender, such as one that sends a pgx batch of
+// a part after one failed, adds or reorders statements, runs other statements on the transaction
+// between the pgx batches of a part, sends under another context, or sends across the end of the
+// transaction, gets no exact answer from the registry, and rolls the transaction back on any
+// failure.
+// Close the returned results as usual.
+// Before the last take, Send wraps the caller's callbacks (sentPart.callback): it retains their
+// first error, skips their later callbacks, closes the rows a callback opened through Query or
+// QueryRow and left open, and lets pgx keep reading. Close answers that error.
 // If the callback read its result cleanly before returning its own error, such as pgx.ErrNoRows,
-// later takes and statements over keys are still read and timed and their holds last to the
-// transaction's end.
+// later takes are still read and timed and their holds last to the transaction's end.
 // For a granted scalar try after a failed callback, reading depends on how the callback used
 // its result and on the query mode. With QueryExecModeExec, QueryExecModeSimpleProtocol or
 // QueryExecModeCacheStatement, a callback that returns without calling a BatchResults reader, or
@@ -132,26 +118,22 @@ func (b *Batch) Track(q *pgx.QueuedQuery, t Take) QueuedTake {
 // SimpleProtocol, but untimed in CacheStatement, where pgx hands that failure on to the reads
 // after it.
 func (b *Batch) Send(ctx context.Context, sender BatchSender, batch *pgx.Batch) pgx.BatchResults {
-	if len(b.takes) == 0 && len(b.keys) == 0 {
+	if b.keys.none(len(b.takes) == 0) {
 		return sender.SendBatch(ctx, batch)
 	}
-	takes, waits, added, callbacks, held := 0, 0, 0, 0, 0
+	takes, waits, added, callbacks, held := 0, 0, 1, 0, 0
 	var last *attempt
 	for _, q := range batch.QueuedQueries {
-		if k := b.keys[q]; k != nil {
-			last, held = &k.attempt, callbacks
-			added++
-			continue
-		}
 		a := b.takes[q]
+		if read := b.keys.attemptOf(q, a); read != nil {
+			last, held = read, callbacks
+		} else if q.Fn != nil {
+			callbacks++
+		}
 		if a == nil {
-			if q.Fn != nil {
-				callbacks++
-			}
 			continue
 		}
 		takes++
-		last, held = a, callbacks
 		if a.take.waits() {
 			waits++
 			added += 3
@@ -159,25 +141,20 @@ func (b *Batch) Send(ctx context.Context, sender BatchSender, batch *pgx.Batch) 
 			added++
 		}
 	}
-	if takes == 0 && len(b.keys) == 0 {
+	if b.keys.none(takes == 0) {
 		return sender.SendBatch(ctx, batch)
 	}
-	if takes != 0 {
-		added++
-	}
-	p := &sentPart{ctx: ctx, takes: b.takes, keys: b.keys, last: last, timed: takes != 0, attempts: make([]*attempt, 0, takes), prepares: make([]liftedPrepare, waits)}
-	batch.QueuedQueries = p.queue(batch.QueuedQueries, added+held, held)
-	return &partResults{BatchResults: sender.SendBatch(context.WithValue(ctx, batchKey{}, p), batch), part: p}
+	p := &sentPart{ctx: ctx, takes: b.takes, keys: b.keys.ofPart(), last: last, attempts: make([]*attempt, 0, takes), prepares: make([]liftedPrepare, waits)}
+	batch.QueuedQueries = p.probed(p.queue(batch.QueuedQueries, added+held, held))
+	return &partResults{BatchResults: p.keys.results(sender.SendBatch(context.WithValue(ctx, batchKey{}, p), batch)), part: p}
 }
 
 type sentPart struct {
 	ctx      context.Context
 	takes    map[*pgx.QueuedQuery]*attempt
-	keys     map[*pgx.QueuedQuery]*KeyAnswer
+	keys     partKeys
 	attempts []*attempt
-	answers  []*KeyAnswer
 	last     *attempt
-	timed    bool
 	prepares []liftedPrepare
 	at       time.Time
 	t0       time.Time
@@ -185,8 +162,6 @@ type sentPart struct {
 	arm      clockArm
 	clockArg [1]any
 	failed   error
-	seen     bool
-	calls    int
 	opened   openedRows
 	open     bool
 }
@@ -196,47 +171,33 @@ func (p *sentPart) client(server time.Time) time.Time { return p.at.Add(server.S
 func (p *sentPart) queue(queued []*pgx.QueuedQuery, added, callbacks int) []*pgx.QueuedQuery {
 	sent := make([]*pgx.QueuedQuery, 0, len(queued)+added-callbacks)
 	extra := make([]pgx.QueuedQuery, added)
-	if p.timed {
-		p.clockArg[0] = &p.arm
-		extra[0] = pgx.QueuedQuery{SQL: clockSQL, Arguments: p.clockArg[:], Fn: p.t0Callback}
-		sent = append(sent, &extra[0])
-		extra = extra[1:]
-	}
+	p.clockArg[0] = &p.arm
+	extra[0] = pgx.QueuedQuery{SQL: clockSQL, Arguments: p.clockArg[:], Fn: p.readT0}
+	sent = append(sent, &extra[0])
+	extra = extra[1:]
 	for _, q := range queued {
-		if k := p.keys[q]; k != nil {
-			k.part = p
-			p.answers = append(p.answers, k)
-			extra[0] = pgx.QueuedQuery{SQL: keyProbeSQL, Fn: k.probe}
-			if p.timed {
-				extra[0].SQL = clockSQL
-			}
-			sent = append(sent, &extra[0], q)
-			extra = extra[1:]
-			continue
-		}
 		a := p.takes[q]
 		switch {
-		case a == nil:
-			if callbacks == 0 || q.Fn == nil {
-				sent = append(sent, q)
-				continue
-			}
+		case callbacks > 0 && q.Fn != nil && p.keys.attemptOf(q, a) == nil:
 			callbacks--
 			extra[0] = *q
 			extra[0].Fn = p.callback(q.Fn)
 			sent = append(sent, &extra[0])
 			extra = extra[1:]
 			continue
+		case a == nil:
+			sent = append(sent, q)
+			continue
 		case a.take.waits():
 			extra[0].SQL = SaveStatementTimeout
-			extra[1] = pgx.QueuedQuery{SQL: liftWithClock, Fn: a.liftCallback}
+			extra[1] = pgx.QueuedQuery{SQL: liftWithClock, Fn: a.readLift}
 			extra[2].SQL = RestoreStatementTimeout
 			sent = append(sent, &extra[0], &extra[1], q, &extra[2])
 			p.prepares[0].arm(sent[len(sent)-4:])
 			p.prepares = p.prepares[1:]
 			extra = extra[3:]
 		default:
-			extra[0] = pgx.QueuedQuery{SQL: clockSQL, Fn: a.startCallback}
+			extra[0] = pgx.QueuedQuery{SQL: clockSQL, Fn: a.readStart}
 			sent = append(sent, &extra[0], q)
 			extra = extra[1:]
 		}
@@ -281,11 +242,6 @@ func (p *sentPart) releaseClock() {
 	}
 }
 
-func (p *sentPart) t0Callback(results pgx.BatchResults) error {
-	p.called()
-	return p.readT0(results)
-}
-
 func (p *sentPart) readT0(results pgx.BatchResults) error {
 	p.t0Read = true
 	rows, err := results.Query()
@@ -310,14 +266,11 @@ func (p *sentPart) readS(final net.Conn) {
 			return
 		}
 	}
-	locks := make([]string, 0, len(p.attempts)+len(p.answers))
+	locks := make([]string, 0, len(p.attempts))
 	for _, a := range p.attempts {
 		locks = append(locks, a.take.row.Name)
 	}
-	for _, k := range p.answers {
-		locks = append(locks, k.statement.row.Name)
-	}
-	noWriteClock(locks)
+	noWriteClock(p.keys.named(locks))
 }
 
 func noWriteClock(locks []string) {
@@ -327,11 +280,8 @@ func noWriteClock(locks []string) {
 func (p *sentPart) end(state *connection, err error) {
 	p.releaseClock()
 	if p.ended(err) {
-		for _, a := range p.attempts {
+		for _, a := range p.keys.with(p.attempts) {
 			a.cancel(state)
-		}
-		for _, k := range p.keys {
-			k.attempt.cancel(state)
 		}
 		return
 	}
@@ -420,8 +370,6 @@ func scanRow(rows pgx.Rows, dest ...any) error {
 // not, the server's clock ahead of it. Exec, Try, Query and the like read those answers too. A
 // take queued with Queue is read through its QueuedTake or by Close, never by a plain
 // results.Exec or results.Query, which would take an added statement's answer for the take's own.
-// In a part that holds a statement over keys Close alone reads it, and these readers answer an
-// error.
 type QueuedTake struct{ a *attempt }
 
 func (t QueuedTake) Exec(results pgx.BatchResults) (pgconn.CommandTag, error) {
@@ -518,21 +466,11 @@ func (t QueuedTake) readBefore(results pgx.BatchResults) error {
 }
 
 func (a *attempt) readLift(results pgx.BatchResults) error {
-	return results.QueryRow().Scan(nil, &a.serverStart)
+	return results.QueryRow().Scan(nil, nil, &a.serverStart)
 }
 
 func (a *attempt) readStart(results pgx.BatchResults) error {
 	return results.QueryRow().Scan(&a.serverStart)
-}
-
-func (a *attempt) liftCallback(results pgx.BatchResults) error {
-	a.sent.called()
-	return a.readLift(results)
-}
-
-func (a *attempt) startCallback(results pgx.BatchResults) error {
-	a.sent.called()
-	return a.readStart(results)
 }
 
 type waitedRows struct {

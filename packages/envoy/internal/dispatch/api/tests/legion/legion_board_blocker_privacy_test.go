@@ -30,10 +30,12 @@ func newBlockedAcrossProjects(t *testing.T) blockedAcrossProjects {
 	return newBlockedAcrossProjectsWith(t, testserver.TestServerOptions{})
 }
 
+// newBlockedAcrossProjectsWith makes a world whose live views of a reader who does not see every row run in the role of requests. Its
+// routes run as the tables' owner, so a test that reads a value in both proves the server's own checks too.
 func newBlockedAcrossProjectsWith(t *testing.T, options testserver.TestServerOptions) blockedAcrossProjects {
 	t.Helper()
 	handler, database, deps := testserver.NewTestServer(t, options)
-	storetest.TurnRowSecurityOn(t, database)
+	deps.Requests = storetest.Request(t, database)
 	world := blockedAcrossProjects{rig: testserver.HubOn(t, handler, database, deps, testserver.NewStillHubClock(), nil)}
 	apitest.SeedLegionProjects(t, handler, "SEEN", "HIDE")
 	apitest.NameLegionDaemon(t, handler, "SEEN", "http://legion-seen.internal:13370")
@@ -43,9 +45,27 @@ func newBlockedAcrossProjectsWith(t *testing.T, options testserver.TestServerOpt
 	at := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
 	apitest.SeedLegionObservation(t, database, "SEEN", world.held, legion.FieldPhase, `"awaiting_person"`, at)
 	apitest.SeedLegionObservation(t, database, "SEEN", world.held, legion.FieldWaitingOn, fmt.Sprintf(`{"kind":"ask","ask":%q}`, world.ask), at)
-	testserver.SeedMember(t, database, deps, "limited@example.com", "restricted", "SEEN")
+	testserver.SeedMember(t, database, deps, limitedReader, "restricted", "SEEN")
 	testserver.SeedMember(t, database, deps, "full@example.com", "full", "")
 	return world
+}
+
+const limitedReader = "limited@example.com"
+
+func (world blockedAcrossProjects) boardsOf(t *testing.T, login string) map[string][]byte {
+	t.Helper()
+	bodies := map[string][]byte{"the live view": world.liveBoard(t, login)}
+	for _, version := range []string{"v1", "v2"} {
+		path := "/api/" + version + "/projects/SEEN/legion/board"
+		response := apitest.DispatchRequest(t, world.rig.Handler, http.MethodGet, path, nil, login)
+		if login == limitedReader {
+			apitest.RequireRefused(t, response, http.StatusForbidden, "RESTRICTED_MEMBER")
+			continue
+		}
+		apitest.RequireTaken(t, login+" reads "+path, response, http.StatusOK)
+		bodies["GET "+path] = response.Body.Bytes()
+	}
+	return bodies
 }
 
 func (world blockedAcrossProjects) liveBoard(t *testing.T, login string) []byte {
@@ -54,6 +74,11 @@ func (world blockedAcrossProjects) liveBoard(t *testing.T, login string) []byte 
 }
 
 func (world blockedAcrossProjects) live(t *testing.T, login string, view core.DeliveryLiveView) []byte {
+	t.Helper()
+	return world.subscribe(t, login, view).Snapshot(t, legionIssueSub).Body
+}
+
+func (world blockedAcrossProjects) subscribe(t *testing.T, login string, view core.DeliveryLiveView) *testserver.FakeLiveConn {
 	t.Helper()
 	caller := model.BrowserActor(login)
 	viewer, err := api.ServerViewerOfForTest(api.DeliveryHubServerForTest(world.rig.Hub), t.Context(), caller)
@@ -66,12 +91,13 @@ func (world blockedAcrossProjects) live(t *testing.T, login string, view core.De
 	conn := testserver.NewFakeLiveConn()
 	world.rig.Hub.Subscribe(conn, frame)
 	passLegionDue(t, world.rig)
-	return conn.Snapshot(t, legionIssueSub).Body
+	return conn
 }
 
 // TestALegionCardThatAHiddenIssueBlocksSaysThatItIsBlocked reads one board while every project is public, and again once the
-// blocker's project is private. A card keeps its column and the word for its wait for every reader, on the route and in the live
-// view, whether or not the daemon's line names the blocker. A reader outside the blocker's project finds it nowhere in the answer.
+// blocker's project is private. A card keeps its column and the word for its wait for every reader, on the route, which refuses a
+// limited member, and in the live view, whether or not the daemon's line names the blocker. A reader outside the blocker's project
+// finds it nowhere in the answer.
 func TestALegionCardThatAHiddenIssueBlocksSaysThatItIsBlocked(t *testing.T) {
 	t.Parallel()
 	for name, lineEnd := range map[string]string{"the line names the blocker": `,"HIDE-1"`, "the line does not name it": ""} {
@@ -143,20 +169,15 @@ func TestALegionCardThatAHiddenIssueBlocksSaysThatItIsBlocked(t *testing.T) {
 			}
 			requireBoards := func(when string, hidden bool) {
 				t.Helper()
-				for _, login := range []string{"alice", "full@example.com", "limited@example.com"} {
-					hides := login == "limited@example.com" || hidden && login != "alice"
+				for _, login := range []string{"alice", "full@example.com", limitedReader} {
+					hides := login == limitedReader || hidden && login != "alice"
 					want := named
 					if hides {
 						want = unnamed
 					}
-					for _, version := range []string{"v1", "v2"} {
-						path := "/api/" + version + "/projects/SEEN/legion/board"
-						response := apitest.DispatchRequest(t, world.rig.Handler, http.MethodGet, path, nil, login)
-						apitest.RequireTaken(t, login+" reads "+path, response, http.StatusOK)
-						requireBoard(when+", GET "+path+" as "+login, response.Body.Bytes(), want, hides)
+					for what, body := range world.boardsOf(t, login) {
+						requireBoard(when+", "+what+" of "+login, body, want, hides)
 					}
-					live := world.liveBoard(t, login)
-					requireBoard(when+", the live view of "+login, live, want, hides)
 				}
 			}
 			requireBoards("with every project public", false)
@@ -183,15 +204,8 @@ func TestALegionBoardCountsNoHiddenIssue(t *testing.T) {
 
 	inside := fmt.Sprintf(`2 of 3 slots, 2 P0, 1 trees; priority 0 from %q in tree %[1]s`, world.blocker)
 	outside := fmt.Sprintf(`1 of 3 slots, 1 P0, 0 trees; priority 0 from "" in tree %s`, world.held)
-	for login, want := range map[string]string{"alice": inside, "full@example.com": outside, "limited@example.com": outside} {
-		bodies := map[string][]byte{"the live view": world.liveBoard(t, login)}
-		for _, version := range []string{"v1", "v2"} {
-			path := "/api/" + version + "/projects/SEEN/legion/board"
-			response := apitest.DispatchRequest(t, world.rig.Handler, http.MethodGet, path, nil, login)
-			apitest.RequireTaken(t, login+" reads "+path, response, http.StatusOK)
-			bodies["GET "+path] = response.Body.Bytes()
-		}
-		for what, body := range bodies {
+	for login, want := range map[string]string{"alice": inside, "full@example.com": outside, limitedReader: outside} {
+		for what, body := range world.boardsOf(t, login) {
 			var board core.LegionBoardResponseForTest
 			if err := json.Unmarshal(body, &board); err != nil {
 				t.Fatalf("%s of %s: %v: %s", what, login, err, body)
@@ -237,15 +251,8 @@ func TestTheDaemonsSettingsReachOnlyAReaderOfEveryProject(t *testing.T) {
 	}
 	boards := func(login string) map[string]string {
 		t.Helper()
-		bodies := map[string][]byte{"the live view": world.liveBoard(t, login)}
-		for _, version := range []string{"v1", "v2"} {
-			path := "/api/" + version + "/projects/SEEN/legion/board"
-			response := apitest.DispatchRequest(t, world.rig.Handler, http.MethodGet, path, nil, login)
-			apitest.RequireTaken(t, login+" reads "+path, response, http.StatusOK)
-			bodies["GET "+path] = response.Body.Bytes()
-		}
 		kept := map[string]string{}
-		for what, body := range bodies {
+		for what, body := range world.boardsOf(t, login) {
 			var board core.LegionBoardResponseForTest
 			if err := json.Unmarshal(body, &board); err != nil {
 				t.Fatalf("%s of %s: %v: %s", what, login, err, body)
@@ -273,11 +280,11 @@ func TestTheDaemonsSettingsReachOnlyAReaderOfEveryProject(t *testing.T) {
 	public := boards("alice")
 	require("with every project public", "alice", settings)
 	require("with every project public", "full@example.com", settings)
-	require("with every project public", "limited@example.com", "{}")
+	require("with every project public", limitedReader, "{}")
 	apitest.TakeProjectFromTheReader(t, database, world.rig.Deps.Events, "HIDE")
 	require("with the other project private", "alice", settings)
 	require("with the other project private", "full@example.com", "{}")
-	require("with the other project private", "limited@example.com", "{}")
+	require("with the other project private", limitedReader, "{}")
 	for what, board := range boards("alice") {
 		if board != public[what] {
 			t.Errorf("%s of a reader of every project changes as a project becomes private:\n%s\nwas\n%s", what, board, public[what])
