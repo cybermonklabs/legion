@@ -41,7 +41,7 @@ select input.kind, input.id, nullif(input.project_key, '') as project_key
 from unnest(node_kinds, node_ids, node_projects) as input(kind, id, project_key)
 ) t
     union all
-    select ((t.to_kind <> 'value') and (t.from_kind = 'session') and (t.from_id is not null)) or ((t.to_kind = 'session') and (t.to_id is not null)) or ((t.to_kind <> 'value') and ('session' = t.from_kind) and (t.from_id is not null)) or ((t.to_kind <> 'value') and (not (t.to_kind = 'person' and t.kind in ('alias_of', 'answered_by', 'authored_by', 'decided_by', 'kept_by', 'removed_by'))) and ('session' = case t.to_kind when 'lens_block' then 'block' else t.to_kind end) and (t.to_id is not null)) or ((t.from_kind = 'interaction') and (t.to_kind = 'value') and ('session' = t.from_kind) and (t.from_id is not null)) as names_sessions,
+    select ((t.to_kind <> 'value') and (t.from_kind = 'session') and (t.from_id is not null)) or ((t.to_kind = 'session') and (t.to_id is not null)) or (((t.to_kind <> 'value' or t.from_kind in ('attestation', 'attestation_run', 'milestone', 'plan', 'priority', 'pull_request_attestation', 'step'))) and ('session' = t.from_kind) and (t.from_id is not null)) or ((t.to_kind <> 'value') and (not (t.to_kind = 'person' and t.kind in ('alias_of', 'answered_by', 'authored_by', 'decided_by', 'kept_by', 'removed_by'))) and ('session' = case t.to_kind when 'lens_block' then 'block' else t.to_kind end) and (t.to_id is not null)) or ((t.from_kind = 'interaction') and (t.to_kind = 'value') and ('session' = t.from_kind) and (t.from_id is not null)) as names_sessions,
       ((t.to_kind <> 'value') and (t.from_kind = 'session') and t.from_id is not null) or ((t.to_kind = 'session') and t.to_id is not null) as names_agent_sessions,
       ((t.to_kind in ('artifact', 'document'))) or ((t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block'))) as names_artifacts,
       ((t.to_kind = 'ask') and t.to_id is not null) or ((t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block')) and (t.to_id like 'ask/%')) as names_asks,
@@ -51,7 +51,7 @@ from unnest(node_kinds, node_ids, node_projects) as input(kind, id, project_key)
       ((t.to_kind = 'message') and t.to_id is not null) or ((t.to_kind in ('block', 'comment_block', 'ask_block', 'message_block')) and (t.to_id like 'message/%')) as names_messages,
       false as names_going_requests,
       false as names_going_runs,
-      ((t.to_kind <> 'value') and t.from_kind is not null and t.from_id is not null) or ((t.to_kind = 'value') and t.from_kind is not null and t.from_id is not null) or ((t.to_kind <> 'value') and (not (t.to_kind = 'person' and t.kind in ('alias_of', 'answered_by', 'authored_by', 'decided_by', 'kept_by', 'removed_by'))) and t.to_id is not null) or (t.from_kind is not null and t.from_id is not null) or ((t.from_kind = 'interaction') and (t.to_kind = 'value') and t.from_kind is not null and t.from_id is not null) as names_graph_nodes
+      (((t.to_kind <> 'value' or t.from_kind in ('attestation', 'attestation_run', 'milestone', 'plan', 'priority', 'pull_request_attestation', 'step'))) and t.from_kind is not null and t.from_id is not null) or ((not (t.to_kind <> 'value' or t.from_kind in ('attestation', 'attestation_run', 'milestone', 'plan', 'priority', 'pull_request_attestation', 'step'))) and t.from_kind is not null and t.from_id is not null) or ((t.to_kind <> 'value') and (not (t.to_kind = 'person' and t.kind in ('alias_of', 'answered_by', 'authored_by', 'decided_by', 'kept_by', 'removed_by'))) and t.to_id is not null) or (t.from_kind is not null and t.from_id is not null) or ((t.from_kind = 'interaction') and (t.to_kind = 'value') and t.from_kind is not null and t.from_id is not null) as names_graph_nodes
     from (
 select input.from_kind, input.from_id, input.kind, input.to_kind, input.to_id
 from unnest(tuple_from_kinds, tuple_from_ids, tuple_kinds, tuple_to_kinds, tuple_to_ids)
@@ -100,7 +100,7 @@ select (t.from_id)::text as id from (
 select input.from_kind, input.from_id, input.kind, input.to_kind, input.to_id
 from unnest(tuple_from_kinds, tuple_from_ids, tuple_kinds, tuple_to_kinds, tuple_to_ids)
   as input(from_kind, from_id, kind, to_kind, to_id)
-) t where t.to_kind <> 'value' and 'session' = t.from_kind and t.from_id is not null
+) t where (t.to_kind <> 'value' or t.from_kind in ('attestation', 'attestation_run', 'milestone', 'plan', 'priority', 'pull_request_attestation', 'step')) and 'session' = t.from_kind and t.from_id is not null
 union all
 select (t.to_id)::text as id from (
 select input.from_kind, input.from_id, input.kind, input.to_kind, input.to_id
