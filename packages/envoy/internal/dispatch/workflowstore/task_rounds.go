@@ -197,7 +197,13 @@ func (w *TaskWorkflow) RecordTaskDecision(ctx context.Context, tx pgx.Tx, a *Tas
 		r.ID, decision, serial, tested.Head, tested.NotPassed); err != nil {
 		return err
 	}
+	changed := a.Report == nil || a.Report.ID != r.ID
 	a.Report, a.Decision, a.CheckSerial, a.ChecksNotPassed = &r, decision, serial, tested.NotPassed
+	if changed {
+		if err := w.rebindBranchPull(ctx, tx, a); err != nil {
+			return err
+		}
+	}
 	if tested.Head != "" {
 		a.TestedCommit = tested.Head
 	}
@@ -535,6 +541,12 @@ func (w *TaskWorkflow) returnableAttempt(a *TaskAttempt) bool {
 	_, task := w.MatchTask(a.TaskKey)
 	return task != nil && task.TaskKey() == a.TaskKey && selectedAttempt(slot, a) && slot.ClosedAt == nil &&
 		(w.Plan.TaskByKey(a.TaskKey) == nil || w.localInputsMatchPlan(a, *task))
+}
+
+func (w *TaskWorkflow) roundReturns(a *TaskAttempt) bool {
+	return w.returnableAttempt(a) && slices.ContainsFunc(w.FailureRounds, func(round TaskFailureRound) bool {
+		return slices.Contains(round.Failed, a.ID) && w.roundInputsCurrent(round)
+	})
 }
 
 // LegacyTaskRetry returns the current evidence for a settled failure that an earlier daemon can take.

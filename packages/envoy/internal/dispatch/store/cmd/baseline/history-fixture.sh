@@ -40,6 +40,11 @@ phase 'listing the objects of the pinned trees'
     "$git" -C "$upstream" rev-parse "$pin:packages/envoy"
     "$git" -C "$upstream" ls-tree -r -t --format='%(objecttype) %(objectname)' "$pin:packages/envoy" |
       awk '$1 != "commit" { print $2 }'
+    if "$git" -C "$upstream" rev-parse -q --verify "$pin:dispatch/internal" > /dev/null; then
+      "$git" -C "$upstream" ls-tree --object-only "$pin:dispatch" -- .gitattributes
+      "$git" -C "$upstream" ls-tree -r -t --format='%(objecttype) %(objectname)' "$pin:dispatch/internal" |
+        awk '$1 != "commit" { print $2 }'
+    fi
   done
 } | LC_ALL=C sort -u > "$work/needed"
 
@@ -58,11 +63,16 @@ phase 'packing the pinned objects'
 cp "$upstream/shallow" "$repo/shallow"
 "$git" -C "$repo" update-ref refs/remotes/origin/main "$main"
 
+needs_dispatch() {
+  "$git" -C "$repo" grep -q -F -e '=> ../../dispatch/internal' "$1" -- packages/envoy/go.mod
+}
+
 check_archive() {
-  local commit=${1%%=*} sum=${1#*=}
-  if ! "$git" -C "$repo" --attr-source="$commit" -c tar.umask=0002 archive --worktree-attributes --format=tar "$commit" -- packages/envoy |
+  local commit=${1%%=*} sum=${1#*=} trees=(packages/envoy)
+  if needs_dispatch "$commit"; then trees+=(dispatch/internal); fi
+  if ! "$git" -C "$repo" --attr-source="$commit" -c tar.umask=0002 archive --worktree-attributes --format=tar "$commit" -- "${trees[@]}" |
     sha256sum --check --status <(printf '%s  -\n' "$sum"); then
-    printf 'baseline history: packages/envoy archive of %s does not match SHA-256 %s\n' "$commit" "$sum" >&2
+    printf 'baseline history: the archive of %s does not match SHA-256 %s\n' "$commit" "$sum" >&2
     exit 1
   fi
 }
@@ -74,6 +84,10 @@ tar -C "$work" --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf "$
 for pin in "${@%%=*}"; do
   mkdir -p "$work/sums/$pin"
   "$git" -C "$repo" show "$pin:packages/envoy/go.sum" > "$work/sums/$pin/go.sum"
+  if needs_dispatch "$pin"; then
+    mkdir -p "$work/sums/$pin/dispatch"
+    "$git" -C "$repo" show "$pin:dispatch/internal/go.sum" > "$work/sums/$pin/dispatch/go.sum"
+  fi
 done
 phase 'downloading the Go modules every pinned go.sum names'
 bash "$downloader" "$go" "$pinned" "$work/sums" "$out/goproxy" baseline_history sums

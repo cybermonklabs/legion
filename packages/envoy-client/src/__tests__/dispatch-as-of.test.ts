@@ -63,6 +63,7 @@ async function readBothWays(
     readonly noHistory: readonly string[];
     readonly parts: readonly string[];
     readonly fields: readonly string[];
+    readonly atTheCutOnly?: readonly string[];
   }
 ): Promise<{ readonly present: Run; readonly past: Run }> {
   const present = await standIn.run(argv);
@@ -90,7 +91,7 @@ async function readBothWays(
   }).toEqual({
     present: [],
     past: [],
-    answersAtTheCut: answers.sort(),
+    answersAtTheCut: [...answers, ...(expected.atTheCutOnly ?? [])].sort(),
     noHistoryAtThePresent: [...expected.noHistory].sort(),
     leftOut: named.length === 0 ? ["nothing"] : named,
   });
@@ -142,7 +143,7 @@ const RESULTS_FIELDS = [
   "whether the words of a check moved after each result",
 ];
 
-const WHOAMI = "GET /api/v1/whoami";
+const WHOAMI = "GET /api/v2/me";
 
 function seen(run: Run) {
   return {
@@ -203,7 +204,7 @@ describe("each read command with and without --as-of", () => {
   test("read of an issue leaves out the graph, the coverage and liveness, and says nothing present of its route or claim", async () => {
     const { present, past } = await readBothWays(READ_FORMS.issue, {
       noHistory: [
-        "GET /api/v1/issues/{key}/coverage",
+        "GET /api/v2/issues/{key}/coverage",
         "GET /api/v2/agents/states",
         "GET /api/v2/issues/{key}",
         "GET /api/v2/issues/{key}/reference-summary",
@@ -523,7 +524,8 @@ describe("each read command with and without --as-of", () => {
 
   test("results at a cut prints what GitHub says now, and a check version no index holds, as left out", async () => {
     const { present, past } = await readBothWays(READ_FORMS.results, {
-      noHistory: [],
+      noHistory: ["GET /api/v2/issues/{key}/checks"],
+      atTheCutOnly: ["GET /api/v1/issues/{key}/results"],
       parts: [],
       fields: RESULTS_FIELDS,
     });

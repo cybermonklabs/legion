@@ -29,7 +29,7 @@ func TestOnlyARowWithAPartPassesItsCondition(t *testing.T) {
 	}
 	comment := insert(`insert into comments (issue_key, author, body) values ('CORE-1', '{"kind":"user","id":"bob"}', 'Is it lit?')`)
 	ask := insert(`insert into asks (issue_key, author, question) values ('CORE-1', '{"kind":"session","id":"s1"}', 'Who lights it?')`)
-	direct := insert(`insert into messages (author, body, target) values ('{"kind":"user","id":"bob"}', 'Hi', 'session:s1')`)
+	direct := insert(`insert into comments (author, body, direct_session_id) values ('{"kind":"user","id":"bob"}', 'Hi', 's1')`)
 	LetThreadRowsLackAPart(t, database)
 	PlantSnoozeAlone(t, database, "bob", "ask", ask)
 	PlantConversation(t, database, "bob", direct, ConversationMark{ReadThrough: time.Now()})
