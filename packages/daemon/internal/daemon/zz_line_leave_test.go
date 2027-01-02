@@ -39,6 +39,7 @@ type lineRun struct{ ID, Kind, Role, Run, Task, Result, Session, Forgotten strin
 const (
 	lineLookWaits = 4 * time.Minute
 	// ownNamePlan defines a role of the plan's own that is only named as Legion's retrospective is.
+	ownNameRole   = "retro"
 	ownNamePrompt = "# The plan's own retro\n\nProbe the change under the name retro."
 	ownNamePlan   = ":::plan_role{#retro type=\"testing\" model=\"" + planProberModel + "\"}\n" + ownNamePrompt + "\n:::\n\n"
 )
@@ -148,7 +149,7 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 	} else if steps == nil {
 		steps = ownerStepsDefault
 	} else if stands == "ownnamestep" || stands == "ownnameboth" {
-		artifact = r.document("plan.md", ownNamePlan+planOf("implementer", string(claim.RoleRetro)))
+		artifact = r.document("plan.md", ownNamePlan+planOf("implementer", ownNameRole))
 		if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
 			t.Fatalf("register_plan of a plan whose own role is named retro = %d %s, want 200", status, body)
 		}
@@ -324,7 +325,7 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 		time.Sleep(5 * time.Second)
 	case "ownnamestep", "ownnameboth":
 		r.runStep("implementer", answerPass, phase.Step)
-		own := r.worker(claim.RoleRetro)
+		own := r.worker(claim.Role(ownNameRole))
 		own.take()
 		if stands == "ownnamestep" {
 			own.endTurn()
