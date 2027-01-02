@@ -187,26 +187,32 @@ func TestARankMoveChecksRevokedAccessAfterItsLastRetry(t *testing.T) {
 			t.Parallel()
 			probe := &holdRankNeighbourRead{}
 			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: probe})
-			open := apitest.CreateListedIssues(t, handler, "OPEN", 3)
+			open := apitest.CreateListedIssues(t, handler, "OPEN", 2)
 			after := apitest.CreateListedIssues(t, handler, "VAULT", 1)[0]
 			testserver.SeedMember(t, database, deps, "bob", "full", "")
-			for key, rank := range map[string]string{open[0]: "U", open[1]: "M", open[2]: "T", after: "F"} {
+			for key, rank := range map[string]string{open[0]: "U", open[1]: "M", after: "F"} {
 				apitest.SeedExec(t, database, "set the rank of "+key, `update issues set rank = $2 where key = $1`, key, rank)
 			}
 			attempt := 0
-			var changeGap func()
-			changeGap = func() {
-				apitest.SeedExec(t, database, "change the issue immediately after the named neighbor",
-					`update issues set rank = $2 where key = $1`, open[1], []string{"C", "M", "C"}[attempt])
+			setBeforeRank := func(rank string) {
+				apitest.SeedChange(t, database, "change the rank of the named before neighbor",
+					`update issues set rank = $2 where key = $1`, open[1], rank)
+			}
+			var makeUnordered func()
+			makeUnordered = func() {
+				setBeforeRank("C")
 				attempt++
 				if attempt < 3 {
-					probe.arm(changeGap, 2)
+					probe.arm(func() {
+						setBeforeRank("M")
+						probe.arm(makeUnordered, 2)
+					}, 2)
 				} else if mode == "revoked" {
 					testserver.MakeMessageProjectPrivate(t, deps)
 				}
 			}
-			probe.arm(changeGap, 2)
-			patch := map[string]any{"rank": map[string]string{"after": after}}
+			probe.arm(makeUnordered, 3)
+			patch := map[string]any{"rank": map[string]string{"after": after, "before": open[1]}}
 			if mode == "revoked" {
 				requireRankPatchRefusal(t, handler, open[0], patch, http.StatusBadRequest, "RANK_INPUT", "rank neighbor does not exist")
 			} else {
