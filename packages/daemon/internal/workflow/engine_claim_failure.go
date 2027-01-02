@@ -86,8 +86,8 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		return intake.Result{}, err
 	}
 	if !works {
-		e.logOnCommit(ctx, failedClaimHeldNothing, append(failedClaimFields(*issue, fact), "phase", s.at())...)
-		return intake.Result{}, nil
+		return intake.Result{}, e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree,
+			Role: claim.RoleArchitect, Generation: issue.Generation, RetryFailedLaunch: new(uint64(1))})
 	}
 	if works, err := e.claimWorksOn(ctx, tx, s, fact.Role, fact.Claim); err != nil || !works {
 		if err != nil {
