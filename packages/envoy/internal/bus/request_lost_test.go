@@ -677,8 +677,13 @@ func TestAConfirmedRequestWhoseFlushFollowsTheDropAnswersTheLossAtTheDrop(t *tes
 
 func TestAConfirmedRequestWhoseAnswerIsInItsInboxAtTheDropAnswersIt(t *testing.T) {
 	t.Parallel()
-	for _, form := range confirmedRequestForms("ses_answer_in_inbox") {
-		t.Run(form.name, func(t *testing.T) {
+	dropped := confirmedRequestForms("ses_answer_in_inbox")
+	for i, form := range append(dropped, confirmedRequestForms("ses_answer_in_drained_inbox")...) {
+		name, drains := form.name, i >= len(dropped)
+		if drains {
+			name += " whose connection drains"
+		}
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			uri := testnats.URL(t)
 			owner, err := ConnectOwningStream([]string{uri})
@@ -705,20 +710,24 @@ func TestAConfirmedRequestWhoseAnswerIsInItsInboxAtTheDropAnswersIt(t *testing.T
 			testwait.Receive(t, "the request's flush", gate.entered)
 			testwait.Receive(t, "the hold to forward the server's answer to the request to the client", answered)
 			flushConn(t, "the client's connection once the answer came", conn)
-			hold.Cut()
-			testwait.Until(t, "the connection to read RECONNECTING once the hold was cut (the last read is its status)", func() (nats.Status, bool) {
-				status := conn.Status()
-				return status, status == nats.RECONNECTING
-			})
-			hold.Restore()
-			testwait.Until(t, "the client to reconnect through the hold (the last read is its reconnect count)", func() (uint64, bool) {
-				count := conn.Stats().Reconnects
-				return count, count > reconnects && conn.IsConnected()
-			})
+			if drains {
+				drainToItsEnd(t, conn)
+			} else {
+				hold.Cut()
+				testwait.Until(t, "the connection to read RECONNECTING once the hold was cut (the last read is its status)", func() (nats.Status, bool) {
+					status := conn.Status()
+					return status, status == nats.RECONNECTING
+				})
+				hold.Restore()
+				testwait.Until(t, "the client to reconnect through the hold (the last read is its reconnect count)", func() (uint64, bool) {
+					count := conn.Stats().Reconnects
+					return count, count > reconnects && conn.IsConnected()
+				})
+			}
 			gate.unblock()
 			got := testwait.Receive(t, "the request's answer", answers)
 			if got != nil {
-				t.Fatalf("a request whose answer was in its inbox when its connection dropped before its flush answered %v (the loss: %t, unsent: %t), want the server's answer", got, errors.Is(got, ErrRequestLostWithConnection), RequestUnsent(got))
+				t.Fatalf("a request whose answer was in its inbox when its connection ended before its flush answered %v (the loss: %t, unsent: %t), want the server's answer", got, errors.Is(got, ErrRequestLostWithConnection), RequestUnsent(got))
 			}
 		})
 	}
@@ -749,6 +758,7 @@ func TestAReadIsAskedAgainOnlyWhereItsTryEndedTheWait(t *testing.T) {
 	for _, row := range []struct {
 		name   string
 		before func(t *testing.T, conn *nats.Conn, inbox string)
+		reply  string
 		want   error
 		again  bool
 	}{
@@ -760,20 +770,28 @@ func TestAReadIsAskedAgainOnlyWhereItsTryEndedTheWait(t *testing.T) {
 			}
 			flushConn(t, "the request", conn)
 		}, want: nats.ErrNoResponders},
+		{name: "a drain left the answer unread", before: func(t *testing.T, conn *nats.Conn, inbox string) {
+			if err := conn.Publish(inbox, []byte("answered")); err != nil {
+				t.Fatalf("answer the request: %v", err)
+			}
+			drainToItsEnd(t, conn)
+		}, reply: "answered"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			conn := testnats.Connect(t, testnats.URL(t))
 			t.Cleanup(conn.Close)
 			inbox := conn.NewInbox()
-			replies, err := conn.SubscribeSync(inbox)
+			arrived := make(chan *nats.Msg, nats.RequestChanLen)
+			replies, err := SubscribeReplies(conn, inbox, arrived)
 			if err != nil {
 				t.Fatalf("subscribe the inbox: %v", err)
 			}
 			row.before(t, conn, inbox)
 			client := &Client{clock: tryEndsClock{clock.Real()}}
-			if reply, again, err := client.nextReply(testnats.Context(t), replies, time.Second); reply != nil || again != row.again || !errors.Is(err, row.want) {
-				t.Fatalf("a wait whose try ended right after it answered = %v, asked again %t, %v; want %t, %v", reply, again, err, row.again, row.want)
+			reply, again, err := client.nextReply(testnats.Context(t), replies, arrived, time.Second)
+			if (reply != nil) != (row.reply != "") || reply != nil && string(reply.Data) != row.reply || again != row.again || !errors.Is(err, row.want) {
+				t.Fatalf("a wait whose try ended right after it answered = %+v, asked again %t, %v; want %q, %t, %v", reply, again, err, row.reply, row.again, row.want)
 			}
 		})
 	}
@@ -890,6 +908,18 @@ func confirmedRequestForms(session string) []confirmedRequestForm {
 			retries: true,
 		},
 	}
+}
+
+func drainToItsEnd(t *testing.T, conn *nats.Conn) {
+	t.Helper()
+	flushConn(t, "the connection before its drain", conn)
+	if err := conn.Drain(); err != nil {
+		t.Fatalf("drain the connection: %v", err)
+	}
+	testwait.Until(t, "the drain to close the connection (the last read is its status)", func() (nats.Status, bool) {
+		status := conn.Status()
+		return status, status == nats.CLOSED
+	})
 }
 
 func flushConn(t *testing.T, what string, conn *nats.Conn) {
