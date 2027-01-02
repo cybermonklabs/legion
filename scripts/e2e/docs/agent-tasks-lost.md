@@ -32,8 +32,8 @@ Each run is made for Oh My Pi and for Claude Code.
 |---|---|---|---|
 |11|A late refusal brings back a task that a newer one has replaced|`cancelled`|The report of the cancelled launch gets its answer before the agent starts the new task. The old task gets no launch, and each start gives the new one|
 |12|The refusal of the first try comes during the second try, and it counts for the second one|`lost-model`; also the run `daemon-down` of `agent-roles.sh --case model-errors`|The turn after the failed one works on, and its report counts for the one launch. The run does not count the tries of the launcher|
-|13|Nobody knows whether a send arrived, so it goes out again and the agent gets the task twice|`lost-sent`|Envoy takes the message and its answer is lost. The daemon sends it again under the same key, and the agent has one message and one launch|
-|14|Two paths show the agent one task|`lost-sent`; also `one-message`, `task-start`|In `lost-sent` no line of the task's text stands in the message about the launch. In `one-message` each launch has one message. In `task-start` each call of `dispatch task start` gives the same text|
+|13|Nobody knows whether a send arrived, so it goes out again and the agent gets the task twice|`lost-sent`|Envoy takes the message and its answer is lost. The daemon sends it again under the same key and Envoy takes it again, and the agent has one message and one launch|
+|14|Two paths show the agent one task|`lost-sent`; also `one-message`, `task-start`|In `lost-sent` no line of the task's text stands in any message to the agent. In `one-message` each launch has one message. In `task-start` each call of `dispatch task start` gives the same text|
 |15|A newer task replaces a task between the question of the agent and its start|`start-taken`|The task is cancelled while its agent asks for it every second. After the request that registers the new plan, the start is refused with the reason and gives the old text no more|
 |16|The report is there, and a late refusal or a restart starts the task again|`agent-report.sh --case lost-answer`, `agent-report.sh --case lost-disk-counted`|The answer to the report is lost, or the pod is lost after the report. Dispatch keeps one report, and no new launch starts while the run watches: two minutes in `lost-answer`, and the time of `AGENT_REPORT_HOLD` in `lost-disk-counted`|
 |17|A stop takes the task out of one place and leaves it in another|`agent-stop.sh --case backlog`|A person moves the issue to Backlog. For ten minutes no agent starts on it|
@@ -64,6 +64,7 @@ This is the code in which the same loss could be today, and the run that would s
 - Number 8 and number 13: v1 had one key for each assignment.
   On v2, the key names the issue, the attempt and the launch (`packages/daemon/internal/daemon/taskway_notice.go`).
   Without the launch in the key, `ten-pods` fails, and with a new key for each send, `lost-sent` fails.
+  The daemon uses a second key only when Envoy reports that messages reach the session again and the task has not been started, and the agent must have one message then too.
 
 - Number 11: v1 had a late refusal that gave the task back.
   On v2, the answer to a late report only goes to the saved report on the disk of the pod (`packages/daemon/internal/agentrun/saved.go`).

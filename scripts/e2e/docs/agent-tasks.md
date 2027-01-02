@@ -55,8 +55,8 @@ The issue texts are in `scripts/e2e/agent-tasks-texts/`, and `scripts/e2e/agent-
 |`quiet`|The implementer leaves a background job running and declares no wait; then it waits for the job, a person stops its next turn, and at last it sends its report|It is asked once, within 5 seconds after its first turn; nobody asks it in five minutes of its wait, in five minutes after the stop and in ten minutes after its report, and nobody asks the architect|
 |`start-other`|Two implementers, `one` and `two`, each have a task; by message, each of them asks Dispatch for the task of `one` with its own login|Dispatch refuses `two` with the status 403 and the code `RUN_REPORT_FORBIDDEN`, and the same request then gives `one` its task|
 |`start-taken`|The implementer `one` runs `dispatch task start` every second; its task is cancelled and planned again for the implementer `two`, while the daemon gets its answers 6 seconds late|After the request that registers the new plan, no start gives the cancelled task, and the first one is refused with the reason; the new task has one launch, in the session of `two`, and a report|
-|`lost-sent`|Envoy takes the message about the implementer's launch, and the daemon does not get the answer; the agent's start gets no answer until Envoy has taken the message a second time|The second send has the same key, the message has no line of the text of the task and is in the conversation once, and the task has one launch and a report|
-|`lost-daemon`|Envoy takes no message about the implementer's launch, and the daemon is stopped after it tried to send one; then Envoy takes messages again and the daemon starts|The new daemon sends the message, it is in the conversation once, and the task has one launch and a report|
+|`lost-sent`|Envoy takes the message about the implementer's launch, and the daemon does not get the answer; the agent's start gets no answer until Envoy has taken the message a second time|Envoy takes the message twice with the same key, no message to the agent has a line of the text of the task, the message about the launch is in the conversation once, and the task has one launch and a report|
+|`lost-daemon`|Envoy takes no message about the implementer's launch, and the daemon is stopped after it tried to send one; then Envoy takes messages again and the daemon starts|The new daemon sends the message, it is in the conversation once, no message to the agent has a line of the text of the task, and the task has one launch and a report|
 |`lost-both`|The agent works on its task and gets a message, and its program is killed before the message is in the conversation|The new program has the message once, each start after the kill gives it the same task, and it reports that task|
 |`lost-job`|The agent starts a background job, declares a wait for it and ends its turn; the end of the job starts a turn, which the agent ends without a report, and a minute later a message of this run tells it to go on|The end of the job starts a turn, the launch of the task is still open after it, and the agent reports the task in the turn of the message|
 |`lost-model`|The model answers 529 while the agent works on its task, until a turn has failed|The task gets its report from the same launch|
@@ -199,16 +199,22 @@ Repeat such a run.
 - In `start-taken`, the daemon gets its answers late, so that the program of the cancelled task lives long enough to ask once more.
   Without that fault the daemon ends the program within a second or two.
   The daemon can also interrupt the turn at once, and then the agent hears no refusal and the run exits 2.
-  The time of the cancellation is that of the request with the new plan, so a start in the second after it can still give the old task.
+  The time of the cancellation is that of the request with the new plan, so a start in the two seconds after it can still give the old task.
+  When Dispatch gets two plans between two looks of the run, about 5 seconds apart, nobody knows which one cancelled the task, and the run exits 2.
   The run shows a cancelled launch.
   It shows no launch that a second launch in another session replaced, and no launch that the daemon ended by itself.
   `TestALaunchThatWasTakenIsNamedAndAReportedOneIsNot` in `packages/envoy/internal/dispatch/api/tests/workflow/agent_task_test.go` has each of them.
 
 - `lost-sent` and `lost-daemon` do not show a message that Envoy took and lost.
+  For such a message the daemon has a second key, the first one with `/reached/` and a time behind it.
+  It sends the message again with that key when Envoy reports that messages reach the session again and the task has not been started.
+  The run names such a message in a line of its own, and the conversation must still have the message about the launch only once.
+  No run has shown such a message yet.
 
 - In `lost-both`, nobody sees whether the agent program had the message in its memory, as in `killed-before`.
 
 - In `lost-job`, the text tells the agent to end the turn of its job without a report.
+  When the job ends before the first turn is over, or when the agent is at work as the message to go on comes, the run exits 2.
   How fast that turn comes is in no judge of this script.
 
 - In `lost-model`, all agents of the issue get the error, and no run lasts until the last try of the launcher.
