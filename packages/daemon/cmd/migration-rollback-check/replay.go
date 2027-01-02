@@ -733,7 +733,9 @@ const replayWaysBackHook = "rollback_replay_ways_back.go"
 // mark the database holds. The memory is the database's own: a second chain on that database skips the
 // way back, and a second database, in the same test or another, runs it. A clone takes no comment from
 // its template. Under Grouped, exec only gathers the blocks, so a second chain on a database that holds
-// such a mark fails its group rather than skip the way back. A project key is checked as Run checks it.
+// such a mark fails its group rather than skip the way back. It asks about every candidate migration
+// before it runs the first way back, since a newer way back can delete an older migration's row. A
+// project key is checked as Run checks it.
 const replayWaysBackSource = `package testrollback
 
 import (
@@ -749,6 +751,18 @@ import (
 // rollbackReplayComment is the comment that the database has now, or null.
 const rollbackReplayComment = "shobj_description((select oid from pg_database where datname = current_database()), 'pg_database')"
 
+type rollbackReplayWayBack struct {
+	Version     int
+	Name        string
+	Block       string
+	KeepsItsRow bool
+}
+
+// rollbackReplayMark is the mark, in a database's comment, of the way back of version that ran on it.
+func rollbackReplayMark(version int) string {
+	return "legion-rollback-replay-ran-" + strconv.Itoa(version)
+}
+
 func rollbackReplayWaysBack(t testing.TB, projects []string, exec func(string) error) {
 	t.Helper()
 	dir := os.Getenv("LEGION_ROLLBACK_MIGRATIONS")
@@ -759,28 +773,26 @@ func rollbackReplayWaysBack(t testing.TB, projects []string, exec func(string) e
 	if err != nil {
 		t.Fatalf("rollback replay: read the candidate's ways back: %v", err)
 	}
-	var newer []struct {
-		Version     int
-		Name        string
-		Block       string
-		KeepsItsRow bool
-	}
+	var newer []rollbackReplayWayBack
 	if err := json.Unmarshal(data, &newer); err != nil {
 		t.Fatalf("rollback replay: read the candidate's ways back: %v", err)
 	}
+	var selected []rollbackReplayWayBack
 	for _, wayBack := range newer {
-		ranMark := "legion-rollback-replay-ran-" + strconv.Itoa(wayBack.Version)
 		unrecorded := fmt.Sprintf("rollback replay: version %d is not recorded", wayBack.Version)
 		ran := fmt.Sprintf("rollback replay: the way back of version %d ran on this database", wayBack.Version)
 		probe := fmt.Sprintf("do $rollback_replay$ begin if not exists (select from schema_version where version = %d) then "+
 			"raise exception '%s'; end if; if position(' %s ' in ' ' || coalesce(%s, '') || ' ') > 0 then "+
-			"raise exception '%s'; end if; end $rollback_replay$;", wayBack.Version, unrecorded, ranMark, rollbackReplayComment, ran)
+			"raise exception '%s'; end if; end $rollback_replay$;", wayBack.Version, unrecorded, rollbackReplayMark(wayBack.Version), rollbackReplayComment, ran)
 		if err := exec(probe); err != nil {
 			if strings.Contains(err.Error(), unrecorded) || strings.Contains(err.Error(), ran) {
 				continue
 			}
 			t.Fatalf("rollback replay: ask whether the database records %s: %v", wayBack.Name, err)
 		}
+		selected = append(selected, wayBack)
+	}
+	for _, wayBack := range selected {
 		blocks := []string{wayBack.Block}
 		if strings.Contains(wayBack.Block, "<PROJECT>") {
 			if len(projects) == 0 {
@@ -801,7 +813,7 @@ func rollbackReplayWaysBack(t testing.TB, projects []string, exec func(string) e
 		}
 		if wayBack.KeepsItsRow {
 			mark := "do $rollback_replay$ begin execute format('comment on database %I is %L', current_database(), " +
-				"concat_ws(' ', " + rollbackReplayComment + ", '" + ranMark + "')); end $rollback_replay$;"
+				"concat_ws(' ', " + rollbackReplayComment + ", '" + rollbackReplayMark(wayBack.Version) + "')); end $rollback_replay$;"
 			if err := exec(mark); err != nil {
 				t.Fatalf("rollback replay: mark the candidate's way back of %s as run on the database: %v", wayBack.Name, err)
 			}

@@ -4210,7 +4210,9 @@ func TestChain(t *testing.T) {
 // run, run the previous release's chain alone. A candidate way back that keeps its schema_version row
 // runs once on each database: the database holds a mark of it, so a second chain on that database skips
 // it, and a second database, in the same test or another, runs it. One that deletes its row runs again
-// after the migration is rolled forward. A previous way back that still fails after the
+// after the migration is rolled forward. The chain asks about each candidate migration before the first
+// way back runs, so a newer way back that deletes an older migration's row leaves that older way back to
+// run. A previous way back that still fails after the
 // candidate's, a candidate way back that fails, a project key that is no key, and a probe that fails
 // for another reason fail the test.
 func TestTheReplayRunsTheCandidatesWaysBackBeforeThePreviousReleasesChain(t *testing.T) {
@@ -4238,9 +4240,9 @@ func TestTheReplayRunsTheCandidatesWaysBackBeforeThePreviousReleasesChain(t *tes
 	const newColumn = "drop outbox.first_reading;\ndelete from schema_version where version = 20270101045242;"
 	const migratedDatabase = "20261224031636 20261224031758 20270101045242"
 	for _, tc := range []struct {
-		name, wayBack, recorded, outbox, through, projects, runs, tests, databases, remigrate, probeError, wantFailure string
-		migrated                                                                                                       bool
-		wantRan                                                                                                        []string
+		name, wayBack, newer, recorded, outbox, through, projects, runs, tests, databases, remigrate, probeError, wantFailure string
+		migrated                                                                                                              bool
+		wantRan                                                                                                               []string
 	}{
 		{name: "a clone of the candidate-migrated template", wayBack: newColumn, migrated: true, recorded: migratedDatabase, outbox: "id,kind,first_reading",
 			wantRan: []string{"probe 20270101045242", "drop outbox.first_reading;", "copy outbox from task_branch_rows_removed;", "copy outbox from daemon_task_writes_removed;"}},
@@ -4281,6 +4283,11 @@ func TestTheReplayRunsTheCandidatesWaysBackBeforeThePreviousReleasesChain(t *tes
 			wantRan: []string{"probe 20270101045242", "drop outbox.first_reading;", "copy outbox from task_branch_rows_removed;",
 				"copy outbox from daemon_task_writes_removed;", "probe 20270101045242", "drop outbox.first_reading;",
 				"copy outbox from task_branch_rows_removed;", "copy outbox from daemon_task_writes_removed;"}},
+		{name: "a newer candidate way back that deletes an older candidate migration's row", wayBack: newColumn,
+			newer: "delete from schema_version where version = 20270101045242;\ndelete from schema_version where version = 20270101050000;", migrated: true,
+			recorded: migratedDatabase + " 20270101050000", outbox: "id,kind,first_reading",
+			wantRan: []string{"probe 20270101050000", "probe 20270101045242", "delete from schema_version where version = 20270101045242;",
+				"drop outbox.first_reading;", "copy outbox from task_branch_rows_removed;", "copy outbox from daemon_task_writes_removed;"}},
 		{name: "a project key that holds <PROJECT>", wayBack: "project <PROJECT>;\n" + newColumn, migrated: true, recorded: migratedDatabase,
 			outbox: "id,kind,first_reading", projects: "<PROJECT>", wantRan: []string{"probe 20270101045242"},
 			wantFailure: "rollback replay: the candidate's way back of " + candidate + ` needs a project key, got "<PROJECT>"`},
@@ -4299,7 +4306,17 @@ func TestTheReplayRunsTheCandidatesWaysBackBeforeThePreviousReleasesChain(t *tes
 			if err := os.WriteFile(filepath.Join(migrationsDir, candidate), []byte(source), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if err := writeReplayWaysBack(migrationsDir, filepath.Join(tree, "internal/store/migrations"), 1); err != nil {
+			pending := 1
+			if tc.newer != "" {
+				const newer = "20270101050000_outbox_first_reading_kept.up.sql"
+				source := "-- " + newer + ": a migration whose way back deletes the older candidate migration's row.\n--\n-- " +
+					strings.ReplaceAll(tc.newer, "\n", "\n-- ") + "\nselect 1;\n"
+				if err := os.WriteFile(filepath.Join(migrationsDir, newer), []byte(source), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				pending++
+			}
+			if err := writeReplayWaysBack(migrationsDir, filepath.Join(tree, "internal/store/migrations"), pending); err != nil {
 				t.Fatal(err)
 			}
 			variables := []string{"GOWORK=off", "CGO_ENABLED=0", "FIXTURE_RECORDED=" + tc.recorded, "FIXTURE_OUTBOX=" + tc.outbox, "FIXTURE_KEPT=id,kind",
