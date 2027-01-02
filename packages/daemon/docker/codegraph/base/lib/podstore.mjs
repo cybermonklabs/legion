@@ -254,23 +254,39 @@ function sameVolume(a, b, env) {
   return fs.statSync(nearest(a)).dev === fs.statSync(nearest(b)).dev;
 }
 
-// The engines that have a directory in the store (a directory, no link).
+// The engines that have a directory in the store (a directory, no link). A root that cannot be read throws, and a name
+// whose lstat fails for another reason than absence is kept, so the walk that reads it fails and names the error: an
+// unreadable store never reads as empty (review pass 4).
 function engineHashes(root) {
+  let names;
   try {
-    return fs
-      .readdirSync(root)
-      .filter((name) => ENGINE_HASH.test(name) && isRealDir(path.join(root, name)));
-  } catch {
-    return [];
+    names = fs.readdirSync(root);
+  } catch (error) {
+    if (error.code === "ENOENT") return [];
+    throw error;
   }
+  return names.filter((name) => {
+    if (!ENGINE_HASH.test(name)) return false;
+    try {
+      return fs.lstatSync(path.join(root, name)).isDirectory();
+    } catch (error) {
+      return error.code !== "ENOENT";
+    }
+  });
 }
 
 // The repositories that have a directory in the store, under any engine: [{ repo, repositoryId }], by name and ID. A
-// directory of the walk that cannot be read (other than one that is not there) adds its error's code to errors, so the
-// census and gc name what discovery could not see (review pass 4).
+// directory of the walk that cannot be read (other than one that is not there), the root included, adds its error's
+// code to errors, so the census and gc name what discovery could not see (review pass 4).
 export function storeRepositories(root, { errors = [] } = {}) {
   const found = new Map();
-  for (const engine of engineHashes(root)) {
+  let engines = [];
+  try {
+    engines = engineHashes(root);
+  } catch (error) {
+    errors.push(errorReason(error));
+  }
+  for (const engine of engines) {
     const walk = (dir, parts) => {
       let names;
       try {

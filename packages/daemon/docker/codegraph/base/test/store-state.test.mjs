@@ -483,3 +483,35 @@ test("a staging entry that is a symbolic link counts none of the bytes of the di
   run(["gc"], e);
   assert.ok(fs.existsSync(path.join(outside, "big.bin")), "gc keeps the file outside the store");
 });
+
+// FreshReview6812 pass 4: a store root that could not be read (mode 000), or whose engine directories could not be
+// examined (mode 0400), read as empty: census `empty`, gc `ok`, no failed row, on a store that holds a base.
+for (const [label, mode, control] of [
+  ["cannot be read", 0o000, (store) => fs.readdirSync(store)],
+  ["cannot be searched", 0o400, (store) => fs.lstatSync(path.join(store, ENGINE))],
+])
+  test(`a store root that ${label}: the census and gc fail with its code, not empty or ok`, () => {
+    const e = env({ CODEGRAPH_BASES_GC_LOOP: "off" });
+    const store = e.CODEGRAPH_BASES_STORE;
+    fakeBase(store, gen(2), 2, MiB);
+    fs.chmodSync(store, mode);
+    try {
+      assert.throws(() => control(store), { code: "EACCES" }, `CONTROL: the store root ${label}`);
+      const census = run(["store-state", "--json"], e);
+      assert.equal(census.code, 1, census.stdout);
+      assert.equal(census.json.state, "partial");
+      assert.deepEqual(
+        census.json.failed.map((f) => [f.repo, f.repositoryId, f.error]),
+        [[null, null, "EACCES"]],
+        "what discovery could not read is a failed row"
+      );
+      const gc = run(["gc"], e);
+      assert.equal(gc.code, 1, gc.stdout);
+      assert.deepEqual(
+        gc.json.failed.map((f) => [f.repo, f.repositoryId, f.error]),
+        [[null, null, "EACCES"]]
+      );
+    } finally {
+      fs.chmodSync(store, 0o755);
+    }
+  });
