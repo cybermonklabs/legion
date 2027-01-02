@@ -6,8 +6,9 @@
 // Every figure of work comes from the spans the store records of a session (SpanSource), keyed by
 // the session's ID alone. A span is stored when its work ends, so a reader knows the last step a
 // session ended and never the step it runs now; a session with no span in the window has no record
-// there, which the answer says with a null StartedAt, never with 0. A subagent's parent is not
-// known, so a subagent is counted under its issue and not under an agent. Who a session is, the
+// there, which the answer says with a null StartedAt, never with 0. A subagent's parent is the
+// session of the span that the subagent's first span names as its parent; where that span is not
+// in the read, the subagent is counted under its issue with no parent. Who a session is, the
 // issues it worked on, whether it still holds them and the events it wrote come from Dispatch's
 // own record (Record). A figure that is not known is null beside an Unknown that says why, the
 // window is half-open and at most activity.MaxWindow, and the viewer's access is read again before
@@ -22,15 +23,18 @@ import (
 
 // SessionDetail is the answer of GET /api/v2/sessions/{id}/activity: one session inside the
 // window. SessionID, AgentName, Role, Title and Issues say who it is: AgentName is the name of a
-// subagent's agent and empty for an agent of Legion, and Issues are the issues of the viewer's
-// scope that it worked on. Alive and Ended say whether Dispatch's record shows it still holding
-// one of them. Every figure of work comes from its spans: StartedAt and LastEventAt are the start
-// of its first span and the end of its newest one, and all of them are null or empty when it has
-// no span in the window. SpansUnknown is set when the spans could not be read at all, and then no
-// figure of work is known. Events are the events of the scope's issues that it wrote.
+// subagent's agent and empty for an agent of Legion, ParentSessionID is a subagent's parent when
+// its first span names it, and Issues are the issues of the viewer's scope that it worked on.
+// Alive and Ended say whether Dispatch's record shows it still holding one of them. Every figure
+// of work comes from its spans: StartedAt and LastEventAt are the start of its first span and the
+// end of its newest one, and all of them are null or empty when it has no span in the window.
+// Subagents are the sessions below it, at any depth, each with its own parent. SpansUnknown is set
+// when the spans could not be read at all, and then no figure of work is known. Events are the
+// events of the scope's issues that it wrote.
 type SessionDetail struct {
 	SessionID        string                  `json:"session_id"`
 	AgentName        string                  `json:"agent_name"`
+	ParentSessionID  *string                 `json:"parent_session_id"`
 	Role             *string                 `json:"role"`
 	Title            *string                 `json:"title"`
 	Issues           []IssueRef              `json:"issues" nullable:"false"`
@@ -52,7 +56,23 @@ type SessionDetail struct {
 	LongestToolCalls []SessionToolCall       `json:"longest_tool_calls" nullable:"false"`
 	Cost             *SessionCost            `json:"cost"`
 	CostUnknown      *activity.Unknown       `json:"cost_unknown"`
+	Subagents        []SessionSubagent       `json:"subagents" nullable:"false"`
 	Events           []activity.TimelineMark `json:"events" nullable:"false"`
+}
+
+// SessionSubagent is one session below another inside the window: its ID, its parent, its agent's
+// name, and the figures of work of its own spans.
+type SessionSubagent struct {
+	SessionID       string              `json:"session_id"`
+	ParentSessionID string              `json:"parent_session_id"`
+	AgentName       string              `json:"agent_name"`
+	StartedAt       *time.Time          `json:"started_at"`
+	LastEventAt     *time.Time          `json:"last_event_at"`
+	LastStep        *SessionStep        `json:"last_step"`
+	Errors          *int                `json:"errors"`
+	TimeByPart      *SpanTime           `json:"time_by_part"`
+	Activity        []SpanBucket        `json:"activity" nullable:"false"`
+	Compactions     []SessionCompaction `json:"compactions" nullable:"false"`
 }
 
 // IssueRef is an issue of the viewer's scope: its key and its title.

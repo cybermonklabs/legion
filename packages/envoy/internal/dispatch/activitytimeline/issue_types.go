@@ -8,24 +8,25 @@ import (
 
 // IssueSessions is the answer of GET /api/v2/issues/{key}/activity/sessions: the agents that worked
 // on one issue inside the window, in the role the request names or in every role when it names
-// none, by the start of their first span, then by session ID; and one sum over the issue's
-// subagents, whose parents are not known. An agent is a session of the issue that Dispatch's record
-// names, or whose spans name the issue with no agent name. A subagent is a session whose spans name
-// the issue and an agent. SpansUnknown is set when the spans could not be read, and then every
-// figure of work is null or empty and the subagents are not known.
+// none, by the start of their first span, then by session ID, each with the sum over its
+// subagents; and one sum over the issue's subagents whose agent is not known. An agent is a session
+// of the issue that Dispatch's record names, or whose spans name the issue with no agent name. A
+// subagent is a session whose spans name the issue and an agent; it belongs to the agent its chain
+// of parents reaches. SpansUnknown is set when the spans could not be read, and then every figure
+// of work is null or empty and SubagentsParentUnknown is null.
 type IssueSessions struct {
-	Issue        IssueRef          `json:"issue"`
-	ObservedAt   time.Time         `json:"observed_at"`
-	Window       activity.Window   `json:"window"`
-	BucketMs     int64             `json:"bucket_ms"`
-	Buckets      int               `json:"buckets"`
-	SpansUnknown *activity.Unknown `json:"spans_unknown"`
-	Items        []IssueAgent      `json:"items" nullable:"false"`
-	Subagents    *SubagentSum      `json:"subagents"`
+	Issue                  IssueRef          `json:"issue"`
+	ObservedAt             time.Time         `json:"observed_at"`
+	Window                 activity.Window   `json:"window"`
+	BucketMs               int64             `json:"bucket_ms"`
+	Buckets                int               `json:"buckets"`
+	SpansUnknown           *activity.Unknown `json:"spans_unknown"`
+	Items                  []IssueAgent      `json:"items" nullable:"false"`
+	SubagentsParentUnknown *SubagentSum      `json:"subagents_parent_unknown"`
 }
 
 // IssueAgent is one agent of an issue inside the window, with the figures SessionDetail gives it
-// save its longest calls and its events.
+// save its longest calls and its events, and the sum over the subagents below it.
 type IssueAgent struct {
 	SessionID    string              `json:"session_id"`
 	Role         *string             `json:"role"`
@@ -42,9 +43,10 @@ type IssueAgent struct {
 	Compactions  []SessionCompaction `json:"compactions" nullable:"false"`
 	Cost         *SessionCost        `json:"cost"`
 	CostUnknown  *activity.Unknown   `json:"cost_unknown"`
+	Subagents    SubagentSum         `json:"subagents"`
 }
 
-// SubagentSum is the sum over the subagents of an issue inside the window: how many there were and
+// SubagentSum is the sum over a set of subagents inside the window: how many there were and
 // how many of each agent name, how many were active in each bucket, how many compactions they
 // recorded, and their time, each subagent's own time added up.
 type SubagentSum struct {
