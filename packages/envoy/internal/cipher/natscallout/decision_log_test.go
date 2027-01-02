@@ -250,6 +250,8 @@ func signIns(t *testing.T) []signInRow {
 		signedFor(t, programCluster, programAccount): {account: programAccount, issued: now, expiry: now.Add(time.Hour)},
 		signedFor(t, programCluster, agentAccount):   {account: agentAccount, issued: now, expiry: now.Add(time.Hour)},
 	})
+	unreadPrograms := programs
+	unreadPrograms.Hold = holdUnknown.Hold
 	unreadHold := service
 	unreadHold.Hold = holdUnknown.Hold
 	unreadLabels := service
@@ -304,6 +306,7 @@ func signIns(t *testing.T) []signInRow {
 		{name: "past the waiting bound", deps: on(sessionpath.Native), req: session, past: waitingRefusal(1), want: refusedAs("session", "waiting_bound")},
 		{name: "an issuer that cannot be reached", deps: noIssuer, req: listener, want: signinlog.Line{Kind: "service", Answer: "service_token_not_verified", Undecided: true}},
 		{name: "a hold that cannot be read", deps: holdUnknown, req: session, want: refusedAs("session", "hold_unknown")},
+		{name: "a program while the hold cannot be read", deps: unreadPrograms, req: programRequest(signedFor(t, programCluster, programAccount)), want: refusedAs("program", "hold_unknown")},
 		{name: "a token that was told another path", deps: refusedPath(sessionpath.RefusedGetNewToken), req: session, want: refusedAs("session", "path_get_new_token")},
 		{name: "a session that is not moved", deps: refusedPath(sessionpath.RefusedNotMoved), req: session, want: refusedAs("session", "path_not_moved")},
 		{name: "a path that cannot be read", deps: refusedPath(sessionpath.RefusedTryAgain), req: session, want: refusedAs("session", "path_try_again")},

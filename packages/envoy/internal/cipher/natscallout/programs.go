@@ -58,9 +58,12 @@ func (p *Programs) check(deps Deps) error {
 // run as too, since agents' pods can.
 func isReadable(account identity.Account) bool {
 	_, err := program.Name(google.DefaultIssuer, account.Address)
-	if err != nil && !errors.Is(err, program.ErrSharedAccount) {
-		return false
-	}
+	return (err == nil || errors.Is(err, program.ErrSharedAccount)) && isOfItsKind(account)
+}
+
+// isOfItsKind reports whether the address has the form of the accounts that the issuer signs for: a cluster signs for
+// its own service accounts alone, and Google for none of a cluster.
+func isOfItsKind(account identity.Account) bool {
 	if strings.HasPrefix(account.Address, oauthwire.AccountSubjectPrefix) {
 		return boot.IsPodKind(account.Kind)
 	}
@@ -131,6 +134,8 @@ func (p Programs) name(token string, account identity.Account) (string, error) {
 		return "", refused("is an account that several programs can run as")
 	case err != nil:
 		return "", refused("names no program").because(err)
+	case !isOfItsKind(account):
+		return "", refused("is no account that its issuer signs for")
 	case !boot.IsPodKind(account.Kind) && !p.takesProjectOf(account.Address):
 		return "", refused("is of no Google Cloud project that this hub lets programs in from")
 	}

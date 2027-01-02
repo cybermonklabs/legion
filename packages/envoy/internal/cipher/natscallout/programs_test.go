@@ -139,6 +139,7 @@ func TestWhoeverIsNoProgramOfOursGetsNoProgramsName(t *testing.T) {
 		{"a project whose name ends as ours does", inGoogle("billing-watch@not-example-project.iam.gserviceaccount.com"), none, "program_not_admitted"},
 		{"the default account of a project", inGoogle("123456789012-compute@developer.gserviceaccount.com"), none, "program_not_admitted"},
 		{"the address of a person", inGoogle("ada@example.com"), none, "program_not_admitted"},
+		{"an address of Google in the token of a cluster", inCluster(googleProgram), none, "program_not_admitted"},
 		{"a role of AWS", inAWS("example-fanout"), none, "program_not_admitted"},
 		{"a role of AWS with the name of a program of ours", inAWS(googleProgram), none, "program_not_admitted"},
 		{"an account of Google where no project is named", inGoogle(googleProgram), func(deps *Deps, _ *Request) { deps.programs.GoogleProjects = nil }, "program_not_admitted"},

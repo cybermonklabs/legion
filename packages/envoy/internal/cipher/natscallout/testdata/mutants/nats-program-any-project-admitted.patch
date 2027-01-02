@@ -3,10 +3,10 @@
 # must fail: TestWhoeverIsNoProgramOfOursGetsNoProgramsName/a_project_of_another_company
 --- a/packages/envoy/internal/cipher/natscallout/programs.go
 +++ b/packages/envoy/internal/cipher/natscallout/programs.go
-@@ -131,7 +131,7 @@
- 		return "", refused("is an account that several programs can run as")
- 	case err != nil:
+@@ -136,7 +136,7 @@
  		return "", refused("names no program").because(err)
+ 	case !isOfItsKind(account):
+ 		return "", refused("is no account that its issuer signs for")
 -	case !boot.IsPodKind(account.Kind) && !p.takesProjectOf(account.Address):
 +	case false && !boot.IsPodKind(account.Kind) && !p.takesProjectOf(account.Address):
  		return "", refused("is of no Google Cloud project that this hub lets programs in from")
