@@ -35,7 +35,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::net::{IpAddr, SocketAddr, SocketAddrV6};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering::*};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -2219,7 +2219,7 @@ impl World {
                     }
                 }
             }
-            Peer::Abstract(name) => match net::abstracts(&self.tables(call), name) {
+            Peer::Abstract(name) => match net::abstracts(&self.tables(call).at, name) {
                 Ok(who) => {
                     let state = self.state();
                     let who: Vec<u64> =
@@ -2277,7 +2277,7 @@ impl World {
                 if !net::is_everywhere(end) {
                     self.rests_on(target, has_ours(call.tid), SocketAddr::new(end, 0));
                 }
-                let why = match net::has_ports(&self.tables(call)) {
+                let why = match net::has_ports(&self.tables(call).at) {
                     Ok(true) => return,
                     Ok(false) => FEW_PORTS.to_owned(),
                     Err(error) => net::why(error),
@@ -3512,10 +3512,12 @@ impl World {
         sockets.iter().all(|one| state.own_sockets.contains_key(one))
     }
 
-    /// Where the kernel lists the sockets of the network that this thread is in.
-    fn tables(&self, call: &Call) -> PathBuf {
+    /// Where to ask who has a socket in the network that this thread is in.
+    fn tables(&self, call: &Call) -> net::Tables {
         let planted = self.settings.sockets.clone();
-        planted.unwrap_or_else(|| PathBuf::from(format!("/proc/{}/net", call.tid)))
+        let is_ours = planted.is_none() && mem::has_our_network(call.tid);
+        let at = planted.unwrap_or_else(|| PathBuf::from(format!("/proc/{}/net", call.tid)));
+        net::Tables { at, is_ours, diag: self.settings.diag }
     }
 
     /// The kernel's numbers of the sockets that have this address.
@@ -3523,7 +3525,7 @@ impl World {
         match peer {
             Peer::Unix(_) => Ok(Vec::new()),
             Peer::Abstract(name) => {
-                Ok(net::abstracts(&self.tables(call), name)?.into_iter().map(|(inode, _)| inode).collect())
+                Ok(net::abstracts(&self.tables(call).at, name)?.into_iter().map(|(inode, _)| inode).collect())
             }
             Peer::Inet(address) => self.sockets(call, *address, net::holders),
         }
@@ -3534,7 +3536,7 @@ impl World {
         &self,
         call: &Call,
         address: SocketAddr,
-        of: fn(&Path, i32, SocketAddr) -> Result<Vec<u64>, i32>,
+        of: fn(&net::Tables, i32, SocketAddr) -> Result<Vec<u64>, i32>,
     ) -> Result<Vec<u64>, i32> {
         let tables = self.tables(call);
         let mut all = match mem::socket_protocol(call.tid, call.args[0] as i32) {

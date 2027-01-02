@@ -49,6 +49,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 
 pub use child::starts_with_pipes_as_now;
+pub use net::Diag;
 pub use span::Mark;
 use world::World;
 
@@ -195,6 +196,8 @@ pub struct Settings {
     pub blind: Vec<i64>,
     /// Another planted fault: the tables of sockets are read from this directory and not from `/proc/<number>/net`.
     pub sockets: Option<PathBuf>,
+    /// Another planted fault: what sock_diag does in place of the kernel's answer to the question who listens.
+    pub diag: Diag,
     /// Whether a piped process writes its standard error into its output too, for a client that keeps the two as one log.
     pub errors_into_output: bool,
 }
@@ -214,6 +217,7 @@ impl Default for Settings {
             once: Arc::default(),
             blind: Vec::new(),
             sockets: None,
+            diag: Diag::Kernel,
             errors_into_output: false,
         }
     }
@@ -324,6 +328,10 @@ pub fn start(
         Way::Either => Way::Trace,
         way => way,
     };
+    if way != Way::None {
+        // It holds a port for a moment, so before any work runs.
+        net::prepare(settings.diag);
+    }
     // An orphan of the work is given to this process, so that the chain of its parents never breaks.
     unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) };
     // The kernel uses its numbers again, and a client can keep the lists of several processes.

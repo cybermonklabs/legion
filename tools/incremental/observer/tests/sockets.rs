@@ -4,7 +4,7 @@
 mod common;
 
 use common::{Scratch, apart, free, is_free, run, settings};
-use observer::Way;
+use observer::{Diag, Way};
 use std::io::Read;
 use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::os::linux::net::SocketAddrExt;
@@ -49,8 +49,14 @@ fn ways() -> impl Iterator<Item = Way> {
 }
 
 fn odd_by(way: Way, scratch: &Scratch, words: &str, planted: Option<&Path>) -> (String, Vec<String>) {
+    odd_diag(way, Diag::Kernel, scratch, words, planted)
+}
+
+/// The same, where sock_diag does what `diag` says.
+fn odd_diag(way: Way, diag: Diag, scratch: &Scratch, words: &str, planted: Option<&Path>) -> (String, Vec<String>) {
     let mut settings = settings(&scratch.at);
     settings.way = way;
+    settings.diag = diag;
     settings.sockets = planted.map(Path::to_owned);
     settings.results = vec![scratch.at.join("said")];
     settings.variables = vec!["PATH".to_owned()];
@@ -327,6 +333,60 @@ fn a_stranger_who_comes_and_goes_is_a_gap_just_where_the_work_met_him() {
     assert!(!free.is_empty() && !met.is_empty(), "this shows nothing: {all:?}");
     assert!(free.iter().all(|(_, gaps)| gaps.is_empty()), "the work got the address: {free:?}");
     assert!(met.iter().all(|(_, gaps)| gaps.len() == 1), "the work did not get the address: {met:?}");
+}
+
+/// A stranger takes the port of the work's own server between two connections. The second connection meets him, by the kernel's
+/// sock_diag, and where sock_diag is refused, lacks its module or says that nobody listens, by the tables. Else the stranger would
+/// pass for the work's old server.
+#[test]
+fn a_stranger_between_two_connections_is_met_whatever_sock_diag_does() {
+    let scratch = Scratch::new("sockets-diag");
+    let mut wrong = Vec::new();
+    for way in ways() {
+        for diag in [Diag::Kernel, Diag::Deaf, Diag::Refused, Diag::Missing] {
+            // Where others open and close connections all the while, the tables can change at each look. The recorder says so
+            // then, and the work runs again.
+            let runs = || stranger_between(&scratch, way, diag);
+            let (at, said, gaps) =
+                std::iter::repeat_with(runs).take(9).find(|run| !is_crowded(run)).unwrap_or_else(runs);
+            let met = format!("network: {at}: what it answers is not in the record");
+            if said != "Ok(())\n" || !gaps.contains(&met) {
+                wrong.push(format!("{diag:?}, by {way:?}: it said {said:?}, the record has {gaps:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The port, what the work said and the gaps of one run in which a stranger takes the port between two connections.
+fn stranger_between(scratch: &Scratch, way: Way, diag: Diag) -> (std::net::SocketAddr, String, Vec<String>) {
+    let (at, is_over) = (free(), AtomicBool::new(false));
+    let _ = std::fs::remove_file(scratch.at.join("ready"));
+    let (said, gaps) = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            // Its own server there has closed by then, and it connects again after 900 ms.
+            while !scratch.at.join("ready").exists() {
+                if is_over.load(Relaxed) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let _stranger = TcpListener::bind(at).unwrap();
+            while !is_over.load(Relaxed) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+        let done = odd_diag(way, diag, scratch, &format!("port-again {at}"), None);
+        is_over.store(true, Relaxed);
+        done
+    });
+    (at, said, gaps)
+}
+
+/// Whether the only gap at the port of a run is that the tables changed at each look.
+fn is_crowded((at, _, gaps): &(std::net::SocketAddr, String, Vec<String>)) -> bool {
+    let changed = format!("network: {at}: the list of who listens changed at each look");
+    gaps.len() == 1 && gaps[0].starts_with(&changed)
 }
 
 /// To see what the kernel gives, the recorder stops the thread after its call. The work may never notice that, also where
