@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/natsurl"
 )
 
 const (
@@ -58,7 +59,7 @@ func (args RoleServiceArgs) service() (hubService, error) {
 		environment: func(natsURLs []string, tokenFile string) ([]core.Object, error) {
 			env := []core.Object{
 				environment(core.EnvNATSURLs, strings.Join(natsURLs, ",")),
-				environment("ENVOY_ALLOW_REMOTE_NATS", "1"),
+				environment(natsurl.AllowRemoteEnvVar, "1"),
 				environment(core.EnvNATSServiceTokenFile, tokenFile),
 				environment("ENVOY_ROLE_LISTEN_ADDR", ":"+strconv.Itoa(roleServicePort)),
 			}

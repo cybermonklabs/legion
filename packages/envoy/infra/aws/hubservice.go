@@ -2,7 +2,6 @@ package aws
 
 import (
 	"fmt"
-	"regexp"
 	"strings"
 
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/cloudwatch"
@@ -19,8 +18,6 @@ const (
 	hubServiceTaskRole  = "-task-role"
 	hubServiceExecution = "-execution-role"
 )
-
-var ecsFamily = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
 type hubService struct {
 	what, container, program     string

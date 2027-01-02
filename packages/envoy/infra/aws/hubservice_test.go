@@ -3,6 +3,7 @@ package aws_test
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -152,6 +153,21 @@ func TestAServiceOfTheHubSignsInAsItsOwnTaskRole(t *testing.T) {
 			require.Contains(t, mint.Inputs["policy"].StringValue(), `"sts:IdentityTokenAudience": ["fixture-nats-login"]`)
 			requireWaitsFor(t, children, row.name+"-task", row.name+"-task-mint-role-tokens")
 			require.Contains(t, inputsOf(t, children, row.name+"-no-running-task")["alarmActions"], resp.State.Get("alarmTopicArn").AsString())
+		})
+	}
+}
+
+func TestADeployOfAServiceKeepsTheTasksThatServeUntilTheNewOnesDo(t *testing.T) {
+	for what, row := range hubServices() {
+		t.Run(what, func(t *testing.T) {
+			m, _, err := construct(t, row.typ, row.name, inputs(t, row.args, fromUpstream), false)
+			require.NoError(t, err)
+			service := inputsOf(t, childrenOf(t, m), row.name+"-service")
+			tasks := service["desiredCount"].(float64)
+			require.InDelta(t, 100, service["deploymentMinimumHealthyPercent"], 0, "no task stops before a new one serves")
+			require.GreaterOrEqual(t, math.Floor(tasks*service["deploymentMaximumPercent"].(float64)/100), tasks+1, "a new task can start beside the others")
+			require.Equal(t, map[string]any{"enable": true, "rollback": true}, service["deploymentCircuitBreaker"], "a failed deploy goes back")
+			require.Equal(t, false, service["networkConfiguration"].(map[string]any)["assignPublicIp"])
 		})
 	}
 }
