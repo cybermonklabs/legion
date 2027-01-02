@@ -1687,6 +1687,7 @@ The stored prefix adds 2,052 bytes a row to the 3,076 of the full vector, and a 
 
 `item_vector` is the vector of a part of an ask, an issue or a message once more, inside its row, for a read that compares every vector of these kinds.
 Such a read takes the vectors with the pages of the rows, two rows to a page, where `embedding` stands outside the row and costs three or more pages for each vector.
+A search of the present compares the vectors that it ranks exactly by `coalesce(item_vector, embedding)`: both hold the same numbers, and a vector without an `item_vector` is compared by its `embedding`.
 It is null on the document and comment kinds, because their rows would then fill a page in pairs too, in place of about 25, and every read of their bits would go through those pages.
 It is null for a vector whose length is below 0.1 or above 1000 too, because half precision can round such a vector worse than the margin that a search allows for: a read takes that text's vector from `embeddings`.
 Keep `storage main` on `id`, `owner_id` and `model`: PostgreSQL may not move `item_vector` out of the row, so it would move these texts out in its place, and each read of them would go outside the row.

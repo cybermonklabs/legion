@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  With `DISPATCH_MEANING_VECTOR_ARMS` on, a search by meaning compares the vectors of issues, questions and messages
+  from inside their rows (`item_vector`), so a search over every project reads about a third fewer pages and
+  answers sooner. Its results stay the same.
+time: 2027-01-02T12:25:00Z
+custom:
+  Issue: INFRA-7284
