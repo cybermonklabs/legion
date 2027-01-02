@@ -35,7 +35,10 @@ body: |-
   reading the index's first key from the stream's leader where the listener has not written the
   index, or read it so, since it started or last let the lease pass: so no page goes first again
   after a save that placed it, or whose read of the key failed, ahead of pages saved since. A save
-  that fails and whose clean-up writes the index notes its pages again. Named limit: a page read
+  that fails and whose clean-up writes the index notes its pages again. A save whose index write
+  answers an error that may have landed, and whose clean-up writes no index, does not note its
+  pages again: it keeps them aside, and its next save puts them first only where the index has not
+  changed since, so a page that write placed does not go first again. Named limit: a page read
   less than 10 seconds before its listener stops or stalls without a write of it before the hook's
   lease passes on (a kill; a write that fails; or a stall past the lease's 5 minutes, in which
   another process takes the lease and saves first), and, past 32,767 pages read since the last save,

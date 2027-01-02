@@ -1433,31 +1433,34 @@ func (v *listingValidator) place(entries []validatorEntry, saved validatorEntry,
 // of the page's first key and before the index's write, as another writer that writes between them
 // does (a test's). It keeps the revision of each index it reads, and of the one it writes
 // (seeIndex), and takes the index as unknown (indexKnown) after an index write that answers an
-// error, which may have landed (writeValue).
-func (v *listingValidator) placeIndex(ctx context.Context, kv bus.KeyValue, keys partKeys, saved validatorEntry, recent recentPages, now time.Time, racing func()) ([]validatorEntry, error) {
+// error, which may have landed (writeValue). Where its last index write answers an error other than
+// a compare-and-set lost to another writer, it answers, as tried, the revision of the index that
+// write was set over: the write may have landed, placing the pages recent names (save); 0
+// otherwise.
+func (v *listingValidator) placeIndex(ctx context.Context, kv bus.KeyValue, keys partKeys, saved validatorEntry, recent recentPages, now time.Time, racing func()) ([]validatorEntry, uint64, error) {
 	cutoff := minuteOf(now.Add(-retention))
 	for try := 1; ; try++ {
 		index, entries, err := v.readIndex(ctx, kv)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		v.seeIndex(index.revision, false)
 		head, err := v.readParts(ctx, kv, keys, "", validatorParts, false)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		if head.revision != saved.revision {
-			return nil, fmt.Errorf("%w: the listing's validator %s is at revision %d, not %d, which its Save wrote and the index would name",
+			return nil, 0, fmt.Errorf("%w: the listing's validator %s is at revision %d, not %d, which its Save wrote and the index would name",
 				githubapp.ErrDurableSaveStale, keys(0, 0), head.revision, saved.revision)
 		}
 		kept, evicted := v.place(entries, saved, recent.at(index.revision), cutoff)
 		gen, err := newGeneration()
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		parts, err := splitParts("", encodeIndex(kept), validatorIndexParts, gen)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		if racing != nil {
 			racing()
@@ -1466,11 +1469,14 @@ func (v *listingValidator) placeIndex(ctx context.Context, kv bus.KeyValue, keys
 		written, err := v.writeValue(ctx, kv, v.indexKeys, gen, parts, index.revision, index)
 		if err == nil {
 			v.seeIndex(written, true)
-			return evicted, nil
+			return evicted, 0, nil
 		}
 		v.indexKnown = false
-		if !errors.Is(err, githubapp.ErrDurableSaveStale) || try >= validatorIndexTries {
-			return nil, err
+		if !errors.Is(err, githubapp.ErrDurableSaveStale) {
+			return nil, index.revision, err
+		}
+		if try >= validatorIndexTries {
+			return nil, 0, err
 		}
 	}
 }
@@ -1586,20 +1592,32 @@ func (v *listingValidator) save(ctx context.Context, read string, value []byte, 
 	// write of validator.used by this process runs until this Save has deleted the key, so none takes
 	// a page between this Save's take and its end. A Save that fails and whose clean-up writes the
 	// index (dropFromIndex) notes again the pages it would have placed first, which that write leaves
-	// older than the index; one whose clean-up writes no index keeps them as they were.
+	// older than the index; one whose clean-up writes no index keeps them as they were, but where its
+	// index write answered an error and may have landed (tried): it keeps the pages it noted and held
+	// with published, at a revision just after the index that write was set over, so that the next
+	// Save places them first only where the index is still at that revision, the write not landed,
+	// and no write of the key puts them back ahead of the pages saved since
+	// (TestALandedIndexWriteWhoseReplyIsLostDoesNotPlaceItsPagesAgain).
 	v.usedMu.Lock()
 	defer v.usedMu.Unlock()
 	own, held, published := v.takeUsed()
 	noted, usedRevision := v.readUsed(ctx, kv)
 	recent := recentPages{published: published, named: noted, revision: usedRevision, own: own}
 	recent.held, recent.heldFirst = held, usedRevision != v.heldRev
-	evicted, err := v.placeIndex(ctx, kv, keys, saved, recent, now, racing)
+	evicted, tried, err := v.placeIndex(ctx, kv, keys, saved, recent, now, racing)
 	if err != nil {
 		if v.withdraw(ctx, kv, keys, revision, gen, len(parts)) {
 			if replaced, dropErr := v.dropFromIndex(ctx, kv, page, revision); dropErr == nil {
 				v.restoreUsed(recent.at(replaced))
 				return 0, err
 			}
+		}
+		if tried > 0 {
+			for _, page := range slices.Concat(held, own) {
+				published = append(published, publishedPage{page: page, revision: tried + 1})
+			}
+			v.restorePublished(published)
+			return 0, err
 		}
 		v.restoreUsed(slices.Concat(held, own))
 		v.restorePublished(published)

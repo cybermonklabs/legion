@@ -3326,6 +3326,77 @@ func TestAnIndexWriteWhoseReplyIsLostLeavesTheIndexUnknown(t *testing.T) {
 	}
 }
 
+// A Save whose index write answers an error that may have landed, and which can neither read the
+// index back nor withdraw its page, does not note again the pages it noted and had not written: it
+// keeps them, with published, at a revision just after the index that write was set over (tried),
+// so the next Save places them first only where that write did not land (save, placeIndex). Here a
+// validator whose writes of validator.used run only when called saves p1, p2 and p3, of one charge
+// each, with its byte bound then what the 3 pages charge, so the index names p3, p2 and p1; it
+// loads p1 and writes nothing. It saves p4, and its index write lands but its reply is lost and the
+// Save's context ends right after: the Save must answer an error, exactly 1 index write must fail,
+// and the index must name p4, p1 and p3. It loads p3 and writes it (FlushListingValidator):
+// validator.used must name p3 alone (checkpoint written). It saves p5: the index must name exactly
+// p5, p3 and p4,
+// in that order, p1 evicted, as main's LRU, which read p1, saved p4, read p3 and saved p5, named
+// them (checkpoint placed), and a validator started after it must load p4's answer (checkpoint
+// kept). Fails with the control whose placeIndex answers no tried revision
+// (controls/round13/validator-landed-index-keeps-pages-published.patch): the Save notes p1 again,
+// validator.used names p1 and then p3, the index names p5, p3 and p1, p4 evicted, and the later
+// validator loads no answer for p4, whose read is then a full GET, 1 charged and 1 request, where
+// main's was 0 and 1.
+func TestALandedIndexWriteWhoseReplyIsLostDoesNotPlaceItsPagesAgain(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	state, raw := validatorBucket(t)
+	logs := &validatorLog{}
+	var fail atomic.Bool
+	var failed atomic.Int64
+	var cancelSave context.CancelFunc
+	handle, err := faultyIndexBucket(state, func(write func() (uint64, error)) (uint64, error) {
+		if !fail.CompareAndSwap(true, false) {
+			return write()
+		}
+		failed.Add(1)
+		if _, err := write(); err != nil {
+			return 0, err
+		}
+		cancelSave()
+		return 0, errLostWriteReply
+	})(ctx)
+	if err != nil {
+		t.Fatalf("UNKNOWN: open the handle whose index write loses its reply: %v", err)
+	}
+	v := recencyValidator(t, handle, logs)
+	v.maxBytes = savePagesOfOneCharge(t, v, 3)
+	p1, p3, p4, p5 := readID(usedPageRead(1)), readID(usedPageRead(3)), readID(usedPageRead(4)), readID(usedPageRead(5))
+	loadPage(t, v, 1)
+
+	saveCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cancelSave = cancel
+	fail.Store(true)
+	if _, err := v.Save(saveCtx, usedPageRead(4), []byte("page"), 0); err == nil || failed.Load() != 1 {
+		t.Fatalf("UNKNOWN: the Save of p4 answered %v, and %d index writes lost their reply; want an error and 1", err, failed.Load())
+	}
+	if got, want := indexPages(t, v), []uint64{p4, p1, p3}; !slices.Equal(got, want) {
+		t.Fatalf("UNKNOWN: after the Save of p4 the index names %x, want %x: its index write did not land", got, want)
+	}
+	loadPage(t, v, 3)
+	FlushListingValidator(ctx, v)
+	if got, want := usedNames(t, raw, v, "after the write of p3"), []uint64{p3}; !slices.Equal(got, want) {
+		t.Errorf("checkpoint written: after the write of p3 validator.used names %x, want %x, p3 alone: p1, which the Save of p4 placed, would go first again", got, want)
+	}
+	if _, err := v.Save(ctx, usedPageRead(5), []byte("page"), 0); err != nil {
+		t.Fatalf("UNKNOWN: the Save of p5: %v", err)
+	}
+	if got, want := indexPages(t, v), []uint64{p5, p3, p4}; !slices.Equal(got, want) {
+		t.Errorf("checkpoint placed: after the Save of p5 the index names %x, want %x: p5, p3, then p4; p1 evicted, as main's LRU evicted it", got, want)
+	}
+	if !keptOn(t, state, 4) {
+		t.Errorf("checkpoint kept: a validator started after the Save of p5 loads no answer for p4: its next read is a full GET, 1 charged, where main's LRU answered 304")
+	}
+}
+
 // A Save whose read of validator.used, from the stream's leader, fails places the pages its process
 // noted and has not written, and those it wrote that no Save placed since (unplaced), alone, and
 // the failed read is logged (readUsed). Here readUsed reads the key, which holds nothing, with a
