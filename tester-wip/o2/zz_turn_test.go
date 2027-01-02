@@ -228,7 +228,11 @@ func TestZZTwoBuildsReopenInTurn(t *testing.T) {
 		time.Sleep(1500 * time.Millisecond)
 		trace.set(true)
 		from := time.Now()
-		answer := patchRoute.send(t, server, large, status)
+		route := patchRoute
+		if os.Getenv("ZZ_ROUTE") == "state" {
+			route = stateRoute
+		}
+		answer := route.send(t, server, large, status)
 		to := time.Now()
 		sent := trace.set(false)
 		if answer.Code != http.StatusOK {

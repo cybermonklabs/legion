@@ -121,6 +121,7 @@ func zzEnv(t *testing.T, name string) int {
 // with many documents that copy its open question is closed and reopened.
 func TestZZACloseBesideASlowReopen(t *testing.T) {
 	documents, copied, blocks, small := zzEnv(t, "ZZ_DOCS"), zzEnv(t, "ZZ_COPIES"), zzEnv(t, "ZZ_BLOCKS"), zzEnv(t, "ZZ_SMALL")
+	questions, _ := strconv.Atoi(os.Getenv("ZZ_QUESTIONS"))
 	ctx := context.Background()
 	var first *docs.Service
 	handler, database := testserver.NewInteractionHandler(t, func(database *store.Store) docs.API {
@@ -146,6 +147,9 @@ func TestZZACloseBesideASlowReopen(t *testing.T) {
 				text := fmt.Sprintf("Document %d.\n\n%s", i, body.String())
 				if i < copied {
 					text = apitest.CloseDecision + "\n" + text
+				} else if i < copied+questions {
+					own := strings.ReplaceAll(apitest.CloseDecision, "close-decision", fmt.Sprintf("close-decision-%d", i))
+					text = strings.ReplaceAll(own, "Ship it?", fmt.Sprintf("Ship part %d?", i)) + "\n" + text
 				}
 				apitest.UploadDocument(t, handler, "/api/v1/issues/"+large, fmt.Sprintf("doc-%d.md", i), text)
 			}
@@ -179,6 +183,15 @@ func TestZZACloseBesideASlowReopen(t *testing.T) {
 		t.Fatal(err)
 	}
 	fmt.Printf("\nZZSEEDED documents %d copies %d blocks %d small %d in %.0f s\n", kept, copied, blocks, small, time.Since(began).Seconds())
+	open := func() (n int) {
+		if err := database.Pool.QueryRow(ctx, `select count(*) from asks where issue_key = $1 and state = 'open'`, large).Scan(&n); err != nil {
+			t.Error(err)
+		}
+		return n
+	}
+	if got := open(); got != questions+1 {
+		t.Fatalf("%d open questions on the large issue, want %d", got, questions+1)
+	}
 	trace := &zzTrace{}
 	traced := storetest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.MaxConns = 20
@@ -259,6 +272,7 @@ func TestZZACloseBesideASlowReopen(t *testing.T) {
 		if answer.Code != http.StatusOK {
 			t.Errorf("%s: %d %s", what, answer.Code, answer.Body)
 		}
+		fmt.Printf("\nZZOPEN after %s: %d open questions\n", what, open())
 		after := settled(90 * time.Second)
 		time.Sleep(3 * time.Second)
 		close(stop)

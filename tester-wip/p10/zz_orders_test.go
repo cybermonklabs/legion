@@ -79,7 +79,7 @@ func zzWrite(draw *rand.Rand) (string, string, string, string) {
 	v1, v2 := "/api/v1/issues/"+key, "/api/v2/issues/"+key
 	project := key[:4]
 	peer := fmt.Sprintf("%s-%d", project, 1+draw.IntN(zzEach))
-	switch draw.IntN(26) {
+	switch draw.IntN(32) {
 	case 0, 1:
 		return "status v1", http.MethodPatch, v1, fmt.Sprintf(`{"status":%q}`, status())
 	case 2:
@@ -88,6 +88,8 @@ func zzWrite(draw *rand.Rand) (string, string, string, string) {
 		return "state", http.MethodPut, v2 + "/state", fmt.Sprintf(`{"state":%q}`, status())
 	case 4, 23, 24:
 		return "state with children", http.MethodPut, v2 + "/state", fmt.Sprintf(`{"state":%q,"include_children":true}`, status())
+	case 26, 27, 28, 29, 30, 31:
+		return "state that frees its children", http.MethodPut, v2 + "/state", fmt.Sprintf(`{"state":%q,"unlink_children":true}`, status())
 	case 5, 6:
 		return "rank", http.MethodPatch, v1, fmt.Sprintf(`{"rank":{%q:%q}}`, []string{"before", "after"}[draw.IntN(2)], peer)
 	case 7:
