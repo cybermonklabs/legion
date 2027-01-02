@@ -145,7 +145,7 @@ func TestACheckCountsForAProjectFromTenSecondsAfterItsSwitchToPrivate(t *testing
 			requireMailWaits(t, acks, id, seq, "after a check "+row.name)
 			requireMarkerFirst(t, id, stand, public)
 			register(r.clock.Now())
-			r.requirePrivateMail(t, id, stand, private.EventID)
+			(&cipherMailRig{privateRig: r.privateRig}).requirePrivateMail(t, id, stand, private.EventID)
 		})
 	}
 }

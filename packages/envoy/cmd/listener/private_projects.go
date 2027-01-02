@@ -424,6 +424,7 @@ var errPrivateProjectsUnknown = errors.New("the listener cannot read which proje
 
 type privateProjectsView struct {
 	projects []string
+	switched map[string]time.Time
 	readAt   time.Time
 	known    bool
 	absent   bool
@@ -499,12 +500,15 @@ func (p *privateProjects) age(at time.Time) time.Duration {
 	return max(now.Sub(at), now.Round(0).Sub(at.Round(0)))
 }
 
+func (p *privateProjects) counts(view *privateProjectsView) bool {
+	return view != nil && view.known && p.age(view.readAt) < p.stale
+}
+
 func (p *privateProjects) fresh() *privateProjectsView {
-	view := p.view.Load()
-	if view == nil || !view.known || p.age(view.readAt) >= p.stale {
-		return nil
+	if view := p.view.Load(); p.counts(view) {
+		return view
 	}
-	return view
+	return nil
 }
 
 func (p *privateProjects) current() ([]string, bool) {
@@ -530,17 +534,24 @@ func (p *privateProjects) public(project string) rolelease.Answer {
 }
 
 func (p *privateProjects) visibilityList() visible.PrivateList {
+	private, _ := p.listing()
+	return private
+}
+
+func (p *privateProjects) listing() (private visible.PrivateList, switched map[string]time.Time) {
 	if p == nil {
-		return visible.PrivateList{State: visible.ListWhole}
+		return visible.PrivateList{State: visible.ListWhole}, nil
 	}
-	view := p.fresh()
+	view := p.view.Load()
 	switch {
 	case view == nil:
-		return visible.PrivateList{State: visible.ListUnread}
+		return visible.PrivateList{State: visible.ListUnread}, nil
+	case !p.counts(view):
+		return visible.PrivateList{State: visible.ListUnread}, view.switched
 	case view.absent:
-		return visible.PrivateList{State: visible.ListAbsent}
+		return visible.PrivateList{State: visible.ListAbsent}, nil
 	}
-	return visible.PrivateList{State: visible.ListWhole, Projects: view.projects}
+	return visible.PrivateList{State: visible.ListWhole, Projects: view.projects}, view.switched
 }
 
 func (p *privateProjects) unknown() int64 {
@@ -574,7 +585,7 @@ func (p *privateProjects) refresh(ctx context.Context) {
 	defer p.reportUnknown()
 	asked := p.now()
 	if p.static {
-		p.recordRead(nil, "the listener connects as a static NATS user, whose grant does not read the bucket", asked)
+		p.recordView(&privateProjectsView{readAt: asked, known: true}, "the listener connects as a static NATS user, whose grant does not read the bucket")
 		return
 	}
 	conn := p.conn()
@@ -583,12 +594,12 @@ func (p *privateProjects) refresh(ctx context.Context) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
 	defer cancel()
-	projects, held, err := p.read(ctx, conn, asked)
+	view, held, err := p.read(ctx, conn, asked)
 	switch {
 	case err == nil:
 		p.seenSynced = true
 		if held != nil {
-			p.recordRead(projects, "", asked)
+			p.recordView(view, "")
 			p.copies.Listed(p.logger.Slog(), bus.PrivateProjectsBucket, *held)
 		}
 	case !p.seenSynced && !p.missingIsUnread && (bus.BucketMissing(err) || errors.Is(err, errPrivateProjectsUnsynced)):
@@ -598,7 +609,7 @@ func (p *privateProjects) refresh(ctx context.Context) {
 		p.recordAbsent(err, asked)
 	case bus.BucketMissing(err):
 		p.kv, p.kvConn, p.listed = bus.KeyValue{}, nil, bus.StreamState{}
-		p.view.Store(nil)
+		p.dropView()
 		p.failed(err)
 	case errors.Is(err, errPrivateProjectsUnsynced), errors.Is(err, errPrivateProjectsMarker):
 		p.dropView()
@@ -615,9 +626,12 @@ func (p *privateProjects) refresh(ctx context.Context) {
 }
 
 func (p *privateProjects) dropView() {
-	if view := p.view.Swap(nil); view != nil && view.absent {
-		p.leftAbsent = true
+	view := p.view.Load()
+	if view == nil {
+		return
 	}
+	p.leftAbsent = p.leftAbsent || view.absent
+	p.view.Store(&privateProjectsView{switched: view.switched})
 }
 
 func (p *privateProjects) failed(err error) {
@@ -665,11 +679,10 @@ func (p *privateProjects) reportUnknown() {
 		slog.String("error", cause))
 }
 
-func (p *privateProjects) recordRead(projects []string, none string, asked time.Time) {
-	last := p.view.Load()
-	p.view.Store(&privateProjectsView{projects: projects, readAt: asked, known: true})
+func (p *privateProjects) recordView(view *privateProjectsView, none string) {
+	last := p.view.Swap(view)
 	if (p.leftAbsent || (last != nil && last.absent)) && none == "" {
-		p.logger.Warn(privateProjectsFoundLine, slog.String("bucket", bus.PrivateProjectsBucket), slog.Int("private", len(projects)))
+		p.logger.Warn(privateProjectsFoundLine, slog.String("bucket", bus.PrivateProjectsBucket), slog.Int("private", len(view.projects)))
 	}
 	if none == "" {
 		p.leftAbsent = false
@@ -684,7 +697,7 @@ func (p *privateProjects) recordRead(projects []string, none string, asked time.
 	p.none = none
 }
 
-func (p *privateProjects) read(ctx context.Context, conn *nats.Conn, asked time.Time) ([]string, *bus.Held, error) {
+func (p *privateProjects) read(ctx context.Context, conn *nats.Conn, asked time.Time) (*privateProjectsView, *bus.Held, error) {
 	if conn == nil {
 		return nil, nil, errors.New("the listener has no NATS connection")
 	}
@@ -703,10 +716,11 @@ func (p *privateProjects) read(ctx context.Context, conn *nats.Conn, asked time.
 	if err != nil {
 		return nil, nil, err
 	}
-	if view := p.view.Load(); view != nil && !view.absent && state.Unchanged(p.listed) {
-		p.view.Store(&privateProjectsView{projects: view.projects, readAt: asked, known: true})
+	if view := p.view.Load(); view != nil && view.known && !view.absent && state.Unchanged(p.listed) {
+		view = &privateProjectsView{projects: view.projects, switched: view.switched, readAt: asked, known: true}
+		p.view.Store(view)
 		if p.age(p.fullAt) < bus.PrivateProjectsListedFor {
-			return view.projects, nil, nil
+			return view, nil, nil
 		}
 	}
 	p.fullAt = time.Time{}
@@ -720,15 +734,14 @@ func (p *privateProjects) read(ctx context.Context, conn *nats.Conn, asked time.
 	case !counts:
 		return nil, nil, errPrivateProjectsMarker
 	}
-	projects := make([]string, 0, len(held.Entries))
+	switched := make(map[string]time.Time, len(held.Entries))
 	for _, entry := range held.Entries {
 		if entry.Key() != bus.PrivateProjectsSyncedKey {
-			projects = append(projects, entry.Key())
+			switched[entry.Key()] = bus.SwitchedToPrivateAt(entry)
 		}
 	}
-	slices.Sort(projects)
 	p.listed, p.fullAt = state, asked
-	return slices.Compact(projects), &held, nil
+	return &privateProjectsView{projects: slices.Sorted(maps.Keys(switched)), switched: switched, readAt: asked, known: true}, &held, nil
 }
 
 var errPrivateProjectsUnsynced = fmt.Errorf("the bucket holds no %q completion marker", bus.PrivateProjectsSyncedKey)
@@ -913,6 +926,9 @@ type mailAccess struct {
 	known    bool
 	stale    bool
 	noToken  bool
+
+	awaiting  []string
+	checkedAt time.Time
 }
 
 func (s sessionScope) mail() mailAccess {

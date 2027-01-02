@@ -34,6 +34,10 @@ func listedCopy(projects ...string) *privateProjects {
 	return copied
 }
 
+func (p *privateProjects) recordRead(projects []string, none string, asked time.Time) {
+	p.recordView(&privateProjectsView{projects: projects, readAt: asked, known: true}, none)
+}
+
 func rawPut(t *testing.T, rig *privateRig, bucket, key string, fields map[string]any) {
 	t.Helper()
 	putFields(t, rig.harness.client.JS(), bucket, key, fields)

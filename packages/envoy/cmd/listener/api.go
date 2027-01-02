@@ -386,7 +386,8 @@ func (p *privateProjects) directReaders(recipient session.SessionEntry) []string
 	if p == nil {
 		return nil
 	}
-	return mailScope(recipient, p.now()).receives
+	held, _ := p.against(mailScope(recipient, p.now()))
+	return held.receives
 }
 
 type forwardVerdictKind uint8
