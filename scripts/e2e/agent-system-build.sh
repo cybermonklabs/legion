@@ -52,6 +52,11 @@ programs() {
     -ldflags "-X github.com/sjawhar/legion/daemon/internal/app.revision=$commit -X $api=$order" ./cmd/legiond
   go -C "$root/packages/daemon" build -o "$out/legion/bin/" ./cmd/legion-toolwrap ./cmd/legion-harness
   local name
+  for name in internal/testnats/cmd/nativestores cmd/catchup cmd/role-service cmd/envoy-admin; do
+    go -C "$root/packages/envoy" build -o "$out/bin/" "./$name"
+  done
+  go -C "$root/packages/envoy" build -tags hubruletest -o "$out/bin/" ./cmd/fanout
+  go -C "$root/packages/envoy/infra" build -o "$out/bin/" ./cmd/topologyrun
   for name in envoy envoy-agent; do
     [ ! -d "$root/packages/envoy/cmd/$name" ] || go -C "$root/packages/envoy" build -o "$out/legion/bin/" "./cmd/$name"
   done

@@ -1,4 +1,4 @@
-import { closeSync, openSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, statSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
@@ -20,10 +20,42 @@ export type BrokerSettings = {
   listener: Account;
   callers?: Record<string, Account>;
   controllerPod?: string;
+  /** Makes the broker the sign-in service of these NATS servers. */
+  hub?: BrokerHub;
+};
+
+export type BrokerHub = {
+  servers: string;
+  /** The directory of the keys that the servers and the broker share, as natsd writes them. */
+  keys: string;
+  audience: string;
+  listenerMachines: string[];
+  /** The place of each service, as BROKER_NATS_SERVICES names it, and who takes it. */
+  services: Record<string, Account>;
+  /** The way of an agent's messages that a new session gets, where its program can take both. */
+  newSessions: "legacy" | "native";
 };
 
 const podAudience = "cipher";
 const exchangeAudience = "legion-broker-exchange";
+
+const hubAnswers = "the NATS auth service is answering";
+
+const hubEnv = (hub: BrokerHub, project: string) => ({
+  BROKER_NATS_URLS: hub.servers,
+  BROKER_NATS_SEED_FILE: `${hub.keys}/service.seed`,
+  BROKER_NATS_ISSUER_SEED_FILE: `${hub.keys}/issuer.seed`,
+  BROKER_NATS_XKEY_SEED_FILE: `${hub.keys}/xkey.seed`,
+  BROKER_NATS_K8S_AUDIENCE: hub.audience,
+  BROKER_NATS_LEGION_PROJECTS: project,
+  BROKER_NATS_LISTENER_MACHINE_IDS: hub.listenerMachines.join(" "),
+  BROKER_NATS_SERVICES: Object.entries(hub.services)
+    .map(([place, of]) => `${place}=${subject(of)}`)
+    .join(" "),
+  BROKER_NATS_SESSION_PROFILES: "legacy,native",
+  BROKER_NATS_NEW_SESSION_PATH: hub.newSessions,
+  BROKER_NATS_NATIVE_INSTALL: "agent-system 1.0.0",
+});
 
 const subject = (of: Account) => `system:serviceaccount:${of.namespace}:${of.account}`;
 
@@ -87,6 +119,7 @@ export async function startBroker(settings: BrokerSettings) {
       `${workers}=${project}=${person}`,
     ].join(" "),
     BROKER_EXCHANGE_ISSUE_CREATE_PODS: `${workers}=${controller}`,
+    ...(settings.hub && hubEnv(settings.hub, project)),
   };
 
   let running: Bun.Subprocess | undefined;
@@ -104,6 +137,9 @@ export async function startBroker(settings: BrokerSettings) {
 
   async function start() {
     if (running) throw new Error("the broker runs already");
+    const said = existsSync(log) ? statSync(log).size : 0;
+    const signsIn = () =>
+      !settings.hub || readFileSync(log).subarray(said).toString("utf8").includes(hubAnswers);
     const output = openSync(log, "a", 0o600);
     const started = Bun.spawn([resolve(settings.binary)], {
       cwd: directory,
@@ -119,14 +155,14 @@ export async function startBroker(settings: BrokerSettings) {
       const health = await fetch(`${url}/healthz`, { signal: AbortSignal.timeout(5_000) })
         .then((answer) => answer.text())
         .catch(() => "");
-      if (health.includes('"ok"')) return;
+      if (health.includes('"ok"') && signsIn()) return;
       await Bun.sleep(200);
     }
     const ended = started.exitCode ?? started.signalCode;
     await stop();
     throw new Error(
       ended === null
-        ? `the broker did not answer ${url}/healthz within 60 seconds, see ${log}`
+        ? `the broker was not ready at ${url}/healthz within 60 seconds, see ${log}`
         : `the broker ended with ${ended}, see ${log}`
     );
   }
