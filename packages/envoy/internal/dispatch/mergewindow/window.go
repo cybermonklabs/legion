@@ -859,9 +859,9 @@ func (w *window) readBotTake(i int) botAnswer {
 	case take.Take || take.Running && w.running[i].ok:
 		return botAnswer{BotTake: BotTake{Unread: lower[0].fact}, answered: true, cause: lower[0].cause, lower: lower}
 	case take.Unread != "" || !answered:
-		return botAnswer{BotTake: take, answered: answered, lower: lower}
+		return botAnswer{BotTake: take, answered: answered, cause: w.answerCause(i, take.Unread), lower: lower}
 	}
-	return botAnswer{BotTake: take, answered: answered}
+	return botAnswer{BotTake: take, answered: answered, cause: w.answerCause(i, take.Unread)}
 }
 
 func (w *window) lowerReads(i int) ([]lowerRead, bool) {
@@ -926,11 +926,18 @@ func (w *window) lowerTake(k int) (string, string, lowerWait) {
 	}
 	switch {
 	case answered && take.Unread != "":
-		return take.Unread, "", lowerAnswer
+		return take.Unread, w.answerCause(k, take.Unread), lowerAnswer
 	case answered || w.running[k].ok || layer.Unread == "":
 		return "", "", lowerNoWait
 	}
 	return layer.Unread, layer.Cause, lowerFacts
+}
+
+func (w *window) answerCause(i int, fact string) string {
+	if p := &w.prs[i]; fact == queueFactName(p.Number) {
+		return p.UnreadCauses[UnreadQueue]
+	}
+	return ""
 }
 
 func (w *window) botExcludes(i int) bool {

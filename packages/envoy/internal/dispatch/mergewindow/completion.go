@@ -433,7 +433,7 @@ func (c *factCollector) addFacts(i int, rank bool) {
 		}
 	}
 	if offer != "" {
-		c.add(replayKey{kind: replayOffer, name: offer}, "", i)
+		c.add(replayKey{kind: replayOffer, name: offer}, w.answerCause(i, offer), i)
 	}
 	if take, _ := w.botTake(i); take.Unread == "" && offer == "" {
 		return
@@ -442,9 +442,9 @@ func (c *factCollector) addFacts(i int, rank bool) {
 		if k == i {
 			continue
 		}
-		switch fact, _, wait := w.lowerTake(k); wait {
+		switch fact, cause, wait := w.lowerTake(k); wait {
 		case lowerAnswer:
-			c.add(replayKey{kind: replayOffer, name: fact}, "", k)
+			c.add(replayKey{kind: replayOffer, name: fact}, cause, k)
 		case lowerQueue:
 			c.addQueue(k)
 		case lowerFacts:
