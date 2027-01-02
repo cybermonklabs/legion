@@ -16,9 +16,6 @@ import (
 // Bounds is how many things a page of a list holds, for its policy.
 var Bounds = routing.ListBounds{Default: routing.DefaultListLimit, Max: routing.MaxListLimit, Counts: true}
 
-// OwnPage is, for its policy, that the list opens its page itself. Its one check of the order is then PagedBy.
-var OwnPage routing.OwnPage = func(url.Values) bool { return true }
-
 // ListRefusals are those of every list, for its policy.
 var ListRefusals = []apicode.Refusal{{Condition: apicode.QueryKeyUndeclared, Code: apicode.QueryKeyUnknown}}
 
@@ -38,6 +35,9 @@ func PagedBy(order keyset.Order) Paging {
 	}
 	return Paging{order: order}
 }
+
+// Orders is the order of the list, for its policy.
+func (paging Paging) Orders() []keyset.Order { return []keyset.Order{paging.order} }
 
 // Refusals are those of a TokenPage, for the policy of a list beside ListRefusals.
 func (Paging) Refusals() []apicode.Refusal {
@@ -61,17 +61,18 @@ type PlacePage struct {
 	Order keyset.Order
 }
 
-// Open is the page that the request to address asks for. The address of the next page is that one with
-// another place. members are those that the request includes in each row. A page with one of them holds at
-// most routing.IncludedPageMax rows, also where the request names no limit.
-func (paging Paging) Open(address *url.URL, asked TokenPage, members ...string) (PlacePage, error) {
+// Open is the page that the request to address asks for, behind the place that its page_token holds. The
+// address of the next page is that one with another place. Of the members that the request includes, members
+// names only those that each row renders. A page with one of them holds at most routing.IncludedPageMax rows,
+// also where the request names no limit.
+func (paging Paging) Open(address *url.URL, limit int, members ...string) (PlacePage, error) {
 	switch {
 	case paging.order.Name == "":
 		return PlacePage{}, errors.New("the list names no order: PagedBy makes its paging")
 	case address == nil:
 		return PlacePage{}, errors.New("the page has no address to make next from")
 	}
-	sent, limit := address.Query(), asked.Limit
+	sent := address.Query()
 	switch {
 	case len(members) == 0:
 	case !sent.Has("limit"):
@@ -106,9 +107,5 @@ func (page PlacePage) Behind(first int) (condition string, arguments []any) {
 // and for total, so each page but the last holds as many rows as its limit. Where SQL cannot say which rows
 // those are, Go leaves them out of the whole list, and keyset.Sort cuts it.
 func Cut[T any](page PlacePage, rows []T, place func(row T) keyset.Place) ([]T, *string) {
-	items, next := keyset.Cut(page.Page, rows, place)
-	if items == nil {
-		items = []T{}
-	}
-	return items, next
+	return keyset.Cut(page.Page, rows, place)
 }

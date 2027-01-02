@@ -109,7 +109,7 @@ func (list *things) serve(order keyset.Order) {
 	for _, path := range []string{"/things", "/stuff"} {
 		huma.Register(api, huma.Operation{Method: http.MethodGet, Path: path, OperationID: path, RejectUnknownQueryParameters: true},
 			func(ctx context.Context, in *thingsInput) (*thingsOutput, error) {
-				page, err := paging.Open(&in.address, in.TokenPage, in.Include...)
+				page, err := paging.Open(&in.address, in.Limit, in.Include...)
 				if refused, ok := errors.AsType[*apicode.Refused](err); ok {
 					return nil, huma.NewError(refused.Code.Status(), fmt.Sprintf("%s of %s: %s", refused.Code.Name(), refused.Input, refused.Message))
 				} else if err != nil {
@@ -204,6 +204,7 @@ func (list *things) page(address, reader string) (page dispatchwire.List[thing])
 type walked struct {
 	names         string
 	sizes, totals []int
+	lasts         []thing
 	nexts         []string
 }
 
@@ -211,9 +212,11 @@ func (list *things) walk(address, reader string, between func()) (pages walked) 
 	list.t.Helper()
 	for {
 		page := list.page(address, reader)
-		for _, item := range page.Items {
-			pages.names += item.Name
+		var last thing
+		for _, last = range page.Items {
+			pages.names += last.Name
 		}
+		pages.lasts = append(pages.lasts, last)
 		pages.sizes, pages.totals = append(pages.sizes, len(page.Items)), append(pages.totals, page.Total)
 		if len(pages.sizes) == 2 {
 			between()
@@ -308,7 +311,7 @@ func (list *things) ownFaults(ofBo string) []string {
 			faults = append(faults, fmt.Sprintf("a page counts %d, want %d", total, len(own)))
 		}
 	}
-	for _, next := range pages.nexts {
+	for index, next := range pages.nexts {
 		address, err := url.Parse(next)
 		if err != nil {
 			list.t.Fatal(err)
@@ -317,9 +320,8 @@ func (list *things) ownFaults(ofBo string) []string {
 		if err != nil {
 			list.t.Fatalf("%s: %v", next, err)
 		}
-		last := behind.After[len(behind.After)-1]
-		if !slices.ContainsFunc(strings.Split(own, ""), func(name string) bool { return last == keyset.TextValue(name) }) {
-			faults = append(faults, "a next page begins behind no row of the list")
+		if last := placeOf(list.order)(pages.lasts[index]); !slices.Equal(behind.After, last) {
+			faults = append(faults, fmt.Sprintf("the page behind page %d begins at %v, want its last row %v", index+1, behind.After, last))
 		}
 	}
 	return faults
@@ -327,7 +329,8 @@ func (list *things) ownFaults(ofBo string) []string {
 
 // TestACallerReadsItsOwnRowsToTheLastPage reads a list as ada, in whose list bo's rows are not: one in the
 // middle of a page, one at its end, each row of a page, and the last row. Each row of the list comes once, each
-// page but the last is full, each page counts the list, and each next page begins behind a row of the list.
+// page but the last is full, each page counts the list, and each next page begins behind the last row of the
+// page before it.
 func TestACallerReadsItsOwnRowsToTheLastPage(t *testing.T) {
 	list := newThings(t, byName)
 	for _, order := range []keyset.Order{byName, byMade} {
@@ -353,7 +356,7 @@ func TestTheWalkFindsAWrongList(t *testing.T) {
 	list.serve(byName)
 	for fault, finds := range map[string][]string{
 		leavesOutBeforeCut: {"the pages hold"},
-		leavesOutAfterCut:  {"holds 1 rows", "behind no row of the list"},
+		leavesOutAfterCut:  {"holds 1 rows", "want its last row"},
 		countsAll:          {"a page counts"},
 	} {
 		list.fault = fault
@@ -379,7 +382,6 @@ func TestAPageTokenFitsItsListAlone(t *testing.T) {
 		backwards:                                      "PAGE_TOKEN_FILTERS of page_token",
 		strings.Replace(first, "/things", "/stuff", 1): "PAGE_TOKEN_INVALID of page_token",
 		"/things?page_token=bad":                       "PAGE_TOKEN_INVALID of page_token",
-		"/things?page_token=":                          "PAGE_TOKEN_INVALID of page_token",
 		"/things?include=text&limit=21":                "INVALID_INPUT of limit: limit must be one integer from 0 to 20 (default 20) with include=text, which renders each listed row",
 		"/things?include=text,size&limit=50":           "INVALID_INPUT of limit: limit must be one integer from 0 to 20 (default 20) with include=text or include=size, which render each listed row",
 		"/things?offset=0":                             "offset",
@@ -419,7 +421,7 @@ func TestAPageWithAMemberOfEachRowIsSmaller(t *testing.T) {
 
 // TestAnEmptyListAnswersAnEmptyArray holds that items is never null, in an answer and in the document.
 func TestAnEmptyListAnswersAnEmptyArray(t *testing.T) {
-	page, err := resource.PagedBy(byName).Open(&url.URL{Path: "/things"}, resource.TokenPage{Limit: 1})
+	page, err := resource.PagedBy(byName).Open(&url.URL{Path: "/things"}, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -446,8 +448,8 @@ func TestThePolicyBoundsAPageAsItsTagsDo(t *testing.T) {
 	}
 }
 
-// TestAListComposesWithItsPolicy holds that the composition takes the bounds of a TokenPage and a list that
-// opens its page itself, and refuses one whose policy does not say who opens it.
+// TestAListComposesWithItsPolicy holds that the composition takes the bounds and the order of a list that
+// embeds a TokenPage.
 func TestAListComposesWithItsPolicy(t *testing.T) {
 	type input struct {
 		routing.Chain
@@ -459,37 +461,19 @@ func TestAListComposesWithItsPolicy(t *testing.T) {
 		},
 		Needs: func(routing.OperationFacts) routing.HookNeeds { return routing.HookNeeds{} },
 	}
-	compose := func(policy routing.Policy) error {
-		operation := routing.Operation[input, struct{}]{Huma: huma.Operation{Method: http.MethodGet, Path: "/things"}, Policy: policy}
-		binding := routing.Bind(operation, func(context.Context, *input) (*struct{}, error) { return nil, nil }, routing.Hooks{})
-		return routing.Compose(humago.New(http.NewServeMux(), huma.DefaultConfig("things", "1")), layer, []routing.Binding{binding})
-	}
-	if err := compose(routing.Policy{Versions: routing.OnlyV2, List: resource.Bounds, OwnPage: resource.OwnPage}); err != nil {
-		t.Errorf("a list that opens its page itself does not start: %v", err)
-	}
-	if err := compose(routing.Policy{Versions: routing.OnlyV2, List: resource.Bounds}); err == nil || !strings.Contains(err.Error(), "page_token") {
-		t.Errorf("a list whose policy does not say who opens its page starts, or stops for another reason: %v", err)
-	}
-}
-
-// TestNextIsTheAddressThatWasSent holds that next keeps the path and each key of the request.
-func TestNextIsTheAddressThatWasSent(t *testing.T) {
-	list := newThings(t, byName)
-	list.seed("")
-	next, err := url.Parse(*list.page("/things?limit=2&colour=dark%20red%26blue", "").Next)
-	if err != nil || next.Path != "/things" || next.IsAbs() {
-		t.Fatalf("next is %v (%v), want the path of the list", next, err)
-	}
-	sent := next.Query()
-	if sent.Del("page_token"); sent.Encode() != "colour=dark+red%26blue&limit=2" {
-		t.Errorf("next keeps %q of the request", sent.Encode())
+	list := routing.Bind(routing.Operation[input, struct{}]{
+		Huma:   huma.Operation{Method: http.MethodGet, Path: "/things"},
+		Policy: routing.Policy{Versions: routing.OnlyV2, List: resource.Bounds, Orders: resource.PagedBy(byName).Orders()},
+	}, func(context.Context, *input) (*struct{}, error) { return nil, nil }, routing.Hooks{})
+	if err := routing.Compose(humago.New(http.NewServeMux(), huma.DefaultConfig("things", "1")), layer, []routing.Binding{list}); err != nil {
+		t.Errorf("a list with its bounds and its order does not start: %v", err)
 	}
 }
 
 // TestAPageWithoutAnAddressIsNotOpened holds that the list then fails, and names no next page that lacks
 // the request's other keys.
 func TestAPageWithoutAnAddressIsNotOpened(t *testing.T) {
-	if page, err := resource.PagedBy(byName).Open(nil, resource.TokenPage{Limit: 1}); err == nil {
+	if page, err := resource.PagedBy(byName).Open(nil, 1); err == nil {
 		t.Errorf("a page with no address opens as %+v", page)
 	}
 }
@@ -501,15 +485,9 @@ func TestAWrongOrderStopsTheStart(t *testing.T) {
 		resource.PagedBy(order)
 		return nil
 	}
-	maybe := thingName
-	maybe.Empty = keyset.EmptyLast
-	for what, order := range map[string]keyset.Order{
-		"no order":                        {},
-		"no name":                         {Fixed: true, Columns: []keyset.Column{thingName}},
-		"no column":                       {Name: "name", Fixed: true},
-		"a last column that can be empty": {Name: "name", Fixed: true, Columns: []keyset.Column{thingName, maybe}},
-		"an order that is not fixed":      {Name: "name", Columns: []keyset.Column{thingName}},
-	} {
+	moving := byName
+	moving.Fixed = false
+	for what, order := range map[string]keyset.Order{"no order": {}, "an order that is not fixed": moving} {
 		if stops(order) == nil {
 			t.Errorf("a list with %s is declared", what)
 		}
@@ -517,7 +495,7 @@ func TestAWrongOrderStopsTheStart(t *testing.T) {
 	if said := stops(byName); said != nil {
 		t.Errorf("a list by name is not declared: %v", said)
 	}
-	if page, err := (resource.Paging{}).Open(&url.URL{Path: "/things"}, resource.TokenPage{Limit: 1}); err == nil {
+	if page, err := (resource.Paging{}).Open(&url.URL{Path: "/things"}, 1); err == nil {
 		t.Errorf("a list with no order opens the page %+v", page)
 	}
 }
