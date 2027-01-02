@@ -553,9 +553,6 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 	case row == &CommandBarItem:
 		_, err = q.Exec(ctx, `select public.going_copies_lock('a guard', $1::uuid)`, want.input["item"])
 		must(t, err)
-	case row == &CheckRunJournal:
-		_, err = q.Exec(ctx, `delete from public.check_run_post_attempts where false`)
-		must(t, err)
 	case row == &SearchCoverageIssue:
 		sql := triggerFunctionTake(t, pool, "search_coverage_issue_refresh", `perform (pg_catalog\.pg_advisory_xact_lock\(.*\));`, "p_key")
 		_, err = q.Exec(ctx, sql, want.input["issue"])

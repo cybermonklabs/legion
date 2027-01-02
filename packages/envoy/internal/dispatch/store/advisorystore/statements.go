@@ -27,7 +27,6 @@ const (
 	WorkflowTaskAttemptKeysFillKey int64 = 0x4154544b4559464c
 	ClickHouseMigrationKey         int64 = 0x4348534348454D41
 	MigrationRunKey                int64 = 0x4d49475241544553
-	CheckRunJournalKey             int64 = 0x43484b4a524e414c
 	KeyFillBatchTurnKey            int64 = 8150071
 	SessionFirstUseNamespace       int32 = 0x53455353
 	FenceGateNamespace             int32 = 0x46454E43
