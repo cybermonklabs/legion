@@ -1683,6 +1683,9 @@ func meaningStatementEndsAt(t *testing.T, bound time.Duration) *apitest.Statemen
 	trace.BoundStart(meaning, bound)
 	trace.BoundStart(reranked, bound)
 	t.Cleanup(func() {
+		if t.Skipped() {
+			return
+		}
 		if !slices.ContainsFunc(trace.Recorded(), func(event apitest.StatementTraceEvent) bool {
 			return event.Ended && event.Err != nil && (event.Sql == meaning || event.Sql == reranked)
 		}) {

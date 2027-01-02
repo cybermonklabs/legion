@@ -60,8 +60,9 @@ func DispatchWorkflowActorScoped(kind string) bool {
 	}
 }
 
-// DispatchEventNamesProjects reports whether an event of this kind can name an issue or an agent of a project other than its own, so
-// that a reader of the event needs its projects as they are now.
+// DispatchEventNamesProjects reports whether kind is an event of an issue, a check result, a comment or a suggestion, or one that can
+// name a foreign project's actor (DispatchWorkflowActorScoped). Such an event can name an issue or an agent of another project, so the
+// live feed cuts it by the reader's projects as they are now.
 func DispatchEventNamesProjects(kind string) bool {
 	return IsDispatchIssueEvent(kind) || IsDispatchResultEvent(kind) || DispatchWorkflowActorScoped(kind) ||
 		strings.HasPrefix(kind, "comment.") || strings.HasPrefix(kind, "suggestion.")

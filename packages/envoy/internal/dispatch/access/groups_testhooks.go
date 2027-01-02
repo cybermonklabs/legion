@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -62,7 +61,8 @@ func ReadGroup(ctx context.Context, q store.Queryer, name string) (model.AccessG
 	return group, nil
 }
 
-// LockGroupName takes, for the rest of tx, the lock that orders every write of group name.
+// LockGroupName takes, for the rest of tx, the lock that orders every write of group name. In the lock order of an access write it
+// stands before the project's owner lock: PutGroup and DeleteGroup take the group's name and then the projects that a delete sweeps.
 func LockGroupName(ctx context.Context, tx pgx.Tx, name string) error {
 	if _, err := advisorystore.TakeOf(&advisorystore.AccessGroupName, advisorystore.Exclusive, advisorystore.Transaction, name).Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock group %s: %w", name, err)
@@ -259,28 +259,22 @@ func DeleteGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name string,
 	return appended, nil
 }
 
-// AddPrincipal names a person, as AddPerson does, or a group that exists on project key's access list.
+// AddPrincipal names a person, as AddPerson does, or a group that exists on project key's access list. It takes the lock of the project
+// alone, and limits neither the group's name nor the length of the list.
 func AddPrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kind, principal string, by model.Actor) (model.ProjectAccess, model.Event, error) {
 	if kind == PrincipalPerson {
 		return AddPerson(ctx, tx, ev, key, principal, by)
-	}
-	name, err := groupPrincipal(kind, principal)
-	if err != nil {
-		return model.ProjectAccess{}, model.Event{}, err
 	}
 	by = by.Recorded()
 	if err := lockProject(ctx, tx, key); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
 	}
-	var project, group, already, inserted bool
-	var size int
+	var project, group, already bool
 	if err := tx.QueryRow(ctx, `
 		with target as (
 			select key from projects where key = $1
 		), named_group as (
 			select 1 from access_groups where name = $3
-		), size as (
-			select count(*) as rows from project_access where project_key = $1
 		), already as (
 			select 1 from project_access where project_key = $1 and principal_kind = $2 and principal = $3
 		), inserted as (
@@ -289,26 +283,21 @@ func AddPrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kind, 
 			where exists (select 1 from target)
 				and exists (select 1 from named_group)
 				and not exists (select 1 from already)
-				and (select rows from size) < $5
-			returning 1
 		)
-		select exists (select 1 from target), exists (select 1 from named_group),
-			exists (select 1 from already), exists (select 1 from inserted), (select rows from size)
-	`, key, PrincipalGroup, name, by, MaxPrincipals).Scan(&project, &group, &already, &inserted, &size); err != nil {
+		select exists (select 1 from target), exists (select 1 from named_group), exists (select 1 from already)
+	`, key, PrincipalGroup, principal, by).Scan(&project, &group, &already); err != nil {
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("list a group on project %s: %w", key, err)
 	}
 	switch {
 	case !project:
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("%w: %s", ErrProjectNotFound, key)
 	case !group:
-		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("%w: %s", ErrGroupNotFound, name)
+		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("%w: %s", ErrGroupNotFound, principal)
 	case already:
 		access, err := readProjectWritten(ctx, tx, key)
 		return access, model.Event{}, err
-	case !inserted:
-		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("%w: project %s names %d already", ErrListFull, key, size)
 	}
-	return appendProjectChange(ctx, tx, ev, key, model.AccessGroupAdded, name, by)
+	return appendProjectChange(ctx, tx, ev, key, model.AccessGroupAdded, principal, by)
 }
 
 // RemovePrincipal takes a person, as RemovePerson does, or a group off project key's access list. Each
@@ -316,10 +305,6 @@ func AddPrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kind, 
 func RemovePrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kind, principal string, by model.Actor) (model.ProjectAccess, model.Event, error) {
 	if kind == PrincipalPerson {
 		return RemovePerson(ctx, tx, ev, key, principal, by)
-	}
-	name, err := groupPrincipal(kind, principal)
-	if err != nil {
-		return model.ProjectAccess{}, model.Event{}, err
 	}
 	if err := lockProject(ctx, tx, key); err != nil {
 		return model.ProjectAccess{}, model.Event{}, err
@@ -336,7 +321,7 @@ func RemovePrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kin
 		)
 		select exists (select 1 from target), exists (select 1 from removed),
 			case when exists (select 1 from removed) then `+admittedGroupMembersSQL("$3")+` else '{}'::text[] end
-	`, key, PrincipalGroup, name).Scan(&project, &listed, &admitted); err != nil {
+	`, key, PrincipalGroup, principal).Scan(&project, &listed, &admitted); err != nil {
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("take a group off project %s: %w", key, err)
 	}
 	if !project {
@@ -344,7 +329,7 @@ func RemovePrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kin
 	}
 	var removed string
 	if listed {
-		removed = name
+		removed = principal
 	}
 	access, event, err := appendProjectChange(ctx, tx, ev, key, model.AccessGroupRemoved, removed, by)
 	if err != nil {
@@ -354,15 +339,4 @@ func RemovePrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kin
 		return model.ProjectAccess{}, model.Event{}, err
 	}
 	return access, event, nil
-}
-
-func groupPrincipal(kind, principal string) (string, error) {
-	if kind != PrincipalGroup {
-		return "", fmt.Errorf("%w: a principal is a person or a group, not %q", ErrPrincipalInput, kind)
-	}
-	name := strings.TrimSpace(principal)
-	if !ValidGroupName(name) {
-		return "", fmt.Errorf("%w: %q is no group name", ErrPrincipalInput, name)
-	}
-	return name, nil
 }
