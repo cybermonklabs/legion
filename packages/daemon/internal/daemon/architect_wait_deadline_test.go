@@ -53,6 +53,7 @@ type architectWaiter struct {
 	ended                     []report.TaskWaitEnd
 	row                       record.OutboxRow
 	checks                    dispatch.CheckResults
+	failEnds                  int
 }
 
 func newArchitectWaitRig(t *testing.T) *architectWaitRig {
@@ -184,6 +185,11 @@ func (r *architectWaitRig) serveDispatch(w http.ResponseWriter, req *http.Reques
 			_ = json.NewEncoder(w).Encode(map[string]bool{"eligible": true})
 			return
 		case req.Method == http.MethodPut && req.URL.Path == prefix+"/workflow/waits/"+waiter.waitID+"/acknowledgement":
+			if waiter.failEnds > 0 {
+				waiter.failEnds--
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
 			var body struct {
 				Wait report.TaskWaitEnd `json:"task_wait"`
 			}

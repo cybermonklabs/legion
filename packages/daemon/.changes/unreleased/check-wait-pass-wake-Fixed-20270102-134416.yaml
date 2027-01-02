@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  An architect that waits for an after-merge check of its merged issue is woken once when the
+  check's exact pass stands: a pass of that issue's after-merge check at its protected merge,
+  recorded after the wait was declared and by its deadline, while the wait's attempt and launch
+  are current. The daemon reads the issue's checks with their standing results, brings the
+  wait's deadline forward, and ends the wait as matched when it sends the wake. Before, nothing
+  ended such a wait until its deadline, so a pass that came in time woke no one.
+time: 2027-01-02T13:44:16Z
+custom:
+  Issue: INFRA-3570
