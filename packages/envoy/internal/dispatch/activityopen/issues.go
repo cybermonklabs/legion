@@ -52,8 +52,7 @@ select asked.key, present.created_at, i.key, i.title, i.status, i.parent_key, pa
 from asked
 left join public.issues present on present.key = asked.key
 left join issues i on i.key = asked.key
-left join lateral (select i.parent_key as key offset 0) named_parent on true
-left join issues parent on parent.key = named_parent.key
+left join issues parent on parent.key = i.parent_key
 left join lateral (
 	select e.created_at, e.type from events e
 	where e.issue_key = i.key and e.type in ` + issueStepTypes + `
