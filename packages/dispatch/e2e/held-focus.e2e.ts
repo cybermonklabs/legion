@@ -31,6 +31,7 @@ import {
 } from "./api";
 import { openCardRecipients } from "./ask-card";
 import { openBoardPages } from "./board-seed";
+import { DISMISSED_READS, dismissedCursor } from "./dismissed-seed";
 import { blockId } from "./editor";
 import {
   expiredCredentialRequest,
@@ -1231,13 +1232,13 @@ test("Dismissed Show more keeps keyboard focus while loading the next page", asy
   const reads: string[] = [];
   const holdRead = async (route: Route) => {
     const request = route.request();
-    if (request.method() === "GET" && new URL(request.url()).searchParams.has("cursor")) {
+    if (dismissedCursor(request) != null) {
       reads.push(await pressesNow());
       await gate.promise;
     }
     await route.fallback();
   };
-  await page.route(/\/api\/v1\/me\/replies(?:\?|$)/, holdRead);
+  await page.route(DISMISSED_READS, holdRead);
   try {
     await page.goto("/?show=dismissed");
     const more = page.locator('[data-inbox-show-more="done"]');

@@ -20,7 +20,7 @@ import {
   whoAmIQuery,
 } from "../../api/queries";
 import { KeymapProvider } from "../../components/KeymapProvider";
-import { answersPage } from "./done-fixture";
+import { answersPage, answersV2Of, threadsV2Of } from "./done-fixture";
 import { Inbox } from "./Inbox";
 
 export const AS_OF = "2026-10-12T02:00:00Z";
@@ -42,7 +42,8 @@ export function seedInbox(
 ): QueryClient {
   restores.push(spyOn(api, "getCredentialPending").mockResolvedValue({ pending: [] }));
   restores.push(spyOn(api, "listMyReplies").mockResolvedValue(threadsRead(rows)));
-  restores.push(spyOn(api, "listMyAnswers").mockResolvedValue(answers));
+  restores.push(spyOn(api, "listMyThreadsV2").mockResolvedValue(threadsV2Of(threadsRead(rows))));
+  restores.push(spyOn(api, "listMyAnswersV2").mockResolvedValue(answersV2Of(answers)));
   restores.push(
     spyOn(api, "listMyAgreements").mockResolvedValue({ limit: 200, offset: 0, rows: [], total: 0 })
   );
