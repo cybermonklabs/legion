@@ -6,10 +6,10 @@
 #   hooked-binaries.sh <go> <proxy> <jq> <plan> <files> <seedcache> <seed> <module> <build> <output> <package>...
 # <go> is the rules_go SDK's go; <proxy> the declared module tree (@go_module_proxy); <jq> the
 # pinned jq; <plan> the planner of the two-build window (internal/lastseqfault/window/cmd/plan),
-# which forced-order.sh runs as FORCED_ORDER_PLAN; <files> a file listing every declared input, one
-# path from the execution root a line, each copied under that path; <seedcache> the program that
-# serves <seed>, a go_module_seed's build cache; <module> the Go module's directory from the root;
-# <build> linked or without-fix; <output> the declared directory.
+# which forced-order.sh runs as FORCED_ORDER_PLAN; <files> the tar -T list, whose -C entry keeps
+# projected manifests at their original workspace paths; <seedcache> the program that serves
+# <seed>, a go_module_seed's build cache; <module> the Go module's directory from the workspace
+# root; <build> linked or without-fix; <output> the declared directory.
 #
 # Go runs with a HOME, a module cache and, over the seed, a build cache of the action's own, and
 # reads every module from the declared tree (GOPROXY=file://, GOSUMDB off: go.sum and go.work.sum pin

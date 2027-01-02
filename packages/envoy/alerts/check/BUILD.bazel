@@ -1,3 +1,4 @@
+load("//bazel/go:build_inputs_test.bzl", "go_build_inputs_test")
 load("//bazel/go:defs.bzl", "all_files")
 load("//bazel/go:module_proxy.bzl", "go_module_proxy")
 load("//bazel/go:srcs.bzl", "go_source_tree", "go_srcs")
@@ -18,6 +19,18 @@ go_source_tree(
         ":renderer_sources",
         "//packages/envoy:go.mod",
     ],
+)
+
+go_build_inputs_test(
+    name = "sources_inputs_test",
+    size = "small",
+    mnemonic = "GoSourceTree",
+    outside = [
+        "packages/envoy/alerts/check/go.mod",
+        "packages/envoy/alerts/check/go.sum",
+    ],
+    projected = ["packages/envoy/go.mod"],
+    target_under_test = ":sources",
 )
 
 go_module_proxy(

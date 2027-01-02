@@ -24,6 +24,7 @@ files private to it, and an internal package private to that module, but Bazel c
 on direct dependencies alone, so a dep that imports the package reaches its files.
 """
 
+load(":build_inputs.bzl", "go_build_manifests_attr", "go_build_source_map")
 load(":inner_archive.bzl", "go_archive", "inner_archive")
 
 def _go_srcs_impl(ctx):
@@ -74,13 +75,14 @@ def _go_source_tree_impl(ctx):
     for file in files:
         if file.owner.workspace_name:
             fail("%s: %s is a file of the repository @%s, which a host go reads from its module proxy" % (ctx.label, file.short_path, file.owner.workspace_name))
+    sources = go_build_source_map(files, ctx.attr._manifests)
     tree = ctx.actions.declare_directory(ctx.label.name)
     listing = ctx.actions.declare_file(ctx.label.name + ".files")
-    ctx.actions.write(listing, "".join(["%s\t%s\n" % (file.path, file.short_path) for file in files]))
+    ctx.actions.write(listing, "".join(["%s\t%s\n" % (file.path, path) for path, file in sources.items()]))
     ctx.actions.run_shell(
         command = _TREE_COMMAND,
         arguments = [tree.path, listing.path],
-        inputs = files + [listing],
+        inputs = sources.values() + [listing],
         outputs = [tree],
         mnemonic = "GoSourceTree",
         progress_message = "Laying out the Go sources of %{label}",
@@ -93,8 +95,9 @@ go_source_tree = rule(
         "srcs": attr.label_list(
             allow_files = True,
             mandatory = True,
-            doc = "The files of the tree: a go_srcs, and //:go_work for the workspace and module files.",
+            doc = "The files of the tree: a go_srcs, the module files a host go reads, and //:go_work for all of them.",
         ),
+        "_manifests": go_build_manifests_attr(),
     },
     doc = """One directory holding srcs at their paths from the repository's root.
 
@@ -102,5 +105,10 @@ A build action that runs go on this repository's sources takes it as one input
 (dispatch_next_release_build, packages/envoy/scripts/defs.bzl, which builds release N+1 of
 envoy-dispatch with migrations edited) and builds in a copy of it in real files: go:embed refuses a
 link, and the files a sandbox stages are links. One directory, so the action holds these files alone.
+
+A `go.mod` of this workspace among srcs comes projected (go_build_source_map,
+bazel/go/build_inputs.bzl), named or not by //:go_work, so an edit that only moves an `// indirect`
+marker leaves the tree as it is. A `go.mod` of a module outside the workspace is not projected and
+stays as the checkout holds it.
 """,
 )

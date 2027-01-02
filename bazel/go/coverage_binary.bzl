@@ -52,15 +52,13 @@ others come. The memory is the real reservation: it alone decides which large bu
 side, so it must cover the build's peak.
 """
 
+load(":build_inputs.bzl", "go_build_manifests_attr", "go_build_source_map")
 load(":nats_server_stamp.bzl", "NATS_SERVER_GIT_COMMIT")
 
 _NATS_SERVER_STAMP = "-X=github.com/nats-io/nats-server/v2/server.gitCommit=" + NATS_SERVER_GIT_COMMIT
 
 def _resources(_os, _inputs_size):
     return {"cpu": 1, "memory": 1500}
-
-def _source_pair(src):
-    return "%s\t%s" % (src.path, src.short_path)
 
 def _go_coverage_test_binary_impl(ctx):
     modules = ctx.outputs.modules
@@ -73,6 +71,7 @@ def _go_coverage_test_binary_impl(ctx):
     for src in ctx.files.srcs:
         if src.owner.workspace_name or src.short_path.startswith("../"):
             fail("%s: %s is a file of another repository; the action copies each src to its workspace path in the main repository" % (ctx.label, src.short_path))
+    workspace = go_build_source_map(ctx.files.srcs, ctx.attr._manifests)
     binary = ctx.actions.declare_file(ctx.label.name)
     args = ctx.actions.args()
     args.add("coverage")
@@ -90,7 +89,7 @@ def _go_coverage_test_binary_impl(ctx):
     sources = ctx.actions.args()
     sources.set_param_file_format("multiline")
     sources.use_param_file("%s", use_always = True)
-    sources.add_all(ctx.files.srcs, map_each = _source_pair)
+    sources.add_all(["%s\t%s" % (file.path, path) for path, file in workspace.items()])
     arguments, tools = [args, sources], [sdk.go]
     tool = ctx.attr.overlay_tool
     if ctx.attr.std_coverpkg or tool:
@@ -103,7 +102,7 @@ def _go_coverage_test_binary_impl(ctx):
     ctx.actions.run(
         executable = ctx.executable._runner,
         outputs = [binary, modules] if modules else [binary],
-        inputs = depset(ctx.files.srcs + [ctx.file._proxy, sdk.root_file, sdk.package_list], transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers]),
+        inputs = depset(workspace.values() + [ctx.file._proxy, sdk.root_file, sdk.package_list], transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers]),
         tools = tools,
         arguments = arguments,
         env = {
@@ -127,6 +126,7 @@ go_coverage_test_binary = rule(
         "overlay_tool": attr.label(executable = True, cfg = "exec", doc = "A tool the action runs as `<tool> <GOROOT> <file>` before go test -c: it writes go's overlay JSON at <file> and a private SDK at <directory of file>/goroot, which the action selects as GOROOT."),
         "srcs": attr.label_list(allow_files = True, mandatory = True, doc = "The source files the build reads, at their workspace paths: //:go_work; a go_srcs (bazel/go/srcs.bzl) over the package's test, or over its library beside the test files to run; and each file overlay_tool's overlay adds."),
         "std_coverpkg": attr.string_list(doc = "Standard-library packages the binary also counts, added to the -coverpkg that modules derives."),
+        "_manifests": go_build_manifests_attr(),
         "_proxy": attr.label(default = Label("@go_module_proxy//:proxy"), allow_single_file = True, doc = "The declared module tree, go's one module source."),
         "_runner": attr.label(default = Label("//bazel/go/internal/actionrunner"), executable = True, cfg = "exec"),
     },

@@ -15,17 +15,13 @@ window builds nothing. The window is the planner's (internal/lastseqfault/window
 by Bazel with the records and hub rule it compiles in, which reads the declared go.work, go.mod
 files and cut records."""
 
+load("//bazel/go:build_inputs.bzl", "go_build_manifests_attr", "go_build_tar_inputs")
+
 def _hooked_test_binaries_resources(_os, _inputs_size):
     return {"cpu": 1, "memory": 3300}
 
 def _hooked_test_binaries_impl(ctx):
-    sources = {}
-    for file in ctx.files.srcs:
-        if not file.is_source:
-            fail("%s: %s is built by another target, and the action copies source files by their paths from the root" % (ctx.label, file.short_path))
-        sources[file.path] = file
-    listing = ctx.actions.declare_file(ctx.label.name + ".files")
-    ctx.actions.write(listing, "".join([path + "\n" for path in sorted(sources.keys())]))
+    sources = go_build_tar_inputs(ctx, ctx.files.srcs, ctx.attr._manifests)
     toolchain = ctx.toolchains["@rules_go//go:toolchain"]
     sdk = toolchain.sdk
     output = ctx.actions.declare_directory(ctx.label.name)
@@ -36,7 +32,7 @@ def _hooked_test_binaries_impl(ctx):
             ctx.file._proxy.path,
             ctx.file._jq.path,
             ctx.executable._plan.path,
-            listing.path,
+            sources.listing.path,
             ctx.executable._seedcache.path,
             ctx.file.seed.path,
             ctx.attr.module,
@@ -44,7 +40,7 @@ def _hooked_test_binaries_impl(ctx):
             output.path,
         ] + ctx.attr.packages,
         inputs = depset(
-            [listing, ctx.file.seed, ctx.file._proxy, ctx.file._jq, ctx.executable._plan, sdk.go, sdk.root_file, sdk.package_list] + sources.values(),
+            sources.files + [sources.listing, ctx.file.seed, ctx.file._proxy, ctx.file._jq, ctx.executable._plan, sdk.go, sdk.root_file, sdk.package_list],
             transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers],
         ),
         tools = [ctx.executable._seedcache],
@@ -59,6 +55,8 @@ def _hooked_test_binaries_impl(ctx):
         resource_set = _hooked_test_binaries_resources,
         progress_message = "Building the hooked nats-server's test binaries of %{label}",
     )
+    listing = ctx.actions.declare_file(ctx.label.name + ".inputs")
+    ctx.actions.write(listing, "".join([path + "\n" for path in sources.workspace_paths]))
     return [
         DefaultInfo(files = depset([output]), runfiles = ctx.runfiles(files = [output])),
         OutputGroupInfo(listing = depset([listing])),
@@ -93,6 +91,7 @@ hooked_test_binaries = rule(
             allow_single_file = True,
         ),
         "_jq": attr.label(default = "//bazel/tools:jq", allow_single_file = True, cfg = "exec"),
+        "_manifests": go_build_manifests_attr(),
         "_plan": attr.label(
             default = "//packages/envoy/internal/lastseqfault/window/cmd/plan",
             executable = True,
