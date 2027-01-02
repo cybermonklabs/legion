@@ -254,7 +254,7 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
             for name, job in load_workflow(path.name)["jobs"].items():
                 for index, step in enumerate(job.get("steps", [])):
                     run = step.get("run", "")
-                    if "pi-envoy-v" not in run or not re.search(r"release-(plan|resolve-version)\.sh", run):
+                    if "pi-dispatch-v" not in run or not re.search(r"release-(plan|resolve-version)\.sh", run):
                         continue
                     planners.add((path.name, name))
                     installs = {before.get("if") for before in job["steps"][:index] if before.get("uses") == "./.github/actions/setup-bun"}

@@ -1522,7 +1522,7 @@ describe("launch-time activation", () => {
     const jobs: Promise<void>[] = [];
     for (const role of Object.keys(overlayTable)) {
       for (const host of ["omp", "claude", "codex"] as const) {
-        const target = join(base, "d", role, host);
+        const target = join(base, "d", role, host, "skills");
         const proc = activate([
           "--role",
           role,
@@ -1544,7 +1544,7 @@ describe("launch-time activation", () => {
 
     for (const role of Object.keys(overlayTable)) {
       for (const host of ["omp", "claude", "codex"] as const) {
-        const target = join(base, "d", role, host);
+        const target = join(base, "d", role, host, "skills");
         const row = overlayTable[role];
         const expected = [...row.legion, ...row.superpowers, ...row["compound-engineering"]].sort();
         const linked = readdirSync(target)
