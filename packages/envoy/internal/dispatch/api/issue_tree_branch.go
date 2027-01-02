@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -69,8 +69,11 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	reader := who
+	reader.Viewer = &viewer
+	trees := texttrees.Wanted(r)
 	if asked.Kind == "issue" {
-		(&apiissues.Server{Server: s.Server}).WriteIssueChildBranch(w, r, who, key, asked)
+		(&apiissues.Server{Server: s.Server}).WriteIssueChildBranch(w, r, who, key, asked, s.childIssueLenses(reader, trees))
 		return
 	}
 	ctx := r.Context()
@@ -147,10 +150,14 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 		}
 		source.UseCommentWindow(window)
 	}
+	lensStart, lensNext, issueLensed := 0, 0, false
+	if c := asked.Cursor; c != nil && position.Kind == "issue" && position.ID == key {
+		lensStart, issueLensed = c.Lenses, c.Lenses > 0
+	}
 	cursor := func(p issuetree.Position) *string {
 		c := apiissues.TreeCursor{Issue: key, Branch: p.ID, Reader: asked.Reader, Source: p.After}
 		if p.Kind == "issue" && p.ID == key {
-			c.Before, c.Window = before, window
+			c.Before, c.Window, c.Lenses = before, window, lensNext
 			return c.Encode(source.ArtifactOrderID)
 		}
 		return c.Encode(nil)
@@ -162,7 +169,7 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 	var root *displaymodel.IssueTreeNode
 	if asked.Branch == "" && asked.Cursor == nil && asked.Before == nil {
 		var title string
-		if err := tx.QueryRow(ctx, `select title from issues where key=$1`, key).Scan(&title); err != nil {
+		if err := tx.QueryRow(ctx, `select title, `+issuetree.HoldsLensSQL(`'`+graphstore.KindIssue+`'`, `$1`)+` from issues where key=$1`, key).Scan(&title, &issueLensed); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -178,18 +185,41 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	trees := texttrees.Wanted(r)
-	reader := who
-	reader.Viewer = &viewer
-	lensed := &lensedTreeRows{Rows: source, server: s.Server, tx: tx, who: reader, key: key, trees: trees}
-	if root != nil {
-		if answer.Lenses, err = lensed.issueLenses(ctx); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+	recorded := &recordedRows{Rows: source}
+	pageSource := &apiissues.IssueTreeTextSource{Rows: recorded, Query: tx, Trees: trees}
+	walked, err := issuetree.Page(ctx, pageSource, position, root, answer, cursor, issuetree.MaxChildren)
+	issue := refs.Target{Kind: graphstore.KindIssue, ID: key}
+	var lensOn map[refs.Target]string
+	var readingOn []refs.Target
+	if err == nil {
+		lensOn, readingOn = recorded.targets(key, walked.Nodes)
+		if issueLensed {
+			lensOn[issue] = issuetree.ConversationAddress(key, graphstore.KindIssue, key)
 		}
 	}
-	pageSource := &apiissues.IssueTreeTextSource{Rows: lensed, Query: tx, Trees: trees}
-	answer, err = issuetree.Page(ctx, pageSource, position, root, answer, cursor, issuetree.MaxChildren)
+	if err == nil && (len(lensOn) > 0 || len(readingOn) > 0) {
+		var reasoning treeReasoning
+		reasoning, err = readTreeReasoning(ctx, tx, reader, lensOn, readingOn, trees)
+		if err == nil && !reasoning.empty() {
+			shaped := s.ReadDisplayTrees(ctx, trees)
+			reasoning.shape(shaped)
+			shaped.Resolve()
+			maxBytes := issuetree.MaxBytes
+			var lensCursor *string
+			answer.Lenses, lensNext, err = issueLensPage(reasoning.lenses[issue], lensStart, issuetree.MaxBytes/4)
+			if lensNext > 0 {
+				lensCursor = cursor(issuetree.Position{Kind: "issue", ID: key, After: afterEveryTreeChild})
+				maxBytes -= len(*lensCursor) + len(`""`)
+			}
+			recorded.replay, recorded.reasoning = true, reasoning
+			if err == nil {
+				walked, err = issuetree.PageWithin(ctx, pageSource, position, root, answer, cursor, issuetree.MaxChildren, maxBytes)
+			}
+			if err == nil && lensNext > 0 && walked.Cursor == nil {
+				walked.Cursor = lensCursor
+			}
+		}
+	}
 	if errors.Is(err, issuetree.ErrNodeTooLarge) {
 		err = core.Errorf(apicode.TreeNodeTooLarge, "a tree node cannot fit on a page")
 	}
@@ -202,5 +232,7 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	routing.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, walked)
 }
+
+const afterEveryTreeChild = "9"

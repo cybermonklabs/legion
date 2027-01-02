@@ -13,10 +13,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -41,7 +43,13 @@ var treeIssueChildrenStatement = issueChildrenSelect(
 
 var treeIssueVisibleBlockers = `select i.key from issues i where i.key=any($1) and ` + issuetree.VisibleIssue("i", "$2", "$3")
 
-var treeIssueChildCounts = `select c.parent_key,count(*) from issues c where c.parent_key=any($1) and ` + issuetree.VisibleIssue("c", "$2", "$3") + ` group by c.parent_key`
+var treeIssueChildCounts = `select p.key, (select count(*) from issues c where c.parent_key=p.key and ` + issuetree.VisibleIssue("c", "$2", "$3") + `),
+	` + issuetree.HoldsLensSQL(`'`+graphstore.KindIssue+`'`, "p.key") + `
+	from unnest($1::text[]) p(key)`
+
+// ChildLenses reads the lenses on each child issue that keys names, with q, keyed by the child's
+// key, each list shaped for the reader who asked for the branch.
+type ChildLenses func(ctx context.Context, q store.Queryer, keys []string) (map[string][]displaymodel.LensRead, error)
 
 func visibleTreeBlockers(ctx context.Context, q core.Queryer, blockers []string, reader any, project []byte) (map[string]bool, error) {
 	visible := make(map[string]bool)
@@ -60,8 +68,8 @@ func visibleTreeBlockers(ctx context.Context, q core.Queryer, blockers []string,
 	return visible, err
 }
 
-func (s *Server) WriteIssueChildBranch(w http.ResponseWriter, r *http.Request, who model.Actor, key string, asked TreeQuery) {
-	answer, err := s.issueChildBranch(r, who, key, asked)
+func (s *Server) WriteIssueChildBranch(w http.ResponseWriter, r *http.Request, who model.Actor, key string, asked TreeQuery, lenses ChildLenses) {
+	answer, err := s.issueChildBranch(r, who, key, asked, lenses)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -69,7 +77,7 @@ func (s *Server) WriteIssueChildBranch(w http.ResponseWriter, r *http.Request, w
 	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
-func (s *Server) issueChildBranch(r *http.Request, who model.Actor, key string, asked TreeQuery) (displaymodel.IssueTreeRead, error) {
+func (s *Server) issueChildBranch(r *http.Request, who model.Actor, key string, asked TreeQuery, lenses ChildLenses) (displaymodel.IssueTreeRead, error) {
 	ctx := r.Context()
 	branch := asked.Branch
 	if branch == "" {
@@ -126,6 +134,7 @@ func (s *Server) issueChildBranch(r *http.Request, who model.Actor, key string, 
 		return displaymodel.IssueTreeRead{}, err
 	}
 	counts := make(map[string]int, len(ids))
+	var lensed []string
 	if len(ids) > 0 {
 		rows, err = tx.Query(ctx, treeIssueChildCounts, ids, reader, project)
 		if err != nil {
@@ -134,14 +143,24 @@ func (s *Server) issueChildBranch(r *http.Request, who model.Actor, key string, 
 		for rows.Next() {
 			var k string
 			var count int
-			if err := rows.Scan(&k, &count); err != nil {
+			var holdsLens bool
+			if err := rows.Scan(&k, &count, &holdsLens); err != nil {
 				rows.Close()
 				return displaymodel.IssueTreeRead{}, err
 			}
 			counts[k] = count
+			if holdsLens {
+				lensed = append(lensed, k)
+			}
 		}
 		rows.Close()
 		if err := rows.Err(); err != nil {
+			return displaymodel.IssueTreeRead{}, err
+		}
+	}
+	var childLenses map[string][]displaymodel.LensRead
+	if len(lensed) > 0 && lenses != nil {
+		if childLenses, err = lenses(ctx, tx, lensed); err != nil {
 			return displaymodel.IssueTreeRead{}, err
 		}
 	}
@@ -157,7 +176,7 @@ func (s *Server) issueChildBranch(r *http.Request, who model.Actor, key string, 
 		child.Needs = slices.DeleteFunc(child.Needs, func(key string) bool { return !allowed[key] })
 		child.Blockers = slices.DeleteFunc(child.Blockers, func(b model.IssueBlocker) bool { return !allowed[b.Key] })
 		child.PlanNeeds = treeChildPlanNeeds(child.Key, planNeeds, allowed)
-		node := displaymodel.IssueTreeNode{Kind: "issue", ID: child.Key, Supertag: "issue", Role: "tree", Text: child.Title, State: "live", Visibility: "project", Attributes: map[string]string{}, Author: []model.Actor{}, Child: child, ChildCount: counts[child.Key], Parent: &displaymodel.IssueTreeParent{Kind: "issue", Supertag: "issue", ID: branch}}
+		node := displaymodel.IssueTreeNode{Kind: "issue", ID: child.Key, Supertag: "issue", Role: "tree", Text: child.Title, State: "live", Visibility: "project", Attributes: map[string]string{}, Author: []model.Actor{}, Child: child, ChildCount: counts[child.Key], Parent: &displaymodel.IssueTreeParent{Kind: "issue", Supertag: "issue", ID: branch}, Lenses: childLenses[child.Key]}
 		if node.ChildCount > 0 {
 			node.ChildrenCursor = (TreeCursor{Issue: key, Branch: child.Key, Kind: asked.Kind, Reader: asked.Reader}).Encode(nil)
 		}

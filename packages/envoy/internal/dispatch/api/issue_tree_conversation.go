@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -37,11 +38,12 @@ func (s *server) writeIssueConversation(w http.ResponseWriter, r *http.Request, 
 func (s *server) issueConversationPage(r *http.Request, tx pgx.Tx, key string, source *issuetree.StoreSource, query apiissues.TreeQuery) (displaymodel.IssueTreeRead, error) {
 	ctx := r.Context()
 	var after *displaymodel.IssueTreeEnd
+	lensStart := 0
 	if c := query.Cursor; c != nil {
-		if c.Issue != key || c.Branch != "" || c.Node == nil || c.Node.Kind == "" || c.Node.ID == "" {
+		if c.Issue != key || c.Branch != "" || c.Node == nil && c.Lenses == 0 || c.Node != nil && (c.Node.Kind == "" || c.Node.ID == "") {
 			return displaymodel.IssueTreeRead{}, core.Errorf(apicode.InvalidQuery, "invalid cursor: read the first page again")
 		}
-		after = c.Node
+		after, lensStart = c.Node, c.Lenses
 	}
 	page, err := source.Conversation(ctx, after, issuetree.ConversationLimit, requestkit.ConversationProjection(ctx))
 	if err != nil {
@@ -60,7 +62,7 @@ func (s *server) issueConversationPage(r *http.Request, tx pgx.Tx, key string, s
 	if err := addFailedMentions(ctx, tx, page.Nodes); err != nil {
 		return displaymodel.IssueTreeRead{}, err
 	}
-	reasoning, err := s.addConversationReasoning(r, tx, key, page.Nodes, after == nil)
+	reasoning, err := s.addConversationReasoning(r, tx, key, page, query.Cursor == nil && page.IssueLensed || lensStart > 0)
 	if err != nil {
 		return displaymodel.IssueTreeRead{}, err
 	}
@@ -89,17 +91,24 @@ func (s *server) issueConversationPage(r *http.Request, tx pgx.Tx, key string, s
 			reader.TextOf(&answer.TextTree, answer.Text)
 		}
 	}
-	shapeConversationReasoning(reader, page.Nodes, reasoning)
+	reasoning.shape(reader)
 	reader.Resolve()
 	answer := displaymodel.IssueTreeRead{
 		Issue: key, View: requestkit.ConversationView, Nodes: []displaymodel.IssueTreeNode{},
 		DocumentNodes: []displaymodel.IssueTreeDocumentNode{}, Tuples: []displaymodel.IssueTreeTuple{},
 		MayWrite: &mayWrite, MaySettle: &maySettle,
 	}
-	answer.Lenses = reasoning.issueLenses
-	continuation := func(node displaymodel.IssueTreeNode) *string {
+	var lensNext int
+	answer.Lenses, lensNext, err = issueLensPage(reasoning.lenses[refs.Target{Kind: graphstore.KindIssue, ID: key}], lensStart, issuetree.ConversationBytes/4)
+	if err != nil {
+		return displaymodel.IssueTreeRead{}, err
+	}
+	cursorAt := func(end *displaymodel.IssueTreeEnd) *string {
 		return (apiissues.TreeCursor{Issue: key, View: requestkit.ConversationView, Reader: query.Reader, Placement: page.Placement,
-			Node: &displaymodel.IssueTreeEnd{Kind: node.Kind, ID: node.ID}}).Encode(nil)
+			Node: end, Lenses: lensNext}).Encode(nil)
+	}
+	continuation := func(node displaymodel.IssueTreeNode) *string {
+		return cursorAt(&displaymodel.IssueTreeEnd{Kind: node.Kind, ID: node.ID})
 	}
 	frame, err := json.Marshal(answer)
 	if err != nil {
@@ -120,6 +129,10 @@ func (s *server) issueConversationPage(r *http.Request, tx pgx.Tx, key string, s
 	if remaining := page.Listed - len(answer.Nodes); remaining > 0 {
 		answer.Remaining = &remaining
 		answer.Cursor = continuation(answer.Nodes[len(answer.Nodes)-1])
+	} else if lensNext > 0 && len(answer.Nodes) > 0 {
+		answer.Cursor = continuation(answer.Nodes[len(answer.Nodes)-1])
+	} else if lensNext > 0 {
+		answer.Cursor = cursorAt(after)
 	}
 	return answer, nil
 }

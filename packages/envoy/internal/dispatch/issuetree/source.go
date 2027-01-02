@@ -284,6 +284,26 @@ func VisibleIssue(alias, actor, viewer string) string {
 	return refs.VisibleKind("issue", alias+".key", actor) + ` and ` + access.ProjectClause(alias+".project_key", viewer)
 }
 
+// HoldsLensSQL is true where a lens ever stood on the node kind/id names by a part_of tuple, asserted
+// or since retracted, so a read asks for the lenses of only the nodes it is true of. It reads the
+// tuples' index and no node, and it is true of some nodes that hold no lens a reader may see, which
+// the read of their lenses then answers with none. A comment is also named as the message it was,
+// and a lens's finding as the block it is stored as.
+func HoldsLensSQL(kind, id string) string {
+	return `exists (select from graph_tuples held_lens where held_lens.to_kind = any(array[` + kind + `, case ` + kind + `
+			when '` + graphstore.KindComment + `' then '` + graphstore.KindMessage + `' when '` + graphstore.KindLensBlock + `' then '` + refs.BlockNodeKind + `' else ` + kind + ` end])
+		and held_lens.to_id = ` + id + ` and held_lens.kind = '` + graphstore.TuplePartOf + `' and held_lens.from_kind = '` + graphstore.KindLens + `')`
+}
+
+// HoldsReadingSQL is true where kind/id names an ask or a block that a reading ever stood on by a
+// part_of tuple, asserted or since retracted, as HoldsLensSQL is of a lens.
+func HoldsReadingSQL(kind, id string) string {
+	return `(` + kind + ` in ('` + graphstore.KindAsk + `', '` + refs.BlockNodeKind + `') and exists (select from graph_tuples held_reading
+		join graph_nodes reading_node on reading_node.kind = held_reading.from_kind and reading_node.id = held_reading.from_id
+		where held_reading.to_kind = ` + kind + ` and held_reading.to_id = ` + id + ` and held_reading.kind = '` + graphstore.TuplePartOf + `'
+			and held_reading.from_kind = '` + refs.BlockNodeKind + `' and reading_node.supertag = '` + refs.ReadingSupertag + `'))`
+}
+
 func visibleTreePosition(position, issue, actor, viewer string) string {
 	kind, id := position+".kind", position+".id"
 	return `(case ` + kind + `
@@ -431,7 +451,8 @@ var readTreeSource = `select p.position,k.kind,k.id,k.order_key,
 	coalesce(d.type,n.supertag,k.kind),coalesce(n.state,'live'),coalesce(n.visibility,'project'),
 	coalesce(n.made_at,c.created_at,ask.created_at,a.created_at),
 	coalesce(n.made_by,c.author,ask.author,a.created_by),coalesce(n.attributes,'{}'::jsonb),
-	d.block_id,d.artifact_id::text,da.slug,d.position,stands.version,a.id::text,c.author
+	d.block_id,d.artifact_id::text,da.slug,d.position,stands.version,a.id::text,c.author,
+	` + HoldsLensSQL("k.kind", "k.id") + `,` + HoldsReadingSQL("k.kind", "k.id") + `
 	from ` + parentsInput + `
 	cross join lateral (select * from (select distinct * from (` + candidates + `) source) distinct_keys where order_key collate "C" > p.after collate "C" order by order_key collate "C" limit $14) k
 	left join graph_nodes n on n.kind=case when k.kind='lens_block' then 'block' else k.kind end and n.id=k.id
@@ -512,7 +533,7 @@ func (s *StoreSource) Children(ctx context.Context, positions []Position, limit 
 		var position, textVersion *int
 		var made *time.Time
 		n := &child.Node
-		if err := rows.Scan(&i, &n.Kind, &n.ID, &child.Order, &n.Text, &n.Supertag, &n.State, &n.Visibility, &made, &actor, &attrs, &block, &document, &slug, &position, &textVersion, &artifactID, &commentAuthor); err != nil {
+		if err := rows.Scan(&i, &n.Kind, &n.ID, &child.Order, &n.Text, &n.Supertag, &n.State, &n.Visibility, &made, &actor, &attrs, &block, &document, &slug, &position, &textVersion, &artifactID, &commentAuthor, &child.Lensed, &child.Readings); err != nil {
 			return nil, fmt.Errorf("read tree node: %w", err)
 		}
 		if n.Kind == "artifact" && artifactID != nil {

@@ -32,12 +32,17 @@ const (
 // issue's tree does not list for this reader, one it no longer holds or one the reader may not
 // see alike. Placement is the last sequence number of the tuples that place the issue's
 // requirements and checks (of_issue, part_of, rank): a page read after a page with another
-// Placement may lose or repeat nodes.
+// Placement may lose or repeat nodes. Lensed and Readings say, beside each node at the same index,
+// whether a lens or a reading ever stood on it (HoldsLensSQL, HoldsReadingSQL), and IssueLensed
+// whether a lens ever stood on the issue.
 type ConversationPage struct {
-	Nodes     []displaymodel.IssueTreeNode
-	Listed    int
-	Found     bool
-	Placement int64
+	Nodes       []displaymodel.IssueTreeNode
+	Lensed      []bool
+	Readings    []bool
+	IssueLensed bool
+	Listed      int
+	Found       bool
+	Placement   int64
 }
 
 const (
@@ -202,7 +207,7 @@ var conversationWalk = `with recursive owned as materialized (
 	) moved on true
 	where o.to_kind = '` + graphstore.KindIssue + `' and o.to_id = $1 and o.kind = '` + graphstore.TupleOfIssue + `' and o.from_kind in ('` + graphstore.KindRequirement + `', '` + graphstore.KindCheck + `')
 )
-select placement.mark, ` + conversationSuperseded + `, f.kind, f.id, f.parent_kind, f.parent_id, f.placed, f.shown, f.removed, ` + conversationKey("f") + `
+select placement.mark, ` + conversationSuperseded + `, ` + HoldsLensSQL(`'`+graphstore.KindIssue+`'`, "$1") + `, f.kind, f.id, f.parent_kind, f.parent_id, f.placed, f.shown, f.removed, ` + conversationKey("f") + `
 from placement
 left join facts f on true`
 
@@ -227,7 +232,8 @@ var conversationBodies = `select k.position, k.kind, k.id,
 	document.slug, document.kind, document.is_primary, document.seen, document.gone,
 	coalesce(removal.who, retraction.who), coalesce(removal.at, retraction.at),
 	c.deleted_at, c.deleted_by,
-	responds.to_kind, responds.to_id
+	responds.to_kind, responds.to_id,
+	` + HoldsLensSQL("k.kind", "k.id") + `, ` + HoldsReadingSQL("k.kind", "k.id") + `
 	from unnest($1::text[], $2::text[], $3::text[], $4::text[]) with ordinality k(kind, id, above_kind, above_id, position)
 	left join graph_nodes n on n.kind = k.kind and n.id = k.id
 	left join comments c on c.id = (case when k.kind = 'comment' then k.id end)::uuid
@@ -366,7 +372,7 @@ func (s *StoreSource) Conversation(ctx context.Context, after *displaymodel.Issu
 	for rows.Next() {
 		var kind, id, parentKind, parentID, key *string
 		var placed, shown, removed *bool
-		if err := rows.Scan(&page.Placement, &superseded, &kind, &id, &parentKind, &parentID, &placed, &shown, &removed, &key); err != nil {
+		if err := rows.Scan(&page.Placement, &superseded, &page.IssueLensed, &kind, &id, &parentKind, &parentID, &placed, &shown, &removed, &key); err != nil {
 			return ConversationPage{}, fmt.Errorf("read the conversation walk of %s: %w", s.issue, err)
 		}
 		if kind == nil || id == nil || parentKind == nil || parentID == nil || key == nil {
@@ -403,7 +409,8 @@ func (s *StoreSource) Conversation(ctx context.Context, after *displaymodel.Issu
 			listed = append(listed, row)
 		}
 	}
-	page.Nodes, err = s.conversationNodes(ctx, listed, project)
+	page.Lensed, page.Readings = make([]bool, len(listed)), make([]bool, len(listed))
+	page.Nodes, err = s.conversationNodes(ctx, listed, project, page.Lensed, page.Readings)
 	if err == nil && superseded {
 		err = s.supersede(ctx, page.Nodes)
 	}
@@ -497,7 +504,7 @@ func ConversationAddress(issue, kind, id string) string {
 	return ""
 }
 
-func (s *StoreSource) conversationNodes(ctx context.Context, listed []conversationRow, project ConversationProjection) ([]displaymodel.IssueTreeNode, error) {
+func (s *StoreSource) conversationNodes(ctx context.Context, listed []conversationRow, project ConversationProjection, lensed, readings []bool) ([]displaymodel.IssueTreeNode, error) {
 	nodes := make([]displaymodel.IssueTreeNode, len(listed))
 	if len(listed) == 0 {
 		return nodes, nil
@@ -520,12 +527,14 @@ func (s *StoreSource) conversationNodes(ctx context.Context, listed []conversati
 		var askState, firstAnswered, revision, wordsRevision, respondsKind, respondsID *string
 		var serves, informedBy []string
 		var on conversationAnchor
+		var holdsLens, holdsReadings bool
 		if err := rows.Scan(&position, &kind, &id, &text, &supertag, &state, &visibility, &madeAt, &author, &editedAt,
 			&attributes, &values, &askState, &answer, &nodeAnswer, &firstAnswered, &resolution, &serves, &informedBy, &revision, &wordsRevision, &aboveWords, &aboveAuthor,
 			&on.anchored, &on.quote, &on.issue, &on.project, &on.session, &on.slug, &on.kind, &on.primary, &on.seen, &on.gone,
-			&removedBy, &removedAt, &deletedAt, &deletedBy, &respondsKind, &respondsID); err != nil {
+			&removedBy, &removedAt, &deletedAt, &deletedBy, &respondsKind, &respondsID, &holdsLens, &holdsReadings); err != nil {
 			return nil, fmt.Errorf("read a conversation node of %s: %w", s.issue, err)
 		}
+		lensed[position-1], readings[position-1] = holdsLens, holdsReadings
 		who, err := conversationActor(author)
 		if err != nil {
 			return nil, fmt.Errorf("decode the author of %s/%s: %w", kind, id, err)

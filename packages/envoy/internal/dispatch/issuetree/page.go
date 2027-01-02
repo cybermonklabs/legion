@@ -26,9 +26,14 @@ type Position struct {
 	After string
 }
 
+// Child is one row of a branch: its node, its place in the branch's order, and whether a lens or a
+// reading ever stood on it (HoldsLensSQL, HoldsReadingSQL), so that a read asks for those of only
+// the rows that may hold them.
 type Child struct {
-	Node  displaymodel.IssueTreeNode
-	Order string
+	Node     displaymodel.IssueTreeNode
+	Order    string
+	Lensed   bool
+	Readings bool
 }
 
 type Children struct {
@@ -69,6 +74,12 @@ type pending struct {
 // root row is supplied only for the first, unqualified issue read.
 func Page(ctx context.Context, source Source, branch Position, root *displaymodel.IssueTreeNode, answer displaymodel.IssueTreeRead, cursor Cursor, limit int) (displaymodel.IssueTreeRead, error) {
 	return page(ctx, source, branch, root, answer, cursor, limit, MaxBytes)
+}
+
+// PageWithin is Page with maxBytes in place of MaxBytes, for a caller that keeps room on the page
+// for what it adds to the envelope after the walk.
+func PageWithin(ctx context.Context, source Source, branch Position, root *displaymodel.IssueTreeNode, answer displaymodel.IssueTreeRead, cursor Cursor, limit, maxBytes int) (displaymodel.IssueTreeRead, error) {
+	return page(ctx, source, branch, root, answer, cursor, limit, maxBytes)
 }
 
 func page(ctx context.Context, source Source, branch Position, root *displaymodel.IssueTreeNode, answer displaymodel.IssueTreeRead, cursor Cursor, limit, maxBytes int) (displaymodel.IssueTreeRead, error) {

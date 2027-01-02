@@ -430,7 +430,11 @@ func TestTheWholeChainReadSendsAFixedNumberOfStatements(t *testing.T) {
 	}
 
 	control := &lensReadQueryer{inner: rig.Database.Pool}
-	walk := *graph.NewLensWalkForTest(graph.LensWalkFieldsForTest{Ctx: context.Background(), Q: control, Viewer: refs.VisibilityArg(alice), Rows: map[string]*graph.LensRowForTest{}, WholeChain: true})
+	reader, err := refs.ViewerArg(apitest.RecordedReader(t, rig.Database.Pool, alice))
+	if err != nil {
+		t.Fatalf("the reader's viewer argument: %v", err)
+	}
+	walk := *graph.NewLensWalkForTest(graph.LensWalkFieldsForTest{Ctx: context.Background(), Q: control, Viewer: refs.VisibilityArg(alice), Reader: reader, Rows: map[string]*graph.LensRowForTest{}, WholeChain: true})
 	if err := graph.LensWalkLoadForTest(&walk, []string{chain[0].ID}); err != nil {
 		t.Fatalf("load the named lens: %v", err)
 	}

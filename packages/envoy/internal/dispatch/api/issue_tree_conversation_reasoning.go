@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -24,17 +25,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-var conversationReadingsSQL = `
-	select placed.to_id, reading.id, reading.made_at, reading.state, author.to_kind, author.to_id,
+var treeReadingsSQL = `
+	select placed.to_kind, placed.to_id, reading.id, reading.made_at, reading.state, author.to_kind, author.to_id,
 		reading_block.artifact_id::text, reading_block.block_id,
 		(select held.text from document_block_history held
 			where held.artifact_id = reading_block.artifact_id and held.block_id = reading_block.block_id
 			order by held.version desc limit 1),
 		(select max(version.number) from artifact_versions version where version.artifact_id = reading_block.artifact_id)
 	from (
-		` + graphstore.CurrentTupleRead(`t.to_id, t.from_id`, `t.to_id, t.from_id, t.asserted`,
-	`t.to_kind = '`+graphstore.KindAsk+`' and t.to_id = any($1) and t.kind = '`+graphstore.TuplePartOf+`'
-			and t.from_kind = '`+refs.BlockNodeKind+`' and t.to_kind <> '`+graphstore.KindValue+`'`) + `
+		` + graphstore.CurrentTupleRead(`t.to_kind, t.to_id, t.from_id`, `t.to_kind, t.to_id, t.from_id, t.asserted`,
+	`(t.to_kind, t.to_id) in (select asked.kind, asked.id from unnest($1::text[], $2::text[]) asked (kind, id))
+			and t.kind = '`+graphstore.TuplePartOf+`' and t.from_kind = '`+refs.BlockNodeKind+`' and t.to_kind <> '`+graphstore.KindValue+`'`) + `
 	) placed
 	join graph_nodes reading on reading.kind = '` + refs.BlockNodeKind + `' and reading.id = placed.from_id
 	left join document_blocks reading_block on reading_block.node_kind = reading.kind and reading_block.node_address = reading.id
@@ -42,15 +43,16 @@ var conversationReadingsSQL = `
 		` + refs.CurrentFarEndSQL(`reading.kind`, `reading.id`, graphstore.TupleAuthoredBy) + `
 	) author on true
 	where placed.asserted and reading.supertag = '` + refs.ReadingSupertag + `'
-		and reading.state <> '` + graphstore.StateGone + `' and ` + refs.VisibleRow("reading", "$2") + `
+		and reading.state <> '` + graphstore.StateGone + `' and ` + refs.VisibleRow("reading", "$3") + `
 		and not exists (select 1 from artifacts reading_document
 			join artifact_deletions reading_deletion on reading_deletion.artifact_id = reading_document.id
 			where reading_document.ref_key = split_part(reading.id, '#', 1) and reading_deletion.deleted_at is not null)
-	order by placed.to_id, reading.made_at, reading.id`
+	order by placed.to_kind, placed.to_id, reading.made_at, reading.id`
 
-type conversationReasoning struct {
-	issueLenses []displaymodel.LensRead
-	drawn       map[string]drawnReading
+type treeReasoning struct {
+	lenses   map[refs.Target][]displaymodel.LensRead
+	readings map[refs.Target][]displaymodel.IssueTreeReading
+	drawn    map[string]drawnReading
 }
 
 type drawnReading struct {
@@ -59,7 +61,8 @@ type drawnReading struct {
 }
 
 type heldReading struct {
-	ask, id   string
+	on        refs.Target
+	id        string
 	createdAt time.Time
 	state     string
 	author    *displaymodel.ReasoningAuthor
@@ -68,54 +71,106 @@ type heldReading struct {
 	text      string
 }
 
-func (s *server) addConversationReasoning(r *http.Request, tx pgx.Tx, key string, nodes []displaymodel.IssueTreeNode, first bool) (conversationReasoning, error) {
-	ctx := r.Context()
-	actor, _, _ := core.AdmittedCallerOf(r)
-	who, err := s.GraphReader(ctx, actor)
+func readTreeReasoning(ctx context.Context, tx pgx.Tx, who model.Actor, lensOn map[refs.Target]string, readingOn []refs.Target, trees bool) (treeReasoning, error) {
+	var reasoning treeReasoning
+	var err error
+	if reasoning.lenses, err = graph.LensesOnNodes(ctx, tx, who, lensOn); err != nil {
+		return treeReasoning{}, err
+	}
+	held, err := treeReadings(ctx, tx, who, readingOn)
 	if err != nil {
-		return conversationReasoning{}, err
+		return treeReasoning{}, err
 	}
-	issue := refs.Target{Kind: graphstore.KindIssue, ID: key}
-	on := make(map[refs.Target]string, len(nodes)+1)
-	if first {
-		on[issue] = issuetree.ConversationAddress(key, graphstore.KindIssue, key)
+	if reasoning.drawn, err = drawnReadings(ctx, tx, held, trees); err != nil {
+		return treeReasoning{}, err
 	}
-	var answered []string
-	for _, node := range nodes {
-		if address := conversationNodeAddress(key, node.Kind, node.ID); address != "" {
-			on[refs.Target{Kind: node.Kind, ID: node.ID}] = address
-		}
-		if node.Kind == graphstore.KindAsk && node.Answer != nil {
-			answered = append(answered, node.ID)
-		}
-	}
-	lenses, err := graph.LensesOnNodes(ctx, tx, who, on)
-	if err != nil {
-		return conversationReasoning{}, err
-	}
-	held, err := conversationReadings(ctx, tx, who, answered)
-	if err != nil {
-		return conversationReasoning{}, err
-	}
-	reasoning := conversationReasoning{issueLenses: lenses[issue]}
-	if reasoning.drawn, err = drawnReadings(ctx, tx, held, texttrees.Wanted(r)); err != nil {
-		return conversationReasoning{}, err
-	}
-	readings := map[string][]displaymodel.IssueTreeReading{}
 	for _, reading := range held {
 		if drawn, found := reasoning.drawn[reading.id]; found {
 			reading.text = drawn.markdown
 		}
-		readings[reading.ask] = append(readings[reading.ask], displaymodel.IssueTreeReading{
+		if reasoning.readings == nil {
+			reasoning.readings = map[refs.Target][]displaymodel.IssueTreeReading{}
+		}
+		reasoning.readings[reading.on] = append(reasoning.readings[reading.on], displaymodel.IssueTreeReading{
 			Address: reading.id, Text: reading.text, Author: reading.author, CreatedAt: reading.createdAt, State: reading.state,
 		})
 	}
-	for index := range nodes {
-		node := &nodes[index]
-		node.Lenses = lenses[refs.Target{Kind: node.Kind, ID: node.ID}]
-		if node.Kind == graphstore.KindAsk && node.Answer != nil {
-			node.Readings = readings[node.ID]
+	return reasoning, nil
+}
+
+func (reasoning treeReasoning) empty() bool {
+	return len(reasoning.lenses) == 0 && len(reasoning.readings) == 0
+}
+
+func (reasoning treeReasoning) attach(node *displaymodel.IssueTreeNode) {
+	target := refs.Target{Kind: node.Kind, ID: node.ID}
+	node.Lenses, node.Readings = reasoning.lenses[target], reasoning.readings[target]
+}
+
+func (reasoning treeReasoning) shape(reader *texttrees.Reader) {
+	for _, lenses := range reasoning.lenses {
+		graph.ShapeLenses(reader, lenses)
+	}
+	for _, readings := range reasoning.readings {
+		for at := range readings {
+			reading := &readings[at]
+			if drawn, held := reasoning.drawn[reading.Address]; held {
+				core.RegisterBlockTree(reader, pmdoc.DisplayLatest, &reading.TextTree, drawn.markdown, drawn.source)
+			}
 		}
+	}
+}
+
+func issueLensPage(lenses []displaymodel.LensRead, start, budget int) ([]displaymodel.LensRead, int, error) {
+	if start >= len(lenses) {
+		return nil, 0, nil
+	}
+	end, used := start, 0
+	for ; end < len(lenses); end++ {
+		encoded, err := json.Marshal(lenses[end])
+		if err != nil {
+			return nil, 0, err
+		}
+		if end > start && used+len(encoded)+1 > budget {
+			break
+		}
+		used += len(encoded) + 1
+	}
+	if end == len(lenses) {
+		return lenses[start:end], 0, nil
+	}
+	return lenses[start:end], end, nil
+}
+
+func (s *server) addConversationReasoning(r *http.Request, tx pgx.Tx, key string, page issuetree.ConversationPage, issueLenses bool) (treeReasoning, error) {
+	ctx := r.Context()
+	on := map[refs.Target]string{}
+	if issueLenses {
+		on[refs.Target{Kind: graphstore.KindIssue, ID: key}] = issuetree.ConversationAddress(key, graphstore.KindIssue, key)
+	}
+	var answered []refs.Target
+	for index, node := range page.Nodes {
+		if address := conversationNodeAddress(key, node.Kind, node.ID); page.Lensed[index] && address != "" {
+			on[refs.Target{Kind: node.Kind, ID: node.ID}] = address
+		}
+		if page.Readings[index] && node.Kind == graphstore.KindAsk && node.Answer != nil {
+			answered = append(answered, refs.Target{Kind: node.Kind, ID: node.ID})
+		}
+	}
+	if len(on) == 0 && len(answered) == 0 {
+		return treeReasoning{}, nil
+	}
+	actor, _, _ := core.AdmittedCallerOf(r)
+	who, err := s.GraphReader(ctx, actor)
+	if err != nil {
+		return treeReasoning{}, err
+	}
+	reasoning, err := readTreeReasoning(ctx, tx, who, on, answered, texttrees.Wanted(r))
+	if err != nil {
+		return treeReasoning{}, err
+	}
+	for index := range page.Nodes {
+		reasoning.attach(&page.Nodes[index])
 	}
 	return reasoning, nil
 }
@@ -127,13 +182,17 @@ func conversationNodeAddress(key, kind, id string) string {
 	return issuetree.ConversationAddress(key, kind, id)
 }
 
-func conversationReadings(ctx context.Context, tx pgx.Tx, who model.Actor, asks []string) ([]heldReading, error) {
-	if len(asks) == 0 {
+func treeReadings(ctx context.Context, tx pgx.Tx, who model.Actor, on []refs.Target) ([]heldReading, error) {
+	if len(on) == 0 {
 		return nil, nil
 	}
-	rows, err := tx.Query(ctx, conversationReadingsSQL, asks, refs.VisibilityArg(who))
+	kinds, ids := make([]string, len(on)), make([]string, len(on))
+	for index, target := range on {
+		kinds[index], ids[index] = target.Kind, target.ID
+	}
+	rows, err := tx.Query(ctx, treeReadingsSQL, kinds, ids, refs.VisibilityArg(who))
 	if err != nil {
-		return nil, fmt.Errorf("read the readings of the answered asks: %w", err)
+		return nil, fmt.Errorf("read the readings of the answered asks and the decisions: %w", err)
 	}
 	var held []heldReading
 	var targets []refs.Target
@@ -141,10 +200,10 @@ func conversationReadings(ctx context.Context, tx pgx.Tx, who model.Actor, asks 
 		var reading heldReading
 		var authorKind, authorID, artifactID, blockID, text *string
 		var version *int
-		if err := rows.Scan(&reading.ask, &reading.id, &reading.createdAt, &reading.state, &authorKind, &authorID,
+		if err := rows.Scan(&reading.on.Kind, &reading.on.ID, &reading.id, &reading.createdAt, &reading.state, &authorKind, &authorID,
 			&artifactID, &blockID, &text, &version); err != nil {
 			rows.Close()
-			return nil, fmt.Errorf("scan a reading of an answered ask: %w", err)
+			return nil, fmt.Errorf("scan a reading of an answered ask or a decision: %w", err)
 		}
 		if authorKind != nil && authorID != nil {
 			reading.author = &displaymodel.ReasoningAuthor{Kind: *authorKind, ID: *authorID}
@@ -158,7 +217,7 @@ func conversationReadings(ctx context.Context, tx pgx.Tx, who model.Actor, asks 
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the readings of the answered asks: %w", err)
+		return nil, fmt.Errorf("read the readings of the answered asks and the decisions: %w", err)
 	}
 	if len(held) == 0 {
 		return nil, nil
@@ -257,18 +316,4 @@ func drawnReadings(ctx context.Context, tx pgx.Tx, held []heldReading, trees boo
 		drawn[reading.id] = drawnReading{markdown: refs.ReadingWords(core.WithoutPrefix(wholes[at], prefixes[reading.id])), source: source}
 	}
 	return drawn, nil
-}
-
-func shapeConversationReasoning(reader *texttrees.Reader, nodes []displaymodel.IssueTreeNode, reasoning conversationReasoning) {
-	graph.ShapeLenses(reader, reasoning.issueLenses)
-	for index := range nodes {
-		node := &nodes[index]
-		graph.ShapeLenses(reader, node.Lenses)
-		for at := range node.Readings {
-			reading := &node.Readings[at]
-			if drawn, held := reasoning.drawn[reading.Address]; held {
-				core.RegisterBlockTree(reader, pmdoc.DisplayLatest, &reading.TextTree, drawn.markdown, drawn.source)
-			}
-		}
-	}
 }

@@ -236,11 +236,11 @@ func TestTheConversationAsksForTheWriterOnlyOfAStateThatItsReaderSees(t *testing
 	viewer := model.Viewer{Person: "alice", Open: true, Sees: []string{"CONV"}}
 	gone := []conversationRow{{kind: graphstore.KindRequirement, id: ids["r1"], aboveKind: graphstore.KindComment, aboveID: ids["post"]}}
 	server := NewStoreSource(db.Pool, conversationScaleIssue, alice, viewer)
-	if _, err := server.conversationNodes(ctx, gone, keepConversationText); err == nil || !strings.Contains(err.Error(), storetest.HiddenWriterAsked) {
+	if _, err := server.conversationNodes(ctx, gone, keepConversationText, make([]bool, len(gone)), make([]bool, len(gone))); err == nil || !strings.Contains(err.Error(), storetest.HiddenWriterAsked) {
 		t.Errorf("the conversation read by the server, which sees the state: %v, want it to ask for the writer", err)
 	}
 	request := NewStoreSource(storetest.Request(t, db).Pool, conversationScaleIssue, alice, viewer)
-	nodes, err := request.conversationNodes(store.WithViewer(ctx, store.Viewer{Person: "alice", Sees: []string{"CONV"}}), gone, keepConversationText)
+	nodes, err := request.conversationNodes(store.WithViewer(ctx, store.Viewer{Person: "alice", Sees: []string{"CONV"}}), gone, keepConversationText, make([]bool, len(gone)), make([]bool, len(gone)))
 	if err != nil {
 		t.Fatalf("the conversation read by a reader who does not see the state: %v, want no question for its writer", err)
 	}

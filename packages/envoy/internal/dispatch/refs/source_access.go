@@ -175,3 +175,39 @@ func storeSourceReadable(kind string) sourceAccessRule {
 				or ` + access.EveryProjectClause(viewer()) + `) offset 0)`
 	}
 }
+
+// StandingReadableSQL is true where the reader whose viewer argument viewerParam binds (ViewerArg)
+// may read the node of the standing kind at idExpr: the store's rule for the node's own row passes
+// (storeSourceReadable), and so does the rule of the node at the foot of its placements, below each
+// lens, finding and risk it stands on through its current part_of tuples. A foot of a kind the
+// registry holds no rule for passes, as VisibleEnd passes one, except a requirement or a check of a
+// conversation tree, which is held to its project. A node with no foot is held to its own row.
+func StandingReadableSQL(kind, idExpr, viewerParam string) string {
+	viewer := func() string { return viewerParam }
+	foot := graphstore.AddressKindSQL(`standing_foot.kind`, `standing_foot.id`)
+	return `(` + storeSourceReadable(kind)(idExpr, false, viewer) + ` and not exists (` +
+		standingWalkSQL(`standing_foot`, `'`+StoredKindOf(kind)+`'`, idExpr, nil) + `
+		select 1 from standing_foot
+		where ` + foot + ` not in (` + store.QuoteLiterals(standingKinds) + `)
+			and not ` + footReadable(foot, `standing_foot.id`, viewer) + `))`
+}
+
+func footReadable(kindExpr, idExpr string, viewer func() string) string {
+	var sql strings.Builder
+	sql.WriteString(`(case ` + kindExpr)
+	for _, kind := range VisibilityKinds() {
+		if rule := nodeRegistry[kind].access; rule != nil {
+			sql.WriteString(`
+			when '` + kind + `' then ` + rule(idExpr, true, viewer))
+		}
+	}
+	for _, kind := range []string{graphstore.KindRequirement, graphstore.KindCheck} {
+		sql.WriteString(`
+			when '` + kind + `' then exists (select 1 from graph_nodes foot_node
+				where foot_node.kind = '` + kind + `' and foot_node.id = ` + idExpr + `
+				and ` + access.ProjectClause("foot_node.project_key", viewer()) + ` offset 0)`)
+	}
+	sql.WriteString(`
+			else true end)`)
+	return sql.String()
+}

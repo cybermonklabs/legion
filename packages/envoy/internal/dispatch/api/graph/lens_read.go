@@ -101,10 +101,13 @@ func shapeLens(reader *texttrees.Reader, lens *lensRead) {
 	}
 }
 
-func lensRowsStatement(source, narrow, order, gone, viewer string) string {
+func lensRowsStatement(leading, source, narrow, order, gone, viewer, reader string) string {
 	lens := `'` + graphstore.KindLens + `'`
+	if leading != "" {
+		leading += `, `
+	}
 	return `
-	select held.id, ` + graphstore.InvokedSeqSQL(`held.id`) + ` as invoked_seq, placed.to_kind, placed.to_id, held.made_at,
+	select ` + leading + `held.id, ` + graphstore.InvokedSeqSQL(`held.id`) + ` as invoked_seq, placed.to_kind, placed.to_id, held.made_at,
 	       ` + refs.StoredRowOf("held") + `,
 	       nullif(held.attributes->>'` + graphstore.AttributeVerdict + `', ''),
 	       chosen_kind.id, chosen_kind.words, author.to_kind, author.to_id,
@@ -125,6 +128,7 @@ func lensRowsStatement(source, narrow, order, gone, viewer string) string {
 		) linked
 		join graph_nodes far on far.kind = ` + lens + ` and far.id = linked.to_id
 		where linked.asserted and far.state <> ` + gone + ` and ` + refs.VisibleKindRow(graphstore.KindLens, "far", viewer) + `
+			and ` + refs.StandingReadableSQL(graphstore.KindLens, "far.id", reader) + `
 	) triggers on true
 	left join lateral (
 		select array_agg(linked.from_id order by linked.seq) as ids
@@ -135,31 +139,33 @@ func lensRowsStatement(source, narrow, order, gone, viewer string) string {
 		) linked
 		join graph_nodes far on far.kind = ` + lens + ` and far.id = linked.from_id
 		where linked.asserted and far.state <> ` + gone + ` and ` + refs.VisibleKindRow(graphstore.KindLens, "far", viewer) + `
+			and ` + refs.StandingReadableSQL(graphstore.KindLens, "far.id", reader) + `
 	) triggered on true
-	where ` + narrow + ` and held.state <> ` + gone + ` and ` + refs.VisibleKindRow(graphstore.KindLens, "held", viewer) + order
+	where ` + narrow + ` and held.state <> ` + gone + ` and ` + refs.VisibleKindRow(graphstore.KindLens, "held", viewer) + `
+		and ` + refs.StandingReadableSQL(graphstore.KindLens, "held.id", reader) + order
 }
 
-var lensesOnNodeQuery = lensRowsStatement(`(
+var lensesOnNodeQuery = lensRowsStatement(``, `(
 		`+graphstore.CurrentTupleRead(`t.from_id`, `t.from_id, t.to_kind, t.to_id, t.asserted`,
-	`t.to_kind = any($1) and t.to_id = any($2) and t.kind = '`+graphstore.TuplePartOf+`'
+	`(t.to_kind, t.to_id) in (select asked.kind, asked.id from unnest($1::text[], $2::text[]) asked (kind, id)) and t.kind = '`+graphstore.TuplePartOf+`'
 			and t.from_kind = '`+graphstore.KindLens+`' and t.to_kind <> '`+graphstore.KindValue+`'`)+`
 	) placed
 	join graph_nodes held on held.kind = '`+graphstore.KindLens+`' and held.id = placed.from_id`,
 	`placed.asserted`, `
-	order by invoked_seq`, "$3", "$4")
+	order by invoked_seq`, "$3", "$4", "$5")
 
-var lensesByIDQuery = lensRowsStatement(`graph_nodes held
+var lensesByIDQuery = lensRowsStatement(``, `graph_nodes held
 	left join lateral (
 		`+refs.CurrentFarEndSQL(`'`+graphstore.KindLens+`'`, `held.id`, graphstore.TuplePartOf)+`
 	) placed on true`,
-	`held.kind = '`+graphstore.KindLens+`' and held.id = any($1)`, ``, "$2", "$3")
+	`held.kind = '`+graphstore.KindLens+`' and held.id = any($1)`, ``, "$2", "$3", "$4")
 
 var lensChainQuery = `
 	with recursive lens_chain (id) as (
 		select held.id
 		from graph_nodes held
 		where held.kind = '` + graphstore.KindLens + `' and held.id = $1 and held.state <> $2
-			and ` + refs.VisibleKindRow(graphstore.KindLens, "held", "$3") + `
+			and ` + refs.VisibleKindRow(graphstore.KindLens, "held", "$3") + ` and ` + refs.StandingReadableSQL(graphstore.KindLens, "held.id", "$4") + `
 		union
 		select far.id
 		from lens_chain
@@ -181,7 +187,7 @@ var lensChainQuery = `
 			where linked.asserted
 		) step
 		join graph_nodes far on far.kind = '` + graphstore.KindLens + `' and far.id = step.id
-		where far.state <> $2 and ` + refs.VisibleKindRow(graphstore.KindLens, "far", "$3") + `
+		where far.state <> $2 and ` + refs.VisibleKindRow(graphstore.KindLens, "far", "$3") + ` and ` + refs.StandingReadableSQL(graphstore.KindLens, "far.id", "$4") + `
 	)
 	select id from lens_chain`
 
@@ -224,6 +230,7 @@ var lensRisksQuery = `
 	order by placed.to_id, placed.seq`
 
 type lensRow struct {
+	root        int32
 	id          string
 	read        lensRead
 	invoked     *int64
@@ -255,6 +262,10 @@ func lensAddresses(ids []string) []string {
 }
 
 func scanLensRows(rows pgx.Rows, err error) ([]lensRow, error) {
+	return scanLensRowsOf(rows, err, false)
+}
+
+func scanLensRowsOf(rows pgx.Rows, err error, rooted bool) ([]lensRow, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read lenses: %w", err)
 	}
@@ -264,8 +275,12 @@ func scanLensRows(rows pgx.Rows, err error) ([]lensRow, error) {
 		var row lensRow
 		var parentKind, parentID, kindID, kindWords, authorKind, authorID *string
 		var triggeredBy, triggered []string
-		if err := rows.Scan(&row.id, &row.invoked, &parentKind, &parentID, &row.read.CreatedAt, &row.read.State, &row.read.Visibility,
-			&row.read.Verdict, &kindID, &kindWords, &authorKind, &authorID, &triggeredBy, &triggered); err != nil {
+		targets := []any{&row.id, &row.invoked, &parentKind, &parentID, &row.read.CreatedAt, &row.read.State, &row.read.Visibility,
+			&row.read.Verdict, &kindID, &kindWords, &authorKind, &authorID, &triggeredBy, &triggered}
+		if rooted {
+			targets = append([]any{&row.root}, targets...)
+		}
+		if err := rows.Scan(targets...); err != nil {
 			return nil, fmt.Errorf("scan a lens: %w", err)
 		}
 		row.read.Address = graphkit.LensAddress(row.id)
@@ -295,6 +310,7 @@ type lensWalk struct {
 	ctx    context.Context
 	q      store.Queryer
 	viewer any
+	reader []byte
 	rows   map[string]*lensRow
 
 	wholeChain bool
@@ -310,7 +326,7 @@ func (w *lensWalk) load(ids []string) error {
 	if len(missing) == 0 {
 		return nil
 	}
-	loaded, err := scanLensRows(w.q.Query(w.ctx, lensesByIDQuery, missing, graphstore.StateGone, w.viewer))
+	loaded, err := scanLensRows(w.q.Query(w.ctx, lensesByIDQuery, missing, graphstore.StateGone, w.viewer, w.reader))
 	if err != nil {
 		return err
 	}
@@ -324,7 +340,7 @@ func (w *lensWalk) load(ids []string) error {
 }
 
 func (w *lensWalk) loadChain(seed string) error {
-	rows, err := w.q.Query(w.ctx, lensChainQuery, seed, graphstore.StateGone, w.viewer)
+	rows, err := w.q.Query(w.ctx, lensChainQuery, seed, graphstore.StateGone, w.viewer, w.reader)
 	if err != nil {
 		return fmt.Errorf("read the lenses of a chain: %w", err)
 	}
@@ -559,11 +575,15 @@ func readLenses(ctx context.Context, q store.Queryer, who model.Actor, address s
 			named = pinned.Ref
 		}
 	}
-	walk := lensWalk{ctx: ctx, q: q, viewer: refs.VisibilityArg(who), rows: map[string]*lensRow{}, wholeChain: wholeChain}
+	reader, err := refs.ViewerArg(who)
+	if err != nil {
+		return nodeLenses{}, err
+	}
+	walk := lensWalk{ctx: ctx, q: q, viewer: refs.VisibilityArg(who), reader: reader, rows: map[string]*lensRow{}, wholeChain: wholeChain}
 	var placed []lensRow
 	if !wholeChain {
-		kinds, ids := refs.EndsAt(on.Kind, on.Id)
-		placed, err = scanLensRows(q.Query(ctx, lensesOnNodeQuery, kinds, ids, graphstore.StateGone, walk.viewer))
+		kinds, ids := pairedEnds(on.Kind, on.Id)
+		placed, err = scanLensRows(q.Query(ctx, lensesOnNodeQuery, kinds, ids, graphstore.StateGone, walk.viewer, walk.reader))
 		if err != nil {
 			return nodeLenses{}, err
 		}

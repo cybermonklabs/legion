@@ -64,6 +64,7 @@ type LensWalkFieldsForTest struct {
 	Q          store.Queryer
 	Rows       map[string]*lensRow
 	Viewer     any
+	Reader     []byte
 	WholeChain bool
 }
 
@@ -91,7 +92,7 @@ func NewExcerptWholeForTest(f ExcerptWholeFieldsForTest) *excerptWhole {
 }
 
 func NewLensWalkForTest(f LensWalkFieldsForTest) *lensWalk {
-	return &lensWalk{ctx: f.Ctx, q: f.Q, rows: f.Rows, viewer: f.Viewer, wholeChain: f.WholeChain}
+	return &lensWalk{ctx: f.Ctx, q: f.Q, rows: f.Rows, viewer: f.Viewer, reader: f.Reader, wholeChain: f.WholeChain}
 }
 
 func NewMemberPanicForTest(f MemberPanicFieldsForTest) *memberPanic {

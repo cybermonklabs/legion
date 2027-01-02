@@ -34,6 +34,8 @@ type TreeQuery struct {
 	Cursor                     *TreeCursor          `json:"-" dispatch:"private"`
 }
 
+// TreeCursor is where the next page of a tree read starts. Lenses is the index, in the issue's list
+// of lenses, of the first lens that an earlier page did not send, or 0 where every one was sent.
 type TreeCursor struct {
 	Issue, Branch, Kind, Reader, Source, Before string
 	BranchDigest                                string                     `json:",omitempty"`
@@ -43,6 +45,7 @@ type TreeCursor struct {
 	Offset                                      int                        `json:",omitempty"`
 	Placement                                   int64                      `json:",omitempty"`
 	Node                                        *displaymodel.IssueTreeEnd `json:",omitempty"`
+	Lenses                                      int                        `json:",omitempty"`
 }
 
 func (c TreeCursor) Encode(compactSource func(string) (string, bool)) *string {
@@ -106,7 +109,7 @@ func ParseIssueTreeQuery(query IssueTreeQuery, who model.Actor, projectScope str
 		if err != nil || json.Unmarshal(data, &cursor) != nil || cursor.Reader != asked.Reader || cursor.Kind != asked.Kind || cursor.View != asked.View || cursor.Before != query.CommentsBefore {
 			return TreeQuery{}, core.Errorf(apicode.InvalidQuery, "invalid cursor: read the first page again")
 		}
-		if cursor.SourceArtifact != "" && (cursor.Source != "" || uuid.Validate(cursor.SourceArtifact) != nil) {
+		if cursor.Lenses < 0 || cursor.SourceArtifact != "" && (cursor.Source != "" || uuid.Validate(cursor.SourceArtifact) != nil) {
 			return TreeQuery{}, core.Errorf(apicode.InvalidQuery, "invalid cursor: read the first page again")
 		}
 		asked.Cursor = &cursor
