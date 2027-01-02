@@ -1,4 +1,3 @@
-import type { AskUrgency } from "@legion/contracts";
 import type { DispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { PaletteScope } from "@legion/design/ui";
 import { type MutationKey, useQueryClient } from "@tanstack/react-query";
@@ -6,12 +5,10 @@ import {
   type ReactNode,
   type Ref,
   type SubmitEvent,
-  useCallback,
   useEffect,
   useEffectEvent,
   useId,
   useImperativeHandle,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -20,7 +17,6 @@ import {
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
-import { resetTextareaHistory } from "../../hooks/textarea-history";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { useFootInset } from "../../hooks/useFootInset";
 import type { HeldPress } from "../../hooks/useHeldThroughPress";
@@ -47,14 +43,11 @@ import {
   loadedDraftPartyReader,
   NO_DRAFT_PARTIES,
   readDraftParties,
-  useDraftPartyReader,
 } from "../refs/draft-party-reader";
 import { mentionOptions } from "../refs/party-options";
-import { partyReferenceCandidates } from "../refs/party-references";
 import { SEARCH_DEBOUNCE_MS } from "../refs/useRefPicker";
 import { useInHeldFoot } from "../threads/held-foot-context";
-import { useFieldTextarea, useQuoteIntake, useQuotePlacement } from "../threads/quote-reply";
-import { type FollowedBlocks, followEdit } from "./block-spans";
+import { useQuoteIntake } from "../threads/quote-reply";
 import type { AgentNames } from "./CachedAuthor";
 import {
   ComposerAskFields,
@@ -73,14 +66,10 @@ import {
   resolvePlainDelivery,
 } from "./composer-delivery";
 import {
-  type AskOptionDraft,
-  type Draft,
   openingSeeds,
   prefillMentions,
   replyPrefill,
   type SeededMention,
-  seededDraft,
-  seedHostedDraft,
   withoutOpeningSeeds,
 } from "./composer-draft";
 import { createHeldSend, heldThroughAnswer } from "./composer-held-send";
@@ -117,12 +106,11 @@ import { CONFLICT_READ_FAILED, EDIT_READ_FAILED } from "./composer-words";
 import { ComposerDiscardQuestion } from "./DiscardDraftPrompt";
 import { draftSource, useDraftPills } from "./draft-pills";
 import { type HeldSend, heldText } from "./held-sends";
+import type { HostDraft, PreparedComment } from "./hosted-draft";
 import { KeptDraftOffers } from "./KeptDraftOffers";
-import type { MentionFieldHandle } from "./MentionField";
 import { useUnsentReply } from "./reply-delivery";
 import {
   type Address,
-  heldSeeds,
   KeptEditNotHeldError,
   offeredBesideComment,
   type SaveCommentEdit,
@@ -132,14 +120,14 @@ import {
   waitsBesideComment,
 } from "./send-request";
 import { useUnsentDrafts } from "./unsent-drafts";
+import { useComposerDraft } from "./useComposerDraft";
 import { useComposerEscape } from "./useComposerEscape";
 import { useComposerFocus } from "./useComposerFocus";
-import { createDiscard, type DraftHost, useComposerMoves } from "./useComposerMoves";
+import { createDiscard, useComposerMoves } from "./useComposerMoves";
 import { type PreparedSend, useComposerSend } from "./useComposerSend";
-import { askOptionRows, useAppendToField, useDraftFields } from "./useDraftFields";
 import { useDraftHomes } from "./useDraftHomes";
 import { useEditBlocks } from "./useEditBlocks";
-import { type MountDraft, mountDraft, type OfferedDraft, useKeptDrafts } from "./useKeptDrafts";
+import { type OfferedDraft, useKeptDrafts } from "./useKeptDrafts";
 import { useReplyPrefill } from "./useReplyPrefill";
 
 export function canSubmitComposer(
@@ -169,23 +157,11 @@ const ISSUE_COMMENT_ACTION = {
   "data-timing-submit": "",
 };
 
-interface PreparedComment {
-  readonly body: string;
-  readonly parties: DraftParties;
-  readonly refusal: string | null;
-}
-
 interface AddressedSend {
   readonly addressed: DraftParties;
   readonly prepared: PreparedComment | undefined;
   readonly visibleBody: string;
   readonly sentBody: string;
-}
-
-export interface HostDraft extends DraftHost {
-  readonly starting: string;
-  readonly onChange: (body: string) => void;
-  readonly prepareComment?: (body: string, reader: DraftPartyReader) => PreparedComment;
 }
 
 interface MentionComposerProps {
@@ -270,7 +246,6 @@ export function MentionComposer({
   takeAutoFocus,
 }: MentionComposerProps): ReactNode {
   const queryClient = useQueryClient();
-  const seedKey = [owner.kind, ...seedMentions.map((mention) => mention.target)].join("\n");
   const hosted = hostDraft !== undefined;
   const [readComment, setReadComment] = useState<{
     readonly against: string;
@@ -311,160 +286,77 @@ export function MentionComposer({
   const registerComposer = useComposerRegistry();
   const { composerName, keptName } = composerNamesOf(mutationKey, hosted);
   const unsent = useUnsentDrafts();
-  const [initial] = useState(
-    (): MountDraft & {
-      readonly seeds: readonly SeededMention[];
-      readonly seedPending?: true;
-    } => {
-      const mounted = mountDraft({
-        anchor,
-        composerName: keptName,
-        edit,
-        held: outgoing.held,
-        inline,
-        kind,
-        owner,
-        replyTo,
-        seedMentions,
-        standing,
-        unsent,
-      });
-      if (hostDraft === undefined) return { ...mounted, seeds: [] };
-      const seeded = seedHostedDraft(hostDraft.starting, seedMentions[0], loadedDraftPartyReader());
-      return {
-        ...mounted,
-        ...(seeded ?? { body: hostDraft.starting, seedPending: true, seeds: [] }),
-        ask: undefined,
-        replacement: "",
-        taken: false,
-      };
-    }
-  );
-  const field = useRef<MentionFieldHandle | null>(null);
-  const replacementField = useRef<MentionFieldHandle | null>(null);
   const [formRef, trackForm] = useSendFormRef();
-  const finishingRetry = useRef<WritePress>(null);
-  const frameRef = useRef<HTMLDivElement>(null);
-  const lastFocusedField = useRef<HTMLElement | null>(null);
-  const optionLabelFields = useRef<Array<MentionFieldHandle | null>>([]);
-  const focusAddedOption = useRef(false);
-  const previousBody = useRef(initial.body);
-  const previousReply = useRef<string | undefined>(undefined);
-  const prefilled = useRef<string | undefined>(undefined);
-  const mountedHeld = useRef(initial.taken);
-  const replySeeds = useRef<readonly SeededMention[]>(heldSeeds(outgoing.held?.request));
-  const hostSeeds = useRef<readonly SeededMention[]>(initial.seeds);
-  const seededFor = useRef(initial.seedPending ? undefined : seedKey);
-  const [body, setBody] = useState(initial.body);
-  const candidates = useMemo(() => partyReferenceCandidates(body), [body]);
-  const reader = useDraftPartyReader(
-    candidates.length > 0 || hostDraft?.prepareComment !== undefined
-  );
-  const inHeldFoot = useInHeldFoot();
-  const frame = inHeldFoot ? undefined : callerFrame;
-  const replySent = useReplySent(body, reply.at, inHeldFoot);
-  const unsentReply = useUnsentReply(reply.answer);
-  const reportBody = useRef(hostDraft?.onChange);
-  reportBody.current = hostDraft?.onChange;
-  useEffect(() => reportBody.current?.(withoutOpeningSeeds(body, hostSeeds.current)), [body]);
-  const [replacement, setReplacement] = useState(initial.replacement);
-  const followedBlocks = useRef<FollowedBlocks | undefined>(undefined);
-  const writeDraft = useCallback((draft: Draft) => {
-    resetTextareaHistory(field.current?.textarea() ?? null, draft.body);
-    resetTextareaHistory(replacementField.current?.textarea() ?? null, draft.replacement ?? "");
-    setBody(draft.body);
-    previousBody.current = draft.body;
-    followedBlocks.current = followEdit(followedBlocks.current, draft.body, undefined, undefined);
-    setReplacement(draft.replacement ?? "");
-  }, []);
-  const replaceDraft = useCallback(
-    (draft: Draft) => {
-      seededFor.current = seedKey;
-      writeDraft(draft);
-    },
-    [seedKey, writeDraft]
-  );
-  const placeQuote = useQuotePlacement(useFieldTextarea(field), body);
-  const insertQuote = useCallback(
-    (blocks: readonly string[]) =>
-      placeQuote(blocks, (quoted) => {
-        previousBody.current = quoted;
-        followedBlocks.current = followEdit(followedBlocks.current, quoted, undefined, undefined);
-        setBody(quoted);
-      }),
-    [placeQuote]
-  );
-  const [askOptions, setAskOptions] = useState<AskOptionDraft[]>(() => askOptionRows(initial.ask));
-  const [multiple, setMultiple] = useState(initial.ask?.multiple === true);
-  const [urgency, setUrgency] = useState<AskUrgency>(initial.ask?.urgency ?? "med");
-  const replaceAsk = useCallback((ask: SentRequest["ask"]) => {
-    setAskOptions(askOptionRows(ask));
-    setMultiple(ask.multiple);
-    setUrgency(ask.urgency);
-  }, []);
   const {
     addAskOption,
+    appendToField,
+    askOptions,
+    body,
+    candidates,
     clearDraft,
     closePicker,
     confirmingDiscard,
     dismissDiscardPrompt,
-    onBodyChange,
-    pickerOpen,
-    readBody,
-    readReplacement,
-    setConfirmingDiscard,
-    setPickerOpen,
-    updateAskOption,
-  } = useDraftFields({
-    body,
     field,
-    focusAddedOptionRef: focusAddedOption,
-    followedBlocksRef: followedBlocks,
-    host: hostDraft,
-    hostSeedsRef: hostSeeds,
-    previousBodyRef: previousBody,
+    focusAddedOption,
+    followedBlocks,
+    hostSeeds,
+    initial,
+    insertQuote,
+    multiple,
+    onBodyChange,
+    optionLabelFields,
+    pickerOpen,
+    previousBody,
+    readBody,
+    reader,
+    readReplacement,
+    replaceAsk,
     replaceDraft,
     replacement,
     replacementField,
-    replySeedsRef: replySeeds,
-    seedMentions,
+    replySeeds,
+    reseed,
+    seedPending,
     setAskOptions,
-    setBody,
+    setConfirmingDiscard,
+    setMultiple,
+    setPickerOpen,
+    setReplacement,
+    setUrgency,
+    takeSeededDraft,
+    updateAskOption,
+    urgency,
+  } = useComposerDraft({
+    anchor,
+    edit,
+    held: outgoing.held,
+    hostDraft,
+    inline,
+    keptName,
+    kind,
+    owner,
+    replyTo,
+    seedMentions,
+    standing,
+    unsent,
   });
+  const finishingRetry = useRef<WritePress>(null);
+  const frameRef = useRef<HTMLDivElement>(null);
+  const lastFocusedField = useRef<HTMLElement | null>(null);
+  const previousReply = useRef<string | undefined>(undefined);
+  const prefilled = useRef<string | undefined>(undefined);
+  const mountedHeld = useRef(initial.taken);
+  const inHeldFoot = useInHeldFoot();
+  const frame = inHeldFoot ? undefined : callerFrame;
+  const replySent = useReplySent(body, reply.at, inHeldFoot);
+  const unsentReply = useUnsentReply(reply.answer);
   const [kindRefusal, setKindRefusal] = useState<KindRefusal>();
   const labels = useCachedAgentText();
   const compact = inline || edit !== undefined;
   const pills = useDraftPills(compact ? "" : body, draftSource(owner, replyTo, anchor));
   const pillsHold = useRef<((press: HeldPress) => void) | undefined>(undefined);
 
-  const reseed = (
-    draft: string,
-    withReader: DraftPartyReader | undefined,
-    seeds: readonly SeededMention[]
-  ) => {
-    if (hosted) {
-      return seedHostedDraft(withoutOpeningSeeds(draft, seeds), seedMentions[0], withReader);
-    }
-    const seeded = seededDraft(seedMentions, draft, owner, withReader);
-    return seeded === undefined ? undefined : { body: seeded, seeds };
-  };
-  const takeSeededDraft = (draft: SentDraft) => {
-    const seeded = reseed(draft.body, reader, hostSeeds.current);
-    seededFor.current = seeded === undefined ? undefined : seedKey;
-    writeDraft({ ...draft, body: seeded?.body ?? draft.body });
-  };
-  const takeSeed = useEffectEvent(() => {
-    if (seededFor.current === seedKey) return;
-    const written = previousBody.current;
-    const seeded = reseed(written, reader, hostSeeds.current);
-    if (seeded === undefined) return;
-    seededFor.current = seedKey;
-    hostSeeds.current = seeded.seeds;
-    if (seeded.body !== written) writeDraft({ body: seeded.body, replacement });
-  });
-  useLayoutEffect(() => {
-    takeSeed();
-  });
   const changedSave =
     edit !== undefined &&
     outgoing.held?.status === "refused" &&
@@ -582,7 +474,6 @@ export function MentionComposer({
   const closeOrAskByPress = useRef(() => closeOrAsk());
   closeOrAskByPress.current = () => closeOrAsk();
   useImperativeHandle(closeAsk, () => () => closeOrAskByPress.current(), []);
-  const appendToField = useAppendToField(field, setBody, previousBody);
   const offerLeft = useFocusHandOff(() => field.current?.textarea());
   const homes = useDraftHomes(owner, hostEdit !== undefined, appendToField);
   const { upload } = homes;
@@ -731,7 +622,7 @@ export function MentionComposer({
   };
   const submitReason = resolveSubmitReason(outbound, {
     ...submitInput,
-    awaitingSeed: reader === undefined && seededFor.current !== seedKey,
+    awaitingSeed: reader === undefined && seedPending(),
   });
   const footId = useId();
   const canSubmit = canSubmitComposer(
@@ -768,7 +659,7 @@ export function MentionComposer({
       return;
     }
     const visible = { body: readBody(), replacement: readReplacement() };
-    const seedPending = seededFor.current !== seedKey;
+    const pending = seedPending();
     const timingPress =
       owner.kind === "issue" && commentAction !== undefined
         ? beginNamedPress(TIMING_MARK.issueComment, press, owner.issueKey)
@@ -778,7 +669,7 @@ export function MentionComposer({
     const blocks = followedBlocks.current;
 
     const readSend = (withReader: DraftPartyReader | undefined): AddressedSend | undefined => {
-      const seeded = seedPending
+      const seeded = pending
         ? reseed(visible.body, withReader, opening)
         : { body: visible.body, seeds: opening };
       if (
