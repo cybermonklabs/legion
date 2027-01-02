@@ -851,17 +851,22 @@ func classifyStatement(node *pgquery.Node, existing, atRunTime, temporary map[st
 // or the sequence that SEQUENCE NAME names in a CREATE TABLE or an ALTER TABLE, or a RENAME TO, RENAME
 // CONSTRAINT or SET SCHEMA public. On a database where that daemon has not run yet, such as a fresh
 // one, the name is free, so the statement succeeds, and the daemon then cannot create what it names
-// there, such as an index of claims, and runs without it. An index on one of temporary, the temporary
-// tables that the migration has created before it, is in pg_temp.
+// there, such as an index of claims, and runs without it. The reason names each such name, in order. An
+// index on one of temporary, the temporary tables that the migration has created before it, is in
+// pg_temp.
 func givesRunTimeName(node *pgquery.Node, atRunTime, temporary map[string]bool) error {
 	given := map[string]bool{}
 	publicNames(node, given, map[[2]string]indexOwner{}, maps.Clone(temporary))
+	var reasons []string
 	for _, name := range slices.Sorted(maps.Keys(given)) {
 		if atRunTime[name] {
-			return fmt.Errorf("takes the name %s in public, a name that the previous daemon gives at run time: on a database where that daemon has not run yet, such as a fresh one, the statement succeeds, and the previous daemon then runs without its own %s", name, name)
+			reasons = append(reasons, fmt.Sprintf("takes the name %s in public, a name that the previous daemon gives at run time: on a database where that daemon has not run yet, such as a fresh one, the statement succeeds, and the previous daemon then runs without its own %s", name, name))
 		}
 	}
-	return nil
+	if len(reasons) == 0 {
+		return nil
+	}
+	return errors.New(strings.Join(reasons, "; "))
 }
 
 // shadowOf says why a statement can hide a relation or type that the previous release names without a
