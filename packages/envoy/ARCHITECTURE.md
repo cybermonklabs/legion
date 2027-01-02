@@ -579,8 +579,15 @@ The six share one module, which pins their dependency versions, and one image; t
   Its fault runs are a file of `packages/contracts` (`fixtures/envoy-native/role-mail-runs.json`), so a library in another language can be held to the same rules.
   It reaches the role service and the read service by requests of the contracts in `listenerwire/native`, and imports no code of a server.
   To its host it is one interface, `Host`, which a session with mail of its own widens to `SessionMailHost`: the library says what came and what became of a role, and the host alone shows, records and decides.
-  Two programs contain it: the delivery probe (`cmd/envoy-probe`), for a session with no role, and the load driver of the fan-out harness (`internal/fanout/fanouttest/cmd/driver`), for the sessions of a load run.
+  Three programs contain it: the delivery probe (`cmd/envoy-probe`) and `envoy-follow`, each for a session with no role, and the load driver of the fan-out harness (`internal/fanout/fanouttest/cmd/driver`), for the sessions of a load run.
   The library's Bazel target names each package that may contain it.
+
+- `envoy-follow` (`cmd/envoy-follow`) follows topics for a program that runs beside it, and hands the program each message by a POST on the same machine.
+  To Envoy a program is a session with no role: its list of topics, its place in them and its mail lie with fan-out and the read service, and its name begins with `program_`.
+  The command knows Envoy through `nativeclient` alone and holds no rule on topics, so what the read service answers says which topics count.
+  It keeps nothing on a disk, and confirms a message or a gap to Envoy only once the program has answered its POST with a 2xx status.
+  It makes no consumer of its own on the log: a private project's messages stand on the same topics as all others, and NATS checks a denied topic when a message is sent live and not when a consumer hands out a stored one.
+  It is a program of its own beside `envoy`, since `envoy topic follow` already means an agent's own topics.
 
 - `event-jobs code-survival` runs apart from the servers, reads GitHub pull request facts through the event store's scoped views, and from GitHub where the store lacks them, and writes counts from a replay of the default branch, not its patches.
 
@@ -2286,7 +2293,8 @@ The six share one module, which pins their dependency versions, and one image; t
   The router has put the caller into that context: the viewer that the server's own checks judge the request by, and the one project that the caller's token writes to, which triggers store as `writer_project`.
   Only the handler moves.
   The layers in front of it, the one that keeps an `Idempotency-Key` among them, and the server's work for no single caller stay on the system pool (`Deps.Store`).
-  So does the read of what the caller may see: the one before the handler, and the one after a wait (`ViewerAfterWait`).
+  So do two reads of what the caller may see: the router's before the handler, and `ViewerAfterWait`'s after a wait.
+  A handler that reads it in its own transaction (`SnapshotViewerOf`) reads it on that transaction's pool.
   No access check leaves the server when a route moves, because the policies hold a request only while row security is on or a person is limited, and a project can turn private before that.
   Where a row that the caller may not see decides what the route does, the handler reads that row as the tables' owner, under an owner rule that each calling route declares (`store.AsOwnerIn`): under the policies a hidden row looks like a missing one.
   A route whose sight class answers a limited member has moved, or sets `FullMembersOnly`, or has an empty file in `internal/dispatch/api/testdata/owner-pool-routes/` (`TestEachRouteRunsOnTheRequestPoolOrIsListed`).
@@ -2294,6 +2302,7 @@ The six share one module, which pins their dependency versions, and one image; t
   The one exception is a new route that takes an `Idempotency-Key`: it gets a file, and moves once the tables of the kept answers are closed to requests.
   Each route that moves brings a test that sends it beside a request pool in each state of row security (`testserver.InEachRowSecurityState`), and then hides the rows that it reads from the role of requests (`storetest.HideFromRequests`), as `TestProjectLabelsAnswerTheSameInEachStateOfRowSecurity` does.
   Without the second part, a statement that still runs as the tables' owner stays unseen.
+  Hiding the rows shows nothing for a route that reads only through a function that runs as the tables' owner: there the test requires the role of each of its statements (`storetest.RequestRoles`).
 
 - Each table of content has a policy for `dispatch_app` too, rendered from its class in `RowSecurityClasses` (`store/row_security_policies.go`), and every other database login keeps its access, as on `issues`.
   A read-only login is the exception while a project is private: it then reads the rows that quote other items as the evidence of a run only if it may dump the database (`goingEvidenceConditions`).
@@ -3125,6 +3134,7 @@ The six share one module, which pins their dependency versions, and one image; t
   A reminder writes no comment and no `user_threads` row, so the owner's thread keeps the unread state it had, also a thread that was already unread, and `check_in.reminded` reaches no subscriber.
   `check_in.reminded` is a record of the issue that no issue owns, as `step.recorded` is: its `issue_key` is null and `payload.issue` names the issue, whose project decides who reads it, so a reminder moves no unread mark and neither the issue's `last_seq` nor its update time.
   A takeover of the issue's claim from one session to another moves its check-in to the new session where the check-in names the session that lost the claim (`checkins.Reassign`), and a reopen starts a new interval for an active check-in only (`checkins.RestartOnReopen`), since a paused one starts its interval when it resumes.
+  Where the check-in's owner is a limited member and no login of the new session ever named the issue's project, the takeover removes the check-in instead (`access.PersonReachesSessionSQL`, which the claim's route hands to `checkins.Reassign`, because `checkins` stands below `access`).
   A change of a check-in (`check_in.changed`) is quiet: it passes no Notify gate and goes on no subject of the issue, so the issue's route, claimant and subscribers do not get it.
   The outbox sends it as a direct copy to the session that the check-in names and to the session that it named before, whoever made the change, and the session's plugin starts no turn for it.
 
@@ -4379,7 +4389,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It asks for each answer that shows a route or a claim of a session, also where the listener lists none of their agents, and by the access that the answer itself was read by.
   The access rule costs by the number of agents that it is asked about, so of the reads that judge a route or a claim only a list that picks its issues by their holders asks about every agent (`SeeEveryAgent`): one that `route_status` narrows, and for a limited member also one of `claim=takeable`.
   The route reads `no_holder`, the claim reads only whether it can be taken now, and the refusal of a claim gives neither the state nor a time of the session.
-  A route to a role of a project that the reader does not see reads `no_holder` too, whoever holds the role, and so does one to a role of a project that does not exist (`access.ReadsDelivery`).
+  A route to a role of a project that the reader does not see reads `no_holder` too, whoever holds the role, and so does one to a role of a project that does not exist, to a reader who does not see every row (`access.ReadsDelivery`).
   Only the session that holds such a role reads itself there.
   While a project is private, a session that Dispatch has no record of counts as one that the reader may not see, also for the person whose pod it runs in.
   A later `takeable_at` would tell when the session was last seen, so such a reader gets none until the claim can be taken.
@@ -4450,6 +4460,14 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Where none did, the attempt names nobody: it reads as kept for the role, or it fails as for a role that no session holds.
   Where the role service delivers, it has judged the login of the holder itself, so the attempt names the session that the service reached.
   `GET /api/v2/settings/new-issue` leaves the session out for a limited member whose messages do not reach it (`access.SessionLoginClause`).
+
+- A limited member, or an agent of theirs, makes an agent an issue's route, or a follower of a question or a thread, only where what they write there reaches it: a login of the agent ever named the project of the item, or, for an item of no project, one that they see (`access.WriterReachesSession`).
+  The same holds for the agent that a limited member names for a check-in, which has to be one of theirs (`requireKnownSession`).
+  They make a role the route only where its name gives a project and they see each one that it gives (`access.WriterReachesRole`).
+  Anything else is refused as an id that nobody knows is, with `400 ROUTE_INVALID`, `400 FOLLOWER_INPUT` or, for a check-in, `400 INVALID_INPUT`, and nothing is stored.
+  Whether the writer can open the question, the thread or the issue is asked first, so one that they cannot open is not found, whichever agent they name.
+  The route is judged under the issue's lock, and a write that sends back the route which the issue already has passes (`refuseUnreachedRoute`).
+  A full member sets any agent and any role.
 
 - The list of answers that an agent reads (`internal/dispatch/sessionanswers`) holds an item that a limited member wrote only where the agent's credential lists one of the projects that the entry of a copy would name (`access.LoginClause`).
   An item also shows the question that it answers, so the same holds for an answer to a question that a limited member asked or changed last.

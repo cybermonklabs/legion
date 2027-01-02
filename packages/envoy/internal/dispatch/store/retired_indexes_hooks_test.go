@@ -62,9 +62,7 @@ func TestTheRetiredGraphsDefinitionIsTheOneMigration0072Builds(t *testing.T) {
 		}
 	}
 	for _, index := range retiredIndexes {
-		if index.build != "" {
-			checkDefinition(index, index.name, index.definition)
-		}
+		checkDefinition(index, index.name, index.definition)
 	}
 }
 

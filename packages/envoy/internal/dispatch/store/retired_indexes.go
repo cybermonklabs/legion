@@ -141,11 +141,19 @@ var retiredIndexes = []retiredIndex{{
 	definition:  "CREATE INDEX %I ON public.embeddings USING btree (dead_model) WHERE ((kind = ANY (ARRAY['issue'::text, 'document_block'::text, 'comment_block'::text, 'message_block'::text, 'ask_part'::text])) AND dead)",
 	build:       "(dead_model) where kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part') and dead",
 	olderUpkeep: true,
+}}
+
+var indexesOfDroppedTables = []retiredIndex{{
+	schema: "public",
+	table:  "ci_merged_head_runs",
+	name:   "ci_merged_head_runs_pull_request",
 }, {
 	schema: "public",
 	table:  "workflow_tuples",
 	name:   "workflow_tuples_block_owner",
 }}
+
+func allRetiredIndexes() []retiredIndex { return slices.Concat(retiredIndexes, indexesOfDroppedTables) }
 
 type retiredPartitionIndex struct {
 	schema, parent, suffix string
@@ -198,8 +206,9 @@ func (r retiredIndex) qualifiedTable() string {
 }
 
 func RetiredIndexes() []string {
-	names := make([]string, len(retiredIndexes))
-	for i, index := range retiredIndexes {
+	all := allRetiredIndexes()
+	names := make([]string, len(all))
+	for i, index := range all {
 		names[i] = index.qualified(index.name)
 	}
 	return names
@@ -242,7 +251,7 @@ const deleteRetiredDeclarationsSQL = `delete from public.index_build_declaration
 	using unnest($1::text[], $2::text[]) r (schema, index_name)
 	where d.schema = r.schema and d.index_name = r.index_name`
 
-func (s *Store) retiredIndexes() []retiredIndex { return s.retiredFor(slices.Clone(retiredIndexes)) }
+func (s *Store) retiredIndexes() []retiredIndex { return s.retiredFor(allRetiredIndexes()) }
 
 // RetireIndexes deletes the rows of index_build_declarations of the indexes the store retires
 // (RetiredIndexes), keyed by each one's schema and name, and then drops each of
