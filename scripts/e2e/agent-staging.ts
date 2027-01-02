@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 import { Database } from "bun:sqlite";
+import { once } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as http from "node:http";
 import * as net from "node:net";
@@ -16,7 +17,7 @@ const usage = `agent-staging.ts: faults in the network of a staging deployment o
   agent-staging.ts off ISSUE
   agent-staging.ts met ISSUE
   agent-staging.ts do ISSUE kill agent|envoy-agent|launcher [ROLE]
-  agent-staging.ts do ISSUE end-pod|lose-pod|pause-pod
+  agent-staging.ts do ISSUE end-pod|lose-pod|pause-pod|lose-saved
   agent-staging.ts do ISSUE say TEXT [ROLE]
   agent-staging.ts do ISSUE daemon stop|start|restart|pause|resume
   agent-staging.ts do ISSUE restart CLAIM N
@@ -38,9 +39,11 @@ const stateDir = "/legion/scratch/state";
 const configDir = "/etc/legion-config";
 const configKey = "legion.yaml";
 const turnWait = 60_000;
+const findSaved = "find . -path '*/saved/*.json' -type f";
 
-const doors = ["dispatch", "envoy", "model", "daemon"] as const;
+const doors = ["dispatch", "envoy", "model", "daemon", "store"] as const;
 type Door = (typeof doors)[number];
+const streams: Door[] = ["daemon", "store"];
 const actions = ["count", "delay", "lose-answer", "status", "hold", "late", "refuse"] as const;
 type Action = (typeof actions)[number];
 type Order = {
@@ -116,7 +119,7 @@ class PassThrough {
   lost = 0;
   private pods = new Map<string, string>();
   private reading: Promise<void> | undefined;
-  private readonly open = new Map<net.Socket, string>();
+  private readonly open = new Map<net.Socket, { door: Door; address: string }>();
 
   constructor(
     readonly entrances: Entrance[],
@@ -134,11 +137,17 @@ class PassThrough {
     return this.reading;
   }
 
-  private async podAt(address: string | undefined): Promise<string | undefined> {
+  private async podAt(door: Door, address: string | undefined): Promise<string | undefined> {
     const at = (address ?? "").replace(/^::ffff:/, "");
     const issue = this.pods.get(at);
     if (issue === undefined || this.faults.some((fault) => fault.issue === issue))
-      await this.readPods();
+      try {
+        await this.readPods();
+      } catch (error) {
+        const stands = (fault: Fault) => fault.door === door && !spent(fault);
+        if (this.faults.some((fault) => stands(fault) && fault.action !== "count")) throw error;
+        console.error("the pods cannot be read, so the last reading decides:", error);
+      }
     return this.pods.get(at);
   }
 
@@ -167,9 +176,13 @@ class PassThrough {
       throw error;
     }
     if (!this.faults.includes(fault)) throw new Error("the fault was ended while it started");
-    if (fault.door !== "daemon" || fault.action !== "refuse") return;
-    for (const [socket, address] of this.open)
-      if (this.pods.get(address) === fault.issue && !spent(fault)) {
+    if (!streams.includes(fault.door) || fault.action !== "refuse") return;
+    for (const [socket, { door, address }] of this.open)
+      if (
+        !(socket.destroyed || spent(fault)) &&
+        door === fault.door &&
+        this.pods.get(address) === fault.issue
+      ) {
         fault.requests++;
         socket.destroy();
       }
@@ -256,7 +269,7 @@ class PassThrough {
 
   listen() {
     return this.entrances.map((entrance) =>
-      entrance.door === "daemon" ? this.streamDoor(entrance) : this.requestDoor(entrance)
+      streams.includes(entrance.door) ? this.streamDoor(entrance) : this.requestDoor(entrance)
     );
   }
 
@@ -264,11 +277,12 @@ class PassThrough {
     const server = net.createServer({ allowHalfOpen: true }, async (socket) => {
       socket.on("error", () => socket.destroy());
       const address = (socket.remoteAddress ?? "").replace(/^::ffff:/, "");
-      this.open.set(socket, address);
+      this.open.set(socket, { door, address });
       socket.on("close", () => this.open.delete(socket));
       if (this.faults.some((fault) => fault.door === door)) {
         try {
-          const pod = await this.podAt(address);
+          const pod = await this.podAt(door, address);
+          if (socket.destroyed) return;
           const fault = this.meet({ door, method: "", path: "", body: "", pod });
           if (fault?.action === "refuse") return void socket.destroy();
         } catch (error) {
@@ -314,7 +328,7 @@ class PassThrough {
                 method: request.method ?? "",
                 path: request.url ?? "/",
                 body,
-                pod: await this.podAt(request.socket.remoteAddress),
+                pod: await this.podAt(door, request.socket.remoteAddress),
               },
               String(request.headers["idempotency-key"] ?? "")
             );
@@ -468,8 +482,12 @@ async function run(
   return out;
 }
 
-function kubectlWith(input: string | undefined, ...args: string[]): Promise<string> {
+async function kubectlWith(input: string | undefined, ...args: string[]): Promise<string> {
   const context = process.env.AGENT_STAGING_CONTEXT;
+  if (targetMode() === "scratch" && !context?.startsWith("kind-"))
+    throw new Error(
+      `AGENT_STAGING_CONTEXT is ${context ?? "not set"}, want the kind cluster of this copy`
+    );
   const cluster = context ? ["--context", context] : ["--kubeconfig", "/dev/null"];
   const namespace = ["--namespace", required("AGENT_STAGING_NAMESPACE")];
   return run(["kubectl", ...cluster, ...namespace, ...args], undefined, input);
@@ -573,7 +591,7 @@ async function ask(question: Omit<Asked, "before">): Promise<unknown> {
   const asked: Asked = { ...question, before: required("AGENT_STAGING_DISPATCH_HOST") };
   const [pod, ...others] = (await podsWith(passThrough)).filter((found) => found.live);
   if (!pod || others.length > 0)
-    throw new Error("the pass-through does not run here, so this is no slot of staging");
+    throw new Error("the pass-through does not run here, so no fault can start");
   const init = JSON.stringify({ method: "POST", body: JSON.stringify(asked) });
   const call = `console.log(await (await fetch("http://127.0.0.1:${switchPort}", ${init})).text())`;
   const said = JSON.parse(await kubectl("exec", pod.name, "--", "bun", "-e", call));
@@ -600,12 +618,41 @@ type Workflow = {
     launches: { agent_key?: string; session?: string; ended_at?: string | null }[];
   }[];
 };
-function dispatch(...args: string[]): Promise<string> {
-  const { DISPATCH_URL: _url, DISPATCH_TOKEN: _token, ...env } = process.env;
+function targetMode(): "staging" | "scratch" {
+  const mode = process.env.STAGING_RUN_TARGET ?? "staging";
+  if (mode !== "staging" && mode !== "scratch")
+    throw new Error(`STAGING_RUN_TARGET is ${mode}, want staging or scratch`);
+  return mode;
+}
+
+function manifest(): { issue?: string; target?: { mode?: string; dispatch?: string } } {
+  return JSON.parse(readFileSync(required("STAGING_RUN_MANIFEST"), "utf8"));
+}
+
+function dispatchURL(): string {
+  const url = required("STAGING_RUN_DISPATCH_URL");
+  if (targetMode() === "scratch" && new URL(url).origin !== manifest().target?.dispatch)
+    throw new Error("STAGING_RUN_DISPATCH_URL is not the Dispatch of this copy");
+  return url;
+}
+
+async function dispatch(...args: string[]): Promise<string> {
+  const { DISPATCH_URL: _url, DISPATCH_TOKEN: _token, ...own } = process.env;
+  const env =
+    targetMode() === "scratch"
+      ? {
+          ...Object.fromEntries(
+            Object.entries(own).filter(([name]) => !/^(DISPATCH|AGENT_SECRETS)_/.test(name))
+          ),
+          DISPATCH_TOKEN: required("STAGING_RUN_SCRATCH_TOKEN"),
+          DISPATCH_SESSION_ID: "staging-run-probe",
+          DISPATCH_HOST: "omp",
+          ENVOY_CONFIG_FILE: "/nonexistent/envoy.json",
+        }
+      : { ...own, AGENT_SECRETS_URL: required("STAGING_RUN_BROKER_URL") };
   return run([required("STAGING_RUN_DISPATCH_BIN"), ...args], {
     ...env,
-    DISPATCH_URL: required("STAGING_RUN_DISPATCH_URL"),
-    AGENT_SECRETS_URL: required("STAGING_RUN_BROKER_URL"),
+    DISPATCH_URL: dispatchURL(),
   });
 }
 async function workOf(issue: string): Promise<Workflow> {
@@ -672,6 +719,21 @@ function savedIn(files: [string, string][]) {
     })),
     waits: of("wait").map(({ one, said }) => ({ ...one, wait: said ?? null })),
   };
+}
+
+function unansweredIn(files: [string, string][]): string[] {
+  const paths = new Set(files.map(([path]) => path));
+  return files
+    .filter(([path, text]) => !path.endsWith(".answer.json") && JSON.parse(text).kind === "report")
+    .map(([path]) => path)
+    .filter((path) => !paths.has(path.replace(/\.json$/, ".answer.json")));
+}
+async function loseSaved(issue: string): Promise<string[]> {
+  const pod = await needPod(issue);
+  const lost = unansweredIn(await filesOf(pod, findSaved));
+  if (lost.length === 0) throw new Error("no saved report waits for an answer");
+  await inPod(pod, "sh", "-c", `cd ${stateDir} && rm -- "$@"`, "sh", ...lost);
+  return lost;
 }
 
 type Process = {
@@ -1082,7 +1144,7 @@ async function reportsOf(issue: string): Promise<SavedReport[] | null> {
   const pod = await podOf(issue);
   if (!pod) return null;
   const [files, older] = await Promise.all([
-    filesOf(pod, "find . -path '*/saved/*.json' -type f"),
+    filesOf(pod, findSaved),
     inPod(pod, "bun", "-e", `(${readOlderReports})(${JSON.stringify(stateDir)})`),
   ]);
   const { reports } = savedIn(files);
@@ -1439,14 +1501,16 @@ function rolesIn(text: string): string[] {
 
 function immovable(text: string, roles: string[]): string[] {
   const { worker_backends: programs = {} } = Bun.YAML.parse(text) as Config;
-  return roles.filter((role) => programs[role] !== "claude");
+  return roles.filter((role) => !["claude", "omp"].includes(programs[role] ?? "omp"));
 }
 
 const ownLine = " # agent-staging";
 function withRoles(text: string, roles: string[]): string {
   const other = immovable(text, roles);
   if (other.length > 0)
-    throw new Error(`the project runs no Claude Code as ${other.join(", ")}, so it cannot move`);
+    throw new Error(
+      `the launcher cannot run the program of ${other.join(", ")}, so it cannot move`
+    );
   const line = `acp_roles: [${roles.join(", ")}]`;
   const [there] = /^acp_roles:.*\n/m.exec(text) ?? [];
   const added = there === undefined || there.endsWith(`${ownLine}\n`);
@@ -1559,7 +1623,7 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
       if (!pod) return { pod: null, reports: [], waits: [] };
       return {
         pod: pod.uid,
-        ...savedIn(await filesOf(pod, "find . -path '*/saved/*.json' -type f")),
+        ...savedIn(await filesOf(pod, findSaved)),
       };
     }
     case "published":
@@ -1640,9 +1704,12 @@ function orderOf(issue: string, words: string[], options: Record<string, string>
     throw new Error("--from is pod or daemon");
   if (!/^\d+$/.test(times)) throw new Error("--times is a number");
   if (instead !== issue && instead !== nobody) throw new Error(`--instead is ${nobody} alone`);
-  if (door === "daemon" && (!["count", "refuse"].includes(name) || from || match || body))
+  if (
+    streams.includes(door as Door) &&
+    (!["count", "refuse"].includes(name) || from || match || body)
+  )
     throw new Error(
-      "the door daemon takes count and refuse alone, without --from, --match or --body"
+      `the door ${door} takes count and refuse alone, without --from, --match or --body`
     );
   if (name === "late" && door !== "envoy") throw new Error("the door envoy alone takes late");
   for (const pattern of [match, body]) if (pattern) new RegExp(pattern);
@@ -1662,9 +1729,11 @@ function orderOf(issue: string, words: string[], options: Record<string, string>
 const issuePattern = /^[A-Z][A-Z0-9]{0,9}-[1-9]\d*$/;
 function ofThisRun(issue: string) {
   if (!issuePattern.test(issue)) throw new Error(`${issue} is no issue`);
-  const made = JSON.parse(readFileSync(required("STAGING_RUN_MANIFEST"), "utf8"));
-  if (made.issue !== issue || made.target?.mode !== "staging")
-    throw new Error(`${issue} is not the issue of this run on staging`);
+  const mode = targetMode();
+  const made = manifest();
+  if (made.issue !== issue || made.target?.mode !== mode)
+    throw new Error(`${issue} is not the issue of this run on ${mode}`);
+  dispatchURL();
 }
 
 async function call(argv: string[]): Promise<unknown> {
@@ -1718,6 +1787,7 @@ async function call(argv: string[]): Promise<unknown> {
         return;
       }
       if (what === "daemon") return turnDaemon(who);
+      if (what === "lose-saved") return loseSaved(issue);
       if (what === "restart") {
         if (!/^[1-9]\d*$/.test(role)) throw new Error("restart wants the number of a start");
         return restart(issue, who, Number(role));
@@ -1828,12 +1898,13 @@ async function selfTest() {
       { door: "dispatch", listen: 0, upstream: to(upstream) },
       { door: "envoy", listen: 0, upstream: to(upstream) },
       { door: "daemon", listen: 0, upstream: to(echo) },
+      { door: "store", listen: 0, upstream: to(echo) },
     ],
     async () => new Map([["127.0.0.1", "T-1"]])
   );
   const servers = through.listen();
   for (const server of servers) await listening(server);
-  const [dispatchPort, envoyPort, daemonPort] = servers.map((server) => portOf(server));
+  const [dispatchPort, envoyPort, daemonPort, storePort] = servers.map((server) => portOf(server));
   const send = (port: number, path: string, body = "", key = "k") =>
     fetch(`http://127.0.0.1:${port}${path}`, {
       method: "POST",
@@ -1948,8 +2019,12 @@ async function selfTest() {
   same("what came late", [reached, told("g")], [["/v1/next", "/v1/late"], 200]);
 
   let podsRead = Promise.withResolvers<void>();
-  const slow = new PassThrough([{ door: "dispatch", listen: 0, upstream: to(upstream) }], () =>
-    podsRead.promise.then(() => new Map())
+  const slow = new PassThrough(
+    [
+      { door: "dispatch", listen: 0, upstream: to(upstream) },
+      { door: "store", listen: 0, upstream: to(echo) },
+    ],
+    () => podsRead.promise.then(() => new Map([["127.0.0.1", "T-1"]]))
   );
   const starting = slow.on(order("dispatch refuse")).catch(() => "ended");
   slow.off("T-1");
@@ -1960,8 +2035,8 @@ async function selfTest() {
   const unread = await slow.on(order("dispatch refuse")).catch(() => "refused");
   same("a fault without the pods", [unread, slow.faults.length], ["refused", 0]);
 
-  const connect = async (localAddress = "127.0.0.1") => {
-    const socket = net.connect({ port: daemonPort, host: "127.0.0.1", localAddress });
+  const connect = async (localAddress = "127.0.0.1", port = daemonPort) => {
+    const socket = net.connect({ port, host: "127.0.0.1", localAddress });
     const answered = Promise.withResolvers<void>();
     const ended = Promise.withResolvers<string>();
     let heard = "";
@@ -1980,23 +2055,111 @@ async function selfTest() {
   };
   const first = await connect();
   const neighbour = await connect("127.0.0.2");
+  const saving = await connect("127.0.0.1", storePort);
   await fault("daemon refuse");
   same("an open connection is cut", await first.end, "hello");
   same("the cut is counted", through.met("T-1")[0].requests, 1);
   same("another pod's connection", neighbour.socket.destroyed, false);
+  same("the pod's connection to another door", saving.socket.destroyed, false);
   neighbour.socket.destroy();
   same("a new one is refused", await (await connect()).end, "");
+  await fault("store refuse");
+  same("the store's connection is cut", await saving.end, "hello");
+  same("the store refuses", await (await connect("127.0.0.1", storePort)).end, "");
   through.off("T-1");
   const last = await connect();
   last.socket.destroy();
   same("a connection after the end", await last.end, "hello");
-  for (const server of [...servers, upstream, echo]) server.close();
+
+  const slowly = slow.listen();
+  for (const server of slowly) await listening(server);
+  const [slowDispatch, slowStore] = slowly.map(portOf);
+  podsRead = Promise.withResolvers<void>();
+  const begins = slow.on(order("store refuse", { times: "2" }));
+  const arrived = once(slowly[1], "connection");
+  const crossing = connect("127.0.0.1", slowStore);
+  await arrived;
+  podsRead.resolve();
+  await begins;
+  same("a connection while the fault begins", await (await crossing).end, "");
+  same("how often it is counted", slow.met("T-1")[0].requests, 1);
+  slow.off("T-1");
+  await slow.on(order("store count", { times: "1" }));
+  await slow.on(order("dispatch count"));
+  podsRead = Promise.withResolvers<void>();
+  podsRead.reject(new Error("no pods"));
+  const counted = await connect("127.0.0.1", slowStore);
+  counted.socket.destroy();
+  same("a connection that is counted, without the pods", await counted.end, "hello");
+  same("a request that is counted", await send(slowDispatch, "/a", "b"), "200 POST /a b");
+  podsRead = Promise.withResolvers<void>();
+  podsRead.resolve();
+  await slow.on(order("store refuse", { times: "1" }));
+  podsRead = Promise.withResolvers<void>();
+  podsRead.reject(new Error("no pods"));
+  const cutConnection = await connect("127.0.0.1", slowStore);
+  same("a connection that is refused, without the pods", await cutConnection.end, "");
+  for (const server of [...servers, ...slowly, upstream, echo]) server.close();
 
   same(
     "the doors",
     entrancesOf("dispatch=8781=http://d:8766  daemon=8784=http://l:1").map((one) => one.door),
     ["dispatch", "daemon"]
   );
+
+  const copyFiles = mkdtempSync(join(tmpdir(), "agent-staging-"));
+  const madeBy = join(copyFiles, "manifest.json");
+  const printer = join(copyFiles, "dispatch");
+  writeFileSync(
+    madeBy,
+    '{"issue":"T-1","target":{"mode":"scratch","dispatch":"http://127.0.0.1:1"}}'
+  );
+  writeFileSync(
+    printer,
+    '#!/bin/sh\nenv | grep -E "^(DISPATCH|AGENT_SECRETS)_" | sort | tr "\\n" " "\n',
+    { mode: 0o755 }
+  );
+  const before = { ...process.env };
+  for (const name of Object.keys(before))
+    if (/^(DISPATCH|AGENT_SECRETS)_/.test(name)) delete process.env[name];
+  const asTarget = async (target: string, settings: Record<string, string> = {}) => {
+    Object.assign(process.env, settings, { STAGING_RUN_TARGET: target });
+    const tries = [() => call(["read", "T-1", "nothing"]), () => dispatch("whoami")];
+    return Promise.all(tries.map((go) => go().catch((error) => error.message)));
+  };
+  Object.assign(process.env, {
+    AGENT_STAGING_CONTEXT: "staging",
+    AGENT_STAGING_DISPATCH_HOST: "d",
+    AGENT_STAGING_NAMESPACE: "n",
+    DISPATCH_TOKEN: "own",
+    DISPATCH_RESULTS_TOKEN: "own",
+    AGENT_SECRETS_URL: "http://own",
+    AGENT_SECRETS_MACHINE_IDENTITY: "token-file",
+    STAGING_RUN_MANIFEST: madeBy,
+    STAGING_RUN_DISPATCH_BIN: printer,
+    STAGING_RUN_DISPATCH_URL: "http://127.0.0.1:1/",
+    STAGING_RUN_BROKER_URL: "http://b",
+    STAGING_RUN_SCRATCH_TOKEN: "scratch",
+  });
+  same("a copy's run on another cluster", await asTarget("scratch"), [
+    "AGENT_STAGING_CONTEXT is staging, want the kind cluster of this copy",
+    "DISPATCH_HOST=omp DISPATCH_SESSION_ID=staging-run-probe DISPATCH_TOKEN=scratch DISPATCH_URL=http://127.0.0.1:1/ ",
+  ]);
+  const elsewhere = "STAGING_RUN_DISPATCH_URL is not the Dispatch of this copy";
+  same(
+    "a copy's run on another Dispatch",
+    await asTarget("scratch", { STAGING_RUN_DISPATCH_URL: "http://d" }),
+    [elsewhere, elsewhere]
+  );
+  same("a copy's issue on staging", await asTarget("staging"), [
+    "T-1 is not the issue of this run on staging",
+    "AGENT_SECRETS_MACHINE_IDENTITY=token-file AGENT_SECRETS_URL=http://b DISPATCH_RESULTS_TOKEN=own DISPATCH_URL=http://d ",
+  ]);
+  const neither = "STAGING_RUN_TARGET is single-node, want staging or scratch";
+  same("a third kind of target", await asTarget("single-node"), [neither, neither]);
+  for (const name of Object.keys(process.env)) if (!(name in before)) delete process.env[name];
+  Object.assign(process.env, before);
+  rmSync(copyFiles, { recursive: true });
 
   const daemonFiles = mkdtempSync(join(tmpdir(), "agent-staging-"));
   const config = join(daemonFiles, configKey);
@@ -2024,8 +2187,11 @@ async function selfTest() {
     return process;
   };
   const sleeping = await Promise.all([claude, home("architect"), {}].map(asleep));
-  const listed = processesIn(await run(["bun", "-e", listing]));
-  for (const process of sleeping) process.kill();
+  const listed = await run(["bun", "-e", listing])
+    .then(processesIn)
+    .finally(() => {
+      for (const process of sleeping) process.kill();
+    });
   same(
     "the processes of the agents",
     sleeping.map(({ pid }) => {
@@ -2289,6 +2455,18 @@ async function selfTest() {
         },
       ],
     }
+  );
+
+  same(
+    "what has no answer",
+    unansweredIn([
+      ["./task-1f/agent/saved/k.json", saved("report", "k", 1, "01.5", facts)],
+      ["./task-1f/agent/saved/k.answer.json", '{"status":201,"body":"{}"}'],
+      ["./task-1f/agent/saved/l.json", saved("report", "l", 2, "01.4", facts)],
+      ["./task-1f/agent/saved/w.json", saved("wait", "w", 2, "01.6", { until: "x" })],
+      ["./task-1f/agent/saved/task.json", '{"state":"started"}'],
+    ]),
+    ["./task-1f/agent/saved/l.json"]
   );
 
   const row = (type: string, uuid: string, content: unknown, more = {}) =>
@@ -2594,7 +2772,7 @@ async function selfTest() {
     [["implementer"], [], null, null, null]
   );
 
-  const programs = "worker_backends:\n  implementer: claude\n  architect: omp\n";
+  const programs = "worker_backends:\n  implementer: claude\n  architect: codex\n  planner: omp\n";
   const given = `a: 1\nacp_roles: [implementer]\n${programs}`;
   const taken = withRoles(given, []);
   same("a line that is changed", taken, `a: 1\nacp_roles: []\n${programs}`);
@@ -2603,9 +2781,10 @@ async function selfTest() {
   same("a line that is added", own, `${programs}acp_roles: [implementer]${ownLine}\n`);
   same("and taken out", withRoles(own, []), programs);
   same("no line and no roles", withRoles(programs, []), programs);
-  refused("a role that does not run Claude Code", () => withRoles(given, ["architect"]));
-  const asked = ["architect", "implementer", "tester"];
-  same("the roles that cannot move", immovable(given, asked), ["architect", "tester"]);
+  refused("a role on Codex", () => withRoles(given, ["architect"]));
+  const asked = ["architect", "implementer", "planner", "tester"];
+  same("the roles that cannot move", immovable(given, asked), ["architect"]);
+  same("no program is named", immovable("a: 1\n", asked), []);
   const commented = given.replace("]", "] # by hand");
   same("a comment is lost", withRoles(withRoles(commented, []), ["implementer"]), given);
   refused("a list on more lines", () => withRoles(`acp_roles:\n  - implementer\n${programs}`, []));
