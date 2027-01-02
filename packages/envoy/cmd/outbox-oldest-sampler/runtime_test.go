@@ -32,12 +32,12 @@ func execAll(t *testing.T, database *store.Store, statements ...string) {
 	}
 }
 
-func startNATSWithReviewer(t *testing.T, holder string, stamp time.Time) (url string, epoch uint64) {
+func startNATSWithPlanner(t *testing.T, holder string, stamp time.Time) (url string, epoch uint64) {
 	t.Helper()
 	_, url = testnats.Start(t)
 	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	roleservicetest.Start(t, roleservicetest.At(url), roleservicetest.ByService)
-	epoch = roleservicetest.NewSession(t, roleservicetest.At(url), holder, "process-1", "TT").Take(t, "TT.reviewer")
+	epoch = roleservicetest.NewSession(t, roleservicetest.At(url), holder, "process-1", "TT").Take(t, "legion-tt-planner")
 	client, err := envoybustest.Connect([]string{url})
 	if err != nil {
 		t.Fatal(err)
@@ -112,12 +112,12 @@ func TestSamplerAppliesCapturedWindowsToTheActualRead(t *testing.T) {
 	execAll(t, database,
 		`insert into projects (key, name, default_assignee) values ('TT', 'Test', 'alice')`,
 		`insert into issues (key, project_key, number, title, route, created_by, rank)
-		 values ('TT-1', 'TT', 1, 'Test', 'role:TT.reviewer', '{"kind":"user","id":"alice"}', 'U')`,
+		 values ('TT-1', 'TT', 1, 'Test', 'role:legion-tt-planner', '{"kind":"user","id":"alice"}', 'U')`,
 		`insert into events (issue_key, seq, type, actor, payload, notify)
 		 values ('TT-1', 1, 'child.status', '{"kind":"session","id":"ses_writer"}', '{"key":"TT-child","status":"done"}', true)`,
 		`update issues set last_seq = 1 where key = 'TT-1'`,
 	)
-	url, _ := startNATSWithReviewer(t, "ses_writer", time.Now().Add(-10*time.Minute))
+	url, _ := startNATSWithPlanner(t, "ses_writer", time.Now().Add(-10*time.Minute))
 	for _, row := range []struct {
 		name, live string
 		roleCopies int
@@ -138,21 +138,21 @@ func TestSamplerAppliesCapturedWindowsToTheActualRead(t *testing.T) {
 func TestSamplerCountsNoCopyBesideAMentionThatWaitsForItsSessionsRole(t *testing.T) {
 	t.Parallel()
 	const comment = "00000000-0000-0000-0000-000000000001"
-	url, epoch := startNATSWithReviewer(t, "ses_reader", time.Now())
+	url, epoch := startNATSWithPlanner(t, "ses_reader", time.Now())
 	database := storetest.Open(t)
 	execAll(t, database,
 		`insert into projects (key, name, default_assignee) values ('TT', 'Test', 'alice')`,
 		`insert into issues (key, project_key, number, title, route, created_by, rank)
 		 values ('TT-1', 'TT', 1, 'Test', 'session:ses_reader', '{"kind":"user","id":"alice"}', 'U')`,
 		`insert into comments (id, issue_key, author, body) values ('`+comment+`', 'TT-1', '{"kind":"user","id":"alice"}', 'Who reads it?')`,
-		`insert into comment_mentions (comment_id, target, delivery) values ('`+comment+`', 'role:TT.reviewer', 'steer')`,
-		`insert into comment_deliveries (comment_id, target, attempt, delivery, state) values ('`+comment+`', 'role:TT.reviewer', 1, 'steer', 'queued')`,
+		`insert into comment_mentions (comment_id, target, delivery) values ('`+comment+`', 'role:legion-tt-planner', 'steer')`,
+		`insert into comment_deliveries (comment_id, target, attempt, delivery, state) values ('`+comment+`', 'role:legion-tt-planner', 1, 'steer', 'queued')`,
 		`insert into events (issue_key, seq, type, actor, payload, notify)
 		 values ('TT-1', 1, 'comment.created', '{"kind":"user","id":"alice"}', '{"id":"`+comment+`","issue_key":"TT-1","author":{"kind":"user","id":"alice"},
-		 "body":"Who reads it?","mentions":[{"target":"role:TT.reviewer","delivery":"steer"}]}', true)`,
+		 "body":"Who reads it?","mentions":[{"target":"role:legion-tt-planner","delivery":"steer"}]}', true)`,
 		`insert into delivery_intents (post_kind, post_id, target, attempt, event_id, event_owner, event_seq, addressee, reason, delivery, dedupe_id, state, settled_at,
 		 holder_at_send, holder_epoch_at_send)
-		 select 'comment', '`+comment+`', 'role:TT.reviewer', 1, id, 'issue:TT-1', 1, 'TT.reviewer', 'mention', 'steer', '`+comment+`:role:TT.reviewer:steer', 'queued', now(), 'ses_reader', `+strconv.FormatUint(epoch, 10)+` from events`,
+		 select 'comment', '`+comment+`', 'role:legion-tt-planner', 1, id, 'issue:TT-1', 1, 'legion-tt-planner', 'mention', 'steer', '`+comment+`:role:legion-tt-planner:steer', 'queued', now(), 'ses_reader', `+strconv.FormatUint(epoch, 10)+` from events`,
 		`update issues set last_seq = 1 where key = 'TT-1'`,
 	)
 	got := firstOwedReading(t, database, url, `{"ENVOY_SESSION_LIVE_WINDOW":null,"ENVOY_SESSION_GONE_HORIZON":null,"ENVOY_MACHINE_ID":"dispatch-1"}`)

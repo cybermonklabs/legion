@@ -24,10 +24,6 @@ func AttemptIsFor(attemptSession, session string) bool {
 	return attemptSession != "" && attemptSession == session
 }
 
-// answeredBy is the session that an attempt for target names once replier's first reply or report is recorded.
-// Whoever answers has the post, so an attempt that names nobody names it. So does one of a role that is still
-// pending: the session it names may have had nothing, since the answer to that send was lost. A call that
-// records no answer names nobody. A session that an attempt names may answer it for good (AttemptIsFor).
 func answeredBy(target, named, state, replier string) string {
 	if named == "" || routeRole(target) != "" && state == model.DeliveryStatePending {
 		return replier

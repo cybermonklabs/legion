@@ -16,19 +16,14 @@ import (
 	"github.com/sjawhar/envoy/roleresolution"
 )
 
-// forwardAnswerBound is how long a stand-in of the role service waits for the stream's answer to what it stores.
 const forwardAnswerBound = 5 * time.Second
 
-// heldRoleSends is Envoy's role service for a test whose every role roleHolder holds (heldRoles). What the service
-// stores for that session goes through the test's own publisher, whose answer decides the send's.
 type heldRoleSends struct{ publisher Publisher }
 
 func (s heldRoleSends) Send(ctx context.Context, request rolesend.Request) rolesend.Answer {
 	return forwardAsService(ctx, s.publisher, roleHolder, request)
 }
 
-// rigRoleSends is Envoy's role service on a roleRig. It stores a message for the role's live holder, and for the
-// role's next one where no live session holds it.
 type rigRoleSends struct {
 	publisher Publisher
 	holders   *roleresolution.Buckets
@@ -73,6 +68,23 @@ func forwardAsService(ctx context.Context, publisher Publisher, holder string, r
 	}), rolesend.Answer{Outcome: rolesend.Delivered, EventID: item.EventID, Holder: holder, HolderEpoch: 1})
 }
 
+type claimedRoleSends struct{ deps Deps }
+
+func withRoleService(deps Deps) Deps {
+	deps.RoleSender, deps.Undelivered = claimedRoleSends{deps}, nobodyTold{}
+	return deps
+}
+
+func (s claimedRoleSends) Send(ctx context.Context, request rolesend.Request) rolesend.Answer {
+	switch held, err := roleresolution.ResolveHolder(ctx, s.deps.RoleClaims, s.deps.Sessions, request.Role); {
+	case err != nil:
+		return rolesend.Answer{Outcome: rolesend.Unavailable}
+	case held.State == roleresolution.Live:
+		return forwardAsService(ctx, s.deps.Publisher, held.Holder, request)
+	}
+	return rolesend.Answer{Outcome: rolesend.Stored, EventID: request.Envelope.EventID}
+}
+
 func serviceAnswerOf(ctx context.Context, stored <-chan error, taken rolesend.Answer) rolesend.Answer {
 	var err error
 	select {
@@ -93,7 +105,6 @@ func serviceAnswerOf(ctx context.Context, stored <-chan error, taken rolesend.An
 	return rolesend.Answer{Outcome: rolesend.Unavailable}
 }
 
-// nobodyTold is the writer of the comments about ended sends in a test that runs no API server. It writes none.
 type nobodyTold struct{}
 
 func (nobodyTold) Queue(context.Context, pgx.Tx, rolesend.End) (model.CommitComment, error) {

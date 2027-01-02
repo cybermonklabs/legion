@@ -218,10 +218,6 @@ var mentionAttemptsSQL = `
 			order by d.comment_id, d.target, d.attempt desc
 `
 
-// loadMentionAttempts reads the attempts of comments' mentions, less each one that waits for the later release
-// (model.MentionLeftToLaterReleaseSQL). lostIntents are those that the batch read as left by a stopped
-// process. Once such an intent has an outcome, last_error says whether an earlier try may have arrived. Only
-// a mention of a role leaves such a try.
 func loadMentionAttempts(ctx context.Context, db store.Queryer, comments, lostIntents []string) (mentionAttempts, error) {
 	found := mentionAttempts{}
 	if len(comments) == 0 {
@@ -429,25 +425,6 @@ func copyWaitsForIntentAttempt(
 	return !read.abandoned && read.goesBeforeTheCopy() && mayReachSession(ctx, deps, read, sessionID)
 }
 
-// mayReachSession is whether the pending attempt read can still reach sessionID: it names it, or is of a role
-// that sessionID may hold.
-//
-// An attempt of a role target that names no session yet is on its way to that role's holder
-// alone, read anew for each copy (resolveRole, from the claim store the outbox reads, not the
-// listener the relay resolves through): only the holder's copy waits for it. Were every session's
-// copy to wait, each comment that mentions a role would cost one extra batch, and a relay whose
-// role lookup keeps failing would hold every session's copy - and the owner's later events to
-// those sessions - for as long as the intent retries (model.DeliveryIntent.RetryDeadline).
-//
-// A role whose holder cannot be read may be held by sessionID, so the copy waits. It is enough that the claim
-// names another holder, though that one's session cannot be read.
-//
-// The role service takes every pending attempt to whoever holds the role by then. So the present holder's copy
-// waits for one that names another session too: else the copy comes first and the mention after it, or under the
-// mention's key and in its place.
-//
-// For a Retry that the intent pass sends every session's copy waits, since the session
-// that it reaches can give the role up before the attempt names it (intentCopyAttempt.retryUnderWay).
 func mayReachSession(ctx context.Context, deps Deps, read intentCopyAttempt, sessionID string) bool {
 	if read.retryUnderWay || read.sessionID != nil && *read.sessionID == sessionID {
 		return true
@@ -460,12 +437,6 @@ func mayReachSession(ctx context.Context, deps Deps, read intentCopyAttempt, ses
 	return resolved.Holder == sessionID || err != nil && resolved.Holder == ""
 }
 
-// decideIntentCopy evaluates D4's rule for one send of a copy of an event whose comment has
-// delivery intents (sendChains), and marks the send decided. It answers skipped or waiting where
-// the decision settles the copy itself and no call is made, and unsent where the copy goes out,
-// by then carrying the dedupe key the decision gave it (chainSend.intentKey). A role route's copy is decided
-// by decideRoleIntentCopy, and keeps the event's own key. Any other
-// copy bound for no session at all - a topic - is sent under the event's own key.
 func decideIntentCopy(ctx context.Context, deps Deps, send *chainSend) (sendState, error) {
 	if forward := send.dest.forward; forward != nil && forward.service != nil {
 		skip, keys, err := decideRoleIntentCopy(ctx, deps, send.dest.postIntentComment, send.event.event.ID, forward.service.role, forward.holder,
@@ -514,29 +485,6 @@ func decideIntentCopy(ctx context.Context, deps Deps, send *chainSend) (sendStat
 	return unsent, nil
 }
 
-// decideRoleIntentCopy decides the copy of a comment that goes to role's next holder: one that a role
-// route keeps, or any that goes through the role service. holder is the session that holds role now,
-// and empty for a role that no session holds. It reads the attempts of targets, the targets of the
-// event's own intents, and leaves out each one that waits for the later release (model.MentionLeftToLaterReleaseSQL):
-//   - an attempt of a mention of role itself that is taken (sent, or kept for that role), or a taken
-//     one that names holder, delivered the comment already, so the copy is skipped;
-//   - a pending one that a send is still coming for holds the copy back (errIntentCopyWaits), since
-//     its key is known once it has settled: without that key its session would see the comment twice
-//     if it claims the role later. One that the relay sends only once this copy is out of the way
-//     holds nothing back (goesBeforeTheCopy);
-//   - otherwise the copy goes out carrying, for each session a mention of the comment named, the
-//     key of that session's settled mention (mentionAttempt.heldKey,
-//     contracts.Envelope.MentionDedupeKeys), a failed one only where it is of the copy's own event
-//     (intentCopyAttempt.ofEvent). holder gets the key of a role's mention of the event whose answer was lost too,
-//     whoever that mention named in the end (mayHaveArrived). A delivered mention beats one whose
-//     answer was lost, that one a failed one, of two whose answer was lost the one that names the
-//     session, and else the lowest target wins (settledMention.beats). The session that claims the
-//     role next drops the copy when its host already holds that mention.
-//
-// A mention that is kept for another role does not hold the copy back: its holder may never be back, so the copy
-// goes for role's next holder. Kept mail has an order within one role alone, so the copy can come before a mention
-// that can still come, and goes without that mention's key (mayStillCome). A session that holds both roles is then
-// shown both.
 func decideRoleIntentCopy(
 	ctx context.Context, deps Deps, commentID string, eventID int64, role, holder string, targets, lostIntents []string,
 ) (skip bool, settledKeys map[string]string, err error) {

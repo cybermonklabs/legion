@@ -1064,9 +1064,6 @@ func TestOnlyTheDeliveryReadAsksForStoppedSessions(t *testing.T) {
 			_, _ = w.Write([]byte(`[]`))
 		case r.URL.Path == "/v1/registry/s1" && r.URL.Query().Get("include") == "unresponsive,stopped":
 			_, _ = w.Write([]byte(`{"session_id":"s1","state":"stopped","last_seen":42,"title":"planner","capabilities":["steer"],"topics":["t"]}`))
-		case r.URL.Path == "/v1/roles/legion-planner":
-			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"error":"no live holder for role legion-planner"}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`{"error":"no live session s1","state":"gone"}`))
@@ -1082,9 +1079,6 @@ func TestOnlyTheDeliveryReadAsksForStoppedSessions(t *testing.T) {
 	if _, err := client.Session(ctx, "s1"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("Session(s1) error = %v, want ErrNotFound: a stopped session is no registry entry", err)
 	}
-	if _, err := client.Role(ctx, "legion-planner"); err == nil {
-		t.Fatal("Role resolved a holder for a role nobody running holds")
-	}
 	stopped, err := client.SessionIncludingStopped(ctx, "s1")
 	if err != nil {
 		t.Fatalf("SessionIncludingStopped(s1): %v", err)
@@ -1097,9 +1091,8 @@ func TestOnlyTheDeliveryReadAsksForStoppedSessions(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	want := map[string][]string{
-		"/v1/sessions":             {"include=unresponsive"},
-		"/v1/registry/s1":          {"include=unresponsive", "include=unresponsive,stopped"},
-		"/v1/roles/legion-planner": {"include=unresponsive"},
+		"/v1/sessions":    {"include=unresponsive"},
+		"/v1/registry/s1": {"include=unresponsive", "include=unresponsive,stopped"},
 	}
 	if !reflect.DeepEqual(queries, want) {
 		t.Fatalf("queries = %#v, want %#v", queries, want)

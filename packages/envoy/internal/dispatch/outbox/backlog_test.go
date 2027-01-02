@@ -13,11 +13,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -664,11 +664,21 @@ func TestRoundTripsAreTimedByDestinationKind(t *testing.T) {
 		{Subject: "notifications.dispatch.issue.T-1.message.created"},
 		{Subject: agent},
 		{Subject: laneWakeSubject()},
-		{Subject: agent, Request: true},
-		{Subject: envoybustest.KeptRoleSubject("reviewer")},
 	} {
 		send.RoundTrip = 250 * time.Millisecond
 		trips.Observe(send)
+	}
+	for _, outcome := range []rolesend.Outcome{rolesend.Delivered, rolesend.Stored} {
+		now := time.Now()
+		ticks := []time.Time{now, now.Add(250 * time.Millisecond)}
+		deps := Deps{RoundTrips: trips, RoleSender: &toldRoles{rest: rolesend.Answer{Outcome: outcome}}, clock: func() time.Time {
+			at := ticks[0]
+			ticks = ticks[1:]
+			return at
+		}}
+		if err := <-servedForward("reviewer").send(t.Context(), deps, contracts.Envelope{}); err != nil {
+			t.Fatalf("send to a role that the service answers %s: %v", outcome, err)
+		}
 	}
 	intentFence(Deps{RoundTrips: trips}, uuid.Nil, model.DeliveryIntent{}).Acknowledged(250 * time.Millisecond)
 	intentFence(Deps{}, uuid.Nil, model.DeliveryIntent{}).Acknowledged(time.Second)

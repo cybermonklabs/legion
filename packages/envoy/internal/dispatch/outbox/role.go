@@ -29,13 +29,6 @@ func writeRoleSends(event *batchEvent, state outcomeState) {
 
 var errNoRoleReaders = errors.New("the outbox has no role-claim or session reader")
 
-// roleForward is how an event's copy for a role goes out. Exactly one of skip, err and service is set. skip says why
-// the role counts as reached with nothing sent, err why the copy waits, with heldState naming the state of the role's
-// holder behind that, and service is the copy's send through Envoy's role service.
-//
-// holder is the role's holder where it is known, so the copy keeps its place behind earlier copies for that session.
-// settledKeys is the comment's settled mentions by session (decideRoleIntentCopy), which the message carries so that
-// whoever takes the role next has it under the key of its own mention.
 type roleForward struct {
 	holder      string
 	skip        string
@@ -43,15 +36,10 @@ type roleForward struct {
 	heldState   string
 	settledKeys map[string]string
 	resolvedAt  time.Time
-	// keepAttempt is the number of the copy's id at the role service: 0 or 1 for the first, and one more after each
-	// refusal (takeNewID).
 	keepAttempt int
 	service     *serviceSend
 }
 
-// The states a forward is held on that are no session state of the holder's. They are label values of the hold
-// counter (Deps.RoleForwardsHeld) and words of the line that a held event's back-off writes (waitForHolders), so
-// they stay short and lower case, as the states of a session are.
 const (
 	heldStateUndated = "undated"
 	// heldStateUnresolved: the claim or the holder's session could not be read.
@@ -60,10 +48,6 @@ const (
 	heldControllerVacant = "unclaimed-controller"
 )
 
-// roleResolution is one role's holder as a batch resolved it, and when: at is the publisher's
-// clock as the read answered (resolveRoles). The forward made of it carries that time
-// (eventRoleForward), so a batch dates its forwards, and the role's claim its record states, by when
-// the holder was read (resolveRoleHolders, deliveredGraph).
 type roleResolution struct {
 	resolution roleresolution.Resolution
 	err        error
@@ -106,11 +90,6 @@ func eventRoleForward(event *batchEvent, role string, result roleResolution) *ro
 	return forward
 }
 
-// resolveRole resolves role's holder as the outbox reads it, within ctx: the role's claim
-// (Deps.RoleClaims) and the holder's record (Deps.Sessions), and the holder judged by the state its
-// own last registration puts it in, with a holder that is not answering logged and its claim left
-// exactly as it is. A resolution a store missing beside ENVOY_STREAMS_OPERATOR_MADE=1 stops is
-// logged too, since its error names the store and the step that makes it.
 func resolveRole(ctx context.Context, deps Deps, role string) (roleresolution.Resolution, error) {
 	if deps.roleHolder != nil {
 		return deps.roleHolder(ctx, role)
@@ -260,12 +239,6 @@ func (h *holderReads) resolveCopies(ctx context.Context, deps Deps, events []*ba
 	})
 }
 
-// resolveRoleHolders resolves the holder of every role a batch's events route to and have not
-// reached yet, once per role and every role at once, within ctx (resolveRole), and gives each
-// such role destination its forward (eventRoleForward) and each delivery intent of a role its holder. It
-// reads Deps.RoleClaims and Deps.Sessions and writes to neither: a holder that is not answering
-// keeps its claim. Events that are not due are resolved too: their unreached role destinations
-// hold later events back from the holder.
 func resolveRoleHolders(ctx context.Context, deps Deps, events []*batchEvent) {
 	resolveHoldersOf(ctx, deps, events, func(*batchEvent, destination) bool { return true })
 }

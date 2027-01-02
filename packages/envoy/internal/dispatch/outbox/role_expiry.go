@@ -178,8 +178,6 @@ func endRoleDelivery(ctx context.Context, deps Deps, tx pgx.Tx, end undeliveredC
 	return deps.Undelivered.Queue(ctx, tx, rolesend.End{Role: end.role, Known: known, EventID: end.eventID, FirstTried: firstTried.Time})
 }
 
-// endLeftCopies ends each copy for a role that a release before this one still meant to send again after the listener
-// gave it up, and the copy's author hears that the role did not get it.
 func (o *Outbox) endLeftCopies(ctx context.Context, hold fence) (full, failed bool) {
 	deps := o.deps
 	if deps.KeptLanes == nil || ctx.Err() != nil || o.pastDeadline(hold) {

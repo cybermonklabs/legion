@@ -34,8 +34,6 @@ type MessageRelay struct {
 	pending PendingMessageDelivery
 
 	target ResolvedMention
-	// toRole is whether Envoy's role service chooses who gets the message. A finding of CI for a role goes to
-	// the one session that its fix waits for, so Dispatch sends that one itself.
 	toRole bool
 }
 

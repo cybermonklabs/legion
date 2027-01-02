@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
-// naming is m for an attempt that names session, or nobody where session is empty. The role service
-// chooses the holder itself, so what Dispatch reads before a send decides nothing, and the attempt keeps
-// none of it.
 func (m ResolvedMention) naming(session string) ResolvedMention {
 	if m.attemptSessionID != session {
 		m.title, m.holderEpoch = "", 0

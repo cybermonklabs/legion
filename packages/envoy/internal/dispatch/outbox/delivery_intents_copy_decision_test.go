@@ -372,10 +372,8 @@ func TestTheKeyOfASessionsCopyBesideARolesMention(t *testing.T) {
 		Actor: model.Actor{Kind: "user", ID: "alice"}, Notify: true, CreatedAt: fixtureTime}
 	onItsWay := []mention{{other, "", "pending"}}
 	for _, row := range []struct {
-		name     string
-		mentions []mention
-		// arrange runs before the batch reads the comment's intents, and meanwhile between that read and
-		// the decision, where the batch and the intent pass relay them.
+		name               string
+		mentions           []mention
 		arrange, meanwhile string
 		// heldAtSend is who held the mention's role at the send, nobodyHeld for nobody, and empty where the relay's
 		// read had no answer.

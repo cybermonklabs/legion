@@ -61,9 +61,6 @@ func (s shown) String() string {
 	return "the post"
 }
 
-// orderWorld is one Dispatch on a database of its own, with a role service and a stream that keep one ledger.
-// The ledger holds what each session was shown: the stream drops a message whose
-// id its subject holds already, and a session's host one whose dedupe key it holds.
 type orderWorld struct {
 	*relayRig
 	clock    *orderClock

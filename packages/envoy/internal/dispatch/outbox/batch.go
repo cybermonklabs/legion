@@ -758,12 +758,6 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 				send.newIDWait = send.event.newIDWait(send.dest.role, deps.now())
 			}
 		default:
-			// Counted under the reason the send came to (countPublishFailure): a send the server
-			// refused under this connection's own publish permissions is a denial, and every other
-			// failure is a failure, an unconfirmed publish among them. A copy for a role that its
-			// holder's resolution held pending is none of them: it sent nothing and nothing failed,
-			// so it is counted a hold under that holder's state (countRoleForwardHeld) and is no
-			// publish failure.
 			switch hold := send.heldByHolder(); {
 			case errors.Is(err, bus.ErrPublishDenied):
 				deps.countPublishFailure("denied")

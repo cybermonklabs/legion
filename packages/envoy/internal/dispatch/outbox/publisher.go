@@ -106,95 +106,31 @@ type Deps struct {
 	Listen             func(ctx context.Context) (*pgx.Conn, error)
 	RunRankOrders      func(context.Context, <-chan struct{})
 	TaskPlanDependents func(context.Context, store.Queryer, []string) (map[string][]string, error)
-	// RoleClaims and Sessions are where a role's holder is read (resolveRoleHolders), which writes to
-	// neither. RoleClaims asks Envoy's role service, on a connection that the publisher hold's test does
-	// not cover. Sessions reads the session bucket on the connection the outbox publishes through.
-	RoleClaims roleresolution.ClaimStore
-	Sessions   roleresolution.SessionLookup
-	// KeptLanes is where the expiry pass reads the notices of the copies that a kept lane let go at the
-	// end of their hour, and the stream's identity (passKeptExpiries). cmd/dispatch passes the
-	// bus.ReplyPath it publishes through (Publisher), whose grant covers those reads. A nil reader
-	// reads no notice. New bounds each of its calls at probeTimeout (boundedKeptLanes).
-	KeptLanes KeptLaneReader
-	// RoleSender sends each event's copy for a role through Envoy's role service. A caller that sends
-	// nothing (OldestOwed, SelectWriteDestinations) leaves it nil. It is the API server's own
-	// (core.Deps.RoleSender).
+	RoleClaims         roleresolution.ClaimStore
+	Sessions           roleresolution.SessionLookup
+	KeptLanes          KeptLaneReader
 	RoleSender         rolesend.Sender
 	PrivateCopyRefusal func(ctx context.Context, session, project string) (string, error)
-	// Undelivered queues, in tx, the comment about an event's copy or a kept delivery that this
-	// outbox ends undelivered in tx, and answers what commits both, or nil where no comment tells of
-	// that end. cmd/dispatch passes the API server's own (api.Background.Undelivered).
-	Undelivered rolesend.UndeliveredWriter
-	// PostIssueMessage posts message, written by actor, a system actor, on the issue
-	// message.IssueKey names, under the id message.ID, and answers the id of the message it
-	// stored: the message about the events that the build before Undelivered noted as
-	// undelivered to a role (postUndeliveredNotes). A post made again under one id writes no
-	// second message. cmd/dispatch passes the API server's own writer of an issue message
-	// (api.Background.PostSystemMessage). A nil one posts nothing, and the notes wait.
-	PostIssueMessage func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
-	// Intents is the relay of the delivery intents the API's writers commit (model.RelayFunc), the
-	// API server's own (api.Background.RelayIntent): the one function that sends a mention, a
-	// direct message or a broadcast's copy and settles its attempt.
-	Intents model.RelayFunc
-	// IntentStore is the store the intent pass and the claim renewal read and write on: the API's
-	// own, where the relay writes its attempt rows (api.Deps.Store), which cmd/dispatch passes.
-	// Their statements carry the relay mark (store.OnRelayPool), so they run on that store's relay
-	// pool, which the boot opens before it builds the outbox (store.Pool.OpenRelay), and on its
-	// shared pool where no relay pool is open, as this package's tests run them.
-	// The outbox's own pool holds two connections, the publisher hold's renewal and the scan's
-	// one statement at a time (store.outboxPoolSize), and the pass runs beside both, so a third
-	// caller there would have a renewal wait behind a batch's statement. Nil reads on Store, as
-	// this package's tests do, whose two stores are one pool.
-	IntentStore *store.Store
-	// PublishFailures counts a destination of a publish attempt that did not reach it, by
-	// reason (countPublishFailure), and RoleForwardsHeld an event's copy for a role that the
-	// resolution of the role's holder held pending, by that holder's state (countRoleForwardHeld). cmd/dispatch registers both on the process's metrics registry, so a
-	// denied or refused destination shows on /metrics rather than only in the log, and an event
-	// held for a holder that stopped answering is read as the wait it is rather than paging whoever
-	// alerts on publish failures.
-	PublishFailures  *metrics.Counter
-	RoleForwardsHeld *metrics.Counter
-	// LaneWindow is how many of one chain's plain publishes go in one fast batch; 0 is
-	// DefaultLaneWindow, and 1 sends each one at a time.
-	LaneWindow int
-	// Windows counts each run handed to a fast batch by how it went, label outcome: batch,
-	// stopped or one_at_a_time.
-	Windows         *metrics.Counter
-	SendTimes       *SendTimes
-	RoundTrips      *RoundTrips
-	EventsPublished *metrics.Counter
-	// Metrics is the registry New registers the gauges of what the outbox owes on. Nil registers none.
-	Metrics *metrics.Registry
-	// Clock is the clock of these timers of the outbox (Outbox.clock): the retry timer its holder
-	// arms to the earliest back-off of an unpublished event (Outbox.nextRetry), the one the intent
-	// pass beside it arms to the moment it is next due - the earliest back-off of a delivery intent
-	// it can take, or its next adoption (Outbox.intentPasses) - the NATS-loss grace (natsLossGrace),
-	// the standby's wait for the current hold to lapse, and the kept lanes' probes: the bound of each
-	// read through KeptLanes and the expiry pass's wait for its probe (probeTimeout both). Nil is
-	// the real clock, as cmd/dispatch leaves it; a test outside this package sets a fake here and
-	// moves it. The ticker of the expiry pass that runs while nothing wakes the holder
-	// (keptExpiryReadEvery) and the bounds of the outbox's database statements (recordTimeout,
-	// claimTimeout, through context.WithTimeout) and the renewal of the intents' claims
-	// (intentClaimRenewEvery) run on the wall clock, and the publisher hold's
-	// deadline and the sends for a role are read on clocks of their own (Outbox.holdClock, clock
-	// below).
-	Clock clock.Clock
-	// Logger is where the outbox writes each line of settling an event a batch sent (settleEvent):
-	// the ERROR line of an event it backs off (backOff), for a publish that failed or a row it could
-	// not read or decode; the INFO line of one it backs off to wait for its role's holder
-	// (waitForHolders); the ERROR line of a back-off that reaches the dead-letter threshold
-	// (backOffAttempt); the INFO line of one it releases; and the DEBUG line of one that waits on a
-	// mention's delivery. Nil means each line goes to the handler slog.Default() has when the line
-	// is written, as cmd/dispatch runs it; every other line of the outbox goes there whatever Logger
-	// is. A test that reads those lines passes one of its own, so it runs beside the others.
-	Logger *slog.Logger
+	Undelivered        rolesend.UndeliveredWriter
+	PostIssueMessage   func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
+	Intents            model.RelayFunc
+	IntentStore        *store.Store
+	PublishFailures    *metrics.Counter
+	RoleForwardsHeld   *metrics.Counter
+	LaneWindow         int
+	Windows            *metrics.Counter
+	SendTimes          *SendTimes
+	RoundTrips         *RoundTrips
+	EventsPublished    *metrics.Counter
+	Metrics            *metrics.Registry
+	Clock              clock.Clock
+	Logger             *slog.Logger
 
 	batches *batchCapability
 	prior   *priorSends
 	late    *lateCopies
 	take    uuid.UUID
-	// clock dates the sends for a role and what came of them. Nil uses time.Now.
-	clock func() time.Time
+	clock   func() time.Time
 	depsHooks
 	// holdDeadline is the publisher hold's deadline, for a send that waits before it leaves
 	// (rolesend.Request.Deadline, model.Fence.Deadline). Whoever runs a batch, a lane or the expiry
@@ -259,13 +195,6 @@ func (d Deps) log() *slog.Logger {
 	return d.Logger
 }
 
-// countPublishFailure counts one destination of a publish attempt that did not reach it, under
-// reason: "denied" for a send the server refused under this connection's own publish permissions,
-// "refused" for one NATS refuses however often it is retried, "role_service" for a send that the
-// role service did not take, and "failed" for every other failure (sendChains). A copy for a role
-// that is held pending is counted by countRoleForwardHeld and under none of these. Every increment
-// goes through here: a Deps built without a counter - the package's own tests - then counts nothing
-// instead of dereferencing nil.
 func (d Deps) countPublishFailure(reason string) {
 	if d.PublishFailures == nil {
 		return
@@ -273,12 +202,6 @@ func (d Deps) countPublishFailure(reason string) {
 	d.PublishFailures.Inc([2]string{"reason", reason})
 }
 
-// countRoleForwardHeld counts one copy for a role that its holder's resolution held pending with
-// nothing sent, under the holder's state it was held on: session.Unresponsive, or heldStateUndated or
-// heldStateUnresolved where the resolution reached no state of the holder's (eventRoleForward). It is no
-// publish failure: nothing left this process, so nothing of the bus failed, and the event waits
-// for the session to answer (sendChains, waitForHolders). A Deps built without the counter counts
-// nothing, as countPublishFailure does.
 func (d Deps) countRoleForwardHeld(holderState string) {
 	if d.RoleForwardsHeld == nil {
 		return
@@ -306,11 +229,6 @@ func probeInBackground(sender bus.Sender) <-chan error {
 	return answer
 }
 
-// lostToContextEnd reports whether err is ctx's own end rather than a failure of the work that
-// met it: this process stopping, or a window that ran out of time. It is the one test the batch
-// makes of a send that came back with nothing of NATS in it (sendChains) and that an event's
-// destination resolution makes of a read that did not answer (resolveDestinations), since what the
-// stop cut short is the batch's to say and not each of theirs.
 func lostToContextEnd(ctx context.Context, err error) bool {
 	return ctx.Err() != nil && errors.Is(err, ctx.Err())
 }
@@ -339,67 +257,6 @@ func probeFails(ctx context.Context, unanswered []*lateProbe) bool {
 	return false
 }
 
-// scanBatch reads a batch (readBatch) and publishes it (publishBatch): it resolves its events'
-// destinations with the batch's followers, authors, recipients and mention outcomes read
-// in the statements loadLookups makes and its role routes' holders read once per role
-// (resolveRoleHolders), and sends it through one window (Publisher.WindowUntil) as
-// chains: the sends of one owner's events to one destination key reach it in id order; a run of
-// plain publishes is stream-ordered as one fast batch, and other sends wait for the preceding send's
-// outcome.
-// A send to a key other than its owner's topic family waits until the owner's earlier topic sends reached that
-// family or were refused for good, while the chains of different owners and destination keys
-// proceed side by side (planChains, sendChains). That is the order a receiver needs and the only
-// one the batch keeps: a session takes an owner's events in id order across its own subject and
-// the owner's topic family it follows, while the sends to different owners or destination keys
-// land in whatever order their answers allow. A send that fails holds back only its own chain,
-// save a topic send, which holds back the owner's later sends to every key, and an event that is
-// not due holds back its owner's later events only from the destinations it has neither reached
-// nor had refused, and from every key while one of them is the topic family. An event whose
-// recipient read failed holds them back too, from every session key its list neither names nor it
-// already reached or refused, until its retry. What the owners that finished by one time came to is
-// written in one statement, and what the owners left at the batch's end came to in one more
-// (recordBatch), and a statement the database refused for its data is made again for each of its
-// owners alone.
-//
-// A failure is classified once every answer is in. A send that met a lost or replaced connection
-// (bus.ErrUnavailable) is no fault of its event, and its event is released with no attempt
-// counted, to be sent again on the reconnect's wake. A send NATS denied
-// (bus.ErrPublishDenied), did not acknowledge on a connection still current
-// (bus.ErrNotAcknowledged: no acknowledgement in time, no responders), a role route whose
-// holder could not be resolved (roleForward), or a send that failed some other way
-// backs its event off with the attempt counted and the error recorded. A batch with a send that
-// failed for the connection either way then looks at the connection: a client that has
-// reconnected since the batch began (its connection changed and it is connected again) releases
-// the not-acknowledged events too and keeps the hold, since the resend follows on the
-// reconnect's wake; otherwise the batch probes its window's connection.
-//
-// A probe that answers leaves the events of the sends that met bus.ErrUnavailable with no
-// reconnect to wait for: a send's wait for a connection can end at a deadline that a renewal of the
-// hold has moved on since, and a write can fail with nothing written, each with no change of the
-// connection. So the batch reports it (batchResult.noWake), and the holder scans again on a timer.
-// A probe that fails says nothing of NATS where the client is connected again by then, which counts
-// as a reconnect before it. That covers only a new connection confirmed before the probe fails:
-// nats.go fails a flush as it notices the loss, before it redials, and a probe that fails so
-// reports NATS lost. So does any other probe that fails - a silent cut on a connection still the
-// window's, or a client not connected - which gives the publisher hold up (Outbox), and releases
-// the not-acknowledged events rather than backing them off.
-//
-// A batch writes nothing for its roles' copies before they have gone, except that it is about to try them
-// (openRoleTries), which its record takes back or settles.
-//
-// The batch runs under hold, the publisher hold: its window is the hold's (Publisher.WindowUntil
-// with the hold's deadline), which checks the deadline before each send and writes nothing past
-// it, answering bus.ErrWindowDeadline. The deadline governs the sends: once one met it the batch
-// sends nothing more and is left unrecorded, since what its remaining sends came to is no longer
-// its to say, so a process that froze past its deadline neither sends nor records when it
-// resumes: it only closes its own role tries that gave nothing (closeMissedRoleTries). A batch
-// whose sends all went out under the hold records what they came to however
-// long their answers took, the deadline passing while it waited for them included: the hold
-// covers the publish window it opened, and an answer that arrives after it is the answer to a
-// send the hold itself made. The record's back-offs, hold-backs and releases are written only
-// while holder still holds the hold on the database's clock, checked in the statement that
-// writes them (recordBatch), so a holder whose hold went to another process while it waited
-// schedules nothing beside the process that took it.
 func scanBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID) (batchResult, error) {
 	pending, stopped, excluded, err := readBatch(ctx, deps, holder)
 	if errors.Is(err, errNotTheHolder) {

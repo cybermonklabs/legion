@@ -630,13 +630,6 @@ const (
 // standInLastSeen is the last registration the stand-in listener names for every session.
 const standInLastSeen = 1762000000000
 
-// standInListener is a stand-in Envoy listener, answering as the real one words its answers
-// (cmd/listener/api.go): each session it knows is live and advertises every mode, each role's
-// holder is whom holders names, and each send is answered as the session is set to answer
-// (answers). A send stores its message on the session's agent subject (agentLanes) under
-// agent.<session>.<idempotency key>, a repeat answered duplicate. Every send is recorded, in arrival order. A send
-// under a key the test holds (hold) is recorded as it arrives and answered once the hold is
-// released.
 type standInListener struct {
 	url   string
 	lanes *agentLanes
@@ -646,14 +639,10 @@ type standInListener struct {
 	holders     map[string]string
 	moves       map[string]uint64
 	roleOutages map[string]bool
-	// held is the gate of each idempotency key whose sends the stand-in holds (hold), closed
-	// when the test releases it.
-	held      map[string]chan struct{}
-	sends     []standInSend
-	envelopes int
+	held        map[string]chan struct{}
+	sends       []standInSend
+	envelopes   int
 
-	// faultOf, where set, is what a read of a role or a session meets in place of its answer
-	// (standInNobody, standInNoAnswer), and lacksMode whether a session advertises no steer.
 	faultOf   func() string
 	lacksMode func(session string) bool
 }

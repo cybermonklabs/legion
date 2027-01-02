@@ -36,8 +36,8 @@ func TestTheStoreHoldsNodesAndAppendedTuples(t *testing.T) {
 	seedIssue(t, database, key, &route)
 
 	held := liveClaim(holder)
-	deps := Deps{Store: database, Publisher: &recordingPublisher{}, Broker: broker,
-		RoleClaims: held, Sessions: held}
+	deps := withRoleService(Deps{Store: database, Publisher: &recordingPublisher{}, Broker: broker,
+		RoleClaims: held, Sessions: held})
 	appendEvent(t, database, broker, model.Event{
 		IssueKey: new(key), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.MessageEventPayload{Message: model.Message{ID: "0f9c2d2b-6a16-4b2f-9b2a-7c5a1a6d4f10", IssueKey: new(key), Body: "for the role"}},
@@ -54,8 +54,8 @@ func TestTheStoreHoldsNodesAndAppendedTuples(t *testing.T) {
 	requireTuple(t, database, graphstore.KindPage, graphstore.RolePageID(role), graphstore.TuplePartOf,
 		graphstore.KindRole, role, true)
 
-	deps = Deps{Store: database, Publisher: &recordingPublisher{}, Broker: broker,
-		RoleClaims: unclaimedRoles, Sessions: unclaimedRoles}
+	deps = withRoleService(Deps{Store: database, Publisher: &recordingPublisher{}, Broker: broker,
+		RoleClaims: unclaimedRoles, Sessions: unclaimedRoles})
 	appendEvent(t, database, broker, model.Event{
 		IssueKey: new(key), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.MessageEventPayload{Message: model.Message{ID: "0f9c2d2b-6a16-4b2f-9b2a-7c5a1a6d4f11", IssueKey: new(key), Body: "for a role nobody holds"}},

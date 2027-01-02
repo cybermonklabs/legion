@@ -31,7 +31,6 @@ type recordedRequest struct {
 	Body   string `json:"body"`
 }
 
-// earlierDispatchRequests are the role requests of a Dispatch that does not use the role service.
 var earlierDispatchRequests = map[string]recordedRequest{
 	"the lookup of a role": {Method: "GET", Target: "/v1/roles/" + dispatchRequestRole + "?include=unresponsive"},
 	"a send for a role": {

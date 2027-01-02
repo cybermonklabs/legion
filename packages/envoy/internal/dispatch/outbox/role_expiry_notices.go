@@ -138,8 +138,6 @@ type KeptLaneReader interface {
 	StreamID(ctx context.Context) (string, error)
 }
 
-// boundedKeptLanes ends each read of Deps.KeptLanes after probeTimeout. Its deadline shows in the context, since a read
-// whose context shows none waits out a longer one of the bus.
 type boundedKeptLanes struct {
 	reader KeptLaneReader
 	clock  *timerClock

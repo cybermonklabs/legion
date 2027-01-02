@@ -55,8 +55,6 @@ func (heldRoles) LastSeenEntry(context.Context, string) roleresolution.SessionEn
 	return roleresolution.SessionEntry{}
 }
 
-// withHeldRoles is deps whose every role roleHolder holds (heldRoles), and whose role service stores what it takes
-// for that session through deps.Publisher (heldRoleSends).
 func withHeldRoles(deps Deps) Deps {
 	held := heldRoles{Windows: roleresolution.Windows{Now: roleRigNow}}
 	deps.RoleClaims, deps.Sessions = held, held
@@ -149,15 +147,12 @@ func newRoleRigOn(t *testing.T, url string, client *envoybustest.Client, conn *n
 		database: storetest.Open(t), broker: events.NewBroker()}
 }
 
-// deps is the outbox's dependencies as cmd/dispatch wires them: a role's holder is read through roles.Buckets on
-// the outbox's own client, and a copy for a role goes to the rig's role service.
 func (r *roleRig) deps() Deps {
 	holders := roleresolution.NewBuckets(r.client, roleresolution.Windows{Now: roleRigNow})
 	return Deps{Store: r.database, Publisher: r.client, Broker: r.broker, RoleClaims: holders, Sessions: holders,
 		KeptLanes: r.client, RoleSender: r.roleService(r.client), Undelivered: nobodyTold{}}
 }
 
-// roleService is the rig's role service, which stores through publisher.
 func (r *roleRig) roleService(publisher Publisher) *rigRoleSends {
 	return &rigRoleSends{publisher: publisher, holders: roleresolution.NewBuckets(r.client, roleresolution.Windows{Now: roleRigNow})}
 }
@@ -405,12 +400,6 @@ func (m *markers) await(t *testing.T, client *envoybustest.Client, subject strin
 	})
 }
 
-// narrowAgentCapture has the stream capture the agent subjects of holders alone, in place of every
-// agent subject, and lets it capture them all again when the returned func is called or the test
-// ends. A forward to any other holder is then stored nowhere, so nothing acknowledges it and
-// nothing else answers one: that is the shape a role forward goes unanswered in, and the batch
-// that sent it waits forwardAnswerBound. The holder's own subscription is handed the forward
-// all the same, over core NATS. No client of the rig changes the narrowed list back.
 func (r *roleRig) narrowAgentCapture(t *testing.T, holders ...string) func() {
 	t.Helper()
 	js, err := r.conn.JetStream(testnats.MaxWait(t))
@@ -626,7 +615,6 @@ func TestOneRefusedSubjectFailsOnlyItsOwnEvent(t *testing.T) {
 	for index, event := range seeded {
 		attempts, failure, _ := eventState(t, rig.database, event.ID)
 		if index == denied {
-			// A slow scan may retry; every denied copy must count exactly one attempt.
 			denials := counter.forSubject(event.ID, contracts.LegacyAgentSubject(holderOf(index)))
 			if publishedAt(t, rig.database, event.ID) != nil || denials == 0 || attempts != denials || failure == nil ||
 				!strings.Contains(*failure, envoybustest.ErrPublishDenied.Error()) {

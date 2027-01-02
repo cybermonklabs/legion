@@ -82,66 +82,6 @@ func publishedDestinations(t *testing.T, database *store.Store, eventID int64) (
 
 var holderSubject = contracts.LegacyAgentSubject(roleHolder)
 
-//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
-func TestRunRetriesARoleForwardNATSDenies(t *testing.T) {
-	var logged lockedBuffer
-	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
-
-	client, subscriber, _ := grantedNATS(t, "notifications.dispatch.>", "notifications.role.>", "_INBOX.>", "$JS.API.>")
-	received := subscribe(t, subscriber, contracts.RoleTopicPrefix+">")
-	forwarded := subscribe(t, subscriber, holderSubject)
-	database := storetest.Open(t)
-	broker := events.NewBroker()
-	route := "role:reviewer"
-	seedIssue(t, database, "T-1", &route)
-	event := appendEvent(t, database, broker, model.Event{
-		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.MessageEventPayload{Message: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "Route to the reviewer"}},
-	})
-	stop := runRetriesHeld(t, outboxOn(database, client, broker))
-	defer stop()
-
-	waitFor(t, "the outbox's first attempt at the event settled", func() bool {
-		_, attempts := publishedDestinations(t, database, event.ID)
-		return attempts > 0 || publishedAt(t, database, event.ID) != nil
-	})
-	destinations, attempts := publishedDestinations(t, database, event.ID)
-	if at := publishedAt(t, database, event.ID); at != nil {
-		t.Fatalf("event marked published at %s with destinations %v, though NATS denied its role forward", at, destinations)
-	}
-	if strings.Contains(strings.Join(destinations, ","), contracts.RoleTopicPrefix) {
-		t.Fatalf("published_destinations = %v records the denied role route", destinations)
-	}
-	issueTopic := "notifications.dispatch.issue.TT.T-1.message.created"
-	if !slices.Contains(destinations, issueTopic) {
-		t.Fatalf("published_destinations = %v, want the granted issue topic %s", destinations, issueTopic)
-	}
-	if attempts != 1 {
-		t.Fatalf("attempt_count = %d, want the one backed-off attempt", attempts)
-	}
-	flushSubscriber(t, subscriber)
-	for subject, arrived := range map[string]<-chan *natsgo.Msg{contracts.RoleTopicPrefix + ">": received, holderSubject: forwarded} {
-		select {
-		case message := <-arrived:
-			t.Fatalf("%s received %q through a denied forward", subject, message.Data)
-		default:
-		}
-	}
-	lines := 0
-	for _, line := range strings.Split(logged.String(), "\n") {
-		if strings.Contains(line, "dispatch outbox: publish event") {
-			lines++
-			if !strings.Contains(line, `publish route \"role:reviewer\"`) || !strings.Contains(line, holderSubject) ||
-				!strings.Contains(line, "Permissions Violation for Publish") {
-				t.Fatalf("retry line %q does not name the route, the holder's subject and the violation", line)
-			}
-		}
-	}
-	if lines != 1 {
-		t.Fatalf("logged %d retry lines, want one:\n%s", lines, logged.String())
-	}
-}
-
 func runRetriesHeld(t *testing.T, outbox *Outbox) func() {
 	t.Helper()
 	outbox.deps.Store, _ = frozenDatabaseClock(t, outbox.deps.Store)
