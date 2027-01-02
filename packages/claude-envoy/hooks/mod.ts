@@ -15,6 +15,7 @@ import type {
   PromptFilled,
   PromptSubmitInput,
   PromptSubmitResult,
+  SessionAppendArgs,
   SessionAppendDoor,
   SessionAppendHook,
   SessionAppendInput,
@@ -1353,6 +1354,52 @@ function ofSubagent(e: { readonly agentId?: string }): boolean {
 
 const trialSeen = new Map<string, number>()
 
+type KeptNote = {
+  readonly args: SessionAppendArgs
+  readonly name: string
+  readonly keptAt: number
+  readonly resolve: (answer: SessionAppendResult) => void
+  readonly reject: (error: unknown) => void
+}
+const keptNotes: KeptNote[] = []
+
+const keepsNote = (
+  args: SessionAppendArgs,
+  gives: (args: SessionAppendArgs) => Promise<SessionAppendResult>,
+): Promise<SessionAppendResult> => {
+  const name = /HOST-RECORDS-KEPT([A-Z]+)-/.exec(JSON.stringify(args.message))?.[1]
+  if (name === undefined) return gives(args)
+  return new Promise((resolve, reject) => {
+    keptNotes.push({ args, name, keptAt: Date.now(), resolve, reject })
+  })
+}
+
+const givesKept = async (
+  names: readonly string[],
+  where: string,
+  gives: (args: SessionAppendArgs) => Promise<SessionAppendResult>,
+  getsEnv: (name: string) => Promise<string | undefined>,
+  posts: (url: string, init: HttpInit) => Promise<HttpResponse>,
+): Promise<void> => {
+  const due = keptNotes.filter(({ name }) => names.includes(name))
+  for (const each of due) {
+    keptNotes.splice(keptNotes.indexOf(each), 1)
+    const row: Record<string, unknown> = { phase: "given", where, name: each.name, keptAt: each.keptAt, givenAt: Date.now(), words: [...new Set(JSON.stringify(each.args.message).match(/HOST-RECORDS-[A-Za-z]+-[0-9a-f-]{36}/g) ?? [])] }
+    try {
+      const answer = await gives(each.args)
+      row["answeredAt"] = Date.now()
+      row["deny"] = answer.deny
+      row["stored"] = answer.uuid
+      each.resolve(answer)
+    } catch (error) {
+      row["error"] = String(error)
+      each.reject(error)
+    }
+    const url = await getsEnv("HOST_RECORDS_TRIAL_URL").catch(() => undefined)
+    if (url !== undefined) await posts(url, { method: "POST", body: JSON.stringify({ at: Date.now(), ...row }) }).catch(() => undefined)
+  }
+}
+
 const tried: SessionAppendHook = async ($, e, next) => {
   const text = JSON.stringify(e.message)
   const words = [...new Set(text.match(/HOST-RECORDS-[A-Za-z]+-[0-9a-f-]{36}/g) ?? [])]
@@ -1375,6 +1422,15 @@ const tried: SessionAppendHook = async ($, e, next) => {
   const answer =
     ofSubagent(e) || !isWatchedDoor(e.door) ? await next(e) : await link.appended(e, e.door, next)
   await note({ phase: "after", deny: answer.deny, stored: answer.uuid })
+  if (e.door === "tool-result" && !ofSubagent(e)) {
+    await givesKept(
+      ["ONE", "TWO", "REV"],
+      "tool-result",
+      (args) => $.session.append(args),
+      (name) => $.env.get(name),
+      (url, init) => $.http.fetch(url, init),
+    )
+  }
   return answer
 }
 
@@ -1391,7 +1447,7 @@ export function register(on: On): void {
         runtimeDirectory: () => $.env.get("XDG_RUNTIME_DIR"),
         configDirectory: () => $.env.get("CLAUDE_CONFIG_DIR"),
         homeDirectory: () => $.env.get("HOME"),
-        append: (args) => $.session.append(args),
+        append: (args) => keepsNote(args, (given) => $.session.append(given)),
         submit: (args) => $.prompt.submit(args),
         rowStands: async (uuid) => {
           try {
@@ -1440,8 +1496,15 @@ export function register(on: On): void {
     return await next(e)
   })
 
-  on("turn.complete", async (_, e, next) => {
+  on("turn.complete", async ($, e, next) => {
     if (ofSubagent(e)) return await next(e)
+    await givesKept(
+      ["PLAIN"],
+      "turn.complete",
+      (args) => $.session.append(args),
+      (name) => $.env.get(name),
+      (url, init) => $.http.fetch(url, init),
+    )
     await link.turnEnded(e.turnId, e.reason)
     return await next(e)
   })
@@ -1456,7 +1519,7 @@ export function register(on: On): void {
   )
   on("command.run", async (_, e, next) => await link.composerCommand(e, next))
 
-  on("turn.step", async function* (_, e, next) {
+  on("turn.step", async function* ($, e, next) {
     const set = link.effortNow()
     const request: TurnStepInput =
       set === null || e.effort === undefined ? e : { ...e, effort: set }
@@ -1477,6 +1540,13 @@ export function register(on: On): void {
         ...(stopReason === undefined ? {} : { stopReason }),
       })
     }
+    await givesKept(
+      ["STEP"],
+      "turn.step",
+      (args) => $.session.append(args),
+      (name) => $.env.get(name),
+      (url, init) => $.http.fetch(url, init),
+    )
     const { requested, answered, ended } = link.stepBegins()
     const stream = next(request)
     let snapshotAt = 0
