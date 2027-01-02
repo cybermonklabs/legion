@@ -24,7 +24,6 @@ import { sha256Hex } from "./sha256";
 import { SUBJECT_MAX_BYTES } from "./subject";
 
 export const ROLE_SEND_VERB = "send";
-/** The part of a reply prefix that keeps the role service's answers apart from a caller's other replies. */
 export const ROLE_REPLY_TOKEN = "roles";
 export const ROLE_LISTENER_CONTEXT_DOMAIN = "envoy-listener-context-v1";
 export const ROLE_SERVICE_REQUEST_MAX_BYTES = 1048576;
@@ -33,8 +32,6 @@ export const ROLE_SERVICE_TEXT_MAX_BYTES = 4096;
 export const ROLE_AUTHORITY_MAX_BYTES = 16384;
 export const ROLE_SEND_PROJECTS_MAX = 64;
 export const ROLE_UNAVAILABLE_RETRY_MS = 1000;
-/** How long the role service waits for a listener's answer to a send: the listener's longest answer, 8
- *  seconds, and one for the two hops. A caller of the role service waits longer than this. */
 export const ROLE_PASS_WAIT_MS = 9000;
 export const ROLE_CALLER_KINDS = [
   "session",
@@ -58,8 +55,6 @@ export const ROLE_SEND_OUTCOMES = [
   "unavailable",
   "ended",
 ] as const;
-/** `forbidden_caller`: the caller has no right to send. `topic_not_in_project`: it may send, but not to
- *  this project. `key_taken`: the publication id already holds another sender's message. */
 export const ROLE_SEND_REFUSALS = [
   "session_stopped",
   "unclaimed",
@@ -72,22 +67,14 @@ export const ROLE_SEND_REFUSALS = [
   "too_large",
   "key_taken",
 ] as const;
-/** `maybe_stored`: the message may be stored, and the caller repeats the send under the same id. */
 export const ROLE_UNAVAILABLE_REASONS = ["sender_rate_limited", "maybe_stored"] as const;
 export type RoleUnavailableReason = (typeof ROLE_UNAVAILABLE_REASONS)[number];
 export const ROLE_ENDED_REASONS = ["expired", "recipient_refused"] as const;
 
-/** The authority that a role request states: the same object as in a session's token answer. A client
- *  reads that answer's values (`decodeSignInAuthority`) and states them, which the encoder writes as
- *  the one text of `encodeTokenAnswer`. */
 export interface CanonicalScope extends TokenAnswer {
   readonly scope: RoleScopeKind;
 }
 
-/** A caller's selected fields, as its sign-in proved them. A listener alone states a caller of kind
- *  `unnamed`, whose send names no session, or one whose `on_behalf_of` is `ROLE_UNVERIFIED`, which
- *  nobody proved. A delegated caller holds no caller of its own, so a delegation cannot delegate
- *  again. */
 export interface VerifiedDelegatedCaller {
   readonly kind: RoleCallerKind;
   readonly identity: string;
@@ -96,7 +83,6 @@ export interface VerifiedDelegatedCaller {
   readonly scope: CanonicalScope;
 }
 
-/** The `on_behalf_of` of a service that sends as itself, and of a listener's ceiling. */
 export function roleServiceOnBehalfOf(
   kind: Exclude<RoleCallerKind, "session" | "unnamed">,
   identity: string
@@ -104,41 +90,16 @@ export function roleServiceOnBehalfOf(
   return `${kind}:${identity}`;
 }
 
-/** A direct caller's scope, or a listener's ceiling with the caller that it delegates, if any. A
- *  listener's authority holds no `member`, in neither of the two: its context id covers none, so
- *  nothing would prove the word. */
 export type RoleRequestAuthority =
   | { readonly scope: CanonicalScope }
   | { readonly ceiling: CanonicalScope; readonly delegated?: VerifiedDelegatedCaller };
 
-/** The identity that a request subject states. `context_id` is empty for every kind but a session and a listener. */
 export interface RoleServiceCaller {
   readonly kind: RoleCallerKind;
   readonly identity: string;
   readonly context_id: string;
 }
 
-/**
- * A role send.
- *
- * `publication_id` is the id that the stream drops a repeat by. It is the envelope's `dedupe_key`,
- * where one that begins with `publish.` is the listener's publish route's `idempotency_key` without
- * that prefix and any other is the route's `dedupe_key`; or, from a caller of kind `dispatch` alone,
- * the message id of a second or later kept attempt of that key. The role service holds this rule,
- * since a decoder does not know the caller. Whoever passes on a send of a caller of kind `unnamed` puts
- * a digest of its text into the id, because all such callers whom nobody verified are one sender to the
- * role service, which takes a second text under one id for a repeat.
- *
- * `projects` are projects that the message names, sorted by their bytes, each once, at most
- * `ROLE_SEND_PROJECTS_MAX`: of an item of Dispatch, its own project and the second one that an event of
- * two projects names. The envelope can name more, such as the private projects that protect the item,
- * and the role service judges by each that the envelope names, however many they are. `projects` is no
- * right: the caller's rights are in `authority` alone.
- *
- * `envelope` is the message, its bytes carried unchanged. The stored message keeps its `event_id` for
- * a caller of kind `dispatch` alone; for every other caller the listener makes one, and the answer
- * names it.
- */
 export interface RoleSendRequest {
   readonly publication_id: string;
   readonly role: string;
@@ -149,7 +110,6 @@ export interface RoleSendRequest {
   readonly authority: RoleRequestAuthority;
 }
 
-/** The holder that a send answer names, with each member that its server knows. */
 export interface RoleSendHolder {
   readonly session: string;
   readonly process?: string;
@@ -157,13 +117,6 @@ export interface RoleSendHolder {
   readonly holder_state?: RoleHolderState;
 }
 
-/**
- * A role send's answer. `event_id` is the stored message's, and on a repeat that of the first try.
- * `delivered` leaves `holder` out only where the listener hides the holder from the caller. `ended`
- * says that the first message under this id has ended unread, so the caller must not send it again. A
- * reader takes the `reason` of `refused` or of `ended` that it does not know, since the outcome holds
- * all the same.
- */
 export type RoleSendAnswer =
   | {
       readonly publication_id: string;
@@ -281,7 +234,6 @@ export function encodeRoleRequestAuthority(authority: RoleRequestAuthority): str
   return checkedEncode(authority, decodeRoleRequestAuthority);
 }
 
-/** Whether the scope permits a role send. Authentication does not imply it. */
 export function roleScopeMaySend(scope: CanonicalScope): boolean {
   return (
     ["named", "person", "public", "all"].includes(scope.scope) &&
@@ -290,11 +242,6 @@ export function roleScopeMaySend(scope: CanonicalScope): boolean {
   );
 }
 
-/**
- * A listener's context id: the lowercase hex SHA-256 of the JSON array [ROLE_LISTENER_CONTEXT_DOMAIN,
- * id, scope, read_only, approve_only, projects, owner, binding_generation, on_behalf_of], whose
- * domain keeps it apart from every session's context id. It refuses a ceiling with a `member`.
- */
 export function listenerContextId(identity: string, ceiling: CanonicalScope): string {
   if (!isSubjectToken(identity)) throw new Error("a listener's identity is not one subject token");
   encodeRoleRequestAuthority({ ceiling });
@@ -358,12 +305,6 @@ function directCaller(
   return verified ? { ...identityOf(caller), scope } : undefined;
 }
 
-/**
- * Proves the scope that a request states against the caller of its subject. A session's scope hashes
- * to its context id, and a listener's ceiling to its own; a trusted service's scope equals
- * `trustedScope`, its configured authority. It proves authority only: the caller checks
- * `roleScopeMaySend` before a send. A delegation never exceeds its listener's ceiling.
- */
 export function validateRoleAuthority(
   caller: RoleServiceCaller,
   authority: RoleRequestAuthority,
@@ -409,7 +350,6 @@ function bounded(subject: string): string {
   return subject;
 }
 
-/** `envoy.roles.v1.<verb>.<kind>.<identity>`, followed by the context id of a session or a listener. */
 export function roleServiceSubject(
   verb: string,
   kind: string,
@@ -426,12 +366,6 @@ export function roleSendSubject(kind: string, identity: string, context: string)
   return roleServiceSubject(ROLE_SEND_VERB, kind, identity, context);
 }
 
-/**
- * The prefix of the replies that a caller takes from the role service, which each of them extends. It
- * lies below the caller's inbox, whose other replies the role service may not publish. A listener's
- * holds `ROLE_REPLY_TOKEN` before its context id: the token after its identity can also be the word of
- * a store account, so the role service's own word stands there.
- */
 export function roleServiceReplyPrefix(kind: string, identity: string, context: string): string {
   const suffix = callerSuffix(kind, identity, context);
   return bounded(
@@ -455,7 +389,6 @@ export function parseRoleServiceSubject(
   return { verb, caller: { kind: kind as RoleCallerKind, identity, context_id: context } };
 }
 
-/** Whether `reply` is a literal subject under `caller`'s own reply prefix. */
 export function validRoleServiceReply(reply: string, caller: RoleServiceCaller): boolean {
   let prefix: string;
   try {
@@ -495,8 +428,6 @@ function statedAuthority(
   return authority;
 }
 
-/** Reads a role send. It refuses an `authority` whose text is not the one that
- *  `encodeRoleRequestAuthority` writes for what it holds. */
 export function decodeRoleSendRequest(body: string | Uint8Array): RoleSendRequest {
   const sources = new WeakMap<object, NativeJsonSource>();
   const r = RecordReader.parse(
@@ -535,6 +466,11 @@ export function decodeRoleSendRequest(body: string | Uint8Array): RoleSendReques
 export function encodeRoleSendRequest(request: RoleSendRequest): string {
   const authority = normalAuthority(request.authority);
   return checkedEncode({ ...request, authority }, decodeRoleSendRequest);
+}
+
+export function roleSendRequestBytes(request: RoleSendRequest): number {
+  const authority = normalAuthority(request.authority);
+  return textBytes(encodeRecord({ ...request, authority })).length;
 }
 
 function holderValue(r: RecordReader): RoleSendHolder {
@@ -596,7 +532,6 @@ export function decodeRoleSendAnswer(body: string | Uint8Array): RoleSendAnswer 
   }
 }
 
-/** Refuses a reason of `refused` or of `ended` outside the contract. */
 export function encodeRoleSendAnswer(answer: RoleSendAnswer): string {
   if (answer.outcome === "refused" || answer.outcome === "ended") {
     const reasons: readonly string[] =
