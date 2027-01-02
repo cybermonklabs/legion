@@ -14,7 +14,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refsindex"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
+
+// vectorByFunction holds the functions through which the queue stores a vector.
+const vectorByFunction = 20270102040000
+
+func openPreparedWindows(t *testing.T) *store.Store {
+	t.Helper()
+	database := storetest.OpenThrough(t, 20261230225300)
+	if _, err := storetest.MigrateVersions(t.Context(), database, []int{vectorByFunction}); err != nil {
+		t.Fatal(err)
+	}
+	return database
+}
 
 func seedPreparedWindowDocument(t *testing.T, database *store.Store, projectKey, projectName, slug, name, owner string) func(secondID, paragraph string) {
 	t.Helper()
