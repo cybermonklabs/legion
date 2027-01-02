@@ -24,10 +24,7 @@ for arg; do
   fi
 done
 
-if [ "$commit" -eq 1 ]; then
-  exec "$legion" git --real "$real" -- "$@"
-fi
-if [ "$push" -eq 1 ] && [ -n "${LEGION_POD_GIT_INCLUDES-}" ]; then
+if [ "$commit" -eq 1 ] || [ "$push" -eq 1 ]; then
   exec "$legion" git --real "$real" -- "$@"
 fi
 exec "$real" "$@"

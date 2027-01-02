@@ -512,6 +512,23 @@ _PARTS = {
         check = _SKIPS_CHECK,
     ),
     "no_database_test": _part(["no_database"], **_NO_DATABASE),
+    # The pushes of this part run through the worker image's git wrapper and the real legion binary.
+    "push_locks_test": _part(
+        ["push_locks"],
+        check = _SKIPS_CHECK,
+        data = [
+            "//packages/daemon:docker_git",
+            "//packages/daemon/cmd/legion",
+        ],
+        env = {"ENVOY_TEST_BINARIES": json.encode({
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath //packages/daemon/cmd/legion)",
+            }],
+            "command": "legion",
+        })},
+        tools = ["git"],
+    ),
     "one_list_counted_test": _part(
         ["one_list_counted"],
         check = _SKIPS_CHECK,

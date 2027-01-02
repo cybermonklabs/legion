@@ -79,7 +79,12 @@ func judgePush(git string, gitArgs []string, sub int, env []string, stderr io.Wr
 }
 
 func pushDestinations(git string, gitArgs []string, sub int, env []string) ([]pushDestination, int, error) {
-	args := slices.Concat(gitArgs[:sub+1], []string{"--dry-run", "--porcelain"}, gitArgs[sub+1:])
+	dry, parse := []string{"--dry-run", "--porcelain"}, parsePushDestinations
+	if gitArgs[sub] == "send-pack" {
+		remote := pushRepository(sendPackRemote(gitArgs[sub+1:]))
+		dry, parse = []string{"--dry-run", "--helper-status"}, func(status string) []pushDestination { return parseSendPackStatus(status, remote) }
+	}
+	args := slices.Concat(gitArgs[:sub+1], dry, gitArgs[sub+1:])
 	cmd := exec.Command(git, args...)
 	cmd.Env = env
 	var stdout, stderr bytes.Buffer
@@ -89,11 +94,43 @@ func pushDestinations(git string, gitArgs []string, sub int, env []string) ([]pu
 	if err != nil && !errors.As(err, &exit) {
 		return nil, 1, fmt.Errorf("run %s to read where the push goes: %w", git, err)
 	}
-	destinations := parsePushDestinations(stdout.String())
+	destinations := parse(stdout.String())
 	if err != nil && len(destinations) == 0 {
 		return nil, exit.ExitCode(), fmt.Errorf("git could not say where the push goes, so it does not run:\n%s", strings.TrimSuffix(stderr.String(), "\n"))
 	}
 	return destinations, 0, nil
+}
+
+func sendPackRemote(args []string) string {
+	for i := 0; i < len(args); i++ {
+		switch arg := args[i]; {
+		case arg == "--":
+			if i+1 < len(args) {
+				return args[i+1]
+			}
+			return ""
+		case arg == "--receive-pack" || arg == "--exec" || arg == "--push-option" || arg == "-o":
+			i++
+		case strings.HasPrefix(arg, "-"):
+		default:
+			return arg
+		}
+	}
+	return ""
+}
+
+func parseSendPackStatus(status, remote string) []pushDestination {
+	destination := pushDestination{repository: remote}
+	for line := range strings.SplitSeq(status, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 2 && fields[0] == "ok" {
+			destination.refs = append(destination.refs, fields[1])
+		}
+	}
+	if destination.repository == "" || len(destination.refs) == 0 {
+		return nil
+	}
+	return []pushDestination{destination}
 }
 
 func parsePushDestinations(porcelain string) []pushDestination {
