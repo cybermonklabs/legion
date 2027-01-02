@@ -12,12 +12,55 @@ func admissionRig(t *testing.T, tester *BuildTester, s Staging) (*buildRig, stri
 		t.Fatal("the tester is not one that a landing fixture returned")
 	}
 	r := rig.(*buildRig)
-	r.s, r.push, r.now = s, s.Pushes[0], time.Now().UTC()
+	r.s, r.push = s, s.Pushes[0]
 	plans := r.jobsOf(BuildRolePlan)
 	if len(plans) != 1 {
 		t.Fatalf("the push has plan Jobs %v, want one", plans)
 	}
+	r.now = r.jobEvent(plans[0], BuildJobCreated).At
+	if r.now.IsZero() {
+		t.Fatal("the journal holds no creation of the plan Job")
+	}
 	return r, plans[0]
+}
+
+// CreateBuildPlanAfterForTest gives the plan Job of the first push of staging s, on the manager of
+// tester, which a landing fixture returned, the creation time (BuildJob.CreatedAt) after, after the
+// time that the journal records for its creation: the pass's clock, read before the create.
+func CreateBuildPlanAfterForTest(t *testing.T, tester *BuildTester, s Staging, after time.Duration) {
+	t.Helper()
+	r, plan := admissionRig(t, tester, s)
+	at := r.jobEvent(plan, BuildJobCreated).At.Add(after)
+	r.mgr.edit(r.jobName(plan), func(j *fakeBuildJob) { j.job.CreatedAt = at })
+}
+
+// MarkBuildPlanDeletedForTest marks the plan Job of the first push of staging s, on the manager of
+// tester, which a landing fixture returned, for deletion before it completed.
+func MarkBuildPlanDeletedForTest(t *testing.T, tester *BuildTester, s Staging) {
+	t.Helper()
+	r, plan := admissionRig(t, tester, s)
+	at := r.now.Add(time.Minute)
+	r.mgr.edit(r.jobName(plan), func(j *fakeBuildJob) { j.job.DeletionAt = at })
+}
+
+// RefuseBuildDeletesForTest makes the manager of tester, which a landing fixture returned, refuse
+// each delete of a Job with err, and delete again where err is nil.
+func RefuseBuildDeletesForTest(t *testing.T, tester *BuildTester, err error) {
+	t.Helper()
+	m := tester.Manager.(*fakeManager)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.deleteError = err
+}
+
+// FailNextBuildWorkloadReadForTest makes the manager of tester, which a landing fixture returned,
+// answer its next read of a Workload with err, and the reads after it as before.
+func FailNextBuildWorkloadReadForTest(t *testing.T, tester *BuildTester, err error) {
+	t.Helper()
+	m := tester.Manager.(*fakeManager)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.workloadError = err
 }
 
 // FailBuildPlanForTest has the manager of tester, which a landing fixture returned, end the plan Job

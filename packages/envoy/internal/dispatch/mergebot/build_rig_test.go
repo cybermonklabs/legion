@@ -44,6 +44,7 @@ type fakeManager struct {
 	getError         error
 	deleteError      error
 	deleteErrorOf    map[string]error
+	workloadError    error
 }
 
 func newFakeManager() *fakeManager {
@@ -199,6 +200,10 @@ func (m *fakeManager) Workload(_ context.Context, uid string) (BuildWorkload, bo
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.reads++
+	if err := m.workloadError; err != nil {
+		m.workloadError = nil
+		return BuildWorkload{}, false, err
+	}
 	for _, j := range m.jobs {
 		if j.job.UID == uid {
 			return j.workload, j.workload != (BuildWorkload{}), nil
