@@ -23,7 +23,7 @@ import {
   type IssueDetails,
   type MyRepliesResponse,
   type MyReplyRow,
-  type Project,
+  type ProjectV2,
 } from "@legion/contracts";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { type ProseMirrorNode, Schema } from "@legion/proof-editor/display";
@@ -14472,7 +14472,7 @@ describe("the approval mark", () => {
       },
     };
     const issue = { ...issueFixture, artifacts: [spec] };
-    const projects: Project[] = [
+    const projects: ProjectV2[] = [
       {
         created_at: "2026-09-09T00:00:00Z",
         gated_steps: ["criteria", "spec"],

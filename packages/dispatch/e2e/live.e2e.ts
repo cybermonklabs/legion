@@ -152,7 +152,7 @@ test("live: a message on another issue reads neither the Inbox count nor the pin
     if (url.pathname === "/api/v2/me/inbox" && url.searchParams.get("shape") === "counts") {
       countReads += 1;
     }
-    if (url.pathname === "/api/v1/issues" && url.searchParams.get("pinned") === "true") {
+    if (url.pathname === "/api/v2/issues" && url.searchParams.get("pinned") === "true") {
       pinnedReads += 1;
     }
     if (url.pathname === `/api/v1/issues/${viewedIssue.key}`) viewedReads += 1;
@@ -245,8 +245,8 @@ test("live: resolving an ask updates its pinned issue's open-ask count", async (
     const url = new URL(request.url());
     if (
       request.method() === "GET" &&
-      url.pathname === "/api/v1/issues" &&
-      url.search === "?pinned=true"
+      url.pathname === "/api/v2/issues" &&
+      url.searchParams.get("pinned") === "true"
     ) {
       pinnedReads += 1;
     }
