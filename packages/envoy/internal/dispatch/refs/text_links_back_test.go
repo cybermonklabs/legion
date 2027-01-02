@@ -179,7 +179,7 @@ func TestTheLinksOfAMessageThatBecomesAComment(t *testing.T) {
 	w.mustRun(t)
 	comment := w.texts[6]
 	w.save(t, `insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id, source_seq) values
-		($1, 'b1', 'message/' || $1 || '#b1', 'issue', 'LNK-1', $2), ($1, 'b2', 'message/' || $1 || '#b2', 'artifact', 'LNK/a-md', $2)`, comment.ID, w.events[0])
+		($1::uuid, 'b1', 'message/' || $1::uuid || '#b1', 'issue', 'LNK-1', $2), ($1::uuid, 'b2', 'message/' || $1::uuid || '#b2', 'artifact', 'LNK/a-md', $2)`, comment.ID, w.events[0])
 	w.save(t, `insert into refs (from_kind, from_id, to_kind, to_id, source_seq) values
 		('message', $1, 'issue', 'LNK-1', $2), ('message', $1, 'artifact', 'LNK/a-md', $2), ('message', $1, 'person', 'alice', $2)`, comment.ID, w.events[0])
 	tx := w.begin(t)
