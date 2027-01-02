@@ -40,8 +40,9 @@ type EventStoreArgs struct {
 	Cpu                *string                 `pulumi:"cpu,optional"`
 	Memory             *string                 `pulumi:"memory,optional"`
 	NatsUrls           pulumi.StringArrayInput `pulumi:"natsUrls"`
-	NatsSeedSecretName string                  `pulumi:"natsSeedSecretName"`
-	NatsSeedSecretKey  string                  `pulumi:"natsSeedSecretKey"`
+	NatsAudience       string                  `pulumi:"natsAudience"`
+	NatsSeedSecretName string                  `pulumi:"natsSeedSecretName,optional"`
+	NatsSeedSecretKey  string                  `pulumi:"natsSeedSecretKey,optional"`
 	ClientNamespaces   []string                `pulumi:"clientNamespaces"`
 	Replicas           *int                    `pulumi:"replicas,optional"`
 	Backup             *EventStoreBackupArgs   `pulumi:"backup,optional"`
@@ -60,6 +61,8 @@ func (b *EventStoreBackupArgs) Annotate(a infer.Annotator) {
 	a.SetToken("gcp", "EventStoreBackup")
 }
 
+// EventStore is Legion's event store on GKE. ReaderServiceAccount is the account of the bus reader, which the
+// auth service has to admit, in the form of the account of a clickhouse entry of BROKER_NATS_SERVICES.
 type EventStore struct {
 	pulumi.ResourceState
 	Namespace              pulumi.StringOutput `pulumi:"namespace"`
@@ -73,21 +76,22 @@ type EventStore struct {
 	DispatchReaderPassword pulumi.StringOutput `pulumi:"dispatchReaderPassword" provider:"secret"`
 	BackupBucket           pulumi.StringOutput `pulumi:"backupBucket"`
 	BackupPrefix           pulumi.StringOutput `pulumi:"backupPrefix"`
+	ReaderServiceAccount   pulumi.StringOutput `pulumi:"readerServiceAccount"`
 }
 
 type eventStoreSettings struct {
-	name, namespace               string
-	image, readerImage            string
-	diskSizeGb                    int
-	storageClassName              string
-	cpu, memory                   string
-	seedSecretName, seedSecretKey string
-	clientNamespaces              []string
-	configXML, accessSync         string
-	readerConfig                  string
-	replicas                      int
-	keeperHosts                   []string
-	backup                        *eventStoreBackup
+	name, namespace       string
+	image, readerImage    string
+	diskSizeGb            int
+	storageClassName      string
+	cpu, memory           string
+	natsAudience          string
+	clientNamespaces      []string
+	configXML, accessSync string
+	readerConfig          string
+	replicas              int
+	keeperHosts           []string
+	backup                *eventStoreBackup
 }
 
 func (s eventStoreSettings) address() string {
@@ -102,10 +106,14 @@ func (s eventStoreSettings) nativeAddress() string {
 	return s.address() + ":" + strconv.Itoa(eventstore.NativePort)
 }
 
+func (s eventStoreSettings) readerServiceAccount() string {
+	return "system:serviceaccount:" + s.namespace + ":" + eventStoreReaderName(s.name)
+}
+
 func eventStoreSeededInput(args *EventStoreArgs) (string, bool) {
 	type field struct{ path, value string }
 	fields := []field{
-		{"namespace", args.Namespace}, {"image", args.Image}, {"readerImage", args.ReaderImage},
+		{"namespace", args.Namespace}, {"image", args.Image}, {"readerImage", args.ReaderImage}, {"natsAudience", args.NatsAudience},
 		{"natsSeedSecretName", args.NatsSeedSecretName}, {"natsSeedSecretKey", args.NatsSeedSecretKey},
 	}
 	for path, value := range map[string]*string{"name": args.Name, "storageClassName": args.StorageClassName, "cpu": args.Cpu, "memory": args.Memory} {
@@ -135,6 +143,15 @@ func eventStoreSeededInput(args *EventStoreArgs) (string, bool) {
 func newEventStoreSettings(args *EventStoreArgs) (eventStoreSettings, error) {
 	if input, ok := eventStoreSeededInput(args); ok {
 		return eventStoreSettings{}, core.InputErrorf(seedInput(input), "%w", core.SeedRefusal(input))
+	}
+	for _, removed := range []struct {
+		input string
+		set   bool
+	}{{"natsSeedSecretName", args.NatsSeedSecretName != ""}, {"natsSeedSecretKey", args.NatsSeedSecretKey != ""}} {
+		if removed.set {
+			return eventStoreSettings{}, core.InputErrorf(removed.input, "%s was removed: the reader signs in to NATS through the auth service with its ServiceAccount's projected token for natsAudience "+
+				"and mounts no seed; unset %s, give natsAudience, and list the output readerServiceAccount in the auth service's clickhouse entry", removed.input, removed.input)
+		}
 	}
 	if args.Kubeconfig == nil {
 		return eventStoreSettings{}, core.InputErrorf("kubeconfig", "kubeconfig is required: the store builds its own Kubernetes provider from it")
@@ -182,13 +199,14 @@ func newEventStoreSettings(args *EventStoreArgs) (eventStoreSettings, error) {
 	}); err != nil {
 		return eventStoreSettings{}, err
 	}
-	if !dnsSubdomain(args.NatsSeedSecretName) {
-		return eventStoreSettings{}, core.InputErrorf("natsSeedSecretName", "natsSeedSecretName %q must be a DNS subdomain, the name of a Secret in namespace %s", args.NatsSeedSecretName, s.namespace)
+	if args.NatsAudience == "" {
+		return eventStoreSettings{}, core.InputErrorf("natsAudience", "natsAudience is required: the reader signs in to NATS as user clickhouse through the auth service "+
+			"with a projected token of its ServiceAccount minted for this audience, the auth service's BROKER_NATS_K8S_AUDIENCE")
 	}
-	if !isSecretKey(args.NatsSeedSecretKey) {
-		return eventStoreSettings{}, core.InputErrorf("natsSeedSecretKey", "natsSeedSecretKey %q must match %s", args.NatsSeedSecretKey, secretKeyRule)
+	if err := checkNatsAudience("natsAudience", args.NatsAudience); err != nil {
+		return eventStoreSettings{}, err
 	}
-	s.seedSecretName, s.seedSecretKey = args.NatsSeedSecretName, args.NatsSeedSecretKey
+	s.natsAudience = args.NatsAudience
 	if len(args.ClientNamespaces) == 0 {
 		return eventStoreSettings{}, core.InputErrorf("clientNamespaces", "clientNamespaces needs at least one namespace: no other pod reaches the server's HTTP and native ports")
 	}
@@ -211,7 +229,7 @@ func newEventStoreSettings(args *EventStoreArgs) (eventStoreSettings, error) {
 	if s.backup, err = resolveEventStoreBackup(s.name, args.Backup); err != nil {
 		return eventStoreSettings{}, err
 	}
-	s.accessSync, s.readerConfig = eventstore.AccessSync(), eventstore.ReaderConfig()
+	s.accessSync, s.readerConfig = eventstore.AccessSync(), eventstore.ReaderTokenConfig()
 	return s, nil
 }
 
@@ -256,6 +274,7 @@ func NewEventStore(ctx *pulumi.Context, name string, args *EventStoreArgs, opts 
 	comp.DispatchReaderUser = pulumi.String(eventstore.DispatchReaderUser).ToStringOutput()
 	comp.DispatchReaderPassword = pulumi.ToSecret(passwords.dispatchReader).(pulumi.StringOutput)
 	comp.BackupBucket, comp.BackupPrefix = pulumi.String("").ToStringOutput(), pulumi.String("").ToStringOutput()
+	comp.ReaderServiceAccount = pulumi.String(s.readerServiceAccount()).ToStringOutput()
 	if cloud != nil {
 		comp.BackupBucket, comp.BackupPrefix = cloud.bucket, pulumi.String(s.backup.prefix).ToStringOutput()
 	}

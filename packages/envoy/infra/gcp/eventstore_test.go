@@ -37,19 +37,20 @@ var eventStoreResolvedSeedInputs = []string{"kubeconfig", "natsUrls", "backup.bu
 
 var eventStoreKubernetesTypes = []string{
 	eventStoreClassType, configMapType, configMapType, kubeSecretType, serviceType, networkPolicyType, eventStoreStateful,
-	configMapType, kubeSecretType, deploymentType, networkPolicyType,
+	serviceAccountType, configMapType, kubeSecretType, deploymentType, networkPolicyType,
 }
+
+const eventStoreNatsAudience = "example-nats-audience"
 
 func eventStoreArgs() *gcp.EventStoreArgs {
 	return &gcp.EventStoreArgs{
-		Kubeconfig:         pulumi.String(kubeconfig),
-		Namespace:          "event-store",
-		Image:              eventStoreImage,
-		ReaderImage:        eventStoreReaderImg,
-		NatsUrls:           pulumi.ToStringArray([]string{eventStoreServerURL}),
-		NatsSeedSecretName: "event-store-reader-seed",
-		NatsSeedSecretKey:  "seed",
-		ClientNamespaces:   []string{"dispatch"},
+		Kubeconfig:       pulumi.String(kubeconfig),
+		Namespace:        "event-store",
+		Image:            eventStoreImage,
+		ReaderImage:      eventStoreReaderImg,
+		NatsUrls:         pulumi.ToStringArray([]string{eventStoreServerURL}),
+		NatsAudience:     eventStoreNatsAudience,
+		ClientNamespaces: []string{"dispatch"},
 	}
 }
 
@@ -97,7 +98,7 @@ func requireTemplateGolden(t *testing.T, template map[string]any, golden string,
 	digests := map[string]struct{ name, text string }{
 		"envoy-infra.sjawhar.dev/config":        {"eventstore.ConfigXML()", eventstore.ConfigXML()},
 		"envoy-infra.sjawhar.dev/scripts":       {"eventstore.AccessSync()", eventstore.AccessSync()},
-		"envoy-infra.sjawhar.dev/reader-config": {"eventstore.ReaderConfig()", eventstore.ReaderConfig()},
+		"envoy-infra.sjawhar.dev/reader-config": {"eventstore.ReaderTokenConfig()", eventstore.ReaderTokenConfig()},
 	}
 	for _, f := range files {
 		digests[f.annotation] = struct{ name, text string }{f.name, f.text}
@@ -131,6 +132,71 @@ func TestEventStoreReaderPodMatchesGolden(t *testing.T) {
 	requireTemplateGolden(t, podTemplateOf(t, runDefaultEventStore(t), deploymentType, "event-store-reader"), "event-store-reader-pod.golden")
 }
 
+func TestEventStoreReaderSignsInWithItsServiceAccountToken(t *testing.T) {
+	t.Parallel()
+	m := runDefaultEventStore(t)
+	template := podTemplateOf(t, m, deploymentType, "event-store-reader")
+	spec := template["spec"].(map[string]any)
+	require.Equal(t, "event-store-reader", spec["serviceAccountName"])
+	require.Equal(t, false, spec["automountServiceAccountToken"])
+	require.NotContains(t, spec["securityContext"], "fsGroup")
+	var tokens []any
+	for _, item := range spec["volumes"].([]any) {
+		volume := item.(map[string]any)
+		require.NotContains(t, volume, "secret", "volume %s mounts a Secret, and the reader mounts no seed", volume["name"])
+		require.NotContains(t, volume, "csi", "volume %s mounts a CSI Secret, and the reader mounts no seed", volume["name"])
+		if projected, ok := volume["projected"]; ok {
+			tokens = append(tokens, projected)
+		}
+	}
+	require.Equal(t, []any{map[string]any{"sources": []any{map[string]any{"serviceAccountToken": map[string]any{
+		"audience": eventStoreNatsAudience, "expirationSeconds": 3600.0, "path": "nats-token",
+	}}}}}, tokens)
+	reader := podContainer(t, template, "reader")
+	env := containerEnv(t, reader)
+	require.Equal(t, "clickhouse", env[eventstore.ReaderNATSUserEnv])
+	for name := range env {
+		require.NotContains(t, name, "NKEY", "the reader's environment names no seed")
+		require.NotContains(t, name, "SEED", "the reader's environment names no seed")
+	}
+	require.NotContains(t, env, eventstore.ReaderNATSPasswordEnv, "the start script reads the token into the password, so no object holds it")
+	require.Contains(t, reader["volumeMounts"], map[string]any{"name": "nats-token", "mountPath": "/var/run/secrets/envoy", "readOnly": true})
+	command := reader["command"].([]any)
+	require.Equal(t, []any{"/bin/sh", "-c"}, command[:2])
+	require.Contains(t, command[2], `stat -L -c %Y "$token" >"$started"`)
+	require.Contains(t, command[2], `exec /redpanda-connect "$@"`)
+	require.Equal(t, []any{"run", eventstore.ReaderConfigDir + "/" + eventstore.ReaderConfigFile}, reader["args"])
+	live := reader["livenessProbe"].(map[string]any)
+	require.NotContains(t, live, "httpGet", "the liveness probe also restarts the reader once its token is renewed")
+	probe := live["exec"].(map[string]any)["command"].([]any)
+	require.Equal(t, []any{"/bin/sh", "-c"}, probe[:2])
+	require.Contains(t, probe[2], "token=/var/run/secrets/envoy/nats-token started=/var/run/legion-reader/token-mtime\n")
+	require.Contains(t, probe[2], "http://127.0.0.1:4195/ping")
+
+	account := m.Named(t, serviceAccountType, "event-store-reader")
+	require.Equal(t, eventStoreURN, account.RPC.GetParent())
+	require.Equal(t, map[string]any{"apiVersion": "v1", "kind": "ServiceAccount", "automountServiceAccountToken": false,
+		"metadata": map[string]any{"name": "event-store-reader", "namespace": "event-store"}}, inputsOf(account))
+	require.Contains(t, m.Named(t, deploymentType, "event-store-reader").RPC.GetDependencies(),
+		"urn:pulumi:s::p::"+eventStoreType+"$"+serviceAccountType+"::event-store-reader", "the Deployment waits for its ServiceAccount")
+}
+
+func TestConstructRefusesTheRemovedEventStoreSeedInputs(t *testing.T) {
+	t.Parallel()
+	for input, value := range map[string]string{"natsSeedSecretName": "event-store-reader-seed", "natsSeedSecretKey": "seed"} {
+		t.Run(input, func(t *testing.T) {
+			t.Parallel()
+			inputs := eventStoreConstructInputs()
+			inputs["kubeconfig"] = property.New(kubeconfig).WithSecret(true)
+			inputs["natsUrls"] = stringArray(eventStoreServerURL)
+			inputs[input] = property.New(value)
+			m, _, err := constructEventStore(t, inputs, false)
+			require.ErrorContains(t, err, eventStoreType+" example-store: "+input+" was removed")
+			require.Empty(t, m.Types(), "nothing is registered")
+		})
+	}
+}
+
 func TestEventStoreObjectsHoldWhatEventstoreRenders(t *testing.T) {
 	t.Parallel()
 	m := runDefaultEventStore(t)
@@ -139,7 +205,7 @@ func TestEventStoreObjectsHoldWhatEventstoreRenders(t *testing.T) {
 	}
 	require.Equal(t, map[string]any{"legion.xml": eventstore.ConfigXML()}, data(configMapType, "event-store-config", "data"))
 	require.Equal(t, map[string]any{"access-sync.sh": eventstore.AccessSync()}, data(configMapType, "event-store-scripts", "data"))
-	require.Equal(t, map[string]any{"redpanda-connect.yaml": eventstore.ReaderConfig()}, data(configMapType, "event-store-reader", "data"))
+	require.Equal(t, map[string]any{"redpanda-connect.yaml": eventstore.ReaderTokenConfig()}, data(configMapType, "event-store-reader", "data"))
 
 	secretValue := func(name, key string) string {
 		data, secret := pulumitest.Plain(m.Named(t, kubeSecretType, name).Inputs["stringData"])
@@ -312,7 +378,7 @@ func TestEventStoreResolverRefusesInvalidInputs(t *testing.T) {
 	t.Parallel()
 	type A = gcp.EventStoreArgs
 	str := pulumi.StringRef
-	const slashedKey = "nats" + "/" + "seed"
+	const removed = "was removed: the reader signs in to NATS through the auth service with its ServiceAccount's projected token"
 	rows := []eventStoreRefusal{
 		{"no kubeconfig", func(a *A) { a.Kubeconfig = nil }, "kubeconfig", []string{"kubeconfig is required"}},
 		{"no natsUrls", func(a *A) { a.NatsUrls = nil }, "natsUrls", []string{"natsUrls is required"}},
@@ -341,10 +407,11 @@ func TestEventStoreResolverRefusesInvalidInputs(t *testing.T) {
 		{"a memory that is no quantity", func(a *A) { a.Memory = str("lots") }, "memory", []string{`memory "lots" is not a Kubernetes quantity`}},
 		{"too little memory per CPU", func(a *A) { a.Cpu, a.Memory = str("8"), str("4Gi") }, "memory", []string{"between 1 and 6.5 GiB of memory per CPU", "the access-sync sidecar's 100m and 256Mi"}},
 
-		{"no seed Secret", func(a *A) { a.NatsSeedSecretName = "" }, "natsSeedSecretName", []string{`natsSeedSecretName ""`, "a Secret in namespace event-store"}},
-		{"a seed Secret with an uppercase letter", func(a *A) { a.NatsSeedSecretName = "Reader-Seed" }, "natsSeedSecretName", []string{`natsSeedSecretName "Reader-Seed"`}},
-		{"no seed key", func(a *A) { a.NatsSeedSecretKey = "" }, "natsSeedSecretKey", []string{`natsSeedSecretKey ""`, "a Secret's key"}},
-		{"a seed key with a slash", func(a *A) { a.NatsSeedSecretKey = slashedKey }, "natsSeedSecretKey", []string{`natsSeedSecretKey "nats/seed"`}},
+		{"no natsAudience", func(a *A) { a.NatsAudience = "" }, "natsAudience", []string{"natsAudience is required", "BROKER_NATS_K8S_AUDIENCE"}},
+		{"a natsAudience with a trailing space", func(a *A) { a.NatsAudience = eventStoreNatsAudience + " " }, "natsAudience", []string{`natsAudience "example-nats-audience "`, "whitespace or a control character"}},
+		{"a natsAudience with a control character", func(a *A) { a.NatsAudience = "example\tnats" }, "natsAudience", []string{"whitespace or a control character"}},
+		{"a seed Secret name", func(a *A) { a.NatsSeedSecretName = "event-store-reader-seed" }, "natsSeedSecretName", []string{"natsSeedSecretName " + removed, "unset natsSeedSecretName"}},
+		{"a seed key", func(a *A) { a.NatsSeedSecretKey = "seed" }, "natsSeedSecretKey", []string{"natsSeedSecretKey " + removed, "unset natsSeedSecretKey"}},
 
 		{"no client namespaces", func(a *A) { a.ClientNamespaces = nil }, "clientNamespaces", []string{"clientNamespaces needs at least one namespace"}},
 		{"an empty client namespace list", func(a *A) { a.ClientNamespaces = []string{} }, "clientNamespaces", []string{"at least one namespace"}},
@@ -436,6 +503,7 @@ func eventStoreSeedRows() []struct {
 		{"storageClassName", func(a *A, s string) { a.StorageClassName = &s }},
 		{"cpu", func(a *A, s string) { a.Cpu = &s }},
 		{"memory", func(a *A, s string) { a.Memory = &s }},
+		{"natsAudience", func(a *A, s string) { a.NatsAudience = s }},
 		{"natsSeedSecretName", func(a *A, s string) { a.NatsSeedSecretName = strings.ToLower(s) }},
 		{"natsSeedSecretKey", func(a *A, s string) { a.NatsSeedSecretKey = s }},
 		{"clientNamespaces[1]", func(a *A, s string) { a.ClientNamespaces = []string{"dispatch", strings.ToLower(s)} }},
@@ -521,12 +589,11 @@ func TestEventStoreRefusesAnInvalidNatsUrlOnceItResolves(t *testing.T) {
 
 func eventStoreConstructInputs() map[string]property.Value {
 	return map[string]property.Value{
-		"namespace":          property.New("event-store"),
-		"image":              property.New(eventStoreImage),
-		"readerImage":        property.New(eventStoreReaderImg),
-		"natsSeedSecretName": property.New("event-store-reader-seed"),
-		"natsSeedSecretKey":  property.New("seed"),
-		"clientNamespaces":   stringArray("dispatch"),
+		"namespace":        property.New("event-store"),
+		"image":            property.New(eventStoreImage),
+		"readerImage":      property.New(eventStoreReaderImg),
+		"natsAudience":     property.New(eventStoreNatsAudience),
+		"clientNamespaces": stringArray("dispatch"),
 	}
 }
 
@@ -541,12 +608,13 @@ func constructEventStore(t *testing.T, inputs map[string]property.Value, dryRun 
 func requireEventStoreOutputs(t *testing.T, resp p.ConstructResponse) {
 	t.Helper()
 	for key, value := range map[string]string{
-		"namespace":          "event-store",
-		"httpUrl":            "http://event-store.event-store.svc.cluster.local:8123",
-		"nativeAddress":      "event-store.event-store.svc.cluster.local:9000",
-		"schemaUser":         "legion_schema",
-		"readerUser":         "legion_read",
-		"dispatchReaderUser": "legion_dispatch",
+		"namespace":            "event-store",
+		"httpUrl":              "http://event-store.event-store.svc.cluster.local:8123",
+		"nativeAddress":        "event-store.event-store.svc.cluster.local:9000",
+		"schemaUser":           "legion_schema",
+		"readerUser":           "legion_read",
+		"dispatchReaderUser":   "legion_dispatch",
+		"readerServiceAccount": "system:serviceaccount:event-store:event-store-reader",
 	} {
 		got, ok := resp.State.GetOk(key)
 		require.True(t, ok, "the store's state holds %s", key)

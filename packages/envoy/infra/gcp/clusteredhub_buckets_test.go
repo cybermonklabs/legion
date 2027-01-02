@@ -3,11 +3,11 @@ package gcp_test
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natslayout"
 )
 
@@ -36,10 +37,20 @@ func clusteredBucketInputs() map[string]property.Value {
 	in["clientNamespaces"] = stringArray("dispatch")
 	in["natsReplicas"] = property.New(float64(3))
 	in["tailnetAuthKey"] = property.New(authKey).WithSecret(true)
-	in["bucketProvisioning"] = property.New(property.NewMap(map[string]property.Value{
-		"seedSecretName": property.New("bucket-operator").WithDependencies([]resource.URN{upstream}),
-		"seedSecretKey":  property.New("nats-seed"),
+	in["authCallout"] = property.New(property.NewMap(map[string]property.Value{
+		"issuer": property.New(calloutIssuer), "xkey": property.New(calloutXKey), "serviceUser": property.New("example-host-a"),
 	}))
+	in["tailnet"] = property.New(property.NewMap(map[string]property.Value{
+		"serviceName":    property.New("envoy-hub"),
+		"tailnetDnsName": property.New("example-tailnet.ts.net"),
+		"tags":           stringArray("tag:envoy-hub-host"),
+		"tailscaleImage": property.New(tailscaleImage),
+		"listener": property.New(property.NewMap(map[string]property.Value{
+			"image":        property.New(listenerImage),
+			"natsAudience": property.New(clusteredNatsAudience),
+		})),
+	}))
+	in["bucketProvisioning"] = property.New(property.NewMap(map[string]property.Value{}))
 	return in
 }
 
@@ -56,36 +67,36 @@ func accountsWithAListener(step natslayout.Step) func() *gcp.ClusteredNatsHubArg
 
 func TestClusteredHubBucketProvisioningChecksOperatorModes(t *testing.T) {
 	t.Parallel()
+	tokenHub := func() *gcp.ClusteredNatsHubArgs { return tokenClusteredHub(clusteredListenerPlacements()[0].edit) }
 	for _, row := range []struct {
-		name    string
-		args    func() *gcp.ClusteredNatsHubArgs
-		refusal []string
+		name         string
+		args         func() *gcp.ClusteredNatsHubArgs
+		provisioning gcp.BucketProvisioningArgs
+		input        string
+		refusal      []string
 	}{
 		{"held render", func() *gcp.ClusteredNatsHubArgs {
 			args := heldRenderArgs()
 			args.HeldRender = true
 			return args
-		}, []string{"heldRender"}},
+		}, gcp.BucketProvisioningArgs{}, "bucketProvisioning", []string{"heldRender"}},
 		{"operator-made streams with a callout", func() *gcp.ClusteredNatsHubArgs {
-			args := clusteredArgs()
-			args.Users = append(args.Users, authServiceUser())
-			args.AuthCallout, args.StreamsOperatorMade = authCallout(), pulumi.BoolRef(true)
-			return args
-		}, []string{"streamsOperatorMade", "authCallout"}},
-		{"accounts at first-hold", accountsWithAListener(natslayout.StepFirstHold), []string{"accountLayout"}},
-		{"accounts at containment", accountsWithAListener(natslayout.StepContainment), []string{"accountLayout"}},
-		{"accounts at native", accountsWithAListener(natslayout.StepNative), []string{"accountLayout"}},
-		{"operator-made streams without a callout", func() *gcp.ClusteredNatsHubArgs {
-			args := clusteredArgs()
+			args := tokenHub()
 			args.StreamsOperatorMade = pulumi.BoolRef(true)
 			return args
-		}, nil},
-		{"callout with automatic stream creation", func() *gcp.ClusteredNatsHubArgs {
-			args := clusteredArgs()
-			args.Users = append(args.Users, authServiceUser())
-			args.AuthCallout = authCallout()
-			return args
-		}, nil},
+		}, gcp.BucketProvisioningArgs{}, "bucketProvisioning", []string{"streamsOperatorMade", "authCallout"}},
+		{"accounts at first-hold", accountsWithAListener(natslayout.StepFirstHold), gcp.BucketProvisioningArgs{}, "bucketProvisioning", []string{"accountLayout"}},
+		{"accounts at containment", accountsWithAListener(natslayout.StepContainment), gcp.BucketProvisioningArgs{}, "bucketProvisioning", []string{"accountLayout"}},
+		{"accounts at native", accountsWithAListener(natslayout.StepNative), gcp.BucketProvisioningArgs{}, "bucketProvisioning", []string{"accountLayout"}},
+		{"a seeded listener without a callout", clusteredArgs, gcp.BucketProvisioningArgs{}, "bucketProvisioning", []string{"tailnet.listener.natsAudience", "projected token"}},
+		{"a seeded listener with a callout", calloutClusteredHubWithTailnet, gcp.BucketProvisioningArgs{}, "bucketProvisioning", []string{"tailnet.listener.natsAudience"}},
+		{"the removed seed secret", tokenHub, gcp.BucketProvisioningArgs{SeedSecretName: "bucket-operator"}, "bucketProvisioning.seedSecretName",
+			[]string{"bucketProvisioning.seedSecretName was removed", "tailnet.listener.natsAudience"}},
+		{"the removed seed key", tokenHub, gcp.BucketProvisioningArgs{SeedSecretKey: "nats-seed"}, "bucketProvisioning.seedSecretKey",
+			[]string{"bucketProvisioning.seedSecretKey was removed"}},
+		{"a token listener with automatic stream creation", tokenHub, gcp.BucketProvisioningArgs{}, "", nil},
+		{"a token listener of the hub's own", func() *gcp.ClusteredNatsHubArgs { return tokenClusteredHub(clusteredListenerPlacements()[1].edit) },
+			gcp.BucketProvisioningArgs{}, "", nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			args := row.args()
@@ -93,10 +104,8 @@ func TestClusteredHubBucketProvisioningChecksOperatorModes(t *testing.T) {
 				_, err := gcp.ResolveClusteredNatsHub(args)
 				require.NoError(t, err, "the operating mode is valid by itself")
 			}
-			args.BucketProvisioning = &gcp.BucketProvisioningArgs{
-				SeedSecretName: pulumi.String("bucket-operator"),
-				SeedSecretKey:  "nats-seed",
-			}
+			provisioning := row.provisioning
+			args.BucketProvisioning = &provisioning
 			_, err := gcp.ResolveClusteredNatsHub(args)
 			if len(row.refusal) == 0 {
 				require.NoError(t, err)
@@ -104,12 +113,18 @@ func TestClusteredHubBucketProvisioningChecksOperatorModes(t *testing.T) {
 			}
 			var input *core.InputError
 			require.ErrorAs(t, err, &input)
-			require.Equal(t, "bucketProvisioning", input.Input)
+			require.Equal(t, row.input, input.Input, "%v", err)
 			for _, field := range row.refusal {
 				require.ErrorContains(t, err, field)
 			}
 		})
 	}
+}
+
+func calloutClusteredHubWithTailnet() *gcp.ClusteredNatsHubArgs {
+	args := calloutClusteredHub()
+	clusteredListenerPlacements()[0].edit(args)
+	return args
 }
 
 func TestClusteredHubConstructWaitsForCopiedBuckets(t *testing.T) {
@@ -120,11 +135,14 @@ func TestClusteredHubConstructWaitsForCopiedBuckets(t *testing.T) {
 	chart := m.One(t, chartType)
 	policy := m.Named(t, networkPolicyType, "envoy-nats")
 	deployment := m.Named(t, deploymentType, clusteredListenerName)
+	account := m.Named(t, serviceAccountType, "envoy-nats-buckets")
 	require.Contains(t, job.RPC.GetDependencies(), registrationURN(chart))
 	require.Contains(t, job.RPC.GetDependencies(), registrationURN(policy))
+	require.Contains(t, job.RPC.GetDependencies(), registrationURN(account))
 	require.Contains(t, deployment.RPC.GetDependencies(), registrationURN(job))
-	require.Contains(t, job.RPC.GetPropertyDependencies()["spec"].GetUrns(), string(upstream))
 	require.Equal(t, "nats://example-nats.envoy.svc.cluster.local:4222", resp.State.Get("serviceUrl").AsString())
+	require.Equal(t, false, account.Inputs.Mappable()["automountServiceAccountToken"])
+	require.Equal(t, "envoy", account.Inputs.Mappable()["metadata"].(map[string]any)["namespace"])
 
 	jobSpec := job.Inputs.Mappable()["spec"].(map[string]any)
 	annotations := job.Inputs.Mappable()["metadata"].(map[string]any)["annotations"].(map[string]any)
@@ -139,20 +157,16 @@ func TestClusteredHubConstructWaitsForCopiedBuckets(t *testing.T) {
 	}
 	template := jobSpec["template"].(map[string]any)
 	podSpec := template["spec"].(map[string]any)
+	require.Equal(t, "envoy-nats-buckets", podSpec["serviceAccountName"], "the Job signs in as a ServiceAccount of its own, which the broker lists as buckets")
+	require.Equal(t, false, podSpec["automountServiceAccountToken"])
 	c := podSpec["containers"].([]any)[0].(map[string]any)
 	require.Equal(t, listenerImage, c["image"])
-	volumes := podSpec["volumes"].([]any)
-	require.Len(t, volumes, 1)
-	secret := volumes[0].(map[string]any)["secret"].(map[string]any)
-	require.Equal(t, "bucket-operator", secret["secretName"])
-	require.Len(t, secret["items"], 1)
-	seed := secret["items"].([]any)[0].(map[string]any)
-	require.Equal(t, "nats-seed", seed["key"])
-	mounts := c["volumeMounts"].([]any)
-	require.Len(t, mounts, 1)
-	mount := mounts[0].(map[string]any)
-	require.Equal(t, volumes[0].(map[string]any)["name"], mount["name"])
-	runRenderedBucketJob(t, c, mount["mountPath"].(string), seed["path"].(string), resp.State.Get("serviceUrl").AsString())
+	require.NotContains(t, c, "env", "the Job is handed no seed")
+	require.Equal(t, []any{map[string]any{"name": "nats-token", "projected": map[string]any{"sources": []any{
+		map[string]any{"serviceAccountToken": map[string]any{"audience": clusteredNatsAudience, "expirationSeconds": 3600.0, "path": "nats-token"}},
+	}}}}, podSpec["volumes"], "one volume, the projected token of the Job's own ServiceAccount, and no Secret")
+	require.Equal(t, []any{map[string]any{"name": "nats-token", "mountPath": "/var/run/secrets/envoy", "readOnly": true}}, c["volumeMounts"])
+	runRenderedBucketJob(t, c, "/var/run/secrets/envoy/nats-token", resp.State.Get("serviceUrl").AsString())
 
 	labelValues := template["metadata"].(map[string]any)["labels"].(map[string]any)
 	labels := make(map[string]string, len(labelValues))
@@ -169,7 +183,7 @@ func TestClusteredHubConstructWaitsForCopiedBuckets(t *testing.T) {
 	require.NotEmpty(t, matchingRules, "a restrictive hub policy must still admit the Job")
 }
 
-func runRenderedBucketJob(t *testing.T, container map[string]any, mountPath, keyPath, serviceURL string) {
+func runRenderedBucketJob(t *testing.T, container map[string]any, tokenPath, serviceURL string) {
 	t.Helper()
 	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-infra", Dir: filepath.Join("..", "cmd", "envoy-infra")})
 	raw, err := json.Marshal(container)
@@ -182,29 +196,26 @@ func runRenderedBucketJob(t *testing.T, container map[string]any, mountPath, key
 	require.NotEmpty(t, process.Command)
 	require.Equal(t, filepath.Base(binary), filepath.Base(process.Command[0]))
 
-	operatorSeed, operator := testnats.User(t)
+	token := "example-header.example-payload.example_signature-0"
 	readerSeed, reader := testnats.User(t)
 	publish, subscribe := buckets.Grant()
-	full := &core.Rules{Allow: []string{">"}}
-	conf, err := (core.Authorization{Users: []core.User{
-		{Name: "bucket-operator", NKey: operator, Publish: &core.Rules{Allow: publish}, Subscribe: &core.Rules{Allow: subscribe}},
-		{Name: "test-inspector", NKey: reader, Publish: full, Subscribe: full},
-	}}).Render(nil)
-	require.NoError(t, err)
+	service := testnats.Grant{Publish: testnats.GrantRules{Allow: publish}, Subscribe: testnats.GrantRules{Allow: subscribe}}
+	full := testnats.Grant{Publish: testnats.GrantRules{Allow: []string{">"}}, Subscribe: testnats.GrantRules{Allow: []string{">"}}}
+	conf := fmt.Sprintf("authorization {\n  users = [\n    { user: %q, password: %q, permissions: %s },\n    { nkey: %q, permissions: %s }\n  ]\n}\n",
+		natscred.ServiceUser, token, service.Config(), reader, full.Config())
 	cluster := testnats.StartClusterConfigWithSeed(t, 3, conf, readerSeed)
 	uri := cluster.Servers[0].URL()
 	args := append(process.Command[1:], process.Args...)
 	endpoint := slices.Index(args, serviceURL)
 	require.NotEqual(t, -1, endpoint, "the Job must target the hub's service")
 	args[endpoint] = uri
+	file := slices.Index(args, tokenPath)
+	require.NotEqual(t, -1, file, "the Job reads the projected token")
+	require.Equal(t, "--token-file", args[file-1])
+	args[file] = filepath.Join(t.TempDir(), "nats-token")
+	require.NoError(t, os.WriteFile(args[file], []byte(token), 0o600))
 	cmd := exec.CommandContext(testwait.Context(t), binary, args...)
-	mounted := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(mounted, keyPath), []byte(operatorSeed), 0600))
 	cmd.Env = []string{}
-	for name, data := range containerEnv(t, container) {
-		value := strings.Replace(data.(string), mountPath+"/", mounted+"/", 1)
-		cmd.Env = append(cmd.Env, name+"="+value)
-	}
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, "%s", out)
 
@@ -228,11 +239,8 @@ func TestClusteredHubOutputLetsAGoConsumerWaitForTheNotificationStream(t *testin
 	m := newMocks()
 	const consumerType = "example:index:NatsConsumer"
 	err := m.Run(func(ctx *pulumi.Context) error {
-		args := clusteredArgs()
-		args.BucketProvisioning = &gcp.BucketProvisioningArgs{
-			SeedSecretName: pulumi.String("bucket-operator"),
-			SeedSecretKey:  "nats-seed",
-		}
+		args := tokenClusteredHub(clusteredListenerPlacements()[0].edit)
+		args.BucketProvisioning = &gcp.BucketProvisioningArgs{}
 		hub, err := gcp.NewClusteredNatsHub(ctx, "hub", args)
 		if err != nil {
 			return err
