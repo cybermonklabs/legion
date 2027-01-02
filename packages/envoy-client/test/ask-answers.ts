@@ -29,6 +29,7 @@ export function askListResponse(
 }
 
 export function ownedAsksResponse(rows: readonly AskMembers[], url: URL): Response {
+  if (url.pathname.startsWith("/api/v1/")) return Response.json(rows);
   const route = url.pathname.startsWith("/api/v2/issues/")
     ? "GET /api/v2/issues/{key}/asks"
     : "GET /api/v2/artifacts/{id}/asks";
