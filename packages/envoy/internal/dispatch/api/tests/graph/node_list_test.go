@@ -3,9 +3,11 @@
 package graph_test
 
 import (
+	"fmt"
 	"net/http"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -156,6 +158,104 @@ func TestANodeListTitlesANamedNodeByItsWholeName(t *testing.T) {
 		comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": named.name}, "alice")
 		if title := titleOf("dispatch://" + issue.Key + "/comment/" + comment.ID); title != "Find the nodes" {
 			t.Errorf("the list titles a comment of two lines %q, want its first line", title)
+		}
+	}
+}
+
+func walkNodeList(t *testing.T, handler http.Handler, address, reader string) (ids []string, totals []int) {
+	t.Helper()
+	for address != "" {
+		page := nodeListAnswer(t, apitest.DispatchRequest(t, handler, http.MethodGet, address, nil, reader))
+		if len(page.Items) == 0 {
+			t.Fatalf("GET %s as %s holds no node, after %v", address, reader, ids)
+		}
+		for _, item := range page.Items {
+			ids = append(ids, item.ID)
+		}
+		totals = append(totals, page.Total)
+		if address = ""; page.Next != nil {
+			address = *page.Next
+		}
+	}
+	return ids, totals
+}
+
+// TestThePageBehindAnOffsetGoesOnFromIt walks a lens with its findings, which share one time, so that the kind and
+// the id alone order them.
+func TestThePageBehindAnOffsetGoesOnFromIt(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewReasoningRig(t)
+	testserver.SeedMember(t, rig.Database, rig.Deps, "alice", "full", "")
+	testserver.SeedMember(t, rig.Database, rig.Deps, "bob", "full", "")
+	rig.Invoke(rig.Paragraph, graphstore.LensKindPreMortem, "alice", map[string]any{"findings": []string{"The first.", "The second."}})
+	for range 2 {
+		apitest.CreateThreadComment(t, rig.Handler, rig.Issue, map[string]any{"body": "A remark"}, "alice")
+	}
+	require := func(when, reader string) {
+		t.Helper()
+		const list = "/api/v2/nodes?person=alice"
+		want, _ := walkNodeList(t, rig.Handler, list+"&limit=1", reader)
+		if len(want) < 5 {
+			t.Fatalf("%s, %s walks %v, want the lens, its two findings and the two comments", when, reader, want)
+		}
+		for _, from := range []struct{ limit, offset int }{{1, 0}, {2, 0}, {2, 1}, {3, 2}} {
+			got, _ := walkNodeList(t, rig.Handler, fmt.Sprintf("%s&limit=%d&offset=%d", list, from.limit, from.offset), reader)
+			if !slices.Equal(got, want[from.offset:]) {
+				t.Errorf("%s, %s walks %v from limit=%d&offset=%d, want %v", when, reader, got, from.limit, from.offset, want[from.offset:])
+			}
+		}
+	}
+	require("while every project is public", "bob")
+	apitest.CreateReferenceAPIProject(t, rig.Handler, "HIDDEN")
+	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, "HIDDEN")
+	require("while a project is private", "bob")
+}
+
+func TestAnAddressThatNamesNothingStandsBehindEveryNode(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	issue := apitest.CreateInteractionIssue(t, handler, "CORE", "An issue", "A paragraph.\n")
+	apitest.SeedExec(t, database, "a component", `
+		with source as (
+			insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
+			values ('CORE', 'example/core', 'main', 1, '{"kind":"user","id":"alice"}') returning id
+		), snapshot as (
+			insert into architecture_snapshots (project_key, commit, files) values ('CORE', 'abc123', '{}'::jsonb) returning id
+		)
+		insert into components (project_key, id, title, prose, snapshot_id, source_id)
+		select 'CORE', 'web', 'Web', '', snapshot.id, source.id from source, snapshot`)
+	query := url.Values{"ref": {"dispatch://CORE/component/zzz", "dispatch://CORE-404", "dispatch://CORE/component/web", "dispatch://" + issue.Key}}
+	address, want := "/api/v2/nodes?limit=1&"+query.Encode(), []string{issue.Key, "CORE/web", "", ""}
+	for place, id := range want {
+		page := nodeListAnswer(t, apitest.DispatchRequest(t, handler, http.MethodGet, address, nil, "alice"))
+		gone := page.Items[0].State == graphstore.StateGone
+		if gone != (id == "") || !gone && page.Items[0].ID != id {
+			t.Errorf("place %d holds %s %q, want %q, and nothing where that is empty", place, page.Items[0].State, page.Items[0].ID, id)
+		}
+		if page.Next == nil {
+			if place != len(want)-1 {
+				t.Fatalf("the list ends at place %d, want %d", place, len(want)-1)
+			}
+			break
+		}
+		address = *page.Next
+	}
+}
+
+func TestADecisionThatNoReadCanShowTakesNoPlace(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewReasoningRig(t)
+	var asks [3]string
+	for index := range asks {
+		asks[index] = apitest.CreateIssueAsk(t, rig.Handler, rig.Issue, fmt.Sprintf("Question %d?", index))
+	}
+	for _, broken := range asks[1:] {
+		apitest.SeedExec(t, rig.Database, "options of no words", `update asks set options = '[1]'::jsonb where id = $1::uuid`, broken)
+	}
+	for _, limit := range []int{1, 2, 50} {
+		ids, totals := walkNodeList(t, rig.Handler, fmt.Sprintf("/api/v2/nodes?issue=%s&kind=decision&limit=%d", rig.Issue, limit), "alice")
+		if !slices.Equal(ids, asks[:1]) || !slices.Equal(totals, []int{1}) {
+			t.Errorf("limit=%d walks %v of %v, want the one question %s of 1", limit, ids, totals, asks[0])
 		}
 	}
 }
