@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -107,8 +109,10 @@ func TestAssignedReviewConfirmationFreezesOnlyTheObservedPullBase(t *testing.T) 
 	t.Parallel()
 	for _, tc := range []struct {
 		name, wantBase string
+		prerequisite   bool
 	}{
 		{name: "observed base", wantBase: apitest.OriginalPullBaseCommit},
+		{name: "observed base with prerequisite", wantBase: apitest.OriginalPullBaseCommit, prerequisite: true},
 		{name: "absent observation"},
 		{name: "stale observation"},
 	} {
@@ -122,7 +126,13 @@ func TestAssignedReviewConfirmationFreezesOnlyTheObservedPullBase(t *testing.T) 
 				insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 				values ($1, 'main', $2, '{}', now())`, repo, strings.Repeat("d", 40))
 			testserver.ServeOriginalPull(t, rig, http.StatusOK, repo)
-			rig.SetPlan(t, map[string]any{"id": "check", "role": "reviewer", "pull_request": 73})
+			review := map[string]any{"id": "check", "role": "reviewer", "pull_request": 73}
+			tasks := []map[string]any{review}
+			if tc.prerequisite {
+				review["needs"], review["merges"] = []string{"inspect"}, false
+				tasks = append(tasks, map[string]any{"id": "inspect", "role": "implementer", "merges": false})
+			}
+			rig.SetPlan(t, tasks...)
 			switch tc.name {
 			case "absent observation":
 				apitest.SeedExec(t, rig.Database, "remove the exact base observation", `
@@ -135,7 +145,33 @@ func TestAssignedReviewConfirmationFreezesOnlyTheObservedPullBase(t *testing.T) 
 					where repo = $1 and number = 73`, repo)
 			}
 			team := uuid.NewString()
-			attempt := rig.Take(t, "check", team)
+			if tc.prerequisite {
+				before := rig.Snapshot(t)
+				reply := rig.Call(t, http.MethodPost, "/tasks/check/take", rig.Daemon,
+					apitest.TakeTaskBody(team, uuid.NewString(), rig.Revision(t, "check")))
+				apitest.RequireRefused(t, reply, http.StatusConflict, "RUN_REPORT_CONFLICT")
+				if after := rig.Snapshot(t); !reflect.DeepEqual(after, before) {
+					t.Fatalf("taking the review before its prerequisite changed the workflow: before %+v, after %+v", before, after)
+				}
+				prerequisite := rig.Take(t, "inspect", team)
+				inspector := rig.Worker(t, "session-inspect-before-review")
+				binding := rig.Confirm(t, prerequisite, team, inspector)
+				apitest.WantStatus(t, "record the prerequisite at the assigned head",
+					rig.Submit(t, prerequisite, binding, inspector, report.Facts{
+						Summary: "Inspected the assigned revision", Commit: apitest.TaskWorkflowHead, Body: "{}",
+					}), http.StatusOK)
+			}
+			workflow := testserver.ReadDependencyWorkflow(t, rig).TaskWorkflow
+			slot := apitest.TaskSlotIn(t, *workflow, "check")
+			take := apitest.TakeTaskBody(team, uuid.NewString(), slot.ReadinessRevision)
+			if tc.prerequisite {
+				if !slot.Ready {
+					t.Fatalf("the completed prerequisite did not release the review: %+v", slot)
+				}
+				take["dependency_inputs"] = slot.DependencyInputs
+			}
+			attempt := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take the assigned review",
+				rig.Call(t, http.MethodPost, "/tasks/"+url.PathEscape(slot.Key)+"/take", rig.Daemon, take), http.StatusOK)).Attempt
 			path := "/runs/" + attempt + "/launches/1"
 			input := report.Binding{TeamRun: team, BindingID: uuid.NewString(),
 				Session:           rig.Worker(t, "session-review-base").Token,
@@ -154,6 +190,15 @@ func TestAssignedReviewConfirmationFreezesOnlyTheObservedPullBase(t *testing.T) 
 				update pull_request_heads set base_sha = $2, base_sha_event_at = event_at
 				where repo = $1 and number = 73`, repo, strings.Repeat("e", 40))
 			confirm()
+			if tc.prerequisite {
+				state, err := workflowstore.ReadTaskWorkflow(t.Context(), rig.Database.Pool, rig.Issue.Key)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(state.Tasks) != 2 || state.Plan.SeparatelyMerges(*state.PlanTask("check")) {
+					t.Fatalf("the prerequisite and assigned review should have no merger: %+v", state.Tasks)
+				}
+			}
 		})
 	}
 }
@@ -1218,24 +1263,46 @@ func TestDuplicateTaskPullRefusalNamesOnlyAVisibleBoundTask(t *testing.T) {
 	testserver.SetDefaultRepository(t, rig.Handler, project, repo)
 	testserver.ServeOriginalPull(t, rig, http.StatusOK, repo)
 	rig.SetPlan(t, map[string]any{"id": "original-review", "role": "reviewer", "repository": repo, "pull_request": 73})
-	duplicate := func(owner testserver.TaskWorkflowRig) string {
-		t.Helper()
-		return apitest.WantStatus(t, "refuse a second binding", owner.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), owner.Daemon,
-			map[string]any{
-				"source": "default", "generation": 2,
-				"tasks": []map[string]any{{"id": "replacement-review", "role": "reviewer", "repository": repo, "pull_request": 73}},
-			}), http.StatusBadRequest).Body.String()
-	}
-	if body := duplicate(rig); !strings.Contains(body, "original-review") || !strings.Contains(body, rig.Issue.Key) {
-		t.Fatalf("duplicate refusal must name the visible bound task: %s", body)
-	}
 	other := rig.RouteTour.Issue(t)
 	otherDaemon := testserver.OutageByItsDaemon(t, rig.RouteTour, core.LegionProjectOfForTest(other.Key), nil).As
 	otherRig := testserver.TaskWorkflowRig{RouteTour: rig.RouteTour, Issue: other, Daemon: otherDaemon}
-	apitest.SeedExec(t, rig.Database, "make the original task's project private",
-		`update projects set visibility = 'private' where key = $1`, project)
-	if body := duplicate(otherRig); strings.Contains(body, "original-review") || strings.Contains(body, rig.Issue.Key) {
-		t.Fatalf("duplicate refusal exposed the private task or issue: %s", body)
+	for _, tc := range []struct {
+		name  string
+		owner testserver.TaskWorkflowRig
+		hide  bool
+	}{
+		{name: "visible task", owner: rig},
+		{name: "private task", owner: otherRig, hide: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := testserver.ReadOriginalPullWorkflow(t, rig)
+			if before.Plan == nil || len(before.PullRequests) != 1 || before.PullRequests[0].Head != apitest.TaskWorkflowHead {
+				t.Fatalf("the original review must have its pull request and head bound before the refusal: %+v", before)
+			}
+			ownerBefore := tc.owner.Snapshot(t)
+			if tc.hide {
+				apitest.SeedExec(t, rig.Database, "make the original task's project private",
+					`update projects set visibility = 'private' where key = $1`, project)
+			}
+			answer := apitest.WantStatus(t, "refuse a second binding", tc.owner.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), tc.owner.Daemon,
+				map[string]any{
+					"source": "default", "generation": 2,
+					"tasks": []map[string]any{{"id": "replacement-review", "role": "reviewer", "repository": repo, "pull_request": 73}},
+				}), http.StatusBadRequest)
+			code, text := testserver.RefusalOf(t, answer)
+			if code != apicode.PlanInput.Name() || !strings.Contains(text, repo+"#73") {
+				t.Fatalf("duplicate refusal must name the pull request and have code %s: %s", apicode.PlanInput.Name(), answer.Body)
+			}
+			if namesTask, namesIssue := strings.Contains(text, "original-review"), strings.Contains(text, rig.Issue.Key); namesTask == tc.hide || namesIssue == tc.hide {
+				t.Fatalf("duplicate refusal has the wrong visibility for the bound task: %s", text)
+			}
+			if after := testserver.ReadOriginalPullWorkflow(t, rig); !reflect.DeepEqual(after, before) {
+				t.Fatalf("duplicate refusal changed the selected plan or pull binding: before %+v, after %+v", before, after)
+			}
+			if after := tc.owner.Snapshot(t); !reflect.DeepEqual(after, ownerBefore) {
+				t.Fatalf("duplicate refusal changed the requesting issue's workflow: before %+v, after %+v", ownerBefore, after)
+			}
+		})
 	}
 }
 
@@ -1402,13 +1469,11 @@ func TestAPlanBindingRecordsTheIssueThatAnotherPullRequestLoses(t *testing.T) {
 	t.Parallel()
 	const repo = "acme/widgets"
 	for _, tc := range []struct {
-		name                    string
-		race, deliveryOnly, own bool
+		name string
+		race bool
 	}{
 		{name: "it was credited to the plan's own issue"},
 		{name: "it is credited to another issue after the plan read it", race: true},
-		{name: "its delivery row alone credits another issue", deliveryOnly: true},
-		{name: "its delivery row alone credits the plan's own issue", deliveryOnly: true, own: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1416,56 +1481,29 @@ func TestAPlanBindingRecordsTheIssueThatAnotherPullRequestLoses(t *testing.T) {
 			rig.ServeRepositoryRead(repo)
 			testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repo)
 			_, pullID := apitest.TestPullIDs(repo, 73)
-			at := time.Date(2026, 12, 1, 0, 30, 0, 0, time.UTC)
-			if !tc.deliveryOnly {
-				storeOpenHead(t, rig.Database, repo, 73)
-				apitest.SeedExec(t, rig.Database, "make it another pull request, without its repository's id", `
-					update pull_request_heads set pull_request_id = $1 where number = 73`, pullID+1)
-			}
+			storeOpenHead(t, rig.Database, repo, 73)
+			apitest.SeedExec(t, rig.Database, "make it another pull request, without its repository's id", `
+				update pull_request_heads set pull_request_id = $1 where number = 73`, pullID+1)
 			credit := func(issue string) {
 				t.Helper()
 				apitest.SeedExec(t, rig.Database, "credit it", `update pull_request_heads set issue_key = $1, attribution_source = 'branch' where number = 73`, issue)
 			}
-			refused := func(answer *httptest.ResponseRecorder) {
-				t.Helper()
-				apitest.WantStatus(t, "refuse another issue's pull request", answer, http.StatusBadRequest)
-				if !strings.Contains(answer.Body.String(), "already belongs to other work") {
-					t.Errorf("the refusal does not say that the pull request is another issue's: %s", answer.Body)
-				}
-			}
 			testserver.ServeOriginalPull(t, rig, http.StatusOK, repo)
-			table, want, moves := "pull_request_heads", rig.Issue.Key, []string{rig.Issue.Key + " to nobody", "nobody to " + rig.Issue.Key}
-			switch {
-			case tc.race:
+			want, moves := rig.Issue.Key, []string{rig.Issue.Key + " to nobody", "nobody to " + rig.Issue.Key}
+			if tc.race {
 				want, moves = rig.RouteTour.Issue(t).Key, nil
 				branchWriter, answers := planWaitingForItsRepository(t, rig, repo)
 				credit(want)
 				if err := branchWriter.Commit(t.Context()); err != nil {
 					t.Fatal(err)
 				}
-				refused(apitest.AwaitResponse(t, answers))
-			case tc.deliveryOnly:
-				table, moves = "delivery_pull_requests", nil
-				if !tc.own {
-					want = rig.RouteTour.Issue(t).Key
-				}
-				apitest.SeedExec(t, rig.Database, "store its delivery row", `
-					insert into delivery_pull_requests (repo, number, title, url, author, created_at, merged_at, issue_key)
-					values ($1, 73, 'Bump dependencies', 'https://github.com/acme/widgets/pull/73', 'renovate[bot]', $2, $2, $3)`, repo, at, want)
-				if tc.own {
-					rig.SetPlan(t, map[string]any{"id": "check", "role": "reviewer", "pull_request": 73})
-					break
-				}
-				refused(rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon, map[string]any{
-					"source": "default", "generation": 1,
-					"tasks": []map[string]any{{"id": "check", "role": "reviewer", "pull_request": 73}},
-				}))
-			default:
+				wantAnotherIssuesPullRefused(t, apitest.AwaitResponse(t, answers))
+			} else {
 				credit(want)
 				rig.SetPlan(t, map[string]any{"id": "check", "role": "reviewer", "pull_request": 73})
 			}
 			var issue string
-			if err := rig.Database.Pool.QueryRow(t.Context(), `select coalesce(issue_key, '') from `+table+` where number = 73`).Scan(&issue); err != nil || issue != want {
+			if err := rig.Database.Pool.QueryRow(t.Context(), `select coalesce(issue_key, '') from pull_request_heads where number = 73`).Scan(&issue); err != nil || issue != want {
 				t.Errorf("the pull request is credited to %q, %v; want %s", issue, err, want)
 			}
 			rows, err := rig.Database.Pool.Query(t.Context(), `
@@ -1477,6 +1515,54 @@ func TestAPlanBindingRecordsTheIssueThatAnotherPullRequestLoses(t *testing.T) {
 				t.Errorf("the recorded moves are %q, %v; want %q", got, err, moves)
 			}
 		})
+	}
+}
+
+// A finished pull request can have a delivery row and no head row. The plan's own read of GitHub
+// stores the head row under the issue of the delivery row.
+func TestAPlanBindingTakesTheIssueOfADeliveryRowWithoutAHead(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	for name, own := range map[string]bool{"another issue's": false, "the plan's own": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewTaskWorkflowRig(t)
+			rig.ServeRepositoryRead(repo)
+			testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repo)
+			testserver.ServeOriginalPull(t, rig, http.StatusOK, repo)
+			credited := rig.Issue.Key
+			if !own {
+				credited = rig.RouteTour.Issue(t).Key
+			}
+			apitest.SeedExec(t, rig.Database, "store its delivery row", `
+				insert into delivery_pull_requests (repo, number, title, url, author, created_at, merged_at, issue_key)
+				values ($1, 73, 'Bump dependencies', 'https://github.com/acme/widgets/pull/73', 'renovate[bot]', $2, $2, $3)`,
+				repo, time.Date(2026, 12, 1, 0, 30, 0, 0, time.UTC), credited)
+			task := map[string]any{"id": "check", "role": "reviewer", "pull_request": 73}
+			want := []string{credited}
+			if own {
+				rig.SetPlan(t, task)
+			} else {
+				want = nil
+				wantAnotherIssuesPullRefused(t, rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon,
+					map[string]any{"source": "default", "generation": 1, "tasks": []map[string]any{task}}))
+			}
+			rows, err := rig.Database.Pool.Query(t.Context(), `select coalesce(issue_key, 'nobody') from pull_request_heads where number = 73`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, err := pgx.CollectRows(rows, pgx.RowTo[string]); err != nil || !slices.Equal(got, want) {
+				t.Errorf("the head rows are credited to %q, %v; want %q", got, err, want)
+			}
+		})
+	}
+}
+
+func wantAnotherIssuesPullRefused(t *testing.T, answer *httptest.ResponseRecorder) {
+	t.Helper()
+	apitest.WantStatus(t, "refuse another issue's pull request", answer, http.StatusBadRequest)
+	if !strings.Contains(answer.Body.String(), "already belongs to other work") {
+		t.Errorf("the refusal does not say that the pull request is another issue's: %s", answer.Body)
 	}
 }
 
