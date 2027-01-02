@@ -1124,7 +1124,7 @@ func applyReplace(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget, b
 	var tick *bool
 	var removed pmdoc.Range
 	if code {
-		with = codeReplacement(withoutDroppedEdgeSpace(op.Find, op.With, at, r))
+		with = textReplacement(withoutDroppedEdgeSpace(op.Find, op.With, at, r))
 	} else {
 		read, err := readReplacementWith(tree, at, r, op, byMarker)
 		if err != nil {
@@ -1682,7 +1682,7 @@ func refuseCodeThatReshapesItsBlock(before pmdoc.ValidDocument, after *pmdoc.Nod
 	)}
 }
 
-func codeReplacement(text string) *pmdoc.Node {
+func textReplacement(text string) *pmdoc.Node {
 	paragraph := &pmdoc.Node{Type: "paragraph"}
 	if text != "" {
 		paragraph.Children = []*pmdoc.Node{{Type: "text", Text: text}}
