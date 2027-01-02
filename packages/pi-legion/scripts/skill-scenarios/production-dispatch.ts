@@ -114,13 +114,7 @@ export class ProductionDispatch {
 
   issues(): Promise<IssueListItemV2[]> {
     const first = `/api/v2/issues?sort=created&limit=${MAX_ISSUE_PAGE_LIMIT}`;
-    return rowsOfEveryPage(first, async (address) => {
-      const { items, next } = await this.#get<Partial<IssueListPageV2>>(address);
-      if (!Array.isArray(items) || next === undefined) {
-        throw new Error(`GET ${address} answered something other than a page of issues`);
-      }
-      return { items, next };
-    });
+    return rowsOfEveryPage(first, (address) => this.#get<IssueListPageV2>(address));
   }
 
   issue(key: string): Promise<IssueDetails> {

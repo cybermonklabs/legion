@@ -6,7 +6,7 @@ import type { Comment, IssueCoverage, MessageRead, StepRecord } from "@legion/co
 import { MAX_ISSUE_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
 import type { IssueListPageV2, PageOfStepTask, StepTask } from "@legion/contracts/dispatch-api-v2";
 import { COMMIT_ID_PATTERN } from "@legion/contracts/dispatch-tools-constants";
-import { everyRow, rowsOfEveryPage } from "@legion/contracts/whole-list";
+import { everyRow, requireProjects, rowsOfEveryPage } from "@legion/contracts/whole-list";
 import { bearerCredential } from "@legion/envoy-client/bearer";
 import { listMoved } from "@legion/envoy-client/dispatch-http";
 import {
@@ -1188,9 +1188,10 @@ export async function collect(args: CollectArgs): Promise<void> {
     for (const day of unfinished) unknown.push({ project, day });
     let issues: { key: string }[] = [];
     try {
+      await requireProjects((address) => dispatch.get(address), [project]);
       issues = await listIssues(dispatch, project, args.from);
     } catch (error) {
-      cannotRead(project, `the issue listing did not answer: ${messageOf(error)}`);
+      cannotRead(project, `the issues were not read: ${messageOf(error)}`);
       lastStepsPassed.push({ project, count: 0 });
       continue;
     }
@@ -1315,13 +1316,9 @@ async function listIssues(
     sort: "created",
     limit: `${MAX_ISSUE_PAGE_LIMIT}`,
   });
-  return rowsOfEveryPage(`/api/v2/issues?${query}`, async (address) => {
-    const page = await dispatch.get<Partial<IssueListPageV2>>(address);
-    const { items, next } = page;
-    if (!Array.isArray(items) || next === undefined)
-      throw new ReadFailed("the issue listing is not a page of issues");
-    return { items, next };
-  });
+  return rowsOfEveryPage(`/api/v2/issues?${query}`, (address) =>
+    dispatch.get<IssueListPageV2>(address)
+  );
 }
 
 async function lineOf(input: {

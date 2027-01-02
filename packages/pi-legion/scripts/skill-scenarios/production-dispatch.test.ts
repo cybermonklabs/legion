@@ -88,7 +88,7 @@ test("the issues are read from every page of the list", async () => {
 test("an answer that is no page of issues is refused", async () => {
   const { fetch } = fakeFetch(() => json([{ key: "ACME-1" }]));
   const dispatch = new ProductionDispatch(credentials, fetch, async () => {});
-  await expect(dispatch.issues()).rejects.toThrow("something other than a page of issues");
+  await expect(dispatch.issues()).rejects.toThrow("something other than a page of a list");
 });
 
 test("a redirect is refused once without sending a request to its destination", async () => {

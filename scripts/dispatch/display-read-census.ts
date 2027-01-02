@@ -14,7 +14,11 @@ import { parseArgs } from "node:util";
 import { MAX_ISSUE_PAGE_LIMIT } from "../../packages/contracts/src/dispatch-api-constants";
 import type { IssueListPageV2 } from "../../packages/contracts/src/dispatch-api-v2";
 import { isAttachment, outage } from "../../packages/contracts/src/http-status";
-import { everyRow, type ListPage, rowsOfEveryPage } from "../../packages/contracts/src/whole-list";
+import {
+  projectKeys,
+  requireProjects,
+  rowsOfEveryPage,
+} from "../../packages/contracts/src/whole-list";
 import type { ActiveDispatchConfig } from "../../packages/envoy-client/src/dispatch-config";
 import { DISPATCH_TOOL_DEADLINE_MS } from "../../packages/envoy-client/src/dispatch-http";
 import { formatDispatchWarning } from "../../packages/envoy-client/src/dispatch-warning";
@@ -1095,22 +1099,10 @@ async function main(options: RunOptions): Promise<number> {
   if (options.fetch) {
     const config = await dispatchConfig();
     const rate = new Rate(options.rate);
-    const projects =
-      options.projects.length > 0
-        ? options.projects
-        : (
-            await everyRow(
-              ({ limit, offset }) =>
-                get<ListPage<{ key: string }>>(
-                  config,
-                  `/api/v2/projects?limit=${limit}&offset=${offset}`,
-                  rate,
-                  { requests: 0 }
-                ),
-              (project) => project.key,
-              "The projects kept changing while they were read. Run the census again."
-            )
-          ).map((project) => project.key);
+    const readProjects = <T>(address: string) => get<T>(config, address, rate, { requests: 0 });
+    let { projects } = options;
+    if (projects.length > 0) await requireProjects(readProjects, projects);
+    else projects = await projectKeys(readProjects);
     console.error(`census: ${projects.length} projects into ${options.corpus}`);
     await readCorpus(config, corpus, projects, rate);
   }

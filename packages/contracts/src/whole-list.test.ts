@@ -1,5 +1,11 @@
 import { expect, test } from "bun:test";
-import { everyRow, rowsOfEveryPage, WHOLE_LIST_PAGE } from "./whole-list";
+import {
+  everyRow,
+  projectKeys,
+  requireProjects,
+  rowsOfEveryPage,
+  WHOLE_LIST_PAGE,
+} from "./whole-list";
 
 interface Row {
   readonly id: string;
@@ -118,4 +124,54 @@ test("a list whose pages name the next one is read by those names until a page n
 
   expect(rows).toEqual(named(0, 4));
   expect(read).toEqual(Object.keys(pages));
+});
+
+test.each([
+  [null],
+  [{}],
+  [[]],
+  [{ items: [] }],
+  [{ items: "none", next: null }],
+  [{ items: [], next: 2 }],
+  [{ items: [], next: "https://elsewhere.test/rows" }],
+])("an answer that names no next page and no end is an error: %j", async (answer) => {
+  await expect(rowsOfEveryPage<Row>("/rows", async () => answer as never)).rejects.toThrow(
+    "GET /rows answered something other than a page of a list."
+  );
+});
+
+test("the projects are read past their first page", async () => {
+  const keys = Array.from({ length: WHOLE_LIST_PAGE + 1 }, (_, index) => `P${index}`);
+  const read: string[] = [];
+
+  const listed = await projectKeys(async (address) => {
+    read.push(address);
+    const query = new URL(address, "http://dispatch.test").searchParams;
+    const offset = Number(query.get("offset"));
+    const items = keys.slice(offset, offset + Number(query.get("limit")));
+    return { items: items.map((key) => ({ key })), total: keys.length };
+  });
+
+  expect(listed).toEqual(keys);
+  expect(read).toEqual([
+    "/api/v2/projects?limit=200&offset=0",
+    "/api/v2/projects?limit=200&offset=199",
+  ]);
+});
+
+test("a project that the list leaves out is an error that names it", async () => {
+  const read = async () => ({ items: [{ key: "SEEN" }], total: 1 });
+
+  await requireProjects(read, ["SEEN"]);
+  await expect(requireProjects(read, ["SEEN", "HIDDEN", "seen"])).rejects.toThrow(
+    "Dispatch lists no project HIDDEN, seen for this reader."
+  );
+});
+
+test("a list of projects that is refused is the reader's error, not an empty list", async () => {
+  const refused = async () => {
+    throw new Error("403 RESTRICTED_MEMBER");
+  };
+
+  await expect(requireProjects(refused, ["SEEN"])).rejects.toThrow("403 RESTRICTED_MEMBER");
 });

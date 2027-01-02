@@ -10,6 +10,7 @@ import {
   type PlantedLine,
   parseSession,
   type Reading,
+  summaryOf,
   transcriptReadOf,
 } from "./forward-count";
 
@@ -244,10 +245,13 @@ describe("collect and resolve with local readers", () => {
   function routes(request: Request): Response | undefined {
     const url = new URL(request.url);
     switch (url.pathname) {
+      case "/api/v2/projects":
+        return Response.json({ items: [{ key: "ACME" }], total: 1, limit: 200, offset: 0 });
       case "/api/v2/issues":
-        if (url.searchParams.get("project") === "BLIND")
-          return Response.json({ code: "FORBIDDEN", error: "records refused" }, { status: 403 });
-        return Response.json({ items: [{ key: ISSUE }], next: null });
+        return Response.json({
+          items: url.searchParams.get("project") === "ACME" ? [{ key: ISSUE }] : [],
+          next: null,
+        });
       case `/api/v2/issues/${ISSUE}/step-tasks`:
         return Response.json({ items: tasks, total: tasks.length, limit: 200, offset: 0 });
       case `/api/v1/issues/${ISSUE}/events`:
@@ -417,14 +421,21 @@ function taskWithFailedRetro(task: string) {
   };
 }
 
-async function collected(tasksOfRead: (read: number) => readonly object[]) {
+async function collected(
+  tasksOfRead: (read: number) => readonly object[],
+  asked: readonly string[] = ["DEMO"],
+  projectList: () => Response = () =>
+    Response.json({ items: [{ key: "DEMO" }], total: 1, limit: 200, offset: 0 })
+) {
   const stepReads: string[] = [];
   using server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
     fetch(request) {
       const { pathname, search, searchParams } = new URL(request.url);
+      if (pathname === "/api/v2/projects") return projectList();
       if (pathname === "/api/v2/issues") {
+        if (searchParams.get("project") !== "DEMO") return Response.json({ items: [], next: null });
         return Response.json(
           searchParams.has("page_token")
             ? { items: [{ key: "DEMO-1" }], next: null }
@@ -449,7 +460,7 @@ async function collected(tasksOfRead: (read: number) => readonly object[]) {
     token: "stand-in",
     githubApiUrl: server.url.origin,
     githubToken: "stand-in",
-    projects: ["DEMO"],
+    projects: [...asked],
     from: "2026-12-10",
     to: "2026-12-10",
     now: new Date("2026-12-12T00:00:00Z"),
@@ -459,13 +470,18 @@ async function collected(tasksOfRead: (read: number) => readonly object[]) {
     sleep: async () => {},
   });
   const read = (name: string) => readFileSync(path.join(out, name), "utf8");
+  const { lastStepsPassed, unknown } = JSON.parse(read("batch.json")) as {
+    lastStepsPassed: { project: string; count: number }[];
+    unknown: { project: string; day: string }[];
+  };
   return {
     stepReads,
+    lastStepsPassed,
     returns: read("returns.jsonl")
       .split("\n")
       .filter((line) => line !== "")
       .map((line) => (JSON.parse(line) as { task: string }).task),
-    unknown: (JSON.parse(read("batch.json")) as { unknown: unknown }).unknown,
+    unknown,
   };
 }
 
@@ -474,7 +490,7 @@ const RETURNED = Array.from({ length: 201 }, (_, index) => taskWithFailedRetro(`
 test("a return of a task past the first page of an issue's tasks is counted", async () => {
   const quiet = RETURNED.slice(0, 200).map((task) => ({ ...task, steps: [] }));
 
-  expect(await collected(() => [...quiet, taskWithFailedRetro("t201")])).toEqual({
+  expect(await collected(() => [...quiet, taskWithFailedRetro("t201")])).toMatchObject({
     stepReads: ["?limit=200&offset=0", "?limit=200&offset=199"],
     returns: ["t201"],
     unknown: [],
@@ -489,5 +505,39 @@ test("an issue whose tasks change during every reading leaves its project's day 
 
   expect(stepReads).toHaveLength(6);
   expect(returns).toEqual([]);
+  expect(unknown).toEqual([{ project: "DEMO", day: "2026-12-10" }]);
+});
+
+const passedRetro = () => {
+  const task = taskWithFailedRetro("t1");
+  return [{ ...task, steps: task.steps.map((step) => ({ ...step, result: "passed" })) }];
+};
+
+test.each([
+  ["pass", ["DEMO"], []],
+  ["unknown", ["DEMO", "HIDDEN"], [{ project: "HIDDEN", day: "2026-12-10" }]],
+])(
+  "the window of a project that passed reads %s with the projects %j",
+  async (verdict, asked, missing) => {
+    const { lastStepsPassed, returns, unknown } = await collected(passedRetro, asked);
+
+    expect(returns).toEqual([]);
+    expect(unknown).toEqual(missing);
+    expect(
+      summaryOf({
+        returns: [],
+        lastStepsPassed: lastStepsPassed.reduce((total, { count }) => total + count, 0),
+        unknown,
+      })
+    ).toContain(`verdict: ${verdict}\n`);
+  }
+);
+
+test("a reader who is refused the list of projects knows nothing of the project", async () => {
+  const { lastStepsPassed, unknown } = await collected(passedRetro, ["DEMO"], () =>
+    Response.json({ code: "RESTRICTED_MEMBER", error: "not open to this member" }, { status: 403 })
+  );
+
+  expect(lastStepsPassed).toEqual([{ project: "DEMO", count: 0 }]);
   expect(unknown).toEqual([{ project: "DEMO", day: "2026-12-10" }]);
 });
