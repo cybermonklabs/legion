@@ -100,7 +100,7 @@ func (s *Service) lifetimeProblem(claims identity.AccountClaims) string {
 func (s *Service) verifyKubernetes(ctx context.Context, token string, claims identity.AccountClaims) (ServiceAccount, error) {
 	namespace, name, _ := strings.Cut(strings.TrimPrefix(claims.Subject, oauthwire.AccountSubjectPrefix), ":")
 	service, listed, refused := s.loginService(ctx, claims)
-	if listed && refused != nil {
+	if refused != nil && (listed || !errors.Is(refused, identity.ErrNoServiceRole)) {
 		return ServiceAccount{}, refused
 	}
 	if !listed {

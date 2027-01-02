@@ -247,6 +247,7 @@ func newFamiliesServer(t *testing.T, families []identity.RoleFamily, adjust func
 	return newProfiledTestServer(t, "", func(d *api.Deps) {
 		d.RoleFront = front
 		d.Enroll.ServiceFromRoles = front.Decides(identity.RoleServices)
+		d.Enroll.ExchangeFromRoles = front.Decides(identity.RoleExchange)
 		if adjust != nil {
 			adjust(d)
 		}
