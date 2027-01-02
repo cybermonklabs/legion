@@ -3,16 +3,21 @@
 
 package native
 
-import "regexp"
+import (
+	"regexp"
+	"sync"
+)
 
 // SessionCallVerbRead is the verb of the call by which a session reads a stored message (SessionServiceSubject).
 // Generated from SESSION_READ_VERB.
 const SessionCallVerbRead = "read"
 
 var (
-	ciReferenceSubjectPattern    = regexp.MustCompile(`^notifications\.github\.[^.]+\.[^.]+\.ci\.[^.]+\.([^.]+)$`)
-	ciReferenceRepositoryPattern = regexp.MustCompile(`^[^/]+\/[^/]+$`)
-	commitIDPattern              = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
+	ciReferenceSubjectPattern = sync.OnceValue(func() *regexp.Regexp {
+		return regexp.MustCompile(`^notifications\.github\.[^.]+\.[^.]+\.ci\.[^.]+\.([^.]+)$`)
+	})
+	ciReferenceRepositoryPattern = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^[^/]+\/[^/]+$`) })
+	commitIDPattern              = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`) })
 )
 
 // What became of a read of one message. The text of one that is too large does not fit into an answer, and the text of

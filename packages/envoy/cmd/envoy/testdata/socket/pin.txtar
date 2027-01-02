@@ -1,0 +1,39 @@
+# c-socket part (6) on each socket kind: the command pins its first session and reads GET /session
+# before each write. One session broadcast to three recipients (B, C and D) sees the socket answer
+# A at the pin, A at the first send's read before the trade and A at its read after the trade,
+# then B before the second send, then A again: the first send goes out, and the second and the
+# third are refused with SESSION_CHANGED and send nothing. On the Go harness socket the turn is
+# assigned, since a reply grant names one destination.
+env ENVOY_TEST_ANCESTRY=omp
+env ENVOY_TEST_SOCKET_TIMEOUT=2s
+env ENVOY_MACHINE_ID=machine-1
+fake-start socket ENVOY_AGENT_SOCKET unix
+fake-start listener ENVOY_URL
+kind-session pinned.route 5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f 5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f 5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f
+fake-route socket GET /session pinned.route
+fake-route listener GET /v1/sessions page.route
+fake-route listener POST /v1/messages/send sent.route
+
+envoy-exit 1 session broadcast --message-file body.txt --invocation-id 0f8fad5b-d9cb-469f-a165-70867728950e --json
+! stdout .
+stderr '"code":"BROADCAST_INCOMPLETE"'
+stderr '\{"step":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0","applied":"yes"'
+stderr '\{"step":"0e9d8c7b-6a59-4847-a635-241302f1e0d9","applied":"no","key":"5b3a04d4-5d36-56a2-aa30-25f6a2efa887"\}'
+stderr '\{"step":"1c9d8f7e-6b5a-4f3e-9d2c-1b0a9f8e7d6c","applied":"no","key":"6db6e61e-0d80-5f90-ae82-0b533aa10c9a"\}'
+stderr '0e9d8c7b-6a59-4847-a635-241302f1e0d9: failed \(SESSION_CHANGED\); 1c9d8f7e-6b5a-4f3e-9d2c-1b0a9f8e7d6c: failed \(SESSION_CHANGED\)\.'
+fake-count listener POST /v1/messages/send 1
+fake-field listener POST /v1/messages/send /target_session 1 '^7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0$'
+fake-field listener POST /v1/messages/send /idempotency_key 1 '^54984824-4698-58c1-8211-4f252df87bac$'
+fake-field listener POST /v1/messages/send /source_session 1 '^'${SOURCE}'$'
+broker-trades only 5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f
+
+-- body.txt --
+hello
+-- page.route --
+[{"body_file":"page.json"}]
+-- page.json --
+[{"session_id":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0","state":"connected","machine_id":"machine-1","host":"h1","dir":"/work/b","port":0,"title":"Beta","capabilities":[],"self_subscribed":false,"topics":[],"roles":[],"updated_at":1,"last_seen":2,"delivery":"stream"},{"session_id":"0e9d8c7b-6a59-4847-a635-241302f1e0d9","state":"connected","machine_id":"machine-1","host":"h1","dir":"/work/c","port":0,"title":"Gamma","capabilities":[],"self_subscribed":false,"topics":[],"roles":[],"updated_at":1,"last_seen":2,"delivery":"stream"},{"session_id":"1c9d8f7e-6b5a-4f3e-9d2c-1b0a9f8e7d6c","state":"connected","machine_id":"machine-1","host":"h1","dir":"/work/d","port":0,"title":"Delta","capabilities":[],"self_subscribed":false,"topics":[],"roles":[],"updated_at":1,"last_seen":2,"delivery":"stream"}]
+-- sent.route --
+[{"body_file":"sent.json"}]
+-- sent.json --
+{"event_id":"e-1","recipient":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0","state":"connected"}

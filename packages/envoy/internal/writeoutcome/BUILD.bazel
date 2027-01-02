@@ -1,0 +1,28 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "writeoutcome",
+    srcs = ["writeoutcome.go"],
+    importpath = "github.com/sjawhar/envoy/internal/writeoutcome",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "writeoutcome_test",
+    size = "medium",  # keep
+    srcs = [
+        "outcome_test.go",
+        "rig_test.go",
+    ],
+    deps = [
+        ":writeoutcome",
+        "//packages/envoy/agentsession",
+        "//packages/envoy/agentsession/agentsessiontest",
+        "//packages/envoy/agentsocket",
+        "//packages/envoy/agentsocket/agentsockettest",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/listenerclient",
+        "//packages/envoy/listenerclient/listenerclienttest",
+        "//packages/envoy/listenerwire",
+    ],
+)

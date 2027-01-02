@@ -1,0 +1,81 @@
+# c-envoy-ops parts (4), (5) and (6) (verification v59 line 59), with the fake socket.
+# (4) topic unfollow --all sends POST /unsubscribe with no topics, and topic unfollow T one topic.
+# (6) A POST /subscribe answer with added, already, a partial refused, warnings and
+# registration_error prints each apart, and the command exits 0 with the topics that succeeded;
+# an unsubscribe answer with a kept list prints it. (5) Two topics take two calls, each with its
+# own exit status, and one call refuses two.
+env ENVOY_TEST_ANCESTRY=omp
+env ENVOY_TEST_SOCKET_TIMEOUT=2s
+fake-start socket ENVOY_AGENT_SOCKET unix
+fake-route socket GET /session session.route
+fake-route socket POST /unsubscribe removed.route
+
+# tool: envoy_unsubscribe
+envoy-exit 0 topic unfollow --all
+stdout '^Removed: notifications.team.a$'
+envoy-exit 0 topic unfollow notifications.team.a
+
+fake-route socket POST /unsubscribe kept.route
+envoy-exit 0 topic unfollow notifications.team.own
+stdout '^Kept: notifications.team.own$'
+! stdout '^Removed: '
+
+fake-route socket POST /subscribe partial.route
+envoy-exit 0 topic follow notifications.team.a
+stdout '^Added: notifications.team.a$'
+stdout '^Already followed: notifications.team.b$'
+stdout '^Refused: notifications.team.c \(not allowed\)$'
+stdout '^Warning: notifications.team.a has no publisher yet$'
+! stdout 'fixture offline'
+stderr '^registration_error: fixture offline$'
+envoy-exit 0 topic follow notifications.team.a --json
+cmp stdout partial.json
+stderr '^registration_error: fixture offline$'
+
+fake-route socket POST /subscribe added-then-invalid.route
+envoy-exit 0 topic follow notifications.team.a
+stdout '^Added: notifications.team.a$'
+envoy-exit 1 topic follow notifications.role.example-lead
+! stdout .
+stderr '^invalid: '
+
+fake-mark socket
+envoy-exit 2 topic follow notifications.team.a notifications.role.example-lead
+! stdout .
+stderr 'Name one TOPIC\.'
+fake-idle socket
+
+fake-expect socket expect.json
+
+-- session.route --
+[{"body_file":"session.json"}]
+-- session.json --
+{"session":"5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f","title":"Alpha","machine_id":"machine-1","dir":"/work/a","connected":true,"topics":[],"refused":[]}
+-- removed.route --
+[{"body_file":"removed.json"}]
+-- removed.json --
+{"removed":["notifications.team.a"],"kept":[]}
+-- kept.route --
+[{"body_file":"kept.json"}]
+-- kept.json --
+{"removed":[],"kept":["notifications.team.own"]}
+-- partial.route --
+[{"body_file":"partial.json"}]
+-- partial.json --
+{"added":["notifications.team.a"],"already":["notifications.team.b"],"refused":[{"topic":"notifications.team.c","reason":"not allowed"}],"warnings":["notifications.team.a has no publisher yet"],"registration_error":"fixture offline"}
+-- added-then-invalid.route --
+[{"body_file":"added.json"},{"status":400,"body_file":"invalid.json"}]
+-- added.json --
+{"added":["notifications.team.a"],"already":[],"refused":[],"warnings":[]}
+-- invalid.json --
+{"code":"invalid","error":"notifications.role.example-lead is not a topic this session may follow: its mail goes to the role's holder"}
+-- expect.json --
+[
+  {"method":"GET","path":"/session"}, {"method":"GET","path":"/session"}, {"method":"POST","path":"/unsubscribe","body":{}},
+  {"method":"GET","path":"/session"}, {"method":"GET","path":"/session"}, {"method":"POST","path":"/unsubscribe","body":{"topics":["notifications.team.a"]}},
+  {"method":"GET","path":"/session"}, {"method":"GET","path":"/session"}, {"method":"POST","path":"/unsubscribe","body":{"topics":["notifications.team.own"]}},
+  {"method":"GET","path":"/session"}, {"method":"GET","path":"/session"}, {"method":"POST","path":"/subscribe","body":{"topics":["notifications.team.a"]}},
+  {"method":"GET","path":"/session"}, {"method":"GET","path":"/session"}, {"method":"POST","path":"/subscribe","body":{"topics":["notifications.team.a"]}},
+  {"method":"GET","path":"/session"}, {"method":"GET","path":"/session"}, {"method":"POST","path":"/subscribe","body":{"topics":["notifications.team.a"]}},
+  {"method":"GET","path":"/session"}, {"method":"GET","path":"/session"}, {"method":"POST","path":"/subscribe","body":{"topics":["notifications.role.example-lead"]}}
+]

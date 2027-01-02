@@ -1,0 +1,88 @@
+# role claim: with a socket, its role answer in text and JSON. Offline, the socket refuses the
+# claim with not_connected and saves nothing: the command exits 1, in text and with --json, and
+# prints nothing on stdout. Without a socket, in a detected session or in a timer, it exits 1
+# with the reason and sends nothing to the listener.
+env ENVOY_TEST_ANCESTRY=omp
+env ENVOY_TEST_SOCKET_TIMEOUT=2s
+fake-start socket ENVOY_AGENT_SOCKET unix
+fake-route socket GET /session session.route
+fake-route socket POST /role claimed.route
+
+# tool: envoy_role_set
+# leaf: role claim output
+envoy-exit 0 role claim example-lead
+stdout '^Claimed example-lead$'
+stdout '^Released: old-lead$'
+fake-fed socket stdout GET /session
+
+# leaf: role claim json,whole
+envoy-exit 0 role claim example-lead --json
+cmp stdout claimed.json
+fake-fed socket stdout GET /session
+
+# leaf: role claim fields
+envoy-exit 0 role claim example-lead --fields role
+stdout '^example-lead$'
+
+# leaf: role claim refused-field
+fake-mark socket
+envoy-exit 2 role claim example-lead --fields nope
+! stdout .
+stderr 'Available fields: role, '
+fake-idle socket
+
+# leaf: role claim stderr
+fake-route socket GET /session offline-session.route
+fake-route socket POST /role offline.route
+envoy-exit 1 role claim example-lead
+! stdout .
+stderr '^not_connected: '
+envoy-exit 1 role claim example-lead --json
+! stdout .
+stderr '"code":"not_connected"'
+
+fake-expect socket socket-expect.json
+
+env ENVOY_AGENT_SOCKET=
+env OMP_SESSION_ID=5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f
+fake-start listener ENVOY_URL
+fake-route listener POST /v1/roles/set set.route
+envoy-exit 1 role claim example-lead --json
+! stdout .
+stderr '"code":"NO_SOCKET"'
+
+env OMP_SESSION_ID=
+env ENVOY_TEST_ANCESTRY=timer
+envoy-exit 1 role claim example-lead
+! stdout .
+stderr '^NO_SOCKET: '
+fake-idle listener
+
+-- session.route --
+[{"body_file":"session.json"}]
+-- session.json --
+{"session":"5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f","title":"Alpha","machine_id":"machine-1","dir":"/work/a","connected":true,"topics":[{"topic":"notifications.team.example","source":"both"}],"refused":[{"topic":"notifications.team.closed","reason":"not allowed"}]}
+-- claimed.route --
+[{"body_file":"claimed.json"}]
+-- claimed.json --
+{"role":"example-lead","released":"old-lead","warnings":[]}
+-- offline-session.route --
+[{"body_file":"offline-session.json"}]
+-- offline-session.json --
+{"session":"5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f","title":"Alpha","machine_id":"machine-1","dir":"/work/a","connected":false,"topics":[],"refused":[]}
+-- offline.route --
+[{"status":503,"body_file":"offline.json"}]
+-- offline.json --
+{"code":"not_connected","error":"Envoy does not answer"}
+-- set.route --
+[{"body_file":"set.json"}]
+-- set.json --
+{"session_id":"5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f","machine_id":"machine-1","dir":"/work/a","topics":[],"updated_at":1,"holder_epoch":4}
+-- socket-expect.json --
+[
+  {"method":"GET","path":"/session"}, {"method":"GET","path":"/session"}, {"method":"POST","path":"/role","body":{"role":"example-lead"}},
+  {"method":"GET","path":"/session"}, {"method":"GET","path":"/session"}, {"method":"POST","path":"/role","body":{"role":"example-lead"}},
+  {"method":"GET","path":"/session"}, {"method":"GET","path":"/session"}, {"method":"POST","path":"/role","body":{"role":"example-lead"}},
+  {"method":"GET","path":"/session"}, {"method":"GET","path":"/session"}, {"method":"POST","path":"/role","body":{"role":"example-lead"}},
+  {"method":"GET","path":"/session"}, {"method":"GET","path":"/session"}, {"method":"POST","path":"/role","body":{"role":"example-lead"}}
+]

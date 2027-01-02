@@ -1,0 +1,5 @@
+{
+  "branch": "INFRA-3469-envoy-command",
+  "source": "Verification v55 line 55, c-tree: on INFRA-3469-envoy-command the expected set leaves out mcp serve, slack-poster serve and slack message send, which #envoy-mcp-server adds.",
+  "leaves_out": ["mcp serve", "slack-poster serve", "slack message send"]
+}

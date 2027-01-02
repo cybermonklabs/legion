@@ -1,0 +1,72 @@
+# c-help-rights parts (5) and (7) under the trace of c-contract-reads part (3), with the commands of
+# contractreads_linux_test.go and helprights_linux_test.go. TestContractReadsHelpRights runs this
+# file; TestContractOutputScripts leaves it out (straceScripts).
+#   helpcall MODE PROGRAM rig|none HELD|- ARGS...   one help call of envoy or rightsprog, with or
+#   with no variable of the example rig, and the script file HELD as its file of held rights
+# Part (7): envoy has no file of held rights, lists every command, has no last line, and after the
+# marker opens and tries no path beyond the baseline, with a credential (the rig's socket, which
+# holds a session login) and with none, in each build mode.
+
+tracer
+stdout 'of which \["lo"\] up'
+
+helpcall static envoy rig - help
+stdout '^static envoy help: exit 0, marker true, '
+stdout '^  envoy topic publish +\S'
+stdout '^Catalogue: envoy help --json$'
+! stdout 'more commands? needs?'
+helpcall static envoy none - help
+stdout '^static envoy help: exit 0, marker true, '
+stdout '^  envoy topic publish +\S'
+! stdout 'more commands? needs?'
+helpcall static envoy none - --help
+stdout '^static envoy --help: exit 0, marker true, '
+helpcall dynamic envoy rig - help
+stdout '^dynamic envoy help: exit 0, marker true, '
+! stdout 'more commands? needs?'
+helpcall dynamic envoy none - --help
+stdout '^dynamic envoy --help: exit 0, marker true, '
+! stdout 'more commands? needs?'
+
+call static help -h
+stdout '^static envoy -h: exit 0, marker true, '
+call static help help --json
+stdout '^static envoy help --json: exit 0, marker true, '
+call static help help environment
+stdout '^static envoy help environment: exit 0, marker true, '
+call static help help output
+stdout '^static envoy help output: exit 0, marker true, '
+call static help help exit-codes
+stdout '^static envoy help exit-codes: exit 0, marker true, '
+call static help help topic list
+stdout '^static envoy help topic list: exit 0, marker true, '
+call static help topic --help
+stdout '^static envoy topic --help: exit 0, marker true, '
+call dynamic help help --json
+stdout '^dynamic envoy help --json: exit 0, marker true, '
+call dynamic help help topic list
+stdout '^dynamic envoy help topic list: exit 0, marker true, '
+
+# Part (5): with a person's rights rightsprog lists every command with no last line; after the marker
+# its help opens the file of held rights, which the test wrote into a fresh state directory, reads
+# the descriptor that open returned (strace -e trace=%file,%network,read,close), and opens no other
+# path beyond the baseline.
+helpcall static rightsprog none person.json help
+stdout '^static rightsprog help: exit 0, marker true, .*, rights file read true$'
+stdout '^  rightsprog note delete +\S'
+! stdout 'more commands? needs?'
+# With an agent's rights it leaves note delete out, and its last line counts it.
+helpcall static rightsprog none agent.json help
+stdout '^static rightsprog help: exit 0, marker true, .*, rights file read true$'
+! stdout '^  rightsprog note delete'
+stdout '^1 more command needs the right person: rightsprog help --all$'
+# With no file its help tries that one path, lists every command and has no last line.
+helpcall static rightsprog none - help
+stdout '^static rightsprog help: exit 0, marker true, .*, rights file read false$'
+stdout '^  rightsprog note delete +\S'
+! stdout 'more commands? needs?'
+
+-- person.json --
+{"rights":["person"]}
+-- agent.json --
+{"rights":["agent"]}

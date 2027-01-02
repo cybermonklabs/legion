@@ -122,7 +122,7 @@ func MachineIdentity(getenv func(string) string) (Source, error) {
 		if err != nil {
 			return nil, err
 		}
-		return NewMetadataIdentity(audience), nil
+		return NewMetadataIdentity(audience, getenv), nil
 	case IdentityPool:
 		path, err := required(getenv, MachineTokenFileVar, kind)
 		if err != nil {

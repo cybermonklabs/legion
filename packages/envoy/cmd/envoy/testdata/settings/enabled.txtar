@@ -1,0 +1,98 @@
+# c-credentials parts (2) and (3) (verification v59 line 87) and the table of spec v97 Design
+# "Settings and credentials" of envoy.enabled and envoy.url. config view gives whether Envoy is on,
+# the listener and the bearer, and runs no command; a session list on a testhooks build (a fake
+# ancestry with no host) shows the listener it reaches and the Authorization it sends, and each
+# off case exits 1 and says that Envoy is off, with no request.
+env ENVOY_TEST_ANCESTRY=timer
+fake-start listener LISTENER
+fake-route listener GET /v1/sessions page.route
+exec sed -i s,@LISTENER@,$LISTENER, off.json url-only.json enabled-url.json
+
+# (2) and row 1: envoy.enabled false wins over ENVOY_URL, ENVOY_NATS_URL and ENVOY_TOKEN.
+env ENVOY_CONFIG_FILE=$WORK/off.json
+env ENVOY_URL=$LISTENER
+env ENVOY_NATS_URL=nats://127.0.0.1:4222
+env ENVOY_TOKEN=secret-variable-token
+exec $CLI_BINARY config view --json --fields enabled,url,bearer
+stdout '"enabled":false'
+stdout '"url":null'
+stdout '"bearer":"none"'
+[testhooks] exits 1 $CLI_BINARY session list --json
+[testhooks] ! stdout .
+[testhooks] stderr '"code":"ENVOY_OFF"'
+[testhooks] stderr 'Envoy is off'
+! stderr 'secret-'
+fake-idle listener
+env ENVOY_URL=
+env ENVOY_TOKEN=
+
+# Row 2: a section that is not enabled, with envoy.url and a token, and only ENVOY_NATS_URL: Envoy
+# is on, the listener is http://127.0.0.1:9020 and not the file's envoy.url, and the file's token
+# is not used.
+env ENVOY_CONFIG_FILE=$WORK/url-only.json
+exec $CLI_BINARY config view --json --fields enabled,url,bearer
+stdout '"enabled":true'
+stdout '"url":"http://127.0.0.1:9020"'
+stdout '"bearer":"none"'
+! exists $WORK/ran
+# With ENVOY_URL: that listener, and no Authorization.
+env ENVOY_URL=$LISTENER
+[testhooks] exec $CLI_BINARY session list --json
+env ENVOY_URL=
+# With neither variable: off, exit 1.
+env ENVOY_NATS_URL=
+exec $CLI_BINARY config view --json --fields enabled
+stdout '"enabled":false'
+[testhooks] fake-mark listener
+[testhooks] exits 1 $CLI_BINARY session list --json
+[testhooks] ! stdout .
+[testhooks] stderr '"code":"ENVOY_OFF"'
+[testhooks] stderr 'Envoy is off'
+fake-idle listener
+
+# Row 3: enabled with envoy.url: envoy.url, or ENVOY_URL over it, and the file's token.
+env ENVOY_CONFIG_FILE=$WORK/enabled-url.json
+exec $CLI_BINARY config view --json --fields enabled,url,bearer
+stdout '"enabled":true'
+stdout '"url":"'$LISTENER'"'
+stdout '"bearer":"bearer"'
+[testhooks] exec $CLI_BINARY session list --json
+
+# Row 4: enabled with no envoy.url: http://127.0.0.1:9020, and the file's token is the bearer. With
+# ENVOY_URL at another origin that token stops the call before any request and names both origins
+# (the origin rule), which it does only when the file's token is the bearer.
+env ENVOY_CONFIG_FILE=$WORK/enabled-no-url.json
+exec $CLI_BINARY config view --json --fields enabled,url,bearer,/reason/bearer/source
+stdout '"enabled":true'
+stdout '"url":"http://127.0.0.1:9020"'
+stdout '"bearer":"bearer"'
+stdout '"/reason/bearer/source":"envoy\.token"'
+env ENVOY_URL=$LISTENER
+[testhooks] fake-mark listener
+[testhooks] exits 1 $CLI_BINARY session list --json
+[testhooks] stderr '"code":"SETTINGS_INVALID"'
+[testhooks] stderr 'is for http://127\.0\.0\.1:9020, but ENVOY_URL names '$LISTENER
+[testhooks] ! stderr 'file-token-default'
+[testhooks] fake-idle listener
+env ENVOY_URL=
+
+[testhooks] fake-expect listener expect.json
+! exists $WORK/ran
+
+-- page.route --
+[{"headers":{"Envoy-Total":["1"]},"body_file":"page.json"}]
+-- page.json --
+[{"session_id":"5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f","state":"connected","machine_id":"machine-1","host":"h1","dir":"/work/a","port":0,"title":"Alpha","capabilities":[],"self_subscribed":false,"topics":[],"roles":[],"updated_at":1,"last_seen":2,"delivery":"stream"}]
+-- off.json --
+{"envoy":{"enabled":false,"url":"@LISTENER@","token":"secret-off-token"}}
+-- url-only.json --
+{"envoy":{"url":"@LISTENER@","token":"!touch ran; echo secret-url-only-token"}}
+-- enabled-url.json --
+{"envoy":{"enabled":true,"url":"@LISTENER@","token":"file-token-url"}}
+-- enabled-no-url.json --
+{"envoy":{"enabled":true,"token":"file-token-default"}}
+-- expect.json --
+[
+  {"method":"GET","path":"/v1/sessions","query":{"include":["unresponsive"],"limit":["100"],"subagents":["false"]},"authorization":false},
+  {"method":"GET","path":"/v1/sessions","query":{"include":["unresponsive"],"limit":["100"],"subagents":["false"]},"headers":{"Authorization":["Bearer file-token-url"]}}
+]

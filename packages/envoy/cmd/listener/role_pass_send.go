@@ -84,7 +84,7 @@ func passedRepeat(ctx context.Context, item contracts.Envelope) func(held contra
 		}
 	case native.RoleCallerSession:
 		return func(held contracts.Envelope) bool {
-			return item.SourceSession == "" && held.SourceSession == "" && !contracts.IsLegionDaemonKey(item.DedupeKey) && sameSend(item, held)
+			return item.SourceSession == "" && held.SourceSession == "" && !contracts.IsLegionDaemonKey(item.DedupeKey) && sameSend(item, held) && sameTopic(held.Topic, item.Topic)
 		}
 	}
 	return nil

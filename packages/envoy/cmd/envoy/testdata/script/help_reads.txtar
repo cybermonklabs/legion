@@ -1,0 +1,151 @@
+# c-contract-reads parts (3) and (4). contractreads_linux_test.go defines the commands:
+#   tracer                        finds strace and a network namespace with no route, else UNKNOWN
+#   interp MODE [BASELINE_MODE]   envoy and the empty main have the same ELF interpreter
+#   leaves MODE [CATALOGUE]       three calls for each leaf that envoy help --json lists
+#   call MODE KIND ARGS...        one call, judged as help, ordinary or refused
+# MODE is static or dynamic. {HOME}, {XDG_CONFIG_HOME} and the other names in braces are the
+# call's own directories. A relative path is in the call's working directory.
+
+tracer
+stdout 'of which \["lo"\] up; a dial of 192.0.2.1:9: .*network is unreachable'
+
+# Each build mode: envoy and its baseline have the same ELF interpreter.
+interp static
+stdout 'static: envoy and emptymain \(static\) have the ELF interpreter ""'
+interp dynamic
+stdout 'dynamic: envoy and emptymain \(dynamic\) have the ELF interpreter "/'
+
+# Control: a baseline with another ELF interpreter fails.
+! interp static dynamic
+stderr 'different ELF interpreters'
+! interp dynamic static
+stderr 'different ELF interpreters'
+
+# Each leaf in each build mode: --help, an ordinary call and a call refused for an unknown flag.
+leaves static
+stdout 'static: [1-9][0-9]* leaves of [0-9]+ commands, [0-9]+ calls'
+leaves dynamic
+stdout 'dynamic: [1-9][0-9]* leaves of [0-9]+ commands, [0-9]+ calls'
+
+# Control: a catalogue with no leaf is UNKNOWN and fails.
+! leaves static groups.json
+stderr 'UNKNOWN: the catalogue \(static\) lists 1 commands and no leaf'
+
+# Part (4), the plants of the testhooks build. --test-read=PHASE reads ENVOY_URL through the
+# accessor; --test-read=PHASE:file:PATH reads PATH. Each planted call first runs unplanted.
+
+# A read of a setting before parsing ends panics.
+call static help --test-read=none --help
+! call static help --test-read=constructor --help
+stderr 'panic: clikit: read of ENVOY_URL before argument parsing ended'
+
+# A package init reads under HOME: help, ordinary and refused calls fail.
+call static help --test-read=none topic list --help
+! call static help --test-read=init:file:{HOME}/planted topic list --help
+stderr 'before the marker, beyond the baseline: .*/HOME/planted'
+! call dynamic help --test-read=init:file:{HOME}/planted topic list --help
+stderr 'before the marker, beyond the baseline: .*/HOME/planted'
+call static ordinary --test-read=none topic list
+! call static ordinary --test-read=init:file:{HOME}/planted topic list
+stderr 'before the marker, beyond the baseline: .*/HOME/planted'
+! call dynamic ordinary --test-read=init:file:{HOME}/planted topic list
+stderr 'before the marker, beyond the baseline: .*/HOME/planted'
+call static refused --test-read=none topic list --no-such-flag
+! call static refused --test-read=init:file:{HOME}/planted topic list --no-such-flag
+stderr 'before the marker, beyond the baseline: .*/HOME/planted'
+
+# The root constructor reads under XDG_CONFIG_HOME.
+call dynamic ordinary --test-read=none session view --self
+! call static ordinary --test-read=constructor:file:{XDG_CONFIG_HOME}/envoy/config.json session view --self
+stderr 'before the marker, beyond the baseline: .*/XDG_CONFIG_HOME/envoy/config.json'
+! call dynamic ordinary --test-read=constructor:file:{XDG_CONFIG_HOME}/envoy/config.json session view --self
+stderr 'before the marker, beyond the baseline: .*/XDG_CONFIG_HOME/envoy/config.json'
+
+# The help function reads under /etc.
+call dynamic help --test-read=none session send --help
+! call static help --test-read=help:file:/etc/hostname session send --help
+stderr 'before the marker, beyond the baseline: .*/etc/hostname'
+! call dynamic help --test-read=help:file:/etc/hostname session send --help
+stderr 'before the marker, beyond the baseline: .*/etc/hostname'
+
+# The flag-error function reads in the working directory: the refused call fails.
+call dynamic refused --test-read=none role view --no-such-flag
+! call static refused --test-read=flag-error:file:planted role view --no-such-flag
+stderr 'before the marker, beyond the baseline: [a-z]+ planted'
+! call dynamic refused --test-read=flag-error:file:planted role view --no-such-flag
+stderr 'before the marker, beyond the baseline: [a-z]+ planted'
+
+# The root Args validator reads under /etc: the refused call of an unknown command fails.
+call static refused --test-read=none no-such-command
+! call static refused --test-read=args:file:/etc/hostname no-such-command
+stderr 'before the marker, beyond the baseline: .*/etc/hostname'
+! call dynamic refused --test-read=args:file:/etc/hostname no-such-command
+stderr 'before the marker, beyond the baseline: .*/etc/hostname'
+
+# A flag Set reads under HOME, reached by a help call and by an ordinary call (D76).
+call static help --test-read=none --read-probe value --help
+! call static help --test-read=flag-set:file:{HOME}/planted --read-probe value --help
+stderr 'before the marker, beyond the baseline: .*/HOME/planted'
+! call dynamic help --test-read=flag-set:file:{HOME}/planted --read-probe value --help
+stderr 'before the marker, beyond the baseline: .*/HOME/planted'
+call static ordinary --test-read=none session view --self --read-probe value
+! call static ordinary --test-read=flag-set:file:{HOME}/planted session view --self --read-probe value
+stderr 'before the marker, beyond the baseline: .*/HOME/planted'
+
+# A leaf's Args validator (D76): inbox view accepts --limit 10 and refuses --limit 99 in its
+# validator. A read planted in that validator fails both calls.
+call static ordinary --test-read=none inbox view --limit 10
+call dynamic refused --test-read=none inbox view --limit 99
+! call static ordinary --test-read=args:file:/etc/hostname inbox view --limit 10
+stderr 'before the marker, beyond the baseline: .*/etc/hostname'
+! call static refused --test-read=args:file:/etc/hostname inbox view --limit 99
+stderr 'before the marker, beyond the baseline: .*/etc/hostname'
+
+# D77: each place that reads the words of a call before Cobra's parse ends. The first-word hook of
+# the migration table (Program.Retired) runs for every call, an old form and a leaf alike.
+call static refused --test-read=none ps --local
+! call static refused --test-read=retired:file:{HOME}/planted ps --local
+stderr 'before the marker, beyond the baseline: .*/HOME/planted'
+! call static ordinary --test-read=retired:file:{HOME}/planted topic list
+stderr 'before the marker, beyond the baseline: .*/HOME/planted'
+# The migration pre-parser: the retired command's reading of the old form's words.
+! call static refused --test-read=migration:file:{HOME}/planted ps --local
+stderr 'before the marker, beyond the baseline: .*/HOME/planted'
+! call dynamic refused --test-read=migration:file:{HOME}/planted send --source envoy 0f8fad5b-d9cb-469f-a165-70867728950e hi
+stderr 'before the marker, beyond the baseline: .*/HOME/planted'
+# The held-rights filter of a completion request.
+call static ordinary --test-read=none __complete session ''
+! call static ordinary --test-read=completion-filter:file:{HOME}/planted __complete session ''
+stderr 'before the marker, beyond the baseline: .*/HOME/planted'
+# The root scan for --version and --json.
+call static help --test-read=none --version --json
+! call static help --test-read=version-scan:file:{HOME}/planted --version --json
+stderr 'before the marker, beyond the baseline: .*/HOME/planted'
+# The --json scan of a refusal.
+! call static refused --test-read=json-scan:file:{HOME}/planted topic list --no-such-flag --json
+stderr 'before the marker, beyond the baseline: .*/HOME/planted'
+
+# D78: the same read in a leaf's RunE, after the marker, is legal: the ordinary call passes, and
+# the trace puts the read after the marker.
+call static ordinary --test-read=run:file:{HOME}/planted topic list
+stdout 'planted file before the marker false, after it true$'
+
+# D71: envoy declares no right, so a completion call opens no file of held rights, with one in
+# its state directory. Control: an ordinary call that reads that file after the marker fails.
+heldcall static ordinary held.json __complete session send ''
+! heldcall static ordinary held.json --test-read=run:file:{XDG_STATE_HOME}/envoy/rights.json topic list
+stderr 'envoy declares no right, and the call opened or tried its file of held rights'
+
+# E13: each old form of the migration table (c-tree part (2)), with the settings file a named
+# pipe, the rig's agent socket and its recording listener: a refused form opens, connects and
+# reaches nothing; the accessor panics on a read before the marker. Control: a read of ENVOY_URL
+# in the migration pre-parser panics.
+oldforms static
+stdout 'static: 38 old forms$'
+! call static refused --test-read=migration ps --local
+stderr 'panic: clikit: read of ENVOY_URL before argument parsing ended'
+
+-- held.json --
+{"rights":["person"]}
+-- groups.json --
+{"commands":[{"path":["topic"],"kind":"group","examples":[{"command":"envoy topic --help","class":"syntax"}]}]}

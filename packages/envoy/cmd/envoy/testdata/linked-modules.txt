@@ -1,0 +1,18 @@
+# Each module that the envoy binary links, as go version -m reads a CGO_ENABLED=0 build.
+# TestEnvoyLinksOnlyTheListedModules fails on a module this list does not hold.
+github.com/sjawhar/envoy
+cloud.google.com/go/auth
+cloud.google.com/go/compute/metadata
+github.com/coreos/go-oidc/v3
+github.com/go-jose/go-jose/v4
+github.com/google/uuid
+github.com/googleapis/enterprise-certificate-proxy
+github.com/googleapis/gax-go/v2
+github.com/spf13/cobra
+github.com/spf13/pflag
+golang.org/x/net
+golang.org/x/oauth2
+golang.org/x/sync
+golang.org/x/sys
+golang.org/x/term
+golang.org/x/text

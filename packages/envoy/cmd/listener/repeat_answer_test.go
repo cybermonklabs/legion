@@ -33,31 +33,39 @@ func TestASendRepeatedUnderOneIdempotencyKeyAnswersTheStoredCopy(t *testing.T) {
 		first.requireNamed(t, "the first send", sender)
 	})
 
-	t.Run("case: a repeat answers 200 with the stored copy and duplicate, and costs nothing", func(t *testing.T) {
+	t.Run("case: a repeat answers 200 with the stored copy and duplicate, and costs nothing; other words under the key learn the key is taken", func(t *testing.T) {
 		const sender, target = "ses_repeat_send", "ses_repeat_send_target"
 		rig.live(t, target, nil)
-		key := map[string]any{"idempotency_key": uuid.NewString()}
-		first := held(t, rig.sendFrom(t, sender, target, key))
-		repeat := held(t, rig.sendFrom(t, sender, target, map[string]any{"idempotency_key": key["idempotency_key"], "message": "the repeat's own body"}))
-		kept := heldCopy(t, rig.harness.client, contracts.LegacyAgentSubject(target))
-		first.requireHeld(t, "the first send", kept, false)
-		repeat.requireHeld(t, "the repeated send", kept, true)
-		repeat.requireUnnamed(t, "the repeated send")
-		rig.requireCount(t, sender, true)
+		rig.requireRepeatsUnderKey(t, "send", sender, contracts.LegacyAgentSubject(target), uuid.NewString(), func(fields map[string]any) *http.Request {
+			return rig.sendRequestFrom(t, sender, target, fields)
+		})
 	})
 
-	t.Run("case: a repeat under a key of the caller's own form answers 200 with the stored copy and duplicate, and costs nothing", func(t *testing.T) {
+	t.Run("case: a repeat under a key of the caller's own form answers 200 with the stored copy and duplicate, and costs nothing; other words under the key learn the key is taken", func(t *testing.T) {
 		const sender, target = "ses_repeat_own_key_send", "ses_repeat_own_key_send_target"
 		rig.live(t, target, nil)
-		key := map[string]any{"idempotency_key": "the-caller's-own-key-" + id.New()}
-		first := held(t, rig.sendFrom(t, sender, target, key))
-		repeat := held(t, rig.sendFrom(t, sender, target, map[string]any{"idempotency_key": key["idempotency_key"], "message": "the repeat's own body"}))
-		kept := heldCopy(t, rig.harness.client, contracts.LegacyAgentSubject(target))
-		first.requireHeld(t, "the first send", kept, false)
-		repeat.requireHeld(t, "the repeated send", kept, true)
-		repeat.requireUnnamed(t, "the repeated send")
-		rig.requireCount(t, sender, true)
+		rig.requireRepeatsUnderKey(t, "send", sender, contracts.LegacyAgentSubject(target), "the-caller's-own-key-"+id.New(), func(fields map[string]any) *http.Request {
+			return rig.sendRequestFrom(t, sender, target, fields)
+		})
 	})
+}
+
+func (rig *senderLimitRig) requireRepeatsUnderKey(t *testing.T, what, sender, subject, key string, request func(fields map[string]any) *http.Request) {
+	t.Helper()
+	serve := func(request *http.Request) heldAnswer {
+		return held(t, serveLimited(t, rig.mux, rig.harness.logs.String, request))
+	}
+	first := serve(request(map[string]any{"idempotency_key": key}))
+	repeat := serve(request(map[string]any{"idempotency_key": key}))
+	other := serve(readingKeyTaken(request(map[string]any{"idempotency_key": key, "message": "the repeat's own body"})))
+	kept := heldCopy(t, rig.harness.client, subject)
+	first.requireHeld(t, "the first "+what, kept, false)
+	repeat.requireHeld(t, "the repeated "+what, kept, true)
+	other.requireKeyTaken(t, "the "+what+" with other words under the key", http.StatusOK, kept, countedMessage)
+	if rig.deps.senderLimit != nil {
+		repeat.requireUnnamed(t, "the repeated "+what)
+		rig.requireCount(t, sender, true)
+	}
 }
 
 func TestAPublishRepeatedUnderOneIdempotencyKeyAnswersTheStoredCopy(t *testing.T) {
@@ -74,42 +82,31 @@ func TestAPublishRepeatedUnderOneIdempotencyKeyAnswersTheStoredCopy(t *testing.T
 		first.requireNamed(t, "the first publish", sender)
 	})
 
-	t.Run("case: a repeat with no sender limit answers 200 with the stored copy and duplicate", func(t *testing.T) {
+	t.Run("case: a repeat with no sender limit answers 200 with the stored copy and duplicate; other words under the key learn the key is taken", func(t *testing.T) {
 		rig.deps.senderLimit = nil
 		const sender = "ses_repeat_publish"
 		subject := topic()
-		key := map[string]any{"idempotency_key": uuid.NewString()}
-		first := held(t, rig.publishFrom(t, sender, subject, key))
-		repeat := held(t, rig.publishFrom(t, sender, subject, map[string]any{"idempotency_key": key["idempotency_key"], "message": "the repeat's own body"}))
-		kept := heldCopy(t, rig.harness.client, subject)
-		first.requireHeld(t, "the first publish", kept, false)
-		repeat.requireHeld(t, "the repeated publish", kept, true)
+		rig.requireRepeatsUnderKey(t, "publish", sender, subject, uuid.NewString(), func(fields map[string]any) *http.Request {
+			return rig.publishRequestFrom(t, sender, subject, fields)
+		})
 	})
 
-	t.Run("case: a repeat under a sender limit that counts the session answers 200 with the stored copy and duplicate, and costs nothing", func(t *testing.T) {
+	t.Run("case: a repeat under a sender limit that counts the session answers 200 with the stored copy and duplicate, and costs nothing; other words under the key learn the key is taken", func(t *testing.T) {
 		rig.limit(4, 2)
 		const sender = "ses_repeat_limited_publish"
 		subject := topic()
-		key := map[string]any{"idempotency_key": uuid.NewString()}
-		first := held(t, rig.publishFrom(t, sender, subject, key))
-		repeat := held(t, rig.publishFrom(t, sender, subject, map[string]any{"idempotency_key": key["idempotency_key"], "message": "the repeat's own body"}))
-		kept := heldCopy(t, rig.harness.client, subject)
-		first.requireHeld(t, "the first publish", kept, false)
-		repeat.requireHeld(t, "the repeated publish", kept, true)
-		repeat.requireUnnamed(t, "the repeated publish")
-		rig.requireCount(t, sender, true)
+		rig.requireRepeatsUnderKey(t, "publish", sender, subject, uuid.NewString(), func(fields map[string]any) *http.Request {
+			return rig.publishRequestFrom(t, sender, subject, fields)
+		})
 	})
 
-	t.Run("case: a repeat under a key of the caller's own form answers 200 with the stored copy and duplicate", func(t *testing.T) {
+	t.Run("case: a repeat under a key of the caller's own form answers 200 with the stored copy and duplicate; other words under the key learn the key is taken", func(t *testing.T) {
 		rig.deps.senderLimit = nil
 		const sender = "ses_repeat_own_key_publish"
 		subject := topic()
-		key := map[string]any{"idempotency_key": "the-caller's-own-key-" + id.New()}
-		first := held(t, rig.publishFrom(t, sender, subject, key))
-		repeat := held(t, rig.publishFrom(t, sender, subject, map[string]any{"idempotency_key": key["idempotency_key"], "message": "the repeat's own body"}))
-		kept := heldCopy(t, rig.harness.client, subject)
-		first.requireHeld(t, "the first publish", kept, false)
-		repeat.requireHeld(t, "the repeated publish", kept, true)
+		rig.requireRepeatsUnderKey(t, "publish", sender, subject, "the-caller's-own-key-"+id.New(), func(fields map[string]any) *http.Request {
+			return rig.publishRequestFrom(t, sender, subject, fields)
+		})
 	})
 
 	storedTwice := func(t *testing.T, sender, subject string, fields map[string]any) {

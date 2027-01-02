@@ -1,0 +1,43 @@
+# c-contract-output parts (4) and (5) for envoy. A usage error prints "envoy PATH was not called:
+# N problems" on stderr, nothing on stdout, and exits 2. With --json each failure prints one RFC
+# 9457 object on stderr and nothing on stdout: a local usage error and a failure with no HTTP answer
+# have no status, and a failure after an HTTP answer has the answer's status. A success prints its
+# result on stdout and nothing on stderr.
+env ENVOY_TEST_ANCESTRY=timer
+
+envoy-exit 2 session list --limit 0
+! stdout .
+stderr '^envoy session list was not called: 1 problem$'
+envoy-exit 2 session list --limit 0 --json
+problem-only
+stderr '^\{"type":"urn:legion:cli:problem:USAGE","title":"Invalid command usage","detail":"envoy session list was not called: 1 problem",'
+! stderr '"status"'
+
+fake-start listener ENVOY_URL
+fake-route listener GET /v1/sessions refused.route
+envoy-exit 1 session list --json
+problem-only
+stderr '"type":"urn:legion:cli:problem:SERVER_REFUSED"'
+stderr '"title":'
+stderr '"detail":'
+stderr '"status":400'
+
+fake-route listener GET /v1/sessions page.route
+envoy-exit 0 session list
+stdout '^5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f\tconnected\tmachine-1\t/work/a\tAlpha\t1970-01-01T00:00:00Z$'
+! stderr .
+
+env ENVOY_URL=http://127.0.0.1:1
+envoy-exit 1 session list --json
+problem-only
+stderr '"code":"TRANSPORT"'
+! stderr '"status"'
+
+-- refused.route --
+[{"status":400,"body_file":"refused.json"}]
+-- refused.json --
+{"error":"the query is refused"}
+-- page.route --
+[{"headers":{"Envoy-Total":["1"]},"body_file":"page.json"}]
+-- page.json --
+[{"session_id":"5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f","state":"connected","machine_id":"machine-1","host":"h1","dir":"/work/a","port":0,"title":"Alpha","capabilities":[],"self_subscribed":false,"topics":[],"roles":[],"updated_at":1,"last_seen":2,"delivery":"stream"}]

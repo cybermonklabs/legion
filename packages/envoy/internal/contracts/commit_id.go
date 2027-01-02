@@ -1,14 +1,13 @@
 package contracts
 
 import (
-	"regexp"
 	"strings"
 )
 
-var commitIDForm = regexp.MustCompile(CommitIDPattern)
+var commitIDForm = lazyRegexp(CommitIDPattern)
 
 func ValidCommitID(id string) bool {
-	return commitIDForm.MatchString(id)
+	return commitIDForm().MatchString(id)
 }
 
 // ZeroCommitID reports the all-zero id of a supported object format.

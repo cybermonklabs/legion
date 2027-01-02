@@ -288,7 +288,7 @@ func readRemovalBody(r *recordReader) *RemovalBody {
 	r.keys([]string{"first_at", "origin_project"})
 	v := new(RemovalBody)
 	v.FirstAt = r.integerWithin("first_at", 1, JSONSequenceMax)
-	v.OriginProject = r.matching("origin_project", projectKeyPattern.MatchString, "a project key")
+	v.OriginProject = r.matching("origin_project", projectKeyPattern().MatchString, "a project key")
 	return v
 }
 

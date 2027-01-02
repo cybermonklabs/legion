@@ -1,0 +1,131 @@
+# topic publish: success in text and JSON with a payload and --keep, the listener's refusal of an
+# agent topic (cmd/listener/api.go answers 400 "cannot publish to agent topics; use
+# /v1/messages/send for direct agent messages"), which keeps the listener's reason and names
+# envoy session send (spec line 1232), an unknown outcome, answers that are no receipt, and the
+# payload refusal.
+env ENVOY_TEST_ANCESTRY=timer
+fake-start listener ENVOY_URL
+fake-route listener POST /v1/messages/publish published.route
+
+# leaf: topic publish output,whole
+envoy-exit 0 topic publish notifications.team.example --message hello --idempotency-key key-1
+stdout '^Published e-2 to notifications.team.example: 2 recipients$'
+fake-fed listener stdout
+fake-field listener POST /v1/messages/publish /message 1 '^hello$'
+
+# leaf: topic publish json
+envoy-exit 0 topic publish notifications.team.example --message hello --idempotency-key key-2 --payload-json '{"n":1}' --keep --json
+cmp stdout published.json
+fake-fed listener stdout
+
+# leaf: topic publish fields
+envoy-exit 0 topic publish notifications.team.example --message hello --idempotency-key key-10 --fields event_id
+stdout '^e-2$'
+
+# leaf: topic publish refused-field
+fake-mark listener
+envoy-exit 2 topic publish notifications.team.example --message hello --idempotency-key key-11 --fields nope
+! stdout .
+stderr 'Available fields: format, event_id, '
+fake-idle listener
+
+# leaf: topic publish stderr
+fake-route listener POST /v1/messages/publish agent.route
+envoy-exit 1 topic publish notifications.agent.7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message hello --idempotency-key key-3 --json
+! stdout .
+stderr '"code":"SERVER_REFUSED"'
+stderr 'Cannot publish to agent topics; use /v1/messages/send for direct agent messages.'
+stderr 'envoy session send'
+
+fake-route listener POST /v1/messages/publish lost.route
+envoy-exit 75 topic publish notifications.team.example --message hello --idempotency-key key-4 --json
+! stdout .
+stderr '"applied":"unknown"'
+stderr '"idempotency_key":"key-4"'
+
+# A 200 answer that is no listener receipt (no event_id) ends as an answer whose bytes cannot be
+# read does: the listener may hold the message and its answer was lost, and the key is named.
+# A 202 answer means the listener stored the message, whatever its body.
+fake-route listener POST /v1/messages/publish empty-sent.route
+envoy-exit 1 topic publish notifications.team.example --message hello --idempotency-key key-5 --json
+! stdout .
+stderr '"code":"INVALID_ANSWER"'
+stderr '"applied":"answer_lost"'
+stderr '"idempotency_key":"key-5"'
+
+fake-route listener POST /v1/messages/publish empty-kept.route
+envoy-exit 1 topic publish notifications.team.example --message hello --idempotency-key key-6 --json
+! stdout .
+stderr '"code":"KEPT"'
+stderr '"applied":"yes"'
+stderr '"idempotency_key":"key-6"'
+stderr '"status":202'
+
+fake-route listener POST /v1/messages/publish null-sent.route
+envoy-exit 1 topic publish notifications.team.example --message hello --idempotency-key key-7 --json
+! stdout .
+stderr '"code":"INVALID_ANSWER"'
+stderr '"applied":"answer_lost"'
+stderr '"idempotency_key":"key-7"'
+
+fake-route listener POST /v1/messages/publish null-kept.route
+envoy-exit 1 topic publish notifications.team.example --message hello --idempotency-key key-8 --json
+! stdout .
+stderr '"code":"KEPT"'
+stderr '"applied":"yes"'
+stderr '"idempotency_key":"key-8"'
+stderr '"status":202'
+
+fake-route listener POST /v1/messages/publish unkeyed-kept.route
+envoy-exit 1 topic publish notifications.team.example --message hello --idempotency-key key-9 --json
+! stdout .
+stderr '"code":"KEPT"'
+stderr '"applied":"yes"'
+stderr '"idempotency_key":"key-9"'
+stderr '"status":202'
+
+envoy-exit 2 topic publish notifications.team.example --message hello --payload-json '{bad'
+stderr 'payload-json must contain valid JSON'
+
+fake-expect listener expect.json
+
+-- published.route --
+[{"body_file":"published.json"}]
+-- published.json --
+{"event_id":"e-2","source":"agent","source_event_id":"","topic":"notifications.team.example","dedupe_key":"","payload_summary":"","trace_id":"","recipients":2}
+-- agent.route --
+[{"status":400,"body_file":"agent.json"}]
+-- agent.json --
+{"error":"cannot publish to agent topics; use /v1/messages/send for direct agent messages"}
+-- lost.route --
+[{"drop":true}]
+-- empty-sent.route --
+[{"body_file":"empty.json"}]
+-- empty-kept.route --
+[{"status":202,"body_file":"empty.json"}]
+-- null-sent.route --
+[{"body_file":"null.json"}]
+-- null-kept.route --
+[{"status":202,"body_file":"null.json"}]
+-- unkeyed-kept.route --
+[{"status":202,"body_file":"no-event.json"}]
+-- empty.json --
+{}
+-- null.json --
+null
+-- no-event.json --
+{"topic":"notifications.team.example","recipients":0,"kept":true}
+-- expect.json --
+[
+  {"method":"POST","path":"/v1/messages/publish","body":{"source":"agent","message":"hello","idempotency_key":"key-1","topic":"notifications.team.example"}},
+  {"method":"POST","path":"/v1/messages/publish","body":{"source":"agent","message":"hello","idempotency_key":"key-2","topic":"notifications.team.example","payload":"{\"n\":1}","keep":true}},
+  {"method":"POST","path":"/v1/messages/publish","body":{"source":"agent","message":"hello","idempotency_key":"key-10","topic":"notifications.team.example"}},
+  {"method":"POST","path":"/v1/messages/publish","body":{"source":"agent","message":"hello","idempotency_key":"key-3","topic":"notifications.agent.7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"}},
+  {"method":"POST","path":"/v1/messages/publish","body":{"source":"agent","message":"hello","idempotency_key":"key-4","topic":"notifications.team.example"}},
+  {"method":"POST","path":"/v1/messages/publish","body":{"source":"agent","message":"hello","idempotency_key":"key-4","topic":"notifications.team.example"}},
+  {"method":"POST","path":"/v1/messages/publish","body":{"source":"agent","message":"hello","idempotency_key":"key-5","topic":"notifications.team.example"}},
+  {"method":"POST","path":"/v1/messages/publish","body":{"source":"agent","message":"hello","idempotency_key":"key-6","topic":"notifications.team.example"}},
+  {"method":"POST","path":"/v1/messages/publish","body":{"source":"agent","message":"hello","idempotency_key":"key-7","topic":"notifications.team.example"}},
+  {"method":"POST","path":"/v1/messages/publish","body":{"source":"agent","message":"hello","idempotency_key":"key-8","topic":"notifications.team.example"}},
+  {"method":"POST","path":"/v1/messages/publish","body":{"source":"agent","message":"hello","idempotency_key":"key-9","topic":"notifications.team.example"}}
+]

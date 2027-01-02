@@ -1,0 +1,253 @@
+# An agent of the launcher: a socket that names the session, a listener, and a broker trade
+# under the socket's session. Each call below is one such an agent makes, with the value it gets;
+# where the spec (v99) fixes the value, its line is named beside the call.
+env ENVOY_TEST_ANCESTRY=omp
+env ENVOY_TEST_SOCKET_TIMEOUT=2s
+fake-start socket ENVOY_AGENT_SOCKET unix
+fake-route socket GET /session session.route
+fake-route socket POST /subscribe followed.route
+fake-route socket POST /role not-now.route
+fake-start listener ENVOY_URL
+fake-route listener POST /v1/messages/send sent.route
+fake-route listener POST /v1/messages/publish published.route
+fake-route listener GET /v1/sessions page.route
+fake-route listener GET /v1/roles/nobody not-now.route
+broker-start
+
+# topic follow sends the topic as typed; Envoy's program makes it whole. --json prints the
+# answer's bytes.
+envoy-exit 0 topic follow team.infra.all
+stdout 'notifications\.team\.infra\.all'
+stdout 'slow'
+envoy-exit 0 topic follow team.infra.all --json
+cmp stdout followed.json
+
+# On the socket, a refusal shows in its own words, and the role change goes once (spec 366: a
+# role change is an unkeyed write, with no second attempt).
+envoy-exit 1 role claim other
+! stdout .
+stderr 'not now'
+
+# Spec 310: the command reads GET /session before each write, so each call starts with it: the
+# pin, and the write's own read (role-claim.txtar, topic-follow.txtar).
+fake-expect socket socket-expect.json
+
+# The whole send line, with the message on stdin. The body names the socket's session as
+# source_session, and the request carries that session's login. A 200 answer exits 0; a 202
+# (stored, not taken) exits 1 (spec 376, session-send.txtar).
+fake-mark listener
+stdin question.txt
+exec $CLI_BINARY session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file - --in-reply-to m1 --urgency high --expects-reply false --idempotency-key k1
+fake-fed listener stdout
+stdin question.txt
+exec $CLI_BINARY session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file - --in-reply-to m1 --urgency high --expects-reply false --idempotency-key k1 --json
+cmp stdout sent.json
+
+# --keep=false sends "keep": false (spec 380). A bool flag takes its value after =, so in
+# --keep false the word false is a second operand, and the call exits 2 with no request.
+stdin question.txt
+exec $CLI_BINARY topic publish notifications.role.infra-tester --message-file - --keep=false --idempotency-key k1 --json
+cmp stdout published.json
+fake-mark listener
+envoy-exit 2 topic publish notifications.role.infra-tester --message-file question.txt --keep false --idempotency-key k1
+! stdout .
+stderr .
+fake-idle listener
+
+# On the listener, a refusal of a send and of a role lookup shows in its own words and goes once
+# (spec 368: another refusal ends the call with no second attempt). The problem text writes the
+# listener's words as a sentence, so the words match without their case.
+fake-route listener POST /v1/messages/send not-now.route
+envoy-exit 1 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file question.txt --idempotency-key k2
+! stdout .
+stderr '(?i)not now'
+envoy-exit 1 role view nobody
+! stdout .
+stderr '(?i)not now'
+
+# session list with --title and --limit: the query holds title, limit and subagents=false
+# (spec 1246, 1248, 1251), and no include key.
+fake-mark listener
+envoy-exit 0 session list --title INFRA-13 --limit 5
+fake-fed listener stdout
+
+fake-expect listener listener-expect.json
+
+# Bare envoy exits 0 and names each command; the help of each command exits 0 with its usage
+# and --json.
+fake-mark socket
+fake-mark listener
+exec $CLI_BINARY
+stdout 'session list'
+stdout 'session view'
+stdout 'session send'
+stdout 'topic list'
+stdout 'topic follow'
+stdout 'topic unfollow'
+stdout 'topic publish'
+stdout 'role claim'
+stdout 'role view'
+stdout 'inbox view'
+envoy-exit 0 session list --help
+stdout 'Usage'
+stdout 'envoy session list'
+stdout '--json'
+envoy-exit 0 session view --help
+stdout 'Usage'
+stdout 'envoy session view'
+stdout '--json'
+envoy-exit 0 session send --help
+stdout 'Usage'
+stdout 'envoy session send'
+stdout '--json'
+envoy-exit 0 topic list --help
+stdout 'Usage'
+stdout 'envoy topic list'
+stdout '--json'
+envoy-exit 0 topic follow --help
+stdout 'Usage'
+stdout 'envoy topic follow'
+stdout '--json'
+envoy-exit 0 topic unfollow --help
+stdout 'Usage'
+stdout 'envoy topic unfollow'
+stdout '--json'
+envoy-exit 0 topic publish --help
+stdout 'Usage'
+stdout 'envoy topic publish'
+stdout '--json'
+envoy-exit 0 role claim --help
+stdout 'Usage'
+stdout 'envoy role claim'
+stdout '--json'
+envoy-exit 0 role view --help
+stdout 'Usage'
+stdout 'envoy role view'
+stdout '--json'
+envoy-exit 0 inbox view --help
+stdout 'Usage'
+stdout 'envoy inbox view'
+stdout '--json'
+
+# A wrong call exits 2 with stderr and no stdout, and asks for nothing. A group with no word
+# prints its help and exits 0 (parent spec v39 line 56).
+envoy-exit 0 session
+stdout 'send'
+envoy-exit 2 session drop
+! stdout .
+stderr .
+envoy-exit 2 session send
+! stdout .
+stderr .
+envoy-exit 2 session send a
+! stdout .
+stderr .
+envoy-exit 2 session send a b --message-file -
+! stdout .
+stderr .
+envoy-exit 2 session send a --message-file /there/is/none
+! stdout .
+stderr .
+envoy-exit 2 session send a --message-file - --urgency now
+! stdout .
+stderr .
+envoy-exit 2 session list more
+! stdout .
+stderr .
+envoy-exit 2 session list --limit 0
+! stdout .
+stderr .
+envoy-exit 2 session view
+! stdout .
+stderr .
+envoy-exit 2 topic follow
+! stdout .
+stderr .
+envoy-exit 2 topic unfollow
+! stdout .
+stderr .
+envoy-exit 2 topic publish
+! stdout .
+stderr .
+envoy-exit 2 role claim
+! stdout .
+stderr .
+envoy-exit 2 inbox view --limit 51
+! stdout .
+stderr .
+envoy-exit 2 topic list --what
+! stdout .
+stderr .
+fake-idle socket
+fake-idle listener
+
+# The login goes to no other host. First the other host answers the lookup itself. Then a
+# listener answers 307 with the other host in Location: the command follows no redirect, exits
+# 1, and the other host gets no request.
+fake-start elsewhere ELSEWHERE_URL
+fake-route elsewhere GET /v1/roles/lead holder.route
+env ENVOY_URL=$ELSEWHERE_URL
+envoy-exit 0 role view lead
+fake-count elsewhere GET /v1/roles/lead 1
+fake-start here ENVOY_URL
+subst redirect.in redirect.route
+fake-route here GET /v1/roles/lead redirect.route
+fake-mark elsewhere
+envoy-exit 1 role view lead
+! stdout .
+fake-idle elsewhere
+fake-expect here here-expect.json
+
+broker-trades only 5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f
+
+-- question.txt --
+Is main green?
+-- session.route --
+[{"body_file":"session.json"}]
+-- session.json --
+{"session":"5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f","title":"INFRA-12 implementer","machine_id":"pod-3","dir":"/work","role":"infra-lead","connected":true,"topics":[{"topic":"notifications.team.infra.all","source":"both"}],"refused":[{"topic":"notifications.team.other.all","reason":"not in the project"}]}
+-- followed.route --
+[{"body_file":"followed.json"}]
+-- followed.json --
+{"added":["notifications.team.infra.all"],"already":[],"refused":[],"warnings":["slow"]}
+-- not-now.route --
+[{"status":404,"body_file":"not-now.json"},{"status":404,"body_file":"not-now.json"}]
+-- not-now.json --
+{"error":"not now","code":"test"}
+-- sent.route --
+[{"body_file":"sent.json"}]
+-- sent.json --
+{"event_id":"e1","recipient":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0","recipient_state":"live","state":"connected"}
+-- published.route --
+[{"body_file":"published.json"}]
+-- published.json --
+{"event_id":"e1","holder":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0","holder_state":"live"}
+-- page.route --
+[{"headers":{"Envoy-Total":["1"]},"body_file":"page.json"}]
+-- page.json --
+[{"session_id":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0","state":"live","machine_id":"pod-4","host":"pod-4","dir":"/work","port":0,"title":"INFRA-13 tester","capabilities":[],"self_subscribed":false,"topics":["notifications.agent.7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"],"roles":["infra-tester"],"updated_at":1,"last_seen":1798862885000,"delivery":"stream"}]
+-- holder.route --
+[{"body_file":"holder.json"}]
+-- holder.json --
+{"capabilities":[],"claim_revision":3,"dir":"/work","holder":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0","holder_state":"live","host":"pod-4","last_seen":5,"machine_id":"pod-4","role":"lead","title":"INFRA-13 tester"}
+-- redirect.in --
+[{"status":307,"headers":{"Location":["${ELSEWHERE_URL}/v1/roles/lead"]}}]
+-- socket-expect.json --
+[
+  {"method":"GET","path":"/session"}, {"method":"GET","path":"/session"}, {"method":"POST","path":"/subscribe","body":{"topics":["team.infra.all"]}},
+  {"method":"GET","path":"/session"}, {"method":"GET","path":"/session"}, {"method":"POST","path":"/subscribe","body":{"topics":["team.infra.all"]}},
+  {"method":"GET","path":"/session"}, {"method":"GET","path":"/session"}, {"method":"POST","path":"/role","body":{"role":"other"}}
+]
+-- listener-expect.json --
+[
+  {"method":"POST","path":"/v1/messages/send","authorization":true,"body":{"source":"agent","source_session":"5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f","message":"Is main green?\n","idempotency_key":"k1","in_reply_to":"m1","urgency":"high","expects_reply":false,"target_session":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"}},
+  {"method":"POST","path":"/v1/messages/send","authorization":true,"body":{"source":"agent","source_session":"5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f","message":"Is main green?\n","idempotency_key":"k1","in_reply_to":"m1","urgency":"high","expects_reply":false,"target_session":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"}},
+  {"method":"POST","path":"/v1/messages/publish","authorization":true,"body":{"source":"agent","source_session":"5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f","message":"Is main green?\n","idempotency_key":"k1","topic":"notifications.role.infra-tester","keep":false}},
+  {"method":"POST","path":"/v1/messages/send","authorization":true,"body":{"source":"agent","source_session":"5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f","message":"Is main green?\n","idempotency_key":"k2","target_session":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"}},
+  {"method":"GET","path":"/v1/roles/nobody","authorization":true},
+  {"method":"GET","path":"/v1/sessions","authorization":true,"query":{"limit":["5"],"subagents":["false"],"title":["INFRA-13"]}}
+]
+-- here-expect.json --
+[
+  {"method":"GET","path":"/v1/roles/lead","authorization":true}
+]

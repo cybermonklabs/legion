@@ -1,0 +1,56 @@
+# c-socket part (2), R40, on each socket kind: the command makes no topic rule of its own. topic
+# follow of a role's topic and of another agent's inbox each sends one POST /subscribe, which the
+# draft 11 fake refuses with invalid (400): the command exits 1 with the socket's code and reason,
+# and the socket saves nothing. The same two topics, to a socket that takes them, each send one
+# POST /subscribe and exit 0 with the one saved subscription. Nothing reaches the listener.
+env ENVOY_TEST_ANCESTRY=omp
+env ENVOY_TEST_SOCKET_TIMEOUT=2s
+fake-start socket ENVOY_AGENT_SOCKET unix
+fake-start listener ENVOY_URL
+kind-session session.route 5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f
+fake-route socket GET /session session.route
+fake-route socket POST /subscribe subscribe.route
+
+envoy-exit 1 topic follow notifications.role.example-lead
+! stdout .
+stderr '^invalid: notifications.role.example-lead is a role.s topic: its mail goes to who has the role, so take the role'
+
+envoy-exit 1 topic follow notifications.agent.7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --json
+! stdout .
+stderr '"code":"invalid"'
+stderr '"status":400'
+stderr 'notifications.agent.7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 is another agent.s inbox: its mail goes to that agent only'
+
+envoy-exit 0 topic follow notifications.role.example-lead
+stdout '^Added: notifications.role.example-lead$'
+
+envoy-exit 0 topic follow notifications.agent.7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --json
+cmp stdout added-inbox.json
+
+fake-count socket POST /subscribe 4
+fake-expect socket expect.json
+fake-idle listener
+broker-trades none
+
+-- subscribe.route --
+[
+  {"status":400,"body_file":"invalid-role.json"},
+  {"status":400,"body_file":"invalid-inbox.json"},
+  {"body_file":"added-role.json"},
+  {"body_file":"added-inbox.json"}
+]
+-- invalid-role.json --
+{"code":"invalid","error":"notifications.role.example-lead is a role's topic: its mail goes to who has the role, so take the role"}
+-- invalid-inbox.json --
+{"code":"invalid","error":"notifications.agent.7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 is another agent's inbox: its mail goes to that agent only"}
+-- added-role.json --
+{"added":["notifications.role.example-lead"],"already":[],"refused":[],"warnings":[]}
+-- added-inbox.json --
+{"added":["notifications.agent.7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"],"already":[],"refused":[],"warnings":[]}
+-- expect.json --
+[
+  {"method":"GET","path":"/session"}, {"method":"GET","path":"/session"}, {"method":"POST","path":"/subscribe","body":{"topics":["notifications.role.example-lead"]}},
+  {"method":"GET","path":"/session"}, {"method":"GET","path":"/session"}, {"method":"POST","path":"/subscribe","body":{"topics":["notifications.agent.7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"]}},
+  {"method":"GET","path":"/session"}, {"method":"GET","path":"/session"}, {"method":"POST","path":"/subscribe","body":{"topics":["notifications.role.example-lead"]}},
+  {"method":"GET","path":"/session"}, {"method":"GET","path":"/session"}, {"method":"POST","path":"/subscribe","body":{"topics":["notifications.agent.7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"]}}
+]

@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 )
@@ -70,12 +71,14 @@ type presenceWire struct {
 	Mail             *PresenceMail `json:"mail,omitempty"`
 }
 
-var orderedInstanceID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+var orderedInstanceID = sync.OnceValue(func() *regexp.Regexp {
+	return regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+})
 
 // OrderedInstanceID says whether id is a UUID of version 7 as lowercase text. Such an id begins with the time
 // at which it was made. So of two processes that each make one as they start, the one with the greater text
 // started last, as far as the clocks of their machines agree.
-func OrderedInstanceID(id string) bool { return orderedInstanceID.MatchString(id) }
+func OrderedInstanceID(id string) bool { return orderedInstanceID().MatchString(id) }
 
 func PresenceKey(sid, clientInstanceID string) (string, error) {
 	if err := checkNativeSessionID(sid); err != nil {
@@ -156,7 +159,7 @@ func (m *PresenceMail) valid() bool {
 	if m.MailboxID == "" {
 		return len(m.AtHost) == 0
 	}
-	if len(m.MailboxID) > PresenceMailIdentityMaxBytes || !mailboxIDPattern.MatchString(m.MailboxID) || len(m.AtHost) > PresenceMailboxesMax {
+	if len(m.MailboxID) > PresenceMailIdentityMaxBytes || !mailboxIDPattern().MatchString(m.MailboxID) || len(m.AtHost) > PresenceMailboxesMax {
 		return false
 	}
 	for session, seq := range m.AtHost {
@@ -247,7 +250,7 @@ func DecodePresence(raw []byte) (Presence, error) {
 }
 
 func validCapability(word string) bool {
-	return len(word) <= PresenceCapabilityMaxBytes && capabilityPattern.MatchString(word)
+	return len(word) <= PresenceCapabilityMaxBytes && capabilityPattern().MatchString(word)
 }
 
 func decodeCapabilities(r *recordReader) []string {

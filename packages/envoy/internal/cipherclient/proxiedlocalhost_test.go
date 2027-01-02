@@ -23,7 +23,7 @@ func TestNewRefusesOnlyASpellingOfLocalhostThatGoSendsToAProxy(t *testing.T) {
 		"http://broker.example.test":   false,
 		"http://localhost.example.com": false,
 	} {
-		_, err := New(Config{BrokerURL: cipheraddr.New(address), Key: testKey(t), Subject: NewMetadataIdentity("example-audience")})
+		_, err := New(Config{BrokerURL: cipheraddr.New(address), Key: testKey(t), Subject: NewMetadataIdentity("example-audience", os.Getenv)})
 		if (err != nil) != refused || (refused && !strings.Contains(err.Error(), "HTTP_PROXY")) {
 			t.Errorf("New for a broker at %q = %v, want a refusal: %t", address, err, refused)
 		}
@@ -65,7 +65,7 @@ func TestACredentialsFileHoldsNoAddressAtASpellingOfLocalhostThatGoSendsToAProxy
 				t.Fatal(err)
 			}
 			t.Setenv(credentialsFileVar, path)
-			source, _, err := externalAccountFor("example-audience")
+			source, _, err := externalAccountFor("example-audience", os.Getenv)
 			switch {
 			case row.kind != "external_account":
 				if source != nil || err != nil {

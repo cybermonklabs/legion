@@ -36,7 +36,7 @@ func SourceProjects(payload map[string]json.RawMessage, isCheck bool) []string {
 		}
 		projects = append(projects, *given)
 	}
-	if slices.ContainsFunc(projects, func(project string) bool { return !projectKey.MatchString(project) }) {
+	if slices.ContainsFunc(projects, func(project string) bool { return !projectKey().MatchString(project) }) {
 		return nil
 	}
 	slices.Sort(projects)

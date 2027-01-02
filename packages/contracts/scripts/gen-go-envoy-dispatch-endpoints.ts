@@ -108,7 +108,7 @@ function leafLimits(schema: z.ZodType): string[] {
   }
   const least = minLength ?? minItems ?? minimum ?? 0;
   return [
-    ...(pattern === undefined ? [] : ["pattern: dispatchRequestIDPattern"]),
+    ...(pattern === undefined ? [] : ["pattern: dispatchRequestIDPattern()"]),
     ...(least === 0 ? [] : [`least: ${least}`]),
     ...(maxItems === undefined ? [] : [`most: ${maxItems}`]),
   ];
@@ -117,7 +117,7 @@ function leafLimits(schema: z.ZodType): string[] {
 function shape(schema: z.ZodType): string {
   const name = goName(schema);
   if (name === "Envelope") return "{kind: bodyEnvelope}";
-  if (name !== undefined) return shapeName(name);
+  if (name !== undefined) return `${shapeName(name)}()`;
   return shapeLiteral(schema);
 }
 
@@ -134,7 +134,7 @@ function shapeLiteral(schema: z.ZodType): string {
   }
   if (schema instanceof z.ZodArray) {
     const element = shape(schema.element as z.ZodType);
-    const items = `items: &${element.startsWith("{") ? "bodyShape" : ""}${element}`;
+    const items = `items: ${element.startsWith("{") ? `&bodyShape${element}` : `new(${element})`}`;
     return `{${["kind: bodyArray", ...leafLimits(schema), items].join(", ")}}`;
   }
   if (schema instanceof z.ZodDiscriminatedUnion) {
@@ -167,7 +167,7 @@ function spaced(name: string): string {
 function decoder(name: string): string {
   return `// Decode${name} reads a body that ${name}Schema declares, and refuses any other.
 func Decode${name}(raw []byte) (${name}, error) {
-	return decodeBody[${name}](${JSON.stringify(spaced(name))}, ${shapeName(name)}, raw)
+	return decodeBody[${name}](${JSON.stringify(spaced(name))}, ${shapeName(name)}(), raw)
 }`;
 }
 
@@ -179,7 +179,10 @@ export function renderEnvoyDispatchEndpointsGo(): string {
 
 package listenerwire
 
-import "regexp"
+import (
+	"regexp"
+	"sync"
+)
 
 // Why an endpoint for Dispatch answers unavailable: its bound of requests in flight is full, a store
 // or the message bus failed it, the copy it reads is refilling, or the answer is past the message
@@ -224,7 +227,7 @@ ${written.map(([name, schema]) => goStruct(name, schema)).join("\n\n")}
 
 ${read.map(([name]) => decoder(name)).join("\n\n")}
 
-${bodies.map(([name, schema]) => `var ${shapeName(name)} = bodyShape${shapeLiteral(schema)}`).join("\n\n")}
+${bodies.map(([name, schema]) => `var ${shapeName(name)} = sync.OnceValue(func() bodyShape { return bodyShape${shapeLiteral(schema)} })`).join("\n\n")}
 `;
 }
 

@@ -204,14 +204,14 @@ type SessionRefuseResult struct {
 }
 
 func (r *recordReader) storeID(key string) string {
-	return r.matching(key, sessionStoreIDPattern.MatchString,
+	return r.matching(key, sessionStoreIDPattern().MatchString,
 		fmt.Sprintf("1 to %d letters, digits, dots, hyphens and underscores", SessionStoreIDMaxBytes))
 }
 
 const sessionWordForm = "one lowercase word of at most 64 bytes"
 
 func (r *recordReader) sessionWord(key string) string {
-	return r.matching(key, sessionWordPattern.MatchString, sessionWordForm)
+	return r.matching(key, sessionWordPattern().MatchString, sessionWordForm)
 }
 
 func (r *recordReader) sessionWordOr(key string, known []string, other string) string {

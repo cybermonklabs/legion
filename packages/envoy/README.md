@@ -32,6 +32,7 @@ A repeat under any other key also arrives again where somebody deleted the copy 
 `.github/workflows/release.yaml` builds the Envoy image and release archives. `.github/workflows/release-envoy-listener.yaml` publishes and attests them.
 Development, test and operator tools also live in these modules, but are not deployment programs.
 Bazel uses `cmd/spec-check` and `cmd/architecture-check` to check the repository's spec files and architecture notes.
+`cmd/envoy` builds the `envoy` command, which no release ships yet; `ARCHITECTURE.md`, "The `envoy` command", describes it.
 
 ## Development
 

@@ -200,7 +200,7 @@ func TestABadTTLExitsTwo(t *testing.T) {
 func TestATTLTheBrokerDidNotGiveEndsWhatTheRequestMade(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
-	const session = "session-ttl"
+	const session = sessionC
 	b := newTTLBroker(t, session)
 	keyDir := newKeyDir(t)
 	for _, tc := range []struct {
@@ -222,7 +222,8 @@ func TestATTLTheBrokerDidNotGiveEndsWhatTheRequestMade(t *testing.T) {
 		{"request denied", []string{"request", "OLD_DENIED", "--ttl", "2m"}, exitDenied, "", "", "", "lifetime"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			stdout, stderr, exit := runAgentSecrets(t, binary, b.srv.URL, keyDir, []string{"OMP_SESSION_ID=" + session}, tc.args...)
+			program, argv := underOhMyPi(t, binary, tc.args...)
+			stdout, stderr, exit := runAgentSecrets(t, program, b.srv.URL, keyDir, []string{"OMP_SESSION_ID=" + session}, argv...)
 			_, lifetimes, _, revoked, cancelled := b.take()
 			if len(lifetimes) != 1 || lifetimes[0] != 120 {
 				t.Fatalf("signed lifetimes = %v, want one request signing 120", lifetimes)
@@ -252,7 +253,7 @@ func TestATTLTheBrokerDidNotGiveEndsWhatTheRequestMade(t *testing.T) {
 func TestExplicitCancelAndRevokeSendASessionBody(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
-	for _, session := range []string{"", "session-a"} {
+	for _, session := range []string{"", sessionA} {
 		t.Run("session="+session, func(t *testing.T) {
 			broker := newTTLBroker(t, session)
 			keyDir := newKeyDir(t)
@@ -264,7 +265,8 @@ func TestExplicitCancelAndRevokeSendASessionBody(t *testing.T) {
 				{args: []string{"revoke", "grant-own"}, revoked: "grant-own"},
 				{args: []string{"grant", "revoke", "grant-own"}, revoked: "grant-own"},
 			} {
-				stdout, stderr, code := runAgentSecrets(t, binary, broker.srv.URL, keyDir, []string{"OMP_SESSION_ID=" + session}, row.args...)
+				program, argv := underOhMyPi(t, binary, row.args...)
+				stdout, stderr, code := runAgentSecrets(t, program, broker.srv.URL, keyDir, []string{"OMP_SESSION_ID=" + session}, argv...)
 				_, _, _, revoked, cancelled := broker.take()
 				if code != 0 || strings.Join(revoked, ",") != row.revoked || strings.Join(cancelled, ",") != row.cancelled {
 					t.Fatalf("%v: exit %d, stdout %q, stderr %q, revoked %v, cancelled %v; want action with session_id %q",

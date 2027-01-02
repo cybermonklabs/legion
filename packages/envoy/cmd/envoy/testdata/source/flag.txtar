@@ -1,0 +1,21 @@
+# c-source part (5) (verification v59 line 67): session send S --source envoy exits 2 and names
+# the form without the flag, with placeholders and no word of the call (parent 204); --source human
+# exits 2 as an unknown flag. Neither sends.
+env ENVOY_TEST_ANCESTRY=timer
+fake-start listener ENVOY_URL
+
+envoy-exit 2 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --source envoy --message hello
+! stdout .
+stderr 'envoy session send SESSION --message TEXT'
+! stderr hello
+envoy-exit 2 topic publish notifications.team.example --source envoy --message-file body.txt --json
+! stdout .
+stderr '"code":"USAGE"'
+stderr 'envoy topic publish TOPIC --json --message-file PATH'
+envoy-exit 2 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --source human --message hello
+! stdout .
+stderr 'Unknown flag --source\.'
+fake-idle listener
+
+-- body.txt --
+hello

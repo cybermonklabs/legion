@@ -1,0 +1,60 @@
+# c-writes part (2) on the standalone path and on each socket kind: a failure before any request
+# byte goes out. To the listener: the testhooks seam ENVOY_TEST_LISTENER_REFUSED_DIALS refuses the
+# first listener dial after the fake counted the connection (a real TCP fake cannot refuse one
+# dial and take the next). A keyed send records two connections, 125 to 250 ms apart, and one
+# request. When the second dial is refused too, there is no third: two connections, no request,
+# exit 1 and applied no (nothing is stored). To the socket: the fake socket closes its first two
+# connections before it reads a byte and takes the third, the pin's GET /session; topic follow
+# records those three connections about 50 ms apart, then the write's own connection, which reads
+# GET /session again before its one POST /subscribe (B02). The first three dials are the wait for
+# the socket, no write attempts. (The socket that never answers is socket/wait.txtar.)
+[socket] env ENVOY_TEST_ANCESTRY=omp
+[!socket] env ENVOY_TEST_ANCESTRY=timer
+env ENVOY_TEST_SOCKET_TIMEOUT=2s
+env ENVOY_MACHINE_ID=machine-1
+[socket] fake-start socket ENVOY_AGENT_SOCKET unix
+[socket] kind-session session.route 5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f
+[socket] fake-route socket GET /session session.route
+
+[socket] fake-route socket POST /subscribe added.route
+[socket] fake-refuse socket 2
+[socket] envoy-exit 0 topic follow notifications.team.example
+[socket] stdout '^Added: notifications.team.example$'
+[socket] fake-contacts socket 4 4
+[socket] fake-contact-gaps socket 45 150 3
+[socket] fake-count socket POST /subscribe 1
+
+fake-start listener ENVOY_URL
+fake-route listener POST /v1/messages/send sent.route
+env ENVOY_TEST_LISTENER_REFUSED_DIALS=1
+envoy-exit 0 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file body.txt --idempotency-key key-1
+stdout '^Sent e-1 to 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 \(connected\)$'
+fake-contacts listener 2 2
+fake-contact-gaps listener 125 300
+fake-count listener POST /v1/messages/send 1
+
+fake-start listener2 ENVOY_URL
+fake-route listener2 POST /v1/messages/send sent.route
+env ENVOY_TEST_LISTENER_REFUSED_DIALS=2
+envoy-exit 1 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file body.txt --idempotency-key key-2 --json
+! stdout .
+stderr '"code":"TRANSPORT"'
+stderr '"applied":"no"'
+fake-contacts listener2 2 2
+fake-contact-gaps listener2 125 300
+fake-count listener2 POST /v1/messages/send 0
+
+-- added.route --
+[{"body_file":"added.json"}]
+-- added.json --
+{"added":["notifications.team.example"],"already":[],"refused":[],"warnings":[]}
+-- body.txt --
+hello
+-- sent.route --
+[{"body_file":"sent.json"}]
+-- sent.json --
+{"event_id":"e-1","source":"agent","source_event_id":"","topic":"","dedupe_key":"","payload_summary":"","trace_id":"","recipient":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0","state":"connected"}
+-- published.route --
+[{"body_file":"published.json"}]
+-- published.json --
+{"event_id":"e-2","source":"agent","source_event_id":"","topic":"notifications.team.example","dedupe_key":"","payload_summary":"","trace_id":"","recipients":2}

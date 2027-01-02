@@ -1,0 +1,57 @@
+# c-envoy-ops parts (1) and (7) (verification v59 line 59): each input of envoy_send and
+# envoy_publish (spec v97 Design "Envoy tool map") has its flag on session send and topic
+# publish, and the listener's body holds it. --expires-at takes milliseconds since 1970 and its
+# help says so; --expects-reply false sends the JSON value false. --urgency and --expects-reply
+# refuse a value outside their lists with exit 2, before any request.
+env ENVOY_TEST_ANCESTRY=timer
+fake-start listener ENVOY_URL
+fake-route listener POST /v1/messages/send sent.route
+fake-route listener POST /v1/messages/publish published.route
+
+# tool: envoy_send
+envoy-exit 0 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message hello --idempotency-key key-1 --in-reply-to m-1 --supersedes m-0 --urgency high --expects-reply required --expires-at 1767225600000 --json
+cmp stdout sent.json
+envoy-exit 0 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message hello --idempotency-key key-2 --urgency low --expects-reply optional
+
+# tool: envoy_publish
+envoy-exit 0 topic publish notifications.team.example --message hello --idempotency-key key-3 --in-reply-to m-1 --supersedes m-0 --urgency blocking --expects-reply false --expires-at 1767225600000 --json
+cmp stdout published.json
+envoy-exit 0 topic publish notifications.team.example --message hello --idempotency-key key-4 --urgency med
+
+fake-mark listener
+envoy-exit 2 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message hello --urgency urgent
+! stdout .
+stderr 'urgency must be one of low, med, high, blocking'
+envoy-exit 2 topic publish notifications.team.example --message hello --expects-reply maybe --json
+! stdout .
+stderr '"code":"USAGE"'
+stderr 'expects-reply must be one of false, optional, required'
+envoy-exit 2 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message hello --expires-at soon
+! stdout .
+stderr 'expires-at'
+fake-idle listener
+
+exec $CLI_BINARY session send --help
+stdout '--expires-at .*milliseconds since 1970'
+exec $CLI_BINARY topic publish --help
+stdout '--expires-at .*milliseconds since 1970'
+stdout '--urgency .*Values: low, med, high, blocking'
+stdout '--expects-reply .*Values: false, optional, required'
+
+fake-expect listener expect.json
+
+-- sent.route --
+[{"body_file":"sent.json"}]
+-- sent.json --
+{"event_id":"e-1","source":"agent","source_event_id":"","topic":"","dedupe_key":"","payload_summary":"","trace_id":"","recipient":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0","state":"connected"}
+-- published.route --
+[{"body_file":"published.json"}]
+-- published.json --
+{"event_id":"e-2","source":"agent","source_event_id":"","topic":"notifications.team.example","dedupe_key":"","payload_summary":"","trace_id":"","recipients":2}
+-- expect.json --
+[
+  {"method":"POST","path":"/v1/messages/send","body":{"source":"agent","message":"hello","idempotency_key":"key-1","in_reply_to":"m-1","supersedes":"m-0","urgency":"high","expects_reply":"required","expires_at":1767225600000,"target_session":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"}},
+  {"method":"POST","path":"/v1/messages/send","body":{"source":"agent","message":"hello","idempotency_key":"key-2","urgency":"low","expects_reply":"optional","target_session":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"}},
+  {"method":"POST","path":"/v1/messages/publish","body":{"source":"agent","message":"hello","idempotency_key":"key-3","in_reply_to":"m-1","supersedes":"m-0","urgency":"blocking","expects_reply":false,"expires_at":1767225600000,"topic":"notifications.team.example"}},
+  {"method":"POST","path":"/v1/messages/publish","body":{"source":"agent","message":"hello","idempotency_key":"key-4","urgency":"med","topic":"notifications.team.example"}}
+]
