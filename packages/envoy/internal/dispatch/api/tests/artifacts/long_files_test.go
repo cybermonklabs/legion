@@ -3,6 +3,8 @@
 package artifacts_test
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -13,11 +15,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/filetext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -76,6 +81,18 @@ func (rig longFilesRig) find(t *testing.T, who, q, filters string) search.LongFi
 		t.Fatalf("the long files of %q%s: status %d: %s", q, filters, response.Code, response.Body.String())
 	}
 	return apitest.DecodeBody[search.LongFileSearchResults](t, response)
+}
+
+func (rig longFilesRig) uploadToProject(t *testing.T, name, text string) string {
+	t.Helper()
+	response := apitest.MultipartRequest(t, rig.handler, "/api/v2/projects/FILES/artifacts", map[string]string{"name": name}, name, "text/plain", []byte(text), "alice")
+	if response.Code != http.StatusCreated {
+		t.Fatalf("upload the project's %s: status %d: %s", name, response.Code, response.Body.String())
+	}
+	rig.writePieces(t)
+	return apitest.DecodeBody[struct {
+		Artifact model.Artifact `json:"artifact"`
+	}](t, response).Artifact.ID
 }
 
 func longFileNames(results search.LongFileSearchResults) []string {
@@ -137,6 +154,25 @@ func TestALongFileIsFoundByTheTextBehindItsFirstPart(t *testing.T) {
 		if len(results.Items) == 1 && !strings.Contains(results.Items[0].Snippet, "<mark>quota</mark>") {
 			t.Errorf("the snippet of %q is %q, want the passage with quota, which the first 64 KiB lack", q, results.Items[0].Snippet)
 		}
+	}
+}
+
+// TestTheListHoldsTheLongFilesOfAProject: a file that belongs to a project and to no issue stands in the list with the
+// project as its place, its own name and its link there.
+func TestTheListHoldsTheLongFilesOfAProject(t *testing.T) {
+	t.Parallel()
+	rig := newLongFilesRig(t)
+	id := rig.uploadToProject(t, "nightly.log", longText("", "then the quokka stopped"))
+	results := rig.requireNames(t, "quokka", "&project=FILES", "nightly.log")
+	if len(results.Items) != 1 {
+		return
+	}
+	hit := results.Items[0]
+	if want := (model.SearchOwner{Kind: "document", Project: "FILES", Slug: hit.Artifact.Slug, ArtifactID: id, Name: "nightly.log"}); hit.Owner != want || hit.ID != id {
+		t.Errorf("the file %s stands under %+v, want %+v", hit.ID, hit.Owner, want)
+	}
+	if want := "/projects/FILES/documents/" + hit.Artifact.Slug + "?q=quokka"; hit.Href != want {
+		t.Errorf("the link is %q, want %q", hit.Href, want)
 	}
 }
 
@@ -204,6 +240,7 @@ func TestAQuoteAndAMinusHoldOverAWholeLongFile(t *testing.T) {
 		{"an excluded quote in the first part", longText("error disk full", "quokka"), `quokka -"error disk full"`, false},
 		{"an excluded quote behind", longText("", "quokka error disk full"), `quokka -"error disk full"`, false},
 		{"the words of an excluded quote apart", longText("disk", "quokka error full"), `quokka -"error disk full"`, true},
+		{"the words of an excluded quote apart behind", longText("", "quokka error one full two disk"), `quokka -"error disk full"`, true},
 		{"an exclusion alone", longText("", "quokka"), "-wallaby", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -386,16 +423,28 @@ func TestAQuoteHasAsLongAsASearchOfTheResults(t *testing.T) {
 }
 
 // TestTheLongFilesSayHowFarTheyWereRead: the list says that the server searches no files, that the time
-// ran out, and that stored files still wait for their pieces.
+// ran out, and that stored files still wait for their pieces. It says that it reads 1 MiB of each file
+// where none of these holds and it was asked for files.
 func TestTheLongFilesSayHowFarTheyWereRead(t *testing.T) {
 	t.Parallel()
 	rig := newLongFilesRig(t)
 	id := rig.upload(t, "worker.log", longText("", "quokka"))
+	requireBytes := func(what string, results search.LongFileSearchResults, want int) {
+		t.Helper()
+		if results.FileBytesSearched != want {
+			t.Errorf("the list %s says file_bytes_searched %d, want %d", what, results.FileBytesSearched, want)
+		}
+	}
+	requireBytes("of every file", rig.requireNames(t, "quokka", "", "worker.log"), filetext.TextLimit)
+	requireBytes("of comments alone", rig.requireNames(t, "quokka", "&kind=comment"), 0)
 
 	apitest.SeedExec(t, rig.database, "owe the file as one stored before", `insert into file_text_pieces_owed (artifact_id, owed_at, stored_before) values ($1, now(), true)`, id)
-	if results := rig.requireNames(t, "quokka", "", "worker.log"); !results.Filling {
+	filling := rig.requireNames(t, "quokka", "", "worker.log")
+	if !filling.Filling {
 		t.Error("the list does not say that a stored file waits for its pieces")
 	}
+	requireBytes("while a stored file waits", filling, 0)
+	apitest.SeedExec(t, rig.database, "owe no file", `delete from file_text_pieces_owed`)
 
 	holder, err := rig.database.Pool.Begin(t.Context())
 	if err != nil {
@@ -405,15 +454,146 @@ func TestTheLongFilesSayHowFarTheyWereRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	(*api.ServerSearchBoundForTest(rig.served)) = 100 * time.Millisecond
-	if results := rig.find(t, "alice", "quokka", ""); results.State != search.LongFilesTimedOut || !results.TotalCapped {
-		t.Errorf("the list out of time is in state %q, capped %t, want %q and capped", results.State, results.TotalCapped, search.LongFilesTimedOut)
+	late := rig.find(t, "alice", "quokka", "")
+	if late.State != search.LongFilesTimedOut || !late.TotalCapped {
+		t.Errorf("the list out of time is in state %q, capped %t, want %q and capped", late.State, late.TotalCapped, search.LongFilesTimedOut)
 	}
+	requireBytes("out of time", late, 0)
 	if err := holder.Rollback(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 
 	rig.database.FileSearch = store.FileSearchOff
-	if results := rig.find(t, "alice", "quokka", ""); results.State != search.LongFilesOff || len(results.Items) != 0 {
-		t.Errorf("the list of a server that searches no files is %q in state %q, want none and %q", longFileNames(results), results.State, search.LongFilesOff)
+	off := rig.find(t, "alice", "quokka", "")
+	if off.State != search.LongFilesOff || len(off.Items) != 0 {
+		t.Errorf("the list of a server that searches no files is %q in state %q, want none and %q", longFileNames(off), off.State, search.LongFilesOff)
+	}
+	requireBytes("of a server that searches no files", off, 0)
+}
+
+// TestAHitSaysHowFarItsFileIsSearchedWithTheLongFiles: a hit in a file longer than 64 KiB says how large the file is
+// and, once the pieces of its latest version are written, that the list reads 1 MiB of it. A file in the list says both.
+func TestAHitSaysHowFarItsFileIsSearchedWithTheLongFiles(t *testing.T) {
+	t.Parallel()
+	rig := newLongFilesRig(t)
+	require := func(when string, hit displaymodel.SearchResult, searched, listed, size int) {
+		t.Helper()
+		if hit.FileBytesSearched != searched || hit.FileBytesListed != listed || hit.FileSize != int64(size) {
+			t.Errorf("the hit %s says searched %d, listed %d, size %d, want %d, %d, %d", when, hit.FileBytesSearched, hit.FileBytesListed, hit.FileSize, searched, listed, size)
+		}
+	}
+	found := func(id string) displaymodel.SearchResult {
+		t.Helper()
+		hit, ok := searchFileHit(t, rig.handler, "marmoset", id)
+		if !ok {
+			t.Fatalf("a search for a word of the first 64 KiB does not find the file %s", id)
+		}
+		return hit
+	}
+	text := longText("the marmoset starts", "the quokka stopped")
+	id, _ := testserver.UploadFileVersion(t, rig.handler, rig.issue, "worker.log", "text/plain", []byte(text))
+	require("before the pieces", found(id), filetext.SearchLimit, 0, len(text))
+	rig.writePieces(t)
+	require("with the pieces", found(id), filetext.SearchLimit, filetext.TextLimit, len(text))
+
+	longer := text + strings.Repeat("a line of padding between the two\n", 40_000)
+	testserver.UploadFileVersion(t, rig.handler, rig.issue, "worker.log", "text/plain", []byte(longer))
+	require("with the pieces of the version before", found(id), filetext.SearchLimit, 0, len(longer))
+	rig.writePieces(t)
+	require("in a file of more than 1 MiB", found(id), filetext.SearchLimit, filetext.TextLimit, len(longer))
+	if results := rig.requireNames(t, "quokka", "", "worker.log"); len(results.Items) == 1 {
+		require("in the list", results.Items[0], 0, filetext.TextLimit, len(longer))
+	}
+
+	short, _ := testserver.UploadFileVersion(t, rig.handler, rig.issue, "short.log", "text/plain", []byte("the marmoset is in a short file\n"))
+	require("in a short file", found(short), 0, 0, 0)
+}
+
+// TestTheListShowsTheBestPassageOfALongFile: the passage is the one with the most of the words that the first
+// 64 KiB lack, and a quote's passage holds the quote, also where an earlier part holds some of the words.
+func TestTheListShowsTheBestPassageOfALongFile(t *testing.T) {
+	t.Parallel()
+	rig := newLongFilesRig(t)
+	between := "\n" + strings.Repeat("a line of padding between the two\n", 2000)
+	rig.upload(t, "words.log", longText("", "the wallaby alone"+between+"the quokka beside the wallaby"))
+	rig.upload(t, "quote.log", longText("", "error one full two disk"+between+"an error disk full here"))
+	for q, want := range map[string]string{
+		"wallaby quokka":    "<mark>quokka</mark> beside the <mark>wallaby</mark>",
+		`"error disk full"`: "an <mark>error</mark> <mark>disk</mark> <mark>full</mark> here",
+	} {
+		results := rig.find(t, "alice", q, "")
+		if len(results.Items) != 1 || !strings.Contains(results.Items[0].Snippet, want) {
+			t.Errorf("the long files of %s are %+v, want one with the passage %q", q, results.Items, want)
+		}
+	}
+}
+
+type secondRoundOutOfTime struct {
+	holder *pgxpool.Conn
+	rounds atomic.Int32
+	errs   chan error
+}
+
+type outOfTimeKey struct{}
+
+func (s *secondRoundOutOfTime) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if !strings.Contains(data.SQL, "select c.file, c.probe") || s.rounds.Add(1) != 2 {
+		return ctx
+	}
+	_, held := s.holder.Exec(ctx, `begin; lock table file_text in access exclusive mode`)
+	_, limited := conn.PgConn().Exec(ctx, `set local statement_timeout = 1`).ReadAll()
+	s.errs <- errors.Join(held, limited)
+	return context.WithValue(ctx, outOfTimeKey{}, true)
+}
+
+func (s *secondRoundOutOfTime) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	if ctx.Value(outOfTimeKey{}) != nil {
+		_, err := s.holder.Exec(ctx, `rollback`)
+		s.errs <- err
+	}
+}
+
+// TestAQuoteOutOfTimeListsTheFilesFoundBefore: the texts are read for a quote in rounds of files. Where the time runs out
+// in the second round, the list holds the files of the first and says that it was cut short.
+func TestAQuoteOutOfTimeListsTheFilesFoundBefore(t *testing.T) {
+	t.Parallel()
+	rig := newLongFilesRig(t)
+	for at := range 9 {
+		rig.upload(t, fmt.Sprintf("file-%d.log", at), longText("", "an error disk full here"))
+	}
+	holder, err := rig.database.Pool.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Release()
+	late := &secondRoundOutOfTime{holder: holder, errs: make(chan error, 2)}
+	rig.handler, _, _, _ = testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+		Files: filestest.NewMemory(), Store: storetest.TracedStore(t, rig.database, late),
+	})
+	results := rig.find(t, "alice", `"error disk full"`, "&limit=20")
+	close(late.errs)
+	for err := range late.errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(results.Items) != 8 || results.State != search.LongFilesTimedOut || !results.TotalCapped {
+		t.Errorf("the list holds %q in state %q, capped %t, want 8 files in state %q, capped",
+			longFileNames(results), results.State, results.TotalCapped, search.LongFilesTimedOut)
+	}
+}
+
+// TestAFullPageOfAQuoteSaysThatMoreFilesCanMatch: a page of a quote that is full before every file is read says so.
+func TestAFullPageOfAQuoteSaysThatMoreFilesCanMatch(t *testing.T) {
+	t.Parallel()
+	rig := newLongFilesRig(t)
+	for at := range 9 {
+		rig.upload(t, fmt.Sprintf("file-%d.log", at), longText("", "an error disk full here"))
+	}
+	if page := rig.find(t, "alice", `"error disk full"`, "&limit=1"); len(page.Items) != 1 || !page.TotalCapped {
+		t.Errorf("the first page of the quote holds %d files, capped %t, want 1 and capped", len(page.Items), page.TotalCapped)
+	}
+	if all := rig.find(t, "alice", `"error disk full"`, "&limit=20"); all.Total != 9 || all.TotalCapped {
+		t.Errorf("the whole list says total %d, capped %t, want 9 and not capped", all.Total, all.TotalCapped)
 	}
 }

@@ -41,6 +41,8 @@ type SearchResult struct {
 	Ask                     *SearchAsk            `json:"ask,omitempty"`
 	Author                  *model.Actor          `json:"author,omitempty"`
 	FileBytesSearched       int                   `json:"file_bytes_searched,omitempty"`
+	FileBytesListed         int                   `json:"file_bytes_listed,omitempty"`
+	FileSize                int64                 `json:"file_size,omitempty"`
 	model.NamedDocument
 }
 

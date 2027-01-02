@@ -1,6 +1,9 @@
 {
   "additionalProperties": false,
   "properties": {
+    "file_bytes_searched": {
+      "type": "integer"
+    },
     "filling": {
       "type": "boolean"
     },

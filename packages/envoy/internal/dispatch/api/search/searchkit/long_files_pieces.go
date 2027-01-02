@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/filetext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -223,7 +224,8 @@ src as materialized (
 )
 select a.issue_key, i.title, i.status, a.project_key, a.slug, a.name, a.is_primary,
        p.headline, p.text, p.start_sel, p.stop_sel, p.is_free, p.window_start, p.origin_text, p.origin_pieces,
-       ` + searchPartsSelectSQL + `
+       ` + searchPartsSelectSQL + `,
+       coalesce((select v.size from artifact_versions v where v.artifact_id = a.id and v.number = $2), 0)
   from artifacts a
   left join issues i on i.key = a.issue_key
  cross join (select ` + searchHeadlineSelectSQL + `
@@ -262,7 +264,7 @@ func (s *Server) readLongFilesPage(ctx context.Context, search SearchParameters,
 }
 
 func readLongFile(ctx context.Context, tx pgx.Tx, search SearchParameters, place longFilePlace) (displaymodel.SearchResult, error) {
-	result := displaymodel.SearchResult{Kind: "document", ID: place.file.id, Rank: place.file.score, Artifact: &model.SearchArtifact{}}
+	result := displaymodel.SearchResult{Kind: "document", ID: place.file.id, Rank: place.file.score, Artifact: &model.SearchArtifact{}, FileBytesListed: filetext.TextLimit}
 	var issue, title, status *string
 	var project string
 	var primary bool
@@ -271,7 +273,7 @@ func readLongFile(ctx context.Context, tx pgx.Tx, search SearchParameters, place
 		place.first, place.characters, place.queries, place.patterns, place.weights, refs.VisibilityArg(search.Who)).Scan(
 		&issue, &title, &status, &project, &result.Artifact.Slug, &result.Artifact.Name, &primary,
 		&snippet.headline, &snippet.source, &snippet.start, &snippet.stop, &snippet.pairFree, &snippet.windowStart,
-		&snippet.originText, &snippet.originPieces, &snippet.headlineParts, &snippet.textParts); err != nil {
+		&snippet.originText, &snippet.originPieces, &snippet.headlineParts, &snippet.textParts, &result.FileSize); err != nil {
 		return displaymodel.SearchResult{}, err
 	}
 	if issue != nil {

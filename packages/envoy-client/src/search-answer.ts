@@ -17,6 +17,7 @@ import {
   type SearchResult,
   type SearchResultsPage,
   type SearchResultsPageAbsentAs,
+  searchedFileBytes,
   searchedFileHitNotice,
   searchedFilesNotice,
   searchWordsLeftOutNotice,
@@ -113,9 +114,10 @@ export function askStateLines(ask: SearchAsk | undefined): string[] {
 function searchResultLine(
   result: SearchResult,
   linkBase: string | undefined,
-  asOf: string | undefined
+  asOf: string | undefined,
+  listRead: boolean
 ): string {
-  const fileBytes = result.file_bytes_searched;
+  const fileBytes = searchedFileBytes(result, listRead);
   return [
     searchHitLine(result, linkBase, asOf),
     ...(fileBytes === undefined ? [] : [`  ${searchedFileHitNotice(fileBytes)}`]),
@@ -176,7 +178,7 @@ function longFilesLines(longFiles: LongFilesRead, linkBase: string | undefined):
   return [
     LONG_FILES_HEADING,
     ...notes,
-    ...items.map((item) => searchResultLine(item, linkBase, undefined)),
+    ...items.map((item) => searchResultLine(item, linkBase, undefined, true)),
     ...longFilesLeftLines(longFiles, items.length),
   ];
 }
@@ -193,7 +195,7 @@ export function searchAnswer(
     typeof longFiles === "object" && (longFiles.items ?? []).length > 0
       ? longFilesOnlyNotice(query)
       : `No results for "${query}".`;
-  const answer = resultsAnswer(search, query, offset, linkBase, asOf, noResults);
+  const answer = resultsAnswer(search, query, offset, linkBase, asOf, noResults, longFiles);
   if (longFiles === undefined) return answer;
   return {
     text: [answer.text, ...longFilesLines(longFiles, linkBase)].join("\n"),
@@ -210,11 +212,15 @@ function resultsAnswer(
   offset: number | undefined,
   linkBase: string | undefined,
   asOf: string | undefined,
-  noResults: string
+  noResults: string,
+  longFiles: LongFilesRead | undefined
 ): SearchAnswerText {
+  const list = typeof longFiles === "object" && longFiles.state === "read" ? longFiles : undefined;
   const results = search.results ?? [];
   const count = results.length;
-  const lines = results.map((result) => searchResultLine(result, linkBase, asOf));
+  const lines = results.map((result) =>
+    searchResultLine(result, linkBase, asOf, list !== undefined)
+  );
   const noun = count === 1 ? "result" : "results";
   const degraded = searchDegradationNotice.get(search.degraded ?? "");
   const rerankFallback = search.rerank_fallback;
@@ -260,7 +266,9 @@ function resultsAnswer(
     ...(rerankNotice === undefined ? [] : [rerankNotice]),
     ...(broadened === undefined ? [] : [broadened]),
     ...(wordsLeftOut === 0 ? [] : [searchWordsLeftOutNotice(wordsLeftOut)]),
-    ...(fileBytes === undefined ? [] : [searchedFilesNotice(fileBytes)]),
+    ...(fileBytes === undefined
+      ? []
+      : [searchedFilesNotice(list?.file_bytes_searched ?? fileBytes)]),
   ];
   const details = {
     query,

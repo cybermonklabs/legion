@@ -8,8 +8,9 @@ import (
 )
 
 // FirstPart is the most bytes of the first part of a file text, which is text[:FirstPart], cut back to the end of the
-// last whole character. The list of long files finds a file by what stands behind it.
-const FirstPart = 1 << 16
+// last whole character. The results of a search read that part, and the list of long files finds a file by what stands
+// behind it.
+const FirstPart = SearchLimit
 
 const (
 	pieceBytes  = 32 << 10

@@ -64,7 +64,8 @@ So those two arms read `meaning_vectors` alone, and run only with [`DISPATCH_MEA
 Where `DISPATCH_FILE_SEARCH` lets an uploaded text file of an issue or a project into the search table, a search of the present finds the file by the words of the first 64 KiB of its latest version, and, as it finds a document, by its name when the name holds every word of the query.
 `file_text` keeps the first 1 MiB of a file, and the search table takes the first 65,536 bytes of that, cut back to the last whole character and not to a word (`store.SearchedFileText`).
 The cut comes before the text is cleaned for search, and the snippet of a hit is taken from the same part.
-The answer of a search that reads files holds `file_bytes_searched`, and so does each hit in a longer file, by the size of its latest version; the palette and `dispatch search` then say that only the first part is searched.
+The answer of a search that reads files holds `file_bytes_searched`, and so does each hit in a longer file, by the size of its latest version, which the hit holds as `file_size`; the palette and `dispatch search` then say that only the first part is searched.
+How they count in the list of long files is in [its section](#further-back-in-long-files).
 At `off`, the default, no file gets a row there; at `uploads` a file gets one when Dispatch next reads its text or the file is renamed or moved; at `all` every text file gets one, the files stored before through the [file text extractor](/legion/dispatch/server/backfills/#backfilling-the-file-text-of-uploaded-files).
 Dispatch reads and stores the text of files at every value, so a later `all` brings in each file that was left out.
 After a change to a lower value the rows already there stay; at `off`, the next change of a file's text or name removes its row.
@@ -466,6 +467,9 @@ It is a read of its own with its own time limit, so the results never wait for i
 The page ends the read when its search changes or closes.
 A file is listed when the text behind its first 64 KiB (`filetext.FirstPart`) holds a word of the query that the first 64 KiB lack, or completes a quoted phrase or an `OR`.
 A file can therefore stand in both lists.
+The palette and `dispatch search` name the part of a file that the results and this list read together: 1 MiB where the list reads the file, and 64 KiB elsewhere.
+A hit holds `file_bytes_listed` once the pieces of its file's latest version are written, and the answer of this list holds `file_bytes_searched` where the time did not run out and no stored file waits for its pieces.
+`file_bytes_searched` of a search stays at what the results alone read, because a client of an earlier release shows no list and says that number.
 Words, quoted phrases, `OR` and a leading minus hold over the whole stored text, which is the file's first 1 MiB: an excluded word takes the file out wherever it stands.
 
 `file_text_pieces` holds each text longer than 64 KiB in pieces of at most 32 KiB, as a 64-bit number for each word (`store.FilePieceWordsSQL`), with no copy of the text and no positions.

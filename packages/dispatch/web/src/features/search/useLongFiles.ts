@@ -11,6 +11,7 @@ export type LongFilesRequest = Omit<
 
 export interface LongFiles {
   readonly failed: boolean;
+  readonly fileBytes: number | undefined;
   readonly filling: boolean;
   readonly more: (() => void) | undefined;
   readonly pages: readonly SearchResult[][];
@@ -58,6 +59,7 @@ export function useLongFiles({
       !readingMore &&
       (read.isLoadingError || read.isFetchNextPageError) &&
       !isNotOfferedYet(read.error),
+    fileBytes: answers.at(-1)?.file_bytes_searched,
     filling: answers.some(({ filling }) => filling),
     more:
       enabled && read.hasNextPage

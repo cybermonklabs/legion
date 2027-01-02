@@ -9,6 +9,7 @@ import {
   SEARCH_DEGRADED_INDEXES_BUILDING,
   SEARCH_DEGRADED_MEANING_PARTIAL,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
+  searchedFileBytes,
   searchedFileHitNotice,
   searchedFilesNotice,
   searchWordsLeftOutNotice,
@@ -135,6 +136,7 @@ interface ProjectRow {
 }
 
 interface ResultRow {
+  fileBytes: number | undefined;
   id: string;
   kind: "result";
   place?: { rank: number; searchId: string };
@@ -196,6 +198,7 @@ function PaletteOption({
 
 function ResultOption({
   active,
+  fileBytes,
   id,
   muted,
   onSelect,
@@ -203,6 +206,7 @@ function ResultOption({
   result,
 }: {
   active: boolean;
+  fileBytes: number | undefined;
   id: string;
   muted: boolean;
   onSelect: () => void;
@@ -252,9 +256,9 @@ function ResultOption({
         ) : (
           <DeletedBody className="mt-1 block" deleted={deleted} onGrey />
         )}
-        {result.file_bytes_searched === undefined ? null : (
+        {fileBytes === undefined ? null : (
           <p className={`mt-1 text-xs ${muted ? textMutedOnSurfaceMuted : textSecondaryOnSurface}`}>
-            {searchedFileHitNotice(result.file_bytes_searched)}
+            {searchedFileHitNotice(fileBytes)}
           </p>
         )}
         {result.ask === undefined ? null : (
@@ -407,6 +411,7 @@ function ResultGroup({
         {rows.map((row) => (
           <ResultOption
             active={activeId === row.id}
+            fileBytes={row.fileBytes}
             id={row.id}
             key={row.id}
             muted={muted}
@@ -679,7 +684,12 @@ function PaletteContents({
   const results = search.data?.items ?? emptyResults;
   const broadened = search.data?.query?.broadened === true;
   const wordsLeftOut = search.data?.query?.words_left_out ?? 0;
-  const fileBytes = search.data?.file_bytes_searched;
+  const longFilesRead = !longFiles.failed && !longFiles.timedOut;
+  const resultsBytes = search.data?.file_bytes_searched;
+  const fileBytes =
+    resultsBytes === undefined || !longFilesRead
+      ? resultsBytes
+      : (longFiles.fileBytes ?? resultsBytes);
   const operators = broadened ? [] : searchOperators(search.data?.query?.operators);
   const degraded = search.data?.degraded;
   const groups = groupResults(results);
@@ -740,6 +750,7 @@ function PaletteContents({
           owner,
           rows: ownerResults.map(
             (result): ResultRow => ({
+              fileBytes: searchedFileBytes(result, longFilesRead),
               id: optionId(result),
               kind: "result",
               place:
@@ -761,7 +772,12 @@ function PaletteContents({
           id: `search-group-long-files-${index}-${ownerId(owner)}`,
           owner,
           rows: files.map(
-            (result): ResultRow => ({ id: longFileOptionId(result), kind: "result", result })
+            (result): ResultRow => ({
+              fileBytes: searchedFileBytes(result, true),
+              id: longFileOptionId(result),
+              kind: "result",
+              result,
+            })
           ),
         }))
       )

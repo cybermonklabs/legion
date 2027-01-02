@@ -1894,6 +1894,54 @@ test("a search that reads the first part of each file says so under an empty res
   }
 });
 
+test("the words on how much of a file is searched name 1 MiB where the list of long files reads that much, and 64 KiB where it does not", async () => {
+  const user = userOnFakeClock();
+  const [first] = results;
+  if (first === undefined) throw new Error("the fixture holds no result");
+  const MIB = 1_048_576;
+  const file = (id: string, fields: Partial<SearchResult>): SearchResult => ({
+    ...first,
+    file_bytes_searched: 65536,
+    id,
+    ...fields,
+  });
+  const search = spyOn(api, "search").mockResolvedValue({
+    ...searchAnswer([
+      file("whole", { file_bytes_listed: MIB, file_size: MIB }),
+      file("longer", { file_bytes_listed: MIB, file_size: MIB + 1 }),
+      file("waiting", { file_size: 90_000 }),
+    ]),
+    file_bytes_searched: 65536,
+  });
+  const view = renderPalette();
+  const said = () => [
+    screen.getByTestId("search-files-in-part").textContent?.match(/first (\d+ \w+)/u)?.[1],
+    ...screen
+      .getAllByText(/of this file is searched/u)
+      .map((line) => line.textContent?.match(/first (\d+ \w+)/u)?.[1]),
+  ];
+
+  try {
+    longFiles.mockResolvedValue(longFilesResponse([], { file_bytes_searched: MIB }));
+    await searchFor(user, "brass astrolabe");
+    await waitFor(() => expect(said()).toEqual(["1 MiB", "1 MiB", "64 KiB"]));
+    longFiles.mockResolvedValue(longFilesResponse([], { filling: true }));
+    await searchFor(user, "brass quillfeather");
+    await waitFor(() => expect(said()).toEqual(["64 KiB", "1 MiB", "64 KiB"]));
+    longFiles.mockResolvedValue(longFilesResponse([], { state: "timed_out" }));
+    await searchFor(user, "brass sextant");
+    await waitFor(() => expect(said()).toEqual(["64 KiB", "64 KiB", "64 KiB", "64 KiB"]));
+    longFiles.mockRejectedValue(new Error("503"));
+    await searchFor(user, "brass theodolite");
+    await waitFor(() => expect(screen.getByText(LONG_FILES_FAILED_NOTICE)).toBeVisible());
+    expect(said()).toEqual(["64 KiB", "64 KiB", "64 KiB", "64 KiB"]);
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
 test("an answer whose keyword half left words out says how many, and one that used every word says nothing", async () => {
   const user = userOnFakeClock();
   const search = spyOn(api, "search").mockResolvedValue({

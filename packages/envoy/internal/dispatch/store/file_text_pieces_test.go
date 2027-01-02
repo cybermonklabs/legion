@@ -495,7 +495,7 @@ func TestTheFillWaitsForAReadReplica(t *testing.T) {
 	if fill := readFilePiecesFill(t, store); fill.WaitsFor == "" || fill.Due < 5*time.Second || fill.Due > 10*time.Second {
 		t.Errorf("while the replica is behind the fill stands at %+v, want it to wait for the replica and to look again in 10 s", fill)
 	}
-	seedSearchItemsExec(t, store, "the replica's progress", `update public.pg_replication_slots set restart_lsn = pg_current_wal_lsn() where slot_type = 'physical' and restart_lsn is not null`)
+	seedSearchItemsExec(t, store, "the replica's progress, past what parallel tests write until the fill looks", `update public.pg_replication_slots set restart_lsn = pg_current_wal_lsn() + 1000000000000 where slot_type = 'physical' and restart_lsn is not null`)
 	storeLongFileBefore(t, store, "b.log", 2*time.Hour, "text", &text)
 	if _, err := store.OweFilePiecesOfStoredFiles(t.Context()); err != nil {
 		t.Fatal(err)

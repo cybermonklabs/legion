@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/filetext"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -25,13 +26,15 @@ type longFilesQuery struct {
 }
 
 // LongFileSearchResults is a page of the files that a search finds by what stands behind their first 64 KiB, and how far
-// the server has read for it.
+// the server has read for it. FileBytesSearched is how many bytes of each uploaded file the results and this list read
+// together. It is absent where some file was not read so far: the time ran out, or a stored file waits for its pieces.
 type LongFileSearchResults struct {
 	core.Page[displaymodel.SearchResult] `dispatch:"private"`
 
-	TotalCapped bool   `json:"total_capped,omitempty"`
-	State       string `json:"state" enum:"read,timed_out,off"`
-	Filling     bool   `json:"filling"`
+	TotalCapped       bool   `json:"total_capped,omitempty"`
+	State             string `json:"state" enum:"read,timed_out,off"`
+	Filling           bool   `json:"filling"`
+	FileBytesSearched int    `json:"file_bytes_searched,omitempty"`
 }
 
 // The states of LongFileSearchResults: every prepared file was asked, the time ran out first, and the server searches no files.
@@ -69,9 +72,11 @@ func (s *Server) longFileSearchResults(w http.ResponseWriter, r *http.Request) {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-	}
-	if found.TimedOut {
-		results.State = LongFilesTimedOut
+		if found.TimedOut {
+			results.State = LongFilesTimedOut
+		} else if !found.Filling {
+			results.FileBytesSearched = filetext.TextLimit
+		}
 	}
 	results.Page, results.TotalCapped, results.Filling = core.NewPage(found.Items, found.Total, query.PageQuery), found.More, found.Filling
 	routing.WriteJSON(w, http.StatusOK, results)

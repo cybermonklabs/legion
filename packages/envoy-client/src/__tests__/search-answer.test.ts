@@ -587,8 +587,8 @@ describe("searchAnswer: a search that reads the first part of each uploaded file
   });
   const under =
     "Only the first 64 KiB of an uploaded file is searched, so words further back are not found.";
-  const read = (search: SearchResponse) =>
-    searchAnswer(search, "astrolabe", undefined, "http://dispatch.test");
+  const read = (search: SearchResponse, longFiles?: LongFilesRead) =>
+    searchAnswer(search, "astrolabe", undefined, "http://dispatch.test", undefined, longFiles);
 
   test("says so under an empty result, and carries it in the details", () => {
     const { text, details } = read(answer([]));
@@ -604,6 +604,59 @@ describe("searchAnswer: a search that reads the first part of each uploaded file
     expect(lines[1]).toBe(under);
     expect(lines[3]).toBe("  Only the first 64 KiB of this file is searched.");
     expect(lines).toHaveLength(5);
+  });
+
+  const MIB = 1_048_576;
+  const files: SearchResult[] = [
+    { ...hit, file_bytes_searched: 65536, file_bytes_listed: MIB, file_size: MIB },
+    { ...hit, file_bytes_searched: 65536, file_bytes_listed: MIB, file_size: MIB + 1 },
+    { ...hit, file_bytes_searched: 65536, file_size: 90_000 },
+  ];
+  const first = (size: string) => `  Only the first ${size} of this file is searched.`;
+  const wholeList = fakeLongFileResults([], { file_bytes_searched: MIB });
+
+  test.each<[string, LongFilesRead | undefined, string, readonly string[]]>([
+    [
+      "the list read every file",
+      wholeList,
+      under.replace("64 KiB", "1 MiB"),
+      [first("1 MiB"), first("64 KiB")],
+    ],
+    [
+      "stored files wait for the list",
+      fakeLongFileResults([], { filling: true }),
+      under,
+      [first("1 MiB"), first("64 KiB")],
+    ],
+    [
+      "the list ran out of time",
+      fakeLongFileResults([], { state: "timed_out" }),
+      under,
+      [first("64 KiB"), first("64 KiB"), first("64 KiB")],
+    ],
+    ["the list failed", "failed", under, [first("64 KiB"), first("64 KiB"), first("64 KiB")]],
+    [
+      "the list was not asked",
+      undefined,
+      under,
+      [first("64 KiB"), first("64 KiB"), first("64 KiB")],
+    ],
+  ])("where %s, names as much of a file as was searched", (_, longFiles, below, atHits) => {
+    const lines = read(answer(files), longFiles).text.split("\n");
+
+    expect(lines[1]).toBe(below);
+    expect(lines.filter((line) => line.includes("of this file is searched"))).toEqual([...atHits]);
+  });
+
+  test("says it at a file of the list that is longer than the list reads", () => {
+    const listed = { ...hit, file_bytes_listed: MIB, file_size: MIB + 1 };
+    const { text } = read(answer([]), fakeLongFileResults([listed], { file_bytes_searched: MIB }));
+
+    expect(text.split("\n").at(-1)).toBe(first("1 MiB"));
+  });
+
+  test("says nothing of files where the list read them and the search did not", () => {
+    expect(read(fakeSearchResponse([hit], { took_ms: 9 }), wholeList).text).not.toContain("MiB");
   });
 
   test("says nothing where the search reads no file", () => {
