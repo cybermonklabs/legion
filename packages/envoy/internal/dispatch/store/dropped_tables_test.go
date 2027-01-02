@@ -96,8 +96,8 @@ func TestAShortAnswerIsAskedForMovedWithItsItemAndCancelled(t *testing.T) {
 	database := openTestStore(t)
 	seedCommandBar(t, database)
 	execFixture(t, t.Context(), database, "give the short answer an item", `
-		insert into issues (key, project_key, number, title, created_by, rank) values ('BAR-1', 'BAR', 1, 'One', '{"kind":"user","id":"alice@example.com"}', 'U');
-		insert into going_request_sources (request_id, kind, item_id) values ('`+factsRequest+`', 'issue', 'BAR-1');`)
+		insert into artifacts (id, project_key, slug, name, kind, created_by) values ('`+factsDocument+`', 'BAR', 'plan', 'Plan', 'doc', '{"kind":"user","id":"alice@example.com"}');
+		insert into going_request_sources (request_id, kind, item_id) values ('`+factsRequest+`', 'document', '`+factsDocument+`');`)
 	requireSource := func(when, project string) {
 		t.Helper()
 		var projects []string
@@ -110,7 +110,7 @@ func TestAShortAnswerIsAskedForMovedWithItsItemAndCancelled(t *testing.T) {
 	}
 	requireSource("before the move", "BAR")
 	for _, change := range []struct{ name, write string }{
-		{"move the item", `update issues set project_key = 'ELSE' where key = 'BAR-1'`},
+		{"move the item", `update artifacts set project_key = 'ELSE' where id = '` + factsDocument + `'`},
 		{"cancel the short answer", `update going_requests set cancelled_at = now() where id = '` + factsRequest + `'`},
 	} {
 		if err := commitOf(t.Context(), database, change.write); err != nil {
