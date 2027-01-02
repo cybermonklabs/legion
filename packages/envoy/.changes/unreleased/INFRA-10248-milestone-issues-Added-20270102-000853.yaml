@@ -1,8 +1,9 @@
 kind: Added
 body: |-
   Dispatch milestones can group issues from more than one project, wait for other milestones or issues,
-  and record a range of hours of work left when none of their tasks has an estimate. Milestone reads
-  include summaries for visible member issues and count members and waits the reader cannot see.
+  and record the owner's expected delivery time. A milestone keeps the first estimate when its owner
+  changes the expected time. Reads include summaries for visible member issues and count unreadable
+  members and waits.
 time: 2027-01-02T00:08:53Z
 custom:
   Issue: INFRA-10248

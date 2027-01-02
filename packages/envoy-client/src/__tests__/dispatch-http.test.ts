@@ -11,6 +11,7 @@ import {
   TRANSACTION_TIMEOUT,
   WRITE_CONFLICT,
 } from "@legion/contracts";
+import type { MilestoneRead } from "@legion/contracts/dispatch-api-v2";
 import { URL_NOT_PRINTED } from "@legion/contracts/log-text";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { holdDeadlines } from "@legion/test-fixtures/held-deadlines";
@@ -3778,8 +3779,10 @@ describe("milestone writes", () => {
     issue_details: [],
     omitted_issues: 0,
     waits_for: { milestones: [], issues: [], omitted_issues: 0 },
-    hours_left: null,
-    hours_left_at: null,
+    expected_at: null,
+    expected_first_at: null,
+    expected_set_at: null,
+    expected_set_by: null,
     missing_tasks: [],
     done_at: null,
     due_date: null,
@@ -3787,7 +3790,7 @@ describe("milestone writes", () => {
     due_date_set_at: null,
     updated_at: "2026-12-01T00:00:00Z",
     updated_by: actor,
-  };
+  } satisfies MilestoneRead;
 
   function listen(reply: (attempt: number, key: string) => Response | Promise<Response>) {
     const requests: {

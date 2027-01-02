@@ -16,10 +16,12 @@
         }
       ]
     },
-    "hours_left": {
+    "expected_at": {
       "anyOf": [
         {
-          "$ref": "#/components/schemas/MilestoneHoursInput"
+          "description": "an RFC3339 timestamp",
+          "format": "date-time",
+          "type": "string"
         },
         {
           "type": "null"

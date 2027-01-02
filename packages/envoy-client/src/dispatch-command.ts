@@ -167,7 +167,7 @@ const POSITIONAL_SURFACES: Readonly<Record<string, PositionalSurface>> = {
       "       dispatch milestone set --issue KEY --id ID [--name NAME] [--order N] [--task TASK ... | --clear-tasks]",
       "       set also takes [--issue-member KEY ... | --clear-issues]",
       "                     [--wait-for-milestone ID ... --wait-for-issue KEY ... | --clear-waits]",
-      "                     [--hours-left-from HOURS --hours-left-to HOURS | --clear-hours-left]",
+      "                     [--expected-at TIME | --clear-expected]",
       "       dispatch milestone done --issue KEY --id ID",
       "       dispatch milestone reopen --issue KEY --id ID",
       "       dispatch milestone due --issue KEY --id ID --due-date DAY",

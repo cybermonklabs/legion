@@ -14,20 +14,22 @@ import (
 
 // Milestone holds the plan work grouped under a single outcome of an issue.
 type Milestone struct {
-	ID           string          `json:"id"`
-	Name         string          `json:"name"`
-	Order        int             `json:"order"`
-	Tasks        []string        `json:"tasks" nullable:"false"`
-	DoneAt       *time.Time      `json:"done_at"`
-	DueDate      *string         `json:"due_date"`
-	DueDateBy    *model.Actor    `json:"due_date_by"`
-	DueDateSetAt *time.Time      `json:"due_date_set_at"`
-	UpdatedAt    time.Time       `json:"updated_at"`
-	UpdatedBy    model.Actor     `json:"updated_by"`
-	Issues       []string        `json:"issues" nullable:"false"`
-	WaitsFor     MilestoneWaits  `json:"-"`
-	HoursLeft    *MilestoneHours `json:"hours_left" required:"true"`
-	HoursLeftAt  *time.Time      `json:"hours_left_at" required:"true"`
+	ID              string         `json:"id"`
+	Name            string         `json:"name"`
+	Order           int            `json:"order"`
+	Tasks           []string       `json:"tasks" nullable:"false"`
+	DoneAt          *time.Time     `json:"done_at"`
+	DueDate         *string        `json:"due_date"`
+	DueDateBy       *model.Actor   `json:"due_date_by"`
+	DueDateSetAt    *time.Time     `json:"due_date_set_at"`
+	UpdatedAt       time.Time      `json:"updated_at"`
+	UpdatedBy       model.Actor    `json:"updated_by"`
+	Issues          []string       `json:"issues" nullable:"false"`
+	WaitsFor        MilestoneWaits `json:"-"`
+	ExpectedAt      *time.Time     `json:"expected_at" required:"true"`
+	ExpectedFirstAt *time.Time     `json:"expected_first_at" required:"true"`
+	ExpectedSetAt   *time.Time     `json:"expected_set_at" required:"true"`
+	ExpectedSetBy   *model.Actor   `json:"expected_set_by" required:"true"`
 }
 
 // MilestoneWaits holds the milestones and issues that one milestone waits for.
@@ -36,19 +38,13 @@ type MilestoneWaits struct {
 	Issues     []string `json:"issues" nullable:"false"`
 }
 
-// MilestoneHours gives the low and high estimates of work left, in hours.
-type MilestoneHours struct {
-	From float64 `json:"from" required:"true" minimum:"0"`
-	To   float64 `json:"to" required:"true" minimum:"0"`
-}
-
 // IssueMilestones reads the issue's milestones now or at the given time.
 // Each read takes the newest value of each field since the milestone was made.
 func IssueMilestones(ctx context.Context, q store.Queryer, issue string, at *time.Time) ([]Milestone, error) {
 	rows, err := q.Query(ctx, `
 		select facts.attributes || jsonb_build_object('id', substr(member.from_id, char_length($1) + 2)),
 		       facts.updated_at, facts.updated_by, facts.due_date_set_at, facts.due_date_by,
-		       coalesce(facts.attributes->'waits_for', '{}'::jsonb), facts.hours_left_at
+		       coalesce(facts.attributes->'waits_for', '{}'::jsonb), facts.expected_set_at, facts.expected_set_by
 		from workflow_tuples member
 		join lateral (
 			select seq, to_id from workflow_tuples
@@ -62,11 +58,12 @@ func IssueMilestones(ctx context.Context, q store.Queryer, issue string, at *tim
 			       (array_agg(who order by seq desc))[1] as updated_by,
 			       max(at) filter (where kind = 'due_date') as due_date_set_at,
 			       (array_agg(who) filter (where kind = 'due_date'))[1] as due_date_by,
-			       max(at) filter (where kind = 'hours_left') as hours_left_at
+			       max(at) filter (where kind = 'expected_at') as expected_set_at,
+			       (array_agg(who) filter (where kind = 'expected_at'))[1] as expected_set_by
 			from (
 				select distinct on (kind) kind, to_id, at, who, seq from workflow_tuples
 				where from_kind = $2 and from_id = member.from_id and to_kind = 'value' and asserted
-				  and kind in ('name', 'order', 'tasks', 'done_at', 'due_date', 'issues', 'waits_for', 'hours_left')
+				  and kind in ('name', 'order', 'tasks', 'done_at', 'due_date', 'issues', 'waits_for', 'expected_at', 'expected_first_at')
 				  and seq > born.seq and ($3::timestamptz is null or at <= $3)
 				order by kind, seq desc
 			) newest
@@ -80,17 +77,17 @@ func IssueMilestones(ctx context.Context, q store.Queryer, issue string, at *tim
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Milestone, error) {
 		var record Milestone
-		if err := row.Scan(&record, &record.UpdatedAt, &record.UpdatedBy, &record.DueDateSetAt, &record.DueDateBy, &record.WaitsFor, &record.HoursLeftAt); err != nil {
+		if err := row.Scan(&record, &record.UpdatedAt, &record.UpdatedBy, &record.DueDateSetAt, &record.DueDateBy, &record.WaitsFor, &record.ExpectedSetAt, &record.ExpectedSetBy); err != nil {
 			return Milestone{}, err
 		}
 		record.UpdatedAt = record.UpdatedAt.UTC()
 		if record.DueDateSetAt != nil {
 			record.DueDateSetAt = new(record.DueDateSetAt.UTC())
 		}
-		if record.HoursLeft == nil {
-			record.HoursLeftAt = nil
-		} else if record.HoursLeftAt != nil {
-			record.HoursLeftAt = new(record.HoursLeftAt.UTC())
+		if record.ExpectedAt == nil {
+			record.ExpectedFirstAt, record.ExpectedSetAt, record.ExpectedSetBy = nil, nil, nil
+		} else if record.ExpectedSetAt != nil {
+			record.ExpectedSetAt = new(record.ExpectedSetAt.UTC())
 		}
 		return record, nil
 	})
@@ -126,8 +123,6 @@ func PutMilestone(ctx context.Context, tx pgx.Tx, issue string, before *Mileston
 		doneChanged := wasDone != done && (wasDone == nil || done == nil || !wasDone.Equal(*done))
 		wasDue, due := before.DueDate, milestone.DueDate
 		dueChanged := wasDue != due && (wasDue == nil || due == nil || *wasDue != *due)
-		wasHours, hours := before.HoursLeft, milestone.HoursLeft
-		hoursChanged := wasHours != hours && (wasHours == nil || hours == nil || *wasHours != *hours)
 		waitsChanged := !slices.Equal(before.WaitsFor.Milestones, milestone.WaitsFor.Milestones) ||
 			!slices.Equal(before.WaitsFor.Issues, milestone.WaitsFor.Issues)
 		for _, field := range []struct {
@@ -140,7 +135,8 @@ func PutMilestone(ctx context.Context, tx pgx.Tx, issue string, before *Mileston
 			{"due_date", due, dueChanged},
 			{"issues", milestone.Issues, !slices.Equal(before.Issues, milestone.Issues)},
 			{"waits_for", milestone.WaitsFor, waitsChanged},
-			{"hours_left", hours, hoursChanged},
+			{"expected_at", milestone.ExpectedAt, milestoneTimeChanged(before.ExpectedAt, milestone.ExpectedAt)},
+			{"expected_first_at", milestone.ExpectedFirstAt, milestoneTimeChanged(before.ExpectedFirstAt, milestone.ExpectedFirstAt)},
 		} {
 			if !field.changed {
 				continue
@@ -162,4 +158,8 @@ func PutMilestone(ctx context.Context, tx pgx.Tx, issue string, before *Mileston
 		replaces: func(map[string]json.RawMessage) ([]string, error) { return replaced, nil },
 	})
 	return len(set) != 0, err
+}
+
+func milestoneTimeChanged(before, after *time.Time) bool {
+	return before != after && (before == nil || after == nil || !before.Equal(*after))
 }

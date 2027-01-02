@@ -153,22 +153,41 @@ func (input *MilestoneInput) applyIssueLinks(record *workflowstore.Milestone, su
 	return dropped
 }
 
-func checkMilestoneWaitGraph(records []workflowstore.Milestone, changes map[string]*MilestoneInput) error {
+func milestoneWaitGraph(records []workflowstore.Milestone) map[string][]string {
 	graph := make(map[string][]string, len(records))
 	for _, record := range records {
 		graph[record.ID] = record.WaitsFor.Milestones
 	}
+	return graph
+}
+
+func checkMilestoneWaitGraph(records []workflowstore.Milestone, changes map[string]*MilestoneInput) (map[string][]string, error) {
+	before := milestoneWaitGraph(records)
+	graph := maps.Clone(before)
 	for id, change := range changes {
 		switch {
 		case change == nil:
 			delete(graph, id)
-		case change.WaitsFor != nil:
-			graph[id] = change.WaitsFor.Milestones
-		case change.Name != nil:
+		default:
 			if _, exists := graph[id]; !exists {
 				graph[id] = nil
 			}
 		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(changes)) {
+		change := changes[id]
+		if change == nil || change.WaitsFor == nil {
+			continue
+		}
+		targets := make([]string, 0, len(change.WaitsFor.Milestones))
+		for _, target := range change.WaitsFor.Milestones {
+			if _, alive := graph[target]; alive {
+				targets = append(targets, target)
+			} else if !slices.Contains(before[id], target) {
+				return nil, core.Errorf(apicode.MilestoneInput, "milestone %q waits for %q, which this issue has no milestone for after the write", id, target)
+			}
+		}
+		change.WaitsFor.Milestones, graph[id] = targets, targets
 	}
 	pending := map[string]int{}
 	done := map[string]bool{}
@@ -186,7 +205,7 @@ func checkMilestoneWaitGraph(records []workflowstore.Milestone, changes map[stri
 		path = append(path, id)
 		for _, next := range graph[id] {
 			if _, exists := graph[next]; !exists {
-				return core.Errorf(apicode.MilestoneInput, "milestone %q waits for %q, which this issue has no milestone for after the write", id, next)
+				continue
 			}
 			if err := visit(next); err != nil {
 				return err
@@ -199,10 +218,10 @@ func checkMilestoneWaitGraph(records []workflowstore.Milestone, changes map[stri
 	}
 	for _, id := range slices.Sorted(maps.Keys(graph)) {
 		if err := visit(id); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return nil
+	return graph, nil
 }
 
 func (input *MilestoneInput) checkWaitInput(raw json.RawMessage) error {
