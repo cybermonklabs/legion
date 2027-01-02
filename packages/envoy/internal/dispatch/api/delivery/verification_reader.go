@@ -69,6 +69,12 @@ func (v *VerificationReader) Checks(ctx context.Context, issueKey string, pr ver
 		if check.Pass {
 			check.Results = standingResults(block)
 		}
+		for _, result := range block.Results {
+			if !check.Pass && string(result.Verdict) == "pass" {
+				check.Pass, check.State = true, "yes"
+				check.Results = append(check.Results, verification.CheckResult{ID: result.ID, Commit: result.CommitSHA, Detail: "pass"})
+			}
+		}
 		checks = append(checks, check)
 	}
 	return checks, nil
