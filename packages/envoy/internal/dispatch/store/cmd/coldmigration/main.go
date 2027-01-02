@@ -25,9 +25,10 @@
 //
 // With --calibrate it takes a calibration and writes its record to the file the flag names: the
 // time and the blocks of a cold migration of the set as built, and of a replay of the whole set
-// without its baselines, on two empty databases. The workflow calibration.workflow.yaml beside this
-// file runs it on CI runners, race-built as the store's tests are, and gives the commit, the job and
-// the runner class that the record names. It exits 0 measured and 2 unmeasured. Only a
+// without its baselines, on two empty databases. It refuses a set that lacks a file that the newest
+// baseline covers, because the replay needs each one. The workflow calibration.workflow.yaml beside
+// this file runs it on CI runners, race-built as the store's tests are, and gives the commit, the
+// job and the runner class that the record names. It exits 0 measured and 2 unmeasured. Only a
 // calibration prints a time: coldmigration_test's result is reused from a cache, and a time in a
 // reused log describes no run.
 package main
@@ -128,27 +129,24 @@ func run(args []string, stdout, stderr io.Writer) (code int) {
 		_, _ = fmt.Fprintf(stderr, "cold migration: no measurement: %v\n", err)
 		return exitUnmeasured
 	}
-	within, lines := verdict(migrationCount(set), blocks, inForce.Figure(calibration.Mark), inForce.Bound())
+	exit, lines := verdict(migrationCount(set), blocks, inForce.Figure(calibration.Mark), inForce.Bound())
 	for _, line := range lines {
 		_, _ = fmt.Fprintln(stdout, line)
 	}
-	if !within {
-		return exitOver
-	}
-	return exitWithin
+	return exit
 }
 
 func migrationCount(set []pgmigrate.Migration) int {
 	return pgmigrate.PlanRun(set, nil, pgmigrate.Through(math.MaxInt)).Len()
 }
 
-func verdict(migrations int, blocks, due, bound int64) (bool, [2]string) {
+func verdict(migrations int, blocks, due, bound int64) (int, [2]string) {
 	measured := fmt.Sprintf("cold migration: %d migrations of Dispatch's set hit or read %d blocks on an empty database; a new baseline is due at %d, the %d s figure, and the bound is %d",
 		migrations, blocks, due, calibration.Mark, bound)
 	if blocks <= bound {
-		return true, [2]string{measured, "cold migration: ok"}
+		return exitWithin, [2]string{measured, "cold migration: ok"}
 	}
-	return false, [2]string{measured, fmt.Sprintf("cold migration: OVER THE BOUND: %d blocks is above %d. A new baseline makes room: %s", blocks, bound, calibration.HowToCut)}
+	return exitOver, [2]string{measured, fmt.Sprintf("cold migration: OVER THE BOUND: %d blocks is above %d. A new baseline makes room: %s", blocks, bound, calibration.HowToCut)}
 }
 
 func migrate(ctx context.Context, databaseURL string, apply func(*store.Store) error) (time.Duration, error) {
