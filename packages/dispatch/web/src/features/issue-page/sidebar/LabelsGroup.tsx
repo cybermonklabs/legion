@@ -44,10 +44,7 @@ export function LabelsGroup({
             key={removeLabelsOnly ? "remove-only" : "normal"}
             labels={labels}
             limit={labelPages.drawn}
-            onSave={(next) => {
-              if (next.some((label) => !labels.includes(label))) labelPages.whole(next.length);
-              return writes.labels.mutateAsync({ issueKey: issue.key, labels: next });
-            }}
+            onSave={(next) => writes.labels.mutateAsync({ issueKey: issue.key, labels: next })}
             project={issue.project}
             removeOnly={removeLabelsOnly}
             saving={writes.labels.isPending}
