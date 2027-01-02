@@ -73,7 +73,7 @@ func TestZZTiming(t *testing.T) {
 				where direct_session_id is not null and reply_to is null and author->>'id' = $1
 				on conflict (login, thread_id) do nothing`, login)
 		}
-		exec("vacuum analyze user_threads, user_agent_comment_thread_dismissed, comments, user_agent_reply_read, user_agent_read, user_agent_state, user_agent_pin")
+		exec("vacuum analyze user_threads, user_agent_comment_thread_dismissed, comments, user_agent_reply_read, user_agents, user_agent_read, user_agent_state, user_agent_pin")
 		states, marks := core.UnreadDirectRepliesArgs(login, nil), []any{login, nil}
 		for name, after := range zzReads() {
 			args := map[string][]any{"states-every": states, "states-seen": append(slices.Clone(states), viewer), "marks-every": marks, "marks-seen": append(slices.Clone(marks), viewer)}[name]
