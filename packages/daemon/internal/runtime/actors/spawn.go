@@ -376,6 +376,7 @@ func (r *Runtime) createRecorded(ctx context.Context, owner Owner) (Owner, error
 		}
 		return closed, refused
 	}
+	r.wakeCallers()
 	bound, err := r.owners.Bind(ctx, owner.Atespace, owner.Name, created.UID)
 	if errors.Is(err, ErrOwnerClosed) {
 		ref := substrate.Ref{Atespace: owner.Atespace, Name: owner.Name, UID: created.UID}
@@ -394,7 +395,6 @@ func (r *Runtime) createRecorded(ctx context.Context, owner Owner) (Owner, error
 	if err != nil {
 		return owner, fmt.Errorf("bind actor %s/%s (uid %s): %w", owner.Atespace, owner.Name, created.UID, err)
 	}
-	r.wakeCallers()
 	return bound, nil
 }
 
