@@ -46,7 +46,7 @@ export const DONE_CELLS: Parameters<typeof useIssueTableColumns>[4]["cells"] = {
   author: ({ row }) => <TwoLineAuthor issue={row.original.issue} />,
   labels: ({ row }) => (
     <LabelsGroup
-      className="grid grid-flow-col items-center justify-start gap-1 max-sm:min-h-11 max-xl:any-pointer-coarse:min-h-11 data-layout-open:flex data-layout-open:flex-wrap"
+      className="grid grid-flow-col items-center justify-start gap-1 max-sm:min-h-11 touch-floor:min-h-11 data-layout-open:flex data-layout-open:flex-wrap"
       issue={row.original.issue}
       max={2}
     />

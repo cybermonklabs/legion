@@ -168,7 +168,9 @@ const drawnRows = (page: Page) =>
             written.selectNodeContents(shown);
             const room = label.closest("td")?.getBoundingClientRect();
             return {
-              cut: written.getBoundingClientRect().width > shown.getBoundingClientRect().width,
+              cut:
+                written.getBoundingClientRect().width > shown.getBoundingClientRect().width &&
+                getComputedStyle(shown).textOverflow === "ellipsis",
               inside:
                 room !== undefined &&
                 right <= room.right &&
@@ -240,6 +242,16 @@ for (const view of ["Done", "Open"] as const) {
         }
       }
       if (view === "Done" && size.width === 1440) {
+        const labels = page
+          .locator("tr[data-issue-row=WAREHOUSES-10498]")
+          .locator("[data-layout-group=labels]");
+        const shown = async () => (await drawnRows(page))[0]?.labels;
+        await labels.getByRole("button", { name: "+2, show all 4 labels" }).click();
+        await expect
+          .poll(shown, "a press on the count shows every label")
+          .toEqual([...LONG_LABELS.map(cut), ...["type:proof", "legion", "Show fewer"].map(whole)]);
+        await labels.getByRole("button", { name: "Show fewer labels" }).click();
+        await expect.poll(shown, "a second press").toEqual(LABELS_DRAWN["WAREHOUSES-10498"]);
         const foot = await page.getByTestId("issues-table-pager").boundingBox();
         expect(foot && size.height - foot.y - foot.height, "the room under the pager").toBeLessThan(
           40
