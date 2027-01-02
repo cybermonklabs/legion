@@ -192,7 +192,7 @@ func AuthorizeTaskLaunchSession(ctx context.Context, tx pgx.Tx, target core.RunR
 	team := headers.Get("X-Dispatch-Task-Team")
 	binding := headers.Get("X-Dispatch-Task-Binding")
 	if !writer.ProvesProjectDaemon(attempt.TeamProject) || team == "" || attempt.TeamRun != team ||
-		session == "" || latest.Session != session || binding == "" {
+		session == "" || binding == "" {
 		return core.ErrReportSession
 	}
 	if !launchReady {
