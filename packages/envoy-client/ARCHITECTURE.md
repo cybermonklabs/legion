@@ -742,6 +742,7 @@ Each host supplies the session identity, working directory and shell environment
 
 - A session that ran on the relay without a topic has an empty list after its move, not a lost one (`relayHadNoTopic`).
   The position that the relay saves says so, and only where the records were never lost and no name of a topic waits.
+  The save of that empty list looks again, since a follow can have been saved after the first look.
 
 - On the native path only a `save` of the library ends `wholeListAsked` (`wholeList: "over"`): by `listAskIsOver`, or by a list whose gap has `followsSlept`.
   A gap of a page does not: the session's own gaps can come on two pages, and after a stop between them the line of the second one still has to name the topics.

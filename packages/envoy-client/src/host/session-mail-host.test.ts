@@ -6673,6 +6673,28 @@ describe("what a start gives back", () => {
     expect(await host.wholeList()).toEqual(given);
   });
 
+  test.each([
+    { start: "its very first start", seeds: [], startsFirst: true },
+    { start: "a start after it stood on the relay without a topic", seeds: [onTheRelay({})] },
+  ])(
+    "a topic that is followed while $start saves that the session had none stays",
+    async ({ seeds, startsFirst = false }) => {
+      const world = new World(...seeds);
+      const relay = world.relayRecords();
+      world.holdWrite = (batch) => {
+        if (!batch.some(({ kind }) => kind === "follow-change")) return undefined;
+        world.holdWrite = () => undefined;
+        return relay.saveFollows({ topics: ["alerts"] }).then(() => undefined);
+      };
+      const { host, options } = (await world.start({ startsFirst })).mail;
+      expect({
+        saved: savedFollows(await world.view()).state?.topics,
+        isNew: options.isNew,
+        listed: await host.wholeList(),
+      }).toMatchObject({ saved: ["alerts"], isNew: startsFirst, listed: [{ topic: "alerts" }] });
+    }
+  );
+
   test("a follow says that its topic was followed before only after an answer had taken one", async () => {
     const world = new World(follows("alerts"));
     const { mail } = await world.start();

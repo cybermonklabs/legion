@@ -2285,11 +2285,16 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
   if (handledBefore instanceof Promise) handledBefore.catch(() => undefined);
   const { firstStart, list: listBefore } = before.native;
   const startsFirst = setup.startsFirst || (firstStart === "open" && listBefore === undefined);
-  const followsBefore = savedFollows(before);
   const isWhole = lostAt === undefined && listBefore === undefined;
-  const hadNoTopic = startsFirst || (isWhole && relayHadNoTopic(followsBefore));
-  if (hadNoTopic && followsBefore.state === undefined)
-    await append({ kind: "follow-change", payload: { operation: "replace", topics: [] } });
+  const hadNoTopic = (current: RecordView): boolean => {
+    const follows = savedFollows(current);
+    return follows.state === undefined && (startsFirst || (isWhole && relayHadNoTopic(follows)));
+  };
+  if (hadNoTopic(before))
+    await appendWhile(hadNoTopic, {
+      kind: "follow-change",
+      payload: { operation: "replace", topics: [] },
+    });
   if (lostAt === undefined && before.native.connectedAt === undefined) {
     const offset = setup.clockOffset();
     await append({

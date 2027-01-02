@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The first topic that an Oh My Pi session follows no longer gets lost when it is followed while the
+  session starts on Envoy's native path. The start could save an empty list over it, though the agent
+  had been told that the session follows the topic.
+time: 2027-01-02T10:30:00Z
+custom:
+  Issue: INFRA-9352
