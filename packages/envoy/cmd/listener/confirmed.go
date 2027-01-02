@@ -677,7 +677,7 @@ type ledgerAsk struct {
 	done    chan struct{}
 }
 
-func askLedger(ledger dedupe.Ledger, key, holder string) *ledgerAsk {
+func startLedgerAsk(ledger dedupe.Ledger, key, holder string) *ledgerAsk {
 	ask := &ledgerAsk{holder: holder, done: make(chan struct{})}
 	go func() {
 		attempt, err := ledger.Attempt(key, holder)
@@ -769,7 +769,7 @@ func (s *roleSend) deliveredBefore(ctx context.Context) (answered, busy bool) {
 			slog.String("dedupe_key", s.item.DedupeKey),
 			slog.String("error", err.Error()))
 	}
-	ask := askLedger(cfg.ledger, bus.MsgIDKey(s.item).String(), s.holder)
+	ask := startLedgerAsk(cfg.ledger, bus.MsgIDKey(s.item).String(), s.holder)
 	waitCtx, cancel := clock.Real().WithTimeout(ctx, min(roleSendLedgerWait, max(forwardWindow(ctx, s.d.client)/2, 0)))
 	attempt, arrived, err := ask.wait(waitCtx)
 	cancel()
