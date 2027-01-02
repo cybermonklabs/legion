@@ -904,8 +904,8 @@ func acceptanceReportsOnPull(attempt *TaskAttempt, repo string, number int) bool
 		strings.EqualFold(launch.Placement.Repository, repo)
 }
 
-// checksJoinedComponents reports whether check attests only joined inputs of producer, each
-// at the commit that the check reported.
+// checksJoinedComponents reports whether each attestation that needs delivery
+// checks a joined input of producer at the commit the check reported.
 func (w *TaskWorkflow) checksJoinedComponents(check, producer *TaskAttempt, contributors map[string]*TaskAttempt, repo string) bool {
 	if reportLaunch(check, repo) == nil {
 		return false
@@ -916,6 +916,9 @@ func (w *TaskWorkflow) checksJoinedComponents(check, producer *TaskAttempt, cont
 			continue
 		}
 		source := w.Attempt(edge.Attempt)
+		if source != nil && contributors[source.TaskKey] == nil && w.unchangedContribution(source) {
+			continue
+		}
 		if source == nil || source == producer || contributors[source.TaskKey] != source ||
 			reportLaunch(source, repo) == nil || source.Report.Commit != check.Report.Commit {
 			return false

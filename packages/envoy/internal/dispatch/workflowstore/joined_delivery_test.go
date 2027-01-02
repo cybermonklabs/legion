@@ -1,6 +1,7 @@
 package workflowstore
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
@@ -53,6 +54,74 @@ func joinedDeliveryWorkflow(reportedRepo, currentRepo string, topCommit, head st
 		w.pullState[taskPullID{reportedRepo, number}] = facts
 	}
 	return w, &w.PullRequests[0]
+}
+
+func TestMixedReviewKeepsItsChangedComponentProof(t *testing.T) {
+	t.Parallel()
+	const repo = "example-org/source"
+	head := strings.Repeat("a", 40)
+	w, pull := joinedDeliveryWorkflow(repo, repo, head, head)
+	pull.State, pull.Merge = "open", ""
+	pull.RepositoryID, pull.PullID = 501, 9001
+	component, join := w.Attempt("base-run"), w.Attempt("top-run")
+	commit, base := component.Report.Commit, component.Launches[0].ReviewBase
+	join.Delivered = false
+	w.Plan.Tasks[1].Needs = new([]string{"base", "unchanged"})
+	join.Definition = report.AttemptPlanTask(w.Plan.Tasks[1])
+	join.Inputs = append(join.Inputs, AttemptInput{Attempt: "unchanged"})
+	w.setSlotResultAttempt(w.Slot(component.TaskKey), component.ID)
+	w.setSlotResultAttempt(w.Slot(join.TaskKey), join.ID)
+
+	add := func(task PlanTask, commit, base string, inputs []AttemptInput, independent ...string) {
+		key := task.TaskKey()
+		w.bySlug[task.ID] = len(w.Plan.Tasks)
+		w.Plan.Tasks = append(w.Plan.Tasks, task)
+		w.byTaskKey[key] = taskSlotState{index: len(w.Tasks), resultAttempt: task.ID}
+		w.Tasks = append(w.Tasks, TaskSlot{ID: task.ID, Key: key})
+		w.byAttempt[task.ID] = taskAttemptState{index: len(w.Attempts)}
+		w.Attempts = append(w.Attempts, TaskAttempt{ID: task.ID, Task: task.ID, TaskKey: key,
+			Definition: report.AttemptPlanTask(task), PassStands: true, Inputs: inputs, Independent: independent,
+			Report: &report.Receipt{ID: task.ID + "-receipt", Launch: 1, Session: task.ID,
+				Facts: report.Facts{Verdict: "pass", Commit: commit}},
+			Launches: []AttemptLaunch{{Number: 1, Session: task.ID, ReviewBase: base,
+				Placement: &report.Placement{Repository: repo, Revision: commit}}},
+		})
+	}
+	unchanged := PlanTask{ID: "unchanged", Role: "implementer"}
+	add(unchanged, commit, commit, nil)
+	add(PlanTask{ID: "mixed-review", Role: "reviewer", Attests: []string{"base", "unchanged"}}, commit, base,
+		[]AttemptInput{{Attempt: component.ID, Attests: true}, {Attempt: unchanged.ID, Attests: true}},
+		component.TaskKey, unchanged.TaskKey())
+	add(PlanTask{ID: "join-review", Role: "reviewer", Attests: []string{"top"}}, head, base,
+		[]AttemptInput{{Attempt: join.ID, Attests: true}}, join.TaskKey)
+
+	reads := mixedComponentReads{head: head, scope: JoinedContentScope{Base: base, Commit: commit}}
+	got, err := w.MergeEvidence(t.Context(), reads, head, repo, "main", pull.Number)
+	if err != nil || got.Producer == nil || got.Producer.ID != join.ID || !got.Accepted || len(got.Missing) != 0 ||
+		got.JoinedProof == nil || !slices.Equal(got.JoinedProof.Scopes, []JoinedContentScope{reads.scope}) ||
+		!slices.Contains(got.Carried, "mixed-review-receipt") {
+		t.Fatalf("the merge gate did not carry the mixed review as evidence for the changed component: %+v, %v", got, err)
+	}
+}
+
+type mixedComponentReads struct {
+	head  string
+	scope JoinedContentScope
+}
+
+func (mixedComponentReads) Carries(context.Context, string, string) (bool, error) {
+	return false, nil
+}
+
+func (r mixedComponentReads) JoinedContains(_ context.Context, base, head, commit string) (bool, error) {
+	return head == r.head && base == r.scope.Base && commit == r.scope.Commit, nil
+}
+
+func (r mixedComponentReads) JoinedTree(_ context.Context, head, joined string, scopes []JoinedContentScope) (string, error) {
+	if head == r.head && joined == r.head && slices.Equal(scopes, []JoinedContentScope{r.scope}) {
+		return r.head, nil
+	}
+	return "", nil
 }
 
 func TestReportedLaunchKeepsItsDeliveryAndAuthorshipAcrossUpgrade(t *testing.T) {

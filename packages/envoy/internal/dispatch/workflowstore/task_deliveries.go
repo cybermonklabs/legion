@@ -103,11 +103,15 @@ func unchangedTaskReport(task PlanTask, attempt *TaskAttempt) bool {
 func (w *TaskWorkflow) mergeDeliveryContributors(source *TaskAttempt) map[string]*TaskAttempt {
 	contributors := w.MergeContributors(source)
 	for key, input := range contributors {
-		if input != source && input.PassStands && unchangedTaskReport(w.mergeContributorTask(input), input) {
+		if input != source && w.unchangedContribution(input) {
 			delete(contributors, key)
 		}
 	}
 	return contributors
+}
+
+func (w *TaskWorkflow) unchangedContribution(input *TaskAttempt) bool {
+	return input != nil && input.PassStands && unchangedTaskReport(w.mergeContributorTask(input), input)
 }
 
 func (w *TaskWorkflow) mergeContributorTask(input *TaskAttempt) PlanTask {
