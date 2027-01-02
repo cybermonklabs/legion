@@ -10,8 +10,10 @@
 # that may clone it.
 # Its last line is the verdict, {"check":"verdict","verdict":...} with each arm's verdict and reason: PASS (exit 0) only
 # when every arm passed; FAIL (exit 1) when a call got an HTTP status its arm does not allow (a 200 with no credential,
-# a 403 with this pod's own) or an answer of another commit than the exact ref's head; else INCONCLUSIVE (exit 3) when
-# an arm ended with no result (it timed out while preparing) or the check could not run. Exit 2: a bad argument.
+# a 403 with this pod's own, a 200 to a request of the pod's own arm that carried no bearer token) or an answer that
+# requested another commit than the ref's head as GitHub gave it just before and just after the call (or, at an exact
+# ref, that names another commit); else INCONCLUSIVE (exit 3) when an arm ended with no result (it timed out while
+# preparing, or while the ref's head moved during each call) or the check could not run. Exit 2: a bad argument.
 #
 #   bash issue-pod-check.sh [minutes] [issue key]
 #
@@ -74,9 +76,11 @@ export const EXIT = { PASS: 0, FAIL: 1, INCONCLUSIVE: 3 };
 const AI = 'theorem-labs/agent-infra';
 
 // One call row: pass; fail; wait (the harness asks again: the service is preparing or busy, the tool sent no request,
-// GitHub gave no head for an exact ref); or inconclusive. ownReadsAgentInfra: whether this pod's own credential could
-// git ls-remote agent-infra (undefined: not known). With the pod's own credential an arm takes 200 with an answer of
-// the commit the tool names (at an exact ref, the ref's head); with no credential, 401.
+// GitHub gave no head for the ref, or the head moved during the call); or inconclusive. ownReadsAgentInfra: whether this
+// pod's own credential could git ls-remote agent-infra (undefined: not known). With the pod's own credential an arm
+// takes 200 to a request that carried a bearer token, with an answer of the commit the tool names that requested the
+// ref's head as GitHub gave it just before and just after the call (at an exact ref, the answer is of that head too);
+// with no credential, 401.
 export function classify(row, ownReadsAgentInfra) {
   const http = row.http ?? null;
   if (!row.requestSent) return { kind: 'wait', reason: 'the tool sent no request' };
@@ -85,6 +89,8 @@ export function classify(row, ownReadsAgentInfra) {
     if (row.hasBearer) return { kind: 'inconclusive', reason: 'the tool sent a credential in the no-credential arm' };
     return http === 401 ? { kind: 'pass' } : { kind: 'fail', reason: `HTTP ${http} with no credential (401 expected)` };
   }
+  if (http === 200 && row.hasBearer !== true)
+    return { kind: 'fail', reason: "HTTP 200 to a request of the pod's own-credential arm that carried no bearer token" };
   if (http === 202 && row.state === 'preparing') return { kind: 'wait', reason: 'preparing' };
   if (http === 503) return { kind: 'wait', reason: 'busy' };
   if (row.repo === AI && ownReadsAgentInfra === false && (http === 200 || http === 403))
@@ -92,12 +98,12 @@ export function classify(row, ownReadsAgentInfra) {
   if (http !== 200) return { kind: 'fail', reason: `HTTP ${http} with the pod's own credential (bearer sent: ${row.hasBearer})` };
   if (row.state !== 'answered' || !row.commit) return { kind: 'fail', reason: `HTTP 200 with state ${row.state} and commit ${row.commit}` };
   if (row.toolCommit !== row.commit) return { kind: 'fail', reason: `the tool names commit ${row.toolCommit}, the answer ${row.commit}` };
-  if (row.exact) {
-    const head = row.github?.commit ?? null;
-    if (!head) return { kind: 'wait', reason: 'GitHub gave no head for the ref' };
-    if (row.commit !== head || row.requestedCommit !== head)
-      return { kind: 'fail', reason: `the answer names commit ${row.commit} (requested ${row.requestedCommit}); the ref's head is ${head}` };
-  }
+  const head = row.github?.commit ?? null;
+  const after = row.githubAfter?.commit ?? null;
+  if (!head || !after) return { kind: 'wait', reason: 'GitHub gave no head for the ref' };
+  if (head !== after) return { kind: 'wait', reason: `the ref's head moved during the call (${head} before, ${after} after)` };
+  if (row.requestedCommit !== head || (row.exact && row.commit !== head))
+    return { kind: 'fail', reason: `the answer names commit ${row.commit} (requested ${row.requestedCommit}); the ref's head is ${head}` };
   return { kind: 'pass' };
 }
 
@@ -176,8 +182,11 @@ async function head(repo: string, gitRef: string) {
   } catch { return { commit: null, at: now(), error: true }; }
 }
 
-async function call(label: string, repo: string, ref: string, args: Record<string, unknown>, identity: string, expected?: object, exact = false) {
+// One call of the tool. With gitRef (the pod's own arms), the ref's head as GitHub gives it just before the call
+// (github) and just after it (githubAfter): the answer must have requested a head that did not move across the call.
+async function call(label: string, repo: string, ref: string, args: Record<string, unknown>, identity: string, gitRef?: string, exact = false) {
   const isPrivate = repo === AI;
+  const before = gitRef ? await head(repo, gitRef) : null;
   tap = {};
   const t0 = performance.now();
   let text = '', details: any = {};
@@ -185,11 +194,13 @@ async function call(label: string, repo: string, ref: string, args: Record<strin
     const r = await tool.execute('hs-issue-pod-check', { ...args, repo, ref }, undefined, undefined, {});
     text = r?.content?.[0]?.text ?? ''; details = r?.details ?? {};
   } catch (e) { text = `threw ${e instanceof Error ? e.name : 'Error'}`; }
+  const ms = Math.round(performance.now() - t0);
   const b = tap.body ?? {}, sent = tap.sent, http = tap.http ?? null;
   tap = null;
+  const after = gitRef ? await head(repo, gitRef) : null;
   const row: any = {
-    check: 'call', label, identity, repo, ref, action: args.action, exact, at: sent?.at ?? now(), ms: Math.round(performance.now() - t0),
-    serviceCode, github: expected ?? null, requestSent: !!sent, hasBearer: sent?.hasBearer ?? null, http, state: b.state ?? null,
+    check: 'call', label, identity, repo, ref, action: args.action, exact, at: sent?.at ?? now(), ms,
+    serviceCode, github: before, githubAfter: after, requestSent: !!sent, hasBearer: sent?.hasBearer ?? null, http, state: b.state ?? null,
     requestedCommit: b.requestedCommit ?? null, commit: b.commit ?? null, toolCommit: details?.hosted?.commit ?? null, exitCode: b.exitCode ?? null,
     stdoutSha256: typeof b.stdout === 'string' ? sha(b.stdout) : null, stdoutBytes: typeof b.stdout === 'string' ? Buffer.byteLength(b.stdout) : null,
     stderrSha256: typeof b.stderr === 'string' ? sha(b.stderr) : null, stderrBytes: typeof b.stderr === 'string' ? Buffer.byteLength(b.stderr) : null,
@@ -236,8 +247,9 @@ async function status() {
 const term = 'QueueAppendWithLogins';
 const search = { action: 'search', query: term, limit: 10 };
 const node = { action: 'node', symbol: term };
-// exact: the answer must name the ref's head as GitHub gives it; otherwise any commit the tool names (the default
-// branch answers from a ready ancestor; judge that from the rows and the service's log).
+// Every arm's answer must have requested the ref's head as GitHub gives it just before and after the call; exact: the
+// answer must also be of that head; otherwise of any commit the tool names (the default branch answers from a ready
+// ancestor; judge that from the rows and the service's log).
 const arms = [
   { label: 'legion-default', repo: LEGION, ref: '', gitRef: 'HEAD', exact: false, actions: [search, node] },
   { label: 'legion-branch', repo: LEGION, ref: 'infra-6812/hs-test-branch', gitRef: 'refs/heads/infra-6812/hs-test-branch', exact: true, actions: [search, node] },
@@ -247,8 +259,9 @@ const arms = [
 const keys = arms.flatMap((a) => a.actions.map((x) => `${a.label}/${x.action}`));
 emit({ check: 'arms', own: keys, none: ['agent-infra-default/search', 'legion-default/search'] });
 
-// Each arm and action until a reply decides it (classify: anything but preparing, busy or no request sent), at most
-// once a minute each; done keeps the ones answered (or, for agent-infra, refused) for the summary rows.
+// Each arm and action until a reply decides it (classify: anything but preparing, busy, no request sent, or a head that
+// GitHub did not give or that moved during the call), at most once a minute each; done keeps the ones answered (classify
+// passed them) or, for agent-infra, refused, for the summary rows.
 const end = Date.now() + Number(minutesText) * 60_000;
 const done = new Map<string, any>();
 const decided = new Set<string>();
@@ -260,13 +273,11 @@ while (Date.now() < end && decided.size < keys.length) {
       const key = `${arm.label}/${args.action}`;
       if (decided.has(key) || (next.get(key) ?? 0) > Date.now()) continue;
       await status();
-      const h = await head(arm.repo, arm.gitRef);
-      const row = await call(arm.label, arm.repo, arm.ref, args, 'own', h, arm.exact);
+      const row = await call(arm.label, arm.repo, arm.ref, args, 'own', arm.gitRef, arm.exact);
       next.set(key, Date.parse(row.at) + 60_000);
-      if (classify(row).kind !== 'wait') decided.add(key);
-      const answered = row.http === 200 && row.state === 'answered' && !!row.commit && row.toolCommit === row.commit
-        && (!arm.exact || (row.commit === h.commit && row.requestedCommit === h.commit));
-      if (answered || (arm.repo === AI && row.http === 403)) done.set(key, { http: row.http, serviceCode: row.serviceCode, commit: row.commit, requestedCommit: row.requestedCommit, githubHead: h.commit, at: row.at });
+      const kind = classify(row).kind;
+      if (kind !== 'wait') decided.add(key);
+      if (kind === 'pass' || (arm.repo === AI && row.http === 403)) done.set(key, { http: row.http, serviceCode: row.serviceCode, commit: row.commit, requestedCommit: row.requestedCommit, githubHead: row.github?.commit ?? null, at: row.at });
     }
   }
   const pending = keys.filter((k) => !decided.has(k));

@@ -1,9 +1,10 @@
 // deploy/dispatch/issue-pod-check.sh, run whole against a loopback fake service: it keeps its diagnostic rows and ends
-// with a verdict line, FAIL (exit 1) for a no-credential 200, an own-credential 403 or an answer of another commit than
-// the exact ref's head, INCONCLUSIVE (exit 3) for an arm that timed out while preparing, and PASS (exit 0) only when
-// every arm passed. Its embedded TypeScript harness normally runs with bun; here a fake bun runs it with node (which
-// strips the types) and a clock 60 times faster, and fake git, curl, hostname, node and gcc stand in for the issue
-// pod's (test/issue-pod-fakes/). No network beyond loopback.
+// with a verdict line, FAIL (exit 1) for a no-credential 200, an own-credential 403, an own-credential 200 to a request
+// with no bearer token, an answer that requested another commit than the ref's head or an answer of another commit than
+// the exact ref's head, INCONCLUSIVE (exit 3) for an arm that timed out while preparing or while its head moved during
+// each call, and PASS (exit 0) only when every arm passed. Its embedded TypeScript harness normally runs with bun; here
+// a fake bun runs it with node (which strips the types) and a clock 60 times faster, and fake git, curl, hostname, node
+// and gcc stand in for the issue pod's (test/issue-pod-fakes/). No network beyond loopback.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -111,7 +112,12 @@ async function fakeService(answer) {
       }
       if (req.url === "/v1/query" && req.method === "POST") {
         const body = JSON.parse(Buffer.concat(chunks).toString());
-        const [status, reply] = answer({ repo: body.repo, ref: body.ref ?? "", auth });
+        const [status, reply] = answer({
+          repo: body.repo,
+          ref: body.ref ?? "",
+          action: body.argv?.[0],
+          auth,
+        });
         return send(status, reply);
       }
       send(404, { state: "error", reason: "not found" });
@@ -125,21 +131,23 @@ async function fakeService(answer) {
   };
 }
 
-// Runs the check (2 minutes, of the fast clock: a waiting arm is asked twice) against a fake service; resolves its exit status, its JSON rows, its
-// last line, its stdout and stderr, and the Authorization headers /v1/status saw.
-async function check(answer) {
-  const service = await fakeService(answer);
+// Runs the check (`minutes` of the fast clock, default 2: each arm is asked once, as a round of calls takes about 3 and
+// the deadline ends none early; an arm asked again needs a longer run) against a fake service; resolves its exit status,
+// its JSON rows, its last line, its stdout and stderr, and the Authorization headers /v1/status saw. answer() also gets
+// the path of the heads file that the fake git's ls-remote reads (q.heads); env adds to the check's environment.
+async function check(answer, env = {}, minutes = 2) {
+  const home = tmpdir("cgq-issue-pod-home.");
+  const heads = path.join(home, "heads");
+  fs.writeFileSync(heads, `${HEADS_FILE}\n`);
+  const service = await fakeService((q) => answer({ ...q, heads }));
   try {
-    const home = tmpdir("cgq-issue-pod-home.");
     const bin = tmpdir("cgq-issue-pod-bin.");
     for (const tool of ["git", "bun", "curl", "hostname", "node", "gcc"]) {
       fs.copyFileSync(path.join(FAKES, tool), path.join(bin, tool));
       fs.chmodSync(path.join(bin, tool), 0o755);
     }
-    const heads = path.join(home, "heads");
-    fs.writeFileSync(heads, `${HEADS_FILE}\n`);
     const r = await new Promise((resolve) => {
-      const child = spawn("bash", [SCRIPT, "2"], {
+      const child = spawn("bash", [SCRIPT, String(minutes)], {
         env: {
           PATH: `${bin}:${process.env.PATH}`,
           HOME: home,
@@ -151,6 +159,7 @@ async function check(answer) {
           FAKE_TOOL_COMMIT: "ff5a2dd1b282467f533ff30ecbc060dca97ea3fd",
           FAKE_HEADS: heads,
           FAKE_TOKEN: TOKEN,
+          ...env,
         },
       });
       const out = [];
@@ -189,6 +198,25 @@ async function check(answer) {
 // The verdict row's entry for one arm ("own:<label>/<action>" or "none:<label>/<action>").
 const arm = (r, key) => r.verdict?.arms?.find((a) => a.arm === key);
 const show = (r) => `exit ${r.status}\n${r.stdout}\n${r.stderr}`;
+// The head of <owner>/<name> at ref in the heads file that the fake git's ls-remote reads, and that file with it changed.
+const headIn = (heads, repo, ref) =>
+  fs
+    .readFileSync(heads, "utf8")
+    .split("\n")
+    .map((line) => line.split(" "))
+    .find(([r, g]) => r === repo && g === ref)?.[2];
+const setHead = (heads, repo, ref, commit) =>
+  fs.writeFileSync(
+    heads,
+    fs
+      .readFileSync(heads, "utf8")
+      .split("\n")
+      .map((line) => {
+        const [r, g] = line.split(" ");
+        return r === repo && g === ref ? `${r} ${g} ${commit}` : line;
+      })
+      .join("\n")
+  );
 
 describe("issue-pod-check.sh, whole, against a loopback fake service", {
   concurrency: true,
@@ -300,18 +328,150 @@ describe("issue-pod-check.sh, whole, against a loopback fake service", {
       `the preparing arm was not asked again before the deadline\n${show(r)}`
     );
   });
+
+  // F07: an own-credential arm passes only on a request that carried a bearer token.
+  test("a 200 to an own-credential request that carried no bearer token: FAIL, exit 1", async () => {
+    const r = await check(
+      (q) =>
+        !q.auth && q.ref === "infra-6812/hs-test-branch" && q.action === "node"
+          ? answered(q.repo, q.ref, HEADS.branch)
+          : goodAnswer(q),
+      { FAKE_NO_BEARER: "infra-6812/hs-test-branch/node" }
+    );
+    const sent = r.rows.filter(
+      (row) => row.check === "call" && row.identity === "own" && row.label === "legion-branch"
+    );
+    assert.deepEqual(
+      sent.map((row) => [row.action, row.hasBearer]),
+      [
+        ["search", true],
+        ["node", false],
+      ],
+      `the fixture did not send the branch's node call alone without a bearer token\n${show(r)}`
+    );
+    assert.equal(
+      r.status,
+      1,
+      `an own-credential 200 with no bearer token did not fail the check\n${show(r)}`
+    );
+    assert.equal(r.verdict?.verdict, "FAIL", show(r));
+    assert.equal(arm(r, "own:legion-branch/node")?.verdict, "FAIL", show(r));
+    assert.match(arm(r, "own:legion-branch/node").reason, /no bearer token/);
+    assert.equal(arm(r, "own:legion-branch/search")?.verdict, "PASS", show(r));
+  });
+
+  // F07: at the default ref the service must request the head that GitHub gives both before and after the call.
+  test("a default-ref answer that requests another commit than the branch's stable head: FAIL, exit 1", async () => {
+    const r = await check((q) => {
+      const [status, reply] = goodAnswer(q);
+      return q.auth && q.repo === LEGION && q.ref === ""
+        ? [status, { ...reply, requestedCommit: HEADS.other }]
+        : [status, reply];
+    });
+    assert.equal(
+      r.status,
+      1,
+      `a default-ref answer of another requested commit did not fail the check\n${show(r)}`
+    );
+    assert.equal(r.verdict?.verdict, "FAIL", show(r));
+    for (const action of ["search", "node"]) {
+      const a = arm(r, `own:legion-default/${action}`);
+      assert.equal(a?.verdict, "FAIL", show(r));
+      assert.ok(a.reason.includes(HEADS.other) && a.reason.includes(HEADS.legion), a.reason);
+    }
+  });
+
+  test("the default branch's head moves during each call: the arm is asked again, then INCONCLUSIVE, exit 3", async () => {
+    const r = await check(
+      (q) => {
+        if (!q.auth || q.repo !== LEGION || q.ref !== "") return goodAnswer(q);
+        const head = headIn(q.heads, "cybermonklabs/legion", "HEAD");
+        setHead(
+          q.heads,
+          "cybermonklabs/legion",
+          "HEAD",
+          head === HEADS.legion ? HEADS.other : HEADS.legion
+        );
+        return answered(q.repo, q.ref, head);
+      },
+      {},
+      8
+    );
+    assert.equal(
+      r.status,
+      3,
+      `an arm whose head moved during every call did not make the check inconclusive\n${show(r)}`
+    );
+    assert.equal(r.verdict?.verdict, "INCONCLUSIVE", show(r));
+    for (const action of ["search", "node"]) {
+      const a = arm(r, `own:legion-default/${action}`);
+      assert.equal(a?.verdict, "INCONCLUSIVE", show(r));
+      assert.match(a.reason, /moved during the call/);
+    }
+    assert.ok(
+      r.rows.filter(
+        (row) => row.check === "call" && row.identity === "own" && row.label === "legion-default"
+      ).length >= 3,
+      `the arm whose head moved was not asked again before the deadline\n${show(r)}`
+    );
+  });
+
+  test("the default branch's head moves during its first call alone: the arm is asked again, then PASS, exit 0", async () => {
+    let moved = false;
+    const r = await check(
+      (q) => {
+        if (!q.auth || q.repo !== LEGION || q.ref !== "") return goodAnswer(q);
+        const head = headIn(q.heads, "cybermonklabs/legion", "HEAD");
+        if (!moved) setHead(q.heads, "cybermonklabs/legion", "HEAD", HEADS.other);
+        moved = true;
+        return answered(q.repo, q.ref, head);
+      },
+      {},
+      8
+    );
+    assert.equal(r.status, 0, show(r));
+    assert.equal(r.verdict?.verdict, "PASS", show(r));
+    const searches = r.rows.filter(
+      (row) =>
+        row.check === "call" &&
+        row.identity === "own" &&
+        row.label === "legion-default" &&
+        row.action === "search"
+    );
+    assert.deepEqual(
+      searches.map((row) => [row.github?.commit, row.githubAfter?.commit, row.requestedCommit]),
+      [
+        [HEADS.legion, HEADS.other, HEADS.legion],
+        [HEADS.other, HEADS.other, HEADS.other],
+      ],
+      `the search whose head moved was not asked again at the stable head\n${show(r)}`
+    );
+  });
 });
 
 // The script's own verdict.mjs (its heredoc), run by node over rows, for the cases a fake service does not reach.
-test("verdict.mjs: a pod credential that cannot read agent-infra, a credential in the no-credential arm, a failed harness and an unlisted run are INCONCLUSIVE", () => {
-  const text = fs.readFileSync(SCRIPT, "utf8");
-  const body = /cat > "\$work\/verdict\.mjs" <<'JS'\n([\s\S]*?)\nJS\n/.exec(text)?.[1];
-  assert.ok(body, "issue-pod-check.sh embeds no verdict.mjs");
-  const dir = tmpdir("cgq-issue-pod-verdict.");
-  fs.writeFileSync(path.join(dir, "verdict.mjs"), body);
-  const own = ["legion-default/search", "agent-infra-default/search"];
-  const none = ["legion-default/search"];
-  const call = (identity, label, http, extra = {}) => ({
+const VERDICT_DIR = tmpdir("cgq-issue-pod-verdict.");
+function runVerdict(rows) {
+  const file = path.join(VERDICT_DIR, "verdict.mjs");
+  if (!fs.existsSync(file)) {
+    const text = fs.readFileSync(SCRIPT, "utf8");
+    const body = /cat > "\$work\/verdict\.mjs" <<'JS'\n([\s\S]*?)\nJS\n/.exec(text)?.[1];
+    assert.ok(body, "issue-pod-check.sh embeds no verdict.mjs");
+    fs.writeFileSync(file, body);
+  }
+  const out = fs.mkdtempSync(path.join(VERDICT_DIR, "out."));
+  fs.writeFileSync(
+    path.join(out, "out.txt"),
+    `${rows.map((r) => JSON.stringify(r)).join("\n")}\nnot json\n`
+  );
+  const r = spawnSync(process.execPath, [file, path.join(out, "out.txt")], { encoding: "utf8" });
+  return { status: r.status, verdict: JSON.parse(r.stdout) };
+}
+
+// One call row as the harness writes it; at the ref, GitHub gave the same head before and after the call.
+const callRow = (identity, label, http, extra = {}) => {
+  const head = label.startsWith("agent-infra") ? HEADS.ai : HEADS.legion;
+  return {
     check: "call",
     identity,
     label,
@@ -320,33 +480,31 @@ test("verdict.mjs: a pod credential that cannot read agent-infra, a credential i
     requestSent: true,
     hasBearer: identity === "own",
     http,
-    ...(http === 200 ? { state: "answered", commit: HEADS.legion, toolCommit: HEADS.legion } : {}),
+    github: { commit: head },
+    githubAfter: { commit: head },
+    ...(http === 200
+      ? { state: "answered", commit: head, toolCommit: head, requestedCommit: head }
+      : {}),
     ...extra,
-  });
-  const good = [
-    { check: "own-credential-ls-remote", exit: 0 },
-    { check: "arms", own, none },
-    call("own", "legion-default", 200),
-    call("own", "agent-infra-default", 200),
-    call("none", "legion-default", 401),
-    { check: "end", harnessExit: 0 },
-  ];
-  const run = (rows) => {
-    fs.writeFileSync(
-      path.join(dir, "out.txt"),
-      `${rows.map((r) => JSON.stringify(r)).join("\n")}\nnot json\n`
-    );
-    const r = spawnSync(
-      process.execPath,
-      [path.join(dir, "verdict.mjs"), path.join(dir, "out.txt")],
-      {
-        encoding: "utf8",
-      }
-    );
-    return { status: r.status, verdict: JSON.parse(r.stdout) };
   };
+};
+const GOOD_ROWS = [
+  { check: "own-credential-ls-remote", exit: 0 },
+  {
+    check: "arms",
+    own: ["legion-default/search", "agent-infra-default/search"],
+    none: ["legion-default/search"],
+  },
+  callRow("own", "legion-default", 200),
+  callRow("own", "agent-infra-default", 200),
+  callRow("none", "legion-default", 401),
+  { check: "end", harnessExit: 0 },
+];
+
+test("verdict.mjs: a pod credential that cannot read agent-infra, a credential in the no-credential arm, a failed harness and an unlisted run are INCONCLUSIVE", () => {
+  const good = GOOD_ROWS;
   assert.deepEqual(
-    [run(good).status, run(good).verdict.verdict],
+    [runVerdict(good).status, runVerdict(good).verdict.verdict],
     [0, "PASS"],
     "the control (every arm right) did not pass"
   );
@@ -357,7 +515,7 @@ test("verdict.mjs: a pod credential that cannot read agent-infra, a credential i
         r.check === "own-credential-ls-remote"
           ? { ...r, exit: 128 }
           : r.label === "agent-infra-default"
-            ? call("own", "agent-infra-default", 403)
+            ? callRow("own", "agent-infra-default", 403)
             : r
       ),
     ],
@@ -369,7 +527,39 @@ test("verdict.mjs: a pod credential that cannot read agent-infra, a credential i
     ["no arms row", good.filter((r) => r.check !== "arms")],
   ];
   for (const [name, rows] of cases) {
-    const r = run(rows);
+    const r = runVerdict(rows);
     assert.deepEqual([r.status, r.verdict.verdict], [3, "INCONCLUSIVE"], name);
+  }
+});
+
+// F07, by rows: the own-credential arm needs an observed bearer token, and a default-ref answer the head that GitHub
+// gave both before and after the call.
+test("verdict.mjs: an own-credential 200 with no bearer token and a default-ref answer that requests another commit than the stable head are FAIL; a head that moved during the call is INCONCLUSIVE", () => {
+  const own = (r) => r.identity === "own" && r.label === "legion-default";
+  const cases = [
+    [
+      "an own-credential 200 whose request carried no bearer token",
+      GOOD_ROWS.map((r) => (own(r) ? { ...r, hasBearer: false } : r)),
+      [1, "FAIL"],
+    ],
+    [
+      "a default-ref answer that requests another commit than the stable head",
+      GOOD_ROWS.map((r) => (own(r) ? { ...r, requestedCommit: HEADS.other } : r)),
+      [1, "FAIL"],
+    ],
+    [
+      "a default-ref answer whose head moved during the call",
+      GOOD_ROWS.map((r) => (own(r) ? { ...r, githubAfter: { commit: HEADS.other } } : r)),
+      [3, "INCONCLUSIVE"],
+    ],
+    [
+      "a default-ref answer with no head from GitHub after the call",
+      GOOD_ROWS.map((r) => (own(r) ? { ...r, githubAfter: { commit: null } } : r)),
+      [3, "INCONCLUSIVE"],
+    ],
+  ];
+  for (const [name, rows, expected] of cases) {
+    const r = runVerdict(rows);
+    assert.deepEqual([r.status, r.verdict.verdict], expected, name);
   }
 });
