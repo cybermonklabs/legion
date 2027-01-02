@@ -8,7 +8,11 @@ const OwnerRefreshesLinkedPullRequests ownerrule.Rule = "refresh the pull reques
 // OwnerRecordsWithdrawals records every stopped-session withdrawal without disclosing hidden message identities.
 const OwnerRecordsWithdrawals ownerrule.Rule = "record every message the stopped session withdrew"
 
-// OwnerStoresPullRequestHeads preserves attribution and events across hidden prior and new issue targets.
+// OwnerStoresPullRequestHeads reads and writes what the server stores of GitHub's pull requests: their heads and
+// attribution, the pull requests and branches of a commit, and the commits that hold a merge. Each is stored once for
+// every reader, so a row that depended on the caller would change what another caller reads. The server takes the
+// repositories, commits and issues that it asks for from records the caller may read, and a caller's answer names no
+// other issue that a row is attributed to.
 const OwnerStoresPullRequestHeads ownerrule.Rule = "store pull request heads independently of the caller"
 
 // OwnerAnswersReceivedMessage reads and writes one message's delivery for the session that a delivery of it reached

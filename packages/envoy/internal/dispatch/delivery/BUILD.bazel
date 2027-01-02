@@ -101,6 +101,7 @@ go_library(
         "store_testhooks.go",
         "stored_attribution.go",
         "stored_heads.go",
+        "stored_heads_owner.go",
         "takeover_start.go",
         "task_pull_base_reads.go",
         "task_pull_evidence.go",

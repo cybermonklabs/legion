@@ -119,6 +119,7 @@ const NewestMergeFirst = `merged_at desc nulls last, number desc, repo`
 // readMerged reads the merged rows of a query whose walk is walk (walkSeed), each with whether it or
 // a pull request it merged through is stored under another name than walk's source.
 func readMerged(ctx context.Context, q store.Queryer, answers HeadAnswers, walk store.RepositoryWalk, what, writerSQL, answeredSQL string, args ...any) ([]MergedPullRequest, error) {
+	q = headsOwner{q}
 	var rows pgx.Rows
 	var err error
 	if answers.empty() {
@@ -250,7 +251,7 @@ func WithoutContainedMerges(ctx context.Context, q store.Queryer, repo string, p
 		return pulls, nil
 	}
 	var contained []string
-	if err := q.QueryRow(ctx, `
+	if err := (headsOwner{q}).QueryRow(ctx, `
 		select array(
 			select distinct merge_sha from commit_holds
 			where repo = lower($1) and holds and commit_sha <> merge_sha
@@ -267,6 +268,7 @@ func WithoutContainedMerges(ctx context.Context, q store.Queryer, repo string, p
 // read-only refresh lays on as the writer's refresh stamps the row (refreshStamp). It carries the
 // row's GitHub ids, so the stamp keeps them as the writer's stamp does, which writes neither.
 func headForRefresh(ctx context.Context, q store.Queryer, repo string, number int, answers HeadAnswers) (PullRequestHead, bool, error) {
+	q = headsOwner{q}
 	var row pgx.Row
 	if answers.empty() {
 		row = q.QueryRow(ctx, headForRefreshWriterRead, repo, number)
@@ -342,7 +344,7 @@ func (c *Branches) CommitHolds(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, reads *StoreReads, repoFull, commit, merge string, now time.Time, readOnly bool,
 ) (HoldAnswer, error) {
 	var holds bool
-	storeErr := pool.QueryRow(ctx, `
+	storeErr := headsOwner{pool}.QueryRow(ctx, `
 		select holds from commit_holds where repo = lower($1) and commit_sha = $2 and merge_sha = $3
 	`, repoFull, commit, merge).Scan(&holds)
 	switch {
