@@ -63,7 +63,13 @@ func TestAPlanWithoutThePlannerEndsThePlannerLaunchWhoseProcessNeverStarted(t *t
 			}
 			return nil
 		}
-		r.spawnHold.Store(&refuse)
+		tune := r.tune
+		r.tune = func(o *overrides) {
+			if tune != nil {
+				tune(o)
+			}
+			r.rt.OnSpawn = refuse
+		}
 	})
 	t.Cleanup(func() {
 		t.Logf("the spawn hook ran %d times and refused %d spawns, %d of them with a launch spec; runtime calls %v",
