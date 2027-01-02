@@ -315,7 +315,7 @@ func newLaneSceneAt(t *testing.T, url string, options ...envoybustest.ConnectOpt
 	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
 	envoybustest.SetStreamAllowsBatches(t, conn, true)
-	changeNotificationsStream(t, conn, func(config *jetstream.StreamConfig) { config.AllowAtomicPublish = true })
+	changeNotificationsStream(t, conn, func(config *jetstream.StreamConfig) { config.AllowAtomicPublish = false })
 	noAnswerTimesOut := envoybustest.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))
 	return laneSceneOn(t, url, conn, testnats.StartProxy(t, url), append([]envoybustest.ConnectOption{noAnswerTimesOut}, options...)...)
 }

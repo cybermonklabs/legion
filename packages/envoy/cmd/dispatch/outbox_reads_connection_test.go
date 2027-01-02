@@ -44,7 +44,7 @@ func startOutboxReadsPair(t *testing.T, machine string, gated bool) *outboxReads
 	admin := envoybustest.Fixture(testnats.Connect(t, server.AdminURL, natsgo.CustomInboxPrefix("_TEST_ADMIN")))
 	t.Cleanup(admin.Close)
 	if gated {
-		allowAtomicPublish(t, admin)
+		takeNoAtomicBatches(t, admin)
 	}
 	seedRoleHolder(t, admin, "ses_another_holder", readsHost, "another-role")
 	pair := &outboxReadsPair{

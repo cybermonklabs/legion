@@ -259,7 +259,9 @@ func runOutboxGated(t *testing.T, path *envoybustest.ReplyPath, shared *envoybus
 	return startup
 }
 
-func allowAtomicPublish(t *testing.T, conn *natsgo.Conn) {
+// takeNoAtomicBatches sets the notifications stream as production serves it: the stream takes no
+// atomic batches.
+func takeNoAtomicBatches(t *testing.T, conn *natsgo.Conn) {
 	t.Helper()
 	ctx := testwait.Context(t)
 	js, err := jetstream.New(conn)
@@ -271,9 +273,9 @@ func allowAtomicPublish(t *testing.T, conn *natsgo.Conn) {
 		t.Fatal(err)
 	}
 	config := stream.CachedInfo().Config
-	config.AllowAtomicPublish = true
+	config.AllowAtomicPublish = false
 	if _, err := js.UpdateStream(ctx, config); err != nil {
-		t.Fatalf("allow atomic publishes on %s: %v", testnatsstream.NotificationsStream, err)
+		t.Fatalf("keep atomic batches off on %s: %v", testnatsstream.NotificationsStream, err)
 	}
 }
 
@@ -406,7 +408,7 @@ func TestASessionsForgedCommitAnswerCountsNoOutboxEventPublished(t *testing.T) {
 				t.Fatal(err)
 			}
 			envoybustest.SetStreamAllowsBatches(t, admin, true)
-			allowAtomicPublish(t, admin)
+			takeNoAtomicBatches(t, admin)
 			seedRoleHolder(t, admin, holder, host, role)
 			agent := contracts.LegacyAgentSubject(holder)
 			forwards, err := admin.SubscribeSync(agent)
@@ -536,7 +538,7 @@ func TestAGrantWithdrawnMidScanStopsTheScanUntilTheReplyPathConnectsAgain(t *tes
 	server, seed, regrant := outboxInboxServer(t, machine, true)
 	admin := envoybustest.Fixture(testnats.Connect(t, server.AdminURL, natsgo.CustomInboxPrefix("_TEST_ADMIN")))
 	t.Cleanup(admin.Close)
-	allowAtomicPublish(t, admin)
+	takeNoAtomicBatches(t, admin)
 	seedRoleHolder(t, admin, holder, host, role)
 	database, broker := storetest.Open(t), events.NewBroker()
 	seedIssues(t, database,

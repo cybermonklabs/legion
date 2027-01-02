@@ -105,9 +105,6 @@ func (r refusalReads) createStream(cfg *nats.StreamConfig) (streamCreateOutcome,
 func (r refusalReads) UpdateStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
 	return refusalCall(r, requestContext(opts), func(r refusalReads) (*nats.StreamInfo, error) {
 		return refusedVia(r, []string{jsAPI("STREAM.UPDATE", cfg.Name)}, func() (*nats.StreamInfo, error) {
-			if cfg.Name == Stream && cfg.Metadata[controllerDeliveryAtomicMetadata] == "1" {
-				return updateAtomicNotificationStream(r.conn, requestContext(opts), cfg)
-			}
 			return r.servedJetStream.UpdateStream(cfg, opts...)
 		})
 	})

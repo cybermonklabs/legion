@@ -1,15 +1,12 @@
 kind: Changed
 body: |-
   This is stream generation 12. Two builds wrote `ENVOY_NOTIFICATIONS` at generation 11: one stores a
-  private project's wake subject, `private.*.notifications.legion.wake`, and one keeps atomic batches
-  (`allow_atomic`), which `DISPATCH_CONTROLLER_DELIVERY_GATE=on` turns on. Each build took a stream
-  that the other wrote as its own, and a write of the first build dropped `allow_atomic`. A listener of
-  generation 9, 10 or 11 leaves a stream of generation 12 as it is.
+  private project's wake subject, `private.*.notifications.legion.wake`, and one keeps `allow_atomic`.
+  Each build took a stream that the other wrote as its own. A listener of generation 9, 10 or 11 leaves
+  a stream of generation 12 as it is.
 
-  The listener keeps `allow_atomic` as it keeps `allow_batched`: as it reads it right before each
-  write. A start with `DISPATCH_CONTROLLER_DELIVERY_GATE=on` turns `allow_atomic` on and leaves the
-  stream's generation as it is, so a stream with `interest` retention still waits for the session
-  listener to raise it. The session listener's retention durable takes the generation's name,
+  The listener's write of generation 12 leaves `allow_atomic` false: the stream takes no atomic
+  batches. The session listener's retention durable takes the generation's name,
   `keep-to-max-age-g12`, so a start deletes those of lower generations, except one that keeps a
   subject that `keep-to-max-age-g12` does not.
 time: 2027-01-01T05:12:22Z

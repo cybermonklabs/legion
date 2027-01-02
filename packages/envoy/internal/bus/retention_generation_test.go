@@ -258,62 +258,6 @@ func TestAStartCreatesItsRetentionDurableBeforeItWritesTheStream(t *testing.T) {
 	requireStored(t, js, append(stored, ack.Sequence))
 }
 
-// TestAGatedStartLeavesTheGenerationToTheRetentionDurable holds that a start with the controller
-// delivery gate on (ControllerDeliveryGateEnvVar), over an interest-retention stream of a lower
-// generation before this generation's retention durable (RetentionDurable) exists, turns allow_atomic
-// on and leaves the stream's generation and subjects as they were, with no retention durable made;
-// the step that takes the retention durable on (HoldRetention) then makes the durable and raises the
-// stream to this generation with allow_atomic kept. A stream stamped with this generation before its
-// durable exists is no longer left to the durable, so the next write adds a subject no durable keeps.
-func TestAGatedStartLeavesTheGenerationToTheRetentionDurable(t *testing.T) {
-	t.Parallel()
-	wake := PrivateLegionWakeSubjects()
-	for _, row := range []struct {
-		name     string
-		settings interestStream
-	}{
-		{name: "main's generation 11", settings: interestStream{generation: 11, replicas: 1, subjects: streamCarriedSubjects}},
-		{name: "generation 10 without the wake subject", settings: interestStream{generation: 10, replicas: 1,
-			subjects: slices.DeleteFunc(slices.Clone(streamCarriedSubjects), func(subject string) bool { return subject == wake })}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			url, conn, js := ownServer(t)
-			lower := lowerRetentionDurable()
-			lower.Durable = RetentionDurableName(row.settings.generation)
-			stored := interestStreamOfGeneration(t, js, row.settings, lower)
-			_, held := heldKeeper()
-			client := startOwning(t, url, held, controllerDeliveryGateOn(), WithInterestRetention(true))
-			got := servedConfig(t, conn)
-			if !got.AllowAtomicPublish || got.Metadata[controllerDeliveryAtomicMetadata] != "1" {
-				t.Fatalf("after the gated start the stream serves allow_atomic %t with the atomic mark %q, want it on and the mark 1",
-					got.AllowAtomicPublish, got.Metadata[controllerDeliveryAtomicMetadata])
-			}
-			if generation := MetadataGeneration(got.Metadata, streamGenerationKey); generation != row.settings.generation {
-				t.Fatalf("after the gated start the stream is generation %d, want %d until %s exists", generation, row.settings.generation, RetentionDurable)
-			}
-			if want := slices.Sorted(slices.Values(row.settings.subjects)); !slices.Equal(slices.Sorted(slices.Values(got.Subjects)), want) {
-				t.Fatalf("after the gated start the stream carries %v, want %v until %s exists", got.Subjects, want, RetentionDurable)
-			}
-			if _, err := js.ConsumerInfo(Stream, RetentionDurable); !errors.Is(err, nats.ErrConsumerNotFound) {
-				t.Fatalf("after the gated start the retention durable %s reads %v, want it absent", RetentionDurable, err)
-			}
-			client.HoldRetention()
-			if _, err := js.ConsumerInfo(Stream, RetentionDurable); err != nil {
-				t.Fatalf("after the retention step the retention durable %s: %v", RetentionDurable, err)
-			}
-			got = servedConfig(t, conn)
-			if generation := MetadataGeneration(got.Metadata, streamGenerationKey); generation != streamConfigGeneration || !got.AllowAtomicPublish {
-				t.Fatalf("after the retention step the stream is generation %d with allow_atomic %t, want %d and on", generation, got.AllowAtomicPublish, streamConfigGeneration)
-			}
-			if want := slices.Sorted(slices.Values(streamCarriedSubjects)); !slices.Equal(slices.Sorted(slices.Values(got.Subjects)), want) {
-				t.Fatalf("after the retention step the stream carries %v, want %v", got.Subjects, want)
-			}
-			requireStored(t, js, stored)
-		})
-	}
-}
-
 func TestALowerRetentionDurableMadeAgainIsDeletedAtTheNextStart(t *testing.T) {
 	t.Parallel()
 	cluster, js := startClusterJetStream(t)

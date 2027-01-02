@@ -39,7 +39,7 @@ func TestOriginSizeNoticeWaitsForFileBackedStaging(t *testing.T) {
 			require.NoError(t, err)
 			stream, err := js.CreateStream(ctx, jetstream.StreamConfig{
 				Name: bus.Stream, Subjects: bus.StreamCarriedSubjects(), Storage: jetstream.FileStorage,
-				Replicas: 1, AllowAtomicPublish: true,
+				Replicas: 1,
 			})
 			require.NoError(t, err)
 
@@ -61,7 +61,7 @@ func TestOriginSizeNoticeWaitsForFileBackedStaging(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, jetstream.FileStorage, info.Config.Storage)
 			require.Equal(t, 1, info.Config.Replicas)
-			require.True(t, info.Config.AllowAtomicPublish)
+			require.False(t, info.Config.AllowAtomicPublish)
 
 			reserved := make(chan bus.DeliveryPermit, 1)
 			prepared := make(chan struct{})

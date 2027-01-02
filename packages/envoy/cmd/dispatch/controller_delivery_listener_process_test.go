@@ -40,7 +40,7 @@ func TestTheListenerProcessAdmitsARoutineCopyOnlyThroughTheWorkersGate(t *testin
 	envoybustest.ProvisionURL(t, url, 1)
 	admin := envoybustest.ConnectFixture(t, url)
 	t.Cleanup(admin.Close)
-	allowAtomicPublish(t, admin)
+	takeNoAtomicBatches(t, admin)
 	js, err := admin.JetStream()
 	if err != nil {
 		t.Fatal(err)
