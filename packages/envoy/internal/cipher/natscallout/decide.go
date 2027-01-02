@@ -142,6 +142,8 @@ type Decision struct {
 	// It then lasts unreadEndLife at most, so that the next sign-in asks again: the row that ended the
 	// pod's connections can be finished by now, and no look would find this one.
 	EndUnread bool
+	// HoldUnread is whether the user is let in though the writer hold could not be read.
+	HoldUnread bool
 	// LabelsUnread is how the read of the labels' key ended, where the user is let in without labels for it.
 	LabelsUnread ReadResult
 	// Path is the stored path of a session, and "" for every other user.
@@ -446,7 +448,7 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, us
 	if longest := received.Add(operatorLife); expiry.After(longest) {
 		expiry = longest
 	}
-	decision.Expires = expiry
+	decision.Expires, decision.HoldUnread = expiry, holdErr != nil
 	return decision, nil
 }
 
@@ -836,11 +838,12 @@ const connectionCutHeldReason = "connection_cut_held: the login that ends connec
 // decideConnectionCut admits the login also while the hold row or the ended pods cannot be read: it can
 // only list and end connections, and an ended session must not stay because a record is damaged.
 func decideConnectionCut(ctx context.Context, deps Deps, entry config.NATSService, caller identity.Caller, labels []string) (Decision, error) {
-	if phase, err := deps.Hold.phase(ctx); err == nil && phase == natsgrant.OperatorPhaseHeld {
+	phase, holdErr := deps.Hold.phase(ctx)
+	if holdErr == nil && phase == natsgrant.OperatorPhaseHeld {
 		return Decision{}, refuse(labelConnectionCutHeld, connectionCutHeldReason)
 	}
 	decision, _ := serviceDecision(entry, entry.User(), serviceGrant(entry), natslayout.Layout{})
-	decision.Expires, decision.Labels = caller.Expiry, labels
+	decision.Expires, decision.Labels, decision.HoldUnread = caller.Expiry, labels, holdErr != nil
 	return decision, nil
 }
 

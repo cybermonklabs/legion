@@ -84,7 +84,9 @@ func (a *answerer) line(req Request, user *jwt.UserClaims, decision Decision, re
 	}
 	line.Answer, line.Unread = signinlog.Yes, unreadOf(decision)
 	line.Name, line.User, line.Account, line.Path = user.Name, req.User, user.Audience, string(decision.Path)
-	line.Rights = rightsHash(user)
+	if keyed, _ := a.deps.labelsWhereRead(record{"rights", rightsHash(user)}); len(keyed) == 1 {
+		line.Rights = keyed[0]
+	}
 	line.Labels, line.Link, line.List = labelsHash(decision.Labels)
 	line.Lasts = int64((longestLeft(req.IssuedAt, req.Received, decision) + time.Second - 1) / time.Second)
 	return line
@@ -97,6 +99,8 @@ func undecided(refused *Refusal) bool {
 		return true
 	case labelServiceToken:
 		return errors.Is(refused.Cause, oidc.ErrIssuerUnavailable)
+	case labelOperatorNotHeld:
+		return refused.Cause != nil
 	}
 	return false
 }
@@ -108,6 +112,9 @@ func unreadOf(decision Decision) string {
 	}
 	if decision.LabelsUnread != "" {
 		unread = append(unread, "labels")
+	}
+	if decision.HoldUnread {
+		unread = append(unread, "hold")
 	}
 	return strings.Join(unread, " ")
 }
