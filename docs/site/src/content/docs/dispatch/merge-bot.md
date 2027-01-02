@@ -365,24 +365,27 @@ asks GitHub again 5 seconds later. An observation on another head or target
 branch cannot authorize work. A complete
 sweep can be of any age. Events keep each pull request’s facts current.
 A sweep of one repository may run for 6m30s and 0.5 s more for each open pull
-request Dispatch holds of it. Where pull requests open or close while the sweep
+request Dispatch holds of it; where Dispatch cannot count them, the sweep takes
+6m30s and logs `dispatch: merge window readiness read could not count its open
+pull requests and takes the fixed bound`. Where pull requests open or close while the sweep
 lists them again to confirm its full read, it lists them again, up to three
 times, and keeps the full read; a list that fails is tried again in the same
-way. It then reads on its own each pull request that any list names at another
+way, and the sweep returns the error of each list that failed. It then reads on its own each pull request that any list names at another
 head or target branch, and each one only the full read names where the count
 still moves. Where a confirming list names a pull request that the full read did
 not answer at that head, and Dispatch holds no open record of it, the sweep
 records it. Each sweep that ends its full read renews the repository's
 completion: also where GitHub leaves a pull request out of its answer, where
 the count still moves, or where the sweep reaches its bound after its full
-read. Each open pull request whose
+read. The write of the completion has its own limit of 30 seconds, so a bound
+that runs out while the write waits for a lock does not stop it. Each open pull request whose
 facts are older than the sweep and that the sweep did not answer then has its
 facts made unread and its draft flag unknown, and the sweep wakes the readiness
 repair, which reads both again. Where a confirming list sees the count hold,
 only the pull requests GitHub left out are made unread. The log line
 `dispatch: merge window readiness census` names whether the sweep renewed the
-completion (`renewed`) and how many pull requests it made unread
-(`made_unread`).
+completion (`renewed`), how many pull requests it made unread
+(`made_unread`), and the error of each confirming list that failed (`error`).
 
 ## Exact groups and staging refs
 
@@ -1115,6 +1118,16 @@ infrastructure retry deadline; the current staging API does not return those dea
 `GET /api/v2/merge-bot/staging` returns GitHub base comparisons in each push's `base_runs`, with the run and attempt numbers.
 For a build-service comparison, `build.result.base_runs` names each source by staging UUID and push number.
 An absent build-result list or an empty GitHub list means the verdict compared no base evidence.
+Each push also gives how it ended.
+`completed_at` is the database time at which the bot first saw the push's GitHub run end (`merge_bot_staging_pushes.completed_at`), or null.
+A build-service push never gets `completed_at`: its end is `build.result.recorded_at`.
+`timed_out` is the jobs of the run that GitHub ended at their time limit, stored with the run's end; an empty list means the bot stored none.
+`cancel` is the lost work the bot stored for the push (`merge_bot_staging_cancels`), or null: its `reason`, the pull requests its departures name (`named`), and each lost work with its run and the time the bot stored it (`observed_at`), ordered by work.
+`reason` is the reason of the push after it as stored (`merge_bot_staging_pushes.cancel_reason`), null where an earlier build stored the lost work with no reason.
+`named` is as stored (`merge_bot_staging_pushes.cancel_named_pull_requests`): null means Dispatch stored no list (not known), and an empty list means the departures name no pull request.
+For a staging that holds a pull request the reader does not see, these works and jobs have empty names, as the staging's `cancels` do.
+Each staging gives `tested_at`, the database time at which the bot stored a `passed` or `lands` verdict (`merge_bot_stagings.tested_at`), as stored.
+It is null for a staging with any other verdict, and for a `passed` or `lands` staging that an earlier build ended before it stored this time.
 
 Each staging records the tester that started it, `github` or `build` (`merge_bot_stagings.tester`),
 and a restart tests the same commit under that tester.
@@ -1133,10 +1146,14 @@ A Job that the manager places on a cluster that `workers` does not name is refus
 The tester journals the worker's copy of the Job, each pod it sees with the unique identifier of the pod's owner, and each pod's end with its containers' exit codes and termination messages, and journals the end again at each later change of the pod's phase or of its `test` container's end, so the record outlives the worker's cleanup.
 PostgreSQL's `jsonb` holds no NUL character, so the journal keeps each NUL in the text of an event's payload, such as a termination message or the log a cause copies, as U+FFFD.
 A pod's end that differs from the journaled one only there is the same end.
-After that same Job completes, the tester reads the manifest and result objects under the submitted prefix. It does not wait for a worker pod's end, so a pod end that arrives after the run's result is saved is not journaled.
+After that same Job completes, the tester reads the manifest and result objects under the submitted prefix. It does not wait for a worker pod's end: each read of the run journals what the watches saw until then, so a pod end that arrives after the run's last read is not journaled.
 It reads each object at the generation that the manifest gives and takes the build verdict from those results as they are: the tester does not check which pod wrote them.
+Each object read has a time limit of five minutes.
+While reads fail, the bot reads the run again at each step, until `end_grace` (default 15 minutes) after the last Job completed, or `end_grace` after a Job's `deadline` where the manager gives no completion time.
+A read that fails after that makes the run lost, with the bucket's error as its reason, unless the journal then holds a result or another number of part Jobs: another Dispatch process stepped the run while the read waited, and the bot reads the run again.
+After a lost run, the bot tests a staging again. It does not repeat a landed commit's full run, and goes on to the next one.
 A failed manager Job, a manager Job marked for deletion before it completed or removed before the watch saw it complete, or a worker's copy of the Job deleted before it completed while no pod it owns succeeded (its phase is `Succeeded`, or its `test` container exited 0 and its phase is not `Failed`) and the manager's Job is not complete, yields a lost run.
-Dispatch's identity needs to create, read, list, watch and delete Jobs and read Workloads in the namespace on the manager, and to read, list and watch Jobs and pods there on each worker.
+Dispatch's identity needs to create, read, list, watch and delete Jobs and list Workloads in the namespace on the manager, and to list and watch Jobs and pods there on each worker.
 `remote_cache` in the build tester's settings is optional. When it names a Bazel cache URL, the
 native and Arm builder scripts read from that cache and upload local results. Where Bazel
 authenticates directly, set `cache_credential_helper` to its credential-helper argument and supply

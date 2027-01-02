@@ -56,6 +56,12 @@ func attemptsPath(socket string) string { return filepath.Join(filepath.Dir(sock
 // nothing more is kept, or acted on, by this process.
 var ErrJournalBroken = errors.New("reaper: the attempts journal could not be repaired after a failed append")
 
+// ErrJournalLost is a claim or a tombstone refused by a restarted reaper whose generation record
+// says the generation forked and whose attempts journal is gone. What that journal held is
+// unknown, not empty: a right it held may have been claimed and cloned, so no right is granted
+// again and no abort is made into a proof that nothing was cloned.
+var ErrJournalLost = errors.New("reaper: this generation forked and its attempts journal is gone")
+
 // keepAttempt appends one transition durably. The caller holds s.mu. The first append also syncs
 // the directory, so the journal's name survives a crash as well as its lines.
 //
@@ -208,7 +214,8 @@ func readAttempts(path string) (map[uuid.UUID]*attempt, error) {
 // was removed while unpopulated (attempt.leafGone says why that covers it), and nothing at its
 // name is pinned, so the drain never kills or reads a cgroup that is not this attempt's. A leaf
 // that cannot be read keeps why on the attempt, and callsEnded refuses to answer while it does.
-func repinLeaves(instance *Instance, held map[uuid.UUID]*attempt) {
+// pin is Pin in production; a test passes a pin that reads an ordinary directory as a leaf.
+func repinLeaves(instance *Instance, held map[uuid.UUID]*attempt, pin func(string) (*Instance, error)) {
 	if instance == nil {
 		return
 	}
@@ -224,7 +231,7 @@ func repinLeaves(instance *Instance, held map[uuid.UUID]*attempt) {
 			at.leafUnread = fmt.Errorf("reaper: read the leaf %s of attempt %s: %w", path, id, err)
 			continue
 		}
-		leaf, err := Pin(path)
+		leaf, err := pin(path)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
 			at.leafGone = true

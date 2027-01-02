@@ -1578,6 +1578,16 @@ run_check dispatch_wrong_wrapper
 check "requires the actual Go wrapper in the --wrapper operand" \
   "$(contains "$out" "^$pkg:daemon_timed_test: its data holds 2 inner Go tests, expected one named in its args")"
 
+echo "case: a custom script with tools runs its only inner Go test"
+defaults
+timed_runner_src=//bazel/tools:with-tools.sh
+timed_runner_data="$pkg:daemon_timed_test_inner,$pkg:issue-create.sh"
+timed_public_data="$pkg:daemon_timed_test_service,$pkg:daemon_timed_test_inner"
+timed_service_env='LEGION_WRAPPED_TEST=$(rlocationpath :issue-create.sh)'
+timed_inner='$(rootpath :daemon_timed_test_inner)'
+run_check script_with_tools
+check "accepts a custom script with one directly held Go test" "$(is "$status:$out" '0:')"
+
 echo "case: a tools-wrapped Dispatch service uses the wrapped script named by the service"
 defaults
 timed_runner_src=//bazel/tools:with-tools.sh

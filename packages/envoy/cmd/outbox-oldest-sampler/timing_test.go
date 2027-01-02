@@ -14,40 +14,38 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/roles"
-	"github.com/sjawhar/envoy/internal/session"
-	envoystore "github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 type delayedSamplerHolder struct {
-	roles.Windows
+	roleresolution.Windows
 	fail bool
 }
 
-func (h delayedSamplerHolder) RoleClaim(ctx context.Context, _ string) (envoystore.RoleClaim, error) {
+func (h delayedSamplerHolder) RoleClaim(ctx context.Context, _ string) (roleresolution.RoleClaim, error) {
 	select {
 	case <-time.After(5 * time.Millisecond):
-		return envoystore.RoleClaim{HolderSessionID: "ses_writer"}, nil
+		return roleresolution.RoleClaim{HolderSessionID: "ses_writer"}, nil
 	case <-ctx.Done():
-		return envoystore.RoleClaim{}, ctx.Err()
+		return roleresolution.RoleClaim{}, ctx.Err()
 	}
 }
 
-func (h delayedSamplerHolder) Holder(ctx context.Context, _ string) (session.SessionEntry, error) {
+func (h delayedSamplerHolder) Holder(ctx context.Context, _ string) (roleresolution.SessionEntry, error) {
 	if h.fail {
 		<-ctx.Done()
-		return session.SessionEntry{}, ctx.Err()
+		return roleresolution.SessionEntry{}, ctx.Err()
 	}
 	select {
 	case <-time.After(5 * time.Millisecond):
-		return session.SessionEntry{UpdatedAt: time.Now().UnixMilli(), SelfSubscribed: true}, nil
+		return roleresolution.SessionEntry{UpdatedAt: time.Now().UnixMilli(), SelfSubscribed: true}, nil
 	case <-ctx.Done():
-		return session.SessionEntry{}, ctx.Err()
+		return roleresolution.SessionEntry{}, ctx.Err()
 	}
 }
 
-func (delayedSamplerHolder) LastSeenEntry(context.Context, string) session.SessionEntry {
-	return session.SessionEntry{}
+func (delayedSamplerHolder) LastSeenEntry(context.Context, string) roleresolution.SessionEntry {
+	return roleresolution.SessionEntry{}
 }
 
 func TestSamplerMeasuresTheAuthoritativeReadIncludingUnavailable(t *testing.T) {

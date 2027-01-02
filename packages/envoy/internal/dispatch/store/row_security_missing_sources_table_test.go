@@ -147,7 +147,7 @@ func unstoredSources(tables []string) []unstoredSource {
 	excused(event("a reply with the first words of its message", columnValues{"type": "message.answered", "payload": columnValues{"id": unstoredRowID(31), "in_reply_to": unstoredID, "reply_body": "words"}}, "messages"), storedFirst)
 	excused(event("child.added", columnValues{"issue_key": "KXA-1", "type": "child.added", "payload": columnValues{"child_key": unstoredIssue}}, "issues"), storedFirst)
 	event("child.added without its parent", columnValues{"issue_key": unstoredIssue, "type": "child.added", "payload": columnValues{"child_key": "KXA-1"}}, "issues")
-	for _, kind := range []string{"step.recorded", "plan.recorded", "check_in.reminded"} {
+	for _, kind := range []string{"step.recorded", "plan.recorded", "check_in.reminded", milestoneRecordType} {
 		excused(event(kind, columnValues{"type": kind, "payload": columnValues{"issue": unstoredIssue}}, "issues"), storedFirst)
 	}
 	for _, kind := range []string{"result.recorded", "result.retracted"} {

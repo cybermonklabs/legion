@@ -519,6 +519,11 @@
       "name": "task_return_basis",
       "sha256": "9410b40cde992d873e01274a6eb1984adb6df77e4d688a9ef9cbce6abf6a4b2f",
       "effect": "adds"
+    },
+    {
+      "name": "task_launch_prepared_pod",
+      "sha256": "e1f5e60f8e42baf4b85e70d4a85bd82099fddda6f83f356a279f4e280cfa200c",
+      "effect": "adds"
     }
   ],
   "maps": {

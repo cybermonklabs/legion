@@ -166,9 +166,10 @@ func (e *Executor) forgetUnproven(session uuid.UUID, call string) {
 }
 
 // keepUnrecorded keeps the proof of a definitive refusal whose not_started could not be written,
-// so reconciliation, the stop path or a restart can still end the call with it and close the
-// attempt's right. With no attempt there is no right to close, and nothing new is kept. It answers
-// a keep that failed, so the caller does not remove the record the proof would have replaced.
+// so reconciliation, the stop path or a restart can still end the call with it, and close the
+// attempt's right if it was never consumed. With no attempt there is nothing to name, and nothing
+// new is kept. It answers a keep that failed, so the caller does not remove the record the proof
+// would have replaced.
 func (e *Executor) keepUnrecorded(r command.Run, attempt *sessionlog.NotStartedAttempt) error {
 	if attempt == nil || attempt.AttemptID == uuid.Nil || attempt.Proof == "" {
 		e.forgetUnproven(r.Session, r.Call)
@@ -210,15 +211,14 @@ func (e *Executor) keepGateProof(session uuid.UUID, call string) (*sessionlog.No
 }
 
 // settleKept ends a call whose record is gone and whose kept attempt carries the proof that its
-// gate stayed shut, through the fenced door. The door writes the call's not_started and closes the
-// attempt's right, no_fork for a right never taken and abort for a consumed one. A call that
-// already has a result, a driver's may_have_run for one, gets no second result, and the door still
-// closes the right, which a pending stop waits for. For a started call the door takes only the
-// attempt its tool_started names.
+// gate stayed shut, through the fenced door. The door writes the call's not_started, closes the
+// attempt's right as no_fork when it was never taken, and leaves a consumed right consumed. A call
+// that already has a result, a driver's may_have_run for one, gets no second result. For a
+// started call the door takes only the attempt its tool_started names.
 //
-// It answers true once the call has its result and the attempt's right is closed, and false, with
-// nothing written, when no proven attempt is kept. A refusal no retry can change answers
-// errLeftForDriver, and the kept attempt stays. Any other error may pass on a retry.
+// It answers true once the call has its result, and false, with nothing written, when no proven
+// attempt is kept. A refusal no retry can change answers errLeftForDriver, and the kept attempt
+// stays. Any other error may pass on a retry.
 func (e *Executor) settleKept(ctx context.Context, session uuid.UUID, call string, epoch int64) (bool, error) {
 	kept, ok := e.keptAttempt(session, call)
 	proven := kept.proven()
@@ -324,9 +324,9 @@ func (e *Executor) settleKeptLater(session uuid.UUID, call string) {
 
 // accountUnrecorded answers a call Reconcile found with no record: exited once its kept gate proof
 // has ended it through the fenced door, so the driver writes no may_have_run for a call that never
-// ran and the call's right is closed, and missing otherwise. A settle that failed for a reason a
-// retry may change is returned, so the driver asks again rather than recording that the tool may
-// have run while the proof that it did not is still here.
+// ran, and missing otherwise. A settle that failed for a reason a retry may change is returned, so
+// the driver asks again rather than recording that the tool may have run while the proof that it
+// did not is still here.
 func (e *Executor) accountUnrecorded(ctx context.Context, r command.Reconcile, call string, out *command.Reconciliation) error {
 	settled, err := e.settleKept(ctx, r.Session, call, r.Epoch)
 	switch {
@@ -512,7 +512,7 @@ func (e *Executor) refuseStart(ctx context.Context, r command.Run, output string
 		// record as a process that stopped here would: the next executor drops the starting record
 		// it finds with no toolwrap. On an orderly Close, a proof this Run already holds is kept
 		// first, while Close still waits for the Run and the directory and this incarnation are
-		// intact, so the next executor ends the call with it and closes a right this Run consumed.
+		// intact, so the next executor ends the call with it.
 		// An executor that lost its record directory changes nothing there: the path may now name
 		// a successor's directory, which the old directory's lock does not cover, and a kept or
 		// forgotten attempt would replace or delete the successor's.

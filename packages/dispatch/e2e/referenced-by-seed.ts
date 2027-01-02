@@ -15,14 +15,15 @@ import {
   createIssueArtifact,
   createMessage,
   createProject,
+  putProjectAccessPerson,
   userHeaders,
 } from "./api";
-import { openIssueDetails } from "./issue-details";
-import { gotoIssue, openDetails } from "./issue-page";
-import { marginSection } from "./issue-page-h";
+import { holdRequests } from "./held-press";
+import { issueFootReferences } from "./issue-details";
+import { gotoIssue } from "./issue-page";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
-import { expect, type Locator, type Page, type TestInfo } from "./test";
+import { expect, type Locator, type Page, type Request, type TestInfo } from "./test";
 
 export type WholeEdge = NonNullable<GraphReferences["edges"]>[number];
 
@@ -40,15 +41,12 @@ export const COUNT_ROUTE = "/api/v2/reference-row-count";
 
 const PRIVATE_PROJECT = "PRIV";
 
-export const LIST_PANELS = {
-  details: '[data-margin-section="references"] section[aria-label="Referenced by"]',
-  header: '[data-testid="issue-header"] section[aria-label="Referenced by"]',
-} as const satisfies Record<ListSurface, string>;
+export const LIST_PANEL =
+  '[data-testid="issue-foot-references"] section[aria-label="Referenced by"]';
 
-export const LIST_SHOW_MORE = {
-  details: ":scope > div > button",
-  header: ":scope > div > button",
-} as const satisfies Record<ListSurface, string>;
+export const LIST_ROWS = ":scope > ul > li > ul > li";
+
+export const LIST_SHOW_MORE = ":scope > div > button";
 
 export function widthOf(testInfo: TestInfo): number {
   return testInfo.project.name === "iphone" ? 390 : 1440;
@@ -59,17 +57,11 @@ export async function listControl(
   seeded: ReferencedBySeed,
   surface: ListSurface
 ): Promise<Locator> {
-  const name = new RegExp(`^${PROPERTY_LABELS.referenced_by}`, "u");
-  let control: Locator;
-  if (surface === "header") {
-    await page.goto(`/issues/${seeded.issue}`);
-    await openIssueDetails(page);
-    control = page.getByTestId("issue-header").getByRole("button", { name });
-  } else {
-    await gotoIssue(page, `/issues/${seeded.issue}?issue_page=new`);
-    await openDetails(page);
-    control = marginSection(page, "references").getByRole("button", { name });
-  }
+  if (surface === "header") await page.goto(`/issues/${seeded.issue}`);
+  else await gotoIssue(page, `/issues/${seeded.issue}?issue_page=new`);
+  const control = issueFootReferences(page).getByRole("button", {
+    name: new RegExp(`^${PROPERTY_LABELS.referenced_by}`, "u"),
+  });
   await expect(control, `${surface} draws no control of Referenced by`).toBeVisible();
   return control;
 }
@@ -81,9 +73,24 @@ export async function openList(
 ): Promise<Locator> {
   const control = await listControl(page, seeded, surface);
   await control.click();
-  const panel = page.locator(LIST_PANELS[surface]);
+  const panel = page.locator(LIST_PANEL);
   await expect(panel, `${surface} opened no Referenced by`).toBeVisible();
   return panel;
+}
+
+export function readsAPage(request: Request): boolean {
+  return new URL(request.url()).pathname === PAGE_ROUTE;
+}
+
+export function linkOfRow(row: Locator): Locator {
+  return row.locator("xpath=ancestor::*[@data-reference-card]").getByRole("link").first();
+}
+
+export async function readAgainForAnAccessChange(page: Page, drawn: Locator): Promise<void> {
+  const pages = await holdRequests(page, "GET", /reference-rows/u, readsAPage);
+  await putProjectAccessPerson(PRIVATE_PROJECT, "bob@example.com", { login: "alice" });
+  await expect(drawn, "the change of access dropped no row").toHaveCount(0);
+  await pages.release();
 }
 
 const WIDE_BLOCKS = 16;

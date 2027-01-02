@@ -180,27 +180,6 @@ func (r *idleRig) untouched(t *testing.T, what string, gen *generation, dir stri
 	}
 }
 
-func (r *idleRig) closeRight(t *testing.T, sid uuid.UUID, gen *generation, kind, call string, child sessionlog.Forker) {
-	t.Helper()
-	ctx := testwait.Context(t)
-	reporter, err := r.e.credential()
-	if err != nil {
-		t.Fatal(err)
-	}
-	open, err := r.log.OpenLaunchTickets(ctx, sid, reporter.ExecutorID, reporter.Incarnation)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.ContainsFunc(open, func(o sessionlog.OpenTicket) bool { return o.Generation == gen.number }) {
-		return
-	}
-	scope := launchScope{session: sid, incarnation: reporter.Incarnation, generation: gen.number, kind: kind, instance: gen.cgroupID, call: call}
-	if err := r.log.HandoffLaunchTicket(ctx, sid, reporter, scope.attempt(), scope.launcher(),
-		"test: the handoff the executor makes once the reaper reports the child", child); err != nil {
-		t.Fatalf("close the %s right of %s: %v", kind, call, err)
-	}
-}
-
 func requestStopOf(t *testing.T, log *pgLog, sid uuid.UUID) int64 {
 	t.Helper()
 	ev, err := event.New(event.KindStopRequested, event.AuthorGateway, event.StopRequested{
@@ -328,7 +307,9 @@ func TestALiveHelperKeepsItsGeneration(t *testing.T) {
 			_ = syscall.Kill(child.PID, syscall.SIGKILL)
 		}
 	})
-	r.closeRight(t, r.sid, gen, "helper", "helper:pool:0", sessionlog.Forker{PID: child.PID, StartTicks: int64(child.StartTicks)})
+	if right, err := r.log.LaunchRight(ctx, r.sid, child.Attempt); err != nil || right.State != "closed" || right.ClosedReason != "handoff" {
+		t.Fatalf("the helper's right is %+v (%v); want it closed as a handoff by LaunchHelper", right, err)
+	}
 	r.e.releaseUse(r.sid, gen)
 	r.refused(t, r.sid, "live child")
 	r.untouched(t, "a helper's", gen, dir)
@@ -336,6 +317,127 @@ func TestALiveHelperKeepsItsGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 	testwait.Eventually(t, "the generation to be released once its helper ended", func() bool { return r.released(t, r.sid, gen, dir) })
+}
+
+// A call's handoff that the log took but whose answer was lost is kept to close again, and the
+// kept close holds the call's generation. The follower reads the right closed and sends the
+// result. The idle release then drops that kept close before it retires the generation, so no
+// close keeps a retired generation in memory. The test holds the generation from before the Run,
+// so no idle release can drop the close before the test reads it.
+func TestAnIdleReleaseDropsAKeptCloseTheLogAlreadyTook(t *testing.T) {
+	t.Parallel()
+	r := newIdleRig(t, nil)
+	ctx := testwait.Context(t)
+	asked := refuseCallHandoffs(r.rig, func(n int32) error {
+		if n == 1 {
+			return errLostAfterCommit
+		}
+		return nil
+	})
+	gen := r.hold(t, r.sid)
+	dir := r.stateDir(r.sid, gen)
+	r.run("one", "sleep 0.3")
+	if res := r.result("one"); res.Status != event.StatusOK {
+		t.Fatalf("the tool did not run: %+v", res)
+	}
+	if rights := r.log.LaunchTicketsForTest(t, ctx, r.sid, "one"); !slices.Equal(rights, []string{"closed/handoff"}) {
+		t.Fatalf("the call's rights are %v; want its consumed right closed as a handoff", rights)
+	}
+	// The control: the lost answer left its close kept, holding the generation.
+	testwait.Eventually(t, "the close whose answer was lost to be kept", func() bool { return keptCloses(r.rig) == 1 })
+	if n := asked.Load(); n != 1 {
+		t.Fatalf("the log was asked for %d handoffs; want the one whose answer was lost", n)
+	}
+	r.e.releaseUse(r.sid, gen)
+	testwait.Eventually(t, "the generation to be released", func() bool { return r.released(t, r.sid, gen, dir) })
+	if kept := keptCloses(r.rig); kept != 0 {
+		t.Fatalf("the executor still keeps %d closes after it released the generation they held", kept)
+	}
+}
+
+// A close taken out of the kept set to be tried again holds its generation while the log answers
+// it. The log refuses the helper's handoff, so its close is kept. Each subtest then takes that
+// close through one entry point, and the log commits the handoff and holds its answer. While it
+// is held the right reads closed and nothing is kept, and a release must still be refused. Once
+// the answer is lost, the generation is released with no close kept.
+func TestAnIdleReleaseWaitsForACloseBeingTried(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		try  func(ctx context.Context, r *idleRig, attempt uuid.UUID)
+	}{
+		{name: "a_retry_of_the_kept_closes", try: func(ctx context.Context, r *idleRig, _ uuid.UUID) {
+			r.e.settleCloses(ctx, r.sid, true)
+		}},
+		{name: "a_settle_of_the_attempt", try: func(ctx context.Context, r *idleRig, attempt uuid.UUID) {
+			_, _ = r.e.settleRight(ctx, r.sid, attempt)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newIdleRig(t, nil)
+			ctx := testwait.Context(t)
+			answer := make(chan struct{})
+			var asked atomic.Int32
+			r.log.setFailClose(func(reason, detail string) error {
+				if reason != "handoff" || !strings.HasPrefix(detail, "helper ") {
+					return nil
+				}
+				switch asked.Add(1) {
+				case 1:
+					return errHandoffRefused
+				case 2:
+					return lostAfterCommitUntil{answer: answer}
+				}
+				return nil
+			})
+			gen := r.hold(t, r.sid)
+			dir := r.stateDir(r.sid, gen)
+			child, err := r.e.LaunchHelper(ctx, Helper{
+				Session: r.sid, Epoch: r.epoch, Dir: r.work, ID: "pool:0",
+				Argv: []string{"/bin/sh", "-c", "exec sleep 60"}, Env: []string{"PATH=/usr/bin:/bin"}, Stdio: helperStdio(t),
+			})
+			if err != nil {
+				t.Fatalf("LaunchHelper: %v", err)
+			}
+			if err := syscall.Kill(child.PID, syscall.SIGKILL); err != nil {
+				t.Fatal(err)
+			}
+			testwait.Eventually(t, "the reaper to hold no live child", func() bool {
+				live, err := gen.launcher.Live()
+				return err == nil && !live
+			})
+			if kept := keptCloses(r.rig); kept != 1 {
+				t.Fatalf("the executor keeps %d closes after the log refused the helper's handoff; want 1", kept)
+			}
+			tried := make(chan struct{})
+			go func() {
+				defer close(tried)
+				tc.try(ctx, r, child.Attempt)
+			}()
+			testwait.Eventually(t, "the log to commit the handoff while its answer is held", func() bool {
+				right, err := r.log.LaunchRight(ctx, r.sid, child.Attempt)
+				return err == nil && right.State == "closed"
+			})
+			if kept := keptCloses(r.rig); kept != 0 {
+				t.Fatalf("the executor keeps %d closes while one is being tried; want none", kept)
+			}
+			if err := r.e.releaseGeneration(r.sid, gen, false, false); !errors.Is(err, errGenerationBusy) || !strings.Contains(err.Error(), "being tried") {
+				t.Fatalf("a release while the close was being tried answered %v; want errGenerationBusy naming the close being tried", err)
+			}
+			close(answer)
+			select {
+			case <-tried:
+			case <-ctx.Done():
+				t.Fatal("the close being tried did not return")
+			}
+			r.e.releaseUse(r.sid, gen)
+			testwait.Eventually(t, "the generation to be released", func() bool { return r.released(t, r.sid, gen, dir) })
+			if kept := keptCloses(r.rig); kept != 0 {
+				t.Fatalf("the executor still keeps %d closes after it released the generation they held", kept)
+			}
+		})
+	}
 }
 
 type lossRefusingLog struct {

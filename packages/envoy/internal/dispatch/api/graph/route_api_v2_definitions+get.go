@@ -18,10 +18,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"count alone. It needs the person scope.",
 		Handler:  (&Server{Server: s}).listDefinitions,
 		Resource: "definitions", Kind: routing.KindCollection,
-		List:        routing.ListBounds{Default: routing.DefaultListLimit, Max: routing.MaxListLimit, Counts: true},
-		Query:       definitionsQuery{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: DefinitionList{}},
-		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, core.LimitRefusal, core.ActingSessionMismatchRefusal},
-		RefusalForm: routing.RefusalProblem,
+		List:     routing.ListBounds{Default: routing.DefaultListLimit, Max: routing.MaxListLimit, Counts: true},
+		Query:    definitionsQuery{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: DefinitionList{}},
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.LimitRefusal, core.ActingSessionMismatchRefusal},
 	}
 })

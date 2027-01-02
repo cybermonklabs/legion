@@ -471,6 +471,12 @@ func (e *Executor) releaseGeneration(session uuid.UUID, gen *generation, owed, d
 		if err := e.idleByLog(session, gen); err != nil {
 			return err
 		}
+		// A close the log took whose answer was lost is still kept, and it holds this generation.
+		// The log holds none of the generation's rights open, so the prune drops every such close.
+		e.pruneCloses(e.ctx, session)
+		if e.closes.holds(session, gen) {
+			return fmt.Errorf("%w: a close of a launch right of generation %d is kept or being tried", errGenerationBusy, gen.number)
+		}
 		if gen.idleDrainable() {
 			return e.drainGeneration(session, gen)
 		}

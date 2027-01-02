@@ -9,6 +9,7 @@ import { CONTROL } from "../web/src/components/control-names";
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { DWELL_MS } from "../web/src/features/shell/useDwell";
 import { type FirstLoadRecord, TIMING_MARK } from "../web/src/lib/timing-contract";
+import { expectAgentNamed } from "./agent-name";
 import { setLiveSessions } from "./agents";
 import {
   answerAsk,
@@ -3869,6 +3870,12 @@ test("an ask's thread in the Threads tab draws no Snooze and keeps no room for i
               .toBe(3);
             await expectLoadSettled(traffic);
           }
+          await expectAgentNamed(
+            head.locator("xpath=ancestor::article[1]"),
+            THREAD_SESSION.session_id,
+            THREAD_SESSION.title,
+            `${at}: the writer's name`
+          );
           await expect(snoozeIn(head), `${at}: Snooze or room for it`).toHaveCount(0);
           drawn[read] = await threadParts(page);
           await picture(page, testInfo, `threads-snooze-${width}-${read}.png`);

@@ -11,6 +11,7 @@ QUINT_MAIN = "//tests/models:agentsession/agentsession.qnt"
 # keep
 QUINT_INPUTS = [
     QUINT_MAIN,
+    "//tests/models:agentsession/bounds.qnt",
     "//tests/models:agentsession/protocol.qnt",
     "//tests/models:agentsession/protocol_state.qnt",
     "//tests/models:agentsession/protocol_gateway.qnt",

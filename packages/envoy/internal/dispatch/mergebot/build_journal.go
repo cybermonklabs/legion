@@ -152,7 +152,7 @@ type buildJobState struct {
 	admitted                         bool
 	admittedAt                       time.Time
 	worker                           string
-	workerJobs                       map[string]map[string]string
+	workerJobs                       map[string]map[string]bool
 	workerPods                       map[string][]buildObservedPod
 	lost                             string
 	deleted                          bool
@@ -215,12 +215,12 @@ func foldBuildEvents(events []BuildEvent) buildRunState {
 			j.admitted, j.admittedAt, j.worker = true, e.At, e.Worker
 		case BuildJobWorker:
 			if j.workerJobs == nil {
-				j.workerJobs = make(map[string]map[string]string)
+				j.workerJobs = make(map[string]map[string]bool)
 			}
 			if j.workerJobs[e.Worker] == nil {
-				j.workerJobs[e.Worker] = make(map[string]string)
+				j.workerJobs[e.Worker] = make(map[string]bool)
 			}
-			j.workerJobs[e.Worker][e.UID] = e.Name
+			j.workerJobs[e.Worker][e.UID] = true
 		case BuildPodSeen, BuildPodEnd:
 			if e.Pod == nil {
 				continue

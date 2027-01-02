@@ -763,7 +763,7 @@ func nextAgentWay(moves func(claim.Role) bool, rt runtime.Runtime, token claim.T
 
 func taskByCommand(moves func(claim.Role) bool, rt runtime.Runtime, runs *taskwayRuns) func(supervise.Claim) bool {
 	return func(c supervise.Claim) bool {
-		way := nextAgentWay(moves, rt, c.Token, c.Role)
+		way := nextAgentWay(moves, rt, c.Token, c.ServedRole())
 		return supervise.TaskByCommand(c, way.program != "", runs.ordered(c.Token, c.Generation))
 	}
 }

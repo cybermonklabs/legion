@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  Dispatch can compare a new question with the questions that a person already answered, before
+  `dispatch ask` creates it, and so refuse a likely repeat. It is off until its model group,
+  `DISPATCH_ASK_COMPARE_MODEL_*`, is set, and it needs the embedder. `POST /api/v2/issues/{key}/asks` and
+  `POST /api/v2/artifacts/{id}/asks` take `dry_run=true` in the query: they then open nothing and answer
+  the verdict. The routes that create an ask take the optional fields `comparison`, `force` and
+  `unread`, refuse nothing because of them, and answer how the comparison ended. The table
+  `near_copy_checks` also keeps one row for each comparison, with `kind` set to `ask`, and the routes
+  that read near-copy checks go on to show those of issues alone. "Comparing a new question with
+  earlier answers" in the server guide says how to switch it on and off and how to count its refusals.
+time: 2026-12-30T09:24:34Z
+custom:
+  Issue: INFRA-10401

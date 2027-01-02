@@ -52,9 +52,9 @@ EXECUTOR_TESTS = [
     "TestARenewalSettlementErrorStopsTheSession",
     "TestARenewalSettlesCallsOfARemovedExecutor",
     "TestARestartAtTheSameAddressIsReconciledOnce",
+    "TestAStopAfterMayHaveRunWaitsOnTheHandedOffRight",
     "TestAfterARefusedRunTheDriverReconcilesWithTheCurrentExecutor",
     "TestHungExecutorDoesNotBlockTheLoop",
-    "TestTheStopPathClosesARightLeftOpenUnderMayHaveRun",
 ]
 
 # keep

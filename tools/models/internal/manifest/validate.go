@@ -818,8 +818,9 @@ func QuintRuns(source []byte) map[string]bool {
 func (v validator) checkPatch(ctx context.Context, path string) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, v.git, "apply", "--check", "-p1", path)
+	cmd := exec.CommandContext(ctx, v.git, append(slices.Clone(GitApply), "--check", "-p1", path)...)
 	cmd.Dir = v.root
+	cmd.Env = gitApplyEnviron()
 	cmd.WaitDelay = time.Second
 	_, err := cmd.Output()
 	if ctx.Err() != nil {

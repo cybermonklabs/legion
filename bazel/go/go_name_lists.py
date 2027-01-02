@@ -1086,7 +1086,9 @@ def go_tests(saved=None, *, graph=None) -> dict:
             named = [at]
         elif with_tools and wrapped in held:
             selected, named = wrapped, []
-        elif not with_tools and len(held) == 1:
+        elif len(held) == 1 and (not with_tools or (
+                wrapped and wrapped.endswith(".sh")
+                and wrapped in {absolute(item, runner_package) for item in strings(runner_attrs, "data")})):
             selected = held[0]
             if args and args[0] in {"--tagged", "--shard", "--check", "--native"}:
                 at = service_executable_index(args, False, package)

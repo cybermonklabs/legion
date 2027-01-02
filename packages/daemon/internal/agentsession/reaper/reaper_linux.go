@@ -47,16 +47,29 @@ var (
 	// ErrNotRecorded is a launch whose clone could not first be recorded durably. Nothing is
 	// cloned without that record, so it is one of the refusals that precede the fork.
 	ErrNotRecorded = errors.New("reaper: the clone could not be recorded, so nothing was cloned")
+	// ErrInstanceUnpinned is a launch in a generation whose record names a cgroup instance that
+	// this reaper could not pin again after a restart. Its call leaf could not be made under that
+	// instance, so nothing is cloned: a tool cloned outside every leaf could not be killed or read
+	// by the drain. It is raised before the generation is marked as started.
+	ErrInstanceUnpinned = errors.New("reaper: this generation's recorded cgroup instance could not be pinned again, so nothing was cloned")
 )
+
+// refusalsBeforeFork are this reaper's refusals that are raised before a clone is attempted.
+var refusalsBeforeFork = []error{
+	ErrNoProgram, ErrNotRecorded, ErrNoClaim, ErrAborted, ErrNotSealed, ErrNoInstance, ErrRights, ErrGeneration,
+	ErrInstanceUnpinned,
+}
+
+// namedRefusals are the sentinels a client reads back from a reaper's answer: every refusal
+// that precedes the fork, and the refusals that do not.
+var namedRefusals = append([]error{ErrClaimed, ErrStarted, ErrChallengeBinding, ErrJournalLost}, refusalsBeforeFork...)
 
 // RefusedBeforeFork says whether an error from a launch is one of this reaper's refusals, every
 // one of which is raised before a clone is attempted. It is the proof an executor needs to end a
 // call as never started; anything else — a transport failure, a start that failed inside the
 // child — leaves a process that may have existed, and must be reconciled rather than settled.
 func RefusedBeforeFork(err error) bool {
-	for _, refusal := range []error{
-		ErrNoProgram, ErrNotRecorded, ErrNoClaim, ErrAborted, ErrNotSealed, ErrNoInstance, ErrRights, ErrGeneration,
-	} {
+	for _, refusal := range refusalsBeforeFork {
 		if errors.Is(err, refusal) {
 			return true
 		}
@@ -90,15 +103,31 @@ type Child struct {
 
 // consumeIdentity reads, at the moment the right was consumed, what tells this process from a
 // later one the kernel gives the same pid: its start time, the boot it belongs to, and the pid
-// and cgroup namespaces it was placed in.
-func consumeIdentity(pid int) Child {
+// and cgroup namespaces it was placed in. newPIDNS says it was cloned into a pid namespace of
+// its own.
+//
+// A tool that ended before Start returned is a zombie until this reaper waits for it, and the
+// kernel drops a process's namespaces when it exits, so its cgroup namespace can no longer be
+// read. Where it was placed is still known. No launch gives a child a cgroup namespace of its
+// own (NamespaceAttrs has no CLONE_NEWCGROUP, and the plain launch only makes a session), so
+// the child's is this reaper's. A child left in this reaper's pid namespace shares that too. A
+// child cloned into a new pid namespace was the only member of it; when that namespace cannot
+// be read it stays zero, and a handoff that must name it is refused rather than given one the
+// child was not in.
+func consumeIdentity(pid int, newPIDNS bool) Child {
 	child := Child{PID: pid}
 	child.Start = startTicks(pid)
 	if boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id"); err == nil {
 		child.BootID = trimLine(string(boot))
 	}
 	child.PIDNS = namespaceInode(pid, "pid")
+	if child.PIDNS == 0 && !newPIDNS {
+		child.PIDNS = namespaceInode(os.Getpid(), "pid")
+	}
 	child.CgroupNS = namespaceInode(pid, "cgroup")
+	if child.CgroupNS == 0 {
+		child.CgroupNS = namespaceInode(os.Getpid(), "cgroup")
+	}
 	return child
 }
 
@@ -238,6 +267,13 @@ type Supervisor struct {
 	// and kill is made by the process that owns it.
 	instance *Instance
 	paused   bool
+	// unpinned is why a restarted reaper could not pin again the instance its record names. A
+	// launch is then refused with ErrInstanceUnpinned, which carries it.
+	unpinned error
+	// journalLost says a restarted reaper found its generation marked as started and its
+	// attempts journal gone. The calls that generation cloned are then unknown, not absent, so
+	// callsEnded answers errCallUnobservable rather than reading the empty set as ended.
+	journalLost error
 	// sealed closes admission: no new call may be launched into this generation after it, so
 	// the set of calls an emptiness reading covers is fixed before anything is counted.
 	sealed bool
@@ -289,6 +325,13 @@ func Listen(socket string, generation int64) (*Supervisor, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Every claim is on the journal before it is granted, so a generation that forked has a
+	// journal. Whether the file is there is read apart from its lines: readAttempts reads a
+	// missing journal as no attempts, which is true only of a generation that never forked.
+	_, journalErr := os.Lstat(attemptsPath(socket))
+	if journalErr != nil && !errors.Is(journalErr, os.ErrNotExist) {
+		return nil, fmt.Errorf("reaper: read attempts: %w", journalErr)
+	}
 	held, err := readAttempts(attemptsPath(socket))
 	if err != nil {
 		return nil, err
@@ -299,22 +342,28 @@ func Listen(socket string, generation int64) (*Supervisor, error) {
 	}
 	var bound *generationRecord
 	var pinned *Instance
+	var unpinned, journalLost error
 	switch record, err := readGeneration(generationPath(socket)); {
 	case err == nil:
 		bound = &record
 		// A restarted reaper pins the same cgroup again, so it keeps answering for the instance
 		// its children are in rather than losing it. A path that no longer names that instance
 		// is left unpinned: the generation is then known but unobservable, which is reported
-		// rather than guessed at.
+		// rather than guessed at, and no launch is made into it.
 		if record.Path != "" {
 			again, err := Pin(record.Path)
 			switch {
 			case err != nil:
+				unpinned = err
 			case again.KernelID == record.InstanceID:
 				pinned = again
 			default:
+				unpinned = fmt.Errorf("%w: %s is instance %d, not the recorded %d", ErrInstanceChanged, record.Path, again.KernelID, record.InstanceID)
 				_ = again.Close()
 			}
+		}
+		if record.Started && errors.Is(journalErr, os.ErrNotExist) {
+			journalLost = fmt.Errorf("reaper: generation %d is recorded as started, and its attempts journal %s is gone", record.Generation, attemptsPath(socket))
 		}
 	case !errors.Is(err, ErrNoInstance):
 		return nil, err
@@ -327,7 +376,7 @@ func Listen(socket string, generation int64) (*Supervisor, error) {
 		_ = l.Close()
 		return nil, fmt.Errorf("reaper: socket mode: %w", err)
 	}
-	repinLeaves(pinned, held)
+	repinLeaves(pinned, held, Pin)
 	return &Supervisor{
 		generation:       generation,
 		listener:         l,
@@ -342,6 +391,8 @@ func Listen(socket string, generation int64) (*Supervisor, error) {
 		exits:            ended,
 		generationRecord: bound,
 		instance:         pinned,
+		unpinned:         unpinned,
+		journalLost:      journalLost,
 		sealed:           sealed,
 		sealPath:         sealPath(socket),
 	}, nil
@@ -640,6 +691,10 @@ func (s *Supervisor) Claim(id uuid.UUID) error {
 		}
 		return ErrClaimed
 	}
+	if s.journalLost != nil {
+		// A claim of an attempt the lost journal held, and maybe cloned, would be granted again.
+		return fmt.Errorf("%w: %w", ErrJournalLost, s.journalLost)
+	}
 	if s.sealed {
 		return fmt.Errorf("%w: this generation is sealed", ErrNotSealed)
 	}
@@ -666,6 +721,10 @@ func (s *Supervisor) Abort(id uuid.UUID) error {
 	defer s.mu.Unlock()
 	at, held := s.attempts[id]
 	switch {
+	case !held && s.journalLost != nil:
+		// The tombstone is a proof only where every claim is on disk. With the journal gone, an
+		// attempt this reaper does not hold may have been claimed and cloned.
+		return fmt.Errorf("%w: %w", ErrJournalLost, s.journalLost)
 	case !held:
 		at = &attempt{state: StateAborted}
 		s.attempts[id] = at
@@ -743,6 +802,16 @@ func (s *Supervisor) startWithEnv(id uuid.UUID, argv []string, dir string, env [
 	case s.generationRecord == nil:
 		s.mu.Unlock()
 		return Child{}, ErrNoInstance
+	case s.generationRecord.Path != "" && s.instance == nil:
+		// The record names a cgroup and this reaper holds none: it restarted and could not pin
+		// that cgroup again. callLeaf would make no leaf, and the tool would be cloned into this
+		// reaper's own cgroup, where no kill or drain of the calls reaches it.
+		refused := fmt.Errorf("%w: %s", ErrInstanceUnpinned, s.generationRecord.Path)
+		if s.unpinned != nil {
+			refused = fmt.Errorf("%w: %w", refused, s.unpinned)
+		}
+		s.mu.Unlock()
+		return Child{}, refused
 	}
 	// The record says this generation has forked, written before the fork rather than after it,
 	// so a crash in between cannot leave a child no record covers.
@@ -889,7 +958,7 @@ func (s *Supervisor) startWithEnv(id uuid.UUID, argv []string, dir string, env [
 		s.dropLeaf(at, leaf)
 		return Child{}, fmt.Errorf("reaper: start: %w", err)
 	}
-	child := consumeIdentity(cmd.Process.Pid)
+	child := consumeIdentity(cmd.Process.Pid, namespaced)
 	// The reaper is the parent, so the reaper waits. What became of the child is kept durably
 	// under its attempt, for an executor that asks later or after its own restart. The call's
 	// leaf goes only once nothing is left in it: a call that returns while leaving a process
@@ -1313,28 +1382,22 @@ func noAnswer(op string, err error) error {
 }
 
 // named turns the reaper's answer back into this package's sentinels, so a caller can tell an
-// aborted attempt from a claimed one across the socket.
+// aborted attempt from a claimed one across the socket. A bare sentinel is answered as itself. A
+// refusal that carries what was wrong with it, such as a missing program's path, is matched by
+// its sentinel and the ": " after it, and still answers errors.Is against that sentinel: matched
+// by its whole text alone, a missing program over the socket read as an unknown failure, not as
+// a refusal that precedes the fork.
 func named(text string) error {
-	switch text {
-	case "":
+	if text == "" {
 		return nil
-	case ErrGeneration.Error():
-		return ErrGeneration
-	case ErrClaimed.Error():
-		return ErrClaimed
-	case ErrNoClaim.Error():
-		return ErrNoClaim
-	case ErrAborted.Error():
-		return ErrAborted
-	case ErrStarted.Error():
-		return ErrStarted
-	case ErrNoInstance.Error():
-		return ErrNoInstance
 	}
-	// A rights, seal, challenge or record refusal carries what was wrong with it, so each is matched
-	// by prefix rather than by the whole text and still answers errors.Is against its sentinel.
-	for _, sentinel := range []error{ErrRights, ErrNotSealed, ErrChallengeBinding, ErrNotRecorded} {
-		if after, found := strings.CutPrefix(text, sentinel.Error()); found {
+	for _, sentinel := range namedRefusals {
+		if text == sentinel.Error() {
+			return sentinel
+		}
+	}
+	for _, sentinel := range namedRefusals {
+		if after, found := strings.CutPrefix(text, sentinel.Error()); found && strings.HasPrefix(after, ": ") {
 			return fmt.Errorf("%w%s", sentinel, after)
 		}
 	}

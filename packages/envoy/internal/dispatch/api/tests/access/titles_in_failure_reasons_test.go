@@ -421,7 +421,7 @@ func (r *reasonRows) check(t *testing.T, version2 bool) {
 	t.Helper()
 	for _, route := range core.RoutesAndEntries(apptest.Table(api.ServerDepsForTest(r.Rig.Served).TestHooks.Enabled)) {
 		name := route.Method + " " + route.Pattern
-		if strings.HasPrefix(route.Pattern, "/api/v2/") == version2 && api.AnswersDeliveriesForTest(route) &&
+		if !route.AtSecondAddress() && strings.HasPrefix(route.Pattern, "/api/v2/") == version2 && api.AnswersDeliveriesForTest(route) &&
 			!slices.ContainsFunc(r.rows, func(row reasonRow) bool { return row.route == name }) {
 			t.Errorf("no row reads the deliveries that %s answers", name)
 		}

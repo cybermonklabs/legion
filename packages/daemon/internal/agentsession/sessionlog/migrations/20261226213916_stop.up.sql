@@ -1778,13 +1778,15 @@ grant execute on function public.agentsession_revoke_launch_tickets(uuid, bigint
 --
 -- The attempt is this executor's attempt of the call, reserved under the reporter's incarnation or
 -- an earlier incarnation of the same executor on the same host, whose records the reporter read;
--- that proof needs no reaper evidence, so a fence-only executor's restart gives it too. The
--- attempt's right is closed in the same transaction, no_fork for one never consumed and abort for
--- a consumed one, so the result never leaves a right open behind it, and closed_for names the
--- incarnation whose obligations the close may discharge. A call that already has a result answers
--- that result and writes nothing, but still closes the attempt it is told of: that repairs a
--- result committed while the attempt's right stayed open, and needs no lease, since it records
--- only that the attempt's tool never ran.
+-- that proof needs no reaper evidence, so a fence-only executor's restart gives it too. A right
+-- never consumed is closed in the same transaction, as no_fork: nothing forked under it, and the
+-- close keeps anything from forking after the result. closed_for names the incarnation whose
+-- obligations that close may discharge. A consumed right is left consumed, whichever incarnation
+-- took it: its attempt became a child, and the gate proof is the executor's reading of toolwrap's
+-- record file, not the reaper's account of that child. Such a right is closed only by the
+-- reaper-backed abort or a handoff; until then its incarnation owes evidence, and only a fence
+-- ends that. A call that already has a result answers that result and writes nothing, but still
+-- closes a reserved right it is told of, which needs no lease, since nothing forked under it.
 create function public.agentsession_end_not_started(
     p_sid uuid, p_id text, p_reporter uuid, p_token text, p_epoch bigint, p_call text, p_dir text,
     p_attempt uuid, p_launcher uuid, p_proof text, p_body jsonb, p_raw bytea, p_row_epoch bigint
@@ -1842,10 +1844,8 @@ begin
                     and old.host_ref not like 'legacy:%')) then
             raise sqlstate 'P1026' using message = format('the attempt is not this executor''s attempt of call %s', p_call);
         end if;
-        if held.state <> 'closed' then
-            update public.launch_tickets set state = 'closed',
-                closed_reason = case when held.state = 'reserved' then 'no_fork' else 'abort' end,
-                closed_detail = p_proof
+        if held.state = 'reserved' then
+            update public.launch_tickets set state = 'closed', closed_reason = 'no_fork', closed_detail = p_proof
             where attempt_id = p_attempt;
             closing := held.incarnation;
         end if;

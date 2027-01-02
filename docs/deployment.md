@@ -561,7 +561,11 @@ The run then builds and publishes Dispatch's two images alone: `envoy`, the serv
 It skips every other image and the daemon's rollback check, so it needs no `rollback_target`.
 It does not check that Dispatch's own database can take the build or go back from it.
 
-After each manual build, the publisher signs `envoy` and `envoy-merge-window` with a statement of the commit that they were built from.
+To publish the load test's image alone, add `-f images=loadtest`.
+The run then builds and publishes `ghcr.io/cybermonklabs/legion/loadtest` for both architectures, and fails if the selected commit has no `packages/envoy/docker/loadtest.Dockerfile`.
+That image holds no daemon, so the run skips the daemon's rollback check and takes a commit that the check would refuse.
+
+After each manual build of `envoy` and `envoy-merge-window`, the publisher signs both with a statement of the commit that they were built from.
 The certificate itself names the commit of `main` that the publisher ran from.
 The statement has its own type, so a check for a build of `main` still refuses a test image.
 They stay test images: production takes builds of `main` only.
@@ -1144,6 +1148,13 @@ A Claude Code role that goes back to the old way resumes its conversation from t
 It starts a new conversation, and the daemon reports once that the old one is lost, only when neither the disk nor the session database holds that transcript.
 A transcript with nothing of the conversation, for example an empty one, counts as missing, because Claude Code ends when it is told to resume it.
 When the session database or a folder cannot be read, the daemon keeps the conversation and tries the start again.
+
+A role that a plan or a repository defines follows the built-in role of its type: `planning` the planner, `implementation` the implementer, `testing` the tester and `review` the reviewer.
+Where that role is in `acp_roles`, the role's agent has the same program, skills and way to get its task.
+In a pod whose launcher is too old for that program, its agent runs on Oh My Pi, and it moves in a new conversation with its first task in a newer pod.
+The retro that Dispatch adds follows the implementer.
+A retro that a plan defines follows the role of its type.
+A role of the type `design`, or of a type that the deployment defines, runs on Oh My Pi.
 
 ## The full run of `main`
 

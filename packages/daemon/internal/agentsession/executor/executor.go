@@ -66,7 +66,8 @@ type Log interface {
 	AppendResult(ctx context.Context, sid uuid.UUID, evs ...event.Event) ([]int64, error)
 	// EndNotStarted writes this executor's not_started result for one call, fenced by the call's
 	// placement, every attempt of the call that may still start and, unless the attempt's right
-	// was consumed and its gate proven shut, the live lease. It closes the attempt's right.
+	// was consumed and its gate proven shut, the live lease. It closes the attempt's right as
+	// no_fork when that right was never consumed; a consumed right stays consumed.
 	EndNotStarted(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, epoch int64, dir string, attempt *sessionlog.NotStartedAttempt, result event.Event) (int64, bool, error)
 	FullChunks(ctx context.Context, sid uuid.UUID, callID string, size int) (int, error)
 	Head(ctx context.Context, sid uuid.UUID) (sessionlog.Head, error)
@@ -553,9 +554,10 @@ func (e *Executor) resume() error {
 	}
 	// Every session's head was checked above. A call whose record is gone but whose kept
 	// attempt carries the proof that its gate stayed shut — a dead starting record dropped just
-	// now, or a Run whose not_started write failed before this executor stopped — still holds a
-	// right open, which a stop waits for. It is ended in the background: this executor has no
-	// registration to present until it is bound, after New returns.
+	// now, or a Run whose not_started write failed before this executor stopped — still has to be
+	// ended, and a right of it never consumed still has to be closed. It is ended in the
+	// background: this executor has no registration to present until it is bound, after New
+	// returns.
 	if err := visitSessionFiles(e.cfg.Dir, func(sid uuid.UUID, name string) error {
 		if call, ok := strings.CutSuffix(name, ".attempt"); ok && e.unrecordedProof(sid, call) {
 			e.settleKeptLater(sid, call)
@@ -756,8 +758,9 @@ func (e *Executor) Run(ctx context.Context, r command.Run) error {
 		if attempt == uuid.Nil {
 			if proven := kept.proven(); proven != nil && errors.Is(err, sessionlog.ErrAttemptOpen) {
 				// The open attempt is this executor's earlier one, under an incarnation since
-				// replaced, whose gate was proven shut. This Run, under the live lease, closes
-				// it and ends the call with that proof rather than leaving it to block the call.
+				// replaced, whose gate was proven shut. This Run, under the live lease, ends the call
+				// with that proof rather than leaving the call blocked; the earlier attempt's
+				// consumed right stays consumed.
 				return e.refuseStart(ctx, r, spec.Output, proven, fmt.Errorf("%w: attempt %s", errGateShut, proven.AttemptID))
 			}
 			return e.refuseStart(ctx, r, spec.Output, nil, err)
@@ -1265,7 +1268,7 @@ func (e *Executor) killStarting(sid uuid.UUID, call string, rec *toolwrap.Record
 // once no toolwrap of it is left, when the record is dropped. A running record whose toolwrap and
 // tool are both gone with no exit recorded is exited, as a call whose end is unknown. A call with
 // no record whose kept attempt carries the proof that its gate stayed shut is first ended with
-// that proof, and is then exited: its result is in the log, and its right is closed.
+// that proof, and is then exited: its result is in the log. A consumed right of it stays consumed.
 func (e *Executor) Reconcile(ctx context.Context, r command.Reconcile) (command.Reconciliation, error) {
 	if e.cfg.Activity != nil {
 		e.cfg.Activity(1)
@@ -1358,8 +1361,9 @@ func (e *Executor) Reconcile(ctx context.Context, r command.Reconcile) (command.
 // still owing evidence rather than as ended.
 //
 // First it ends each call of the session whose record is gone but whose kept attempt carries the
-// proof that its gate stayed shut. That closes the attempt's right, which the stop waits for,
-// also under a result the driver already wrote. A call it cannot end is logged and stays owed.
+// proof that its gate stayed shut, also under a result the driver already wrote. That closes an
+// attempt's right only when the right was never consumed; a consumed right, which the stop waits
+// for, stays consumed. A call it cannot end is logged and stays owed.
 func (e *Executor) EndProcesses(ctx context.Context, r command.EndProcesses) ([]command.IncarnationOutcome, error) {
 	if e.cfg.Activity != nil {
 		e.cfg.Activity(1)

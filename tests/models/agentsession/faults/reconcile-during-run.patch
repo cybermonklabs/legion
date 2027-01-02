@@ -2,7 +2,7 @@
 # and the tool's release, and then releases the tool: refutes NoStartAfterNewerReconcile.
 --- a/tests/models/agentsession/protocol_executor.qnt
 +++ b/tests/models/agentsession/protocol_executor.qnt
-@@ -197,7 +197,6 @@
+@@ -198,7 +198,6 @@
    action exReconcile(cmd: Cmd): bool = all {
      cmd.kind == "reconcile",
      inbox.contains(cmd),

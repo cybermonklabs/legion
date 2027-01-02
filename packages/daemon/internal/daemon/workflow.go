@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -140,6 +141,7 @@ type workflowRuntime struct {
 	owedPasses                                              *owedPassTimer
 	retainedRelist                                          *retainedRelist
 	owedRest                                                time.Duration
+	orderReadLimit                                          time.Duration
 	outboxSweep                                             time.Duration
 	holdWarnAfter, holdWarnEvery                            time.Duration
 	reconnectPollInterval, reconnectWarnEvery               time.Duration
@@ -438,6 +440,20 @@ func (w *workflowRuntime) reconcile(ctx context.Context) error {
 			"issues", refused)
 	}
 	return nil
+}
+
+const (
+	owedPassOrderLimit = 4 * time.Second
+	listingOrderLimit  = time.Second
+)
+
+func (w *workflowRuntime) readOrderForPass(ctx context.Context, limit time.Duration) {
+	limit = cmp.Or(w.orderReadLimit, limit)
+	read, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	if err := w.readRankOrder(read); err != nil && ctx.Err() == nil {
+		w.log.Warn("could not read Dispatch's committed order before an admission pass, so the pass goes by the order the daemon has", "limit", limit, "error", err)
+	}
 }
 
 func (w *workflowRuntime) readRankOrder(ctx context.Context) error {

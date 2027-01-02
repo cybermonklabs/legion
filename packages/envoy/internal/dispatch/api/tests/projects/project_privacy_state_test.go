@@ -95,6 +95,23 @@ func TestThePrivacyStateAnswersOnlyListedStores(t *testing.T) {
 		apitest.WantAccess(t, "agent cannot acknowledge for an unseen project", apitest.AgentRequest(t, f.Handler, http.MethodPut, path+"/acks/archive", body, agent),
 			http.StatusNotFound, apicode.ProjectNotFound)
 	}
+	for project, public := range map[string]string{"PHASE": open, "HIDDEN": hidden, "MISSING": missing} {
+		for who, send := range map[string]func(path string) *httptest.ResponseRecorder{
+			"a listed store":      func(path string) *httptest.ResponseRecorder { return read(path, listed) },
+			"an unlisted service": func(path string) *httptest.ResponseRecorder { return read(path, unlisted) },
+			"the access account":  func(path string) *httptest.ResponseRecorder { return read(path, broker) },
+			"an agent":            func(path string) *httptest.ResponseRecorder { return read(path, agent) },
+			"a full member": func(path string) *httptest.ResponseRecorder {
+				return f.Send(t, http.MethodGet, path, nil, apitest.AccessFull)
+			},
+		} {
+			want, got := send(public), send(core.InternalPrefix+"/projects/"+project+"/privacy")
+			if got.Code != want.Code || got.Body.String() != want.Body.String() || got.Header().Get("Content-Type") != want.Header().Get("Content-Type") {
+				t.Errorf("%s reads %s's state at the internal address: %d %s, want the public address's answer %d %s",
+					who, project, got.Code, got.Body.String(), want.Code, want.Body.String())
+			}
+		}
+	}
 	empty := testserver.NewAccessFixture(t, testserver.TestServerOptions{Oidc: issuer.Verifier(t)})
 	empty.Project(t, "PHASE")
 	apitest.WantAccess(t, "a service token with no configured store", apitest.AgentRequest(t, empty.Handler, http.MethodGet,

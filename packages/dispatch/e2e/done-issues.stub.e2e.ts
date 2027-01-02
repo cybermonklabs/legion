@@ -1,6 +1,6 @@
-/** @stack stub How tall the rows of a project's done issues are, how wide the keys of its issues, and
- *  where its tables end, with and without the bar of a selection: what the browser draws of a fixed
- *  answer. */
+/** @stack stub How tall the rows of a project's done issues are, how wide the keys of its issues, which
+ *  labels a done issue shows and where in its row, and where its tables end, with and without the bar
+ *  of a selection: what the browser draws of a fixed answer. */
 import { expect, type Page } from "@playwright/test";
 
 import type { Result } from "../web/src/api/paths";
@@ -15,6 +15,7 @@ type Row = NonNullable<Result<"/api/v2/issues", "get">["items"]>[number];
 const AUTHOR = "0a0a0a0a-0000-4000-8000-000000000001";
 const AT = "2026-12-31T12:00:00Z";
 const TOUCH_TARGET = 44;
+const LONG_LABELS = ["experiment:a-long-name-of-a-trial", "waiting-for-the-next-release-of-it"];
 
 const done = (key: string, given: Partial<Row>): Row => ({
   advances: [],
@@ -78,7 +79,7 @@ const facts: NonNullable<Row["plan_facts"]> = {
 const rows = [
   done("WAREHOUSES-10498", {
     created_by: { id: AUTHOR, kind: "session" },
-    labels: ["experiment:a-long-name", "type:proof", "legion"],
+    labels: [...LONG_LABELS, "type:proof", "legion"],
     open_asks: 2,
     parent: "WAREHOUSES-10508",
     priority_from: "WAREHOUSES-10508",
@@ -86,8 +87,17 @@ const rows = [
     resolved_priority: 1,
     title: "Say in a hundred characters what this change does ".repeat(2).trim().padEnd(100, "."),
   }),
-  done("WAREHOUSES-7", {}),
+  done("WAREHOUSES-7", { labels: ["legion", ...LONG_LABELS, "type:proof"] }),
+  done("WAREHOUSES-8", { labels: LONG_LABELS }),
 ];
+
+const cut = (text: string) => ({ cut: true, inside: true, text });
+const whole = (text: string) => ({ cut: false, inside: true, text });
+const LABELS_DRAWN: Readonly<Record<string, readonly ReturnType<typeof cut>[]>> = {
+  "WAREHOUSES-10498": [...LONG_LABELS.map(cut), whole("+2")],
+  "WAREHOUSES-7": [whole("legion"), cut(LONG_LABELS[0] ?? ""), whole("+2")],
+  "WAREHOUSES-8": LONG_LABELS.map(cut),
+};
 
 const test = fixtured(
   [
@@ -138,11 +148,11 @@ const drawnRows = (page: Page) =>
       const dot = link.nextElementSibling?.getBoundingClientRect();
       const keyBox = words.getBoundingClientRect();
       const foot = title.parentElement?.getBoundingClientRect().bottom ?? 0;
-      const counts = [...row.querySelectorAll("[data-testid^=issue-progress-]")];
       return {
-        countsWhole: counts.every((count) => {
-          const { bottom, top } = count.getBoundingClientRect();
-          return top >= foot || bottom <= foot;
+        counts: [...row.querySelectorAll("[data-testid^=issue-progress-]")].map((count) => {
+          const { bottom, height, top } = count.getBoundingClientRect();
+          if (height === 0) return "not drawn";
+          return bottom <= foot ? "whole" : top >= foot ? "left out" : "cut";
         }),
         dotBeside: dot !== undefined && dot.top < keyBox.bottom && dot.bottom > keyBox.top,
         edges:
@@ -151,7 +161,32 @@ const drawnRows = (page: Page) =>
           Number.parseFloat(style.borderBottomWidth),
         height: row.getBoundingClientRect().height,
         key,
+        labels: [...(row.querySelector("[data-layout-group=labels]")?.children ?? [])].map(
+          (label) => {
+            const { bottom, right, top } = label.getBoundingClientRect();
+            const shown = label.firstElementChild ?? label;
+            const written = document.createRange();
+            written.selectNodeContents(shown);
+            const room = label.closest("td")?.getBoundingClientRect();
+            return {
+              cut: written.getBoundingClientRect().width > shown.getBoundingClientRect().width,
+              inside:
+                room !== undefined &&
+                right <= room.right &&
+                top >= room.top &&
+                bottom <= room.bottom,
+              text: label.textContent,
+            };
+          }
+        ),
         keyLines: new Set([...words.getClientRects()].map(({ top }) => Math.round(top))).size,
+        labelsOffMiddle: [...(row.querySelector("[data-layout-group=labels]")?.children ?? [])].map(
+          (label) => {
+            const drawn = label.getBoundingClientRect();
+            const room = row.getBoundingClientRect();
+            return Math.abs(drawn.top + drawn.bottom - room.top - room.bottom) / 2;
+          }
+        ),
         lineHeight: Number.parseFloat(getComputedStyle(title).lineHeight),
         whole: (dot ?? keyBox).right <= cell.getBoundingClientRect().right,
       };
@@ -170,7 +205,7 @@ for (const view of ["Done", "Open"] as const) {
       );
     }
     const sizes = hasTouch
-      ? [page.viewportSize() ?? { height: 0, width: 0 }]
+      ? [page.viewportSize() ?? { height: 0, width: 0 }, { height: 1180, width: 820 }]
       : [
           { height: 900, width: 1440 },
           { height: 844, width: 390 },
@@ -185,8 +220,15 @@ for (const view of ["Done", "Open"] as const) {
         const name = `${row.key} at ${size.width} px`;
         expect.soft(row, name).toMatchObject({ dotBeside: true, keyLines: 1, whole: true });
         if (view === "Done") {
-          expect.soft(row.countsWhole, `${name}: no count is cut`).toBe(true);
-          const target = size.width < 768 ? TOUCH_TARGET : 0;
+          expect.soft(row.counts, `${name}: no count is cut`).not.toContain("cut");
+          if (row.key === "WAREHOUSES-10498" && size.width === 1440)
+            expect.soft(row.counts, `${name}: a count is drawn`).toContain("whole");
+          expect.soft(row.labels, `${name}: two labels and a count`).toEqual(LABELS_DRAWN[row.key]);
+          const target = hasTouch || size.width < 768 ? TOUCH_TARGET : 0;
+          if (target > 0)
+            expect
+              .soft(Math.max(...row.labelsOffMiddle), `${name}: each label is in the row's middle`)
+              .toBeLessThanOrEqual(1);
           expect
             .soft(row.height, name)
             .toBeLessThanOrEqual(Math.max(2 * row.lineHeight, target) + row.edges);

@@ -53,6 +53,8 @@ const indexBuildBudgetFloor = 100 * time.Millisecond
 // the same name, so it never changes, as migrationLockKey's doc says of its key.
 const IndexBuildApplication = "dispatch-index-build"
 
+const indexBuildSession = `select set_config('client_connection_check_interval', '0', false), set_config('application_name', $1, false)`
+
 // WithIndexBuildBudget gives each migration run of the store budget for its marked builds of tables
 // at or below the store's bound. An open that migrates a deployed database passes
 // SmallIndexBuildBudget; every other open, and a Store literal, builds each such build in the step

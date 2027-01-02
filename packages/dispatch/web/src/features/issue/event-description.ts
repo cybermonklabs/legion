@@ -518,6 +518,7 @@ function describe(event: DispatchEvent): string | SentencePart[] {
     case "check_in.reminded":
     case "step.recorded":
     case "plan.recorded":
+    case "milestone.recorded":
       return `Event recorded: ${event.type}`;
   }
   return event satisfies never;

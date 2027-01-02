@@ -122,7 +122,7 @@ const REACH_MEMBERS = [
   "takeable_at",
 ];
 const TEXT_MEMBERS = ["asks", "markdown", "markdown_tree", "token", "unsettled", "version"];
-const PAGE_MEMBERS = ["items", "total", "limit", "offset"];
+const PAGE_MEMBERS = ["items", "total", "limit", "offset", "next"];
 const REFUSED_FOR_THE_DATA: Readonly<Partial<Record<number, "each" | readonly string[]>>> = {
   400: ["ARTIFACT_AGENT_OWNED", "ARTIFACT_LINKED", "INVALID_ISSUE_REF", "NOT_DOCUMENT"],
   403: "each",
@@ -282,11 +282,14 @@ class Read {
   }
 
   page(listed: readonly unknown[], members: Json = {}): Json {
-    const { itemMembers } = this.declared;
+    const { limit, offset } = this;
+    const { itemMembers, members: declared } = this.declared;
     const items = listed
-      .slice(this.offset, this.offset + this.limit)
+      .slice(offset, offset + limit)
       .map((row) => (itemMembers === undefined || !isJson(row) ? row : picked(row, itemMembers)));
-    return { total: listed.length, ...members, items, limit: this.limit, offset: this.offset };
+    const page: Json = { total: listed.length, ...members, items, limit, offset };
+    const ends = typeof page.total === "number" && offset + items.length >= page.total;
+    return ends && declared?.includes("next") === true ? { ...page, next: null } : page;
   }
 
   list(template: string, query: URLSearchParams, under = "items") {

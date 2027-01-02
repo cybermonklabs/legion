@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -46,6 +47,12 @@ type lastReportRig struct {
 
 func newLastReportRig(t *testing.T) *lastReportRig {
 	t.Helper()
+	return newLastReportRigOf(t, dispatch.WorkflowTask{Role: "implementer"})
+}
+
+// newLastReportRigOf gives the task the role that definition names.
+func newLastReportRigOf(t *testing.T, definition dispatch.WorkflowTask) *lastReportRig {
+	t.Helper()
 	ctx := t.Context()
 	st := taskCustodyTestStore(t)
 	r := &lastReportRig{issueRig: newIssueRig(t), t: t, clock: &heldClock{}}
@@ -66,6 +73,8 @@ func newLastReportRig(t *testing.T) *lastReportRig {
 	r.w = r.workflow(st)
 	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
 		PullRequests: []dispatch.WorkflowPull{{Repository: secondDeathRepo, Number: secondDeathPull, Head: secondDeathHead}}}
+	definition.ID, definition.Workspace = secondDeathTask, &workspace
+	definition.Repository, definition.PullRequest = secondDeathRepo, secondDeathPull
 	slot := dispatch.WorkflowTaskSlot{Key: secondDeathTask, Ready: true, ReadinessRevision: 5}
 	r.reconcile = func(stage string) {
 		t.Helper()
@@ -76,8 +85,7 @@ func newLastReportRig(t *testing.T) *lastReportRig {
 
 	r.reconcile("take the selected task")
 	snapshot.Attempts = []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: secondDeathTask, TeamRun: r.board.team, Current: true,
-		Definition: dispatch.WorkflowTask{ID: secondDeathTask, Role: "implementer", Workspace: &workspace,
-			Repository: secondDeathRepo, PullRequest: secondDeathPull}}}
+		Definition: definition}}
 	slot = dispatch.WorkflowTaskSlot{Key: secondDeathTask, TeamRun: r.board.team, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
 	r.reconcile("start the task's process")
 	launch, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, secondDeathTask, custodyTestAttempt)
@@ -343,6 +351,54 @@ func TestATaskWhoseLauncherIsAwayKeepsItsLaunchOpen(t *testing.T) {
 	r.saw(1)
 	if !r.w.taskIssues.owesRetry() {
 		t.Error("the launch stays open, and nobody looks at the task again")
+	}
+}
+
+func TestATaskOfAPlansRoleWaitsForItsLauncherWhereItsProcessRanByCommand(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		byCommand bool
+		starts    int
+		events    []string
+	}{
+		{name: "its process read its task with a command", byCommand: true, starts: 1},
+		{name: "its process got its task typed, so it left no report", starts: 2, events: []string{"retire launch 1"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newLastReportRigOf(t, ofPlan("tuner", stepplan.TypeImplementation))
+			r.w.agentProgramRole = claim.ByCommand
+			if tc.byCommand {
+				run := store.TaskwayRun{Claim: r.launch.Claim, Generation: r.launch.ProcessGeneration}
+				if err := r.w.bootStore.RecordTaskwayRun(t.Context(), run, time.Now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r.startsAgain(0).known = false
+			r.reconcile("the launcher has not connected again")
+			r.saw(tc.starts, tc.events...)
+			if owes := r.w.taskIssues.owesRetry(); owes != tc.byCommand {
+				t.Errorf("the daemon looks at the task again: %t, want %t", owes, tc.byCommand)
+			}
+		})
+	}
+}
+
+func TestALaterProcessOfTodaysWayIsNoneOfTheRecordedRun(t *testing.T) {
+	t.Parallel()
+	r := newLastReportRig(t)
+	const recorded = 4
+	run := store.TaskwayRun{Claim: r.launch.Claim, Generation: recorded}
+	if err := r.w.bootStore.RecordTaskwayRun(t.Context(), run, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	for generation, want := range map[uint64]bool{recorded - 1: true, recorded: true, recorded + 1: false} {
+		launch := r.launch
+		launch.ProcessGeneration = generation
+		if got, err := r.w.ranByCommand(t.Context(), launch); err != nil || got != want {
+			t.Errorf("the process of generation %d beside the record of run %d ran by command: %t, %v, want %t", generation, recorded, got, err, want)
+		}
 	}
 }
 

@@ -91,7 +91,7 @@ type laterConnection struct {
 func laterConnections(state *startupState) []laterConnection {
 	return []laterConnection{
 		{"dispatch-agent-stream", func() (func(), error) {
-			_, closeConnection, err := state.openAgentStream(state.natsClient)
+			_, closeConnection, _, err := state.openAgentStream(state.natsClient)
 			return closeConnection, err
 		}},
 		{"dispatch-rooms", func() (func(), error) {

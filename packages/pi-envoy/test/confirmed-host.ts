@@ -553,7 +553,7 @@ export async function bootRecordedHost(
     await fixture.handlers.get(name)?.(event, context);
   };
   const finishSwitch = async (next: ConfirmedJournal, reason: "new" | "resume"): Promise<void> => {
-    moveTo(next);
+    if (journal !== next) moveTo(next);
     await emit("session_switch", { reason });
     await settle();
   };
