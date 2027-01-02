@@ -253,7 +253,7 @@ var statementsBeforeTheOwnerReads = map[string][]string{
 	"internal/dispatch/api/search/searchkit.countMatched":          {"artifacts", "asks", "comments"},
 	"internal/dispatch/api/search/searchkit.querySearchPage":       {"artifacts", "ask_block_texts", "asks", "comment_block_texts", "comments", "embeddings", "events"},
 	"internal/dispatch/api/search/searchkit.readBM25As":            {"artifacts", "asks", "comments"},
-	"internal/dispatch/asks.(*Reads).SaidBy":                       {"artifacts", "asks", "issues", "projects"},
+	"internal/dispatch/asks.(*Reads).saidBy":                       {"artifacts", "asks", "issues", "projects"},
 	"internal/dispatch/asks.FactsUnchecked":                        {"artifacts", "events"},
 	"internal/dispatch/deliveryrank.(*Loaded).readInputs":          {"events", "workflow_run_launches", "workflow_run_reports"},
 	"internal/dispatch/deliveryrank.readClosure":                   {"events", "workflow_run_launches", "workflow_run_reports"},
