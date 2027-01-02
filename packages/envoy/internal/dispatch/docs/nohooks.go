@@ -105,9 +105,7 @@ func (awarenessWindows) onResolve(string, map[uint64]awarenessEntry) {}
 
 func (awarenessWindows) onRaise(string, map[uint64]awarenessEntry) {}
 
-func (*testHooks) nameSettlement(_ context.Context, _ *store.Pool, tx pgx.Tx, err error) (pgx.Tx, error) {
-	return tx, err
-}
+func (*testHooks) nameSettlement(context.Context, *store.Pool, pgx.Tx) error { return nil }
 
 func countDocumentRender(string) {}
 
