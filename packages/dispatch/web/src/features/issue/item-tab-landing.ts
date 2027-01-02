@@ -31,7 +31,7 @@ export function useItemTabLanding(
     ...conversationTreeQuery(route.key),
     enabled: page.tree === true && item !== undefined,
     refetchOnWindowFocus: false,
-    select: (read) => treeRowHolding(read, item?.kind, id),
+    select: (read) => treeRowHolding(read, item?.kind === "message" ? "comment" : item?.kind, id),
   });
   const inThreads = item !== undefined || route.kind === "threads" || route.kind === "handoff";
   if (inThreads && page.threads === undefined) return { kind: "waits" };

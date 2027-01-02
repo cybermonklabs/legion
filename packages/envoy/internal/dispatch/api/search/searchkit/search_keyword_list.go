@@ -309,7 +309,7 @@ func searchKeywordListReadSQL(projects searchProjectScope, window searchWindow, 
 		ctes = append(ctes, searchKeywordListLiveWords())
 		projectedLive = searchKeywordListScoreOf(searchKeywordListLiveProbe, SearchKeywordListCounted("select normalized.text"), searchBM25TextScoreOf("normalized.text", searchBM25Index))
 	}
-	if kinds&(1<<searchCommentKind) == 0 {
+	if kinds&(1<<SearchCommentKind) == 0 {
 		projected = "status_comments"
 		limit := rows
 		if counts {
@@ -583,7 +583,7 @@ func (p SearchParameters) readPathName(path searchBM25Path) string {
 }
 
 func (p SearchParameters) keywordListFirstBatch() string {
-	switch withoutComments := p.Kinds.candidateKinds()&(1<<searchCommentKind) != 0; {
+	switch withoutComments := p.Kinds.candidateKinds()&(1<<SearchCommentKind) != 0; {
 	case p.lists != SearchOneKeywordList:
 		return ""
 	case p.filtered() && withoutComments:

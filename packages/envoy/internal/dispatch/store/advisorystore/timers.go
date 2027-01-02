@@ -124,12 +124,22 @@ func (t *Take) members(yield func(int, lockID) bool) {
 	}
 }
 
+func (t *Take) holdMode() Mode {
+	if t.embedded {
+		return t.embeddedHold
+	}
+	if t.statement.triesShared() {
+		return Shared
+	}
+	if t.statement.Mode == Tried {
+		return Exclusive
+	}
+	return t.statement.Mode
+}
+
 func (a *attempt) unheld(state *connection) func(yield func(int, lockID) bool) {
 	t := &a.take
-	mode := t.statement.Mode
-	if mode == Tried {
-		mode = Exclusive
-	}
+	mode := t.holdMode()
 	return func(yield func(int, lockID) bool) {
 		place := 0
 		for idx, id := range t.members {
@@ -301,7 +311,7 @@ func (s *connection) addSession(conn *pgx.Conn, id lockID, h *hold) {
 }
 
 func (s *connection) unlock(u Unlock, at time.Time) {
-	id := lockID{row: u.row, key: u.key, mode: Exclusive}
+	id := lockID{row: u.row, key: u.key, mode: u.mode}
 	old, ok := s.session[id]
 	if !ok {
 		return

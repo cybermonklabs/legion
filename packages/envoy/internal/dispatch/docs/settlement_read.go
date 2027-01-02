@@ -90,7 +90,7 @@ func (st *settlement) readLocked(ctx context.Context) (settleStep, settleOutcome
 	}
 	st.credit = credit
 
-	st.markdown, st.offsets, st.renderErr = renderTreeWithOffsets(st.read)
+	st.markdown, st.offsets, st.layout, st.renderErr = renderTreeWithLayout(st.read)
 	s.serviceSeams.runAfterSettleRead(room)
 	return settleOn, settleOutcome{}
 }

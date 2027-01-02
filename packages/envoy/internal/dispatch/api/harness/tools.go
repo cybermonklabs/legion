@@ -264,14 +264,16 @@ func RegisterRoutes(s *core.Server) *http.ServeMux {
 	return routes
 }
 
-// RegisterRead mounts route on routes where a read tool reads it, with the handler of its mount.
-func RegisterRead(routes *http.ServeMux, route core.ApiRoute, handler http.HandlerFunc) {
-	if route.Method != http.MethodGet {
+// RegisterRead mounts the route of pattern ("METHOD path") on routes where a read tool reads it,
+// with the handler of its mount.
+func RegisterRead(routes *http.ServeMux, pattern string, handler http.Handler) {
+	method, path, _ := strings.Cut(pattern, " ")
+	if method != http.MethodGet {
 		return
 	}
-	for _, pattern := range readPatterns {
-		if route.Pattern == pattern {
-			routes.HandleFunc(route.Method+" "+route.Pattern, handler)
+	for _, read := range readPatterns {
+		if path == read {
+			routes.Handle(pattern, handler)
 		}
 	}
 }

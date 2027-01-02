@@ -1,0 +1,142 @@
+{
+  "plan-task-needing-a-task-of-another-issue": {
+    "markdown": ":::plan_task{#t1 size=\"60\" needs=\"dispatch://CORE-2/artifact/plan-md#b-c1\"}\nFit the bracket\n:::\n",
+    "tasks": [
+      {
+        "id": "t1",
+        "needs": []
+      }
+    ]
+  },
+  "plan-tasks-a-sized-chain-of-three": {
+    "markdown": ":::plan_task{#t1 size=\"60\"}\nStand the harness up\n:::\n\n:::plan_task{#t2 size=\"60\" needs=\"dispatch://CORE-1/artifact/plan-md#b-t1\"}\nRead the rows back\n:::\n\n:::plan_task{#t3 size=\"60\" needs=\"dispatch://CORE-1/artifact/plan-md#b-t2\"}\nWrite the notes down\n:::\n",
+    "tasks": [
+      {
+        "id": "t1",
+        "needs": []
+      },
+      {
+        "id": "t2",
+        "needs": ["t1"]
+      },
+      {
+        "id": "t3",
+        "needs": ["t2"]
+      }
+    ]
+  },
+  "plan-tasks-a-sized-chain-of-three-then-one-unsized": {
+    "markdown": ":::plan_task{#t1 size=\"480\"}\nBuild the parser\n:::\n\n:::plan_task{#t2 size=\"360\" needs=\"dispatch://CORE-1/artifact/plan-md#b-t1\"}\nWire the parser in\n:::\n\n:::plan_task{#t3 size=\"120\" needs=\"dispatch://CORE-1/artifact/plan-md#b-t2\"}\nRead the wired rows back\n:::\n\n:::plan_task{#t4}\nWrite the notes\n:::\n",
+    "tasks": [
+      {
+        "id": "t1",
+        "needs": []
+      },
+      {
+        "id": "t2",
+        "needs": ["t1"]
+      },
+      {
+        "id": "t3",
+        "needs": ["t2"]
+      },
+      {
+        "id": "t4",
+        "needs": []
+      }
+    ]
+  },
+  "plan-tasks-a-sized-pair-a-lone-task-and-a-task-needing-an-unsized-one": {
+    "markdown": ":::plan_task{#t1 size=\"480\"}\nDraw the chart\n:::\n\n:::plan_task{#t2 size=\"240\" needs=\"dispatch://CORE-1/artifact/plan-md#b-t1\"}\nRead the chart back\n:::\n\n:::plan_task{#t3 size=\"120\"}\nTidy the rows\n:::\n\n:::plan_task{#t4}\nWrite the notes\n:::\n\n:::plan_task{#t5 size=\"60\" needs=\"dispatch://CORE-1/artifact/plan-md#b-t4\"}\nSend the notes\n:::\n",
+    "tasks": [
+      {
+        "id": "t1",
+        "needs": []
+      },
+      {
+        "id": "t2",
+        "needs": ["t1"]
+      },
+      {
+        "id": "t3",
+        "needs": []
+      },
+      {
+        "id": "t4",
+        "needs": []
+      },
+      {
+        "id": "t5",
+        "needs": ["t4"]
+      }
+    ]
+  },
+  "plan-tasks-six-unsized": {
+    "markdown": ":::plan_task{#t1}\nSort bin 1\n:::\n\n:::plan_task{#t2}\nSort bin 2\n:::\n\n:::plan_task{#t3}\nSort bin 3\n:::\n\n:::plan_task{#t4}\nSort bin 4\n:::\n\n:::plan_task{#t5}\nSort bin 5\n:::\n\n:::plan_task{#t6}\nSort bin 6\n:::\n",
+    "tasks": [
+      {
+        "id": "t1",
+        "needs": []
+      },
+      {
+        "id": "t2",
+        "needs": []
+      },
+      {
+        "id": "t3",
+        "needs": []
+      },
+      {
+        "id": "t4",
+        "needs": []
+      },
+      {
+        "id": "t5",
+        "needs": []
+      },
+      {
+        "id": "t6",
+        "needs": []
+      }
+    ]
+  },
+  "plan-tasks-two-of-ten-hours-one-needing-the-other": {
+    "markdown": ":::plan_task{#t1 size=\"600\"}\nLay the rails\n:::\n\n:::plan_task{#t2 size=\"600\" needs=\"dispatch://CORE-1/artifact/plan-md#b-t1\"}\nRun the trains\n:::\n",
+    "tasks": [
+      {
+        "id": "t1",
+        "needs": []
+      },
+      {
+        "id": "t2",
+        "needs": ["t1"]
+      }
+    ]
+  },
+  "plan-tasks-two-sized-apart": {
+    "markdown": ":::plan_task{#t1 size=\"60\"}\nShip the parser\n:::\n\n:::plan_task{#t2 size=\"60\"}\nShip the reader\n:::\n",
+    "tasks": [
+      {
+        "id": "t1",
+        "needs": []
+      },
+      {
+        "id": "t2",
+        "needs": []
+      }
+    ]
+  },
+  "plan-tasks-two-sized-one-needing-the-other": {
+    "markdown": ":::plan_task{#t1 size=\"120\"}\nBuild the widget\n:::\n\n:::plan_task{#t2 size=\"60\" needs=\"dispatch://CORE-1/artifact/plan-md#b-t1\"}\nCheck the widget\n:::\n",
+    "tasks": [
+      {
+        "id": "t1",
+        "needs": []
+      },
+      {
+        "id": "t2",
+        "needs": ["t1"]
+      }
+    ]
+  }
+}

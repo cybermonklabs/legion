@@ -935,6 +935,51 @@ test("a pointer prompt the engine holds past the row window still has its row st
   await turn("turn-after-slow-pointer", 1)
 }, 20_000)
 
+test("a person's row stored after its turn started is pointed at when that turn's first request is its last", async () => {
+  const card = "the canary moved to the second ring"
+  const words = "is the canary still green"
+  const sent = submits.length
+  const { engine, turnStart, turnComplete } = started()
+  await turnStart(engine, { text: "go", turnId: "turn-unread-card" }, async (e) => ({
+    turnId: e.turnId,
+  }))
+  await runStep({ turnId: "turn-unread-card", index: 0, model: MODEL_WITH_EFFORT, messageCount: 2 })
+  expect((await message(card)).as).toBe("row")
+  const held = Promise.withResolvers<void>()
+  holdNextPrompt = held
+  await turnComplete(
+    engine,
+    {
+      answer: "done",
+      durationMs: 1,
+      isAborted: false,
+      reason: "answer",
+      turnId: "turn-unread-card",
+    },
+    async (e) => ({ text: e.answer }),
+  )
+  await waitUntil("the pointer submit to be in flight", () => holdNextPrompt === undefined)
+
+  const writing = message(words, undefined, "person")
+  await turnStart(engine, { text: "go", turnId: "turn-pointer" }, async (e) => ({
+    turnId: e.turnId,
+  }))
+  held.resolve()
+  expect((await writing).as).toBe("row")
+  await runStep({ turnId: "turn-pointer", index: 0, model: MODEL_WITH_EFFORT, messageCount: 2 })
+  await turnComplete(
+    engine,
+    { answer: "done", durationMs: 1, isAborted: false, reason: "answer", turnId: "turn-pointer" },
+    async (e) => ({ text: e.answer }),
+  )
+
+  await waitUntil("the prompt at the person's unread row", () => submits.length === sent + 2)
+  expect(promptLike(submits[sent + 1]?.text)).toBe(
+    promptLike(unreadRowPrompt([{ kind: "person", messageId: MESSAGE, text: words }])),
+  )
+  await turn("turn-after-person-pointer", 1)
+})
+
 test("session.state answers the interactive flag, current main-loop turn and unreleased row ids", async () => {
   const { server } = started()
   expect(await server.request("session.state", undefined)).toEqual({
@@ -1425,6 +1470,7 @@ async function commandDelivery(
   const file = join(commandStateRoot, `${fixtureSecret("router")}.json`)
   const router = createUserTurnRouter({
     ...NO_TRANSCRIPT,
+    tell: () => undefined,
     taken: async () => undefined,
     session,
     state: userTurnState(file, await readUserTurnState(file)),
@@ -1899,6 +1945,7 @@ test("a person's Send the session takes as a card is drawn as their tagged row, 
   const warned: string[] = []
   const router = createUserTurnRouter({
     ...NO_TRANSCRIPT,
+    tell: () => undefined,
     dispatch: async () => undefined,
     effortPicked: () => undefined,
     refreshSettings: () => undefined,

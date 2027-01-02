@@ -73,6 +73,23 @@ test("a chip that is no choice states its value, and one that wraps keeps its la
   ]);
 });
 
+test("a choice chip of a page may wrap its words, and keeps them whole", () => {
+  render(
+    <Chip
+      label="12 issues point at retired components"
+      onClick={() => {}}
+      selected={false}
+      size="page"
+      smallOnPhone
+      wrap
+    />
+  );
+  const chip = screen.getByRole("button", { name: "12 issues point at retired components" });
+  expect(chip.getAttribute("aria-pressed")).toBe("false");
+  expect(chip.className).toContain("wrap-anywhere");
+  expect(chip.querySelector(".truncate")).toBeNull();
+});
+
 test("a chip that nobody may press is text with the same words and the page's palette", () => {
   render(
     <PaletteScope name="page">

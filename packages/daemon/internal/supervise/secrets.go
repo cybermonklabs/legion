@@ -59,6 +59,7 @@ type PodSession struct {
 	Generation                  uint64
 	Binding                     bool
 	Taken                       func()
+	Verified                    func(time.Time)
 	Latest                      func() uint64
 	Token                       func(ctx context.Context) (string, error)
 	After                       func(d time.Duration, f func()) (stop func() bool)
@@ -67,8 +68,10 @@ type PodSession struct {
 }
 
 type podRegistration struct {
-	incarnation, session string
-	stop                 func()
+	incarnation, session, thumbprint string
+	verifiedUntil, expires           time.Time
+	wakeTask                         bool
+	stop                             func()
 }
 
 type registrationKey struct{ incarnation, session string }
@@ -279,8 +282,10 @@ func (m *Machine) ensureRegistered(ctx context.Context) error {
 	}
 	m.registrationRefused = registrationKey{}
 	binding := BindingWrite(&m.claim, loc, m.deps.Clock.Now())
-	ev := PodSessionTaken{Claim: m.claim.Token, Incarnation: loc.Incarnation}
-	taken := func() {
+	registration := &podRegistration{incarnation: loc.Incarnation, session: session, thumbprint: thumbprint}
+	token := m.claim.Token
+	taken := func(expires time.Time) {
+		ev := PodSessionTaken{Claim: token, Incarnation: registration.incarnation, registration: registration, expires: expires}
 		m.registrationEvents.Add(1)
 		go func() {
 			defer func() {
@@ -294,15 +299,20 @@ func (m *Machine) ensureRegistered(ctx context.Context) error {
 			}
 		}()
 	}
+	var verified func(time.Time)
+	if m.deps.AgentRun != nil && m.deps.AgentRun(m.claim.Token, m.claim.Generation) {
+		verified = taken
+	}
 	stop, err := m.deps.Registrar.KeepPodSession(m.ctx, PodSession{
 		PodUID: loc.Sandbox.PodUID, Session: session, Thumbprint: thumbprint, Generation: loc.Sandbox.Generation, Bound: m.deps.Timeouts.RPC,
-		Binding: binding, Taken: taken, Now: m.deps.Clock.Now,
+		Binding: binding, Taken: func() { taken(time.Time{}) }, Verified: verified, Now: m.deps.Clock.Now,
 		Latest: m.latestGeneration(loc.Sandbox.Generation),
 		Token:  m.podToken(m.identity.PodToken),
 		After:  func(d time.Duration, f func()) func() bool { return m.deps.Clock.AfterFunc(d, f).Stop },
 	})
-	m.registration = &podRegistration{incarnation: loc.Incarnation, session: session, stop: stop}
-	if binding && err == nil {
+	registration.stop = stop
+	m.registration = registration
+	if verified == nil && binding && err == nil {
 		m.claim.PodSessionRegistered = loc.Incarnation
 		return m.persist(ctx)
 	}
@@ -319,18 +329,61 @@ func BindingWrite(c *Claim, loc *runtime.Locator, now time.Time) bool {
 }
 
 type PodSessionTaken struct {
-	Claim       claim.Token
-	Incarnation string
+	Claim        claim.Token
+	Incarnation  string
+	registration *podRegistration
+	expires      time.Time
 }
 
 func podSessionTaken(m *Machine, ctx context.Context, ev Event) error {
-	taken := ev.(PodSessionTaken)
-	if m.claim.Locator == nil || m.claim.Locator.Incarnation != taken.Incarnation ||
-		m.claim.PodSessionRegistered == taken.Incarnation {
+	r := m.notePodRegistration(ev.(PodSessionTaken))
+	if r == nil {
 		return nil
 	}
-	m.claim.PodSessionRegistered = taken.Incarnation
+	return m.savePodRegistration(ctx, r)
+}
+
+func (m *Machine) notePodRegistration(taken PodSessionTaken) *podRegistration {
+	r := taken.registration
+	if r == nil || m.registration != r || m.claim.Locator == nil ||
+		m.claim.Locator.Incarnation != r.incarnation {
+		return nil
+	}
+	if taken.expires.After(r.verifiedUntil) {
+		r.verifiedUntil = taken.expires
+	}
+	return r
+}
+
+func (m *Machine) savePodRegistration(ctx context.Context, r *podRegistration) error {
+	if m.claim.PodSessionRegistered == r.incarnation {
+		if m.owedWrite == nil {
+			m.confirmPodRegistration()
+		}
+		return nil
+	}
+	m.claim.PodSessionRegistered = r.incarnation
 	return m.persist(ctx)
+}
+
+func (m *Machine) claimedPodRegistration() *podRegistration {
+	r := m.registration
+	if r == nil || m.claim.Locator == nil || r.incarnation != m.claim.Locator.Incarnation ||
+		r.session != m.claim.Session || m.claim.PodSessionRegistered != r.incarnation {
+		return nil
+	}
+	return r
+}
+
+// The broker's answer is usable only after the claim has recorded the exact registration.
+func (m *Machine) confirmPodRegistration() {
+	r := m.claimedPodRegistration()
+	if r == nil || !r.verifiedUntil.After(r.expires) {
+		return
+	}
+	now := m.deps.Clock.Now()
+	r.wakeTask = r.wakeTask || !r.expires.After(now) && r.verifiedUntil.After(now)
+	r.expires = r.verifiedUntil
 }
 
 func (m *Machine) latestGeneration(own uint64) func() uint64 {
