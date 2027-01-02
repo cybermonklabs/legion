@@ -15,7 +15,7 @@ import (
 )
 
 // Each read and write of a document that holds a block whose pointer breaks a rule answers the
-// code its route declares for it, 400 INVALID_MARKDOWN, in the live text and in a stored version.
+// code its route declares for it, 409 DOC_SCHEMA, in the live text and in a stored version.
 func TestADocumentWhoseBlockPointerBreaksARuleIsRefusedOnEachRouteThatReadsIt(t *testing.T) {
 	t.Parallel()
 	f := newContentWriteFixture(t)
@@ -66,8 +66,8 @@ func TestADocumentWhoseBlockPointerBreaksARuleIsRefusedOnEachRouteThatReadsIt(t 
 			}
 			response := httptest.NewRecorder()
 			f.handler.ServeHTTP(response, request)
-			if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusBadRequest || code != apicode.InvalidMarkdown.Name() {
-				t.Errorf("answered %d %s, want 400 %s", response.Code, response.Body, apicode.InvalidMarkdown.Name())
+			if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusConflict || code != apicode.DocSchema.Name() {
+				t.Errorf("answered %d %s, want 409 %s", response.Code, response.Body, apicode.DocSchema.Name())
 			}
 		})
 	}

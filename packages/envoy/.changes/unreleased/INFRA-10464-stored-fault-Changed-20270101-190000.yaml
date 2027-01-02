@@ -1,0 +1,22 @@
+kind: Changed
+body: |-
+  On `/api/v2`, a request that meets a stored document outside the document schema is
+  `409 DOC_SCHEMA`. This holds for a stored block whose pointer to another block breaks a rule, for a
+  stored version, and for the plan that an issue's workflow selected. Before, some reads, such as that
+  of one block, and an accept were `400 INVALID_MARKDOWN`, an edit was `400 INVALID_OP`, and some
+  reads of a stored version were `500 INTERNAL`. So was the accept or the reject of a suggestion whose
+  stored mark has no known kind. A rebuild with no markdown, over a saved version at fault, was
+  `400 INVALID_MARKDOWN` or `400 INVALID_ASK_BLOCK`. The message names the block at fault by its id,
+  where the fault is one block's and the document stores an id for it. Text that the request itself
+  sends keeps its `400`, and under `/api/v1` a read or a write of the document itself answers such a
+  document as before.
+
+  After `DOC_SCHEMA`, the dashboard offers no Retry for a write, since the same write passes only once
+  somebody repairs the document.
+
+  A refusal names a document's content to those who can read the document; anyone else gets the same
+  code and a fixed sentence. The reads of an issue's check results answer `409 DOC_NEWER_CONTENT` for
+  a selected plan that a newer build wrote, where they answered `500`, at `/api/v1` too.
+time: 2027-01-01T19:00:00Z
+custom:
+  Issue: INFRA-10464
