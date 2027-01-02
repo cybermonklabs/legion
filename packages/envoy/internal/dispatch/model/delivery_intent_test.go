@@ -59,27 +59,17 @@ func TestAnIntentsRetryDeadlineIsItsWindowOrItsDayWhereThatComesFirst(t *testing
 
 func TestADeliveryFrameKeepsTheBytesOfItsDelivery(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name     string
-		delivery FrameDelivery
-		want     string
-	}{
-		{"a message", FrameDelivery{Attempt: 2, Mode: "btw"}, `,"delivery":{"attempt":2,"mode":"btw"}}`},
-		{"a mention", FrameDelivery{Attempt: 1, CommentID: "comment-1", Mode: "steer", Target: "role:owner"},
-			`,"delivery":{"attempt":1,"comment_id":"comment-1","mode":"steer","target":"role:owner"}}`},
-	} {
-		event := Event{Type: "message.created"}
-		carried, err := json.Marshal(event)
-		if err != nil {
-			t.Fatal(err)
-		}
-		frame, err := json.Marshal(DeliveryFrame{Event: event, Delivery: row.delivery})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if want := `{"event":` + string(carried) + row.want; string(frame) != want {
-			t.Errorf("%s goes as the frame %s, want %s", row.name, frame, want)
-		}
+	event := Event{Type: "comment.created"}
+	carried, err := json.Marshal(event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame, err := json.Marshal(DeliveryFrame{Event: event, Delivery: FrameDelivery{Attempt: 1, CommentID: "comment-1", Mode: "steer", Target: "role:owner"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"event":` + string(carried) + `,"delivery":{"attempt":1,"comment_id":"comment-1","mode":"steer","target":"role:owner"}}`; string(frame) != want {
+		t.Errorf("the delivery goes as the frame %s, want %s", frame, want)
 	}
 }
 

@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"reflect"
@@ -124,6 +125,8 @@ func TestEnvoysProgramRunsBesideAnOhMyPiAgentThatHasItsOwnLoginInAPodThatCanRunI
 		spec   func(*testing.T) runtime.SpawnSpec
 		change func(*Options)
 		runs   bool
+		title  string
+		more   []string
 	}{
 		{name: "all that it needs", able: true, runs: true},
 		{name: "a launcher that cannot run it"},
@@ -132,6 +135,11 @@ func TestEnvoysProgramRunsBesideAnOhMyPiAgentThatHasItsOwnLoginInAPodThatCanRunI
 		{name: "servers that do not ask the broker", able: true, change: func(o *Options) { o.Pod.Env = nil }},
 		{name: "servers of the native path, which the program does not know", able: true, change: func(o *Options) { o.NativeNATSURLs = []string{"wss://native.internal.example"} }},
 		{name: "Claude Code", able: true, spec: agentOrderSpec},
+		{name: "the controller, who must see every event", able: true, runs: true, spec: func(t *testing.T) runtime.SpawnSpec {
+			spec := controllerSpec(t)
+			spec.Backend, spec.AgentProgram = runtime.BackendOmp, shimwire.AgentProgramOhMyPi
+			return spec
+		}, title: "controller", more: []string{"-every-event"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -155,7 +163,8 @@ func TestEnvoysProgramRunsBesideAnOhMyPiAgentThatHasItsOwnLoginInAPodThatCanRunI
 			var beside [][]string
 			inbound, socket := "", ""
 			if tc.runs {
-				beside, inbound = [][]string{{launcher.EnvoyProgram, "-role", string(spec.Claim), "-title", spec.Issue + " " + string(spec.Role)}}, "off"
+				title := cmp.Or(tc.title, spec.Issue+" "+string(spec.Role))
+				beside, inbound = [][]string{append([]string{launcher.EnvoyProgram, "-role", string(spec.Claim), "-title", title}, tc.more...)}, "off"
 				socket = launcher.RoleStateHome(string(slot)) + "/agent/beside/envoy.sock"
 			}
 			if got := start.Agent.Beside; !slices.EqualFunc(got, beside, slices.Equal) {
@@ -213,8 +222,9 @@ func TestTheStartOfARunOfTheNewWayRunsTheAdapterWithNoShimAndNoResume(t *testing
 	if slices.Contains(start.Argv, "worker-shim") {
 		t.Errorf("the argv of a run of the new way starts a worker shim: %q", start.Argv)
 	}
-	if got := start.Argv[len(start.Argv)-len(agentAdapterArgv):]; !slices.Equal(got, agentAdapterArgv) {
-		t.Errorf("the argv ends with %q, want the adapter %q", got, agentAdapterArgv)
+	adapter := agentAdapters[shimwire.AgentProgramClaudeCode]
+	if got := start.Argv[len(start.Argv)-len(adapter):]; !slices.Equal(got, adapter) {
+		t.Errorf("the argv ends with %q, want the adapter %q", got, adapter)
 	}
 	for _, word := range start.Argv {
 		if strings.Contains(word, "--prompt-file") || strings.Contains(word, "--model") {
