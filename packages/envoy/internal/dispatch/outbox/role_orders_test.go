@@ -332,7 +332,7 @@ var orderLimits = []struct {
 		}
 		return o.turns() && !o.answerLost() && strings.Contains(wrong, "and 0 comments tell of it")
 	}},
-	{"a mention that is kept for its role and the copy for the issue's role are two messages, and a session that holds both roles is shown both", halfCounts{besideRoute: {19, 34}, besideRouteLost: {5, 26}, beforeRoute: {17, 32}, beforeRouteLost: {5, 26}, endedRoute: {17, 32}, endedRouteLost: {5, 26}}, func(o order, wrong string) bool {
+	{"a mention that is kept for its role and the copy for the issue's role are two messages, and a session that holds both roles is shown both", halfCounts{besideRoute: {19, 34}, besideRouteLost: {9, 22}, beforeRoute: {17, 32}, beforeRouteLost: {9, 22}, endedRoute: {17, 32}, endedRouteLost: {9, 22}}, func(o order, wrong string) bool {
 		kept := o.try == tryKept || o.try == stoppedKept || o.fromListener && o.read == readsNobody ||
 			o.then == thenAway && (o.try == tryNothing || o.try == stoppedBefore)
 		return kept && o.reader == aHoldsRoute && shownBoth(wrong)
@@ -381,7 +381,7 @@ var orderLimits = []struct {
 	{"after an answer that nobody knows a person's Retry goes in the place of that try, which is sent again where the Retry fails, so a copy that goes meanwhile goes under a key of its own, and the session that has the mention already is shown the comment again", halfCounts{besideFollowerLost: {9, 4}, besideRouteLost: {4, 2}, beforeFollowerLost: {9, 4}, beforeRouteLost: {4, 2}, endedFollowerLost: {9, 4}, endedRouteLost: {4, 2}}, func(o order, wrong string) bool {
 		return !o.fromListener && o.answerLost() && o.next == nextRetry && wrong == "a is shown the comment again as a copy"
 	}},
-	{"after an answer that nobody knows, a next try that another session was handed can still come to a third one, where that session gives the role up with the mention unread, so each copy goes under a key of its own, and the session that has the mention already is shown the comment again", halfCounts{besideFollowerLost: {20, 19}, besideRouteLost: {12, 11}, beforeFollowerLost: {20, 19}, beforeRouteLost: {12, 11}, endedFollowerLost: {20, 19}, endedRouteLost: {12, 11}}, func(o order, wrong string) bool {
+	{"after an answer that nobody knows, a next try that another session was handed can still come to a third one, where that session gives the role up with the mention unread, so each copy goes under a key of its own, and the session that has the mention already is shown the comment again", halfCounts{besideFollowerLost: {27, 12}, besideRouteLost: {15, 8}, beforeFollowerLost: {27, 12}, beforeRouteLost: {15, 8}, endedFollowerLost: {27, 12}, endedRouteLost: {15, 8}}, func(o order, wrong string) bool {
 		handedOn := slices.Contains([]orderThen{thenGives, thenReplaced, thenReads}, o.then) &&
 			slices.Contains([]orderNext{nextTry, nextNothing, nextReply, nextLateReply}, o.next)
 		return !o.fromListener && o.answerLost() && handedOn && wrong == "a is shown the comment again as a copy"
