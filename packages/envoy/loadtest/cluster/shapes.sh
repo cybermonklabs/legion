@@ -804,12 +804,19 @@ after_hour_follow() {
   done < <(jq -r '.[] | select(.running) | "\(.pod) \(.started_at)"' <<<"$pods")
 }
 
-after_hour_streams_stop() {
+# log_streams_end PID...: each a stream of a pod's log in a process group of its own. It asks nothing of the log, so that a
+# run which ends because a server's log ended early still hands its files over and deletes its instance.
+log_streams_end() {
   local pid
-  for pid in ${AFTER_HOUR_STREAM_PIDS[@]+"${AFTER_HOUR_STREAM_PIDS[@]}"}; do
+  for pid in "$@"; do
     kill -TERM -- "-$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
   done
+}
+
+after_hour_streams_stop() {
+  local pid
+  log_streams_end ${AFTER_HOUR_STREAM_PIDS[@]+"${AFTER_HOUR_STREAM_PIDS[@]}"}
   AFTER_HOUR_STREAM_PIDS=()
   ! pid=$(server_log_stopped) || die "shape: the log of $pid"
 }
@@ -1867,10 +1874,7 @@ replay_prewarm_stream_start() {
 
 replay_prewarm_stream_stop() {
   local pid
-  for pid in ${PREWARM_STREAM_PIDS[@]+"${PREWARM_STREAM_PIDS[@]}"}; do
-    kill -TERM -- "-$pid" 2>/dev/null || true
-    wait "$pid" 2>/dev/null || true
-  done
+  log_streams_end ${PREWARM_STREAM_PIDS[@]+"${PREWARM_STREAM_PIDS[@]}"}
   PREWARM_STREAM_PIDS=()
   ! pid=$(server_log_stopped) || die "shape: the log of $pid"
 }
