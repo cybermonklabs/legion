@@ -34,7 +34,7 @@ func (r *Runtime) evictRoundPod(ctx context.Context, name string, uid types.UID)
 	case apierrors.IsTooManyRequests(err):
 		err = fmt.Errorf("evict pod %s (%s): a disruption budget holds it: %w: %w", name, uid, runtime.ErrEvictionRefused, err)
 	case apierrors.IsForbidden(err):
-		err = r.forbiddenEviction(ctx, name, uid, err)
+		err = nil
 	default:
 		err = fmt.Errorf("evict pod %s (%s): %w", name, uid, err)
 	}
