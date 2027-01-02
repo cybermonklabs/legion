@@ -1,0 +1,16 @@
+# service-end-harness-ended-pod-identity: the pod identity read misses a pod end stored after the proof check.
+# package: ./internal/cipher/api/
+# must fail: TestAPodEndedBetweenItsProofAndItsIdentityReadIsNotLive
+# package: ./internal/cipher/enroll/
+# must fail: TestAnEndedPodHasNoLivePodIdentityBeforeItsLeaseIsCut
+--- a/packages/envoy/internal/cipher/enroll/pod_identity.go
++++ b/packages/envoy/internal/cipher/enroll/pod_identity.go
+@@ -40,7 +40,7 @@
+ 	var subject, issuer *string
+ 	var p PodIdentity
+ 	err := s.Store.Pool.QueryRow(ctx, `select e.kind, e.runtime_id, e.subject, e.issuer, e.thumbprint, e.created_at from enrollments e
+-		where e.id=$1 and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at) and not `+ofEndedPod, id).
++		where e.id=$1 and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at)`, id).
+ 		Scan(&kind, &p.PodUID, &subject, &issuer, &p.Thumbprint, &p.Created)
+ 	if errors.Is(err, pgx.ErrNoRows) {
+ 		return PodIdentity{}, ErrNotLive

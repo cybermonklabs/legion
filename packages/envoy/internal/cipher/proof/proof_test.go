@@ -92,6 +92,67 @@ func TestSkewedProofFails(t *testing.T) {
 	}
 }
 
+func TestAStaleOrReplayedProofIsItsOwnKindOfInvalid(t *testing.T) {
+	ctx := context.Background()
+	const url = "https://secrets.test/v1/requests"
+	v, compact, _ := fixture(t)
+	if _, err := v.Verify(ctx, compact, "POST", url, time.Now().Add(5*time.Minute)); !errors.Is(err, ErrStale) || errors.Is(err, ErrReplayed) ||
+		!errors.Is(err, ErrInvalid) || err.Error() != "proof invalid: iat outside 1m0s" {
+		t.Fatalf("a proof outside the skew = %v, want ErrStale, which is ErrInvalid and prints as before", err)
+	}
+	if _, err := v.Verify(ctx, compact, "POST", url, time.Now()); err != nil {
+		t.Fatalf("the same proof inside the skew = %v, want it accepted: the stale answer took no jti", err)
+	}
+	if _, err := v.Verify(ctx, compact, "POST", url, time.Now()); !errors.Is(err, ErrReplayed) || errors.Is(err, ErrStale) ||
+		!errors.Is(err, ErrInvalid) || err.Error() != "proof invalid: replayed jti" {
+		t.Fatalf("the proof sent again = %v, want ErrReplayed, which is ErrInvalid and prints as before", err)
+	}
+	other, err := NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	forged, err := Sign(other, "enr-1", "POST", url, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, otherKey := v.Verify(ctx, forged, "POST", url, time.Now())
+	fresh, err := Sign(other, "enr-1", "POST", url, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, otherURL := v.Verify(ctx, fresh, "POST", "https://secrets.test/v1/grants/x/values", time.Now())
+	for name, err := range map[string]error{"another key": otherKey, "another URL": otherURL} {
+		if !errors.Is(err, ErrInvalid) || errors.Is(err, ErrStale) || errors.Is(err, ErrReplayed) {
+			t.Errorf("a proof of %s = %v, want ErrInvalid that is neither ErrStale nor ErrReplayed", name, err)
+		}
+	}
+}
+
+func TestAProofWithoutAnIssueTimeIsInvalidNotStale(t *testing.T) {
+	v, _, _ := fixture(t)
+	key, err := NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const url = "https://secrets.test/v1/requests"
+	for _, c := range []struct {
+		name, payload string
+		stale         bool
+	}{
+		{"no iat", `{"jti":"jti-omitted","htm":"POST","htu":"` + url + `","eid":"enr-1"}`, false},
+		{"a null iat", `{"jti":"jti-null","iat":null,"htm":"POST","htu":"` + url + `","eid":"enr-1"}`, false},
+		{"an iat of 0", `{"jti":"jti-zero","iat":0,"htm":"POST","htu":"` + url + `","eid":"enr-1"}`, true},
+	} {
+		_, err := v.Verify(context.Background(), signRawPayload(t, key, []byte(c.payload)), "POST", url, time.Now())
+		switch {
+		case c.stale && (!errors.Is(err, ErrStale) || !errors.Is(err, ErrInvalid)):
+			t.Errorf("a proof with %s = %v, want ErrStale: it states a time outside the skew", c.name, err)
+		case !c.stale && (!errors.Is(err, ErrInvalid) || errors.Is(err, ErrStale) || err.Error() != "proof invalid: iat missing"):
+			t.Errorf("a proof with %s = %v, want ErrInvalid \"iat missing\" that is not ErrStale", c.name, err)
+		}
+	}
+}
+
 func TestUnsignedTypHeaderFails(t *testing.T) {
 	key, err := NewKey()
 	if err != nil {
@@ -246,14 +307,19 @@ func TestJtiRetainedForTheWholeAcceptanceWindow(t *testing.T) {
 
 func signRawClaims(t *testing.T, key *ecdsa.PrivateKey, c claims) string {
 	t.Helper()
+	payload, err := json.Marshal(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return signRawPayload(t, key, payload)
+}
+
+func signRawPayload(t *testing.T, key *ecdsa.PrivateKey, payload []byte) string {
+	t.Helper()
 	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: key}, &jose.SignerOptions{
 		EmbedJWK:     true,
 		ExtraHeaders: map[jose.HeaderKey]any{jose.HeaderType: typeHeader},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	payload, err := json.Marshal(c)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -592,6 +592,12 @@ func routes() []apiRoute {
 		{http.MethodPost, "/v1/enrollments/{id}/renew", renewAuth((*server).renewEnrollment)},
 		// Describe the caller's enrollment, pending requests and live grants.
 		{http.MethodGet, "/v1/enrollments/self", sessionAuth((*server).readSelf)},
+		// Verify that the current key of a live pod enrollment signed the relayed Proof header for
+		// this one claim and connection nonce, for a service BROKER_HARNESS_ENROLLMENT_VERIFIERS
+		// lists: a Legion daemon or the central harness service. Answers the pod, the ServiceAccount
+		// and issuer its token proved, the key, and the enrollment's epoch. The proof is single-use
+		// and its htu must be this exact URL; the route reads no body.
+		{http.MethodPost, "/v1/harness-enrollments/{claim}/{nonce}", serviceAuth((*server).verifyHarnessEnrollment)},
 		// Request secrets: the policy grants or denies them at once, or a person must approve them.
 		// Where BROKER_PROJECT_ACCESS_URL is set, a session whose person Dispatch calls a
 		// restricted member is denied every secret, restricted-member, and a session whose person's

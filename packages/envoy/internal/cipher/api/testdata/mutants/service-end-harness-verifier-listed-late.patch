@@ -1,0 +1,30 @@
+# service-end-harness-verifier-listed-late: the route checks BROKER_HARNESS_ENROLLMENT_VERIFIERS only after it has verified the proof, so an unlisted caller reaches the proof and enrollment store and spends the pod's jti.
+# package: ./internal/cipher/api/
+# must fail: TestAnUnlistedCallerIsRefusedBeforeTheProofOrEnrollmentStore
+# must fail: TestOnlyAListedServiceVerifiesAHarnessEnrollment
+--- a/packages/envoy/internal/cipher/api/handlers_harness_enrollments.go
++++ b/packages/envoy/internal/cipher/api/handlers_harness_enrollments.go
+@@ -84,11 +84,6 @@
+ // enrollment that is not a pod's, and a failed read after it have spent the proof: the pod signs
+ // a new one.
+ func (s *server) verifyHarnessEnrollment(w http.ResponseWriter, r *http.Request, verifier machine.ServiceAccount) {
+-	if !s.deps.HarnessVerifiers.ListsVerifier(verifier.Subject) {
+-		writeError(w, http.StatusForbidden, "HARNESS_VERIFIER_NOT_LISTED",
+-			fmt.Sprintf("%s is not listed to verify harness enrollments (BROKER_HARNESS_ENROLLMENT_VERIFIERS)", verifier.Subject))
+-		return
+-	}
+ 	claim, nonce := r.PathValue("claim"), r.PathValue("nonce")
+ 	if r.RequestURI != r.URL.Path || !harnessClaimShape.MatchString(claim) || !harnessNonce(nonce) {
+ 		writeError(w, http.StatusBadRequest, "REQUEST_INVALID",
+@@ -130,6 +125,11 @@
+ 		writeError(w, http.StatusBadRequest, "PROOF_INVALID", "this route needs an enrollment's proof, not a launcher's")
+ 		return
+ 	}
++	if !s.deps.HarnessVerifiers.ListsVerifier(verifier.Subject) {
++		writeError(w, http.StatusForbidden, "HARNESS_VERIFIER_NOT_LISTED",
++			fmt.Sprintf("%s is not listed to verify harness enrollments (BROKER_HARNESS_ENROLLMENT_VERIFIERS)", verifier.Subject))
++		return
++	}
+ 	pod, err := s.deps.Enroll.LivePodIdentity(r.Context(), subject.EnrollmentID)
+ 	switch {
+ 	case errors.Is(err, enroll.ErrNotLive):

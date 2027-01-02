@@ -874,6 +874,13 @@ type Config struct {
 	// it lapses, so taking an entry out stops that registrar's new registrations at once and its
 	// old ones within 24 hours.
 	PodRegistrars api.PodRegistrars
+	// BROKER_HARNESS_ENROLLMENT_VERIFIERS: whitespace-separated Kubernetes ServiceAccount subjects,
+	// system:serviceaccount:<namespace>:<name>, whose service login (BROKER_SERVICE_LOGINS) may call
+	// POST /v1/harness-enrollments/{claim}/{nonce}, which answers which live pod enrollment signed a
+	// relayed proof. Refused at start, naming the setting and the entry: an account of any other
+	// form, a namespace's default account, and an account given twice. Unset, the route refuses
+	// every caller that passes the service login 403 HARNESS_VERIFIER_NOT_LISTED.
+	HarnessVerifiers api.HarnessVerifiers
 	// BROKER_RESTRICTED_POD_SERVICES: pod accounts that each have one registrar, whitespace-separated
 	// <service>=<pod account>=<registrar account> entries. An entry binds the pod account to the
 	// service, as BROKER_SERVICES does, and pairs it with its registrar, as BROKER_POD_REGISTRARS
@@ -1839,6 +1846,26 @@ func parsePodRegistrars(identities boot.Settings, setting, value string) (api.Po
 		registrars[api.PodRegistrar{Registrar: registrar, Pod: pod}] = struct{}{}
 	}
 	return registrars, nil
+}
+
+// parseHarnessVerifiers reads setting's whitespace-separated ServiceAccount subjects
+// (boot.ParseServiceAccount), refusing, naming setting and the entry, one that reader refuses and
+// one given twice. No entries answer nil, as an unset setting does.
+func parseHarnessVerifiers(setting, value string) (api.HarnessVerifiers, error) {
+	var verifiers api.HarnessVerifiers
+	for _, text := range strings.Fields(value) {
+		if _, err := boot.ParseServiceAccount(setting, text, text); err != nil {
+			return nil, err
+		}
+		if verifiers.ListsVerifier(text) {
+			return nil, fmt.Errorf("%s names %s twice; name each account once", setting, text)
+		}
+		if verifiers == nil {
+			verifiers = api.HarnessVerifiers{}
+		}
+		verifiers[text] = struct{}{}
+	}
+	return verifiers, nil
 }
 
 // Older brokers cannot use these pairs for service enrollment or pod registration because
@@ -3639,6 +3666,9 @@ func Load(getenv func(string) string) (Config, error) {
 		if err := cfg.Identity.PodsServed("BROKER_POD_REGISTRARS"); err != nil {
 			return Config{}, err
 		}
+	}
+	if cfg.HarnessVerifiers, err = parseHarnessVerifiers("BROKER_HARNESS_ENROLLMENT_VERIFIERS", getenv("BROKER_HARNESS_ENROLLMENT_VERIFIERS")); err != nil {
+		return Config{}, err
 	}
 	if cfg.PaneRegistrars, err = parsePaneRegistrars("BROKER_PANE_REGISTRARS", getenv("BROKER_PANE_REGISTRARS")); err != nil {
 		return Config{}, err

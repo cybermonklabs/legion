@@ -1,0 +1,14 @@
+# service-end-harness-launcher-proof: the route does not refuse a launcher login's proof itself, so the identity read answers it 410 ENROLLMENT_NOT_LIVE, not 400 PROOF_INVALID.
+# package: ./internal/cipher/api/
+# must fail: TestOnlyAPodsVerifiedEnrollmentIsAHarnessEnrollment
+--- a/packages/envoy/internal/cipher/api/handlers_harness_enrollments.go
++++ b/packages/envoy/internal/cipher/api/handlers_harness_enrollments.go
+@@ -126,7 +126,7 @@
+ 		writeUnavailable(w, "DATABASE_UNAVAILABLE", "verify harness enrollment proof", err)
+ 		return
+ 	}
+-	if subject.EnrollmentID == "" {
++	if false && subject.EnrollmentID == "" {
+ 		writeError(w, http.StatusBadRequest, "PROOF_INVALID", "this route needs an enrollment's proof, not a launcher's")
+ 		return
+ 	}

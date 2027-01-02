@@ -852,3 +852,35 @@ func TestWhatAnEndEnds(t *testing.T) {
 		require.Equal(t, tokens, r.count(t, `select count(*) from oauth_access_tokens where active`), "the end took a token of another account")
 	})
 }
+
+func TestAnEndedPodHasNoLivePodIdentityBeforeItsLeaseIsCut(t *testing.T) {
+	t.Parallel()
+	r := newEndRig(t)
+	launcher := r.login(t, launcherAccount, daemonsPod)
+	ending, other := r.worker(t, launcher, endingPod, "", ""), r.worker(t, launcher, "other-pod", "", "")
+	identityOf := func(enrolled Enrollment) (PodIdentity, error) {
+		t.Helper()
+		pod, err := r.svc.LivePodIdentity(t.Context(), enrolled.ID.String())
+		pod.Created = time.Time{}
+		return pod, err
+	}
+	verified := func(enrolled Enrollment) PodIdentity {
+		return PodIdentity{PodUID: enrolled.RuntimeID, ServiceAccount: workerPodAccount, Issuer: r.issuer.URL(), Thumbprint: enrolled.Thumbprint}
+	}
+	pod, err := identityOf(ending)
+	require.NoError(t, err)
+	require.Equal(t, verified(ending), pod, "the pod's identity before its end")
+
+	require.NoError(t, pgx.BeginFunc(t.Context(), r.svc.Store.Pool, func(tx pgx.Tx) error {
+		_, err := serviceends.StoreEnd(t.Context(), tx, podEnd(endingPod))
+		return err
+	}))
+	require.Equal(t, 1, r.count(t, `select count(*) from enrollments where id = $1 and revoked_at is null and enrollment_lease_live(lease_expires_at)`, ending.ID),
+		"storing the end cut the pod's lease, so the test reads nothing before the cut")
+	require.False(t, r.isLive(t, ending), "Lookup serves the ended pod")
+	_, err = identityOf(ending)
+	require.ErrorIs(t, err, ErrNotLive, "the ended pod's identity is read while its lease runs")
+	pod, err = identityOf(other)
+	require.NoError(t, err, "the end of one pod took another pod's identity")
+	require.Equal(t, verified(other), pod)
+}

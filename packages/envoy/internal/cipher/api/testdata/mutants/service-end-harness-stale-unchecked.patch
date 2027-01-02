@@ -1,0 +1,14 @@
+# service-end-harness-stale-unchecked: the proof verifier admits a proof whose iat is outside its skew.
+# package: ./internal/cipher/api/
+# must fail: TestAStaleHarnessEnrollmentProofIsRefused
+--- a/packages/envoy/internal/cipher/proof/proof.go
++++ b/packages/envoy/internal/cipher/proof/proof.go
+@@ -80,7 +80,7 @@
+ 		return Subject{}, fmt.Errorf("%w: iat missing", ErrInvalid)
+ 	}
+ 	issued := time.Unix(c.IssuedAt, 0)
+-	if issued.After(now.Add(v.Skew)) || issued.Before(now.Add(-v.Skew)) {
++	if false && (issued.After(now.Add(v.Skew)) || issued.Before(now.Add(-v.Skew))) {
+ 		return Subject{}, fmt.Errorf("%w: iat outside %s", ErrStale, v.Skew)
+ 	}
+ 	if c.Method != method || c.URL != url {

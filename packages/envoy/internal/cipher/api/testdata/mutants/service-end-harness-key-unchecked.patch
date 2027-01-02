@@ -1,0 +1,25 @@
+# service-end-harness-key-unchecked: neither the proof verifier nor the route compares the signing key with the enrollment's key.
+# package: ./internal/cipher/api/
+# must fail: TestAHarnessEnrollmentProofOfAnotherKeyIsInvalid
+--- a/packages/envoy/internal/cipher/api/handlers_harness_enrollments.go
++++ b/packages/envoy/internal/cipher/api/handlers_harness_enrollments.go
+@@ -142,7 +142,7 @@
+ 		writeUnavailable(w, "DATABASE_UNAVAILABLE", "read harness enrollment", err)
+ 		return
+ 	}
+-	if pod.Thumbprint != subject.Thumbprint {
++	if false && pod.Thumbprint != subject.Thumbprint {
+ 		writeError(w, http.StatusGone, "ENROLLMENT_NOT_LIVE", "the proof's enrollment no longer holds the key that signed it")
+ 		return
+ 	}
+--- a/packages/envoy/internal/cipher/proof/proof.go
++++ b/packages/envoy/internal/cipher/proof/proof.go
+@@ -109,7 +109,7 @@
+ 	if !live {
+ 		return Subject{}, fmt.Errorf("%w: not live", ErrNotLive)
+ 	}
+-	if presented != thumbprint {
++	if false && presented != thumbprint {
+ 		return Subject{}, fmt.Errorf("%w: key is not the enrolled key", ErrInvalid)
+ 	}
+ 	fresh, err := v.Replay(ctx, c.JTI, issued.Add(v.Skew+jtiRetentionMargin))

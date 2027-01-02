@@ -19,6 +19,9 @@ import (
 const isolationRecord = "0000000000000000000000000000000000000000000000000000000000000000"
 const isolationID = "00000000-0000-4000-8000-000000000000"
 
+// isolationNonce is a harness enrollment's connection nonce, 32 zero bytes in unpadded base64url.
+const isolationNonce = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+
 type bucketIsolationRow struct {
 	method, pattern, query, body, contentType string
 	introspection, page                       bool
@@ -46,6 +49,7 @@ func bucketIsolationRows() []bucketIsolationRow {
 		{method: "GET", pattern: "/v1/grant-log", query: "?since=2026-01-01T00:00:00Z&until=2026-01-02T00:00:00Z"},
 		{method: "POST", pattern: "/v1/oauth/exchange/pod-sessions", body: `{}`},
 		{method: "POST", pattern: "/v1/oauth/exchange/pod-sessions/release", body: `{}`},
+		{method: "POST", pattern: "/v1/harness-enrollments/{claim}/{nonce}"},
 		{method: "GET", pattern: "/v1/project-repositories", query: "?project=PRIV"},
 		{method: "POST", pattern: "/v1/github/app-operations", body: `{}`},
 		{method: "GET", pattern: "/v1/nats-hold"},
@@ -71,12 +75,13 @@ func bucketIsolationRows() []bucketIsolationRow {
 
 func (row bucketIsolationRow) call(t *testing.T, ts *testServer, client *http.Client, address string) answered {
 	t.Helper()
-	path := strings.NewReplacer("{record}", isolationRecord, "{id}", isolationID, "{session}", pathSession).Replace(row.pattern)
+	path := strings.NewReplacer("{record}", isolationRecord, "{id}", isolationID, "{session}", pathSession,
+		"{claim}", "isolation-claim", "{nonce}", isolationNonce).Replace(row.pattern)
 	bearer := ts.uiToken
 	switch row.pattern {
 	case "/v1/grant-log":
 		bearer = ts.accountToken(t, reviewAccount, "", time.Hour)
-	case "/v1/oauth/exchange/pod-sessions", "/v1/oauth/exchange/pod-sessions/release":
+	case "/v1/oauth/exchange/pod-sessions", "/v1/oauth/exchange/pod-sessions/release", "/v1/harness-enrollments/{claim}/{nonce}":
 		bearer = ts.accountToken(t, daemonAccount, "", time.Hour)
 	}
 	contentType := row.contentType

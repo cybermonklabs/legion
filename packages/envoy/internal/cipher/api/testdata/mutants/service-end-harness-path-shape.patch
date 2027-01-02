@@ -1,0 +1,14 @@
+# service-end-harness-path-shape: the route admits a request target of another shape: a query, an escaped character, or a claim or nonce of another form.
+# package: ./internal/cipher/api/
+# must fail: TestAHarnessEnrollmentPathOfAnotherShapeIsRefused
+--- a/packages/envoy/internal/cipher/api/handlers_harness_enrollments.go
++++ b/packages/envoy/internal/cipher/api/handlers_harness_enrollments.go
+@@ -90,7 +90,7 @@
+ 		return
+ 	}
+ 	claim, nonce := r.PathValue("claim"), r.PathValue("nonce")
+-	if r.RequestURI != r.URL.Path || !harnessClaimShape.MatchString(claim) || !harnessNonce(nonce) {
++	if false && (r.RequestURI != r.URL.Path || !harnessClaimShape.MatchString(claim) || !harnessNonce(nonce)) {
+ 		writeError(w, http.StatusBadRequest, "REQUEST_INVALID",
+ 			"the request must be the route's path alone, with no query and no escaped character, naming a claim that matches ^[a-z][a-z0-9-]{0,127}$ and a nonce of 32 bytes in unpadded base64url")
+ 		return

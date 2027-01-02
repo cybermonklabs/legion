@@ -519,7 +519,7 @@ func main() {
 	natsTokens := natscallout.PlatformTokens{Verifiers: identities.Registry.Callers(identity.UseNATS)}
 	deps := api.Deps{PublicURL: cfg.PublicURL, RereadRate: rereadRate, Detached: detached, Clock: apiClock, Groups: followGroupSet(serving, st, registry),
 		APIAccounts: cfg.APIAccounts, Callers: identities.Registry.Callers(identity.UseAPI),
-		PodRegistrars: cfg.PodRegistrars, PodRegistrationTokens: identities.PodRegistration,
+		PodRegistrars: cfg.PodRegistrars, PodRegistrationTokens: identities.PodRegistration, HarnessVerifiers: cfg.HarnessVerifiers,
 		EdgeListeners: edgeListeners, ProjectRepositories: projectRepositories,
 		AppOperations: newAppOperations(serving, cfg, current, secretStore, newGitHubApp(cfg, retry, kms), slog.Default()),
 		Enroll:        enr, Machine: reqMachine, MachineLogin: mach,
