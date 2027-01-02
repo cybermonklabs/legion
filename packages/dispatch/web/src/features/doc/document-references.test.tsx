@@ -345,7 +345,7 @@ const reviewing: Agent = {
 
 function listening(agents: Agent[]): void {
   answerRequests(
-    http.get("/api/v1/agents/states", async ({ request }) => {
+    http.get("/api/v2/agents/states", async ({ request }) => {
       const query = new URL(request.url).searchParams;
       const items = await statesOf(agents)(query.getAll("id"), query.getAll("role"));
       return Response.json({ items, limit: 100, offset: 0, total: items.length });
@@ -465,8 +465,9 @@ test("the live editor is told to draw a deleted comment as deleted and an edited
     },
     replies: [],
   });
-  queryClient.setQueryData(["issue-message", "CORE-1", edited], {
-    message: {
+  // A message is the comment with its id, so its reference reads that comment.
+  queryClient.setQueryData(["comment", edited], {
+    comment: {
       author: { id: "alice", kind: "user" },
       body: "Shipped it, as corrected.",
       deleted_at: null,

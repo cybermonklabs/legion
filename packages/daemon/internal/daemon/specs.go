@@ -116,7 +116,8 @@ func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnS
 		return runtime.SpawnSpec{}, appauth.LaunchFailure(err)
 	}
 	spec.KeepIssueVolume = kept
-	if spec.Backend == runtime.BackendClaude && s.modelKeyCommand != "" {
+	runsProgram := s.runsAgentProgram(c, spec.Backend)
+	if s.modelKeyCommand != "" && (spec.Backend == runtime.BackendClaude || spec.Backend == runtime.BackendCodex && runsProgram) {
 		if spec.Secrets == nil {
 			spec.Secrets = make(map[string]string)
 		}
@@ -135,7 +136,7 @@ func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnS
 		spec.Prompt.RolePromptPaths = append(spec.Prompt.RolePromptPaths, part)
 	}
 	spec.Plugins = s.stalePluginInstall(c, spec.Backend)
-	if s.runsAgentProgram(c, spec.Backend) {
+	if runsProgram {
 		spec.AgentProgram = runtime.Backends[runtime.Of(spec.Backend)].AgentProgram
 	}
 	return spec, nil
@@ -246,6 +247,9 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 				return runtime.SpawnSpec{}, err
 			}
 			spec.Repository, spec.CurrentRepository = repo, s.currentRepositoryOf(ctx, repo)
+		}
+		if task.Worker == "" {
+			task.Worker = c.Token
 		}
 		if task.usesTaskWorktree() {
 			worktree := task.taskWorktree(c.Issue)

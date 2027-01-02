@@ -49,10 +49,17 @@ func versionReadsAtBothAPIs(artifactID string, number int) []apiRead {
 	}
 }
 
+func codeAnsweredOn(api string, code apicode.Code) (int, string) {
+	if api == "/api/v1" {
+		return code.V1Status(), code.V1Name()
+	}
+	return code.Status(), code.Name()
+}
+
 func requireRefusedAt(t *testing.T, handler http.Handler, read apiRead, code apicode.Code, naming ...string) {
 	t.Helper()
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, read.path, nil, "alice")
-	status, name := apitest.CodeAnsweredOn(read.api, code)
+	status, name := codeAnsweredOn(read.api, code)
 	refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
 	if response.Code != status || refusal.Code != name {
 		t.Errorf("GET %s: status=%d body=%s; want %d %s", read.path, response.Code, response.Body.String(), status, name)
@@ -319,7 +326,7 @@ func TestMissingVersionIsNotEmptyPlan(t *testing.T) {
 					t.Errorf("GET %s answered %d %s; want what GET %s answers, %d %s",
 						read.path, changes.Code, changes.Body.String(), first, version.Code, version.Body.String())
 				}
-				if status, code := apitest.CodeAnsweredOn(read.api, row.read); changes.Code != status || answered.Code != code {
+				if status, code := codeAnsweredOn(read.api, row.read); changes.Code != status || answered.Code != code {
 					t.Errorf("GET %s: status=%d body=%s; want %d %s", read.path, changes.Code, changes.Body.String(), status, code)
 				}
 			}
