@@ -126,7 +126,9 @@ func (w *issuePatchWorld) callers(t *testing.T) []issuePatchCaller {
 		{name: "an agent of the project", session: apitest.BrokerTestSession, request: agent(apitest.NamingToken)},
 		{name: "an agent of another project", session: apitest.BrokerTestSession, request: agent(apitest.ScopedToken)},
 		{name: "the project's daemon", session: "legion-daemon:" + apitest.PrivateTestProject,
-			request: func(_ *testing.T, method, path string, body map[string]any) *http.Request { return daemon(method, path, body) }},
+			request: func(_ *testing.T, method, path string, body map[string]any) *http.Request {
+				return daemon(method, path, body)
+			}},
 		{name: "the shared token", session: "session-of-the-shared-token", request: bearer("Bearer agent-token")},
 		{name: "nobody", request: bearer("")},
 	}

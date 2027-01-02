@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -234,7 +235,19 @@ func (w *issuePatchWorld) together(t *testing.T, issue string, requests ...*http
 	for _, request := range requests {
 		go func() { answered <- w.Serve(request) }()
 	}
-	apitest.WaitForDatabaseLocks(t, hold, len(requests))
+	reading := testwait.ReadingContext(t)
+	testwait.Until(t, fmt.Sprintf("%d requests to wait for %s", len(requests), issue), func() (int, bool) {
+		if len(answered) != 0 {
+			early := <-answered
+			t.Fatalf("a request was answered %d %s while another write held %s, want it to wait", early.Code, early.Body, issue)
+		}
+		waiting, err := storetest.LockWaiters(reading, hold)
+		if err != nil {
+			t.Fatalf("read who waits for %s: %v", issue, err)
+		}
+		waiting += storetest.WritersInMemory(t, w.Database.Pool)
+		return waiting, waiting >= len(requests)
+	})
 	if err := hold.Rollback(t.Context()); err != nil {
 		t.Fatalf("let %s go: %v", issue, err)
 	}
