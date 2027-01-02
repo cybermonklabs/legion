@@ -1,0 +1,5 @@
+kind: Changed
+body: A run of `envoy-dispatch ci-backfill`, in each form but `--compare`, opens at most 5 connections to the database, where it opened up to as many as a server with every role. Count 5 for each run beside your servers under the database's connection limit.
+time: 2027-01-02T05:55:00Z
+custom:
+    Issue: INFRA-7179
