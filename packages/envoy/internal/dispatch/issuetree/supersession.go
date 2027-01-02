@@ -91,7 +91,7 @@ var conversationSupersessions = `with recursive every_mark as materialized (
 		` + conversationResponders("b.kind", "b.id") + `
 	) next
 )
-select m.id, ` + graphstore.NodeRevisionSQL("'"+graphstore.KindSupersession+"'", "m.id") + `,
+select m.id,
 	case when m.state = '` + graphstore.StateProposed + `' and held.requirement then m.state else '` + graphstore.StateSettled + `' end,
 	m.made_by, m.made_at, m.head_kind || '/' || m.head_id, held.members,
 	r.first_at, r.last_at, r.replaced_at, r.selected, r.words, r.login, r.who
@@ -153,7 +153,7 @@ func (s *StoreSource) supersessions(ctx context.Context) ([]conversationSuperses
 		var members []string
 		var firstAt, lastAt, replacedAt *time.Time
 		var words, login *string
-		if err := rows.Scan(&m.mark.ID, &m.mark.Revision, &m.mark.State, &by, &m.mark.At, &m.head, &members,
+		if err := rows.Scan(&m.mark.ID, &m.mark.State, &by, &m.mark.At, &m.head, &members,
 			&firstAt, &lastAt, &replacedAt, &selected, &words, &login, &who); err != nil {
 			return nil, fmt.Errorf("read a supersession of %s: %w", s.issue, err)
 		}
@@ -185,6 +185,10 @@ func (s *StoreSource) supersessions(ctx context.Context) ([]conversationSuperses
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read the supersessions of %s: %w", s.issue, err)
 	}
+	rows.Close()
+	if err := s.reviseSupersessions(ctx, marks); err != nil {
+		return nil, err
+	}
 	slices.SortFunc(marks, func(a, b conversationSupersession) int {
 		holds := func(m conversationSupersession) int {
 			if m.mark.State == graphstore.StateSettled {
@@ -195,4 +199,23 @@ func (s *StoreSource) supersessions(ctx context.Context) ([]conversationSuperses
 		return cmp.Or(cmp.Compare(holds(a), holds(b)), cmp.Compare(len(a.members), len(b.members)), cmp.Compare(a.mark.ID, b.mark.ID))
 	})
 	return marks, nil
+}
+
+func (s *StoreSource) reviseSupersessions(ctx context.Context, marks []conversationSupersession) error {
+	kinds, ids := make([]string, len(marks)), make([]string, len(marks))
+	for index, m := range marks {
+		kinds[index], ids[index] = graphstore.KindSupersession, m.mark.ID
+	}
+	revisions, err := s.conversationRevisions(ctx, kinds, ids)
+	if err != nil {
+		return err
+	}
+	for index := range marks {
+		m := &marks[index]
+		m.mark.Revision = revisions[index].node
+		if m.answer != nil {
+			m.answer.Supersession = m.mark
+		}
+	}
+	return nil
 }

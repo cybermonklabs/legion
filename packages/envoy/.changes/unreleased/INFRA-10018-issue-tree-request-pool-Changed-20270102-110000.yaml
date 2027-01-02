@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  An issue's tree (`GET /api/v2/issues/{key}/tree`, with each of its views and branches) reads on the server's request pool, in the role of requests. Three reads stay with the tables' owner, under owner rules: the walk to the issues of a plan, which can lead through an issue that the reader may not see, the judgement behind `may_write` and `may_settle`, and the revisions that a later write compares. No answer changes.
+time: 2027-01-02T11:00:00Z
+custom:
+  Issue: INFRA-10018

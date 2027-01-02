@@ -406,7 +406,7 @@ var candidates = `select 'comment' as kind,c.id::text as id, '1' || c.created_at
 	union all
 	select 'block',d.node_id,'2/' || lpad(coalesce(d.position,0)::text,10,'0') || '/' || d.node_id
 	from document_blocks parent join document_blocks d on d.artifact_id=parent.artifact_id and d.parent_block_id=parent.block_id
-	join artifacts a on a.id=d.artifact_id
+	cross join lateral (select * from artifacts held where held.id=parent.artifact_id offset 0) a
 	where p.kind='block' and parent.node_id=p.id and a.issue_key=$6 and d.type in ` + typedBlock + `
 	and ` + visibleDocument("a") + ` and ` + eligibleBlock("d", "$4") + `
 	union all

@@ -62,7 +62,7 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := r.PathValue("key")
-	if err := s.RefuseMissingIssueOnPool(r.Context(), key); errors.Is(err, pgx.ErrNoRows) {
+	if err := core.RefuseMissingIssue(r.Context(), s.StoreOf(r.Context()).Pool, key); errors.Is(err, pgx.ErrNoRows) {
 		s.WriteHandlerError(w, r, core.Errorf(apicode.IssueNotFound, "issue not found"))
 		return
 	} else if err != nil {
@@ -74,7 +74,7 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
+	tx, err := s.StoreOf(ctx).Pool.Snapshot(ctx)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

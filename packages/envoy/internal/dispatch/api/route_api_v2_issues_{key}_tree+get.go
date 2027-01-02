@@ -8,13 +8,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/tree", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
-		Read:  core.ReadNoHistory,
+		Sight: core.SightPathForAPI, OnRequestPool: true,
+		OwnerRules: []ownerrule.Rule{store.OwnerWalksPlanIssues, store.OwnerJudgesNodeWrites, store.OwnerReadsNodeRevisions},
+		Read:       core.ReadNoHistory,
 		Description: "Read an issue's visible tree. The root is the issue's node. branch names a visible node " +
 			"and reads its children in tree order. Each page holds at most 50 children of a node, " +
 			"and each node names its visible child_count and a children_cursor where more remain. " +

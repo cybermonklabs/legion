@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -125,26 +126,32 @@ func (s *StoreSource) planDocuments(ctx context.Context, keys []string) ([]strin
 	return documents, versions, rows.Err()
 }
 
-func (s *StoreSource) Plan(ctx context.Context) (Plan, error) {
-	rows, err := s.q.Query(ctx, planIssues, s.issue, s.actor, s.viewer)
-	if err != nil {
-		return Plan{}, fmt.Errorf("read Plan issue scope: %w", err)
-	}
-	defer rows.Close()
-	var keys []string
-	issues := make(map[string]*planIssue)
-	for rows.Next() {
-		i := new(planIssue)
-		if err := rows.Scan(&i.key, &i.title, &i.status, &i.parent, &i.closed, &i.needs); err != nil {
-			return Plan{}, err
+func (s *StoreSource) planIssues(ctx context.Context) (keys []string, issues map[string]*planIssue, err error) {
+	issues = make(map[string]*planIssue)
+	err = store.AsOwnerIn(ctx, s.q, store.OwnerWalksPlanIssues, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, planIssues, s.issue, s.actor, s.viewer)
+		if err != nil {
+			return fmt.Errorf("read Plan issue scope: %w", err)
 		}
-		keys = append(keys, i.key)
-		issues[i.key] = i
-	}
-	if err := rows.Err(); err != nil {
+		defer rows.Close()
+		for rows.Next() {
+			i := new(planIssue)
+			if err := rows.Scan(&i.key, &i.title, &i.status, &i.parent, &i.closed, &i.needs); err != nil {
+				return err
+			}
+			keys = append(keys, i.key)
+			issues[i.key] = i
+		}
+		return rows.Err()
+	})
+	return keys, issues, err
+}
+
+func (s *StoreSource) Plan(ctx context.Context) (Plan, error) {
+	keys, issues, err := s.planIssues(ctx)
+	if err != nil {
 		return Plan{}, err
 	}
-	rows.Close()
 	edges, err := s.planNeeds(ctx, keys)
 	if err != nil {
 		return Plan{}, err
@@ -157,7 +164,7 @@ func (s *StoreSource) Plan(ctx context.Context) (Plan, error) {
 		attachPlanNeeds(edges, issues, nil)
 		return projectPlan(keys, issues, nil), nil
 	}
-	rows, err = s.q.Query(ctx, planBlocks, documents, versions, s.actor)
+	rows, err := s.q.Query(ctx, planBlocks, documents, versions, s.actor)
 	if err != nil {
 		return Plan{}, fmt.Errorf("read indexed Plan tasks: %w", err)
 	}
