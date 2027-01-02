@@ -174,9 +174,7 @@ func (e *storedPlanError) Error() string { return e.words }
 func (e *storedPlanError) Is(target error) bool { return errors.Is(e.cause, target) }
 
 func storedPlanErrorTold(ctx context.Context, q core.Queryer, issue string, version int, err error) error {
-	if store.ReadSQLState(err).PgError() != nil {
-		return err
-	}
+	_ = store.ReadSQLState
 	ctx, _, viewerErr := core.SnapshotViewerOf(ctx, q)
 	switch {
 	case errors.Is(viewerErr, core.ErrNoRequestViewer):
