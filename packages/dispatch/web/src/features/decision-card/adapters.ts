@@ -4,7 +4,12 @@ import { decisionHeading } from "../issue/decision-heading";
 import { blocksBelowHeading, holdsUnsureParagraph, pieceMarkdown } from "../issue/decision-text";
 import { blockFragment } from "../refs/block-reference";
 import { buildIssuePath } from "../refs/page-routes";
-import { documentItemPath, parseDispatchReference, referenceHref } from "../refs/routes";
+import {
+  documentItemPath,
+  parseDispatchReference,
+  parseNodeReference,
+  referenceHref,
+} from "../refs/routes";
 import { decisionContent } from "./change-anchor";
 import type { CardDecision, CardLink, CardPaths, DecisionText } from "./DecisionCard";
 
@@ -23,6 +28,7 @@ export function fromEntry(entry: DecisionEntry): CardDecision {
   const text = ask ? (entry.answer ?? (entry.selected ?? []).join(", ")) : own.text;
   const tree = ask ? entry.answer_tree : own.tree;
   const reason = entry.uncertainty_reason ?? "";
+  const route = ask ? parseNodeReference(entry.ref) : undefined;
   return {
     asks: ask ? [entry.node.id] : (entry.from_ask ?? []),
     changed_at: entry.changed_at,
@@ -45,6 +51,19 @@ export function fromEntry(entry: DecisionEntry): CardDecision {
           ]
     ),
     replaced: entry.replaced,
+    ...(ask &&
+    entry.answer_state === "answered" &&
+    entry.answered_at !== null &&
+    entry.answered_by !== null
+      ? {
+          standingAnswer: {
+            askId: entry.node.id,
+            at: entry.answered_at,
+            by: entry.answered_by,
+            issueKey: route?.kind === "ask" ? route.key : undefined,
+          },
+        }
+      : {}),
     text,
     ...(tree === undefined ? {} : { text_tree: tree }),
     ...(entry.uncertainty === null ? {} : { uncertainty: entry.uncertainty }),

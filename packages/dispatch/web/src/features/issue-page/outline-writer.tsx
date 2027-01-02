@@ -25,6 +25,7 @@ import {
 } from "../conversation/send-request";
 import { useUnsentDrafts } from "../conversation/unsent-drafts";
 import { type IssueDocumentQuote, useIssueDocumentQuote } from "../conversation/useQuoteIntake";
+import { NO_PICK, setAnswerPick, useAnswerPick } from "../inbox/answer-drafts";
 import { type AgentText, useCachedAgentText } from "../refs/AgentName";
 import { isViewer } from "../refs/actor";
 import { buildIssuePath } from "../refs/page-routes";
@@ -118,9 +119,10 @@ export function readerWrote(
 
 export interface AnswerTarget {
   readonly askId: string;
-  readonly multiple: boolean;
+  readonly composing: boolean;
+  readonly focus?: AbortController;
   readonly nodeId: string;
-  readonly replacing?: { readonly at: string; readonly text: string };
+  readonly replacing?: { readonly at: string };
   readonly selected: readonly string[];
 }
 
@@ -173,7 +175,13 @@ export function OutlineWriterProvider({
       store.get(sendKey)?.request.kind ?? unsent.readAway(composerNameOf(sendKey), null)?.kind;
     return keptKind === "ask" ? "ask" : "comment";
   });
-  const [answer, setAnswer] = useState<AnswerTarget | undefined>(undefined);
+  const [answerTarget, setAnswer] = useState<Omit<AnswerTarget, "selected">>();
+  const [answerPick] = useAnswerPick(answerTarget?.askId ?? "");
+  const answer = useMemo<AnswerTarget | undefined>(
+    () =>
+      answerTarget === undefined ? undefined : { ...answerTarget, selected: answerPick.selected },
+    [answerPick.selected, answerTarget]
+  );
   const [landing, setLanding] = useState<HeldLanding | undefined>(undefined);
   const landed = useCallback(() => setLanding(undefined), []);
   const detailsAct = useRef<AbortController | undefined>(undefined);
@@ -292,10 +300,10 @@ export function OutlineWriterProvider({
       store,
     ]
   );
-  const answering = useCallback((node: TreeNode): AnswerTarget | undefined => {
+  const answering = useCallback((node: TreeNode) => {
     const item = conversationItem(node);
     if (item?.kind !== "ask") return undefined;
-    return { askId: item.id, multiple: node.multiple === true, nodeId: node.id, selected: [] };
+    return { askId: item.id, nodeId: node.id };
   }, []);
   const answerNode = useCallback(
     (node: TreeNode) => {
@@ -306,9 +314,13 @@ export function OutlineWriterProvider({
       setReply(null);
       setEditing(undefined);
       setStatement(undefined);
-      setAnswer((held) => (held?.askId === target.askId ? held : target));
+      setAnswer({
+        ...target,
+        composing: true,
+        focus: watchFocus((into) => into instanceof Element && into.matches(COMPOSER_FIELD)),
+      });
     },
-    [answering, openOtherDraft, sendKey, setReply, store]
+    [answering, openOtherDraft, sendKey, setReply, store, watchFocus]
   );
   const changeAnswer = useCallback(
     (node: TreeNode) => {
@@ -317,17 +329,17 @@ export function OutlineWriterProvider({
       if (target === undefined || recorded == null || !openOtherDraft()) return;
       const line = { setAnswer, setEditing, setReply, setStatement };
       if (keptOnTarget(store.get(sendKey)?.request, line)) return;
-      const offered = new Set((node.options ?? []).map((option) => option.label));
       setReply(null);
       setEditing(undefined);
       setStatement(undefined);
       setAnswer({
         ...target,
-        replacing: { at: recorded.at, text: recorded.text ?? "" },
-        selected: (recorded.selected ?? []).filter((label) => offered.has(label)),
+        composing: true,
+        focus: watchFocus((into) => into instanceof Element && into.matches(COMPOSER_FIELD)),
+        replacing: { at: recorded.at },
       });
     },
-    [answering, asks.data, openOtherDraft, sendKey, setReply, store]
+    [answering, asks.data, openOtherDraft, sendKey, setReply, store, watchFocus]
   );
   const pick = useCallback(
     (node: TreeNode, label: string) => {
@@ -338,18 +350,27 @@ export function OutlineWriterProvider({
       setReply(null);
       setEditing(undefined);
       setStatement(undefined);
-      setAnswer((held) => picked(held?.askId === target.askId ? held : target, label));
+      setAnswerPick(target.askId, (held) => ({
+        ...NO_PICK,
+        selected: held.selected.includes(label)
+          ? held.selected.filter((one) => one !== label)
+          : node.multiple === true
+            ? [...held.selected, label]
+            : [label],
+      }));
+      setAnswer((held) => (held?.askId === target.askId ? held : { ...target, composing: false }));
     },
     [answering, openOtherDraft, sendKey, setReply, store]
   );
   const clearPick = useCallback((node: TreeNode) => {
-    setAnswer((held) => (held?.nodeId === node.id ? { ...held, selected: [] } : held));
+    const item = conversationItem(node);
+    if (item?.kind === "ask") setAnswerPick(item.id, NO_PICK);
   }, []);
   const takenBack = useCallback((askId: string) => {
     setAnswer((held) => {
       if (held?.askId !== askId) return held;
       const { replacing: _gone, ...open } = held;
-      return { ...open, selected: [] };
+      return open;
     });
   }, []);
   const clear = useCallback(() => {
@@ -447,15 +468,6 @@ export function OutlineWriterProvider({
     ]
   );
   return <OutlineWriterContext.Provider value={writer}>{children}</OutlineWriterContext.Provider>;
-}
-
-function picked(target: AnswerTarget, label: string): AnswerTarget {
-  const selected = target.selected.includes(label)
-    ? target.selected.filter((one) => one !== label)
-    : target.multiple
-      ? [...target.selected, label]
-      : [label];
-  return { ...target, selected };
 }
 
 interface HeldLine {

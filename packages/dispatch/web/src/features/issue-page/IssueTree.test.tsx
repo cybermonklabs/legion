@@ -1305,7 +1305,8 @@ test("an open question's option is reached by f and picked by Enter", async () =
   await waitFor(() =>
     expect(tree.writer()?.answer).toEqual({
       askId: "ask-1",
-      multiple: false,
+      composing: true,
+      focus: expect.any(AbortController),
       nodeId: "ask-1",
       selected: [label],
     })
@@ -8290,7 +8291,8 @@ test("r and a on the focused row set the page's writer", async () => {
   await waitFor(() =>
     expect(tree.writer()?.answer).toEqual({
       askId: "ask-1",
-      multiple: false,
+      composing: true,
+      focus: expect.any(AbortController),
       nodeId: "ask-1",
       selected: [],
     })

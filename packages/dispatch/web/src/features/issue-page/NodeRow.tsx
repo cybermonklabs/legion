@@ -31,6 +31,7 @@ import {
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import { moveTheScroll } from "../doc/readers-place";
+import { useAnswerPick } from "../inbox/answer-drafts";
 import { useAgentText } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { EditedMark } from "../refs/PostMarks";
@@ -59,7 +60,13 @@ import { DeletedLine, FirstLine, NodeParentLine } from "./node-line";
 import { chipWords, documentWord } from "./node-row-chip";
 import { OutlineTakeBack } from "./outline-take-back";
 import { type ThreadMark, ThreadReadMark } from "./outline-thread-read";
-import { type OutlineWriter, replyItemOf, takesAnswer, useOutlineWriter } from "./outline-writer";
+import {
+  conversationItem,
+  type OutlineWriter,
+  replyItemOf,
+  takesAnswer,
+  useOutlineWriter,
+} from "./outline-writer";
 import { authorText, pageChrome } from "./page-structure";
 import {
   ANSWER_LINES,
@@ -622,9 +629,9 @@ export function NodeOptions({
   const list = useRef<HTMLUListElement>(null);
   useOutOfTabOrder(list, !tabStops);
   const chosen = new Set(node.answer?.selected ?? []);
-  const answering = writer !== undefined && takesAnswer(node);
-  const picks =
-    writer?.answer !== undefined && writer.answer.nodeId === node.id ? writer.answer.selected : [];
+  const target = conversationItem(node);
+  const answering = writer !== undefined && target?.kind === "ask" && takesAnswer(node);
+  const [{ selected: picks }] = useAnswerPick(answering ? target.id : "");
   const [cleared, setCleared] = useState(false);
   if (picks.length > 0 && cleared) setCleared(false);
   const options = (

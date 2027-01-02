@@ -17,6 +17,7 @@ import {
   searchResponse,
 } from "../../__tests__/search-fixture";
 import { api } from "../../api/client";
+import { thread } from "../inbox/ask-card-fixture";
 import { MarginProvider } from "../margin/margin-context";
 import { namesValues } from "../refs/agent-registry";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -353,6 +354,11 @@ export function answerBoxReads(reads: BoxReads) {
   const searchRead = spyOn(api, "search").mockResolvedValue(searchResponse([]));
   const registry = answerRegistry([plannerAgent()]);
   const others = [
+    spyOn(api, "getAsk").mockImplementation(async (id) => {
+      const ask = reads.asks.find((row) => row.id === id);
+      if (ask === undefined) throw new Error(`no question ${id} in the reads`);
+      return thread(ask);
+    }),
     spyOn(api, "listIssueAsks").mockImplementation(async () => reads.asks),
     spyOn(api, "listIssueMessages").mockResolvedValue([]),
     registry.listAgents,

@@ -43,6 +43,7 @@ import { doubtedNote, SendInterruptedError } from "../writes/keyed-write";
 import type { KeptSurfaceWrite } from "../writes/useKeyedWrite";
 import { DISCARD_LABEL } from "../writes/write-words";
 import { keptChangeNote } from "./change-anchor";
+import { DecisionTakeBack, type StandingAnswer } from "./DecisionTakeBack";
 import {
   DECISION_ACT_WORDS,
   DECISION_KIND_WORDS,
@@ -107,6 +108,7 @@ export interface CardDecision {
   readonly kind: "agent" | "person";
   readonly links: readonly CardLink[];
   readonly replaced: boolean;
+  readonly standingAnswer?: StandingAnswer;
   readonly text: string;
   readonly text_tree?: DisplayTree;
   readonly uncertainty?: string;
@@ -153,6 +155,7 @@ export interface DecisionCardProps {
   readonly decision: CardDecision;
   readonly heading: string;
   readonly headingContent?: RenderedPlainHeadline;
+  readonly isClosed?: boolean;
   readonly issueKey?: string;
   readonly keep?: CardKeepAct;
   readonly marks?: Pick<PageWords, "authorText" | "pageChrome">;
@@ -217,6 +220,7 @@ export function DecisionCard({
   decision,
   heading,
   headingContent,
+  isClosed = false,
   issueKey,
   keep,
   marks,
@@ -306,6 +310,9 @@ export function DecisionCard({
         <div className="space-y-2" data-decision-text="">
           {renderText(text)}
         </div>
+        {isClosed || decision.replaced || decision.standingAnswer === undefined ? null : (
+          <DecisionTakeBack answer={decision.standingAnswer} />
+        )}
         {level === undefined && reason === "" ? null : (
           <p className="flex flex-wrap gap-x-2 text-sm" data-decision-level="">
             {level === undefined ? null : (

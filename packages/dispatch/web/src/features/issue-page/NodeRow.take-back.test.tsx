@@ -1,22 +1,32 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import type { Ask } from "@legion/contracts";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
-import { type RenderResult, render, waitFor, within } from "@testing-library/react";
+import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { answerAskStates } from "../../__tests__/send-answers";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
+import {
+  answerAskAnswers,
+  answerAskStates,
+  answerIssueComments,
+} from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { issueAsksQuery, whoAmIQuery } from "../../api/queries";
 import type { IssueAskRow } from "../../api/types";
-import { answerDraft, setAnswerDraft } from "../inbox/answer-drafts";
-import { answeredAsk } from "../inbox/ask-card-fixture";
+import { dropAnswerDraft } from "../inbox/answer-drafts";
+import { answeredAsk, thread } from "../inbox/ask-card-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { IssueComposer } from "./IssueComposer";
+import { FOOT_BOX_TEST_ID } from "./identity-block";
 import type { TreeNode } from "./issue-tree";
 import { NodeRow } from "./NodeRow";
 import { NoTooltips } from "./NoTooltips";
+import { framesByHand } from "./outline-fixtures";
 import { OutlineWriterProvider } from "./outline-writer";
+
+pressEachControlAtItsOwnPlace();
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -38,12 +48,12 @@ function askRow(over: Partial<Ask> = {}): IssueAskRow {
   }) as unknown as IssueAskRow;
 }
 
-function OutlineAsk(): ReactNode {
+function OutlineAsk({ fallback, id }: { fallback?: IssueAskRow; id: string }): ReactNode {
   const rows = useQuery({
     ...issueAsksQuery(ISSUE),
     staleTime: Number.POSITIVE_INFINITY,
   }).data;
-  const row = rows?.find((one) => one.id === ASK_ID);
+  const row = rows?.find((one) => one.id === id) ?? fallback;
   const node: TreeNode = {
     alsoUnder: [],
     author: { id: "planner", kind: "session" },
@@ -52,11 +62,11 @@ function OutlineAsk(): ReactNode {
     facts: [],
     gaps: [],
     held: 0,
-    id: ASK_ID,
+    id,
     ...(row?.multiple === true ? { multiple: true as const } : {}),
     options: (row?.options ?? []).map((option) => ({ label: option.label })),
     question: false,
-    reference: `dispatch://${ISSUE}/ask/${ASK_ID}`,
+    reference: `dispatch://${ISSUE}/ask/${id}`,
     replaced: false,
     state: row?.state === "open" ? "open" : "answered",
     text: row?.question ?? "",
@@ -78,21 +88,29 @@ function OutlineAsk(): ReactNode {
       onToggle={() => {}}
       ownAnswer={row?.answer?.user === "alice"}
       pinned={false}
-      rowKey={`row-${ASK_ID}`}
+      rowKey={`row-${id}`}
       tabStop
     />
   );
 }
 
-function draw(row: IssueAskRow): RenderResult {
+function draw(
+  row: IssueAskRow,
+  withComposer = false,
+  { otherAsk, untilRead = false }: { otherAsk?: IssueAskRow; untilRead?: boolean } = {}
+): RenderResult {
   const client = new QueryClient({
     defaultOptions: {
       mutations: { retry: false },
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
     },
   });
-  client.setQueryData(issueAsksQuery(ISSUE).queryKey, [row]);
-  client.setQueryData(whoAmIQuery().queryKey, { kind: "user", login: "alice" } as never);
+  if (!untilRead)
+    client.setQueryData(
+      issueAsksQuery(ISSUE).queryKey,
+      otherAsk === undefined ? [row] : [row, otherAsk]
+    );
+  client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   client.setQueryData(["comments", ISSUE], []);
   client.setQueryData(["issue-messages", ISSUE], []);
   return render(
@@ -100,9 +118,20 @@ function draw(row: IssueAskRow): RenderResult {
       <MemoryRouter>
         <NoTooltips>
           <OutlineWriterProvider issueKey={ISSUE} openAsks={[]}>
-            <OutlineAsk />
+            <OutlineAsk fallback={untilRead ? row : undefined} id={row.id} />
+            {otherAsk === undefined ? null : <OutlineAsk id={otherAsk.id} />}
+            {withComposer ? (
+              <IssueComposer
+                documentOpen={false}
+                isClosed={false}
+                issueKey={ISSUE}
+                tree={undefined}
+                viewOn={false}
+              />
+            ) : null}
           </OutlineWriterProvider>
         </NoTooltips>
+        <button type="button">Elsewhere</button>
       </MemoryRouter>
     </QueryClientProvider>
   );
@@ -117,31 +146,73 @@ function option(view: RenderResult, label: string): HTMLElement {
 test("the Outline's Take back answer on the reader's own answer reopens the question with the words back and hands the focus to its first option", async () => {
   const user = userEvent.setup();
   const reopened = askRow({ answer: null, state: "open" });
-  const sent: { body: unknown; id: string }[] = [];
-  answerAskStates().mockImplementation(async (id, body) => {
-    sent.push({ body, id });
-    return { ...reopened, document: null, priority: null, ref: reopened.id } as never;
+  const next = { ...ANSWER, at: "2026-11-05T12:03:00Z", selected: ["1024 px"] };
+  let current = askRow();
+  const states = answerAskStates().mockImplementation(async () => {
+    current = reopened;
+    return {
+      ...current,
+      document: null,
+      issue: { assignee: "alice", key: ISSUE, title: "Outline example" },
+      kind: "question",
+      opened_event_id: current.opened_event_id ?? 1,
+      priority: null,
+      ref: `dispatch://${ISSUE}/ask/${current.id}`,
+      state: "open",
+      urgency: "med",
+      waiting_on: "human",
+    };
   });
-  const reads = spyOn(api, "listIssueAsks").mockResolvedValue([reopened]);
-  const view = draw(askRow());
+  const reads = spyOn(api, "listIssueAsks").mockImplementation(async () => [current]);
+  const threadRead = spyOn(api, "getAsk").mockImplementation(async () =>
+    thread(current, [{ ...ANSWER, withdrawn_at: "2026-11-05T12:02:00Z" }])
+  );
+  const answers = answerAskAnswers().mockImplementation(async () => {
+    current = askRow({ answer: next });
+    return current;
+  });
+  const comments = answerIssueComments();
+  const view = draw(current, true);
   try {
     const take = within(view.container).getByRole("button", { name: "Take back answer" });
     expect(take.getAttribute("data-row-act")).toBe("take-back");
     await user.click(take);
-    await waitFor(() =>
-      expect(sent).toEqual([{ body: { expected_answer_at: ANSWER.at, state: "open" }, id: ASK_ID }])
-    );
+    expect(states.mock.calls[0]?.slice(0, 2)).toEqual([
+      ASK_ID,
+      { expected_answer_at: ANSWER.at, state: "open" },
+    ]);
     await waitFor(() => expect(option(view, "1280 px")).toHaveFocus());
-    expect(answerDraft(ASK_ID)).toBe(WORDS);
     expect(view.container.querySelectorAll('[data-pick-option][aria-pressed="true"]')).toHaveLength(
       0
     );
     expect(view.container.querySelector('[data-row-act="take-back"]')).toBeNull();
-    expect(view.container.querySelector('[data-row-act="answer"]')).not.toBeNull();
+    await user.click(option(view, "1024 px"));
+    expect(option(view, "1024 px")).toHaveAttribute("aria-pressed", "true");
+    const drawn = within(view.container);
+    await user.click(drawn.getByRole("button", { name: "Answer" }));
+    const composer = within(drawn.getByTestId(FOOT_BOX_TEST_ID));
+    const field = await composer.findByRole("textbox", { name: "Reply or answer" });
+    expect(field).toHaveValue(WORDS);
+    expect(composer.getByRole("radio", { name: "1024 px" })).toBeChecked();
+    await waitFor(() => expect(field).toHaveFocus());
+    await waitFor(() => {
+      expect(composer.getByRole("button", { name: "Answer" })).not.toHaveAttribute("aria-disabled");
+    });
+    await user.click(composer.getByRole("button", { name: "Answer" }));
+    await waitFor(() =>
+      expect(answers.mock.calls[0]?.slice(0, 2)).toEqual([
+        ASK_ID,
+        { expected_edited_at: null, selected: ["1024 px"], text: WORDS },
+      ])
+    );
+    expect(comments).not.toHaveBeenCalled();
   } finally {
     view.unmount();
     reads.mockRestore();
-    setAnswerDraft(ASK_ID, "");
+    threadRead.mockRestore();
+    act(() => {
+      dropAnswerDraft(ASK_ID);
+    });
   }
 });
 
@@ -172,5 +243,68 @@ test("the Outline's Clear selection unpicks a single-choice question's option, k
     ).toBeNull();
   } finally {
     multiple.unmount();
+  }
+});
+
+for (const movesOn of [false, true]) {
+  test(`a late Outline answer field ${movesOn ? "leaves focus where the reader moved" : "takes the focus requested by Answer"}`, async () => {
+    const user = userEvent.setup();
+    const row = askRow({ answer: null, state: "open" });
+    const list = Promise.withResolvers<IssueAskRow[]>();
+    const reads = spyOn(api, "listIssueAsks").mockReturnValue(list.promise);
+    const threadRead = spyOn(api, "getAsk").mockResolvedValue(thread(row));
+    const view = draw(row, true, { untilRead: true });
+    const frames = framesByHand();
+    try {
+      const drawn = within(view.container);
+      await user.click(drawn.getByRole("button", { name: "Answer" }));
+      const composer = within(drawn.getByTestId(FOOT_BOX_TEST_ID));
+      expect(composer.queryByRole("textbox", { name: "Reply or answer" })).toBeNull();
+      for (let frame = 0; frame < 12; frame++) await frames.run();
+      const elsewhere = drawn.getByRole("button", { name: "Elsewhere" });
+      if (movesOn) await user.click(elsewhere);
+      await act(async () => {
+        list.resolve([row]);
+        await list.promise;
+      });
+      const field = await composer.findByRole("textbox", { name: "Reply or answer" });
+      expect(movesOn ? elsewhere : field).toHaveFocus();
+    } finally {
+      view.unmount();
+      frames.restore();
+      reads.mockRestore();
+      threadRead.mockRestore();
+    }
+  });
+}
+
+test("moving between Outline asks leaves each pick visible and clears only the one requested", async () => {
+  const user = userEvent.setup();
+  const row = askRow({ answer: null, state: "open" });
+  const other = askRow({
+    answer: null,
+    id: "ask-another-width",
+    options: [{ label: "Wrap" }, { label: "No wrap" }],
+    state: "open",
+  });
+  const view = draw(row, false, { otherAsk: other });
+  try {
+    const first = option(view, "1024 px");
+    const second = option(view, "No wrap");
+    await user.click(first);
+    await user.click(second);
+    expect(first).toHaveAttribute("aria-pressed", "true");
+    expect(second).toHaveAttribute("aria-pressed", "true");
+    const firstRow = first.closest<HTMLElement>("[data-node-row]");
+    if (firstRow === null) throw new Error("The first pick has no Outline row");
+    await user.click(within(firstRow).getByRole("button", { name: "Clear selection" }));
+    expect(first).toHaveAttribute("aria-pressed", "false");
+    expect(second).toHaveAttribute("aria-pressed", "true");
+  } finally {
+    view.unmount();
+    act(() => {
+      dropAnswerDraft(row.id);
+      dropAnswerDraft(other.id);
+    });
   }
 });

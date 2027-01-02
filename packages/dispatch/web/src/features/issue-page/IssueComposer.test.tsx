@@ -408,8 +408,10 @@ test("under a view or a document the box is hidden until the reader asks to writ
   const answer = screen.getByRole("button", { name: "Answer" });
   await user.click(answer);
   await waitFor(() => expect(page.writer().answer?.askId).toBe("ask-1"));
-  expect(composerBox()).toHaveAttribute("hidden");
-  expect(answer).toHaveFocus();
+  expect(composerBox()).not.toHaveAttribute("hidden");
+  await waitFor(() =>
+    expect(within(composerBox()).getByRole("textbox", { name: "Reply or answer" })).toHaveFocus()
+  );
   expect(writeField().value).toBe("Half a thought");
   await act(async () => page.writer().clear());
 
@@ -1126,32 +1128,32 @@ test("a link to the agent the reader writes at the front, in place of the box's 
   expect(writeField().value).toBe(OWN_LINK_IN_FRONT);
 });
 
-test("the writer's answer, its change and an option's press open nothing in the box and put no caret in it", async () => {
+test("answering and changing an answer focus the ask form while an option press keeps focus in the Outline", async () => {
   const user = userEvent.setup();
   const page = renderPage();
   await user.click(writeField());
   await user.keyboard("Half a thought");
   const presses = [
-    ["an answer", () => page.writer().answerNode(askNode("ask-1", "open"))],
-    ["a change of answer", () => page.writer().changeAnswer(askNode("ask-2", "answered"))],
-    ["an option", () => page.writer().pick(askNode("ask-1", "open"), "Yes")],
+    ["Reply or answer", () => page.writer().answerNode(askNode("ask-1", "open"))],
+    ["Your answer", () => page.writer().changeAnswer(askNode("ask-2", "answered"))],
   ] as const;
   const frames = holdFrames();
   try {
-    for (const [name, press] of presses) {
+    for (const [field, press] of presses) {
       await act(async () => rowOf("comment-1").focus());
       await act(async () => press());
       act(() => frames.run());
-      expect(page.writer().answer, name).toBeDefined();
-      expect(document.activeElement, name).toBe(rowOf("comment-1"));
-      expect(composerBox().contains(document.activeElement), name).toBe(false);
-      expect(composerBox(), name).not.toHaveAttribute("hidden");
-      expect(writeField().closest("[hidden]"), name).toBeNull();
-      expect(within(composerBox()).getAllByRole("textbox"), name).toEqual([writeField()]);
-      expect(targetWords(), name).toBeNull();
-      expect(kinds(), name).toHaveLength(2);
-      expect(writeField().value, name).toBe("Half a thought");
+      expect(within(composerBox()).getByRole("textbox", { name: field })).toHaveFocus();
+      expect(writeField().closest("[hidden]")).not.toBeNull();
+      expect(writeField()).toHaveValue("Half a thought");
+      await act(async () => page.writer().clear());
     }
+    await act(async () => rowOf("comment-1").focus());
+    await act(async () => page.writer().pick(askNode("ask-1", "open"), "Yes"));
+    act(() => frames.run());
+    expect(rowOf("comment-1")).toHaveFocus();
+    expect(within(composerBox()).getAllByRole("textbox")).toEqual([writeField()]);
+    expect(writeField()).toHaveValue("Half a thought");
   } finally {
     frames.release();
   }

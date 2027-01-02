@@ -195,6 +195,7 @@ function DecisionBlocks({
 function TabDecision({
   decision,
   documentId,
+  isClosed,
   issueKey,
   shown,
   spec,
@@ -202,6 +203,7 @@ function TabDecision({
 }: {
   decision: DecisionEntry;
   documentId: string | undefined;
+  isClosed: boolean;
   issueKey: string;
   shown: CardDecision;
   spec: Artifact | undefined;
@@ -234,6 +236,7 @@ function TabDecision({
     decision: shown,
     heading,
     headingContent: content,
+    isClosed,
     paths: { ...cardPaths(issueKey, spec), decision: path },
     renderText: (text) => (
       <DecisionBlocks
@@ -271,6 +274,7 @@ interface DecisionRow {
 
 function DecisionSection({
   empty,
+  isClosed,
   issueKey,
   rows,
   spec,
@@ -278,6 +282,7 @@ function DecisionSection({
   writes,
 }: {
   empty: string;
+  isClosed: boolean;
   issueKey: string;
   rows: readonly DecisionRow[];
   spec: Artifact | undefined;
@@ -290,6 +295,7 @@ function DecisionSection({
         <TabDecision
           decision={decision}
           documentId={documentId}
+          isClosed={isClosed}
           issueKey={issueKey}
           key={decision.ref}
           shown={shown}
@@ -407,6 +413,7 @@ export function DecisionsPanel({
       {besideTree && waiting.length === 0 ? null : (
         <DecisionSection
           empty="Nothing waits for your review."
+          isClosed={isClosed}
           issueKey={issueKey}
           rows={waiting}
           spec={spec}
@@ -417,6 +424,7 @@ export function DecisionsPanel({
       {besideTree && mine.length === 0 ? null : (
         <DecisionSection
           empty="No decisions of yours."
+          isClosed={isClosed}
           issueKey={issueKey}
           rows={mine}
           spec={spec}
@@ -427,6 +435,7 @@ export function DecisionsPanel({
       {besideTree && replaced.length === 0 ? null : (
         <DecisionSection
           empty="No replaced decisions."
+          isClosed={isClosed}
           issueKey={issueKey}
           rows={replaced}
           spec={spec}

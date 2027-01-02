@@ -260,8 +260,14 @@ export function ReviewsDialog({
                   className={`text-sm font-medium ${page === null ? textPrimaryOnSurface : ON_PAGE.review}`}
                 >
                   <AgentName actor={review.actor} inline />{" "}
-                  {review.state === "approved" ? "approved" : "requested changes on"} v
-                  {review.version} · <Timestamp at={review.created_at} />
+                  {review.withdrawn_at != null
+                    ? review.state === "approved"
+                      ? "took back approval of"
+                      : "took back the change request on"
+                    : review.state === "approved"
+                      ? "approved"
+                      : "requested changes on"}{" "}
+                  v{review.version} · <Timestamp at={review.withdrawn_at ?? review.created_at} />
                 </p>
                 {review.reason === null ? null : (
                   <div

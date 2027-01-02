@@ -1,11 +1,15 @@
 import type { Actor } from "@legion/contracts";
+import { Button } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { readAfterOwnEdit } from "../../api/corrected-post";
 import { anyPendingMutation } from "../../api/pending-writes";
+import { issueAsksQuery } from "../../api/queries";
+import { QueryError } from "../../components/QueryError";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { useFocusOrigin } from "../../hooks/useFocusOrigin";
 import { pageComposer } from "../../theme/classes";
+import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import {
   type ListedReplies,
   type ListedReply,
@@ -20,6 +24,7 @@ import {
   type OutlineNames,
 } from "../conversation/MentionComposer";
 import { type StatementAnchor, sameStatement } from "../conversation/send-request";
+import { AskCard } from "../inbox/AskCard";
 import { AgentName } from "../refs/AgentName";
 import type { RefPickerWords } from "../refs/ref-picker";
 import { EVENT_FRESH } from "../refs/reference-queries";
@@ -34,6 +39,7 @@ import {
 import type { TreeNode } from "./issue-tree";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
 import {
+  type AnswerTarget,
   conversationItem,
   type Landing,
   type OutlineWriter,
@@ -157,6 +163,7 @@ export function useComposerShown({ documentOpen, viewOn }: BoxPlace): boolean {
     held !== undefined ||
     writer.reply !== null ||
     writer.statement !== undefined ||
+    writer.answer?.composing === true ||
     writer.editing !== undefined
   );
 }
@@ -231,6 +238,7 @@ export function IssueComposer({
   };
   const { documentQuote } = writer;
   const editing = documentQuote.active ? undefined : writer.editing;
+  const answer = !documentQuote.active && writer.answer?.composing ? writer.answer : undefined;
   return (
     <section
       aria-label={CONTROL_LABELS.write}
@@ -253,8 +261,16 @@ export function IssueComposer({
           writer={writer}
         />
       )}
-      {}
-      <div data-composer-write="" hidden={editing !== undefined}>
+      {answer === undefined ? null : (
+        <AnswerLine
+          answer={answer}
+          isClosed={isClosed}
+          key={`${answer.askId}:${answer.replacing?.at ?? ""}`}
+          place={place}
+          writer={writer}
+        />
+      )}
+      <div data-composer-write="" hidden={editing !== undefined || answer !== undefined}>
         <WriteLine
           isClosed={isClosed}
           issueKey={issueKey}
@@ -284,6 +300,90 @@ function finish(writer: OutlineWriter, place: LinePlace, landing: Landing): void
   }
   writer.clear();
   place.giveBack(landing.mayFocus);
+}
+
+function AnswerLine({
+  answer,
+  isClosed,
+  place,
+  writer,
+}: {
+  readonly answer: AnswerTarget;
+  readonly isClosed: boolean;
+  readonly place: LinePlace;
+  readonly writer: OutlineWriter;
+}): ReactNode {
+  const { askId, focus, replacing } = answer;
+  const asks = useQuery({ ...issueAsksQuery(writer.issueKey), ...EVENT_FRESH });
+  const ask = asks.data?.find((one) => one.id === askId);
+  const line = useRef<HTMLFieldSetElement>(null);
+  useLayoutEffect(() => {
+    const root = line.current;
+    if (root === null || focus === undefined || focus.signal.aborted) return;
+    const focusField = () => {
+      if (focus.signal.aborted) return;
+      const field = root.querySelector<HTMLTextAreaElement>("textarea[data-ask-answer]");
+      if (field === null) return;
+      focus.abort();
+      field.focus({ preventScroll: true });
+      field.scrollIntoView({ block: "nearest" });
+    };
+    const drawsField = new MutationObserver(focusField);
+    focus.signal.addEventListener("abort", () => drawsField.disconnect(), { once: true });
+    drawsField.observe(root, { childList: true, subtree: true });
+    focusField();
+    return () => drawsField.disconnect();
+  }, [focus]);
+  const end = (mayFocus?: () => boolean) => {
+    if (line.current === null) return;
+    focus?.abort();
+    finish(writer, place, { mayFocus, to: "self", under: { id: askId, kind: "ask" } });
+  };
+  return (
+    <fieldset
+      className={`${pageComposer.box} ${pageComposer.answering} max-h-[50dvh] overflow-y-auto pr-3`}
+      data-composer-answer={askId}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || event.defaultPrevented) return;
+        if (event.target instanceof Element && event.target.closest('[aria-modal="true"]') !== null)
+          return;
+        event.preventDefault();
+        event.stopPropagation();
+        end();
+      }}
+      ref={line}
+    >
+      <legend className="sr-only">{ASK_FORM_WORDS.answer}</legend>
+      <div className="flex flex-wrap items-center justify-between gap-x-2">
+        <span className="min-w-0 text-sm [overflow-wrap:anywhere]">{ask?.question}</span>
+        <Button onClick={() => end()} variant="ghost">
+          {ASK_FORM_WORDS.cancel}
+        </Button>
+      </div>
+      {isClosed ? (
+        <QueryError message="This issue is closed." />
+      ) : ask === undefined ? (
+        asks.isPending ? null : (
+          <QueryError
+            error={asks.error}
+            message="Could not load the question."
+            onRetry={() => void asks.refetch()}
+            retrying={asks.isFetching}
+          />
+        )
+      ) : (
+        <AskCard
+          ask={ask}
+          documentLink={false}
+          frame="outline"
+          mode={replacing === undefined ? "answer" : "change"}
+          onAnswered={() => end(place.sendFocus())}
+          onChangeEnd={(focus) => end(() => focus)}
+          thread="collapsed"
+        />
+      )}
+    </fieldset>
+  );
 }
 
 function storedId(answer: unknown): string | undefined {
