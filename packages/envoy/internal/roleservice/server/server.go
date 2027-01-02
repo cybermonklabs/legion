@@ -79,12 +79,12 @@ func connectStores(ctx context.Context, values Values, urls []string, logger *sl
 	return connect(ctx, "envoy-role-service-stores", urls, option, natsgrant.RoleStorageInbox, logger)
 }
 
-func connect(ctx context.Context, name string, urls []string, credential nats.Option, inbox string, logger *slog.Logger) (*nats.Conn, error) {
-	return bus.DialOnce(ctx, urls, nats.Name(name), credential, nats.CustomInboxPrefix(inbox),
+func connect(ctx context.Context, name string, urls []string, credential nats.Option, inbox string, logger *slog.Logger, more ...nats.Option) (*nats.Conn, error) {
+	return bus.DialOnce(ctx, urls, append(more, nats.Name(name), credential, nats.CustomInboxPrefix(inbox),
 		nats.Timeout(5*time.Second), nats.PingInterval(time.Second), nats.MaxPingsOutstanding(2), nats.FlusherTimeout(5*time.Second),
 		nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
 			logger.Error("NATS reports an error on a connection", "connection", name, "error", err)
-		}))
+		}))...)
 }
 
 func RunOn(ctx context.Context, listener net.Listener, shifts *Shifts, failing func(), logger *slog.Logger) error {

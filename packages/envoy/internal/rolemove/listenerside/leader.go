@@ -10,12 +10,12 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/rolemove/atleader"
 )
 
 const (
-	readTry   = 250 * time.Millisecond
-	readPause = 2 * time.Millisecond
-	atOnce    = 16
+	readTry = 250 * time.Millisecond
+	atOnce  = 16
 )
 
 type request func(ctx context.Context, message *nats.Msg) (*nats.Msg, error)
@@ -67,12 +67,14 @@ func (l leader) ask(ctx context.Context, verb string, question any) (answer, err
 	if err != nil {
 		return answer{}, err
 	}
+	ctx, cancel := context.WithTimeout(ctx, atleader.AnswerLimit)
+	defer cancel()
 	for {
 		said, err := l.askOnce(ctx, verb, body)
 		if err == nil || noMessage(err) || refusedAs(err, nats.JSErrCodeStreamNotFound) || errors.Is(err, bus.ErrPublishDenied) {
 			return said, err
 		}
-		if pause(ctx) != nil {
+		if atleader.Pause(ctx) != nil {
 			return answer{}, fmt.Errorf("ask the leader of %s: %w", l.stream, err)
 		}
 	}
@@ -93,17 +95,6 @@ func (l leader) askOnce(ctx context.Context, verb string, body []byte) (answer, 
 		return answer{}, said.Error
 	}
 	return said, nil
-}
-
-func pause(ctx context.Context) error {
-	wait := time.NewTimer(readPause)
-	defer wait.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-wait.C:
-		return nil
-	}
 }
 
 func (l leader) state(ctx context.Context) (streamState, error) { return l.info(ctx, struct{}{}) }

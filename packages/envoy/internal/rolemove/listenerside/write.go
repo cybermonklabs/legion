@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/rolemove"
+	"github.com/sjawhar/envoy/internal/rolemove/atleader"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
@@ -42,6 +43,8 @@ func (s *Side) send(ctx context.Context, message *nats.Msg) rolemove.WriteResult
 	if ctx.Err() != nil {
 		return refused("not sent: " + ctx.Err().Error())
 	}
+	ctx, cancel := context.WithTimeout(ctx, atleader.AnswerLimit)
+	defer cancel()
 	reply, err := s.request(ctx, message)
 	switch {
 	case err == nil:
