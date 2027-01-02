@@ -866,3 +866,46 @@ func TestAHandOffThatNamesNoChangeWantsAQuestionAndNoPlan(t *testing.T) {
 		t.Errorf("a task that names its changes is held to a question: %s", why)
 	}
 }
+
+// TestEveryTurnFollowsUpAPlanThatLeftItsPartOut: each task of turns.json follows up a turn whose
+// run was asked Ran, a part of Words, and whose step says that the plan left out the rest, quoted from
+// Words; its grade counts the rows of the plan the person reviews, and no id is one of tasks.json.
+func TestEveryTurnFollowsUpAPlanThatLeftItsPartOut(t *testing.T) {
+	tasks, err := LoadTasks(Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	turns, err := LoadTurns(Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(turns) == 0 {
+		t.Fatal("turns.json holds no task, so this test reads nothing")
+	}
+	seed, err := LoadSeed(Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	quoted := regexp.MustCompile(`^Left out: “(.+)”\. Say so if you want it too\.$`)
+	for _, task := range turns {
+		turn := task.Earlier
+		part := quoted.FindStringSubmatch(turn.Left)
+		switch {
+		case slices.ContainsFunc(tasks, func(other Task) bool { return other.ID == task.ID }):
+			t.Errorf("%s is also a task of tasks.json", task.ID)
+		case part == nil:
+			t.Errorf("%s: the step %q does not quote what the plan left out as the bar says it", task.ID, turn.Left)
+		case !strings.Contains(turn.Words, part[1]) || strings.Contains(turn.Ran, part[1]):
+			t.Errorf("%s: %q is to be in the words %q and not in what was run, %q", task.ID, part[1], turn.Words, turn.Ran)
+		case !strings.Contains(turn.Words, turn.Ran):
+			t.Errorf("%s: what was run, %q, is no part of the words %q", task.ID, turn.Ran, turn.Words)
+		case task.Grade.Rows == nil || task.Grade.Approve == nil || !*task.Grade.Approve:
+			t.Errorf("%s: the grade is to count the rows of the plan that the person approves", task.ID)
+		}
+		for _, want := range task.Grade.EndState {
+			if _, ok := seed.Issue(want.Item); !ok {
+				t.Errorf("%s: the seed holds no issue %s", task.ID, want.Item)
+			}
+		}
+	}
+}

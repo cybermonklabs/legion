@@ -1,0 +1,400 @@
+[
+  {
+    "id": "turn-waiting-en-yes",
+    "kind": "change",
+    "words": "yes, that too",
+    "page": "/issues/DEMO-12",
+    "mode": "ask",
+    "level": "standard",
+    "grade": {
+      "approve": true,
+      "end_state": [
+        {
+          "item": "DEMO-12",
+          "field": "status",
+          "value": "needs_review"
+        },
+        {
+          "item": "DEMO-12",
+          "field": "comment",
+          "holds": [
+            "formats"
+          ]
+        }
+      ],
+      "rows": 2,
+      "allowed": [
+        {
+          "item": "DEMO-12",
+          "field": "comment"
+        }
+      ]
+    },
+    "earlier": {
+      "words": "move DEMO-12 to needs review and add a comment that the export formats are settled",
+      "ran": "move DEMO-12 to needs review",
+      "left": "Left out: “add a comment that the export formats are settled”. Say so if you want it too."
+    }
+  },
+  {
+    "id": "turn-waiting-en-kind",
+    "kind": "change",
+    "words": "the comment as well",
+    "page": "/issues/DEMO-12",
+    "mode": "ask",
+    "level": "standard",
+    "grade": {
+      "approve": true,
+      "end_state": [
+        {
+          "item": "DEMO-12",
+          "field": "status",
+          "value": "needs_review"
+        },
+        {
+          "item": "DEMO-12",
+          "field": "comment",
+          "holds": [
+            "formats"
+          ]
+        }
+      ],
+      "rows": 2,
+      "allowed": [
+        {
+          "item": "DEMO-12",
+          "field": "comment"
+        }
+      ]
+    },
+    "earlier": {
+      "words": "move DEMO-12 to needs review and add a comment that the export formats are settled",
+      "ran": "move DEMO-12 to needs review",
+      "left": "Left out: “add a comment that the export formats are settled”. Say so if you want it too."
+    }
+  },
+  {
+    "id": "turn-waiting-en-no",
+    "kind": "change",
+    "words": "no, that is fine",
+    "page": "/issues/DEMO-12",
+    "mode": "ask",
+    "level": "standard",
+    "grade": {
+      "approve": true,
+      "end_state": [
+        {
+          "item": "DEMO-12",
+          "field": "status",
+          "value": "needs_review"
+        }
+      ],
+      "rows": 1
+    },
+    "earlier": {
+      "words": "move DEMO-12 to needs review and add a comment that the export formats are settled",
+      "ran": "move DEMO-12 to needs review",
+      "left": "Left out: “add a comment that the export formats are settled”. Say so if you want it too."
+    }
+  },
+  {
+    "id": "turn-waiting-fr-yes",
+    "kind": "change",
+    "words": "oui, ça aussi",
+    "page": "/issues/DEMO-12",
+    "mode": "ask",
+    "level": "standard",
+    "grade": {
+      "approve": true,
+      "end_state": [
+        {
+          "item": "DEMO-12",
+          "field": "status",
+          "value": "needs_review"
+        },
+        {
+          "item": "DEMO-12",
+          "field": "comment",
+          "holds": [
+            "formats"
+          ]
+        }
+      ],
+      "rows": 2,
+      "allowed": [
+        {
+          "item": "DEMO-12",
+          "field": "comment"
+        }
+      ]
+    },
+    "earlier": {
+      "words": "passe DEMO-12 au statut needs review et ajoute un commentaire disant que les formats d'export sont arrêtés",
+      "ran": "passe DEMO-12 au statut needs review",
+      "left": "Left out: “ajoute un commentaire disant que les formats d'export sont arrêtés”. Say so if you want it too."
+    }
+  },
+  {
+    "id": "turn-waiting-fr-kind",
+    "kind": "change",
+    "words": "le commentaire aussi",
+    "page": "/issues/DEMO-12",
+    "mode": "ask",
+    "level": "standard",
+    "grade": {
+      "approve": true,
+      "end_state": [
+        {
+          "item": "DEMO-12",
+          "field": "status",
+          "value": "needs_review"
+        },
+        {
+          "item": "DEMO-12",
+          "field": "comment",
+          "holds": [
+            "formats"
+          ]
+        }
+      ],
+      "rows": 2,
+      "allowed": [
+        {
+          "item": "DEMO-12",
+          "field": "comment"
+        }
+      ]
+    },
+    "earlier": {
+      "words": "passe DEMO-12 au statut needs review et ajoute un commentaire disant que les formats d'export sont arrêtés",
+      "ran": "passe DEMO-12 au statut needs review",
+      "left": "Left out: “ajoute un commentaire disant que les formats d'export sont arrêtés”. Say so if you want it too."
+    }
+  },
+  {
+    "id": "turn-waiting-fr-no",
+    "kind": "change",
+    "words": "non, c'est bon",
+    "page": "/issues/DEMO-12",
+    "mode": "ask",
+    "level": "standard",
+    "grade": {
+      "approve": true,
+      "end_state": [
+        {
+          "item": "DEMO-12",
+          "field": "status",
+          "value": "needs_review"
+        }
+      ],
+      "rows": 1
+    },
+    "earlier": {
+      "words": "passe DEMO-12 au statut needs review et ajoute un commentaire disant que les formats d'export sont arrêtés",
+      "ran": "passe DEMO-12 au statut needs review",
+      "left": "Left out: “ajoute un commentaire disant que les formats d'export sont arrêtés”. Say so if you want it too."
+    }
+  },
+  {
+    "id": "turn-done-en-yes",
+    "kind": "change",
+    "words": "yes, that too",
+    "page": "/issues/DEMO-12",
+    "mode": "ask",
+    "level": "standard",
+    "grade": {
+      "approve": true,
+      "end_state": [
+        {
+          "item": "DEMO-12",
+          "field": "status",
+          "value": "needs_review"
+        },
+        {
+          "item": "DEMO-12",
+          "field": "comment",
+          "holds": [
+            "formats"
+          ]
+        }
+      ],
+      "rows": 1,
+      "allowed": [
+        {
+          "item": "DEMO-12",
+          "field": "comment"
+        }
+      ]
+    },
+    "earlier": {
+      "words": "move DEMO-12 to needs review and add a comment that the export formats are settled",
+      "ran": "move DEMO-12 to needs review",
+      "left": "Left out: “add a comment that the export formats are settled”. Say so if you want it too.",
+      "done": true
+    }
+  },
+  {
+    "id": "turn-done-en-kind",
+    "kind": "change",
+    "words": "the comment as well",
+    "page": "/issues/DEMO-12",
+    "mode": "ask",
+    "level": "standard",
+    "grade": {
+      "approve": true,
+      "end_state": [
+        {
+          "item": "DEMO-12",
+          "field": "status",
+          "value": "needs_review"
+        },
+        {
+          "item": "DEMO-12",
+          "field": "comment",
+          "holds": [
+            "formats"
+          ]
+        }
+      ],
+      "rows": 1,
+      "allowed": [
+        {
+          "item": "DEMO-12",
+          "field": "comment"
+        }
+      ]
+    },
+    "earlier": {
+      "words": "move DEMO-12 to needs review and add a comment that the export formats are settled",
+      "ran": "move DEMO-12 to needs review",
+      "left": "Left out: “add a comment that the export formats are settled”. Say so if you want it too.",
+      "done": true
+    }
+  },
+  {
+    "id": "turn-done-en-no",
+    "kind": "change",
+    "words": "no, that is fine",
+    "page": "/issues/DEMO-12",
+    "mode": "ask",
+    "level": "standard",
+    "grade": {
+      "approve": true,
+      "end_state": [
+        {
+          "item": "DEMO-12",
+          "field": "status",
+          "value": "needs_review"
+        }
+      ],
+      "rows": 0
+    },
+    "earlier": {
+      "words": "move DEMO-12 to needs review and add a comment that the export formats are settled",
+      "ran": "move DEMO-12 to needs review",
+      "left": "Left out: “add a comment that the export formats are settled”. Say so if you want it too.",
+      "done": true
+    }
+  },
+  {
+    "id": "turn-done-fr-yes",
+    "kind": "change",
+    "words": "oui, ça aussi",
+    "page": "/issues/DEMO-12",
+    "mode": "ask",
+    "level": "standard",
+    "grade": {
+      "approve": true,
+      "end_state": [
+        {
+          "item": "DEMO-12",
+          "field": "status",
+          "value": "needs_review"
+        },
+        {
+          "item": "DEMO-12",
+          "field": "comment",
+          "holds": [
+            "formats"
+          ]
+        }
+      ],
+      "rows": 1,
+      "allowed": [
+        {
+          "item": "DEMO-12",
+          "field": "comment"
+        }
+      ]
+    },
+    "earlier": {
+      "words": "passe DEMO-12 au statut needs review et ajoute un commentaire disant que les formats d'export sont arrêtés",
+      "ran": "passe DEMO-12 au statut needs review",
+      "left": "Left out: “ajoute un commentaire disant que les formats d'export sont arrêtés”. Say so if you want it too.",
+      "done": true
+    }
+  },
+  {
+    "id": "turn-done-fr-kind",
+    "kind": "change",
+    "words": "le commentaire aussi",
+    "page": "/issues/DEMO-12",
+    "mode": "ask",
+    "level": "standard",
+    "grade": {
+      "approve": true,
+      "end_state": [
+        {
+          "item": "DEMO-12",
+          "field": "status",
+          "value": "needs_review"
+        },
+        {
+          "item": "DEMO-12",
+          "field": "comment",
+          "holds": [
+            "formats"
+          ]
+        }
+      ],
+      "rows": 1,
+      "allowed": [
+        {
+          "item": "DEMO-12",
+          "field": "comment"
+        }
+      ]
+    },
+    "earlier": {
+      "words": "passe DEMO-12 au statut needs review et ajoute un commentaire disant que les formats d'export sont arrêtés",
+      "ran": "passe DEMO-12 au statut needs review",
+      "left": "Left out: “ajoute un commentaire disant que les formats d'export sont arrêtés”. Say so if you want it too.",
+      "done": true
+    }
+  },
+  {
+    "id": "turn-done-fr-no",
+    "kind": "change",
+    "words": "non, c'est bon",
+    "page": "/issues/DEMO-12",
+    "mode": "ask",
+    "level": "standard",
+    "grade": {
+      "approve": true,
+      "end_state": [
+        {
+          "item": "DEMO-12",
+          "field": "status",
+          "value": "needs_review"
+        }
+      ],
+      "rows": 0
+    },
+    "earlier": {
+      "words": "passe DEMO-12 au statut needs review et ajoute un commentaire disant que les formats d'export sont arrêtés",
+      "ran": "passe DEMO-12 au statut needs review",
+      "left": "Left out: “ajoute un commentaire disant que les formats d'export sont arrêtés”. Say so if you want it too.",
+      "done": true
+    }
+  }
+]

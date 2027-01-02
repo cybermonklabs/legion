@@ -31,6 +31,7 @@ type driven struct {
 	Answer      string
 	Blocks      []json.RawMessage
 	Reviews     []string
+	Rows        []int
 	Tokens      int
 	Outcome     string
 	Error       string
@@ -229,6 +230,9 @@ func (p person) lineOf(ctx context.Context, words string, page map[string]string
 
 func (p person) start(ctx context.Context, asked runRequest, shown firstLine) (string, int, error) {
 	start := map[string]any{"words": asked.words, "context": pageContext(asked.page), "level": asked.level, "mode": asked.mode}
+	if asked.continues != "" {
+		start["continues"] = asked.continues
+	}
 	taken := shown.Line
 	if taken == "search" {
 		taken = "ask"
@@ -245,15 +249,22 @@ func (p person) start(ctx context.Context, asked runRequest, shown firstLine) (s
 	return run.ID, status, nil
 }
 
+// runRequest is what the person asks and how they review its plan. A follow-up continues the run
+// continues, on the line that the bar gives it (line), and asks for no first line. Leave stops
+// following the run once its plan waits, and reviews nothing.
 type runRequest struct {
 	words, page, level, mode string
-	approve                  bool
+	continues, line          string
+	approve, leave           bool
 	timeout                  time.Duration
 }
 
 func (p person) drive(ctx context.Context, asked runRequest) driven {
 	var d driven
 	shown, lines, err := p.lineOf(ctx, asked.words, pageContext(asked.page))
+	if asked.continues != "" {
+		shown, lines, err = firstLine{Line: asked.line, Decided: true}, nil, nil
+	}
 	d.Line, d.Late, d.LineAnswers = shown.Line, !shown.Decided, lines
 	if err != nil {
 		d.Error = "read the line: " + err.Error()
@@ -288,8 +299,11 @@ func (p person) drive(ctx context.Context, asked runRequest) driven {
 		}
 		waiting := view.State == "waiting" && view.Plan != nil && view.Plan.State == "waiting"
 		switch {
+		case waiting && asked.leave:
+			d.Rows = append(d.Rows, len(view.Plan.Rows))
+			return p.finish(ctx, d)
 		case waiting && len(d.Reviews) < mostReviews:
-			d.Reviews = append(d.Reviews, p.review(ctx, run, *view.Plan, asked.approve))
+			d.Reviews, d.Rows = append(d.Reviews, p.review(ctx, run, *view.Plan, asked.approve)), append(d.Rows, len(view.Plan.Rows))
 			waitingSince = time.Time{}
 		case view.State == "waiting":
 			if waitingSince.IsZero() {

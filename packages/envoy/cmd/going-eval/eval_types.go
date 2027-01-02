@@ -26,6 +26,8 @@ type tryRecord struct {
 	Rendered    string            `json:"rendered,omitempty"`
 	Blocks      []json.RawMessage `json:"blocks,omitempty"`
 	Reviews     []string          `json:"reviews,omitempty"`
+	Rows        []int             `json:"rows,omitempty"`
+	Earlier     string            `json:"earlier,omitempty"`
 	Outcome     string            `json:"outcome,omitempty"`
 
 	Missing       []string `json:"missing,omitempty"`

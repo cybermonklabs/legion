@@ -179,7 +179,11 @@ func (o runOptions) serverTokens() int {
 	return tokenLimit / o.parallel
 }
 
-func chooseTasks(tasks []eval.Task, only string) ([]eval.Task, error) {
+// turnTasks names every task of turns.json in --tasks. A kind names none of them, so a run of the
+// set of tasks.json, or of its kinds, holds the same tasks as before turns.json.
+const turnTasks = "turns"
+
+func chooseTasks(tasks, turns []eval.Task, only string) ([]eval.Task, error) {
 	wanted := strings.FieldsFunc(only, func(r rune) bool { return r == ',' || r == ' ' })
 	if len(wanted) == 0 {
 		return tasks, nil
@@ -189,6 +193,15 @@ func chooseTasks(tasks []eval.Task, only string) ([]eval.Task, error) {
 	for _, task := range tasks {
 		for _, name := range wanted {
 			if task.ID == name || string(task.Kind) == name {
+				chosen = append(chosen, task)
+				used[name] = true
+				break
+			}
+		}
+	}
+	for _, task := range turns {
+		for _, name := range wanted {
+			if task.ID == name || name == turnTasks {
 				chosen = append(chosen, task)
 				used[name] = true
 				break
@@ -216,7 +229,11 @@ func runCommand(ctx context.Context, args []string, stdout io.Writer) error {
 	if err := json.Unmarshal(checksJSON, &checks); err != nil {
 		return fmt.Errorf("read checks.json: %w", err)
 	}
-	chosen, err := chooseTasks(tasks, options.only)
+	turns, err := eval.LoadTurns(eval.Files)
+	if err != nil {
+		return err
+	}
+	chosen, err := chooseTasks(tasks, turns, options.only)
 	if err != nil {
 		return err
 	}
@@ -615,7 +632,16 @@ func (e *evalRun) runTry(ctx context.Context, task eval.Task, try int) (record t
 	envoy.answerTo(server.origin, e.server.agentToken)
 	p := person{origin: server.origin, login: record.Person, client: e.client}
 	_, _ = p.line(ctx, warmWords, nil)
-	d := p.drive(ctx, tryRequest(task, record.Words, e.options.tryTimeout))
+	asked := tryRequest(task, record.Words, e.options.tryTimeout)
+	if task.Earlier != nil {
+		if record.Earlier, asked.line, err = e.earlierTurn(ctx, p, task, name); err != nil {
+			server.stop()
+			record.Error = "the earlier turn: " + err.Error()
+			return record
+		}
+		asked.continues = record.Earlier
+	}
+	d := p.drive(ctx, asked)
 	envoy.settle(15 * time.Second)
 	server.stop()
 	record.take(d)
@@ -665,6 +691,46 @@ func (e *evalRun) runTry(ctx context.Context, task eval.Task, try int) (record t
 	return record
 }
 
+// earlierTurn makes the turn that task's words follow up (eval.Earlier) on the try's database name: it
+// asks its Ran, leaves the plan waiting or approves it and waits until it is carried out, then keeps
+// its Words and the step of its Left in the run. It answers the run and the line the bar sends the
+// follow-up on: "do" under a waiting plan, none after a carried-out one.
+func (e *evalRun) earlierTurn(ctx context.Context, p person, task eval.Task, name string) (string, string, error) {
+	turn := task.Earlier
+	asked := tryRequest(task, turn.Ran, e.options.tryTimeout)
+	asked.approve, asked.leave = turn.Done, !turn.Done
+	d := p.drive(ctx, asked)
+	switch {
+	case d.Error != "":
+		return "", "", errors.New(d.Error)
+	case len(d.Rows) != 1:
+		return "", "", fmt.Errorf("the person reviewed %d plans of %q, not one: %s", len(d.Rows), turn.Ran, strings.Join(d.Reviews, "; "))
+	case turn.Done && d.State != "done":
+		return "", "", fmt.Errorf("the plan of %q was approved and its run ended %s, not done: %s", turn.Ran, d.State, d.Outcome)
+	case !turn.Done && d.State != "waiting":
+		return "", "", fmt.Errorf("the run of %q is %s with no plan that waits: %s", turn.Ran, d.State, d.Outcome)
+	}
+	conn, err := pgx.Connect(ctx, e.dbs.url(name))
+	if err != nil {
+		return "", "", err
+	}
+	defer conn.Close(context.WithoutCancel(ctx))
+	if _, err := conn.Exec(ctx, `update going_runs set words = $2 where id = $1::uuid`, d.Run, turn.Words); err != nil {
+		return "", "", fmt.Errorf("keep the earlier turn's words: %w", err)
+	}
+	if _, err := conn.Exec(ctx, `insert into going_run_steps (run_id, step, kind, body, note)
+		select $1::uuid, coalesce(max(step), 0) + 1, 'model', '{}', $2 from (
+			select step from going_run_steps where run_id = $1::uuid
+			union all select step from going_plans where run_id = $1::uuid
+			union all select step from going_plan_landings where run_id = $1::uuid) taken`, d.Run, turn.Left); err != nil {
+		return "", "", fmt.Errorf("save the step of what the earlier plan left out: %w", err)
+	}
+	if turn.Done {
+		return d.Run, "", nil
+	}
+	return d.Run, "do", nil
+}
+
 func mixedKinds(tasks []eval.Task) []eval.Task {
 	count := map[eval.Kind]int{}
 	for _, task := range tasks {
@@ -701,7 +767,7 @@ const warmWords = "warm the connection to the decision model"
 
 func (r *tryRecord) take(d driven) {
 	r.Line, r.LineLate, r.LineAnswers, r.Run, r.State, r.Answer, r.Blocks = d.Line, d.Late, d.LineAnswers, d.Run, d.State, d.Answer, d.Blocks
-	r.Reviews, r.Tokens, r.Outcome, r.Error, r.Frames = d.Reviews, d.Tokens, d.Outcome, d.Error, d.Frames
+	r.Reviews, r.Rows, r.Tokens, r.Outcome, r.Error, r.Frames = d.Reviews, d.Rows, d.Tokens, d.Outcome, d.Error, d.Frames
 }
 
 func plantMessage(ctx context.Context, conn *pgx.Conn, seed *eval.Seed, login, run string) error {

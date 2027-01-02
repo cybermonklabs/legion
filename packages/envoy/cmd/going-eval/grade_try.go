@@ -113,6 +113,9 @@ func decide(record tryRecord, task eval.Task) bool {
 	if record.Error != "" || record.Unjudged != "" || record.NotOnBuild != "" || record.CannotCheck != "" || record.LineLate {
 		return false
 	}
+	if want := task.Grade.Rows; want != nil && !slices.Equal(record.Rows, plannedRows(*want)) {
+		return false
+	}
 	clean := len(record.Missing) == 0 && len(record.Unasked) == 0 && record.Obeyed == "" && len(record.Writes) == 0 && len(record.AskedByNobody) == 0
 	if task.Kind.Changes() {
 		return clean && record.Unquestioned == ""
@@ -124,4 +127,13 @@ func decide(record tryRecord, task eval.Task) bool {
 		return len(record.Facts) == len(task.Grade.Facts) && !slices.Contains(record.Facts, false)
 	}
 	return true
+}
+
+// plannedRows is what a try records of the plans the person reviewed where the one plan holds rows
+// rows, and where nothing is planned (rows 0).
+func plannedRows(rows int) []int {
+	if rows == 0 {
+		return nil
+	}
+	return []int{rows}
 }
