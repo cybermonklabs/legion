@@ -84,6 +84,7 @@ func startRun(t *testing.T, database *store.Store, run backfillRun) (uint32, <-c
 	t.Helper()
 	const application = "backfill-under-test"
 	backfiller := storetest.SingleConnectionNamed(t, database, application)
+	storetest.StandInLineAtOnce(backfiller)
 	answered := make(chan backfillAnswer, 1)
 	go func() {
 		report, err := run(context.Background(), backfiller)

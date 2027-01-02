@@ -40,6 +40,7 @@ func (h *lockHolds) smallVersionsOfMuchIndex(t *testing.T, run int) {
 		{"citing", "blocks that each cite an issue of their own", citingParagraphs("Old"), few},
 		{"breaks", "the most blocks", breaks("first"), few},
 		{"links", "1,900 paragraphs full of links", paragraphsFullOfLinks("Old"), paragraphsFullOfLinks("New")},
+		{"twelve", "1,900 paragraphs of 12 links", paragraphsOfLinks("Old", 12), paragraphsOfLinks("New", 12)},
 	} {
 		document := h.indexed(t, h.service, fmt.Sprintf("small-%s-%d", replaced.slug, run), replaced.before)
 		before := h.newest(t, document)
@@ -143,16 +144,17 @@ func (h *lockHolds) positions(t *testing.T, document string) map[string]int {
 }
 
 func paragraphsFullOfLinks(word string) string {
-	document := func(links int) string {
-		return paragraphs(paragraphsOfSmallDocument, func(index int) string {
-			text := fmt.Sprintf("%s-%05d", word, index)
-			for link := range links {
-				text += fmt.Sprintf(" CORE-%d", firstCitedIssue+(index*links+link)%mostCitingBlocks)
-			}
-			return text
-		})
-	}
-	return document(most(100, document))
+	return paragraphsOfLinks(word, most(100, func(links int) string { return paragraphsOfLinks(word, links) }))
+}
+
+func paragraphsOfLinks(word string, links int) string {
+	return paragraphs(paragraphsOfSmallDocument, func(index int) string {
+		text := fmt.Sprintf("%s-%05d", word, index)
+		for link := range links {
+			text += fmt.Sprintf(" CORE-%d", firstCitedIssue+(index*links+link)%mostCitingBlocks)
+		}
+		return text
+	})
 }
 
 func (h *lockHolds) editsOfOwedDocuments(t *testing.T, run int) {

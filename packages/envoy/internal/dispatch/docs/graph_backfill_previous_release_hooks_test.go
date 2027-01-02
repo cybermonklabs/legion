@@ -187,7 +187,7 @@ func restateAsThePreviousRelease(t *testing.T, database *store.Store, service *S
 func tickWrites(t *testing.T, service *Service) (BlockIndexTick, map[string]bool) {
 	t.Helper()
 	written := map[string]bool{}
-	service.afterBlockIndexWrite = func(document string, _ int) error {
+	service.afterBlockIndexWrite = func(document string, _ int, _ bool) error {
 		written[document] = true
 		return nil
 	}

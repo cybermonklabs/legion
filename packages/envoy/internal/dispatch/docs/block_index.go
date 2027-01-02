@@ -158,13 +158,13 @@ func (s *Service) blockIndexPasses(left *LeftBlockIndexes, interval time.Duratio
 	loop := s.newBlockIndexLoop()
 	return []duty.LeasedPass{
 		{Lease: BlockIndexLease, Pass: func(ctx context.Context, _ time.Duration) time.Duration {
-			return cmp.Or(interval, loop.tick(ctx))
+			return cmp.Or(interval, loop.tick(store.WithBackgroundPass(ctx)))
 		}, Between: duty.BetweenTicks{
 			Wake: left.wakes(), Retry: blockIndexStep,
-			Pass: func(ctx context.Context) bool { return loop.passOverLeft(ctx, left) },
+			Pass: func(ctx context.Context) bool { return loop.passOverLeft(store.WithBackgroundPass(ctx), left) },
 		}},
 		{Lease: MovedPostsLease, Pass: func(ctx context.Context, _ time.Duration) time.Duration {
-			return cmp.Or(interval, s.movedPostsTick(ctx))
+			return cmp.Or(interval, s.movedPostsTick(store.WithBackgroundPass(ctx)))
 		}},
 	}
 }
@@ -172,7 +172,7 @@ func (s *Service) blockIndexPasses(left *LeftBlockIndexes, interval time.Duratio
 func runReconcileAfterEachPass(ctx context.Context, logger *slog.Logger, leases duty.Leases, leaseName string, defaultRetry, interval time.Duration, between duty.BetweenTicks, tick func(context.Context) time.Duration) {
 	ctx = poolguard.WithTransactionTracking(ctx)
 	duty.RunLeasedAfterEachPassTo(ctx, logger, leases, leaseName, cmp.Or(interval, defaultRetry), between, func(ctx context.Context, _ time.Duration) time.Duration {
-		return cmp.Or(interval, tick(ctx))
+		return cmp.Or(interval, tick(store.WithBackgroundPass(ctx)))
 	})
 }
 
@@ -573,20 +573,32 @@ func (s *Service) windowDrift(ctx context.Context, cursors map[string]string, ti
 }
 
 func (s *Service) windowItem(ctx context.Context, kind refs.ItemKind, id string) (bool, error) {
+	return s.itemWindowStep(ctx, kind, id, "", refs.WriteItemWindows)
+}
+
+// itemWindowStep runs write in a step that holds the lock of the item's owner, and answers what write
+// did. Where an install of a block schema overtakes it, nothing is kept and the answer is false.
+func (s *Service) itemWindowStep(ctx context.Context, kind refs.ItemKind, id, settings string, write func(ctx context.Context, tx pgx.Tx, kind refs.ItemKind, id string) (bool, error)) (done bool, err error) {
 	schema := pmdoc.ServedSchema()
-	tx, err := s.store.Pool.Begin(ctx)
-	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback(ctx)
-	windowed, err := refs.WriteItemWindows(ctx, tx, kind, id)
-	if err != nil {
-		return false, err
-	}
-	if s.overtaken(id, schema) {
-		return false, nil
-	}
-	return windowed, tx.Commit(ctx)
+	err = s.store.Pool.InBackground(ctx, store.BackgroundStep{
+		Name: "item-windows", Subject: string(kind) + " " + id,
+		Options: pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, Settings: settings,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
+			_, _, err := refs.LockItemOwner(ctx, tx, kind, id)
+			return err
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) (err error) {
+			if done, err = write(ctx, tx, kind, id); err != nil {
+				return err
+			}
+			if s.overtaken(id, schema) {
+				done = false
+				return tx.Rollback(ctx)
+			}
+			return nil
+		},
+	})
+	return done && err == nil, err
 }
 
 func (s *Service) overtaken(owner string, schema pmdoc.Schema) bool {
@@ -594,32 +606,28 @@ func (s *Service) overtaken(owner string, schema pmdoc.Schema) bool {
 	return pmdoc.ServedSchema() != schema
 }
 
-func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, error) {
-	source, err := s.lockWindowSource(ctx, artifactID, "", false)
-	if err != nil {
-		return false, err
-	}
-	defer func() { _ = source.tx.Rollback(ctx) }()
-	if source.windowless || source.replaced {
-		return false, source.tx.Commit(ctx)
-	}
-	var reason lastingRefusal
-	if source.text.err != nil && !errors.As(source.text.err, &reason) {
-		return false, source.text.err
-	}
-	if reason != "" && source.judged == liveIsHeldByRoom {
-		return false, nil
-	}
-	if reason != "" {
-		s.log().Warn("dispatch: a document's windows leave out the blocks that its stored content does not give", "artifact", artifactID, "reason", reason.Error(), "error", LoggedError(source.text.err))
-	}
-	if stands, err := s.writeSourceWindows(ctx, &source, artifactID, ""); err != nil || !stands {
-		return false, err
-	}
-	if s.overtaken(artifactID, source.schema) {
-		return false, nil
-	}
-	return true, source.tx.Commit(ctx)
+func (s *Service) windowDocument(ctx context.Context, artifactID string) (windowed bool, err error) {
+	err = s.underWindowSource(ctx, artifactID, "", false, func(ctx context.Context, source *windowSource) (keep bool, err error) {
+		if source.windowless || source.replaced {
+			return true, nil
+		}
+		var reason lastingRefusal
+		if source.text.err != nil && !errors.As(source.text.err, &reason) {
+			return false, source.text.err
+		}
+		if reason != "" && source.judged == liveIsHeldByRoom {
+			return false, nil
+		}
+		if reason != "" && source.windows == nil {
+			s.log().Warn("dispatch: a document's windows leave out the blocks that its stored content does not give", "artifact", artifactID, "reason", reason.Error(), "error", LoggedError(source.text.err))
+		}
+		if last, err := s.writeSourceWindows(ctx, source, artifactID); err != nil || !last {
+			return source.again, err
+		}
+		windowed = !s.overtaken(artifactID, source.schema)
+		return windowed, nil
+	})
+	return windowed && err == nil, err
 }
 
 type wholeTextOwner struct{ kind, windowKind, ownerPrefix string }
@@ -844,26 +852,27 @@ func oweDocumentWindows(ctx context.Context, tx pgx.Tx, artifactID string) error
 	`, artifactID)
 }
 
-func (s *Service) drainOwedDocument(ctx context.Context, source refs.Owed) (bool, error) {
-	tx, err := s.store.Pool.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		if _, _, err := lockArtifactOwner(ctx, tx, source.ID); !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
-		return nil
+func (s *Service) drainOwedDocument(ctx context.Context, source refs.Owed) (settled bool, err error) {
+	err = s.store.Pool.InBackground(ctx, store.BackgroundStep{
+		Name: "references", Subject: source.Kind + " " + source.ID,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
+			if _, _, err := lockArtifactOwner(ctx, tx, source.ID); !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+			return nil
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) (err error) {
+			// A reindex of the document writes the row of document_block_versions before the owed row too.
+			if err := oweDocumentIndex(ctx, tx, source.ID, s.markingRule); err != nil {
+				return err
+			}
+			if settled, err = refs.SettleOwed(ctx, tx, source); err != nil || settled {
+				return err
+			}
+			return tx.Rollback(ctx)
+		},
 	})
-	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback(ctx)
-	// A reindex of the document writes the row of document_block_versions before the owed row too.
-	if err := oweDocumentIndex(ctx, tx, source.ID, s.markingRule); err != nil {
-		return false, err
-	}
-	settled, err := refs.SettleOwed(ctx, tx, source)
-	if err != nil || !settled {
-		return false, err
-	}
-	return true, tx.Commit(ctx)
+	return settled && err == nil, err
 }
 
 var owedBlockIndexCondition = "b.version is null or " + refs.OwedMarkListed("b", "$2::integer")

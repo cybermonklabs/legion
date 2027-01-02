@@ -279,7 +279,7 @@ func (p *Pool) BeginInTurn(ctx context.Context, opening func(ctx context.Context
 
 // BeginInTurnAt is BeginInTurn for a write that names the isolation level of its transactions.
 func (p *Pool) BeginInTurnAt(ctx context.Context, level pgx.TxIsoLevel, opening func(ctx context.Context, tx pgx.Tx) error) (pgx.Tx, error) {
-	return p.beginInTurn(ctx, turnWriter{options: pgx.TxOptions{IsoLevel: level}, opening: opening})
+	return p.beginInTurn(ctx, turnWriter{options: BeginOptions{TxOptions: pgx.TxOptions{IsoLevel: level}}, opening: opening})
 }
 
 func (p *Pool) beginInTurn(ctx context.Context, w turnWriter) (pgx.Tx, error) {
@@ -315,7 +315,7 @@ type turnWriter struct {
 	load      *TurnLoad
 	start     TransactionStart
 	opening   func(ctx context.Context, tx pgx.Tx) error
-	options   pgx.TxOptions
+	options   BeginOptions
 	step      *stepWait
 	committed func()
 	turn      *turn
@@ -517,6 +517,9 @@ func (w *turnWriter) try(ctx context.Context, inLine bool, busy turnLock) (_ pgx
 		}
 		if tx != nil {
 			_ = tx.Rollback(ctx)
+			if w.step != nil && tx.elsewhere != (turnLock{}) {
+				w.step.again = tx.elsewhere
+			}
 		}
 		if gave := w.queue.giveBack(w.turn); gave && w.hasOneOwner() {
 			w.step.tries = time.Now()
@@ -532,7 +535,7 @@ func (w *turnWriter) try(ctx context.Context, inLine bool, busy turnLock) (_ pgx
 		}
 	}()
 	stopRelease := w.releaseInTime()
-	opened, err := w.pool.conn.BeginTx(withWriteChecked(ctx, w.committed), BeginOptions{TxOptions: w.options})
+	opened, err := w.pool.conn.BeginTx(withWriteChecked(ctx, w.committed), w.options)
 	stopRelease()
 	if err != nil {
 		return nil, turnLock{}, err
@@ -567,6 +570,10 @@ func (w *turnWriter) try(ctx context.Context, inLine bool, busy turnLock) (_ pgx
 	}
 	if tx.rolledBack {
 		return nil, turnLock{}, errors.New("store: the opening of a write rolled its transaction back and returned no error")
+	}
+	if w.step != nil && w.step.again != (turnLock{}) && w.queue.hasNoNumber(w.turn) {
+		elsewhere, w.step.again = w.step.again, turnLock{}
+		return nil, elsewhere, errTurnBusy
 	}
 	tx.opening = false
 	watchOpening(opened, false)

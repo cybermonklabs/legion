@@ -12,6 +12,7 @@ import (
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roomwork"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -157,10 +158,18 @@ func (s *Service) closeRoomInstance(ctx context.Context, room string, live *crdt
 	return closed, closeErr
 }
 
-const deletedRoomCloseTimeout = time.Minute
+// missingRoomCloseTimeout bounds the close of a document that has no row, which holds no lock.
+const missingRoomCloseTimeout = time.Minute
 
-// CloseDeletedRoom waits at most a minute for a deleted document's room to be free. A close
-// that has begun runs to its end and may outlive the document's lock. It closes only the room that it took.
+// deletedRoomClosePlaces is how many closes of one issue's deleted rooms stand in the order of this
+// process's writes at once. That order is worked out again at each turn, over all that wait. With one
+// place, the times that the closes give way to other writes would add up.
+const deletedRoomClosePlaces = 8
+
+// CloseDeletedRoom waits for a deleted document's room to be free only for as long as a background
+// step may keep its locks. The reread of the stored rooms asks again for a room that it left. A close
+// that has begun runs to its end and may outlive the document's lock. It closes only the room that it
+// took.
 func (s *Service) CloseDeletedRoom(ctx context.Context, artifactID string) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -168,27 +177,35 @@ func (s *Service) CloseDeletedRoom(ctx context.Context, artifactID string) error
 	if !s.roomHeld(artifactID) {
 		return nil
 	}
-	var owner artifactOwner
-	var missing bool
-	return s.roomReread.locks.underLock(ctx, func(tx pgx.Tx) error {
-		var err error
-		owner, _, err = lockArtifactOwner(ctx, tx, artifactID)
-		missing = errors.Is(err, pgx.ErrNoRows)
-		if missing {
-			return nil
-		}
-		return err
-	}, func(tx pgx.Tx) error {
-		if !missing && !owner.Removed && !owner.Retired {
-			return nil
-		}
-		if err := store.AllowIdle(ctx, tx, deletedRoomCloseTimeout); err != nil {
+	return roomwork.Wait(ctx, func() error {
+		leave, err := s.takeIssueLine(ctx, s.closeLines, artifactID)
+		if err != nil {
 			return err
 		}
-		if !missing && owner.Removed {
-			s.closeDeletedRoomSockets(artifactID)
+		defer leave()
+		missing := true
+		err = s.underDocumentLock(ctx, "deleted-room", artifactID, func(ctx context.Context, tx pgx.Tx, owner artifactOwner, _ bool) (documentWork, error) {
+			missing = false
+			if !owner.Removed && !owner.Retired {
+				return documentDone, nil
+			}
+			if err := store.AllowIdle(ctx, tx, s.store.Pool.TurnLimits().Hold); err != nil {
+				return documentLeft, err
+			}
+			if owner.Removed {
+				s.closeDeletedRoomSockets(artifactID)
+			}
+			if err := s.Evict(ctx, artifactID); err != nil {
+				return documentLeft, err
+			}
+			// There is nothing to store, and a close that outlived the session is done all the same.
+			_ = tx.Rollback(ctx)
+			return documentDone, nil
+		})
+		if err != nil || !missing {
+			return err
 		}
-		return store.Within(ctx, s.log(), deletedRoomCloseTimeout, "a deleted document's room to be free", func(ctx context.Context) error {
+		return store.Within(ctx, s.log(), missingRoomCloseTimeout, "the room of a document without a row to be free", func(ctx context.Context) error {
 			return s.Evict(ctx, artifactID)
 		})
 	})

@@ -13,12 +13,15 @@ import (
 )
 
 func lockBlockDocuments(ctx context.Context, tx pgx.Tx, documents []string) error {
-	slices.Sort(documents)
-	documents = slices.Compact(documents)
 	if err := lockDocumentOwners(ctx, tx, `id = any($1::uuid[])`, documents); err != nil {
 		return err
 	}
-	for _, document := range documents {
+	return lockBlockIndexRows(ctx, tx, documents)
+}
+
+func lockBlockIndexRows(ctx context.Context, tx pgx.Tx, documents []string) error {
+	slices.Sort(documents)
+	for _, document := range slices.Compact(documents) {
 		if err := lockBlockIndexRow(ctx, tx, document); err != nil {
 			return err
 		}

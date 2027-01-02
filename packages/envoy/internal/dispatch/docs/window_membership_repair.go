@@ -5,9 +5,6 @@ import (
 	"errors"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
@@ -123,87 +120,72 @@ func (s *Service) repairWindowOwner(ctx context.Context, kind, id string) (bool,
 	if kind == "document" {
 		return s.repairDocumentWindowMembership(ctx, id)
 	}
-	schema := pmdoc.ServedSchema()
-	tx, err := s.store.Pool.BeginSet(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, refs.WindowMembershipSettings)
-	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback(ctx)
-	settled, err := refs.RepairItemWindowMembership(ctx, tx, refs.ItemKind(kind), id)
-	if err != nil {
-		return false, err
-	}
-	if s.overtaken(id, schema) {
-		return false, nil
-	}
-	return settled, tx.Commit(ctx)
+	return s.itemWindowStep(ctx, refs.ItemKind(kind), id, refs.WindowMembershipSettings, refs.RepairItemWindowMembership)
 }
 
 // kept for one release: window-membership-repair
-func (s *Service) repairDocumentWindowMembership(ctx context.Context, id string) (bool, error) {
-	source, err := s.lockWindowSource(ctx, id, refs.WindowMembershipSettings, true)
+func (s *Service) repairDocumentWindowMembership(ctx context.Context, id string) (settled bool, err error) {
+	var refusal error
+	err = s.underWindowSource(ctx, id, refs.WindowMembershipSettings, true, func(ctx context.Context, source *windowSource) (keep bool, err error) {
+		settle := func() (bool, error) {
+			if err := refs.SettleWindowMembership(ctx, source.tx, "document", id); err != nil {
+				return false, err
+			}
+			settled = !s.overtaken(id, source.schema)
+			return settled, nil
+		}
+		if source.windowless {
+			return settle()
+		}
+		if source.replaced {
+			return false, nil
+		}
+		refuse := func(cause error) (bool, error) {
+			var reason lastingRefusal
+			errors.As(cause, &reason)
+			if err := refs.RefuseWindowMembership(ctx, source.tx, "document", id, reason.Error()); err != nil {
+				return false, err
+			}
+			if s.overtaken(id, source.schema) {
+				return false, nil
+			}
+			refusal = cause
+			return true, nil
+		}
+		stray, unnamed := source.readable && source.judged == liveIsStray, source.judged == liveIsUnnamed
+		cause := source.text.err
+		if cause != nil && !errors.As(cause, new(lastingRefusal)) {
+			return false, cause
+		}
+		if !source.owner.Retired && !source.current() {
+			if !source.readable {
+				return refuse(errors.Join(refusedLoad, source.readErr))
+			}
+			if err := oweDocumentIndex(ctx, source.tx, id, s.markingRule); err != nil {
+				return false, err
+			}
+			if stray {
+				return refuse(refusedLiveText)
+			}
+			return true, nil
+		}
+		switch {
+		case !source.known && len(source.rows) == 0:
+			return settle()
+		case !source.known:
+			return refuse(refusedRetiredIndex)
+		case source.readable && source.settling && (unnamed || cause != nil && !source.owner.Retired), cause != nil && source.judged == liveIsHeldByRoom:
+			return false, nil
+		case cause != nil:
+			return refuse(cause)
+		}
+		if last, err := s.writeSourceWindows(ctx, source, id); err != nil || !last {
+			return source.again, err
+		}
+		return settle()
+	})
 	if err != nil {
 		return false, err
 	}
-	defer func() { _ = source.tx.Rollback(ctx) }()
-	settle := func() (bool, error) {
-		if err := refs.SettleWindowMembership(ctx, source.tx, "document", id); err != nil {
-			return false, err
-		}
-		if s.overtaken(id, source.schema) {
-			return false, nil
-		}
-		return true, source.tx.Commit(ctx)
-	}
-	if source.windowless {
-		return settle()
-	}
-	if source.replaced {
-		return false, nil
-	}
-	refuse := func(cause error) (bool, error) {
-		var reason lastingRefusal
-		errors.As(cause, &reason)
-		if err := refs.RefuseWindowMembership(ctx, source.tx, "document", id, reason.Error()); err != nil {
-			return false, err
-		}
-		if s.overtaken(id, source.schema) {
-			return false, nil
-		}
-		if err := source.tx.Commit(ctx); err != nil {
-			return false, err
-		}
-		return false, cause
-	}
-	stray, unnamed := source.readable && source.judged == liveIsStray, source.judged == liveIsUnnamed
-	cause := source.text.err
-	if cause != nil && !errors.As(cause, new(lastingRefusal)) {
-		return false, cause
-	}
-	if !source.owner.Retired && !source.current() {
-		if !source.readable {
-			return refuse(errors.Join(refusedLoad, source.readErr))
-		}
-		if err := oweDocumentIndex(ctx, source.tx, id, s.markingRule); err != nil {
-			return false, err
-		}
-		if stray {
-			return refuse(refusedLiveText)
-		}
-		return false, source.tx.Commit(ctx)
-	}
-	switch {
-	case !source.known && len(source.rows) == 0:
-		return settle()
-	case !source.known:
-		return refuse(refusedRetiredIndex)
-	case source.readable && source.settling && (unnamed || cause != nil && !source.owner.Retired), cause != nil && source.judged == liveIsHeldByRoom:
-		return false, nil
-	case cause != nil:
-		return refuse(cause)
-	}
-	if stands, err := s.writeSourceWindows(ctx, &source, id, refs.WindowMembershipSettings); err != nil || !stands {
-		return false, err
-	}
-	return settle()
+	return settled, refusal
 }

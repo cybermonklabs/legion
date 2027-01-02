@@ -12,7 +12,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -113,7 +112,7 @@ var objectKinds = []objectKind{
 		  and ` + unmarkedDocument("a", documentStepNodes) + `
 		order by a.ref_key limit $2`,
 		rows:   `select ref_key, id::text from artifacts where ref_key = any($1::text[])`,
-		owners: `select coalesce(issue_key, ''), id::text from artifacts where ref_key = any($1::text[])`},
+		owners: `select ref_key, coalesce(issue_key, ''), id::text from artifacts where ref_key = any($1::text[])`},
 	{kind: graphstore.KindAsk, walkRows: objectWalkRows, start: zeroUUID, keys: `select id as key from asks where id > $1::uuid order by id`, read: `
 		select k.id::text, k.created_at, k.author, coalesce(i.project_key, a.project_key),
 		       case when coalesce(i.project_key, a.project_key) is null then a.session_id end, null::bigint, k.id::text
@@ -323,12 +322,6 @@ func WriteOwedObjectNodes(ctx context.Context, database *store.Store, batches in
 func writeObjectKind(ctx context.Context, database *store.Store, kind objectKind, budget *int) (report KindBackfill, more bool, moved []error, err error) {
 	report = KindBackfill{Kind: kind.kind}
 	after := kind.start
-	add := func(written KindBackfill) {
-		report.Rows += written.Rows
-		report.Nodes += written.Nodes
-		report.Tuples += written.Tuples
-		report.Skipped += written.Skipped
-	}
 	for {
 		if budget != nil && *budget == 0 {
 			left, err := writableRowLeft(ctx, database, kind, after)
@@ -349,26 +342,28 @@ func writeObjectKind(ctx context.Context, database *store.Store, kind objectKind
 		}
 		report.Skipped += skipped
 		moved = append(moved, unmoved...)
-		if len(writable) > 0 {
-			written, err := writeObjectBatch(ctx, database, kind, writable)
+		for len(writable) > 0 {
+			written, taken, err := writeObjectBatch(ctx, database, kind, writable)
 			switch {
 			case errors.Is(err, graphstore.ErrProjectMoved):
 				for _, node := range writable {
-					one, err := writeObjectBatch(ctx, database, kind, []objectRow{node})
+					one, _, err := writeObjectBatch(ctx, database, kind, []objectRow{node})
 					switch {
 					case errors.Is(err, graphstore.ErrProjectMoved):
 						moved = append(moved, err)
 					case err != nil:
 						return report, false, moved, err
 					default:
-						add(one)
+						report.add(one)
 					}
 				}
+				taken = len(writable)
 			case err != nil:
 				return report, false, moved, err
 			default:
-				add(written)
+				report.add(written)
 			}
+			writable = writable[taken:]
 		}
 		if budget != nil && report.Rows > before {
 			*budget--
@@ -584,95 +579,103 @@ func derefText(value *string) string {
 // before this one dated at its transaction's start can predate a removal it waited behind - so a
 // read of the node as of a time reads the statements in the order the store appended them.
 //
+// It answers how many of the first rows it took, which are fewer where it did not get the locks of
+// all their owners, and its caller gives it the others again.
+//
 // It is handed only the rows writableRows answers, so no row between a party
 // graphstore.PartiesValue refuses reaches it: a row's parties are its own content, which the
 // read under the locks does not change.
-func writeObjectBatch(ctx context.Context, database *store.Store, kind objectKind, nodes []objectRow) (KindBackfill, error) {
+func writeObjectBatch(ctx context.Context, database *store.Store, kind objectKind, nodes []objectRow) (written KindBackfill, taken int, err error) {
 	ids := make([]string, len(nodes))
 	for index, node := range nodes {
 		ids[index] = node.ID
 	}
-	var written KindBackfill
-	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		if kind.owners != "" {
-			if err := lockObjectOwners(ctx, tx, kind, ids); err != nil {
-				return err
+	if err := database.Pool.InBackground(ctx, store.BackgroundStep{
+		Name: "graph-repair", Subject: kind.kind + " nodes",
+		Opening: func(ctx context.Context, tx pgx.Tx, most int) (err error) {
+			taken = len(nodes)
+			if kind.owners != "" {
+				taken, err = lockObjectOwners(ctx, tx, kind, ids, most)
 			}
-		}
-		standing, err := readStanding(ctx, tx, kind, ids)
-		if err != nil {
-			return fmt.Errorf("read which rows of the batch stand: %w", err)
-		}
-		held, err := heldNodes(ctx, tx, kind.kind, ids)
-		if err != nil {
 			return err
-		}
-		var write []graphstore.Node
-		// taken holds, by id, the gone statement of each node a writer left standing for an
-		// earlier row, which goes in before that node's live one, under the same cause.
-		taken := map[string]graphstore.Node{}
-		for _, row := range nodes {
-			node := row.Node
-			if identity, stands := standing[node.ID]; !stands || identity != row.identity {
-				continue
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) error {
+			ids := ids[:taken]
+			standing, err := readStanding(ctx, tx, kind, ids)
+			if err != nil {
+				return fmt.Errorf("read which rows of the batch stand: %w", err)
 			}
-			stored, found := held[node.ID]
-			// A document retired since the batch was read is owed no live node: its retirement
-			// stated it gone, in the transaction that retired it (retiredDocument).
-			if found && (stored.retired || stored.present && stored.own && stored.scoped) {
-				continue
+			held, err := heldNodes(ctx, tx, kind.kind, ids)
+			if err != nil {
+				return err
 			}
-			node.Restates = found && stored.present && stored.own
-			if found && !stored.newest.Before(node.MadeAt) {
-				node.MadeAt = stored.newest.Add(time.Microsecond)
-			}
-			if found && stored.present && !stored.own {
-				gone := node
-				gone.State, gone.MadeBy = graphstore.StateGone, backfillActor
-				taken[node.ID] = gone
-			}
-			write = append(write, node)
-		}
-		written.Rows, written.Nodes = int64(len(write)), int64(len(write))
-		for start := 0; start < len(write); {
-			end := start + 1
-			for end < len(write) && write[end].SourceEvent == write[start].SourceEvent {
-				end++
-			}
-			run := write[start:end]
-			// A node a writer left standing for an earlier row is stated gone and then live by
-			// the run's own tuples, both under its cause: one node write of the node in this
-			// transaction leaves one mark on its row (graphstore's nodeMarks), so a second write of
-			// it would lose the first's statement, and the node write then states no state of its
-			// own beside them.
-			var stated []graphstore.Tuple
-			for _, node := range run {
-				if statement, ok := taken[node.ID]; ok {
-					stated = append(stated, stateTuple(statement), stateTuple(node))
+			var write []graphstore.Node
+			// replaced holds, by id, the gone statement of each node a writer left standing for an
+			// earlier row, which goes in before that node's live one, under the same cause.
+			replaced := map[string]graphstore.Node{}
+			for _, row := range nodes[:taken] {
+				node := row.Node
+				if identity, stands := standing[node.ID]; !stands || identity != row.identity {
+					continue
 				}
+				stored, found := held[node.ID]
+				// A document retired since the batch was read is owed no live node: its retirement
+				// stated it gone, in the transaction that retired it (retiredDocument).
+				if found && (stored.retired || stored.present && stored.own && stored.scoped) {
+					continue
+				}
+				node.Restates = found && stored.present && stored.own
+				if found && !stored.newest.Before(node.MadeAt) {
+					node.MadeAt = stored.newest.Add(time.Microsecond)
+				}
+				if found && stored.present && !stored.own {
+					gone := node
+					gone.State, gone.MadeBy = graphstore.StateGone, backfillActor
+					replaced[node.ID] = gone
+				}
+				write = append(write, node)
 			}
-			// PlanUncaused sets each node's SourceEvent to the sentinel where it stands, so the
-			// run's one cause (the loop above grouped the nodes by it) is read before it.
-			cause := run[0].SourceEvent
-			made := graphstore.PlanUncaused(run, stated)
-			if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-				graphstore.QueueNodes(b, made)
-				return nil
-			}); err != nil {
-				return err
+			written.Rows, written.Nodes = int64(len(write)), int64(len(write))
+			for start := 0; start < len(write); {
+				end := start + 1
+				for end < len(write) && write[end].SourceEvent == write[start].SourceEvent {
+					end++
+				}
+				run := write[start:end]
+				// A node a writer left standing for an earlier row is stated gone and then live by
+				// the run's own tuples, both under its cause: one node write of the node in this
+				// transaction leaves one mark on its row (graphstore's nodeMarks), so a second write of
+				// it would lose the first's statement, and the node write then states no state of its
+				// own beside them.
+				var stated []graphstore.Tuple
+				for _, node := range run {
+					if statement, ok := replaced[node.ID]; ok {
+						stated = append(stated, stateTuple(statement), stateTuple(node))
+					}
+				}
+				// PlanUncaused sets each node's SourceEvent to the sentinel where it stands, so the
+				// run's one cause (the loop above grouped the nodes by it) is read before it.
+				cause := run[0].SourceEvent
+				made := graphstore.PlanUncaused(run, stated)
+				if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+					graphstore.QueueNodes(b, made)
+					return nil
+				}); err != nil {
+					return err
+				}
+				var appended int64
+				if err := graphstore.Caused(ctx, tx, graphstore.Counting(made, &appended), cause); err != nil {
+					return err
+				}
+				written.Tuples += appended
+				start = end
 			}
-			var appended int64
-			if err := graphstore.Caused(ctx, tx, graphstore.Counting(made, &appended), cause); err != nil {
-				return err
-			}
-			written.Tuples += appended
-			start = end
-		}
-		return nil
+			return nil
+		},
 	}); err != nil {
-		return KindBackfill{}, fmt.Errorf("write a batch of %s nodes: %w", kind.kind, err)
+		return KindBackfill{}, 0, fmt.Errorf("write a batch of %s nodes: %w", kind.kind, err)
 	}
-	return written, nil
+	return written, taken, nil
 }
 
 // stateTuple is node's state as a tuple of its own, dated and written as the node is, for a write
@@ -739,22 +742,35 @@ func partiesRefused(parties []string) bool {
 	return err != nil
 }
 
-// lockObjectOwners takes the owner lock each row of ids stands under (objectKind.owners), each
-// once and in owner key order (events.LockOwnerRows, store.LockOwners).
-func lockObjectOwners(ctx context.Context, tx pgx.Tx, kind objectKind, ids []string) error {
+// lockObjectOwners takes the owner lock each row of ids stands under (objectKind.owners), for as
+// many of the first of them as have at most most owners (store.OwnersOfFirst), and answers how many.
+func lockObjectOwners(ctx context.Context, tx pgx.Tx, kind objectKind, ids []string, most int) (int, error) {
 	rows, err := tx.Query(ctx, kind.owners, ids)
 	if err != nil {
-		return fmt.Errorf("read the owners of the batch's %s rows: %w", kind.kind, err)
+		return 0, fmt.Errorf("read the owners of the batch's %s rows: %w", kind.kind, err)
 	}
-	owners := events.OwnerRows{}
-	var issue, document string
-	if _, err := pgx.ForEachRow(rows, []any{&issue, &document}, func() error {
-		owners.Add(issue, document)
+	byID := make(map[string]store.Owner, len(ids))
+	var id, issue, document string
+	if _, err := pgx.ForEachRow(rows, []any{&id, &issue, &document}, func() error {
+		byID[id] = ownerOf(issue, document)
 		return nil
 	}); err != nil {
-		return fmt.Errorf("read the owners of the batch's %s rows: %w", kind.kind, err)
+		return 0, fmt.Errorf("read the owners of the batch's %s rows: %w", kind.kind, err)
 	}
-	return events.LockOwnerRows(ctx, tx, owners)
+	owners := make([]store.Owner, len(ids))
+	for index, id := range ids {
+		owners[index] = byID[id]
+	}
+	taken, owners := store.OwnersOfFirst(owners, most)
+	return taken, store.LockOwners(ctx, tx, owners...)
+}
+
+// ownerOf is the owner of a row on issue, or on document where it is on no issue.
+func ownerOf(issue, document string) store.Owner {
+	if issue != "" {
+		return store.IssueOwner(issue)
+	}
+	return store.ArtifactOwner(document)
 }
 
 // scopeKinds are the kinds whose writers stored nodes before a node named its project, each with
@@ -835,19 +851,26 @@ func backfillScopes(ctx context.Context, database *store.Store) ([]KindBackfill,
 // comment's node is written under no fence, and its fill takes the node rows alone.
 func writeScopeBatch(ctx context.Context, database *store.Store, kind string, scopes []graphstore.Scope) (int64, error) {
 	var filled int64
-	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		if kind == refs.BlockNodeKind {
-			documents, err := blockDocuments(ctx, tx, scopes)
-			if err != nil {
+	var documents []string
+	if err := database.Pool.InBackground(ctx, store.BackgroundStep{
+		Name: "graph-repair", Subject: kind + " scopes",
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) (err error) {
+			if kind != refs.BlockNodeKind {
+				return nil
+			}
+			if documents, err = blockDocuments(ctx, tx, scopes); err != nil {
 				return err
 			}
-			if err := lockBlockDocuments(ctx, tx, documents); err != nil {
+			return lockDocumentOwners(ctx, tx, `id = any($1::uuid[])`, documents)
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) (err error) {
+			// An opening only tries a row's lock, so the fences wait here, within the step's limit.
+			if err := lockBlockIndexRows(ctx, tx, documents); err != nil {
 				return err
 			}
-		}
-		var err error
-		filled, err = graphstore.FillScopes(ctx, tx, scopes)
-		return err
+			filled, err = graphstore.FillScopes(ctx, tx, scopes)
+			return err
+		},
 	}); err != nil {
 		return 0, fmt.Errorf("fill the project of a batch of %s nodes: %w", kind, err)
 	}

@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -50,8 +52,21 @@ func WritersInMemory(_ testing.TB, pool *store.Pool) int { return pool.WritersIn
 // without an error once that write has ended.
 func RequireWaitWithoutConnection(t testing.TB, database *store.Store, owner store.Owner, what string, run func(ctx context.Context) error) {
 	t.Helper()
+	RequireWaitBehindWrite(t, database, owner, what, func(context.Context, pgx.Tx) error { return nil }, run)
+}
+
+// RequireWaitBehindWrite is RequireWaitWithoutConnection where the write that holds owner makes its
+// change while run waits, and commits it before run gets its turn.
+func RequireWaitBehindWrite(t testing.TB, database *store.Store, owner store.Owner, what string, change func(ctx context.Context, tx pgx.Tx) error, run func(ctx context.Context) error) {
+	t.Helper()
 	ctx := context.Background()
-	release := HoldInTurn(t, database, owner)
+	holder, err := database.Pool.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return store.LockOwner(ctx, tx, owner)
+	})
+	if err != nil {
+		t.Fatalf("hold the turn of %s: %v", owner.LockKey(), err)
+	}
+	defer holder.Rollback(ctx)
 	ended := make(chan error, 1)
 	go func() { ended <- run(ctx) }()
 	testwait.Until(t, what+" to wait for "+owner.LockKey()+" in memory with no connection", func() (string, bool) {
@@ -64,10 +79,32 @@ func RequireWaitWithoutConnection(t testing.TB, database *store.Store, owner sto
 		return fmt.Sprintf("%d writers wait in memory, and the holder and others use %d connections", waiting, connections),
 			waiting == 1 && connections == 1
 	})
-	release()
+	if err := change(ctx, holder); err != nil {
+		t.Fatalf("make the change of the write that holds %s: %v", owner.LockKey(), err)
+	}
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatalf("end the write that holds %s: %v", owner.LockKey(), err)
+	}
 	if err := testwait.Receive(t, what+" to end once "+owner.LockKey()+" is free", ended); err != nil {
 		t.Errorf("%s: %v", what, err)
 	}
+}
+
+// StandInLineAtOnce takes from the server's own steps on database the time in which they let writes
+// go first (store.TurnLimits.GiveWay) and the limit of a hold, for a test that waits until such a step
+// queues behind a lock.
+func StandInLineAtOnce(database *store.Store) {
+	limits := database.Pool.TurnLimits()
+	limits.GiveWay, limits.Hold = 0, time.Hour
+	database.Pool.SetTurnLimitsForTest(limits)
+}
+
+// LengthenHolds lets the server's own steps on database hold their locks for a minute, for tests that
+// run one step over a large document: on a loaded machine it can need longer than the usual limit.
+func LengthenHolds(database *store.Store) {
+	limits := database.Pool.TurnLimits()
+	limits.Hold = time.Minute
+	database.Pool.SetTurnLimitsForTest(limits)
 }
 
 // RequireOneTimeToGiveWay runs pass while two writes of database's own process hold first and second,

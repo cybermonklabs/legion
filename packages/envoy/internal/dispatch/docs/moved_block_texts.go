@@ -2,9 +2,9 @@ package docs
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -14,6 +14,10 @@ import (
 )
 
 const movedTextsBatch = 200
+
+// movedTextsWait is how long one batch waits for its posts' owners. A server with no migrate step of its
+// own serves nothing before the drain ends, so a lock that is never given back must end its start.
+const movedTextsWait = time.Minute
 
 const droppedCommentsNamed = 5
 
@@ -71,24 +75,31 @@ type copiedTextRevision struct {
 
 // DrainCopiedBlockTexts records the block texts of the revisions the copy queued
 // (comment_block_texts_owed), which SQL cannot, since it cannot split a body as itemblocks.Split
-// does. envoy-dispatch migrate runs it after the copy and before it marks the copy done, so before
-// any process of this build serves. No later write queues a revision: only a comment made from an
-// indexed message owes one, and once the copy has ended every message has its comment.
+// does. envoy-dispatch migrate runs it after the copy and before it marks the copy done, and so does
+// a server with no migrate step of its own, before it serves. No later write queues a revision: only
+// a comment made from an indexed message owes one, and once the copy has ended every message has its
+// comment.
 //
 // A block is recorded only where the split of today gives a block of the hash the message's build
 // stored, and a post only where one of its stored texts has the queued sum. Search finds no other
 // block's text, so the pass ends with one warning that counts those blocks and their posts and names
 // the first droppedCommentsNamed of the posts.
 //
-// It drains the queued posts movedTextsBatch at a time, in id order, each batch in a transaction of
-// its own (drainCopiedBatch), and answers how many revisions it drained. It stops at the first
-// error, ctx's among them, and a later run goes on from the posts still queued.
+// It drains the queued posts movedTextsBatch at a time, in id order, each batch as a step of its own
+// (drainCopiedBatch), and half as many at a time once a step was stopped at its limit. It answers how
+// many revisions it drained. It stops at each other error, ctx's among them, and a later run goes on
+// from the posts still queued.
 func DrainCopiedBlockTexts(ctx context.Context, pool *store.Pool) (drained int, err error) {
 	var dropped []droppedTexts
 	defer func() { warnOfDroppedTexts(dropped) }()
-	after := "00000000-0000-0000-0000-000000000000"
+	ctx = store.WithBackgroundPass(ctx)
+	after, size := "00000000-0000-0000-0000-000000000000", movedTextsBatch
 	for {
-		batch, last, err := drainCopiedBatch(ctx, pool, after)
+		batch, last, err := drainCopiedBatch(ctx, pool, after, size)
+		if stoppedAtLimit(err) && size > 1 {
+			size /= 2
+			continue
+		}
 		if err != nil {
 			return drained, fmt.Errorf("record the copied block texts of the moved posts past %s: %w", after, err)
 		}
@@ -116,40 +127,52 @@ func warnOfDroppedTexts(dropped []droppedTexts) {
 		"blocks", blocks, "posts", len(dropped), "comments", named)
 }
 
-func drainCopiedBatch(ctx context.Context, pool *store.Pool, after string) (batch drainedBatch, last bool, err error) {
-	limit := movedTextsBatch
-	err = store.InMovedPostsBatch(ctx, pool, "the drain of the copied block texts", func(tx pgx.Tx) error {
-		batch, err = drainCopiedPosts(ctx, tx, after, limit)
-		if errors.Is(err, store.ErrLockBound) {
-			limit = max(limit/2, 1)
-		}
-		return err
+func drainCopiedBatch(ctx context.Context, pool *store.Pool, after string, size int) (batch drainedBatch, last bool, err error) {
+	var posts []string
+	err = pool.InBackground(ctx, store.BackgroundStep{
+		Name: "moved-texts", Wait: movedTextsWait, OutsidePlaces: true,
+		Opening: func(ctx context.Context, tx pgx.Tx, most int) (err error) {
+			limit := size
+			if most > 0 {
+				limit = min(limit, most)
+			}
+			if posts, err = nextCopiedPosts(ctx, tx, after, limit); err != nil {
+				return err
+			}
+			last = len(posts) < limit
+			return refs.LockCommentOwners(ctx, tx, posts)
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) (err error) {
+			batch, err = drainCopiedPosts(ctx, tx, posts)
+			return err
+		},
 	})
 	if err != nil {
 		return drainedBatch{}, false, err
 	}
-	return batch, len(batch.posts) < limit, nil
+	return batch, last, nil
 }
 
-func drainCopiedPosts(ctx context.Context, tx pgx.Tx, after string, limit int) (drainedBatch, error) {
+func nextCopiedPosts(ctx context.Context, tx pgx.Tx, after string, limit int) ([]string, error) {
 	rows, err := tx.Query(ctx, `
 		select comment_id::text from comment_block_texts_owed
 		where comment_id > $1::uuid and revision = $2
 		order by comment_id limit $3`, after, copiedRevision, limit)
 	if err != nil {
-		return drainedBatch{}, fmt.Errorf("list the posts: %w", err)
+		return nil, fmt.Errorf("list the posts: %w", err)
 	}
 	posts, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		return drainedBatch{}, fmt.Errorf("list the posts: %w", err)
+		return nil, fmt.Errorf("list the posts: %w", err)
 	}
+	return posts, nil
+}
+
+func drainCopiedPosts(ctx context.Context, tx pgx.Tx, posts []string) (drainedBatch, error) {
 	if len(posts) == 0 {
 		return drainedBatch{}, nil
 	}
-	if err := refs.LockCommentOwnersWithin(ctx, tx, posts, store.MovedPostsLockBound); err != nil {
-		return drainedBatch{}, err
-	}
-	rows, err = tx.Query(ctx, selectCopiedTexts, posts, copiedRevision)
+	rows, err := tx.Query(ctx, selectCopiedTexts, posts, copiedRevision)
 	if err != nil {
 		return drainedBatch{}, fmt.Errorf("read the posts' revisions: %w", err)
 	}

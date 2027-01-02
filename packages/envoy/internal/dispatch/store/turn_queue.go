@@ -191,7 +191,8 @@ func (q *turnQueue) claim(t *turn, locks []turnLock, mode turnMode, listed bool,
 	for _, lock := range locks {
 		q.learn(t, lock, mode, ask)
 	}
-	if slices.ContainsFunc(locks, func(lock turnLock) bool { return len(q.byLock[lock]) > 1 }) {
+	wanted := slices.ContainsFunc(locks, func(lock turnLock) bool { return len(q.byLock[lock]) > 1 })
+	if wanted {
 		order := q.order()
 		if slices.ContainsFunc(locks, func(lock turnLock) bool { return t.claims[lock] < t.known[lock] && order.stopsAt(t, lock) }) {
 			t.found = nil
@@ -200,6 +201,10 @@ func (q *turnQueue) claim(t *turn, locks []turnLock, mode turnMode, listed bool,
 	}
 	for _, lock := range locks {
 		t.claims[lock] = t.known[lock]
+	}
+	// A turn that now waits for t may no longer stop the turns behind it. The end of a try wakes them too.
+	if wanted && !t.waiting() {
+		q.wakeAll()
 	}
 	return true
 }
@@ -340,6 +345,9 @@ func (q *turnQueue) grant(t *turn) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.leavePlace(t)
+	if t.number == stepWithoutNumber {
+		q.placeLast(t)
+	}
 	t.state, t.granted = turnWorking, time.Now()
 	t.leavesPause()
 	q.wakeAll()
@@ -403,6 +411,9 @@ func (q *turnQueue) leaveEnded(t *turn) {
 		return
 	}
 	q.leavePlace(t)
+	if t.step && t.state == turnWorking {
+		q.placeStepsAnew(t)
+	}
 	t.state = turnWorking
 	order := t.order
 	t.order = nil

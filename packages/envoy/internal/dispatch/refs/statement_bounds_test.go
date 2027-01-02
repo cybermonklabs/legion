@@ -170,13 +170,13 @@ func TestTheExcerptWritesRunUnderTheirOwnBound(t *testing.T) {
 	excerpts := map[Target]model.GraphExcerpt{{Kind: "issue", ID: "CORE-1"}: {BlockID: "b1", Text: "see dispatch://CORE-1"}}
 	document := owedDocument(t, database, "bounded")
 	other := owedDocument(t, database, "bounded-other")
-	if _, err := RecordExcerpts(ctx, database.Pool, other, 1, excerpts); err != nil {
+	if _, err := recordAllExcerpts(ctx, database.Pool, other, 1, excerpts); err != nil {
 		t.Fatalf("record the other document's excerpts: %v", err)
 	}
 	seen := storetest.RecordStatementTimeouts(t, database, "refs", "update")
 
 	tx := storetest.BoundedTransaction(t, database, callersStatementTimeout)
-	if _, err := RecordExcerpts(ctx, tx, document, 1, excerpts); err != nil {
+	if _, err := recordAllExcerpts(ctx, tx, document, 1, excerpts); err != nil {
 		t.Fatalf("record the document's excerpts: %v", err)
 	}
 	if got := seen(tx); !slices.Equal(got, []time.Duration{excerptWriteStatementTimeout}) {

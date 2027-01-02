@@ -615,6 +615,7 @@ func TestTheMarkingWritesNothingForADocumentRetiredBetweenItsWalkAndItsOwnerLock
 		owed int64
 		err  error
 	}
+	quickRounds(writer)
 	marked := make(chan marking, 1)
 	go func() {
 		owed, err := refs.MarkStaleExcerpts(ctx, database.Pool)

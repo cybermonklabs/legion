@@ -317,6 +317,12 @@ func TestThousandsOfLinksAreWrittenFromFewRowsEach(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer setup.Rollback(ctx)
+	// An autovacuum would count none of the links, since their transaction never commits.
+	for _, table := range []string{"graph_nodes", "block_refs"} {
+		if _, err := setup.Exec(ctx, `alter table `+table+` set (autovacuum_enabled = false)`); err != nil {
+			t.Fatal(err)
+		}
+	}
 	createReferenceProject(t, setup, "CORE")
 	createReferenceIssue(t, setup, "CORE-1", "CORE")
 	document, refKey := createReferenceArtifact(t, setup, "", "CORE", "design")
@@ -329,14 +335,14 @@ func TestThousandsOfLinksAreWrittenFromFewRowsEach(t *testing.T) {
 		t.Fatal(err)
 	}
 	position := int64(7)
-	indexing := BlockIndexing{artifactID: document, refKey: refKey, version: 2, namesSurvivingRows: true}
+	indexing := BlockIndexing{artifactID: document, refKey: refKey, version: 2}
 	for i := 1; i <= links; i++ {
 		link := indexedLink{blockPair: blockPair{
 			blockID: fmt.Sprintf("block-%d", i), kind: graphstore.LinkMentions, target: Target{Kind: "issue", ID: fmt.Sprintf("CORE-%d", i)},
 		}, createdAt: time.Now(), sourceSeq: &position}
 		indexing.pairs, indexing.planned = append(indexing.pairs, link.blockPair), append(indexing.planned, link)
 	}
-	indexing.copied = indexing.planned
+	indexing.nameless, indexing.copied = indexing.pairs, indexing.planned
 	rehoming := BlockIndexing{artifactID: document, refKey: refKey, version: 2, rehomed: indexing.planned}
 	dropping := BlockIndexing{artifactID: document, version: 2, dropped: indexing.pairs}
 	commentDropping := ItemIndexing{kind: ItemComment, tables: commentTables, itemID: comment, dropped: indexing.pairs}
@@ -486,6 +492,7 @@ func TestTheKeysOfALongListAreCheckedUnderTheSettingBeforeIt(t *testing.T) {
 		indexing.pairs, indexing.planned = append(indexing.pairs, link.blockPair), append(indexing.planned, link)
 		indexing.placedIDs, rehoming.rehomed = append(indexing.placedIDs, link.blockID), append(rehoming.rehomed, link)
 	}
+	indexing.nameless = indexing.pairs
 	recording := ItemIndexing{kind: ItemComment, tables: commentTables, itemID: comment, at: time.Now(), pairs: indexing.pairs}
 	writePhase(t, tx, "place the blocks", indexing.queueBlockParents)
 	writePhase(t, tx, "name the nodes of the links", indexing.queueBlockRefs)
