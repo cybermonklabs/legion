@@ -364,6 +364,7 @@ go_test(
         "//packages/envoy/fixtureenv",
         "//packages/envoy/githubrate",
         "//packages/envoy/githubrateevents",
+        "//packages/envoy/webhooktest",
         "//packages/envoy/githubreceipts",
         "//packages/envoy/hosttool",
         "//packages/envoy/launcherwire",
@@ -558,6 +559,38 @@ go_test_part(
     tools = [
         "bun",
         "git",
+        "jj",
+        "tmux",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "line_take_test",
+    size = "medium",
+    timeout = "eternal",
+    of = "daemon_test",
+    args = [
+        "-test.v",
+        "-test.run",
+        anchored(["TestLineRows"]),
+    ],
+    data = _DAEMON_TEST_DATA + [
+        "//bazel/postgres",
+        "//bazel/postgres:bin_postgres",
+    ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/daemon/line_take_test.tsv",
+    deadline = 4150,
+    env = _DAEMON_TEST_ENV | {
+        "LINE_POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
+    },
+    race = "off",
+    tags = [
+        "exclusive-if-local",
+        "manual",
+        "x86_64",
+    ],
+    tools = [
         "jj",
         "tmux",
     ],
