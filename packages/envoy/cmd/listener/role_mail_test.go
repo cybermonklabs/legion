@@ -174,14 +174,20 @@ func TestAStoredCopyIsJudgedBeforeItsHolderGetsIt(t *testing.T) {
 			if strings.HasSuffix(row.name, "edge listener") {
 				rig.onAnEdge(t)
 			}
+			sides := newRouterRig(t, onSide(roles.GroupListener, 1), onSide(roles.GroupService, 7))
+			sides.lookAll(t)
+			back := strings.HasPrefix(row.name, "a listener serves")
+			if back {
+				rig.relays.cfg.sides = sides.roleSides
+				rig.mail = rig.reads(t, rig.relays)
+			}
 			item := rig.keeps(t, 1, "a", "")
 			rig.mail.reader.Push(rig.word(7))
 			rig.awaitPending(t, mailHolder, 1)
 			rig.service.Does(func() { row.change(rig.service) })
-			if strings.HasPrefix(row.name, "a listener serves") {
-				sides := newRouterRig(t, onSide(roles.GroupListener, 1), onSide(roles.GroupListener, 9))
+			if back {
+				sides.says(bus.RoleGroupRest, onSide(roles.GroupListener, 9))
 				sides.lookAll(t)
-				rig.mail.sides = sides.roleSides
 			}
 
 			standIn := rig.attach(t, answerDone)

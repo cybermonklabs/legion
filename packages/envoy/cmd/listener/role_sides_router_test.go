@@ -87,6 +87,12 @@ func newRouterRig(t *testing.T, small, rest keyAnswer) *routerRig {
 	return rig
 }
 
+func (r *routerRig) says(key string, answer keyAnswer) {
+	r.asking.Lock()
+	defer r.asking.Unlock()
+	r.answers[key] = answer
+}
+
 func (r *routerRig) lookAll(t *testing.T) {
 	t.Helper()
 	for _, key := range roleKeys {

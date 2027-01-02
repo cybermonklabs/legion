@@ -52,6 +52,7 @@ type host struct {
 	told      []string
 	notStored int
 	tooLarge  string
+	here      bool
 }
 
 func newHost(sessions ...string) *host {
@@ -106,6 +107,18 @@ func (h *host) Refusal(_ string, item contracts.Envelope) string {
 		return native.RefuseKindHostRefused
 	}
 	return ""
+}
+
+func (h *host) ServedHere(context.Context, native.HeldRole) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.here
+}
+
+func (h *host) serves(here bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.here = here
 }
 
 func (h *host) heard() []string {
@@ -279,8 +292,14 @@ func TestACopyOfARoleThatTheServiceServesNoMoreIsPassedOverAndStoredAgainIfTheRo
 		synctest.Wait()
 		service.Does(func() { service.Unsettled = true })
 		require.Equal(t, Wait, r.Judge(t.Context(), holder, reviewer, "a", 1))
-		r.Left(holder, reviewer, "a", 1)
+		h.serves(true)
+		require.Equal(t, PassOver, r.Judge(t.Context(), holder, reviewer, "a", 1))
+		asked := len(service.Asked())
+		r.Push(push(7))
+		time.Sleep(time.Hour)
+		require.Len(t, service.Asked(), asked, "the questions about a role that the service serves no more")
 
+		h.serves(false)
 		service.Does(func() {
 			service.Unsettled, service.Copies = false, []native.RoleMailCopy{{Copy: "a", Seq: 2, Body: bodyOf("a", "")}}
 		})
