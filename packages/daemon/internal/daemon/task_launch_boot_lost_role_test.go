@@ -2,10 +2,8 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
@@ -22,7 +20,7 @@ import (
 )
 
 // The daemon boots again after the role of a later task left the repository, or its model left
-// the deployment. The boot restores the running task, starts the other ready task, and fails the
+// the deployment. The boot restores the running task, starts the other ready task, and refuses the
 // later task's launch alone. The reason goes to the issue's architect, and the controller gets no
 // copy of it.
 func TestABootWithoutALaterTasksRoleOrModelStartsTheOtherTasksAndTellsOnlyTheArchitect(t *testing.T) {
@@ -54,7 +52,6 @@ func TestABootWithoutALaterTasksRoleOrModelStartsTheOtherTasksAndTellsOnlyTheArc
 			r := newIssueRig(t)
 			r.sup.store, r.sup.deps.Store = st, st
 			r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
-			r.sup.deps.Limits.LaunchFailures = 1
 			stateDir := t.TempDir()
 			composer, err := prompts.New(stateDir)
 			if err != nil {
@@ -125,16 +122,10 @@ func TestABootWithoutALaterTasksRoleOrModelStartsTheOtherTasksAndTellsOnlyTheArc
 			w := runtimeOn(booted)
 
 			launched := w.launchSelectedTask(ctx, snapshot, slots["check"])
-			refused, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, "check", checkAttempt)
-			if err != nil || !found {
-				t.Fatalf("the later task has no launch (launch error %v): found %t, %v", launched, found, err)
+			if spawned := r.rt.CallsOf("Spawn"); launched != nil || len(spawned) != 1 {
+				t.Fatalf("the later task's launch returned %v after %d starts, want no error and no start beyond the implementer of before the boot", launched, len(spawned))
 			}
-			failed, found, err := st.ReadClaim(ctx, refused.Claim)
-			if err != nil || !found || failed.State != supervise.StateExhausted || failed.FailureCause != supervise.CauseLaunchRefused ||
-				!strings.Contains(failed.Failure, tc.reason) || len(r.rt.CallsOf("Spawn")) != 1 {
-				t.Fatalf("the later task's launch left claim %+v (found %t, %v) after %d starts, launch error %v; want it exhausted before any process as launch_refused naming %q",
-					failed, found, err, len(r.rt.CallsOf("Spawn")), launched, tc.reason)
-			}
+			refused := requireUnchargedRefusal(t, st, custodyTestIssue, "check", checkAttempt)
 			for _, key := range []string{"test", "build", "check"} {
 				if err := w.launchSelectedTask(ctx, snapshot, slots[key]); err != nil {
 					t.Fatalf("reconcile task %s after the boot: %v", key, err)
@@ -156,20 +147,7 @@ func TestABootWithoutALaterTasksRoleOrModelStartsTheOtherTasksAndTellsOnlyTheArc
 			if controllerRows != 0 {
 				t.Fatalf("the refused launch queued %d controller notices, want none: its reason goes to the issue's architect alone", controllerRows)
 			}
-			var payload []byte
-			if err := st.Pool().QueryRow(ctx, `select min(payload::text) from outbox
-				where issue = $1 and kind = 'notice' and payload->>'kind' = 'worker-died'
-				having count(*) = 1`, custodyTestIssue).Scan(&payload); err != nil {
-				t.Fatalf("expected one failed-launch notice for the architect: %v", err)
-			}
-			var notice record.Notice
-			if err := json.Unmarshal(payload, &notice); err != nil {
-				t.Fatal(err)
-			}
-			if notice.Role != claim.Role(tc.later.Role) || notice.Failure == nil || notice.Failure.Cause != string(supervise.CauseLaunchRefused) ||
-				!strings.Contains(notice.Failure.Detail, tc.reason) {
-				t.Fatalf("the architect's notice = %+v with failure %+v, want the %s launch refused for %q", notice, notice.Failure, tc.later.Role, tc.reason)
-			}
+			requireOneRoleRefusal(t, workerDiedNotices(t, st, custodyTestIssue), claim.Role(tc.later.Role), "Task check, attempt "+checkAttempt+", launch 1.", tc.reason)
 
 			const architectSession = "ses_boot_architect"
 			architects, _ := newOutboxSupervisor(t, "legion", t.TempDir())

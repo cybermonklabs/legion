@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -574,44 +575,10 @@ func TestATaskWhoseRoleCannotLaunchTellsTheArchitectWhileOtherTasksStart(t *test
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
-			st := taskCustodyTestStore(t)
-			r := newIssueRig(t)
-			r.sup.store, r.sup.deps.Store = st, st
-			r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
-			r.sup.deps.Limits.LaunchFailures = 1
-			stateDir := t.TempDir()
-			composer, err := prompts.New(stateDir)
-			if err != nil {
-				t.Fatal(err)
-			}
-			repo := ghrepo.MustParse("acme/widgets")
-			r.sup.deps.Specs = specs{stateDir: stateDir, project: r.project, runtimeName: "tmux", prompts: composer, models: []string{listed},
-				repository: func(context.Context, string) (launchRepository, error) {
-					return launchRepository{Repo: repo, DefaultBranch: "main"}, nil
-				},
-				repositoryRoles: func(context.Context, ghrepo.Repository, string) ([]stepplan.PlanRole, error) {
-					return []stepplan.PlanRole{{Name: "checker", Type: stepplan.TypeTesting, Model: tc.roleModel, Prompt: "Check the build."}}, nil
-				}}
-			client := &roleLaunchDispatch{roleTypes: map[string][]string{}}
-			w := &workflowRuntime{bootStore: st, pool: taskImportGatedOutboxPool(t, st.Pool()), records: record.NewStore(), dispatch: client,
-				dispatchProject: "LEGION", projectID: r.project, outbox: &outbox{supervisor: r.sup}, limits: r.sup.deps.Limits, log: quietLogger()}
-			snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true}
-			slots := map[string]dispatch.WorkflowTaskSlot{}
-			for key, attempt := range map[string]struct {
-				id   string
-				task dispatch.WorkflowTask
-			}{"check": {checkAttempt, tc.task}, "build": {buildAttempt, dispatch.WorkflowTask{ID: "build", Role: "implementer"}}} {
-				take, err := st.ReserveTaskTake(ctx, custodyTestIssue, key, 5)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := st.RecordTaskTake(ctx, take, attempt.id); err != nil {
-					t.Fatal(err)
-				}
-				snapshot.Attempts = append(snapshot.Attempts, dispatch.WorkflowAttempt{ID: attempt.id, TaskKey: key, TeamRun: take.TeamRun,
-					Definition: attempt.task, Current: true})
-				slots[key] = dispatch.WorkflowTaskSlot{Key: key, TeamRun: take.TeamRun, Attempt: attempt.id, LaunchReady: true, ReadinessRevision: 6}
-			}
+			g := newRoleRefusalRig(t, tc.roleModel)
+			g.take("check", checkAttempt, tc.task, 5)
+			g.take("build", buildAttempt, dispatch.WorkflowTask{ID: "build", Role: "implementer"}, 5)
+			st, r, w, client, snapshot, slots := g.st, g.r, g.w, g.client, g.snapshot, g.slots
 
 			launchErr := w.launchSelectedTask(ctx, snapshot, slots["check"])
 			spawned := r.rt.CallsOf("Spawn")
@@ -624,19 +591,10 @@ func TestATaskWhoseRoleCannotLaunchTellsTheArchitectWhileOtherTasksStart(t *test
 				}
 				return
 			}
-			if len(spawned) != 0 {
-				t.Fatalf("the refused role started %d processes, want none: %+v", len(spawned), spawned)
+			if launchErr != nil || len(spawned) != 0 {
+				t.Fatalf("the refused role returned %v and started %d processes, want no error and none: %+v", launchErr, len(spawned), spawned)
 			}
-			launch, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, "check", checkAttempt)
-			if err != nil || !found {
-				t.Fatalf("read the refused launch: found %t, %v", found, err)
-			}
-			failed, found, err := st.ReadClaim(ctx, launch.Claim)
-			if err != nil || !found || failed.State != supervise.StateExhausted || failed.FailureCause != supervise.CauseLaunchRefused ||
-				!strings.Contains(failed.Failure, tc.reason) {
-				t.Fatalf("the refused launch left claim %+v (found %t, %v), launch error %v; want it exhausted as launch_refused naming %q",
-					failed, found, err, launchErr, tc.reason)
-			}
+			launch := requireUnchargedRefusal(t, st, custodyTestIssue, "check", checkAttempt)
 
 			if err := w.launchSelectedTask(ctx, snapshot, slots["build"]); err != nil {
 				t.Fatalf("start the unrelated implementer after the refusal: %v", err)
@@ -648,22 +606,7 @@ func TestATaskWhoseRoleCannotLaunchTellsTheArchitectWhileOtherTasksStart(t *test
 			if err := w.launchSelectedTask(ctx, snapshot, slots["check"]); err != nil {
 				t.Fatalf("observe the refused launch: %v", err)
 			}
-			var payload []byte
-			if err := st.Pool().QueryRow(ctx, `select min(payload::text) from outbox
-				where issue = $1 and kind = 'notice' and payload->>'kind' = 'worker-died'
-				having count(*) = 1`, custodyTestIssue).Scan(&payload); err != nil {
-				t.Fatalf("expected one failed-launch notice for the architect: %v", err)
-			}
-			var notice record.Notice
-			if err := json.Unmarshal(payload, &notice); err != nil {
-				t.Fatal(err)
-			}
-			if notice.Role != claim.Role(tc.task.Role) || notice.Reason != "Task check, attempt "+checkAttempt+", launch 1." ||
-				notice.Failure == nil || notice.Failure.Cause != string(supervise.CauseLaunchRefused) ||
-				!strings.Contains(notice.Failure.Detail, tc.reason) {
-				t.Fatalf("the architect's notice is %+v with failure %+v, want the %s launch of task check refused for %q",
-					notice, notice.Failure, tc.task.Role, tc.reason)
-			}
+			requireOneRoleRefusal(t, workerDiedNotices(t, st, custodyTestIssue), claim.Role(tc.task.Role), "Task check, attempt "+checkAttempt+", launch 1.", tc.reason)
 			if spawned := r.rt.CallsOf("Spawn"); len(spawned) != 1 {
 				t.Fatalf("the observation started %d processes, want the implementer's alone", len(spawned))
 			}
@@ -713,7 +656,6 @@ func TestATaskAnotherTeamTookWhoseRoleCannotLaunchTellsOnlyThatTeamsArchitect(t 
 			r := newIssueRig(t)
 			r.sup.store, r.sup.deps.Store = st, st
 			r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
-			r.sup.deps.Limits.LaunchFailures = 1
 			stateDir := t.TempDir()
 			composer, err := prompts.New(stateDir)
 			if err != nil {
@@ -735,18 +677,12 @@ func TestATaskAnotherTeamTookWhoseRoleCannotLaunchTellsOnlyThatTeamsArchitect(t 
 				ReadinessRevision: take.ReadinessRevision}
 
 			launchErr := w.applyOutsideTask(ctx, source, slot, source.Attempts[0], client, nil)
-			if spawned := r.rt.CallsOf("Spawn"); len(spawned) != 0 {
-				t.Fatalf("the refused role started %d processes, want none: %+v", len(spawned), spawned)
+			if spawned := r.rt.CallsOf("Spawn"); launchErr != nil || len(spawned) != 0 {
+				t.Fatalf("the refused role returned %v and started %d processes, want no error and none: %+v", launchErr, len(spawned), spawned)
 			}
-			launch, found, err := st.LatestTaskLaunch(ctx, take.Issue, take.Task, custodyTestAttempt)
-			if err != nil || !found {
-				t.Fatalf("read the refused launch (launch error %v): found %t, %v", launchErr, found, err)
-			}
-			failed, found, err := st.ReadClaim(ctx, launch.Claim)
-			if issue, _ := launch.Claim.Issue(); err != nil || !found || issue != custodyTestIssue || failed.State != supervise.StateExhausted ||
-				failed.FailureCause != supervise.CauseLaunchRefused || !strings.Contains(failed.Failure, tc.reason) {
-				t.Fatalf("the refused launch left claim %s %+v (found %t, %v), launch error %v; want the taking team's claim exhausted as launch_refused naming %q",
-					launch.Claim, failed, found, err, launchErr, tc.reason)
+			launch := requireUnchargedRefusal(t, st, take.Issue, take.Task, custodyTestAttempt)
+			if issue, _ := launch.Claim.Issue(); issue != custodyTestIssue {
+				t.Fatalf("the refused launch holds claim %s, want a claim of %s, the team that took task %s", launch.Claim, custodyTestIssue, take.Task)
 			}
 			notices := func() map[string][]record.Notice {
 				t.Helper()
@@ -788,17 +724,6 @@ func TestATaskAnotherTeamTookWhoseRoleCannotLaunchTellsOnlyThatTeamsArchitect(t 
 				t.Fatalf("observe the refused launch: %v", err)
 			}
 			wantOneNotice("after a second pass")
-			if _, err := st.Pool().Exec(ctx, `update task_agent_launches set ended_at = now() where binding_id = $1::uuid`, launch.BindingID); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := st.ReserveTaskLaunch(ctx, claim.TaskLaunch{Issue: take.Issue, Task: take.Task, Attempt: custodyTestAttempt, Launch: 2},
-				take.TeamRun, launch.Claim); err != nil {
-				t.Fatal(err)
-			}
-			if err := w.applyOutsideTask(ctx, source, slot, source.Attempts[0], client, nil); err != nil {
-				t.Fatalf("pass over the unstarted launch 2 of the gone claim: %v", err)
-			}
-			wantOneNotice("after launch 2 waits unstarted on the claim that launch 1 left gone")
 		})
 	}
 }
@@ -830,4 +755,105 @@ func (d *roleLaunchDispatch) sent(attempt string) []string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.roleTypes[attempt]
+}
+
+type roleRefusalRig struct {
+	t        *testing.T
+	st       *store.Store
+	r        *issueRig
+	w        *workflowRuntime
+	client   *roleLaunchDispatch
+	snapshot dispatch.WorkflowSnapshot
+	slots    map[string]dispatch.WorkflowTaskSlot
+}
+
+func newRoleRefusalRig(t *testing.T, roleModel string) *roleRefusalRig {
+	t.Helper()
+	st := taskCustodyTestStore(t)
+	r := newIssueRig(t)
+	r.sup.store, r.sup.deps.Store = st, st
+	r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
+	stateDir := t.TempDir()
+	composer, err := prompts.New(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := ghrepo.MustParse("acme/widgets")
+	r.sup.deps.Specs = specs{stateDir: stateDir, project: r.project, runtimeName: "tmux", prompts: composer, models: []string{customRoleListed},
+		repository: func(context.Context, string) (launchRepository, error) {
+			return launchRepository{Repo: repo, DefaultBranch: "main"}, nil
+		},
+		repositoryRoles: func(context.Context, ghrepo.Repository, string) ([]stepplan.PlanRole, error) {
+			return []stepplan.PlanRole{{Name: "checker", Type: stepplan.TypeTesting, Model: roleModel, Prompt: "Check the build."}}, nil
+		}}
+	client := &roleLaunchDispatch{roleTypes: map[string][]string{}}
+	w := &workflowRuntime{bootStore: st, pool: taskImportGatedOutboxPool(t, st.Pool()), records: record.NewStore(), dispatch: client,
+		dispatchProject: "LEGION", projectID: r.project, outbox: &outbox{supervisor: r.sup}, limits: r.sup.deps.Limits, log: quietLogger()}
+	return &roleRefusalRig{t: t, st: st, r: r, w: w, client: client,
+		snapshot: dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true},
+		slots:    map[string]dispatch.WorkflowTaskSlot{}}
+}
+
+func (g *roleRefusalRig) take(key, attempt string, task dispatch.WorkflowTask, revision int64) {
+	g.t.Helper()
+	take, err := g.st.ReserveTaskTake(g.t.Context(), custodyTestIssue, key, revision)
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	if err := g.st.RecordTaskTake(g.t.Context(), take, attempt); err != nil {
+		g.t.Fatal(err)
+	}
+	g.snapshot.Attempts = append(g.snapshot.Attempts, dispatch.WorkflowAttempt{ID: attempt, TaskKey: key, TeamRun: take.TeamRun,
+		Definition: task, Current: true})
+	g.slots[key] = dispatch.WorkflowTaskSlot{Key: key, TeamRun: take.TeamRun, Attempt: attempt, LaunchReady: true, ReadinessRevision: revision + 1}
+}
+
+func workerDiedNotices(t *testing.T, st *store.Store, issue string) []record.Notice {
+	t.Helper()
+	rows, err := st.Pool().Query(t.Context(), `select payload from outbox
+		where issue = $1 and kind = 'notice' and payload->>'kind' = 'worker-died' order by id`, issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var notices []record.Notice
+	for rows.Next() {
+		var payload []byte
+		if err := rows.Scan(&payload); err != nil {
+			t.Fatal(err)
+		}
+		var notice record.Notice
+		if err := json.Unmarshal(payload, &notice); err != nil {
+			t.Fatal(err)
+		}
+		notices = append(notices, notice)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return notices
+}
+
+func requireUnchargedRefusal(t *testing.T, st *store.Store, issue, task, attempt string) store.SavedTaskLaunch {
+	t.Helper()
+	launch, found, err := st.LatestTaskLaunch(t.Context(), issue, task, attempt)
+	if err != nil || !found {
+		t.Fatalf("read the refused launch of task %s: found %t, %v", task, found, err)
+	}
+	held, found, err := st.ReadClaim(t.Context(), launch.Claim)
+	if err != nil || !found || launch.Launch != 1 || launch.ProcessGeneration != 0 || held.State != supervise.StateQueued ||
+		held.Budgets.LaunchFailures != 0 || held.LastStartFailure != "" || held.FailureCause != "" {
+		t.Fatalf("the refused launch %+v left claim %s %+v (found %t, %v); want launch 1 unbound and the claim queued with no launch failure charged",
+			launch, launch.Claim, held, found, err)
+	}
+	return launch
+}
+
+func requireOneRoleRefusal(t *testing.T, notices []record.Notice, role claim.Role, wantReason, reason string) {
+	t.Helper()
+	if len(notices) != 1 || notices[0].Kind != "worker-died" || notices[0].Role != role || notices[0].Reason != wantReason ||
+		notices[0].Failure == nil || notices[0].Failure.Cause != string(supervise.CauseLaunchRefused) ||
+		!strings.Contains(notices[0].Failure.Detail, reason) || notices[0].Failure.StartFailure != notices[0].Failure.Detail {
+		t.Fatalf("the architect's notices are %+v; want one worker-died for role %s, %q, refused as launch_refused for %q", notices, role, wantReason, reason)
+	}
 }

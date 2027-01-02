@@ -325,7 +325,6 @@ func TestOutsideTaskLaunchRefusalReachesOnlyTheTakingTeamsArchitect(t *testing.T
 	rig := newIssueRig(t)
 	rig.sup.store, rig.sup.deps.Store = local, local
 	rig.sup.deps.TaskClaim, rig.sup.deps.TaskProcessHeld = local.HasTaskClaim, local.TaskProcessHeld
-	rig.sup.deps.Limits.LaunchFailures = 1
 	const missingRole, missingModelRole = "auditor", "custom-checker"
 	const listedModel, missingModel = "test-provider/listed", "test-provider/unlisted"
 	const repository = "acme/widgets"
@@ -462,11 +461,15 @@ func TestOutsideTaskLaunchRefusalReachesOnlyTheTakingTeamsArchitect(t *testing.T
 			if !found || !held || !slot.LaunchReady || attempt.TeamIssue != takingIssue || attempt.TeamRun != takingRun {
 				t.Fatalf("Dispatch did not give %s to the outside team: slot %+v, attempt %+v", key, slot, attempt)
 			}
-			if err := w.runSelectedTask(ctx, s.client, source, slot, attempt); err != nil && !errors.Is(err, supervise.ErrLaunchesRanOut) {
+			if err := w.runSelectedTask(ctx, s.client, source, slot, attempt); err != nil {
 				t.Fatalf("attempt to launch %s: %v", key, err)
 			}
 			if roleReads.Load() <= before || len(rig.rt.CallsOf("Spawn")) != 0 || len(rig.rt.CallsOf("Resume")) != 0 {
-				t.Fatalf("the attempt did not reach role lookup and fail before runtime start: role reads %d to %d, runtime calls %+v", before, roleReads.Load(), rig.rt.Calls())
+				t.Fatalf("the attempt did not reach role lookup and stop before runtime start: role reads %d to %d, runtime calls %+v", before, roleReads.Load(), rig.rt.Calls())
+			}
+			launch := requireUnchargedRefusal(t, local, planIssue, key, grant.Attempt)
+			if issue, _ := launch.Claim.Issue(); issue != takingIssue {
+				t.Fatalf("the refused launch of %s holds claim %s, want a claim of %s, the team that took it", key, launch.Claim, takingIssue)
 			}
 			if err := s.runner.RunOnce(ctx); err != nil {
 				t.Fatal(err)
@@ -524,7 +527,7 @@ func readRefusalMailbox(t *testing.T, live *realServiceRig, publisher notify.Rol
 	return nil
 }
 
-func TestASelectedTaskWhoseRoleCannotResolveFailsItsLaunchAndTellsTheArchitectWhy(t *testing.T) {
+func TestASelectedTaskWhoseRoleCannotResolveStartsNothingAndTellsTheArchitectWhy(t *testing.T) {
 	t.Parallel()
 	const task, listed, unlisted = "build", "test-provider/listed", "test-provider/unlisted"
 	for _, tc := range []struct {
@@ -562,7 +565,6 @@ func TestASelectedTaskWhoseRoleCannotResolveFailsItsLaunchAndTellsTheArchitectWh
 			rig := newIssueRig(t)
 			rig.sup.store, rig.sup.deps.Store = st, st
 			rig.sup.deps.TaskClaim, rig.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
-			rig.sup.deps.Limits.LaunchFailures = 1
 			if len(tc.inputs) == 0 {
 				rig.sup.deps.Specs = specs{stateDir: t.TempDir(), project: "legion", models: []string{listed},
 					repositoryRoles: func(context.Context, ghrepo.Repository, string) ([]stepplan.PlanRole, error) {
@@ -592,24 +594,10 @@ func TestASelectedTaskWhoseRoleCannotResolveFailsItsLaunchAndTellsTheArchitectWh
 			snapshot.Tasks = []dispatch.WorkflowTaskSlot{slot}
 			client.snapshot = &snapshot
 			launched := w.launchSelectedTask(ctx, snapshot, slot)
-			launch, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, task, custodyTestAttempt)
-			if err != nil || !found {
-				t.Fatalf("the selected task has no launch (launch error %v): found %t, %v", launched, found, err)
+			if spawned := rig.rt.CallsOf("Spawn"); launched != nil || len(spawned) != 0 {
+				t.Fatalf("the refused %s task returned %v and started %d processes, want no error and none", tc.role, launched, len(spawned))
 			}
-			failed, found, err := st.ReadClaim(ctx, launch.Claim)
-			if err != nil || !found || len(rig.rt.CallsOf("Spawn")) != 0 {
-				t.Fatalf("the refused %s claim has state %s, found %t (%v), and %d process starts",
-					tc.role, failed.State, found, err, len(rig.rt.CallsOf("Spawn")))
-			}
-			if len(tc.inputs) != 0 {
-				if failed.State != supervise.StateQueued || failed.Budgets.LaunchFailures != 0 || failed.LastStartFailure != "" {
-					t.Fatalf("the unjoined check claim is %s with %d launch failures and start failure %q, want it queued and uncharged",
-						failed.State, failed.Budgets.LaunchFailures, failed.LastStartFailure)
-				}
-			} else if failed.State != supervise.StateExhausted || !strings.Contains(failed.LastStartFailure, tc.reason) {
-				t.Fatalf("the unavailable %s claim is %s with start failure %q, want it exhausted with %q",
-					tc.role, failed.State, failed.LastStartFailure, tc.reason)
-			}
+			requireUnchargedRefusal(t, st, custodyTestIssue, task, custodyTestAttempt)
 			if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
 				t.Fatalf("observe the failed task launch: %v", err)
 			}
