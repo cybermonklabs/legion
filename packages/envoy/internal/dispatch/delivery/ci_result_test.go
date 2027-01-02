@@ -35,10 +35,16 @@ func ciTestState(checks ...cistore.Check) cistore.State {
 func TestTheCIVerdictIsRedAtTheFirstFailedRequiredCheckAndGreenWhenEveryRequiredCheckPassed(t *testing.T) {
 	t.Parallel()
 	run := func(id int) string { return fmt.Sprintf("https://github.com/acme/tools/runs/%d", id) }
+	censusOpen := func(checks ...cistore.Check) cistore.State {
+		st := ciTestState(checks...)
+		st.RunsWhole = false
+		return st
+	}
 	for _, tc := range []struct {
 		name        string
 		required    []string
 		st          cistore.State
+		unresolved  bool
 		verdict     string
 		failed      []CICheck
 		running     []string
@@ -76,6 +82,16 @@ func TestTheCIVerdictIsRedAtTheFirstFailedRequiredCheckAndGreenWhenEveryRequired
 			verdict: CIRed, failed: []CICheck{{"deploy/preview", "https://ci.example.test/7"}},
 		},
 		{
+			name: "a lone failed required run is red while the run census is not whole", required: []string{"build", "lint"},
+			st:         censusOpen(ciTestCheck(t, "build", 1, "completed", "failure"), ciTestCheck(t, "lint", 2, "in_progress", "")),
+			unresolved: true, verdict: CIRed, failed: []CICheck{{"build", run(1)}}, running: []string{"lint"},
+		},
+		{
+			name: "passed required runs give no verdict while the run census is not whole", required: []string{"build", "lint"},
+			st:         censusOpen(ciTestCheck(t, "build", 1, "completed", "success"), ciTestCheck(t, "lint", 2, "completed", "success")),
+			unresolved: true, verdict: "",
+		},
+		{
 			name:    "without branch rules a failed check is red and every check counts",
 			st:      ciTestState(ciTestCheck(t, "a", 1, "completed", "failure"), ciTestCheck(t, "b", 2, "in_progress", "")),
 			verdict: CIRed, failed: []CICheck{{"a", run(1)}}, running: []string{"b"},
@@ -88,6 +104,12 @@ func TestTheCIVerdictIsRedAtTheFirstFailedRequiredCheckAndGreenWhenEveryRequired
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			if tc.unresolved {
+				details := cistore.SummaryOf(tc.st).CheckRunDetails
+				if len(details) == 0 || slices.ContainsFunc(details, func(run cistore.CheckRunDetail) bool { return run.Disposition != "unresolved" }) {
+					t.Fatalf("the fixture's runs are %+v, want every run unresolved", details)
+				}
+			}
 			var result CIResult
 			judgeCI(tc.st, tc.required, &result)
 			if result.Verdict != tc.verdict || !slices.Equal(result.Failed, tc.failed) || !slices.Equal(result.Running, tc.running) ||
