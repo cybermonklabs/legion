@@ -773,17 +773,18 @@ func TestTheRelayOfAHeldSessionRestartsAtThePaceOfItsWaitUntilTheSessionRegister
 			requirePace := func() {
 				t.Helper()
 				testwait.Until(t, "one write of the entry for each restart", func() (string, bool) {
+					seen := judged.Load()
 					_, revision, err := rig.deps.sessions.GetRevision(sessionID)
 					held, writes := max(0, counted(filterAfterRestart, rowAbsent)), int64(revision-registered)
 					pace := fmt.Sprintf("after %s the relay restarted %d times and the entry was written %d times, want %d of each; the relays' loop has judged the entry at revision %d of %d",
-						fake.Now().Sub(began), held, writes, restarts, judged.Load(), revision)
+						fake.Now().Sub(began), held, writes, restarts, seen, revision)
 					if err != nil || max(held, writes) > restarts {
 						t.Fatalf("%s (%v)", pace, err)
 					}
 					if woke := resumed.Load(); woke > registered {
 						t.Fatalf("%s, and it took revision %d, which the hold wrote back, for a registration", pace, woke)
 					}
-					return pace, min(held, writes) == restarts && (writes == 0 || judged.Load() == revision)
+					return pace, min(held, writes) == restarts && (writes == 0 || seen == revision)
 				})
 			}
 			for wait := relayRetryFirst; wait <= 8*relayRetryFirst; wait *= 2 {
