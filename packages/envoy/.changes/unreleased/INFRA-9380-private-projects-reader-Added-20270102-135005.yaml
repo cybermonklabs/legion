@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  `envoybus.PrivateProjectsReader` reads the list of private projects for a client that may only
+  look the bucket up, such as theorem-session's watch under `natsgrant.SessionWatch()`, with its
+  replies under the caller's inbox prefix. It reads the list by the listener's own code
+  (`bus.ReadPrivateProjects`): a missing bucket, no completion marker
+  (`envoybus.ErrPrivateProjectsUnsynced`), a marker that Dispatch did not write
+  (`envoybus.ErrPrivateProjectsMarker`), a refused read or a listed key it cannot read is an error
+  and no list.
+time: 2027-01-02T13:50:05Z
+custom:
+  Issue: INFRA-9380

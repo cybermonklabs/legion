@@ -1335,3 +1335,118 @@ func TestThePrivateProjectsWriterTakesTheHandedCredential(t *testing.T) {
 	t.Cleanup(writer.Close)
 	testwait.Eventually(t, "the writer's connection, admitted through the handed token", writer.Connected)
 }
+
+// TestPrivateProjectsReaderRequiresASynchronizedSnapshot reads the list under theorem-session's watch's
+// grant (natsgrant.SessionWatch), which looks the bucket up by its stream info and stream message get
+// alone. The reader gives a list only where the completion marker is there and counts, as the listener
+// reads it (bus.ReadPrivateProjects), and a grant without the message get is refused.
+func TestPrivateProjectsReaderRequiresASynchronizedSnapshot(t *testing.T) {
+	t.Parallel()
+	withoutInbox, err := envoybus.ConnectPrivateProjectsReader(t.Name(), nil, nil, "")
+	require.ErrorContains(t, err, "inbox prefix")
+	require.Nil(t, withoutInbox)
+
+	readSeed, readPublic := testnats.User(t)
+	deniedSeed, deniedPublic := testnats.User(t)
+	watch := natsgrant.SessionWatch()
+	grant := testnats.Grant{
+		Publish:   testnats.GrantRules{Allow: watch.Publish, Deny: watch.PublishDeny},
+		Subscribe: testnats.GrantRules{Allow: watch.Subscribe, Deny: watch.SubscribeDeny},
+	}
+	messageGet := "$JS.API.STREAM.MSG.GET.KV_" + bus.PrivateProjectsBucket
+	require.Contains(t, grant.Publish.Allow, messageGet)
+	denied := grant
+	denied.Publish.Allow = slices.DeleteFunc(slices.Clone(grant.Publish.Allow), func(subject string) bool { return subject == messageGet })
+	hub := testnats.StartGranted(t,
+		testnats.GrantedUser{Public: readPublic, Grant: grant},
+		testnats.GrantedUser{Public: deniedPublic, Grant: denied},
+	)
+	admin := adminOf(t, hub)
+	_, err = admin.AddStream(&nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: nats.MemoryStorage})
+	require.NoError(t, err)
+	readerFor := func(seed, url string) *envoybus.PrivateProjectsReader {
+		reader, err := envoybus.ConnectPrivateProjectsReader(t.Name(), []string{url}, func(key string) (string, bool) {
+			if key == bus.NkeySeedEnvVar {
+				return seed, true
+			}
+			return "", false
+		}, natsgrant.SessionWatchInbox)
+		require.NoError(t, err)
+		t.Cleanup(reader.Close)
+		testwait.Eventually(t, "the private projects reader to connect", reader.Connected)
+		return reader
+	}
+	reader := readerFor(readSeed, hub.URL())
+	ctx := testnats.Context(t)
+	projects, err := reader.Read(ctx)
+	require.True(t, envoybus.BucketMissing(err), "read of an absent bucket returned %v", err)
+	require.Nil(t, projects)
+
+	require.NoError(t, bustest.ProvisionPrivateProjects(admin, 1))
+	bucket, err := admin.KeyValue(bus.PrivateProjectsBucket)
+	require.NoError(t, err)
+	require.NoError(t, bucket.Delete(bus.PrivateProjectsSyncedKey))
+	for _, key := range []string{"SECOND", "FIRST"} {
+		_, err := bucket.Put(key, []byte("private"))
+		require.NoError(t, err)
+	}
+	projects, err = reader.Read(ctx)
+	require.ErrorIs(t, err, envoybus.ErrPrivateProjectsUnsynced, "a bucket with no completion marker")
+	require.Nil(t, projects)
+
+	_, err = bucket.Put(bus.PrivateProjectsSyncedKey, []byte("by hand"))
+	require.NoError(t, err)
+	projects, err = reader.Read(ctx)
+	require.ErrorIs(t, err, envoybus.ErrPrivateProjectsMarker, "a completion marker that holds no time")
+	require.Nil(t, projects)
+
+	_, err = bucket.Put(bus.PrivateProjectsSyncedKey, []byte(time.Now().UTC().Format(time.RFC3339Nano)))
+	require.NoError(t, err)
+	projects, err = reader.Read(ctx)
+	require.NoError(t, err, "a complete list under the watch's grant")
+	require.Equal(t, []string{"FIRST", "SECOND"}, projects)
+
+	projects, err = readerFor(deniedSeed, hub.URL()).Read(ctx)
+	require.ErrorIs(t, err, envoybus.ErrRefused, "a grant without the stream message get")
+	require.Nil(t, projects)
+
+	t.Run("deletion after listing", func(t *testing.T) {
+		proxy := bustest.StartUnreadableKeys(t, hub.URL(), bus.PrivateProjectsBucket)
+		subject := testnats.KVSubject(bus.PrivateProjectsBucket, "FIRST")
+		deleted := sync.OnceFunc(func() {
+			if err := bucket.Delete("FIRST"); err != nil {
+				t.Errorf("delete the listed key before its lookup: %v", err)
+			}
+		})
+		proxy.Before(func(read bustest.StoredRead) {
+			if read.Subject == subject {
+				deleted()
+			}
+		})
+		projects, err := readerFor(readSeed, proxy.URL()).Read(ctx)
+		require.NoError(t, err)
+		require.Equal(t, []string{"SECOND"}, projects)
+		_, err = bucket.Get("FIRST")
+		require.ErrorIs(t, err, nats.ErrKeyNotFound)
+	})
+
+	t.Run("unreadable listed key", func(t *testing.T) {
+		proxy := bustest.StartUnreadableKeys(t, hub.URL(), bus.PrivateProjectsBucket)
+		proxy.Fail(bustest.LastRead, testnats.KVSubject(bus.PrivateProjectsBucket, "SECOND"), -1)
+		projects, err := readerFor(readSeed, proxy.URL()).Read(ctx)
+		require.ErrorIs(t, err, bus.ErrUnreadableSubject)
+		require.Nil(t, projects)
+	})
+
+	require.NoError(t, bucket.Delete("SECOND"))
+	projects, err = reader.Read(ctx)
+	require.NoError(t, err)
+	require.Equal(t, []string{}, projects, "a synchronized bucket with no private projects returns an explicit empty slice")
+
+	_, err = bucket.Put("THIRD", []byte("private"))
+	require.NoError(t, err)
+	require.NoError(t, bucket.Delete(bus.PrivateProjectsSyncedKey))
+	projects, err = reader.Read(ctx)
+	require.ErrorIs(t, err, envoybus.ErrPrivateProjectsUnsynced)
+	require.Nil(t, projects)
+}

@@ -141,7 +141,7 @@ func TestAFollowedWakeForSlackNeedsNoPrivateList(t *testing.T) {
 		state func(*privateProjects)
 	}{
 		{"unread_list", func(*privateProjects) {}},
-		{"absent_bucket", func(list *privateProjects) { list.recordAbsent(errPrivateProjectsUnsynced, list.now()) }},
+		{"absent_bucket", func(list *privateProjects) { list.recordAbsent(bus.ErrPrivateProjectsUnsynced, list.now()) }},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

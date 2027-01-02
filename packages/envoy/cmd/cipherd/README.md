@@ -60,7 +60,7 @@ A deployment lists one entry: two readers of the one durable would each take a s
 The durable is a protected consumer, so no other grant that the auth service issues,
 and no static user a hub builds from `natsgrant`, can take it over.
 
-The watch reads the private projects bucket with two raw requests, and makes no consumer of it:
+The watch reads the private projects bucket through `envoybus.PrivateProjectsReader`, which sends two raw requests and makes no consumer of it:
 
 1. `$JS.API.STREAM.INFO.KV_envoy_private_projects` with `{"subjects_filter":"$KV.envoy_private_projects.>"}` lists the keys that the stream holds, page by page with `offset`.
 2. `$JS.API.STREAM.MSG.GET.KV_envoy_private_projects` with `{"last_by_subj":"$KV.envoy_private_projects.<key>"}` reads one key's last record from the stream's leader.
@@ -74,6 +74,8 @@ The watch reads the private projects bucket with two raw requests, and makes no 
 The bucket holds one key for each private project, and the key `synced`.
 The list is complete only while the key `synced` holds a time in RFC 3339 form with nanoseconds, in UTC, as Dispatch writes it (`time.RFC3339Nano`). Where `synced` is missing or holds anything else, the list is unknown, and the watch fails closed: it suspends no session whose token lists a project.
 `bus.PrivateProjectsMarkerCounts` (`internal/bus/private_projects_writer.go`) is the code that enforces this rule: the listener and the role service count the marker only through it, and Dispatch's writer writes the marker again where it does not count.
+`envoybus.PrivateProjectsReader` lists and judges the bucket by the listener's own code (`bus.ReadPrivateProjects`), so the watch counts a list as complete by the same rule as a listener.
+Unlike a listener, it takes no key from another copy of the stream, since its grant makes no consumer: a key that the leader lists and cannot read leaves it with no list.
 nats.go's key-value `Get`, `Keys`, `ListKeys` and `Watch` send a direct get or create a consumer, so they fail under this grant.
 
 The watch goes live in this order.

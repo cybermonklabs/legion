@@ -2,6 +2,7 @@ package envoybus
 
 import (
 	"context"
+	"errors"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/natscred"
@@ -10,6 +11,68 @@ import (
 var ErrRefused error = bus.ErrPublishDenied
 
 func BucketMissing(err error) bool { return bus.BucketMissing(err) }
+
+var (
+	// ErrPrivateProjectsUnsynced means that the bucket of private projects holds no completion marker.
+	ErrPrivateProjectsUnsynced error = bus.ErrPrivateProjectsUnsynced
+	// ErrPrivateProjectsMarker means that the bucket's completion marker is none that Dispatch wrote: the
+	// NATS server wrote it, or it holds no UTC time in RFC3339Nano.
+	ErrPrivateProjectsMarker error = bus.ErrPrivateProjectsMarker
+)
+
+// PrivateProjectsReader reads the list of private projects by the listener's rule, and writes nothing.
+type PrivateProjectsReader struct {
+	client *bus.Client
+}
+
+// ConnectPrivateProjectsReader connects in the background with the credential that environment names.
+// The credential needs the stream info and the stream message get of the bucket's stream, and the
+// replies under inboxPrefix, which is the connection's inbox prefix. An empty inboxPrefix is refused.
+func ConnectPrivateProjectsReader(name string, urls []string, environment func(string) (string, bool), inboxPrefix string) (*PrivateProjectsReader, error) {
+	if inboxPrefix == "" {
+		return nil, errors.New("the private projects reader needs an inbox prefix")
+	}
+	options := append(connectOptions(name, environment), bus.WithInboxPrefix(inboxPrefix))
+	client, err := bus.Connect(urls, options...)
+	if err != nil {
+		return nil, err
+	}
+	return &PrivateProjectsReader{client: client}, nil
+}
+
+// Connected says whether the reader has a live connection.
+func (p *PrivateProjectsReader) Connected() bool { return p.client.Connected() }
+
+// Close ends the reader's connection and its reconnects.
+func (p *PrivateProjectsReader) Close() { p.client.Close() }
+
+// Read reads each key that the stream's leader lists and returns the private projects, sorted and each
+// once, by the rule the listener reads the list by (bus.ReadPrivateProjects). It ends within 10 seconds,
+// or at ctx's earlier deadline. A whole list with no private project is empty, not nil. It returns an
+// error and no list for a missing bucket (BucketMissing), no completion marker
+// (ErrPrivateProjectsUnsynced), a marker that Dispatch did not write (ErrPrivateProjectsMarker), a read
+// the grant refuses (ErrRefused), a listed key that the reader cannot read, and no connection.
+func (p *PrivateProjectsReader) Read(ctx context.Context) ([]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	conn := p.client.ConnectedConn()
+	if conn == nil {
+		return nil, bus.ErrReconnecting
+	}
+	kv, err := bus.OpenPrivateProjects(ctx, conn)
+	if err != nil {
+		return nil, err
+	}
+	state, err := kv.ReadLeadersState(ctx)
+	if err != nil {
+		return nil, err
+	}
+	projects, _, err := bus.ReadPrivateProjects(ctx, kv, state)
+	return projects, err
+}
 
 type PrivateProjects struct {
 	writer *bus.PrivateProjects
