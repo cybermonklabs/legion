@@ -34,9 +34,6 @@ var (
 	reviewer   = rolelease.Role{Project: "ACME", Name: "reviewer"}
 )
 
-// moveRig is a stack in memory, with what its servers show. It counts the writes of each mover. Meets is what a start of a call
-// meets as it connects, and reading hears of each reading of the groups' records in a call. Listener and notes are the
-// listeners' side and those records as a call finds them.
 type moveRig struct {
 	t        *testing.T
 	world    *rolemovetest.World
@@ -50,7 +47,6 @@ type moveRig struct {
 	env      []string
 }
 
-// onStack runs a test at a time that a group's record can hold. Waits end at once there.
 func onStack(t *testing.T, test func(t *testing.T, r *moveRig)) {
 	t.Helper()
 	files := t.TempDir()
@@ -82,8 +78,6 @@ func (r *moveRig) file(name, text string) string {
 	return path
 }
 
-// ended is what a person and a program see of one call. Starts is how often it connected to the stores, or tried to, asked is
-// what it took from its arguments and settings, and builds are the servers that it asked for their build.
 type ended struct {
 	code     int
 	starts   int
@@ -101,8 +95,6 @@ func (r *moveRig) call(args ...string) ended {
 	return r.callFor(r.t.Context(), args...)
 }
 
-// heardNotes tells of each reading of the groups' records before it. As on a server, a reading whose time has ended gets no
-// answer.
 type heardNotes struct {
 	rolemove.Notes
 	before func()
@@ -180,7 +172,6 @@ func (r *moveRig) claim(side *rolemovetest.Side, epoch uint64) {
 	}}, revision))
 }
 
-// untilTheServiceIsOpen ends a move to the role service as soon as both records name that.
 func (r *moveRig) untilTheServiceIsOpen() ended {
 	r.t.Helper()
 	ctx, cancel := context.WithCancel(r.t.Context())
@@ -194,7 +185,6 @@ func (r *moveRig) untilTheServiceIsOpen() ended {
 	return r.callFor(ctx, toService...)
 }
 
-// waiting are the messages that the side still has to give out.
 func (r *moveRig) waiting(side *rolemovetest.Side) []string {
 	place := r.world.Notes.Group(r.world.Group).Place
 	ids := []string{}
@@ -466,7 +456,6 @@ func TestACallThatIsWrongAsksNoServer(t *testing.T) {
 	})
 }
 
-// slowToRead is a side whose reading takes longer than two clocks may differ.
 type slowToRead struct{ rolemove.Side }
 
 func (s slowToRead) Read(ctx context.Context, request rolemove.ReadRequest) rolemove.SideRead {
@@ -519,14 +508,12 @@ func TestWhatComesIntoTheWayBeforeTheStopEndsTheMoveWithoutOne(t *testing.T) {
 	})
 }
 
-// refusesHolders is a side whose login may not write a holder.
 type refusesHolders struct{ rolemove.Side }
 
 func (refusesHolders) WriteHolder(context.Context, rolemove.HolderWrite) rolemove.WriteResult {
 	return rolemove.WriteResult{State: rolemove.WriteRefused, Cause: "no right to write"}
 }
 
-// secondStore is the groups' records with another answer of the second store.
 type secondStore struct {
 	rolemove.Notes
 	says rolemove.NoteRead
@@ -956,8 +943,6 @@ func TestEachRoleThatTwoRecordsLeaveInDisputeIsNamedAtOnceAndAtTheEnd(t *testing
 	})
 }
 
-// twoLists puts two records of the small group under one number: that of a move into the store, and one with another list, as
-// change-group writes it, into the other store.
 func (r *moveRig) twoLists(store int) {
 	r.t.Helper()
 	r.world.Group = bus.RoleGroupSmall

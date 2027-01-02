@@ -21,7 +21,6 @@ import (
 const moveGroup = "move"
 
 const (
-	// moveLasts leaves a Job of half an hour the time for the last line.
 	moveLasts  = 27 * time.Minute
 	beforeAnew = 10 * time.Second
 	lastLook   = 5 * time.Second
@@ -32,7 +31,6 @@ var (
 	errStopped    = errors.New("the command was ended from outside")
 )
 
-// moveStores is what a move reads and writes, over connections that close ends. Ask says what the servers show beside it.
 type moveStores struct {
 	notes             rolemove.Notes
 	listener, service rolemove.Side
@@ -40,13 +38,11 @@ type moveStores struct {
 	close             func()
 }
 
-// moveReach is how the command gets to the servers. No connection that open makes comes back after a loss: it says lost then.
 type moveReach struct {
 	builds func(ctx context.Context, sets ...[]movecheck.Server) []movecheck.Build
 	open   func(ctx context.Context, call moveCall, lost func(error)) (moveStores, error)
 }
 
-// moveResult is how a call ended. Its word stands in the last line, and its code is the exit code of the program.
 type moveResult struct {
 	word string
 	code int
@@ -76,7 +72,6 @@ var resultOf = map[rolemove.EndReason]moveResult{
 	rolemove.EndLaterRelease: resultLaterRelease,
 }
 
-// nextStep says what a person does after each end that leaves something to do.
 var nextStep = map[moveResult]string{
 	resultUnfinished:   "Start the same call again: it goes on from there.",
 	resultNotConfirmed: "Check each condition on this stack, and add its argument.",
@@ -153,7 +148,6 @@ func lacksAnswer(s rolemove.Status) bool {
 	return slices.ContainsFunc(s.Stores[:], func(s rolemove.StoreStatus) bool { return s.Said == roles.GroupUnread })
 }
 
-// start is one run over connections of its own. An error says why the next start goes on.
 func (c moveCall) start(ctx context.Context, p *movePrinter, reach moveReach, isFirst bool, known *rolemove.State) (moveResult, standing, error) {
 	p.servers(reach.builds(ctx, c.log, c.own), len(c.own) > 0)
 	ctx, lost := context.WithCancelCause(ctx)
@@ -192,7 +186,6 @@ type move struct {
 	isSilence bool
 }
 
-// lastNotes keeps the last reading of the groups' records, whoever asked for it, and the time when it had come.
 type lastNotes struct {
 	rolemove.Notes
 	last rolemove.NotesRead
@@ -210,7 +203,6 @@ func (m *move) state() rolemove.State {
 	}
 }
 
-// read asks for the groups' records, and then for what both sides hold by them.
 func (s moveStores) read(ctx context.Context, group string) (rolemove.NotesRead, [2]rolemove.SideRead) {
 	notes := s.notes.Read(ctx)
 	request := rolemove.RequestOf(group, notes)
@@ -223,8 +215,6 @@ func (s moveStores) read(ctx context.Context, group string) (rolemove.NotesRead,
 	return notes, sides
 }
 
-// run ends with an error where new connections can help. A server that starts again gives no answer for a moment, so from the
-// second start on a missing answer is such an end. On the first one a person hears of it at once.
 func (m *move) run(ctx context.Context) (moveResult, error) {
 	m.say("The group %s goes to %s.", groupWord(m.group), sideWord(m.goal))
 	notes, sides := m.read(ctx, m.group)
@@ -283,8 +273,6 @@ func (m *move) run(ctx context.Context) (moveResult, error) {
 	return resultMoved, nil
 }
 
-// check asks what stands in the way. A role of Legion keeps only a fresh move from its start, and not one that is open. Another
-// run can have taken the group back since the first reading, so a confirmation that is missing counts here too.
 func (m *move) check(ctx context.Context, isFresh bool) []string {
 	found := m.ask(ctx)
 	why, forAPerson := movecheck.Obstacles(found), m.unconfirmed()
@@ -295,9 +283,6 @@ func (m *move) check(ctx context.Context, isFresh bool) []string {
 	return append(why, forAPerson...)
 }
 
-// before is what the servers show against a move that is about to begin, with everything else that keeps it from that, so that
-// a person hears all of it at once. A group that another mover has stopped, or whose records leave open who serves it, is the
-// steps' to judge, and they ask the same before they begin. On the way back the same answers are only a warning.
 func (m *move) before(ctx context.Context, now standing, notes rolemove.NotesRead, sides [2]rolemove.SideRead) []string {
 	if m.firstGone || now.side == string(m.goal) || now.side == string(roles.GroupMoving) {
 		return nil
@@ -324,8 +309,6 @@ func (m *move) before(ctx context.Context, now standing, notes rolemove.NotesRea
 	})...)
 }
 
-// printUnreadable prints the file for --leave, if the role service's side has a copy that no server can read and that the
-// person does not leave behind yet.
 func (m *move) printUnreadable(ctx context.Context) {
 	unread := m.service.Read(ctx, rolemove.RequestOf(m.group, m.notes.Read(ctx))).Unreadable
 	if !slices.ContainsFunc(unread, func(u rolemove.Unreadable) bool { return !slices.Contains(m.leave, u.StoredID) }) {

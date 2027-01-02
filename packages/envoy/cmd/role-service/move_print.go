@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/rolelease"
 )
 
-// unseenConditions are what has to hold beside the confirmations, each with the way to look. MOVE.md names the same ones in this
-// order, for a person who has not started the command yet.
 var unseenConditions = []string{
 	"No rollout of a listener, of the role service or of Dispatch runs, and none starts while the group moves. Look at their deployments",
 	"Where the stack has a Dispatch, it sends its role messages to the role service, and writes none into the log itself. Look for DISPATCH_ROLE_DELIVERY=service on its deployment",
@@ -32,14 +30,10 @@ const (
 	wordUnknown = "unknown"
 )
 
-// standing is how the group stands by its records: who serves it, and whether a move is unfinished.
 type standing struct{ side, unfinished string }
 
 var unknownStanding = standing{wordUnknown, wordUnknown}
 
-// standingOf is what both stores say together. A store without a record leaves that to the other one. One that gives no answer
-// may hold a newer record, unless a person says that the first one is gone. Of two different records under one number nobody
-// can say which one counts.
 func standingOf(group string, notes rolemove.NotesRead, firstGone bool) standing {
 	stores := recordsOf(group, notes)
 	if firstGone {
@@ -80,15 +74,12 @@ func standingBy(stores []rolemove.NoteRead) standing {
 	return standing{string(newest.Side), wordYes}
 }
 
-// stopEnds is for a person who reads that a group is stopped. Without the first store's answer no replica may end a stop.
 const stopEnds = "A stopped group goes on at its old side within seconds, while a replica of the role service runs and the store " + bus.RoleGroupsBucket + " answers. Else only another run of this command ends the stop."
 
 func hasAnswered(store rolemove.NoteRead) bool {
 	return store.State == rolemove.ReadFound && store.Answer.Said != roles.GroupUnread
 }
 
-// whereabouts says where the group is by its records. Whoever serves a role goes by one store while the other one is silent, so
-// a person hears what that one says, though a program hears "unknown" in the last line.
 func whereabouts(group string, notes rolemove.NotesRead, firstGone bool) string {
 	var heard []rolemove.NoteRead
 	silent := ""
@@ -122,8 +113,6 @@ func (s standing) sentence() string {
 	return "Nobody can say by the records who serves the group now."
 }
 
-// hasTwoLists says whether the stores name different roles for the small group, and no move is open that could mend it. As for
-// the steps, the same roles in another order are another list.
 func hasTwoLists(small [2]rolemove.NoteRead) bool {
 	for _, store := range small {
 		if store.State != rolemove.ReadFound || store.Answer.Said != roles.GroupGood || !store.Answer.Group.StartedAt.IsZero() {
@@ -143,8 +132,6 @@ func sideWord(side rolelease.Side) string {
 
 const copiesLong = 10 * time.Minute
 
-// movePrinter prints what a move does, each sentence once and with its time. Next is what a person does at the end, where
-// that is not the step of the result. HasConditions says that the conditions which nobody sees are printed.
 type movePrinter struct {
 	out io.Writer
 
@@ -192,7 +179,6 @@ func (p *movePrinter) servers(builds []movecheck.Build, hasOwn bool) {
 	}
 }
 
-// ends prints whom to ask, what to do next, and the last line, which a program can read.
 func (p *movePrinter) ends(call moveCall, result moveResult, now standing) int {
 	if len(p.disputed) > 0 {
 		p.list("Ask each of these sessions whether it still holds its role, and let it release the role if it does not:", p.disputed)
@@ -243,7 +229,6 @@ func (p *movePrinter) showStatus(s rolemove.Status, records [2]rolemove.NoteRead
 	}
 }
 
-// report says what a decision of the mover changes for a person.
 func (p *movePrinter) report(d rolemove.Decision) {
 	p.hasWritten = p.hasWritten || len(d.Actions) > 0
 	if own := d.State.Own; own.Number != p.own.Number {
@@ -287,8 +272,6 @@ func (p *movePrinter) report(d rolemove.Decision) {
 	}
 }
 
-// reportCopies says at most once a minute what is left to copy before a stop. Where messages come in as fast as the steps copy
-// them, no stop ever comes, and nothing else shows that.
 func (p *movePrinter) reportCopies(plan []rolemove.Action) {
 	left, now := 0, time.Now()
 	for _, action := range plan {

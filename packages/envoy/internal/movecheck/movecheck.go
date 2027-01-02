@@ -65,7 +65,6 @@ type Found struct {
 	Strays         []Store
 }
 
-// listenerRules is the role-rules from which on a listener knows the rules of a move.
 const listenerRules = 2
 
 const listenerName = "envoy-listener"

@@ -29,9 +29,6 @@ const (
 	nobodyKnowsTheSender = "sender unknown"
 )
 
-// moveCall is what one call of move asks for. Log are the servers of the notification log, and own the role service's own
-// ones, none where the stack has one set. Dispatch is the name under which Dispatch signs in at the role service, and empty
-// where the stack has none.
 type moveCall struct {
 	group     string
 	goal      rolelease.Side
@@ -48,8 +45,6 @@ type moveCall struct {
 	environment func(name string) (string, bool)
 }
 
-// confirmations are the conditions that no server shows. Each is an argument of its own, so that whoever reads the call reads
-// what it promises.
 var confirmations = []struct{ name, promise string }{
 	{"confirm-login-level-4", "the login level of the stack's NATS servers is 4 or higher"},
 	{"confirm-refuse-by-holder", "each replica of the role service takes a refuse from a listener only while the role's holder claimed it through a listener"},
@@ -102,7 +97,6 @@ func readMoveArguments(args []string, stdout io.Writer) (moveCall, error) {
 	return call, nil
 }
 
-// unconfirmed are the confirmations that this call lacks for a move to the role service. Without the first store it begins none.
 func (c moveCall) unconfirmed() []string {
 	if c.firstGone || c.goal != rolelease.SideService {
 		return nil
@@ -116,7 +110,6 @@ func (c moveCall) unconfirmed() []string {
 	return missing
 }
 
-// withSettings adds what the environment and the files say.
 func (c moveCall) withSettings(environ []string) (moveCall, error) {
 	set := map[string]string{}
 	for _, entry := range environ {
@@ -195,8 +188,6 @@ func readServers(setting, text string) ([]movecheck.Server, error) {
 	return servers, nil
 }
 
-// leaveFile is what the command prints for a person, and what a person hands back. Servers are those with the streams of role
-// mail, so that the file of another stack is none of this one.
 type leaveFile struct {
 	Version int         `json:"role_move_leave"`
 	Group   string      `json:"group"`
