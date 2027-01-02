@@ -14,7 +14,6 @@ import {
   isEventType,
   type WriteReceipt,
 } from "@legion/contracts/dispatch-api-constants";
-import { inheritedPriorityWords, issuePriority } from "../../components/list/issue-priority";
 import {
   askQuestionProse,
   askResolvedParts,
@@ -27,6 +26,7 @@ import { type DeletablePost, postDeletion } from "../refs/post-marks";
 import { parseDispatchReference } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
+import { inheritedPriorityWords, issuePriority } from "./issue-priority";
 import { unsubscribeEventLine } from "./unsubscribe-words";
 
 const WRITE_RECEIPT_LINES: Record<WriteReceipt, string> = {
