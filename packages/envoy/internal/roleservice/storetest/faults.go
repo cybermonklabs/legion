@@ -39,6 +39,7 @@ func Around(stores roleservice.Stores, hook Hook) roleservice.Stores {
 	stores.Marks = aroundMarks{stores.Marks, hook}
 	stores.Projects = aroundProjects{stores.Projects, hook}
 	stores.Notices = aroundNotices{stores.Notices, hook}
+	stores.Holders = aroundHolders{stores.Holders, hook}
 	return stores
 }
 
@@ -168,6 +169,19 @@ func (n aroundNotices) Push(ctx context.Context, subject string, body []byte) er
 	return n.hook(ctx, Call{"Notices.Push", subject}, func() error { return n.Notices.Push(ctx, subject, body) })
 }
 
+type aroundHolders struct {
+	roleservice.HolderMarks
+	hook Hook
+}
+
+func (h aroundHolders) Last(ctx context.Context, role string) (roleservice.HolderMark, error) {
+	return around(ctx, h.hook, Call{"Holders.Last", role}, func() (roleservice.HolderMark, error) { return h.HolderMarks.Last(ctx, role) })
+}
+
+func (h aroundHolders) Write(ctx context.Context, move roleservice.HolderMove, after uint64) (uint64, error) {
+	return around(ctx, h.hook, Call{"Holders.Write", move.Role}, func() (uint64, error) { return h.HolderMarks.Write(ctx, move, after) })
+}
+
 // Fault is what becomes of the one call that Faults breaks.
 type Fault string
 
@@ -271,6 +285,9 @@ func (f *Faults) refuse(call Call, do func() error) error {
 	switch bucket := buckets[store]; {
 	case bucket != nil && call.Writes():
 		bucket.touch(call.Key)
+		return do()
+	case call.Name == "Holders.Write":
+		f.world.touchHolders(call.Key)
 		return do()
 	case call.Name == "Mail.Put":
 		return rolemailbox.ErrFull

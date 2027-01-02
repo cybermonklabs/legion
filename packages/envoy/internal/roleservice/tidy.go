@@ -58,10 +58,10 @@ func (e *Engine) tidyLease(ctx context.Context, group Group, role rolelease.Role
 	}
 	switch do {
 	case rolelease.Write:
-		_, err = e.writeLease(ctx, next, f.lease)
+		_, err = e.writeLease(ctx, f.Lease, next, f.lease)
 	case rolelease.Delete:
 		var landed bool
-		if landed, err = e.stores.Leases.Delete(ctx, role.Key(), f.lease); landed && f.Lease.Holder != nil {
+		if landed, err = e.deleteLease(ctx, f.Lease, f.lease); landed && f.Lease.Holder != nil {
 			e.changed(ctx, f.Lease, rolelease.Lease{Role: role})
 		}
 	}

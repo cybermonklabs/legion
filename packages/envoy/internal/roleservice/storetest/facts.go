@@ -38,6 +38,14 @@ type World struct {
 	pushes   []Notice
 	wait     time.Duration
 	taken    map[string]int
+	holders  []StoredHolderMark
+	sequence uint64
+}
+
+// StoredHolderMark is a mark of a change of a role's holder, with the sequence under which the world stored it.
+type StoredHolderMark struct {
+	Sequence uint64
+	roleservice.HolderMove
 }
 
 // Notice is a message that the service sent on its own. ID is empty for one that nobody keeps.
@@ -77,7 +85,7 @@ func (w *World) EngineOn(stores roleservice.Stores) *roleservice.Engine {
 func (w *World) Stores() roleservice.Stores {
 	return roleservice.Stores{
 		Leases: &w.Leases, Links: &w.Links, Outcomes: &w.Outcomes, Held: &w.Leases, Mail: w.Mail, MaxAnswer: maxAnswer,
-		Groups: groups{w}, Presence: presences{w}, Marks: marks{w}, Projects: projects{w}, Notices: notices{w},
+		Groups: groups{w}, Presence: presences{w}, Marks: marks{w}, Projects: projects{w}, Notices: notices{w}, Holders: holders{w},
 	}
 }
 
@@ -180,6 +188,39 @@ func (w *World) Pushes() []Notice {
 	return slices.Clone(w.pushes)
 }
 
+// HolderMarks are the marks of the changes of holders in the order in which they were stored.
+func (w *World) HolderMarks() []StoredHolderMark {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return slices.Clone(w.holders)
+}
+
+// LastHolderMark is the last mark of a role, with the sequence 0 for none.
+func (w *World) LastHolderMark(role string) roleservice.HolderMark {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.lastHolderMark(role)
+}
+
+func (w *World) lastHolderMark(role string) roleservice.HolderMark {
+	for _, mark := range slices.Backward(w.holders) {
+		if mark.Role == role {
+			return roleservice.HolderMark{Sequence: mark.Sequence, Next: mark.Next, GiveUpAt: mark.GiveUpAt}
+		}
+	}
+	return roleservice.HolderMark{}
+}
+
+func (w *World) touchHolders(role string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	last, now := w.lastHolderMark(role), w.time()
+	w.sequence++
+	w.holders = append(w.holders, StoredHolderMark{Sequence: w.sequence, HolderMove: roleservice.HolderMove{
+		Role: role, Previous: last.Next, Next: last.Next, At: now, GiveUpAt: now,
+	}})
+}
+
 type groups struct{ *World }
 
 func (w groups) Read(context.Context) (roleservice.Groups, error) {
@@ -275,6 +316,23 @@ func (w notices) Push(_ context.Context, subject string, body []byte) error {
 	defer w.mu.Unlock()
 	w.pushes = append(w.pushes, Notice{Subject: subject, Body: slices.Clone(body)})
 	return nil
+}
+
+type holders struct{ *World }
+
+func (w holders) Last(_ context.Context, role string) (roleservice.HolderMark, error) {
+	return w.LastHolderMark(role), nil
+}
+
+func (w holders) Write(_ context.Context, move roleservice.HolderMove, after uint64) (uint64, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if last := w.lastHolderMark(move.Role).Sequence; last != after {
+		return 0, fmt.Errorf("%w: the last mark of %s is at %d, not at %d", roleservice.ErrHolderMoved, move.Role, last, after)
+	}
+	w.sequence++
+	w.holders = append(w.holders, StoredHolderMark{Sequence: w.sequence, HolderMove: move})
+	return w.sequence, nil
 }
 
 func (w *World) charge(session string) time.Duration {

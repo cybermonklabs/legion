@@ -45,4 +45,7 @@ func TestStoreContract(t *testing.T) {
 			return HeldRig{Leases: &w.Leases, Held: w.Stores().Held, Lose: w.Leases.Lose}
 		})
 	})
+	t.Run("holders", func(t *testing.T) {
+		TestHolderMarks(t, func(*testing.T) roleservice.HolderMarks { return world().Stores().Holders })
+	})
 }
