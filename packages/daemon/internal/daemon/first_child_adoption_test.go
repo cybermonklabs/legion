@@ -169,7 +169,7 @@ func TestAQueuedRootCannotJoinItsMovedParentsFormerTree(t *testing.T) {
 
 func TestALateSameRevisionEventCannotUseParentageReadFromItsReplacement(t *testing.T) {
 	t.Parallel()
-	const tree, former, current, root = "LEGION-168", "LEGION-169", "LEGION-170", "LEGION-214"
+	const tree, former, current, root, neighbor = "LEGION-168", "LEGION-169", "LEGION-170", "LEGION-214", "LEGION-215"
 	queued := recordedOn(root, root, "todo")
 	queued.Phase, queued.DispatchStatus, queued.LastDispatchSeq = phase.Admitted, "todo", 6
 	queued.Parent, queued.Ancestry = record.ParentOf(former), []string{former, tree}
@@ -177,7 +177,8 @@ func TestALateSameRevisionEventCannotUseParentageReadFromItsReplacement(t *testi
 	previous.Parent, next.Parent = record.ParentOf(tree), record.ParentOf(tree)
 	line := newAncestryLine(t, tree, queued, previous, next)
 	w := line.w
-	w.admission, w.engine, w.dispatchProject = line.admit, line.engine, queued.Project
+	w.engine, w.dispatchProject = line.engine, queued.Project
+	w.admission = admit.New(line.records, w.engine, 3, queued.Project, quietLogger())
 	w.handlers = admit.Handlers(line.records, queued.Project, w.engine, w.admission)
 	line.client.issues[former] = observedUnder(former, "in_progress", tree, 6, true)
 	line.client.issues[current] = observedUnder(current, "in_progress", tree, 6, true)
@@ -193,8 +194,30 @@ func TestALateSameRevisionEventCannotUseParentageReadFromItsReplacement(t *testi
 		t.Fatal(err)
 	}
 	if got := readIssue(t, line.pool, root); got == nil || got.Tree != root || got.Generation != 1 || startIntentsFor(t, line, root) != 0 {
-		t.Fatalf("the event used the new read to adopt through the former parent: %+v", got)
+		t.Fatalf("the certificate alone gave the late event a start: %+v", got)
 	}
+	if _, _, pass := w.admission.OwedPasses(); !pass.Began.IsZero() {
+		t.Fatalf("the certificate alone made the late event settle the trees: %+v", pass)
+	}
+
+	waiting := recordedOn(neighbor, neighbor, "todo")
+	waiting.Phase, waiting.DispatchStatus, waiting.LastDispatchSeq = phase.Admitted, "todo", 4
+	waiting.Parent, waiting.Ancestry = record.ParentOf(root), []string{root, former, tree}
+	putOutboxIssue(t, line.pool, line.records, waiting)
+	line.client.issues[neighbor] = observedUnder(neighbor, "todo", current, 8, true)
+	event.Seq = 5
+	event.Reread = w.readQueuedRootParents(ctx, make(ancestry), []record.Issue{waiting})
+	if result, err := intake.ApplyFact(ctx, line.pool, "dispatch", "older-event-with-affected-root", event, w.handlers...); err != nil || result.Refusal != nil {
+		t.Fatalf("apply the older event with a queued descendant read: %+v, %v", result, err)
+	}
+	if got := readIssue(t, line.pool, neighbor); got == nil || got.Tree != tree || got.Generation != 2 || intake.ParentKey(got.Parent) != current {
+		t.Fatalf("the same settlement did not adopt the other root through its current parent: %+v", got)
+	}
+	if got := readIssue(t, line.pool, root); got == nil || got.Tree != root || got.Generation != 1 ||
+		intake.ParentKey(got.Parent) != former || startIntentsFor(t, line, root) != 0 {
+		t.Fatalf("settlement used the replacement's read to adopt or start the root under its former parent: %+v", got)
+	}
+
 	applyOwed(t, w, "read the replacement parent")
 	if got := readIssue(t, line.pool, root); got == nil || got.Tree != tree || got.Generation != 2 ||
 		intake.ParentKey(got.Parent) != current || startIntentsFor(t, line, root) != 1 {
