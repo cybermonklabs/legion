@@ -15,7 +15,7 @@ INFRA-9351. The hub's file names three keys of its login: the one by which the l
 - **The name of the connection says which sets a copy holds,** as in `envoy-broker-callout keys=AB3DEFGH levels=0-8`. An operator can so compare each copy with the hub's file before the first server restarts.
 - **`BROKER_NATS_CLICKHOUSE_ISSUER` may be the signing key of neither set.** Before, only one was compared.
 
-**Nothing gives a second set yet.** For Cipher three things change: the word `keys=` in the connection's name, the quick refusal of its own key, and the reason `own_key`. The changelog, the hub's guide and the table of the metrics say so.
+**Nothing gives a second set yet.** For Cipher two things change: the word `keys=` in the connection's name, and the quick refusal of its own key with the reason `own_key`. The changelog, the hub's guide and the table of the metrics say so.
 
 ## Contract change census
 
@@ -34,12 +34,12 @@ INFRA-9351. The hub's file names three keys of its login: the one by which the l
 
 Every test ran on the build machines.
 
-- **All labels that the change reaches, at `97733bc01f6e`, before the join with the branch below** (run `20270102T112600Z-97733bc01f6e-4e14`): the whole `natscallout_test` and `cipherd_test`, `airlock_mutants_apply_test` and `gazelle_test`. 66 of 66 pass. `changelog_fragments_test` and `bun_test_semantic_line_breaks_guides` passed at `f1a3374a5fa6` (run `20270102T105219Z-f1a3374a5fa6-abdc`), and no guide has changed since.
-- **At the head of this branch** (run `@RUNJOIN@`): @RUNJOINTEXT@
+- **All labels that the change reaches, at `44f6a7ec3149`** (run `@RUNJOIN@`): `natscallout_login_keys_test`, the whole `natscallout_test`, `natslogin_test` and `cipherd_test`, `airlock_mutants_apply_test`, `gazelle_test`, `changelog_fragments_test` and `bun_test_semantic_line_breaks_guides`. @RUNJOINTEXT@
 - **The change of keys itself,** `TestTheKeysChangeServerByServer`: a hub of three servers under steady sign-ins. The new file reaches each running server, then one after another restarts. The first goes back to its old file and forward again, and a third copy joins in the middle. Nobody is refused at a server that runs, and at the end the old key opens no server.
 - **Why an operator looks at the names first,** `TestACopyWithTheOldKeysAloneIsNoUseToARestartedServer`: a copy with the old set alone answers no question of a restarted server.
-- **Red with three faults and the old name, `993d292c580e`** (run `@REDKEYS@`): @REDKEYSTEXT@
-- **Six stored faults in full, at `97733bc01f6e`** (run `@FAULTS@`): @FAULTSTEXT@
+- **Red with three faults and the old name, `a5592a462e92`** (run `20270102T120450Z-a5592a462e92-cabf`): six of the seven new tests fail by assertions. In nine of the sixteen pairs of states a copy says the wrong thing about its readiness. An answer comes with the keys of the wrong set, the login admits its own key, the names show no keys, and a client is refused at the first server that restarts.
+- **Red where only the first set is compared with the key of ClickHouse, `93bda83e7d44`** (run `@RED7@`): @RED7TEXT@
+- **Six stored faults in full, at `44f6a7ec3149`** (run `@FAULTS@`): @FAULTSTEXT@
 
 Chain: @CHAIN@
 Checks: `dispatch results --issue INFRA-9351`, at `@HEAD@`.

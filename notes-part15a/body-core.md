@@ -36,7 +36,7 @@ Every test ran on the build machines.
 
 - **All labels that the change reaches** (run `20270102T113753Z-55d3772d5fd8-f42e`): `core_test`, the whole `gcp_test`, `gazelle_test`, `airlock_mutants_apply_test` and `changelog_fragments_test`. 37 of 37 pass, with the check of the guides. The run was at `55d3772d5fd8`, which has the code of `1c493af8b598` and the later guides on top.
 - **A list of two clusters** goes through the reader that the program shares with Cipher (`TestEachLoginSetupIsOneThatTheProgramReads`).
-- **Red without the rules, `93050568349e`** (run `@REDCORE@`): @REDCORETEXT@
+- **Red without the rules, `93050568349e`** (run `20270102T114917Z-93050568349e-a6b1`): eight checks fail in five tests of the core and the component. Four wrong values get no error, the warning about the new servers is missing in the core and in the preview, and two refusals have their old words.
 
 Chain: none, this stands on `main` (`@MAIN@`), after #22914.
 Checks: `dispatch results --issue INFRA-9351`, at `@HEAD@`.
