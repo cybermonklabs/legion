@@ -29,6 +29,9 @@
 //packages/dispatch:e2e_full	ask-card-define-ends.e2e.ts > [chromium] Define ends (h): a second press after 35 seconds joins the held Define	300	never timed before #15149; cut at cause (plan line 90)
 //packages/dispatch:e2e_full	inbox-dismissed-scale.e2e.ts > [chromium] the Dismissed view draws a window of its rows over thousands dismissed	300	never timed before #15149; cut at cause (plan line 90)
 //packages/envoy/cmd/dispatch:dispatch_issue_list_test	-	-	moved from //packages/envoy/cmd/dispatch:dispatch_memory_decode_cap_test
+//packages/envoy/cmd/dispatch:dispatch_run_bounds_heap_test	-	-	moved from //packages/envoy/cmd/dispatch:dispatch_memory_test
+//packages/envoy/cmd/dispatch:dispatch_run_bounds_soak_test	-	-	moved from //packages/envoy/cmd/dispatch:dispatch_memory_test
+//packages/envoy/cmd/dispatch:dispatch_run_bounds_speed_test	-	-	moved from //packages/envoy/cmd/dispatch:dispatch_memory_test
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_documents_test	-	-	moved from //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test
 //packages/envoy/cmd/dispatch:dispatch_twobuild_same_documents_test	-	-	moved from //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test
 //packages/envoy/cmd/dispatch:dispatch_waiting_write_stop_test	-	-	moved from //packages/envoy/cmd/dispatch:dispatch_migrate_bounds_test

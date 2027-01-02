@@ -18,6 +18,7 @@ go_library(
 
 go_test(
     name = "goingapi_test",
+    size = "small",
     srcs = [
         "bare_test.go",
         "call_test.go",

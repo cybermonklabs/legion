@@ -1755,7 +1755,7 @@ go_tagged_test(
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_memory_test.tsv",
     deadline = 300,
     local_tag = True,
-    shard_count = 4,
+    shard_count = 1,
     shared_inner = True,
     tag = "memory",
     tags = [
@@ -1780,45 +1780,61 @@ go_tagged_test(
 ]
 
 # keep
+# The run bounds checks (c19, c21, c26, c29) each take one of the shards that dispatch_memory_test
+# gave up: they keep its size, timeout and deadline (bazel/test-size-exceptions.tsv).
 [
     go_test_part(
         name = name,
-        size = "large",
-        timeout = "long",
         of = "dispatch_memory_test",
         args = [
             "-test.run",
             anchored([case]),
         ],
-        case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_run_bounds_memory_test.tsv",
-        deadline = deadline,
+        case_caps = caps,
+        deadline = 300,
         shared = True,
     )
-    for name, case, deadline in [
+    for name, case, caps in [
         (
             "dispatch_run_bounds_soak_test",
             _RUN_BOUNDS_MEMORY[0],
-            600,
+            "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_run_bounds_soak_test.tsv",
         ),
         (
             "dispatch_run_bounds_speed_test",
             _RUN_BOUNDS_MEMORY[1],
-            300,
+            None,
         ),
         (
             "dispatch_run_bounds_heap_test",
             _RUN_BOUNDS_MEMORY[2],
-            540,
+            "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_run_bounds_heap_test.tsv",
         ),
+    ]
+]
+
+# keep
+[
+    go_test_part(
+        name = name,
+        size = "small",
+        timeout = "short",
+        of = "dispatch_memory_test",
+        args = [
+            "-test.run",
+            anchored([case]),
+        ],
+        deadline = 60,
+        shared = True,
+    )
+    for name, case in [
         (
             "dispatch_agent_panic_test",
             _AGENT_PROCESS_MEMORY[0],
-            130,
         ),
         (
             "dispatch_agent_stuck_test",
             _AGENT_PROCESS_MEMORY[1],
-            190,
         ),
     ]
 ]

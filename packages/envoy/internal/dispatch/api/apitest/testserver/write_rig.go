@@ -301,7 +301,7 @@ func holdCallRefusal(t *testing.T, name string, response *httptest.ResponseRecor
 // MakeCall sends the call that command makes with arguments as class, and added to its body.
 func (rig WriteRig) MakeCall(t *testing.T, class apitest.CredentialClass, command string, arguments, added map[string]any) apitest.CallResult {
 	t.Helper()
-	call, err := GoingCallOf(api.ServerGoingV2ForTest(rig.Served), command, arguments, class.Session)
+	call, err := GoingCallOf(WriteCatalogue(t), command, arguments, class.Session)
 	if err != nil {
 		t.Fatalf("%s's call of %s: %v", class.Name, command, err)
 	}

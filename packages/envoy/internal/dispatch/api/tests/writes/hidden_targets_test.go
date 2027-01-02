@@ -14,7 +14,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -184,7 +183,7 @@ func TestEveryWriteAgreesOnHiddenAndMissingTargets(t *testing.T) {
 						t.Fatalf("%s declares neither a pre-read refusal policy nor a reason it has none", routeName)
 					}
 					if len(pathKinds) > 0 {
-						pathArg, _ := goingPathArgument(t, api.ServerGoingV2ForTest(rig.Served), drive.tool, route)
+						pathArg, _ := goingPathArgument(t, testserver.WriteCatalogue(t), drive.tool, route)
 						pair, held := targets.byPath[pathKinds[0]]
 						if !held {
 							t.Fatalf("%s has path target kind %d with no hidden/missing fixture", routeName, pathKinds[0])
@@ -762,7 +761,7 @@ func usesCallerSession(route core.GoingRoute) bool {
 
 func sendPlannedWrite(t *testing.T, rig testserver.WriteRig, class apitest.CredentialClass, tool string, route *core.ApiRouteForTest, args map[string]any) apitest.CallResult {
 	t.Helper()
-	catalogue := api.ServerGoingV2ForTest(rig.Served)
+	catalogue := testserver.WriteCatalogue(t)
 	entry, held := catalogue.Lookup(tool)
 	if !held {
 		t.Fatalf("going catalogue holds no action %q", tool)

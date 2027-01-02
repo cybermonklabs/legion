@@ -1,5 +1,0 @@
-["TestAPanicInTheAgentStopsNoRequestOfTheServer"]	70
-["TestAStuckStepGivesUpItsLeaseAndTheAgentStartsAgain"]	130
-["TestBackgroundRunsHoldNoMemory"]	540
-["TestRunsLeaveTheServerItsSpeed"]	240
-["TestTheServerHeapWithEveryRunPlaceInUse"]	480
