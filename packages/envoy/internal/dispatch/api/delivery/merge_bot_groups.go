@@ -21,7 +21,8 @@ func (s *Server) getMergeBotGroups(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !mergeBotKeepsDay(w, r, day, s.Clock().Now()) {
+	if refused := mergeBotDayNotKept(day, s.Clock().Now()); refused != nil {
+		s.WriteHandlerError(w, r, refused)
 		return
 	}
 	pool, err := s.ReadyPool()

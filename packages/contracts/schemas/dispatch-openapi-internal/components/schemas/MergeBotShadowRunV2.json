@@ -104,6 +104,14 @@
     }
   },
   "required": [
+    "members",
+    "members_read_at",
+    "bot_group",
+    "cause",
+    "bot_group_at",
+    "bot_members",
+    "bot_verdict",
+    "differences",
     "id",
     "attempt",
     "head_sha",
@@ -112,15 +120,7 @@
     "started_at",
     "status",
     "conclusion",
-    "url",
-    "members",
-    "members_read_at",
-    "bot_group",
-    "cause",
-    "bot_group_at",
-    "bot_members",
-    "bot_verdict",
-    "differences"
+    "url"
   ],
   "type": "object"
 }

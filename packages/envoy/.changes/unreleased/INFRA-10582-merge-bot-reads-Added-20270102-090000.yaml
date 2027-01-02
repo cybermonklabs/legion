@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `GET /api/internal/merge-bot/staging` answers a day's stagings as a list with pages, for the commands `dispatch merge-bot-staging`
+  and `merge-bot-check`: `{items, total, next}`, 50 stagings on a page unless `limit` says another number up to 200, and `next`
+  is the address of the next page. `GET /api/v2/merge-bot/staging` still answers them whole.
+  `GET /api/internal/merge-bot/shadow` answers as before, and refuses a `repo` or a `day` that is missing, empty or given twice
+  with 400 `INVALID_INPUT`.
+time: 2027-01-02T09:00:00Z
+custom:
+  Issue: INFRA-10582
