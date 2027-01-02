@@ -23,6 +23,7 @@ var policyRoutes = []string{
 	http.MethodPost + " /v1/enrollments/carried",
 	http.MethodPost + " /v1/launcher-credentials/token",
 	http.MethodPost + " /v1/oauth/token",
+	http.MethodPost + " /v1/session-tokens",
 	http.MethodPost + " /v1/oauth/exchange/pod-sessions",
 	http.MethodPost + " /v1/oauth/exchange/pod-sessions/release",
 	http.MethodPost + " /v1/oauth/exchange/pane-sessions",

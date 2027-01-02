@@ -40,9 +40,6 @@ func TestEveryRouteIsClassifiedForThePolicyLine(t *testing.T) {
 		"Dispatch's notice ends the stored grants and tokens it names without consulting the current policy": {
 			"POST /v1/access-losses",
 		},
-		"a token that the hub alone takes: Dispatch and the broker's own settings decide it, and no policy or grant changes the answer": {
-			"POST /v1/session-tokens",
-		},
 		"a machine login read or ended by a caller no policy proves: ending one ends its grants, and no grant or decision changes its answer": {
 			"POST /v1/machine-logins/lookup",
 			"GET /v1/launcher-credentials",

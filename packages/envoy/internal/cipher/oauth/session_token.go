@@ -193,20 +193,28 @@ func (p *Provider) nameFree(ctx context.Context, claims oauthwire.Claims) error 
 // sessionRights asks Dispatch whether the person sees each project of claims, and what kind of member they
 // are. It answers Dispatch's own refusals as they are: projectaccess.NotVisibleError and ErrListRequired.
 func (p *Provider) sessionRights(ctx context.Context, claims *oauthwire.Claims) error {
-	if p.exchange.Projects == nil || p.exchange.Member == nil {
+	access, _, err := p.dispatch(ctx)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrSessionTokenLater, err)
+	}
+	memberOf := p.exchange.Member
+	if under := p.exchange.MemberUnder; under != nil {
+		memberOf = under(access)
+	}
+	if access == nil || memberOf == nil {
 		return fmt.Errorf("%w: this broker has no Dispatch to ask", ErrAccessUnread)
 	}
 	expectProjects(ctx, claims.Projects)
 	read, cancel := projectaccess.ReadContext(ctx, readLimit(p.exchange.DispatchReadLimit), exchangeReadReserve)
 	defer cancel()
-	err := projectaccess.ListAllowed(read, p.exchange.Projects, claims.Person, claims.Projects)
+	err = projectaccess.ListAllowed(read, access, claims.Person, claims.Projects)
 	if _, unseen := errors.AsType[*projectaccess.NotVisibleError](err); unseen || errors.Is(err, projectaccess.ErrListRequired) {
 		return err
 	}
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrAccessUnread, err)
 	}
-	member, err := p.exchange.Member(read, claims.Person)
+	member, err := memberOf(read, claims.Person)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrAccessUnread, err)
 	}

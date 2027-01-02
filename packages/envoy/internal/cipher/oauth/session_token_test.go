@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
@@ -139,6 +140,37 @@ func TestAnAgentTokensSessionGetsATokenOfTheHubAlone(t *testing.T) {
 	}
 	if other := a.introspectedAs(t, issued.AccessToken); other.Active {
 		t.Errorf("another reader reads the token as %+v, want it not live", other)
+	}
+}
+
+// The broker gives the exchange its readers by policy (cmd/cipherd): the one that decides the request says
+// whether Dispatch is asked, and by which client.
+func TestASessionTokenIsDecidedWithThePolicysReaders(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct {
+		checksProjects bool
+		want           error
+	}{
+		"a policy that checks projects": {true, nil},
+		"a policy that checks none":     {false, oauth.ErrAccessUnread},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a := newOutsideAgent(t, func(c *oauth.Config) {
+				c.Exchange.Member = nil
+				c.Exchange.MemberUnder = func(access projectaccess.Access) oauth.MemberOf { return projectaccess.Members(access, nil) }
+				c.Exchange.ProjectsUnder = func(_ *policy.Set, access projectaccess.Access) projectaccess.Access {
+					if !row.checksProjects {
+						return nil
+					}
+					return access
+				}
+			})
+			issued, err := a.provider.IssueSessionToken(t.Context(), a.asks(t, newKey(t), outsideSession))
+			if !errors.Is(err, row.want) || (issued.AccessToken != "") != row.checksProjects {
+				t.Errorf("the session gets a token %t and %v, want %t and %v", issued.AccessToken != "", err, row.checksProjects, row.want)
+			}
+		})
 	}
 }
 
