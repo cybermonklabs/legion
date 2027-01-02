@@ -127,7 +127,7 @@ func (b *step3Bench) running(unit step3Unit, form step3Form) {
 func (b *step3Bench) stop(cause string) {
 	b.t.Helper()
 	if b.kept != "" {
-		b.exec("note a break", `insert into kept.stops (run, line) select $1, format('%s,%s,%s,%s,%s,%s,%s', to_char(at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), cold, together, turn, one, form, replace($2, ',', ';')) from kept.now where run = $1`, b.kept, cause)
+		b.exec("note a break", `insert into kept.stops (run, line) select $1, format('%s,%s,%s,%s,%s,%s,%s', to_char(at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), cold::text, together, turn, one, form, replace($2, ',', ';')) from kept.now where run = $1`, b.kept, cause)
 	}
 }
 
