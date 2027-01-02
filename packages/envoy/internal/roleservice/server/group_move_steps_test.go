@@ -399,7 +399,7 @@ func (b *moveBench) runs(t *testing.T, m *rolemove.Mover, stops func(rolemove.De
 					b.slow.waitsWithItsAnswers(t)
 				}
 			}
-			if len(d.Actions) > 0 {
+			if len(d.Actions) > 0 && !beginsTheStop(d) {
 				b.passes(t, m, longestCopyAhead)
 			}
 		}

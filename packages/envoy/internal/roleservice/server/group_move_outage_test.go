@@ -32,7 +32,7 @@ func TestAMoveHoldsWhenAListenerStops(t *testing.T) {
 	p.canStop = true
 	b := startMoveBench(t, p, smallGroup)
 	runs := b.second.listener.Process
-	b.outlives(t, []*programs{p}, func(rolemove.Action) func() {
+	b.outlives(t, []*programs{p}, func(rolemove.Decision) func() {
 		kills(t, runs)
 		return func() {
 			time.Sleep(away)
@@ -53,7 +53,7 @@ func TestAMoveHoldsWhenAReplicaStops(t *testing.T) {
 		return next.service
 	}
 	first, second := b.p.service, startsReplica()
-	b.outlives(t, b.helper.listeners, func(rolemove.Action) func() {
+	b.outlives(t, b.helper.listeners, func(rolemove.Decision) func() {
 		kills(t, first)
 		return func() {
 			time.Sleep(away)
@@ -68,9 +68,8 @@ func TestAMoveHoldsWhenAListenerStandsStill(t *testing.T) {
 	out := startWayOut(t, p.hub)
 	p.secondHub = out.url
 	b := startMoveBench(t, p, smallGroup)
-	b.outlives(t, []*programs{p}, func(rolemove.Action) func() {
-		b.awaitsAWrite(t, b.second, out)
-		return standsStill(t, b.second.listener.Process, out)
+	b.outlives(t, []*programs{p}, func(rolemove.Decision) func() {
+		return standsStill(t, b.second.listener.Process, out, b.awaitsAWrite(t, b.second, out))
 	}, duringTheCopying, rightBeforeTheStop)
 }
 
@@ -81,11 +80,12 @@ func TestAMoveHoldsWhenAReplicaStandsStill(t *testing.T) {
 	second := *b.p
 	second.hub = out.url
 	second.startRoleService(t, second.tokenFile(t, roleServiceAccount, hubAudience, ""))
-	b.outlives(t, b.helper.listeners, func(rolemove.Action) func() {
-		if b.helper.note.Side == roles.GroupService {
-			b.awaitsAWrite(t, b.p, out)
+	b.outlives(t, b.helper.listeners, func(at rolemove.Decision) func() {
+		awaitAccepted := func() {}
+		if at.State.Own.Side == roles.GroupService {
+			awaitAccepted = b.awaitsAWrite(t, b.p, out)
 		}
-		return standsStill(t, second.service, out)
+		return standsStill(t, second.service, out, awaitAccepted)
 	}, duringTheCopying, rightBeforeTheStop)
 }
 
@@ -102,8 +102,8 @@ func TestAMoveHoldsWhenTheLeaderOfAStoreStops(t *testing.T) {
 	require.NoError(t, err)
 	b := startMoveBench(t, p, smallGroup)
 	b.partIsAServer = true
-	b.outlives(t, b.helper.listeners, func(next rolemove.Action) func() {
-		stream := streamOf(next)
+	b.outlives(t, b.helper.listeners, func(at rolemove.Decision) func() {
+		stream := streamOf(at.Actions[0])
 		leader := testnats.AwaitStreamLeader(t, p.stream, stream, "").Cluster.Leader
 		server := p.cluster.Servers[p.cluster.Member(leader)]
 		t.Logf("%s leads %s and stops", leader, stream)
@@ -183,21 +183,23 @@ func kills(t *testing.T, process *cmdtest.Process) {
 	testwait.Receive(t, "the killed process to end", process.Exited)
 }
 
-func (b *moveBench) awaitsAWrite(t *testing.T, by *programs, out *wayOut) {
+func (b *moveBench) awaitsAWrite(t *testing.T, by *programs, out *wayOut) (awaitAccepted func()) {
 	t.Helper()
 	name := fmt.Sprintf("burst %d", len(b.traffic.single)/burst)
 	shut := out.shutsAt(name + " ")
-	b.traffic.sendsAtOnce(t, by, name, b.here.role, b.there.role)
+	awaitAccepted = b.traffic.sendsAtOnce(t, by, name, b.here.role, b.there.role)
 	testwait.Receive(t, "the part to store a message of "+name, shut)
+	return awaitAccepted
 }
 
-func standsStill(t *testing.T, process *cmdtest.Process, out *wayOut) (goesOn func()) {
+func standsStill(t *testing.T, process *cmdtest.Process, out *wayOut, awaitAccepted func()) (goesOn func()) {
 	t.Helper()
 	require.NoError(t, process.Cmd.Process.Signal(syscall.SIGSTOP))
 	return func() {
 		time.Sleep(away)
 		out.opens()
 		require.NoError(t, process.Cmd.Process.Signal(syscall.SIGCONT))
+		awaitAccepted()
 	}
 }
 
@@ -315,7 +317,7 @@ func beginsTheStop(d rolemove.Decision) bool {
 	return d.Actions[0].Kind == rolemove.ActionNote && d.Actions[0].Note.Record.Side == roles.GroupMoving
 }
 
-func (b *moveBench) outlives(t *testing.T, others []*programs, stops func(next rolemove.Action) (comesBack func()), at ...placeOfAnOutage) {
+func (b *moveBench) outlives(t *testing.T, others []*programs, stops func(at rolemove.Decision) (comesBack func()), at ...placeOfAnOutage) {
 	t.Helper()
 	every := b.helper.listeners
 	for _, goal := range bothWays {
@@ -333,7 +335,7 @@ func (b *moveBench) outlives(t *testing.T, others []*programs, stops func(next r
 				case places[0].is(d):
 					t.Logf("on the way to the %s, the part stops %s at %s", goal, places[0].name, time.Now().UTC().Format("05.000"))
 					b.helper.listeners = others
-					b.stopsAPart(t, func() func() { return stops(d.Actions[0]) })
+					b.stopsAPart(t, func() func() { return stops(d) })
 					places = places[1:]
 				}
 				return false

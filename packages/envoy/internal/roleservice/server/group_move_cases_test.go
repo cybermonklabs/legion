@@ -360,13 +360,19 @@ func (f *traffic) sendsNext(t *testing.T, by *programs, l *line) (accepted bool)
 
 const burst = 32
 
-func (f *traffic) sendsAtOnce(t *testing.T, by *programs, name string, roles ...string) {
+func (f *traffic) sendsAtOnce(t *testing.T, by *programs, name string, roles ...string) (awaitAccepted func()) {
 	t.Helper()
+	var sends sync.WaitGroup
 	for n := range burst {
 		l := &line{role: roles[n%len(roles)], name: fmt.Sprintf("%s message %d", name, n)}
 		f.single = append(f.single, l)
-		f.done.Go(func() { f.sendsNext(t, by, l) })
+		sends.Add(1)
+		f.done.Go(func() {
+			defer sends.Done()
+			f.sendsNext(t, by, l)
+		})
 	}
+	return sends.Wait
 }
 
 func (f *traffic) watches(t *testing.T, a *agent, by ...*programs) {
