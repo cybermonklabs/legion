@@ -3,9 +3,11 @@
 package checks_test
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -67,26 +69,53 @@ func seedDeclaringReport(t *testing.T, database *store.Store, head string, run i
 // seedDeclaringReportOf is seedDeclaringReport of pull request pull, on branch.
 func seedDeclaringReportOf(t *testing.T, database *store.Store, pull int, branch, head string, run int64, revision int, outcome string) {
 	t.Helper()
+	seedTestReport(t, database, seededReport{pull: pull, branch: branch, head: head, run: run,
+		tests: []declaredTest{{TestID: declaringTest, Outcome: outcome, Revision: revision}}})
+}
+
+// seededReport is a test report that seedTestReport stores: of pull request pull (70 where zero)
+// of acme/widgets on branch (legion/work where empty) at head, from run, whose list at tree ("e"×40
+// where empty) declares check k1 of issue (ACME-1 where empty) by each of tests, all in
+// pkg/BUILD.bazel at blob ("f"×40 where empty), each with its outcome at its revision. A list with
+// no tests declares no test.
+type seededReport struct {
+	issue, branch, head, tree, blob string
+	pull                            int
+	run                             int64
+	tests                           []declaredTest
+}
+
+// seedTestReport stores seeded and marks the check states of its issue owed, as the report intake
+// does.
+func seedTestReport(t *testing.T, database *store.Store, seeded seededReport) {
+	t.Helper()
+	issue, branch := cmp.Or(seeded.issue, apitest.CarryIssue), cmp.Or(seeded.branch, "legion/work")
+	pull := cmp.Or(seeded.pull, 70)
+	declarations := []map[string]string{}
+	bindings := make([]cireport.Binding, 0, len(seeded.tests))
+	for _, test := range seeded.tests {
+		declarations = append(declarations, map[string]string{"test_id": test.TestID, "file": "pkg/BUILD.bazel"})
+		bindings = append(bindings, cireport.Binding{Issue: issue, Block: "k1", Revision: test.Revision, TestID: test.TestID, Outcome: test.Outcome, Branch: branch})
+	}
 	payload, err := json.Marshal(map[string]any{"inventory": map[string]any{
-		"tree":         strings.Repeat("e", 40),
-		"files":        []map[string]string{{"path": "pkg/BUILD.bazel", "blob": strings.Repeat("f", 40)}},
-		"declarations": []map[string]string{{"test_id": declaringTest, "file": "pkg/BUILD.bazel"}},
+		"tree":         cmp.Or(seeded.tree, strings.Repeat("e", 40)),
+		"files":        []map[string]string{{"path": "pkg/BUILD.bazel", "blob": cmp.Or(seeded.blob, strings.Repeat("f", 40))}},
+		"declarations": declarations,
 	}})
 	if err != nil {
 		t.Fatalf("encode the report payload: %v", err)
 	}
 	report := cireport.Report{
 		Project: apitest.MarksProject, Repository: apitest.MarksOwnRepo, RepositoryID: 7001, RepositoryOwnerID: 7002,
-		Commit: head, TestedCommit: testReportMerge, Workflow: declaringWorkflow, Publisher: declaringPublisher,
-		Event: "pull_request", Ref: fmt.Sprintf("refs/pull/%d/merge", pull), CheckRunID: run, RunID: run, RunAttempt: 1, RunKind: "pull_request",
-		Branch: branch, PullRequest: int64(pull), PayloadSHA256: fmt.Sprintf("%064x", run), Payload: payload,
+		Commit: seeded.head, TestedCommit: testReportMerge, Workflow: declaringWorkflow, Publisher: declaringPublisher,
+		Event: "pull_request", Ref: fmt.Sprintf("refs/pull/%d/merge", pull), CheckRunID: seeded.run, RunID: seeded.run, RunAttempt: 1, RunKind: "pull_request",
+		Branch: branch, PullRequest: int64(pull), PayloadSHA256: fmt.Sprintf("%064x", seeded.run), Payload: payload,
 	}
-	binding := cireport.Binding{Issue: apitest.CarryIssue, Block: "k1", Revision: revision, TestID: declaringTest, Outcome: outcome, Branch: branch}
-	if _, _, err := cireport.Insert(t.Context(), database.Pool, report, []cireport.Binding{binding}); err != nil {
-		t.Fatalf("store the report of run %d at %.7s: %v", run, head, err)
+	if _, _, err := cireport.Insert(t.Context(), database.Pool, report, bindings); err != nil {
+		t.Fatalf("store the report of run %d at %.7s: %v", seeded.run, seeded.head, err)
 	}
-	if _, err := database.Pool.Exec(t.Context(), `select check_states_owe($1)`, apitest.CarryIssue); err != nil {
-		t.Fatalf("mark %s owed: %v", apitest.CarryIssue, err)
+	if _, err := database.Pool.Exec(t.Context(), `select check_states_owe($1)`, issue); err != nil {
+		t.Fatalf("mark %s owed: %v", issue, err)
 	}
 }
 
@@ -100,7 +129,13 @@ func revisionOfK1(t *testing.T, r *testserver.MarksRig) int {
 // declaredCheckAt reads check of ACME-1 through path, a v1 results read or a v2 checks read.
 func declaredCheckAt(t *testing.T, handler http.Handler, path, check string) declaredCheck {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+	return declaredCheckOf(t, path, apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice"), check)
+}
+
+// declaredCheckOf answers check in response, the answer of path, a v1 results read or a v2 checks
+// read. It fails unless the read answered 200 and holds the check.
+func declaredCheckOf(t *testing.T, path string, response *httptest.ResponseRecorder, check string) declaredCheck {
+	t.Helper()
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET %s: status=%d body=%s", path, response.Code, response.Body.String())
 	}
@@ -187,10 +222,12 @@ func TestAnAgentResultIsKeptButNotCountedWhileDeclared(t *testing.T) {
 }
 
 // The results read of a check that a test declares takes its answer from the report at each
-// head and names the run and tests that decided it. A later head that no report reached yet keeps
-// the earlier head's declaration list and has no answer of its own, and its agent pass does not
-// count; the earlier head keeps its own report's answer.
-func TestTheResultsReadTakesTheReportsAnswer(t *testing.T) {
+// head and names the run, its workflow and publisher, and the tests that decided it. A later head
+// that no report reached yet keeps the earlier head's declaration list and has no answer of its
+// own, and its agent pass does not count; the earlier head keeps its own report's answer. A test
+// that fails at the revision before the check's current one still fails the check: the read names
+// it with outcome fail and freshness stale, and the check state names the failure as test_fail.
+func TestTheResultsReadNamesTheDecidingRunAndTests(t *testing.T) {
 	t.Parallel()
 	r := testserver.NewCarryRig(t, apitest.MarksVerification)
 	revision := revisionOfK1(t, r)
@@ -247,6 +284,41 @@ func TestTheResultsReadTakesTheReportsAnswer(t *testing.T) {
 	for _, path := range []string{v1 + "?at=" + apitest.FormerA, v2 + "?at=" + apitest.FormerA} {
 		requirePassFromReport(t, path)
 	}
+
+	t.Run("a failing test bound at the revision before the check's", func(t *testing.T) {
+		t.Parallel()
+		r := newSettlingMarksRig(t, 1)
+		r.WriteHead(t, apitest.MarksOwnRepo, 70, apitest.CarryIssue, apitest.PrEventOf("opened", apitest.FormerA, 0))
+		before := revisionOfK1(t, r)
+		apitest.UploadDocument(t, r.Handler, "/api/v1/issues/"+apitest.CarryIssue, "verification.md",
+			strings.Replace(apitest.MarksVerification, "records a result", "records one result", 1))
+		current := revisionOfK1(t, r)
+		if current <= before {
+			t.Fatalf("check k1 is at revision %d after its words changed, want a revision above %d", current, before)
+		}
+		seedTestReport(t, r.Database, seededReport{head: apitest.FormerA, run: 311, tests: []declaredTest{
+			{TestID: "//pkg:old_test", Outcome: "fail", Revision: before},
+			{TestID: declaringTest, Outcome: "pass", Revision: current},
+		}})
+		r.Settle(t)
+		if published, held := apitest.PublishedRow(t, r.Database, apitest.CarryIssue, apitest.MarksOwnRepo, apitest.FormerA, "k1"); !held ||
+			published.State != "no" || published.Reason != "fail" || published.CiCase != "test_fail" {
+			t.Errorf("k1 at A is published %+v (held %t), want no, fail, and the CI case test_fail", published, held)
+		}
+		wantTests := []declaredTest{
+			{TestID: "//pkg:old_test", Outcome: "fail", Revision: before, Freshness: "stale"},
+			{TestID: declaringTest, Outcome: "pass", Revision: current, Freshness: "fresh"},
+		}
+		v1, v2 := carryPath, "/api/v2/issues/"+apitest.CarryIssue+"/checks"
+		for _, path := range []string{v1, v2, v1 + "?at=" + apitest.FormerA, v2 + "?at=" + apitest.FormerA} {
+			k1 := declaredCheckAt(t, r.Handler, path, "k1")
+			if k1.PassStands.Answer == "yes" || k1.Report == nil || k1.Report.State != "fail" || k1.Report.RunID != 311 ||
+				k1.Report.Workflow != declaringWorkflow || k1.Report.Publisher != declaringPublisher || !slices.Equal(k1.Report.Tests, wantTests) {
+				t.Errorf("%s: k1 answers pass_stands %+v and report %+v, want no pass, and run 311's fail by %s and %s with tests %+v",
+					path, k1.PassStands, k1.Report, declaringWorkflow, declaringPublisher, wantTests)
+			}
+		}
+	})
 }
 
 func requirePublishedState(t *testing.T, database *store.Store, step, head, check, state, reason string, roles ...string) {
@@ -257,11 +329,35 @@ func requirePublishedState(t *testing.T, database *store.Store, step, head, chec
 	}
 }
 
+// requireReadsAgree fails unless the v1 results read and the v2 checks read of ACME-1 at each of
+// heads answer for k1 and k2 what the check state that the settler published at that head says:
+// the same answer, reason and roles.
+func requireReadsAgree(t *testing.T, r *testserver.MarksRig, step string, heads ...string) {
+	t.Helper()
+	for _, head := range heads {
+		for _, check := range []string{"k1", "k2"} {
+			published, held := apitest.PublishedRow(t, r.Database, apitest.CarryIssue, apitest.MarksOwnRepo, head, check)
+			if !held {
+				t.Errorf("after %s, %s at %.7s has no published state", step, check, head)
+				continue
+			}
+			for _, path := range []string{carryPath + "?at=" + head, "/api/v2/issues/" + apitest.CarryIssue + "/checks?at=" + head} {
+				read := declaredCheckAt(t, r.Handler, path, check).PassStands
+				if read.Answer != published.State || read.Reason != published.Reason || !slices.Equal(read.Roles, published.Roles) {
+					t.Errorf("after %s, %s: %s answers %s %q roles %v, and its published state at %.7s is %s %q roles %v",
+						step, path, check, read.Answer, read.Reason, read.Roles, head, published.State, published.Reason, published.Roles)
+				}
+			}
+		}
+	}
+}
+
 // The check states of a check that a test declares take the report's answer at each head and
 // former head, and an agent's result of it does not count. A new head that no report reached yet
 // keeps the earlier head's declaration list and states no result, and a later head's report never
-// decides an earlier head.
-func TestTheCheckStateTakesTheReportsAnswer(t *testing.T) {
+// decides an earlier head. After each settle, the results read at the former head and at the
+// current head answer what the published state at that head says.
+func TestAReportMovesTheStateAtTheFormerAndCurrentHead(t *testing.T) {
 	t.Parallel()
 	r := newSettlingMarksRig(t, 1)
 	r.WriteHead(t, apitest.MarksOwnRepo, 70, apitest.CarryIssue, apitest.PrEventOf("opened", apitest.FormerA, 0))
@@ -272,17 +368,20 @@ func TestTheCheckStateTakesTheReportsAnswer(t *testing.T) {
 	r.Settle(t)
 	requirePublishedState(t, r.Database, "a failing report at A", apitest.FormerA, "k1", "no", "fail")
 	requirePublishedState(t, r.Database, "a failing report at A", apitest.FormerA, "k2", "yes", "")
+	requireReadsAgree(t, r, "a failing report at A", apitest.FormerA)
 
 	r.WriteHead(t, apitest.MarksOwnRepo, 70, apitest.CarryIssue, apitest.PushOf(apitest.FormerA, apitest.FormerB, 10))
 	testserver.EachHeadResult(t, r.Handler, apitest.CarryIssue, "k1", "tester", "pass", apitest.FormerB)
 	r.Settle(t)
 	requirePublishedState(t, r.Database, "a push to B with no report", apitest.FormerB, "k1", "no", "no_result")
 	requirePublishedState(t, r.Database, "a push to B with no report", apitest.FormerA, "k1", "no", "fail")
+	requireReadsAgree(t, r, "a push to B with no report", apitest.FormerA, apitest.FormerB)
 
 	seedDeclaringReport(t, r.Database, apitest.FormerB, 502, revision, "pass")
 	r.Settle(t)
 	requirePublishedState(t, r.Database, "a passing report at B", apitest.FormerB, "k1", "yes", "", "ci")
 	requirePublishedState(t, r.Database, "a passing report at B", apitest.FormerA, "k1", "no", "fail")
+	requireReadsAgree(t, r, "a passing report at B", apitest.FormerA, apitest.FormerB)
 }
 
 // seedDeclarationList stores a test report of pull request 70 of acme/widgets at head, from run run,
@@ -290,30 +389,11 @@ func TestTheCheckStateTakesTheReportsAnswer(t *testing.T) {
 // blob, each passing at revision, and marks ACME-1's check states owed.
 func seedDeclarationList(t *testing.T, database *store.Store, head, tree string, run int64, revision int, tests ...string) {
 	t.Helper()
-	declarations := make([]map[string]string, 0, len(tests))
-	bindings := make([]cireport.Binding, 0, len(tests))
+	declared := make([]declaredTest, 0, len(tests))
 	for _, test := range tests {
-		declarations = append(declarations, map[string]string{"test_id": test, "file": "pkg/BUILD.bazel"})
-		bindings = append(bindings, cireport.Binding{Issue: apitest.CarryIssue, Block: "k1", Revision: revision, TestID: test, Outcome: "pass", Branch: "legion/work"})
+		declared = append(declared, declaredTest{TestID: test, Outcome: "pass", Revision: revision})
 	}
-	payload, err := json.Marshal(map[string]any{"inventory": map[string]any{
-		"tree": tree, "files": []map[string]string{{"path": "pkg/BUILD.bazel", "blob": strings.Repeat("f", 40)}}, "declarations": declarations,
-	}})
-	if err != nil {
-		t.Fatalf("encode the report payload: %v", err)
-	}
-	report := cireport.Report{
-		Project: apitest.MarksProject, Repository: apitest.MarksOwnRepo, RepositoryID: 7001, RepositoryOwnerID: 7002,
-		Commit: head, TestedCommit: testReportMerge, Workflow: declaringWorkflow, Publisher: declaringPublisher,
-		Event: "pull_request", Ref: "refs/pull/70/merge", CheckRunID: run, RunID: run, RunAttempt: 1, RunKind: "pull_request",
-		Branch: "legion/work", PullRequest: 70, PayloadSHA256: fmt.Sprintf("%064x", run), Payload: payload,
-	}
-	if _, _, err := cireport.Insert(t.Context(), database.Pool, report, bindings); err != nil {
-		t.Fatalf("store the report of run %d at %.7s: %v", run, head, err)
-	}
-	if _, err := database.Pool.Exec(t.Context(), `select check_states_owe($1)`, apitest.CarryIssue); err != nil {
-		t.Fatalf("mark %s owed: %v", apitest.CarryIssue, err)
-	}
+	seedTestReport(t, database, seededReport{head: head, tree: tree, run: run, tests: declared})
 }
 
 // At head A two tests declare k1. Head B's list leaves the second out, although B's tree kept its
@@ -568,6 +648,196 @@ func TestAFailAtOnePullRequestOutranksATestNotRunAtAnother(t *testing.T) {
 		k1 := declaredCheckAt(t, r.Handler, path, "k1")
 		if k1.PassStands.Answer != "no" || k1.Report == nil || k1.Report.State != "fail" || k1.Report.PullRequest != 71 || k1.Report.RunID != 722 {
 			t.Errorf("%s: k1 answers pass_stands %+v and report %+v, want no, and the fail of run 722 of pull request 71", path, k1.PassStands, k1.Report)
+		}
+	}
+}
+
+// Pull request 70 opened at A and pushed to B, and B settled on its own report, whose list at a
+// changed tree declares nothing, and an agent's pass. A failing report of A that arrives after that
+// changes only A: A is published as the report's failure, B's published state stays what it was,
+// and the settle appends no check.state_changed at B.
+func TestAnOldHeadsReportArrivingLateChangesOnlyThatHead(t *testing.T) {
+	t.Parallel()
+	r := newSettlingMarksRig(t, 1)
+	r.WriteHead(t, apitest.MarksOwnRepo, 70, apitest.CarryIssue, apitest.PrEventOf("opened", apitest.FormerA, 0))
+	revision := revisionOfK1(t, r)
+	r.WriteHead(t, apitest.MarksOwnRepo, 70, apitest.CarryIssue, apitest.PushOf(apitest.FormerA, apitest.FormerB, 10))
+	testserver.EachHeadResult(t, r.Handler, apitest.CarryIssue, "k1", "tester", "pass", apitest.FormerB)
+	seedTestReport(t, r.Database, seededReport{head: apitest.FormerB, run: 802, tree: strings.Repeat("d", 40), blob: strings.Repeat("c", 40)})
+	r.Settle(t)
+	requirePublishedState(t, r.Database, "B's report and an agent's pass at B", apitest.FormerB, "k1", "yes", "")
+	settledB, _ := apitest.PublishedRow(t, r.Database, apitest.CarryIssue, apitest.MarksOwnRepo, apitest.FormerB, "k1")
+
+	before := lastEventID(t, r.Database)
+	seedTestReport(t, r.Database, seededReport{head: apitest.FormerA, run: 801, tests: []declaredTest{{TestID: declaringTest, Outcome: "fail", Revision: revision}}})
+	r.Settle(t)
+	requireDeclaredState(t, r.Database, "A's failing report arriving late", apitest.FormerA, "no", "fail", "test_fail", 801)
+	if afterB, held := apitest.PublishedRow(t, r.Database, apitest.CarryIssue, apitest.MarksOwnRepo, apitest.FormerB, "k1"); !held ||
+		afterB.State != settledB.State || afterB.Reason != settledB.Reason || afterB.CiCase != settledB.CiCase || !slices.Equal(afterB.Roles, settledB.Roles) {
+		t.Errorf("after A's late report, k1 at B is published %+v (held %t), want %+v, as B settled before it", afterB, held, settledB)
+	}
+	if events := apitest.EventsOfCheck(apitest.CheckStateEventsAfter(t, r.Database, before), "k1", apitest.FormerB); len(events) != 0 {
+		t.Errorf("A's late report appended %v for k1 at B, want none", apitest.EventLines(events))
+	}
+	v1, v2 := carryPath, "/api/v2/issues/"+apitest.CarryIssue+"/checks"
+	for _, path := range []string{v1 + "?at=" + apitest.FormerA, v2 + "?at=" + apitest.FormerA} {
+		if k1 := declaredCheckAt(t, r.Handler, path, "k1"); k1.PassStands.Answer != "no" || k1.Report == nil || k1.Report.State != "fail" || k1.Report.RunID != 801 {
+			t.Errorf("%s: k1 answers pass_stands %+v and report %+v, want no from run 801's fail", path, k1.PassStands, k1.Report)
+		}
+	}
+	for _, path := range []string{v1, v2, v1 + "?at=" + apitest.FormerB, v2 + "?at=" + apitest.FormerB} {
+		if k1 := declaredCheckAt(t, r.Handler, path, "k1"); k1.PassStands.Answer != "yes" || k1.Report != nil {
+			t.Errorf("%s: k1 answers pass_stands %+v and report %+v, want the agent's pass at B and no report", path, k1.PassStands, k1.Report)
+		}
+	}
+}
+
+// A report at A declares k1, and pull request 70 moves to B, where an agent's pass of k1 is kept
+// and not counted while A's list declares k1. B's own report whose list at the same tree omits the
+// tag does not end that: the list that holds at B keeps the tag, so k1 has no pass and the agent's
+// pass still does not count. B's report whose tree changed the declaring file and whose list omits
+// the tag returns k1 to agent evidence: the pass stands on the agent's result, which counts, and k1
+// has no report answer.
+func TestARemovedDeclarationReturnsTheCheckToAgentEvidence(t *testing.T) {
+	t.Parallel()
+	v1, v2 := carryPath, "/api/v2/issues/"+apitest.CarryIssue+"/checks"
+	reads := []string{v1, v2, v1 + "?at=" + apitest.FormerB, v2 + "?at=" + apitest.FormerB}
+	declaredAtA := func(t *testing.T) (*testserver.MarksRig, string) {
+		t.Helper()
+		r := testserver.NewCarryRig(t, apitest.MarksVerification)
+		revision := revisionOfK1(t, r)
+		seedTestReport(t, r.Database, seededReport{head: apitest.FormerA, run: 1001, tests: []declaredTest{{TestID: declaringTest, Outcome: "pass", Revision: revision}}})
+		r.WriteHead(t, apitest.MarksOwnRepo, 70, apitest.CarryIssue, apitest.PushOf(apitest.FormerA, apitest.FormerB, 10))
+		pass := apitest.RecordResultAsSession(t, r.Handler, apitest.CarryIssue, apitest.CarrySession, apitest.ResultBody("k1", "pass", apitest.FormerB, nil))
+		if !strings.Contains(pass.NotCounted, declaringTest) {
+			t.Errorf("the agent's pass at B answers not_counted %q, want a reason that names %s, which A's list declares", pass.NotCounted, declaringTest)
+		}
+		for _, path := range reads {
+			if k1 := declaredCheckAt(t, r.Handler, path, "k1"); k1.PassStands.Answer == "yes" {
+				t.Errorf("%s: before B's report, k1 answers pass_stands %+v, want no pass", path, k1.PassStands)
+			}
+		}
+		return r, pass.ID
+	}
+	t.Run("a list at the same tree that omits the tag", func(t *testing.T) {
+		t.Parallel()
+		r, pass := declaredAtA(t)
+		seedTestReport(t, r.Database, seededReport{head: apitest.FormerB, run: 1002})
+		for _, path := range reads {
+			k1 := declaredCheckAt(t, r.Handler, path, "k1")
+			if k1.PassStands.Answer == "yes" || slices.Contains(k1.PassStands.Results, pass) {
+				t.Errorf("%s: k1 answers pass_stands %+v, want no pass: B's list at A's tree omits a tag that A's list holds", path, k1.PassStands)
+			}
+			if kept := resultOf(t, k1, pass); !strings.Contains(kept.NotCounted, declaringTest) {
+				t.Errorf("%s: the agent's pass at B answers not_counted %q, want a reason that names %s", path, kept.NotCounted, declaringTest)
+			}
+		}
+	})
+	t.Run("a list whose tree changed the declaring file and omits the tag", func(t *testing.T) {
+		t.Parallel()
+		r, pass := declaredAtA(t)
+		seedTestReport(t, r.Database, seededReport{head: apitest.FormerB, run: 1003, tree: strings.Repeat("d", 40), blob: strings.Repeat("c", 40)})
+		for _, path := range reads {
+			k1 := declaredCheckAt(t, r.Handler, path, "k1")
+			if k1.PassStands.Answer != "yes" || !slices.Contains(k1.PassStands.Results, pass) || k1.Report != nil {
+				t.Errorf("%s: k1 answers pass_stands %+v and report %+v, want yes from the agent's pass %s and no report", path, k1.PassStands, k1.Report, pass)
+			}
+			if kept := resultOf(t, k1, pass); kept.NotCounted != "" {
+				t.Errorf("%s: the agent's pass at B answers not_counted %q, want none: B's list no longer declares k1", path, kept.NotCounted)
+			}
+		}
+	})
+}
+
+// crossIssueVerification is ACME-2's Verification document: its k1, the block id of ACME-1's k1,
+// applies to the branch legion/ACME-2-a alone, and its k2 to every branch.
+const crossIssueVerification = ":::check{#k1 surface=\"cli\" run=\"go test ./...\" branches=\"legion/ACME-2-a\"}\n" +
+	"The second issue's part passes.\n:::\n\n:::check{#k2 surface=\"cli\" run=\"go test ./...\"}\nThe second issue's rest passes.\n:::\n"
+
+// ACME-1 and ACME-2 each hold a check k1, and three pull requests hold one head A: 70 of ACME-1 on
+// legion/work, and 71 on legion/ACME-2-a and 72 on legion/other, both of ACME-2. Each pull request's
+// report binds ACME-2's k1: 70's and 72's fail it, 71's passes it. A binding decides only its own
+// issue's check, inside that check's branch scope: ACME-1's k1 keeps an agent's pass, which counts,
+// and has no report answer; ACME-2's k1, which applies to 71 alone, passes on 71's report.
+func TestACrossIssueBindingOnlyDecidesItsOwnIssue(t *testing.T) {
+	t.Parallel()
+	const other = apitest.MarksProject + "-2"
+	r := newSettlingMarksRig(t, 2)
+	apitest.UploadDocument(t, r.Handler, "/api/v1/issues/"+other, "verification.md", crossIssueVerification)
+	testserver.AwaitSettledDocuments(t, r.Database)
+	revision := apitest.CheckOf(t, apitest.ReadResults(t, r.Handler, other), "k1").Version
+	r.WriteHead(t, apitest.MarksOwnRepo, 70, apitest.CarryIssue, apitest.PrEventOf("opened", apitest.FormerA, 0))
+	issue, at, now := other, apitest.FormerSecond(0), time.Now()
+	for _, head := range []struct {
+		number int
+		branch string
+	}{{71, "legion/ACME-2-a"}, {72, "legion/other"}} {
+		pull := delivery.PullRequestHead{
+			Repo: apitest.MarksOwnRepo, Number: head.number, HeadSHA: apitest.FormerA, HeadRef: head.branch, BaseRef: "main", State: "open",
+			IssueKey: &issue, AttributionSource: "title", AttributionComplete: true, Title: "The second issue", EventAt: &at, CheckedAt: &now, FromEvent: true,
+		}
+		if err := delivery.UpsertPullRequestHead(t.Context(), r.Database.Pool, nil, pull); err != nil {
+			t.Fatalf("write %s#%d on %s at A: %v", apitest.MarksOwnRepo, head.number, head.branch, err)
+		}
+	}
+	agent := testserver.EachHeadResult(t, r.Handler, apitest.CarryIssue, "k1", "tester", "pass", apitest.FormerA)
+	for _, seeded := range []seededReport{
+		{issue: other, pull: 70, branch: "legion/work", head: apitest.FormerA, run: 1101, tests: []declaredTest{{TestID: declaringTest, Outcome: "fail", Revision: revision}}},
+		{issue: other, pull: 71, branch: "legion/ACME-2-a", head: apitest.FormerA, run: 1102, tests: []declaredTest{{TestID: declaringTest, Outcome: "pass", Revision: revision}}},
+		{issue: other, pull: 72, branch: "legion/other", head: apitest.FormerA, run: 1103, tests: []declaredTest{{TestID: declaringTest, Outcome: "fail", Revision: revision}}},
+	} {
+		seedTestReport(t, r.Database, seeded)
+	}
+	if _, err := r.Database.Pool.Exec(t.Context(), `select check_states_owe($1)`, apitest.CarryIssue); err != nil {
+		t.Fatalf("mark %s owed: %v", apitest.CarryIssue, err)
+	}
+	r.Settle(t)
+
+	if own, held := apitest.PublishedRow(t, r.Database, apitest.CarryIssue, apitest.MarksOwnRepo, apitest.FormerA, "k1"); !held || own.State != "yes" || own.CiCase != "" {
+		t.Errorf("%s's k1 at A is published %+v (held %t), want yes from the agent's pass and no CI case", apitest.CarryIssue, own, held)
+	}
+	if theirs, held := apitest.PublishedRow(t, r.Database, other, apitest.MarksOwnRepo, apitest.FormerA, "k1"); !held || theirs.State != "yes" || theirs.CiCase != "test_pass" {
+		t.Errorf("%s's k1 at A is published %+v (held %t), want yes, test_pass from pull request 71's report", other, theirs, held)
+	}
+	for _, path := range []string{carryPath, carryPath + "?at=" + apitest.FormerA, "/api/v2/issues/" + apitest.CarryIssue + "/checks?at=" + apitest.FormerA} {
+		k1 := declaredCheckAt(t, r.Handler, path, "k1")
+		if k1.PassStands.Answer != "yes" || !slices.Contains(k1.PassStands.Results, agent) || k1.Report != nil {
+			t.Errorf("%s: %s's k1 answers pass_stands %+v and report %+v, want yes from the agent's pass and no report", path, apitest.CarryIssue, k1.PassStands, k1.Report)
+		}
+		if kept := resultOf(t, k1, agent); kept.NotCounted != "" {
+			t.Errorf("%s: the agent's pass answers not_counted %q, want none: no test declares %s's k1", path, kept.NotCounted, apitest.CarryIssue)
+		}
+	}
+	theirs := "/api/v1/issues/" + other + "/results"
+	for _, path := range []string{theirs, theirs + "?at=" + apitest.FormerA, "/api/v2/issues/" + other + "/checks?at=" + apitest.FormerA} {
+		k1 := declaredCheckAt(t, r.Handler, path, "k1")
+		if k1.PassStands.Answer != "yes" || k1.Report == nil || k1.Report.State != "pass" || k1.Report.PullRequest != 71 || k1.Report.RunID != 1102 {
+			t.Errorf("%s: %s's k1 answers pass_stands %+v and report %+v, want yes from run 1102 of pull request 71", path, other, k1.PassStands, k1.Report)
+		}
+	}
+}
+
+// An agent's result read at a named commit (?at=) is read without the pull request attribution that
+// test reports use: with the pull request heads unreadable, the read at H1 still answers 200 with
+// the agent's pass and no report, while a read at the current heads, which needs them, does not.
+func TestANamedAgentResultReadDoesNotNeedPullRequestAttribution(t *testing.T) {
+	t.Parallel()
+	r := testserver.NewMarksRig(t, 1)
+	apitest.UploadDocument(t, r.Handler, "/api/v1/issues/"+apitest.CarryIssue, "verification.md", apitest.MarksVerification)
+	testserver.AwaitSettledDocuments(t, r.Database)
+	r.WriteHead(t, apitest.MarksOwnRepo, 70, apitest.CarryIssue, apitest.PrEventOf("opened", apitest.EachHeadH1, 0))
+	id := testserver.EachHeadResult(t, r.Handler, apitest.CarryIssue, "k1", "tester", "pass", apitest.EachHeadH1)
+	// The rig's database is this test's own clone (storetest.Open), so the rename reaches no other test.
+	if _, err := r.Database.Pool.Exec(t.Context(), `alter table pull_request_heads rename to pull_request_heads_unreadable`); err != nil {
+		t.Fatalf("make the pull request heads unreadable: %v", err)
+	}
+	if control := apitest.DispatchRequest(t, r.Handler, http.MethodGet, carryPath, nil, "alice"); control.Code == http.StatusOK {
+		t.Fatalf("the read at the current heads answered 200 %s with the pull request heads unreadable: the rename hides nothing the read needs", control.Body.String())
+	}
+	for _, path := range []string{carryPath + "?at=" + apitest.EachHeadH1, "/api/v2/issues/" + apitest.CarryIssue + "/checks?at=" + apitest.EachHeadH1} {
+		k1 := declaredCheckAt(t, r.Handler, path, "k1")
+		if k1.PassStands.Answer != "yes" || !slices.Equal(k1.PassStands.Results, []string{id}) || k1.Report != nil {
+			t.Errorf("%s: k1 answers pass_stands %+v and report %+v, want yes from %s and no report", path, k1.PassStands, k1.Report, id)
 		}
 	}
 }

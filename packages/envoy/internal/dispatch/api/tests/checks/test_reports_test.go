@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/cireport"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -119,6 +120,14 @@ func (r *testReportRig) issueWithCheck(t *testing.T) (string, int) {
 // check k1, and answers its key and k1's current revision.
 func (r *testReportRig) issueWithCheckIn(t *testing.T, project, title string) (string, int) {
 	t.Helper()
+	key, document := r.issueWithDocument(t, project, title, apitest.TourChecks)
+	return key, r.revisionOf(t, key, document)
+}
+
+// issueWithDocument creates an issue of project, titled title, whose Verification document is
+// verification, and answers its key and the document's ID.
+func (r *testReportRig) issueWithDocument(t *testing.T, project, title, verification string) (string, string) {
+	t.Helper()
 	created := r.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{"project": project, "title": title})
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create an issue: %d %s", created.Code, created.Body.String())
@@ -126,11 +135,11 @@ func (r *testReportRig) issueWithCheckIn(t *testing.T, project, title string) (s
 	key := apitest.DecodeBody[struct {
 		Key string `json:"key"`
 	}](t, created).Key
-	uploaded := r.AsPerson(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", map[string]any{"name": "verification.md", "content": apitest.TourChecks})
+	uploaded := r.AsPerson(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", map[string]any{"name": "verification.md", "content": verification})
 	if uploaded.Code != http.StatusCreated {
 		t.Fatalf("upload the Verification document of %s: %d %s", key, uploaded.Code, uploaded.Body.String())
 	}
-	return key, r.revisionOf(t, key, apitest.DecodeBody[apitest.UploadedArtifact](t, uploaded).Artifact.ID)
+	return key, apitest.DecodeBody[apitest.UploadedArtifact](t, uploaded).Artifact.ID
 }
 
 // reviseCheck uploads a version of issue's Verification document that changes the words of check
@@ -146,13 +155,82 @@ func (r *testReportRig) reviseCheck(t *testing.T, issue string) int {
 // Verification document.
 func (r *testReportRig) revisionOf(t *testing.T, issue, document string) int {
 	t.Helper()
+	return r.revisionOfBlock(t, issue, document, "k1")
+}
+
+// revisionOfBlock answers the revision of check block once Dispatch has settled document, issue's
+// Verification document.
+func (r *testReportRig) revisionOfBlock(t *testing.T, issue, document, block string) int {
+	t.Helper()
 	testserver.AwaitSettled(t, r.Database, document)
 	var revision int
 	if err := r.Database.Pool.QueryRow(context.Background(),
-		`select changed_version from document_blocks where artifact_id = $1 and block_id = 'k1'`, document).Scan(&revision); err != nil {
-		t.Fatalf("read the revision of %s's check k1: %v", issue, err)
+		`select changed_version from document_blocks where artifact_id = $1 and block_id = $2`, document, block).Scan(&revision); err != nil {
+		t.Fatalf("read the revision of %s's check %s: %v", issue, block, err)
 	}
 	return revision
+}
+
+// readCheck reads check of an issue through path, a v1 results read or a v2 checks read, as the
+// person who made the rig's projects.
+func (r *testReportRig) readCheck(t *testing.T, path, check string) declaredCheck {
+	t.Helper()
+	return declaredCheckOf(t, path, r.AsPerson(t, http.MethodGet, path, nil), check)
+}
+
+// readsOf are the v1 results read and the v2 checks read of issue, each at its current heads and
+// at each of commits.
+func readsOf(issue string, commits ...string) []string {
+	v1, v2 := "/api/v1/issues/"+issue+"/results", "/api/v2/issues/"+issue+"/checks"
+	reads := []string{v1, v2}
+	for _, commit := range commits {
+		reads = append(reads, v1+"?at="+commit, v2+"?at="+commit)
+	}
+	return reads
+}
+
+// bindingsOf answers the bindings of report id as issue#block test@revision, sorted.
+func (r *testReportRig) bindingsOf(t *testing.T, id int64) []string {
+	t.Helper()
+	rows, err := r.Database.Pool.Query(context.Background(),
+		`select issue_key || '#' || block_id || ' ' || test_id || '@' || revision from test_report_bindings where report_id = $1 order by 1`, id)
+	if err != nil {
+		t.Fatalf("read the bindings of report %d: %v", id, err)
+	}
+	bound, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the bindings of report %d: %v", id, err)
+	}
+	return bound
+}
+
+// refusedOf answers the refused bindings of receipt as issue#block test, sorted.
+func refusedOf(receipt testReportReceipt) []string {
+	refused := make([]string, 0, len(receipt.Refused))
+	for _, refusal := range receipt.Refused {
+		refused = append(refused, refusal.Issue+"#"+refusal.Block+" "+refusal.TestID)
+	}
+	slices.Sort(refused)
+	return refused
+}
+
+// requireNoGitHubCall fails unless the rig's GitHub stand-in took no request after the first since
+// it took. It then sends the stand-in one request itself and fails unless the stand-in's log holds
+// it, so a log that cannot see a request does not pass as a route that made none.
+func (r *testReportRig) requireNoGitHubCall(t *testing.T, since int, what string) {
+	t.Helper()
+	taken := r.Github.Taken()
+	if len(taken) != since {
+		t.Errorf("%s: the GitHub stand-in took %v, want no request", what, taken[since:])
+	}
+	response, err := http.Get(r.Github.URL + "/repos/" + apitest.SpecResultsRepository + "/installation")
+	if err == nil {
+		_ = response.Body.Close()
+	}
+	if after := r.Github.Taken(); err != nil || len(after) != len(taken)+1 {
+		t.Errorf("the GitHub stand-in's log took %d requests for the one sent to it (%v): the check of %s could not see a GitHub call",
+			len(after)-len(taken), err, what)
+	}
 }
 
 func pushReport(declared ...apitest.TestReportDeclared) map[string]any {
@@ -325,46 +403,138 @@ func TestATestReportOfAnotherCommitIsRefusedAndStoresNothing(t *testing.T) {
 	rig.requireNothingStored(t, "a report of another commit")
 }
 
+// stored answers how many reports and bindings the rig holds.
+func (r *testReportRig) stored(t *testing.T) (reports, bindings int) {
+	t.Helper()
+	return r.count(t, "test_reports"), r.count(t, "test_report_bindings")
+}
+
+// storedAttempts answers the run attempt of each stored report, oldest first.
+func (r *testReportRig) storedAttempts(t *testing.T) []int {
+	t.Helper()
+	rows, err := r.Database.Pool.Query(context.Background(), `select run_attempt from test_reports order by id`)
+	if err != nil {
+		t.Fatalf("read the attempts of the stored reports: %v", err)
+	}
+	attempts, err := pgx.CollectRows(rows, pgx.RowTo[int])
+	if err != nil {
+		t.Fatalf("read the attempts of the stored reports: %v", err)
+	}
+	return attempts
+}
+
 // A report whose run, attempt, event or repository differs from its token's claims is 403
-// REPORT_NOT_THE_RUNS: a publisher never sends another attempt's report.
-func TestATestReportOfAnotherAttemptIsRefused(t *testing.T) {
+// REPORT_NOT_THE_RUNS and stores nothing: a publisher sends only its own attempt's report, so a
+// payload of one attempt sent with another attempt's token is refused, whichever attempt is the
+// earlier, and no workflow_dispatch run reports.
+func TestAReportIsTakenOnlyForItsTokensAttempt(t *testing.T) {
 	t.Parallel()
 	rig := newTestReportRig(t)
-	token := rig.token(apitest.SpecResultsCommit, nil)
-	for name, change := range map[string]func(map[string]any){
-		"attempt 2 under attempt 1's token": func(body map[string]any) { body["run_attempt"] = 2 },
-		"another run":                       func(body map[string]any) { body["run_id"] = 8 },
-		"another event":                     func(body map[string]any) { body["event"] = "workflow_dispatch" },
-		"another repository":                func(body map[string]any) { body["repository"] = "example-org/other" },
-		"another kind of run":               func(body map[string]any) { body["run_kind"] = "group" },
+	for _, row := range []struct {
+		name  string
+		token func(*ciphertoken.Introspection)
+		body  func(map[string]any)
+	}{
+		{name: "attempt 2 under attempt 1's token", body: func(body map[string]any) { body["run_attempt"] = 2 }},
+		{name: "attempt 1 under attempt 2's token", token: func(token *ciphertoken.Introspection) { token.CI.RunAttempt = "2" }},
+		{name: "another run", body: func(body map[string]any) { body["run_id"] = 8 }},
+		{name: "another event", body: func(body map[string]any) { body["event"] = "workflow_dispatch" }},
+		{name: "another repository", body: func(body map[string]any) { body["repository"] = "example-org/other" }},
+		{name: "another kind of run", body: func(body map[string]any) { body["run_kind"] = "group" }},
 	} {
 		body := pushReport()
-		change(body)
-		answer := rig.send(t, token, body)
+		if row.body != nil {
+			row.body(body)
+		}
+		answer := rig.send(t, rig.token(apitest.SpecResultsCommit, row.token), body)
 		if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, answer); answer.Code != http.StatusForbidden || refusal.Code != "REPORT_NOT_THE_RUNS" {
-			t.Errorf("%s: answered %d %s, want 403 REPORT_NOT_THE_RUNS", name, answer.Code, answer.Body.String())
+			t.Errorf("%s: answered %d %s, want 403 REPORT_NOT_THE_RUNS", row.name, answer.Code, answer.Body.String())
+		}
+		if reports, bindings := rig.stored(t); reports != 0 || bindings != 0 {
+			t.Errorf("%s: the rig holds %d reports of attempts %v and %d bindings, want none", row.name, reports, rig.storedAttempts(t), bindings)
 		}
 	}
 	rig.requireNothingStored(t, "a report of another attempt")
 }
 
-// A report whose declaration list's counts or outcomes do not hold, or that names a test longer than
-// 1,024 bytes, is 400 REPORT_DECLARATIONS_INCOMPLETE and stores nothing, and its answer does not
-// repeat the long name. A report with no declaration list, no tree or no file list, or whose file
-// list is not a list, does not fit the schema, so it is 400 INVALID_INPUT naming the member, and
-// stores nothing either: Dispatch never reads a missing list as an empty one.
-func TestAnIncompleteDeclarationListIsRefusedAndStoresNothing(t *testing.T) {
+// A report counts only from the run that its results token's GitHub claims name, with no GitHub
+// read: another attempt, a credential that is no results token (a person's or an agent's), a group
+// run that no staging record names, and a report whose own repository, run, attempt, event or
+// tested commit differs from the token's claims each store nothing; and so does a token whose
+// repository ID is not the one that the repository's settings name, or that names none.
+func TestATestReportIsTakenOnlyFromItsVerifiedRun(t *testing.T) {
+	t.Parallel()
+	rig := newTestReportRig(t)
+	issue, revision := rig.issueWithCheck(t)
+	path := testReportsPath(apitest.SpecResultsProject)
+	fromRun := func(change func(*ciphertoken.Introspection), edit func(map[string]any)) func() *httptest.ResponseRecorder {
+		return func() *httptest.ResponseRecorder {
+			body := pushReport(provesK1(issue, revision, "pass"))
+			if edit != nil {
+				edit(body)
+			}
+			return rig.send(t, rig.token(apitest.SpecResultsCommit, change), body)
+		}
+	}
+	agent := rig.AgentOf(t, apitest.BrokerTestPerson, apitest.SpecResultsProject)
+	github := len(rig.Github.Taken())
+	for _, row := range []struct {
+		name   string
+		send   func() *httptest.ResponseRecorder
+		status int
+		code   string
+	}{
+		{"another attempt", fromRun(nil, func(body map[string]any) { body["run_attempt"] = 2 }), http.StatusForbidden, "REPORT_NOT_THE_RUNS"},
+		{"a person's credential", func() *httptest.ResponseRecorder {
+			return rig.AsPerson(t, http.MethodPost, path, pushReport(provesK1(issue, revision, "pass")))
+		}, http.StatusForbidden, "RESULTS_SCOPE_REQUIRED"},
+		{"an agent's credential", func() *httptest.ResponseRecorder {
+			return agent(http.MethodPost, path, pushReport(provesK1(issue, revision, "pass")))
+		}, http.StatusForbidden, "RESULTS_SCOPE_REQUIRED"},
+		{"a group run that no staging record names", fromRun(func(token *ciphertoken.Introspection) {
+			apitest.TestReportOn(token, "push", "refs/heads/automation/merge-bot/00000000-0000-4000-8000-000000000001/1", apitest.TestReportProducer)
+		}, func(body map[string]any) { body["run_kind"] = "group" }), http.StatusForbidden, "REPORT_SOURCE_REFUSED"},
+		{"another repository in the report", fromRun(nil, func(body map[string]any) { body["repository"] = "example-org/other" }), http.StatusForbidden, "REPORT_NOT_THE_RUNS"},
+		{"another run in the report", fromRun(nil, func(body map[string]any) { body["run_id"] = 8 }), http.StatusForbidden, "REPORT_NOT_THE_RUNS"},
+		{"another event in the report", fromRun(nil, func(body map[string]any) { body["event"] = "merge_group" }), http.StatusForbidden, "REPORT_NOT_THE_RUNS"},
+		{"another tested commit in the report", fromRun(nil, func(body map[string]any) { body["commit"] = specResultsOtherCommit }), http.StatusForbidden, "COMMIT_NOT_THE_RUNS"},
+		{"another repository ID", fromRun(func(token *ciphertoken.Introspection) { token.CI.RepositoryID = "4243" }, nil), http.StatusForbidden, "REPORT_SOURCE_REFUSED"},
+		{"a token with no repository ID", fromRun(func(token *ciphertoken.Introspection) {
+			token.CI.RepositoryID, token.CI.RepositoryOwnerID, token.CI.CallingWorkflowRef = "", "", ""
+		}, nil), http.StatusForbidden, "REPORT_SOURCE_REFUSED"},
+	} {
+		answer := row.send()
+		if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, answer); answer.Code != row.status || refusal.Code != row.code {
+			t.Errorf("%s: answered %d %s, want %d %s", row.name, answer.Code, answer.Body.String(), row.status, row.code)
+		}
+		if reports, bindings := rig.stored(t); reports != 0 || bindings != 0 {
+			t.Errorf("%s: the rig holds %d reports and %d bindings, want none", row.name, reports, bindings)
+		}
+	}
+	rig.requireNoGitHubCall(t, github, "a report refused for its run")
+}
+
+// A declaration list is complete only with its tree ID, the count of its declarations, and each
+// file it read with that file's blob ID, and their count. A report whose list's counts or outcomes
+// do not hold, one of whose files names an empty blob ID, or that names a test longer than 1,024
+// bytes, is 400 REPORT_DECLARATIONS_INCOMPLETE and stores nothing, and its answer does not repeat
+// the long name. A report with no declaration list, no tree, no file list or a file with no blob
+// ID, or whose file list is not a list, does not fit the schema, so it is 400 INVALID_INPUT naming
+// the member, and stores nothing either: Dispatch never reads a missing list as an empty one.
+func TestADeclarationListIsCompleteOnlyWithItsTreeCountsAndBlobs(t *testing.T) {
 	t.Parallel()
 	rig := newTestReportRig(t)
 	issue, revision := rig.issueWithCheck(t)
 	token := rig.token(apitest.SpecResultsCommit, nil)
 	inventory := func(body map[string]any) map[string]any { return body["inventory"].(map[string]any) }
+	file := func(body map[string]any) map[string]string { return inventory(body)["files"].([]map[string]string)[0] }
 	for name, change := range map[string]func(map[string]any){
 		"a declaration count too low": func(body map[string]any) { inventory(body)["declaration_count"] = 0 },
 		"a file count too high":       func(body map[string]any) { inventory(body)["file_count"] = 2 },
 		"an outcome of no declared test": func(body map[string]any) {
 			body["outcomes"] = []map[string]string{{"test_id": "//pkg:undeclared_test", "outcome": "pass"}}
 		},
+		"a file whose blob ID is empty": func(body map[string]any) { file(body)["blob"] = "" },
 	} {
 		body := pushReport(apitest.TestReportDeclared{TestID: "//pkg:proves_test", File: "pkg/BUILD.bazel", Issue: issue, Block: "k1", Revision: revision, Outcome: "pass"})
 		change(body)
@@ -387,6 +557,7 @@ func TestAnIncompleteDeclarationListIsRefusedAndStoresNothing(t *testing.T) {
 		{"no tree", "tree", func(body map[string]any) { delete(inventory(body), "tree") }},
 		{"no file list", "files", func(body map[string]any) { delete(inventory(body), "files") }},
 		{"a file list that is not a list", "files", func(body map[string]any) { inventory(body)["files"] = "pkg/BUILD.bazel" }},
+		{"a file with no blob ID", "blob", func(body map[string]any) { delete(file(body), "blob") }},
 	} {
 		body := pushReport(apitest.TestReportDeclared{TestID: "//pkg:proves_test", File: "pkg/BUILD.bazel", Issue: issue, Block: "k1", Revision: revision, Outcome: "pass"})
 		row.change(body)
@@ -395,10 +566,19 @@ func TestAnIncompleteDeclarationListIsRefusedAndStoresNothing(t *testing.T) {
 	rig.requireNothingStored(t, "an incomplete report")
 }
 
-// A results token reaches only its own project, so its report binds no check of another project,
-// even one that is not private: the declaration is refused, and its receipt names no revision of
-// that check. The same report's declaration of its own project's check is bound.
-func TestATestReportBindsOnlyItsOwnProjectsChecks(t *testing.T) {
+// otherRepositoryCheck is a Verification document whose check k1 applies to another repository than
+// apitest.SpecResultsRepository alone (ci_repo).
+const otherRepositoryCheck = ":::check{#k1 surface=\"cli\" run=\"go test ./...\" ci_repo=\"example-org/other\"}\n" +
+	"Another repository records a result against a check.\n:::\n"
+
+// A binding counts only in its check's scope, and a declaration that is no check's binding is
+// refused beside the valid ones. A results token reaches only its own project, so its report binds
+// no check of another project, even one that is not private; a check whose ci_repo names another
+// repository leaves the report's repository out of its scope; and a block that the issue does not
+// hold is no check. Each of those declarations is refused: the receipt names each of them in
+// refused[] and names no revision of them. The same report's declaration of its own project's
+// check, in scope, is bound.
+func TestAnOutOfScopeBindingIsRefusedAndItsValidSiblingIsKept(t *testing.T) {
 	t.Parallel()
 	rig := newTestReportRig(t)
 	own, revision := rig.issueWithCheck(t)
@@ -411,80 +591,302 @@ func TestATestReportBindsOnlyItsOwnProjectsChecks(t *testing.T) {
 		t.Fatalf("project %s is %q (%v), want a project that is not private", other, visibility, err)
 	}
 	theirs, theirRevision := rig.issueWithCheckIn(t, other, "Another project's check")
+	elsewhere, elsewhereDocument := rig.issueWithDocument(t, apitest.SpecResultsProject, "A check of another repository", otherRepositoryCheck)
+	elsewhereRevision := rig.revisionOf(t, elsewhere, elsewhereDocument)
 	answer := rig.send(t, rig.token(apitest.SpecResultsCommit, nil), pushReport(
 		apitest.TestReportDeclared{TestID: "//pkg:proves_test", File: "pkg/BUILD.bazel", Issue: own, Block: "k1", Revision: revision, Outcome: "pass"},
 		apitest.TestReportDeclared{TestID: "//pkg:theirs_test", File: "pkg/BUILD.bazel", Issue: theirs, Block: "k1", Revision: theirRevision, Outcome: "pass"},
+		apitest.TestReportDeclared{TestID: "//pkg:elsewhere_test", File: "pkg/BUILD.bazel", Issue: elsewhere, Block: "k1", Revision: elsewhereRevision, Outcome: "pass"},
+		apitest.TestReportDeclared{TestID: "//pkg:missing_test", File: "pkg/BUILD.bazel", Issue: own, Block: "k9", Revision: 1, Outcome: "pass"},
 	))
 	if answer.Code != http.StatusCreated {
 		t.Fatalf("the report answered %d %s, want 201", answer.Code, answer.Body.String())
 	}
 	receipt := apitest.DecodeBody[testReportReceipt](t, answer)
-	if len(receipt.Refused) != 1 || receipt.Refused[0].Issue != theirs || len(receipt.Stale) != 0 {
-		t.Fatalf("the receipt is %s, want a report that refuses %s's check and names no revision of it", answer.Body.String(), theirs)
+	want := []string{theirs + "#k1 //pkg:theirs_test", elsewhere + "#k1 //pkg:elsewhere_test", own + "#k9 //pkg:missing_test"}
+	slices.Sort(want)
+	if refused := refusedOf(receipt); !slices.Equal(refused, want) || len(receipt.Stale) != 0 {
+		t.Fatalf("the receipt is %s, want a report that refuses %v and names no revision of them", answer.Body.String(), want)
 	}
-	var bound []string
-	rows, err := rig.Database.Pool.Query(context.Background(), `select issue_key from test_report_bindings where report_id = $1`, receipt.ReportID)
-	if err == nil {
-		for rows.Next() {
-			var key string
-			if err = rows.Scan(&key); err != nil {
-				break
-			}
-			bound = append(bound, key)
-		}
-		rows.Close()
-	}
-	if err != nil || len(bound) != 1 || bound[0] != own {
-		t.Fatalf("the report binds %v (%v), want %s's check alone", bound, err, own)
+	if bound := rig.bindingsOf(t, receipt.ReportID); !slices.Equal(bound, []string{fmt.Sprintf("%s#k1 //pkg:proves_test@%d", own, revision)}) {
+		t.Fatalf("the report binds %v, want %s's check k1 alone", bound, own)
 	}
 }
 
-// Only the repository's publisher at its default branch, called by a producer the repository's
-// settings name, under the repository's GitHub ID, reports; and only from a push to the default
-// branch, a recorded merge bot staging push, a pull request's merge ref or a merge group the
-// settings allow. Every other run is 403 REPORT_SOURCE_REFUSED and stores nothing.
-func TestOnlyTheRepositorysPublisherReportsTheRunsTheSettingsName(t *testing.T) {
+// jobNamedChecks is a Verification document whose check k1 a CI job proves (ci_check), beside a
+// check k2 that no job proves.
+const jobNamedChecks = ":::check{#k1 negative_control=\"A build whose server does not build.\" ci_check=\"go-checks\"}\n" +
+	"The server builds at the head.\n:::\n\n" +
+	":::check{#k2 surface=\"cli\" run=\"go test ./...\"}\nThe server records a result against a check.\n:::\n"
+
+// Until ci_check's removal, a binding to a check that still carries ci_check is refused and listed
+// in refused[], and the rest of the report stands: its binding of another check is stored. Once a
+// new revision of the check drops ci_check, a tag that names that revision binds, and a tag that
+// names the revision before the removal is kept, named in stale[], and gives the check no pass.
+func TestABindingToAJobNamedCheckIsRefusedAndTheRestStands(t *testing.T) {
+	t.Parallel()
+	rig := newTestReportRig(t)
+	issue, document := rig.issueWithDocument(t, apitest.SpecResultsProject, "A check a job proves", jobNamedChecks)
+	named, sibling := rig.revisionOfBlock(t, issue, document, "k1"), rig.revisionOfBlock(t, issue, document, "k2")
+	answer := rig.send(t, rig.token(specResultsOtherCommit, nil), apitest.TestReportBody(specResultsOtherCommit, "main", "push", nil,
+		apitest.TestReportDeclared{TestID: "//pkg:job_test", File: "pkg/BUILD.bazel", Issue: issue, Block: "k1", Revision: named, Outcome: "pass"},
+		apitest.TestReportDeclared{TestID: "//pkg:proves_test", File: "pkg/BUILD.bazel", Issue: issue, Block: "k2", Revision: sibling, Outcome: "pass"},
+	))
+	if answer.Code != http.StatusCreated {
+		t.Fatalf("the report answered %d %s, want 201", answer.Code, answer.Body.String())
+	}
+	receipt := apitest.DecodeBody[testReportReceipt](t, answer)
+	if refused := refusedOf(receipt); !slices.Equal(refused, []string{issue + "#k1 //pkg:job_test"}) || len(receipt.Stale) != 0 {
+		t.Fatalf("the receipt is %s, want a report that refuses %s's k1, which carries ci_check, and names no revision", answer.Body.String(), issue)
+	}
+	if bound := rig.bindingsOf(t, receipt.ReportID); !slices.Equal(bound, []string{fmt.Sprintf("%s#k2 //pkg:proves_test@%d", issue, sibling)}) {
+		t.Fatalf("the report binds %v, want %s's k2 alone", bound, issue)
+	}
+
+	removed := rig.revisionOf(t, issue, apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+issue, "verification.md",
+		strings.Replace(jobNamedChecks, ` ci_check="go-checks"`, "", 1)).Artifact.ID)
+	if removed <= named {
+		t.Fatalf("check k1 is at revision %d after ci_check's removal, want a revision above %d", removed, named)
+	}
+	apitest.WriteHead(t, rig.Database, apitest.SpecResultsRepository, testReportPull, apitest.SpecResultsCommit, "open", issue)
+	id, body := rig.sendAtHead(t, 8,
+		apitest.TestReportDeclared{TestID: "//pkg:new_test", File: "pkg/BUILD.bazel", Issue: issue, Block: "k1", Revision: removed, Outcome: "pass"},
+		apitest.TestReportDeclared{TestID: "//pkg:old_test", File: "pkg/BUILD.bazel", Issue: issue, Block: "k1", Revision: named, Outcome: "pass"},
+	)
+	var after testReportReceipt
+	if err := json.Unmarshal([]byte(body), &after); err != nil {
+		t.Fatalf("decode the receipt %s: %v", body, err)
+	}
+	if len(after.Refused) != 0 || len(after.Stale) != 1 || after.Stale[0].TestID != "//pkg:old_test" || after.Stale[0].Revision != named ||
+		after.Stale[0].CurrentRevision != removed {
+		t.Fatalf("the receipt after the removal is %s, want no refusal, and //pkg:old_test named stale at %d, k1's revision %d", body, named, removed)
+	}
+	wantBound := []string{fmt.Sprintf("%s#k1 //pkg:new_test@%d", issue, removed), fmt.Sprintf("%s#k1 //pkg:old_test@%d", issue, named)}
+	if bound := rig.bindingsOf(t, id); !slices.Equal(bound, wantBound) {
+		t.Fatalf("the report after the removal binds %v, want %v", bound, wantBound)
+	}
+	wantTests := []declaredTest{
+		{TestID: "//pkg:new_test", Outcome: "pass", Revision: removed, Freshness: "fresh"},
+		{TestID: "//pkg:old_test", Outcome: "pass", Revision: named, Freshness: "stale"},
+	}
+	for _, path := range readsOf(issue, apitest.SpecResultsCommit) {
+		k1 := rig.readCheck(t, path, "k1")
+		if k1.PassStands.Answer == "yes" || k1.Report == nil || k1.Report.State != "stale" || !slices.Equal(k1.Report.Tests, wantTests) {
+			t.Errorf("%s: k1 answers pass_stands %+v and report %+v, want no pass, and a stale report with tests %+v", path, k1.PassStands, k1.Report, wantTests)
+		}
+	}
+}
+
+// A merge_group run of a producer that the repository's settings let report merge groups reports
+// only at a merge group commit that Dispatch recorded from GitHub's merge_group event for the run's
+// ref. There its binding to a check that declares a test and names no CI job is stored; its binding
+// to a check that carries ci_check is refused and named in refused[], so at the member pull
+// request's head that check has no report answer and still needs its CI job's pass. The same
+// report at a group commit that Dispatch did not record is 503 REPORT_NOT_BOUND and stores nothing.
+func TestAMergeGroupReportIsTakenOnlyAtARecordedGroupCommitAndLeavesAJobNamedCheckToItsMembersHead(t *testing.T) {
 	t.Parallel()
 	rig := newTestReportRig(t)
 	repo := apitest.SpecResultsRepository
-	for name, row := range map[string]struct {
+	if producer, held := rig.Deps.RepositorySettings[repo].Producer(apitest.TestReportMergeGroupProducer); !held || !producer.MergeGroup {
+		t.Fatalf("the settings of %s name %s as %+v (%t), want a producer that reports merge groups", repo, apitest.TestReportMergeGroupProducer, producer, held)
+	}
+	issue, document := rig.issueWithDocument(t, apitest.SpecResultsProject, "A check a job proves", jobNamedChecks)
+	named, declaring := rig.revisionOfBlock(t, issue, document, "k1"), rig.revisionOfBlock(t, issue, document, "k2")
+	apitest.WriteHead(t, rig.Database, repo, testReportPull, apitest.SpecResultsCommit, "open", issue)
+	queueRef := "refs/heads/gh-readonly-queue/main/pr-12-" + testReportBase
+	if _, err := rig.Database.Pool.Exec(context.Background(), `insert into merge_window_merge_groups (repo, head_sha, head_ref, base_sha) values ($1, $2, $3, $4)`,
+		repo, testReportMerge, queueRef, testReportBase); err != nil {
+		t.Fatalf("record the merge_group event: %v", err)
+	}
+	groupAt := func(commit string, run int) (string, map[string]any) {
+		token := rig.token(commit, func(token *ciphertoken.Introspection) {
+			apitest.TestReportOn(token, "merge_group", queueRef, apitest.TestReportMergeGroupProducer)
+			token.CI.RunID = strconv.Itoa(run)
+		})
+		body := apitest.TestReportBody(commit, "group", "merge_group", nil,
+			apitest.TestReportDeclared{TestID: "//pkg:job_test", File: "pkg/BUILD.bazel", Issue: issue, Block: "k1", Revision: named, Outcome: "pass"},
+			apitest.TestReportDeclared{TestID: "//pkg:proves_test", File: "pkg/BUILD.bazel", Issue: issue, Block: "k2", Revision: declaring, Outcome: "pass"},
+		)
+		body["run_id"] = run
+		return token, body
+	}
+
+	token, body := groupAt(testReportMerge, 8)
+	answer := rig.send(t, token, body)
+	if answer.Code != http.StatusCreated {
+		t.Fatalf("the report at the recorded group commit answered %d %s, want 201", answer.Code, answer.Body.String())
+	}
+	receipt := apitest.DecodeBody[testReportReceipt](t, answer)
+	var commit, kind string
+	if err := rig.Database.Pool.QueryRow(context.Background(), `select commit_sha, run_kind from test_reports where id = $1`, receipt.ReportID).Scan(&commit, &kind); err != nil {
+		t.Fatalf("read the stored report: %v", err)
+	}
+	if commit != testReportMerge || kind != "group" {
+		t.Fatalf("stored commit %s kind %s, want the group commit %s of a group run", commit, kind, testReportMerge)
+	}
+	if bound := rig.bindingsOf(t, receipt.ReportID); !slices.Equal(bound, []string{fmt.Sprintf("%s#k2 //pkg:proves_test@%d", issue, declaring)}) {
+		t.Fatalf("the group report binds %v, want %s's k2 alone, which declares a test and names no CI job", bound, issue)
+	}
+	if refused := refusedOf(receipt); !slices.Equal(refused, []string{issue + "#k1 //pkg:job_test"}) || len(receipt.Stale) != 0 {
+		t.Fatalf("the receipt is %s, want a report that refuses %s's k1, which carries ci_check, and names no revision", answer.Body.String(), issue)
+	}
+	for _, path := range readsOf(issue, apitest.SpecResultsCommit) {
+		if k1 := rig.readCheck(t, path, "k1"); k1.PassStands.Answer == "yes" || k1.Report != nil {
+			t.Errorf("%s: k1 at the member's head answers pass_stands %+v and report %+v, want no report answer and no pass: it still needs its CI job's pass",
+				path, k1.PassStands, k1.Report)
+		}
+	}
+
+	reports, bindings := rig.stored(t)
+	const unrecorded = "3333333333333333333333333333333333333333"
+	token, body = groupAt(unrecorded, 9)
+	rig.RefusedWith(t, rig.send(t, token, body), http.StatusServiceUnavailable, "REPORT_NOT_BOUND")
+	if afterReports, afterBindings := rig.stored(t); afterReports != reports || afterBindings != bindings {
+		t.Fatalf("the report at a group commit Dispatch did not record left %d reports and %d bindings, want the %d and %d held before it",
+			afterReports, afterBindings, reports, bindings)
+	}
+}
+
+// nameProducer adds workflow to the producers that the settings of apitest.SpecResultsRepository
+// name, as a change of DISPATCH_REPOSITORY_SETTINGS alone does.
+func (r *testReportRig) nameProducer(workflow string) {
+	settings := r.Deps.RepositorySettings
+	repository := settings[apitest.SpecResultsRepository]
+	producer := repository.Producers[0]
+	producer.Workflow, producer.MergeGroup = workflow, false
+	repository.Producers = append(slices.Clone(repository.Producers), producer)
+	settings[apitest.SpecResultsRepository] = repository
+}
+
+// Only the repository's publisher at its default branch, called by a producer the repository's
+// settings name, reports; and only from a push to the default branch, a recorded merge bot staging
+// push, a pull request's merge ref or a merge group the settings allow. Every other run is 403
+// REPORT_SOURCE_REFUSED and stores nothing; the same report of a calling workflow that the settings
+// do not name is taken once a change of the settings alone names it. A merge group commit that
+// Dispatch did not record is refused with a retry answer and stores nothing, and the same report
+// is taken once Dispatch recorded it, of a producer the settings let report merge groups. The route
+// makes no GitHub call. At a pull request head, two publisher jobs of one attempt that send
+// different reports conflict, so neither gives a pass; and a declaring test with no outcome reads
+// not_run and does not withhold another attempt's pass at that head.
+func TestTheReportRouteTakesOnlyTheProducersTheSettingsName(t *testing.T) {
+	t.Parallel()
+	rig := newTestReportRig(t)
+	repo := apitest.SpecResultsRepository
+	const nightly = ".github/workflows/nightly.yaml"
+	fromNightly := func(token *ciphertoken.Introspection) {
+		token.CI.CallingWorkflowRef = repo + "/" + nightly + "@refs/heads/main"
+	}
+	github := len(rig.Github.Taken())
+	for _, row := range []struct {
+		name        string
 		change      func(*ciphertoken.Introspection)
 		kind, event string
 	}{
-		"the publisher's copy on another branch": {change: func(token *ciphertoken.Introspection) {
+		{name: "a calling workflow that is no producer", change: fromNightly},
+		{name: "the publisher's copy on another branch", change: func(token *ciphertoken.Introspection) {
 			token.CI.WorkflowRef = repo + "/" + apitest.TestReportPublisher + "@refs/heads/topic"
 		}},
-		"another reusable workflow": {change: func(token *ciphertoken.Introspection) {
+		{name: "another reusable workflow", change: func(token *ciphertoken.Introspection) {
 			token.Session = "ci-results:" + repo + "/.github/workflows/ci-results.yaml"
 			token.CI.WorkflowRef = repo + "/.github/workflows/ci-results.yaml@refs/heads/main"
 		}},
-		"a calling workflow that is no producer": {change: func(token *ciphertoken.Introspection) {
-			token.CI.CallingWorkflowRef = repo + "/.github/workflows/nightly.yaml@refs/heads/main"
-		}},
-		"another repository ID": {change: func(token *ciphertoken.Introspection) { token.CI.RepositoryID = "4243" }},
-		"a token with no repository ID": {change: func(token *ciphertoken.Introspection) {
-			token.CI.RepositoryID, token.CI.RepositoryOwnerID, token.CI.CallingWorkflowRef = "", "", ""
-		}},
-		"a workflow_dispatch run on main": {change: func(token *ciphertoken.Introspection) {
+		{name: "a workflow_dispatch run on main", change: func(token *ciphertoken.Introspection) {
 			apitest.TestReportOn(token, "workflow_dispatch", "refs/heads/main", apitest.TestReportProducer)
 		}, event: "workflow_dispatch"},
-		"a push to another branch": {change: func(token *ciphertoken.Introspection) {
+		{name: "a push to another branch", change: func(token *ciphertoken.Introspection) {
 			apitest.TestReportOn(token, "push", "refs/heads/topic", apitest.TestReportProducer)
 		}},
-		"a merge group run of a producer the settings keep from merge groups": {change: func(token *ciphertoken.Introspection) {
+		{name: "a merge group run of a producer the settings keep from merge groups", change: func(token *ciphertoken.Introspection) {
 			apitest.TestReportOn(token, "merge_group", "refs/heads/gh-readonly-queue/main/pr-12-"+testReportBase, apitest.TestReportProducer)
 		}, kind: "group", event: "merge_group"},
-		"a push to a merge bot staging branch the bot did not record": {change: func(token *ciphertoken.Introspection) {
+		{name: "a push to a merge bot staging branch the bot did not record", change: func(token *ciphertoken.Introspection) {
 			apitest.TestReportOn(token, "push", "refs/heads/automation/merge-bot/00000000-0000-4000-8000-000000000001/1", apitest.TestReportProducer)
 		}, kind: "group"},
 	} {
 		body := apitest.TestReportBody(apitest.SpecResultsCommit, cmp.Or(row.kind, "main"), cmp.Or(row.event, "push"), nil)
 		answer := rig.send(t, rig.token(apitest.SpecResultsCommit, row.change), body)
 		if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, answer); answer.Code != http.StatusForbidden || refusal.Code != "REPORT_SOURCE_REFUSED" {
-			t.Errorf("%s: answered %d %s, want 403 REPORT_SOURCE_REFUSED", name, answer.Code, answer.Body.String())
+			t.Errorf("%s: answered %d %s, want 403 REPORT_SOURCE_REFUSED", row.name, answer.Code, answer.Body.String())
+		}
+		if reports, bindings := rig.stored(t); reports != 0 || bindings != 0 {
+			t.Errorf("%s: the rig holds %d reports and %d bindings, want none", row.name, reports, bindings)
 		}
 	}
 	rig.requireNothingStored(t, "a report of a run the settings do not name")
+
+	queueRef := "refs/heads/gh-readonly-queue/main/pr-12-" + testReportBase
+	mergeGroup := func(token *ciphertoken.Introspection) {
+		apitest.TestReportOn(token, "merge_group", queueRef, apitest.TestReportMergeGroupProducer)
+		token.CI.RunID = "8"
+	}
+	groupReport := apitest.TestReportBody(testReportMerge, "group", "merge_group", nil)
+	groupReport["run_id"] = 8
+	rig.RefusedWith(t, rig.send(t, rig.token(testReportMerge, mergeGroup), groupReport), http.StatusServiceUnavailable, "REPORT_NOT_BOUND")
+	rig.requireNothingStored(t, "a merge group report of a commit Dispatch did not record")
+	if _, err := rig.Database.Pool.Exec(context.Background(), `insert into merge_window_merge_groups (repo, head_sha, head_ref, base_sha) values ($1, $2, $3, $4)`,
+		repo, testReportMerge, queueRef, testReportBase); err != nil {
+		t.Fatalf("record the merge_group event: %v", err)
+	}
+	if answer := rig.send(t, rig.token(testReportMerge, mergeGroup), groupReport); answer.Code != http.StatusCreated {
+		t.Errorf("the recorded merge group's report answered %d %s, want 201", answer.Code, answer.Body.String())
+	}
+	rig.nameProducer(nightly)
+	if answer := rig.send(t, rig.token(apitest.SpecResultsCommit, fromNightly), pushReport()); answer.Code != http.StatusCreated {
+		t.Errorf("the report of %s, once the settings alone name it a producer, answered %d %s, want 201", nightly, answer.Code, answer.Body.String())
+	}
+	rig.requireNoGitHubCall(t, github, "the report route")
+
+	t.Run("two publisher jobs of one attempt that send different reports", func(t *testing.T) {
+		t.Parallel()
+		rig := newTestReportRig(t)
+		issue, revision := rig.issueWithCheck(t)
+		apitest.WriteHead(t, rig.Database, repo, testReportPull, apitest.SpecResultsCommit, "open", issue)
+		github := len(rig.Github.Taken())
+		rig.pullRequestReport(t, apitest.TestReportTree, provesK1(issue, revision, "pass"))
+		rig.pullRequestReport(t, strings.Repeat("d", 40), provesK1(issue, revision, "pass"))
+		for _, path := range readsOf(issue, apitest.SpecResultsCommit) {
+			k1 := rig.readCheck(t, path, "k1")
+			if k1.PassStands.Answer == "yes" || k1.Report == nil || k1.Report.State != "unknown" || k1.Report.RunID != 7 {
+				t.Errorf("%s: k1 answers pass_stands %+v and report %+v, want no pass: run 7's attempt 1 sent two different reports", path, k1.PassStands, k1.Report)
+			}
+		}
+		rig.requireNoGitHubCall(t, github, "two reports of one attempt")
+	})
+	t.Run("a declaring test with no outcome", func(t *testing.T) {
+		t.Parallel()
+		rig := newTestReportRig(t)
+		issue, revision := rig.issueWithCheck(t)
+		apitest.WriteHead(t, rig.Database, repo, testReportPull, apitest.SpecResultsCommit, "open", issue)
+		github := len(rig.Github.Taken())
+		attempt := func(n int, outcome string) {
+			t.Helper()
+			token := rig.token(testReportMerge, func(token *ciphertoken.Introspection) {
+				apitest.TestReportOn(token, "pull_request", "refs/pull/12/merge", apitest.TestReportProducer)
+				token.CI.RunAttempt = strconv.Itoa(n)
+			})
+			body := apitest.TestReportBody(testReportMerge, "pull_request", "pull_request", []string{testReportBase, apitest.SpecResultsCommit}, provesK1(issue, revision, outcome))
+			body["run_attempt"] = n
+			if answer := rig.send(t, token, body); answer.Code != http.StatusCreated {
+				t.Fatalf("the report of attempt %d answered %d %s, want 201", n, answer.Code, answer.Body.String())
+			}
+		}
+		attempt(2, "")
+		notRun := []declaredTest{{TestID: "//pkg:proves_test", Outcome: "not_run", Revision: revision, Freshness: "fresh"}}
+		for _, path := range readsOf(issue, apitest.SpecResultsCommit) {
+			k1 := rig.readCheck(t, path, "k1")
+			if k1.PassStands.Answer == "yes" || k1.Report == nil || k1.Report.State != "not_run" || k1.Report.RunAttempt != 2 || !slices.Equal(k1.Report.Tests, notRun) {
+				t.Errorf("%s: k1 answers pass_stands %+v and report %+v, want attempt 2's not_run with tests %+v", path, k1.PassStands, k1.Report, notRun)
+			}
+		}
+		attempt(1, "pass")
+		for _, path := range readsOf(issue, apitest.SpecResultsCommit) {
+			k1 := rig.readCheck(t, path, "k1")
+			if k1.PassStands.Answer != "yes" || k1.Report == nil || k1.Report.State != "pass" || k1.Report.RunAttempt != 1 {
+				t.Errorf("%s: k1 answers pass_stands %+v and report %+v, want attempt 1's pass, which attempt 2's test with no outcome does not withhold", path, k1.PassStands, k1.Report)
+			}
+		}
+		rig.requireNoGitHubCall(t, github, "a report with a declaring test that has no outcome")
+	})
 }
 
 // A report of a repository that is not the project's default one is 403
@@ -634,39 +1036,42 @@ func TestATestReportRefusesADryRun(t *testing.T) {
 	rig.requireNothingStored(t, "a report that asks for a dry run")
 }
 
-// A pull request's report is bound to H, the tested merge commit's second parent, only when
-// Dispatch recorded the token's check run on H and H as a head of the pull request: until the
-// check run is recorded it is 503 CHECK_RUN_UNREADABLE, a check run on another commit is 403
-// CHECK_RUN_NOT_THE_RUNS, and a head Dispatch has not recorded is 503 REPORT_NOT_BOUND.
-func TestAPullRequestsReportIsBoundToItsCheckRunsHead(t *testing.T) {
+// A pull request run's report of merge commit M decides head H, M's second parent (spec R11a
+// (1)). The report is bound to H only when Dispatch recorded the token's check run on H and H as a
+// head of the pull request: until the check run is recorded it is 503 CHECK_RUN_UNREADABLE, and the
+// same report is taken once it is; a check run on another commit is 403 CHECK_RUN_NOT_THE_RUNS, and
+// a head Dispatch has not recorded is 503 REPORT_NOT_BOUND. H makes the declaring test pass alone:
+// the run of the former head X tested H, the merge commit of X, and passed. M, the merge of H into
+// the base, makes it fail, so the check fails at H, and the read at H names M as the tested commit.
+func TestAPullRequestReportOfTheMergeCommitDecidesItsHead(t *testing.T) {
 	t.Parallel()
 	rig := newTestReportRig(t)
 	issue, revision := rig.issueWithCheck(t)
-	pullToken := func(checkRun string) string {
-		return rig.token(testReportMerge, func(token *ciphertoken.Introspection) {
+	head, former := apitest.SpecResultsCommit, specResultsOtherCommit
+	pullToken := func(tested string, run int, checkRun string) string {
+		return rig.token(tested, func(token *ciphertoken.Introspection) {
 			apitest.TestReportOn(token, "pull_request", "refs/pull/12/merge", apitest.TestReportProducer)
-			token.CI.CheckRunID = checkRun
+			token.CI.RunID, token.CI.CheckRunID = strconv.Itoa(run), checkRun
 		})
 	}
-	report := func(head string) map[string]any {
-		return apitest.TestReportBody(testReportMerge, "pull_request", "pull_request", []string{testReportBase, head},
-			apitest.TestReportDeclared{TestID: "//pkg:proves_test", File: "pkg/BUILD.bazel", Issue: issue, Block: "k1", Revision: revision, Outcome: "pass"})
+	report := func(tested string, run int, parent, outcome string) map[string]any {
+		body := apitest.TestReportBody(tested, "pull_request", "pull_request", []string{testReportBase, parent}, provesK1(issue, revision, outcome))
+		body["run_id"] = run
+		return body
 	}
 
-	rig.RefusedWith(t, rig.send(t, pullToken("98"), report(apitest.SpecResultsCommit)), http.StatusServiceUnavailable, "CHECK_RUN_UNREADABLE")
-	rig.RefusedWith(t, rig.send(t, pullToken("97"), report(specResultsOtherCommit)), http.StatusForbidden, "CHECK_RUN_NOT_THE_RUNS")
-	rig.RefusedWith(t, rig.send(t, pullToken("97"), report(apitest.SpecResultsCommit)), http.StatusServiceUnavailable, "REPORT_NOT_BOUND")
-	rig.RefusedWith(t, rig.send(t, pullToken("97"), apitest.TestReportBody(testReportMerge, "pull_request", "pull_request", []string{apitest.SpecResultsCommit})),
+	rig.RefusedWith(t, rig.send(t, pullToken(testReportMerge, 8, "98"), report(testReportMerge, 8, head, "fail")), http.StatusServiceUnavailable, "CHECK_RUN_UNREADABLE")
+	rig.RefusedWith(t, rig.send(t, pullToken(testReportMerge, 7, "97"), report(testReportMerge, 7, former, "fail")), http.StatusForbidden, "CHECK_RUN_NOT_THE_RUNS")
+	rig.RefusedWith(t, rig.send(t, pullToken(testReportMerge, 7, "97"), report(testReportMerge, 7, head, "fail")), http.StatusServiceUnavailable, "REPORT_NOT_BOUND")
+	rig.RefusedWith(t, rig.send(t, pullToken(testReportMerge, 7, "97"), apitest.TestReportBody(testReportMerge, "pull_request", "pull_request", []string{head})),
 		http.StatusBadRequest, "INVALID_INPUT")
-	rig.RefusedWith(t, rig.send(t, pullToken("97"), apitest.TestReportBody(testReportMerge, "main", "pull_request", nil)),
+	rig.RefusedWith(t, rig.send(t, pullToken(testReportMerge, 7, "97"), apitest.TestReportBody(testReportMerge, "main", "pull_request", nil)),
 		http.StatusForbidden, "REPORT_NOT_THE_RUNS")
 	rig.requireNothingStored(t, "a pull request's report that is not bound")
 
-	if _, err := rig.Database.Pool.Exec(context.Background(), `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, event_at, checked_at)
-		values ($1, $2, $3, 'legion/work', 'main', 'open', now(), now())`, apitest.SpecResultsRepository, testReportPull, apitest.SpecResultsCommit); err != nil {
-		t.Fatalf("record the head of pull request %d: %v", testReportPull, err)
-	}
-	answer := rig.send(t, pullToken("97"), report(apitest.SpecResultsCommit))
+	apitest.WriteHeadOf(t, rig.Database, apitest.SpecResultsRepository, testReportPull, issue, apitest.PrEventOf("opened", former, 0))
+	apitest.WriteHeadOf(t, rig.Database, apitest.SpecResultsRepository, testReportPull, issue, apitest.PushOf(former, head, 10))
+	answer := rig.send(t, pullToken(testReportMerge, 7, "97"), report(testReportMerge, 7, head, "fail"))
 	if answer.Code != http.StatusCreated {
 		t.Fatalf("the bound report answered %d %s, want 201", answer.Code, answer.Body.String())
 	}
@@ -676,22 +1081,45 @@ func TestAPullRequestsReportIsBoundToItsCheckRunsHead(t *testing.T) {
 		apitest.DecodeBody[testReportReceipt](t, answer).ReportID).Scan(&commit, &tested, &kind, &branch, &pullRequest); err != nil {
 		t.Fatalf("read the stored report: %v", err)
 	}
-	if commit != apitest.SpecResultsCommit || tested != testReportMerge || kind != "pull_request" || branch != "legion/work" || pullRequest != testReportPull {
+	if commit != head || tested != testReportMerge || kind != "pull_request" || branch != "legion/work" || pullRequest != testReportPull {
 		t.Fatalf("stored commit %s tested %s kind %s branch %s pull request %d, want H %s tested at M %s on legion/work for pull request %d",
-			commit, tested, kind, branch, pullRequest, apitest.SpecResultsCommit, testReportMerge, testReportPull)
+			commit, tested, kind, branch, pullRequest, head, testReportMerge, testReportPull)
+	}
+	rig.CI.Runs(apitest.SpecResultCheckRun(98, "go-checks", head))
+	if retried := rig.send(t, pullToken(testReportMerge, 8, "98"), report(testReportMerge, 8, head, "fail")); retried.Code != http.StatusCreated {
+		t.Fatalf("the report refused before its check run was recorded answered %d %s once it was, want 201", retried.Code, retried.Body.String())
+	}
+	// The run of the former head X tested H, the merge commit of X, and passed: a report whose
+	// tested commit is H, bound to X.
+	rig.CI.Runs(cieventstest.Run{Repo: apitest.SpecResultsRepository, SHA: former, ID: 96, SuiteID: 6, Name: "go-checks", Status: "in_progress"})
+	if alone := rig.send(t, pullToken(head, 6, "96"), report(head, 6, former, "pass")); alone.Code != http.StatusCreated {
+		t.Fatalf("the report of X's run, which tested H, answered %d %s, want 201", alone.Code, alone.Body.String())
+	}
+	for _, path := range readsOf(issue, head) {
+		k1 := rig.readCheck(t, path, "k1")
+		if k1.PassStands.Answer != "no" || k1.Report == nil || k1.Report.State != "fail" || k1.Report.Commit != head || k1.Report.TestedCommit != testReportMerge {
+			t.Errorf("%s: k1 answers pass_stands %+v and report %+v, want no, and M's failure at H, which names M %.7s as the tested commit",
+				path, k1.PassStands, k1.Report, testReportMerge)
+		}
+	}
+	for _, path := range readsOf(issue, former)[2:] {
+		if k1 := rig.readCheck(t, path, "k1"); k1.Report == nil || k1.Report.State != "pass" || k1.Report.Commit != former || k1.Report.TestedCommit != head {
+			t.Errorf("%s: k1's report at X is %+v, want the pass of X's run, which names H %.7s as the tested commit", path, k1.Report, head)
+		}
 	}
 
 	// Dispatch prunes the head of a closed pull request: the same report sent again still answers
 	// its first receipt, which it reads before the records it was bound by.
+	reports := rig.count(t, "test_reports")
 	if _, err := rig.Database.Pool.Exec(context.Background(), `delete from pull_request_heads where repo = $1 and number = $2`,
 		apitest.SpecResultsRepository, testReportPull); err != nil {
 		t.Fatalf("prune the head of pull request %d: %v", testReportPull, err)
 	}
-	if again := rig.send(t, pullToken("97"), report(apitest.SpecResultsCommit)); again.Code != http.StatusCreated || again.Body.String() != answer.Body.String() {
+	if again := rig.send(t, pullToken(testReportMerge, 7, "97"), report(testReportMerge, 7, head, "fail")); again.Code != http.StatusCreated || again.Body.String() != answer.Body.String() {
 		t.Fatalf("the same report after its head was pruned answered %d %s, want 201 with its first receipt %s", again.Code, again.Body.String(), answer.Body.String())
 	}
-	if reports := rig.count(t, "test_reports"); reports != 1 {
-		t.Fatalf("the replayed report is stored %d times, want once", reports)
+	if after := rig.count(t, "test_reports"); after != reports {
+		t.Fatalf("the replayed report left %d reports, want the %d held before it", after, reports)
 	}
 }
 

@@ -167,6 +167,10 @@ type SpecGitHub struct {
 	BlobReads      int
 	WorkflowsAsked []string
 	GithubWords    string
+	// URL is the API base of the stand-in that Serve started.
+	URL string
+	// taken is each request the stand-in took, as "METHOD path", in the order it took them.
+	taken []string
 }
 
 func NewSpecGitHub() *SpecGitHub {
@@ -178,7 +182,22 @@ func NewSpecGitHub() *SpecGitHub {
 
 func (g *SpecGitHub) Serve(t *testing.T) string {
 	t.Helper()
-	return githubtest.Server(t, githubtest.Spec{Handle: g.Handler(t).ServeHTTP})
+	g.URL = githubtest.Server(t, githubtest.Spec{Record: g.record, Handle: g.Handler(t).ServeHTTP})
+	return g.URL
+}
+
+func (g *SpecGitHub) record(r *http.Request) {
+	g.Mu.Lock()
+	defer g.Mu.Unlock()
+	g.taken = append(g.taken, r.Method+" "+r.URL.Path)
+}
+
+// Taken answers each request that the stand-in Serve started took, as "METHOD path", in the order
+// it took them.
+func (g *SpecGitHub) Taken() []string {
+	g.Mu.Lock()
+	defer g.Mu.Unlock()
+	return slices.Clone(g.taken)
 }
 
 func (g *SpecGitHub) Handler(t *testing.T) http.Handler {
