@@ -49,6 +49,7 @@ func clusterState(t *testing.T) (*State, bus.KeyValue, nats.JetStreamContext) {
 			t.Fatal(err)
 		}
 	}
+	cluster.AwaitBucket(t, native.FanoutBucket)
 	kv, err := bus.OpenKeyValue(testwait.Context(t), conn, js, native.FanoutBucket)
 	if err != nil {
 		t.Fatal(err)
