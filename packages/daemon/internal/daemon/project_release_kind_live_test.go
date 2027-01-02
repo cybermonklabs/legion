@@ -74,6 +74,7 @@ type releaseIdentity struct {
 	Issue      string            `json:"issue"`
 	Pod        string            `json:"pod"`
 	PodUID     string            `json:"podUID"`
+	PodPhase   string            `json:"podPhase"`
 	Sandbox    string            `json:"sandbox"`
 	SandboxUID string            `json:"sandboxUID"`
 	Owner      string            `json:"owner"`
@@ -174,7 +175,7 @@ func TestInstalledProjectReleaseAuthority(t *testing.T) {
 	w.addCase("B", "Emerald orchard idles between turns")
 	w.addCase("R", "Fjord ferry moves to Backlog")
 
-	configPath := writeBurstableLiveConfig(t, t.TempDir(), r.cfg.Project, host, image, kubeconfig, kubecontext, firstMessagePodBroker(t, kindBrokerFromEnv(t)))
+	configPath := w.kindConfig(r.cfg.Project, host, image)
 	podConfig, err := config.LoadForValidation(configPath, nil)
 	if err != nil {
 		t.Fatalf("load kind configuration: %v", err)
@@ -313,11 +314,22 @@ func (w *releaseWorld) seed(c *releaseCase) {
 	}
 }
 
+func (w *releaseWorld) kindConfig(project, host, image string) string {
+	t := w.t
+	t.Helper()
+	extra := firstMessagePodBroker(t, kindBrokerFromEnv(t)) + `    resources:
+      issue: {cpu_request: 250m, memory_request: 1Gi}
+    repository_cache:
+      resources: {cpu_request: 100m, memory_request: 512Mi}
+`
+	return writeBurstableLiveConfig(t, t.TempDir(), project, host, image, w.kubeconfig, w.kubecontext, extra)
+}
+
 func (w *releaseWorld) otherProject(ctx context.Context, host, image string) {
 	t := w.t
 	t.Helper()
 	project := "Q" + randomSuffix(t)[:9]
-	path := writeBurstableLiveConfig(t, t.TempDir(), project, host, image, w.kubeconfig, w.kubecontext, firstMessagePodBroker(t, kindBrokerFromEnv(t)))
+	path := w.kindConfig(project, host, image)
 	cfg, err := config.LoadForValidation(path, nil)
 	if err != nil {
 		t.Fatalf("load the other project's kind configuration: %v", err)
@@ -326,7 +338,7 @@ func (w *releaseWorld) otherProject(ctx context.Context, host, image string) {
 	roots := startLiveRoots(ctx, t, cfg, quietLogger(), burstableLiveRepository, firstMessagePodRepository.branch)
 	w.otherIssue = project + "-1"
 	pod := roots.launch(w.otherIssue)
-	id := releaseIdentity{Issue: w.otherIssue, Pod: pod.Name, PodUID: string(pod.UID)}
+	id := releaseIdentity{Issue: w.otherIssue, Pod: pod.Name, PodUID: string(pod.UID), PodPhase: string(pod.Status.Phase)}
 	for _, owner := range pod.OwnerReferences {
 		if owner.Kind == "Sandbox" {
 			id.Sandbox, id.Owner = owner.Name, string(owner.UID)
@@ -528,7 +540,7 @@ func (w *releaseWorld) identity(c *releaseCase) (releaseIdentity, error) {
 	if err != nil {
 		return id, err
 	}
-	id.PodUID = string(pod.UID)
+	id.PodUID, id.PodPhase = string(pod.UID), string(pod.Status.Phase)
 	for _, owner := range pod.OwnerReferences {
 		if owner.Kind == "Sandbox" {
 			id.Sandbox, id.Owner = owner.Name, string(owner.UID)
@@ -577,8 +589,10 @@ func (w *releaseWorld) readBefore() {
 		}
 		c.before = id
 		w.record("before/"+name, id)
+		w.r.note("before release: case %s pod %s phase %s", name, id.Pod, id.PodPhase)
 	}
 	w.record("before/other", w.other)
+	w.r.note("before release: other project pod %s phase %s", w.other.Pod, w.other.PodPhase)
 }
 
 func (w *releaseWorld) legionRelease(flags ...string) idleRigCommand {

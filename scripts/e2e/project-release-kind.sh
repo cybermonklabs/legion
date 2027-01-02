@@ -34,6 +34,13 @@ mkdir -p "$evidence" "$work/tmp" "$work/storage"
 pg="project-release-pg-$$"
 cleanup() {
   local status=$?
+  if [ -n "$kind_cluster" ]; then
+    kind_k_within 60 -n legion get pods -l legion.dev/project \
+      -o 'custom-columns=NAME:.metadata.name,PHASE:.status.phase,NODE:.spec.nodeName,CPU:.spec.containers[*].resources.requests.cpu,MEMORY:.spec.containers[*].resources.requests.memory,INIT_WAITING:.status.initContainerStatuses[*].state.waiting.reason,WAITING:.status.containerStatuses[*].state.waiting.reason,EXIT:.status.containerStatuses[*].state.terminated.reason' \
+      >"$evidence/pod-states.txt" 2>&1 || echo "could not read pod states" >&2
+    kind_k_within 60 -n legion get events --sort-by=.lastTimestamp \
+      >"$evidence/scheduler-events.txt" 2>&1 || echo "could not read scheduler events" >&2
+  fi
   if [ "$status" -ne 0 ] && [ -n "$kind_cluster" ]; then
     kind_k -n legion logs --all-containers --prefix --tail=-1 -l legion.dev/project \
       >"$evidence/pod-logs.txt" 2>&1 || echo "could not read all pod logs" >&2
