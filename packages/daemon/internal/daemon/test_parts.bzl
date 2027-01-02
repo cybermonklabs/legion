@@ -162,6 +162,15 @@ _STOPPED_WAITS = {
     "daemon_wait_time_stopped_test": "TestAWaitWhoseTimeComesReachesAStoppedWorkerOnceItIsRetried",
 }
 
+# Each of these tests runs a daemon against a scratch Dispatch server through a long line of admission
+# passes. In a shard of daemon_test each took from 60.0 to 72.9 s on CI (Main cache runs 53266607228,
+# 53269858745, 53276013565, 53280302521 and 53293896445), with the boot of the shard's scratch Dispatch
+# template and the shard's other tests on its CPUs. postgres_dispatch gives its part the template ready.
+_SCRATCH_DISPATCH_ADMISSION = {
+    "daemon_blocked_issues_scratch_dispatch_test": "TestBlockedIssuesAreNotStartedAgainstScratchDispatch",
+    "daemon_stopped_tree_restart_test": "TestAStoppedTreeStaysStoppedAcrossARestartAndItsRootsResumeUntilEachIssuesOwnTodo",
+}
+
 PART_TESTS = (
     _PLUGIN_PACK
     + _KEPT_PROPERTY
@@ -189,6 +198,7 @@ PART_TESTS = (
     + sorted(_ATTESTATION.values())
     + sorted(_STOPPED_WAITS.values())
     + sorted(_MSGID_CLOSURE.values())
+    + sorted(_SCRATCH_DISPATCH_ADMISSION.values())
 )
 
 def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
@@ -645,7 +655,7 @@ def daemon_test_parts(daemon_test_env):
         ],
     )
 
-    for name, test in _ATTESTATION.items():
+    for name, test in _ATTESTATION.items() + _SCRATCH_DISPATCH_ADMISSION.items():
         go_test_part(
             name = name,
             size = "small",
