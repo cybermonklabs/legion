@@ -1,9 +1,8 @@
 # INFRA-4843 t-v-own-check: each test below passes at this head and is red at the base (main): it
 # fails there (RED), or it does not compile there because it needs code main lacks (BUILD-FAILED).
 # Run as bash scripts/red-at-base.sh --base <commit> --list scripts/e2e/t-v-own-check.red.txt
-# Guards that pass at the base and are proved by planted faults instead (see the pull request):
-# TestAStatusOfASelfPostedCheckMadeBeforeTheActivationHoldsTheHead and
-# TestTheMergeBotGateReadsTheOneSelection.
+# A guard that passes at the base and is proved by planted faults instead (see the pull request):
+# TestAStatusOfASelfPostedCheckMadeBeforeTheActivationHoldsTheHead.
 # TestAGreenStagingInFlightAcrossARestartLandsOnTheStoredWindowViews is not listed: its control is
 # the build that left a stored view unread until a pass took it again (see the pull request).
 go packages/envoy/checknames ^TestDispatchWrittenListNamesEveryCheckDispatchWrittenHolds$ packages/envoy/checknames/checknames_test.go packages/envoy/checknames/BUILD.bazel
