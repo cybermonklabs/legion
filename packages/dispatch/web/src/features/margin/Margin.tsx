@@ -42,6 +42,7 @@ export interface MarginProps {
   onCollapsedChange?(collapsed: boolean): void;
   onWidthChange?(width: number): void;
   railRight?: string;
+  sheetRight?: string;
   width?: number;
 }
 
@@ -51,6 +52,7 @@ export function Margin({
   onCollapsedChange,
   onWidthChange,
   railRight,
+  sheetRight,
   width,
 }: MarginProps): ReactNode {
   const { key } = useLocation();
@@ -215,6 +217,7 @@ export function Margin({
             )
           }
           model={model}
+          right={sheetRight}
         />
       </div>
     </>
