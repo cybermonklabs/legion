@@ -67,17 +67,7 @@ func TestTheRoomOfAnEditedDocumentHoldsAboutOneCopy(t *testing.T) {
 			waitForLandedAppends(t, service, id)
 			live := service.srv.GetDoc(id)
 			rendering := service.renderingOf(live)
-			withTree := heldHeap(service) - closed
-			weighed := rendering.tree.weight
-			if weighed == 0 {
-				t.Fatal("the open document keeps no tree")
-			}
-			forget := func() { live.View(func(*crdt.ApplyView) { rendering.forgetBlocks() }) }
-			forget()
 			read := heldHeap(service) - closed
-			if held := withTree - read; held > weighed {
-				t.Errorf("the kept tree holds %d bytes of heap and weighs %d, want at least what it holds", held, weighed)
-			}
 			alone := newDocumentCopy()
 			if err := crdt.ApplyUpdateV1(alone, crdt.EncodeStateAsUpdateV1(live, nil), nil); err != nil {
 				t.Fatalf("decode the document: %v", err)
@@ -85,24 +75,31 @@ func TestTheRoomOfAnEditedDocumentHoldsAboutOneCopy(t *testing.T) {
 			decoded := heldHeap(service) - closed - read
 			runtime.KeepAlive(alone)
 			alone = nil
-			rendering.keepTree(live)
+			t.Logf("TREE|%s|only read|%d bytes of heap|%.3f of one decoded document of %d|charged %d", document.name, read, float64(read)/float64(decoded), decoded, chargeOf(service, id))
+			if float64(read) > atMost*float64(decoded) {
+				t.Errorf("the open document that is only read holds %d bytes of heap, %.3f times the %d of one decoded document, want at most %.2f", read, float64(read)/float64(decoded), decoded, atMost)
+			}
 			check := func(when string) {
 				t.Helper()
 				held := heldHeap(service) - closed
-				charge := chargeOf(service, id)
-				forget()
-				without := heldHeap(service) - closed
-				rendering.keepTree(live)
-				ratio := float64(held) / float64(without)
-				t.Logf("TREE|%s|%s|%d bytes of heap|%d without its tree|ratio %.3f|against the room only read: %.3f with its tree, %.3f without|charged %d",
-					document.name, when, held, without, ratio, float64(held)/float64(read), float64(without)/float64(read), charge)
+				ratio, charge := float64(held)/float64(read), chargeOf(service, id)
+				t.Logf("TREE|%s|%s|%d bytes of heap|%.3f of the room only read|its tree weighs %d|charged %d", document.name, when, held, ratio, rendering.tree.weight, charge)
 				if ratio > atMost {
-					t.Errorf("%s, the open document holds %d bytes of heap, %.3f times the %d that it holds without its tree, want at most %.2f", when, held, ratio, without, atMost)
+					t.Errorf("%s, the open document holds %d bytes of heap, %.3f times the %d of the same document only read, want at most %.2f", when, held, ratio, read, atMost)
+				}
+				if held > charge {
+					t.Errorf("%s, the open document holds %d bytes of heap and is charged %d", when, held, charge)
 				}
 			}
-			t.Logf("TREE|%s|loaded with its tree %d|without %d|ratio %.3f|against one decoded document of %d: %.3f with its tree, %.3f without|the tree weighs %d",
-				document.name, withTree, read, float64(withTree)/float64(read), decoded, float64(withTree)/float64(decoded), float64(read)/float64(decoded), weighed)
-			check("after its load")
+			readBlocks := func() {
+				t.Helper()
+				if _, err := service.Blocks(t.Context(), id); err != nil {
+					t.Fatalf("read the blocks: %v", err)
+				}
+			}
+			typeAsPage := func() {
+				writeAsPage(t, service, server.URL, id, func(t *testing.T, page *docstest.Peer) { pasteAndTrim(t, page, 1, 1_000) })
+			}
 			edit := func(from, to string) {
 				t.Helper()
 				ctx, cancel := context.WithCancel(t.Context())
@@ -122,18 +119,27 @@ func TestTheRoomOfAnEditedDocumentHoldsAboutOneCopy(t *testing.T) {
 				}
 				waitForLandedAppends(t, service, id)
 			}
+			readBlocks()
+			check("after a read of its blocks")
+			typeAsPage()
+			check("after a page's edit")
+			readBlocks()
+			check("after a page's edit and a read of its blocks")
 			edit(document.phrase, document.phrase+" now")
 			check("after an agent's edit")
-			edit(document.phrase+" now", document.phrase)
-			check("after a second edit")
-			writeAsPage(t, service, server.URL, id, func(t *testing.T, page *docstest.Peer) { pasteAndTrim(t, page, 1, 1_000) })
-			check("after a page's edit")
-			edit(document.phrase, document.phrase+" now")
-			check("after a page's and an agent's edit")
-			if _, err := service.Blocks(t.Context(), id); err != nil {
-				t.Fatalf("read the blocks: %v", err)
+			if rendering.tree.weight == 0 {
+				t.Error("the document that an agent edited keeps no tree")
 			}
-			check("after a read of its blocks")
+			readBlocks()
+			check("after an agent's edit and a read of its blocks")
+			edit(document.phrase+" now", document.phrase)
+			typeAsPage()
+			check("after a second agent's and a page's edit")
+			readBlocks()
+			check("after a second agent's and a page's edit, and a read of its blocks")
+			service.closeIdleRooms(service.roomIdleClock.Now().Add(keptTreeAfterEdit))
+			readBlocks()
+			check("after a read of its blocks with the tree gone")
 			if problem := roomTreeProblem(live, rendering); problem != "" {
 				t.Error(problem)
 			}

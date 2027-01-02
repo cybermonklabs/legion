@@ -118,6 +118,7 @@ func (s *Service) closeIdleRooms(now time.Time) {
 		if s.stopping.Load() {
 			return
 		}
+		s.dropUnusedTree(room, now)
 		if s.unusedSince(room, since) {
 			s.closeIdleRoom(ctx, room, now, since)
 		}

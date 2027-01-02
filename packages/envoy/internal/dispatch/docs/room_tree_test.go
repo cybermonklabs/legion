@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -102,7 +103,13 @@ func openRoomWithTreeTo(t *testing.T, markdown string, logger *slog.Logger) (*Se
 	if live == nil {
 		t.Fatal("the document is not open")
 	}
-	return service, artifactID, live, service.renderingOf(live)
+	rendering := service.renderingOf(live)
+	keepTree(live, rendering)
+	return service, artifactID, live, rendering
+}
+
+func keepTree(live *crdt.Doc, rendering *roomRendering) {
+	live.View(func(*crdt.ApplyView) { rendering.keptTree(time.Now()) })
 }
 
 func TestThePanicOfACommitNoteForgetsTheRoomsTree(t *testing.T) {
@@ -114,14 +121,15 @@ func TestThePanicOfACommitNoteForgetsTheRoomsTree(t *testing.T) {
 	}
 	paths := rendering.paths
 	live.View(func(*crdt.ApplyView) { rendering.paths = nil })
-	bob.send(func(txn *crdt.Transaction) { bob.text("Words").Insert(txn, 0, "New ", nil) })
+	typed := bob.text("Words")
+	bob.send(func(txn *crdt.Transaction) { typed.Insert(txn, 0, "New ", nil) })
 	live.View(func(*crdt.ApplyView) { rendering.paths = paths })
 	for index, node := range keptNodes(live, rendering) {
 		if node != nil {
 			t.Errorf("block %d is still kept after the note of a commit failed", index)
 		}
 	}
-	rendering.keepTree(live)
+	keepTree(live, rendering)
 	if problem := roomTreeProblem(live, rendering); problem != "" {
 		t.Error(problem)
 	}
@@ -141,11 +149,12 @@ func TestAnEditReadsOnlyTheBlocksThatChangedSinceTheLast(t *testing.T) {
 		}
 		return preloadedEditOf(loaded, artifactID).read.tree.Node().Children
 	}
+	typed := bob.text("Words")
 	first := blocksOfEdit()
 	if !slices.Equal(first, keptNodes(live, rendering)) {
 		t.Fatal("the edit read blocks that its room keeps")
 	}
-	bob.send(func(txn *crdt.Transaction) { bob.text("Words").Insert(txn, 0, "New ", nil) })
+	bob.send(func(txn *crdt.Transaction) { typed.Insert(txn, 0, "New ", nil) })
 	second := blocksOfEdit()
 	for index := range second {
 		if same := second[index] == first[index]; same == (index == 1) {
@@ -155,6 +164,81 @@ func TestAnEditReadsOnlyTheBlocksThatChangedSinceTheLast(t *testing.T) {
 	if read := pmdoc.TextContent(second[1]); read != "New Words to type into." {
 		t.Errorf("the typed block reads %q", read)
 	}
+}
+
+func TestARoomKeepsATreeOnlyWhileAgentsEdit(t *testing.T) {
+	t.Parallel()
+	service, _, _, artifactID := newPreloadService(t, stormDocument())
+	holdRoomsResident(t, service)
+	if err := service.warmLiveDocument(t.Context(), artifactID); err != nil {
+		t.Fatalf("open the document: %v", err)
+	}
+	live := service.srv.GetDoc(artifactID)
+	rendering := service.renderingOf(live)
+	check := func(when string, wantTree, wantAnswer bool) {
+		t.Helper()
+		kept := 0
+		for _, node := range keptNodes(live, rendering) {
+			if node != nil {
+				kept++
+			}
+		}
+		if wantTree != (kept > 0) {
+			t.Errorf("%s, the room keeps %d blocks of its tree, want some: %t", when, kept, wantTree)
+		}
+		rendering.resident.mu.Lock()
+		answered := rendering.resident.entry != nil
+		rendering.resident.mu.Unlock()
+		if answered != wantAnswer {
+			t.Errorf("%s, the room keeps the answer of a read: %t, want %t", when, answered, wantAnswer)
+		}
+		if problem := roomTreeProblem(live, rendering); problem != "" {
+			t.Errorf("%s, %s", when, problem)
+		}
+	}
+	type answer struct {
+		markdown string
+		blocks   []model.ArtifactBlock
+	}
+	read := func() answer {
+		t.Helper()
+		markdown, blocks, err := service.TextWithBlocks(t.Context(), artifactID)
+		if err != nil {
+			t.Fatalf("read the blocks: %v", err)
+		}
+		return answer{markdown, blocks}
+	}
+	loadAnEdit := func() {
+		t.Helper()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		if _, err := loadEdit(ctx, service, artifactID); err != nil {
+			t.Fatalf("load an edit: %v", err)
+		}
+	}
+	check("after its load", false, false)
+	before := read()
+	check("after a read", false, true)
+	loadAnEdit()
+	check("after an agent's copy", true, false)
+	if during := read(); !reflect.DeepEqual(during, before) {
+		t.Error("the tree answers a read otherwise than the document")
+	}
+	check("after a read beside the tree", true, false)
+	bob := newRoomPeer(t, service, artifactID, 1, reuseBob, nil)
+	typed := bob.text("Paragraph 1 opens")
+	bob.send(func(txn *crdt.Transaction) { typed.Insert(txn, 0, "New ", nil) })
+	typedIn := read()
+	check("after a page typed", true, false)
+	edited := service.roomIdleClock.Now()
+	service.closeIdleRooms(edited.Add(keptTreeAfterEdit / 2))
+	check("half the time after the edit", true, false)
+	service.closeIdleRooms(edited.Add(keptTreeAfterEdit))
+	check("the time after the edit", false, false)
+	if after := read(); !reflect.DeepEqual(after, typedIn) || !strings.Contains(after.markdown, "New Paragraph 1 opens") {
+		t.Error("the tree answered a read after a page typed otherwise than the document")
+	}
+	check("after a read with the tree gone", false, true)
 }
 
 func TestAnOperationWritesInNoBlockThatTheRoomKeeps(t *testing.T) {
@@ -199,7 +283,7 @@ func TestAnOperationWritesInNoBlockThatTheRoomKeeps(t *testing.T) {
 		{"delete a block", func() model.EditOp { return model.EditOp{Op: "delete", Block: idOf("blockquote", 1)} }},
 		{"delete words", func() model.EditOp { return model.EditOp{Op: "delete", Find: "Callout 3 holds "} }},
 		{"move", func() model.EditOp {
-			return model.EditOp{Op: "move", Block: idOf("list_item", 4), After: "end"}
+			return model.EditOp{Op: "move", Block: idOf("list_item", 4), After: "block:" + idOf("list_item", 2)}
 		}},
 		{"move a block", func() model.EditOp { return model.EditOp{Op: "move", Block: idOf("code_block", 2), Before: "start"} }},
 		{"retype", func() model.EditOp {
@@ -212,7 +296,7 @@ func TestAnOperationWritesInNoBlockThatTheRoomKeeps(t *testing.T) {
 		{"a task", func() model.EditOp { return model.EditOp{Op: "replace", Find: "Task 5 open", With: "[x] Task 5 open"} }},
 	} {
 		t.Run(edit.name, func(t *testing.T) {
-			rendering.keepTree(live)
+			keepTree(live, rendering)
 			held := keptNodes(live, rendering)
 			copied := make([]*pmdoc.Node, len(held))
 			for at, node := range held {

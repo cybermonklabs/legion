@@ -326,7 +326,9 @@ func (sh *renderShadow) alignLocked(room *shadowRoom, log *crdt.UpdateLog, live 
 			if problem := keptTreeProblem(view, rendering); problem != "" {
 				sh.failf("after commit %d, the room's tree %s: %s", len(room.updates), when, problem)
 			}
-			rendering.keptTree()
+			rendering.tree.mu.Lock()
+			rendering.readMissingBlocks()
+			rendering.tree.mu.Unlock()
 		}
 		if rendering.rendering != nil {
 			markdown = &rendering.rendering.markdown

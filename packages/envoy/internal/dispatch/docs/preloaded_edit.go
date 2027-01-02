@@ -167,9 +167,10 @@ func (s *Service) copyOpen(ctx context.Context, edit *preloadedEdit, live *crdt.
 	loaded := LoadedDocument{Stamp: DocumentStamp{Version: room.cursor.heldInDocument()}, Generation: room.cursor.historyGeneration()}
 	var laid *layoutRendering
 	var kept keptBlocks
+	now := s.roomIdleClock.Now()
 	live.View(func(view *crdt.ApplyView) {
 		seq, laid = rendering.seq, rendering.withSettledReading()
-		kept = rendering.keptTree()
+		kept = rendering.keptTree(now)
 		loaded.Doc = view.Clone(forkOptions(crdt.NewClientID())...)
 	})
 	if parks(loaded.Doc) {

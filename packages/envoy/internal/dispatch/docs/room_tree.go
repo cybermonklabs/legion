@@ -1,17 +1,22 @@
 package docs
 
 import (
+	"slices"
 	"sync"
+	"time"
 
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
+const keptTreeAfterEdit = 5 * time.Minute
+
 type roomTree struct {
 	mu     sync.Mutex
 	schema pmdoc.Schema
 	weight int64
+	used   time.Time
 }
 
 type keptBlocks struct {
@@ -19,9 +24,10 @@ type keptBlocks struct {
 	nodes  []*pmdoc.Node
 }
 
-func (r *roomRendering) keptTree() keptBlocks {
+func (r *roomRendering) keptTree(used time.Time) keptBlocks {
 	r.tree.mu.Lock()
 	defer r.tree.mu.Unlock()
+	r.tree.used = used
 	r.readMissingBlocks()
 	return r.standingBlocks()
 }
@@ -40,12 +46,46 @@ func (r *roomRendering) standingBlocks() keptBlocks {
 	return kept
 }
 
-func (r *roomRendering) keepTree(live *crdt.Doc) {
+func (r *roomRendering) documentOfTree(schema pmdoc.Schema) *pmdoc.Node {
+	r.tree.mu.Lock()
+	defer r.tree.mu.Unlock()
+	if r.tree.used.IsZero() {
+		return nil
+	}
+	r.readMissingBlocks()
+	kept := r.standingBlocks()
+	if kept.schema != schema || slices.Contains(kept.nodes, nil) {
+		return nil
+	}
+	return &pmdoc.Node{Type: "doc", Children: kept.nodes}
+}
+
+func (r *roomRendering) dropTree(live *crdt.Doc, unusedSince time.Time) {
 	live.View(func(*crdt.ApplyView) {
 		r.tree.mu.Lock()
 		defer r.tree.mu.Unlock()
-		r.readMissingBlocks()
+		if !r.tree.used.IsZero() && !r.tree.used.After(unusedSince) {
+			r.endTree()
+		}
 	})
+}
+
+func (r *roomRendering) endTree() {
+	r.tree.used = time.Time{}
+	r.forgetBlocks()
+	r.resident.mu.Lock()
+	defer r.resident.mu.Unlock()
+	r.chargeTreeLocked()
+}
+
+func (s *Service) dropUnusedTree(room string, now time.Time) {
+	live := s.srv.GetDoc(room)
+	if live == nil {
+		return
+	}
+	if rendering := s.renderingOf(live); rendering != nil {
+		rendering.dropTree(live, now.Add(-keptTreeAfterEdit))
+	}
 }
 
 func (r *roomRendering) readMissingBlocks() {
@@ -69,6 +109,7 @@ func (r *roomRendering) readMissingBlocks() {
 	}
 	r.resident.mu.Lock()
 	defer r.resident.mu.Unlock()
+	r.resident.entry = nil
 	r.chargeTreeLocked()
 }
 
@@ -96,7 +137,7 @@ func (r *roomRendering) checkTree(live *crdt.Doc, kept keptBlocks, read *pmdoc.N
 		live.View(func(*crdt.ApplyView) {
 			r.tree.mu.Lock()
 			defer r.tree.mu.Unlock()
-			r.forgetBlocks()
+			r.endTree()
 		})
 		return
 	}

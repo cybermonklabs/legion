@@ -54,6 +54,7 @@ func (r *roomRendering) residentReadUnder(ctx context.Context, live *crdt.Doc, w
 	var flight *residentReadFlight
 	var flightTree *pmdoc.Node
 	var lead bool
+	var kept *pmdoc.Node
 	defer func() {
 		if !lead {
 			return
@@ -63,6 +64,9 @@ func (r *roomRendering) residentReadUnder(ctx context.Context, live *crdt.Doc, w
 		cache.mu.Lock()
 		if cache.flight == flight {
 			cache.entry, cache.flight = read, nil
+			if kept != nil {
+				cache.entry = nil
+			}
 			r.chargeKeptLocked()
 		}
 		close(flight.done)
@@ -101,6 +105,10 @@ func (r *roomRendering) residentReadUnder(ctx context.Context, live *crdt.Doc, w
 		rendered = cache.rendering
 		cache.mu.Unlock()
 		r.paths.residentReadBuilds.Add(1)
+		if kept = r.documentOfTree(schema); kept != nil {
+			snapshot = kept
+			return
+		}
 		snapshot, err = pmdoc.ReadOwnedInView(view, r.fragment)
 	})
 	if moved != nil {
