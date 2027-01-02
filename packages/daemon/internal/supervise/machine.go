@@ -2032,8 +2032,7 @@ func (m *Machine) publish() {
 		view.registration, view.watching = RegistrationWatch{Claim: m.claim.Token, Incarnation: m.claim.Locator.Incarnation,
 			Deadline: a.due, LaunchFailureLimit: m.deps.Limits.LaunchFailures}, true
 	}
-	if r := m.registration; r != nil && m.claim.Locator != nil &&
-		r.incarnation == m.claim.Locator.Incarnation && r.session == m.claim.Session {
+	if r := m.claimedPodRegistration(); r != nil {
 		view.workerKey, view.workerKeyExpires = r.thumbprint, r.expires
 	}
 	m.view.Store(view)
@@ -2093,13 +2092,10 @@ func (m *Machine) unlock() {
 	var tellKeyReady func(claim.Token)
 	token := m.claim.Token
 	if m.rereadOwed == "" {
-		previous := m.view.Load()
 		m.publish()
-		current := m.view.Load()
-		if m.deps.TaskWorkerKeyReady != nil && !current.workerKeyExpires.IsZero() &&
-			(current.workerKey != previous.workerKey || current.workerKeyExpires != previous.workerKeyExpires) {
-			now := m.deps.Clock.Now()
-			if current.workerKeyExpires.After(now) && (current.workerKey != previous.workerKey || !previous.workerKeyExpires.After(now)) {
+		if r := m.claimedPodRegistration(); r != nil && r.wakeTask {
+			r.wakeTask = false
+			if m.TaskWorkerKey(m.claim) != "" {
 				tellKeyReady = m.deps.TaskWorkerKeyReady
 			}
 		}
@@ -3191,6 +3187,7 @@ func (m *Machine) wantPodRound() {
 
 func (m *Machine) rowWritten(state ClaimState) {
 	m.rowState = state
+	m.confirmPodRegistration()
 	if m.podRoundWakeOwed {
 		m.podRoundWakeOwed = false
 		m.podRoundWakeDue = true

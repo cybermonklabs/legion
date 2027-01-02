@@ -9,7 +9,7 @@ import (
 )
 
 func newRegistrar(a config.AgentSecretsConfig, client *cipher.Client) supervise.Registrar {
-	if a.ExchangeAudience == "" {
+	if !a.RegistersPodSessions() {
 		return nil
 	}
 	return brokerRegistrar{client: client}

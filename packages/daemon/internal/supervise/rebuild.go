@@ -218,6 +218,7 @@ func (m *Machine) rebuild(ctx context.Context, row Claim) {
 		m.previous, m.stopUnconfirmed = nil, false
 	}
 	m.build(row, doubtEventRefusedWrite)
+	m.confirmPodRegistration()
 	if process != nil && (row.Locator == nil || row.Locator.Incarnation != process.Incarnation) {
 		m.previous = process
 		if err := m.stopPrevious(ctx); err != nil {

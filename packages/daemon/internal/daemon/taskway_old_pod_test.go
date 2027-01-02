@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -114,6 +116,8 @@ type oldPodBoard struct {
 	*taskwayRelaunchBoard
 	confirming func()
 	bindings   []report.Binding
+	loseReply  bool
+	lostLaunch *dispatch.WorkflowLaunch
 }
 
 func (b *oldPodBoard) ConfirmTaskLaunch(ctx context.Context, issue, attempt string, number uint64, input report.Binding) (report.Confirmation, error) {
@@ -122,7 +126,14 @@ func (b *oldPodBoard) ConfirmTaskLaunch(ctx context.Context, issue, attempt stri
 		b.confirming = nil
 		confirming()
 	}
-	return b.taskwayRelaunchBoard.ConfirmTaskLaunch(ctx, issue, attempt, number, input)
+	confirmed, err := b.taskwayRelaunchBoard.ConfirmTaskLaunch(ctx, issue, attempt, number, input)
+	if err == nil && b.loseReply && input.Session != "" {
+		b.loseReply = false
+		b.lostLaunch = &dispatch.WorkflowLaunch{Number: number, Session: input.Session, BindingID: input.BindingID,
+			WorkerKeyBound: input.WorkerKey != nil, Placement: confirmed.Placement, ReportWriteRoute: confirmed.ReportWriteRoute}
+		return report.Confirmation{}, io.ErrUnexpectedEOF
+	}
+	return confirmed, err
 }
 
 type oldPodRig struct {
@@ -142,10 +153,10 @@ type oldPodRig struct {
 
 func newOldPodRig(t *testing.T, moves bool) *oldPodRig {
 	t.Helper()
-	return newOldPodRigWithRegistrar(t, moves, nil)
+	return newOldPodRigWithRegistrar(t, moves, nil, nil)
 }
 
-func newOldPodRigWithRegistrar(t *testing.T, moves bool, registrar supervise.Registrar) *oldPodRig {
+func newOldPodRigWithRegistrar(t *testing.T, moves bool, registrar supervise.Registrar, clock supervise.Clock) *oldPodRig {
 	t.Helper()
 	ctx := t.Context()
 	r := &oldPodRig{issueRig: newIssueRig(t), st: taskCustodyTestStore(t), conn: fake.NewConn(), logs: &testlog.Buffer{},
@@ -170,6 +181,10 @@ func newOldPodRigWithRegistrar(t *testing.T, moves bool, registrar supervise.Reg
 	deps.ProjectReleaseHolds = r.holdSend.Load
 	deps.AgentRun = runs.ordered
 	deps.TaskByCommand = taskByCommand(role, r.pods, runs)
+	deps.TaskWorkerKeyReady = runs.readsIssuesOf
+	if clock != nil {
+		deps.Clock, deps.Timeouts.Probe = clock, time.Hour
+	}
 	if registrar != nil {
 		deps.Secrets, deps.Registrar = enrollsEveryPod{}, registrar
 	}
@@ -216,6 +231,13 @@ func (r *oldPodRig) launch() store.SavedTaskLaunch {
 
 func (r *oldPodRig) pass() {
 	r.t.Helper()
+	if err := r.reconcileLaunch(); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func (r *oldPodRig) reconcileLaunch() error {
+	r.t.Helper()
 	ctx := r.t.Context()
 	attempt := dispatch.WorkflowAttempt{ID: custodyTestAttempt, TaskKey: "build", TeamRun: r.team, Current: true,
 		Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer", Repository: "acme/widgets", Model: r.model}}
@@ -229,11 +251,12 @@ func (r *oldPodRig) pass() {
 				Placement: &report.Placement{Workspace: "issue", PlaceKey: custodyTestIssue, Repository: "acme/widgets"}})
 		}
 	}
+	if lost := r.board.lostLaunch; lost != nil && !slices.Contains(r.board.retired, lost.Number) {
+		attempt.Launches = append(attempt.Launches, *lost)
+	}
 	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true, Attempts: []dispatch.WorkflowAttempt{attempt}}
 	slot := dispatch.WorkflowTaskSlot{Key: "build", TeamRun: r.team, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
-	if err := r.w.runSelectedTask(ctx, r.board, snapshot, slot, attempt); err != nil {
-		r.t.Fatal(err)
-	}
+	return r.w.runSelectedTask(ctx, r.board, snapshot, slot, attempt)
 }
 
 func (r *oldPodRig) handle(events ...supervise.Event) {
@@ -364,23 +387,151 @@ func TestAConvertedPodBindsTheBrokerConfirmedLoginOnItsFirstTaskLaunch(t *testin
 	broker := &expiringBroker{t: t, clock: clock}
 	server := httptest.NewServer(broker)
 	defer server.Close()
+	r := newOldPodRigWithRegistrar(t, true, testWorkerRegistrar(t, server), nil)
+	worker, expectedKey := r.startConvertedTaskWorker(r.pass)
+	testwait.Eventually(t, "the launcher's conversation to be announced and its registration to return", func() bool {
+		c := r.machine.View().Claim
+		return c.State == supervise.StateReady && c.PodSessionRegistered == c.Locator.Incarnation
+	})
+	testwait.Returns(t, "the broker callback to settle", r.machine.Wait)
+	r.pass()
+	r.wantRegisteredTaskBinding(worker, expectedKey)
+}
+
+func TestRegistrationRetryWakesTheTaskThatWaitedForTheWorkerKey(t *testing.T) {
+	t.Parallel()
+	clock := newWaveClock()
+	broker := &expiringBroker{t: t, clock: clock}
+	var attempts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if attempts.Add(1) == 1 {
+			http.Error(w, "registration temporarily unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		broker.ServeHTTP(w, req)
+	}))
+	defer server.Close()
+	r := newOldPodRigWithRegistrar(t, true, testWorkerRegistrar(t, server), clock)
+	wakes := make(chan claim.Token, 4)
+	runs := r.w.agentRuns
+	runs.mu.Lock()
+	runs.readIssues = func(token claim.Token) { wakes <- token }
+	runs.mu.Unlock()
+
+	worker, expectedKey := r.startConvertedTaskWorker(r.pass)
+	testwait.Eventually(t, "the worker to be ready after the failed initial registration", func() bool {
+		return r.machine.Published().State == supervise.StateReady && attempts.Load() == 1
+	})
+	testwait.Returns(t, "the failed registration to settle", r.machine.Wait)
+	r.pass()
+	before := r.launch()
+	if before.Session != "" || len(wakes) != 0 || slices.ContainsFunc(r.board.bindings, func(b report.Binding) bool {
+		return b.Session != ""
+	}) {
+		t.Fatal("the worker's task was bound or woken before the broker confirmed its key")
+	}
+	if _, err := r.board.TaskLaunchText(t.Context(), before.TaskLaunch, worker, before.TaskLaunchProof); err == nil {
+		t.Fatal("the worker could read its task before the broker confirmed its key")
+	}
+
+	clock.advance(time.Minute)
+	testwait.Returns(t, "the successful broker retry and its callback to settle", r.machine.Wait)
+	writes := broker.taken()
+	if attempts.Load() != 2 || len(writes) != 1 || writes[0].session != worker || writes[0].thumbprint != expectedKey {
+		t.Fatal("the retry did not register the original process key")
+	}
+	c, found, err := r.st.ReadClaim(t.Context(), r.token)
+	if err != nil || !found || c.Locator == nil || c.PodSessionRegistered != c.Locator.Incarnation {
+		t.Fatalf("the retry did not persist the registration for the original process: found %t, error %v", found, err)
+	}
+	select {
+	case token := <-wakes:
+		if token != r.token {
+			t.Fatal("registration woke a different claim")
+		}
+		r.pass()
+	default:
+		t.Fatal("the broker retry registered the worker but did not wake its waiting task launch")
+	}
+	r.wantRegisteredTaskBinding(worker, expectedKey)
+	r.wantTask(0, before.Launch)
+	after := r.launch()
+	if after.TaskLaunch != before.TaskLaunch || after.BindingID != before.BindingID ||
+		after.ProcessGeneration != before.ProcessGeneration || after.Session != worker || len(wakes) != 0 {
+		t.Fatal("registration retry did not bind and wake the original launch exactly once")
+	}
+	word, err := r.board.TaskLaunchText(t.Context(), after.TaskLaunch, worker, after.TaskLaunchProof)
+	if err != nil || !word.Eligible || word.TaskText == nil || word.TaskText.Text == "" {
+		t.Fatalf("the confirmed worker could not read its task: %v", err)
+	}
+}
+
+func TestLostKeyedConfirmationRetainsTheOriginalProcessForRetirement(t *testing.T) {
+	t.Parallel()
+	broker := &expiringBroker{t: t, clock: newWaveClock()}
+	server := httptest.NewServer(broker)
+	defer server.Close()
+	r := newOldPodRigWithRegistrar(t, true, testWorkerRegistrar(t, server), nil)
+	worker, expectedKey := r.startConvertedTaskWorker(func() {
+		if err := r.machine.StartTaskProcess(t.Context(), "", nil); err != nil {
+			t.Fatal(err)
+		}
+	})
+	testwait.Eventually(t, "the reused worker to have a registered key", func() bool {
+		c := r.machine.Published()
+		return c.State == supervise.StateReady && r.machine.TaskWorkerKey(c) != ""
+	})
+	original := r.machine.Claim()
+	if r.launch().ProcessLocator != nil {
+		t.Fatal("the control launch already has a process attached")
+	}
+
+	r.board.loseReply = true
+	if err := r.reconcileLaunch(); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("the first confirmation did not lose its response: %v", err)
+	}
+	r.wantRegisteredTaskBinding(worker, expectedKey)
+	held := r.launch()
+	if held.Session != "" || held.ProcessLocator == nil || held.ProcessLocator.Incarnation != original.Locator.Incarnation ||
+		held.ProcessGeneration != original.Generation {
+		t.Fatal("Dispatch accepted the key before the daemon had recorded the original process")
+	}
+
+	r.dies()
+	r.board.confirming = func() {
+		if !slices.Contains(r.board.retired, held.Launch) {
+			t.Fatal("the successor requested authority before Dispatch got the original process end")
+		}
+	}
+	r.pass()
+	if next := r.launch(); r.board.confirming != nil || next.Launch != held.Launch+1 ||
+		next.BindingID == held.BindingID || next.Session != "" {
+		t.Fatal("recovery did not retire the old launch and reserve its successor without the old key")
+	}
+}
+
+func testWorkerRegistrar(t *testing.T, server *httptest.Server) brokerRegistrar {
+	t.Helper()
 	tokenFile := filepath.Join(t.TempDir(), "registrar")
 	if err := os.WriteFile(tokenFile, []byte("the-daemon's-token\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	registrar := brokerRegistrar{client: &cipher.Client{URL: server.URL, TokenFile: tokenFile, HTTP: server.Client()}}
-	r := newOldPodRigWithRegistrar(t, true, registrar)
+	return brokerRegistrar{client: &cipher.Client{URL: server.URL, TokenFile: tokenFile, HTTP: server.Client()}}
+}
+
+func (r *oldPodRig) startConvertedTaskWorker(start func()) (session, key string) {
+	r.t.Helper()
 	const pod, generation = "worker-key-pod", 1
 	r.pods.replacePod(pod, newWay)
 	r.rt.ScriptSpawn(fake.SpawnResult{Locator: runtime.Locator{
 		Runtime: runtime.RuntimeSandbox, Claim: r.token, Incarnation: runtime.SandboxIncarnation(pod, generation),
 		Sandbox: &runtime.SandboxLocator{Namespace: "example", Name: pod, PodUID: pod, Container: runtime.IssuePodContainer, Generation: generation},
 	}})
-	r.pass()
+	start()
 	r.wantStarts(newWay)
 	_, expectedKey, err := cipher.NewPaneKey()
 	if err != nil {
-		t.Fatal(err)
+		r.t.Fatal(err)
 	}
 	const worker = "worker-key-conversation"
 	r.conn.SetAgentSecretsToken("token-of-" + pod)
@@ -389,23 +540,21 @@ func TestAConvertedPodBindsTheBrokerConfirmedLoginOnItsFirstTaskLaunch(t *testin
 		Agent:        &shimwire.LauncherAgent{Session: worker, Conversation: worker},
 		AgentSecrets: &shimwire.AgentSecretsHello{Thumbprint: expectedKey},
 	})
-	testwait.Eventually(t, "the launcher's conversation to be announced and its registration to return",
-		func() bool {
-			c := r.machine.View().Claim
-			return c.State == supervise.StateReady && c.PodSessionRegistered == c.Locator.Incarnation
-		})
-	testwait.Returns(t, "the broker callback to settle", r.machine.Wait)
-	r.pass()
+	return worker, expectedKey
+}
+
+func (r *oldPodRig) wantRegisteredTaskBinding(worker, expectedKey string) {
+	r.t.Helper()
 	for _, b := range r.board.bindings {
 		if b.Session == "" {
 			continue
 		}
 		if b.Session != worker || b.WorkerKey == nil || *b.WorkerKey != expectedKey {
-			t.Fatal("the daemon confirmed a worker session without the key its pod registered")
+			r.t.Fatal("the daemon confirmed a worker session without the key its pod registered")
 		}
 		return
 	}
-	t.Fatal("the daemon never confirmed the real registered session on the task launch")
+	r.t.Fatal("the daemon never confirmed the real registered session on the task launch")
 }
 
 func TestARoleOutsideACPRolesKeepsTheOldWayInEachPod(t *testing.T) {

@@ -1128,7 +1128,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if outsideTask && binding.Session == "" && (launch.ProcessGeneration != 0 || c.Locator != nil && c.ProcessEndedAt().IsZero()) {
 		return nil
 	}
-	resumeHeldSession := !outside && c.State == supervise.StateQueued && c.Locator == nil &&
+	resumeHeldSession := !confirmedWorkerKey && !outside && c.State == supervise.StateQueued && c.Locator == nil &&
 		launch.ProcessGeneration == 0 && launch.ProcessLocator == nil && launch.Session != "" &&
 		launch.Session == heldSession && c.HoldsSession(heldSession)
 	if resumeHeldSession {
@@ -1147,7 +1147,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	convertedPod := processByCommand && c.Locator != nil && c.Locator.Sandbox != nil
 	if binding.Session != "" && (confirmedWorkerKey || convertedPod && binding.Session != confirmedSession) {
-		if resumeHeldSession || launch.ProcessGeneration != 0 && launch.ProcessGeneration != c.Generation ||
+		if launch.ProcessGeneration != 0 && launch.ProcessGeneration != c.Generation ||
 			launch.ProcessLocator != nil && !taskSessionOwnsLaunch(c, launch, attempt.TeamRun) {
 			return nil
 		}
@@ -1166,6 +1166,15 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if earlier.Receipt != nil {
 		w.readTaskIssueAgain(snapshot.Issue)
 		return nil
+	}
+	if err == nil && binding.WorkerKey != nil && launch.ProcessLocator == nil {
+		// A lost confirmation must leave the process that held the key identifiable for retirement.
+		if err := w.bootStore.BindTaskProcessAt(ctx, launch, *c.Locator); err != nil {
+			return err
+		}
+		if m.TaskWorkerKey(c) != *binding.WorkerKey {
+			return nil
+		}
 	}
 	var confirmed report.Confirmation
 	if err == nil {
@@ -1276,8 +1285,10 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				}
 			}
 		}
-		if err := w.bootStore.BindTaskProcess(ctx, launch, c.Generation); err != nil {
-			return err
+		if binding.WorkerKey == nil {
+			if err := w.bootStore.BindTaskProcess(ctx, launch, c.Generation); err != nil {
+				return err
+			}
 		}
 		if adopted != "" {
 			// The recorded session opens the send of the kept delivery, so its text is written first.

@@ -53,5 +53,9 @@ func checkACPRoles(cfg Config) error {
 				acpRolesKey, role, virtualKey, acpRolesKey)
 		}
 	}
+	if k := cfg.Runtime.Kubernetes; len(cfg.ACPRoles) != 0 && k != nil && !k.AgentSecrets.RegistersPodSessions() {
+		return fmt.Errorf("%s needs %s.exchange_audience: the daemon must register each pod worker's key before it can read its task",
+			acpRolesKey, agentSecretsKey)
+	}
 	return nil
 }
