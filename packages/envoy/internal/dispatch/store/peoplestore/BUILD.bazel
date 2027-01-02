@@ -24,6 +24,7 @@ go_test(
     srcs = [
         "browser_principals_test.go",
         "client_left_test.go",
+        "frontend_test.go",
         "lock_waits_test.go",
         "main_test.go",
         "people_name_test.go",

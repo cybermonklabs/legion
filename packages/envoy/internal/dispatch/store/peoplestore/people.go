@@ -44,6 +44,12 @@ func NewPgPeopleStore(pool *store.Pool, keys auth.SigningKeys, revoker RefreshTo
 	return &PgPeopleStore{pool: pool, seal: newRefreshTokenSeal(keys), revoker: revoker}
 }
 
+// ForFrontend returns the store of the sign-in frontend frontend on the same pool and keys.
+func (s *PgPeopleStore) ForFrontend(frontend auth.SignInFrontend) *PgPeopleStore {
+	bound := *s
+	return &bound
+}
+
 const lastRequestIsStale = `(last_request_at is null or last_request_at < now() - interval '1 hour')`
 
 // Record notes that email has signed in, keeping any membership it already holds. Its error does

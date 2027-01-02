@@ -36,6 +36,7 @@ go_test(
         "bootlog_test.go",
         "cache_hooks_test.go",
         "cache_test.go",
+        "frontend_test.go",
         "group_rule_fold_test.go",
         "iap_test.go",
         "identity_test.go",

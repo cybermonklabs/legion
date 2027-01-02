@@ -214,12 +214,14 @@ func ClearSessionCookie(secure bool) string {
 }
 
 // Session is the signed browser session identity, the person's email, its server-revocable
-// generation, and when the cookie stops verifying: the expiry it signs, 30 days after the sign-in
-// that issued it.
+// generation, when the cookie stops verifying: the expiry it signs, 30 days after the sign-in
+// that issued it, and the sign-in issuer a secondary frontend bound it to ("" for an unbound
+// cookie, the primary frontend's).
 type Session struct {
 	Login      string
 	Generation int64
 	Expires    time.Time
+	Issuer     string
 }
 
 // VerifySession validates the dsession cookie value and returns its signed session generation on

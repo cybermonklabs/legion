@@ -10,6 +10,7 @@ type PersonMembership struct {
 	Confirmed    bool
 	ConfirmedAge time.Duration
 	Subject      string
+	Issuer       string
 }
 
 type PeopleStore interface {

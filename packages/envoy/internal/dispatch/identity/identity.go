@@ -29,6 +29,7 @@ type Identity interface {
 
 type CookieIdentity struct {
 	SigningKey    auth.SigningKeys
+	Frontend      auth.SignInFrontend
 	Sessions      auth.SessionStore
 	Membership    *Membership
 	RecordRequest func(context.Context, string) error

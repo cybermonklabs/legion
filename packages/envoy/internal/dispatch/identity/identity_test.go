@@ -60,12 +60,14 @@ type testPeopleStore struct {
 	people   map[string]testPerson
 	sessions *testSessionStore
 	now      func() time.Time
+	issuer   string
 }
 
 type testPerson struct {
 	RefreshToken string
 	Subject      string
 	ConfirmedAt  time.Time
+	Issuer       string
 }
 
 func newTestPeopleStore(sessions *testSessionStore) *testPeopleStore {
@@ -92,7 +94,7 @@ func (s *testPeopleStore) SignIn(_ context.Context, email, refreshToken, _ strin
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	person := s.people[email]
-	person.RefreshToken, person.ConfirmedAt = refreshToken, s.clock()
+	person.RefreshToken, person.ConfirmedAt, person.Issuer = refreshToken, s.clock(), s.issuer
 	s.people[email] = person
 	return nil
 }
@@ -107,7 +109,7 @@ func (s *testPeopleStore) SignInSubject(ctx context.Context, email, subject, ref
 		}
 	}
 	person.Subject = subject
-	person.RefreshToken, person.ConfirmedAt = refreshToken, s.clock()
+	person.RefreshToken, person.ConfirmedAt, person.Issuer = refreshToken, s.clock(), s.issuer
 	s.people[email] = person
 	return nil
 }
@@ -116,7 +118,7 @@ func (s *testPeopleStore) Membership(_ context.Context, email string) (auth.Pers
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	person, found := s.people[email]
-	membership := auth.PersonMembership{RefreshToken: person.RefreshToken, Subject: person.Subject}
+	membership := auth.PersonMembership{RefreshToken: person.RefreshToken, Subject: person.Subject, Issuer: person.Issuer}
 	if !person.ConfirmedAt.IsZero() {
 		membership.Confirmed, membership.ConfirmedAge = true, s.clock().Sub(person.ConfirmedAt)
 	}
@@ -127,10 +129,10 @@ func (s *testPeopleStore) ConfirmJudged(_ context.Context, email string, judged 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	person := s.people[email]
-	if person.RefreshToken == "" || person.RefreshToken != judged.RefreshToken || person.Subject != judged.Subject {
+	if person.RefreshToken == "" || person.RefreshToken != judged.RefreshToken || person.Subject != judged.Subject || person.Issuer != judged.Issuer {
 		return false, nil
 	}
-	person.RefreshToken, person.ConfirmedAt = refreshToken, s.clock()
+	person.RefreshToken, person.ConfirmedAt, person.Issuer = refreshToken, s.clock(), s.issuer
 	s.people[email] = person
 	return true, nil
 }
@@ -308,7 +310,7 @@ func (s *testPeopleStore) EndJudged(ctx context.Context, email string, judged au
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	person := s.people[email]
-	if person.RefreshToken == "" || person.RefreshToken != judged.RefreshToken {
+	if person.RefreshToken == "" || person.RefreshToken != judged.RefreshToken || person.Issuer != judged.Issuer {
 		return false, nil
 	}
 	if err := s.sessions.RevokeSessions(ctx, email); err != nil {

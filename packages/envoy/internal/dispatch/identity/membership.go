@@ -25,9 +25,10 @@ type Refresher interface {
 }
 
 type Membership struct {
-	People auth.PeopleStore
-	SignIn Refresher
-	Rule   SignInRule
+	People   auth.PeopleStore
+	SignIn   Refresher
+	Rule     SignInRule
+	Frontend auth.SignInFrontend
 
 	Clock clock.Timeouts
 	Cache *Cache

@@ -35,6 +35,7 @@ type identityBootConfig struct {
 	DevSignInSharedKey    string
 	SigningKey            auth.SigningKeys
 	InsecureCookie        bool
+	SignInFrontend        auth.SignInFrontend
 }
 
 func collectBootIdentityCore(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {

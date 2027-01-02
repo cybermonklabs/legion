@@ -105,6 +105,7 @@ func TestDispatchSignInFrontendRendersTheAPIEntrysPodWithItsOwnSignIn(t *testing
 		"DISPATCH_SIGNIN_ISSUER":        signInFrontendIssuer,
 		"DISPATCH_SIGNIN_CLIENT_ID":     signInFrontendClientID,
 		"DISPATCH_SIGNIN_GROUP":         signInFrontendGroup,
+		"DISPATCH_SIGNIN_SECONDARY":     "true",
 		"DISPATCH_SERVED_ORIGINS":       signInFrontendOrigin,
 		"DISPATCH_ROLES":                "api",
 	})
@@ -116,10 +117,12 @@ func TestDispatchSignInFrontendRendersTheAPIEntrysPodWithItsOwnSignIn(t *testing
 
 	names := signInFrontendEnvNames(t, frontend)
 	server := slices.Index(names, core.EnvDispatchServerURL)
-	require.Equal(t, []string{"DISPATCH_SIGNIN_CLIENT_SECRET", "DISPATCH_SIGNIN_ISSUER", "DISPATCH_SIGNIN_CLIENT_ID", "DISPATCH_SIGNIN_GROUP", core.EnvDispatchServerURL, "DISPATCH_SERVED_ORIGINS"},
-		names[server-4:server+2], "the sign-in settings sit where the api entry's do, and the served origin right after the canonical address")
+	require.Equal(t, []string{"DISPATCH_SIGNIN_CLIENT_SECRET", "DISPATCH_SIGNIN_ISSUER", "DISPATCH_SIGNIN_CLIENT_ID", "DISPATCH_SIGNIN_GROUP", "DISPATCH_SIGNIN_SECONDARY", core.EnvDispatchServerURL, "DISPATCH_SERVED_ORIGINS"},
+		names[server-5:server+2], "the sign-in settings sit where the api entry's do, the secondary frontend's binding after them, and the served origin right after the canonical address")
+	require.Equal(t, "true", got["DISPATCH_SIGNIN_SECONDARY"], "the frontend binds its sign-ins to its own issuer, so it and the api entry each refuse the other's")
 	apiNames := signInFrontendEnvNames(t, api)
-	require.Equal(t, apiNames[:slices.Index(apiNames, "DISPATCH_SIGNIN_CLIENT_SECRET")], names[:server-4], "every setting before the sign-in is the api entry's, in its order")
+	require.NotContains(t, apiNames, "DISPATCH_SIGNIN_SECONDARY", "the api entry is the primary frontend")
+	require.Equal(t, apiNames[:slices.Index(apiNames, "DISPATCH_SIGNIN_CLIENT_SECRET")], names[:server-5], "every setting before the sign-in is the api entry's, in its order")
 
 	tls := podContainer(t, frontendPod, "tls")
 	require.Equal(t, signInFrontendTLSImage, tls["image"])
@@ -155,7 +158,7 @@ func TestDispatchSignInFrontendRendersTheAPIEntrysPodWithItsOwnSignIn(t *testing
 func TestDispatchSignInFrontendRendersNoSettingOfTheChangePlanner(t *testing.T) {
 	t.Parallel()
 	kept := []string{"DISPATCH_REWRITE_DEFINE_MODEL_KIND", "DISPATCH_ASK_COMPARE_MODEL_KIND", core.EnvDispatchServerURL}
-	want := []string{"DISPATCH_SIGNIN_CLIENT_SECRET", "DISPATCH_SIGNIN_ISSUER", "DISPATCH_SIGNIN_CLIENT_ID", "DISPATCH_SIGNIN_GROUP",
+	want := []string{"DISPATCH_SIGNIN_CLIENT_SECRET", "DISPATCH_SIGNIN_ISSUER", "DISPATCH_SIGNIN_CLIENT_ID", "DISPATCH_SIGNIN_GROUP", "DISPATCH_SIGNIN_SECONDARY",
 		"DISPATCH_REWRITE_DEFINE_MODEL_KIND", "DISPATCH_ASK_COMPARE_MODEL_KIND", core.EnvDispatchServerURL, "DISPATCH_SERVED_ORIGINS", "DISPATCH_ROLES"}
 	got, err := gcp.SignInFrontendEnvNames(kept)
 	require.NoError(t, err)

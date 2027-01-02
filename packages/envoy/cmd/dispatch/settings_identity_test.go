@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -289,4 +290,65 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("header identity with DISPATCH_IDENTITY_HEADER_TRUSTED=1: %v", err)
 		}
 	},
+	"DISPATCH_SIGNIN_SECONDARY": signInSecondaryReaderCase,
 })
+
+// signInSecondaryReaderCase runs two frontends on one database, the primary and a secondary
+// (DISPATCH_SIGNIN_SECONDARY=true), each with a sign-in pool of its own, and signs one person in at
+// each. Each frontend admits only the cookie and the sign-in it issued, refuses the other's without
+// ending it, and sends no pool a refresh token.
+func signInSecondaryReaderCase(t *testing.T) {
+	t.Parallel()
+	primaryPool, secondaryPool := signInPool(t, "dispatch-client", "client-secret"), signInPool(t, "dispatch-client", "client-secret")
+	for _, value := range []string{"", "false"} {
+		boot := resolveWith(t, map[string]string{"DISPATCH_SIGNIN_ISSUER": primaryPool.URL(), "DISPATCH_SIGNIN_SECONDARY": value})
+		if boot.SignInFrontend != (auth.SignInFrontend{}) {
+			t.Errorf("DISPATCH_SIGNIN_SECONDARY=%q: frontend %+v, want the primary", value, boot.SignInFrontend)
+		}
+	}
+	for name, environment := range map[string]map[string]string{
+		"yes":             signInEnvironment(map[string]string{"DISPATCH_SIGNIN_SECONDARY": "yes"}),
+		"1":               signInEnvironment(map[string]string{"DISPATCH_SIGNIN_SECONDARY": "1"}),
+		"TRUE":            signInEnvironment(map[string]string{"DISPATCH_SIGNIN_SECONDARY": "TRUE"}),
+		"no sign-in pool": signInEnvironment(map[string]string{"DISPATCH_SIGNIN_SECONDARY": "true", "DISPATCH_SIGNIN_ISSUER": "", "DISPATCH_SIGNIN_CLIENT_ID": "", "DISPATCH_SIGNIN_CLIENT_SECRET": "", "DISPATCH_SIGNIN_GROUP": ""}),
+		"dev sign-in":     signInEnvironment(map[string]string{"DISPATCH_SIGNIN_SECONDARY": "true", "DISPATCH_DEV_SIGNIN": "1"}),
+		"header identity": headerIdentityEnvironment(map[string]string{"DISPATCH_SIGNIN_SECONDARY": "true"}),
+	} {
+		if _, err := resolveBootConfig(envGetter(environment)); err == nil || !strings.Contains(err.Error(), "DISPATCH_SIGNIN_SECONDARY") {
+			t.Errorf("%s: err = %v, want a refusal naming DISPATCH_SIGNIN_SECONDARY", name, err)
+		}
+	}
+	primary := resolveWith(t, map[string]string{"DISPATCH_SIGNIN_ISSUER": primaryPool.URL()})
+	secondary := resolveWith(t, map[string]string{"DISPATCH_SIGNIN_ISSUER": secondaryPool.URL(), "DISPATCH_SIGNIN_SECONDARY": " true "})
+	if want := auth.SecondaryFrontend(secondaryPool.URL()); secondary.SignInFrontend != want {
+		t.Fatalf("DISPATCH_SIGNIN_SECONDARY=true: frontend %+v, want %+v, bound to DISPATCH_SIGNIN_ISSUER", secondary.SignInFrontend, want)
+	}
+
+	people := peopleStore(t)
+	opened, _, err := openPeople(secondary, t.TempDir(), people.pool, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	primaryHandler := signInRouter(t, primary, people)
+	secondaryHandler := signInRouter(t, secondary, testPeople{PgPeopleStore: opened, pool: people.pool})
+	atSecondary := poolSignIn(t, secondaryHandler, secondaryPool, "dispatch-members")
+	if response := whoamiAfter(secondaryHandler, atSecondary); response.Code != http.StatusOK {
+		t.Fatalf("the secondary frontend's own sign-in: whoami answered %d %s, want 200", response.Code, response.Body.String())
+	}
+	if response := whoamiAfter(primaryHandler, atSecondary); response.Code != http.StatusUnauthorized {
+		t.Errorf("the secondary frontend's cookie at the primary: whoami answered %d %s, want 401", response.Code, response.Body.String())
+	}
+	atPrimary := poolSignIn(t, primaryHandler, primaryPool, "dispatch-members")
+	if response := whoamiAfter(secondaryHandler, atPrimary); response.Code != http.StatusUnauthorized {
+		t.Errorf("the primary frontend's cookie at the secondary: whoami answered %d %s, want 401", response.Code, response.Body.String())
+	}
+	if response := whoamiAfter(secondaryHandler, atSecondary); response.Code != http.StatusUnauthorized {
+		t.Errorf("the secondary frontend's cookie after the person signed in at the primary: whoami answered %d %s, want 401, the primary's sign-in being the one recorded", response.Code, response.Body.String())
+	}
+	if response := whoamiAfter(primaryHandler, atPrimary); response.Code != http.StatusOK {
+		t.Errorf("the primary frontend's own sign-in after the secondary refused it: whoami answered %d %s, want 200", response.Code, response.Body.String())
+	}
+	if primaryPool.Refreshes() != 0 || secondaryPool.Refreshes() != 0 {
+		t.Errorf("the pools were sent %d and %d refreshes, want none", primaryPool.Refreshes(), secondaryPool.Refreshes())
+	}
+}
