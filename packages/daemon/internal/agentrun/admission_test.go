@@ -506,8 +506,9 @@ func lastTold(r *rig) agentrun.State {
 }
 
 // The runner tells the daemon its state again each time its work outside a turn changes, with no turn between: a
-// background task of Claude Code that starts and ends, the end of a job that waits behind a closed gate until a turn
-// takes it, and a new try that a closed gate holds back. The daemon's quiet period starts when the last of them ends.
+// background task of Claude Code that starts, ends, and counts until Claude Code has taken its end into a turn, the
+// end of a job that waits behind a closed gate until a turn takes it, and a new try that a closed gate holds back.
+// The daemon's quiet period starts when the last of them ends.
 //
 // Controls (run first): a runner that is not woken by a change of Claude Code's tasks, one that does not tell a change
 // of its work, and a state that leaves the work out each fail a case.
@@ -529,8 +530,14 @@ func TestTheDaemonIsToldEachChangeOfTheWorkOutsideATurn(t *testing.T) {
 				t.Fatalf("the daemon was last told %+v after a background task started with no turn, want a job", told)
 			}
 			list()
-			if told := lastTold(r); told.JobsRunning {
-				t.Fatalf("the daemon was last told %+v after the last background task ended, want no job", told)
+			if told := lastTold(r); !told.JobsRunning {
+				t.Fatalf("the daemon was last told %+v after the last background task left the list, before Claude Code took its end, want a job", told)
+			}
+			r.agent.Raw(claudeRuns, map[string]any{"type": "system", "subtype": "status", "status": "requesting"},
+				map[string]any{"type": "system", "subtype": "session_state_changed", "state": "idle"})
+			synctest.Wait()
+			if told := lastTold(r); told.JobsRunning || told.Turn != "" {
+				t.Fatalf("the daemon was last told %+v after Claude Code took the end of the last background task, want no job", told)
 			}
 		})
 	})
