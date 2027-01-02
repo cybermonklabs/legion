@@ -9,11 +9,7 @@ export function projectDocumentsQuery(project: string) {
     queryKey: ["project", project, "artifacts"] as const,
     initialPageParam: 0,
     queryFn: ({ pageParam }) =>
-      api.listProjectArtifacts(project, {
-        issue: "none",
-        limit: PROJECT_DOCUMENT_PAGE_ROWS,
-        offset: pageParam,
-      }),
+      api.listArtifacts({ project }, { limit: PROJECT_DOCUMENT_PAGE_ROWS, offset: pageParam }),
     getNextPageParam: ({ limit, offset, total }) =>
       offset + limit < total ? offset + limit : undefined,
   });
@@ -38,10 +34,9 @@ export async function projectDocumentHolding(
   title: string
 ): Promise<ArtifactV2 | undefined> {
   const sameIdOrTitle = 2;
-  const { items } = await api.listProjectArtifacts(project, {
-    issue: "none",
-    limit: sameIdOrTitle,
-    reference: title,
-  });
+  const { items } = await api.listArtifacts(
+    { project },
+    { limit: sameIdOrTitle, reference: title }
+  );
   return items?.find(({ slug }) => slug === title) ?? items?.find(({ name }) => name === title);
 }

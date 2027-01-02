@@ -6,7 +6,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, useLocation } from "react-router-dom";
-import { documentRow } from "../../__tests__/document-rows";
+import { documentRow, listedRows } from "../../__tests__/document-rows";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { tabComesBackTo } from "../../__tests__/held-press";
@@ -147,7 +147,7 @@ function Location(): ReactNode {
   return <output data-testid="location">{`${pathname}${search}`}</output>;
 }
 
-function pathOf(artifact: Artifact): string {
+function pathOf(artifact: Pick<Artifact, "slug">): string {
   return buildIssuePath({ key: "CORE-1", kind: "artifact", slug: artifact.slug });
 }
 
@@ -156,7 +156,7 @@ function Page({ isClosed }: { readonly isClosed: boolean }): ReactNode {
   const route = parseIssuePath(pathname);
   const read = useQuery({
     queryKey: ["artifacts", "CORE-1"],
-    queryFn: () => api.listArtifacts("CORE-1"),
+    queryFn: async () => (await api.listArtifacts({ issue: "CORE-1" }, {})).items ?? [],
   });
   const artifact =
     route?.kind === "artifact" ? read.data?.find(({ slug }) => slug === route.slug) : undefined;
@@ -171,7 +171,7 @@ function Page({ isClosed }: { readonly isClosed: boolean }): ReactNode {
       </nav>
       {artifact === undefined ? null : (
         <ArtifactHeader
-          artifact={artifact}
+          artifact={{ ...artifact, versions: document().versions }}
           highlight={false}
           isClosed={isClosed}
           showVersionPicker={false}
@@ -208,7 +208,7 @@ test("the correction sends the rename and shows the new title with no reload", a
   const user = userEvent.setup();
   let stored = document();
   const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(() =>
-    Promise.resolve([stored])
+    Promise.resolve(listedRows(stored))
   );
   const renameArtifact = spyOn(api, "renameArtifact").mockImplementation((_id, input) => {
     stored = { ...stored, name: input.name };
@@ -268,19 +268,17 @@ test("correcting the title back to one a stopped correction carried goes under i
   const user = userOnFakeClock();
   let stored = document();
   const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(() =>
-    Promise.resolve([stored])
+    Promise.resolve(listedRows(stored))
   );
   const answers = new Map<string, ArtifactV2>();
   const held = heldAnswers();
   let answering = false;
   const renameArtifact = spyOn(api, "renameArtifact").mockImplementation((_id, input, bounds) => {
     const key = bounds?.key ?? "";
-    let answer = answers.get(key);
-    if (answer === undefined) {
-      stored = { ...stored, name: input.name };
-      answer = documentRow(stored);
-      answers.set(key, answer);
-    }
+    const earlier = answers.get(key);
+    if (earlier === undefined) stored = { ...stored, name: input.name };
+    const answer = earlier ?? documentRow(stored);
+    answers.set(key, answer);
     return answering
       ? held.answer(() => answer)
       : Promise.reject(
@@ -327,7 +325,7 @@ test.each(lateEndings)(
     const user = userOnFakeClock();
     let stored = document();
     const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(() =>
-      Promise.resolve([stored])
+      Promise.resolve(listedRows(stored))
     );
     const renameArtifact = spyOn(api, "renameArtifact").mockImplementation((_id, input) => {
       stored = { ...stored, name: input.name };
@@ -366,7 +364,7 @@ test.each(lateEndings)(
 
 test("a refused correction shows the server's own sentence", async () => {
   const user = userEvent.setup();
-  const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([document()]);
+  const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue(listedRows(document()));
   const renameArtifact = spyOn(api, "renameArtifact").mockRejectedValue(
     new ApiError(409, {
       code: "ARTIFACT_NAME_TAKEN",
@@ -392,7 +390,7 @@ test("a refused correction shows the server's own sentence", async () => {
 
 test("Correct title puts the focus in Title, and closing the form gives it back to the button", async () => {
   const user = userEvent.setup();
-  const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([document()]);
+  const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue(listedRows(document()));
   const view = renderPage(documentPath);
 
   try {
@@ -414,7 +412,7 @@ test("Correct title puts the focus in Title, and closing the form gives it back 
 
 test("a pointer press of Cancel that puts the focus on the page's main element, as Safari's does, gives it back to Correct title", async () => {
   const user = userEvent.setup();
-  const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([document()]);
+  const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue(listedRows(document()));
   const view = renderPage(documentPath);
 
   try {
@@ -457,7 +455,7 @@ test("the delete asks first, says the removal is permanent, sends the delete and
   const user = userEvent.setup();
   let stored: Artifact[] = [document()];
   const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(() =>
-    Promise.resolve(stored)
+    Promise.resolve(listedRows(...stored))
   );
   const deleteArtifact = spyOn(api, "deleteArtifact").mockImplementation(() => {
     stored = [];
@@ -563,7 +561,7 @@ test("Remove hands the focus on once its write lands", async () => {
 
 test("a refused delete shows the server's own sentence in the dialog and the document stays", async () => {
   const user = userEvent.setup();
-  const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([document()]);
+  const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue(listedRows(document()));
   const refusal = "artifact lauch-notes (Lauch notes) is not untouched: it holds written text";
   const deleteArtifact = spyOn(api, "deleteArtifact").mockRejectedValue(
     new ApiError(409, { code: "ARTIFACT_NOT_UNTOUCHED", error: refusal })
@@ -586,7 +584,7 @@ test("a refused delete shows the server's own sentence in the dialog and the doc
 
 test("a delete refused as deleted shows the server's words in the dialog", async () => {
   const user = userEvent.setup();
-  const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([document()]);
+  const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue(listedRows(document()));
   const refusal =
     "artifact lauch-notes (Lauch notes) was deleted by user bob at 2026-11-30T10:00:00Z, and this Dispatch does not restore documents yet";
   const deleteArtifact = spyOn(api, "deleteArtifact").mockRejectedValue(
@@ -611,7 +609,7 @@ test("while the delete is out, the dialog stays open and its Delete is held", as
   const user = userEvent.setup();
   let stored: Artifact[] = [document()];
   const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(() =>
-    Promise.resolve(stored)
+    Promise.resolve(listedRows(...stored))
   );
   const { promise: landed, resolve: land } = Promise.withResolvers<void>();
   const deleteArtifact = spyOn(api, "deleteArtifact").mockImplementation(async () => {
@@ -651,7 +649,7 @@ test("Delete after a stopped delete that landed takes the not-found as done", as
   const user = userOnFakeClock();
   let stored: Artifact[] = [document()];
   const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(() =>
-    Promise.resolve(stored)
+    Promise.resolve(listedRows(...stored))
   );
   const held = heldAnswers();
   let answering = false;
@@ -709,7 +707,7 @@ test("after a refused delete, the next document's page shows no refusal and its 
   const user = userEvent.setup();
   let stored: Artifact[] = [document(), releaseNotes];
   const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(() =>
-    Promise.resolve(stored)
+    Promise.resolve(listedRows(...stored))
   );
   const deleteArtifact = spyOn(api, "deleteArtifact").mockRejectedValue(
     new ApiError(409, {
@@ -749,7 +747,7 @@ test("a delete that lands after the reader moved to another document leaves them
   const user = userEvent.setup();
   let stored: Artifact[] = [document(), releaseNotes];
   const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(() =>
-    Promise.resolve(stored)
+    Promise.resolve(listedRows(...stored))
   );
   const { promise: landed, resolve: land } = Promise.withResolvers<void>();
   const deleteArtifact = spyOn(api, "deleteArtifact").mockImplementation(async () => {
@@ -781,7 +779,7 @@ test("a correction that lands with the focus still in its form gives the focus b
   const user = userEvent.setup();
   let stored = document();
   const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(() =>
-    Promise.resolve([stored])
+    Promise.resolve(listedRows(stored))
   );
   const held = heldAnswers();
   const renameArtifact = spyOn(api, "renameArtifact").mockImplementation((_id, input) =>
@@ -817,7 +815,7 @@ test("the title form's Cancel keeps the focus and closes nothing while the corre
   const user = userEvent.setup();
   let stored = document();
   const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(() =>
-    Promise.resolve([stored])
+    Promise.resolve(listedRows(stored))
   );
   const held = heldAnswers();
   const renameArtifact = spyOn(api, "renameArtifact").mockImplementation((_id, input) =>
@@ -856,7 +854,7 @@ test("a correction that lands after a live update took away the control the read
   const user = userEvent.setup();
   let stored: Artifact[] = [document(), releaseNotes];
   const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(() =>
-    Promise.resolve(stored)
+    Promise.resolve(listedRows(...stored))
   );
   const held = heldAnswers();
   const renameArtifact = spyOn(api, "renameArtifact").mockImplementation((_id, input) =>
@@ -904,7 +902,7 @@ test("after a stopped correction, the next document's page shows none of it and 
   const user = userOnFakeClock();
   let stored: Artifact[] = [document(), releaseNotes];
   const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(() =>
-    Promise.resolve(stored)
+    Promise.resolve(listedRows(...stored))
   );
   const held = heldAnswers();
   let answering = false;
@@ -968,7 +966,7 @@ test.each(lateEndings)(
   async (_ending, { end, stopped }) => {
     jest.useFakeTimers();
     const user = userOnFakeClock();
-    const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([document()]);
+    const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue(listedRows(document()));
     const deleteArtifact = spyOn(api, "deleteArtifact").mockRejectedValue(
       new NetworkError("/api/v2/artifacts/artifact-1", new TypeError("Failed to fetch"))
     );
@@ -999,7 +997,7 @@ test.each(lateEndings)(
 
 test("a closed issue refuses the correction and the delete on the document's own page", async () => {
   const user = userEvent.setup();
-  const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([document()]);
+  const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue(listedRows(document()));
   const renameArtifact = spyOn(api, "renameArtifact").mockResolvedValue(documentRow(document()));
   const deleteArtifact = spyOn(api, "deleteArtifact").mockResolvedValue(undefined);
   const view = renderPage(documentPath, true);
@@ -1038,7 +1036,7 @@ test("a project document's page offers the correction and no delete, and a role 
     issue_key: null,
     ref_key: "CORE/lauch-notes",
   });
-  const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue([projectDocument]);
+  const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue(listedRows(projectDocument));
   const view = renderPage(documentPath);
 
   try {
@@ -1056,7 +1054,7 @@ test("a project document's page offers the correction and no delete, and a role 
     role: "plan",
     slug: "plan-md",
   });
-  const listPlan = spyOn(api, "listArtifacts").mockResolvedValue([plan]);
+  const listPlan = spyOn(api, "listArtifacts").mockResolvedValue(listedRows(plan));
   const planPage = renderPage(buildIssuePath({ key: "CORE-1", kind: "artifact", slug: "plan-md" }));
 
   try {
@@ -1115,7 +1113,7 @@ test("the issue's spec offers no correction and an ordinary document does", asyn
     ref_key: "CORE-1/spec",
     slug: "spec",
   });
-  const listSpec = spyOn(api, "listArtifacts").mockResolvedValue([spec]);
+  const listSpec = spyOn(api, "listArtifacts").mockResolvedValue(listedRows(spec));
   const specPage = renderPage(buildIssuePath({ key: "CORE-1", kind: "artifact", slug: "spec" }));
 
   try {
@@ -1126,7 +1124,7 @@ test("the issue's spec offers no correction and an ordinary document does", asyn
     listSpec.mockRestore();
   }
 
-  const listDocument = spyOn(api, "listArtifacts").mockResolvedValue([document()]);
+  const listDocument = spyOn(api, "listArtifacts").mockResolvedValue(listedRows(document()));
   const documentPage = renderPage(documentPath);
 
   try {

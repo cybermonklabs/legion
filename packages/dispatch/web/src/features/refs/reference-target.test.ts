@@ -1,14 +1,13 @@
 import { afterEach, beforeAll, expect, setSystemTime, spyOn, test } from "bun:test";
 import type {
   Agent,
-  ArtifactWithTrees,
   CommentRead,
   DispatchEvent,
-  DocumentReferenceSummary,
   GraphReferences,
   IssueDetails,
   IssueReferenceSummary,
 } from "@legion/contracts";
+import type { ArtifactV2 } from "@legion/contracts/dispatch-api-v2";
 import {
   focusManager,
   QueryClient,
@@ -21,7 +20,12 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { correction, correctionFeed, DELETION, EDITED_AT } from "../../__tests__/correction-feed";
 import { displayTree } from "../../__tests__/display-trees";
-import { issueSummary, pictureDocument } from "../../__tests__/document-rows";
+import {
+  documentRow,
+  issueSummary,
+  namedRow,
+  pictureDocument,
+} from "../../__tests__/document-rows";
 import { graphNode, graphNodeFields } from "../../__tests__/graph-fixture";
 import { seedChunk } from "../../__tests__/registry-states";
 import { ApiError, api } from "../../api/client";
@@ -99,15 +103,16 @@ function spyReads() {
       primary_artifact_id: "spec-1",
     } as never),
     getIssueSummary: spyOn(api, "getIssueSummary").mockResolvedValue(summary),
-    getProjectArtifact: spyOn(api, "getProjectArtifact").mockResolvedValue({} as never),
-    getProjectDocumentSummary: spyOn(api, "getProjectDocumentSummary").mockResolvedValue({
-      id: "doc-9",
-      kind: "doc",
-      latest_version: 4,
-      name: "Runbook.md",
-      project: "CORE",
-      slug: "runbook-md",
-    }),
+    getProjectArtifact: spyOn(api, "getProjectArtifact").mockResolvedValue(
+      namedRow({
+        id: "doc-9",
+        kind: "doc",
+        latest_version: 4,
+        name: "Runbook.md",
+        project: "CORE",
+        slug: "runbook-md",
+      })
+    ),
     getReferences: spyOn(api, "getReferences").mockResolvedValue({
       edges: [],
       node: { id: "CORE-1/spec#intro", kind: "block" },
@@ -178,7 +183,7 @@ test("a summary or block read that failed is fetched again when the window regai
   await expectFocusRecoversFailedRead(issueSummaryQuery("CORE-1"), reads.getIssueSummary);
   await expectFocusRecoversFailedRead(
     documentSummaryQuery("CORE", "runbook-md"),
-    reads.getProjectDocumentSummary
+    reads.getProjectArtifact
   );
   await expectFocusRecoversFailedRead(
     blockQuery("dispatch://CORE-1/spec#intro"),
@@ -499,7 +504,7 @@ test("hovering an issue's document warms its issue summary and its text, not the
 
 // If this test fails because it is brittle, delete it.
 test("hovering a project document warms its summary and the version it pins", async () => {
-  const reads = spyReads();
+  spyReads();
   const queryClient = new QueryClient();
   prefetchReference(queryClient, {
     kind: "document",
@@ -511,7 +516,6 @@ test("hovering a project document warms its summary and the version it pins", as
     ["doc-summary", "CORE", "runbook-md"],
     ["artifact", "doc-9", 3],
   ]);
-  expect(reads.getProjectArtifact).not.toHaveBeenCalled();
 });
 
 // If this test fails because it is brittle, delete it.
@@ -535,7 +539,7 @@ test("hovering an ask, a comment or a message warms its own read and nothing of 
   ]);
   expect(reads.getIssue).not.toHaveBeenCalled();
   expect(reads.getIssueSummary).not.toHaveBeenCalled();
-  expect(reads.getProjectDocumentSummary).not.toHaveBeenCalled();
+  expect(reads.getProjectArtifact).not.toHaveBeenCalled();
 });
 
 // If this test fails because it is brittle, delete it.
@@ -568,7 +572,7 @@ test("hovering a block of a comment or message warms its graph read alone, no su
   ]);
   expect(reads.getIssue).not.toHaveBeenCalled();
   expect(reads.getIssueSummary).not.toHaveBeenCalled();
-  expect(reads.getProjectDocumentSummary).not.toHaveBeenCalled();
+  expect(reads.getProjectArtifact).not.toHaveBeenCalled();
   expect(reads.getComment).not.toHaveBeenCalled();
 });
 
@@ -1042,8 +1046,8 @@ function renderTarget(queryClient: QueryClient, route: Parameters<typeof useRefe
 test("a mounted target follows issue, document, agent artifact and message routes without accepting old answers", async () => {
   const reads = spyReads();
   const oldIssue = Promise.withResolvers<IssueReferenceSummary>();
-  const oldDocument = Promise.withResolvers<DocumentReferenceSummary>();
-  const oldArtifact = Promise.withResolvers<ArtifactWithTrees>();
+  const oldDocument = Promise.withResolvers<ArtifactV2>();
+  const oldArtifact = Promise.withResolvers<ArtifactV2>();
   const oldMessage = Promise.withResolvers<CommentRead>();
   const summary: IssueReferenceSummary = {
     documents: [],
@@ -1061,19 +1065,12 @@ test("a mounted target follows issue, document, agent artifact and message route
             : summary
         )
   );
-  reads.getProjectDocumentSummary.mockImplementation((_project, slug) =>
+  reads.getProjectArtifact.mockImplementation((_project, slug) =>
     slug === "old-md"
       ? oldDocument.promise
-      : Promise.resolve({
-          id: "doc-9",
-          kind: "doc",
-          latest_version: 4,
-          name: "Runbook.md",
-          project: "CORE",
-          slug: "runbook-md",
-        })
+      : Promise.resolve(namedRow({ id: "doc-9", name: "Runbook.md", slug: "runbook-md" }))
   );
-  const picture: ArtifactWithTrees = {
+  const picture = documentRow({
     ...artifactFixture("picture-1", "face-png"),
     issue_key: null,
     kind: "image",
@@ -1085,7 +1082,7 @@ test("a mounted target follows issue, document, agent artifact and message route
       { authors: [], created_at: "2026-12-01T00:00:00Z", named: false, number: 2, summary: null },
       { authors: [], created_at: "2026-12-02T00:00:00Z", named: false, number: 7, summary: null },
     ],
-  };
+  });
   const getAgentArtifact = spyOn(api, "getAgentArtifact").mockImplementation((_session, slug) =>
     slug === "old-png" ? oldArtifact.promise : Promise.resolve(picture)
   );
@@ -1170,7 +1167,7 @@ test("a mounted target follows issue, document, agent artifact and message route
 
     hook.rerender({ route: { kind: "document", project: "CORE", slug: "old-md" } });
     expect(hook.result.current.target.title).toBeUndefined();
-    expect(reads.getProjectDocumentSummary).toHaveBeenCalledWith("CORE", "old-md");
+    expect(reads.getProjectArtifact).toHaveBeenCalledWith("CORE", "old-md");
     hook.rerender({ route: { kind: "agent-artifact", session: "ses-1", slug: "face-png" } });
     await waitFor(() =>
       expect(shown()).toEqual({
@@ -1183,14 +1180,7 @@ test("a mounted target follows issue, document, agent artifact and message route
       })
     );
     await act(async () =>
-      oldDocument.resolve({
-        id: "old-doc",
-        kind: "doc",
-        latest_version: 1,
-        name: "Old document.md",
-        project: "CORE",
-        slug: "old-md",
-      })
+      oldDocument.resolve(namedRow({ id: "old-doc", name: "Old document.md", slug: "old-md" }))
     );
     await waitFor(() =>
       expect(client.getQueryData(documentSummaryQuery("CORE", "old-md").queryKey)).toHaveProperty(
@@ -1260,7 +1250,7 @@ test("a mounted target follows issue, document, agent artifact and message route
 
 test("a mounted target clears missing and refused answers when its route changes", async () => {
   const reads = spyReads();
-  reads.getProjectDocumentSummary.mockRejectedValue(
+  reads.getProjectArtifact.mockRejectedValue(
     new ApiError(404, { code: "NOT_FOUND", error: "no document" })
   );
   reads.getComment.mockRejectedValue(

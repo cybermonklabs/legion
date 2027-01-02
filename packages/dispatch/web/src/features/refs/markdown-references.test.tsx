@@ -61,7 +61,6 @@ function spyTitleReads(): () => void {
     spyOn(api, "getAsk").mockImplementation(stillOut),
     spyOn(api, "getComment").mockImplementation(stillOut),
     spyOn(api, "getProjectArtifact").mockImplementation(stillOut),
-    spyOn(api, "getProjectDocumentSummary").mockImplementation(stillOut),
   ];
   return () => {
     for (const spy of spies) spy.mockRestore();

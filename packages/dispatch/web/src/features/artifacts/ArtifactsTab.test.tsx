@@ -14,6 +14,7 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import { disarm } from "../../__tests__/armed-press";
 import { controlBar } from "../../__tests__/chips-line";
 import { displayTree } from "../../__tests__/display-trees";
+import { listedRows } from "../../__tests__/document-rows";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
@@ -124,7 +125,7 @@ function renderTab(
     readonly path?: string;
   } = {}
 ) {
-  const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue(artifacts);
+  const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue(listedRows(...artifacts));
   const getIssueReferences = spyOn(api, "getIssueReferences");
   if (references instanceof Error) {
     getIssueReferences.mockRejectedValue(references);
@@ -164,7 +165,7 @@ test("kept on the page behind a Threads tab the tree draws, with no ?threads=1, 
   });
   try {
     await screen.findByTestId("artifact-diagram-png");
-    expect(listArtifacts.mock.calls[0]?.[0]).toBe("CORE-1");
+    expect(listArtifacts.mock.calls[0]?.[0]).toEqual({ issue: "CORE-1" });
   } finally {
     view.unmount();
     listArtifacts.mockRestore();
@@ -1411,7 +1412,7 @@ test("Delete on a document's row asks first, says the removal is permanent, and 
     queryClient,
   });
   const deleteArtifact = spyOn(api, "deleteArtifact").mockImplementation(() => {
-    listArtifacts.mockResolvedValue([]);
+    listArtifacts.mockResolvedValue(listedRows());
     return Promise.resolve();
   });
 
@@ -1484,7 +1485,7 @@ test("offline, a row's delete that landed lets its dialog go at the request dead
   });
   const removal = Promise.withResolvers<void>();
   const deleteArtifact = spyOn(api, "deleteArtifact").mockImplementation(() => {
-    listArtifacts.mockResolvedValue([]);
+    listArtifacts.mockResolvedValue(listedRows());
     return removal.promise;
   });
   const row = await screen.findByTestId("artifact-design-notes");

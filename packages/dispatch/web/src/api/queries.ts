@@ -11,13 +11,7 @@ import type {
   ReferenceTarget,
 } from "@legion/contracts";
 import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
-import type {
-  ArtifactV2,
-  PageOfArtifactV2,
-  PrioritiesV2,
-  PriorityAct,
-  PriorityRow,
-} from "@legion/contracts/dispatch-api-v2";
+import type { PrioritiesV2, PriorityAct, PriorityRow } from "@legion/contracts/dispatch-api-v2";
 import {
   hashKey,
   infiniteQueryOptions,
@@ -31,6 +25,7 @@ import {
 } from "@tanstack/react-query";
 import type { AdvancesListing, IssueListing } from "../features/project/issues-table-data";
 import { compareTimestamps, isTimestamp } from "../lib/timestamps";
+import { allArtifacts } from "./artifact-list";
 import { beginInboxFetch, finishInboxFetch } from "./ask-thread-freshness";
 import {
   ApiError,
@@ -307,7 +302,7 @@ export const issueArtifactsQuery = (key: string | undefined) =>
     queryKey: ["artifacts", key],
     queryFn: () => {
       if (key === undefined) throw new Error("An artifact list needs the issue's key.");
-      return api.listArtifacts(key, { versions: "latest" });
+      return allArtifacts({ issue: key });
     },
   });
 
@@ -879,27 +874,6 @@ export const myAgreementsQuery = (askIds: readonly string[]) =>
       }
     },
   });
-
-const wholeProjectDocumentList = wholeList<PageOfArtifactV2, ArtifactV2>({
-  keyOf: ({ id }) => id,
-  limit: LARGEST_PAGE,
-  rowsJoinAtEnd: true,
-  rowsOf: ({ items }) => items,
-});
-
-export async function listAllProjectDocuments(
-  project: string,
-  includeDeleted = false
-): Promise<ArtifactV2[]> {
-  const { rows } = await wholeProjectDocumentList((page) =>
-    api.listProjectArtifacts(project, {
-      issue: "none",
-      ...(includeDeleted ? { include_deleted: true } : {}),
-      ...page,
-    })
-  );
-  return rows;
-}
 
 export const legionDaemonQuery = (project: string) =>
   queryOptions({
