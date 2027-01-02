@@ -250,7 +250,7 @@ func warmUp(ctx context.Context, s settings, db *database, server *server, searc
 	}
 }
 
-func count(ctx context.Context, s settings, db *database, server *server, searches []*search, w *warmth, known map[int]bool) error {
+func count(ctx context.Context, s settings, db *database, server *server, searches []*search, w *warmth, seen map[int]bool) error {
 	file, err := os.Create(filepath.Join(s.out, "searches.tsv"))
 	if err != nil {
 		return err
@@ -267,13 +267,13 @@ func count(ctx context.Context, s settings, db *database, server *server, search
 			if err != nil {
 				return err
 			}
-			if fresh := beyond(open, known); fresh > 0 {
+			if fresh := beyond(open, seen); fresh > 0 {
 				opened += fresh
-				maps.Copy(known, open)
+				maps.Copy(seen, open)
 				if warmed < warmUpsMost {
 					warmed++
 					say("%d connections opened since the warm-up, so it runs again before search %d", fresh, one.N)
-					if known, err = warmUp(ctx, s, db, server, searches, w, s.warmMost/5); err != nil {
+					if seen, err = warmUp(ctx, s, db, server, searches, w, s.warmMost/5); err != nil {
 						return err
 					}
 				}
@@ -316,7 +316,7 @@ func count(ctx context.Context, s settings, db *database, server *server, search
 			break
 		}
 	}
-	gone, err := db.gone(ctx, known)
+	gone, err := db.gone(ctx, seen)
 	if err != nil {
 		return err
 	}
