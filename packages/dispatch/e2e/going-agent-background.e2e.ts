@@ -156,7 +156,9 @@ test("Close leaves the run going, and the page's chip reads Working, then Done w
   );
 });
 
-test("a plan closed at once ends with a chip that says it waits", async ({ page }) => {
+test("a plan closed at once ends with a chip that says it waits, and Approve in the Inbox runs it", async ({
+  page,
+}) => {
   needsStandIns();
   await createProject({ key: "CORE", name: "Core" });
   const rigging = (await createIssue({ project: "CORE", title: "Rigging inspection" })).key;
@@ -177,5 +179,19 @@ test("a plan closed at once ends with a chip that says it waits", async ({ page 
   const chip = page.getByTestId("going-chip");
   await expect(chip, "the chip once the plan waits").toHaveAttribute("data-state", "approval");
   await expect(chip, "the chip's words once the plan waits").toContainText("Needs you");
-  expect(await priorityOf(rigging), "the priority while the plan waits").toBeNull();
+  expect(await priorityOf(rigging), "the priority before the approval").toBeNull();
+
+  await page.goto("/");
+  const card = page.locator("[data-waiting-plan]");
+  await expect(card, "the waiting plan in the Inbox").toHaveCount(1);
+  await card.getByRole("button", { name: "Review" }).click();
+  const approve = card.getByTestId("plan-run").getByRole("button", { name: "Approve 1 change" });
+  await expect(approve, "Approve once the plan can be read").toBeEnabled();
+  await approve.click();
+  await expect(card.locator("[data-plan-foot]"), "the foot once the plan landed").toContainText(
+    "Made 1 change"
+  );
+  await expect
+    .poll(() => priorityOf(rigging), { message: "the priority the Inbox approved" })
+    .toBe(1);
 });
