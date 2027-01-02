@@ -39,10 +39,10 @@ func RecordKeptDeliveryForward(ctx context.Context, tx pgx.Tx, kept KeptDelivery
 func ReadKeptDeliveryForward(ctx context.Context, tx pgx.Tx, kept KeptDeliveryCopy) (session string, found bool, err error) {
 	err = tx.QueryRow(ctx, `
 		select session_id from kept_delivery_forwards
-		where envelope_id = $1 and role = any($2::text[]) and post_kind = $3 and post_id = $4
-		order by role = $5 desc
+		where envelope_id = $1 and role = any($2::text[]) and post_id = $3
+		order by role = $4 desc, post_kind = $5 desc
 		limit 1
-	`, kept.EnvelopeID, keptDeliveryRoleColumns(kept.Role), kept.PostKind, kept.PostID, kept.Role).Scan(&session)
+	`, kept.EnvelopeID, keptDeliveryRoleColumns(kept.Role), kept.PostID, kept.Role, kept.PostKind).Scan(&session)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", false, nil
 	}
