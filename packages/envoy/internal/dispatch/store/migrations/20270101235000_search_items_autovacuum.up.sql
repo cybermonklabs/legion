@@ -10,12 +10,17 @@
 -- The limit is a share of the table, unlike that of issues (20261221144802_issues_autovacuum), because
 -- every vacuum of this table reads its indexes whole, and they grow with the table.
 --
+-- vacuum_index_cleanup = on makes each of these vacuums clean the indexes too. By default a vacuum skips
+-- them where dead rows stand on fewer than 2 % of the table's pages, and their space stays taken. A whole
+-- day's dead rows stood on about 4 % in a copy of a large store, so the setting is a margin, for days on
+-- which the same few documents are saved again and again.
+--
 -- autovacuum_vacuum_insert_scale_factor keeps its default. New rows leave no dead entries, and a small
 -- share there could start a vacuum several times a day.
 --
--- Locks. Setting this parameter takes SHARE UPDATE EXCLUSIVE on the table. No read and no write of its
+-- Locks. Setting these parameters takes SHARE UPDATE EXCLUSIVE on the table. No read and no write of its
 -- rows waits for that lock. The lock waits for a VACUUM, an ANALYZE, an index build or other DDL on the
 -- table. The statement also locks the table's TOAST table, which the runner does not lock first. So this
 -- file sets no shorter limit than the runner's (pgmigrate.LockTimeout): after deadlock_timeout PostgreSQL
 -- ends a routine autovacuum that is in the way, there too.
-alter table public.search_items set (autovacuum_vacuum_scale_factor = 0.02);
+alter table public.search_items set (autovacuum_vacuum_scale_factor = 0.02, vacuum_index_cleanup = on);
