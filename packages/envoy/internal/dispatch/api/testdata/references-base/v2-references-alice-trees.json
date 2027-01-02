@@ -83,7 +83,7 @@
         }
       },
       "created_at": "2026-01-01T09:20:00Z",
-      "source_seq": 14
+      "source_seq": 17
     },
     {
       "kind": "mentions",
@@ -400,7 +400,7 @@
         }
       },
       "created_at": "2026-01-01T09:10:00Z",
-      "source_seq": 11
+      "source_seq": 14
     },
     {
       "kind": "mentions",
@@ -456,7 +456,7 @@
         }
       },
       "created_at": "2026-01-01T09:09:00Z",
-      "source_seq": 10
+      "source_seq": 13
     },
     {
       "kind": "mentions",
@@ -514,7 +514,7 @@
         }
       },
       "created_at": "2026-01-01T09:08:00Z",
-      "source_seq": 9
+      "source_seq": 12
     },
     {
       "kind": "mentions",
@@ -570,7 +570,7 @@
         }
       },
       "created_at": "2026-01-01T09:07:00Z",
-      "source_seq": 8
+      "source_seq": 11
     },
     {
       "kind": "mentions",
@@ -628,7 +628,7 @@
         }
       },
       "created_at": "2026-01-01T09:06:00Z",
-      "source_seq": 7
+      "source_seq": 10
     },
     {
       "kind": "mentions",
@@ -685,7 +685,7 @@
         }
       },
       "created_at": "2026-01-01T09:05:00Z",
-      "source_seq": 6
+      "source_seq": 9
     },
     {
       "kind": "mentions",
@@ -743,7 +743,7 @@
         }
       },
       "created_at": "2026-01-01T09:04:00Z",
-      "source_seq": 5
+      "source_seq": 8
     },
     {
       "kind": "mentions",
@@ -807,7 +807,7 @@
         }
       },
       "created_at": "2026-01-01T09:04:00Z",
-      "source_seq": 5
+      "source_seq": 8
     },
     {
       "kind": "blocked_by",

@@ -1,7 +1,7 @@
 {
   "DELETE v2 document: an exact topic": {
     "status": 202,
-    "body": "{\"write_recipients\":{\"known\":false,\"items\":[],\"event_ids\":[9]}}\n"
+    "body": "{\"write_recipients\":{\"known\":false,\"items\":[],\"event_ids\":[12]}}\n"
   },
   "DELETE v2 document: no matching topic": {
     "status": 404,
@@ -9,11 +9,11 @@
   },
   "DELETE v2 issue of another stored project": {
     "status": 202,
-    "body": "{\"write_recipients\":{\"known\":false,\"items\":[],\"event_ids\":[8]}}\n"
+    "body": "{\"write_recipients\":{\"known\":false,\"items\":[],\"event_ids\":[11]}}\n"
   },
   "DELETE v2 issue: an exact topic": {
     "status": 202,
-    "body": "{\"write_recipients\":{\"known\":false,\"items\":[],\"event_ids\":[7]}}\n"
+    "body": "{\"write_recipients\":{\"known\":false,\"items\":[],\"event_ids\":[10]}}\n"
   },
   "DELETE v2 issue: every issue of the project alone": {
     "status": 409,
