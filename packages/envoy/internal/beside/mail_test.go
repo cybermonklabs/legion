@@ -244,7 +244,7 @@ func TestEveryEnvelopeOfDispatchIsRead(t *testing.T) {
 			command := "dispatch read --" + strings.TrimSuffix(event.Type, ".created") + " " + post["id"].(string)
 			require.Contains(t, shown, "\ncut: this is not all of it; read it with: "+command+"\n", name)
 			want := "(This is not all of it. Read it with: " + command + ")"
-			if name == "the small copy of a person's short message, which keeps its text" {
+			if strings.HasSuffix(name, ", which keeps its text") {
 				require.NotEmpty(t, post["body"], name)
 				want = post["body"].(string) + "\n\n" + want
 			} else {

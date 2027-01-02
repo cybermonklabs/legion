@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -714,7 +715,7 @@ func storeCount(t testing.TB, store *telemetrytest.Store, query string) int {
 	return storeCountAs(t, store, telemetrytest.Admin, query)
 }
 
-func storeCountAs(t testing.TB, store *telemetrytest.Store, login telemetry.Login, query string) int {
+func storeCountAs(t testing.TB, store *telemetrytest.Store, login eventstoreaccess.Login, query string) int {
 	t.Helper()
 	answer := store.Query(t, login, query)
 	n, err := strconv.Atoi(answer)

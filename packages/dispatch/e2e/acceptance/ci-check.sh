@@ -459,7 +459,7 @@ A new check written under the id of one that holds a result.
 refused_write "a new block under the old id c-held, carrying ci_check" "$work/k1-reused.md" c-held \
   "this check already holds a recorded result, so it does not become CI's; write a new check block under a new id and delete this one"
 
-get "/api/v2/block-schema"
+get "/api/v2/schema"
 want_status 200 k1 "the block schema answers"
 expect k1 "the block schema is version $manifest_version, the one its manifest declares" \
   "$manifest_version" '.version'

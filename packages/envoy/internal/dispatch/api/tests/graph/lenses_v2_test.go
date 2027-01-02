@@ -240,7 +240,7 @@ func TestEachV2LensRouteAnswersAsItsV1RouteForEveryAdmittedKind(t *testing.T) {
 	apitest.RequireRefused(t, unknownKey, http.StatusBadRequest, "QUERY_KEY_UNKNOWN", "extra")
 	badKind := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/issues/"+rig.Issue+"/lenses",
 		map[string]any{"on": rig.Spec, "kind": "no-such-kind"}, "alice")
-	apitest.RequireRefused(t, badKind, http.StatusBadRequest, "INVALID_POINTER", "/api/v2/lens-kinds")
+	apitest.RequireRefused(t, badKind, http.StatusBadRequest, "INVALID_POINTER", "/api/v2/schema")
 }
 
 func TestAV2LensWriteAppendsNoEvent(t *testing.T) {

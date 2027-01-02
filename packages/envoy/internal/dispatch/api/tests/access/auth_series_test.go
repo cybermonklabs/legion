@@ -170,7 +170,7 @@ func TestARouteThatResolvesNoCallerRecordsNoAuthTime(t *testing.T) {
 	t.Parallel()
 	registry := metrics.New()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Metrics: registry})
-	for _, target := range []string{"/api/v1", "/api/v2", "/api/v2/block-schema"} {
+	for _, target := range []string{"/api/v1", "/api/v2", "/api/v2/openapi"} {
 		for _, login := range []string{"alice", ""} {
 			if response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, login); response.Code != http.StatusOK {
 				t.Errorf("GET %s as %q: status %d, want 200: %s", target, login, response.Code, response.Body.String())

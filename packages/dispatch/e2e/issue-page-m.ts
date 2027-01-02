@@ -1,8 +1,12 @@
-import type { ArtifactWithTrees, PlanTaskInput } from "@legion/contracts";
+import type {
+  ArtifactWithTrees,
+  GraphReferences,
+  HandoffBodies,
+  PlanTaskInput,
+} from "@legion/contracts";
 import { expect, type Locator, type Page, type Request, type Response } from "@playwright/test";
 
 import { routeUrl } from "../web/src/api/paths";
-import type { GraphReferences, HandoffBodies } from "../web/src/api/types";
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { PAGE_SIZE, showMoreName } from "../web/src/features/issue-page/show-more-fixture";
 import { baseUrl, e2eAgentToken, getIssue, putIssuePlanRecord } from "./api";

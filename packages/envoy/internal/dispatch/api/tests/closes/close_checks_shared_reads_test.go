@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type branchCommitConfirmations struct {
@@ -457,8 +458,14 @@ func TestACloseReadsACheckThatIsStoredAndNotYetInTheOpenDocument(t *testing.T) {
 			parked := &closeRig{
 				database: rig.Database, handler: rig.Handler, closing: documents, cases: map[string]string{"verification.md": verification},
 			}
-			parked.parkAWrite(t, "verification.md", apitest.CloseDocumentCheck)
-			response := sendClose(t, rig)
+			publish := parked.parkAWrite(t, "verification.md", apitest.CloseDocumentCheck)
+			answered := make(chan *httptest.ResponseRecorder, 1)
+			go func() { answered <- sendClose(t, rig) }()
+			testwait.Eventually(t, "the close to answer, or to wait for the write", func() bool {
+				return len(answered) == 1 || rig.Database.Pool.WritersInMemoryForTest() == 1
+			})
+			publish()
+			response := testwait.Receive(t, "the close to answer", answered)
 			if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "d1") {
 				t.Errorf("the close answered %d %s, want %d and d1 named", response.Code, response.Body.String(), http.StatusConflict)
 			}
