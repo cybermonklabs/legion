@@ -74,11 +74,12 @@ func TestAReplicaTheHubRefusesRedialsOnABackoffAndStaysLive(t *testing.T) {
 		bound = 200 * time.Millisecond
 	)
 	for _, row := range []struct {
-		name string
-		live bool
+		name  string
+		stuck func(*Service) *room
 	}{
-		{"the replica", true},
-		{"control: no decision slots", false},
+		{"the replica", nil},
+		{"control: no slot for a session", func(s *Service) *room { return s.sessions }},
+		{"control: no slot for a service", func(s *Service) *room { return s.services }},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -96,15 +97,19 @@ func TestAReplicaTheHubRefusesRedialsOnABackoffAndStaysLive(t *testing.T) {
 			fake := clocktest.New(start)
 			recorder := newRedialRecorder()
 			options := []replicaOption{replicaLiveness(tick, bound), replicaRedialWait(recorder.take)}
-			if !row.live {
-				options = append(options, replicaSlots(0))
-			}
 			service := startRefused(t, url, keys, Deps{Clock: fake}, options...)
+			live := row.stuck == nil
+			if !live {
+				room := row.stuck(service)
+				for range cap(room.slots) {
+					room.slots <- struct{}{}
+				}
+			}
 			requireRefused := func() {
 				require.False(t, hubConn(t, service).IsClosed(), "the replica gave up on the hub")
 				require.False(t, hubConn(t, service).IsConnected(), "the hub admitted the replica, so nothing here was refused")
 			}
-			if row.live {
+			if live {
 				waits := [...]struct{ low, top time.Duration }{
 					{0, 50 * time.Millisecond},
 					{125 * time.Millisecond, 250 * time.Millisecond},
@@ -134,13 +139,13 @@ func TestAReplicaTheHubRefusesRedialsOnABackoffAndStaysLive(t *testing.T) {
 			fake.AwaitArmedAt(t, "the first heartbeat tick", start.Add(tick))
 			for k := range 11 {
 				fake.Advance(tick)
-				if row.live {
+				if live {
 					fake.AwaitArmedAt(t, "the next heartbeat tick", start.Add(time.Duration(k+2)*tick))
 				}
 			}
 			requireRefused()
 			want := http.StatusOK
-			if !row.live {
+			if !live {
 				want = http.StatusServiceUnavailable
 			}
 			require.Equal(t, want, livenessStatus(service), "/livez after eleven ticks while the hub refused the replica")

@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -30,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natslevel"
 )
 
@@ -92,7 +92,7 @@ func TestTheBudgetCountsTheTimeARequestWaitsForASlot(t *testing.T) {
 	}()
 	fake.AwaitArmedAt(t, "first introspection", start.Add(introspectionTime))
 	testwait.Until(t, "two requests waiting for the slot", func() (int64, bool) {
-		n := service.waiting.Load()
+		n := service.sessions.waiting.Load()
 		return n, n == 2
 	})
 	fake.Advance(introspectionTime)
@@ -158,7 +158,7 @@ func TestAWaitingRequestIsRefusedWhenItsBudgetIsSpent(t *testing.T) {
 	testwait.Receive(t, "holder entered the decision slot", entered)
 	waited := connectSessionInBackground(t, url, waiter)
 	testwait.Until(t, "one request waiting for the slot", func() (int64, bool) {
-		n := service.waiting.Load()
+		n := service.sessions.waiting.Load()
 		return n, n == 1
 	})
 	fake.AwaitArmedCountAt(t, "holder and waiter budgets", start.Add(decideBudget), 2)
@@ -205,7 +205,7 @@ func TestABudgetSpentWaitingForASlotNamesTheWait(t *testing.T) {
 	testwait.Receive(t, "holder entered the decision slot", entered)
 	waited := connectSessionInBackground(t, url, waiter)
 	testwait.Until(t, "one request waiting for the slot", func() (int64, bool) {
-		n := service.waiting.Load()
+		n := service.sessions.waiting.Load()
 		return n, n == 1
 	})
 	fake.AwaitArmedCountAt(t, "holder and waiter budgets", start.Add(decideBudget), 2)
@@ -251,7 +251,7 @@ func TestARequestPastTheWaitingBoundIsRefusedAtOnce(t *testing.T) {
 		waited = append(waited, connectSessionInBackground(t, url, waiter))
 	}
 	testwait.Until(t, "both waiters waiting for the slot", func() (int64, bool) {
-		n := service.waiting.Load()
+		n := service.sessions.waiting.Load()
 		return n, n == int64(len(waiters))
 	})
 	budget := start.Add(decideBudget)
@@ -259,7 +259,7 @@ func TestARequestPastTheWaitingBoundIsRefusedAtOnce(t *testing.T) {
 	fake.AwaitArmedCountAt(t, "the holder's and the waiters' decision budgets", budget, queued)
 
 	refused := connectSessionInBackground(t, url, extra)
-	reason := waitingRefusal(2).Reason
+	reason := waitingRefusal("sessions", 2).Reason
 	var extraResult error
 	extraEnded := false
 	read := testwait.Until(t, "the hub reads a refusal or gives up, the replica queues the request, or the extra client ends unrefused", func() (int, bool) {
@@ -287,7 +287,7 @@ func TestARequestPastTheWaitingBoundIsRefusedAtOnce(t *testing.T) {
 		}
 	}
 	require.Equal(t, 1, read, "the hub did not read exactly one refusal with the waiting bound's reason %q: it read %q and gave up %d times", reason, readLines, hubGaveUps(server))
-	require.EqualValues(t, len(waiters), service.waiting.Load(), "the queued requests stopped waiting before release")
+	require.EqualValues(t, len(waiters), service.sessions.waiting.Load(), "the queued requests stopped waiting before release")
 	release()
 	require.NoError(t, testwait.Receive(t, "holder's client result", held), "the slot's holder was refused")
 	for index, result := range waited {
@@ -296,7 +296,7 @@ func TestARequestPastTheWaitingBoundIsRefusedAtOnce(t *testing.T) {
 	service.Close()
 	require.Equal(t, 1, refusedFor(t, registry, labelWaitingBound), "the refusal was not counted under its label")
 	require.Contains(t, log.String(), labelWaitingBound+"=1", "the refusal was not in the broker's log:\n%s", log.String())
-	require.Contains(t, log.String(), "2 requests already wait for a decision slot", "the refusal did not name the bound:\n%s", log.String())
+	require.Contains(t, log.String(), "2 requests already wait in the sessions' room for a decision slot", "the refusal did not name the bound and the room:\n%s", log.String())
 }
 
 func TestARequestPastBothBoundsIsDroppedCountedAndLoggedOnceAMinute(t *testing.T) {
@@ -357,18 +357,128 @@ func TestARequestPastBothBoundsIsDroppedCountedAndLoggedOnceAMinute(t *testing.T
 		return lines, strings.Count(lines, dropLine) == 2 && strings.Count(lines, "past_bounds=1") == 2
 	})
 	require.Zero(t, asked.Load(), "the broker was asked about a dropped request")
-	require.Zero(t, service.waiting.Load(), "a dropped request is still counted waiting")
-	require.Zero(t, service.refusing.Load(), "a dropped request is still counted being refused")
+	require.Zero(t, service.sessions.waiting.Load(), "a dropped request is still counted waiting")
+	require.Zero(t, service.sessions.refusing.Load(), "a dropped request is still counted being refused")
 }
 
-type heldKey struct {
-	nkeys.KeyPair
-	released <-chan struct{}
+const floodHost = "192.0.2.7"
+
+type floodedStand struct {
+	service  *Service
+	url      string
+	live     *session
+	requests *signInStand
+	registry *metrics.Registry
+	hanging  atomic.Int64
 }
 
-func (k heldKey) Open([]byte, string) ([]byte, error) {
-	<-k.released
-	return nil, nkeys.ErrCouldNotDecrypt
+func startFlooded(t *testing.T, options ...replicaOption) *floodedStand {
+	t.Helper()
+	keys := testnats.NewCalloutKeys(t)
+	s := &floodedStand{url: testnats.StartWithCallout(t, keys), live: newSession(t, "ses_live", 15*time.Minute), requests: newSignInStand(t), registry: metrics.New()}
+	s.requests.xkeyPublic = keys.XKeyPublic
+	now := time.Now()
+	deps := Deps{
+		Clock: clocktest.New(now), Introspect: introspector(s.live), Metrics: NewMetrics(s.registry),
+		ServiceToken: serviceTokens(map[string]platformToken{"daemon-token": {account: daemonAccount, issued: now, expiry: now.Add(time.Hour)}}),
+	}
+	released := make(chan struct{})
+	s.service = startTuned(t, s.url, keys, deps, func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
+		if req.Host == floodHost {
+			s.hanging.Add(1)
+			<-released
+		}
+		return Decide(ctx, deps, services, req)
+	}, options...)
+	t.Cleanup(func() { close(released) })
+	return s
+}
+
+func (s *floodedStand) deliver(t *testing.T, kind, host string, n int) {
+	t.Helper()
+	req := map[string]Request{
+		credentialSession: {Token: "flood", Sig: "flood"},
+		credentialService: {User: natscred.ServiceUser, Password: "flood"},
+		credentialNone:    {},
+	}[kind]
+	req.Host = host
+	require.Equal(t, kind, credentialKind(req))
+	_, userKey := testnats.User(t)
+	msg := s.requests.message(t, userKey, signInRow{req: req})
+	for range n {
+		s.service.deliver(&nats.Msg{Sub: msg.Sub, Reply: msg.Reply, Header: msg.Header, Data: msg.Data})
+	}
+}
+
+func (s *floodedStand) fill(t *testing.T, kind string) {
+	t.Helper()
+	slots, waiting := cap(s.service.sessions.slots), s.service.settings.maxWaiting
+	s.deliver(t, kind, floodHost, slots)
+	testwait.Until(t, "every decision slot taken by the flood", func() (int64, bool) {
+		n := s.hanging.Load()
+		return n, n == int64(slots)
+	})
+	s.deliver(t, kind, floodHost, waiting)
+	testwait.Until(t, "the flood waiting up to the bound", func() (int64, bool) {
+		n := s.service.sessions.waiting.Load() + s.service.services.waiting.Load()
+		return n, n == int64(waiting)
+	})
+}
+
+func (s *floodedStand) signIn(t *testing.T, kind string) error {
+	t.Helper()
+	if kind == credentialService {
+		_, err := connectWithServiceToken(t, s.url, "daemon-token")
+		return err
+	}
+	_, err := connectSession(t, s.url, s.live, nil)
+	return err
+}
+
+func (s *floodedStand) requireWaitsForNone(t *testing.T, kind, flood string) {
+	t.Helper()
+	const refused = 900
+	s.fill(t, flood)
+	s.deliver(t, flood, floodHost, refused)
+	testwait.Until(t, "the rest of the flood refused", func() (int, bool) {
+		n := refusedFor(t, s.registry, labelWaitingBound)
+		return n, n == refused
+	})
+	require.NoError(t, s.signIn(t, kind), "a %s was refused behind %d requests of the kind %s", kind, concurrentDecisions+maxWaiting+refused, flood)
+}
+
+func TestAServiceWaitsForNoSession(t *testing.T) {
+	t.Parallel()
+	startFlooded(t).requireWaitsForNone(t, credentialService, credentialSession)
+}
+
+func TestASessionWaitsForNoService(t *testing.T) {
+	t.Parallel()
+	startFlooded(t).requireWaitsForNone(t, credentialSession, credentialService)
+}
+
+func TestAFullRoomRefusesItsOwnAlone(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ room, own, other string }{
+		{"sessions", credentialSession, credentialService},
+		{"services", credentialService, credentialSession},
+	} {
+		t.Run(row.room, func(t *testing.T) {
+			t.Parallel()
+			s := startFlooded(t, replicaSlots(1), replicaWaitingBound(1))
+			s.fill(t, row.own)
+			s.deliver(t, row.own, "198.51.100.7", 1)
+			require.Contains(t, s.requests.reply(t).Error, waitingRefusal(row.room, 1).Reason)
+			require.NoError(t, s.signIn(t, row.other), "the full room of the %s kept out a %s", row.room, row.other)
+		})
+	}
+}
+
+func TestAQuestionWithoutACredentialTakesNoServicesSlot(t *testing.T) {
+	t.Parallel()
+	s := startFlooded(t, replicaSlots(1), replicaWaitingBound(1))
+	s.fill(t, credentialNone)
+	require.NoError(t, s.signIn(t, credentialService), "requests without a credential kept out a service")
 }
 
 func TestADeployedReplicaQueuesAHubRestartAndRefusesTheFloodPastIt(t *testing.T) {
@@ -377,30 +487,30 @@ func TestADeployedReplicaQueuesAHubRestartAndRefusesTheFloodPastIt(t *testing.T)
 		restart = 500
 		flood   = 10 * restart
 	)
-	keys := testnats.NewCalloutKeys(t)
-	service := startService(t, testnats.StartWithCallout(t, keys), keys, Deps{Clock: clocktest.New(time.Now())}, Decide)
 	released := make(chan struct{})
-	service.answer.xkey = heldKey{released: released}
-	for range cap(service.slots) {
-		service.slots <- struct{}{}
-	}
-	t.Cleanup(func() {
-		close(released)
-		for range cap(service.slots) {
-			<-service.slots
-		}
+	s := startFlooded(t, replicaRefusalWork(func() { <-released }))
+	t.Cleanup(func() { close(released) })
+	s.deliver(t, credentialSession, floodHost, concurrentDecisions)
+	testwait.Until(t, "every decision slot taken", func() (int64, bool) {
+		n := s.hanging.Load()
+		return n, n == concurrentDecisions
 	})
-	deliver := func(requests int) {
-		for range requests {
-			service.deliver(&nats.Msg{Header: nats.Header{serverXKeyHeader: {"held"}}})
-		}
-	}
 
-	deliver(restart)
-	require.EqualValues(t, restart, service.waiting.Load(), "with every decision slot taken, the replica queued only some of the %d connections a hub restart brings back at once", restart)
+	room := s.service.sessions
+	s.deliver(t, credentialSession, floodHost, restart)
+	testwait.Until(t, fmt.Sprintf("the %d connections that a hub restart brings back at once to wait, with every decision slot taken", restart), func() (int64, bool) {
+		n := room.waiting.Load()
+		return n, n == restart
+	})
 
-	deliver(flood - restart)
-	waiting, refusing := service.waiting.Load(), service.refusing.Load()
+	began := time.Now()
+	s.deliver(t, credentialSession, floodHost, flood-restart)
+	t.Logf("%d requests opened in %s, %d at a time", flood-restart, time.Since(began), cap(s.service.opening))
+	testwait.Until(t, "each request of the flood to wait, be refused or be dropped", func() (int64, bool) {
+		n := room.waiting.Load() + room.refusing.Load() + int64(droppedFor(t, s.registry, dropPastBounds))
+		return n, n == flood
+	})
+	waiting, refusing := room.waiting.Load(), room.refusing.Load()
 	require.GreaterOrEqual(t, refusing, int64(restart), "with %d requests queued, the replica refuses too few at once to answer another restart's %d connections", waiting, restart)
 	require.Less(t, waiting+refusing, int64(flood), "the replica holds every request of a flood of %d", flood)
 }

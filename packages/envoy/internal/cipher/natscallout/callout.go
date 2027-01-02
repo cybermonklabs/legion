@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"runtime"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -45,10 +46,6 @@ const maxCommitting = 1024
 // 1 MiB, and those that the replica holds would fill its memory.
 const maxRequestBytes = 32 << 10
 
-func waitingRefusal(bound int) *Refusal {
-	return refuse(labelWaitingBound, fmt.Sprintf("%d requests already wait for a decision slot on this replica, the most it holds", bound))
-}
-
 const decideBudget = 1500 * time.Millisecond
 
 func budgetRefusal(step string) *Refusal {
@@ -80,10 +77,10 @@ type Service struct {
 	stopLogin            context.CancelFunc
 	loginStopped         chan struct{}
 	answer               *answerer
-	slots, commits       chan struct{}
+	sessions, services   *room
+	opening, commits     chan struct{}
 	clock                clock.Clock
 	wait                 sync.WaitGroup
-	waiting, refusing    atomic.Int64
 	beat                 atomic.Int64
 	done                 chan struct{}
 	beaten, counted      chan struct{}
@@ -125,14 +122,16 @@ func (s *Service) beatWhileTurning() {
 		case <-ticker.C():
 			ticker.Took()
 		}
-		select {
-		case s.slots <- struct{}{}:
-			<-s.slots
-			s.beat.Store(s.clock.Now().UnixNano())
-			ticker.Next()
-		case <-s.done:
-			return
+		for _, room := range s.rooms() {
+			select {
+			case room.slots <- struct{}{}:
+				<-room.slots
+			case <-s.done:
+				return
+			}
 		}
+		s.beat.Store(s.clock.Now().UnixNano())
+		ticker.Next()
 	}
 }
 
@@ -210,7 +209,7 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 	if err := checkAnswerSize(settings, deps, slices.Max(offered), issuer, xkey, account); err != nil {
 		return nil, err
 	}
-	hub := newNATSHub(rs.maxWaiting+rs.maxRefusing+1, clk)
+	hub := newNATSHub(2*(rs.maxWaiting+rs.maxRefusing)+1, clk)
 	options := []bus.DialOption{bus.WithConnectInBackground(), bus.WithSilentCutDetection(), bus.WithRefusedSubscriptions(), bus.WithConnectionChanges(hub.hear)}
 	if rs.redialWait != nil {
 		options = append(options, bus.WithRedialWait(rs.redialWait))
@@ -229,7 +228,9 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 		login:        newLoginStatus(clk.Now()),
 		offered:      offered,
 		loginStopped: make(chan struct{}),
-		slots:        make(chan struct{}, rs.slots),
+		sessions:     newRoom("sessions", rs.slots),
+		services:     newRoom("services", rs.slots),
+		opening:      make(chan struct{}, runtime.GOMAXPROCS(0)),
 		commits:      make(chan struct{}, rs.commits),
 		done:         make(chan struct{}),
 		beaten:       make(chan struct{}),
@@ -278,47 +279,6 @@ func connectError(settings Settings, err error) error {
 // Deps.Clock, bounds the decision and is read beside the hub's own times, and now, on Deps.Now,
 // is the clock a decision writes its expiry on, so it measures what a login has left.
 type receipt struct{ at, now time.Time }
-
-func (s *Service) deliver(msg *nats.Msg) {
-	if s.settings.holdDelivery != nil {
-		s.settings.holdDelivery()
-	}
-	if len(msg.Data) > maxRequestBytes {
-		if s.answer.drops.add(dropTooLarge) {
-			s.answer.drops.note(dropTooLarge, fmt.Sprintf("%d bytes, over the limit of %d", len(msg.Data), maxRequestBytes))
-		}
-		return
-	}
-	received := receipt{at: s.clock.Now(), now: s.answer.deps.now()}
-	if s.waiting.Add(1) <= int64(s.settings.maxWaiting) {
-		turn := &turn{deciding: s.slots, committing: s.commits, ends: received.at.Add(s.settings.budget)}
-		ctx, cancel := s.clock.WithDeadline(context.Background(), turn.ends)
-		s.wait.Add(1)
-		go func() {
-			defer s.wait.Done()
-			defer cancel()
-			defer turn.leave()
-			_ = turn.take(ctx, turn.deciding)
-			s.waiting.Add(-1)
-			s.answer.answer(msg, received, s.answer.decideWithin(ctx, turn))
-		}()
-		return
-	}
-	s.waiting.Add(-1)
-	if s.refusing.Add(1) <= int64(s.settings.maxRefusing) {
-		s.wait.Add(1)
-		go func() {
-			defer s.wait.Done()
-			defer s.refusing.Add(-1)
-			s.answer.answer(msg, received, refuseWith(waitingRefusal(s.settings.maxWaiting)))
-		}()
-		return
-	}
-	s.refusing.Add(-1)
-	if s.answer.drops.add(dropPastBounds) {
-		s.answer.drops.note(dropPastBounds, pastBoundsDetail)
-	}
-}
 
 func (s *Service) Close() {
 	s.closeOnce.Do(s.close)
@@ -396,7 +356,16 @@ func (a *answerer) hubGaveUp(claims *jwt.AuthorizationRequestClaims, received ti
 	}
 }
 
-func (a *answerer) answer(msg *nats.Msg, received receipt, settle settle) {
+type question struct {
+	msg        *nats.Msg
+	received   receipt
+	serverXKey string
+	claims     *jwt.AuthorizationRequestClaims
+	req        Request
+	kind       string
+}
+
+func (a *answerer) open(msg *nats.Msg, received receipt) (question, bool) {
 	serverXKey := msg.Header.Get(serverXKeyHeader)
 	data := msg.Data
 	if serverXKey != "" {
@@ -405,7 +374,7 @@ func (a *answerer) answer(msg *nats.Msg, received receipt, settle settle) {
 			if a.drops.add(dropUnopened) {
 				a.drops.note(dropUnopened, "did not open with the service's curve key: "+err.Error())
 			}
-			return
+			return question{}, false
 		}
 		data = opened
 	}
@@ -414,7 +383,7 @@ func (a *answerer) answer(msg *nats.Msg, received receipt, settle settle) {
 		if a.drops.add(dropUnreadable) {
 			a.drops.note(dropUnreadable, "no authorization request JWT: "+err.Error())
 		}
-		return
+		return question{}, false
 	}
 	req := Request{
 		UserNkey: claims.UserNkey, ServerID: claims.Server.ID,
@@ -426,11 +395,16 @@ func (a *answerer) answer(msg *nats.Msg, received receipt, settle settle) {
 	if claims.IssuedAt > 0 {
 		req.IssuedAt = time.Unix(claims.IssuedAt, 0)
 	}
-	kind := credentialKind(req)
+	msg.Data = nil
+	return question{msg: msg, received: received, serverXKey: serverXKey, claims: claims, req: req, kind: credentialKind(req)}, true
+}
+
+func (a *answerer) answer(asked question, settle settle) {
+	claims, req, received := asked.claims, asked.req, asked.received
 	var decision Decision
 	var refused *Refusal
 	switch {
-	case serverXKey == "":
+	case asked.serverXKey == "":
 		refused = refuse(labelUnsealed, "the authorization request was not sealed to the service's key")
 	case a.hubGaveUp(claims, received.at):
 		if a.drops.add(dropHubGaveUp) {
@@ -448,9 +422,9 @@ func (a *answerer) answer(msg *nats.Msg, received receipt, settle settle) {
 	if refused != nil && a.refusalWork != nil {
 		a.refusalWork()
 	}
-	sent := a.send(msg, req, user, refused, serverXKey)
+	sent := a.send(asked.msg, req, user, refused, asked.serverXKey)
 	answered := a.clock.Now()
-	a.deps.Metrics.record(kind, refused, answered.Sub(received.at))
+	a.deps.Metrics.record(asked.kind, refused, answered.Sub(received.at))
 	if a.deps.Program != "" {
 		said := refused
 		if !sent {
@@ -459,7 +433,7 @@ func (a *answerer) answer(msg *nats.Msg, received receipt, settle settle) {
 		a.decisions.add(a.line(req, user, decision, said, received, answered))
 	}
 	if refused != nil {
-		a.refusals.add(refused.Label, func() string { return refused.detail(kind, req.Host, received.at, answered) })
+		a.refusals.add(refused.Label, func() string { return refused.detail(asked.kind, req.Host, received.at, answered) })
 		if refused.Session != "" {
 			a.sessions.add(refused.Session, refused.Label)
 		}

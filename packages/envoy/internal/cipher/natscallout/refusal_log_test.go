@@ -118,10 +118,12 @@ func hubReadLinesIn(log string) []string {
 
 func requireHoldsNothing(t *testing.T, service *Service) {
 	t.Helper()
-	testwait.Until(t, "the replica's waiting, refusing and occupied slot counts to reach zero", func() ([3]int64, bool) {
-		held := [3]int64{service.waiting.Load(), service.refusing.Load(), int64(len(service.slots))}
-		return held, held == [3]int64{}
-	})
+	for _, room := range service.rooms() {
+		testwait.Until(t, "the "+room.name+"' waiting, refusing and occupied slot counts to reach zero", func() ([3]int64, bool) {
+			held := [3]int64{room.waiting.Load(), room.refusing.Load(), int64(len(room.slots))}
+			return held, held == [3]int64{}
+		})
+	}
 }
 
 //nolint:paralleltest // the hub must read each refusal within its deployed authorization timeout (testnats.CalloutAuthTimeout).
@@ -139,7 +141,7 @@ func TestARefusalIsAnsweredWhileTheLogCannotBeWritten(t *testing.T) {
 			log, service := startWithStalledLog(t, url, keys, Deps{}, replicaWaitingBound(row.waitingBound), replicaRefusingBound(row.refusingBound))
 			reason := noCredentialReason
 			if row.waitingBound == 0 {
-				reason = waitingRefusal(0).Reason
+				reason = waitingRefusal("sessions", 0).Reason
 			}
 			stallWithALine(t, server, url, log, reason)
 			requireRefusedAtOnce(t, server, url, "second", reason)
