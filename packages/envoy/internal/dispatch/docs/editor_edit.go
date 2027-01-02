@@ -23,6 +23,8 @@ type editorRequest struct {
 	HeldIDs    map[string]int `json:"heldIds"`
 	Words      []string       `json:"words"`
 	Limits     editorLimits   `json:"limits"`
+
+	from *givenBlocks
 }
 
 type editorChange struct {
@@ -235,7 +237,7 @@ func (r editorRun) ask(ctx context.Context, editor doctext.Editor, op string) (*
 	if err != nil {
 		return nil, err
 	}
-	for range editorCalls {
+	for call := range editorCalls {
 		encoded, err := json.Marshal(request)
 		if err != nil {
 			return nil, err
@@ -251,7 +253,7 @@ func (r editorRun) ask(ctx context.Context, editor doctext.Editor, op string) (*
 		if !answer.missing() {
 			return &answer, nil
 		}
-		if err := request.give(answer.Needs, r.start.Node()); err != nil {
+		if err := request.give(answer.Needs, call > 0); err != nil {
 			return nil, noEditorAnswer(err)
 		}
 	}
@@ -285,27 +287,19 @@ type editorRun struct {
 }
 
 func (r editorRun) request(op string) (*editorRequest, error) {
-	tree := r.start.Node()
-	laidOut := r.before.Layout.Blocks()
-	if len(laidOut) != len(tree.Children) {
-		return nil, fmt.Errorf("the stored text has %d blocks, and its document %d", len(laidOut), len(tree.Children))
-	}
-	encoded, err := pmdoc.EncodeBlocks(tree.Children)
+	blocks, err := r.blocks()
 	if err != nil {
 		return nil, err
 	}
-	var blocks []json.RawMessage
-	if err := json.Unmarshal(encoded, &blocks); err != nil {
+	touched := blocks.touchedBy(r.changes)
+	if err := blocks.add(touched.blocks); err != nil {
 		return nil, err
 	}
 	request := &editorRequest{
-		Op: op, Changes: r.changes, BlockCount: len(blocks), Footnotes: append([]string{}, pmdoc.FootnoteDefinitionLabels(tree)...),
-		HeldIDs: map[string]int{}, Words: []string{}, Limits: editorLimits{Elements: pmdoc.MaxDocumentElements, Cells: pmdoc.MaxTablePaddingCells},
-	}
-	for index, block := range laidOut {
-		request.Given = append(request.Given, editorGiven{Is: "block", Unit: editorUnit{
-			At: index, Node: blocks[index], Markdown: r.before.Markdown[block.From:block.To],
-		}})
+		Op: op, Changes: r.changes, Given: blocks.inOrder(), BlockCount: len(blocks.laidOut),
+		Footnotes: append([]string{}, pmdoc.FootnoteDefinitionLabels(r.start.Node())...),
+		HeldIDs:   touched.ids, Words: touched.words, Limits: editorLimits{Elements: pmdoc.MaxDocumentElements, Cells: pmdoc.MaxTablePaddingCells},
+		from: blocks,
 	}
 	ids := 0
 	for _, change := range r.changes {
@@ -320,30 +314,6 @@ func (r *editorRequest) mint(count int) {
 	for len(r.FreshIDs) < count {
 		r.FreshIDs = append(r.FreshIDs, pmdoc.MintBlockID())
 	}
-}
-
-func (r *editorRequest) give(needs []editorNeed, tree *pmdoc.Node) error {
-	for _, need := range needs {
-		switch {
-		case need.Is == "fresh ids" && need.Count > len(r.FreshIDs) && need.Count <= pmdoc.MaxDocumentElements:
-			r.mint(need.Count)
-		case need.Is == "count of ids" && len(need.IDs) > 0:
-			for _, id := range need.IDs {
-				r.HeldIDs[id] = 0
-			}
-			pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-				if _, asked := r.HeldIDs[node.ID()]; asked {
-					r.HeldIDs[node.ID()]++
-				}
-				return true
-			})
-		case need.Is == "blocks with words" && len(need.Words) > 0:
-			r.Words = append(r.Words, need.Words...)
-		default:
-			return fmt.Errorf("it asks for %q, which it has or cannot have", need.Is)
-		}
-	}
-	return nil
 }
 
 func (r editorRun) edit(answer *editorAnswer) (*editorEdit, error) {

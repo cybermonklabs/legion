@@ -32,6 +32,7 @@ type editorQuestion struct {
 	} `json:"changes"`
 	Given []struct {
 		Unit struct {
+			At   int `json:"at"`
 			Node struct {
 				Attrs struct {
 					BlockID string `json:"blockId"`
@@ -51,6 +52,9 @@ func (e *askedEditor) edit(_ context.Context, request []byte) ([]byte, error) {
 	var question editorQuestion
 	if err := json.Unmarshal(request, &question); err != nil {
 		return nil, err
+	}
+	if question.Given[0].Unit.At > 0 {
+		return json.Marshal(map[string]any{"is": "missing", "needs": []any{map[string]any{"is": "document"}}})
 	}
 	ops := make([]string, len(question.Changes))
 	for index, change := range question.Changes {
@@ -76,7 +80,7 @@ func (e *askedEditor) edit(_ context.Context, request []byte) ([]byte, error) {
 		"steps": slices.Repeat([]any{map[string]any{"guard": map[string]any{}, "put": []any{put}}}, len(ops)),
 		"settled": []any{map[string]any{
 			"put": put, "markdown": markdown, "starts": []int{0}, "same": true, "grew": map[string]any{"elements": 0, "nodes": 0, "cells": 0},
-			"offsets": []any{map[string]any{"id": first, "type": "paragraph", "from": 0, "to": len(markdown)}},
+			"offsets": []any{map[string]any{"id": first, "type": "paragraph", "from": 0, "to": len(markdown) - 1}},
 		}},
 	})
 }
