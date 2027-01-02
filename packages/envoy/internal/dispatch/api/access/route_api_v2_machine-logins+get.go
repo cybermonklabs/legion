@@ -11,8 +11,8 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/machine-logins", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
-		Sight: routing.SightOwn,
-		Read:  core.ReadNoHistory,
+		Sight: routing.SightOwn, OnRequestPool: true,
+		Read: core.ReadNoHistory,
 		Description: "The machine logins the caller may revoke that can still reach a secret, from the secrets " +
 			"broker, newest first: every service's login, whoever approved it, the caller's own machines' and the " +
 			"caller's own pods', unexpired, or expired with a session still running. A person's pod login is " +

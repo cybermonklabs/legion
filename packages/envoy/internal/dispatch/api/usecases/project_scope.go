@@ -29,7 +29,7 @@ func (s *Server) ResolverOf(of routing.ProjectPath) (core.ProjectResolver, bool)
 	case routing.ProjectPathComment:
 		return (&conversations.Server{Server: s.Server}).ProjectOfComment, true
 	case routing.ProjectPathMessage:
-		return requestkit.Of(s.Server).ProjectOfMessage, true
+		return s.projectOfMessage, true
 	case routing.ProjectPathResult:
 		return requestkit.Of(s.Server).ProjectOfCheckResult, true
 	}
@@ -54,6 +54,10 @@ func (s *Server) SecondProjectResolverFor(route core.ApiRoute) core.ProjectResol
 		return checks.ProjectOfRetractedCheck
 	}
 	return nil
+}
+
+func (s *Server) projectOfMessage(ctx context.Context, q core.Queryer, path core.PathValues) (string, bool, error) {
+	return conversations.CommentProject(ctx, q, path.PathValue("id"))
 }
 
 func (s *Server) WithinProjectScope(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
@@ -125,6 +129,11 @@ func (s *Server) projectScopeRefusal(
 	reads, err := viewer(ctx)
 	if err != nil {
 		return fmt.Errorf("read which projects the caller reads: %w", err)
+	}
+	if conversations.AnswersDelivery(*route) {
+		if bySession, err := conversations.AnsweredBySession(ctx, q, path.PathValue("id"), reads); err != nil || bySession {
+			return err
+		}
 	}
 	reader := reads
 	reader.Restricted = reads.Restricted || HeldToItsProject(token, route) || route.OwnProjectOnly

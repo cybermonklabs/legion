@@ -4,6 +4,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { CountSignal, type CountSignalLine } from "../../components/CountSignal";
 import { DisplayMenu } from "../../components/DisplayMenu";
 import { keepFocusOnPress } from "../../components/held-press";
+import { useMediaQuery } from "../../hooks/useDialog";
 import { pageHairBorder, pageInkBorder, pagePaperBg } from "../../theme/classes";
 import {
   borderTransparent,
@@ -12,7 +13,6 @@ import {
   pageMutedText,
 } from "../../theme/shell-classes";
 import { buildIssuePath } from "../refs/page-routes";
-import { useMediaQuery } from "../shell/useDialog";
 import { DetailsControl } from "./DetailsControl";
 import {
   DETAILS_IN_VIEW_ROW_QUERY,

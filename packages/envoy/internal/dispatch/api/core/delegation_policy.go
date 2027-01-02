@@ -25,3 +25,7 @@ func OutsideScopeRefusal(callerProject ProjectTie, delegatedWrite bool) *apicode
 	}
 	return OutsideProjectScopeError(callerProject)
 }
+
+var (
+	DelegationDirectReplyMembers = []string{"body", "actor", "attempt", "target", "reply_to_block", "quote", "occurrence"}
+)

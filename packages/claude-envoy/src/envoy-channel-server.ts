@@ -141,6 +141,12 @@ import {
   sessionDispatchSettings,
   sessionSettings,
 } from "@legion/envoy-client/session-settings"
+import {
+  type CommandScope,
+  createCommandScope,
+  isCommandBody,
+  type ShellHostAdapter,
+} from "@legion/envoy-client/shell-host"
 import { postSlackReply } from "@legion/envoy-client/slack-post"
 import {
   controllerNoticeRole,
@@ -386,6 +392,7 @@ import {
   writeSessionNotice,
 } from "./session-state"
 import { type SessionTitle, sessionTitle, tmuxPaneInput } from "./session-title"
+import { createClaudeShellHostAdapter } from "./shell-adapter"
 import { shorterInterval } from "./shorter-interval"
 import { StartupDeferral } from "./startup-deferral"
 import { gatedStderr } from "./stop-gates"
@@ -465,6 +472,18 @@ export function sessionCapabilities(session: {
   return legionPaneCapabilities(session)
 }
 
+export function createChannelRouter(
+  scope: CommandScope,
+  adapter: ShellHostAdapter,
+  options: Omit<ClaudeUserTurnRouterOptions, "shellCommand">,
+): ClaudeUserTurnRouter {
+  return createUserTurnRouter({
+    ...options,
+    shellCommand: (command, line, messageId, sessionId) =>
+      scope.executeCommand(adapter, sessionId, command, line, { messageId }),
+  })
+}
+
 interface ChannelNotificationOf<Block> {
   readonly content: string
   readonly eventId?: string
@@ -476,6 +495,7 @@ interface ChannelNotificationOf<Block> {
   readonly githubWithheld?: true
   readonly session?: string
   readonly line?: StatusLine
+  readonly shell?: true
   readonly carried?: string
   readonly inputUuid?: string
   readonly repeats?: string
@@ -1346,15 +1366,15 @@ export async function postDispatchReply(
   client?: DispatchClientOptions,
   namesPath = false,
 ): Promise<void> {
+  const replySessionId = acceptingSessionId ?? identity.id
   const config = (
     await sessionDispatchSettings(configFile, process.env, {
       cwd: identity.directory,
-      session: () => identity.id,
+      session: () => replySessionId,
       namesPath,
     })
   ).dispatch
   if (!config.enabled) throw new Error(config.error ?? config.notice)
-  const replySessionId = identity.id
   if (result.command_outcome !== undefined && replySessionId !== acceptingSessionId) {
     const { command_outcome: _, ...ordinaryReply } = result
     await postDeliveryReply(config, replySessionId, delivery, ordinaryReply, userAgent, client)
@@ -4496,7 +4516,7 @@ function installRecordRestore(
     const untoldHost: UntoldWithdrawalsHost = {
       sessionId,
       dispatch: async (ms) => await options.dispatch?.(ms),
-      isCommand: (body) => body.startsWith("/"),
+      isCommand: isCommandBody,
       tell: (target, notice) => deliveryReply(target, { error: notice }, sessionId),
       save: active.complete,
       failed: (messageId, error) =>
@@ -6541,6 +6561,7 @@ function pluginStateDirectory(): string {
 }
 
 export async function runEnvoyChannelServer(nativePath?: NativeBuild): Promise<void> {
+  const parentPid = process.ppid
   const directory = projectDirectory()
   const pane = await legionPane(process.env)
   let stopping = false
@@ -6840,8 +6861,10 @@ export async function runEnvoyChannelServer(nativePath?: NativeBuild): Promise<v
     stopping = true
     booting.abort()
     stopNatsKeeper()
+    void commandScope.stopAll().finally(() => {
+      void modLink?.close().catch(() => undefined)
+    })
     phaseHook?.stop()
-    void modLink?.close().catch(() => undefined)
     if (agentStream === undefined) paneCards?.move(undefined)
     else agentStream.stop()
     if (session === undefined) {
@@ -6875,6 +6898,17 @@ export async function runEnvoyChannelServer(nativePath?: NativeBuild): Promise<v
     (text) => serverStderr(`envoy-channel: ${text}\n`),
   )
 
+  const commandScope = createCommandScope()
+
+  const shellAdapter = (): ShellHostAdapter =>
+    createClaudeShellHostAdapter(
+      currentSessionId,
+      () => stopping,
+      directory,
+      parentPid,
+      (text) => claude.showStatus(text),
+    )
+
   const router = (
     state: UserTurnState,
     reply: UserTurnRouterOptions["reply"],
@@ -6882,7 +6916,8 @@ export async function runEnvoyChannelServer(nativePath?: NativeBuild): Promise<v
     tell: TellSession,
     records?: ClaudeRecordRuntime,
   ): ClaudeUserTurnRouter => {
-    const options: ClaudeUserTurnRouterOptions = {
+    const adapter = shellAdapter()
+    return createChannelRouter(commandScope, adapter, {
       commandWaitingMs,
       dispatch: (ms) => userTurnDispatchClient(identity, configFile, ms),
       effortPicked: (effort) => agentStream?.pickedEffort(effort),
@@ -6907,8 +6942,7 @@ export async function runEnvoyChannelServer(nativePath?: NativeBuild): Promise<v
               return inbox.notification(input)
             },
           }),
-    }
-    return createUserTurnRouter(options)
+    })
   }
 
   let connection: ChannelConnection | undefined
@@ -7149,6 +7183,7 @@ export async function runEnvoyChannelServer(nativePath?: NativeBuild): Promise<v
     if (stopping) await session.shutdown()
     await stopped.promise
   } finally {
+    await commandScope.stopAll()
     stop()
     await stopped.promise
     await linking

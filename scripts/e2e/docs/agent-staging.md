@@ -58,6 +58,11 @@ A fault with 0 `requests` shows nothing about the agents, so the result of such 
 
 - `do ISSUE end-pod` deletes the pod of the issue, and `do ISSUE lose-pod` does it without a grace period.
 
+- `do ISSUE pause-pod` stops each process of the launcher's container with SIGSTOP, the first one too, and prints how many it stopped.
+  It looks again until no process runs, and fails when one still runs after 5 seconds.
+  The first process of a container can be stopped from inside in gVisor alone, so the order fails in a pod on the node's own kernel.
+  Nothing lets the processes go on.
+
 - `do ISSUE lose-saved` deletes from the disk of the issue's pod each saved report that has no answer, and prints their files.
   It fails when there is none.
 
@@ -117,6 +122,12 @@ Times are in Unix seconds.
 
 - `pod`: `name`, `uid`, `node`, `phase`, and `ready` and `restarts` of the launcher's container, or null without a pod.
 
+- `pods`: each pod of the issue, also one that is ending, with what `pod` prints and `probe`, `unready` and `ending`.
+  `probe` has the `period` and the `failures` of the readiness probe of the launcher's container, or is null without one.
+  `unready` is the time since which a container of the pod is not ready, and `ending` is the time of the order to delete the pod, or each is null.
+
+- `claims`: the daemon's record of each agent of the issue, as `agent`, `role`, `state`, `generation`, the UID of its `pod`, and the last reasons why it `died` and why its start `failed`.
+
 - `agents`: for each agent that runs, `role`, `agent`, `program` (`claude-code`, `omp`, or the names of its processes), `pids`, `generation` of its claim, `conversation` and the number of its `processes`.
   `conversation` is its session in Envoy as Dispatch has it, or null.
   The reading fails when the owner of one process is hidden from it.
@@ -155,6 +166,8 @@ Times are in Unix seconds.
 
 - `daemon`: `start`, a name of this start of the daemon, and the `roles` of `acp_roles` that it read at that start.
   `roles` comes from the daemon's log and is null when the log does not have the lines of the start.
+
+- `daemon-pods`: the UID of each pod of the daemon that is not ending, so an empty list while the daemon is down.
 
 - `starts`: each agent program that lives in the pod of the issue and in the pod of the project's controller, as `agent`, `role`, `generation`, `way`, `turn` and `conversation`.
   `agent` is the name of its claim, `generation` is the number of this start, and `turn` says whether the daemon has it in a turn.
