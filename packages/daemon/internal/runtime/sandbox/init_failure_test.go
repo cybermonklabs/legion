@@ -694,7 +694,7 @@ func TestAKeptVolumeWhoseInitContainerFailedIsReplaced(t *testing.T) {
 			}
 			fail(t, g, status(corev1.PodPending, initFailed))
 			if stale {
-				takeDowns[0].act(t, g, old)
+				suspendForLaunch(t, g, name)
 				if value, marked := mark(g); marked {
 					t.Errorf("suspending a failed scoped pod wrote the destructive reset mark %q", value)
 				}
@@ -744,16 +744,17 @@ func TestAKeptVolumeWhoseInitContainerFailedIsReplaced(t *testing.T) {
 			g.clearActions()
 			down.act(t, g, old)
 			bodies := patches(g)
-			if len(bodies) != 1 || !isMergePatch(bodies[0]) || !modePatched(t, bodies[0], modeSuspended) ||
+			if len(bodies) != 1 || !templatePatched(bodies[0]) || modePatched(t, bodies[0], modeSuspended) ||
 				!strings.Contains(bodies[0], volumeResetAnnotation) {
-				t.Fatalf("%s patched the Sandbox with %q, want one merge patch that suspends it and marks it", down.name, bodies)
+				t.Fatalf("%s wrote %d patches, want the reset mark on the new running template", down.name, len(bodies))
 			}
 			want := initContainer + " exited 1 in pod " + old.Sandbox.PodUID
 			if value, _ := mark(g); value != want {
 				t.Fatalf("%s left the mark %q on the Sandbox, want %q", down.name, value, want)
 			}
 			before := g.sandbox(name)
-			reset(t, g, log, next(t, g), before, old.Sandbox.PodUID, initContainer)
+			displaced := string(g.pod(name).UID)
+			reset(t, g, log, next(t, g), before, displaced, initContainer)
 		})
 	}
 

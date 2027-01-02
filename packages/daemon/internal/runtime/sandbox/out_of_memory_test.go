@@ -84,7 +84,7 @@ func TestTheRolesContainerOutOfMemoryEndIsMarkedOnTheRolesItCut(t *testing.T) {
 	}
 }
 
-func TestNativeScopeEndAfterRolesContainerRestartNeedsLaunchAndLauncherEvidence(t *testing.T) {
+func TestNativeScopeEndAfterRolesContainerRestartNeedsLauncherProof(t *testing.T) {
 	t.Parallel()
 	labels := claimLabels(claim.RoleTester)
 	name := SandboxName(workerToken)
@@ -113,7 +113,7 @@ func TestNativeScopeEndAfterRolesContainerRestartNeedsLaunchAndLauncherEvidence(
 	}
 	check("no receipt for this launch", nil, false)
 	check("launch and container restart share the same timestamp", &rigNow, false)
-	check("empty launcher in a container started after the launch receipt", &beforeRestart, true)
+	check("empty launcher in a container started after the launch receipt", &beforeRestart, false)
 
 	g.reportLauncher(workerToken, shimwire.LauncherState{
 		Child:    &shimwire.LauncherChild{Generation: generation, PID: 42},
@@ -124,6 +124,8 @@ func TestNativeScopeEndAfterRolesContainerRestartNeedsLaunchAndLauncherEvidence(
 	g.reportLauncher(workerToken, shimwire.LauncherState{})
 	g.update(g.pod(name), func(p *corev1.Pod) { p.Spec.ShareProcessNamespace = new(true) })
 	check("restart cannot prove drain when the Pod shares the process namespace", &beforeRestart, false)
+	g.reportLauncher(workerToken, shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: generation, ScopeEnded: true}})
+	check("the launcher confirms the exact generation ended", &beforeRestart, true)
 }
 
 func TestAnOutOfMemoryEndOutsideTheRolesContainerIsNotMarked(t *testing.T) {

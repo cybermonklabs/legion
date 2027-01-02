@@ -180,6 +180,22 @@ func TestALaunchersReportOfAnExitIsObservedWhenItArrives(t *testing.T) {
 	if obs.Kind != runtime.Gone || obs.Locator != loc || !strings.Contains(obs.Detail, "reports generation 1 exited (code 1") {
 		t.Fatalf("%s at %+v (%s), want Gone at the recorded locator for the exit the launcher reported", obs.Kind, obs.Locator, obs.Detail)
 	}
+	if ended, err := g.r.TaskScopeEnd(g.ctx, loc, 1); err != nil || ended {
+		t.Fatalf("early exit proved scope end: %t, %v", ended, err)
+	}
+	sendFrame(t, launcher, shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: 1, Code: 1, ScopeEnded: true}})
+	select {
+	case final := <-observations:
+		if final.Locator != loc || final.Kind != runtime.Gone {
+			t.Fatalf("observation at final closure = %+v", final)
+		}
+	case <-time.After(testwait.Bounded(t, 2*time.Second, time.Second)):
+		t.Fatal("the watch dropped the generation before its final scope report")
+	}
+	g.eventually("the watch to forget the closed generation", func() bool {
+		_, ok := g.r.recorded(workerToken)
+		return !ok
+	})
 }
 
 func TestAPodKilledWhileNoRuntimeRanIsGoneAtReadoption(t *testing.T) {

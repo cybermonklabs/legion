@@ -12,7 +12,6 @@ import (
 	"net"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -890,64 +889,72 @@ func (r *Runtime) Stop(ctx context.Context, loc runtime.Locator) error {
 	if err := r.checkOwnLocator(loc); err != nil {
 		return err
 	}
-	s, err := r.storedSandbox(loc.Sandbox.Name)
+	return r.StopTaskScope(ctx, loc, loc.Sandbox.Generation)
+}
+
+func (r *Runtime) StopTaskScope(ctx context.Context, loc runtime.Locator, generation uint64) error {
+	stopping, cancel := context.WithTimeout(ctx, r.bootTimeout+r.terminationGrace)
+	defer cancel()
+	kind, pod, err := r.scopeEnd(stopping, loc, generation)
 	if err != nil {
-		return fmt.Errorf("suspend %s: %w", loc.Claim, err)
+		return err
 	}
-	if s == nil {
+	if kind != "" {
 		r.forgetIf(loc)
 		return nil
 	}
-	pod := r.storedPod(loc.Sandbox.Name)
-	if !ownedBy(pod, s.UID) || string(pod.UID) != loc.Sandbox.PodUID || terminal(pod) || endAskedFor(s, loc) {
-		r.forgetIf(loc)
-		return nil
-	}
-	state, connected := r.launchers.State(loc.Claim, loc.Sandbox.PodUID)
-	if connected && (state.Child == nil || state.Child.Generation != loc.Sandbox.Generation) {
-		r.forgetIf(loc)
-		return nil
-	}
+	_, connected := r.launchers.State(loc.Claim, loc.Sandbox.PodUID)
 	if !connected {
-		if beforeLaunchers(pod) {
-			r.log.Info("sandbox runtime: suspend sends no stop: the pod is in or failed in an init container, so no launcher of it is connected",
-				"claim", loc.Claim, "sandbox", loc.Sandbox.Name, "pod", loc.Sandbox.PodUID, "generation", loc.Sandbox.Generation)
-			r.forgetIf(loc)
-			return nil
+		if beforeLaunchers(pod) || terminal(pod) {
+			return fmt.Errorf("suspend %s: pod %s has no connected launcher to prove generation %d ended", loc.Claim, pod.UID, generation)
 		}
 		if moved, ok := r.movedStream(pod, loc.Sandbox.Container); ok {
 			return fmt.Errorf("suspend %s: its launcher is not connected and dials a stream this daemon has moved from (%s), so no stop can reach its process, which may still run", loc.Claim, moved)
 		}
 	}
-	stopping, cancel := context.WithTimeout(ctx, r.bootTimeout+r.terminationGrace)
-	defer cancel()
-	if err := r.stopLauncher(stopping, loc.Claim, loc.Sandbox.PodUID, loc.Sandbox.Generation); err != nil {
-		return fmt.Errorf("suspend %s: %w", loc.Claim, err)
+	if err := r.stopLauncher(stopping, loc.Claim, loc.Sandbox.PodUID, generation); err != nil {
+		if ended, _ := r.TaskScopeEnd(stopping, loc, generation); !ended {
+			return fmt.Errorf("suspend %s: %w", loc.Claim, err)
+		}
 	}
 	r.forgetIf(loc)
 	return nil
 }
 
 func (r *Runtime) TaskScopeEnd(ctx context.Context, loc runtime.Locator, generation uint64) (bool, error) {
+	kind, err := r.ExecutionScopeEnd(ctx, loc, generation)
+	return kind != "", err
+}
+
+func (r *Runtime) ExecutionScopeEnd(ctx context.Context, loc runtime.Locator, generation uint64) (runtime.ExecutionScopeEndKind, error) {
+	kind, _, err := r.scopeEnd(ctx, loc, generation)
+	return kind, err
+}
+
+func (r *Runtime) scopeEnd(ctx context.Context, loc runtime.Locator, generation uint64) (runtime.ExecutionScopeEndKind, *corev1.Pod, error) {
 	if err := r.checkOwnLocator(loc); err != nil {
-		return false, err
+		return "", nil, err
 	}
 	if loc.Sandbox.Generation != generation {
-		return false, fmt.Errorf("task %s: a different sandbox generation was recorded", loc.Claim)
-	}
-	state, connected := r.launchers.State(loc.Claim, loc.Sandbox.PodUID)
-	if connected {
-		return state.LastExit != nil && state.LastExit.Generation == generation && state.LastExit.ScopeEnded, nil
+		return "", nil, fmt.Errorf("task %s: a different sandbox generation was recorded", loc.Claim)
 	}
 	pod, err := r.recordedPod(ctx, loc)
 	if errors.Is(err, runtime.ErrPodGone) {
-		return true, nil
+		return runtime.ScopePodLost, nil, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("task %s: cannot read the recorded pod %s: %w", loc.Claim, loc.Sandbox.PodUID, err)
+		return "", nil, fmt.Errorf("task %s: cannot read the recorded pod %s: %w", loc.Claim, loc.Sandbox.PodUID, err)
 	}
-	ended, _ := taskScopeEndedInPod(pod, loc.Sandbox.Container, time.Time{})
-	return ended, nil
+	if r.launcherScopeEnded(loc.Claim, loc.Sandbox.PodUID, generation) {
+		return runtime.ScopeEnded, pod, nil
+	}
+	return "", pod, nil
+}
+
+func (r *Runtime) launcherScopeEnded(token claim.Token, uid string, generation uint64) bool {
+	state, connected := r.launchers.State(token, uid)
+	return connected && exitedGeneration(state, generation) && state.LastExit.ScopeEnded &&
+		(state.Child == nil || state.Child.Generation != generation)
 }
 
 func taskScopeEndedInPod(pod *corev1.Pod, container string, launchKnownAt time.Time) (ended, restarted bool) {
@@ -1029,66 +1036,29 @@ func (r *Runtime) NativeIssuePod(ctx context.Context, issue string) (string, err
 }
 
 // NativeTaskScopeEnd reads the current Pod and the authenticated launcher for an exact task launch.
-// The roles container runs the launcher as PID 1. A container restart ends its old scope
-// when the Pod leaves ShareProcessNamespace and HostPID disabled.
-func (r *Runtime) NativeTaskScopeEnd(ctx context.Context, loc runtime.Locator, generation uint64, launchRecordedAt *time.Time) (bool, error) {
+func (r *Runtime) NativeTaskScopeEnd(ctx context.Context, loc runtime.Locator, generation uint64, _ *time.Time) (bool, error) {
 	if err := r.checkOwnLocator(loc); err != nil {
 		return false, err
 	}
 	if loc.Sandbox.Generation != generation || loc.Sandbox.Container != runtime.IssuePodContainer {
 		return false, fmt.Errorf("native task %s: the locator does not name the requested issue process generation", loc.Claim)
 	}
-	pod, err := r.recordedPod(ctx, loc)
-	if err != nil {
-		return false, err
+	kind, err := r.ExecutionScopeEnd(ctx, loc, generation)
+	if kind == runtime.ScopePodLost {
+		return false, runtime.ErrPodGone
 	}
-	var launchedAt time.Time
-	if launchRecordedAt != nil {
-		launchedAt = *launchRecordedAt
-	}
-	running, _, _ := r.launchers.PreparedTaskStart(loc.Claim, loc.Sandbox.PodUID, generation, nil)
-	if running {
-		return false, nil
-	}
-	ended, restarted := taskScopeEndedInPod(pod, loc.Sandbox.Container, launchedAt)
-	if ended && !restarted {
-		return true, nil
-	}
-	return r.launchers.NativeScopeEnded(loc.Claim, loc.Sandbox.PodUID, generation, restarted), nil
-}
-
-func (r *Runtime) StopTaskScope(ctx context.Context, loc runtime.Locator, generation uint64) error {
-	ended, err := r.TaskScopeEnd(ctx, loc, generation)
-	if err != nil {
-		return err
-	}
-	if ended {
-		r.forgetIf(loc)
-		return nil
-	}
-	stopping, cancel := context.WithTimeout(ctx, r.bootTimeout+r.terminationGrace)
-	defer cancel()
-	command := r.stopFrame(generation)
-	command.ID = rand.Text()
-	command.ProveScope = true
-	if err := r.launchers.Stop(stopping, loc.Claim, loc.Sandbox.PodUID, command); err != nil {
-		return err
-	}
-	r.forgetIf(loc)
-	return nil
+	return kind == runtime.ScopeEnded, err
 }
 
 func (r *Runtime) stopFrame(generation uint64) shimwire.LauncherStop {
 	return shimwire.LauncherStop{
-		ID: "stop-" + strconv.FormatUint(generation, 10), Generation: generation,
+		ID: rand.Text(), Generation: generation, ProveScope: true,
 		GraceMs: int(math.Ceil(r.terminationGrace.Seconds() * 1000)),
 	}
 }
 
 func (r *Runtime) stopLauncher(ctx context.Context, token claim.Token, podUID string, generation uint64) error {
-	command := r.stopFrame(generation)
-	command.ID = rand.Text()
-	if err := r.launchers.Stop(ctx, token, podUID, command); err != nil {
+	if err := r.launchers.Stop(ctx, token, podUID, r.stopFrame(generation)); err != nil {
 		return &fault.Error{Boundary: fault.WorkerRuntimeBoundary, Op: fault.StopWorker, Class: fault.Transient,
 			Code: "LauncherStopRefused", Err: err}
 	}
@@ -1121,21 +1091,54 @@ func (r *Runtime) Release(ctx context.Context, k runtime.Known) error {
 	if err := k.Validate(); err != nil {
 		return fmt.Errorf("sandbox runtime: release: %w", err)
 	}
-	if err := r.guardControllerVolumeReap(ctx, k.Claim); err != nil {
+	if k.Locator != nil {
+		if err := r.checkOwnLocator(*k.Locator); err != nil {
+			return err
+		}
+	}
+	s, err := r.controllerSandbox(ctx, k.Claim)
+	if err != nil {
 		return err
+	}
+	if s != nil {
+		release, err := r.lockPod(ctx, s.Name)
+		if err != nil {
+			return fmt.Errorf("release %s: %w", k.Claim, err)
+		}
+		defer release()
+		if err := r.guardSessionVolumeReap(ctx, s); err != nil {
+			return fmt.Errorf("release %s: %w", k.Claim, err)
+		}
+	}
+	if watched, ok := r.recorded(k.Claim); ok {
+		if k.Locator != nil && k.Locator.Incarnation != watched.Incarnation {
+			return fmt.Errorf("release %s: the recorded incarnation changed to %s", k.Claim, watched.Incarnation)
+		}
+		k.Locator = &watched
 	}
 	if k.Locator != nil {
 		if err := r.Stop(ctx, *k.Locator); err != nil {
-			state, connected := r.launchers.State(k.Claim, k.Locator.Sandbox.PodUID)
-			if !connected || !exitedGeneration(state, k.Locator.Sandbox.Generation) {
-				return err
-			}
-			r.log.Warn("sandbox runtime: released a claim whose process has exited, though its launcher cannot tell that nothing of it still runs; the launcher starts no other generation of the role until it can, and the pod's end ends what is left",
-				"claim", k.Claim, "sandbox", k.Locator.Sandbox.Name, "pod", k.Locator.Sandbox.PodUID, "generation", k.Locator.Sandbox.Generation, "error", err)
+			return err
 		}
 	}
-	r.forget(k.Claim)
-	return r.releaseControllerSandbox(ctx, k.Claim)
+	if s == nil {
+		return nil
+	}
+	if k.Locator != nil {
+		loc := *k.Locator
+		pod, err := r.recordedPod(ctx, loc)
+		if err != nil {
+			return fmt.Errorf("release %s: cannot confirm pod %s: %w", k.Claim, loc.Sandbox.PodUID, err)
+		}
+		if loc.Sandbox.Name != s.Name || !ownedBy(pod, s.UID) {
+			return fmt.Errorf("release %s: Sandbox %s does not own pod %s", k.Claim, s.UID, loc.Sandbox.PodUID)
+		}
+		state, _ := r.launchers.State(k.Claim, loc.Sandbox.PodUID)
+		if state.Child != nil || state.LastExit != nil && state.LastExit.Generation > loc.Sandbox.Generation {
+			return fmt.Errorf("release %s: the launcher reports another generation in pod %s", k.Claim, loc.Sandbox.PodUID)
+		}
+	}
+	return r.deleteFenced(ctx, s, "sandbox runtime: deleted a released claim's sandbox", "claim", k.Claim)
 }
 
 func exitedGeneration(state shimwire.LauncherState, generation uint64) bool {
@@ -1169,36 +1172,6 @@ func (r *Runtime) ReleaseProjectController(ctx context.Context, token claim.Toke
 		return fmt.Errorf("release %s: %w", token, err)
 	}
 	if err := r.deleteFencedOrRefuse(ctx, s, "sandbox runtime: deleted a released claim's sandbox", "claim", token); err != nil {
-		return fmt.Errorf("release %s: %w", token, err)
-	}
-	return nil
-}
-
-func (r *Runtime) releaseControllerSandbox(ctx context.Context, token claim.Token) error {
-	s, err := r.controllerSandbox(ctx, token)
-	if err != nil {
-		return err
-	}
-	if s == nil {
-		return nil
-	}
-	release, err := r.lockPod(ctx, s.Name)
-	if err != nil {
-		return fmt.Errorf("release %s: %w", token, err)
-	}
-	defer release()
-	if err := r.deleteFenced(ctx, s, "sandbox runtime: deleted a released claim's sandbox", "claim", token); err != nil {
-		return fmt.Errorf("release %s: %w", token, err)
-	}
-	return nil
-}
-
-func (r *Runtime) guardControllerVolumeReap(ctx context.Context, token claim.Token) error {
-	s, err := r.controllerSandbox(ctx, token)
-	if err != nil || s == nil {
-		return err
-	}
-	if err := r.guardSessionVolumeReap(ctx, s); err != nil {
 		return fmt.Errorf("release %s: %w", token, err)
 	}
 	return nil

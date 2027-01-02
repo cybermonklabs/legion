@@ -838,14 +838,20 @@ func TestAReassignedTaskWaitsForThePodOfARollbackClearedLaunch(t *testing.T) {
 			}}
 			cluster.putLocked("pods", oldPodName, old)
 			cluster.mu.Unlock()
+			if err := w.launchSelectedTask(ctx, snapshot, slot); !errors.Is(err, wait.ErrWaiting) || len(starts) != 0 || processes.Load() != 0 {
+				t.Fatalf("container status without scope proof allowed reassignment: %v, %d starts, %d processes", err, len(starts), processes.Load())
+			}
+			cluster.mu.Lock()
+			cluster.deleteLocked("pods", oldPodName)
+			cluster.mu.Unlock()
 			if held.EndedAt != nil {
 				if waiting, err := w.closedTaskGrantWait(ctx, snapshot, slot); err != nil || waiting != "" {
-					t.Fatalf("closed task after the former container ended: wait %q, error %v", waiting, err)
+					t.Fatalf("closed task after the former pod disappeared: wait %q, error %v", waiting, err)
 				}
 			}
 			for range 2 {
 				if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
-					t.Fatalf("reassign after the former container ended: %v", err)
+					t.Fatalf("reassign after the former pod disappeared: %v", err)
 				}
 			}
 			successor, found, err := st.LatestTaskLaunch(ctx, c.Issue, task, slot.Attempt)
@@ -918,8 +924,8 @@ func TestSandboxHoldsAnAmbiguousRefusalWhileTheLauncherCannotProveItsScopeEnded(
 	runSandboxPacedStart(t, "scope_unproved")
 }
 
-func TestSandboxRetriesAWorkerWhoseExecFailedOnTheSamePod(t *testing.T) {
-	t.Parallel()
+func sandboxWorkerLaunch(t *testing.T) (*pacedLaunchRig, *sandbox.Runtime, *issueSandboxAPI, string, string) {
+	t.Helper()
 	ctx := t.Context()
 	repo := ghrepo.MustParse("acme/widgets")
 	p := newPacedLaunchRig(t, dispatch.WorkflowTask{
@@ -932,8 +938,6 @@ func TestSandboxRetriesAWorkerWhoseExecFailedOnTheSamePod(t *testing.T) {
 	podName := sandbox.SandboxName(worker)
 	cluster := newIssueSandboxAPI(suspendedTaskSandbox(podName, "original-sandbox", p.issue))
 	cluster.reportSuspensions()
-	private := t.TempDir()
-	gh := t.TempDir()
 	executable := filepath.Join(t.TempDir(), "worker")
 	opts := issueSandboxOptions(t, p.st, quietLogger())
 	opts.Tools.Legion, opts.BootTimeout = executable, 10*time.Second
@@ -948,6 +952,20 @@ func TestSandboxRetriesAWorkerWhoseExecFailedOnTheSamePod(t *testing.T) {
 		t.Fatal(err)
 	}
 	listener.SetLauncherResolver(pods.LauncherResolver())
+	p.sup.deps.Runtime = pods
+	specs := recoveredTaskSpecs(t, p.project, repo)
+	specs.backendFor = func(claim.Role) runtime.Backend { return runtime.BackendOmp }
+	p.sup.deps.Specs = specs
+	return p, pods, cluster, listener.Addr(), executable
+}
+
+func TestSandboxRetriesAWorkerWhoseExecFailedOnTheSamePod(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	p, pods, cluster, address, executable := sandboxWorkerLaunch(t)
+	worker := mustClaimToken(t, p.issue, claim.RoleImplementer)
+	private := t.TempDir()
+	gh := t.TempDir()
 	life, stop := context.WithCancel(ctx)
 	defer stop()
 	launchers := make(chan chan error, 2)
@@ -957,17 +975,13 @@ func TestSandboxRetriesAWorkerWhoseExecFailedOnTheSamePod(t *testing.T) {
 			done := make(chan error, 1)
 			launchers <- done
 			go func() {
-				done <- launcher.Run(life, launcher.Config{Connect: listener.Addr(), Token: key, Sandbox: name,
+				done <- launcher.Run(life, launcher.Config{Connect: address, Token: key, Sandbox: name,
 					Role: string(claim.RoleImplementer), PodUID: uid, PrivateDir: private, StateHome: private,
 					GHDir: gh, Stdout: launcherLog, Stderr: launcherLog, StopGrace: time.Second})
 			}()
 		}
 	}
 	cluster.run(t)
-	p.sup.deps.Runtime = pods
-	specs := recoveredTaskSpecs(t, p.project, repo)
-	specs.backendFor = func(claim.Role) runtime.Backend { return runtime.BackendOmp }
-	p.sup.deps.Specs = specs
 	hint := intake.IssueHint{Issue: p.issue, Revision: pacedLaunchRevision, Reload: true}
 	settled := make(chan error, 1)
 	if !p.w.taskIssues.offer(ctx, hint, func(err error) {

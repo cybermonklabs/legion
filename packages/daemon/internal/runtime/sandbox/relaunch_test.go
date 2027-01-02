@@ -558,13 +558,32 @@ func TestALaunchReplacesTheIssueSandboxOfTheSupersededDiskShape(t *testing.T) {
 	}
 }
 
+func suspendForLaunch(t *testing.T, g *rig, name string) {
+	t.Helper()
+	s, err := g.r.suspendOver(g.ctx, g.sandbox(name), g.pod(name), daemonEnd{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.r.awaitPodGone(g.ctx, s, true); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func previousIssuePod(name, owner string, labels map[string]string) *corev1.Pod {
+	pod := podObject(name, "uid-pod-old", owner, labels, runningStatus())
+	pod.Spec.InitContainers = []corev1.Container{{Name: initContainer, Command: []string{
+		"legion", "workspace-init", "provision", "--issue", testTree, "--repo", "sjawhar/legion-smoke", "--default-branch", "main",
+	}}}
+	return pod
+}
+
 func supersededIssue(t *testing.T, options ...rigOption) *rig {
 	t.Helper()
 	name := SandboxName(workerToken)
 	labels := claimLabels(claim.RoleTester)
 	g := newRig(t, []k8sruntime.Object{
 		withSupersededDisk(t, sandboxObject(t, name, "uid-sandbox-superseded", modeRunning, labels)),
-		podObject(name, "uid-pod-old", "uid-sandbox-superseded", labels, runningStatus()),
+		previousIssuePod(name, "uid-sandbox-superseded", labels),
 	}, options...)
 	g.suspendDelay.Store(int64(50 * time.Millisecond))
 	return g
@@ -648,8 +667,9 @@ func TestALaunchReplacesASandboxOfTheOtherDiskShape(t *testing.T) {
 			}
 			r2 := restartedOver(t, g, loc, logged(log, keeping))
 			roundOver(t, g, r2, loc)
+			displaced := string(g.pod(name).UID)
 			g.clearActions()
-			remade(t, g, resumeTester(t, g, r2, loc), s.UID, loc.Sandbox.PodUID, true, log, replacedToKeepVolume)
+			remade(t, g, resumeTester(t, g, r2, loc), s.UID, displaced, true, log, replacedToKeepVolume)
 		})
 	}
 
@@ -663,8 +683,9 @@ func TestALaunchReplacesASandboxOfTheOtherDiskShape(t *testing.T) {
 		}
 		r2 := restartedOver(t, g, loc, logged(log, sandboxBlock(SandboxMicroVM)))
 		roundOver(t, g, r2, loc)
+		displaced := string(g.pod(name).UID)
 		g.clearActions()
-		remade(t, g, resumeTester(t, g, r2, loc), s.UID, loc.Sandbox.PodUID, false, log, replacedToKeepNone)
+		remade(t, g, resumeTester(t, g, r2, loc), s.UID, displaced, false, log, replacedToKeepNone)
 	})
 
 	for row, tc := range map[string]struct {
@@ -692,12 +713,13 @@ func TestALaunchReplacesASandboxOfTheOtherDiskShape(t *testing.T) {
 				log := &logBuffer{}
 				g := newRig(t, []k8sruntime.Object{
 					tc.template(t, sandboxObject(t, name, "uid-sandbox-other", modeRunning, labels)),
-					podObject(name, "uid-pod-old", "uid-sandbox-other", labels, runningStatus()),
+					previousIssuePod(name, "uid-sandbox-other", labels),
 				}, withOptions(logged(log, keeping)))
 				g.suspendDelay.Store(int64(50 * time.Millisecond))
 				roundOver(t, g, g.r, sandboxLocator(workerToken, "uid-pod-old"))
+				displaced := string(g.pod(name).UID)
 				g.clearActions()
-				remade(t, g, g.spawn(workerSpec(t)), "uid-sandbox-other", "uid-pod-old", true, log, tc.reason)
+				remade(t, g, g.spawn(workerSpec(t)), "uid-sandbox-other", displaced, true, log, tc.reason)
 			})
 		}
 	}
@@ -1921,9 +1943,7 @@ func TestAFailedLauncherBindingReadNeverLeavesASupervisedRoleChildRunning(t *tes
 	if err == nil || !strings.Contains(err.Error(), "read its pod's launcher bindings") {
 		t.Fatalf("StaleAddress = %v, want the binding-read failure", err)
 	}
-	if got := machine.Claim(); got.State != supervise.StateExhausted || got.Budgets.LaunchFailures != 3 || got.Locator != nil {
-		t.Fatalf("claim after the persistent failures = %+v, want exhausted with three launch failures and no locator", got)
-	}
+	checkBindingTimeout(t, machine.Claim(), store.claim)
 	if recorded, found := g.r.recorded(spec.Claim); found {
 		t.Errorf("runtime still records %s after the failed claim", recorded.Incarnation)
 	}
@@ -1931,8 +1951,15 @@ func TestAFailedLauncherBindingReadNeverLeavesASupervisedRoleChildRunning(t *tes
 	if !connected || state.Child != nil {
 		t.Fatalf("the failed claim left launcher connected=%t child=%+v, want no child", connected, state.Child)
 	}
-	if stored := store.claim; stored.State != supervise.StateExhausted || stored.Locator != nil {
-		t.Errorf("stored claim after failure = %+v, want exhausted with no locator", stored)
+}
+
+func checkBindingTimeout(t *testing.T, claims ...supervise.Claim) {
+	t.Helper()
+	for _, c := range claims {
+		if c.State != supervise.StateLaunching || c.Budgets.LaunchFailures != 0 || c.Locator != nil ||
+			c.InfrastructureFailure == nil || c.InfrastructureFailure.Code != "DeadlineExceeded" {
+			t.Errorf("launcher binding timeout left state %s, %d charged failures, locator %+v and fault %+v", c.State, c.Budgets.LaunchFailures, c.Locator, c.InfrastructureFailure)
+		}
 	}
 }
 
@@ -2124,18 +2151,13 @@ func TestASpawnRefusalForAnUnregisteredClaimNeverLeavesItsChildRunning(t *testin
 	if err == nil || !strings.Contains(err.Error(), "read its pod's launcher bindings") {
 		t.Fatalf("StaleAddress = %v, want the binding-read failure", err)
 	}
-	if got := machine.Claim(); got.State != supervise.StateExhausted || got.Budgets.LaunchFailures != 3 || got.Locator != nil {
-		t.Fatalf("claim after the persistent Spawn refusal = %+v, want exhausted with three launch failures and no locator", got)
-	}
+	checkBindingTimeout(t, machine.Claim(), store.claim)
 	if recorded, found := g.r.recorded(spec.Claim); found {
 		t.Errorf("runtime still records %s after the failed claim", recorded.Incarnation)
 	}
 	state, connected := g.r.launchers.State(spec.Claim, first.Sandbox.PodUID)
 	if !connected || state.Child != nil {
 		t.Fatalf("the failed claim left launcher connected=%t child=%+v, want no child", connected, state.Child)
-	}
-	if stored := store.claim; stored.State != supervise.StateExhausted || stored.Locator != nil {
-		t.Errorf("stored claim after failure = %+v, want exhausted with no locator", stored)
 	}
 }
 
@@ -2262,6 +2284,9 @@ func TestAGenerationThatMayStillRunHoldsTheNextStart(t *testing.T) {
 	if _, err := g.r.Resume(g.ctx, &first, spec); err == nil || !strings.Contains(err.Error(), refusal) {
 		t.Fatalf("Resume = %v, want the launcher's refusal to call generation 1 ended", err)
 	}
+	if watched, ok := g.r.recorded(spec.Claim); !ok || watched.Incarnation != first.Incarnation {
+		t.Fatalf("a refused stop lost generation %s", first.Incarnation)
+	}
 	select {
 	case start := <-launcher.starts:
 		t.Fatalf("generation %d was started while generation 1 may still run", start.Generation)
@@ -2296,12 +2321,12 @@ func TestARetryOfASandboxStopDoesNotReuseTheRefusedRequest(t *testing.T) {
 		t.Fatalf("stop after the scope recovered: %v", err)
 	}
 	second := testwait.Receive(t, "a new stop for the same scope", launcher.stops)
-	if first.ID == second.ID || first.Generation != loc.Sandbox.Generation || second.Generation != first.Generation {
+	if !first.ProveScope || !second.ProveScope || first.ID == second.ID || first.Generation != loc.Sandbox.Generation || second.Generation != first.Generation {
 		t.Fatalf("stops %v and %v do not name distinct attempts on the same generation %d", first, second, loc.Sandbox.Generation)
 	}
 }
 
-func TestAReleaseEndsWithoutTheLaunchersProofOnlyOnceTheGenerationHasExited(t *testing.T) {
+func TestReleaseKeepsTheGenerationUntilTheLauncherProvesItsScopeEnded(t *testing.T) {
 	t.Parallel()
 	for name, exited := range map[string]bool{"exited": true, "running": false} {
 		t.Run(name, func(t *testing.T) {
@@ -2318,8 +2343,11 @@ func TestAReleaseEndsWithoutTheLaunchersProofOnlyOnceTheGenerationHasExited(t *t
 				state, connected := g.r.launchers.State(spec.Claim, first.Sandbox.PodUID)
 				return connected && state.Child != nil
 			})
-			if err := g.r.Release(g.ctx, runtime.Known{Claim: spec.Claim, Locator: &first}); (err == nil) != exited {
-				t.Fatalf("Release = %v with the generation %s, want it to end only once the generation has exited", err, name)
+			if err := g.r.Release(g.ctx, runtime.Known{Claim: spec.Claim, Locator: &first}); err == nil {
+				t.Fatalf("Release succeeded with the generation %s and cleanup still unproved", name)
+			}
+			if watched, ok := g.r.recorded(spec.Claim); !ok || watched.Incarnation != first.Incarnation {
+				t.Fatalf("Release dropped the watch for %s while cleanup was unproved", first.Incarnation)
 			}
 			spec.Generation, spec.BootToken, spec.ResumeSessionFile = 2, "boot-g2", resumeSession
 			if _, err := g.r.Resume(g.ctx, &first, spec); err == nil || !strings.Contains(err.Error(), "the launcher's refusal") {
@@ -2330,11 +2358,12 @@ func TestAReleaseEndsWithoutTheLaunchersProofOnlyOnceTheGenerationHasExited(t *t
 }
 
 type scriptedStartLauncher struct {
-	stopRefusal atomic.Value
-	exited      atomic.Bool
-	session     *launcherconn.Session
-	starts      chan shimwire.LauncherStart
-	stops       chan shimwire.LauncherStop
+	stopRefusal   atomic.Value
+	exited        atomic.Bool
+	withholdProof atomic.Bool
+	session       *launcherconn.Session
+	starts        chan shimwire.LauncherStart
+	stops         chan shimwire.LauncherStop
 }
 
 func (g *rig) scriptedStartLauncher(
@@ -2407,8 +2436,9 @@ func (g *rig) scriptedStartLauncherOver(
 					continue
 				}
 				running = 0
-				_ = writer.WriteFrame(shimwire.LauncherStopResult{ID: command.ID, OK: true})
-				_ = writer.WriteFrame(shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: command.Generation, Code: 143, Signal: "terminated"}})
+				ended := command.ProveScope && !scripted.withholdProof.Load()
+				_ = writer.WriteFrame(shimwire.LauncherStopResult{ID: command.ID, OK: true, ScopeEnded: ended})
+				_ = writer.WriteFrame(shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: command.Generation, Code: 143, Signal: "terminated", ScopeEnded: ended}})
 			case shimwire.LauncherRefreshGitHub:
 				answers, _ := answerGeneration(frame, &running)
 				for _, answer := range answers {

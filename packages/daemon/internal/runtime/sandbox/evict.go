@@ -4,15 +4,187 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 
+	"github.com/google/uuid"
 	authzv1 "k8s.io/api/authorization/v1"
+	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
+
+func (r *Runtime) replaceRunningPod(ctx context.Context, s *sandbox, pod *corev1.Pod, repo ghrepo.Repository, due func(context.Context) error) error {
+	issue, ok := podIssue(pod)
+	if !ok {
+		return fmt.Errorf("cannot identify the issue of pod %s", pod.UID)
+	}
+	branch, _ := initFlag(pod.Spec, "--default-branch")
+	if poolGuestSpec(pod.Spec) {
+		_, adoption, err := r.adoptionOf(ctx, s)
+		if err != nil {
+			return err
+		}
+		branch = adoption.DefaultBranch
+	}
+	l, err := r.podLaunch(runtime.SpawnSpec{Issue: issue, Tree: s.Labels[labelTree], Repository: repo,
+		DefaultBranch: branch, KeepIssueVolume: ownsScopedVolume(s)}, s.Name)
+	if err != nil {
+		return err
+	}
+	if l.virtual != nil && keptVolume(l.kind, l.microVM, false) && ownsKeptVolume(s) {
+		l.virtual = nil
+		r.workspaceCache(&l)
+	}
+	if err := l.kind.prepare(&l); err != nil {
+		return err
+	}
+	l.roles = r.issueRoles
+	r.issueSlots(ctx, &l)
+	r.limitExisting(&l, s)
+	_, _, err = r.replaceByEviction(ctx, s, pod, &l, due)
+	return err
+}
+
+func (r *Runtime) replaceByEviction(ctx context.Context, s *sandbox, old *corev1.Pod, l *launch, due func(context.Context) error) (*sandbox, *corev1.Pod, error) {
+	boot, err := r.provisionSecret(ctx, l, s)
+	if err != nil {
+		return nil, nil, err
+	}
+	bundles, err := r.gitHubBundles(ctx, l)
+	if err != nil {
+		return nil, nil, err
+	}
+	if l.blockWork() != nil {
+		l.workDiskNonce = uuid.NewString()
+	}
+	want, err := r.launchWant(ctx, *l)
+	if err != nil {
+		return nil, nil, err
+	}
+	current, err := r.pinnedIssueSandbox(ctx, s)
+	if err != nil {
+		return nil, nil, err
+	}
+	if current.mode() != modeRunning || !sameJudgedSandbox(s, current) || !ownedBy(old, current.UID) || old.UID == "" {
+		return nil, nil, runtime.ErrTaskPodHeld
+	}
+	mark := markOf(current)
+	decision, _, err := r.markDecision(ctx, mark, want)
+	if err != nil {
+		return nil, nil, err
+	}
+	carried := templateWrite(mark, decision)
+	l.gatewayMark = gatewayMark{high: carried.high, seq: carried.seq}
+	template := r.podTemplate(*l)
+	key := "replacement-" + uuid.NewString()
+	for i := range template.Spec.Volumes {
+		v := &template.Spec.Volumes[i]
+		if v.Name == provisionVolume {
+			v.Secret.Items = append(v.Secret.Items, corev1.KeyToPath{Key: key, Path: "replacement"})
+		}
+	}
+	boot.Data[key] = []byte(old.UID)
+	if err := r.releaseHolds("replace pod " + old.Name); err != nil {
+		return nil, nil, err
+	}
+	if err := due(ctx); err != nil {
+		return nil, nil, err
+	}
+	if err := r.evictRoundPod(ctx, old.Name, old.UID); err != nil {
+		return nil, nil, fmt.Errorf("%w: %w", errRoundEviction, err)
+	}
+	pod, err := r.apiPod(ctx, old.Name)
+	if err != nil {
+		return nil, nil, err
+	}
+	if pod != nil && pod.UID == "" {
+		return nil, nil, fmt.Errorf("the answer for pod %s has no UID", old.Name)
+	}
+	if pod != nil && pod.UID != old.UID {
+		return nil, nil, errPodNotTheTarget
+	}
+	annotations := maps.Clone(current.Annotations)
+	if annotations == nil {
+		annotations = map[string]string{}
+	}
+	for name, value := range replacementAnnotations(current, old, displacement{uid: old.UID, kind: roundReplacement}) {
+		if value == nil {
+			delete(annotations, name)
+		} else {
+			annotations[name] = *value
+		}
+	}
+	published, err := r.patch(ctx, current,
+		jsonPatchOp{Op: "test", Path: "/metadata/resourceVersion", Value: current.ResourceVersion},
+		jsonPatchOp{Op: "add", Path: "/metadata/annotations", Value: annotations},
+		jsonPatchOp{Op: "add", Path: "/spec/podTemplate", Value: template})
+	if err != nil {
+		return nil, nil, err
+	}
+	next, err := r.awaitNewPod(ctx, published, map[types.UID]bool{old.UID: true})
+	if err != nil {
+		r.tellFailure(ctx, published, runtime.PodFailure{Update: true}, err)
+		return nil, nil, err
+	}
+	if next.UID == "" {
+		return nil, nil, fmt.Errorf("the answer for pod %s has no UID", old.Name)
+	}
+	if !hasReplacementKey(next, key) {
+		_, err := r.patch(ctx, published,
+			jsonPatchOp{Op: "test", Path: "/metadata/resourceVersion", Value: published.ResourceVersion},
+			jsonPatchOp{Op: "add", Path: "/spec/podTemplate", Value: current.Spec.PodTemplate})
+		if err != nil {
+			return nil, nil, fmt.Errorf("restore the previous template after pod %s won the replacement: %w", next.UID, err)
+		}
+		return nil, nil, errPodNotTheTarget
+	}
+	if err := r.writeRoleBundles(ctx, published, l, bundles); err != nil {
+		return nil, nil, err
+	}
+	if err := r.upsertSecret(ctx, boot); err != nil {
+		return nil, nil, err
+	}
+	if err := r.checkSelectedReplacement(ctx, published, next, key); err != nil {
+		return nil, nil, err
+	}
+	if err := r.bindLauncherSecrets(ctx, published, l.roles, string(next.UID)); err != nil {
+		return nil, nil, err
+	}
+	dropped := slices.DeleteFunc(templateRoles(s), func(role claim.Role) bool { return slices.Contains(l.roles, role) })
+	if err := r.deleteRoleSecrets(ctx, published, dropped); err != nil {
+		return nil, nil, err
+	}
+	return published, next, nil
+}
+
+var errRoundEviction = errors.New("the eviction of the update round's pod did not land")
+
+func hasReplacementKey(pod *corev1.Pod, key string) bool {
+	for _, v := range pod.Spec.Volumes {
+		if v.Name == provisionVolume && v.Secret != nil {
+			return slices.ContainsFunc(v.Secret.Items, func(item corev1.KeyToPath) bool { return item.Key == key })
+		}
+	}
+	return false
+}
+
+func (r *Runtime) checkSelectedReplacement(ctx context.Context, s *sandbox, next *corev1.Pod, key string) error {
+	pod, err := r.apiPod(ctx, s.Name)
+	if err != nil {
+		return err
+	}
+	if !ownedBy(pod, s.UID) || pod.UID == "" || pod.UID != next.UID || pod.DeletionTimestamp != nil || !hasReplacementKey(pod, key) {
+		return errPodNotTheTarget
+	}
+	return nil
+}
 
 // errPodNotTheTarget is an eviction that found no pod of that name with the UID it names: the pod is
 // gone, or a successor stands in its place. Nothing of the successor is touched.

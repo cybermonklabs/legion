@@ -3,6 +3,7 @@ package sandbox
 import (
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -466,6 +467,35 @@ func (l launch) slot() claim.Agent {
 	return slot
 }
 
+func (r *Runtime) podLaunch(spec runtime.SpawnSpec, name string) (launch, error) {
+	l := launch{spec: spec, name: name, kind: podKindFor(spec.Role), gh: r.tools.GH}
+	where := r.sandboxConfig.Controller()
+	if _, issue := l.kind.(issuePod); issue {
+		where = r.sandboxConfig.Of(spec.Issue)
+		virtualRepository := spec.Repository.String()
+		if spec.KeepIssueVolume {
+			virtualRepository = ""
+		}
+		if r.sandboxConfig.VirtualWorkspace(spec.Issue, virtualRepository) {
+			l.virtual = r.sandboxConfig.Virtual
+		}
+	}
+	r.workspaceCache(&l)
+	if where == SandboxMicroVM {
+		l.microVM = r.sandboxConfig.MicroVM
+		if l.virtual != nil && l.microVM != nil && l.microVM.BlockWork.selectsIssue(spec.Issue) {
+			return launch{}, errors.New("runtime.kubernetes.sandbox.microvm.block_work selects this issue, which already uses a virtual workspace")
+		}
+	}
+	if spec.KeepIssueVolume {
+		if l.microVM == nil {
+			return launch{}, errors.New("a kept issue volume requires a non-virtual microVM")
+		}
+		l.microVM = l.microVM.retainingVolume()
+	}
+	return l, nil
+}
+
 func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 	if err := runtime.ValidateSpawnSpec(spec, r.specOwned()); err != nil {
 		return launch{}, err
@@ -484,30 +514,9 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 			spec.Role, runtime.JoinRoles(claim.RolesByCommand), spec.Role)
 	}
 	slot, _ := spec.Claim.Slot()
-	l := launch{spec: spec, name: r.sandboxOf(spec.Claim), kind: podKindFor(spec.Role), gh: r.tools.GH}
-	where := r.sandboxConfig.Controller()
-	if _, issue := l.kind.(issuePod); issue {
-		where = r.sandboxConfig.Of(spec.Issue)
-		virtualRepository := spec.Repository.String()
-		if spec.KeepIssueVolume {
-			virtualRepository = ""
-		}
-		if r.sandboxConfig.VirtualWorkspace(spec.Issue, virtualRepository) {
-			l.virtual = r.sandboxConfig.Virtual
-		}
-	}
-	r.workspaceCache(&l)
-	if where == SandboxMicroVM {
-		l.microVM = r.sandboxConfig.MicroVM
-		if l.virtual != nil && l.microVM != nil && l.microVM.BlockWork.selectsIssue(spec.Issue) {
-			return launch{}, refuse("runtime.kubernetes.sandbox.microvm.block_work selects this issue, which already uses a virtual workspace")
-		}
-	}
-	if spec.KeepIssueVolume {
-		if l.microVM == nil {
-			return launch{}, refuse("a kept issue volume requires a non-virtual microVM")
-		}
-		l.microVM = l.microVM.retainingVolume()
+	l, err := r.podLaunch(spec, r.sandboxOf(spec.Claim))
+	if err != nil {
+		return launch{}, refuse("%v", err)
 	}
 	if l.runsCodex() {
 		codex, err := r.codexInputs(l)
