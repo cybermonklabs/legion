@@ -1273,6 +1273,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
 
 - An earlier release keeps one approval of a root, in `readmitted_approvals`, and a rollback to it runs no migration back.
   So the trigger `kept_approvals_old_table` keeps one approval there: the spec's, or the criteria's where the spec's is not owed.
+  It takes a lock for the root first (`pg.KeyKeptApprovals`), since of two writers at one time the second would otherwise not see the first one's row, and would put the criteria's over the spec's.
   The trigger leaves out what a foreign key writes, because an earlier release also deletes rows of `outbox` and `issues`, and a row from before the rollback must not replace an approval that it kept since.
   At its start the daemon takes over what an earlier release wrote (`record.TakeOverKeptApprovals`): a row of the old table replaces the one of its root and step, and an approval that only the new table has stands.
   An earlier release forgets the approval that a task names once the store takes the task back, so the first start after it ran also gives an unconfirmed task its approval back.

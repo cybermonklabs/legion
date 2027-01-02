@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const (
@@ -66,6 +67,7 @@ func requireApprovals(t *testing.T, st *Store, table, root, when string, want ..
 func TestBothApprovalStepsAndTheirWayBackKeepWhatIsOwed(t *testing.T) {
 	t.Parallel()
 	t.Run("the release before finds one approval of each root", theReleaseBeforeFindsOneApprovalOfEachRoot)
+	t.Run("two writers of one root leave the spec's approval to the release before", twoWritersOfOneRootLeaveTheSpecs)
 	t.Run("what the release before keeps after a way back stands", whatTheReleaseBeforeKeepsAfterAWayBackStands)
 	t.Run("this release takes over what the release before kept", thisReleaseTakesOverWhatTheReleaseBeforeKept)
 }
@@ -103,6 +105,44 @@ func theReleaseBeforeFindsOneApprovalOfEachRoot(t *testing.T) {
 	execAll(t, st, keptApprovalOf("LEGION-2", "criteria", 2, 3), keptApprovalOf("LEGION-2", "spec", 2, 3), `delete from issues where key = 'LEGION-2'`)
 	requireApprovals(t, st, "readmitted_approvals", "LEGION-2", "once the root is deleted")
 	requireApprovals(t, st, "kept_approvals", "LEGION-2", "once the root is deleted")
+}
+
+func twoWritersOfOneRootLeaveTheSpecs(t *testing.T) {
+	t.Parallel()
+	st := emptyStore(t)
+	migrateThrough(t, st, keptApprovalsVersion)
+	execAll(t, st, keptApprovalsIssues)
+	first, err := st.Pool().BeginTx(t.Context(), pgx.TxOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = first.Rollback(context.Background()) })
+	if _, err := first.Exec(t.Context(), keptApprovalOf("LEGION-1", "spec", 5, 6)); err != nil {
+		t.Fatal(err)
+	}
+	var writer int
+	if err := first.QueryRow(t.Context(), "select pg_backend_pid()").Scan(&writer); err != nil {
+		t.Fatal(err)
+	}
+	second := make(chan error, 1)
+	go func() {
+		_, err := st.Pool().Exec(t.Context(), keptApprovalOf("LEGION-1", "criteria", 2, 3))
+		second <- err
+	}()
+	testwait.Eventually(t, "the second writer to wait for the first", func() bool {
+		var waits bool
+		if err := st.Pool().QueryRow(t.Context(), "select exists (select 1 from pg_stat_activity where $1::int = any(pg_blocking_pids(pid)))", writer).Scan(&waits); err != nil {
+			t.Fatal(err)
+		}
+		return waits
+	})
+	if err := first.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the second writer to end", second); err != nil {
+		t.Fatal(err)
+	}
+	requireApprovals(t, st, "readmitted_approvals", "LEGION-1", "once two writers kept both approvals at the same time", "spec 5/6")
 }
 
 func whatTheReleaseBeforeKeepsAfterAWayBackStands(t *testing.T) {
