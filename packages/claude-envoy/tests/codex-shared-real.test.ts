@@ -1159,8 +1159,10 @@ async function delivery(id: string, label: string, registrationDeadline?: number
   const message = marker(label)
   if (registrationDeadline !== undefined)
     await listenerRegistration(id, registrationDeadline, message)
+  const began = Date.now()
+  if (timeout > bound) await Bun.sleep(16_000)
   const at = await send(id, message)
-  return carrying(id, message, at, timeout)
+  return carrying(id, message, timeout > bound ? began : at, timeout)
 }
 
 function toolOutput(request: ModelRequest, prompt: string) {
