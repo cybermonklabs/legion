@@ -461,7 +461,10 @@ func NewCallerWrites(t *testing.T, server CallerServer, service *apitest.Service
 
 func (w *CallerWorld) ForCaller(t *testing.T, mount CallerMount, kind CapturedCaller) (*CallerWorld, CallerMount) {
 	t.Helper()
-	if mount.Pattern != "/api/v2/going-runs/{id}/plan-review" && mount.Pattern != "/api/v2/going-runs/{id}/reversal" {
+	switch mount.Pattern {
+	case "/api/v2/going-runs/{id}/plan-review", "/api/v2/going-runs/{id}/reversal",
+		"/api/v2/assistant-runs/{id}/plan-review", "/api/v2/assistant-runs/{id}/reversal":
+	default:
 		return w, mount
 	}
 	name := "cookie"

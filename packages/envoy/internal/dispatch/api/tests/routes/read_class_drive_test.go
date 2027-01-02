@@ -219,7 +219,13 @@ func TestEveryGETThatWritesMakesItsWrite(t *testing.T) {
 			}
 			world.Tracer.Settle(t, "before "+target)
 			var answer *httptest.ResponseRecorder
-			world.Tracer.Window(t, target, func() { answer = world.Rig.Serve(writer.Request(t, target)) })
+			world.Tracer.Window(t, target, func() {
+				request := writer.Request(t, target)
+				if drive.Accept != "" {
+					request.Header.Set("Accept", drive.Accept)
+				}
+				answer = world.Rig.Serve(request)
+			})
 			if answer.Code != http.StatusOK {
 				t.Fatalf("GET %s answered %d %s", target, answer.Code, apitest.CutBody(answer.Body.String()))
 			}

@@ -23,9 +23,10 @@ A repeated write of marks is asked all that a first one is asked about what it n
 The one exception is a repeat of `DELETE /api/v2/artifacts/{id}`: whoever removed the document gets the `204` again, also after they lost its project, or `409 KEY_COMMITTED` after a lost answer.
 That is the person at their own sign-in, or the agent or personal token that removed it; everybody else gets `404`, as for a document that never was.
 After a lost answer Dispatch no longer knows which personal token removed it, so that token gets `404` too.
-A repeat of `POST /issues`, `POST /projects` or `POST /going-requests` answers `404` once its sender no longer sees the issue or the project that the first request made or named.
+A repeat of `POST /issues`, `POST /projects` or a question to `POST /assistant-runs` answers `404` once its sender no longer sees the issue or the project that the first request made or named.
 An answer that names no project, such as a question asked of every project, a message or one's own marks, goes to the person at their own sign-in, and to an agent or a personal token only if it sent the first request itself.
 One's own marks must pass the rule above first, whoever repeats them.
+A question or a run of `POST /assistant-runs` goes only to who may read it now, and everybody else gets `404`.
 The same holds for a stored refusal of a write whose path names no item.
 Any other agent of the person gets the code `ANSWER_NOT_KEPT` with the first answer's status.
 Dispatch knows the first sender by its session or by its personal token.
@@ -147,7 +148,7 @@ A write that had already stored a part does not run again, and it answers as its
 A status change with `include_children` answers `503 WRITE_CONFLICT` with the changes that stand when a later issue meets another write, and the same request goes on after them.
 A create gets the same code where the record of its near-copy refusal may be stored: no issue was created, and the same request can be sent again.
 A repeat under the same key goes on from there only on a route that keeps a recovery point or finishes what is left; on the others it answers the resource as stored now, or `409 KEY_COMMITTED`.
-The reversal of a command (`PUT /api/v2/going-runs/{id}/reversal`) reverses one row at a time and also answers `503 WRITE_CONFLICT` when a later row meets another write: the rows before it stay reversed, and the same request finishes the rest.
+The reversal of a command (`PUT /api/v2/assistant-runs/{id}/reversal`) reverses one row at a time and also answers `503 WRITE_CONFLICT` when a later row meets another write: the rows before it stay reversed, and the same request finishes the rest.
 The dashboard and the `dispatch` command send a keyed write that got this answer again under the same key: the dashboard after its backoff, the command after its own pause or `Retry-After`, whichever is longer (`retriesUnderKey`).
 
 A document that is no longer a project's owns no receipt, so the settle of an owed delivery attempt on it fails and logs an ERROR line: the attempt stays pending, and is never sent, until an operator deletes its rows or restores its document in time (`model.DeliveryIntent.RetryDeadline` for an attempt with a delivery intent).

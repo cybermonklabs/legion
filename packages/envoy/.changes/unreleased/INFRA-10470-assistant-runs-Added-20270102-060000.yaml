@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  Dispatch serves the command bar's questions and runs at one address.
+  `POST /api/v2/assistant-runs` asks a question or starts a run by its `kind`, `GET /api/v2/assistant-runs/{id}` reads it as JSON or, with `Accept: text/event-stream`, as its frames, and `PATCH /api/v2/assistant-runs/{id}` withdraws a question or stops a run.
+  `PUT /api/v2/assistant-runs/{id}/plan-review` and `PUT /api/v2/assistant-runs/{id}/reversal` review a run's plan and undo what it changed.
+  The addresses under `/api/v2/going-requests` and `/api/v2/going-runs` stay, and the same callers may use both.
+  Some answers differ at the new addresses.
+  An id that is not the caller's own is `404 GOING_RUN_NOT_FOUND` for a question and a run alike, also for a caller without the `person` scope.
+  A read-only token gets `403 READ_ONLY_TOKEN` for a run too.
+  A `level`, `mode`, `line`, `state` or `decision` that the address does not know is `400 INVALID_INPUT`.
+  A run that files one new issue says `new_issue: true`, where the old address takes `kind: "new_issue"`.
+time: 2027-01-02T06:00:00Z
+custom:
+  Issue: INFRA-10470

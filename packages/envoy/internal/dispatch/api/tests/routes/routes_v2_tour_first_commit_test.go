@@ -64,16 +64,19 @@ var firstCommitDifferences = map[string]firstCommitDifference{
 	"POST /api/v2/agents/{session_id}/interrupts: a stop that withdraws a message": {
 		Tables: []string{"message_deliveries", "events", "event_delivery_state", "event_recipients_written"}, Reason: stopsAnAgent,
 	},
-	"PUT /api/v2/going-runs/{id}/reversal": {
-		Reason: "The reversal writes through a PATCH of the issue, which has attempts of its own.",
-		WritesByPath: func(t *testing.T, tour *testserver.RouteTour) string {
-			t.Helper()
-			var key string
-			if err := tour.Database.Pool.QueryRow(t.Context(), `select key from issues where project_key = $1`, apitest.CommandWitnessProject).Scan(&key); err != nil {
-				t.Fatalf("read the issue that the reversal writes: %v", err)
-			}
-			return http.MethodPatch + " /api/v2/issues/" + key
-		},
+	"PUT /api/v2/going-runs/{id}/reversal":     reversesThroughAnIssue,
+	"PUT /api/v2/assistant-runs/{id}/reversal": reversesThroughAnIssue,
+}
+
+var reversesThroughAnIssue = firstCommitDifference{
+	Reason: "The reversal writes through a PATCH of the issue, which has attempts of its own.",
+	WritesByPath: func(t *testing.T, tour *testserver.RouteTour) string {
+		t.Helper()
+		var key string
+		if err := tour.Database.Pool.QueryRow(t.Context(), `select key from issues where project_key = $1`, apitest.CommandWitnessProject).Scan(&key); err != nil {
+			t.Fatalf("read the issue that the reversal writes: %v", err)
+		}
+		return http.MethodPatch + " /api/v2/issues/" + key
 	},
 }
 
@@ -571,7 +574,18 @@ func requireFirstV1CommitsRefused(t *testing.T, part int) {
 
 func TestAReversalWhoseSecondRowConflictsFinishesUnderItsKey(t *testing.T) {
 	t.Parallel()
-	const patchRoute, reversalRoute = "PATCH /api/v2/issues/{key}", "PUT /api/v2/going-runs/{id}/reversal"
+	for _, runs := range []string{"/api/v2/going-runs/", "/api/v2/assistant-runs/"} {
+		t.Run(runs, func(t *testing.T) {
+			t.Parallel()
+			requireReversalFinishesUnderItsKey(t, runs)
+		})
+	}
+}
+
+func requireReversalFinishesUnderItsKey(t *testing.T, runs string) {
+	t.Helper()
+	const patchRoute = "PATCH /api/v2/issues/{key}"
+	reversalRoute := "PUT " + runs + "{id}/reversal"
 	for _, second := range []struct {
 		name, renamed string
 		runs          int
@@ -590,6 +604,7 @@ func TestAReversalWhoseSecondRowConflictsFinishesUnderItsKey(t *testing.T) {
 			first := w.NewChild(t, "Unpublished log", last)
 			path, client := w.Propose(t, "Publish both titles", apitest.E4Rename(t, last, "Published chart"), apitest.E4Rename(t, first, "Published log"))
 			plan := w.ReadPlan(t, path)
+			reversal := runs + plan.Run + "/reversal"
 			apitest.RequireCommandStatus(t, "approve the setup rows",
 				w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}, apitest.CommandTick{Row: 1, Tick: true}), http.StatusOK)
 			apitest.ApplyCommandRows(t, client, plan.Run, []int{0, 1})
@@ -597,12 +612,12 @@ func TestAReversalWhoseSecondRowConflictsFinishesUnderItsKey(t *testing.T) {
 			if second.renamed != "" {
 				apitest.RequireCommandStatus(t, "rename the issue after the command",
 					apitest.DispatchRequest(t, w.Alice, http.MethodPatch, "/api/v1/issues/"+last, map[string]string{"title": second.renamed}, ""), http.StatusOK)
-				applied, conflicting = second.renamed, http.MethodPut+" "+path+"/reversal"
+				applied, conflicting = second.renamed, http.MethodPut+" "+reversal
 			}
 
 			const key = "two-row-reversal"
 			reverse := func() *httptest.ResponseRecorder {
-				sending := httptest.NewRequest(http.MethodPut, path+"/reversal", nil)
+				sending := httptest.NewRequest(http.MethodPut, reversal, nil)
 				sending.Header.Set(contracts.IdempotencyKeyHeader, key)
 				response := httptest.NewRecorder()
 				w.Alice.ServeHTTP(response, sending)

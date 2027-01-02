@@ -207,6 +207,18 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 			s, _ := commandRun(t, testserver.TestServerOptions{Tracer: held})
 			return s
 		}},
+		{"an answer's, at its own address", func(t *testing.T, _ *atomic.Int64) stream {
+			s, id := answer(t, testserver.TestServerOptions{})
+			s.path = "/api/v2/assistant-runs/" + id
+			return s
+		}},
+		{"a quiet command run's, at its own address", func(t *testing.T, reads *atomic.Int64) stream {
+			held := apitest.NewHeldStatement(t, runFrames)
+			held.When = func(context.Context, *pgx.Conn) bool { reads.Add(1); return false }
+			s, id := commandRun(t, testserver.TestServerOptions{Tracer: held})
+			s.path = "/api/v2/assistant-runs/" + id
+			return s
+		}},
 	} {
 		tested[row.name] = true
 		t.Run(row.name, func(t *testing.T) {

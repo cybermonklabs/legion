@@ -344,6 +344,56 @@ func miscTourSteps() []TourStep {
 			Missing: []TourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.GoingRunNotFound}},
 		},
 		{
+			Method: http.MethodPost, Pattern: "/assistant-runs", Status: http.StatusCreated,
+			Setup: func(*testing.T, *RouteTour) TourRequest {
+				return TourRequest{Body: map[string]any{"kind": "question", "words": "Which way does the tour go?"}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodPost, Pattern: "/assistant-runs", Name: "a run", Status: http.StatusCreated,
+			Setup: func(_ *testing.T, tour *RouteTour) TourRequest {
+				return TourRequest{Body: map[string]any{"kind": "run", "words": "Which way does the tour go?"}, As: TourBearer(tour.PersonToken)}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/assistant-runs/{id}", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				return TourRequest{Path: map[string]string{"id": tour.goingRequest(t)}, As: alice}
+			},
+			Missing: []TourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.GoingRunNotFound}},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/assistant-runs/{id}", Name: "a run", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				return TourRequest{Path: map[string]string{"id": tour.goingRun(t)}, As: TourBearer(tour.PersonToken)}
+			},
+			Missing: []TourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.GoingRunNotFound}},
+		},
+		{
+			Method: http.MethodPatch, Pattern: "/assistant-runs/{id}", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				return TourRequest{Path: map[string]string{"id": tour.goingRequest(t)}, Body: map[string]string{"state": "withdrawn", "reason": "superseded"}, As: alice}
+			},
+			Missing: []TourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.GoingRunNotFound}},
+		},
+		{
+			Method: http.MethodPatch, Pattern: "/assistant-runs/{id}", Name: "a run", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				return TourRequest{Path: map[string]string{"id": tour.goingRun(t)}, Body: map[string]string{"state": "stopped"}, As: TourBearer(tour.PersonToken)}
+			},
+			Missing: []TourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.GoingRunNotFound}},
+		},
+		{
+			Method: http.MethodPut, Pattern: "/assistant-runs/{id}/plan-review", Status: http.StatusOK,
+			SetupIsolated: CommandTourRun(false),
+			Missing:       []TourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.GoingRunNotFound}},
+		},
+		{
+			Method: http.MethodPut, Pattern: "/assistant-runs/{id}/reversal", Status: http.StatusOK,
+			SetupIsolated: CommandTourRun(true),
+			Missing:       []TourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.GoingRunNotFound}},
+		},
+		{
 			Method: http.MethodGet, Pattern: "/limit-set", Status: http.StatusOK,
 			Setup: asAlice(nil),
 		},

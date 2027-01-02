@@ -159,8 +159,8 @@ func holdLargeBody(t *testing.T, tour *testserver.RouteTour, request testserver.
 	leave()
 }
 
-// refusesAnyBody is the route that refuses a request for having a body, before it reads one.
-const refusesAnyBody = "PUT /api/v2/going-runs/{id}/reversal"
+// refusesAnyBody is the routes that refuse a request for having a body.
+var refusesAnyBody = []string{"PUT /api/v2/going-runs/{id}/reversal", "PUT /api/v2/assistant-runs/{id}/reversal"}
 
 const heldGroups = 4
 
@@ -175,7 +175,7 @@ func TestALargeBodyWaitsForRoomOnEveryV2Route(t *testing.T) {
 	var waiting []string
 	steps := map[string][]testserver.TourStep{}
 	for _, step := range testserver.TourSteps() {
-		if !reads[step.Route()] || step.Route() == refusesAnyBody {
+		if !reads[step.Route()] || slices.Contains(refusesAnyBody, step.Route()) {
 			continue
 		}
 		if steps[step.Route()] == nil {

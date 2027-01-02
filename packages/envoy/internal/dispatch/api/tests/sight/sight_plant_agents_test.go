@@ -350,6 +350,7 @@ func (p sightPlanter) plantCommandBar(issue sightSeeded) {
 		for _, path := range []string{"", "/plan", "/events"} {
 			p.call("GET /api/v2/going-runs/{id}"+path, "/api/v2/going-runs/"+run.ID+path, nil)
 		}
+		p.call("GET /api/v2/assistant-runs/{id}", "/api/v2/assistant-runs/"+run.ID, nil)
 	}
 	request, asked := p.wrote("a question to the command bar", p.as(apitest.SightControl, http.MethodPost, "/api/v2/going-requests", map[string]any{
 		"words": "What stands there?" + p.f.Plant("planted92request", "the words of the member's question to the command bar", "going_runs")}), http.StatusCreated, "planted92request")
@@ -359,6 +360,7 @@ func (p sightPlanter) plantCommandBar(issue sightSeeded) {
 		p.say("going_events", "request_id", request.ID, "planted92answer", "a word of the answer to that question")
 		p.call("GET /api/v2/going-requests/{id}/stream", "/api/v2/going-requests/"+request.ID+"/stream", nil)
 		p.call("GET /api/v2/going-runs/{id}", "/api/v2/going-runs/"+request.ID, nil)
+		p.call("GET /api/v2/assistant-runs/{id}", "/api/v2/assistant-runs/"+request.ID, nil)
 	}
 }
 
@@ -555,6 +557,7 @@ func (p sightPlanter) plantOwnRun(who, login, token, issue string) string {
 		if login == apitest.SightControl {
 			p.keep("run", run.ID)
 			p.call("GET /api/v2/going-runs/{id}/plan", plan, nil)
+			p.call("GET /api/v2/assistant-runs/{id}", "/api/v2/assistant-runs/"+run.ID, nil)
 		}
 	}
 	return run.ID

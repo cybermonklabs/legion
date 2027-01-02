@@ -286,8 +286,13 @@ func TestEveryRouteThatCanStreamIsTimedByItsResponse(t *testing.T) {
 			rig.requireTimedAtItsFirstByte(t, route, "2xx", bySlug(owner, file), "alice")
 		},
 		"GET /api/v2/going-requests/{id}/stream": going("/api/v2/going-requests/"),
-		"GET /api/v2/asks/{id}/rewrites/stream":  rewriteDraft("/api/v2/asks/"),
-		"GET /api/v2/asks/{id}/rewrite":          jsonOrStream(func(_ *testing.T, _ durationRig, ask string) string { return "/api/v2/asks/" + ask + "/rewrite" }),
+		"GET /api/v2/assistant-runs/{id}": jsonOrStream(func(t *testing.T, rig durationRig, _ string) string {
+			run := apitest.StartCommandBarRun(t, rig.handler, "alice")
+			apitest.WantStatus(t, "stop the run", apitest.DispatchRequest(t, rig.handler, http.MethodPatch, "/api/v2/assistant-runs/"+run, map[string]string{"state": "stopped"}, "alice"), http.StatusOK)
+			return "/api/v2/assistant-runs/" + run
+		}),
+		"GET /api/v2/asks/{id}/rewrites/stream": rewriteDraft("/api/v2/asks/"),
+		"GET /api/v2/asks/{id}/rewrite":         jsonOrStream(func(_ *testing.T, _ durationRig, ask string) string { return "/api/v2/asks/" + ask + "/rewrite" }),
 		"GET /api/v2/definitions/{id}": jsonOrStream(func(t *testing.T, rig durationRig, ask string) string {
 			var id string
 			if err := rig.store.Pool.QueryRow(t.Context(), `

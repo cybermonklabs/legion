@@ -17,9 +17,9 @@ A reader that asks for trees (`Dispatch-Trees: 1`) gets the display tree of the 
 The tree is built when the frame is read and stored nowhere: a stored tree would reach readers that did not ask for it, and would outlive the hour that an answer is kept.
 A frame that withdraws the answer has no tree.
 
-To stop your answer, send `PUT /api/v2/going-requests/{id}/cancellation`, omitting `reason` or setting it to `stopped`.
+To stop your answer, send `PATCH /api/v2/assistant-runs/{id}` with `state: withdrawn`, omitting `reason` or setting it to `stopped`.
 Use `reason: superseded` when another question replaces it.
-Send the cancellation even when another server runs the answer.
+Send the withdrawal even when another server runs the answer.
 
 An answer goes to the credential that asked for it.
 Every personal token of a person counts as that credential while every project is public.

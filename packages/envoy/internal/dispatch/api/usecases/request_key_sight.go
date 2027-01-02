@@ -156,7 +156,7 @@ func (s *Server) refuseKept(w http.ResponseWriter, r *http.Request, names routin
 		}
 		switch {
 		case names == routing.KeptRun && held.StoredSuccess() != nil:
-			return (&apigoing.Server{Server: s.Server}).RequireStartedRun(r, held.Response)
+			return (&apigoing.Server{Server: s.Server}).RequireStartedRun(r.Context(), held.Response)
 		case names == routing.KeptAgent:
 			return s.refuseUnseenAgent(w, r)
 		}

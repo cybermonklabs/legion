@@ -1,0 +1,463 @@
+//go:build testhooks
+
+package routes_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+const (
+	oldQuestions     = "/api/v2/going-requests"
+	oldRuns          = "/api/v2/going-runs"
+	assistantRuns    = "/api/v2/assistant-runs"
+	assistantProject = "ASSIST"
+)
+
+type assistantCallers struct {
+	*callerfixture.CallerWorld
+	target  callerfixture.CallerTarget
+	callers []callerfixture.CapturedCaller
+}
+
+// newAssistantCallers has each captured caller, and two that none of them is: a session with the scope person
+// that is bound to one project, and a personal token that reads alone.
+func newAssistantCallers(t *testing.T) assistantCallers {
+	t.Helper()
+	world := callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t), callerfixture.CallerQuiet)
+	apitest.RequireTaken(t, "create the project of the callers", apitest.DispatchRequest(t, world.Handler, http.MethodPost, "/api/v2/projects",
+		map[string]string{"key": assistantProject, "name": "The project of the callers"}, "alice"), http.StatusCreated)
+	world.Privatize(t)
+	w := assistantCallers{CallerWorld: world, target: callerfixture.CallerTarget{Project: assistantProject, Projects: []string{assistantProject}, Person: true}}
+	w.callers = slices.DeleteFunc(slices.Clone(callerfixture.CapturedCallers()), func(kind callerfixture.CapturedCaller) bool { return kind.Only != nil })
+	reads := apitest.MintPersonalToken(t, w.Handler, "alice", "reads", []string{model.ScopePerson, model.ScopeRead}).Token
+	w.callers = append(w.callers,
+		callerfixture.CapturedCaller{Id: "personal-read-only", Present: callerfixture.CallerPresentsBearer(
+			func(*testing.T, *callerfixture.CallerWorld, callerfixture.CallerTarget) string { return reads })},
+		callerfixture.CapturedCaller{Id: "session-tied-with-person", Present: callerfixture.CallerBrokered(
+			func(_ *testing.T, w *callerfixture.CallerWorld, target callerfixture.CallerTarget) string {
+				return w.SessionToken("ses_caller_tied001", model.ScopePerson, []string{target.Project})
+			})})
+	return w
+}
+
+type assistantReply struct {
+	status            int
+	code, whole, made string
+}
+
+func (reply assistantReply) short() string {
+	return strings.TrimSpace(fmt.Sprint(reply.status, " ", reply.code))
+}
+
+func (w assistantCallers) ask(t *testing.T, kind callerfixture.CapturedCaller, send callerfixture.CallerSend) assistantReply {
+	t.Helper()
+	if send.Method != http.MethodGet {
+		send.Header = http.Header{contracts.IdempotencyKeyHeader: {uuid.NewString()}}
+	}
+	request := kind.Present(t, w.CallerWorld, send, w.target)
+	response := httptest.NewRecorder()
+	w.Handler.ServeHTTP(response, request)
+	reply := callerfixture.CallerReplyOf(t, send.Method+" "+send.Target, response.Code, response.Result().Header,
+		bytes.NewReader(response.Body.Bytes()), request.Header.Get(contracts.IdempotencyKeyHeader))
+	answer := assistantReply{status: response.Code, code: reply.Code, whole: callerReplyWithCaller(reply)}
+	if response.Code == http.StatusCreated {
+		answer.made = apitest.DecodeBody[struct{ ID string }](t, response).ID
+	}
+	return answer
+}
+
+// TestEachCallerAsksEndsAndReadsTheAssistantAsAtTheOldAddresses sends one request as each caller to the old address and
+// to its successor. moved holds the answers of the old address that the successor gives in another form.
+func TestEachCallerAsksEndsAndReadsTheAssistantAsAtTheOldAddresses(t *testing.T) {
+	t.Parallel()
+	w := newAssistantCallers(t)
+	type sends func(t *testing.T, kind callerfixture.CapturedCaller, final bool) (callerfixture.CallerSend, bool)
+	caller := func(id string) callerfixture.CapturedCaller {
+		return w.callers[slices.IndexFunc(w.callers, func(kind callerfixture.CapturedCaller) bool { return kind.Id == id })]
+	}
+	browser := caller("cookie")
+	asker := map[string]callerfixture.CapturedCaller{oldQuestions: browser, oldRuns: caller("personal-person")}
+	var started []string
+	question := map[string]any{"words": "Which way does it go?"}
+	creates := func(old, kind string, body map[string]any) sends {
+		return func(_ *testing.T, _ callerfixture.CapturedCaller, final bool) (callerfixture.CallerSend, bool) {
+			if !final {
+				return callerfixture.CallerSend{Method: http.MethodPost, Target: old, Body: body}, true
+			}
+			asked := maps.Clone(body)
+			asked["kind"] = kind
+			return callerfixture.CallerSend{Method: http.MethodPost, Target: assistantRuns, Body: asked}, true
+		}
+	}
+	// of sends a request about what is made at old, by the caller itself where own is set and by one asker for every caller otherwise.
+	of := func(old string, own bool, was, is func(id string) callerfixture.CallerSend) sends {
+		return func(t *testing.T, kind callerfixture.CapturedCaller, final bool) (callerfixture.CallerSend, bool) {
+			by := asker[old]
+			if own {
+				by = kind
+			}
+			made := w.ask(t, by, callerfixture.CallerSend{Method: http.MethodPost, Target: old, Body: question}).made
+			if old == oldRuns && made != "" {
+				started = append(started, made)
+			}
+			if final {
+				return is(made), made != ""
+			}
+			return was(made), made != ""
+		}
+	}
+	withdrawal := func(own bool) sends {
+		return of(oldQuestions, own, func(id string) callerfixture.CallerSend {
+			return callerfixture.CallerSend{Method: http.MethodPut, Target: oldQuestions + "/" + id + "/cancellation", Body: map[string]string{"reason": "superseded"}}
+		}, func(id string) callerfixture.CallerSend {
+			return callerfixture.CallerSend{Method: http.MethodPatch, Target: assistantRuns + "/" + id, Body: map[string]string{"state": "withdrawn", "reason": "superseded"}}
+		})
+	}
+	stop := func(own bool) sends {
+		return of(oldRuns, own, func(id string) callerfixture.CallerSend {
+			return callerfixture.CallerSend{Method: http.MethodPut, Target: oldRuns + "/" + id + "/state", Body: map[string]string{"state": "stopped"}}
+		}, func(id string) callerfixture.CallerSend {
+			return callerfixture.CallerSend{Method: http.MethodPatch, Target: assistantRuns + "/" + id, Body: map[string]string{"state": "stopped"}}
+		})
+	}
+	read := func(own bool) sends {
+		return of(oldRuns, own, func(id string) callerfixture.CallerSend {
+			return callerfixture.CallerSend{Method: http.MethodGet, Target: oldRuns + "/" + id}
+		}, func(id string) callerfixture.CallerSend {
+			return callerfixture.CallerSend{Method: http.MethodGet, Target: assistantRuns + "/" + id}
+		})
+	}
+	const noRun, noScope, readOnly = "404 GOING_RUN_NOT_FOUND", "403 OAUTH_SCOPE_REQUIRED", "403 READ_ONLY_TOKEN"
+	for _, c := range []struct {
+		name            string
+		done            int
+		send            sends
+		moved           map[string]string
+		taken, refused  []string
+		refusedReadOnly bool
+	}{
+		{name: "a question", done: http.StatusCreated, send: creates(oldQuestions, "question", question),
+			taken: []string{"cookie", "session-own", "personal-noscope"}, refused: []string{"none", "read-only"}},
+		{name: "a question of a project that some do not see", done: http.StatusCreated,
+			send:  creates(oldQuestions, "question", map[string]any{"words": "What stands there?", "project": assistantProject}),
+			taken: []string{"cookie"}, refused: []string{"none", "outsider"}},
+		{name: "a run", done: http.StatusCreated, send: creates(oldRuns, "run", question),
+			moved: map[string]string{"403 PROJECT_SCOPE_DEPLOYMENT": "403 RUN_NEEDS_PERSON_CREDENTIAL"},
+			taken: []string{"personal-person"}, refused: []string{"session-own", "personal-noscope", "session-tied-with-person"}},
+		{name: "the withdrawal of an own question", done: http.StatusOK, send: withdrawal(true),
+			taken: []string{"cookie", "session-own", "personal-noscope"}},
+		{name: "the withdrawal of a question that a browser asked", done: http.StatusOK, send: withdrawal(false),
+			moved: map[string]string{"404 GOING_REQUEST_NOT_FOUND": noRun},
+			taken: []string{"cookie"}, refused: []string{"none", "session-own", "personal-person", "outsider"}},
+		{name: "the stop of an own run", done: http.StatusOK, send: stop(true), taken: []string{"personal-person"}},
+		{name: "the stop of a run that a personal token started", done: http.StatusOK, send: stop(false),
+			taken: []string{"cookie", "personal-person"}, refused: []string{"none", "personal-noscope", "session-tied-with-person", "outsider"}},
+		{name: "a read of an own run", done: http.StatusOK, send: read(true), taken: []string{"personal-person"}},
+		{name: "a read of a run that a personal token started", done: http.StatusOK, send: read(false), moved: map[string]string{noScope: noRun},
+			taken: []string{"cookie", "personal-person"}, refused: []string{"none", "personal-noscope", "outsider", "personal-read-only"}, refusedReadOnly: true},
+	} {
+		got := map[string]string{}
+		for _, kind := range w.callers {
+			old, sent := c.send(t, kind, false)
+			if !sent {
+				continue
+			}
+			final, _ := c.send(t, kind, true)
+			was, is := w.ask(t, kind, old), w.ask(t, kind, final)
+			got[kind.Id] = is.short()
+			moved, moves := c.moved[was.short()]
+			switch {
+			case c.refusedReadOnly && is.short() == readOnly && (was.status == c.done || was.short() == noRun):
+			case moves:
+				if is.short() != moved {
+					t.Errorf("%s, as %s: the old address answered %s and the final one %s, want %s", c.name, kind.Id, was.whole, is.whole, moved)
+				}
+			case was.whole != is.whole:
+				t.Errorf("%s, as %s:\n\tthe old address answered %s\n\tthe final one answered %s", c.name, kind.Id, was.whole, is.whole)
+			}
+			for _, id := range started {
+				w.ask(t, browser, callerfixture.CallerSend{Method: http.MethodPut, Target: oldRuns + "/" + id + "/state", Body: map[string]string{"state": "stopped"}})
+			}
+			started = nil
+		}
+		for _, id := range c.taken {
+			if got[id] != fmt.Sprint(c.done) {
+				t.Errorf("%s, as %s: %q, want %d", c.name, id, got[id], c.done)
+			}
+		}
+		for _, id := range c.refused {
+			if !strings.HasPrefix(got[id], "4") {
+				t.Errorf("%s, as %s: %q, want a refusal", c.name, id, got[id])
+			}
+		}
+	}
+}
+
+func membersOf(t *testing.T, what string, response *httptest.ResponseRecorder, status int) map[string]any {
+	t.Helper()
+	return apitest.DecodeBody[map[string]any](t, apitest.WantStatus(t, what, response, status))
+}
+
+// asTheOldRun is a run of the final address in the form of the old one.
+func asTheOldRun(t *testing.T, answer map[string]any) map[string]any {
+	t.Helper()
+	run, held := answer["run"].(map[string]any)
+	if !held || answer["question"] != nil || answer["kind"] != "run" {
+		t.Fatalf("the answer of a run is %v", answer)
+	}
+	old := maps.Clone(run)
+	for _, name := range []string{"id", "words", "created_at", "words_tree"} {
+		if value, set := answer[name]; set {
+			old[name] = value
+		}
+	}
+	if old["plan"] == nil {
+		delete(old, "plan")
+	}
+	return old
+}
+
+func requireSameMembers(t *testing.T, what string, is, was any) {
+	t.Helper()
+	if !reflect.DeepEqual(is, was) {
+		t.Errorf("%s answers %s, want what the old address holds: %s", what, apitest.MustEncode(t, is), apitest.MustEncode(t, was))
+	}
+}
+
+func TestAQuestionAtItsOwnAddressHoldsWhatTheOldOneDoes(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	asked := membersOf(t, "ask a question", apitest.DispatchRequest(t, handler, http.MethodPost, assistantRuns, map[string]any{"kind": "question", "words": " pelicans "}, "alice"), http.StatusCreated)
+	id, _ := asked["id"].(string)
+	question, _ := asked["question"].(map[string]any)
+	if asked["kind"] != "question" || asked["run"] != nil || asked["words"] != "pelicans" || question == nil || question["withdrawn_at"] != nil || asked["words_tree"] != nil {
+		t.Fatalf("a question answers %v", asked)
+	}
+	rig := testserver.GoingRoutesRig{Handler: handler, Server: served, Database: database}
+	rig.AwaitTerminal(t, id)
+	at := assistantRuns + "/" + id
+	requireSameMembers(t, "a read of the question", membersOf(t, "read the question", apitest.DispatchRequest(t, handler, http.MethodGet, at, nil, "alice"), http.StatusOK), asked)
+
+	for _, after := range []string{"", "1"} {
+		stream := func(target string) string {
+			request := apitest.Accepting(apitest.EventStream, apitest.NewDispatchRequest(t, http.MethodGet, target, nil, "alice"))
+			if after != "" {
+				request.Header.Set("Last-Event-ID", after)
+			}
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			return apitest.WantStatus(t, "the stream "+target, response, http.StatusOK).Body.String()
+		}
+		if was, is := stream(oldQuestions+"/"+id+"/stream"), stream(at); is != was || (is == "") != (after != "") {
+			t.Errorf("after frame %q the stream of the question is %q, want that of the old address: %q", after, is, was)
+		}
+	}
+	apitest.RequireStreamWhenNamed(t, handler, at, "alice")
+
+	withdrawn := membersOf(t, "withdraw the question", apitest.DispatchRequest(t, handler, http.MethodPatch, at, map[string]string{"state": "withdrawn"}, "alice"), http.StatusOK)
+	if part, _ := withdrawn["question"].(map[string]any); part == nil || part["withdrawn_at"] == nil {
+		t.Errorf("a question that was withdrawn answers %v, want its time", withdrawn)
+	}
+	requireSameMembers(t, "a read of the withdrawn question", membersOf(t, "read it", apitest.DispatchRequest(t, handler, http.MethodGet, at, nil, "alice"), http.StatusOK), withdrawn)
+}
+
+func TestARunAtItsOwnAddressHoldsWhatTheOldOneDoes(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCookieCommandWitness(t, storetest.Open(t), false)
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Tide table")
+	path, client := w.Propose(t, "Rename the table", apitest.E4Rename(t, issue, "Tides of the north"))
+	plan := w.ReadPlan(t, path)
+	at := assistantRuns + "/" + plan.Run
+	same := func(when string) map[string]any {
+		t.Helper()
+		is := asTheOldRun(t, membersOf(t, "read the run "+when, apitest.DispatchRequest(t, w.Alice, http.MethodGet, at, nil, ""), http.StatusOK))
+		requireSameMembers(t, "a read of the run "+when, is, membersOf(t, "read it at the old address", apitest.DispatchRequest(t, w.Alice, http.MethodGet, path, nil, ""), http.StatusOK))
+		return is
+	}
+	waiting := same("that waits for its review")
+	requireSameMembers(t, "the plan of the run", waiting["plan"], membersOf(t, "read the plan", apitest.DispatchRequest(t, w.Alice, http.MethodGet, path+"/plan", nil, ""), http.StatusOK))
+
+	approval := map[string]any{"decision": "approve", "plan": plan.Number, "version": plan.Version, "rows": []map[string]any{{"row": 0, "tick": true}}}
+	token := apitest.MintPersonalToken(t, w.Alice, "", "of the person", []string{model.ScopePerson, model.ScopeApprove}).Token
+	apitest.WantAccess(t, "a personal token approves the plan", apitest.AgentRequest(t, w.Handler, http.MethodPut, at+"/plan-review", approval, token), http.StatusForbidden, apicode.OAuthScopeRequired)
+	if apitest.DispatchRequest(t, w.Bob, http.MethodPut, at+"/plan-review", approval, "").Code != http.StatusNotFound {
+		t.Error("another person's review of the plan is not told that there is no such run")
+	}
+	requireSameMembers(t, "the run after the refused reviews", same("after the refused reviews"), waiting)
+
+	reviewed := membersOf(t, "approve the plan", apitest.KeyedRequest(t, w.Alice, http.MethodPut, at+"/plan-review", approval, "", "review"), http.StatusOK)
+	requireSameMembers(t, "the review", reviewed, membersOf(t, "read the approved plan", apitest.DispatchRequest(t, w.Alice, http.MethodGet, path+"/plan", nil, ""), http.StatusOK))
+	apitest.ApplyCommandRows(t, client, plan.Run, []int{0})
+	apitest.E4IssueTitle(t, w.Alice, issue, "", "Tides of the north")
+	if ended := same("that carried out its plan"); ended["undoable"] != true {
+		t.Errorf("the run that changed an issue answers %v, want that it can be undone", ended)
+	}
+	if was, is := apitest.StreamRequest(t, w.Alice, path+"/events", ""), apitest.StreamRequest(t, w.Alice, at, ""); is.Code != http.StatusOK || is.Body.String() == "" || is.Body.String() != was.Body.String() {
+		t.Errorf("the stream of the run answers %d %q, want that of the old address: %q", is.Code, is.Body, was.Body)
+	}
+
+	for body, code := range map[string]apicode.Code{`{}`: apicode.GoingPlanReviewInput, `{"rows":[0]}`: apicode.GoingPlanReviewInput, `[0]`: apicode.InvalidInput} {
+		request := apitest.NewDispatchRequest(t, http.MethodPut, at+"/reversal", json.RawMessage(body), "")
+		request.Header.Set(contracts.IdempotencyKeyHeader, "reversal")
+		response := httptest.NewRecorder()
+		w.Alice.ServeHTTP(response, request)
+		apitest.WantAccess(t, "a reversal with the body "+body, response, http.StatusBadRequest, code)
+	}
+	undone := membersOf(t, "undo the run under the key of the refused reversal", apitest.KeyedRequest(t, w.Alice, http.MethodPut, at+"/reversal", nil, "", "reversal"), http.StatusOK)
+	apitest.E4IssueTitle(t, w.Alice, issue, "", "Tide table")
+	requireSameMembers(t, "the reversal", undone, membersOf(t, "undo the run at the old address", apitest.DispatchRequest(t, w.Alice, http.MethodPut, path+"/reversal", nil, ""), http.StatusOK))
+}
+
+func TestARequestOfTheAssistantThatFitsTheOtherKindIsRefused(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	made := func(body map[string]any) string {
+		id, _ := membersOf(t, "ask", apitest.DispatchRequest(t, handler, http.MethodPost, assistantRuns, body, "alice"), http.StatusCreated)["id"].(string)
+		return assistantRuns + "/" + id
+	}
+	question, run := made(map[string]any{"kind": "question", "words": "Why?"}), made(map[string]any{"kind": "run", "words": "Look."})
+	before := countAssistantRows(t, database)
+	for _, c := range []struct {
+		name, method, target string
+		body                 any
+		status               int
+		code                 apicode.Code
+	}{
+		{"a question stopped", http.MethodPatch, question, map[string]any{"state": "stopped"}, 404, apicode.GoingRunNotFound},
+		{"a run withdrawn", http.MethodPatch, run, map[string]any{"state": "withdrawn"}, 404, apicode.GoingRunNotFound},
+		{"a run stopped for a reason", http.MethodPatch, run, map[string]any{"state": "stopped", "reason": "stopped"}, 400, apicode.InvalidBody},
+		{"a run put to work", http.MethodPatch, run, map[string]any{"state": "working"}, 400, apicode.InvalidInput},
+		{"a change that names no state", http.MethodPatch, run, map[string]any{}, 400, apicode.InvalidInput},
+		{"a change that names two states", http.MethodPatch, run, json.RawMessage(`{"state":"withdrawn","state":"stopped"}`), 400, apicode.InvalidInput},
+		{"a question at a level", http.MethodPost, assistantRuns, map[string]any{"kind": "question", "words": "Why?", "level": "deep"}, 400, apicode.GoingInput},
+		{"a question that goes on with a run", http.MethodPost, assistantRuns, map[string]any{"kind": "question", "words": "Why?", "continues": uuid.NewString()}, 400, apicode.GoingInput},
+		{"a question that files an issue", http.MethodPost, assistantRuns, map[string]any{"kind": "question", "words": "Why?", "new_issue": true}, 400, apicode.GoingInput},
+		{"a run of a project", http.MethodPost, assistantRuns, map[string]any{"kind": "run", "words": "Look.", "project": "ANY"}, 400, apicode.GoingInput},
+		{"a run of another mode", http.MethodPost, assistantRuns, map[string]any{"kind": "run", "words": "Look.", "mode": "never"}, 400, apicode.InvalidInput},
+		{"what is of no kind", http.MethodPost, assistantRuns, map[string]any{"words": "Look."}, 400, apicode.InvalidInput},
+		{"words of space alone", http.MethodPost, assistantRuns, map[string]any{"kind": "run", "words": " "}, 400, apicode.GoingInput},
+	} {
+		apitest.WantAccess(t, c.name, apitest.DispatchRequest(t, handler, c.method, c.target, c.body, "alice"), c.status, c.code)
+	}
+	if after := countAssistantRows(t, database); after != before {
+		t.Errorf("the refused requests left %d questions and runs, want %d", after, before)
+	}
+	if state := asTheOldRun(t, membersOf(t, "read the run", apitest.DispatchRequest(t, handler, http.MethodGet, run, nil, "alice"), http.StatusOK))["state"]; state == "stopped" {
+		t.Error("a refused change stopped the run")
+	}
+}
+
+func countAssistantRows(t *testing.T, database *store.Store) int64 {
+	t.Helper()
+	return apitest.CountRows(t, database, `select (select count(*) from going_requests) + (select count(*) from going_runs)`)
+}
+
+// TestAWriteOfTheAssistantIsMadeOnceUnderItsKey repeats each write under its key, and once more after the kept answer is
+// lost: a repeat then says that the write was made, but for the reversal, which goes on and answers.
+func TestAWriteOfTheAssistantIsMadeOnceUnderItsKey(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCookieCommandWitness(t, storetest.Open(t), false)
+	made := func(body map[string]any) string {
+		id, _ := membersOf(t, "ask", apitest.DispatchRequest(t, w.Alice, http.MethodPost, assistantRuns, body, ""), http.StatusCreated)["id"].(string)
+		return assistantRuns + "/" + id
+	}
+	question, run := map[string]any{"kind": "question", "words": "Why?"}, map[string]any{"kind": "run", "words": "Look."}
+	review := func(rows bool) (string, any) {
+		issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Log of the dock")
+		path, client := w.Propose(t, "Rename the log", apitest.E4Rename(t, issue, "Log of the harbor"))
+		plan := w.ReadPlan(t, path)
+		at := assistantRuns + "/" + plan.Run
+		if !rows {
+			return at + "/plan-review", map[string]any{"decision": "reject", "plan": plan.Number, "version": plan.Version}
+		}
+		apitest.RequireCommandStatus(t, "approve the plan", w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
+		apitest.ApplyCommandRows(t, client, plan.Run, []int{0})
+		return at + "/reversal", nil
+	}
+	reviewed, rejection := review(false)
+	reversed, _ := review(true)
+	for _, write := range []struct {
+		name, method, target string
+		body                 any
+		status, lost         int
+	}{
+		{"a question", http.MethodPost, assistantRuns, question, 201, 409},
+		{"a run", http.MethodPost, assistantRuns, run, 201, 409},
+		{"a withdrawal", http.MethodPatch, made(question), map[string]any{"state": "withdrawn"}, 200, 409},
+		{"a stop", http.MethodPatch, made(run), map[string]any{"state": "stopped"}, 200, 409},
+		{"a review", http.MethodPut, reviewed, rejection, 200, 409},
+		{"a reversal", http.MethodPut, reversed, nil, 200, 200},
+	} {
+		key := strings.ReplaceAll(write.name, " ", "-")
+		send := func() *httptest.ResponseRecorder {
+			return apitest.KeyedRequest(t, w.Alice, write.method, write.target, write.body, "", key)
+		}
+		first := apitest.WantStatus(t, write.name, send(), write.status)
+		rows := countAssistantRows(t, w.Db)
+		again := apitest.WantStatus(t, write.name+" sent again", send(), write.status)
+		if again.Header().Get(contracts.IdempotencyReplayedHeader) == "" || again.Body.String() != first.Body.String() {
+			t.Errorf("%s sent again answers %v %s, want the first answer, replayed: %s", write.name, again.Header(), again.Body, first.Body)
+		}
+		apitest.LoseAnswer(t, w.Db, key)
+		lost := send()
+		if code := apitest.DecodeBody[struct{ Code string }](t, lost).Code; lost.Code != write.lost || (lost.Code == http.StatusConflict) != (code == contracts.IdempotencyKeyCommitted) {
+			t.Errorf("%s whose first answer was lost, sent again: %d %s, want %d", write.name, lost.Code, lost.Body, write.lost)
+		}
+		if after := countAssistantRows(t, w.Db); after != rows {
+			t.Errorf("%s sent three times under one key left %d questions and runs, want %d", write.name, after, rows)
+		}
+	}
+}
+
+// TestARepeatedQuestionGoesToTheCredentialThatAskedIt: the old address also gives its person the answer that their
+// session was given, and the final one does not, since a read of the question does not either.
+func TestARepeatedQuestionGoesToTheCredentialThatAskedIt(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
+	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.BrokerTestPerson, "full", "")
+	for _, c := range []struct {
+		address  string
+		question map[string]any
+		replays  bool
+	}{
+		{oldQuestions, map[string]any{"words": "Which way?"}, true},
+		{assistantRuns, map[string]any{"kind": "question", "words": "Which way?"}, false},
+	} {
+		asker, key := agentOfThePerson(t, rig, "the session"), uuid.NewString()
+		first := asker.send(t, c.address, c.question, key)
+		requireWritten(t, "the session asks at "+c.address, first, http.StatusCreated)
+		if again := asker.send(t, c.address, c.question, key); !isKeptAnswer(again, http.StatusCreated) || again.Body.String() != first.Body.String() {
+			t.Errorf("the session repeats at %s: %d %s, want the first answer", c.address, again.Code, again.Body)
+		}
+		if again := personAtSignIn(rig.Handler).send(t, c.address, c.question, key); isKeptAnswer(again, http.StatusCreated) != c.replays {
+			t.Errorf("its person repeats at %s: %d %s, want the first answer: %t", c.address, again.Code, again.Body, c.replays)
+		} else if !c.replays {
+			apitest.WantAccess(t, "its person repeats at "+c.address, again, http.StatusNotFound, apicode.GoingRunNotFound)
+		}
+		if !c.replays {
+			apitest.WantAccess(t, "another session repeats at "+c.address, agentOfThePerson(t, rig, "another session").send(t, c.address, c.question, key),
+				http.StatusNotFound, apicode.GoingRunNotFound)
+		}
+	}
+}

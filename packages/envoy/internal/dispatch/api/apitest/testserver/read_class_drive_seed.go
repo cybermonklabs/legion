@@ -597,13 +597,15 @@ func (w *DriveWorld) SeedWrites(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode the writer's actor: %v", err)
 	}
-	var going string
-	facts.Row(t, w.Raw.Pool, &going, `
-		insert into going_requests (author, project, words, created_at, ends_at)
-		values ($1::jsonb, '', 'what happened to the pod?', now() - interval '2 minutes', now() - interval '90 seconds')
-		returning id::text
-	`, author)
-	w.Values["going"] = going
+	for _, question := range []string{"going", "assistantQuestion"} {
+		var id string
+		facts.Row(t, w.Raw.Pool, &id, `
+			insert into going_requests (author, project, words, created_at, ends_at)
+			values ($1::jsonb, '', 'what happened to the pod?', now() - interval '2 minutes', now() - interval '90 seconds')
+			returning id::text
+		`, author)
+		w.Values[question] = id
+	}
 	w.SeedAgentTask(t, apitest.DriveSession)
 	w.Values["taskSession"] = apitest.DriveSession
 }

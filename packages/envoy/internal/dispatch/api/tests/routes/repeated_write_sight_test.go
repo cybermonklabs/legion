@@ -76,9 +76,11 @@ func isKeptAnswer(answer *httptest.ResponseRecorder, status int) bool {
 
 var stepsSentByAToken = []string{
 	"PATCH /api/v2/agents/{session_id}",
+	"PATCH /api/v2/assistant-runs/{id}: a run",
 	"PATCH /api/v2/issues/{key}: its design gates alone",
 	"PATCH /api/v2/projects/{key}: its gated steps, by the deployment's daemon",
 	"POST /api/v2/artifacts/{id}/asks: dry run",
+	"POST /api/v2/assistant-runs: a run",
 	"POST /api/v2/comments/{id}/replies",
 	"POST /api/v2/going-runs",
 	"POST /api/v2/issues/{key}/asks: dry run",
@@ -95,6 +97,8 @@ var stepsSentByAToken = []string{
 	"POST /api/v2/projects/{key}/legion-outages",
 	"POST /api/v2/projects/{key}/spec-check-results",
 	"PUT /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report",
+	"PUT /api/v2/assistant-runs/{id}/plan-review",
+	"PUT /api/v2/assistant-runs/{id}/reversal",
 	"PUT /api/v2/going-runs/{id}/plan-review",
 	"PUT /api/v2/going-runs/{id}/reversal",
 	"PUT /api/v2/going-runs/{id}/state",
@@ -327,6 +331,8 @@ func repeatedWrites(of apitest.ProjectFixture) []repeatedWrite {
 		{"a comment on v2", "/api/v2/issues/" + of.Issue + "/comments", comment, true, true},
 		{"a question of the project", "/api/v2/going-requests", map[string]any{"words": "What of " + of.Key + "?", "project": of.Key}, true, false},
 		{"a question of every project", "/api/v2/going-requests", map[string]any{"words": "What of " + of.Key + " and the others?"}, false, false},
+		{"a question of the project at its own address", "/api/v2/assistant-runs", map[string]any{"kind": "question", "words": "What of " + of.Key + "?", "project": of.Key}, true, false},
+		{"a question of every project at its own address", "/api/v2/assistant-runs", map[string]any{"kind": "question", "words": "What of " + of.Key + " and the others?"}, false, false},
 	}
 }
 
