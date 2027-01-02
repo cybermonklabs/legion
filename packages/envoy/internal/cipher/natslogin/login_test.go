@@ -14,14 +14,39 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/logindb"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestALoginWithoutADatabaseNamesTheSetting(t *testing.T) {
 	t.Parallel()
-	if _, err := Open(t.Context(), Options{}); err == nil || !strings.Contains(err.Error(), config.NATSLoginDatabaseVariable) {
-		t.Fatalf("a login with no address and no other database: %v, want an error that names %s", err, config.NATSLoginDatabaseVariable)
+	_, login := Open(t.Context(), Options{})
+	_, database := OpenDatabase(t.Context(), config.NATSCallout{}, nil, nil)
+	for name, err := range map[string]error{"a login": login, "its database alone": database} {
+		if err == nil || !strings.Contains(err.Error(), config.NATSLoginDatabaseVariable) {
+			t.Errorf("%s with no address and no other database: %v, want an error that names %s", name, err, config.NATSLoginDatabaseVariable)
+		}
+	}
+}
+
+func TestALoginLogsWhereItsProgramSays(t *testing.T) {
+	logs := &logtest.Buffer{}
+	login, err := Open(t.Context(), Options{Registry: metrics.New(), Log: slog.New(slog.NewTextHandler(logs, nil)), NATS: config.NATSCallout{
+		URLs: []string{"nats://hub.example"}, LoginDatabaseURL: storetest.DatabaseURL(t), PathPoolSize: 2,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(login.Close)
+	if err := login.Database.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	login.Paths.Log()
+	for _, line := range []string{"the NATS login's database", "session mail paths"} {
+		if !strings.Contains(logs.String(), line) {
+			t.Errorf("the program's log has no line %q: %s", line, logs)
+		}
 	}
 }
 
