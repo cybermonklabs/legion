@@ -14,11 +14,9 @@ import {
   useState,
 } from "react";
 import { useNavigate } from "react-router-dom";
-import { useErrorControl } from "../../../components/PageError";
 import { RefreshFailed } from "../../../components/RefreshFailed";
 import { abortOnReaderAct, focusForFollowing } from "../../../components/reader-acts";
 import { KEPT_SCROLLER } from "../../../components/scroll-box-names";
-import type { PageRead } from "../../../lib/page-read";
 import { textMutedOnCanvas } from "../../../theme/classes";
 import {
   pageInkText,
@@ -54,7 +52,7 @@ import {
   STATE_LINES,
 } from "../page-words";
 import { usePressFocus } from "../press-focus";
-import { FailedReadLine, type FailedReadLineProps } from "../slots/failed-read-line";
+import { FailedReadLine, RefusedReadLine } from "../slots/failed-read-line";
 import { useFollowing } from "../slots/following";
 import type { DrawnRow } from "../tree-fold";
 import { nodesInOrder, rowKeyOf } from "../tree-keys";
@@ -78,6 +76,7 @@ export function DecisionsFilterBody({
   addressActs,
   artifacts,
   emptyLine,
+  failed,
   holdsEscape,
   isClosed,
   issue,
@@ -93,6 +92,7 @@ export function DecisionsFilterBody({
   addressActs?: RefObject<AbortController | undefined>;
   artifacts: ReadonlyMap<string, Artifact>;
   emptyLine: string;
+  failed: OutlineReads["failed"];
   holdsEscape: boolean;
   isClosed: boolean;
   issue: IssueDetails;
@@ -106,8 +106,18 @@ export function DecisionsFilterBody({
   view: TreeNode;
 }): ReactNode {
   const navigate = useNavigate();
-  const { errors, failures, parts, reads, readsHeld, retry, retrying, unreadable, writeUps } =
-    useDecisionsEntries({ issue, reader, root, view });
+  const {
+    changeReads,
+    errors,
+    failures,
+    parts,
+    reads,
+    readsHeld,
+    retry,
+    retrying,
+    unreadable,
+    writeUps,
+  } = useDecisionsEntries({ issue, reader, root, view });
   const agentText = useCachedAgentText();
   const threads = useMemo(() => threadMarks(root), [root]);
   const { lines } = useKnownReferences();
@@ -547,10 +557,24 @@ export function DecisionsFilterBody({
             key={read}
             message={REFUSED_READ_WORDS[read]}
             onRetry={() => retry(read)}
-            read={reads[read]}
+            hashes={[reads[read].hash]}
             retrying={retrying.includes(read)}
+            stateNow={reads[read].stateNow}
           />
         ))}
+        {failed
+          .filter(({ key }) => changeReads.has(key))
+          .map((line) => (
+            <RefusedReadLine
+              error={line.error}
+              failure={line.failure}
+              hashes={line.hashes}
+              key={line.key}
+              message={line.message}
+              onRetry={line.retry}
+              retrying={line.retrying}
+            />
+          ))}
         {namesLine.map((line) => (
           <FailedReadLine
             error={line.error}
@@ -680,14 +704,6 @@ export function DecisionsFilterBody({
     </section>
   );
   return <PublishedReferenceNames published={published}>{drawnBody}</PublishedReferenceNames>;
-}
-
-function RefusedReadLine({
-  read,
-  ...line
-}: FailedReadLineProps & { readonly read: PageRead }): ReactNode {
-  const control = useErrorControl([read]);
-  return <FailedReadLine {...line} errorControl={control} stateNow={read.stateNow} />;
 }
 
 function rowOf(container: HTMLElement | null, id: string): HTMLElement | null {

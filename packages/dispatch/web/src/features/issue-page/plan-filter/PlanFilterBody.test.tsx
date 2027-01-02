@@ -1291,7 +1291,7 @@ function failedAs(
   out: boolean
 ): PlanReads {
   return {
-    failed: lines.map((line) => ({ ...line, retry: () => asked.push(line.read) })),
+    failed: lines.map((line) => ({ ...line, hashes: [], retry: () => asked.push(line.read) })),
     held: false,
     out,
     state: "failed",

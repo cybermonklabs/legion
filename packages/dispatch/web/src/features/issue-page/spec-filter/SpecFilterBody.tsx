@@ -90,7 +90,7 @@ import {
 } from "../page-words";
 import { usePressFocus } from "../press-focus";
 import { RowText, useOutOfTabOrder } from "../RowText";
-import { FailedReadLine } from "../slots/failed-read-line";
+import { FailedReadLine, RefusedReadLine } from "../slots/failed-read-line";
 import { specSummary } from "../spec-summary";
 import { treeContext } from "../target-naming";
 import {
@@ -205,6 +205,7 @@ export function SpecFilterBody({
     .map((group, at) => ({
       ...group,
       failed: group.reads.flatMap(({ failing, read }) => (failing ? [read] : [])),
+      hashes: group.reads.map(({ hash }) => hash),
       refusals: counted[at].refusals,
       speaks: counted[at].speaks,
       stands: counted[at].stands,
@@ -465,10 +466,11 @@ export function SpecFilterBody({
   const drawnBody = (
     <div className="mt-3 mb-8 flex w-full min-w-0 flex-col" data-spec-body="">
       {}
-      {unreadable.map(({ failed, line, message, refusals, speaks }) => (
-        <FailedReadLine
+      {unreadable.map(({ failed, hashes, line, message, refusals, speaks }) => (
+        <RefusedReadLine
           error={errorOf(failed)}
           failure={refusals}
+          hashes={hashes}
           key={line}
           message={message}
           onRetry={() => {

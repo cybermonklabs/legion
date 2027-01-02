@@ -1,10 +1,19 @@
 import type { Message } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { primarySpec } from "../../../api/issue-cache";
+import { useCachedReads } from "../../../api/page-error";
 import { myRepliesOwnerQuery } from "../../../api/queries";
 import { firstFocusableIn, focusLost, landWhole } from "../../../components/focus-place";
+import { useErrorControl } from "../../../components/PageError";
 import { focusGoesTo } from "../../../components/press-focus";
 import { useIsHuman } from "../../../hooks/useIsHuman";
 import { focusVisibleRing, pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
@@ -93,6 +102,18 @@ export function ThreadsView({
   const [marking, setMarking] = useState(false);
   const column = useRef<HTMLDivElement>(null);
   const missing = useRef<HTMLParagraphElement>(null);
+  const lost = useErrorControl(useCachedReads("hashes" in lookup ? lookup.hashes : []));
+  const noThread = useCallback(
+    (line: HTMLParagraphElement | null) => {
+      missing.current = line;
+      const left = lost(line);
+      return () => {
+        missing.current = null;
+        left?.();
+      };
+    },
+    [lost]
+  );
   if (opened !== undefined && !marking) setMarking(true);
   useQuery({
     ...myRepliesOwnerQuery({ issue: issue.key }),
@@ -155,7 +176,7 @@ export function ThreadsView({
         ) : lookup.kind === "missing" ? (
           <p
             className={`text-sm outline-none ${pageMutedText}`}
-            ref={missing}
+            ref={noThread}
             tabIndex={-1}
             {...pageChrome}
           >
@@ -171,6 +192,7 @@ export function ThreadsView({
             }
             message={ANSWER_LINES.threads_unreadable}
             onRetry={lookup.retry}
+            retryRef={lost}
             retrying={lookup.retrying}
           />
         ) : null

@@ -307,6 +307,7 @@ function renderBody(
         {...(addressActs === undefined ? {} : { addressActs })}
         artifacts={artifactsBySlug(issue)}
         emptyLine={EMPTY_LINE}
+        failed={NO_FAILED_READS}
         holdsEscape={false}
         inPage={main || stage}
         isClosed={isClosed}

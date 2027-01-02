@@ -1,9 +1,10 @@
 import { beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { type ProseMirrorNode, Schema } from "@legion/proof-editor/display";
+import { useQuery } from "@tanstack/react-query";
 import { act, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { refusal } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
 import {
@@ -16,6 +17,8 @@ import {
 import { answerQuestionOf, NAMED_QUESTION } from "../../__tests__/question-answers";
 import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
+import { issueAsksQuery, issueDocumentAsksQuery } from "../../api/queries";
+import { trackQueryFetches } from "../../api/query-refresh";
 import type { Artifact, Ask, IssueAskRow } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 
@@ -165,6 +168,69 @@ test("ProofDocument hands its decision blocks the indexed ask; the hosted card a
     answerAsk.mockRestore();
     getAsk.mockRestore();
     view.unmount();
+  }
+});
+
+function TreeQuestions(): null {
+  useQuery(issueAsksQuery("CORE-1"));
+  return null;
+}
+
+test("a question in a document other than the spec keeps its form and the focus in it when Dispatch refuses the questions, which the tree of the issue reads too", async () => {
+  const plan: Artifact = { ...artifact, id: "artifact-plan", primary: false, slug: "plan-md" };
+  const asked: Ask = {
+    ...blockAsk,
+    block_artifact: { id: plan.id, primary: false, slug: plan.slug },
+  };
+  const queryClient = createQueryClient();
+  trackQueryFetches(queryClient);
+  queryClient.setQueryData(issueAsksQuery("CORE-1").queryKey, [{ ...asked, last_reply: null }]);
+  queryClient.setQueryData(issueDocumentAsksQuery("CORE-1", plan.id).queryKey, [asked]);
+  const { editors, sync, view } = renderProofDocument({
+    document: plan,
+    queryClient,
+    wrapPage: (page) => (
+      <>
+        <TreeQuestions />
+        {page}
+      </>
+    ),
+  });
+  const listIssueAsks = spyOn(api, "listIssueAsks").mockRejectedValue(refusal());
+  const getAsk = spyOn(api, "getAsk").mockResolvedValue({
+    ask: asked,
+    answers: [],
+    edits: [],
+    claimant: null,
+    followers: [],
+    route: null,
+    route_status: null,
+    route_holder: null,
+    route_status_reason: null,
+    replies: [],
+  });
+  try {
+    await sync();
+    await waitFor(() => expect(editors).toHaveLength(1));
+    const editor = editors[0];
+    const construct = (
+      editor?.viewProps.nodeViews as
+        | Record<string, (node: ProseMirrorNode) => { dom: HTMLElement }>
+        | undefined
+    )?.ask;
+    if (editor === undefined || construct === undefined) throw new Error("no ask node view");
+    act(() => editor.root.append(construct(askNode({ urgency: "high" })).dom));
+    const choice = await within(editor.root).findByRole("radio", { name: "Ship Release it" });
+    act(() => choice.focus());
+
+    await act(() => queryClient.refetchQueries({ queryKey: ["asks", "CORE-1"] }));
+    expect(listIssueAsks).toHaveBeenCalled();
+    expect(queryClient.getQueryData(issueAsksQuery("CORE-1").queryKey)).toBeUndefined();
+    expect(choice).toHaveFocus();
+  } finally {
+    view.unmount();
+    listIssueAsks.mockRestore();
+    getAsk.mockRestore();
   }
 });
 

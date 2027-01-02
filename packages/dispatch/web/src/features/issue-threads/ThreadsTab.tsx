@@ -19,6 +19,7 @@ import {
 import { flushSync } from "react-dom";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { api } from "../../api/client";
+import { useCachedReads } from "../../api/page-error";
 import { issueQuery, userStateQuery, whoAmIQuery } from "../../api/queries";
 import { JumpToLatest } from "../../components/JumpToLatest";
 import { PanelShown } from "../../components/KeptPanel";
@@ -47,6 +48,7 @@ import {
   PANE_MIN_WIDTH,
   useListWidth,
 } from "../../components/list-pane/useInboxLayout";
+import { useErrorControl } from "../../components/PageError";
 import { QueryError } from "../../components/QueryError";
 import { ShowMoreLabel } from "../../components/ShowMore";
 import { SHOW_MORE_WORDS } from "../../components/show-more-words";
@@ -105,6 +107,7 @@ import {
   entryRecord,
   type IssueThreadOpening,
   isHandoffEntry,
+  openingHashes,
   useIssueThread,
   useIssueThreads,
 } from "./useIssueThreads";
@@ -463,11 +466,22 @@ function useSingleView(
   };
 }
 
-function paneNote(opened: IssueThreadOpening | undefined, looped: boolean): ReactNode {
+function PaneNote({
+  hashes,
+  looped,
+  opened,
+}: {
+  readonly hashes: readonly string[];
+  readonly looped: boolean;
+  readonly opened: IssueThreadOpening | undefined;
+}): ReactNode {
+  const lost = useErrorControl(useCachedReads(hashes));
+  const unread = opened?.kind === "failed" || opened?.kind === "missing";
   const note = (body: ReactNode, failed = false) => (
     <p
       className={`text-sm ${failed ? dangerText : textMutedOnCanvas}`}
       data-issue-threads-pane-note=""
+      ref={unread ? lost : undefined}
     >
       {body}
     </p>
@@ -741,6 +755,7 @@ export default function ThreadsTab({
   const list = useIssueThreads(issue, view.section, viewer, record);
   const listed =
     record === undefined ? undefined : list.rows.find((entry) => entryRecord(entry) === record);
+  const lost = useErrorControl(list.retry.reads);
   const opened = useIssueThread(issue, record, listed);
   const openedRow = opened?.kind === "row" ? opened.row : undefined;
   const openedThread = openedRow === undefined ? undefined : inboxThreadRow(openedRow);
@@ -1345,7 +1360,7 @@ export default function ThreadsTab({
     <>
       {failure === undefined ? null : (
         <div className="mb-3">
-          <QueryError {...list.retry} message={failure} />
+          <QueryError {...list.retry} errorControl={lost} message={failure} />
         </div>
       )}
       {list.error ? null : listRows}
@@ -1409,7 +1424,7 @@ export default function ThreadsTab({
     (automatic && steady && shownRecords.length === 0) ? null : openedHandoff !== undefined ? (
     <HandoffPane handoff={openedHandoff} key={openedHandoff.id} />
   ) : openedRow === undefined ? (
-    paneNote(opened, looped)
+    <PaneNote hashes={openingHashes(issueKey, record)} looped={looped} opened={opened} />
   ) : (
     <HeadActsContext value={headActs}>
       <ListedAskContext value={list.listed.get(openedRow.thread_id)}>
