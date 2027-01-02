@@ -19,12 +19,10 @@ interface RetiredWrite {
 export type RetiredCommand = RetiredRead | RetiredWrite;
 
 const ISSUE = "/api/v2/issues/DSP-1";
+const OPERATIONS = `${ISSUE}/node-operations`;
 const SPEC = "dispatch://DSP-1/spec";
+const REQUIREMENT = `${SPEC}#b-r-cache`;
 const LENS = "dispatch://lens/01234567-0000-4000-8000-000000000001";
-
-function nodePath(address: string): string {
-  return `${ISSUE}/nodes/${encodeURIComponent(address)}`;
-}
 
 const COST = "A second region doubles the cost of the write path.";
 const LOCK = "The migration locks the table for minutes.";
@@ -47,7 +45,7 @@ const RETIRED_COMMANDS: readonly RetiredCommand[] = [
   {
     name: "finding",
     method: "POST",
-    path: `${nodePath(LENS)}/findings`,
+    path: `${ISSUE}/nodes/${encodeURIComponent(LENS)}/findings`,
     body: { text: COST },
     comment: COST,
   },
@@ -74,21 +72,32 @@ const RETIRED_COMMANDS: readonly RetiredCommand[] = [
   {
     name: "pointer",
     method: "POST",
-    path: `${nodePath(LENS)}/pointers`,
-    body: { kind: "has_kind", action: "retarget", from: "trade-off", to: "botec" },
+    path: OPERATIONS,
+    body: {
+      ops: [
+        {
+          op: "pointers",
+          node: LENS,
+          kind: "has_kind",
+          action: "retarget",
+          from: "trade-off",
+          to: "botec",
+        },
+      ],
+    },
   },
   {
     name: "state",
-    method: "PUT",
-    path: `${nodePath(`${SPEC}#b-r-cache`)}/state`,
-    body: { state: "proposed" },
+    method: "POST",
+    path: OPERATIONS,
+    body: { ops: [{ op: "state", node: REQUIREMENT, state: "proposed" }] },
     rule: `${MOVE_RULE} ${GONE_RULE}`,
   },
   {
     name: "settle",
-    method: "PUT",
-    path: `${nodePath(`${SPEC}#b-r-cache`)}/state`,
-    body: { state: "settled" },
+    method: "POST",
+    path: OPERATIONS,
+    body: { ops: [{ op: "state", node: REQUIREMENT, state: "settled" }] },
     rule: MOVE_RULE,
   },
   { name: "proposed", path: `${ISSUE}/nodes?state=proposed` },

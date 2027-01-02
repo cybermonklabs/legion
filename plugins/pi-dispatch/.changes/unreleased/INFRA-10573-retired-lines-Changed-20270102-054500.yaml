@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The lines that the removed `dispatch state`, `dispatch settle` and `dispatch pointer` print now name
+  `POST /api/v2/issues/{key}/node-operations`, with a `state` or a `pointers` operation in the body.
+time: 2027-01-02T05:45:00Z
+custom:
+  Issue: INFRA-10573

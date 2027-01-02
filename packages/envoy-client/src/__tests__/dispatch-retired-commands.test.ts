@@ -15,6 +15,7 @@ const directory = temporaryDirectories("dispatch-retired-commands");
 const SESSION = "ses-retired-caller";
 
 const NODES = "/api/v2/issues/{key}/nodes";
+const OPERATIONS = "POST /api/v2/issues/{key}/node-operations";
 const REMOVED: Readonly<Record<string, string>> = {
   lens: "POST /api/v2/issues/{key}/lenses",
   lenses: "GET /api/v2/lenses",
@@ -22,9 +23,9 @@ const REMOVED: Readonly<Record<string, string>> = {
   risk: "POST /api/v2/issues/{key}/risks",
   constraint: "POST /api/v2/issues/{key}/constraints",
   constraints: "GET /api/v2/issues/{key}/constraints",
-  pointer: `POST ${NODES}/{id}/pointers`,
-  state: `PUT ${NODES}/{id}/state`,
-  settle: `PUT ${NODES}/{id}/state`,
+  pointer: OPERATIONS,
+  state: OPERATIONS,
+  settle: OPERATIONS,
   proposed: `GET ${NODES}`,
   "premortem-convert": "POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert",
 };
@@ -129,9 +130,10 @@ describe("a command that went", () => {
     async (name) => {
       const { output } = await dispatch([name], AGENT);
       const route = REMOVED[name] as string;
-      const ruled = refusesWith(route, ["STATE_NOT_PERMITTED", "SETTLE_NOT_PERMITTED"]);
+      const ruled =
+        name !== "pointer" && refusesWith(route, ["STATE_NOT_PERMITTED", "SETTLE_NOT_PERMITTED"]);
       const [goneAlone = ""] =
-        /gone goes only on .*?, is a person's alone/.exec(descriptionOf(route)) ?? [];
+        /gone goes on .*?, is a person's alone/.exec(descriptionOf(route)) ?? [];
       const [goneRule = ""] =
         /Only a person can move [^.]* to gone\b/.exec(beforeCall(output)) ?? [];
       expect({
