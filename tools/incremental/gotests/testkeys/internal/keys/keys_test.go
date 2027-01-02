@@ -471,9 +471,6 @@ var room = make([]int, 0, 1)
 	"more/one":       "foo\n",
 	"more/two":       "bar\n",
 	"left/left.go":   "package left\n\nfunc N() int { return 1 }\n\ntype A struct{}\n\nfunc (A) V() int { return 1 }\n\ntype B struct{}\n\nfunc (B) V() int { return 2 }\n\nfunc Make() A { return A{} }\n",
-	"order/a/a.go":   "package a\n\nfunc init() {}\n",
-	"order/b/b.go":   "package b\n\nfunc init() {}\n",
-	"more/order.go":  "package more\n\nimport (\n\t_ \"example.com/fixture/order/a\"\n\t_ \"example.com/fixture/order/b\"\n)\n\nvar turn int\n\nfunc next() int { turn++; return turn }\n\nvar turn1 = next()\n\nvar turn2 = next()\n",
 	"right/right.go": "package right\n\nfunc N() int { return 2 }\n",
 	"named/named.go": "package named\n\ntype T struct{}\n",
 	"more/more_test.go": `package more
@@ -621,10 +618,6 @@ func TestEditsThatChangeWhatATestRunsChangeItsKey(t *testing.T) {
 		{"an initializer that appends", code("var room = make([]int, 0, 1)", "var room = make([]int, 0, 1)\n\nvar ignored = append(room, 1)"), all},
 		{"what that initializer appends", code("append(room, 1)", "append(room, 2)"), all},
 		{"the type that a function of another package returns", func() { c.edit("left/left.go", "func Make() A { return A{} }", "func Make() B { return B{} }") }, []string{"TestMake"}},
-		{"which of two initializers runs first", func() {
-			c.edit("more/order.go", "var turn1 = next()\n\nvar turn2 = next()", "var turn2 = next()\n\nvar turn1 = next()")
-		}, all},
-		{"an import that makes another package initialize first", func() { c.edit("order/a/a.go", "package a", "package a\n\nimport _ \"example.com/fixture/order/b\"") }, all},
 		{"an init function", func() { c.write("more/init.go", "package more\n\nfunc init() { Names = nil }\n") }, all},
 		{"a TestMain", func() {
 			c.write("more/main_test.go", "package more\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestMain(m *testing.M) { os.Exit(m.Run()) }\n")
@@ -1379,49 +1372,6 @@ func TestTheAuditedTypeListerCountsOnlyWhereItsListingIsNamed(t *testing.T) {
 			t.Errorf("with %s the reason is %q, want %q", source, got, want)
 		}
 	}
-}
-
-var initOrder = map[string]string{
-	"late/reg/reg.go": "package reg\n\nvar Order []string\n\nfunc Add(s string) { Order = append(Order, s) }\n",
-	"late/a/a.go":     "package a\n\nimport (\n\t\"example.com/fixture/late/reg\"\n\t_ \"example.com/fixture/late/z\"\n)\n\nfunc init() { reg.Add(\"a\") }\n",
-	"late/b/b.go":     "package b\n\nimport \"example.com/fixture/late/reg\"\n\nfunc init() { reg.Add(\"b\") }\n",
-	"late/z/z.go":     "package z\n",
-	"late/t/t_test.go": `package t
-
-import (
-	"testing"
-
-	_ "example.com/fixture/late/a"
-	_ "example.com/fixture/late/b"
-	"example.com/fixture/late/reg"
-)
-
-func TestOrder(t *testing.T) {
-	if reg.Order[0] != "a" {
-		t.Fatal(reg.Order)
-	}
-}
-`,
-}
-
-func TestAVariableThatGivesItsPackageAnInitTaskChangesTheKey(t *testing.T) {
-	t.Parallel()
-	const inlined = "package z\n\nfunc one() int { return 1 }\n\nvar N = one()\n"
-	c := newCheckout(t, initOrder)
-	c.pkg = "./late/t"
-	z := func(body string) func() { return func() { c.write("late/z/z.go", body) } }
-	moved := []string{"TestOrder"}
-	c.steps(moved, []step{
-		{"a leaf package that gains a slice, which is data", z("package z\n\nvar S = []string{\"a\"}\n"), nil},
-		{"a leaf package that gains a map literal", z("package z\n\nvar M = map[string]int{\"x\": 1}\n"), moved},
-		{"what that map holds", z("package z\n\nvar M = map[string]int{\"x\": 2}\n"), nil},
-		{"a leaf package that loses it", z("package z\n"), moved},
-		{"a leaf package that gains new", z("package z\n\nvar P = new(int)\n"), moved},
-		{"a leaf package that loses it again", z("package z\n"), moved},
-		{"a leaf package that gains make of a map", z("package z\n\nvar M = make(map[string]int)\n"), moved},
-		{"an initializer that the compiler can inline into data", z(inlined), moved},
-		{"a map literal beside that initializer", z(inlined + "\nvar M = map[string]int{\"x\": 1}\n"), moved},
-	})
 }
 
 func TestEachSettingOfTheGoCommandIsInEveryKey(t *testing.T) {

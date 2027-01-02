@@ -1,34 +1,22 @@
-// Package keys computes the key of each test, fuzz target and example of a Go test binary from the
-// summaries of the repository's own packages it links, keeping each layer in a store: the summary
-// of each package under the hash of its files and of the shapes of what it imports, and the keys of
-// a binary under the hashes of all its packages.
+// Package keys lists the declarations of the repository's own packages in a Go test binary, what each of them mentions and where it stands, and
+// the settings with which the binary is built. It keeps the summary of each package in a store, under the hash of its files and of the shapes of
+// what it imports.
 //
-// A test's key holds every declaration that the test or package initialization can use: the walk
-// starts at the test's function, TestMain and each declaration that runs when a package
-// initializes, and follows what each declaration mentions, as package summary defines it. The code
-// of the standard library and of the module cache is fixed by the Go version and the modules'
-// versions and checksums, which every key holds. That code can run code of the repository only
-// through a function or a value that the repository's code hands it, so a walk over the
-// repository's declarations is enough.
+// What a test ran is heard from its process, and what the compiler made of that is read from the built program. This package adds which
+// declarations there are, and it says where that is not enough to keep a result. The code of the standard library and of the module cache is fixed
+// by the Go version and the modules' versions and checksums, which are settings of the binary. That code can run code of the repository only
+// through a function or a value that the repository's code hands it.
 //
-// Where that does not hold, no test of the binary has a key. A module dependency breaks it when it
+// Where that does not hold, nothing is known of the binary. A module dependency breaks it when it
 // imports a package of the repository, names one of its symbols in a //go:linkname, in assembly or
 // in C, compiles a file whose contents nothing here reads (.syso, SWIG, Fortran), compiles native
 // Go assembly or Bazel C from a module that auditC has not passed, compiles other C for which
-// the build's compiler cannot say what it reads (preprocess also puts in every key each outside
+// the build's compiler cannot say what it reads (preprocess also puts into the settings each outside
 // header's bytes), or links into the runtime other than to the functions harmlessLinks holds, through which it
 // could find a type that nothing mentions. One version of one module is excepted from the last: its code was read, and it reads
 // the runtime's table of types only in two functions it exports, so it counts when their names
 // stand in any source of the binary. What the dependencies link to is stored under their modules
 // and the names of the files that the build tags and the cgo mode chose.
-//
-// The key also holds what fixes when each package's initialization code runs: every package of the
-// binary with the packages it imports, and for each of the repository's own packages whether the
-// compiler gives it an initialization task and which of its declarations that task runs, in order.
-// It records these inputs rather than the order Go's linker derives from them
-// (cmd/link/internal/ld/inittask.go), because whether a standard-library or dependency package has
-// a task is fixed by the Go version and the modules' checksums that every key already holds, and a
-// guess about code testkeys does not read could hide a change as easily as add one.
 //
 // The shape of a package is its source without the bodies of its functions, with the shapes of
 // what it imports, and is all that the summaries of its importers depend on. So an edit to a body
@@ -183,7 +171,7 @@ func (e *Engine) Run(ctx context.Context, bin *golist.Binary) (*Result, error) {
 		unknown = cmp.Or(unknown, p.Unknown)
 	}
 	unknown = cmp.Or(unknown, r.unfollowed)
-	g, err := NewGraph(sums, settings, r.packages(), r.testPaths(), cmp.Or(unknown, r.dependencyReason(ctx)))
+	g, err := NewGraph(sums, settings, cmp.Or(unknown, r.dependencyReason(ctx)))
 	if err != nil {
 		return nil, err
 	}
@@ -192,27 +180,6 @@ func (e *Engine) Run(ctx context.Context, bin *golist.Binary) (*Result, error) {
 	r.stats.StoreErrors = int(r.errs.Load())
 	r.stats.Seconds = time.Since(start).Seconds()
 	return &Result{Stats: r.stats, Analysed: r.analysed, Graph: g, Summaries: sums, Repository: r.searched, Included: slices.Sorted(maps.Keys(r.included))}, nil
-}
-
-func (r *run) packages() []Package {
-	out := make([]Package, 0, len(r.states))
-	for _, st := range r.states {
-		p := Package{ID: st.pkg.ID, Path: st.pkg.Path}
-		for _, d := range st.deps {
-			p.Imports = append(p.Imports, d.pkg.ID)
-		}
-		sort.Strings(p.Imports)
-		out = append(out, p)
-	}
-	return out
-}
-
-func (r *run) testPaths() []string {
-	var out []string
-	for _, p := range r.bin.Tests {
-		out = append(out, p.Path)
-	}
-	return out
 }
 
 func settingsOf(bin *golist.Binary, extra []string) []string {

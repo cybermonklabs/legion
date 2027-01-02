@@ -66,6 +66,20 @@ func Use(m map[string]int) int {
 		if err != nil || p == nil {
 			t.Fatal("nothing can be read:", err)
 		}
+		bare := 0
+		for _, o := range p.objects {
+			if o.defined() == 0 {
+				bare++
+			}
+			for i := range o.defined() {
+				if of, at := p.at(o.first + i); of != o || at != i {
+					t.Fatalf("symbol %d of %s is taken for symbol %d of %s", i, o.pkg, at, of.pkg)
+				}
+			}
+		}
+		if bare == 0 {
+			t.Error("each file holds a symbol, so this does not show what comes of one without any")
+		}
 		code, looked := textOf(t, program), map[string]bool{}
 		for _, o := range p.objects {
 			for i := o.starts[3]; i < o.defined(); i++ {

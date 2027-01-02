@@ -31,8 +31,7 @@ type Program struct {
 	Build string
 	// Start covers what runs before the first test, in its order.
 	Start string
-	// Code says of each declaration what it is to a process that ran it: what the compiler made of it. Where the compiler left no function for
-	// one, such as a generic function that is built into all that call it, it is the source, and those that call it hold the code.
+	// Code says of each declaration what it is to a process that ran it: what the compiler made of it, or uncoded.
 	Code map[string]string
 	// Places says of each declaration where it stands, and Numbers which number the compiler gives to the functions in it that have no name.
 	// Both count only for a process that was told of them.
@@ -73,13 +72,20 @@ func Own(b *analysis.Binary) func(path string) bool {
 // Comes gives what the compiler made of the declarations, where it is told which of them can hold a function (compiled.Program.Say).
 type Comes func(compiled.Home) (*compiled.Said, error)
 
-// Of makes a Program of the analysis of its source, of the packages that start in the built one, in their order (Started), and of what the
-// compiler made of it. Without that it holds the source alone, which is for comparing two checkouts.
+// uncoded stands for a declaration of which the compiler left no function: a type, a constant, a function without a body, an init function
+// without a statement. Code that uses one holds what the compiler made of it.
+const uncoded = "no code"
+
+// Of makes a Program of the declarations of its source, of the packages that start in the built one, in their order (Started), and of what the
+// compiler made of them.
 func Of(b *analysis.Binary, started []string, comes Comes) (*Program, error) {
 	p := &Program{Unknown: b.Unknown, Build: b.Build, Code: make(map[string]string, len(b.Uses)), Tests: map[string][]string{}}
 	p.stand(b)
 	for _, u := range b.Uses {
-		p.Code[u.ID] = u.Code
+		p.Code[u.ID] = uncoded
+		if u.Starts {
+			p.begins = append(p.begins, u.ID)
+		}
 	}
 	packages := []string{b.Path, b.Path + "_test"}
 	for _, test := range b.Tests {
@@ -92,20 +98,17 @@ func Of(b *analysis.Binary, started []string, comes Comes) (*Program, error) {
 			return nil, fmt.Errorf("no declaration holds the test %s of %s", test, b.Path)
 		}
 	}
-	said := &compiled.Said{}
-	if comes != nil {
-		var err error
-		if said, err = comes(p.home); err != nil {
-			return nil, err
-		}
-		maps.Copy(p.Code, said.Code)
+	said, err := comes(p.home)
+	if err != nil {
+		return nil, err
 	}
+	maps.Copy(p.Code, said.Code)
 	own := Own(b)
 	// A package from outside is in the order by its name alone: what it runs is fixed by its version, which Build covers.
 	every := []string{"go-start/v3"}
 	for _, path := range started {
 		every = append(every, path)
-		if !own(path) || comes == nil {
+		if !own(path) {
 			continue
 		}
 		code, ok := said.Starts[path]
@@ -113,11 +116,6 @@ func Of(b *analysis.Binary, started []string, comes Comes) (*Program, error) {
 			p.Unknown = "the built program runs start-up code of " + path + ", and the compiler left none"
 		}
 		every = append(every, code)
-	}
-	for _, one := range b.Starts {
-		if path, _, _ := strings.Cut(one.ID, " "); one.Own && slices.Contains(started, path) {
-			p.begins = append(p.begins, one.Decls...)
-		}
 	}
 	for _, path := range packages {
 		if code, ok := p.Code[path+".TestMain"]; ok {
@@ -299,6 +297,9 @@ func (p *Program) Record(tests []string, said *flags.Said, rests ...*Record) (*R
 		}
 		r.Tests[test] = roots
 		for _, id := range roots {
+			if r.Ran[id] == uncoded {
+				return nil, fmt.Errorf("the process ran %s, and the compiler left no code of it, so nobody knows what it was", id)
+			}
 			if _, ok := r.Ran[id]; !ok {
 				return nil, fmt.Errorf("the process does not say that it ran %s, so what it says cannot be all of what it ran", id)
 			}

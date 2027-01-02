@@ -74,7 +74,9 @@ var later = func() string { return "later" }
 func init() { fmt.Sprint("start") }
 
 func Gone() error          { return low.Wrapped[0] }
-func Show(k low.Kind) string { return fmt.Sprint(k) }
+func Show(k low.Kind) string { return shown(k) }
+func shown(k low.Kind) string { return fmt.Sprint(k, box{1}) }
+type box struct{ n int }
 func Later() string        { return later() }
 `,
 	"m_test.go": `package m
@@ -267,6 +269,8 @@ func TestAProcessHoldsOnlyWhileNothingItRanMoved(t *testing.T) {
 		{"a new TestMain", "m_test.go", "func TestGone", "func TestMain(m *testing.M) { m.Run() }\nfunc TestGone", neither},
 		{"a new method of a type", "low/low.go", "type Kind int", "type Kind int\n\nfunc (k Kind) String() string { return \"kind\" }", holds{true, false}},
 		{"another name for a parameter", "low/low.go", "func register(name string) int { names = append(names, name)", "func register(word string) int { names = append(names, word)", both},
+		{"another name for a function", "m.go", "return shown(k) }\nfunc shown(", "return said(k) }\nfunc said(", holds{true, false}},
+		{"another name for a type", "m.go", "box{1}) }\ntype box", "crate{1}) }\ntype crate", holds{true, false}},
 		{"another way to write a constant", "low/low.go", "Limit = 3", "Limit = 1 + 2", both},
 		{"a function without a name before another one", "m.go", "var later = func", "var Other = func() int { return 1 }\nvar later = func", both},
 		{"another type of the same size", "low/low.go", "type Kind int", "type Kind uint", holds{true, false}},

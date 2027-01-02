@@ -233,33 +233,6 @@ func TestAPlaceHoldsTheNumberOfAFunctionWithoutAName(t *testing.T) {
 	}
 }
 
-func TestADeclarationSaysThatItReadsTheEntryOfAFrame(t *testing.T) {
-	_, runtime := check(t, nil, "runtime", map[string]string{"x.go": "package runtime\n\ntype Frame struct {\n\tPC, Entry uintptr\n}\n\ntype Func struct{}\n\nfunc (*Func) Entry() uintptr { return 0 }\n"})
-	s, _ := check(t, pkgs{"runtime": runtime}, "p", map[string]string{"p.go": `package p
-
-import "runtime"
-
-type Own struct{ Entry int }
-
-type Holds struct{ runtime.Frame }
-
-func Reads(f runtime.Frame) uintptr { return f.PC - f.Entry }
-
-func Embeds(h Holds) uintptr { return h.Entry }
-
-func PC(f runtime.Frame) uintptr { return f.PC }
-
-func Mine(o Own) int { return o.Entry }
-
-func Calls(f *runtime.Func) uintptr { return f.Entry() }
-`})
-	for id, want := range map[string]bool{"p.Reads": true, "p.Embeds": true, "p.PC": false, "p.Mine": false, "p.Calls": false} {
-		if got := decl(t, s, id).Entry; got != want {
-			t.Errorf("%s reads the entry of a frame: %t, want %t", id, got, want)
-		}
-	}
-}
-
 func TestAnInitializerRunsUnlessItIsOnTheListOfInertForms(t *testing.T) {
 	_, q := check(t, nil, "q", map[string]string{"q.go": "package q\n\nfunc F() int { return 1 }\n\nvar V = 1\n"})
 	for expr, runs := range map[string]bool{

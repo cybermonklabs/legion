@@ -220,7 +220,10 @@ func victims(b *analysis.Binary) ([]victim, error) {
 					for i, n := range s.Names {
 						id := p.Path + "." + n.Name
 						plain := uses[id].Starts && !uses[id].Runs
-						if n.Name == "_" || i >= len(s.Values) || uses[id].Runs && !uses[id].Quiet {
+						if n.Name == "_" || i >= len(s.Values) {
+							continue
+						}
+						if _, _, _, ok := without(s.Values[i]); uses[id].Runs && !ok {
 							continue
 						}
 						v := victim{plain: plain, id: id, path: p.Path, clause: file.Name.Name, dir: p.Dir, file: name, name: n.Name, at: offset(n.Pos()), from: offset(from), until: offset(g.End())}
@@ -591,8 +594,8 @@ func orders(b *analysis.Binary, random *rand.Rand, n int) ([]change, error) {
 		}
 	}
 	needs := map[string][]string{}
-	for _, s := range b.Starts {
-		needs[s.ID] = s.Imports
+	for _, p := range b.Packages {
+		needs[p.ID] = slices.Collect(maps.Values(p.Imports))
 	}
 	reaches := func(from, to string) bool {
 		seen, todo := map[string]bool{from: true}, []string{from}

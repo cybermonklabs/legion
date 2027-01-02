@@ -1,8 +1,6 @@
 package keys
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"maps"
 	"slices"
 
@@ -11,8 +9,6 @@ import (
 
 // The tests here ask of each edit which tests of a binary it can change. For that they give each test a key, of all that it reaches by
 // mention. No program uses such a key: a test is kept by what ran in its process.
-
-const keyFormat = "testkeys/test-key/v5"
 
 // testKey is the key of one test, or Unknown says why there is none.
 type testKey struct{ Name, Key, Unknown string }
@@ -37,77 +33,75 @@ func testsOf(res *Result) (out []testNode) {
 	return out
 }
 
-func (g *Graph) reach(t testNode) bitset {
-	reached := slices.Clone(g.base)
-	g.walk(reached, g.refs, t.roots...)
-	return reached
+// reach lists what the test reaches by mention, and what runs before any test.
+func reach(res *Result, uses []Use, t testNode) []int32 {
+	from := slices.Clone(t.roots)
+	for i, u := range uses {
+		if u.Runs {
+			from = append(from, int32(i))
+		}
+	}
+	for _, s := range res.Summaries {
+		if main, ok := res.Graph.byID[s.Path+".TestMain"]; ok {
+			from = append(from, main)
+		}
+	}
+	return Closure(uses, from...)
+}
+
+// keyOf hashes declarations with their source.
+func keyOf(uses []Use, reached []int32, more ...string) string {
+	for _, i := range reached {
+		more = append(more, uses[i].ID, uses[i].Local)
+	}
+	return store.Key(more...)
 }
 
 // testKeys gives the key of every test of the binary.
-func testKeys(res *Result) []testKey {
-	g, tests := res.Graph, testsOf(res)
-	digests := make([][sha256.Size]byte, len(g.decls))
-	for i, d := range g.decls {
-		digests[i] = sha256.Sum256([]byte(store.Key(d.ID, d.Local)))
-	}
-	header := append([]string{keyFormat, "settings"}, g.settings...)
-	header = append(append(header, "init"), g.order...)
-	h := sha256.New()
-	h.Write([]byte(store.Key(header...)))
-	g.base.each(func(d int32) { h.Write(digests[d][:]) })
-	common := h.Sum(nil)
-	out := make([]testKey, len(tests))
-	for i, test := range tests {
-		out[i] = testKey{Name: test.name, Unknown: g.unknown}
-		if g.unknown != "" {
+func testKeys(res *Result) (out []testKey) {
+	uses := res.Graph.Uses()
+	for _, test := range testsOf(res) {
+		if unknown := res.Graph.unknown; unknown != "" {
+			out = append(out, testKey{Name: test.name, Unknown: unknown})
 			continue
 		}
-		h := sha256.New()
-		h.Write(common)
-		g.reach(test).each(func(d int32) {
-			if !g.base.has(d) {
-				h.Write(digests[d][:])
-			}
-		})
-		out[i].Key = hex.EncodeToString(h.Sum(nil))
+		out = append(out, testKey{Name: test.name, Key: keyOf(uses, reach(res, uses, test), store.Key(res.Graph.settings...))})
 	}
 	return out
 }
 
-// parts is what a test's key is made of: the build settings and module versions of the binary, the
-// order in which its packages initialize, and each declaration the test reaches with the hash of
-// its source. Unknown says why it has no key.
+// parts is what a test's key is made of: the build settings and module versions of the binary, and each declaration the test reaches with
+// the hash of its source. Unknown says why it has no key.
 type parts struct {
 	Settings []string
-	Init     []string
 	Decls    map[string]string
 	Unknown  string
 }
 
 // partsOf gives the parts of the named test's key, or nil when the binary has no such test.
 func partsOf(res *Result, name string) *parts {
-	g, tests := res.Graph, testsOf(res)
+	tests, uses := testsOf(res), res.Graph.Uses()
 	i := slices.IndexFunc(tests, func(t testNode) bool { return t.name == name })
 	if i < 0 {
 		return nil
 	}
-	p := &parts{Settings: g.settings, Init: g.order, Decls: map[string]string{}, Unknown: g.unknown}
-	g.reach(tests[i]).each(func(d int32) { p.Decls[g.decls[d].ID] = g.decls[d].Local })
+	p := &parts{Settings: res.Graph.settings, Decls: map[string]string{}, Unknown: res.Graph.unknown}
+	for _, d := range reach(res, uses, tests[i]) {
+		p.Decls[uses[d].ID] = uses[d].Local
+	}
 	return p
 }
 
-// declKeys gives the content key of each declaration: the hash of its syntax with the keys of
-// the declarations it references. Declarations that reference each other share one key.
+// declKeys gives the key of each declaration: the hash of its source and of all that it reaches.
 func (g *Graph) declKeys() map[string]string {
-	keys := g.closedKeys("decl-key/v1", func(i int32) string { return g.decls[i].Local }, g.refs)
-	out := make(map[string]string, len(g.decls))
-	for i, d := range g.decls {
-		out[d.ID] = keys[i]
+	uses, out := g.Uses(), map[string]string{}
+	for i, u := range uses {
+		out[u.ID] = keyOf(uses, Closure(uses, int32(i)))
 	}
 	return out
 }
 
-// change is one difference between the parts of two keys of a test. Kind is "setting", "init",
+// change is one difference between the parts of two keys of a test. Kind is "setting",
 // "added", "removed" or "changed" (a declaration's source), or "unknown"; What names the setting,
 // line or declaration, or gives the reason.
 type change struct {
@@ -124,9 +118,6 @@ func diff(before, after *parts) []change {
 		}
 	}
 	out = append(out, lineChanges("setting", before.Settings, after.Settings)...)
-	if !slices.Equal(before.Init, after.Init) {
-		out = append(out, lineChanges("init", before.Init, after.Init)...)
-	}
 	for _, id := range union(before.Decls, after.Decls) {
 		b, inBefore := before.Decls[id]
 		a, inAfter := after.Decls[id]

@@ -19,6 +19,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"os"
 	"os/exec"
@@ -186,10 +187,7 @@ func run() error {
 		return err
 	}
 	// The other checkouts are not built, so they are compared by their source.
-	was, err := groups.Of(b.was, started, nil)
-	if err != nil {
-		return err
-	}
+	was := sources(b.was)
 	if b.program.Unknown != "" {
 		return fmt.Errorf("nothing can be kept: %s", b.program.Unknown)
 	}
@@ -198,11 +196,7 @@ func run() error {
 		if err != nil {
 			return err
 		}
-		p, err := groups.Of(now, started, nil)
-		if err != nil {
-			return err
-		}
-		if p.Build != was.Build || p.Start != was.Start || !same(p.Code, was.Code) {
+		if now.Build != b.was.Build || !maps.Equal(sources(now), was) {
 			return fmt.Errorf("%s is not the same program as %s, so nothing can be compared between them", tree, b.trees[0])
 		}
 	}
@@ -304,18 +298,6 @@ func run() error {
 	}
 	wg.Wait()
 	return failed
-}
-
-func same(x, y map[string]string) bool {
-	if len(x) != len(y) {
-		return false
-	}
-	for k, v := range x {
-		if y[k] != v {
-			return false
-		}
-	}
-	return true
 }
 
 // build makes the program of a checkout with flags.
@@ -420,13 +402,19 @@ func (b *bench) dir() string {
 	panic("the program has no package of " + b.was.Path)
 }
 
+// sources gives the source of each declaration, as a hash.
+func sources(b *analysis.Binary) map[string]string {
+	out := make(map[string]string, len(b.Uses))
+	for _, u := range b.Uses {
+		out[u.ID] = u.Local
+	}
+	return out
+}
+
 // recordAll runs the groups of the unchanged program and records each. A test that fails without any change is left out.
 func (b *bench) recordAll(ctx context.Context, tables *flags.Tables, size, many, skip int, maker string) error {
 	began := time.Now()
-	local := map[string]string{}
-	for _, u := range b.was.Uses {
-		local[u.ID] = u.Local
-	}
+	local := sources(b.was)
 	var rests []*groups.Record
 	one := func(i int, tests []string) (*process, []string, error) {
 		for range 3 {
@@ -805,10 +793,7 @@ func (b *bench) try(ctx context.Context, tree, work string, c change, random *ra
 		r.Skipped = "it cannot be read: " + err.Error()
 		return r, nil
 	}
-	local := map[string]string{}
-	for _, u := range now.Uses {
-		local[u.ID] = u.Local
-	}
+	local := sources(now)
 	r.Still = strings.HasPrefix(c.kind, orderKind) && program.Start == b.program.Start
 	if r.Still && c.bare && b.stills.Add(1) > int64(b.still) {
 		r.Skipped = "it leaves everything that starts in its order"

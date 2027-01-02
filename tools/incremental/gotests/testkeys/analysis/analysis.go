@@ -19,9 +19,6 @@ type Use = keys.Use
 // Place is where a declaration stands.
 type Place = keys.Place
 
-// Start is one package of the binary with what it runs before the first test.
-type Start = keys.Start
-
 // Package is one package of the binary.
 type Package = golist.Package
 
@@ -63,13 +60,11 @@ func (o Options) Name(path string) string {
 // examples that a plain go test runs. Build hashes the toolchain, its settings and the version of
 // each module.
 type Binary struct {
-	Path    string
-	Unknown string
-	Tests   []string
-	Build   string
-	Uses    []Use
-	// Starts are the packages of the binary with what each runs before the first test.
-	Starts   []Start
+	Path     string
+	Unknown  string
+	Tests    []string
+	Build    string
+	Uses     []Use
 	Packages []*golist.Package
 	Stats    keys.Stats
 	// Versions are the files that decide which version of each module the binary links, there or not. And
@@ -107,7 +102,7 @@ func Load(ctx context.Context, dir, pattern string, o Options) (*Binary, error) 
 		return nil, err
 	}
 	b := &Binary{
-		Path: listed.Target, Unknown: res.Graph.Unknown(), Build: store.Key(append([]string{"go-build/v2"}, res.Graph.Settings()...)...), Uses: res.Graph.Uses(), Starts: res.Graph.Starts(),
+		Path: listed.Target, Unknown: res.Graph.Unknown(), Build: store.Key(append([]string{"go-build/v2"}, res.Graph.Settings()...)...), Uses: res.Graph.Uses(),
 		Packages: listed.Packages, Stats: res.Stats, Versions: listed.Versions, Repository: res.Repository, Included: res.Included,
 	}
 	for _, s := range res.Summaries {

@@ -11,7 +11,6 @@ type mentions struct {
 	refs       map[string]bool
 	names      map[token.Pos]string
 	unresolved string
-	entry      bool
 }
 
 func (a *analysis) newMentions() *mentions {
@@ -20,16 +19,7 @@ func (a *analysis) newMentions() *mentions {
 
 func (a *analysis) mentions(root ast.Node) *mentions {
 	m := a.newMentions()
-	a.mention(m, root, nil)
-	return m
-}
-
-// mention reads the names of a part of a declaration into m, without the body where one is given.
-func (a *analysis) mention(m *mentions, root ast.Node, without *ast.BlockStmt) {
 	ast.Inspect(root, func(n ast.Node) bool {
-		if body, ok := n.(*ast.BlockStmt); ok && body == without {
-			return false
-		}
 		id, ok := n.(*ast.Ident)
 		if !ok {
 			return true
@@ -45,12 +35,10 @@ func (a *analysis) mention(m *mentions, root ast.Node, without *ast.BlockStmt) {
 		}
 		return true
 	})
+	return m
 }
 
 func (m *mentions) object(obj types.Object) {
-	if field, ok := obj.(*types.Var); ok && field.IsField() && field.Name() == "Entry" && field.Pkg() != nil && field.Pkg().Path() == "runtime" {
-		m.entry = true
-	}
 	if id := declID(obj); id != "" && m.own(obj.Pkg().Path()) {
 		m.refs[id] = true
 	}

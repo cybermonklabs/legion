@@ -20,46 +20,31 @@
 // a type without a size. These call nothing, read no variable, write nothing and cannot panic, so
 // only a use of the variable can see them. Every other initializer runs before every test.
 //
-// Some of those forms still give the package an initialization task, which decides when its code
-// runs against the other packages' (Summary.Task): the compiler writes an inert initializer into
-// the binary's data unless it allocates, which a map literal, new and make do. Such an
-// initializer runs no code a test can see, so what it holds stays out of every key but those of
-// the tests that use the variable.
+// The compiler writes such an initializer into the binary's data unless it allocates, which a map
+// literal, new and make do (Decl.Task).
 package summary
 
 import "github.com/sjawhar/legion/tools/incremental/gotests/testkeys/internal/store"
 
 // Format names the encoding and the meaning of a Summary. A change to either bumps it, so a summary
-// an older analyser wrote is never read as a current one. Format 6 adds Decl's Sig and SigRefs, and format 9 its Place and Entry. Format 10 adds
-// its Blocks, format 11 takes out the subtests and the variables that a declaration writes, and format 12 adds its Reads. Format 13 holds
-// also a variable without a name whose first value runs nothing and has a Task, and format 14 the Number of a Place.
-const Format = 14
+// an older analyser wrote is never read as a current one.
+const Format = 15
 
 // Summary is the analysis of one package as one test binary compiles it.
 //
-// Order holds the IDs of the declarations that package initialization sets or runs, in its order:
-// the variables with an initializer, then the init functions. Tests are the names of the functions
-// that a plain go test runs, each declared as Path.Name: the Test and Fuzz functions, and the
-// Example functions that state an output. A method named like one is none.
-//
-// Task says that the compiler gives the package an initialization record of its own: it has an
-// init function with a body, or a variable whose initializer runs or allocates. Go initializes a
-// package only after every package it imports that has such a record, and takes at each step the
-// one whose linker symbol sorts first, so which packages have a task decides the order in which
-// every package's code runs.
+// Tests are the names of the functions that a plain go test runs, each declared as Path.Name: the
+// Test and Fuzz functions, and the Example functions that state an output. A method named like one is
+// none.
 //
 // Unknown says why no test whose binary links the package can have a key, such as a //go:linkname,
 // which joins code in a way that mentions do not show; it is empty when the package was analysed
 // whole.
 type Summary struct {
-	Format   int      `json:"format"`
-	Path     string   `json:"path"`
-	Decls    []Decl   `json:"decls"`
-	Order    []string `json:"order,omitempty"`
-	Tests    []string `json:"tests,omitempty"`
-	TestMain string   `json:"test_main,omitempty"`
-	Task     bool     `json:"task,omitempty"`
-	Unknown  string   `json:"unknown,omitempty"`
+	Format  int      `json:"format"`
+	Path    string   `json:"path"`
+	Decls   []Decl   `json:"decls"`
+	Tests   []string `json:"tests,omitempty"`
+	Unknown string   `json:"unknown,omitempty"`
 }
 
 // Decl is one top-level declaration: a function, a method, an init function, a type, a constant or
@@ -76,39 +61,23 @@ type Summary struct {
 //
 // Refs are the IDs of the declarations of the repository's own modules that it mentions.
 //
-// Sig hashes a function's or method's source without its body, and SigRefs are the Refs that this
-// part mentions. They are what code that names the function without running it can see of it.
-//
-// Place is where a function, a method or a variable stands, and Entry says that its own code reads the field Entry of a
-// runtime.Frame, from which it can tell where in the machine code of a function a call stands. Neither enters a key: only
-// code that asks sees it.
+// Place is where a function, a method or a variable stands. It does not enter a key: only code that
+// asks sees it.
 //
 // Runs marks code that every test of a binary that links the package runs: an init function, or a
 // variable whose initializer is not one of the forms that run nothing.
 //
-// Blocks says what keeps a variable whose initializer Runs from being one that does nothing but give the variable its value
-// (first.go). Where it is empty for such a variable, only a use of the variable can see its initializer. Reads says that the initializer
-// takes the value of another variable, which start-up code can write: then it matters which of the two runs first.
-//
-// Task marks a declaration that gives its package an initialization task (Summary.Task): an init
-// function with a body, or a variable whose initializer runs or allocates. Which declarations
-// those are is in every key of the binary, and what they hold is not: one of them more or fewer
-// can move every package's initialization, and the compiler can leave out the task of a
-// declaration it writes into the binary's data instead.
+// Task marks a declaration for which the compiler can write code that runs before any test: an init
+// function with a body, or a variable whose initializer runs or allocates.
 type Decl struct {
-	ID      string   `json:"id"`
-	Kind    string   `json:"kind"`
-	File    string   `json:"file"`
-	Local   string   `json:"local"`
-	Refs    []string `json:"refs,omitempty"`
-	Sig     string   `json:"sig,omitempty"`
-	SigRefs []string `json:"sig_refs,omitempty"`
-	Place   *Place   `json:"place,omitempty"`
-	Entry   bool     `json:"entry,omitempty"`
-	Runs    bool     `json:"runs,omitempty"`
-	Blocks  []string `json:"blocks,omitempty"`
-	Reads   bool     `json:"reads,omitempty"`
-	Task    bool     `json:"task,omitempty"`
+	ID    string   `json:"id"`
+	Kind  string   `json:"kind"`
+	File  string   `json:"file"`
+	Local string   `json:"local"`
+	Refs  []string `json:"refs,omitempty"`
+	Place *Place   `json:"place,omitempty"`
+	Runs  bool     `json:"runs,omitempty"`
+	Task  bool     `json:"task,omitempty"`
 }
 
 // Place is what the program itself is told of where a declaration stands (runtime.Caller), so a //line directive moves it.

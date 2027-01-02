@@ -36,27 +36,17 @@ type Package struct {
 
 // Analyze summarizes p.
 func Analyze(p *Package) *Summary {
-	a := &analysis{p: p, s: &Summary{Format: Format, Path: p.Path, Unknown: p.Unknown}, vars: map[types.Object]string{}}
-	var inits []string
+	a := &analysis{p: p, s: &Summary{Format: Format, Path: p.Path, Unknown: p.Unknown}}
 	for _, f := range p.Files {
-		inits = append(inits, a.file(f)...)
+		a.file(f)
 	}
-	for _, init := range p.Info.InitOrder {
-		for _, v := range init.Lhs {
-			if id := a.vars[v]; id != "" {
-				a.s.Order = append(a.s.Order, id)
-			}
-		}
-	}
-	a.s.Order = append(a.s.Order, inits...)
 	slices.SortFunc(a.s.Decls, func(x, y Decl) int { return strings.Compare(x.ID, y.ID) })
 	return a.s
 }
 
 type analysis struct {
-	p    *Package
-	s    *Summary
-	vars map[types.Object]string
+	p *Package
+	s *Summary
 	// inits and literals are how many init functions, and function literals of variables, the files so far hold.
 	inits, literals int
 }
@@ -91,7 +81,7 @@ func isRuntimeLink(f *ast.File, c *ast.Comment) bool {
 	})
 }
 
-func (a *analysis) file(f File) (inits []string) {
+func (a *analysis) file(f File) {
 	fs := &fileScan{File: f, tf: a.p.Fset.File(f.AST.FileStart), examples: map[string]*doc.Example{}}
 	if strings.HasSuffix(f.Name, "_test.go") {
 		for _, e := range doc.Examples(f.AST) {
@@ -130,9 +120,7 @@ func (a *analysis) file(f File) (inits []string) {
 	for _, d := range f.AST.Decls {
 		switch d := d.(type) {
 		case *ast.FuncDecl:
-			if id := a.funcDecl(fs, at, d, &nInit); id != "" {
-				inits = append(inits, id)
-			}
+			a.funcDecl(fs, at, d, &nInit)
 			at = d.End()
 		case *ast.GenDecl:
 			for _, spec := range d.Specs {
@@ -152,13 +140,12 @@ func (a *analysis) file(f File) (inits []string) {
 			}
 		}
 	}
-	return inits
 }
 
 func (a *analysis) add(d Decl, h hash.Hash, m *mentions) {
 	d.Local = hex.EncodeToString(h.Sum(nil))
 	delete(m.refs, d.ID)
-	d.Refs, d.Entry = sorted(m.refs), m.entry
+	d.Refs = slices.Sorted(maps.Keys(m.refs))
 	if m.unresolved != "" && a.s.Unknown == "" {
 		a.s.Unknown = d.ID + " uses the name " + m.unresolved + ", which the type checker did not resolve"
 	}
@@ -229,10 +216,10 @@ func literals(values []ast.Expr) (n int) {
 	return n
 }
 
-func (a *analysis) funcDecl(fs *fileScan, from token.Pos, d *ast.FuncDecl, nInit *int) (initID string) {
+func (a *analysis) funcDecl(fs *fileScan, from token.Pos, d *ast.FuncDecl, nInit *int) {
 	fn, _ := a.p.Info.Defs[d.Name].(*types.Func)
 	if fn == nil || d.Name.Name == "_" {
-		return ""
+		return
 	}
 	decl := Decl{ID: declID(fn), Kind: "func", File: fs.Name}
 	number := 0
@@ -244,19 +231,15 @@ func (a *analysis) funcDecl(fs *fileScan, from token.Pos, d *ast.FuncDecl, nInit
 	case name == "init":
 		decl.Kind, decl.Runs = "init", true
 		decl.ID = a.p.Path + ".init#" + fs.Name + "#" + strconv.Itoa(*nInit)
-		initID = decl.ID
 		*nInit++
 		number = a.inits
 		a.inits++
 		decl.Task = d.Body != nil && statements(d.Body.List)
-		a.s.Task = a.s.Task || decl.Task
 	case inTest && (isTest(name, "Test") && hasOnlyParam(fn, "T") || isTest(name, "Fuzz") && hasOnlyParam(fn, "F")):
 		a.s.Tests = append(a.s.Tests, name)
 	case fs.examples[name] != nil:
 		a.s.Tests = append(a.s.Tests, name)
 		example = fs.examples[name]
-	case inTest && name == "TestMain" && hasOnlyParam(fn, "M"):
-		a.s.TestMain = decl.ID
 	}
 	m := a.mentions(d)
 	h := a.start(fs, decl.Kind, from, d)
@@ -265,29 +248,11 @@ func (a *analysis) funcDecl(fs *fileScan, from token.Pos, d *ast.FuncDecl, nInit
 		store.WriteParts(h, "output", example.Output, strconv.FormatBool(example.Unordered))
 	}
 	decl.Place = a.place(fs, d, number)
-	decl.Sig, decl.SigRefs = a.signature(fs, d, m)
 	a.add(decl, h, m)
-	return initID
 }
 
-// signature hashes a function without its body, and names what that part mentions.
-func (a *analysis) signature(fs *fileScan, d *ast.FuncDecl, whole *mentions) (string, []string) {
-	head, end := a.newMentions(), d.End()
-	if d.Body != nil {
-		end = d.Body.Pos()
-		a.mention(head, d, d.Body)
-	} else {
-		a.mention(head, d, nil)
-	}
-	delete(head.refs, declID(a.p.Info.Defs[d.Name]))
-	h := sha256.New()
-	store.WriteParts(h, "signature", a.p.Name, a.p.Language)
-	writeTokens(h, fs.Src, fs.tf.Offset(d.Pos()), fs.tf.Offset(end), func(offset int) string { return whole.names[fs.tf.Pos(offset)] })
-	return hex.EncodeToString(h.Sum(nil)), sorted(head.refs)
-}
-
-// statements reports whether a body holds a statement that the compiler writes code for. An init
-// function whose body holds none is left out of the package's initialization task.
+// statements reports whether a body holds a statement that the compiler writes code for. It leaves
+// out an init function whose body holds none.
 func statements(body []ast.Stmt) bool {
 	for _, s := range body {
 		switch s := s.(type) {
@@ -362,15 +327,7 @@ func (a *analysis) constSpec(fs *fileScan, from token.Pos, s *ast.ValueSpec) {
 }
 
 func (a *analysis) varSpec(fs *fileScan, from token.Pos, s *ast.ValueSpec, nBlank *int) {
-	runs, reads := false, false
-	blocks := map[string]bool{}
-	for _, v := range s.Values {
-		if !inert(a.p.Info, v) {
-			runs = true
-			firstValue(a.p.Info, v, blocks)
-			reads = reads || readsVariable(a.p.Info, v)
-		}
-	}
+	runs := slices.ContainsFunc(s.Values, func(v ast.Expr) bool { return !inert(a.p.Info, v) })
 	// A variable without a literal has no name that depends on how many stand before it.
 	number, held := 0, literals(s.Values)
 	if held > 0 {
@@ -380,7 +337,7 @@ func (a *analysis) varSpec(fs *fileScan, from token.Pos, s *ast.ValueSpec, nBlan
 	a.literals += held
 	for i, name := range s.Names {
 		obj := a.p.Info.Defs[name]
-		decl := Decl{ID: declID(obj), Kind: "var", File: fs.Name, Place: place, Runs: runs, Blocks: sorted(blocks), Reads: reads}
+		decl := Decl{ID: declID(obj), Kind: "var", File: fs.Name, Place: place, Runs: runs}
 		decl.Task = runs || i < len(s.Values) && allocates(a.p.Info, s.Values[i])
 		if name.Name == "_" {
 			decl.ID = a.p.Path + "._#" + fs.Name + "#" + strconv.Itoa(*nBlank)
@@ -389,8 +346,6 @@ func (a *analysis) varSpec(fs *fileScan, from token.Pos, s *ast.ValueSpec, nBlan
 				continue
 			}
 		}
-		a.s.Task = a.s.Task || decl.Task
-		a.vars[obj] = decl.ID
 		m := a.mentions(s)
 		h := a.start(fs, "var", from, s)
 		a.source(fs, h, s, m)
@@ -488,8 +443,4 @@ func allocates(info *types.Info, e ast.Expr) bool {
 func isConstant(info *types.Info, e ast.Expr) bool {
 	tv := info.Types[e]
 	return tv.Value != nil || tv.IsNil()
-}
-
-func sorted(set map[string]bool) []string {
-	return slices.Sorted(maps.Keys(set))
 }

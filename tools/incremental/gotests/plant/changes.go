@@ -33,8 +33,8 @@ const (
 	tag       = "a struct field with another JSON name"
 	unmethods = "a type without one of its methods"
 	plain     = "another first value of a variable that runs no code"
-	quiet     = "another first value of a variable whose first value does nothing else"
-	emptied   = "no first value any more for a variable whose first value does nothing else"
+	quiet     = "another first value of a variable that is a literal or an error"
+	emptied   = "no first value any more for a variable that is a literal or an error"
 	loud      = "another first value of a variable that counts for all"
 
 	effect  = "a first value that now has a side effect"
@@ -491,17 +491,18 @@ func (f finder) values(tok token.Token, s *ast.ValueSpec) []change {
 		}
 		id := f.path + "." + s.Names[i].Name
 		kind := value
+		at, until, text, ok := without(v)
 		if u := f.uses[id]; tok == token.VAR {
 			switch {
-			case u.Quiet:
-				kind = quiet
-			case u.Runs:
-				kind = loud
-			default:
+			case !u.Runs:
 				kind = plain
+			case ok:
+				kind = quiet
+			default:
+				kind = loud
 			}
 		}
-		if at, until, text, ok := without(v); ok && kind == quiet {
+		if kind == quiet {
 			out = append(out, change{kind: emptied, decl: id, file: f.file, at: f.offset(at), until: f.offset(until), text: text})
 		}
 		var lit *ast.BasicLit
@@ -586,7 +587,7 @@ func start(b *analysis.Binary, groups func(id string) int, random *rand.Rand, ea
 						if groups(id) > 0 {
 							in.victims = append(in.victims, n.Name)
 						}
-						if uses[id].Quiet {
+						if _, _, _, ok := without(s.Values[i]); ok && uses[id].Runs {
 							at, until := fset.Position(s.Values[i].Pos()).Offset, fset.Position(s.Values[i].End()).Offset
 							in.quiet = append(in.quiet, change{kind: effect, file: name, at: at, until: until, text: "planted(" + string(src[at:until]) + ")"})
 						}
