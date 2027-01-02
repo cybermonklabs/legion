@@ -1,12 +1,14 @@
 file server187.py 4c59af6ed90b6a70eb4d2e1b27beba987fa703f564e50266909def06d8f9dac6
-file log-today.py 54561f351b312a1e647ad92ea3d839f46a63293aad375b96f66ee37a8385053a
+file log-today.py 12ccf77206d66d5e3cb5b70e97b396b2853b03abddce57d834c33dba658c06ad
 file words-same.sql 1f6f06be570f79624ab1619a36cdae1675935395dd6f757b6b5cef0c8068bdbd
 file words-same-filled.sql 395a859fdd46ca478fab749c0bbddc61768fdf23128c6c1ab96202828adc0301
-step server debug_io_direct=data processors=32 track_io_timing=on shared_buffers=196608 autovacuum=on checkpoint_timeout=300 max_wal_size=8192 maintenance_work_mem=65536 autovacuum_naptime=60
+step server debug_io_direct=data processors=32 track_io_timing=on shared_buffers=196608 autovacuum=on checkpoint_timeout=160 max_wal_size=8192 maintenance_work_mem=65536 autovacuum_naptime=60
 step script server187.py is is=18.7 db=z_own_ends
-step script log-today.py built db=z_own_ends table=built minutes=30 lead=5 idle=120 turn=33101
-step sql words-same.sql z_own_ends
-step script log-today.py filled db=z_own_ends table=filled minutes=30 lead=5 idle=60 turn=1
+step script log-today.py filled db=z_own_ends table=filled minutes=30 lead=5 idle=120 turn=1 checkpoint=160
 step sql words-same-filled.sql z_own_ends
-step sizes z_own_ends z_places.document_words
 step sizes z_own_ends z_places.words_filled
+step server debug_io_direct=data processors=32 track_io_timing=on shared_buffers=196608 autovacuum=on checkpoint_timeout=300 max_wal_size=8192 maintenance_work_mem=65536 autovacuum_naptime=60
+step script server187.py isagain is=18.7 db=z_own_ends
+step script log-today.py built db=z_own_ends table=built minutes=30 lead=5 idle=60 turn=33101
+step sql words-same.sql z_own_ends
+step sizes z_own_ends z_places.document_words
