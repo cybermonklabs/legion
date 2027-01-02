@@ -270,7 +270,8 @@ function runsOnFrom(above: MarkdownNode, below: MarkdownNode, container: Markdow
   if (!isTypedBlockOrFootnote(container)) {
     return inside ? below.type === "table" : opensWithWords(below, open);
   }
-  return opensWithWords(below, open) || (below.type === "list" && !interruptsParagraph(below));
+  const listAsRow = !inside && below.type === "list" && !interruptsParagraph(below);
+  return listAsRow || opensWithWords(below, open);
 }
 
 function keepsBlankLineBelow(

@@ -315,6 +315,17 @@ test("an empty item that ends a typed block gets no blank line below it", async 
   expect(withoutBlockIds(engine.parseMarkdown(written))).toEqual(withoutBlockIds(close));
 });
 
+readsBackAsWritten("a list stays close to a quote or a list that ends in a table", [
+  [
+    `- :::callout${note}\n  > | a |\n  > | - |\n  *\n  :::`,
+    `* :::callout${note}\n  > | a |\n  > | - |\n  *\n  :::\n`,
+  ],
+  [
+    `- a\n  :::callout${note}\n  - | b |\n    | - |\n  2. c\n  :::`,
+    `* a\n  :::callout${note}\n  * | b |\n    | - |\n  2. c\n  :::\n`,
+  ],
+]);
+
 readsBackAsWritten("a typed block that holds a blank line gets no second one", [
   [
     `- a\n  - :::callout${note}\n    b\n\n    c\n    :::`,

@@ -248,7 +248,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
     Whether they would depends on what the block above leaves open at its end (`leftOpen`): words, a table, or HTML such as `<div>` that only a blank line ends.
     HTML takes in every block below it; words and a table take in a block that opens with words, which are a paragraph, a table and a heading over two lines; and two quotes read as one.
     What stands last in a quote, a list or a footnote definition counts too: there, words take in the same blocks, and a table takes in a table.
-    In a typed block or a footnote definition a blank line also stays below a table, or a block that ends in one, where the next line opens with words or with a list that cannot interrupt a paragraph: the editor reads that line right without it, but the Go reader takes it for a row of the table and refuses the text.
+    In a typed block or a footnote definition a blank line also stays below a table, or a block that ends in one, where the next line opens with words, and directly below a table where it opens with a list that cannot interrupt a paragraph: the editor reads that line right without it, but the Go reader takes it for a row of the table and refuses the text.
     Below a list it keeps the blank line that remark writes wherever the reader gives that line to an item or a list that is spread already, or to nothing (`keepsBlankLineBelow`).
     The reader looks at the last innermost item of that list, and gives the line:
     in a footnote definition, to that item where a quote, a footnote definition or a list comes next, and to nothing where another block comes next inside a quote;
