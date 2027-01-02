@@ -17,6 +17,7 @@ import { askSignInAgain, removeReaderReads } from "./api/query-client";
 import { backgroundRead, readingAs, sameRead } from "./api/read-purpose";
 import { AppShell, signIns, unsentChanges } from "./app-shell";
 import { KeymapProvider } from "./components/KeymapProvider";
+import { MarkdownTableViewsProvider } from "./components/markdown-table-state";
 import { liveViewsSignedIn, liveViewsSignedOut } from "./features/agent-view/live-views";
 import { draftStoresSignedIn, draftStoresSignedOut } from "./features/conversation/unsent-drafts";
 import { classifyDocumentParagraph } from "./features/doc/document-paragraphs";
@@ -74,7 +75,9 @@ function AuthenticatedApp({ user }: { user: SignedInUser }): ReactNode {
       ) : null}
       <TextAskCard.Provider value={TextAskBlockCard}>
         <StandaloneParagraphClassifier.Provider value={classifyDocumentParagraph}>
-          <AppShell user={user} />
+          <MarkdownTableViewsProvider key={login}>
+            <AppShell user={user} />
+          </MarkdownTableViewsProvider>
         </StandaloneParagraphClassifier.Provider>
       </TextAskCard.Provider>
     </KeymapProvider>
