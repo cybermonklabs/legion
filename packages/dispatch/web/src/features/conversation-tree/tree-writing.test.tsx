@@ -21,6 +21,7 @@ import {
   IDS,
   KEY,
   onShortWait,
+  READ_MARK_ANSWERS,
   READER,
   sampleAsks,
   sampleNodes,
@@ -195,6 +196,7 @@ async function withTree(
     },
   });
   answerRequests(
+    ...READ_MARK_ANSWERS,
     http.get("/api/v1/issues/:key/asks", () =>
       Response.json(store.asks ?? sampleAsks(store.nodes))
     ),

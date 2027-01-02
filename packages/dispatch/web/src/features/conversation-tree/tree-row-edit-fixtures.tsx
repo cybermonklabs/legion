@@ -14,6 +14,7 @@ import {
   conversationPage,
   IDS,
   KEY,
+  READ_MARK_ANSWERS,
   READER,
   sampleAsks,
   sampleNodes,
@@ -198,6 +199,7 @@ export async function withServer(body: (server: Server) => Promise<void>): Promi
     sent: [],
   };
   answerRequests(
+    ...READ_MARK_ANSWERS,
     http.get("/api/v1/issues/:key/asks", () => Response.json(sampleAsks(server.nodes))),
     http.get("/api/v1/asks/:id", ({ params }) => {
       const read = askReadOf(sampleAsks(server.nodes), String(params.id));
