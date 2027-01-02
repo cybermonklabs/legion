@@ -34,13 +34,24 @@ func (chain *Chain) of() *Request {
 
 func (chain *Chain) Callers() Callers { return chain.of().Callers }
 
+// Owner is what the request works on, as the server decided it by the owner keys that the operation's
+// policy states. It panics where the policy states none.
+func (chain *Chain) Owner() DecidedOwner {
+	owner := chain.of().Owner
+	if owner == nil {
+		panic("routing: the handler asks for the owner of its request, and the policy of its operation states no owner keys")
+	}
+	return *owner
+}
+
 // Version is the version of the API that the request was sent to, 1 or 2.
 func (chain *Chain) Version() int { return chain.of().Version }
 
 // Address is the request's URL as it was sent.
 func (chain *Chain) Address() *url.URL { return chain.of().address }
 
-// Raw is the request's body as it was sent.
+// Raw is the request's body as it was sent. Where Huma reads an upload that is a form, it is the form's
+// fields as one JSON object.
 func (chain *Chain) Raw() []byte { return chain.of().Raw }
 
 // MediaType is the body's media type without its parameters, and empty where the request has no body.
@@ -352,9 +363,6 @@ func (shape inputShape) fill(input reflect.Value, request *Request) error {
 			into.Set(value)
 		}
 	}
-	if shape.file != nil && request.File != nil {
-		input.FieldByIndex(shape.file).Set(reflect.ValueOf(*request.File))
-	}
 	if shape.body == nil || request.Body == nil {
 		return nil
 	}
@@ -369,8 +377,8 @@ func (shape inputShape) fill(input reflect.Value, request *Request) error {
 	return nil
 }
 
-// complete gives input what Huma does not read: the chain's own, and that a key was given with an
-// empty value. Once Huma has read a body, it gives a key its default where the query said 0 or false, and
+// complete gives input what Huma does not read: the chain's own, an upload's file, and that a key was given
+// with an empty value. Once Huma has read a body, it gives a key its default where the query said 0 or false, and
 // complete puts that value back; a Resolve, which runs before, sees the default. It refuses the body where the body's own check does (JSONBodyValidator), which the
 // server's decoder asks where that reads the request.
 func (shape inputShape) complete(input reflect.Value, request *Request) error {
@@ -421,9 +429,13 @@ func saysZero(field reflect.Value, text string) bool {
 	return false
 }
 
+// chain gives input its Chain, and the file of an upload, which the chain reads for either reader.
 func (shape inputShape) chain(input reflect.Value, request *Request) {
 	for _, index := range shape.chains {
 		input.FieldByIndex(index).Set(reflect.ValueOf(Chain{request: request}))
+	}
+	if shape.file != nil && request.File != nil {
+		input.FieldByIndex(shape.file).Set(reflect.ValueOf(*request.File))
 	}
 }
 
@@ -635,8 +647,6 @@ func (shape inputShape) readByHuma(facts OperationFacts) error {
 		return errors.New("its policy does not say OnlyV2, and nothing served its address before: /api/v1 has none of the codes that Huma's refusals take, so a new address is /api/v2's alone")
 	case facts.Policy.Undecoded:
 		return errors.New("its policy states Undecoded, which only an address that was served before takes")
-	case facts.Policy.Judge != nil:
-		return errors.New("its policy admits a judge, whose query is held to its list only where the server's decoder reads it")
 	case facts.Generated:
 		return errors.New("it is generated, and its handler takes what the server's decoder read")
 	case facts.Huma.Hidden:
@@ -645,8 +655,6 @@ func (shape inputShape) readByHuma(facts OperationFacts) error {
 		return errors.New("it states a request body beside its input's, and Huma checks the input's alone")
 	case facts.Body.Arms != nil:
 		return errors.New("its body is one of several types: give the input's Body one type with a Schema of its own, a oneOf, and an UnmarshalJSON")
-	case facts.Body.Kind == BodyUpload:
-		return errors.New("its body is an upload, which Huma reads from a RawBody huma.MultipartFormFiles[T]: no operation takes that yet, so build it with the first that does")
 	}
 	for _, parameter := range slices.Concat(shape.path, shape.keys, shape.headers) {
 		typ := parameter.field.Type

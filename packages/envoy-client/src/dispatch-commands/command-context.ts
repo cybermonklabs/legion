@@ -68,7 +68,7 @@ export async function commandContext(
         upload(picture).catch((error: unknown) => {
           if (!(error instanceof DispatchWriteLandedError)) throw error;
           throw new Error(
-            `${error.message} That was a picture uploaded before this call's own write, so nothing else was written: run the call again, which uploads it as its next version.`,
+            `${error.message} That was a picture uploaded before this call's own write, so nothing else was written: run the call again, which uploads it again under a free name.`,
             { cause: error }
           );
         }),
@@ -76,8 +76,12 @@ export async function commandContext(
     );
   const writePictures = (to: Owner, text: string): Promise<string> =>
     to.kind === "project"
-      ? postWithPictures(text, to.project, (upload) => client.projectArtifact(to.project, upload))
-      : postWithPictures(text, to.issue, (upload) => client.artifact(to.issue, upload));
+      ? postWithPictures(text, to.project, (upload) =>
+          client.projectArtifact(to.project, upload, { freeName: true })
+        )
+      : postWithPictures(text, to.issue, (upload) =>
+          client.artifact(to.issue, upload, { freeName: true })
+        );
   const localSession = input.localSessionId ?? session.hostSession;
   return {
     ...session,

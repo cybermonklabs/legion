@@ -17,6 +17,7 @@ import type { WriteRequest } from "./write-route";
 const V1_METHODS: Readonly<Partial<Record<string, string>>> = {
   "DELETE /api/v2/issues/{key}/claim": "DELETE",
   "PATCH /api/v2/issues/{key}": "PATCH",
+  "POST /api/v2/artifacts": "POST",
   "POST /api/v2/artifacts/{id}/approval-requests": "POST",
   "POST /api/v2/artifacts/{id}/edits": "POST",
   "POST /api/v2/issues": "POST",
@@ -43,6 +44,12 @@ export function v1Write(request: WriteRequest): V2Write {
     return { reason: `${method} ${url.pathname} is not a write the stand-in answers` };
   const v1 = new URL(url);
   v1.pathname = url.pathname.replace("/api/v2/", "/api/v1/");
+  if (template === "/api/v2/artifacts") {
+    const issue = url.searchParams.get("issue");
+    if (issue === null) return { reason: "an upload to a project or to an agent is not answered" };
+    v1.pathname = `/api/v1/issues/${encodeURIComponent(issue)}/artifacts`;
+    v1.search = "";
+  }
   if (method === "PATCH") {
     const body = parsedJson(new TextDecoder().decode(bytes));
     const declared = ({ pathname }: URL) =>

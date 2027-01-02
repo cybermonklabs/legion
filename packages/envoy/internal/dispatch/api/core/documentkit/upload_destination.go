@@ -3,6 +3,9 @@ package documentkit
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -19,7 +22,80 @@ func UploadNoTokenRefusal(name string) error {
 		"%q has no token for an upload to name: send it again naming no token", name)
 }
 
+// UploadTokenMissingRefusal refuses an upload under name that names no token of artifact, whose newest version is
+// standing.
+func UploadTokenMissingRefusal(ctx context.Context, name string, artifact model.Artifact, standing model.Version) error {
+	stands := versionThatStands(ctx, artifact, standing)
+	if artifact.Kind == "doc" {
+		return core.Errorf(apicode.PreconditionRequired,
+			"this upload replaces the document %q%s, which may hold later edits, and names no version of it; %s", name, stands, core.UploadAdvice("document"))
+	}
+	return core.Errorf(apicode.PreconditionRequired,
+		"this upload replaces %q%s, and names no version of it; name as precondition {document} the token that GET /api/v2/artifacts/%s/versions?sort=-number&limit=1 answers on its version. "+
+			"Only a session whose credential proves its id names none, over a version that it made itself", name, stands, artifact.ID)
+}
+
+func versionThatStands(ctx context.Context, artifact model.Artifact, standing model.Version) string {
+	if standing.Number == 0 {
+		return ""
+	}
+	var authors []string
+	for _, author := range core.VisibleVersionAuthors(ctx, artifact.Project, standing.Authors) {
+		authors = append(authors, docs.ActorRef(author))
+	}
+	by := ""
+	if len(authors) > 0 {
+		by = " by " + strings.Join(authors, " and ")
+	}
+	return fmt.Sprintf(" at version %d, written%s at %s", standing.Number, by, standing.CreatedAt.UTC().Format(time.RFC3339))
+}
+
+// FreeNameRefusal refuses an upload that asks for a free name and names the token of what it replaces.
+func FreeNameRefusal(input ArtifactUploadInput) error {
+	if !input.FreeName || input.Precondition == nil {
+		return nil
+	}
+	return core.InputErrorf("free_name", apicode.InvalidInput,
+		"free_name=true stores the upload as a new artifact, which replaces nothing, and precondition names what an upload replaces: send one of the two")
+}
+
+// FreeUploadName is the first name that an upload of kind, sent as name, can take as a new artifact of target: name
+// itself, or else name with -2, -3 and so on before its extension. No artifact of target holds it or its slug, as its
+// name or as its slug, a deleted artifact included. A name that Dispatch keeps for a document of its own is refused as
+// an upload under that name is.
+func FreeUploadName(ctx context.Context, q core.Queryer, target core.ArtifactTarget, name, kind string) (string, error) {
+	if refusal := core.DecisionsAreNodes(target, name); refusal != nil {
+		return "", refusal
+	}
+	if refusal := FileUnderRoleNameRefusal(target, kind, name, nil, model.ArtifactSlug(name)); refusal != nil {
+		return "", refusal
+	}
+	where, owner := target.Owned()
+	rows, err := q.Query(ctx, `select held from artifacts cross join lateral (values (name), (slug)) names(held) where `+where, owner)
+	if err != nil {
+		return "", fmt.Errorf("read the names that the owner of an upload holds: %w", err)
+	}
+	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return "", fmt.Errorf("read the names that the owner of an upload holds: %w", err)
+	}
+	held := make(map[string]bool, len(names))
+	for _, taken := range names {
+		held[taken] = true
+	}
+	stem, extension := name, ""
+	if dot := strings.LastIndexByte(name, '.'); dot > 0 {
+		stem, extension = name[:dot], name[dot:]
+	}
+	free := name
+	for number := 2; held[free] || held[model.ArtifactSlug(free)]; number++ {
+		free = fmt.Sprintf("%s-%d%s", stem, number, extension)
+	}
+	return free, nil
+}
+
 type UploadDestination struct {
+	Name      string         `json:"-" dispatch:"private"`
 	Artifact  model.Artifact `json:"-" dispatch:"private"`
 	Created   bool           `json:"-" dispatch:"private"`
 	Converted bool           `json:"-" dispatch:"private"`
@@ -50,6 +126,11 @@ func (s *Server) LockUploadDestination(ctx context.Context, tx pgx.Tx, target co
 	if err != nil {
 		return UploadDestination{}, err
 	}
+	if input.FreeName {
+		if input.Name, err = FreeUploadName(ctx, tx, target, input.Name, kind); err != nil {
+			return UploadDestination{}, err
+		}
+	}
 	destination, err := s.UploadDestinationOf(ctx, tx, target, input.Name, kind)
 	if err != nil {
 		return UploadDestination{}, err
@@ -73,7 +154,7 @@ func (s *Server) LockUploadDestination(ctx context.Context, tx pgx.Tx, target co
 	if err := FirstUploadTokenRefusal(destination, input.Name, input.Precondition); err != nil {
 		return UploadDestination{}, err
 	}
-	destination.Project, destination.IssueStatus = project, issueStatus
+	destination.Name, destination.Project, destination.IssueStatus = input.Name, project, issueStatus
 	return destination, nil
 }
 

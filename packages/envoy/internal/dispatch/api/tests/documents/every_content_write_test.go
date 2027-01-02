@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -204,6 +205,8 @@ func (f *contentWriteFixture) routes() []contentWriteRoute {
 			path: "/api/v1/projects/TEST/artifacts", body: upload(project, "Project notes.")},
 		{name: "an upload over a project document at /api/v2", method: http.MethodPost, document: project.ID, stored: http.StatusCreated,
 			operation: "/api/v2/projects/{key}/artifacts", path: "/api/v2/projects/TEST/artifacts", body: upload(project, "Project notes.")},
+		{name: "an upload over an issue document at the one address", method: http.MethodPost, document: notes.ID, stored: http.StatusCreated,
+			operation: "/api/v2/artifacts", path: "/api/v2/artifacts?issue=" + f.issue, body: upload(notes, "Notes.")},
 		{name: "a rebuild from markdown at /api/v1", method: http.MethodPost, document: notes.ID, stored: http.StatusOK, rebuild: true,
 			path: "/api/v1/artifacts/" + notes.ID + "/rebuild", body: rebuild},
 		{name: "a rebuild from markdown at /api/v2", method: http.MethodPost, document: notes.ID, stored: http.StatusOK, rebuild: true,
@@ -542,7 +545,7 @@ func TestTheCountRidesBesideThePreconditionAndChangesNoCheckOfIt(t *testing.T) {
 // none is made at 0 and refused 409 DOCUMENT_DELETED_SINCE_READ, storing nothing.
 func TestARepairOfARestoredDocumentOutsideTheSchemaNamesTheCountItsReadAnswers(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{TestHooks: true})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Register: apptest.RegisterModules, TestHooks: true})
 	issue := apitest.CreateArtifactIssue(t, handler)
 	document := testserver.CreateIssueDocument(t, handler, issue.Key, "notes.md", "Notes.\n")
 	markDeletedAndRestored(t, handler, database, document.ID, 1)
@@ -566,6 +569,9 @@ func TestARepairOfARestoredDocumentOutsideTheSchemaNamesTheCountItsReadAnswers(t
 		"/api/v2/issues/" + issue.Key + "/artifacts?include=text&slug=" + document.Slug,
 		"/api/v2/issues/" + issue.Key + "/artifacts?include=text",
 		"/api/v2/projects/" + document.Project + "/artifacts?include=text,blocks",
+		"/api/v2/artifacts?issue=" + issue.Key + "&include=text&slug=" + document.Slug,
+		"/api/v2/artifacts?project=" + document.Project + "&include=text,blocks",
+		"/api/v2/artifacts?ids=" + document.ID + "&include=blocks",
 	} {
 		outside := pageRequest(t, handler, http.MethodGet, route, nil, apitest.CurrentPageBuild, true)
 		body := apitest.DecodeBody[apidocuments.OutsideSchemaTextForTest](t, outside)
