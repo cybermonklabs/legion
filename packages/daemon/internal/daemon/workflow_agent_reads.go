@@ -82,6 +82,11 @@ const totalsReplyBound = 250 * time.Millisecond
 
 var errTotalsReplyBound = errors.New("the read of an agent's calls had no answer within its reply bound")
 
+func replyBoundCuts(v supervise.ClaimView) bool {
+	return v.State == supervise.StateWorking && !v.Stopping && len(v.OwedStops) == 0 &&
+		!v.ProcessGone && v.ProcessEnded.Generation != v.Generation
+}
+
 func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) (workflow.FactReads, workflow.FactPendingFinals) {
 	r := w.outboxWake.Load()
 	if r == nil || r.supervisor == nil {
@@ -133,7 +138,7 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) 
 				launch.totals, launch.err = launch.conn.ModelTotals(bounded, func() context.Context {
 					reply, cancelReply := context.WithCancelCause(bounded)
 					replyBound := clock.AfterFunc(totalsReplyBound, func() {
-						if launch.machine.View().State == supervise.StateWorking {
+						if replyBoundCuts(launch.machine.View()) {
 							cancelReply(errTotalsReplyBound)
 						}
 					})

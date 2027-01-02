@@ -2341,6 +2341,24 @@ func TestAModelTotalsReadThatStopsWaitingForItsAnswerKeepsItsWriteAndItsConnecti
 			t.Fatalf("ModelTotals whose connection closed as its reply bound ran out = %v, want ErrClosed, not the reply bound", err)
 		}
 	})
+	t.Run("its connection is marked closed as it stops waiting", func(t *testing.T) {
+		h := startListener(t, harnessOptions{})
+		h.connect(testToken)
+		conn := h.conn()
+		id := "model-totals-1"
+		answer := make(chan shimwire.Frame, 1)
+		conn.mu.Lock()
+		conn.pending[id] = pendingRequest{answer: answer}
+		conn.closed = true
+		conn.mu.Unlock()
+		_, err := conn.replyEnded(shimwire.ModelTotals{ID: id}, id, "", answer, errReplyRanOut)
+		conn.mu.Lock()
+		conn.closed = false
+		conn.mu.Unlock()
+		if !isClosed(err) || errors.Is(err, errReplyRanOut) {
+			t.Fatalf("a read that stopped waiting once its connection was marked closed = %v, want ErrClosed, not the reply bound", err)
+		}
+	})
 }
 
 func TestAFrameWrittenOutsideARequestEndsAtTheRPCTimeout(t *testing.T) {

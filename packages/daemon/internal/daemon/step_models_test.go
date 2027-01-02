@@ -775,6 +775,37 @@ func TestAReadStopsWaitingForAnAgentsAnswerAtItsReplyBound(t *testing.T) {
 	})
 }
 
+func TestOnlyALiveAgentInATurnThatIsNotBeingStoppedHasItsReadCutAtTheReplyBound(t *testing.T) {
+	t.Parallel()
+	working := func(change func(*supervise.ClaimView)) supervise.ClaimView {
+		v := supervise.ClaimView{Claim: supervise.Claim{Token: totalsPlanner, Generation: 2, State: supervise.StateWorking}}
+		if change != nil {
+			change(&v)
+		}
+		return v
+	}
+	for _, row := range []struct {
+		name string
+		view supervise.ClaimView
+		cuts bool
+	}{
+		{name: "in a turn", view: working(nil), cuts: true},
+		{name: "compacting", view: working(func(v *supervise.ClaimView) { v.Compacting = true }), cuts: true},
+		{name: "an earlier process ended", view: working(func(v *supervise.ClaimView) { v.ProcessEnded = supervise.EndedProcess{Generation: 1} }), cuts: true},
+		{name: "its process is being stopped", view: working(func(v *supervise.ClaimView) { v.Stopping = true })},
+		{name: "a stop is owed", view: working(func(v *supervise.ClaimView) { v.OwedStops = []supervise.PauseStop{{Pause: 1}} })},
+		{name: "its process is gone", view: working(func(v *supervise.ClaimView) { v.ProcessGone = true })},
+		{name: "its process ended", view: working(func(v *supervise.ClaimView) { v.ProcessEnded = supervise.EndedProcess{Generation: 2} })},
+		{name: "ready", view: working(func(v *supervise.ClaimView) { v.State = supervise.StateReady })},
+		{name: "idle", view: working(func(v *supervise.ClaimView) { v.State = supervise.StateIdle })},
+		{name: "suspended", view: working(func(v *supervise.ClaimView) { v.State = supervise.StateSuspended })},
+	} {
+		if got := replyBoundCuts(row.view); got != row.cuts {
+			t.Errorf("an agent %s: the reply bound cuts its read %t, want %t", row.name, got, row.cuts)
+		}
+	}
+}
+
 const totalsPlanner = claim.Token("planner")
 
 type totalsWalk struct {

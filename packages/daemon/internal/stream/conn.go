@@ -484,12 +484,7 @@ func (c *Conn) requestUntil(ctx context.Context, replyWait func() context.Contex
 	case <-ctx.Done():
 		return c.waitEnded(frame, id, deliveryID, answer, context.Cause(ctx))
 	case <-reply.Done():
-		select {
-		case <-c.done:
-			return c.waitEnded(frame, id, deliveryID, answer, fmt.Errorf("%w before it was answered", ErrClosed))
-		default:
-		}
-		return c.waitEnded(frame, id, deliveryID, answer, context.Cause(reply))
+		return c.replyEnded(frame, id, deliveryID, answer, context.Cause(reply))
 	}
 }
 
@@ -507,6 +502,16 @@ func (c *Conn) waitEnded(frame shimwire.Frame, id, deliveryID string, answer <-c
 		return <-answer, nil
 	}
 	return nil, &writtenError{fmt.Errorf("worker-stream: %s %s: %w", c.claim, frame.FrameType(), cause)}
+}
+
+func (c *Conn) replyEnded(frame shimwire.Frame, id, deliveryID string, answer <-chan shimwire.Frame, cause error) (shimwire.Frame, error) {
+	c.mu.Lock()
+	closed := c.closed
+	c.mu.Unlock()
+	if closed {
+		cause = fmt.Errorf("%w before it was answered", ErrClosed)
+	}
+	return c.waitEnded(frame, id, deliveryID, answer, cause)
 }
 
 func unansweredWait(err error) bool {
