@@ -59,6 +59,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/natshold"
+	"github.com/sjawhar/envoy/internal/cipher/natslogin"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -262,7 +263,7 @@ func main() {
 	fatal(st.Migrate(ctx))
 	registry := metrics.New()
 	natsMetrics := natscallout.NewMetrics(registry)
-	login, err := openLoginDatabase(ctx, cfg, st, natsMetrics)
+	login, err := natslogin.OpenDatabase(ctx, cfg.NATS, st, natsMetrics)
 	fatal(err)
 	defer login.Close()
 	pathPool, holdPool, endsPool := login.Pool, login.Pool, login.Pool
@@ -281,7 +282,7 @@ func main() {
 		fatal(err)
 		defer endsPool.Close()
 	}
-	fatal(login.start(ctx))
+	fatal(login.Start(ctx))
 	holdFloor := &signedrecord.Floor{}
 	// BROKER_SECRETS_PREFIX: the namespace of the agent secrets. Required. With
 	// aws-secrets-manager, a Secrets Manager name prefix ending in "/" (for example
@@ -300,7 +301,7 @@ func main() {
 	secretStore := opened.Store
 	slog.Info("secret store", "store", storeBackend.Name(), "credentials", opened.Credentials)
 	fatal(personContainersRefusal(cfg.PersonContainers, storeBackend.Name(), opened.Writer, profiles.Kinds()))
-	logUnusableStoredSessions(ctx, st.Pool, login, registry, slog.Default())
+	logUnusableStoredSessions(ctx, st.Pool, login.Pool, login.Ready(), registry, slog.Default())
 	projectClient := projectAccessClient(cfg.ProjectAccessURL, cfg.ProjectAccessTokenFile, cfg.ProjectAccessTestFailureTTL)
 	var projectRepositories api.ProjectRepositoriesReader
 	if client := projectRepositoriesClient(cfg.ProjectRepositoriesURL, cfg.ProjectRepositoriesTokenFile); client != nil {
@@ -543,7 +544,7 @@ func main() {
 		},
 		NATSHold:     holdRoutes(cfg, login, cfg.NATS.Services, natsTokens, identities.Registry.Callers(identity.UseAPI), holdFloor),
 		NATSEnds:     endRoutes(cfg.NATS, login),
-		NATSLogin:    &api.NATSLogin{Introspect: introspect, Database: login.readID},
+		NATSLogin:    &api.NATSLogin{Introspect: introspect, Database: login.KnownID},
 		SessionPaths: paths.routes(cfg, natsTokens),
 	}
 	deps.OrdinaryGrades = newOrdinaryGradeService(cfg.OrdinaryGrades, st, secretStore, cfg.Secrets.Prefix(),
@@ -630,7 +631,7 @@ func main() {
 		deps := natscallout.Deps{
 			Introspect: introspect, ServiceToken: natsTokens.Verify,
 			DaemonProjects: identities.Registry.ProjectsForAccount,
-			Paths:          paths.atTheHub, NativeGrant: natsgrant.NativeSession, Lists: paths.holdList, Label: login.connectionLabel,
+			Paths:          paths.atTheHub, NativeGrant: natsgrant.NativeSession, Lists: paths.holdList, Label: login.Label,
 			Log: slog.Default(), Metrics: natsMetrics,
 			StreamsOperatorMade: cfg.NATS.StreamsOperatorMade,
 			ClickHouseIssuer:    cfg.NATS.ClickHouseIssuer,
@@ -2207,7 +2208,7 @@ func versions(ctx context.Context, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "%s: %v\n", versionsCommand, err)
 		return 2
 	}
-	login, err := openLoginDatabase(ctx, cfg, st, nil)
+	login, err := natslogin.OpenDatabase(ctx, cfg.NATS, st, nil)
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", versionsCommand, err)
 		return 2

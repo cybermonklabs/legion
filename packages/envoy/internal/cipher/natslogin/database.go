@@ -1,4 +1,6 @@
-package main
+// Package natslogin is what a program needs at its start to decide who signs in to the NATS hub: the login's
+// database, its pools and stores, and the login at the hub's servers.
+package natslogin
 
 import (
 	"context"
@@ -27,7 +29,8 @@ const (
 	loginDatabaseMigration = 2 * pgmigrate.MigrationStatementTimeout
 )
 
-type loginDatabase struct {
+// Database is the login's database as a start reads it: its tables made, its statements prepared, its label's key read.
+type Database struct {
 	*logindb.Database
 	metrics *natscallout.Metrics
 	label   atomic.Pointer[func(kind, id string) string]
@@ -37,26 +40,31 @@ type loginDatabase struct {
 	id      atomic.Pointer[string]
 }
 
-func openLoginDatabase(ctx context.Context, cfg config.Config, broker *store.Store, metrics *natscallout.Metrics) (*loginDatabase, error) {
-	if cfg.NATS.LoginDatabaseURL == "" {
-		schema, err := migratedSchema(ctx, broker)
+// OpenDatabase opens the database that cfg names for the login's tables, or takes broker's where it names none. It asks
+// the login's own database nothing yet: Start does.
+func OpenDatabase(ctx context.Context, cfg config.NATSCallout, broker *store.Store, metrics *natscallout.Metrics) (*Database, error) {
+	if cfg.LoginDatabaseURL == "" {
+		schema, err := MigratedSchema(ctx, broker)
 		if err != nil {
 			return nil, err
 		}
-		return &loginDatabase{Database: logindb.In(broker, schema), metrics: metrics, ready: make(chan struct{})}, nil
+		return &Database{Database: logindb.In(broker, schema), metrics: metrics, ready: make(chan struct{})}, nil
 	}
-	opts, err := signin.Options(ctx, cfg.NATS.LoginDatabaseIAM)
+	opts, err := signin.Options(ctx, cfg.LoginDatabaseIAM)
 	if err != nil {
 		return nil, fmt.Errorf("the NATS login's database: %w", err)
 	}
-	database, err := logindb.Open(ctx, config.NATSLoginDatabaseVariable, cfg.NATS.LoginDatabaseURL, loginDatabaseDial, opts...)
+	database, err := logindb.Open(ctx, config.NATSLoginDatabaseVariable, cfg.LoginDatabaseURL, loginDatabaseDial, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("the NATS login's database: %w", err)
 	}
-	return &loginDatabase{Database: database, metrics: metrics, ready: make(chan struct{})}, nil
+	return &Database{Database: database, metrics: metrics, ready: make(chan struct{})}, nil
 }
 
-func (l *loginDatabase) start(ctx context.Context) error {
+// Start makes the login's tables where they are missing and reads what a sign-in needs. The broker's own database has to
+// answer. A database of the login's own gets five seconds, and is then asked on until ctx ends; only its refusal is an
+// error. Nothing waits for the database's id, and a login is judged without it.
+func (l *Database) Start(ctx context.Context) error {
 	go l.learnID(ctx)
 	if !l.Apart() {
 		return l.prepare(ctx)
@@ -75,7 +83,7 @@ func (l *loginDatabase) start(ctx context.Context) error {
 	return nil
 }
 
-func (l *loginDatabase) keepPreparing(ctx context.Context, refused chan<- error) {
+func (l *Database) keepPreparing(ctx context.Context, refused chan<- error) {
 	failing, refusing := false, false
 	for {
 		err := l.prepare(ctx)
@@ -106,7 +114,7 @@ func (l *loginDatabase) keepPreparing(ctx context.Context, refused chan<- error)
 	}
 }
 
-func (l *loginDatabase) prepare(ctx context.Context) error {
+func (l *Database) prepare(ctx context.Context) error {
 	unread := natscallout.NoAnswer
 	defer func() { l.unread.Store(&unread) }()
 	if err := l.migrateWhereDue(ctx); err != nil {
@@ -133,7 +141,7 @@ func (l *loginDatabase) prepare(ctx context.Context) error {
 	return nil
 }
 
-func (l *loginDatabase) migrateWhereDue(ctx context.Context) error {
+func (l *Database) migrateWhereDue(ctx context.Context) error {
 	checking, cancel := context.WithTimeout(ctx, loginDatabaseRead)
 	due, err := l.MigrationDue(checking)
 	cancel()
@@ -148,8 +156,7 @@ func (l *loginDatabase) migrateWhereDue(ctx context.Context) error {
 	return l.Migrate(migrating)
 }
 
-// learnID reads the database's id until it has it. Nothing waits for it, and a login is judged without it.
-func (l *loginDatabase) learnID(ctx context.Context) {
+func (l *Database) learnID(ctx context.Context) {
 	select {
 	case <-ctx.Done():
 		return
@@ -177,14 +184,19 @@ func (l *loginDatabase) learnID(ctx context.Context) {
 	}
 }
 
-func (l *loginDatabase) readID() string {
+// KnownID is the database's id, and empty until it is read.
+func (l *Database) KnownID() string {
 	if id := l.id.Load(); id != nil {
 		return *id
 	}
 	return ""
 }
 
-func (l *loginDatabase) connectionLabel() (func(kind, id string) string, natscallout.ReadResult) {
+// Ready is closed once Start has read what a sign-in needs.
+func (l *Database) Ready() <-chan struct{} { return l.ready }
+
+// Label makes the label of a connection, or is nil with why its key could not be read.
+func (l *Database) Label() (func(kind, id string) string, natscallout.ReadResult) {
 	if label := l.label.Load(); label != nil {
 		return *label, ""
 	}
@@ -192,4 +204,16 @@ func (l *loginDatabase) connectionLabel() (func(kind, id string) string, natscal
 		return nil, *unread
 	}
 	return nil, natscallout.NoAnswer
+}
+
+// MigratedSchema is the schema that holds the tables of the broker's own database.
+func MigratedSchema(ctx context.Context, st *store.Store) (string, error) {
+	var schema string
+	if err := st.Pool.QueryRow(ctx, `select current_schema()`).Scan(&schema); err != nil {
+		return "", fmt.Errorf("read the schema the broker's tables are in: %w", err)
+	}
+	if schema == "" {
+		return "", fmt.Errorf("the database's search path names no schema the broker's tables are in")
+	}
+	return schema, nil
 }

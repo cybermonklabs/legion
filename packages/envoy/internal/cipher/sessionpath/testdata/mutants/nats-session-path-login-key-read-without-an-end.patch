@@ -1,9 +1,9 @@
 # nats-session-path-login-key-read-without-an-end: the read of the labels' key has no limit, so a connection that goes silent there keeps everybody but the operator out for good.
 # package: ./cmd/cipherd/
 # must fail: TestAFirstConnectionThatGoesSilentKeepsNobodyOutForLong/at-the-key-of-the-labels
---- a/packages/envoy/cmd/cipherd/login_database.go
-+++ b/packages/envoy/cmd/cipherd/login_database.go
-@@ -116,7 +116,7 @@
+--- a/packages/envoy/internal/cipher/natslogin/database.go
++++ b/packages/envoy/internal/cipher/natslogin/database.go
+@@ -120,7 +120,7 @@
  	if err := l.migrateWhereDue(ctx); err != nil {
  		return err
  	}

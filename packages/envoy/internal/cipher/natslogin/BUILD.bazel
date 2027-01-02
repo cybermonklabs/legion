@@ -1,0 +1,17 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "natslogin",
+    srcs = ["database.go"],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/natslogin",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cipher/config",
+        "//packages/envoy/internal/cipher/logindb",
+        "//packages/envoy/internal/cipher/natscallout",
+        "//packages/envoy/internal/cipher/store",
+        "//packages/envoy/internal/cipher/store/signin",
+        "//packages/envoy/internal/pgmigrate",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

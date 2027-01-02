@@ -3,7 +3,7 @@
 # must fail: TestACopyOpensThePoolsOfASignInWholeOnlyForAHub/a-hub-before-its-first-sign-in
 --- a/packages/envoy/cmd/cipherd/main.go
 +++ b/packages/envoy/cmd/cipherd/main.go
-@@ -264,11 +264,6 @@
+@@ -267,11 +267,6 @@
  	fatal(err)
  	defer login.Close()
  	pathPool, holdPool, endsPool := login.Pool, login.Pool, login.Pool
@@ -15,10 +15,10 @@
  	if cfg.NATS.Enabled() && cfg.NATS.HoldRead {
  		holdPool, err = login.OpenPool("the hold read", cfg.NATS.HoldPoolSize, natshold.Store{Schema: login.Schema}.PrepareRead)
  		fatal(err)
-@@ -280,6 +275,11 @@
+@@ -283,6 +278,11 @@
  		defer endsPool.Close()
  	}
- 	fatal(login.start(ctx))
+ 	fatal(login.Start(ctx))
 +	if cfg.NATS.Enabled() {
 +		pathPool, err = login.OpenPool("the sessions' mail paths", cfg.NATS.PathPoolSize, preparesASignIn(login.Schema))
 +		fatal(err)
