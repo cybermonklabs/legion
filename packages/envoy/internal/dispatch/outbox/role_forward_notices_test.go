@@ -763,6 +763,7 @@ func TestTheForwardPlaceStandsThroughTheExpiryPlacesMovesAndSetBacks(t *testing.
 	seedIssue(t, rig.database, "T-1", nil)
 	post := seedRolePost(t, rig.database, listenerwire.DispatchPostComment, role)
 	kept := keepDelivery(t, rig, role, post)
+	seedRoleAttempts(t, rig.database, post, role, roleAttempt{attempt: 1, delivery: "aside", session: sqlNull, envelope: envelopeOf(t, kept).EventID, state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull})
 	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
 	streamID, err := rig.client.StreamID(ctx)
 	if err != nil || streamID == "" {
@@ -820,6 +821,7 @@ func TestACursorRowWithNoForwardPlaceReadsTheForwardNoticesFromTheFirst(t *testi
 	post := seedRolePost(t, rig.database, listenerwire.DispatchPostComment, role)
 	kept := keepDelivery(t, rig, role, post)
 	expired := keepDelivery(t, rig, expiredRole, post)
+	seedRoleAttempts(t, rig.database, post, role, roleAttempt{attempt: 1, delivery: "aside", session: sqlNull, envelope: envelopeOf(t, kept).EventID, state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull})
 	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
 	streamID, err := rig.client.StreamID(ctx)
 	if err != nil || streamID == "" {
