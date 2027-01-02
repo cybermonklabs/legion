@@ -23,10 +23,10 @@ import (
 // of its starts, to handlers that run on the server that server answers. Package issues binds the rest
 // of the set.
 func EarlierWorkOperations(server func() *core.Server) []routing.Binding {
-	handle := earlierWorkHandlers{server}
+	handle, project := earlierWorkHandlers{server}, core.IssueProjectHook(server)
 	return []routing.Binding{
-		routing.Bind(earlierwork.ImportWork, handle.importWork, routing.Hooks{}),
-		routing.Bind(earlierwork.ContinueImport, handle.continueImport, routing.Hooks{}),
+		routing.Bind(earlierwork.ImportWork, handle.importWork, routing.Hooks{Project: project}),
+		routing.Bind(earlierwork.ContinueImport, handle.continueImport, routing.Hooks{Project: project}),
 		routing.Bind(earlierwork.CheckPreparedPull, handle.checkPreparedPull, routing.Hooks{}),
 	}
 }

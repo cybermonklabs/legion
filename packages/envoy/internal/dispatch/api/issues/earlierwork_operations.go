@@ -16,13 +16,14 @@ import (
 // EarlierWorkOperations binds the writes of an issue's own steps and plan to handlers that run on the server
 // that server answers. Package legion binds the rest of the set.
 func EarlierWorkOperations(server func() *core.Server) []routing.Binding {
-	handle := earlierWorkHandlers{server}
+	handle, project := earlierWorkHandlers{server}, core.IssueProjectHook(server)
 	return []routing.Binding{
-		routing.Bind(earlierwork.WriteStep, handle.step, routing.Hooks{}),
-		routing.Bind(earlierwork.WriteStepCommits, handle.stepCommits, routing.Hooks{}),
-		routing.Bind(earlierwork.WriteStepExperiment, handle.stepExperiment, routing.Hooks{}),
-		routing.Bind(earlierwork.WriteStepRating, handle.stepRating, routing.Hooks{}),
+		routing.Bind(earlierwork.WriteStep, handle.step, routing.Hooks{Project: project}),
+		routing.Bind(earlierwork.WriteStepCommits, handle.stepCommits, routing.Hooks{Project: project}),
+		routing.Bind(earlierwork.WriteStepExperiment, handle.stepExperiment, routing.Hooks{Project: project}),
+		routing.Bind(earlierwork.WriteStepRating, handle.stepRating, routing.Hooks{Project: project}),
 		routing.Bind(earlierwork.WritePlan, handle.plan, routing.Hooks{
+			Project: project,
 			KeyedFor: func(_ context.Context, request *routing.Request) (routing.KeyedRule, bool) {
 				return routing.KeyedRule{Unkeyed: true, KeyedInInvocation: true}, request.Body.(earlierwork.PlanRecordInput).PreviousVersion != nil
 			},
