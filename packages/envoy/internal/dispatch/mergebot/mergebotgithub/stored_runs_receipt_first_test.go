@@ -37,7 +37,7 @@ func storeWholeRuns(t *testing.T, pool *store.Pool, sha string, run int64, lane 
 	}{{1, "failure", "50 minutes", "40 minutes"}, {2, "success", "30 minutes", "20 minutes"}} {
 		exec(`insert into ci_workflow_runs (run_id, run_attempt, check_suite_id, repo, head_sha, path, event, head_branch, status, conclusion,
 			run_started_at, updated_at, first_stored_at, first_delivery_at, last_delivery_at, last_message_at, stream_seq, stream_epoch, delivery)
-			values ($1, $2, $1 + 800, $3, $4, $5, 'pull_request', 'feature', 'completed', $6, now() - $7::interval, now() - $8::interval,
+			values ($1::bigint, $2, $1::bigint + 800, $3, $4, $5, 'pull_request', 'feature', 'completed', $6, now() - $7::interval, now() - $8::interval,
 				now() - $8::interval, now() - $8::interval, now() - $8::interval, now() - $8::interval, $9, 700, $10)`,
 			run, attempt.n, repo, sha, mergebotgithub.CIWorkflow, attempt.conclusion, attempt.started, attempt.updated,
 			run*10+int64(attempt.n), fmt.Sprintf("run-%d-%d-%s", run, attempt.n, sha[:8]))
