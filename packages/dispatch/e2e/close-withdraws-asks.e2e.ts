@@ -4,7 +4,6 @@ import { isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { Actor } from "@legion/contracts";
-import { newDpopKey } from "@legion/cipher-client/dpop";
 
 import type { Result } from "../web/src/api/paths";
 import {
@@ -36,7 +35,7 @@ import {
   pickVersion,
   reconnectedSockets,
 } from "./editor";
-import { fakeBrokerToken, jwkThumbprint } from "./fake-broker-token";
+import { fakeBrokerToken, fakeDpopProof, jwkThumbprint, newFakeDpopJwk } from "./fake-broker-token";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { harnessPorts } from "./harness-ports";
 import { harnessSignIn } from "./harness-signin";
@@ -277,13 +276,13 @@ async function runPersonalDoneDaemon(
 }
 
 async function tryPersonalDoneAsAgent(key: string, project: string, person: string): Promise<void> {
-  const signer = await newDpopKey();
+  const signer = await newFakeDpopJwk();
   const session = crypto.randomUUID();
   const token = fakeBrokerToken({
     active: true,
     client_id: "dispatch-token-exchange",
     exp: Math.floor(Date.now() / 1000) + 60,
-    jkt: await jwkThumbprint(signer.publicJwk),
+    jkt: await jwkThumbprint(signer),
     person,
     project_scope: "person",
     projects: [project],
@@ -298,7 +297,7 @@ async function tryPersonalDoneAsAgent(key: string, project: string, person: stri
       body: body === undefined ? undefined : JSON.stringify(body),
       headers: {
         Authorization: `DPoP ${token}`,
-        DPoP: await signer.proof({ accessToken: token, method, url }),
+        DPoP: await fakeDpopProof(signer, { accessToken: token, method, url }),
         ...(body === undefined ? {} : { "Content-Type": "application/json" }),
       },
     });
@@ -427,8 +426,7 @@ test("a person's Close records ordinary Done between production results", async 
   await recordDeploy({ ...deploy, commit: current });
   if (daemon !== undefined && failure !== undefined) {
     await test.step("record the delivered repair and stop the first daemon", () =>
-      runPersonalDoneDaemon(daemon, "prepare", failure)
-    );
+      runPersonalDoneDaemon(daemon, "prepare", failure));
   }
   const before = await getIssueResults(key);
   expect(standings(before)).toMatchObject(
@@ -448,9 +446,9 @@ test("a person's Close records ordinary Done between production results", async 
   expect(delivered).toBe(`${repo}|${pull}|merged|${merge}`);
   const deployQuery = `SELECT commit_sha FROM deploys WHERE repo = '${repo}' AND program = 'dispatch'
                        ORDER BY deployed_at, id`;
-  const deployments = (daemon === undefined ? [previous, current] : [merge, previous, current]).join(
-    "\n"
-  );
+  const deployments = (
+    daemon === undefined ? [previous, current] : [merge, previous, current]
+  ).join("\n");
   expect(await sql(deployQuery)).toBe(deployments);
   const alice = await asUser(browser, "alice");
   try {
@@ -491,8 +489,7 @@ test("a person's Close records ordinary Done between production results", async 
 
     if (daemon !== undefined && failure !== undefined) {
       await test.step("restart the daemon and replay the committed close and prior failure", () =>
-        runPersonalDoneDaemon(daemon, "replay", failure)
-      );
+        runPersonalDoneDaemon(daemon, "replay", failure));
     }
 
     const closed = await alice.request.get(closePath);
@@ -527,7 +524,9 @@ test("a person's Close records ordinary Done between production results", async 
     expect(
       newEvents.filter(
         ({ type }) =>
-          type === "issue.updated" || type === "result.recorded" || type === "pull_request.finalized"
+          type === "issue.updated" ||
+          type === "result.recorded" ||
+          type === "pull_request.finalized"
       )
     ).toEqual([]);
   } finally {
