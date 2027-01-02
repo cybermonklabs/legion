@@ -27,7 +27,6 @@ const (
 	WorkflowTaskAttemptKeysFillKey int64 = 0x4154544b4559464c
 	ClickHouseMigrationKey         int64 = 0x4348534348454D41
 	MigrationRunKey                int64 = 0x4d49475241544553
-	DeferredIndexKey               int64 = 0x494e424f58494458
 	KeyFillBatchTurnKey            int64 = 8150071
 	SessionFirstUseNamespace       int32 = 0x53455353
 	FenceGateNamespace             int32 = 0x46454E43
@@ -120,8 +119,6 @@ const (
 	migrationUnlock          = "select pg_advisory_unlock($1)"
 	clickHouseKeySQL         = "select pg_try_advisory_lock($1)"
 	clickHouseKeyUnlock      = "select pg_advisory_unlock($1)"
-	deferredIndexSQL         = "select pg_try_advisory_lock($1)"
-	deferredIndexUnlock      = "select pg_advisory_unlock($1)"
 	deliveryChangeLogSQL     = `select pg_advisory_xact_lock(6900, 0)`
 	legionObservationsSQL    = `select pg_advisory_xact_lock($1, 0)`
 	searchItemsSQL           = `select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`
