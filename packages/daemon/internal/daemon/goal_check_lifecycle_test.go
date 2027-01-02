@@ -758,6 +758,8 @@ func startNextChangeWhileVerifying(r *goalTimerRig, key string) {
 		t.Fatalf("a next change needs the captured protected merge and %s verifying its own: captured %+v, %s in %s at merge %+v",
 			key, pull, key, root.Phase, root.Merge)
 	}
+	// Biome formats the captured file as "number": 70, and Dispatch's compact answer writes
+	// "number":70, so the pull's number is replaced in both forms.
 	rekeyed := strings.NewReplacer(
 		strconv.Quote(captured.Issue), strconv.Quote(key),
 		strconv.Quote(captured.Project), strconv.Quote(r.cfg.Project),
@@ -765,6 +767,7 @@ func startNextChangeWhileVerifying(r *goalTimerRig, key string) {
 		strconv.Quote(pull.Head), strconv.Quote(root.Merge.Head),
 		strconv.Quote(pull.Merge), strconv.Quote(root.Merge.SHA),
 		fmt.Sprintf(`"number":%d`, pull.Number), fmt.Sprintf(`"number":%d`, root.Merge.Number),
+		fmt.Sprintf(`"number": %d`, pull.Number), fmt.Sprintf(`"number": %d`, root.Merge.Number),
 	).Replace(string(raw))
 	for _, old := range []string{captured.Issue, strconv.Quote(captured.Project), strconv.Quote(*captured.Repository), pull.Head, pull.Merge} {
 		if strings.Contains(rekeyed, old) {

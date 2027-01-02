@@ -407,8 +407,8 @@ func TestAParkedTaskEndWhoseIssueIsGoneComesBackWithoutStoppingTheBootAndRunsAsA
 }
 
 // endRowState reads what the outbox's runs left of the row id of issue: finished, or queued with
-// its attempts and its last error, which names the issue's key as <issue> so that the rows of two
-// issues compare.
+// its attempts and its last error, which names the issue's key as <issue> and the row as <row> so
+// that the rows of two issues compare.
 func endRowState(t *testing.T, pool *store.Pool, id int64, issue string) string {
 	t.Helper()
 	var attempts int
@@ -420,6 +420,7 @@ func endRowState(t *testing.T, pool *store.Pool, id int64, issue string) string 
 	if err != nil {
 		t.Fatalf("read the outbox row %d: %v", id, err)
 	}
+	lastError = strings.ReplaceAll(lastError, fmt.Sprintf("notice row %d:", id), "notice row <row>:")
 	return fmt.Sprintf("queued after %d attempts, last error %q", attempts, strings.ReplaceAll(lastError, issue, "<issue>"))
 }
 

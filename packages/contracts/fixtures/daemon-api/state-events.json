@@ -6035,6 +6035,7 @@
                 "role": "checker",
                 "agent": "checker",
                 "claim": "legion-legion-legion-1-checker",
+                "lastMovedAt": "2026-11-18T16:13:00Z",
                 "phaseEntryRole": "checker",
                 "counts": {
                   "pass": 0

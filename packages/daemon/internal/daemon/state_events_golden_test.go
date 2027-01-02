@@ -262,6 +262,11 @@ func (r *stateGoldenRig) record(t *testing.T, name string) stateEventsStep {
 			quiet := max(0, read.Sub(moved)).Hours()
 			issue.TreeMovedAt, issue.QuietHours = &moved, &quiet
 		}
+		// A task's last movement is the start or end of its run in step_starts, which the
+		// database stamps.
+		for i := range issue.Tasks {
+			issue.Tasks[i].LastMovedAt = r.onFixedClock(t, issue.Tasks[i].LastMovedAt)
+		}
 		state.Issues[key] = issue
 	}
 	if slots := state.Admission.Slots; slots != nil {

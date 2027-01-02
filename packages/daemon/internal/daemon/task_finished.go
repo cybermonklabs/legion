@@ -376,6 +376,15 @@ func (w *workflowRuntime) noticeTaskFinishes(ctx context.Context, snapshot dispa
 	return err
 }
 
+// taskEndsReadUnrecorded is a failure to record the read of an issue whose snapshot holds no task
+// end to tell (recordTaskEndsRead). That read queues no end, so no close of the same reconcile has
+// an end to wait behind, and the reconcile goes on with the rest of the snapshot and answers this
+// failure beside its own result (reconcileWith), as it answers a failed close read. The next
+// reconcile records the read again.
+type taskEndsReadUnrecorded struct{ error }
+
+func (e taskEndsReadUnrecorded) Unwrap() error { return e.error }
+
 func (w *workflowRuntime) recordTaskEndsRead(ctx context.Context, issue string) error {
 	if _, read := w.taskEndsRead.Load(issue); read {
 		return nil
@@ -390,10 +399,13 @@ func (w *workflowRuntime) recordTaskEndsRead(ctx context.Context, issue string) 
 		_, err = w.firstReadOfTaskEnds(ctx, tx, issue)
 		return err
 	})
-	if err == nil && recorded {
+	if err != nil {
+		return taskEndsReadUnrecorded{err}
+	}
+	if recorded {
 		w.taskEndsRead.Store(issue, true)
 	}
-	return err
+	return nil
 }
 
 func (w *workflowRuntime) firstReadOfTaskEnds(ctx context.Context, tx pgx.Tx, issue string) (*time.Time, error) {

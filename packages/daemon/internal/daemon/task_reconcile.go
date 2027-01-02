@@ -290,17 +290,27 @@ func (q *taskIssueQueue) reconcileWith(ctx context.Context, hint intake.IssueHin
 	if snapshot.Revision < hint.Revision {
 		return workflowBehindError{issue: hint.Issue, shown: snapshot.Revision, need: hint.Revision}
 	}
-	// Keep task notices before any close based on this snapshot queues a session end.
+	// Keep task notices before any close based on this snapshot queues a session end. A read that
+	// found no end to tell queues nothing for a close to wait behind, so a failure to record it
+	// holds back none of the rest (taskEndsReadUnrecorded).
+	var unrecordedRead error
 	if snapshot.Project == q.work.dispatchProject {
 		if err := q.work.noticeTaskFinishes(ctx, snapshot); err != nil {
-			return err
+			if _, unrecorded := err.(taskEndsReadUnrecorded); !unrecorded {
+				return err
+			}
+			unrecordedRead = err
 		}
 	}
 	if !snapshot.PositionalPlan() {
 		ctx = blockers.WithNativeAdmission(ctx, func(_ context.Context, key string) bool { return key == snapshot.Issue })
 		snapshot.Admission.BlockedBy = nil
 	}
-	return q.releaseBeforeResume(ctx, snapshot, q.reconcileSnapshot(ctx, hint, snapshot, events))
+	err = q.releaseBeforeResume(ctx, snapshot, q.reconcileSnapshot(ctx, hint, snapshot, events))
+	if unrecordedRead != nil {
+		return errors.Join(err, unrecordedRead)
+	}
+	return err
 }
 
 func (q *taskIssueQueue) workflowSnapshot(ctx context.Context, issue string) (dispatch.WorkflowSnapshot, error) {
