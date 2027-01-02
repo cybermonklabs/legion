@@ -1,0 +1,11 @@
+Fault: Background work a role reports no longer holds its pod, so the release deletes a pod in use with the eligible pods.
+Expect: while LEGION-211's implementer reports a running subagent the release deleted the pods of \[.*LEGION-211.*\] and wrote its finish .+ times, want those of .+ deleted and LEGION-211 kept
+diff --git a/packages/daemon/internal/daemon/projectrelease_pod.go b/packages/daemon/internal/daemon/projectrelease_pod.go
+index 74cb62b897cc..f3d71081f48e 100644
+--- a/packages/daemon/internal/daemon/projectrelease_pod.go
++++ b/packages/daemon/internal/daemon/projectrelease_pod.go
+@@ -38,3 +38,3 @@ type releaseHolds struct {
+ func (h releaseHolds) hold() bool {
+-	return len(h.tasks) > 0 || h.inTurn || h.background.holds()
++	return len(h.tasks) > 0 || h.inTurn
+ }

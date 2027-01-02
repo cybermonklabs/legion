@@ -1,0 +1,16 @@
+Fault: Once the last hold of an unfinished task clears, the release goes on waiting and never takes the eligible pod.
+Expect: gave up waiting for the waiting implementer's pod deleted once its hold cleared
+diff --git a/packages/daemon/internal/daemon/projectrelease_pod.go b/packages/daemon/internal/daemon/projectrelease_pod.go
+index 74cb62b897cc..3da0bdc6f886 100644
+--- a/packages/daemon/internal/daemon/projectrelease_pod.go
++++ b/packages/daemon/internal/daemon/projectrelease_pod.go
+@@ -98,5 +98,8 @@ func (r *projectReleaser) wait(ctx context.Context, run *releaseRun, pod *releas
+ 		held = r.holds(ctx, pod.sandbox.Issue)
+-		if !held.hold() {
++		if !held.hold() && !tasks {
+ 			return
+ 		}
++		if !held.hold() {
++			continue
++		}
+ 		if now := len(held.tasks) > 0; now != tasks {

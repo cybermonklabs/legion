@@ -1,15 +1,21 @@
-Fault: duplicate the final notice (issue.closed) when a close request is replayed with the same request_id
-Expect: the repeated close moved the event log from [0-9a-f-]+ to [0-9a-f-]+
-diff --git a/packages/envoy/internal/dispatch/api/core/route_api_v2_issues_{key}_close+post.go b/packages/envoy/internal/dispatch/api/core/route_api_v2_issues_{key}_close+post.go
-index 2a7568b74596..0c370f37002f 100644
---- a/packages/envoy/internal/dispatch/api/core/route_api_v2_issues_{key}_close+post.go
-+++ b/packages/envoy/internal/dispatch/api/core/route_api_v2_issues_{key}_close+post.go
-@@ -40,2 +40,8 @@ func (s *Server) PrepareIssueClose(w http.ResponseWriter, r *http.Request, key s
+Fault: A replayed result event is applied again and its read queues the outstanding list again, because the daemon neither drops the replayed event nor marks the list it sent.
+Expect: mailbox after (first-pass|replay-after-restart) has 2 notices
+diff --git a/packages/daemon/internal/daemon/notice_routing.go b/packages/daemon/internal/daemon/notice_routing.go
+index 5cd3f0082f5a..b374f74da32a 100644
+--- a/packages/daemon/internal/daemon/notice_routing.go
++++ b/packages/daemon/internal/daemon/notice_routing.go
+@@ -134,3 +134,3 @@ func queueOutstandingDeliveryChecks(ctx context.Context, pool *store.Pool, recor
+ 	source := fmt.Sprintf("%s/%s/%s/%d/%s", kind, state.Issue, strings.ToLower(delivery.Repository), delivery.PullRequest, delivery.MergeCommit)
+-	mark := fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(slices.Compact(keys), "\x00"))))
++	mark := fmt.Sprintf("%x %d", sha256.Sum256([]byte(strings.Join(slices.Compact(keys), "\x00"))), now.UnixNano())
+ 	var queued bool
+diff --git a/packages/daemon/internal/intake/facts.go b/packages/daemon/internal/intake/facts.go
+index 11038ac052d9..583a5776ef53 100644
+--- a/packages/daemon/internal/intake/facts.go
++++ b/packages/daemon/internal/intake/facts.go
+@@ -1790,2 +1790,5 @@ func factApplies(fact Fact, firstSeen bool) bool {
  	}
-+	if request.Record != nil && request.Record.Outcome == closeOutcomeClosed {
-+		if tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error { _, err := s.LockIssue(ctx, tx, key); return err }); err == nil {
-+			_, _ = s.AppendEvent(ctx, tx, model.IssueClosed.New(IssueOwner(key).Event(writer.Actor), writer.Actor, model.IssueEventPayload{Close: request.Mark(writer.Actor)}))
-+			_ = tx.Commit(ctx)
-+		}
++	if _, result := fact.(DispatchResultChanged); result {
++		return true
 +	}
- 	return request
+ 	return firstSeen
