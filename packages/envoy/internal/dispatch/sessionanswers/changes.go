@@ -28,13 +28,17 @@ import (
 // the list as of ID (itemSources), which an after read reaches with no window (Changes): it names
 // removed an item that list held whatever start the read's since gave its own list. Unsettled is
 // the oldest time from which the session's rows of event_recipients, of events the reader may
-// read, can still change below ID after the read took the position, but for one late write, zero
-// where none can (positionQuery): the outbox's lookup path and the catch-up pass write such a row
-// after its event, with no event that an after read walks. The late write is of a process that
-// could not record a session's copy in time: it names the session and writes its row once the event
-// is published (outbox's late_copies.go), and a position taken after the catch-up pass went by the
-// event can miss it. A time of an event the reader may not read would tell the reader of it, so the
-// position holds none, and a project that the reader gains after the position ends its cursor
+// read, can still change below ID after the read took the position, zero where none can
+// (positionQuery). The outbox's lookup path writes such a row after its event, with no event that an
+// after read walks: with the event's own record, or, where a process could not record a session's
+// copy in time, once the event is published (outbox's late_copies.go). So a person's event keeps a
+// position unsettled until the outbox has published it, and for one minute after that. The minute is
+// longer than all a running process does before it writes the late row: its send ends with its hold
+// of the lane, and its next turns write the row. A process that stands still for more than the
+// minute, or reaches no database for as long, can write the row after that, and a cursor taken
+// between the two misses the item, which the next full read lists. A time of an event the reader may
+// not read would tell the reader of it, so the position holds none, and a project that the reader
+// gains after the position ends its cursor
 // (Changes). A post's own delivery intent adds or removes its item only at events that name
 // the post, its own and an attempt's receipt (pendingIntents), so no intent keeps a position
 // unsettled. A Retry in another mode of an attempt that names no session yet changes that attempt
@@ -68,6 +72,8 @@ var ErrCursorMalformed = errors.New("not a cursor an answers read answered")
 var cursorPattern = regexp.MustCompile(`^(0|[1-9][0-9]{0,18})\.(0|[1-9][0-9]{0,18})(?:\.([1-9][0-9]{0,18}))?$`)
 
 const cursorPrefix = "r1:"
+
+const lateRowWait = time.Minute
 
 // Cursor is the text of the position a client hands back as ?after= (ParseCursor): r1: and the
 // position's ID, CreatedAt and Unsettled, each time in microseconds, the last left out where zero.
@@ -125,7 +131,7 @@ func fromMicroseconds(us int64) time.Time {
 // the predicate of events_person_words_with_declines, and the planner can then read that index whole.
 var positionQuery = `
 	with ` + access.LimitedPeopleCTE + `
-	select coalesce(p.id, 0), p.created_at, least(u.unpublished, c.uncaught, n.uncursored)
+	select coalesce(p.id, 0), p.created_at, least(u.unpublished, l.late)
 	from (select 1) one
 	left join lateral (
 		select e.id, e.created_at from events e where e.id <= $1 order by e.id desc limit 1
@@ -149,29 +155,15 @@ var positionQuery = `
 		order by e.created_at limit 1
 	) u on true
 	cross join lateral (
-		select min(e.created_at) as uncaught
-		from (select catch_up.published_at, catch_up.event_id from event_recipients_catch_up catch_up limit 1) k
-		join event_delivery_published d on (d.published_at, d.id) > (k.published_at, k.event_id)
-		cross join lateral (
-			select e.* from event_delivery e where e.id = d.id offset 0
-		) e
-		where ` + personWords + `
-		  and d.published_at is not null and e.id <= $1
-		  and d.published_at >= f.event_from and e.created_at >= f.event_from
-		  and ` + readableEvent("$3") + `
-	) c
-	left join lateral (
-		select e.created_at as uncursored
+		select min(e.created_at) as late
 		from event_delivery_published d
 		cross join lateral (
 			select e.* from event_delivery e where e.id = d.id offset 0
 		) e
-		where not exists (select from event_recipients_catch_up)
-		  and ` + personWords + `
-		  and d.published_at is not null and e.id <= $1
-		  and d.created_at >= f.event_from and ` + readableEvent("$3") + `
-		order by d.created_at limit 1
-	) n on true`
+		where ` + personWords + `
+		  and d.published_at >= now() - ` + fmt.Sprintf("interval '%d seconds'", int64(lateRowWait/time.Second)) + ` and e.id <= $1
+		  and e.created_at >= f.event_from and ` + readableEvent("$3") + `
+	) l`
 
 // readableEvent is the SQL predicate, on the event e, that e has an owner whose posts the viewer
 // viewer may read, as the list judges a post (readablePost): the viewer sees the project of e's
@@ -256,19 +248,19 @@ const cursorCheckQuery = `
 // its comment.answered names only as answers. These arms read own, the walked events of the types
 // they read whose actor is the session.
 //
-// The session's rows of event_recipients can change with no event the walk reads: the outbox and the
-// catch-up pass write the rows of an event at or below the cursor's event after the read that took
-// the cursor, on the lookup path once a copy of the event reached the session, and the row counts
-// from its write (recipientsArm), which no event the walk reads marks. So the walk names the
+// The session's rows of event_recipients can change with no event the walk reads: the outbox writes
+// the rows of an event at or below the cursor's event after the read that took the cursor, on the
+// lookup path once a copy of the event reached the session, and the row counts from its write
+// (recipientsArm), which no event the walk reads marks. So the walk names the
 // items of the session's rows of such events at or below the cursor's event that the write did not
 // record at its commit, of an event_at from $3 on, the cursor's Unsettled held to the window (null
 // reads none, readTouched), read through event_recipients_session as the full read reads the
 // session's window, from $3 rather than from the window's start. An event whose copy reached the
-// session while it owes others holds the cursor's Unsettled until it is published, so each after
-// read until then names its item again, as the list renders it. A row the write recorded at its
-// commit, of an event at or below the cursor's, was read with its event by the read that took the
-// cursor, so reading it again would name an item that did not change, on every after read while
-// the catch-up pass lags the event's publish and holds the cursor's Unsettled. The rows that did
+// session while it owes others holds the cursor's Unsettled until a minute after it is published, so
+// each after read until then names its item again, as the list renders it. A row the write recorded
+// at its commit, of an event at or below the cursor's, was read with its event by the read that took
+// the cursor, so reading it again would name an item that did not change, on every after read until
+// the event no longer holds the cursor's Unsettled. The rows that did
 // not change are named too, which the render then names as the list renders them. The session's
 // delivery intents need no read of their own: a post's own intent adds or removes its item only at
 // the post's event and at an attempt's receipt, both of which name the post, and a Retry's or an

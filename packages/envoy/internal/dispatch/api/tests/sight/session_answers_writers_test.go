@@ -390,7 +390,7 @@ func (rig *writersRig) Check(t *testing.T, step string) {
 	rig.checkWith(t, step, namesNothing)
 }
 
-func (rig *writersRig) checkCatchUpRepeat(t *testing.T, step string) {
+func (rig *writersRig) checkLateRowRepeat(t *testing.T, step string) {
 	t.Helper()
 	rig.checkWith(t, step, repeatsOnceThenNothing)
 }
@@ -414,25 +414,25 @@ func (rig *writersRig) checkWith(t *testing.T, step string, repeats repeatRule) 
 			rig.requireListAgrees(t, step, reader, full)
 		}
 	}
-	rig.CatchUpAnswers(t)
+	rig.SettleAnswers(t)
 	for _, reader := range rig.readers {
 		again := rig.applyAfterRead(t, step, reader)
 		if repeats == namesNothing {
 			if len(again.changed) != 0 || len(again.removed) != 0 {
-				t.Errorf("I2 fails at %q for %s: the second after read, with no write between it and the first and the catch-up pass "+
-					"caught up before it, names changed %s and removed %v; want nothing", step, reader, describeItems(again.changed), again.removed)
+				t.Errorf("I2 fails at %q for %s: the second after read, with no write between it and the first and its "+
+					"cursor settled before it, names changed %s and removed %v; want nothing", step, reader, describeItems(again.changed), again.removed)
 			}
 			continue
 		}
 		rig.requireRepeat(t, step, "second", reader, again)
-		rig.CatchUpAnswers(t)
+		rig.SettleAnswers(t)
 		third := rig.applyAfterRead(t, step, reader)
 		if repeats == repeatsWhileUnpublished {
 			rig.requireRepeat(t, step, "third", reader, third)
 			continue
 		}
 		if len(third.changed) != 0 || len(third.removed) != 0 {
-			t.Errorf("I2 fails at %q for %s: the third after read, from a cursor the second answered once the catch-up pass had caught up, "+
+			t.Errorf("I2 fails at %q for %s: the third after read, from a cursor the second answered once the events had settled, "+
 				"names changed %s and removed %v; want nothing", step, reader, describeItems(third.changed), third.removed)
 		}
 	}
@@ -1495,7 +1495,7 @@ func otherWriterRows() []answersWriterRow {
 				event, rig.session); rows == 0 {
 				t.Fatalf("the outbox recorded no row of %s for the unmarked event of comment %s", rig.session, comment.id)
 			}
-			rig.checkCatchUpRepeat(t, "the outbox's lookup path")
+			rig.checkLateRowRepeat(t, "the outbox's lookup path")
 			rig.requireListed(t, rig.session, comment, true)
 		}},
 		{name: "an older build's unmarked event whose publish backs off having reached no session, then published", run: func(t *testing.T) {
@@ -1523,7 +1523,7 @@ func otherWriterRows() []answersWriterRow {
 			rig.checkListing(t, "the lookup path's record of an event whose every send failed", comment, false)
 			rig.checkListing(t, "an idle read while the event stays unpublished", comment, false)
 			rig.runOutbox(t, "the outbox to publish the event", everyIntentTried)
-			rig.checkCatchUpRepeat(t, "the publish of the event")
+			rig.checkLateRowRepeat(t, "the publish of the event")
 			rig.requireListed(t, rig.session, comment, true)
 			rig.checkListing(t, "an idle read once the event is published", comment, true)
 		}},
@@ -1557,7 +1557,7 @@ func otherWriterRows() []answersWriterRow {
 			if published := rig.Count(t, `select count(*) from event_delivery where id = $1 and published_at is not null`, event); published != 1 {
 				t.Fatalf("the event of comment %s is not published after the outbox ran", comment.id)
 			}
-			rig.checkCatchUpRepeat(t, "the publish of the event")
+			rig.checkLateRowRepeat(t, "the publish of the event")
 			rig.checkListing(t, "an idle read once the event is published", comment, true)
 		}},
 		{name: "a command to a live session that does not advertise its delivery, failed at its resolution", run: func(t *testing.T) {
@@ -1908,7 +1908,7 @@ func otherWriterRows() []answersWriterRow {
 				}
 			}
 		}},
-		{name: "the catch-up pass's row for an event an older build's outbox published, after a full read in its lag", run: func(t *testing.T) {
+		{name: "the row of a session's late copy, written once its event is published and a full read has passed it", run: func(t *testing.T) {
 			rig := newWritersRig(t, writersRigOptions{})
 			rig.Route(t, "session:"+rig.session)
 			comment := rig.personComment(t, rig.Issue, "The shard is back.")
@@ -1917,11 +1917,9 @@ func otherWriterRows() []answersWriterRow {
 			apitest.Unmark(t, rig.Database, event)
 			rig.rebase(t)
 			rig.requireListed(t, rig.session, comment, false)
-			rig.CatchUpAnswers(t)
-			if rows := rig.Count(t, `select count(*) from event_recipients where event_id = $1 and addressee = $2`, event, rig.session); rows == 0 {
-				t.Fatalf("the catch-up pass recorded no row of %s for the published event of comment %s", rig.session, comment.id)
-			}
-			rig.checkListing(t, "the catch-up pass", comment, true)
+			rig.PublishedRecipient(t, "comment.created", comment.id, rig.session)
+			rig.checkLateRowRepeat(t, "the late copy's row")
+			rig.requireListed(t, rig.session, comment, true)
 		}},
 		{name: "the outbox's adoption of an older build's attempt", run: func(t *testing.T) {
 			rig := newWritersRig(t, writersRigOptions{})
@@ -2133,7 +2131,7 @@ func otherWriterRows() []answersWriterRow {
 // Each writer that can change a session's answers list in this build - a post's own write, the
 // relay's settlements, a Retry, the session's error, reply, acceptance and withdrawal, a
 // successor's reply, the delivery sweep, the outbox's lookup path and adoption, the kept role
-// copy's expiry and the catch-up pass - driven through its real route or pass, keeps three
+// copy's expiry and a session's late copy - driven through its real route or pass, keeps three
 // invariants after each step, for every session the step addresses, as a client
 // reads them: one that takes a full read once and then only after reads, each from the cursor of
 // the one before. I1: the client's list after an after read is its list before it with the changed
@@ -2141,14 +2139,14 @@ func otherWriterRows() []answersWriterRow {
 // each removed item is one the list as of the read's cursor held from no window's start; and that
 // list holds each item a full read then lists, as rendered, and beyond them only items from before
 // that read's since, which an after read named changed over its 7 days or which aged out with no
-// event. I2: a second after read with no write between names nothing, the catch-up pass run between
-// the two after reads, after the read that answered the cursor. Where the pass had not passed an
-// event when the cursor was answered - a lookup path's event, at the step that publishes it - the
-// second after read may name the event's item again, as the list holds it and with nothing
-// removed, and the third names nothing. An older build's event whose copy reached the session's
-// subject while it owes others holds every cursor's Unsettled until it is published, so until
-// then each after read may name its item again in the same way; once it is published the reads go
-// quiet as above. I3: after a step that leaves nothing in flight (nothingInFlight), the list List
+// event. I2: a second after read with no write between names nothing, each publish moved a minute
+// back (SettleAnswers) between the two after reads, after the read that answered the cursor. Where
+// an event was not settled when the cursor was answered - a lookup path's event, at the step that
+// publishes it - the second after read may name the event's item again, as the list holds it and
+// with nothing removed, and the third names nothing. An older build's event whose copy reached the
+// session's subject while it owes others holds every cursor's Unsettled until a minute after it is
+// published, so until then each after read may name its item again in the same way; then the reads
+// go quiet as above. I3: after a step that leaves nothing in flight (nothingInFlight), the list List
 // reads as the current state decides it, a read with max_chars, holds the items of the full read's
 // list as of its horizon (ListAsOf), from the same since, each rendered the same. A row that stands
 // in for an older build's data (an unmarked event, an attempt with no intent) takes a fresh full

@@ -30,7 +30,7 @@ Each item below names an input and its default, then what it means.
   The run empties its `public` schema with [`lib/loopback-dsn.sh`](./lib/loopback-dsn.md#libloopback-dsnsh)'s `empty_public_schema` before the server migrates it: every table, view, sequence, routine and type goes, and the extensions stay.
   In a Legion pod, the database `LEGION_E2E_PG_DSN` names serves.
   The run leaves what it wrote there for inspection.
-  The driver reads it too, as `ANSWERS_CURSOR_E2E_DATABASE_URL`, with `psql`: how many person's events the outbox has yet to publish or the recipients' catch-up pass has yet to pass, and, in `retraction`, the one write that goes through no route (below)
+  The driver reads it too, as `ANSWERS_CURSOR_E2E_DATABASE_URL`, with `psql`: how many person's events the outbox has yet to publish, and, in `retraction`, the one write that goes through no route (below)
 
 - `DISPATCH_BIN` — unset
 
@@ -50,9 +50,8 @@ The driver, `answers-cursor.ts`, acts as the session `answers-cursor-e2e` with t
 Its setup makes the project `ANS` and its issue `ANS-1`, routed to `session:answers-cursor-e2e`; the session opens two asks on it; the person answers the second, writes the older comment, and seeds 400 comments of their own, so a full read renders 402 items and costs measurably more database time than a read after a cursor.
 
 A static recipient row is readable from its event's commit.
-Until the recipients' catch-up pass has passed a publication, an older outbox can still have added a recipient that the event's at-commit rows did not name.
-A cursor taken before that pass keeps the event unsettled and can name its item again on the next read.
-Before each read after a write, the driver therefore waits, 60 s at most, until the outbox has published every person's event of the five types and the catch-up cursor has passed each publication.
+Until the outbox has published an event, it can still add a recipient that the event's at-commit rows did not name.
+Before each read after a write, the driver therefore waits, 60 s at most, until the outbox has published every person's event of the five types.
 It then reads with the same cursor until the change shows, 30 s at most, and only then requires the answer to be exactly that change.
 
 The full read and each step's read after a cursor are made three times in a row, and each must name the same items or the same change: what changed since a cursor does not change with the reading.

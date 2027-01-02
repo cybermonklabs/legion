@@ -157,15 +157,6 @@ func writeAnswersFixture(ctx context.Context, database *store.Store) (err error)
 	f.writeNoise()
 	f.placeOtherSessions()
 	f.send()
-	pass, err := f.database.CatchUpRecipients(ctx, model.PersonWordsEventTypesSQL)
-	switch {
-	case err != nil:
-		f.t.Fatalf("run the catch-up pass over the fixture: %v", err)
-	case pass.Hidden || pass.Bound.IsZero():
-		f.t.Fatalf("the catch-up pass over the fixture computed no bound, so it set no cursor: %+v", pass)
-	case pass.Written != 0:
-		f.t.Fatalf("the catch-up pass wrote %d rows the fixture had not written beside its events", pass.Written)
-	}
 	if err := testdb.ExecSetupMaintenance(ctx, f.database.Pool, `vacuum (analyze)`); err != nil {
 		f.t.Fatalf("vacuum and analyze the fixture: %v", err)
 	}

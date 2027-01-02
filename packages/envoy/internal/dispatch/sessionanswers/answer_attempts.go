@@ -175,8 +175,8 @@ func receiptTarget(receipt string) string {
 //     of which event_recipients holds a row that addresses the session: the route, claimant,
 //     credit, author, follower and answer-party rows the write records at the event's commit,
 //     and the rows the outbox's lookup path records for an event with no mark once the
-//     session's copy reached the session and those the catch-up pass records for an event an
-//     older build wrote or published, each of which records a copy that reached the session. A
+//     session's copy reached the session. A row of reason published, which no write or lookup
+//     path names, records a copy that reached the session too. A
 //     role's row names no session, so the list never holds what an issue's role: route
 //     delivered. A row is listed from its write, whatever then becomes of the event's copies: an
 //     item whose copy the outbox could not send after the write's commit is still the session's

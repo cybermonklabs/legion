@@ -2189,7 +2189,7 @@ The six share one module, which pins their dependency versions, and one image; t
   So those indexes are built between two graphs, and an index that never builds does not stop the graphs.
   It also ends the same way, with `store.ErrIndexBuildGaveWay`, where a migration run cancels one of its builds, or a statement of its own session, that holds a partition the migration waits for.
   A graph build can keep a transaction open for hours, so the reads that wait for the open transactions of all clients, or count them, pass over a session with its name and that key (`store.WritingClientBackend`).
-  Those reads are the keyword table's reach, the recipients' catch-up, the keyword fill's load signal and the activation of search upkeep.
+  Those reads are the keyword table's reach, the keyword fill's load signal and the activation of search upkeep.
   So send nothing on a graph build's connection that writes a row.
 
 - The search coverage report in the worker's log (`embedqueue.RunReport`) holds sums over all projects and names no item and no project, because the log has more readers than the report.
@@ -2906,7 +2906,7 @@ The six share one module, which pins their dependency versions, and one image; t
 - Event delivery state lives in `event_delivery_state`, one row keyed by the immutable event id.
   Its only index is the primary key, so changing a delivery value can use a HOT update; an unchanged outcome writes no row.
   `event_delivery_queue` holds only outstanding events and their owner, feed lane, creation time and retry time.
-  `event_delivery_publications` holds the publication keys of people's words for recipient catch-up and session-answer cursors.
+  `event_delivery_publications` holds the publication keys of people's words for session-answer cursors.
   Readers use `event_delivery`, `event_delivery_outstanding` and `event_delivery_published`, which take every delivery value from those tables.
   Pending commands stay outside the queue, and an event that is complete on insert has no row there once its insert ends.
   The append writes state in its statement, and a trigger on `events`, the bridge, gives an event that the database writes itself its state in that same transaction.
@@ -2916,8 +2916,9 @@ The six share one module, which pins their dependency versions, and one image; t
   A settlement that the database refuses for its data is written again owner by owner within the same time limit, so only the owner whose data is refused stays unrecorded; after any other failure every owner of it does.
   The events of an owner left unrecorded are sent again under the same message ids.
   Single acknowledgements and refusals can be recorded after a lost take; batched acknowledgements, scheduling and owed snapshots require the current take.
-  A settlement accepts a late recipient row only while the event remains unpublished, so it cannot appear below the recipient catch-up cursor.
+  A settlement accepts a late recipient row only while the event remains unpublished, so it cannot appear below a session-answer cursor that no longer waits for the event.
   The row of a session's late copy is the exception: `internal/dispatch/outbox/late_copies.go` writes it once the event is published.
+  So a session-answer cursor waits for a person's event until one minute after its publish (`positionQuery` in `internal/dispatch/sessionanswers`).
   That write names the session among the event's destinations.
   It locks the events' delivery state alone, in the order in which a settlement locks it, and schedules nothing again.
   `events` still has the eight old delivery columns, which nothing in this release writes, and the bridge refuses a change of one.
@@ -4799,7 +4800,6 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A role's kept lane stays in the old form too.
   It keeps an issue's old and project names as two names: Dispatch publishes an issue's event once, under its project's name, and an event that an earlier build sent can have a copy recorded under each.
   A session's answers bind no recorded name: they read the rows of `event_recipients`, which hold the session's id.
-  The recipients' catch-up pass reads that id off a recorded name in any of its forms (`subjectnames.SessionOfSubject`).
 
 - A read of a session's own mail from the middle of the log names one subject in full, never a wildcard: the reader first lists the subjects that hold a message (`bus.Client.StoredSubjects`).
   nats-server stores a message that a client published on a literal `*` or `>`, so a listed name can be a wildcard: a reader leaves out each name that `bus.ConcreteSubject` refuses.

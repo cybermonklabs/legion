@@ -152,20 +152,17 @@ async function listedItem(kind: string, id: string, label: string): Promise<Sess
   return listed[0] as SessionAnswer;
 }
 
-async function awaitOutboxAndCatchUp(what: string): Promise<void> {
+async function awaitOutbox(what: string): Promise<void> {
   const waiting = `from event_delivery e
          where e.actor ->> 'kind' = 'user' and e.type in ${personWordsTypes}
            and (e.payload ->> 'pending') is distinct from 'true'
-           and (e.published_at is null or not exists (
-             select from event_recipients_catch_up k
-              where (k.published_at, k.event_id) >= (e.published_at, e.id)
-           ))`;
+           and e.published_at is null`;
   const started = Date.now();
   for (;;) {
     const left = Number(await psql(databaseUrl, `select count(*) ${waiting}`));
     if (left === 0) {
       note(
-        `the outbox published and catch-up passed every person's event after ${what} (${Date.now() - started} ms)`
+        `the outbox published every person's event after ${what} (${Date.now() - started} ms)`
       );
       return;
     }
@@ -178,7 +175,7 @@ async function awaitOutboxAndCatchUp(what: string): Promise<void> {
          ${waiting} order by e.id limit 5`
       );
       throw new Error(
-        `${left} person's event(s) still unpublished or above catch-up ${outboxWaitMs / 1_000} s after ${what}, the first: ${rows.replaceAll("\n", "; ")}`
+        `${left} person's event(s) still unpublished ${outboxWaitMs / 1_000} s after ${what}, the first: ${rows.replaceAll("\n", "; ")}`
       );
     }
     await Bun.sleep(pollMs);
@@ -418,7 +415,7 @@ console.log("ok setup");
 let cursor = "";
 
 await step("full-read", async () => {
-  await awaitOutboxAndCatchUp("the setup");
+  await awaitOutbox("the setup");
   const read = await readAnswers("full-read");
   if (read.status !== 200) throw new Error(`the full read answered ${read.status}: ${read.text}`);
   const full = read.body as FullRead;
@@ -473,7 +470,7 @@ await step("answer", async () => {
     text: firstAnswerText,
   });
   note(`the person answered ${firstAsk}: Postgres, ${JSON.stringify(firstAnswerText)}`);
-  await awaitOutboxAndCatchUp("the answer");
+  await awaitOutbox("the answer");
   const changes = await changesAfter(cursor, "after-answer", `the answer to ${firstAsk}`);
   const listed = await listedItem("answer", firstAsk, "full-read-answer");
   requireOnlyChanged(changes, listed);
@@ -488,7 +485,7 @@ await step("answer", async () => {
 await step("edit", async () => {
   await asPerson("PATCH", `/api/v1/comments/${olderComment}`, { body: editedCommentText });
   note(`the person edited ${olderComment} to ${JSON.stringify(editedCommentText)}`);
-  await awaitOutboxAndCatchUp("the edit");
+  await awaitOutbox("the edit");
   const changes = await changesAfter(cursor, "after-edit", `the edit of ${olderComment}`);
   const listed = await listedItem("comment", olderComment, "full-read-edit");
   requireOnlyChanged(changes, listed);
@@ -506,7 +503,7 @@ await step("retraction", async () => {
   note(
     `one transaction retracted the answer to ${secondAsk}: its row resolved with no answer, and ask.resolved as ${appended}`
   );
-  await awaitOutboxAndCatchUp("the retraction");
+  await awaitOutbox("the retraction");
   const changes = await changesAfter(
     cursor,
     "after-retraction",
@@ -534,7 +531,7 @@ await step("retraction", async () => {
 });
 
 await step("nothing-new", async () => {
-  await awaitOutboxAndCatchUp("the retraction's read");
+  await awaitOutbox("the retraction's read");
   let next = "";
   for (let read = 1; read <= timedReads; read++) {
     const answered = await readAnswers(

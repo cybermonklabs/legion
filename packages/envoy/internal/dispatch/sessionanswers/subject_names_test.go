@@ -15,10 +15,10 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// TestEachReaderOfARecordedNameReadsBothForms records a person's comments as an older build's outbox
-// published them, with no row of event_recipients: one copy of the session's under its old-form
-// agent subject and one under the row's form. The catch-up pass (store.CatchUpRecipients) writes the
-// rows that the answers read (List) and the after read (Changes) list, so each lists both copies,
+// TestEachReaderOfARecordedNameReadsBothForms records a person's published comments, each with the
+// row of its session: one copy of the session's under its old-form
+// agent subject and one under the row's form. The answers read (List) and the after read (Changes)
+// each list both copies,
 // read the same way, and no copy is in the answers of the project and the session joined. The after
 // read's copies are two that were published after the cursor of an event below it, and two written
 // after it. The answers window's sessions (answerswindow.SessionsQuery) name the session once, with
@@ -40,14 +40,12 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 			f.exec(`insert into projects (key, name, default_assignee) values ('AN', 'Answers', 'alice'), ('TEST', 'Test', 'alice')`)
 			f.issue("AN-1", 1, "Both forms", nil, nil)
 			forms := []string{contracts.LegacyAgentSubject(session), form}
-			f.rowless = true
 			written := make([]*writtenComment, len(forms))
 			for index, form := range forms {
 				written[index] = f.comment(fixtureComment{issue: "AN-1", author: alice, body: "Take the flaky test next.", at: at})
 				f.commentCreated(written[index], form)
 			}
 			f.send()
-			catchUp(t, f)
 
 			items, err := List(t.Context(), f.database.Pool, *model.ServerViewer, session, f.now.Add(-72*time.Hour), false, false)
 			if err != nil {
@@ -114,65 +112,19 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 			for index, form := range forms {
 				f.exec(`update event_delivery_state set published_at = clock_timestamp() - interval '2 seconds', published_destinations = array[$2, $3] where id in (select id from events where type = 'comment.created' and payload->>'id' = $1)`,
 					late[index].ID, late[index].owner.topicStem+"comment.created", form)
+				f.recipient("comment.created", late[index].ID, model.RecipientKindSession, session, model.RecipientReasonPublished, 1, false)
 				next := f.comment(fixtureComment{issue: "AN-1", author: alice, body: "Take the next flaky test.", at: f.now.Add(-20 * time.Minute)})
 				f.commentCreated(next, form)
 				wanted = append(wanted, model.SessionAnswerRef{Kind: model.SessionAnswerKindComment, ID: late[index].ID},
 					model.SessionAnswerRef{Kind: model.SessionAnswerKindComment, ID: next.ID})
 			}
 			f.send()
-			catchUp(t, f)
 			change := f.changesSince(t, session, cursor)
 			f.requireChanged(t, session, change.Changed, wanted...)
 			if len(change.Removed) > 0 {
 				t.Errorf("the after read names %v removed, want none", change.Removed)
 			}
 		})
-	}
-}
-
-// TestTheAnswersReadListsACopyOnDispatchsFormForTheSessionTheSQLReadersName records one comment on
-// Dispatch's form for each of five sessions, with no row of event_recipients: project keys of ten
-// letters and with a digit, a session id with an equals sign, and a project that Dispatch does not
-// hold. The catch-up pass's rows and subjectnames.AgentSessionSQL name the same session for each,
-// and each list holds its own comment alone.
-func TestTheAnswersReadListsACopyOnDispatchsFormForTheSessionTheSQLReadersName(t *testing.T) {
-	t.Parallel()
-	f := newCommandAnswersFixture(t)
-	for _, project := range []string{"AN", "INFRA", "ABCDEFGHIJ", "A1"} {
-		f.exec(`insert into projects (key, name, default_assignee) values ($1, $1, 'alice')`, project)
-	}
-	f.issue("AN-1", 1, "The queue's database", nil, nil)
-	at := f.now.Add(-time.Hour)
-	copies := []struct{ project, session string }{
-		{"INFRA", "session-five"},
-		{"ABCDEFGHIJ", "session-ten"},
-		{"A1", "session-digit"},
-		{"AN", "session=equals"},
-		{"TT", "session-unregistered"},
-	}
-	f.rowless = true
-	subjects, comments := make([]string, len(copies)), make([]string, len(copies))
-	for i, c := range copies {
-		subject, err := native.DispatchAgentSubject(c.project, c.session)
-		if err != nil {
-			t.Fatalf("build Dispatch's form of %s under %s: %v", c.session, c.project, err)
-		}
-		comment := f.comment(fixtureComment{issue: "AN-1", author: alice, body: fmt.Sprintf("Copy %d.", i), at: at.Add(time.Duration(i) * time.Second)})
-		f.commentCreated(comment, subject)
-		subjects[i], comments[i] = subject, comment.ID
-	}
-	f.send()
-	catchUp(t, f)
-	for i, c := range copies {
-		var named *string
-		if err := f.database.Pool.QueryRow(t.Context(), `select `+subjectnames.AgentSessionSQL("$1::text"), subjects[i]).Scan(&named); err != nil {
-			t.Fatalf("read the session %s names: %v", subjects[i], err)
-		}
-		if named == nil || *named != c.session {
-			t.Errorf("subjectnames.AgentSessionSQL reads %s as session %v, want %q", subjects[i], named, c.session)
-		}
-		want := itemSet(answerItem{model.SessionAnswerKindComment, comments[i]})
-		requireListedItems(t, c.session+"'s list, of a comment recorded on "+subjects[i], listItems(t, t.Context(), f, c.session, at.Add(-time.Minute)), want)
 	}
 }
 
