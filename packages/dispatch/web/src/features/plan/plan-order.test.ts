@@ -123,7 +123,6 @@ test("the tree read gives the children's tasks in their plans' order, with needs
     reference: "dispatch://CORE-2/artifact/plan-md#b-c2",
     serves: ["dispatch://CORE-2/artifact/spec-md#b-r-one"],
     size: 90,
-    words: "Task c2 of CORE-2",
   });
   expect(tasks[0]?.size).toBeUndefined();
 });

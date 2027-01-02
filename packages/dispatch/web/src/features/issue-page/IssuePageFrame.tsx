@@ -98,7 +98,7 @@ function BodyBars({ contents }: { readonly contents: boolean }): ReactNode {
   return (
     <div className="@container/tab" data-testid="issue-loading-body">
       <div
-        className={`box-content flex h-11 min-w-0 items-center gap-2 border-b md:h-9 min-[1025px]:h-7 md:any-pointer-coarse:mb-2 ${pageLineBorder}`}
+        className={`box-content flex h-11 min-w-0 items-center gap-2 border-b md:max-[1025px]:h-9 min-[1025px]:h-7 md:any-pointer-coarse:mb-2 ${pageLineBorder}`}
       >
         <Skeleton className="w-36 min-[1025px]:hidden" line="title" />
         {contents ? <Skeleton className="ml-auto w-18 lg:hidden" line="title" /> : null}

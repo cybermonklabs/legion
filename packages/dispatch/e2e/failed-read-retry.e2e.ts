@@ -109,7 +109,7 @@ for (const drawn of ["the new", "today's"]) {
     await fail();
     await page.goto(`/issues/${key}`);
     const line = page.getByRole("alert").filter({ hasText: "Couldn't load this issue." });
-    const retry = line.getByRole("button", { name: "Retry" });
+    const retry = line.locator("xpath=..").getByRole("button", { name: "Retry" });
     await expect(retry).toBeVisible();
 
     status = 403;

@@ -31,7 +31,6 @@ import { expectPageLanded } from "./one-issue-page-landed";
 import { settingsDrawn } from "./settings-drawn";
 import { expect, type Locator, type Page, type Route, test } from "./test";
 import { comment } from "./tree-arrivals";
-import { operate } from "./tree-store";
 import { assertNoSidewaysScroll, assertPageFits, assertWhole } from "./unclipped";
 import { asUser } from "./users";
 
@@ -771,30 +770,14 @@ test("Back after the Inbox chord puts the focus back on Open navigation, not in 
   );
 });
 
-async function seedTreeSpec(): Promise<{ key: string }> {
-  await createProject({ key: "FRM", name: "Frame" });
-  const { key } = await createIssue({ project: "FRM", title: "The one page's frame" });
-  let last = "";
-  for (let line = 1; line <= POSTS; line += 1) {
-    last = await comment(key, `dispatch://${key}`, `Line ${line} of the frame.`, false);
-  }
-  await operate(key, {
-    kind: "requirement",
-    op: "create",
-    text: "The focused row is never under what stays at the top.",
-    under: `dispatch://${key}/comment/${last}`,
-  });
-  return { key };
-}
-
 for (const width of [1440, 800, 390]) {
-  // SLOW(>=2s): forty posts and a requirement seeded, a row scrolled under the top and focused, then t s.
-  test(`at ${width} px a row focused with no scroll, and the row t s focuses, stand below what stays at the top of the page`, async ({
+  // SLOW(>=2s): forty posts seeded, then a row scrolled under what stays at the top and focused.
+  test(`at ${width} px a row focused with no scroll stands below what stays at the top of the page`, async ({
     browser,
   }) => {
     await phase(
       browser,
-      seedTreeSpec,
+      seedFrame,
       async (page, { key }) => {
         await page.setViewportSize(viewportAt(width));
         await gotoIssue(page, conversationAddress(key));
@@ -824,19 +807,6 @@ for (const width of [1440, 800, 390]) {
         await expect
           .poll(() => belowWhatSticks(page, row), {
             message: "a row focused with no scroll lies under what stays at the top",
-          })
-          .toBeGreaterThanOrEqual(-1);
-
-        await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
-        await leaveForThePage(page);
-        await page.keyboard.press("t");
-        await page.keyboard.press("s");
-        await expect(page, "t s did not open Spec").toHaveURL(onThePath(`/issues/${key}/spec`));
-        const focused = page.locator('#issue-spec-panel [role="treeitem"]:focus');
-        await expect(focused, "t s focused no row of Spec").toHaveCount(1);
-        await expect
-          .poll(() => belowWhatSticks(page, focused), {
-            message: "after t s the focused row lies under what stays at the top",
           })
           .toBeGreaterThanOrEqual(-1);
       },

@@ -81,8 +81,11 @@ import { issueDocuments } from "./issue-documents";
 import type { DecisionsParts, IssueHead, PageFrame } from "./issue-frame";
 import { type ItemTabLanding, useItemTabLanding } from "./item-tab-landing";
 import { stateForIssue } from "./pins";
+import { useQueriedInView } from "./queried-in-view";
 import { SpecToolbar } from "./SpecToolbar";
+import { useShownOnce } from "./shown-once";
 import { type TabChord, tabBindings } from "./tab-chords";
+import { useBlockLanding } from "./useBlockLanding";
 import { useIssueDetail } from "./useIssueDetail";
 import {
   type ItemLanding,
@@ -428,14 +431,26 @@ function IssueDetail({
       ? itemTab?.kind === "waits"
       : conversationPage.threads === undefined &&
         (route.kind === "threads" || route.kind === "handoff");
+  const queriedInView = useQueriedInView(route, queried);
   const queriedSettles =
-    queried !== undefined && itemTab?.kind !== "waits" && conversationPage.threads !== undefined;
+    queried !== undefined &&
+    itemTab?.kind !== "waits" &&
+    conversationPage.threads !== undefined &&
+    queriedInView !== undefined;
+  const bodyShown = useShownOnce(
+    whole &&
+      issue.data !== undefined &&
+      !state.isPending &&
+      landing?.kind !== "pending" &&
+      !waitsOnThreads
+  );
   const { pathname } = usePageAddress();
   const conversationTree =
     route.kind === "conversation" && opensIssueDocumentQuote(navigation)
       ? false
       : conversationPage.tree;
   const treeViews = conversationPage.views;
+  const blockLanding = useBlockLanding(address, issue.data, conversationTree, whole);
   const pushed = useNavigationType() === NavigationType.Push;
   const loadTrigger = useRef<FirstLoadTrigger | undefined>(undefined);
   // biome-ignore lint/correctness/useExhaustiveDependencies: the address is the trigger; how the router reached it is read as it stands, since a move of the query alone starts no load
@@ -598,8 +613,9 @@ function IssueDetail({
   if (
     issue.isPending ||
     state.isPending ||
-    (queried === undefined && landing?.kind === "pending") ||
-    waitsOnThreads
+    (queried === undefined && landing?.kind === "pending" && !bodyShown) ||
+    waitsOnThreads ||
+    blockLanding?.kind === "waits"
   ) {
     if (Loading === undefined) return framed(<LoadingLine>Loading issue…</LoadingLine>);
     const contents = activeTab === "conversation" && conversationTree !== false;
@@ -626,8 +642,11 @@ function IssueDetail({
   if (queried === undefined && (landing?.kind === "redirect" || landing?.kind === "rewrite")) {
     return framed(<Navigate replace to={landing.to} />);
   }
+  if (blockLanding?.kind === "goes" && !blockLanding.drawn) {
+    return framed(<Navigate replace to={blockLanding.to} />);
+  }
   const queriedGoes =
-    queried !== undefined && queriedSettles
+    queried !== undefined && queriedSettles && !queriedInView
       ? queriedLanding(route, queried, landing, itemTab, issue.data)
       : undefined;
   const queriedAbsent =
@@ -1030,6 +1049,7 @@ function IssueDetail({
         </KeptPanel>
       </div>
       {queriedGoes === undefined ? null : <Navigate replace to={queriedGoes} />}
+      {blockLanding?.kind === "goes" ? <Navigate replace to={blockLanding.to} /> : null}
       {foot}
     </>,
     head

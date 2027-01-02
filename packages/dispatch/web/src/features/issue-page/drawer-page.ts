@@ -1,13 +1,14 @@
 import type { IssueDetails } from "@legion/contracts";
 import { useLayoutEffect, useMemo, useRef } from "react";
 import { primarySpec } from "../../api/issue-cache";
-import { type IssueRoute, parseIssuePath } from "../refs/page-routes";
+import { type IssueRoute, openedOnNewPage, parseIssuePath } from "../refs/page-routes";
 import { addressedItem } from "./issue-address";
 import { type MarginDrawerPage, useMarginDrawer } from "./margin-slot";
 import { pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
 
-function drawsDocument({ kind }: IssueRoute): boolean {
+function drawsDocument(route: IssueRoute, at: { hash: string; search: string }): boolean {
+  const { kind } = openedOnNewPage(route, at);
   return kind === "artifact" || kind === "issue" || kind === "spec";
 }
 
@@ -25,13 +26,13 @@ export function useDrawerPage(
       leaveFocusOnNextOpen: () => {
         leaveFocus.current = true;
       },
-      routeItem: ({ pathname, search }) => {
+      routeItem: ({ hash, pathname, search }) => {
         const route = parseIssuePath(pathname, search);
         if (route === undefined) return undefined;
         const item = addressedItem(route, search, specSlug);
         return item === undefined
           ? undefined
-          : { besideDocument: drawsDocument(route), id: item.id };
+          : { besideDocument: drawsDocument(route, { hash, search }), id: item.id };
       },
       takesLeaveFocus: () => {
         const asked = leaveFocus.current;

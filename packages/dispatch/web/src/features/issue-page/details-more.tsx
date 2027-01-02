@@ -103,7 +103,8 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
   const navigationType = useNavigationType();
   const addressWait = useRef<AbortController | undefined>(undefined);
   const commandedAddress = useRef<
-    { readonly source: typeof location; readonly address: string } | undefined
+    | { readonly source: typeof location; readonly address: string; readonly shut: boolean }
+    | undefined
   >(undefined);
   useEffect(
     () => () => {
@@ -118,7 +119,10 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
     const command = commandedAddress.current;
     if (command !== undefined && command.source !== location) {
       commandedAddress.current = undefined;
-      if (command.address === `${pathname}${search}${hash}`) return;
+      if (command.address === `${pathname}${search}${hash}`) {
+        if (command.shut) openedShut.current = true;
+        return;
+      }
     }
     if (!opensPanel || openDetails === undefined || drawer?.closedByReader() === true) return;
     const landing = watchAddress(
@@ -190,8 +194,11 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
       pathname: buildIssuePath({ key: issue.key, kind }),
       search: keptConversationSwitch(search),
     };
-    commandedAddress.current = { source: location, address: navigator.createHref(address) };
-    if (drawer?.open === false) openedShut.current = true;
+    commandedAddress.current = {
+      address: navigator.createHref(address),
+      shut: drawer?.open === false,
+      source: location,
+    };
     if (kind === "collaborators") openDetailsAt("collaborators");
     navigate(address);
   };

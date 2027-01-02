@@ -324,6 +324,7 @@ test("a link to a card beside its document opens Details on it, and a link to a 
       [markedCommentPath(comment.id), true],
       [buildIssuePath({ id: comment.id, key: issue.key, kind: "comment" }), false],
       [`${buildIssuePath({ key: issue.key, kind: "spec" })}?comment=${comment.id}`, true],
+      [`${buildIssuePath({ key: issue.key, kind: "issue" })}?comment=${comment.id}`, false],
     ] as const) {
       const view = render(
         <MemoryRouter initialEntries={[path]}>

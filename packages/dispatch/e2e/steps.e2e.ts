@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 
 import { BATCH_WINDOW_MS } from "../web/src/api/event-feed";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
+import { PLAN_WORDS } from "../web/src/features/issue-page/page-words";
 import { listedSession, seedUnreadReply, setLiveSessions, setSessionLive } from "./agents";
 import {
   baseUrl,
@@ -505,9 +506,6 @@ test("a visible run loses its conversation link when the private grant is revoke
     await (await stale).finished();
     await page.clock.runFor(MIN_REFETCH_INTERVAL_MS + 50);
     await refreshed;
-    // The page tells its views of an answer on a zero-delay timer (TanStack's notify scheduler),
-    // which the paused clock holds when the answer lands after the run above ends. So the clock
-    // moves on 1 ms at a time until the page draws the answer.
     await expect
       .poll(
         async () => {
@@ -608,7 +606,6 @@ test("the address of Finished opens Done, which shows an issue's plans, failure 
     `update issues set closed_at = '${at("09:40")}' where key = '${earlier.key}'`,
     `update issues set closed_at = '${at("09:50")}' where key = '${newer.key}'`,
     `update projects set owner = 'alice', visibility = 'private' where key = 'HIDDEN'`,
-    // Seed a child reference retained on an earlier plan without changing the current plan.
     `update workflow_nodes set attributes = jsonb_set(
        attributes, '{tasks,0,child_issue}', to_jsonb('${hidden.key}'::text)
      ) where kind = 'plan' and id = '${olderPlan}'`
@@ -713,7 +710,6 @@ test("Done clears an idle page when its sole group grant is revoked", async ({ b
     ).toBeVisible();
     await expect.poll(() => signals).toContain("events_start");
 
-    // The same stored event and access notification that PutGroup commits after removing a member.
     await sql(
       "begin",
       "delete from access_group_members where group_name = 'finish-readers' and person = 'bob'",
@@ -806,7 +802,6 @@ async function expectProjectDenied(
   expect(await listed.json()).toMatchObject({ items: [] });
 }
 
-// A reader who loses a project gets no event that names it: the server ends the feed.
 function isAccessSignal(frame: { type: string }): boolean {
   return frame.type === "ended";
 }
@@ -943,11 +938,14 @@ for (const [width, height] of [
         [`/issues/${issue.key}/plan`, ["Steps and runs", "Steps and runs", "Other task runs"]],
         [
           `/issues/${issue.key}/plan?issue_page=new`,
-          ["Steps and runs", "Steps and runs", "Other task runs"],
+          ["Steps and runs", "Steps and runs", "Steps and runs"],
         ],
         [`/issues/${issue.key}/artifacts`, ["References (1)", "Referenced by (1)"]],
       ] as const) {
         await page.goto(path);
+        if (path.endsWith("=new")) {
+          await page.getByRole("button", { exact: true, name: PLAN_WORDS.tasks }).tap();
+        }
         const folds = page.getByTestId("main-content").getByRole("button", {
           name: /^(Steps and runs|Other task runs|References \(|Referenced by \()/,
         });
@@ -1000,7 +998,6 @@ for (const action of ["scrolls away", "goes Back to Plan"]) {
       await expect.poll(text.reads).toBeGreaterThan(0);
       await expect(title).toBeInViewport();
       if (action === "goes Back to Plan") {
-        // Browser restoration could put the title back after an unwanted scroll.
         await page.evaluate(() => {
           history.scrollRestoration = "manual";
         });
@@ -1031,7 +1028,6 @@ for (const action of ["scrolls away", "goes Back to Plan"]) {
 }
 
 async function delayedCurrentSteps(page: Page, action: "back" | "scroll" | "stay") {
-  // Wrap the planned steps so the first row needs the final scroll even on a phone.
   const { issue, run } = await historicalTask(
     action === "stay" ? ["reviewer", "implementer", "tester", "reviewer", "merger"] : undefined
   );

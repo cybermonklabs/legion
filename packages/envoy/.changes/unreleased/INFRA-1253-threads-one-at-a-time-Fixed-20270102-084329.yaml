@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  An issue's Threads tab draws the list and the open thread side by side only where its own box
+  holds both, and one at a time where it does not, as with Details open beside it at 1280 px.
+  Before, the list and the thread stood side by side there and New thread lay under Details. A
+  bare issue address that names a comment or a question no longer opens Details on a phone.
+time: 2027-01-02T08:43:29Z
+custom:
+  Issue: INFRA-1253
