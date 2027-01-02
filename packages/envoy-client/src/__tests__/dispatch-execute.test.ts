@@ -22771,15 +22771,17 @@ describe("executeDispatchTool", () => {
       }
     );
 
-    test("a rest page of an issue that does not exist is the server's refusal, with no command to repeat", async () => {
-      await expect(
-        readIssue(
-          { [pagePath]: response({ code: "ISSUE_NOT_FOUND", error: "issue not found" }, 404) },
-          [],
-          { references: "in" }
-        )
-      ).rejects.toMatchObject({ code: "ISSUE_NOT_FOUND", message: "issue not found" });
-    });
+    test.each([
+      ["ISSUE_NOT_FOUND", 404, "issue not found"],
+      ["UNAUTHORIZED", 401, "the token is revoked"],
+    ] as const)(
+      "a rest page refused %s is the server's refusal, with no command to repeat",
+      async (code, status, error) => {
+        await expect(
+          readIssue({ [pagePath]: response({ code, error }, status) }, [], { references: "in" })
+        ).rejects.toMatchObject({ code, message: error });
+      }
+    );
 
     test("a refused rest page prints the exact refusal and retry command", async () => {
       const { result, requests } = await readIssue(

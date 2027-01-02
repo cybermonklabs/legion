@@ -203,16 +203,23 @@ export class ReadCut implements AsOfRead {
 }
 
 export interface Reading {
-  readonly identity: MeV2;
+  readonly whoami: () => Promise<MeV2>;
   readonly cut: ReadCut | undefined;
+}
+
+async function cutOfToken(
+  session: SessionContext,
+  whoami: () => Promise<MeV2>
+): Promise<string | null> {
+  if (session.input.config.credential.mayReadPastTime === false) return null;
+  return (await whoami()).cut;
 }
 
 export async function readAtCut(
   session: SessionContext,
   whoami: () => Promise<MeV2>
 ): Promise<Reading> {
-  const identity = await whoami();
-  const tokenCut = identity.cut;
+  const tokenCut = await cutOfToken(session, whoami);
   const { tool } = session.input;
   if (
     tokenCut !== null &&
@@ -222,7 +229,7 @@ export async function readAtCut(
     throw new ToolInputError(tool, [resultsAtACutProblem(tokenCut)]);
   }
   const asOf = tokenCut ?? optionalString(session.args, "as_of");
-  return { identity, cut: asOf === undefined ? undefined : new ReadCut(asOf) };
+  return { whoami, cut: asOf === undefined ? undefined : new ReadCut(asOf) };
 }
 
 export function printsJson(args: Readonly<Record<string, unknown>>): boolean {
