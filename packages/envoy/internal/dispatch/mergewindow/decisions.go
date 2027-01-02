@@ -35,11 +35,10 @@ var journalAdmissionKinds = map[VerdictKind]string{
 }
 
 type decision struct {
-	number                              int
-	head, verdict, mergeable, admission string
-	conflictReadPending                 bool
-	holders                             []HeadRef
-	peerReadUntil                       time.Time
+	JournalDecision
+	number        int
+	holders       []HeadRef
+	peerReadUntil time.Time
 }
 
 func journalAdmission(s Snapshot, e Evaluation, number int, head string) string {
@@ -236,7 +235,7 @@ func JournalDecisions(s Snapshot, e Evaluation) map[int]JournalDecision {
 	decisions := decisionsOf(s, e)
 	journal := make(map[int]JournalDecision, len(decisions))
 	for _, d := range decisions {
-		journal[d.number] = JournalDecision{Head: d.head, Verdict: d.verdict, Mergeable: d.mergeable, Admission: d.admission, ConflictReadPending: d.conflictReadPending}
+		journal[d.number] = d.JournalDecision
 	}
 	return journal
 }
@@ -254,8 +253,8 @@ func decisionsOf(s Snapshot, e Evaluation) []decision {
 			if !ok || v.Kind == MergeGroup {
 				continue
 			}
-			d := decision{number: v.Number, head: p.Head, verdict: journalFree, admission: journalAdmission(s, e, v.Number, p.Head),
-				conflictReadPending: v.ConflictReadPending, holders: []HeadRef{}, peerReadUntil: v.PeerReadUntil}
+			d := decision{number: v.Number, holders: []HeadRef{}, peerReadUntil: v.PeerReadUntil, JournalDecision: JournalDecision{
+				Head: p.Head, Verdict: journalFree, Admission: journalAdmission(s, e, v.Number, p.Head), ConflictReadPending: v.ConflictReadPending}}
 			if s.Unread == "" {
 				base := s.BaseSHA
 				if p.BaseRef != s.DefaultBranch {
@@ -265,7 +264,7 @@ func decisionsOf(s Snapshot, e Evaluation) []decision {
 					base = bases[p.BaseRef]
 				}
 				if o := p.gitHubReadinessAt(base); o != nil {
-					d.mergeable = o.Conflict
+					d.Mergeable = o.Conflict
 				}
 			}
 			kind := v.Kind
@@ -274,14 +273,14 @@ func decisionsOf(s Snapshot, e Evaluation) []decision {
 			}
 			switch kind {
 			case Held:
-				d.verdict = journalHeld
+				d.Verdict = journalHeld
 				for _, holder := range v.Holders {
 					if !slices.ContainsFunc(d.holders, func(r HeadRef) bool { return r.Number == holder.Number }) {
 						d.holders = append(d.holders, HeadRef{Number: holder.Number, Head: heads[holder.Number].Head})
 					}
 				}
 			case NotJudged, GivesWay:
-				d.verdict = journalUnread
+				d.Verdict = journalUnread
 			}
 			decisions = append(decisions, d)
 		}
@@ -317,8 +316,8 @@ func (e *Evaluator) decide(ctx context.Context, lease *pgxpool.Conn, repo, input
 		if err != nil {
 			return err
 		}
-		numbers[i], heads[i], verdicts[i], holders[i], mergeables[i] = int32(d.number), d.head, d.verdict, string(encoded), d.mergeable
-		admissions[i], conflictReads[i] = d.admission, d.conflictReadPending
+		numbers[i], heads[i], verdicts[i], holders[i], mergeables[i] = int32(d.number), d.Head, d.Verdict, string(encoded), d.Mergeable
+		admissions[i], conflictReads[i] = d.Admission, d.ConflictReadPending
 		if !d.peerReadUntil.IsZero() {
 			peerReadUntil[i] = &d.peerReadUntil
 		}

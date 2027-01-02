@@ -132,11 +132,11 @@ func (e *Evaluator) setLabels(ctx context.Context, lease *pgxpool.Conn, repo str
 	now := e.clock().Now()
 	for _, d := range decisions {
 		p, ok := pulls[d.number]
-		if !ok || p.Head != d.head || p.Labels == nil || now.Before(d.peerReadUntil) {
+		if !ok || p.Head != d.Head || p.Labels == nil || now.Before(d.peerReadUntil) {
 			continue
 		}
-		if want := d.verdict == journalHeld; slices.Contains(p.Labels, HeldLabel) != want {
-			writes = append(writes, labelWrite{number: d.number, head: d.head, add: want, had: p.Labels})
+		if want := d.Verdict == journalHeld; slices.Contains(p.Labels, HeldLabel) != want {
+			writes = append(writes, labelWrite{number: d.number, head: d.Head, add: want, had: p.Labels})
 		}
 	}
 	e.writeLabels(ctx, lease, repo, writes, budget)
@@ -152,7 +152,7 @@ func (e *Evaluator) setRecordedLabels(ctx context.Context, lease *pgxpool.Conn, 
 		decisions, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (decision, error) {
 			var d decision
 			var until *time.Time
-			err := row.Scan(&d.number, &d.head, &d.verdict, &until)
+			err := row.Scan(&d.number, &d.Head, &d.Verdict, &until)
 			if until != nil {
 				d.peerReadUntil = *until
 			}

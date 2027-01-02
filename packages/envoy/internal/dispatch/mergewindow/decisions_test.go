@@ -13,9 +13,9 @@ func TestPeerReadJournalFillsOnlyTheExactHeadAndCarriesTransitions(t *testing.T)
 	const repo = "o/r"
 	before := time.Unix(1_700_000_000, 0).UTC()
 	bound := before.Add(GitHubReadBound)
-	old := decision{number: 1, head: "A", verdict: journalFree, holders: []HeadRef{}}
-	pending := decision{number: 1, head: "B", verdict: journalUnread, mergeable: MergeableYes, holders: []HeadRef{}, peerReadUntil: bound}
-	recovered := decision{number: 1, head: "B", verdict: journalHeld, mergeable: MergeableYes, holders: []HeadRef{{Number: 2, Head: "peer"}}}
+	old := decision{number: 1, JournalDecision: JournalDecision{Head: "A", Verdict: journalFree}, holders: []HeadRef{}}
+	pending := decision{number: 1, JournalDecision: JournalDecision{Head: "B", Verdict: journalUnread, Mergeable: MergeableYes}, holders: []HeadRef{}, peerReadUntil: bound}
+	recovered := decision{number: 1, JournalDecision: JournalDecision{Head: "B", Verdict: journalHeld, Mergeable: MergeableYes}, holders: []HeadRef{{Number: 2, Head: "peer"}}}
 	type source struct{ head, kind string }
 	type row struct {
 		Head, Kind, Verdict, Mergeable string
@@ -121,7 +121,7 @@ func TestDecisionJournalUsesObservedConflictAtTheCurrentBase(t *testing.T) {
 	checkConflict := func(want string) {
 		t.Helper()
 		got := decisionsOf(s, e)
-		if len(got) != 1 || got[0].number != 1 || got[0].head != "head" || got[0].mergeable != want {
+		if len(got) != 1 || got[0].number != 1 || got[0].Head != "head" || got[0].Mergeable != want {
 			t.Errorf("journal decision %+v, want #1 at head with conflict %q", got, want)
 		}
 	}
@@ -163,7 +163,7 @@ func TestDecisionJournalRecordsTheAdmissionAtTheHead(t *testing.T) {
 		s := Snapshot{DefaultBranch: "main", BaseSHA: "base", PullRequests: []PullRequest{p}, Unread: row.unread, Bot: row.bot}
 		e.Admissions = row.admissions
 		got := decisionsOf(s, e)
-		if len(got) != 1 || got[0].verdict != journalFree || got[0].admission != row.want {
+		if len(got) != 1 || got[0].Verdict != journalFree || got[0].Admission != row.want {
 			t.Errorf("%s: journal decision %+v, want #1 free with the admission %q", row.name, got, row.want)
 		}
 	}
