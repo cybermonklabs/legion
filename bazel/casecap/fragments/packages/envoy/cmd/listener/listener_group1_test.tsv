@@ -400,7 +400,6 @@
 ["TestRoleGetHandlerReturnsLiveHolder"]	270
 ["TestRoleLaneForwardTheStreamDoesNotStoreIsDeliveryFailed"]	270
 ["TestRoleLaneForwarderPublishesEachHoldersForwardsInOrderWithoutWaitingForOutcomes"]	270
-["TestRoleLaneForwardsOneRoleWithoutDelayingAnother"]	270
 ["TestRoleSetHandlerSoftClaim"]	270
 ["TestRoleSetHandler_Validation"]	270
 ["TestRunSelfHealthMonitor_DoesNotTerminateOnSustainedConnectedTransientFailure"]	270
