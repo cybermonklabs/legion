@@ -359,13 +359,15 @@ func TestTheRowOfAMessageSaysThatItCanBeTakenBack(t *testing.T) {
 	long := fmt.Sprintf("before:%0250d", 1)
 	l.say(programSession, turnStarted("t1"), person("m-1", "First"), canBeTakenBack("m-1", "before:1"),
 		person("m-2", "Second"), `{"sessionUpdate":"cursor_update","cursorId":"after:2","capabilities":{"fork":{}},"_meta":{"dev.theorem.legion/deliveryId":"m-2"}}`,
-		person("m-3", "Third"), canBeTakenBack("m-3", long), canBeTakenBack("nobody", "before:4"))
+		person("m-3", "Third"), canBeTakenBack("m-3", long), canBeTakenBack("nobody", "before:4"),
+		`{"sessionUpdate":"user_message_chunk","messageId":"m-5","content":{"type":"text","text":"A turn of yours was interrupted."},"_meta":{"dev.theorem.legion/actingFor":"legion"}}`, canBeTakenBack("m-5", "before:5"),
+		`{"sessionUpdate":"user_message_chunk","messageId":"m-6","content":{"type":"text","text":"Are you done?"},"_meta":{"dev.theorem.legion/actingFor":"agent:7d1c"}}`, canBeTakenBack("m-6", "before:6"))
 	got := newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames)
 	cursors := map[string]string{}
 	for _, row := range got.rows {
 		cursors[row.Message.Delivery] = row.Message.TakeBack
 	}
-	for message, want := range map[string]string{"m-1": "before:1", "m-2": "", "m-3": ""} {
+	for message, want := range map[string]string{"m-1": "before:1", "m-2": "", "m-3": "", "m-5": "", "m-6": ""} {
 		if cursor, shown := cursors[message]; !shown || cursor != want {
 			t.Errorf("the row of %s has the cursor %q, want %q", message, cursor, want)
 		}
