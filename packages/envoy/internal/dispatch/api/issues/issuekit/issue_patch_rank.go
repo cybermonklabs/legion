@@ -3,6 +3,7 @@ package issuekit
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -32,7 +34,7 @@ func (s *Server) WriteIssue(ctx context.Context, call core.IssueWriteCall) (Issu
 		case waited && noConnection.IsZero():
 			noConnection = s.Clock().Now()
 		case waited:
-		case errors.Is(err, core.ErrCloseBranchesOld):
+		case errors.Is(err, errCloseBranchesOld):
 		case errors.Is(err, core.ErrStaleCloseChecks):
 			changed++
 		default:
@@ -40,10 +42,10 @@ func (s *Server) WriteIssue(ctx context.Context, call core.IssueWriteCall) (Issu
 		}
 		if !waited {
 			noConnection = time.Time{}
-		} else if s.Clock().Now().Sub(noConnection) >= core.CloseSampleAge {
+		} else if s.Clock().Now().Sub(noConnection) >= CloseSampleAge {
 			break
 		} else {
-			_ = s.Clock().Sleep(ctx, core.CloseConnectionRetryDelay)
+			_ = s.Clock().Sleep(ctx, CloseConnectionRetryDelay)
 		}
 		call.CloseRead = nil
 	}
@@ -83,12 +85,65 @@ func TrimRankNeighbours(move *core.RankInput) {
 	}
 }
 
+func (w *issueWrite) readRankVisibility(ctx context.Context, tx pgx.Tx) error {
+	if w.call.RankVisibility == nil {
+		return nil
+	}
+	viewer, err := access.Resolve(asof.WithoutCut(ctx), tx, w.call.Writer.Caller)
+	if err != nil {
+		return err
+	}
+	w.call.RankVisibility = access.VisibilityArgument(viewer)
+	return nil
+}
+
+var rankNeighboursSeenStatement = `with writer as materialized (select ` + access.ResolveArgumentSQL("$3") + ` as arg)
+	select count(*) from issues n cross join writer
+	where n.key = any($1::text[])
+		and (n.project_key = (select m.project_key from issues m where m.key = $2) or ` + access.IssueProjectClause("n.key", "writer.arg") + `)`
+
+func rankNeighboursSeen(ctx context.Context, q core.Queryer, call core.IssueWriteCall) (bool, error) {
+	move := call.Fields.Rank
+	if call.RankVisibility == nil || move == nil {
+		return true, nil
+	}
+	var named []string
+	for _, neighbour := range []*string{move.After, move.Before} {
+		if neighbour != nil && !slices.Contains(named, *neighbour) {
+			named = append(named, *neighbour)
+		}
+	}
+	credential, err := access.CredentialArgument(call.Writer.Caller)
+	if err != nil {
+		return false, err
+	}
+	defer core.AuthTimeOf(ctx).Span()()
+	var seen int
+	if err := q.QueryRow(ctx, rankNeighboursSeenStatement, named, call.Key, credential).Scan(&seen); err != nil {
+		return false, err
+	}
+	return seen == len(named), nil
+}
+
+func requireRankNeighboursSeen(ctx context.Context, q core.Queryer, call core.IssueWriteCall) error {
+	seen, err := rankNeighboursSeen(ctx, q, call)
+	if err == nil && !seen {
+		err = refuseBoardRank(boardrank.ErrMissingNeighbour)
+	}
+	return err
+}
+
 func PlanBoardMove(ctx context.Context, q core.Queryer, call core.IssueWriteCall) (boardrank.Plan, error) {
 	move := call.Fields.Rank
 	if move == nil {
 		return boardrank.Plan{}, nil
 	}
 	plan, err := boardrank.PlanMove(ctx, q, call.RankVisibility, call.Key, move.After, move.Before)
+	if err == nil || errors.Is(err, boardrank.ErrUnordered) {
+		if err := requireRankNeighboursSeen(ctx, q, call); err != nil {
+			return plan, err
+		}
+	}
 	return plan, refuseBoardRank(err)
 }
 

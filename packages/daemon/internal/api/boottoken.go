@@ -11,6 +11,7 @@ import (
 
 type BootTokenStore interface {
 	ClaimByBootTokenHash(ctx context.Context, hash []byte) (supervise.Claim, bool, error)
+	ClaimByPriorBootTokenHash(ctx context.Context, hash []byte) (supervise.Claim, uint64, bool, error)
 }
 
 type BootToken struct {
@@ -40,13 +41,17 @@ func (b *BootTokens) Resolve(ctx context.Context, token string) (BootToken, bool
 		return BootToken{Claim: c.Token, Generation: c.Generation}, true, nil
 	}
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	launch, ok := b.minted[hex.EncodeToString(hash)]
-	if !ok {
-		return BootToken{}, false, nil
+	b.mu.Unlock()
+	if ok {
+		launch.Stale = true
+		return launch, true, nil
 	}
-	launch.Stale = true
-	return launch, true, nil
+	c, generation, found, err := b.store.ClaimByPriorBootTokenHash(ctx, hash)
+	if err != nil || !found {
+		return BootToken{}, false, err
+	}
+	return BootToken{Claim: c.Token, Generation: generation, Stale: true}, true, nil
 }
 
 func (b *BootTokens) Recording(store supervise.Store) supervise.Store {

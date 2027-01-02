@@ -1,14 +1,14 @@
 import type { Actor } from "@legion/contracts";
 
-import type { Result } from "../../../web/src/api/paths";
-import { type Endpoint, getEndpoint } from "../endpoint";
-import { tree } from "./threads";
+import { type Endpoint, getEndpoint, named } from "../endpoint";
+import { type ConversationRow, conversationSession, type DirectPost, type World } from "../world";
+import { tree, unreadReplies } from "./threads";
+
+export type { DirectPost } from "../world";
 
 const PAGE_LIMIT = 50;
 const CONVERSATION = "/api/v2/agents/{session_id}/comments";
 
-type ConversationRow = NonNullable<Result<typeof CONVERSATION, "get">["items"]>[number];
-export type DirectPost = Omit<ConversationRow, "replies" | "unread">;
 type DirectPostAttempt = NonNullable<DirectPost["deliveries"]>[number];
 
 export interface DirectPostInput {
@@ -65,9 +65,11 @@ export function directPost(given: DirectPostInput): DirectPost {
   };
 }
 
-export function agentConversation(rows: () => readonly ConversationRow[]): Endpoint {
-  return getEndpoint(CONVERSATION, () => {
-    const items = rows();
+export function agentConversation(
+  rows: (world: World, session: string) => readonly ConversationRow[]
+): Endpoint {
+  const endpoint: Endpoint = getEndpoint(CONVERSATION, (world, ask) => {
+    const items = rows(world, named(endpoint, ask).session_id ?? "");
     return {
       items: items.slice(0, PAGE_LIMIT),
       limit: PAGE_LIMIT,
@@ -75,4 +77,15 @@ export function agentConversation(rows: () => readonly ConversationRow[]): Endpo
       total: items.length,
     };
   });
+  return endpoint;
 }
+
+export const worldConversations = agentConversation((world, session) =>
+  world.conversations
+    .filter((conversation) => conversationSession(conversation) === session)
+    .map((conversation) => ({
+      ...conversation.message,
+      replies: [...conversation.replies],
+      unread: unreadReplies(world, conversation).length > 0,
+    }))
+);

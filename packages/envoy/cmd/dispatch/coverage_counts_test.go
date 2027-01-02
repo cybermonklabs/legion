@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -350,6 +351,11 @@ func fillUnswitchedDatabase(t *testing.T, database *store.Store) map[string]stri
 	upkeepExec(t, database, `update embeddings set next_attempt_at = now() + interval '1 day', pending_since = now() - interval '1 hour' *
 		array_position(array['waiting', 'stale', 'stored', 'dead'], substring(text_snapshot from 'waiting|stale|stored|dead'))`)
 	storetest.QueuePendingEmbeddings(t, database)
+	var waiting []string
+	upkeepRequire(t, database.Pool.QueryRow(t.Context(),
+		`select array_agg(text_snapshot) from embedding_queue where not dead`).Scan(&waiting))
+	_, release := fake.hold(func(text string) bool { return slices.Contains(waiting, text) })
+	t.Cleanup(release)
 	return fake.settings("embed-x")
 }
 

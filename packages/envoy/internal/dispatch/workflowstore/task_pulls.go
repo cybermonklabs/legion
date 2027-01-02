@@ -37,8 +37,9 @@ type taskPullState struct {
 	latest bool
 }
 
-// ReviewInputPull finds the current pull named by the review's attested producer results.
-// A pull number can narrow the selection to an attested producer's launch-bound result.
+// ReviewInputPull finds the current pull of the review's attested producer results, as every
+// reader of a result reads it (ResultPullRequest): the pull its report names, the pull its launch
+// was bound to, or the pull of its task's branch. A pull number can narrow the selection.
 func (w *TaskWorkflow) ReviewInputPull(review *TaskAttempt, placement *report.Placement) *TaskPull {
 	hint := placement.PullRequest
 	if placement.Repository == "" || placement.Revision == "" && hint == 0 {
@@ -66,10 +67,7 @@ func (w *TaskWorkflow) ReviewInputPull(review *TaskAttempt, placement *report.Pl
 		if receipt == nil {
 			return nil
 		}
-		named := receipt.PullRequest
-		if hint > 0 {
-			named = ResultPullRequest(source)
-		}
+		named := ResultPullRequest(source)
 		if named == nil || !strings.EqualFold(named.Repository, placement.Repository) ||
 			hint > 0 && hint != named.Number || placement.Revision != "" && receipt.Commit != placement.Revision {
 			continue
@@ -421,7 +419,9 @@ func (w *TaskWorkflow) namedDeliveryPull(reported *report.ResultPullRequest, all
 }
 
 // ResultPullRequest returns the reported output, or the pull request bound to the launch that
-// filed the report.
+// filed the report, or else the pull request that the task's own branch holds at the reported
+// commit (bindBranchPulls). A tester's decision (visitTestingCheckTargets, through ReportedPull)
+// and the work's merger (generatedPlanTask, generatedInputs) read the work's pull request here.
 func ResultPullRequest(attempt *TaskAttempt) *report.ResultPullRequest {
 	if attempt.Report == nil {
 		return nil
@@ -434,7 +434,7 @@ func ResultPullRequest(attempt *TaskAttempt) *report.ResultPullRequest {
 			return &report.ResultPullRequest{Repository: launch.Placement.Repository, Number: launch.Placement.PullRequest}
 		}
 	}
-	return nil
+	return attempt.BranchPull
 }
 
 // RecordedResultPull returns the result's pull with the immutable identity held by its report or matching launch.
