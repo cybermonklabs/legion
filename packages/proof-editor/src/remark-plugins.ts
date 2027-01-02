@@ -5,7 +5,6 @@ import remarkGfm from "remark-gfm";
 import remarkInlineLinks from "remark-inline-links";
 import type { Pluggable, PluggableList } from "unified";
 import { type BlockSchema, remarkTypedBlocks } from "./block-schema.js";
-import { remarkEscapeDirectiveLikeLines } from "./directive-like-lines.js";
 import { remarkDispatchMarks } from "./dispatch-marks.js";
 import { remarkSoftBreakAsLine, remarkSoftBreakAsSpace } from "./dispatch-soft-breaks.js";
 import { remarkLinkedImages } from "./editor/schema/linked-image.js";
@@ -166,7 +165,6 @@ const STEPS: readonly RemarkStep[] = [
   { plugin: remarkKeepAddressesWhole },
   { plugin: remarkTaskCheckOutsideItem },
   { plugin: remarkContainerDirectives, writesSyntax: true },
-  { plugin: remarkEscapeDirectiveLikeLines, writesSyntax: true },
   { plugin: remarkStrictHtmlFlow },
   { plugin: remarkProofMarks },
   { plugin: remarkDispatchMarks },
