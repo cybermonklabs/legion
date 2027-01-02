@@ -157,12 +157,17 @@ button:disabled {
   border: 1px solid var(--color-border-strong);
   background: var(--color-surface);
 }
-/* A triangle, not a chevron: the subset font has no glyph for U+2304 and draws an empty box. */
+/* Drawn, not typed: the subset font has no glyph for a chevron and draws an empty box. */
 .coverage-toggle::after {
-  content: "▾";
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: translateY(-2px) rotate(45deg);
 }
 .coverage[open] .coverage-toggle::after {
-  content: "▴";
+  transform: translateY(1px) rotate(-135deg);
 }
 .coverage-toggle[data-incomplete] {
   background: var(--color-attention-tint);

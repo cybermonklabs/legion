@@ -480,8 +480,8 @@ function TimelineRows({
             <div className="row-effort">
               <span
                 className="row-effort-hours"
-                title={[parts ? roundedHoursTitle(parts.work) : null, ...lines]
-                  .filter((line) => line !== null)
+                title={[parts ? roundedHoursTitle(parts.work) : undefined, ...lines]
+                  .filter((line) => line !== null && line !== undefined && line !== "")
                   .join(" · ")}
               >
                 {rowEffortLabel(parts, partial)}
@@ -1058,12 +1058,12 @@ function TimelineView({ selection, setSelection, onWindowRead }: SurfaceProps) {
           <div className="scope-summary">
             {/* One line of facts: what the scope holds, and the window it holds them in. Every
                 reason a figure is short sits in the coverage button beside it, not here. */}
-            <span aria-describedby={issueNote}>
+            <span>
               {groupCountUnknown
                 ? `${words(groupNoun)} count unknown`
                 : countLabel(groupCount, groupNoun)}
             </span>
-            <span aria-describedby={sessionCountUnknown ? issueNote : undefined}>
+            <span>
               {sessionCountUnknown
                 ? "Sessions unknown"
                 : countLabel(first.totals.sessions, "session")}
