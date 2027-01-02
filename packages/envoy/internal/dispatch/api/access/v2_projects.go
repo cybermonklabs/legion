@@ -136,6 +136,7 @@ type PatchProjectV2Input struct {
 	DefaultAssignee   *string         `json:"default_assignee"`
 	DefaultRepository json.RawMessage `json:"default_repository"`
 	ProvenSessions    *bool           `json:"proven_sessions"`
+	Daemon            json.RawMessage `json:"daemon"`
 	Actor             *model.Actor    `json:"actor"`
 }
 
@@ -152,19 +153,29 @@ func (s *Server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if covers.Tied() && len(body.DefaultRepository) > 0 {
-		core.WriteError(w, r, apicode.ProjectScopeDeployment, fmt.Sprintf(
-			"this request's credential names %s, and a project's default_repository belongs to the deployment rather than to a project",
-			covers.Named()))
-		return
+	for _, deployment := range []struct {
+		member string
+		sent   json.RawMessage
+	}{{"default_repository", body.DefaultRepository}, {"daemon", body.Daemon}} {
+		if covers.Tied() && len(deployment.sent) > 0 {
+			core.WriteError(w, r, apicode.ProjectScopeDeployment, fmt.Sprintf(
+				"this request's credential names %s, and a project's %s belongs to the deployment rather than to a project",
+				covers.Named(), deployment.member))
+			return
+		}
 	}
 	repo, repoNamed, err := core.ParseIssueRepo(body.DefaultRepository, "default_repository", apicode.InvalidProject)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if body.DefaultAssignee == nil && body.GatedSteps == nil && !repoNamed && body.ProvenSessions == nil {
-		core.WriteError(w, r, apicode.InvalidProject, "a patch of a project names default_assignee, gated_steps, default_repository, proven_sessions or more than one of them")
+	daemon, err := daemonPatchOf(body.Daemon)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if body.DefaultAssignee == nil && body.GatedSteps == nil && !repoNamed && body.ProvenSessions == nil && daemon == nil {
+		core.WriteError(w, r, apicode.InvalidProject, "a patch of a project names default_assignee, gated_steps, default_repository, proven_sessions, daemon or more than one of them")
 		return
 	}
 	var actor model.Actor
@@ -203,6 +214,12 @@ func (s *Server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(r.Context())
+	if daemon != nil {
+		if err := daemon.write(r.Context(), tx, key, actor); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+	}
 	var events []model.Event
 	if body.DefaultAssignee != nil {
 		event, err := s.writeProjectDefaultAssignee(r.Context(), tx, actor, key, assignee)
@@ -250,6 +267,9 @@ func (s *Server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 	}
 	s.Publish(r.Context(), events...)
 	s.recordProjectRepository(r.Context(), changedRepo)
+	if daemon != nil {
+		daemon.announce(r.Context(), s.Deps.Store.Pool, key)
+	}
 	patched, err := s.readProjectsV2(r, &key, 1, 0, body.DefaultAssignee != nil)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -259,5 +279,9 @@ func (s *Server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, core.Errorf(apicode.ProjectNotFound, "project not found"))
 		return
 	}
-	routing.WriteJSON(w, http.StatusOK, patched[0])
+	answer := patchedProjectV2{projectV2: patched[0]}
+	if daemon != nil {
+		answer.DaemonPart = daemon.answer(r.Context())
+	}
+	routing.WriteJSON(w, http.StatusOK, answer)
 }

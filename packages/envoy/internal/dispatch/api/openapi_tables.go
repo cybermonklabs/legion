@@ -193,6 +193,7 @@ var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 	{reflect.TypeOf(core.UpdateIssueInput{}), "repo"}:                        rawField{Fragment: openAPIRepository, Nullable: true},
 	{reflect.TypeOf(apiaccess.ProjectDefaultRepositoryInput{}), "repo"}:      rawField{Fragment: openAPIRepository, Nullable: true},
 	{reflect.TypeOf(apiaccess.PatchProjectV2Input{}), "default_repository"}:  rawField{Fragment: openAPIRepository, Nullable: true},
+	{reflect.TypeOf(apiaccess.PatchProjectV2Input{}), "daemon"}:              rawField{GoType: apiaccess.ProjectDaemonInput{}, Nullable: true},
 	{reflect.TypeOf(issuekit.CreateIssueInput{}), "due_date"}:                rawField{Fragment: openAPIDay, Nullable: true},
 	{reflect.TypeOf(core.UpdateIssueInput{}), "due_date"}:                    rawField{Fragment: openAPIDay, Nullable: true},
 	{reflect.TypeOf(issuekit.CreateIssueInput{}), "blocked_by"}:              rawField{Fragment: openAPICreateIssueDependencies},
