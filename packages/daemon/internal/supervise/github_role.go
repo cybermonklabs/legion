@@ -158,14 +158,17 @@ func (m *Machine) wantGitHubRole(ctx context.Context, d *Delivery) error {
 }
 
 // resolveGitHubLeaseRole is the Cipher lease role of role. For the session's own role it is the lease that
-// the session's start resolved from its read of the role (SessionRun.GitHubLeaseRole), so that the first
-// GitHub role of a session that no message started asks deps.GitHubLeaseRole, which may read the
-// repository's role file, nothing; main makes no read there.
+// the start of the live process resolved from its read of the role (SessionRun.GitHubLeaseRole, kept for
+// that start's generation), so that the first GitHub role of a session that no message started asks
+// deps.GitHubLeaseRole, which may read the repository's role file, nothing; main makes no read there. A
+// lease that an earlier start recorded asks deps.GitHubLeaseRole again, as a process that a start left
+// unrecorded and a daemon adopted has no lease of its own.
 func (m *Machine) resolveGitHubLeaseRole(ctx context.Context, role claim.Role) (string, error) {
 	if m.deps.GitHubLeaseRole == nil {
 		return "", errors.New("no daemon authority for the worker's Cipher GitHub role")
 	}
-	if run := m.claim.SessionRun; role == m.claim.Role && run.Role == role && run.GitHubLeaseRole != "" {
+	if run := m.claim.SessionRun; role == m.claim.Role && run.Role == role && run.GitHubLeaseRole != "" &&
+		run.GitHubLeaseGeneration == m.claim.Generation {
 		return run.GitHubLeaseRole, nil
 	}
 	lease, err := m.deps.GitHubLeaseRole(ctx, m.claim.Issue, role)

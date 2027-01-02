@@ -304,8 +304,9 @@ func TestAFirstUnpromptedTurnTakesTheGitHubRoleItsStartResolved(t *testing.T) {
 		asked++
 		return "the lease of a second read", nil
 	})
-	if run := h.claim().SessionRun; run.Role != c.Role || run.GitHubLeaseRole != "implementer" {
-		t.Fatalf("the start kept the role %q with the lease %q, want %q with implementer", run.Role, run.GitHubLeaseRole, c.Role)
+	if got := h.claim(); got.SessionRun.Role != c.Role || got.SessionRun.GitHubLeaseRole != "implementer" || got.SessionRun.GitHubLeaseGeneration != got.Generation {
+		t.Fatalf("the start kept the role %q with the lease %q of generation %d, want %q with implementer of generation %d",
+			got.SessionRun.Role, got.SessionRun.GitHubLeaseRole, got.SessionRun.GitHubLeaseGeneration, c.Role, got.Generation)
 	}
 	h.must(StreamTurnStart{Claim: h.token})
 	if asked != 0 || broker.role != "implementer" || peer.live == "" || peer.live != broker.step {
@@ -315,6 +316,38 @@ func TestAFirstUnpromptedTurnTakesTheGitHubRoleItsStartResolved(t *testing.T) {
 	h.must(StreamTurnEnd{Claim: h.token})
 	if asked != 0 {
 		t.Fatalf("the first unprompted turn's end asked deps.GitHubLeaseRole %d times, want none", asked)
+	}
+}
+
+// The machine takes the lease that a start recorded only for the session's own role and only from the start
+// of the live process: a lease from an earlier start, as a daemon that adopts a process whose start left no
+// record finds it, asks deps.GitHubLeaseRole again.
+func TestAStartsGitHubLeaseServesOnlyItsOwnProcessAndRole(t *testing.T) {
+	t.Parallel()
+	const fuzzer, prober claim.Role = "fuzzer", "prober"
+	for _, c := range []struct {
+		name  string
+		role  claim.Role
+		run   SessionRun
+		lease string
+		asks  int
+	}{
+		{name: "the lease of the live process's start", role: fuzzer, run: SessionRun{Role: fuzzer, GitHubLeaseRole: "implementer", GitHubLeaseGeneration: 4}, lease: "implementer"},
+		{name: "a lease that an earlier start recorded", role: fuzzer, run: SessionRun{Role: fuzzer, GitHubLeaseRole: "implementer", GitHubLeaseGeneration: 3}, lease: "the lease of a read", asks: 1},
+		{name: "a role other than the session's", role: prober, run: SessionRun{Role: fuzzer, GitHubLeaseRole: "implementer", GitHubLeaseGeneration: 4}, lease: "the lease of a read", asks: 1},
+		{name: "a start of another role", role: fuzzer, run: SessionRun{Role: prober, GitHubLeaseRole: "implementer", GitHubLeaseGeneration: 4}, lease: "the lease of a read", asks: 1},
+		{name: "a start that recorded no lease", role: fuzzer, run: SessionRun{Role: fuzzer, GitHubLeaseGeneration: 4}, lease: "the lease of a read", asks: 1},
+	} {
+		asks := 0
+		m := &Machine{claim: Claim{Issue: "LEGION-209", Role: fuzzer, Generation: 4, SessionRun: c.run},
+			deps: Deps{GitHubLeaseRole: func(context.Context, string, claim.Role) (string, error) {
+				asks++
+				return "the lease of a read", nil
+			}}}
+		lease, err := m.resolveGitHubLeaseRole(t.Context(), c.role)
+		if err != nil || lease != c.lease || asks != c.asks {
+			t.Errorf("%s: lease %q, error %v, after %d asks of deps.GitHubLeaseRole; want %q after %d", c.name, lease, err, asks, c.lease, c.asks)
+		}
 	}
 }
 
