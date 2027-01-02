@@ -1,0 +1,311 @@
+[
+ {
+  "name": "literal",
+  "value": "tok-literal-0001",
+  "path": "${ROOT}/conf/envoy.json",
+  "env": {},
+  "files": [
+   {
+    "path": "conf/envoy.json",
+    "text": "{}"
+   }
+  ],
+  "want": {
+   "value": "tok-literal-0001"
+  }
+ },
+ {
+  "name": "literal-space",
+  "value": "a b",
+  "path": "${ROOT}/conf/envoy.json",
+  "env": {},
+  "files": [
+   {
+    "path": "conf/envoy.json",
+    "text": "{}"
+   }
+  ],
+  "want": {
+   "thrown": "${ROOT}/conf/envoy.json: dispatch.token holds whitespace or a control character"
+  }
+ },
+ {
+  "name": "literal-empty",
+  "value": "",
+  "path": "${ROOT}/conf/envoy.json",
+  "env": {},
+  "files": [
+   {
+    "path": "conf/envoy.json",
+    "text": "{}"
+   }
+  ],
+  "want": {
+   "value": ""
+  }
+ },
+ {
+  "name": "literal-nbsp",
+  "value": "a b",
+  "path": "${ROOT}/conf/envoy.json",
+  "env": {},
+  "files": [
+   {
+    "path": "conf/envoy.json",
+    "text": "{}"
+   }
+  ],
+  "want": {
+   "thrown": "${ROOT}/conf/envoy.json: dispatch.token holds whitespace or a control character"
+  }
+ },
+ {
+  "name": "cmd-ok",
+  "value": "!printf '  cmd-token-0001\\n'",
+  "path": "${ROOT}/conf/envoy.json",
+  "env": {},
+  "files": [
+   {
+    "path": "conf/envoy.json",
+    "text": "{}"
+   }
+  ],
+  "want": {
+   "value": "cmd-token-0001"
+  }
+ },
+ {
+  "name": "cmd-exit3",
+  "value": "!echo boom >&2; exit 3",
+  "path": "${ROOT}/conf/envoy.json",
+  "env": {},
+  "files": [
+   {
+    "path": "conf/envoy.json",
+    "text": "{}"
+   }
+  ],
+  "want": {
+   "thrown": "${ROOT}/conf/envoy.json: dispatch.token's command exited with status 3"
+  }
+ },
+ {
+  "name": "cmd-exit255",
+  "value": "!exit 255",
+  "path": "${ROOT}/conf/envoy.json",
+  "env": {},
+  "files": [
+   {
+    "path": "conf/envoy.json",
+    "text": "{}"
+   }
+  ],
+  "want": {
+   "thrown": "${ROOT}/conf/envoy.json: dispatch.token's command exited with status 255"
+  }
+ },
+ {
+  "name": "cmd-signal",
+  "value": "!kill -TERM $$",
+  "path": "${ROOT}/conf/envoy.json",
+  "env": {},
+  "files": [
+   {
+    "path": "conf/envoy.json",
+    "text": "{}"
+   }
+  ],
+  "want": {
+   "thrown": "${ROOT}/conf/envoy.json: dispatch.token's command exited with SIGTERM"
+  }
+ },
+ {
+  "name": "cmd-kill",
+  "value": "!kill -KILL $$",
+  "path": "${ROOT}/conf/envoy.json",
+  "env": {},
+  "files": [
+   {
+    "path": "conf/envoy.json",
+    "text": "{}"
+   }
+  ],
+  "want": {
+   "thrown": "${ROOT}/conf/envoy.json: dispatch.token's command exited with SIGKILL"
+  }
+ },
+ {
+  "name": "cmd-nothing",
+  "value": "!true",
+  "path": "${ROOT}/conf/envoy.json",
+  "env": {},
+  "files": [
+   {
+    "path": "conf/envoy.json",
+    "text": "{}"
+   }
+  ],
+  "want": {
+   "thrown": "${ROOT}/conf/envoy.json: dispatch.token's command printed nothing"
+  }
+ },
+ {
+  "name": "cmd-empty",
+  "value": "!",
+  "path": "${ROOT}/conf/envoy.json",
+  "env": {},
+  "files": [
+   {
+    "path": "conf/envoy.json",
+    "text": "{}"
+   }
+  ],
+  "want": {
+   "thrown": "${ROOT}/conf/envoy.json: dispatch.token's command printed nothing"
+  }
+ },
+ {
+  "name": "cmd-stdin",
+  "value": "!cat",
+  "path": "${ROOT}/conf/envoy.json",
+  "env": {},
+  "files": [
+   {
+    "path": "conf/envoy.json",
+    "text": "{}"
+   }
+  ],
+  "want": {
+   "thrown": "${ROOT}/conf/envoy.json: dispatch.token's command printed nothing"
+  }
+ },
+ {
+  "name": "cmd-two-lines",
+  "value": "!printf 'a\\nb'",
+  "path": "${ROOT}/conf/envoy.json",
+  "env": {},
+  "files": [
+   {
+    "path": "conf/envoy.json",
+    "text": "{}"
+   }
+  ],
+  "want": {
+   "thrown": "${ROOT}/conf/envoy.json: dispatch.token's command printed more than one line, or whitespace inside its value"
+  }
+ },
+ {
+  "name": "cmd-timeout",
+  "value": "!sleep 5; printf x",
+  "path": "${ROOT}/conf/envoy.json",
+  "env": {
+   "ENVOY_COMMAND_TIMEOUT_MS": "300"
+  },
+  "files": [
+   {
+    "path": "conf/envoy.json",
+    "text": "{}"
+   }
+  ],
+  "want": {
+   "thrown": "${ROOT}/conf/envoy.json: dispatch.token's command did not finish within 0.3 s, and does not run again in this process"
+  }
+ },
+ {
+  "name": "cmd-timeout-1500",
+  "value": "!sleep 5; printf x",
+  "path": "${ROOT}/conf/envoy.json",
+  "env": {
+   "ENVOY_COMMAND_TIMEOUT_MS": "1500"
+  },
+  "files": [
+   {
+    "path": "conf/envoy.json",
+    "text": "{}"
+   }
+  ],
+  "want": {
+   "thrown": "${ROOT}/conf/envoy.json: dispatch.token's command did not finish within 1.5 s, and does not run again in this process"
+  }
+ },
+ {
+  "name": "cmd-cwd-env",
+  "value": "!printf %s \"$(basename \"$PWD\")-$MYVAR\"",
+  "path": "${ROOT}/conf/envoy.json",
+  "env": {
+   "MYVAR": "vv"
+  },
+  "files": [
+   {
+    "path": "conf/envoy.json",
+    "text": "{}"
+   }
+  ],
+  "want": {
+   "value": "conf-vv"
+  }
+ },
+ {
+  "name": "cmd-unicode",
+  "value": "!printf 'é\\n'",
+  "path": "${ROOT}/conf/envoy.json",
+  "env": {},
+  "files": [
+   {
+    "path": "conf/envoy.json",
+    "text": "{}"
+   }
+  ],
+  "want": {
+   "value": "é"
+  }
+ },
+ {
+  "name": "cmd-invalid-utf8",
+  "value": "!printf '\\377'",
+  "path": "${ROOT}/conf/envoy.json",
+  "env": {},
+  "files": [
+   {
+    "path": "conf/envoy.json",
+    "text": "{}"
+   }
+  ],
+  "want": {
+   "value": "�"
+  }
+ },
+ {
+  "name": "cmd-kept",
+  "value": "!printf tok",
+  "path": "${ROOT}/conf/envoy.json",
+  "env": {},
+  "files": [
+   {
+    "path": "conf/envoy.json",
+    "text": "{}"
+   }
+  ],
+  "commands": "kept",
+  "want": {
+   "thrown": "${ROOT}/conf/envoy.json: dispatch.token's command has not run in this process yet, and this read does not run it"
+  }
+ },
+ {
+  "name": "cmd-path-env",
+  "value": "!printf %s \"$PATH\"",
+  "path": "${ROOT}/conf/envoy.json",
+  "env": {
+   "PATH": "/usr/bin:/bin"
+  },
+  "files": [
+   {
+    "path": "conf/envoy.json",
+    "text": "{}"
+   }
+  ],
+  "want": {
+   "value": "/usr/bin:/bin"
+  }
+ }
+]

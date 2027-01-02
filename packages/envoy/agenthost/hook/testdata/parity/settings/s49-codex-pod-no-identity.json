@@ -1,0 +1,36 @@
+{
+  "name": "s49-codex-pod-no-identity",
+  "hook": "session-start",
+  "host": "codex",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/codex-hook.ts",
+    "session-start"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "AGENT_SESSION_OMP_ID": "01900000-0000-7000-b000-000000000001",
+    "CODEX_HOME": "${ROOT}/codex",
+    "LEGION_CODEX_THREAD_FILE": "${ROOT}/codex/thread-5.json",
+    "LEGION_GENERATION": "5"
+  },
+  "files": [
+    {
+      "path": "codex/thread-5.json",
+      "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"transcriptPath\": \"/t.jsonl\"}",
+      "mode": "600"
+    },
+    {
+      "path": "codex/thread-5.json.role",
+      "text": "{\"threadId\": \"01900000-0000-7000-b000-000000000001\", \"claimToken\": \"claim-0001\"}",
+      "mode": "600"
+    }
+  ],
+  "note": "S49: the pod path without the broker identity settings.",
+  "recorded": {
+    "stdout": "Dispatch authored-ask summary unavailable: the Codex role requires a kubernetes or oidc machine identity with its token file and key directory, and Dispatch broker settings\n",
+    "stderr": "envoy: PLUGIN_DATA is unset, so this session's id was not recorded\n",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

@@ -1,0 +1,1592 @@
+[
+ {
+  "name": "absent",
+  "files": [],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "dispatch": {},
+   "checkout": null,
+   "missing": {
+    "link": null
+   },
+   "warnings": []
+  }
+ },
+ {
+  "name": "empty-object",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "text": "{}"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "dispatch": {},
+   "checkout": null,
+   "missing": null,
+   "warnings": []
+  }
+ },
+ {
+  "name": "valid-full",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "text": "{\"$schema\":\"x\",\"dispatch\":{\"enabled\":true,\"serverUrl\":\"  https://d.example/  \",\"token\":\"tok\"},\"envoy\":{\"enabled\":true,\"url\":\"http://e.example\",\"natsUrls\":[\" nats://n:4222 \"],\"nativeNatsUrls\":[],\"token\":\"t\",\"natsSeed\":\"s\",\"natsAuth\":\"a\",\"inbound\":\"i\"},\"other\":1}"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "dispatch": {
+    "enabled": true,
+    "serverUrl": "https://d.example/",
+    "token": "tok"
+   },
+   "checkout": null,
+   "missing": null,
+   "warnings": []
+  }
+ },
+ {
+  "name": "invalid-json",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "text": "{\n  \"dispatch\": {,\n}"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "error": "${ROOT}/home/.config/legion/envoy.json: invalid JSON at line 2, column 16"
+  }
+ },
+ {
+  "name": "invalid-json-empty",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "text": ""
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "error": "${ROOT}/home/.config/legion/envoy.json: invalid JSON at line 1, column 1"
+  }
+ },
+ {
+  "name": "bad-escape",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "text": "{\"a\":\"\\x\"}"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "error": "${ROOT}/home/.config/legion/envoy.json: invalid JSON"
+  }
+ },
+ {
+  "name": "bom",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "text": "﻿{}"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "error": "${ROOT}/home/.config/legion/envoy.json: invalid JSON at line 1, column 1"
+  }
+ },
+ {
+  "name": "utf16-column",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "text": "{\"é😀\": x}"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "error": "${ROOT}/home/.config/legion/envoy.json: invalid JSON at line 1, column 9"
+  }
+ },
+ {
+  "name": "unrecognized",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "text": "{\"dispatch\":{\"enabled\":true,\"unexpected\":true,\"b\":1}}"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "error": "${ROOT}/home/.config/legion/envoy.json: unrecognized dispatch key(s): dispatch.unexpected, dispatch.b"
+  }
+ },
+ {
+  "name": "unrecognized-index-keys",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "text": "{\"dispatch\":{\"z\":1,\"10\":1,\"2\":1,\"a\":2}}"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "error": "${ROOT}/home/.config/legion/envoy.json: unrecognized dispatch key(s): dispatch.2, dispatch.10, dispatch.z, dispatch.a"
+  }
+ },
+ {
+  "name": "unrecognized-duplicate",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "text": "{\"dispatch\":{\"b\":1,\"a\":1,\"b\":2}}"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "error": "${ROOT}/home/.config/legion/envoy.json: unrecognized dispatch key(s): dispatch.b, dispatch.a"
+  }
+ },
+ {
+  "name": "unrecognized-after-type",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "text": "{\"dispatch\":{\"x\":1,\"enabled\":\"yes\"}}"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "error": "${ROOT}/home/.config/legion/envoy.json: dispatch.enabled: Invalid input: expected boolean, received string"
+  }
+ },
+ {
+  "name": "bad-type",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "text": "{\"dispatch\":{\"enabled\":\"yes\"}}"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "error": "${ROOT}/home/.config/legion/envoy.json: dispatch.enabled: Invalid input: expected boolean, received string"
+  }
+ },
+ {
+  "name": "bad-type-null",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "text": "{\"dispatch\":{\"enabled\":null}}"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "error": "${ROOT}/home/.config/legion/envoy.json: dispatch.enabled: Invalid input: expected boolean, received null"
+  }
+ },
+ {
+  "name": "bad-token-type",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "text": "{\"dispatch\":{\"token\":5}}"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "error": "${ROOT}/home/.config/legion/envoy.json: dispatch.token: Invalid input: expected string, received number"
+  }
+ },
+ {
+  "name": "bad-url-ftp",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "text": "{\"dispatch\":{\"serverUrl\":\"ftp://x\"}}"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "error": "${ROOT}/home/.config/legion/envoy.json: dispatch.serverUrl: must be an http or https URL"
+  }
+ },
+ {
+  "name": "bad-url-words",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "text": "{\"dispatch\":{\"serverUrl\":\"not a url\"}}"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "error": "${ROOT}/home/.config/legion/envoy.json: dispatch.serverUrl: must be an http or https URL"
+  }
+ },
+ {
+  "name": "bad-url-number",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "text": "{\"dispatch\":{\"serverUrl\":5}}"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "error": "${ROOT}/home/.config/legion/envoy.json: dispatch.serverUrl: must be an http or https URL"
+  }
+ },
+ {
+  "name": "bad-url-empty",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "text": "{\"dispatch\":{\"serverUrl\":\"\"}}"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "error": "${ROOT}/home/.config/legion/envoy.json: dispatch.serverUrl: must be an http or https URL"
+  }
+ },
+ {
+  "name": "url-no-host",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "text": "{\"dispatch\":{\"serverUrl\":\"http://\"}}"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "error": "${ROOT}/home/.config/legion/envoy.json: dispatch.serverUrl: must be an http or https URL"
+  }
+ },
+ {
+  "name": "url-http-colon",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "text": "{\"dispatch\":{\"serverUrl\":\"http:x\"}}"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "dispatch": {
+    "serverUrl": "http:x"
+   },
+   "checkout": null,
+   "missing": null,
+   "warnings": []
+  }
+ },
+ {
+  "name": "url-https-upper",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "text": "{\"dispatch\":{\"serverUrl\":\"HTTPS://D.example\"}}"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "dispatch": {
+    "serverUrl": "HTTPS://D.example"
+   },
+   "checkout": null,
+   "missing": null,
+   "warnings": []
+  }
+ },
+ {
+  "name": "url-trim-nbsp",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "text": "{\"dispatch\":{\"serverUrl\":\"\\u00a0https://d.example\\ufeff\"}}"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "dispatch": {
+    "serverUrl": "https://d.example"
+   },
+   "checkout": null,
+   "missing": null,
+   "warnings": []
+  }
+ },
+ {
+  "name": "url-underscore-host",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "text": "{\"dispatch\":{\"serverUrl\":\"http://a_b.example\"}}"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "dispatch": {
+    "serverUrl": "http://a_b.example"
+   },
+   "checkout": null,
+   "missing": null,
+   "warnings": []
+  }
+ },
+ {
+  "name": "url-bad-port",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "text": "{\"dispatch\":{\"serverUrl\":\"http://d.example:99999\"}}"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "error": "${ROOT}/home/.config/legion/envoy.json: dispatch.serverUrl: must be an http or https URL"
+  }
+ },
+ {
+  "name": "url-space-host",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "text": "{\"dispatch\":{\"serverUrl\":\"http://d example\"}}"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "error": "${ROOT}/home/.config/legion/envoy.json: dispatch.serverUrl: must be an http or https URL"
+  }
+ },
+ {
+  "name": "top-array",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "text": "[]"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "error": "${ROOT}/home/.config/legion/envoy.json: : Invalid input: expected object, received array"
+  }
+ },
+ {
+  "name": "top-null",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "text": "null"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "error": "${ROOT}/home/.config/legion/envoy.json: : Invalid input: expected object, received null"
+  }
+ },
+ {
+  "name": "top-string",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "text": "\"x\""
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "error": "${ROOT}/home/.config/legion/envoy.json: : Invalid input: expected object, received string"
+  }
+ },
+ {
+  "name": "top-number",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "text": "5"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "error": "${ROOT}/home/.config/legion/envoy.json: : Invalid input: expected object, received number"
+  }
+ },
+ {
+  "name": "top-natsurls",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "text": "{\"natsUrls\":[]}"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "error": "${ROOT}/home/.config/legion/envoy.json: the top-level natsUrls is not read; move it to envoy.natsUrls"
+  }
+ },
+ {
+  "name": "schema-number",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "text": "{\"$schema\":5}"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "error": "${ROOT}/home/.config/legion/envoy.json: $schema: Invalid input: expected string, received number"
+  }
+ },
+ {
+  "name": "dispatch-array",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "text": "{\"dispatch\":[]}"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "error": "${ROOT}/home/.config/legion/envoy.json: dispatch: Invalid input: expected object, received array"
+  }
+ },
+ {
+  "name": "dispatch-null",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "text": "{\"dispatch\":null}"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "error": "${ROOT}/home/.config/legion/envoy.json: dispatch: Invalid input: expected object, received null"
+  }
+ },
+ {
+  "name": "envoy-natsurls-blank",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "text": "{\"envoy\":{\"natsUrls\":[\"ok\",\" \"]}}"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "error": "${ROOT}/home/.config/legion/envoy.json: envoy.natsUrls.1: must not be empty"
+  }
+ },
+ {
+  "name": "envoy-natsurls-number",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "text": "{\"envoy\":{\"natsUrls\":[5]}}"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "error": "${ROOT}/home/.config/legion/envoy.json: envoy.natsUrls.0: Invalid input: expected string, received number"
+  }
+ },
+ {
+  "name": "envoy-natsurls-string",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "text": "{\"envoy\":{\"natsUrls\":\"x\"}}"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "error": "${ROOT}/home/.config/legion/envoy.json: envoy.natsUrls: Invalid input: expected array, received string"
+  }
+ },
+ {
+  "name": "envoy-native-blank",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "text": "{\"envoy\":{\"nativeNatsUrls\":[\"\"]}}"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "error": "${ROOT}/home/.config/legion/envoy.json: envoy.nativeNatsUrls.0: must not be empty"
+  }
+ },
+ {
+  "name": "envoy-url-bad",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "text": "{\"envoy\":{\"url\":\"ws://x\"}}"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "error": "${ROOT}/home/.config/legion/envoy.json: envoy.url: must be an http or https URL"
+  }
+ },
+ {
+  "name": "envoy-unknown",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "text": "{\"envoy\":{\"nats\":1}}"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "error": "${ROOT}/home/.config/legion/envoy.json: unrecognized envoy key(s): envoy.nats"
+  }
+ },
+ {
+  "name": "envoy-before-dispatch",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "text": "{\"envoy\":{\"nats\":1},\"dispatch\":{\"enabled\":1}}"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "error": "${ROOT}/home/.config/legion/envoy.json: dispatch.enabled: Invalid input: expected boolean, received number"
+  }
+ },
+ {
+  "name": "schema-before-dispatch",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "text": "{\"dispatch\":{\"enabled\":1},\"$schema\":false}"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "error": "${ROOT}/home/.config/legion/envoy.json: $schema: Invalid input: expected string, received boolean"
+  }
+ },
+ {
+  "name": "unreadable-dir",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "dir": true
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "error": "${ROOT}/home/.config/legion/envoy.json: could not be read (EISDIR: illegal operation on a directory, read)"
+  }
+ },
+ {
+  "name": "notdir",
+  "files": [
+   {
+    "path": "home/.config/legion",
+    "text": "file"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "dispatch": {},
+   "checkout": null,
+   "missing": {
+    "link": null
+   },
+   "warnings": []
+  }
+ },
+ {
+  "name": "noperm",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "text": "{}",
+    "mode": "000"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "error": "${ROOT}/home/.config/legion/envoy.json: could not be read (EACCES: permission denied, open '${ROOT}/home/.config/legion/envoy.json')"
+  }
+ },
+ {
+  "name": "loop",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "symlink": "${ROOT}/home/.config/legion/envoy.json"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "error": "${ROOT}/home/.config/legion/envoy.json: could not be read (ELOOP: too many symbolic links encountered, open '${ROOT}/home/.config/legion/envoy.json')"
+  }
+ },
+ {
+  "name": "dangling",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "symlink": "${ROOT}/gone.json"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "dispatch": {},
+   "checkout": null,
+   "missing": {
+    "link": "${ROOT}/gone.json"
+   },
+   "warnings": []
+  }
+ },
+ {
+  "name": "dangling-relative",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "symlink": "../gone.json"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "dispatch": {},
+   "checkout": null,
+   "missing": {
+    "link": "../gone.json"
+   },
+   "warnings": []
+  }
+ },
+ {
+  "name": "link-to-file",
+  "files": [
+   {
+    "path": "real.json",
+    "text": "{\"dispatch\":{\"token\":\"t\"}}"
+   },
+   {
+    "path": "home/.config/legion/envoy.json",
+    "symlink": "${ROOT}/real.json"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "dispatch": {
+    "token": "t"
+   },
+   "checkout": null,
+   "missing": null,
+   "warnings": []
+  }
+ },
+ {
+  "name": "old-user-file",
+  "files": [
+   {
+    "path": "home/.config/opencode/envoy.json",
+    "text": "{}"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "dispatch": {},
+   "checkout": null,
+   "missing": {
+    "link": null,
+    "oldUserFileNotice": "${ROOT}/home/.config/opencode/envoy.json is not read: mkdir -p ~/.config/legion && mv ~/.config/opencode/envoy.json ~/.config/legion/"
+   },
+   "warnings": []
+  }
+ },
+ {
+  "name": "old-user-file-present-chosen",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "text": "{}"
+   },
+   {
+    "path": "home/.config/opencode/envoy.json",
+    "text": "{}"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "dispatch": {},
+   "checkout": null,
+   "missing": null,
+   "warnings": []
+  }
+ },
+ {
+  "name": "old-user-file-dangling",
+  "files": [
+   {
+    "path": "home/.config/opencode/envoy.json",
+    "text": "{}"
+   },
+   {
+    "path": "home/.config/legion/envoy.json",
+    "symlink": "${ROOT}/gone.json"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "dispatch": {},
+   "checkout": null,
+   "missing": {
+    "link": "${ROOT}/gone.json",
+    "oldUserFileNotice": "${ROOT}/home/.config/opencode/envoy.json is not read: mkdir -p ~/.config/legion && mv ~/.config/opencode/envoy.json ~/.config/legion/"
+   },
+   "warnings": []
+  }
+ },
+ {
+  "name": "old-user-file-claude-profile",
+  "files": [
+   {
+    "path": "home/.config/opencode/envoy.json",
+    "text": "{}"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home",
+   "CLAUDE_CONFIG_DIR": "${ROOT}/claude"
+  },
+  "chosen": "${ROOT}/claude/envoy.json",
+  "want": {
+   "dispatch": {},
+   "checkout": null,
+   "missing": {
+    "link": null,
+    "oldUserFileNotice": "${ROOT}/home/.config/opencode/envoy.json is not read for this profile; copy or link it to ${ROOT}/claude/envoy.json, or write that file"
+   },
+   "warnings": []
+  }
+ },
+ {
+  "name": "old-user-file-omp-profile",
+  "files": [
+   {
+    "path": "home/.config/opencode/envoy.json",
+    "text": "{}"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home",
+   "OMP_PROFILE": "work",
+   "PI_CODING_AGENT_DIR": "${ROOT}/omp"
+  },
+  "chosen": "${ROOT}/omp/envoy.json",
+  "want": {
+   "dispatch": {},
+   "checkout": null,
+   "missing": {
+    "link": null,
+    "oldUserFileNotice": "${ROOT}/home/.config/opencode/envoy.json is not read for this profile; copy or link it to ${ROOT}/omp/envoy.json, or write that file"
+   },
+   "warnings": []
+  }
+ },
+ {
+  "name": "old-user-file-omp-default",
+  "files": [
+   {
+    "path": "home/.config/opencode/envoy.json",
+    "text": "{}"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home",
+   "OMP_PROFILE": "default",
+   "PI_CODING_AGENT_DIR": "${ROOT}/omp"
+  },
+  "chosen": "${ROOT}/omp/envoy.json",
+  "want": {
+   "dispatch": {},
+   "checkout": null,
+   "missing": {
+    "link": null
+   },
+   "warnings": []
+  }
+ },
+ {
+  "name": "old-user-file-xdg",
+  "files": [
+   {
+    "path": "home/.config/opencode/envoy.json",
+    "text": "{}"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home",
+   "XDG_CONFIG_HOME": "${ROOT}/xdg"
+  },
+  "chosen": "${ROOT}/xdg/legion/envoy.json",
+  "want": {
+   "dispatch": {},
+   "checkout": null,
+   "missing": {
+    "link": null,
+    "oldUserFileNotice": "${ROOT}/home/.config/opencode/envoy.json is not read under XDG_CONFIG_HOME=${ROOT}/xdg"
+   },
+   "warnings": []
+  }
+ },
+ {
+  "name": "old-user-file-xdg-same-home",
+  "files": [
+   {
+    "path": "home/.config/opencode/envoy.json",
+    "text": "{}"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home",
+   "XDG_CONFIG_HOME": "${ROOT}/home/.config"
+  },
+  "want": {
+   "dispatch": {},
+   "checkout": null,
+   "missing": {
+    "link": null,
+    "oldUserFileNotice": "${ROOT}/home/.config/opencode/envoy.json is not read: mkdir -p ~/.config/legion && mv ~/.config/opencode/envoy.json ~/.config/legion/"
+   },
+   "warnings": []
+  }
+ },
+ {
+  "name": "old-user-file-handed",
+  "files": [
+   {
+    "path": "home/.config/opencode/envoy.json",
+    "text": "{}"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "chosen": "${ROOT}/handed.json",
+  "want": {
+   "dispatch": {},
+   "checkout": null,
+   "missing": {
+    "link": null
+   },
+   "warnings": []
+  }
+ },
+ {
+  "name": "old-user-file-dir",
+  "files": [
+   {
+    "path": "home/.config/opencode/envoy.json",
+    "dir": true
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "dispatch": {},
+   "checkout": null,
+   "missing": {
+    "link": null,
+    "oldUserFileNotice": "${ROOT}/home/.config/opencode/envoy.json is not read: mkdir -p ~/.config/legion && mv ~/.config/opencode/envoy.json ~/.config/legion/"
+   },
+   "warnings": []
+  }
+ },
+ {
+  "name": "old-user-file-dangling-old",
+  "files": [
+   {
+    "path": "home/.config/opencode/envoy.json",
+    "symlink": "${ROOT}/nothing"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "dispatch": {},
+   "checkout": null,
+   "missing": {
+    "link": null
+   },
+   "warnings": []
+  }
+ },
+ {
+  "name": "checkout-pair",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "text": "{\"dispatch\":{\"serverUrl\":\"https://user.example\",\"token\":\"user-token-0001\"}}"
+   },
+   {
+    "path": "work/.envoy/envoy.json",
+    "text": "{\"dispatch\":{\"serverUrl\":\" https://repo.example/ \",\"token\":\"repo-token-0001\"}}"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "dispatch": {
+    "serverUrl": "https://user.example",
+    "token": "user-token-0001"
+   },
+   "checkout": {
+    "path": "${ROOT}/work/.envoy/envoy.json",
+    "dispatch": {
+     "serverUrl": "https://repo.example/",
+     "token": "repo-token-0001"
+    }
+   },
+   "missing": null,
+   "warnings": []
+  }
+ },
+ {
+  "name": "checkout-enabled",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "text": "{\"dispatch\":{\"serverUrl\":\"https://user.example\",\"token\":\"user-token-0001\"}}"
+   },
+   {
+    "path": "work/.envoy/envoy.json",
+    "text": "{\"dispatch\":{\"enabled\":false}}"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "dispatch": {
+    "serverUrl": "https://user.example",
+    "token": "user-token-0001"
+   },
+   "checkout": {
+    "path": "${ROOT}/work/.envoy/envoy.json",
+    "dispatch": {
+     "enabled": false
+    }
+   },
+   "missing": null,
+   "warnings": []
+  }
+ },
+ {
+  "name": "checkout-invalid",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "text": "{\"dispatch\":{\"serverUrl\":\"https://user.example\",\"token\":\"user-token-0001\"}}"
+   },
+   {
+    "path": "work/.envoy/envoy.json",
+    "text": "{nope"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "dispatch": {
+    "serverUrl": "https://user.example",
+    "token": "user-token-0001"
+   },
+   "checkout": {
+    "path": "${ROOT}/work/.envoy/envoy.json",
+    "error": "${ROOT}/work/.envoy/envoy.json: invalid JSON at line 1, column 2"
+   },
+   "missing": null,
+   "warnings": []
+  }
+ },
+ {
+  "name": "checkout-natsurls",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "text": "{\"dispatch\":{\"serverUrl\":\"https://user.example\",\"token\":\"user-token-0001\"}}"
+   },
+   {
+    "path": "work/.envoy/envoy.json",
+    "text": "{\"natsUrls\":[]}"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "dispatch": {
+    "serverUrl": "https://user.example",
+    "token": "user-token-0001"
+   },
+   "checkout": {
+    "path": "${ROOT}/work/.envoy/envoy.json",
+    "error": "${ROOT}/work/.envoy/envoy.json: the top-level natsUrls is not read, and a checkout's envoy.json holds only a dispatch section"
+   },
+   "missing": null,
+   "warnings": []
+  }
+ },
+ {
+  "name": "checkout-envoy-unchecked",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "text": "{\"dispatch\":{\"serverUrl\":\"https://user.example\",\"token\":\"user-token-0001\"}}"
+   },
+   {
+    "path": "work/.envoy/envoy.json",
+    "text": "{\"envoy\":{\"natsUrls\":5},\"askNudge\":1}"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "dispatch": {
+    "serverUrl": "https://user.example",
+    "token": "user-token-0001"
+   },
+   "checkout": {
+    "path": "${ROOT}/work/.envoy/envoy.json",
+    "dispatch": {}
+   },
+   "missing": null,
+   "warnings": []
+  }
+ },
+ {
+  "name": "checkout-unknown-dispatch",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "text": "{\"dispatch\":{\"serverUrl\":\"https://user.example\",\"token\":\"user-token-0001\"}}"
+   },
+   {
+    "path": "work/.envoy/envoy.json",
+    "text": "{\"dispatch\":{\"nope\":1}}"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "dispatch": {
+    "serverUrl": "https://user.example",
+    "token": "user-token-0001"
+   },
+   "checkout": {
+    "path": "${ROOT}/work/.envoy/envoy.json",
+    "error": "${ROOT}/work/.envoy/envoy.json: unrecognized dispatch key(s): dispatch.nope"
+   },
+   "missing": null,
+   "warnings": []
+  }
+ },
+ {
+  "name": "checkout-array",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "text": "{\"dispatch\":{\"serverUrl\":\"https://user.example\",\"token\":\"user-token-0001\"}}"
+   },
+   {
+    "path": "work/.envoy/envoy.json",
+    "text": "[]"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "dispatch": {
+    "serverUrl": "https://user.example",
+    "token": "user-token-0001"
+   },
+   "checkout": {
+    "path": "${ROOT}/work/.envoy/envoy.json",
+    "error": "${ROOT}/work/.envoy/envoy.json: : Invalid input: expected object, received array"
+   },
+   "missing": null,
+   "warnings": []
+  }
+ },
+ {
+  "name": "checkout-dir",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "text": "{\"dispatch\":{\"serverUrl\":\"https://user.example\",\"token\":\"user-token-0001\"}}"
+   },
+   {
+    "path": "work/.envoy/envoy.json",
+    "dir": true
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "dispatch": {
+    "serverUrl": "https://user.example",
+    "token": "user-token-0001"
+   },
+   "checkout": {
+    "path": "${ROOT}/work/.envoy/envoy.json",
+    "error": "${ROOT}/work/.envoy/envoy.json: could not be read (EISDIR: illegal operation on a directory, read)"
+   },
+   "missing": null,
+   "warnings": []
+  }
+ },
+ {
+  "name": "checkout-dangling",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "text": "{\"dispatch\":{\"serverUrl\":\"https://user.example\",\"token\":\"user-token-0001\"}}"
+   },
+   {
+    "path": "work/.envoy/envoy.json",
+    "symlink": "${ROOT}/gone"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "dispatch": {
+    "serverUrl": "https://user.example",
+    "token": "user-token-0001"
+   },
+   "checkout": null,
+   "missing": null,
+   "warnings": []
+  }
+ },
+ {
+  "name": "old-checkout",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "text": "{\"dispatch\":{\"serverUrl\":\"https://user.example\",\"token\":\"user-token-0001\"}}"
+   },
+   {
+    "path": "work/.opencode/envoy.json",
+    "text": "{}"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "dispatch": {
+    "serverUrl": "https://user.example",
+    "token": "user-token-0001"
+   },
+   "checkout": null,
+   "missing": null,
+   "warnings": [
+    "${ROOT}/work/.opencode/envoy.json is not read: mkdir -p ${ROOT}/work/.envoy && mv ${ROOT}/work/.opencode/envoy.json ${ROOT}/work/.envoy/envoy.json"
+   ]
+  }
+ },
+ {
+  "name": "old-checkout-with-new",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "text": "{\"dispatch\":{\"serverUrl\":\"https://user.example\",\"token\":\"user-token-0001\"}}"
+   },
+   {
+    "path": "work/.envoy/envoy.json",
+    "text": "{}"
+   },
+   {
+    "path": "work/.opencode/envoy.json",
+    "text": "{}"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "dispatch": {
+    "serverUrl": "https://user.example",
+    "token": "user-token-0001"
+   },
+   "checkout": {
+    "path": "${ROOT}/work/.envoy/envoy.json",
+    "dispatch": {}
+   },
+   "missing": null,
+   "warnings": []
+  }
+ },
+ {
+  "name": "old-checkout-with-invalid-new",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "text": "{\"dispatch\":{\"serverUrl\":\"https://user.example\",\"token\":\"user-token-0001\"}}"
+   },
+   {
+    "path": "work/.envoy/envoy.json",
+    "text": "{bad"
+   },
+   {
+    "path": "work/.opencode/envoy.json",
+    "text": "{}"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "dispatch": {
+    "serverUrl": "https://user.example",
+    "token": "user-token-0001"
+   },
+   "checkout": {
+    "path": "${ROOT}/work/.envoy/envoy.json",
+    "error": "${ROOT}/work/.envoy/envoy.json: invalid JSON at line 1, column 2"
+   },
+   "missing": null,
+   "warnings": []
+  }
+ },
+ {
+  "name": "old-checkout-with-dir-new",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "text": "{\"dispatch\":{\"serverUrl\":\"https://user.example\",\"token\":\"user-token-0001\"}}"
+   },
+   {
+    "path": "work/.envoy/envoy.json",
+    "dir": true
+   },
+   {
+    "path": "work/.opencode/envoy.json",
+    "text": "{}"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "dispatch": {
+    "serverUrl": "https://user.example",
+    "token": "user-token-0001"
+   },
+   "checkout": {
+    "path": "${ROOT}/work/.envoy/envoy.json",
+    "error": "${ROOT}/work/.envoy/envoy.json: could not be read (EISDIR: illegal operation on a directory, read)"
+   },
+   "missing": null,
+   "warnings": []
+  }
+ },
+ {
+  "name": "old-checkout-dir",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "text": "{\"dispatch\":{\"serverUrl\":\"https://user.example\",\"token\":\"user-token-0001\"}}"
+   },
+   {
+    "path": "work/.opencode/envoy.json",
+    "dir": true
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "want": {
+   "dispatch": {
+    "serverUrl": "https://user.example",
+    "token": "user-token-0001"
+   },
+   "checkout": null,
+   "missing": null,
+   "warnings": [
+    "${ROOT}/work/.opencode/envoy.json is not read: mkdir -p ${ROOT}/work/.envoy && mv ${ROOT}/work/.opencode/envoy.json ${ROOT}/work/.envoy/envoy.json"
+   ]
+  }
+ },
+ {
+  "name": "old-checkout-quote",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "text": "{\"dispatch\":{\"serverUrl\":\"https://user.example\",\"token\":\"user-token-0001\"}}"
+   },
+   {
+    "path": "my work/.opencode/envoy.json",
+    "text": "{}"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "cwd": "${ROOT}/my work",
+  "want": {
+   "dispatch": {
+    "serverUrl": "https://user.example",
+    "token": "user-token-0001"
+   },
+   "checkout": null,
+   "missing": null,
+   "warnings": [
+    "${ROOT}/my work/.opencode/envoy.json is not read: mkdir -p '${ROOT}/my work/.envoy' && mv '${ROOT}/my work/.opencode/envoy.json' '${ROOT}/my work/.envoy/envoy.json'"
+   ]
+  }
+ },
+ {
+  "name": "old-checkout-quote-apostrophe",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "text": "{\"dispatch\":{\"serverUrl\":\"https://user.example\",\"token\":\"user-token-0001\"}}"
+   },
+   {
+    "path": "it's/.opencode/envoy.json",
+    "text": "{}"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "cwd": "${ROOT}/it's",
+  "want": {
+   "dispatch": {
+    "serverUrl": "https://user.example",
+    "token": "user-token-0001"
+   },
+   "checkout": null,
+   "missing": null,
+   "warnings": [
+    "${ROOT}/it's/.opencode/envoy.json is not read: mkdir -p '${ROOT}/it'\\''s/.envoy' && mv '${ROOT}/it'\\''s/.opencode/envoy.json' '${ROOT}/it'\\''s/.envoy/envoy.json'"
+   ]
+  }
+ },
+ {
+  "name": "checkout-is-chosen",
+  "files": [
+   {
+    "path": "work/.envoy/envoy.json",
+    "text": "{\"dispatch\":{\"serverUrl\":\"https://repo.example\",\"token\":\"t\"}}"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "chosen": "${ROOT}/work/.envoy/envoy.json",
+  "want": {
+   "dispatch": {
+    "serverUrl": "https://repo.example",
+    "token": "t"
+   },
+   "checkout": null,
+   "missing": null,
+   "warnings": []
+  }
+ },
+ {
+  "name": "checkout-is-chosen-absent-old",
+  "files": [
+   {
+    "path": "work/.opencode/envoy.json",
+    "text": "{}"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "chosen": "${ROOT}/work/.envoy/envoy.json",
+  "want": {
+   "dispatch": {},
+   "checkout": null,
+   "missing": {
+    "link": null
+   },
+   "warnings": [
+    "${ROOT}/work/.opencode/envoy.json is not read: mkdir -p ${ROOT}/work/.envoy && mv ${ROOT}/work/.opencode/envoy.json ${ROOT}/work/.envoy/envoy.json"
+   ]
+  }
+ },
+ {
+  "name": "old-checkout-is-chosen",
+  "files": [
+   {
+    "path": "work/.opencode/envoy.json",
+    "text": "{}"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "chosen": "${ROOT}/work/.opencode/envoy.json",
+  "want": {
+   "dispatch": {},
+   "checkout": null,
+   "missing": null,
+   "warnings": []
+  }
+ },
+ {
+  "name": "cwd-trailing",
+  "files": [
+   {
+    "path": "home/.config/legion/envoy.json",
+    "text": "{\"dispatch\":{\"serverUrl\":\"https://user.example\",\"token\":\"user-token-0001\"}}"
+   },
+   {
+    "path": "work/.envoy/envoy.json",
+    "text": "{\"dispatch\":{\"token\":\"t\"}}"
+   }
+  ],
+  "env": {
+   "HOME": "${ROOT}/home"
+  },
+  "cwd": "${ROOT}/work/../work/",
+  "want": {
+   "dispatch": {
+    "serverUrl": "https://user.example",
+    "token": "user-token-0001"
+   },
+   "checkout": {
+    "path": "${ROOT}/work/.envoy/envoy.json",
+    "dispatch": {
+     "token": "t"
+    }
+   },
+   "missing": null,
+   "warnings": []
+  }
+ }
+]
