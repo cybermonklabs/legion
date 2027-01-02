@@ -1682,21 +1682,11 @@ func taskDependencySource(event model.Event, record *recordIssue) (source string
 		}
 		return "", false, false
 	}
-	switch event.Type {
-	case report.TaskChangedEvent, report.TaskGitHubReadinessChangedEvent, report.Event, model.PlanRecordedEventType, "issue.closed", "issue.pull_request_attribution_changed", "pull_request.finalized":
-		return *event.IssueKey, true, false
-	case "issue.updated":
-		if _, undecoded := event.Payload.(model.UndecodedEventPayload); undecoded {
-			return *event.IssueKey, true, false
-		}
-		update, _ := issueOf(event)
-		if !slices.Contains(update.Changed, "status") && !slices.Contains(update.Changed, "blocked_by") {
-			return "", false, false
-		}
-		return *event.IssueKey, true, false
-	default:
+	dependents, _ := issueTaskWakes(event)
+	if _, undecoded := event.Payload.(model.UndecodedEventPayload); !dependents && !(undecoded && event.Type == "issue.updated") {
 		return "", false, false
 	}
+	return *event.IssueKey, true, false
 }
 
 // taskHolderSource names the issue whose tasks an event changes: for each event that wakes the issue's
@@ -1708,8 +1698,13 @@ func taskHolderSource(event model.Event, record *recordIssue) (source string, wa
 	if event.IssueKey == nil || event.ArtifactID != nil {
 		return "", false
 	}
+	_, holders := issueTaskWakes(event)
+	return *event.IssueKey, holders
+}
+
+func issueTaskWakes(event model.Event) (dependents, holders bool) {
 	update, _ := issueOf(event)
-	return *event.IssueKey, report.ChangesIssueTasks(event.Type, report.IssueUpdate{Changed: update.Changed, Status: update.Status,
+	return report.IssueTaskWakes(event.Type, report.IssueUpdate{Changed: update.Changed, Status: update.Status,
 		StatusRights: update.StatusRights, LegionLabelChange: update.LegionLabelChange})
 }
 

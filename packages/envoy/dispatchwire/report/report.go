@@ -32,21 +32,22 @@ type IssueUpdate struct {
 	LegionLabelChange string   `json:"legion_label_change"`
 }
 
-// ChangesIssueTasks reports whether an event of an issue can end, stop or ready a task of it. The daemon
-// that holds such a task for an issue of another project does not read the event, so Dispatch wakes that
-// issue at each of them.
-func ChangesIssueTasks(event string, update IssueUpdate) bool {
+// IssueTaskWakes reports which other issues an event of an issue wakes: those that wait on it, and those
+// that hold a task of it. A holder is woken at each event that can end, stop or ready the task, since the
+// daemon of its project does not read another project's events.
+func IssueTaskWakes(event string, update IssueUpdate) (dependents, holders bool) {
 	switch event {
 	case TaskChangedEvent, TaskGitHubReadinessChangedEvent, Event, "plan.recorded", "pull_request.finalized",
-		"issue.closed", contracts.DispatchIssueStopped, "issue.pull_request_attribution_changed",
-		"check.state_changed", "artifact.approved", "artifact.changes_requested":
-		return true
+		"issue.closed", "issue.pull_request_attribution_changed":
+		return true, true
+	case contracts.DispatchIssueStopped, "check.state_changed", "artifact.approved", "artifact.changes_requested":
+		return false, true
 	case "issue.updated":
+		dependents = slices.Contains(update.Changed, "status") || slices.Contains(update.Changed, "blocked_by")
 		repeatedPark := update.Status == "backlog" && update.StatusRights != nil && *update.StatusRights
-		return slices.Contains(update.Changed, "status") || slices.Contains(update.Changed, "blocked_by") ||
-			update.LegionLabelChange == "removed" || repeatedPark
+		return dependents, dependents || update.LegionLabelChange == "removed" || repeatedPark
 	}
-	return false
+	return false, false
 }
 
 const (

@@ -24,8 +24,7 @@ func TestDispatchWakesTheHolderOfATaskAtEachEventTheDaemonRereadsAnIssueFor(t *t
 		{"issue.updated", `{"changed":[],"status":"backlog","status_rights":false}`},
 		{"issue.updated", `{"changed":["title"],"status":"backlog"}`},
 	}
-	for _, kind := range slices.Concat(dispatchFactTypes, []string{report.TaskChangedEvent, report.TaskGitHubReadinessChangedEvent,
-		"issue.pull_request_attribution_changed", "plan.recorded"}) {
+	for _, kind := range slices.Concat(dispatchFactTypes, rereadEventTypes) {
 		if kind != "issue.updated" {
 			events = append(events, event{kind, `{}`})
 		}
@@ -42,7 +41,8 @@ func TestDispatchWakesTheHolderOfATaskAtEachEventTheDaemonRereadsAnIssueFor(t *t
 		if err := json.Unmarshal([]byte(event.payload), &update); err != nil {
 			t.Fatal(err)
 		}
-		rereads, wakes := hint.Reload || hint.Lifecycle, report.ChangesIssueTasks(event.kind, update)
+		rereads := hint.Reload || hint.Lifecycle
+		_, wakes := report.IssueTaskWakes(event.kind, update)
 		if rereads && !wakes {
 			t.Errorf("the daemon rereads an issue at the %s event %s, and Dispatch does not wake the holder of its task in another project", event.kind, event.payload)
 		}
@@ -53,7 +53,7 @@ func TestDispatchWakesTheHolderOfATaskAtEachEventTheDaemonRereadsAnIssueFor(t *t
 	want := []string{
 		"artifact.approved", "artifact.changes_requested", "issue.closed", StopReachedEventType,
 		`issue.updated {"changed":["blocked_by"]}`, `issue.updated {"changed":["status"],"status":"in_progress"}`,
-		"plan.recorded", report.Event,
+		report.Event,
 	}
 	slices.Sort(wakeAlone)
 	slices.Sort(want)

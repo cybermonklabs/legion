@@ -1522,6 +1522,10 @@ func taskIssueHint(project, subject string, data []byte) (IssueHint, bool, error
 	return hint, true, err
 }
 
+// rereadEventTypes are the events of an issue at which the daemon reads the whole issue again.
+var rereadEventTypes = []string{report.TaskChangedEvent, report.TaskGitHubReadinessChangedEvent, "check.state_changed",
+	"issue.pull_request_attribution_changed", PullRequestFinalizedEventType}
+
 func dispatchIssueEventHint(project, subject, topic, key string, id int64, data []byte) (IssueHint, error) {
 	var event dispatchEvent
 	if err := json.Unmarshal(data, &event); err != nil {
@@ -1548,10 +1552,10 @@ func dispatchIssueEventHint(project, subject, topic, key string, id int64, data 
 	if event.Type == "" || event.Seq <= 0 {
 		return IssueHint{}, fmt.Errorf("the Dispatch notification does not name an issue revision for %s", key)
 	}
-	switch event.Type {
-	case report.TaskChangedEvent, report.TaskGitHubReadinessChangedEvent, "check.state_changed", "issue.pull_request_attribution_changed", "pull_request.finalized":
+	switch {
+	case slices.Contains(rereadEventTypes, event.Type):
 		hint.Reload = true
-	case "issue.updated", "issue.closed":
+	case event.Type == "issue.updated" || event.Type == "issue.closed":
 		payload, err := taskLifecyclePayloadOf(event)
 		if err != nil {
 			return IssueHint{}, fmt.Errorf("read the potential lifecycle change of %s: %w", key, err)
