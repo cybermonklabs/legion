@@ -1,0 +1,440 @@
+//go:build testhooks
+
+package writes_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+const (
+	savedQuestion      = "Move the saved flag?"
+	typedQuestion      = "Move the **typed** flag by [the audit](https://audit.test/flag)?"
+	typedQuestionPlain = "Move the typed flag by the audit?"
+	rewrittenQuestion  = "Move the **typed** flag now, by [the audit](https://audit.test/flag)?"
+	rolloutMarkdown    = "# Rollout\n\nThe rollout starts on Monday.\n\n:::ask{urgency=\"med\"}\n" + savedQuestion + "\n\n" +
+		"- Ship it: Release it at noon.\n- Do not file: Wait.\n:::\n"
+)
+
+type lateLoads struct {
+	*docs.PgVersioned
+	late atomic.Bool
+}
+
+func (s *lateLoads) LoadDocument(ctx context.Context, room string) (docs.LoadedDocument, error) {
+	if s.late.Load() {
+		return docs.LoadedDocument{}, context.DeadlineExceeded
+	}
+	return s.PgVersioned.LoadDocument(ctx, room)
+}
+
+type typing func(tree *pmdoc.Node) error
+
+func typedOver(find, with string) typing {
+	return func(tree *pmdoc.Node) error {
+		if !apitest.ReplaceInTextRun(tree, find, with) {
+			return fmt.Errorf("the document does not hold %q to type over", find)
+		}
+		return nil
+	}
+}
+
+func typedAway(tree *pmdoc.Node) error {
+	tree.Children = []*pmdoc.Node{{Type: "paragraph"}}
+	return nil
+}
+
+func versionsOf(t *testing.T, rig *testserver.RewriteRig, document string) int64 {
+	t.Helper()
+	return apitest.CountRows(t, rig.Database, `select count(*) from artifact_versions where artifact_id = $1`, document)
+}
+
+func typeWithoutVersion(t *testing.T, rig *testserver.RewriteRig, document string, changes ...typing) *apitest.SyncedPeer {
+	t.Helper()
+	before := versionsOf(t, rig, document)
+	peer := apitest.ConnectBrowserPeer(t, testserver.RoutedDocuments(t, rig.Served), document)
+	testcleanup.Add(t, peer.Close)
+	peer.Edit(t, func(tree *pmdoc.Node) error {
+		for _, change := range changes {
+			if err := change(tree); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	peer.Barrier(t)
+	if after := versionsOf(t, rig, document); after != before {
+		t.Fatalf("the typing left %d versions of the document, want the %d from before it", after, before)
+	}
+	return peer
+}
+
+func newLiveTextRig(t *testing.T, capabilities []string, loads *lateLoads, options apitest.RewriteRigOptions) *testserver.RewriteRig {
+	t.Helper()
+	options.Settle = time.Hour
+	options.DocsTestOptions = apitest.DocsTestOptions{
+		BrowserPeers: true,
+		Persistence: func(database *store.Store) docs.VersionedStore {
+			loads.PgVersioned = docs.NewPgVersioned(database)
+			return loads
+		},
+	}
+	return testserver.NewRewriteRigWith(t, capabilities, options)
+}
+
+type rollout struct {
+	*testserver.RewriteRig
+	loads               *lateLoads
+	id, document, block string
+}
+
+func rolloutRewrite(t *testing.T) modeltest.Rule {
+	t.Helper()
+	return modeltest.Rule{Contains: apitest.RewriteMarker, Reply: modeltest.Reply{Text: apitest.RewriteJSON(t, rewrittenQuestion, true,
+		apitest.Option("Ship it", "Release it at midnight."), apitest.Option("Do not file", "Wait."))}}
+}
+
+func newRollout(t *testing.T, capabilities []string, rules ...modeltest.Rule) *rollout {
+	t.Helper()
+	return newRolloutWith(t, capabilities, apitest.RewriteRigOptions{Rules: append(rules, rolloutRewrite(t))})
+}
+
+func newRolloutWith(t *testing.T, capabilities []string, options apitest.RewriteRigOptions) *rollout {
+	t.Helper()
+	loads := &lateLoads{}
+	rig := newLiveTextRig(t, capabilities, loads, options)
+	upload := apitest.AgentRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.Issue+"/artifacts", map[string]any{
+		"name": "rollout.md", "content": rolloutMarkdown, "actor": map[string]any{"kind": "session", "id": apitest.AskWriter},
+	}, "agent-token")
+	if upload.Code != http.StatusCreated {
+		t.Fatalf("the document with a decision block: %d %s", upload.Code, upload.Body.String())
+	}
+	apitest.SettleIssue(t, testserver.RoutedDocuments(t, rig.Served), rig.Issue)
+	r := &rollout{RewriteRig: rig, loads: loads}
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select id::text, block_artifact_id::text, block_id
+		from asks where issue_key = $1 and block_id is not null`, rig.Issue).Scan(&r.id, &r.document, &r.block); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func (r *rollout) inBlock(change func(ask *pmdoc.Node)) typing {
+	return func(tree *pmdoc.Node) error {
+		for _, node := range tree.Children {
+			if node.Type == "ask" && node.ID() == r.block {
+				change(node)
+				return nil
+			}
+		}
+		return errors.New("the decision block is missing")
+	}
+}
+
+func (r *rollout) asking(t *testing.T, question string) typing {
+	t.Helper()
+	typed, err := pmdoc.Parse(question)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r.inBlock(func(ask *pmdoc.Node) { ask.Children[0].Children = typed.Children[0].Children })
+}
+
+func (r *rollout) typeEverywhere(t *testing.T) *apitest.SyncedPeer {
+	t.Helper()
+	return typeWithoutVersion(t, r.RewriteRig, r.document,
+		r.asking(t, typedQuestion),
+		r.inBlock(func(ask *pmdoc.Node) { pmdoc.AskOf(ask).SetMultiple(true) }),
+		typedOver("noon", "midnight"),
+		typedOver("Monday", "Friday"))
+}
+
+func (r *rollout) requireTyped(t *testing.T, request modeltest.Request) {
+	t.Helper()
+	requirePart(t, request, "question", []string{typedQuestion}, "saved")
+	requirePart(t, request, "options", []string{"Release it at midnight."}, "noon")
+	requirePart(t, request, "document", []string{"The rollout starts on Friday.", typedQuestion, "Release it at midnight."}, "Monday", "saved", "noon")
+	if want := `<text kind="decision_block" choice="multiple">`; !strings.Contains(request.Text, want) {
+		t.Errorf("the request lacks %s, the typed choice of several options:\n%s", want, request.Text)
+	}
+}
+
+func (r *rollout) requireSaved(t *testing.T, request modeltest.Request) {
+	t.Helper()
+	requirePart(t, request, "question", []string{savedQuestion}, "typed")
+	requirePart(t, request, "options", []string{"Release it at noon."}, "midnight")
+	requirePart(t, request, "document", []string{"The rollout starts on Monday.", savedQuestion, "Release it at noon."}, "Friday", "typed", "midnight")
+	if want := `<text kind="decision_block" choice="single">`; !strings.Contains(request.Text, want) {
+		t.Errorf("the request lacks %s, the version's choice of one option:\n%s", want, request.Text)
+	}
+}
+
+func newAskBesideTyping(t *testing.T) (*testserver.RewriteRig, string) {
+	t.Helper()
+	rig := newLiveTextRig(t, []string{"steer"}, &lateLoads{}, apitest.RewriteRigOptions{})
+	decisions := apitest.SeedDecisionsDocument(t, rig.Database, testserver.RoutedDocuments(t, rig.Served), rig.Issue,
+		"# Decisions\n\nThe saved queue was picked.\n")
+	id := rig.Ask(apitest.RewriteQuestion)
+	typeWithoutVersion(t, rig, rig.PrimaryDocument(), typedOver("held texts", "typed texts"))
+	typeWithoutVersion(t, rig, decisions, typedOver("saved queue", "typed queue"))
+	return rig, id
+}
+
+func requireTypedBesideAsk(t *testing.T, request modeltest.Request) {
+	t.Helper()
+	requirePart(t, request, "document", []string{"The store holds the typed texts."}, "held texts")
+	requirePart(t, request, "decisions", []string{"The typed queue was picked."}, "saved queue")
+}
+
+func modelRequest(t *testing.T, rig *testserver.RewriteRig, marker string, index int) modeltest.Request {
+	t.Helper()
+	var marked []modeltest.Request
+	for _, request := range rig.Stand.Requests() {
+		if strings.Contains(request.Text, marker) {
+			marked = append(marked, request)
+		}
+	}
+	if len(marked) <= index {
+		t.Fatalf("the model got %d requests that hold %q, want at least %d", len(marked), marker, index+1)
+	}
+	return marked[index]
+}
+
+func requestPart(t *testing.T, request modeltest.Request, tag string) string {
+	t.Helper()
+	start := max(strings.LastIndex(request.Text, "<"+tag+">"), strings.LastIndex(request.Text, "<"+tag+" "))
+	if start < 0 {
+		t.Fatalf("the request has no <%s>:\n%s", tag, request.Text)
+	}
+	_, rest, _ := strings.Cut(request.Text[start:], ">")
+	part, _, closed := strings.Cut(rest, "</"+tag+">")
+	if !closed {
+		t.Fatalf("the request does not close its <%s>:\n%s", tag, request.Text)
+	}
+	return strings.TrimSpace(part)
+}
+
+func requirePart(t *testing.T, request modeltest.Request, tag string, holds []string, lacks ...string) {
+	t.Helper()
+	part := requestPart(t, request, tag)
+	for _, words := range holds {
+		if !strings.Contains(part, words) {
+			t.Errorf("the request's <%s> lacks %q:\n%s", tag, words, part)
+		}
+	}
+	for _, words := range lacks {
+		if strings.Contains(part, words) {
+			t.Errorf("the request's <%s> holds %q:\n%s", tag, words, part)
+		}
+	}
+}
+
+func rewriteEnd(t *testing.T, rig *testserver.RewriteRig, id string) apitest.RewriteRun {
+	t.Helper()
+	return testwait.Until(t, "the Rewrite to end", func() (apitest.RewriteRun, bool) {
+		run := rig.RunRow(id)
+		return run, run.State == model.RewriteFailed || run.State == model.RewriteRewritten
+	})
+}
+
+func requireRewritten(t *testing.T, run apitest.RewriteRun) {
+	t.Helper()
+	if run.State == model.RewriteRewritten {
+		return
+	}
+	reason := "no reason"
+	if run.Reason != nil {
+		reason = *run.Reason
+	}
+	t.Fatalf("the Rewrite ended %s with %q, want %s", run.State, reason, model.RewriteRewritten)
+}
+
+func TestARewriteReadsTheTypingThatNoVersionHolds(t *testing.T) {
+	t.Parallel()
+	t.Run("in a decision block and its document", func(t *testing.T) {
+		t.Parallel()
+		rig := newRollout(t, []string{"steer"})
+		rig.typeEverywhere(t)
+		rig.Rewrite(rig.id)
+		run := rewriteEnd(t, rig.RewriteRig, rig.id)
+		rig.requireTyped(t, modelRequest(t, rig.RewriteRig, apitest.RewriteMarker, 0))
+		requireRewritten(t, run)
+	})
+	t.Run("in the spec and the decisions document of an ask in no document", func(t *testing.T) {
+		t.Parallel()
+		rig, id := newAskBesideTyping(t)
+		rig.Rewrite(id)
+		run := rewriteEnd(t, rig, id)
+		requireTypedBesideAsk(t, modelRequest(t, rig, apitest.RewriteMarker, 0))
+		requireRewritten(t, run)
+	})
+	t.Run("in a spec that was emptied", func(t *testing.T) {
+		t.Parallel()
+		rig := newLiveTextRig(t, []string{"steer"}, &lateLoads{}, apitest.RewriteRigOptions{})
+		id := rig.Ask(apitest.RewriteQuestion)
+		typeWithoutVersion(t, rig, rig.PrimaryDocument(), typedAway)
+		rig.Rewrite(id)
+		run := rewriteEnd(t, rig, id)
+		request := modelRequest(t, rig, apitest.RewriteMarker, 0)
+		if spec := requestPart(t, request, "document"); spec != "" {
+			t.Errorf("the request's <document> holds %q, want the emptied spec", spec)
+		}
+		if strings.Contains(request.Text, "held texts") {
+			t.Errorf("the request holds the words that the spec no longer has:\n%s", request.Text)
+		}
+		requireRewritten(t, run)
+	})
+}
+
+func TestARewriteAsksTheSessionWithTheTypingThatNoVersionHolds(t *testing.T) {
+	t.Parallel()
+	rig := newRollout(t, []string{"btw", "steer"}, apitest.RefineRule(t))
+	rig.typeEverywhere(t)
+	rig.Rewrite(rig.id)
+	message := rig.SideQuestionOf(rig.id)
+	var asked string
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select body from messages where id = $1::uuid`, message).Scan(&asked); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(asked, typedQuestionPlain) {
+		t.Errorf("the session was asked %q, want the plain words %q", asked, typedQuestionPlain)
+	}
+	for _, words := range []string{"saved", "https://audit.test"} {
+		if strings.Contains(asked, words) {
+			t.Errorf("the session was asked %q, which holds %q", asked, words)
+		}
+	}
+	requireRewritten(t, rewriteEnd(t, rig.RewriteRig, rig.id))
+	rig.AnswerSideQuestion(message, apitest.AgentAnswer)
+	testwait.Eventually(t, "the model to get the session's answer", func() bool { return len(rig.RewriteRequests()) == 2 })
+	refine := modelRequest(t, rig.RewriteRig, apitest.RewriteMarker, 1)
+	rig.requireTyped(t, refine)
+	if shown := requestPart(t, refine, "question_to_writer"); shown != strings.TrimSpace(asked) {
+		t.Errorf("the second request shows the side question %q, want %q", shown, asked)
+	}
+}
+
+func TestAQuestionWhoseDocumentDoesNotLoadInTimeReachesNoModel(t *testing.T) {
+	t.Parallel()
+	rig := newRollout(t, []string{"steer"})
+	head := func() int64 {
+		version, err := rig.loads.Head(t.Context(), rig.document)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return int64(version)
+	}
+	before, versions := head(), versionsOf(t, rig.RewriteRig, rig.document)
+	rig.typeEverywhere(t)
+	testwait.Eventually(t, "the typing to be stored", func() bool { return head() > before })
+	if err := testserver.RoutedDocuments(t, rig.Served).Evict(t.Context(), rig.document); err != nil {
+		t.Fatal(err)
+	}
+	if after := versionsOf(t, rig.RewriteRig, rig.document); after != versions {
+		t.Fatalf("closing the document left %d versions, want the %d from before the typing", after, versions)
+	}
+	rig.loads.late.Store(true)
+	defer rig.loads.late.Store(false)
+
+	rig.Rewrite(rig.id)
+	if run := rewriteEnd(t, rig.RewriteRig, rig.id); run.State != model.RewriteFailed {
+		t.Errorf("the Rewrite ended %s, want %s", run.State, model.RewriteFailed)
+	}
+	defined := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/definitions",
+		map[string]any{"ask_id": rig.id, "words": []string{"flag"}}, "alice")
+	if defined.Code != http.StatusServiceUnavailable {
+		t.Errorf("the Define answered %d %s, want %d", defined.Code, defined.Body.String(), http.StatusServiceUnavailable)
+	}
+	if requests := rig.Stand.Requests(); len(requests) != 0 {
+		t.Errorf("the model got %d requests, want none; the first is:\n%s", len(requests), requests[0].Text)
+	}
+}
+
+func TestADefinitionOfAnAskReadsTheTypingThatNoVersionHolds(t *testing.T) {
+	t.Parallel()
+	t.Run("in a decision block and its document", func(t *testing.T) {
+		t.Parallel()
+		rig := newRollout(t, []string{"steer"})
+		rig.typeEverywhere(t)
+		rig.Define("alice", map[string]any{"ask_id": rig.id, "words": []string{"flag"}})
+		rig.requireTyped(t, modelRequest(t, rig.RewriteRig, apitest.DefineMarker, 0))
+	})
+	t.Run("in the spec and the decisions document of an ask in no document", func(t *testing.T) {
+		t.Parallel()
+		rig, id := newAskBesideTyping(t)
+		rig.Define("alice", map[string]any{"ask_id": id, "words": []string{"node"}})
+		requireTypedBesideAsk(t, modelRequest(t, rig, apitest.DefineMarker, 0))
+	})
+}
+
+func TestADefinitionOfADocumentReadsTheVersionItNames(t *testing.T) {
+	t.Parallel()
+	rig := newLiveTextRig(t, []string{"steer"}, &lateLoads{}, apitest.RewriteRigOptions{})
+	spec := rig.PrimaryDocument()
+	typeWithoutVersion(t, rig, spec, typedOver("held texts", "typed texts"))
+	defined := rig.Define("alice", map[string]any{"document": spec, "words": []string{"store"}})
+	newest := apitest.CountRows(t, rig.Database, `select max(number) from artifact_versions where artifact_id = $1`, spec)
+	if defined.Version == nil {
+		t.Fatalf("the definition names no version, want %d", newest)
+	}
+	if named := int64(*defined.Version); named != newest {
+		t.Errorf("the definition names version %d, want %d", named, newest)
+	}
+	requirePart(t, modelRequest(t, rig, apitest.DefineMarker, 0), "text", []string{"The store holds the held texts."}, "typed")
+}
+
+func TestADefinitionThatStartsAgainReadsTheVersionOfItsStart(t *testing.T) {
+	t.Parallel()
+	hold, release := apitest.HeldReply(t)
+	rig := newRollout(t, nil, modeltest.Rule{Contains: apitest.DefineMarker, Once: true, Reply: modeltest.Reply{
+		Text: `{"definitions":[{"words":"flag","meaning":"The stale answer.","links":[]}]}`,
+		Hold: hold,
+	}})
+	body := map[string]any{"ask_id": rig.id, "words": []string{"flag"}}
+	const route, key = "/api/v2/definitions", "define-started-again"
+	created := apitest.KeyedRequest(t, rig.Handler, http.MethodPost, route, body, "alice", key)
+	if created.Code != http.StatusCreated {
+		t.Fatalf("the first process answered %d %s, want 201", created.Code, created.Body)
+	}
+	id := apitest.DecodeBody[graphkit.DefinitionReadForTest](t, created).ID
+	apitest.WaitUntil(t, "the first process calls the held model", func() bool { return rig.DefineCalls() == 1 })
+	rig.typeEverywhere(t)
+	apitest.SeedExec(t, rig.Database, "a version older than the definition",
+		`update artifact_versions set created_at = now() - interval '1 minute' where artifact_id = $1`, rig.document)
+	apitest.SeedExec(t, rig.Database, "a definition whose process stopped",
+		`update definitions set heartbeat_at = now() - interval '20 seconds', started_at = now() - interval '20 seconds' where id = $1`, id)
+
+	mux := http.NewServeMux()
+	deps := (*api.ServerDepsForTest(rig.Served))
+	deps.Notices = nil
+	successor := api.RegisterForTest(mux, t.Context(), deps)
+	t.Cleanup(func() { testserver.WaitBackgroundOf(t, successor) })
+	resent := apitest.KeyedRequest(t, mux, http.MethodPost, route, body, "alice", key)
+	if resent.Code != http.StatusCreated || !apitest.Replayed(resent) || apitest.DecodeBody[graphkit.DefinitionReadForTest](t, resent).ID != id {
+		t.Fatalf("the successor answered %d %s, want the same definition %s", resent.Code, resent.Body, id)
+	}
+	apitest.WaitUntil(t, "the successor saves the definition", func() bool {
+		read := apitest.DispatchRequest(t, mux, http.MethodGet, route+"/"+id, nil, "alice")
+		return read.Code == http.StatusOK && len(apitest.DecodeBody[graphkit.DefinitionReadForTest](t, read).Definitions) == 1
+	})
+	release()
+	api.ServerDetachedForTest(rig.Served).Wait()
+	rig.requireSaved(t, modelRequest(t, rig.RewriteRig, apitest.DefineMarker, 1))
+}
