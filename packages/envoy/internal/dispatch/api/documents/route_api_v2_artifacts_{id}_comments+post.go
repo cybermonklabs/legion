@@ -31,11 +31,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			Held: map[string]goingapi.Undo{"suggestion": {Method: http.MethodPut, Pattern: "/comments/{id}/state", Body: map[string]any{"state": "rejected"},
 				Compare: []string{"body", "edited_at", "suggestion"}}}},
 			Records: map[string]string{"reply_to": "GET /artifacts/{id}/comments", "ask_id": "GET /artifacts/{id}/asks"}, Row: "Comment on", Words: core.GoingCommentWords, Example: "leave a comment on the project charter document"},
-		Shape:      core.RouteShape{Status: http.StatusCreated, Response: conversationkit.CommentWriteResponse{}, Advice: displaymodel.WriteAdvice{}, Refusals: core.AnchorRefusalAnswers()},
+		Shape:      core.RouteShape{Status: http.StatusCreated, Response: conversationkit.CommentWriteResponse{}, Advice: displaymodel.WriteAdvice{}, Refusals: append(core.AnchorRefusalAnswers(), documentkit.UploadPreconditionRefusalAnswers()...)},
 		Delegation: routing.DelegationDocumentComment,
 		Scope:      routing.ScopeProject, ProjectOf: routing.ProjectPathArtifact,
 		IDs:         documentkit.V2DocumentIDs(),
-		Refusals:    conversationkit.CommentWriteRefusals(core.ProjectDocumentRefusals(core.AnchorDocumentMissingRefusal, core.AnchorBlockChangedRefusal)...),
+		Refusals:    conversationkit.CommentWriteRefusals(core.ProjectDocumentRefusals(core.AnchorDocumentMissingRefusal, core.AnchorBlockChangedRefusal, documentkit.DocumentPreconditionRefusal)...),
 		RefusalForm: routing.RefusalProblem,
 	}
 })
