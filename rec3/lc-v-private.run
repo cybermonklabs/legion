@@ -1,0 +1,1 @@
+$LEGION_REMOTE_TEST --ref f87af28df6995e4c63c6b6aa62b3c0e00f92a505 --bazel //packages/envoy/rolescenarios:rolescenarios_private_test --bazel //packages/envoy/internal/roleservice/server:server_lost_cases_test (one Job with the ten labels of the six checks, run 20270102T023740Z-f87af28df699-9030)

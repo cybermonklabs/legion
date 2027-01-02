@@ -1,0 +1,3 @@
+H=$1; B=/legion/scratch/tmp/t8535b; R=$B/runs; s=${H:0:8}; b64=$(cd $B/joined && tar cz *.go unseen.sh | base64 -w0)
+for try in 1 2 3; do "$LEGION_REMOTE_TEST" --ref $H --title "INFRA-8535 tester unseen" --cpus 8 --mem 16Gi --shm 2Gi --work-disk 48Gi --deadline 2400 --out $R/unseen-$s.log --tail 3 --sh "mkdir -p /work/tmp/joined && echo $b64 | base64 -d | tar xz -C /work/tmp/joined && bash /work/tmp/joined/unseen.sh" > $R/unseen-$s.submit 2>&1; x=$?; [ $x = 70 ] || break; done; echo "unseen exit $x"
+grep -aE '^UNSEEN|FACT|RED|^ *--- FAIL|^#|\.go:[0-9]+:[0-9]+:' $R/unseen-$s.log | cut -c1-260; grep -aoE 'run 2027[0-9A-Za-z-]+' $R/unseen-$s.submit | sort -u

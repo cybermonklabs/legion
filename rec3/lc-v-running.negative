@@ -1,0 +1,1 @@
+Planted in the code at 0d9200258ee9, the parent of this head, run 20270102T021712Z-0d9200258ee9-5192: (1) a refused lease write is repeated over whatever revision stands: TestOneOfAHundredClaimsWins fails, "77 of 100 claims hold the role". (2) MayAct takes any session for the holder: TestAFormerHolderIsRefused fails: it reads a page, and the former holder's receipt hears done.

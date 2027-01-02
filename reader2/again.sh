@@ -1,0 +1,3 @@
+set -uo pipefail; cd packages/envoy; git rev-parse HEAD; export GOFLAGS="${GOFLAGS:-} $(./scripts/nats-server-stamp.sh | paste -sd' ')"
+W=/work/tmp/reader2; cp $W/zz_wakes_test.go $W/zz_leases_back_test.go $W/zz_reader_test.go $W/zz_otherstores_test.go rolescenarios/; cp $W/zz_detail_test.go $W/zz_acts_test.go $W/zz_norecord_test.go internal/roleservice/
+for pkg in ./rolescenarios ./internal/roleservice; do go test -tags natslive,testhooks -count=1 -v -timeout 1200s -run '^TestZZ' $pkg > /work/tmp/a.out 2>&1; echo "AGAIN $pkg exit $?"; grep -E '^ *--- |^ok |^FAIL|_test.go:|FACT' /work/tmp/a.out | grep -v 'testnats:' | cut -c1-420; done

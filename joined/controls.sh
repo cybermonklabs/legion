@@ -1,0 +1,1 @@
+set -uo pipefail; cd packages/envoy; git rev-parse HEAD; export GOFLAGS="${GOFLAGS:-} $(./scripts/nats-server-stamp.sh | paste -sd' ')"; cp /work/tmp/joined/zz_unseen_test.go /work/tmp/joined/zz_ends_test.go /work/tmp/joined/zz_gap_test.go /work/tmp/joined/zz_undelivered_test.go /work/tmp/joined/zz_lostid_test.go rolescenarios/; python3 /work/tmp/joined/plant.py

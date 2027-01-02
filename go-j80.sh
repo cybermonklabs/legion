@@ -1,0 +1,7 @@
+# the five checks that run at the join, their controls and every scene as built; lc-v-model is a carry and is not run
+H=$1; B=/legion/scratch/tmp/t8535b; R=$B/runs; s=${H:0:8}
+L=""; for t in rolescenarios:rolescenarios_test rolescenarios:rolescenarios_order_test rolescenarios:rolescenarios_private_test rolescenarios:rolescenarios_loss_test rolescenarios:rolescenarios_groups_test internal/roleservice:roleservice_test internal/roleservice/server:server_lost_cases_test; do L="$L --bazel //packages/envoy/$t"; done
+sh_job() { b64=$(cd $B/$2 && tar cz *.go *.py *.sh | base64 -w0); "$LEGION_REMOTE_TEST" --ref $H --title "INFRA-8535 tester $1" --cpus 8 --mem 16Gi --shm 2Gi --work-disk 48Gi --deadline 4200 --out $R/$1-$s.log --tail 3 --sh "mkdir -p /work/tmp/$2 && echo $b64 | base64 -d | tar xz -C /work/tmp/$2 && bash /work/tmp/$2/$1.sh" > $R/$1-$s.submit 2>&1; echo "$1 exit $?"; }
+"$LEGION_REMOTE_TEST" --ref $H --title "INFRA-8535 tester five" $L --out $R/six-$s.log > $R/six-$s.submit 2>&1 && echo "five exit 0" || echo "five exit $?" &
+sh_job scenes joined & sh_job controls joined & sh_job again reader2 & wait
+grep -ahE '^(SCENES|AGAIN|CONTROL|CONTROLS)|^ *--- (FAIL|SKIP)' $R/scenes-$s.log $R/again-$s.log $R/controls-$s.log | cut -c1-200; grep -aoE 'run 2027[0-9A-Za-z-]+' $R/*-$s.submit | sort -u; grep -ahoE 'gs://[^ ]+artifacts.tar.gz' $R/six-$s.log $R/six-$s.submit | sort -u; tail -5 $R/six-$s.submit | cut -c1-250
