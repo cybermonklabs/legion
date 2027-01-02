@@ -834,6 +834,7 @@ type blockStep struct {
 	first        string
 	ran          time.Duration
 	tries        rowTries
+	skip         bool
 }
 
 type blockSpan struct {
@@ -939,6 +940,7 @@ func (s *Store) walkBlocks(ctx context.Context, walk blockWalk) error {
 			if !step.shrink() && !step.tries.again(err) {
 				return unfinishedRow(walk.over, s.rowAt(ctx, walk.over, step.first), walk.rowLimit, step.ran, err)
 			}
+			step.skip = step.blocks == 1 && step.rows == 0
 			if err := s.clk().Sleep(ctx, keyFillPause); err != nil {
 				return err
 			}
@@ -1044,6 +1046,10 @@ func (s *Store) walkBatch(ctx context.Context, walk blockWalk, step *blockStep) 
 		}
 	}
 	place.next = span.next
+	if step.skip && span.row == 0 {
+		place.next++
+		step.skip = false
+	}
 	if span.row == 0 && place.next >= blocks {
 		done := place.stale == 0
 		if !done {
