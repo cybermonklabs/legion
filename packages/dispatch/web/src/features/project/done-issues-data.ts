@@ -135,8 +135,7 @@ export function useDoneIssues(
   const unread = projects.error === null ? undefined : projects;
   const readProjects = unread?.refetch;
   const retrying =
-    isError &&
-    (source.isFetching || failedCount?.isFetching === true || unread?.reading === true);
+    isError && (source.isFetching || failedCount?.isFetching === true || unread?.reading === true);
   const issues = useMemo(
     (): ListingRead => ({
       allIn: settled && whole,
