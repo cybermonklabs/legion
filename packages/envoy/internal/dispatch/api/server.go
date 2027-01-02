@@ -1275,6 +1275,14 @@ func (s *server) asOfGate(route core.ApiRoute, next http.HandlerFunc) http.Handl
 	notServed := core.AsOfParameter + ": " + name + " holds no history; it answers the present only"
 	gated := !core.CallerKindFactsOf(route.Caller.Kind).NoCredential
 	return func(w http.ResponseWriter, r *http.Request) {
+		if refusal := apiaccess.UnstorableQuery(r.URL.RawQuery); refusal != nil {
+			s.WriteHandlerError(w, r, refusal)
+			return
+		}
+		if r.ContentLength > core.MaxJSONRequestBytes {
+			core.WriteError(w, r, apicode.RequestTooLarge, "too long")
+			return
+		}
 		var credential *model.Credential
 		if gated {
 			admitted, ok := s.AdmittedCredential(w, r)

@@ -63,3 +63,4 @@
 {"method":"GET","pattern":"/api/v2/known-sessions","hooks":"off","projects":"public","answers":{"account-entry":"200, Cache-Control: private, no-cache","job":"200, Cache-Control: private, no-cache","personal-person":"200, Dispatch-Token-Expires: named, Cache-Control: private, no-cache","restricted":"403 RESTRICTED_MEMBER","shared":"200, Cache-Control: private, no-cache"}}
   ]
 }
+
