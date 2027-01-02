@@ -18,6 +18,7 @@ func TestNoMigrationWritesAProjectedTable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the migrations: %v", err)
 	}
+	var writes []string
 	read, upCount, downCount := 0, 0, 0
 	var dynamicInventory []string
 	type migration struct{ name, sql string }
@@ -63,16 +64,18 @@ func TestNoMigrationWritesAProjectedTable(t *testing.T) {
 				t.Logf("migration %s: %s: no column it sets is one a tuple projects", name, write.clause)
 				continue
 			}
-			t.Errorf("migration %s writes %s: %s", name, write.table, write.clause)
+			writes = append(writes, name+": "+write.clause)
 		}
-		for _, unresolved := range unresolvedDynamicSQL(migrationsReadByHand[name], suspect.sql, report) {
-			if name == openRoleFile && openRoleRuns(suspect.sql, unresolved) {
+		statements := unresolvedDynamicSQL(migrationsReadByHand[name], suspect.sql, report)
+		for i, unresolved := range statements {
+			if changesRolesOfARequest(name, suspect.sql, statements, i) {
 				dynamicInventory = append(dynamicInventory, fmt.Sprintf("%s: rights and policies of dispatch_open (%s)", name, unresolved))
 				continue
 			}
 			t.Errorf("migration %s holds unresolved dynamic SQL: %s", name, unresolved)
 		}
 	}
+	requireOnlyTheBridgeWritesAProjection(t, "migration", writes)
 	if read == 0 || upCount == 0 || downCount == 0 {
 		t.Fatalf("incomplete migration inventory: read=%d up=%d down=%d", read, upCount, downCount)
 	}

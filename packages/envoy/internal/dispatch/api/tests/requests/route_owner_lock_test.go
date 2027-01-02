@@ -42,7 +42,7 @@ var routeOwnerLockTable = []routeOwnerLockCase{
 	{name: "the named version route", route: "POST /api/v1/artifacts/{id}/versions (createNamedVersion)", ready: readyNamedVersion, events: []string{"artifact.version"}},
 	{name: "the document edit route", route: "POST /api/v1/artifacts/{id}/edits (editArtifact)", ready: readyDocumentEdit, events: []string{"artifact.version"}},
 	{name: "the mention retry route", route: "POST /api/v1/comments/{id}/deliveries (claimCommentDeliveryAttempt)", ready: readyMentionRetry},
-	{name: "the message retry route", route: "POST /api/v1/messages/{id}/deliveries (recordPendingMessageDelivery)", ready: readyMessageRetry, events: []string{"message.delivery"}},
+	{name: "the message retry route", route: "POST /api/v1/messages/{id}/deliveries (claimCommentDeliveryAttempt)", ready: readyMessageRetry, events: []string{"comment.delivery"}},
 	{name: "the result record route held on the recording issue", route: "POST /api/v1/issues/{key}/results (recordResultUnderOwnerLocks)", ready: readyResultHeldOnTheRecordingIssue, events: []string{"issue.role_holders_changed", "result.recorded"}},
 	{name: "the result record route held on the check's issue", route: "POST /api/v1/issues/{key}/results (recordResultUnderOwnerLocks)", ready: readyResultHeldOnTheChecksIssue, events: []string{"issue.role_holders_changed", "result.recorded"}},
 	{name: "the design gates route", route: "PUT /api/v1/issues/{key}/design-gates (putIssueDesignGates)", ready: readyDesignGates},
@@ -308,7 +308,7 @@ func readyNamedVersion(t *testing.T, base *ownerLockServer) apitest.LockedItemWr
 	fixture := base.Issue(t, "Named version")
 	return fixture.RouteWrite(t, "the named version",
 		func(handler http.Handler) *httptest.ResponseRecorder {
-			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+fixture.ArtifactID+"/versions",
+			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+fixture.ArtifactID+"/versions",
 				map[string]string{"summary": "The version the held lock delays"}, "alice")
 		},
 		func(t *testing.T, answer *httptest.ResponseRecorder) {
@@ -324,7 +324,7 @@ func readyDocumentEdit(t *testing.T, base *ownerLockServer) apitest.LockedItemWr
 	fixture := base.IssueWithSpec(t, "Document edit", "before\n")
 	return fixture.RouteWrite(t, "the document's edit",
 		func(handler http.Handler) *httptest.ResponseRecorder {
-			return apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+fixture.ArtifactID+"/edits", map[string]any{
+			return apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+fixture.ArtifactID+"/edits", map[string]any{
 				"ops":   []map[string]string{{"op": "replace", "find": "before", "with": "after"}},
 				"actor": apitest.SessionActor(),
 			})
@@ -367,7 +367,7 @@ func readyMessageRetry(t *testing.T, base *ownerLockServer) apitest.LockedItemWr
 			}
 		},
 		func(t *testing.T, _ pgx.Tx, fixture testserver.ItemRowFixture, messageID string) {
-			if attempts := fixture.RowCount(t, `select count(*) from message_deliveries where message_id = $1`, messageID); attempts != 1 {
+			if attempts := fixture.RowCount(t, `select count(*) from comment_deliveries where comment_id = $1`, messageID); attempts != 1 {
 				t.Fatalf("the message holds %d attempts while this test holds its issue's lock, want its one "+
 					"first attempt: the Retry committed its claim under a writer holding that owner", attempts)
 			}

@@ -17,6 +17,9 @@ export function dispatch_search() {
     description:
       "Search issues, documents, uploaded text files, comments, asks and messages before filing work or to find where something was written. Results link to each match. " +
       "An issue key alone puts that issue first. " +
+      "Where a live query is only a key with its hyphen, such as CORE-12, Dispatch searches no text: " +
+      `after the issue it lists the items outside it that reference it or one of its asks, comments or documents, newest reference first, at most ${SEARCH_TOTAL_CAP}. ` +
+      "To search text for the key, quote it or add a word. A search of the kind issue alone lists only that issue. " +
       "If the server has a reranker, it reorders the top 50 results of a full live search, not keywords_only, that asks for it, and of every such search when the server is set to rerank every search, but a named issue stays first, and a search whose every word is a key such as SAIL-1 of a project you can read, or that is a bare run ID, one number of 10 or more digits with no kind named, keeps its order. " +
       "Each page makes its own reranker call, so when one call fails or orders the results otherwise, a result can appear on two pages or on none. " +
       "If the reranker fails or times out, Dispatch keeps the original order.\n\n" +
@@ -65,7 +68,7 @@ export function dispatch_search() {
         .optional(),
       as_of: asOfArgument(
         z,
-        "Search text as it stood then. Without OR, a keyword match must include all plain words. The count has no cap. Comments and documents match by keyword alone and have no block link from meaning search. Issues, asks and messages can still match by meaning. AS_OF_SEARCH_NOT_FILLED gives no result for that time. Try again later, or use the earlier time Dispatch names if it answers your question."
+        "Search text as it stood then. Without OR, a keyword match must include all plain words. The count has no cap. Comments and documents match by keyword alone and have no block link from meaning search. Issues and asks can still match by meaning. AS_OF_SEARCH_NOT_FILLED gives no result for that time. Try again later, or use the earlier time Dispatch names if it answers your question."
       ),
     }),
     validation: {

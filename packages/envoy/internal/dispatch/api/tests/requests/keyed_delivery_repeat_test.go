@@ -36,7 +36,7 @@ func TestARepeatOfAnIssueMessageDeliversWhatItOwesAndWritesNothing(t *testing.T)
 	}
 	var messageID string
 	if err := database.Pool.QueryRow(context.Background(), `
-		insert into messages (issue_key, author, body, target) values ($1, $2, $3, 'session:s1')
+		insert into comments (issue_key, author, body, moved) values ($1, $2, $3, true)
 		returning id::text
 	`, issue, author, body).Scan(&messageID); err != nil {
 		t.Fatalf("commit the message: %v", err)
@@ -81,7 +81,7 @@ func TestARepeatOfAnIssueMessageDeliversWhatItOwesAndWritesNothing(t *testing.T)
 	}
 	var recovered string
 	if err := database.Pool.QueryRow(context.Background(),
-		`select coalesce(recovery ->> 'message_id', '') from request_keys where idempotency_key = 'live-1'`,
+		`select coalesce(recovery ->> 'comment_id', '') from request_keys where idempotency_key = 'live-1'`,
 	).Scan(&recovered); err != nil {
 		t.Fatalf("read the live send's key: %v", err)
 	}

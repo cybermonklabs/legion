@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The Inbox at a past time, `GET /api/v1/inbox` and `GET /api/v2/me/inbox` with `as_of`, reads the
+  history of the questions that were open then, not of every question that was ever asked, so it
+  takes less time.
+time: 2027-01-02T05:40:00Z
+custom:
+  Issue: INFRA-7377

@@ -114,8 +114,10 @@ func TestTheRunThatMakesTheOpenRoleMakesTheRolesEqualOnce(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			migrations := slices.DeleteFunc(slices.Concat(shippedMigrations(t), later), func(migration pgmigrate.Migration) bool {
-				return migration.Version == run.without
+			set := slices.Concat(shippedMigrations(t), later)
+			covering := pgmigrate.BaselinesCovering(set, run.without)
+			migrations := slices.DeleteFunc(set, func(migration pgmigrate.Migration) bool {
+				return migration.Version == run.without || slices.Contains(covering, migration.Name)
 			})
 			*calls = roleCalls{}
 			if _, err := database.applyPending(t.Context(), migrations, pgmigrate.Through(latestVersion)); err != nil {

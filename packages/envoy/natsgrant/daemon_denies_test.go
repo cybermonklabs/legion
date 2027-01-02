@@ -142,6 +142,20 @@ func TestAScopedDaemonHasTheRoleServiceRightsOfItsProjectsAlone(t *testing.T) {
 	require.Empty(t, rights(natsgrant.Daemon()))
 }
 
+func TestAScopedDaemonPublishesTheLanesOfItsProjectsAlone(t *testing.T) {
+	t.Parallel()
+	lanes := func(grant natsgrant.Permissions) []string {
+		return slices.DeleteFunc(slices.Clone(grant.Publish), func(entry string) bool { return !strings.HasPrefix(entry, "notifications.legion.") })
+	}
+	scoped, err := natsgrant.WithinProjects(natsgrant.Daemon(), []string{"LEGION", "CAPTURE"}, scopedAccount)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{
+		"notifications.legion.capture.state", "notifications.legion.capture.worker",
+		"notifications.legion.legion.state", "notifications.legion.legion.worker",
+	}, lanes(scoped))
+	require.ElementsMatch(t, []string{"notifications.legion.*.state", "notifications.legion.*.worker"}, lanes(natsgrant.Daemon()))
+}
+
 func TestAScopedDaemonReadsOfGitHubTheRepositoryCacheAlone(t *testing.T) {
 	t.Parallel()
 	const lane = "notifications.github.>"

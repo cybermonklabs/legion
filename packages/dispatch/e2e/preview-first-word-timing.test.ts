@@ -107,7 +107,7 @@ function timingServer({
           project = body.key;
           return Response.json({ key: project }, { status: 201 });
         }
-        if (path === "/api/v1/issues" && request.method === "POST") {
+        if (path === "/api/v2/issues" && request.method === "POST") {
           const body = await request.json();
           expect(body.project).toBe(project);
           return Response.json({ key: issue }, { status: 201 });

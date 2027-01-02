@@ -1,7 +1,6 @@
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
-load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
-load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/sh:defs.bzl", "deadline_test", "harness_test")
 load(":defs.bzl", "postgres_server")
 load(":snapshot.bzl", "postgres_snapshot")
 
@@ -140,10 +139,11 @@ sh_binary(
     env = {"PG_SERVER": "$(rlocationpath :pg_server)"},
 )
 
-sh_test(
+deadline_test(
     name = "pg_server_in_memory_test",
     size = "small",
-    srcs = ["pg_server_in_memory.test.sh"],
+    src = "pg_server_in_memory.test.sh",
+    command_case = True,
     data = [
         "pg_server_in_memory.sh",
         "//bazel/sh:test-lib.sh",
@@ -208,11 +208,12 @@ _DISPATCH_SNAPSHOT_INPUTS = [
     "@bsd_tar_toolchains//:resolved_target_toolchain",
 ]
 
-sh_test(
+deadline_test(
     name = "dispatch_snapshot_bytes_test",
     size = "small",
-    srcs = ["dispatch_snapshot_bytes.test.sh"],
+    src = "dispatch_snapshot_bytes.test.sh",
     args = ["$(rootpath %s)" % file for file in [":dispatch_snapshot"] + _DISPATCH_SNAPSHOT_INPUTS],
+    command_case = True,
     data = _DISPATCH_SNAPSHOT_INPUTS + [
         "bin/locale",
         ":dispatch_snapshot",
@@ -221,16 +222,17 @@ sh_test(
     ],
 )
 
-sh_test(
+deadline_test(
     name = "pg_server_other_libc_test",
     size = "small",
-    srcs = ["pg_server_other_libc.test.sh"],
+    src = "pg_server_other_libc.test.sh",
     args = ["$(rootpath %s)" % file for file in [
         "pg_server.sh",
         ":bin_postgres",
         ":locale_ctype",
         "@bsd_tar_toolchains//:resolved_target_toolchain",
     ]],
+    command_case = True,
     data = [
         "bin/locale",
         "pg_server.sh",
@@ -302,6 +304,18 @@ postgres_server(
 postgres_server(
     name = "server_large",
     shm_mib = 2048,
+    snapshot = ":dispatch_snapshot",
+    visibility = ["//visibility:public"],
+)
+
+postgres_server(
+    name = "server_pg_stat",
+    args = [
+        "-c",
+        "shared_preload_libraries=pg_stat_statements,pg_textsearch",
+        "-c",
+        "max_connections=200",
+    ],
     snapshot = ":dispatch_snapshot",
     visibility = ["//visibility:public"],
 )

@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A plan task, a requirement or another block of a document is named by its words, or by its id when it has none,
+  in the Plan tab, in links and their previews, in Referenced by and in the reference picker. The raw opening line
+  of the block is not shown there any more.
+time: 2027-01-01T15:37:47Z
+custom:
+  Issue: INFRA-1253

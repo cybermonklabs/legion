@@ -136,6 +136,9 @@ func TestAWaitEndsWithTheNextTurnOfItsAgent(t *testing.T) {
 						}
 					}
 					waits, reports := len(r.waitsAtDispatch()), r.daemon.sent()
+					if unsent, err := agentrun.UnsentWaits(r.settings); ends && (err != nil || !slices.Equal(unsent, tc.sent(first, next))) {
+						t.Errorf("the waits %q of %q and %q hold the launch open (%v), want %q", unsent, first, next, err, tc.sent(first, next))
+					}
 					r.daemon.dispatchAway(false)
 					if ends {
 						if err := <-r.sendsWithoutAnAgent(); err != nil {

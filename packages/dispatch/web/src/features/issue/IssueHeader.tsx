@@ -41,6 +41,8 @@ import {
 import { PinButton } from "../../components/PinButton";
 import { QueryError } from "../../components/QueryError";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { useKeymap } from "../../hooks/keymap";
+import { useMediaQuery } from "../../hooks/useDialog";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { issueStatuses, openIssueStatuses, statusText } from "../../lib/issue-status";
 import { badgePrimary, borderStrongHover, pageWaitingChip } from "../../theme/classes";
@@ -63,8 +65,6 @@ import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath, THREADS_TAB } from "../refs/page-routes";
 import { EVENT_FRESH } from "../refs/reference-queries";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
-import { useKeymap } from "../shell/keymap";
-import { useMediaQuery } from "../shell/useDialog";
 import { doubtedNote, writeFailure } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { ApprovalSteps } from "./ApprovalSteps";
@@ -615,7 +615,9 @@ export function IssueHeader({
         </div>
       </div>
       <HeaderDetails onClose={discardUnsavedDetailsEdits}>
-        <div className="flex min-w-0 flex-wrap items-end justify-between gap-x-4 gap-y-2">
+        <div
+          className={`flex min-w-0 flex-wrap items-end justify-between gap-x-4 gap-y-2 ${pressClearanceMore}`}
+        >
           <div className="min-w-0 max-w-full" data-testid="issue-labels-group">
             <IssueLabels
               disabled={isClosed && !removeLabelsOnly}

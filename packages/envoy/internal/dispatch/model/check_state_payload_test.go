@@ -6,8 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"regexp"
-	"strconv"
+	"slices"
 	"strings"
 	"testing"
 
@@ -111,46 +110,10 @@ func TestCheckStateChangedEventPayloadWritesEachListAsAList(t *testing.T) {
 	}
 }
 
-var contractsIssuesPath = filepath.Join("..", "..", "..", "..", "contracts", "src", "dispatch-api-issues.ts")
-
-var (
-	ciCasesEndedList = regexp.MustCompile(`(?s)export const CHECK_CI_CASES_ENDED = \[(.*?)\] as const;`)
-	tsStringLiteral  = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
-)
-
 func TestTheCICaseTagIsContractsList(t *testing.T) {
 	field, _ := reflect.TypeFor[CheckStateChangedEventPayload]().FieldByName("CICase")
-	want := "," + strings.Join(append(contractsEndedCases(t), contracts.CheckCICasesNotEnded...), ",")
+	want := "," + strings.Join(slices.Concat(contracts.CheckCICasesEnded, contracts.CheckCICasesNotEnded), ",")
 	if got := field.Tag.Get("enum"); got != want {
-		t.Fatalf("CheckStateChangedEventPayload.CICase names the enum %q, want %q: CHECK_CI_CASES_ENDED of %s, then contracts.CheckCICasesNotEnded",
-			got, want, contractsIssuesPath)
+		t.Fatalf("CheckStateChangedEventPayload.CICase names the enum %q, want %q: contracts.CheckCICasesEnded, then contracts.CheckCICasesNotEnded", got, want)
 	}
-}
-
-func contractsEndedCases(t *testing.T) []string {
-	t.Helper()
-	source, err := os.ReadFile(contractsIssuesPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	found := ciCasesEndedList.FindSubmatch(source)
-	if found == nil {
-		t.Fatalf("%s declares no CHECK_CI_CASES_ENDED array literal", contractsIssuesPath)
-	}
-	body := string(found[1])
-	if rest := strings.Trim(tsStringLiteral.ReplaceAllString(body, ""), ", \t\r\n"); rest != "" {
-		t.Fatalf("CHECK_CI_CASES_ENDED in %s holds %q beside its string literals, want string literals alone", contractsIssuesPath, rest)
-	}
-	var words []string
-	for _, literal := range tsStringLiteral.FindAllString(body, -1) {
-		word, err := strconv.Unquote(literal)
-		if err != nil {
-			t.Fatalf("CHECK_CI_CASES_ENDED in %s holds %s, which is no string Go can read: %v", contractsIssuesPath, literal, err)
-		}
-		words = append(words, word)
-	}
-	if len(words) == 0 {
-		t.Fatalf("CHECK_CI_CASES_ENDED in %s names no case", contractsIssuesPath)
-	}
-	return words
 }

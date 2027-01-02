@@ -9,7 +9,7 @@ load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
-load(":defs.bzl", "dispatch_release_build")
+load(":defs.bzl", "dispatch_release_build", "dispatch_release_listener_build")
 load(":forced-order.bzl", "forced_order_binaries")  # keep
 load(":lastseqfault.bzl", "lastseqfault_tests")
 
@@ -105,6 +105,7 @@ with_tools_test(
     name = "e2e_local",
     size = "medium",
     args = ["$(rootpath :e2e_local_binaries)"],
+    command_case = True,
     data = [
         "e2e-local.sh",
         ":e2e_local_binaries",
@@ -375,6 +376,7 @@ with_tools_test(
     name = "legacy_subjects_gate_reader_test",
     size = "small",
     args = ["$(rootpath lib/legacy-subjects-gate-publishers.jq)"] + ["$(rootpath %s)" % golden for golden in _GATE_READER_GOLDENS],
+    command_case = True,
     data = [
         "lib/hub-file.sh",
         "lib/legacy-subjects-gate-publishers.jq",
@@ -811,6 +813,7 @@ lastseqfault_tests(
         name = "hooked_copy_path_%s_test" % group,
         size = "small",
         args = ["$(rootpath :%s_binaries)" % group],
+        command_case = True,
         data = [":%s_binaries" % group],
         test = ":hooked-copy-path.test.sh",
         tools = ["go_sdk"],
@@ -942,9 +945,15 @@ exports_files(
     ],
 )
 
+# keep
 exports_files(
     ["dispatch-build-pins.txt"],
-    visibility = ["//:__pkg__"],
+    visibility = [
+        "//:__pkg__",
+        "//packages/envoy-client:__pkg__",
+        "//packages/envoy/cmd/listener:__pkg__",
+        "//packages/envoy/internal/dispatch/releaseonepin:__pkg__",
+    ],
 )
 
 exports_files(
@@ -953,14 +962,20 @@ exports_files(
         "lib/dispatch-export.sh",
         "near-copy-replay.sh",
     ],
-    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+    visibility = [
+        "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/cmd/listener:__pkg__",
+    ],
 )
 
 sh_binary(
     name = "require_each_go_test_pass",
     srcs = ["require-each-go-test-pass.sh"],
     data = ["//bazel/go:test2json"],
-    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+    visibility = [
+        "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/cmd/listener:__pkg__",
+    ],
 )
 
 tool_harness_test(
@@ -1018,6 +1033,25 @@ filegroup(
     ]
 ]
 
+dispatch_release_build(
+    name = "dispatch_release_one_base_release",
+    commit = PINS["RELEASE_ONE_BASE_COMMIT"],
+    source = "@dispatch_release_one_source//:release",
+    tags = ["manual"],
+    visibility = [
+        "//packages/envoy-client:__pkg__",
+        "//packages/envoy/cmd/dispatch:__pkg__",
+    ],
+)
+
+dispatch_release_listener_build(
+    name = "dispatch_release_one_listener_release",
+    commit = PINS["RELEASE_ONE_LISTENER_COMMIT"],
+    source = "@dispatch_release_one_listener_source//:release",
+    tags = ["manual"],
+    visibility = ["//packages/envoy/cmd/listener:__pkg__"],
+)
+
 # A release that holds the migrations the newest baseline covers.
 dispatch_release_build(
     name = "dispatch_covered_migrations",
@@ -1062,6 +1096,7 @@ sh_binary(
         "//bazel/go:test2json",
     ],
     visibility = [
+        "//dispatch/internal/api:__subpackages__",
         "//packages/envoy/cipherfake:__pkg__",
         "//packages/envoy/cmd/cipherd:__pkg__",
         "//packages/envoy/infra/census/integration:__pkg__",
@@ -1089,6 +1124,7 @@ sh_binary(
         "//bazel/go:test2json",
     ],
     visibility = [
+        "//dispatch/internal/api:__subpackages__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
         "//packages/envoy/internal/dispatch/apirefusal:__pkg__",
         "//packages/envoy/internal/dispatch/docs:__pkg__",
@@ -1119,7 +1155,10 @@ sh_binary(
     name = "api_no_database_skips_check",
     srcs = ["api-no-database-skips.sh"],
     data = ["database-skips.sh"],
-    visibility = ["//packages/envoy/internal/dispatch/api:__subpackages__"],
+    visibility = [
+        "//dispatch/internal/api:__subpackages__",
+        "//packages/envoy/internal/dispatch/api:__subpackages__",
+    ],
 )
 
 exports_files(

@@ -74,7 +74,7 @@ func TestTheCompactionSweepFoldsABackdatedLogWithNATSDisabled(t *testing.T) {
 		t.Fatalf("the compaction sweep folded the document into one row at version %d, want its log folded into the head %d alone:\n%s",
 			version, head, process.Output.String())
 	}
-	answer := process.call(t, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/text", "", http.StatusOK)
+	answer := process.call(t, http.MethodGet, "/api/v2/artifacts/"+artifactID+"?include=text", "", http.StatusOK)
 	var text struct {
 		Markdown string `json:"markdown"`
 	}

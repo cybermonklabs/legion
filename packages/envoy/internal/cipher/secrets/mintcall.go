@@ -15,9 +15,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/transportclass"
+	"github.com/sjawhar/envoy/internal/nettimeout"
 	"github.com/sjawhar/envoy/internal/oauthrefusal"
 	"github.com/sjawhar/envoy/internal/serverwait"
+	"github.com/sjawhar/envoy/tlsalert"
 )
 
 const mintResponseLimit = 1 << 20
@@ -178,6 +179,7 @@ func mintAttempt(client *http.Client, request *http.Request, attempt int, retry 
 		}
 		sent.Body = body
 	}
+	// arch: sends id=broker-tailscale in="Secrets broker" to="Other outside services" via="HTTP or HTTPS OAuth" crosses="Federated workload identity and a Tailscale access token" direction="two-way" when="BROKER_TAILSCALE_FEDERATION_SECRET"
 	response, err := client.Do(sent)
 	if err != nil {
 		noConnection := tracesConnections(client) && askedConnection.Load() && !gotConnection.Load()
@@ -273,7 +275,29 @@ func beforeConnection(err error) bool {
 	return false
 }
 
-// TransportFailure is the class of err, a failed request or read under ctx (transportclass.Of).
+// TransportFailure is the class of err, a failed request or read under ctx, such as "could not be
+// reached" or "did not answer in time". err can carry a host, a signed query or a token; the class
+// carries none of them.
 func TransportFailure(ctx context.Context, err error) string {
-	return transportclass.Of(ctx, err)
+	var dns *net.DNSError
+	var op *net.OpError
+	var certificate *tls.CertificateVerificationError
+	var record tls.RecordHeaderError
+	switch {
+	case errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled):
+		return "was cancelled before it answered"
+	case nettimeout.InChain(err):
+		return "did not answer in time"
+	case errors.As(err, &dns):
+		return "could not be resolved"
+	case errors.As(err, &certificate) || errors.As(err, &record):
+		return "failed its TLS handshake"
+	case tlsalert.In(err):
+		return "answered, but the TLS exchange failed"
+	case errors.As(err, &op):
+		return "could not be reached"
+	case errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF):
+		return "ended its answer early"
+	}
+	return "gave no usable HTTP answer"
 }

@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The Dispatch API documents and the description of the `dispatch_search` tool say what a search for
+  only an issue key with its hyphen lists: that issue first, then only the items that reference it,
+  newest reference first.
+time: 2027-01-01T20:00:00Z
+custom:
+  Issue: INFRA-7302

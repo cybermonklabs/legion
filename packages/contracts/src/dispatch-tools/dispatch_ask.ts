@@ -1,4 +1,4 @@
-import { ASK_URGENCIES } from "../dispatch-tools-constants";
+import { ASK_URGENCIES, DISPATCH_ASK_OPTIONS_MAX } from "../dispatch-tools-constants";
 import {
   ASK_BLOCK_FORM,
   ASK_BOUND_RULE,
@@ -31,7 +31,7 @@ export function dispatch_ask() {
       "For a decision about a design a document records, put an ask block in its section with dispatch doc-edit, even after approval.\n\n" +
       `${ASK_BLOCK_FORM}\n\n` +
       "Use dispatch plan-approve to record a plan review. Use dispatch request-approval for a person's approval of another document version. " +
-      "Use dispatch message for information a person needs now. " +
+      "Use dispatch comment --mention-person <login> for information a person needs now. " +
       "The command first compares the question with earlier answers. If a person may already have answered it, the command creates no question, shows those answers and exits 1. " +
       "Act on an answer that settles your question. If none does, ask again with --force. " +
       `${RELATED_CHECK_RESULT} Related asks have links and show their answer state when available. ` +
@@ -48,7 +48,9 @@ export function dispatch_ask() {
       ref: z
         .string()
         .describe(
-          "Pass a dispatch:// reference to an issue, document, block, message, or ask. Dispatch appends it unless the question already includes it."
+          "Pass a dispatch:// reference to an issue, document, block, message, or ask. " +
+            "An updated Dispatch server attaches it to the ask and adds a Ref: line only when the question does not already cite it. " +
+            "With an older Dispatch server, the CLI writes the Ref: line into the question, also when the question cites the reference."
         )
         .optional(),
       under: z
@@ -75,7 +77,7 @@ export function dispatch_ask() {
           `Write one question the person can answer from its text and anchor. ${ASK_QUESTION_CONTRACT} ` +
             "Measure first when you can. Include the result and how many items it covers. " +
             "For a request to act, state the risks and any safer alternative in the question, not in the options. " +
-            `${CLI_ASK_QUESTION_BOUND} ${ASK_BOUND_RULE} Appended references and images count toward the server limit. ` +
+            `${CLI_ASK_QUESTION_BOUND} ${ASK_BOUND_RULE} ` +
             "When the result lists an audience, Dispatch calculates it at reply time and recalculates it on replay. " +
             "This list is not a delivery receipt. Unknown or missing does not mean nobody."
         ),
@@ -85,11 +87,11 @@ export function dispatch_ask() {
             label: z.string().describe("Selectable option label."),
             description: z.string().optional().describe("Consequence of choosing this option."),
           }),
-          { max: 8 }
+          { max: DISPATCH_ASK_OPTIONS_MAX }
         )
         .optional()
         .describe(
-          `Give at most 8 options. ${ASK_OPTIONS_CONTRACT} Keep only options that address most of the measured cases. ` +
+          `Give at most ${DISPATCH_ASK_OPTIONS_MAX} options. ${ASK_OPTIONS_CONTRACT} Keep only options that address most of the measured cases. ` +
             "Offer Hold only if not acting is a real choice. Say what not acting costs."
         ),
       multiple: z.boolean().describe("Whether multiple choices may be selected.").optional(),

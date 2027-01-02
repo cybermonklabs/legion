@@ -285,6 +285,7 @@ func (r *outbox) sendPublication(ctx context.Context, row record.OutboxRow, topi
 	case keep:
 		published, err = r.notices.PublishKept(ctx, topic, first.Message, payload, first.DedupeKey)
 	default:
+		// arch: sends id=daemon-agent-role-notice in="Legion daemon" to="Agents (their plugins and worker shim)" via="HTTP, HTTPS or NATS, then NATS or the listener WebSocket relay" crosses="Work notices for the agent holding a role" when="dispatch_url"
 		published, err = r.notices.Publish(ctx, topic, first.Message, payload, first.DedupeKey)
 	}
 	if row.TaskCheckFailure != nil && notify.IsRoleServiceRefusal(err) && row.LeaseToken != "" {
@@ -415,8 +416,12 @@ func (r *outbox) keepFirstPublish(ctx context.Context, row record.OutboxRow, com
 			}
 		}
 		var err error
-		kept, err = r.records.KeepFirstPublish(ctx, tx, row.ID, row.LeaseToken, composed, withholding)
-		return err
+		if kept, err = r.records.KeepFirstPublish(ctx, tx, row.ID, row.LeaseToken, composed, withholding); err != nil {
+			return err
+		}
+		// This commit comes before the send, so the row's first attempt is the first time the
+		// outbox asks anyone to take it, and a send that never settles keeps it.
+		return record.StampFirstAttempt(ctx, tx, row.ID, row.LeaseToken, r.nowFor(row.Kind))
 	}); err != nil {
 		return record.FirstPublish{}, false, fmt.Errorf("keep the first publish of outbox row %d before it is sent: %w", row.ID, err)
 	}
@@ -1419,6 +1424,7 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		if r.notices == nil {
 			return errors.New("worker event executor has no Envoy publisher")
 		}
+		// arch: sends id=daemon-copier-state in="Legion daemon" to="Event copier (Redpanda Connect)" via="HTTP or HTTPS to Envoy listener, then NATS (JetStream)" crosses="Daemon state and worker lifecycle notices" when="dispatch_url"
 		_, err := r.notices.Publish(ctx, notify.WorkerTopic(r.project), value.Project+" worker event", value, record.OutboxPublishKey(row.ID, row.CreatedAt))
 		return err
 	case record.GatewayClass:
@@ -2989,7 +2995,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		}
 		return waits
 	}
-	if err := r.waitForEarlierNotice(row, tree, architect, r.ownerRuns(tree.coming)); err != nil {
+	if err := r.waitForEarlierNotice(ctx, row, tree, architect, r.ownerRuns(tree.coming)); err != nil {
 		return err
 	}
 	var withholding *record.Withholding
@@ -3049,6 +3055,9 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	}
 	topic := notify.RoleTopicPrefix + string(architect)
 	if err := r.heldBack(ctx, topic, dedupeKey); err != nil {
+		if err := r.stampRefusedTaskEnd(ctx, row); err != nil {
+			return err
+		}
 		return r.noticeAnswered(ctx, row, payload, tree, architect, notify.Published{}, err)
 	}
 	composed := record.FirstPublish{Message: noticeSummary(payload.Kind, row.Issue), DedupeKey: dedupeKey}
@@ -3056,7 +3065,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		publish, err := r.verificationNoticeCurrent(ctx, row.Issue, payload.Reason)
 		if err != nil {
 			var response *dispatch.Error
-			if !errors.As(err, &response) || (response.Status != http.StatusNotFound && response.Status != http.StatusGone) {
+			if !dispatch.Missing(err) && (!errors.As(err, &response) || response.Status != http.StatusGone) {
 				return err
 			}
 		}
@@ -3069,6 +3078,9 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	}
 	if isTaskEnd(payload) {
 		composed.Topic = topic
+	}
+	if r.claimByCommand(held.Claim) {
+		notice.Reason = claim.CommandWords(notice.Reason)
 	}
 	first, sent, err := r.firstPublish(ctx, row, composed, notice, withholding, nil)
 	if err != nil {
@@ -4005,6 +4017,7 @@ func (r *outbox) stateEvents(ctx context.Context, head record.OutboxRow, payload
 		message.Events, message.Seq, size = append(message.Events, event), row.StateSeq, grown
 	}
 	summary := fmt.Sprintf("%s state %d-%d", project, message.FirstSeq, message.Seq)
+	// arch: sends id=daemon-dispatch-state in="Legion daemon" to="Dispatch server" via="HTTP or HTTPS to Envoy listener, then NATS (JetStream)" crosses="Issue changes, admissions, and boot settings" when="dispatch_url"
 	if _, err := r.notices.Publish(ctx, notify.StateTopic(r.project), summary, message, record.OutboxPublishKey(head.ID, head.CreatedAt)); err != nil {
 		return fmt.Errorf("publish the state events %d-%d of %s: %w", message.FirstSeq, message.Seq, project, err)
 	}
@@ -4669,10 +4682,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			if err := r.settleKept(ctx, row, payload, gave); err != nil {
 				return err
 			}
-			if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("start-running:%s:%d", token, row.ID),
-				intake.ClaimReady{Issue: issue.Key, Role: payload.Role, Claim: intake.NamedClaim(machine.Claim()), Launch: machine.Claim().Generation,
-					Paced: true}, r.handlers...); err != nil {
-				return fmt.Errorf("tell the running architect of %s its issues: %w", issue.Key, err)
+			if err := r.catchUpRunningArchitect(ctx, row, issue, payload, machine.Claim()); err != nil {
+				return err
 			}
 		}
 		if !says {
@@ -4907,9 +4918,38 @@ func (r *outbox) stopElsewhereWhile(ctx context.Context, issue record.Issue, sta
 	return nil
 }
 
+const inboxBound = 2 * time.Second
+
+func (r *outbox) inboxDecided(ctx context.Context, token claim.Token) (bool, error) {
+	done := make(chan struct{})
+	r.supervisor.drained(token, done)
+	bound := time.NewTimer(inboxBound)
+	defer bound.Stop()
+	select {
+	case <-done:
+		return true, nil
+	case <-bound.C:
+		return false, nil
+	case <-ctx.Done():
+		return false, ctx.Err()
+	}
+}
+
 func (r *outbox) stopCarried(ctx context.Context, machine *supervise.Machine, issue record.Issue, request supervise.RequestEnd) (still string, stopped bool, err error) {
+	seen := machine.View().Claim
+	token := seen.Token
+	if seen.Tree == issue.Tree {
+		return "", false, nil
+	}
+	decided, err := r.inboxDecided(ctx, token)
+	if err != nil {
+		return "", false, err
+	}
+	if !decided {
+		return fmt.Sprintf("%s:%s in tree %s, whose machine has not decided the events in its inbox within %s", token, seen.State,
+			seen.Tree, inboxBound), false, nil
+	}
 	held := machine.Claim()
-	token := held.Token
 	if held.Tree == issue.Tree || held.RunsNothing() {
 		return "", false, nil
 	}

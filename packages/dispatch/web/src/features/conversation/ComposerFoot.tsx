@@ -1,8 +1,8 @@
 import type { ComponentProps, ReactNode } from "react";
 
 import { RefusableButton } from "../../components/RefusableButton";
+import { useMediaQuery } from "../../hooks/useDialog";
 import { ReplySent } from "../ask-body/held-foot";
-import { useMediaQuery } from "../shell/useDialog";
 import type { TONES } from "./composer-look";
 import { DraftPills } from "./draft-pills";
 import { PageSend } from "./PageSend";

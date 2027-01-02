@@ -626,6 +626,48 @@ export function listAgentMessages(sessionID: string, options: ApiOptions = {}) {
   );
 }
 
+export async function listAgentComments(sessionID: string, options: ApiOptions = {}) {
+  const page = await get(
+    "/api/v2/agents/{session_id}/comments",
+    { params: { session_id: sessionID } },
+    options
+  );
+  return page.items ?? [];
+}
+
+export function createDirectPost(
+  sessionID: string,
+  input: Body<"/api/v2/agents/{session_id}/comments", "post">,
+  options: ApiOptions = {}
+) {
+  return post(
+    "/api/v2/agents/{session_id}/comments",
+    { body: input, params: { session_id: sessionID } },
+    options
+  );
+}
+
+export function replyToDirectPost(
+  commentID: string,
+  input: Body<"/api/v1/comments/{id}/direct-replies", "post">,
+  actor: Actor,
+  { followUp = false }: { followUp?: boolean } = {}
+) {
+  return post(
+    "/api/v1/comments/{id}/direct-replies",
+    { body: input, params: { id: commentID }, query: followUp ? { follow_up: true } : {} },
+    { actor, as: "agent" }
+  );
+}
+
+export function takeDirectPost(commentID: string, attempt: number, actor: Actor) {
+  return put(
+    "/api/v2/comments/{id}/deliveries/{attempt}/state",
+    { body: { state: "accepted" }, params: { attempt: String(attempt), id: commentID } },
+    { actor, as: "agent" }
+  );
+}
+
 export type SessionAnswersRead = Exclude<
   Result<"/api/v1/agents/{session_id}/answers", "get">,
   { changed: unknown }
@@ -639,8 +681,8 @@ export function listSessionAnswers(sessionID: string, options: ApiOptions = {}) 
   );
 }
 
-export async function createIssue(input: Body<"/api/v1/issues", "post">, options: ApiOptions = {}) {
-  const answer = await post("/api/v1/issues", { body: input }, options);
+export async function createIssue(input: Body<"/api/v2/issues", "post">, options: ApiOptions = {}) {
+  const answer = await post("/api/v2/issues", { body: input }, options);
   if (typeof input.repo === "string") await recordRepositoryIds([input.repo]);
   return answer;
 }
@@ -983,8 +1025,13 @@ export function getEventLog(
   );
 }
 
-export function listAskFollowers(id: string, options: ApiOptions = {}) {
-  return get("/api/v1/asks/{id}/followers", { params: { id } }, options);
+export async function listAskFollowers(id: string, options: ApiOptions = {}) {
+  const { thread } = await get(
+    "/api/v2/asks/{id}",
+    { params: { id }, query: { include: ["thread"] } },
+    options
+  );
+  return { followers: thread?.followers };
 }
 
 export function followAsk(id: string, sessionID: string, actor: Actor) {

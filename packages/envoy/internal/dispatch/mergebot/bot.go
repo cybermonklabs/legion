@@ -169,18 +169,24 @@ type Bot struct {
 	outcomes map[string]*outcomeState
 	swept    map[string]bool
 	sweep    map[string]map[string]headSweep
+
+	ownMergesMu sync.Mutex
+	ownMerges   map[string]ownMerge
 }
 
-// StagingBuilder builds a staging chain and pushes or deletes its refs through the worker.
+// StagingBuilder builds a staging chain and pushes or deletes its refs through the worker. A
+// request that pushes nothing merges a staged member's head on its base alone, where the bot checks
+// a conflict result of GitHub's that would make the member leave.
 type StagingBuilder interface {
 	Stage(ctx context.Context, req conflicts.StageRequest) (conflicts.StageAnswer, error)
 	DeleteStagingRefs(ctx context.Context, req conflicts.DeleteRefsRequest) error
 }
 
-// StagingTokens hands the bot the access each of its git writes reaches GitHub with: a staging
-// push, a ref delete, and the forward-merge fetch. workflows asks for the access that may also
-// write .github/workflows/, which GitHub requires of a push that creates or updates a ref whose
-// commits change a workflow file.
+// StagingTokens hands the bot the access each of its git writes and reads reaches GitHub with: a
+// staging push, a ref delete, the forward-merge fetch, and the bot's own merge of a staged member's
+// head on its base, which pushes nothing. workflows asks for the access that may also write
+// .github/workflows/, which GitHub requires of a push that creates or updates a ref whose commits
+// change a workflow file.
 type StagingTokens interface {
 	StagingAccess(ctx context.Context, repo string, workflows bool) (StagingAccess, error)
 }

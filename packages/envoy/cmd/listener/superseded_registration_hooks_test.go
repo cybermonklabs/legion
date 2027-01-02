@@ -962,9 +962,10 @@ func TestTheNextRegistrationJudgesATopicOnTheRowAlone(t *testing.T) {
 
 // TestATopicStoredAgainIsOneThatTheSessionMayRead: a session follows INFRA's and PRIV's records, and a
 // registration of it with a token for INFRA alone is refused and removes PRIV's topic. The session
-// leaves PRIV with a newer registration before the topic is stored again, or with a role claim right
-// after it was, for a claim whose token named both. It follows PRIV no more, and none of PRIV's
-// records reach it.
+// leaves PRIV with a newer registration before the topic is stored again. Or a claim whose token
+// names both has the topic stored again, and the session leaves PRIV with a newer registration
+// between the judgement of that claim and the write, or with a role claim right after the write. It
+// follows PRIV no more, and none of PRIV's records reach it.
 func TestATopicStoredAgainIsOneThatTheSessionMayRead(t *testing.T) {
 	t.Parallel()
 	both, own := []string{"INFRA", "PRIV"}, []string{"INFRA"}
@@ -977,25 +978,35 @@ func TestATopicStoredAgainIsOneThatTheSessionMayRead(t *testing.T) {
 		return func(t *testing.T, c *accessCase) *httptest.ResponseRecorder { return c.claim(t, c.token(projects...)) }
 	}
 	for _, row := range []struct {
-		name  string
-		newer []request
+		name   string
+		newer  []request
+		judged bool
 	}{
-		{"the session has left the project before the topic is stored again", []request{register}},
-		{"the session leaves the project once the topic is stored again", []request{claim(both), claim(own)}},
+		{name: "the session has left the project before the topic is stored again", newer: []request{register}},
+		{name: "the session leaves the project once the topic is judged and before it is stored again", newer: []request{claim(both), register}, judged: true},
+		{name: "the session leaves the project once the topic is stored again", newer: []request{claim(both), claim(own)}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			c := newPrivateAccessCase(t, 20*time.Millisecond)
-			var armed atomic.Bool
+			var armed, judges atomic.Bool
 			made := 0
-			rows := &bucketWriteProbe{after: func(write observedBucketWrite) {
+			next := func() {
+				made++
+				c.rig.harness.sessionClock.Advance(time.Millisecond)
+				requireStatus(t, row.newer[made-1](t, c), http.StatusOK, "the newer registration or claim")
+			}
+			rows := &bucketWriteProbe{beforeUpdate: func(key string) {
+				if key == accessSession && judges.CompareAndSwap(true, false) {
+					next()
+				}
+			}, after: func(write observedBucketWrite) {
 				if !armed.Load() || write.key != accessSession || made == len(row.newer) ||
 					strings.Contains(string(write.value), private) != (made == 1) {
 					return
 				}
-				made++
-				c.rig.harness.sessionClock.Advance(time.Millisecond)
-				requireStatus(t, row.newer[made-1](t, c), http.StatusOK, "the newer registration or claim")
+				next()
+				judges.Store(row.judged && made == 1)
 			}}
 			registry, err := store.Open(t.Context(), c.rig.harness.client.Conn, store.WithReplicas(1), store.WithBucketWrap(rows.wrap))
 			if err != nil {
@@ -1536,8 +1547,8 @@ func TestARegistrationThatFailedStopsNoLaterNarrowing(t *testing.T) {
 // session's entry that its token does not name, and is then answered 503 before it is admitted,
 // because the list of private projects, which its topic of another project needs, cannot be read.
 // Where a newer registration is stored while it takes that project, it renews neither the newer
-// entry nor a role of the session, and writes no presence record. Control: with nothing newer it
-// renews both roles and writes the record.
+// entry nor a role of the session, writes no presence record and leaves a missed renewal of each role.
+// Control: with nothing newer it renews both roles, writes the record and leaves none.
 func TestASupersededRegistrationRenewsNothingInAListOutage(t *testing.T) {
 	t.Parallel()
 	for _, superseded := range []bool{true, false} {
@@ -1595,6 +1606,9 @@ func TestASupersededRegistrationRenewsNothingInAListOutage(t *testing.T) {
 			for _, role := range roles {
 				if renewed := epochLeaderClaim(t, registry, role).Revision != before[role].Revision; renewed == superseded {
 					t.Errorf("%s was renewed: %t, want %t", role, renewed, !superseded)
+				}
+				if failure, missed := registry.RenewalFailedWithin(role, privIntruder, time.Hour); missed != superseded {
+					t.Errorf("the registration left a missed renewal of %s: %t (%v), want %t", role, missed, failure.Err, superseded)
 				}
 			}
 			if after, err := elsewhere.ReadCredential(testwait.Context(t), privIntruder); superseded && (err != nil || !after.StoredAt.Equal(newer.StoredAt)) {

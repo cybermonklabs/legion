@@ -452,16 +452,28 @@ func seedConversations(t *testing.T, database *store.Store, count int, issueKey 
 	t.Helper()
 	author := fmt.Sprintf(`{"kind":"user","id":%q}`, login)
 	if _, err := database.Pool.Exec(context.Background(), `
-		insert into messages (issue_key, author, body, target, in_reply_to)
-		select $2, $3::jsonb, $4 || ' question ' || n, 'session:s1', null
+		insert into comments (issue_key, direct_session_id, author, body, moved)
+		select $2::text, case when $2::text is null then 's1' end, $3::jsonb, $4 || ' question ' || n, true
 		from generate_series(1, $1) as n
 	`, count, issueKey, author, tag); err != nil {
 		t.Fatalf("seed %s roots: %v", tag, err)
 	}
 	if _, err := database.Pool.Exec(context.Background(), `
-		insert into messages (issue_key, author, body, target, in_reply_to)
-		select issue_key, '{"kind":"session","id":"s1"}'::jsonb, $1 || ' answer', target, id
-		from messages where in_reply_to is null and body like $1 || ' question %'
+		insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
+		select id, 'session:s1', 'btw', 's1' from comments where reply_to is null and body like $1 || ' question %'
+	`, tag); err != nil {
+		t.Fatalf("seed %s roots' mentions: %v", tag, err)
+	}
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, queues_unknown_session)
+		select id, 'session:s1', 1, 'btw', 's1', 'sent', true from comments where reply_to is null and body like $1 || ' question %'
+	`, tag); err != nil {
+		t.Fatalf("seed %s roots' attempts: %v", tag, err)
+	}
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into comments (issue_key, direct_session_id, author, body, reply_to, answers, answer_target, moved)
+		select issue_key, direct_session_id, '{"kind":"session","id":"s1"}'::jsonb, $1 || ' answer', id, id, 'session:s1', true
+		from comments where reply_to is null and body like $1 || ' question %'
 	`, tag); err != nil {
 		t.Fatalf("seed %s replies: %v", tag, err)
 	}
@@ -530,15 +542,15 @@ func TestTheUnreadCountEqualsWhatTheWindowShowsForEverySession(t *testing.T) {
 	first := apitest.DecodeBody[model.Message](t, reply("The first answer."))
 	seedConversations(t, database, 2, nil, login, "direct")
 	if _, err := database.Pool.Exec(context.Background(), `
-		insert into messages (issue_key, author, body, target, in_reply_to)
-		select null, '{"kind":"user","id":"Alice"}'::jsonb, 'To another session', 'session:s2', null
+		insert into comments (direct_session_id, author, body, moved)
+		values ('s2', '{"kind":"user","id":"Alice"}'::jsonb, 'To another session', true)
 	`); err != nil {
 		t.Fatalf("seed s2: %v", err)
 	}
 	if _, err := database.Pool.Exec(context.Background(), `
-		insert into messages (issue_key, author, body, target, in_reply_to)
-		select null, '{"kind":"session","id":"s2"}'::jsonb, 'An answer from s2', target, id
-		from messages where body = 'To another session'
+		insert into comments (direct_session_id, author, body, reply_to, answers, answer_target, moved)
+		select 's2', '{"kind":"session","id":"s2"}'::jsonb, 'An answer from s2', id, id, 'session:s2', true
+		from comments where body = 'To another session'
 	`); err != nil {
 		t.Fatalf("seed s2 reply: %v", err)
 	}
@@ -607,7 +619,7 @@ func TestAnOldConversationAnsweredNowIsInsideTheWindow(t *testing.T) {
 	handler, database, root, reply, _ := testserver.DirectConversationFrom(t, "alice")
 	seedConversations(t, database, 50, nil, "bob", "quiet")
 	if _, err := database.Pool.Exec(context.Background(), `
-		delete from messages where body like 'quiet answer%'
+		delete from comments where body like 'quiet answer%'
 	`); err != nil {
 		t.Fatalf("drop the quiet answers: %v", err)
 	}
@@ -672,32 +684,32 @@ func TestAConversationMovesOnActivityDeepInItsChain(t *testing.T) {
 	}
 }
 
-// A root the session reaches only through a delivery - targeted at a role rather than at the
-// session - is a conversation the window lists by activity, and never an unread one: it is not a
-// direct message this viewer sent that session. The count and the window agree on that, as they
-// do on everything else.
 func TestADeliveredOnlyConversationIsListedAndCountsNothingUnread(t *testing.T) {
 	t.Parallel()
 	const login = "Alice"
 	handler, database, _, _, _ := testserver.DirectConversationFrom(t, login)
+	issue := apitest.CreateInteractionIssue(t, handler, "ROLE", "A role's question", "A spec")
 	var rootID string
 	if err := database.Pool.QueryRow(context.Background(), `
-		insert into messages (issue_key, author, body, target, in_reply_to)
-		values (null, $1::jsonb, 'A role question the session answered', 'role:planner', null)
+		insert into comments (issue_key, author, body, moved)
+		values ($2, $1::jsonb, 'A role question the session answered', true)
 		returning id::text
-	`, `{"kind":"user","id":"`+login+`"}`).Scan(&rootID); err != nil {
+	`, `{"kind":"user","id":"`+login+`"}`, issue.Key).Scan(&rootID); err != nil {
 		t.Fatalf("seed the role-targeted root: %v", err)
 	}
+	apitest.SeedExec(t, database, "its mention of the role", `
+		insert into comment_mentions (comment_id, target, delivery) values ($1::uuid, 'role:planner', 'aside')
+	`, rootID)
 	if _, err := database.Pool.Exec(context.Background(), `
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state)
-		values ($1::uuid, 1, 'aside', 's1', 'sent')
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, queues_unknown_session)
+		values ($1::uuid, 'role:planner', 1, 'aside', 's1', 'sent', true)
 	`, rootID); err != nil {
 		t.Fatalf("seed its delivery to s1: %v", err)
 	}
 	if _, err := database.Pool.Exec(context.Background(), `
-		insert into messages (issue_key, author, body, target, in_reply_to)
-		values (null, '{"kind":"session","id":"s1"}'::jsonb, 'The session answered it.', 'role:planner', $1::uuid)
-	`, rootID); err != nil {
+		insert into comments (issue_key, author, body, reply_to, answers, answer_target, moved)
+		values ($2, '{"kind":"session","id":"s1"}'::jsonb, 'The session answered it.', $1::uuid, $1::uuid, 'role:planner', true)
+	`, rootID, issue.Key); err != nil {
 		t.Fatalf("seed its reply: %v", err)
 	}
 
@@ -727,7 +739,7 @@ func assertRootCarriesDelivery(t *testing.T, database *store.Store, rootID, sess
 	t.Helper()
 	var deliveries int
 	if err := database.Pool.QueryRow(context.Background(), `
-		select count(*) from message_deliveries where message_id = $1::uuid and session_id = $2
+		select count(*) from comment_deliveries where comment_id = $1::uuid and session_id = $2
 	`, rootID, sessionID).Scan(&deliveries); err != nil {
 		t.Fatalf("read %s deliveries: %v", rootID, err)
 	}
@@ -984,12 +996,12 @@ func seedDirectAnswer(t *testing.T, database *store.Store, login, sessionID stri
 	var answer string
 	if err := database.Pool.QueryRow(context.Background(), `
 		with root as (
-			insert into messages (issue_key, author, body, target, in_reply_to)
-			values (null, jsonb_build_object('kind', 'user', 'id', $1::text), 'A question', 'session:' || $2, null)
-			returning id, target
+			insert into comments (direct_session_id, author, body, moved)
+			values ($2::text, jsonb_build_object('kind', 'user', 'id', $1::text), 'A question', true)
+			returning id
 		)
-		insert into messages (issue_key, author, body, target, in_reply_to)
-		select null, jsonb_build_object('kind', 'session', 'id', $2::text), 'An answer', target, id from root
+		insert into comments (direct_session_id, author, body, reply_to, answers, answer_target, moved)
+		select $2::text, jsonb_build_object('kind', 'session', 'id', $2::text), 'An answer', id, id, 'session:' || $2::text, true from root
 		returning id::text
 	`, login, sessionID).Scan(&answer); err != nil {
 		t.Fatalf("seed %s's answer to %s: %v", sessionID, login, err)
@@ -1085,8 +1097,8 @@ func TestOverlappingRepliesReadByIDInOppositeOrdersBothLand(t *testing.T) {
 	}
 	for round := range rounds {
 		seeded, err := database.Pool.Query(context.Background(), `
-			insert into messages (issue_key, author, body, target, in_reply_to)
-			select null, '{"kind":"session","id":"s1"}'::jsonb, 'Batch answer ' || n, 'session:s1', $1::uuid
+			insert into comments (direct_session_id, reply_to, answers, author, body)
+			select 's1', $1::uuid, $1::uuid, '{"kind":"session","id":"s1"}'::jsonb, 'Batch answer ' || n
 			from generate_series(1, $2::int) as n
 			returning id::text
 		`, root.ID, size)
@@ -1111,25 +1123,22 @@ func TestOverlappingRepliesReadByIDInOppositeOrdersBothLand(t *testing.T) {
 	}
 }
 
-// The candidate roots are read as two indexed branches unioned, so a root that is in both - one
-// targeted at the session that also carries a delivery to it - must come back once. `union all`
-// would list it twice.
 func TestARootInBothCandidateBranchesIsListedOnce(t *testing.T) {
 	t.Parallel()
 	handler, database, root, _, _ := testserver.DirectConversationFrom(t, "alice")
 
-	var targeted, delivered int
+	var direct, mentioned, delivered int
 	if err := database.Pool.QueryRow(context.Background(), `
 		select
-			(select count(*) from messages where id = $1::uuid and in_reply_to is null
-			   and target = 'session:s1'),
-			(select count(*) from message_deliveries where message_id = $1::uuid and session_id = 's1')
-	`, root.ID).Scan(&targeted, &delivered); err != nil {
+			(select count(*) from comments where id = $1::uuid and reply_to is null and direct_session_id = 's1'),
+			(select count(*) from comment_mentions where comment_id = $1::uuid and target = 'session:s1'),
+			(select count(*) from comment_deliveries where comment_id = $1::uuid and session_id = 's1')
+	`, root.ID).Scan(&direct, &mentioned, &delivered); err != nil {
 		t.Fatalf("read the root's branches: %v", err)
 	}
-	if targeted != 1 || delivered < 1 {
-		t.Fatalf("root %s is targeted=%d delivered=%d, want it in both candidate branches",
-			root.ID, targeted, delivered)
+	if direct != 1 || mentioned != 1 || delivered < 1 {
+		t.Fatalf("root %s is direct=%d mentioned=%d delivered=%d, want it in every candidate branch",
+			root.ID, direct, mentioned, delivered)
 	}
 
 	window := testserver.AgentConversations(t, handler, "s1", "alice")

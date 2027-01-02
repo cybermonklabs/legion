@@ -67,7 +67,7 @@ const isText = (value: unknown): value is string =>
 
 const EDIT_READBACK_CUT = /(?:^|\n\n)(cut [0-9]+ characters in [0-9]+ blocks)$/;
 
-const BROWSER_TEXT_FIELDS = ["body", "question", "options"];
+const BROWSER_TEXT_FIELDS = ["body", "question", "authored_question", "options"];
 const EDIT_TEXT_FIELDS = ["summary"];
 const JSON_UPLOAD_TEXT_FIELDS = [...UPLOAD_METADATA_FIELDS, "content"];
 const OPTION_TEXT_FIELDS = ["label", "description"];
@@ -600,12 +600,15 @@ export function scoreControllerP0(run: string, evidence: ControllerEvidence) {
       recordText(write, eligible, true);
     }
     const recorded = recordText(write, written);
-    if (
-      key === reportKey &&
-      text.route[1].endsWith("/issues/{key}/messages") &&
-      !isText(fieldValue(body, "in_reply_to")) &&
-      !isText(fieldValue(body, "target"))
-    ) {
+    const reportPost = text.route[1].endsWith("/issues/{key}/messages")
+      ? !isText(fieldValue(body, "in_reply_to")) && !isText(fieldValue(body, "target"))
+      : text.route[1].endsWith("/issues/{key}/comments") &&
+        ["reply_to", "ask_id", "quote", "reply_to_block"].every(
+          (field) => !isText(fieldValue(body, field))
+        ) &&
+        (fieldValue(body, "anchor") ?? null) === null &&
+        (fieldValue(body, "suggestion") ?? null) === null;
+    if (key === reportKey && reportPost) {
       reportMessages++;
       reportText = recorded;
     }

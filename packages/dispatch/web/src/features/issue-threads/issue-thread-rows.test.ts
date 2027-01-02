@@ -1,18 +1,12 @@
 import { expect, test } from "bun:test";
-import type {
-  AskThreadPage,
-  AskThreadRow,
-  CommentThreadPage,
-  MessageThreadPage,
-  MyReplyRow,
-} from "@legion/contracts";
+import type { AskThreadPage, AskThreadRow, CommentThreadPage, MyReplyRow } from "@legion/contracts";
 
+import type { IssueCheckIn } from "../../api/client";
 import { compareTimestamps } from "../../lib/timestamps";
 import { issuePriority } from "../issue/issue-priority";
 import asksThreadBody from "../issue-page/threads/fixtures/asks-thread.json";
 import commentsInBody from "../issue-page/threads/fixtures/comments-in.json";
 import commentsInBeforeBody from "../issue-page/threads/fixtures/comments-in-before.json";
-import messagesInBody from "../issue-page/threads/fixtures/messages-in.json";
 import {
   type AskSource,
   firstLine,
@@ -26,7 +20,6 @@ import {
 
 const COMMENTS = commentsInBody as unknown as CommentThreadPage;
 const COMMENTS_NEXT = commentsInBeforeBody as unknown as CommentThreadPage;
-const MESSAGES = messagesInBody as unknown as MessageThreadPage;
 const ASKS = asksThreadBody as unknown as AskThreadPage;
 const ISSUE = {
   key: "CORE-1",
@@ -44,10 +37,6 @@ function commentSources(page: CommentThreadPage): IssueThreadSource[] {
 function streams(comments: readonly CommentThreadPage[], more: boolean): IssueThreadStream[] {
   return [
     { more, sources: comments.flatMap(commentSources) },
-    {
-      more: false,
-      sources: (MESSAGES.threads ?? []).map((row) => ({ kind: "message", row })),
-    },
     {
       more: false,
       sources: (ASKS.threads ?? []).map((row) => ({ kind: "ask", row: row as AskSource })),
@@ -127,18 +116,17 @@ test("an ask's row is an ask row of its type, a question unless it is an approva
   expect(issueThreadRow(ISSUE, { kind: "ask", row: decision }).ask_type).toBe("decision");
 });
 
-test("the three reads, all read to their end, make one list of every thread, the newest first", () => {
+test("both reads, all read to their end, make one list of every thread, the newest first", () => {
   const merged = mergeIssueThreads(ISSUE, streams([COMMENTS, COMMENTS_NEXT], false), NO_MARKS);
   const all = [
     ...(COMMENTS.threads ?? []),
     ...(COMMENTS_NEXT.threads ?? []),
-    ...(MESSAGES.threads ?? []),
     ...(ASKS.threads ?? []),
   ];
   expect(merged.rows).toHaveLength(all.length);
   expect(merged.next).toEqual([]);
   const kinds = new Set(merged.rows.map((row) => row.kind));
-  expect([...kinds].sort()).toEqual(["ask", "comment", "message"]);
+  expect([...kinds].sort()).toEqual(["ask", "comment"]);
   const at = merged.rows.map((row) => row.reply.created_at);
   expect(at).toEqual([...at].sort((one, two) => compareTimestamps(two, one)));
 });
@@ -152,7 +140,7 @@ test("while a read has more, no thread older than its oldest read one is drawn, 
   for (const row of merged.rows) {
     expect(compareTimestamps(row.reply.created_at, oldest)).toBeGreaterThanOrEqual(0);
   }
-  const held = [...(MESSAGES.threads ?? []), ...(ASKS.threads ?? [])].filter(
+  const held = (ASKS.threads ?? []).filter(
     (thread) => compareTimestamps(thread.last_activity_at, oldest) < 0
   );
   expect(held.length).toBeGreaterThan(0);
@@ -192,4 +180,58 @@ test("a thread read twice is drawn once", () => {
   const twice = streams([COMMENTS, COMMENTS], false);
   const once = mergeIssueThreads(ISSUE, streams([COMMENTS], false), NO_MARKS);
   expect(mergeIssueThreads(ISSUE, twice, NO_MARKS).rows).toHaveLength(once.rows.length);
+});
+
+function checkInOn(thread: string): IssueCheckIn {
+  return {
+    id: "check-in-1",
+    interval_hours: 2,
+    mark: { kind: "paused", since: null },
+    next_due_at: null,
+    now: "2026-12-30T10:00:00Z",
+    owner: "alice",
+    prompt: "Report on the release here.",
+    session_id: "session-1",
+    session_title: "Release bot",
+    state: "paused",
+    thread_id: thread,
+  };
+}
+
+const ROW_MARK: NonNullable<MyReplyRow["check_in"]> = {
+  id: "check-in-1",
+  mark: { kind: "paused", since: null },
+  next_due_at: null,
+  state: "paused",
+};
+
+test("the thread that holds the issue's check-in carries its mark as the Inbox's row does, and no other thread does", () => {
+  const [held, other] = COMMENTS.threads ?? [];
+  const ask = ASKS.threads?.[0] as AskSource | undefined;
+  if (held === undefined || other === undefined || ask === undefined) {
+    throw new Error("the recorded pages hold too few threads");
+  }
+  const issue = { ...ISSUE, checkIn: checkInOn(held.comment.id) };
+  expect(issueThreadRow(issue, { kind: "comment", row: held }).check_in).toEqual(ROW_MARK);
+  expect(issueThreadRow(issue, { kind: "comment", row: other }).check_in).toBeUndefined();
+  expect(issueThreadRow(issue, { kind: "ask", row: ask }).check_in).toBeUndefined();
+  const merged = mergeIssueThreads(issue, streams([COMMENTS], false), NO_MARKS);
+  expect(merged.rows.filter((row) => row.check_in !== undefined)).toEqual([
+    expect.objectContaining({ check_in: ROW_MARK, thread_id: held.comment.id }),
+  ]);
+});
+
+test("the reader's own row of a thread shows the issue's check-in of now, and its own until the issue's is read", () => {
+  const [held, moved] = COMMENTS.threads ?? [];
+  if (held === undefined || moved === undefined) throw new Error("the recorded page holds too few");
+  const built = issueThreadRow(ISSUE, { kind: "comment", row: held });
+  const marks = new Map([[built.thread_id, { ...built, check_in: ROW_MARK, unread: true }]]);
+  const rowOf = (issue: IssueOfThreads) =>
+    mergeIssueThreads(issue, streams([COMMENTS], false), marks).rows.find(
+      (row) => row.thread_id === held.comment.id
+    );
+  expect(rowOf({ ...ISSUE, checkIn: checkInOn(moved.comment.id) })?.check_in).toBeUndefined();
+  expect(rowOf({ ...ISSUE, checkIn: null })?.check_in).toBeUndefined();
+  expect(rowOf({ ...ISSUE, checkIn: checkInOn(held.comment.id) })?.check_in).toEqual(ROW_MARK);
+  expect(rowOf(ISSUE)?.check_in).toEqual(ROW_MARK);
 });

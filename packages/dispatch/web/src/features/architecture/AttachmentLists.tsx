@@ -15,6 +15,7 @@ import { TruncatedText } from "../../components/TruncatedText";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { statusText } from "../../lib/issue-status";
+import { focusIsLoose } from "../../lib/roving";
 import { badgeHigh, textPrimaryOnSurface } from "../../theme/classes";
 import {
   borderDefault,
@@ -31,7 +32,6 @@ import { MarkdownBody } from "../refs/MarkdownBody";
 import { buildIssuePath } from "../refs/page-routes";
 import { referenceTriggerProps } from "../refs/reference-trigger";
 import { WHOLE_TEXT } from "../refs/task-comments";
-import { focusIsLoose } from "../shell/roving";
 import { ComponentPicker } from "./ComponentPicker";
 import { useAttachmentRange } from "./useAttachmentRange";
 
@@ -291,7 +291,7 @@ function UnassignedRow({
             setReasonOpen((open) => !open);
           }}
           pending={write.pending}
-          variant="secondary-compact"
+          wrap
         >
           Not architectural…
         </Button>
@@ -312,12 +312,7 @@ function UnassignedRow({
             start="twoLines"
             writing={dispatchWritingBox("architecture-reason", "architecture-reason")}
           />
-          <Button
-            onClick={armHeldClick}
-            pending={write.pending}
-            type="submit"
-            variant="secondary-compact"
-          >
+          <Button onClick={armHeldClick} pending={write.pending} type="submit">
             Save reason
           </Button>
         </form>
@@ -358,7 +353,6 @@ function NotArchitecturalRow({
               void write.submit({ mode: "inherit" });
             }}
             pending={write.pending}
-            variant="secondary-compact"
           >
             Reconsider
           </Button>

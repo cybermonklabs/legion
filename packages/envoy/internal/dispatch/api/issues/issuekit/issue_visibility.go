@@ -19,4 +19,5 @@ func ProjectWrittenIssue(ctx context.Context, q store.Queryer, issue *model.Issu
 	projection.Issue(issue)
 	_ = projection.Apply(ctx, q, true)
 	core.WithholdPriorities(ctx, &issue.Advances, &issue.AdvancesRevision)
+	core.WithholdHiddenAdvances(ctx, q, issue)
 }

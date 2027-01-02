@@ -242,6 +242,10 @@ func (a Admission) KeyPrincipal() string { return a.admitted.record.keyHolder() 
 
 func (a Admission) HeldKey() string { return a.admitted.record.KeyThumbprint }
 
+// Received answers the projects whose records the session received by its record, as the record stood
+// before this admission.
+func (a Admission) Received() []string { return a.admitted.record.tokenProjects().Received() }
+
 // Recorded says that the store holds a record of the session, one that does not decode included.
 func (a Admission) Recorded() bool { return a.admitted.found }
 

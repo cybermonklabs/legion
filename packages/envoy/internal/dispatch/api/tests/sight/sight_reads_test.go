@@ -131,6 +131,7 @@ func (w *sightWalk) reads(route core.ApiRouteForTest) {
 		headers             map[string]string
 		atHidden            bool
 		member, hiddenAgent *httptest.ResponseRecorder
+		inside              []*httptest.ResponseRecorder
 		answers             []*httptest.ResponseRecorder
 		nobodys             []**httptest.ResponseRecorder
 	}
@@ -153,6 +154,12 @@ func (w *sightWalk) reads(route core.ApiRouteForTest) {
 				requests = append(requests, func() { one.member = w.f.ServeReadControl(w.t, route, call, headers) })
 				if !bearer {
 					requests = append(requests, func() { one.hiddenAgent = w.read(w.hiddenAgent, route, call, headers) })
+				}
+				if of == w.f.Hidden {
+					one.inside = make([]*httptest.ResponseRecorder, len(w.inside))
+					for at, reader := range w.inside {
+						requests = append(requests, func() { one.inside[at] = w.read(reader, route, call, headers) })
+					}
 				}
 				for at, reader := range readers {
 					if one.atHidden && reader.login != "" && (answersEveryBrowserItsRule(route) || sightWalkWant(route, reader.login, true)) {
@@ -197,6 +204,12 @@ func (w *sightWalk) reads(route core.ApiRouteForTest) {
 		if one.hiddenAgent != nil {
 			w.judge.witness(route, sightHiddenAgentReader, one.call, one.hiddenAgent)
 			w.judge.gets.gives(route, w.hiddenAgent, one.call, one.member, one.hiddenAgent)
+			w.judge.inside[w.hiddenAgent.who].gives(route, w.hiddenAgent, one.call, one.member, one.hiddenAgent)
+		}
+		for at, response := range one.inside {
+			gets := w.judge.inside[w.inside[at].who]
+			gets.gives(route, w.inside[at], one.call, one.member, response)
+			gets.inside.shows(name, one.call, response)
 		}
 		if rows := w.judge.rowsOfHidden(route, one.call, one.member); len(rows) > 0 {
 			shown = append(shown, sightShown{one.call, one.headers, rows})
@@ -428,11 +441,11 @@ var sightKinds = map[string]string{
 	"GET /api/v2/artifacts/{id}/events":     "artifact.created ask.opened block comment.created",
 	"GET /api/v1/artifacts/{id}/references": "artifact block comment",
 	"GET /api/v2/artifacts/{id}/references": "comment",
-	"GET /api/v2/events":                    "artifact artifact.approved artifact.changes_requested artifact.created artifact.version ask ask.answered ask.edited ask.follower_added ask.opened ask.resolved block comment.created comment.deleted comment.edited comment.resolved handoff.recorded issue issue.claimed issue.closed issue.created issue.eligibility_changed issue.role_holders_changed issue.updated message.answered message.created message.deleted message.edited plan.recorded project.created project.updated result.recorded session settings.architecture_source.updated settings.project_default_assignee.updated settings.spec_source.updated step.recorded thread.follower_added user_agent_state.updated user_state.updated user_thread_state.updated workflow.report.accepted workflow.task.changed",
-	"GET /api/v1/events/log":                "artifact artifact.approved artifact.changes_requested artifact.created artifact.version ask ask.answered ask.edited ask.follower_added ask.opened ask.resolved block comment.created comment.deleted comment.edited comment.resolved handoff.recorded issue issue.claimed issue.closed issue.created issue.eligibility_changed issue.role_holders_changed issue.updated message.answered message.created message.deleted message.edited plan.recorded project.created project.updated result.recorded session settings.architecture_source.updated settings.project_default_assignee.updated settings.spec_source.updated step.recorded thread.follower_added user_agent_state.updated user_state.updated user_thread_state.updated workflow.report.accepted workflow.task.changed",
-	"GET /api/v2/events/pages":              "artifact.created artifact.version ask.edited ask.opened ask.resolved comment.created comment.deleted comment.edited comment.resolved handoff.recorded issue.claimed issue.updated message.answered message.created message.deleted message.edited result.recorded",
-	"GET /api/v1/issues/{key}/events":       "artifact artifact.changes_requested artifact.created artifact.version ask.answered ask.edited ask.follower_added ask.opened ask.resolved block comment.created comment.deleted comment.edited comment.resolved handoff.recorded issue issue.claimed issue.created issue.eligibility_changed issue.role_holders_changed issue.updated message.answered message.created message.deleted message.edited result.recorded session thread.follower_added",
-	"GET /api/v2/issues/{key}/events":       "artifact artifact.changes_requested artifact.created artifact.version ask.answered ask.edited ask.follower_added ask.opened ask.resolved block comment.created comment.deleted comment.edited comment.resolved handoff.recorded issue issue.claimed issue.created issue.eligibility_changed issue.role_holders_changed issue.updated message.answered message.created message.deleted message.edited result.recorded session thread.follower_added",
+	"GET /api/v2/events":                    "artifact artifact.approved artifact.changes_requested artifact.created artifact.version ask ask.answered ask.edited ask.follower_added ask.opened ask.resolved block comment.answered comment.created comment.deleted comment.delivery comment.edited comment.resolved handoff.recorded issue issue.claimed issue.closed issue.created issue.eligibility_changed issue.role_holders_changed issue.updated plan.recorded project.created project.updated result.recorded session settings.architecture_source.updated settings.project_default_assignee.updated settings.spec_source.updated step.recorded thread.follower_added user_agent_state.updated user_state.updated user_thread_state.updated workflow.report.accepted workflow.task.changed",
+	"GET /api/v1/events/log":                "artifact artifact.approved artifact.changes_requested artifact.created artifact.version ask ask.answered ask.edited ask.follower_added ask.opened ask.resolved block comment.answered comment.created comment.deleted comment.delivery comment.edited comment.resolved handoff.recorded issue issue.claimed issue.closed issue.created issue.eligibility_changed issue.role_holders_changed issue.updated plan.recorded project.created project.updated result.recorded session settings.architecture_source.updated settings.project_default_assignee.updated settings.spec_source.updated step.recorded thread.follower_added user_agent_state.updated user_state.updated user_thread_state.updated workflow.report.accepted workflow.task.changed",
+	"GET /api/v2/events/pages":              "artifact.created artifact.version ask.edited ask.opened ask.resolved comment.answered comment.created comment.deleted comment.edited comment.resolved handoff.recorded issue.claimed issue.updated result.recorded",
+	"GET /api/v1/issues/{key}/events":       "artifact artifact.changes_requested artifact.created artifact.version ask.answered ask.edited ask.follower_added ask.opened ask.resolved block comment.answered comment.created comment.deleted comment.edited comment.resolved handoff.recorded issue issue.claimed issue.created issue.eligibility_changed issue.role_holders_changed issue.updated result.recorded session thread.follower_added",
+	"GET /api/v2/issues/{key}/events":       "artifact artifact.changes_requested artifact.created artifact.version ask.answered ask.edited ask.follower_added ask.opened ask.resolved block comment.answered comment.created comment.deleted comment.edited comment.resolved handoff.recorded issue issue.claimed issue.created issue.eligibility_changed issue.role_holders_changed issue.updated result.recorded session thread.follower_added",
 	"GET /api/v1/issues/{key}/references":   "artifact",
 	"GET /api/v1/me/answers":                "answer",
 	"GET /api/v2/me/answers":                "answer",
@@ -446,10 +459,10 @@ var sightKinds = map[string]string{
 	"GET /api/v2/reference-targets":         "block comment issue",
 	"GET /api/v1/references":                "mentions session",
 	"GET /api/v2/references":                "mentions session",
-	"GET /api/v1/search":                    "ask comment document issue message",
+	"GET /api/v1/search":                    "ask comment document issue",
 	"GET /api/v2/search-records":            "ask document issue",
-	"GET /api/v2/search-results":            "ask comment document issue message",
-	"GET /api/v1/search/results":            "ask comment document issue message",
+	"GET /api/v2/search-results":            "ask comment document issue",
+	"GET /api/v1/search/results":            "ask comment document issue",
 }
 
 var sightUnreadOptions = map[string]string{}

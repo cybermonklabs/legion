@@ -51,12 +51,25 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 			return intake.Result{}, err
 		}
 	}
-	var hold func(id int64, issue string)
-	if fact.Paced {
-		hold = e.cfg.HoldCatchUp
+	input := fact.CatchUpInput
+	if fact.CatchUpClaim != "" {
+		input = fmt.Sprintf("%s:%d:%d", fact.CatchUpClaim, fact.Launch, issue.Generation)
 	}
-	if err := queueCatchUp(ctx, tx, e.store, e.cfg.Steps, *issue, fact.Launch, fact.Relaunch, e.now(), hold); err != nil {
-		return intake.Result{}, err
+	send := true
+	if input != "" {
+		send, err = e.store.MarkProcessed(ctx, tx, "architect-catch-up-input", input)
+		if err != nil {
+			return intake.Result{}, err
+		}
+	}
+	if send {
+		var hold func(id int64, issue string)
+		if fact.Paced {
+			hold = e.cfg.HoldCatchUp
+		}
+		if err := queueCatchUp(ctx, tx, e.store, e.cfg.Steps, *issue, fact.Launch, fact.Relaunch, e.now(), hold); err != nil {
+			return intake.Result{}, err
+		}
 	}
 	return intake.Result{}, e.tellOwedAfterCatchUp(ctx, tx, *issue, fact.Launch, toldByCatchUp)
 }
@@ -381,9 +394,13 @@ func TreeCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []rec
 		reason = fmt.Sprintf("the issues under %s, which you own, at generation %d as the daemon records them now; start or resume your issue as your role says", issue.Key, issue.Generation)
 	}
 	if len(awaiting) > 0 {
-		reason += fmt.Sprintf("; in accepting, waiting for your acceptance, which no worker gives: %s (read the evidence, then sign_off or request_backward_move)", strings.Join(awaiting, ", "))
+		reason += awaitingAcceptanceWords(awaiting)
 	}
 	return catchUp, reason, nil
+}
+
+func awaitingAcceptanceWords(awaiting []string) string {
+	return fmt.Sprintf("; in accepting, waiting for your acceptance, which no worker gives: %s (read the evidence, then sign_off or request_backward_move)", strings.Join(awaiting, ", "))
 }
 
 func awaitingAcceptance(ctx context.Context, tx pgx.Tx, store record.Store, issue record.Issue, accepting []record.Issue) ([]string, error) {

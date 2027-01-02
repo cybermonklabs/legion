@@ -3,6 +3,7 @@ import { Button, PaletteScope } from "@legion/design/ui";
 import { type ReactNode, useRef, useState } from "react";
 import { QueryError } from "../../components/QueryError";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
+import { useMediaQuery } from "../../hooks/useDialog";
 import { pageFailedText, pagePaperBg } from "../../theme/classes";
 import {
   calloutWarningBg,
@@ -14,7 +15,6 @@ import {
 import { IssueStatusNotes } from "../issue/parent-status/IssueStatusNotes";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
 import { buildDispatchReference } from "../refs/routes";
-import { useMediaQuery } from "../shell/useDialog";
 import { doubtedNote, writeFailure } from "../writes/keyed-write";
 import { chipOfLostAction } from "./approval-chip-box";
 import { standingDetailsControl } from "./DetailsControl";
@@ -217,7 +217,6 @@ export function IssueHeader({
                 data-issue-action="reopen"
                 onClick={() => writes.requestStatus("backlog")}
                 pending={reopening}
-                size="compact"
                 variant="ghost"
                 {...pageChrome}
               >

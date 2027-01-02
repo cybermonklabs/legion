@@ -19,7 +19,7 @@ import (
 
 func listedBlocks(t *testing.T, handler http.Handler, artifactID string) []model.ArtifactBlock {
 	t.Helper()
-	return apitest.DecodeBody[[]model.ArtifactBlock](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/blocks", nil, "alice"))
+	return apitest.DocumentBlocks(t, handler, artifactID, "alice")
 }
 
 func TestDocumentEditReadBackNamesAnEmptiedBlock(t *testing.T) {

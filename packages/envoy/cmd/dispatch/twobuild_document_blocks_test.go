@@ -79,7 +79,7 @@ func TestTwoBuildsReadTheBlocksOfEachOthersDocumentsAlike(t *testing.T) {
 
 	cut := databaseCutNow(t, builds.database)
 	for _, document := range documents {
-		blocks, text := "/api/v1/issues/"+document.issue+"/artifacts/spec/blocks", "/api/v1/artifacts/"+document.artifact+"/text?blocks=true"
+		blocks, text := "/api/v1/issues/"+document.issue+"/artifacts/spec/blocks", "/api/v2/artifacts/"+document.artifact+"?include=text,blocks"
 		requirement, past := url.QueryEscape("dispatch://"+document.issue+"/spec#b-r1"), "as_of="+url.QueryEscape(cut.String())
 		for _, path := range []string{
 			blocks, blocks + "?" + past, text, text + "&" + past,

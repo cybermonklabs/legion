@@ -1,4 +1,4 @@
-import type { Message, MessageDeliveryMode } from "@legion/contracts";
+import type { CommentWithTrees, MessageDeliveryMode } from "@legion/contracts";
 import { Listbox, ListboxOption, PaletteScope, useListbox } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useId, useMemo, useState } from "react";
@@ -24,7 +24,7 @@ export function NewMessageThread({
   onSent,
 }: {
   readonly issueKey: string;
-  readonly onSent: (message: Message) => void;
+  readonly onSent: (comment: CommentWithTrees) => void;
 }): ReactNode {
   const text = useCachedAgentText();
   const live = useAgentRows();
@@ -32,30 +32,28 @@ export function NewMessageThread({
   const [chosen, setChosen] = useState<string>();
   const listId = useId();
   const settled = !live.isPending && !collaborators.isPending;
+  const options = useMemo(() => mentionOptions(live.agents, text), [live.agents, text]);
   const parties = useMemo((): ReadonlyMap<string, Party> => {
     if (!settled) return new Map();
     const stopped = live.current
       ? stoppedRoleOptions(live.agents, collaborators.data?.agents ?? [], text)
       : [];
     const listed: readonly Party[] = [
-      ...mentionOptions(live.agents, text).map((option) => ({
-        delivery: plainDelivery([option.capabilities]),
-        option,
-      })),
+      ...options.map((option) => ({ delivery: plainDelivery([option.capabilities]), option })),
       ...stopped.map((option) => ({ delivery: "aside" as const, option })),
     ];
     return new Map(listed.map((one) => [one.option.target, one]));
-  }, [collaborators.data, live.agents, live.current, settled, text]);
+  }, [collaborators.data, live.agents, live.current, options, settled, text]);
   const party = chosen === undefined ? undefined : parties.get(chosen);
-  const rowId = (target: string) => `${listId}-option-${encodeURIComponent(target)}`;
   const list = useListbox({
+    id: listId,
     labelOf: (target) => {
       const option = parties.get(target)?.option;
       return option === undefined ? target : `${option.title}\n${option.detail}`;
     },
     normalize: (words) => words.toLocaleLowerCase(),
     onMark: (target) =>
-      document.getElementById(rowId(target))?.scrollIntoView({ block: "nearest" }),
+      document.getElementById(list.rowId(target))?.scrollIntoView({ block: "nearest" }),
     onPick: setChosen,
     options: [...parties.keys()],
     startOn: null,
@@ -73,8 +71,8 @@ export function NewMessageThread({
         </span>
         <SearchBox
           combobox={{
-            activeId: list.active === undefined ? undefined : rowId(list.active),
-            controls: listId,
+            activeId: list.activeId,
+            controls: list.optionsId,
             expanded: true,
           }}
           label={MESSAGE_WORDS.agent_filter}
@@ -90,7 +88,7 @@ export function NewMessageThread({
           <Listbox
             aria-labelledby={`${listId}-name`}
             className="max-h-72 min-w-0 scroll-p-1 overflow-y-auto p-1"
-            id={listId}
+            id={list.optionsId}
           >
             {list.visible.map((target) => {
               const option = parties.get(target)?.option;
@@ -99,7 +97,7 @@ export function NewMessageThread({
                 <ListboxOption
                   active={option.target === list.active}
                   data-thread-party={option.target}
-                  id={rowId(option.target)}
+                  id={list.rowId(option.target)}
                   key={option.target}
                   mark="check"
                   onClick={() => setChosen(option.target)}
@@ -121,10 +119,11 @@ export function NewMessageThread({
       </div>
       <div data-thread-box="new">
         <MessageBox
-          address={
+          options={live.current ? options : []}
+          party={
             party === undefined
               ? undefined
-              : { thread: { delivery: party.delivery, target: party.option.target } }
+              : { delivery: party.delivery, target: party.option.target }
           }
           autoFocus
           issueKey={issueKey}

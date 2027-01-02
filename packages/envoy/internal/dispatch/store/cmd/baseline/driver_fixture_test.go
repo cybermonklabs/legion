@@ -137,9 +137,14 @@ func (s *Store) Migrate(ctx context.Context) error {
 	migrations, err := EmbeddedMigrations()
 	if err != nil { return err }
 	migrations, covered := fromTheBaseline(migrations)
+	versions, err := psql(ctx, s.databaseURL, "--no-psqlrc", "--quiet", "--tuples-only", "--no-align", "-v", "ON_ERROR_STOP=1",
+		"-c", "create table if not exists schema_migrations (version bigint primary key, applied_at timestamptz not null default now(), name text, checksum text, applied_checksum text)",
+		"-c", "select version from public.schema_migrations").Output()
+	if err != nil { return fmt.Errorf("read the recorded versions: %w", err) }
+	recorded := strings.Fields(string(versions))
 	for _, m := range migrations {
+		if slices.Contains(recorded, strconv.Itoa(m.Version)) { continue }
 		var sql strings.Builder
-		sql.WriteString("create table if not exists schema_migrations (version bigint primary key, applied_at timestamptz not null default now(), name text, checksum text, applied_checksum text);\n")
 		records := []Migration{m}
 		if !isBaseline(m) {
 			sql.WriteString(m.SQL)

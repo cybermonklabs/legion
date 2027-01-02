@@ -1,0 +1,13 @@
+name: envoy-single-node
+
+services:
+  nats:
+    command: !override
+      - --name=envoy-nats
+      - --addr=127.0.0.1
+      - --port=${NATS_PORT:-4222}
+      - --http_port=${NATS_MONITOR_PORT:-8222}
+      - --jetstream
+      - --store_dir=/data
+    volumes: !override
+      - nats-data:/data

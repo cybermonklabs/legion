@@ -16,12 +16,12 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/frameprojects"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/frameprojects"
 )
 
 const hiddenAgentTitle, hiddenAgentLabel = "The title of a hidden agent", "the hidden agent"
@@ -100,7 +100,9 @@ func (names hiddenNames) receiver(kind string, payload json.RawMessage) int {
 	}
 	_ = json.Unmarshal(payload, &held)
 	deliveries := slices.Concat(held.Deliveries, held.Mentions)
-	if slices.Contains([]string{"message.delivery", "message.accepted", "message.withdrawn", "comment.delivery"}, kind) {
+	if slices.Contains([]string{
+		"message.delivery", "message.accepted", "message.withdrawn", "comment.delivery", "comment.accepted", "comment.withdrawn",
+	}, kind) {
 		deliveries = append(deliveries, held.delivery)
 	}
 	return len(slices.DeleteFunc(deliveries, func(to delivery) bool { return to.Session == nil || *to.Session != names.session }))
@@ -216,6 +218,9 @@ func TestEventAnswersNameNothingThatTheListenerLeavesOut(t *testing.T) {
 					payload[member] = id
 				}
 			}
+		}
+		if payload["write_id"] != nil {
+			payload["write_id"] = uuid.NewString()
 		}
 		encoded, err := json.Marshal(payload)
 		if err != nil {

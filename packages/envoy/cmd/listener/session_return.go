@@ -93,7 +93,6 @@ func (m *sessionDelivery) takeReturn(ctx context.Context, d *listenerDeps, sessi
 	return d.registry.TakeReturn(ctx, sessionID, stay, change.Start.Topics, accountedFor(ctx, d.known, sessionID, stay))
 }
 
-// takeReturnAtRegistration answers the stay whose topics the session's row has had, which can have no row since.
 func (m *sessionDelivery) takeReturnAtRegistration(ctx context.Context, d *listenerDeps, sessionID string, asked sessionAsked) (stay uint64, err error) {
 	if m == nil || m.paths == nil {
 		return 0, nil
@@ -228,7 +227,7 @@ func (m *sessionRelays) tellProjectOfReturn(ctx context.Context, sessionID strin
 	case project.cause == wakeCauseUnread:
 		return false, fmt.Errorf("read the session's entry in the legion agent registry: %w", cmp.Or(entry.err, legionagents.ErrMalformedRecord))
 	}
-	if subject := m.cfg.wakeStore.projectSubject(project); subject != "" {
+	if subject := m.cfg.wakeStore().projectSubject(project); subject != "" {
 		report := listenerwire.DeliveryReady{Kind: listenerwire.DeliveryReadyKind, At: m.cfg.now().UnixMilli(), Path: listenerwire.DeliveryReadyPathOld, Session: sessionID}
 		if !missing.IsZero() {
 			since := missing.UnixMilli()

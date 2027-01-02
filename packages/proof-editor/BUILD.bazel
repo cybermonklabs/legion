@@ -329,6 +329,7 @@ with_tools_test(
         "bazel/bun/proof-sdk-offline.sh",
         "$(rlocationpath @proof_sdk_offline_fetch//:fetch)",
     ],
+    command_case = True,
     data = [
         "//:bazel_pins",
         "//:bun_install_inputs",

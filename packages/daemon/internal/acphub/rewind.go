@@ -56,9 +56,9 @@ func (h *Hub) After(point Point) []string {
 	return h.after(point.line)
 }
 
-func (h *Hub) after(line int64) (messages []string) {
+func (h *Hub) after(line int64, behind ...string) (messages []string) {
 	for _, m := range h.messages {
-		if m.session == h.session && m.line >= line && m.delivery != "" {
+		if m.session == h.session && m.delivery != "" && (m.line >= line || slices.Contains(behind, m.delivery)) {
 			messages = append(messages, m.delivery)
 		}
 	}
@@ -67,12 +67,12 @@ func (h *Hub) after(line int64) (messages []string) {
 
 // Rewound adds that the message after this place, and all that came later, are out of the conversation. It
 // gives the IDs of the messages that went.
-func (h *Hub) Rewound(back Rewind, point Point) (messages []string) {
+func (h *Hub) Rewound(back Rewind, point Point, behind ...string) (messages []string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	from := point.line
-	messages = h.after(from)
-	h.messages = slices.DeleteFunc(h.messages, func(m spoken) bool { return m.line >= from })
+	messages = h.after(from, behind...)
+	h.messages = slices.DeleteFunc(h.messages, func(m spoken) bool { return m.line >= from || slices.Contains(behind, m.delivery) })
 	maps.DeleteFunc(h.cursors, func(_ string, place spoken) bool { return place.line >= from })
 	meta := metaOf(legionacp.KeyFrom, from)
 	if len(messages) > 0 {

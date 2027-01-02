@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+    An Oh My Pi role that `acp_roles` names gets the skills of its role also in a tmux pane. Each start
+    links them into a directory of the role's own below the daemon's `state_dir`, so two roles on one
+    machine do not overwrite each other's, and Oh My Pi's own directory of the person stays as it is. A
+    skill of the role stands in for one of the same name there. The daemon's machine needs
+    `activate-role`, on `PATH` or named by `LEGION_ACTIVATE_ROLE_PATH`, and the skills of the roles at
+    `/opt/legion/role-files`. The worker image has both. Without `activate-role` such a daemon refuses
+    to start.
+time: 2027-01-02T06:37:31Z
+custom:
+    Issue: INFRA-8609

@@ -24,6 +24,6 @@
 -		p.writeError(ctx, w, request, err)
 -		return
 -	}
+ 	p.tellLogin(ctx, decided)
  	p.oauth.WriteAccessResponse(ctx, w, request, resp)
  }
- 

@@ -1,7 +1,7 @@
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
-import { drawAgentTimestamps } from "./agent-timestamps";
+import { drawAgentTimestamps, holdsAgentTimestamp } from "./agent-timestamps";
 import type { MarkdownEngine } from "./markdown-engine";
-import { drawnTree, type TaskCommentScope } from "./task-comments";
+import { drawnTree, type TaskCommentScope, withTitles } from "./task-comments";
 import type { BeforeMarkdownAttach, PaintMarkdown } from "./useRenderedMarkdown";
 
 function unmarkedText(node: ProseMirrorNode): string | undefined {
@@ -26,7 +26,7 @@ export function paintInlineMarkdown(
     window.__taskDrawingProbe?.("paintInlineMarkdown", parsed, taskComments);
   }
   const line = document.createDocumentFragment();
-  const drawn = drawnTree(parsed, taskComments);
+  const drawn = withTitles(drawnTree(parsed, taskComments));
   let first = true;
   let plain = "";
   const putThePlainWordsIn = (): void => {
@@ -42,7 +42,7 @@ export function paintInlineMarkdown(
     first = false;
     const isCode = node.type.spec.code === true;
     const words = isCode ? undefined : unmarkedText(node);
-    if (words !== undefined && !localizeTimestamps) {
+    if (words !== undefined && !(localizeTimestamps && holdsAgentTimestamp(words))) {
       plain += words;
       return false;
     }

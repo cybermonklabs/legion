@@ -175,7 +175,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	hello := sup.helloResolver(tokens, cfg.WorkerRPCTimeout)
 	listener, err := stream.Listen(draining, p.stream,
 		hello, stream.Options{
-			RPCTimeout: cfg.WorkerRPCTimeout, Log: log, Listen: p.streamListen, Modes: p.paneModes,
+			RPCTimeout: cfg.WorkerRPCTimeout, Log: log, Listen: p.streamListen, Alerts: alerts, Modes: p.paneModes,
 			RecordTaskScopeEnd:            sup.recordTaskScopeEnd,
 			NegotiateModelTotalsOnConnect: true,
 		})
@@ -280,8 +280,12 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		Clock:                   p.clock,
 		Log:                     log,
 		ClaimWriteRefused:       p.claimWriteRefused,
-		Worker:                  func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
-		BoundWrite:              pg.BoundAfterAcquire,
+		LockedOut: func(token claim.Token, generation uint64) (bool, time.Duration, bool) {
+			out, locked := listener.LockedOut(token)
+			return lockOutHold(out, locked, generation, time.Now())
+		},
+		Worker:     func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
+		BoundWrite: pg.BoundAfterAcquire,
 		Limits: supervise.Limits{
 			LaunchFailures: cfg.LaunchFailureLimit,
 			PromptFailures: cfg.PromptFailureLimit,
