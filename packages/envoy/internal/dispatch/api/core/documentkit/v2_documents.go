@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
@@ -24,8 +25,8 @@ var (
 )
 
 var (
-	DocumentPreconditionRefusal = apicode.Refusal{Condition: apicode.RevisionMoved, Code: apicode.PreconditionFailed}
-	RevisionMissingRefusal      = apicode.Refusal{Condition: apicode.RevisionMissing, Code: apicode.PreconditionRequired}
+	DocumentPreconditionRefusal = wirekit.DocumentPreconditionRefusal
+	RevisionMissingRefusal      = wirekit.RevisionMissingRefusal
 	SpecFormBrokenRefusal       = apicode.Refusal{Condition: apicode.SpecFormBroken, Code: apicode.SpecForm}
 )
 

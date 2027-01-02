@@ -23,6 +23,7 @@ import (
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -287,7 +288,8 @@ func holdCallRefusal(t *testing.T, name string, response *httptest.ResponseRecor
 	defer callRefusals.mu.Unlock()
 	if callRefusals.contract == nil {
 		callRefusals.contract, callRefusals.routes = NewTourContract(t), map[string]core.ApiRouteForTest{}
-		for _, route := range api.ServerRoutesForTest(&api.ServerForTest{Server: &core.Server{}}) {
+		for _, composed := range app.Build(app.Modules(), core.Deps{}).Routes {
+			route := composed.Route.Route
 			callRefusals.routes[route.Method+" "+route.Pattern] = route
 		}
 	}
