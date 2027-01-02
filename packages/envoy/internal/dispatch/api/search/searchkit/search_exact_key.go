@@ -26,7 +26,7 @@ func searchKeyProjectReadable(projects, viewer string) string {
 }
 
 func searchAsOfIssueKeyQuery(versions store.TextVersions) string {
-	return searchQOpener(9, false) + "text_versions as not materialized " + versions.SQLForQuery(searchAsOfWordsRead) + `,
+	return searchQOpener(9, false) + "text_versions as not materialized " + step3TextVersions(versions) + `,
 text_matched as (
   select ''::text as kind, ''::text as id, 0::real as r where false
 ),
