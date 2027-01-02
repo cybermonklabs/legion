@@ -107,16 +107,32 @@ export function alignStats({
   }
 }
 
+// The number of problems SQLite reports for the files table and its indexes (at most 100): PRAGMA integrity_check with
+// the table's name checks each page of the table and of its indexes, and that every row has its entry in every index
+// and no index has more entries than rows. Every row can be right while an index page is stale (a lost write to it);
+// then a lookup through that index, as stock sync's lookup by path and its REPLACE make, misses a row or reads another
+// one. quick_check does not compare index entries with rows, so it misses that. A stale index page names no file, and
+// no re-index of a file mends it, so the failure outlasts prepare's re-index and prepare falls back to a full copy. The
+// messages hold rowids and index names; only their count leaves.
+function integrityErrors(handle) {
+  const problems = handle
+    .prepare("PRAGMA integrity_check(files)")
+    .all()
+    .map((r) => r.integrity_check);
+  return problems.length === 1 && problems[0] === "ok" ? 0 : problems.length;
+}
+
 // The content check's counts, and the set of paths it names (a hash mismatch, a missing row, an extra row, a duplicate
 // row), which no caller prints. It reads the table itself (NOT INDEXED), not the path index: stock sync re-indexes a
 // file by deleting its row and inserting a new one, so a lost write to the old row's page leaves that row in the table
-// beside the new one, where a lookup by path never reaches it.
+// beside the new one, where a lookup by path never reaches it. The indexes get SQLite's own check (integrityErrors).
 function contentFindings({ db, root, engine }) {
   const scanned = engine.scanDirectory(root);
   const scannedSet = new Set(scanned);
   const handle = openDatabase(db, { readOnly: true });
   const rows = new Map();
   let total = 0;
+  let integrity;
   try {
     for (const r of handle.prepare("SELECT path, content_hash FROM files NOT INDEXED").all()) {
       total++;
@@ -124,6 +140,7 @@ function contentFindings({ db, root, engine }) {
       if (hashes) hashes.push(r.content_hash);
       else rows.set(r.path, [r.content_hash]);
     }
+    integrity = integrityErrors(handle);
   } finally {
     handle.close();
   }
@@ -165,7 +182,8 @@ function contentFindings({ db, root, engine }) {
     missingRows === 0 &&
     extraRows === 0 &&
     duplicateRows === 0 &&
-    unreadable === 0;
+    unreadable === 0 &&
+    integrity === 0;
   return {
     named,
     result: {
@@ -177,13 +195,14 @@ function contentFindings({ db, root, engine }) {
       extraRows,
       duplicateRows,
       unreadable,
+      integrityErrors: integrity,
     },
   };
 }
 
-// The content check (R8), after sync: every scanned file has a row whose content_hash is the file's hash, and no row
-// names a file that is not scanned. named, when given, receives the paths the check names, for prepare's re-index of a
-// shared-page index and never for output.
+// The content check (R8), after sync: every scanned file has a row whose content_hash is the file's hash, no row names a
+// file that is not scanned, and SQLite finds the files table and its indexes sound (integrityErrors). named, when given,
+// receives the paths the check names, for prepare's re-index of a shared-page index and never for output.
 export function contentCheck({ db, root, engine, named = null }) {
   const findings = contentFindings({ db, root, engine });
   if (named) for (const file of findings.named) named.add(file);
