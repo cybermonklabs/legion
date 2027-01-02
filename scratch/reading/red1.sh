@@ -19,7 +19,7 @@ red "an older text replaces a newer one" roomtext/room.go 'return text.Position 
 red "another id changes nothing" roomtext/step.go 'if len(s.renamed) == 0 {' 'if len(s.renamed) >= 0 {' 'TestEachState|TestANested' $A
 red "a block has its attributes left out" roomtext/blocks.go 'frame.Children = nil' 'frame = pmdoc.Node{Type: block.Type}' 'TestEachState|TestEachStep|TestWhatChanges' $A
 red "the last writer stays" roomtext/step.go 'if made.Whole || len(s.edits) > 0 {' 'if made.Whole {' 'TestAChangeKeeps|TestEachState' $A
-S='TestACodecWithoutAnAnswerStoresNothing'
+S='TestASettlementWithoutAnAnswerStoresNothing'
 red "a settlement goes on without a text" settlement_read.go 'errors.Is(st.textErr, doctext.ErrNoAnswer) {' 'errors.Is(st.textErr, doctext.ErrNoAnswer) && st.textErr == nil {' "$S"
 red "no answer counts as a failure" settlement_follow_up.go '!replaced && !errors.Is(err, doctext.ErrNoAnswer)' '!replaced && (err != nil || errors.Is(err, doctext.ErrNoAnswer))' "$S"
 red "a limit does not wait" settlement.go 'case errors.Is(err, doctext.ErrLimit):' 'case err == nil && errors.Is(err, doctext.ErrLimit):' TestALimitThatPasses
