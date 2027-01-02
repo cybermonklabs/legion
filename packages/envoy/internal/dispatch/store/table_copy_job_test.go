@@ -253,7 +253,8 @@ func TestATableCopyIsEqualOnlyAfterAWholePassWithNothingOpen(t *testing.T) {
 }
 
 // TestATableCopyTriesItsOpenTextsAgainBetweenItsBatches: c6 and c7 run into the time limit, so the tries
-// after the first one wait ten minutes and then an hour.
+// after the first one wait ten minutes and then an hour. c7 waits without a statement: the end of a hold that
+// cancels one closes the connection, and PostgreSQL can then still hold the row of the copy at the next step.
 func TestATableCopyTriesItsOpenTextsAgainBetweenItsBatches(t *testing.T) {
 	t.Parallel()
 	probe := newTableCopyProbe(t)
@@ -281,8 +282,9 @@ func TestATableCopyTriesItsOpenTextsAgainBetweenItsBatches(t *testing.T) {
 		}
 		if item.ID == "c7" {
 			_, err := HoldOwner(ctx, tx, IssueOwner("PROBE-1"))
-			for err == nil {
-				_, err = tx.Exec(ctx, `select pg_sleep(0.01)`)
+			if err == nil {
+				<-ctx.Done()
+				err = ctx.Err()
 			}
 			return false, fmt.Errorf("copy the text: %w", err)
 		}
