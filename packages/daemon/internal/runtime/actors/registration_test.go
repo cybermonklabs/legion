@@ -965,10 +965,12 @@ func TestAnActorsRoleReplacesItsLiveGenerationOnlyAfterStoppingIt(t *testing.T) 
 // of its actor's open link, only when the actor's owner record holds that activation, the one Agent
 // Substrate answered the resume with, and only once that link's launcher is adopted: by the
 // daemon's adoption on that connection, or by the adoption the launcher names in its actor hello,
-// as after a daemon restart. A record that holds no activation admits no role, even on a link of
-// none. The controls are a resolver that compares no activation and waits for no adoption, which
-// admits the hello of the earlier activation, and a resolver that reads no record's activation,
-// which admits the hello the record refuses.
+// as after a daemon restart. A record that holds no activation while the link serves has the resume
+// sent again for it, and the hello is judged by the activation that answer names: admitted in act-2,
+// refused when it names none, and refused on a link of none. The controls are a resolver that
+// compares no activation and waits for no adoption, which admits the hello of the earlier
+// activation; a resolver that reads no record's activation, which admits the hello the record
+// refuses; and a resolver that sends no resume again, which refuses the hello the answer admits.
 func TestTheDaemonListenerAdmitsARoleOnlyInItsActorsAdoptedActivation(t *testing.T) {
 	t.Parallel()
 	g := newRig(t)
@@ -995,9 +997,17 @@ func TestTheDaemonListenerAdmitsARoleOnlyInItsActorsAdoptedActivation(t *testing
 		return shimwire.LauncherHello{Token: token(a, audience), Sandbox: a.Name, PodUID: a.UID, LauncherID: "listener-pid1", Actor: true,
 			ActivationUID: activation, AdoptedIssue: adopted}
 	}
-	// recordHolds sets the activation that A's owner record holds before a row's hello.
+	// recordHolds sets the activation that A's owner record holds before a row's hello, and Agent
+	// Substrate's resumes answer the activation the rig set (act-2); answersNone makes them name none.
 	recordHolds := func(activation string) func() {
-		return func() { g.owners.setActivation(a.UID, activation) }
+		return func() {
+			g.answerNoActivation.Store(false)
+			g.owners.setActivation(a.UID, activation)
+		}
+	}
+	answersNone := func() {
+		g.answerNoActivation.Store(true)
+		g.owners.setActivation(a.UID, "")
 	}
 	if a.Activation != "act-2" || b.Activation != "act-2" {
 		t.Fatalf("the owner records of A and B hold the activations %q and %q, want act-2, which their resumes answered", a.Activation, b.Activation)
@@ -1027,7 +1037,8 @@ func TestTheDaemonListenerAdmitsARoleOnlyInItsActorsAdoptedActivation(t *testing
 		{"A's role in an earlier activation", role(token(a, audience), a, "act-1"), refuseActivation, nil},
 		{"A's role naming no activation", role(token(a, audience), a, ""), refuseActivation, nil},
 		{"A's role in its link's activation, which A's owner record does not hold", role(token(a, audience), a, "act-2"), refuseRecorded, recordHolds("act-3")},
-		{"A's role in its link's activation while A's owner record holds none", role(token(a, audience), a, "act-2"), refuseRecorded, recordHolds("")},
+		{"A's role in its link's activation while A's owner record holds none, and the resume sent again answers none", role(token(a, audience), a, "act-2"), refuseRecorded, answersNone},
+		{"A's role in its link's activation while A's owner record holds none, and the resume sent again answers act-2", role(token(a, audience), a, "act-2"), "", recordHolds("")},
 		{"A's role in its actor's activation", role(token(a, audience), a, "act-2"), "", recordHolds("act-2")},
 		{"A's actor hello adopted for issue B", actorHello("act-2", otherIssue), refuseOtherIssue, nil},
 		{"A's actor hello before any adoption", actorHello("act-2", ""), "", nil},
@@ -1053,6 +1064,34 @@ func TestTheDaemonListenerAdmitsARoleOnlyInItsActorsAdoptedActivation(t *testing
 		case tc.want != "" && !strings.Contains(logs.String(), "rejected hello ("+tc.want+")"):
 			t.Fatalf("%s: the listener's log does not name the refusal %q:\n%s", tc.name, tc.want, logs)
 		}
+	}
+}
+
+// A resume that Agent Substrate refuses can still bring the actor's launcher, as for an actor that
+// ran already. Its record then holds no activation, so once the link comes the runtime sends the
+// resume again, records the activation that answer names, and the roles' hellos are admitted in it.
+// The control is a runtime that sends no resume again: the roles' hellos stay refused.
+func TestALinkAfterARefusedResumeHasTheResumeSentAgainForItsActivation(t *testing.T) {
+	t.Parallel()
+	g := newRig(t)
+	g.refuseResumes.Store(1)
+	if _, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 1)); err != nil {
+		t.Fatalf("the spawn after a refused resume = %v, want the actor's roles admitted once the resume went again", err)
+	}
+	owner := g.owner(testIssue)
+	g.rolesConnected(owner.UID)
+	if got := g.resumes.Load(); got != 2 {
+		t.Errorf("Agent Substrate took %d resumes, want the refused one and the one sent again", got)
+	}
+	link := g.r.links.Link(owner.UID, owner.UID)
+	switch {
+	case owner.Activation == "":
+		t.Fatal("the owner record holds no activation after the resume went again")
+	case link == nil || link.ActivationUID != owner.Activation:
+		t.Fatalf("the actor link is %+v, want one in the recorded activation %s", link, owner.Activation)
+	}
+	if _, connected := g.r.launchers.State(g.claimOf(testIssue, claim.Agent(claim.RoleTester)), owner.UID); !connected {
+		t.Error("the tester's launcher is not connected after the resume went again")
 	}
 }
 

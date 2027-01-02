@@ -41,8 +41,9 @@ const (
 // the daemon's last resume with, which the daemon writes before it waits for the link), and only
 // once that link's launcher is adopted for the record's key: by the daemon's adoption on that
 // connection, or by the first adoption the launcher names in its hello. A record that holds no
-// activation admits no role. Its claim is the record's: the issue's role, or the project's
-// controller.
+// activation while the link serves has the resume sent again for it (activationFor), and the hello
+// is judged by the record that answer leaves: one that still holds none admits no role. Its claim
+// is the record's: the issue's role, or the project's controller.
 func (r *Runtime) LauncherResolver() stream.LauncherResolver {
 	return func(hello shimwire.LauncherHello) (stream.LauncherHandler, shimwire.LauncherHelloAck, string) {
 		ctx, cancel := context.WithTimeout(context.Background(), helloBound)
@@ -96,8 +97,13 @@ func (r *Runtime) LauncherResolver() stream.LauncherResolver {
 				"actor", actor.Name, "role", hello.Role, "activation", hello.ActivationUID, "linkActivation", link.ActivationUID)
 			return nil, shimwire.LauncherHelloAck{}, refuseActivation
 		}
-		// The record is read again: the wait for the link may span the resume whose answer the daemon records.
+		// The record is read again: the wait for the link may span the resume whose answer the daemon records. A
+		// record that holds no activation while the link serves has the resume sent again for it, and the hello waits
+		// for that answer.
 		recorded, ok, err := r.owners.ByUID(ctx, owner.UID)
+		if err == nil && ok && !recorded.Deleting() && recorded.Activation == "" {
+			recorded, err = r.activationFor(ctx, recorded)
+		}
 		switch {
 		case err != nil:
 			r.log.Warn("actor runtime: a role hello is refused: its owner record cannot be read again", "actor", actor.Name, "uid", owner.UID, "error", err)

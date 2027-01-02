@@ -35,6 +35,7 @@
     "TestAnActorsRoleIsGivenItsRolesGitHubFilesBeforeItsStart",
     "TestAnActorsRunningRoleIsSentFreshGitHubFiles",
     "TestTheDaemonListenerAdmitsARoleOnlyInItsActorsAdoptedActivation",
+    "TestALinkAfterARefusedResumeHasTheResumeSentAgainForItsActivation",
     "TestADrainIsTakenInItsLinksActivationOnlyOnceItsAlertIsDelivered",
     "TestAnEnrolledActorAgentIsReachedAgainAfterADaemonRestart",
     "TestATaskStartInAnActorGetsOnlyItsRepositoryCredential",

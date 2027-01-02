@@ -150,6 +150,9 @@ type Runtime struct {
 	links     *launcherconn.Links
 
 	keys sync.Map // owner key -> *sync.Mutex: one spawn, stop of an actor or cleanup at a time
+	// activations holds, by actor UID, a chan struct{} of one slot: one resume at a time sent again for the
+	// activation of an actor whose record holds none (activationFor).
+	activations sync.Map
 
 	mu       sync.Mutex
 	watch    map[claim.Token]runtime.Locator

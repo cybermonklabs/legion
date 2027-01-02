@@ -28,7 +28,9 @@ import (
 	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 
 	"github.com/sjawhar/legion/atefake"
 	"github.com/sjawhar/legion/daemon/internal/actortoken"
@@ -179,7 +181,15 @@ type rig struct {
 	rolesUp map[string]chan struct{}
 	// activation, when set, is the activation UID Agent Substrate answers at each resume in place of
 	// the fake's own; each launcher of the resumed actor says the activation its resume answered.
-	activation   string
+	activation string
+	// resumes counts the resumes Agent Substrate took. refuseResumes is how many of the next resumes
+	// it refuses after the actor runs and its launcher starts, as for a resume of an actor that ran
+	// already; answerNoActivation makes each resume answer name no activation, though the actor's
+	// launcher says its own.
+	resumes            atomic.Int64
+	refuseResumes      atomic.Int64
+	answerNoActivation atomic.Bool
+
 	adoptedRoles []string
 	options      Options
 	tokens       *fakeTokens
@@ -250,12 +260,19 @@ type spyClient struct {
 func (c spyClient) ResumeActor(ctx context.Context, ref substrate.Ref) (substrate.Actor, error) {
 	actor, err := c.Client.ResumeActor(ctx, ref)
 	if err == nil {
+		c.g.resumes.Add(1)
 		c.g.mu.Lock()
 		if c.g.activation != "" {
 			actor.ActivationUID = c.g.activation
 		}
 		c.g.mu.Unlock()
 		c.g.launch(actor)
+		if c.g.refuseResumes.Add(-1) >= 0 {
+			return substrate.Actor{}, status.Error(codes.FailedPrecondition, "the rig refuses this resume of an actor that runs")
+		}
+		if c.g.answerNoActivation.Load() {
+			actor.ActivationUID = ""
+		}
 	}
 	return actor, err
 }

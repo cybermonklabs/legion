@@ -187,7 +187,9 @@ func (r *Runtime) suspend(ctx context.Context, records SleepRecords, owner Owner
 // resume resumes the owner's actor and returns the launcher link that its connection serves. The record takes the
 // resume before the call, unless prior is that record already; the call goes until Agent Substrate answers; the
 // record takes what the answer said of the actor (recordAnswer), its new activation and its volumes, before the
-// launcher's link; and the record says the actor runs only once its launcher serves the link. A resume of an actor that runs can be refused
+// launcher's link; a link that comes while the record holds no activation, as after a refused resume of an actor that
+// ran already, has the resume sent again for it (resumeForActivation); and the record says the actor runs only once its
+// launcher serves the link. A resume of an actor that runs can be refused
 // while its launcher reconnects, so a refusal counts only when no link comes within launchBound: the transition then
 // ends, and the record holds what prior held. A launcher that does not connect after a resume leaves the transition
 // recorded, so the next settle sends the resume again.
@@ -238,11 +240,89 @@ func (r *Runtime) resume(ctx context.Context, records SleepRecords, owner Owner,
 		}
 		return nil, back, refused
 	}
+	if owner.Activation == "" {
+		// The link came with no activation in the record, as after a refused resume of an actor that ran already:
+		// each role's hello is admitted only in the activation the record holds, so the resume goes again.
+		owner = r.resumeForActivation(ctx, owner)
+	}
 	running, err := records.RecordSleep(ctx, owner.UID, owner.Revision, Sleep{})
 	if err != nil {
 		return nil, owner, fmt.Errorf("record actor %s running: %w", owner.Name, err)
 	}
 	return link, running, nil
+}
+
+// resumeForActivation sends ResumeActor again for the owner's actor, whose launcher serves its link while the record
+// holds no activation, and records what the answer says of the actor (recordAnswer). Agent Substrate answers the
+// resume of an actor that runs with no error and the actor as it runs, its activation among it (Resumed false; the
+// pinned fork's controlapi ResumeActor, and atefake's lifecycle.go). A refusal, no answer or an answer that names no
+// activation leaves the record as it is, so each role's hello is still refused. The caller holds the actor's lock.
+func (r *Runtime) resumeForActivation(ctx context.Context, owner Owner) Owner {
+	ref := substrate.Ref{Atespace: owner.Atespace, Name: owner.Name, UID: owner.UID}
+	var answered substrate.Actor
+	err := r.resend(ctx, owner, "ResumeActor", func(ctx context.Context) error {
+		actor, err := r.substrate.ResumeActor(ctx, ref)
+		answered = actor
+		return err
+	})
+	if err != nil {
+		r.log.Warn("actor runtime: the resume sent again for the activation of an actor whose launcher serves its link is refused or unanswered; its roles' hellos stay refused",
+			"actor", owner.Name, "uid", owner.UID, "error", err)
+		return owner
+	}
+	recorded, err := r.recordAnswer(ctx, owner, answered)
+	if err != nil {
+		r.log.Warn("actor runtime: the activation the resume sent again answered cannot be recorded; the actor's roles' hellos stay refused",
+			"actor", owner.Name, "uid", owner.UID, "error", err)
+		return owner
+	}
+	if recorded.Activation == "" {
+		r.log.Warn("actor runtime: the resume sent again for an actor whose launcher serves its link names no activation; its roles' hellos stay refused",
+			"actor", owner.Name, "uid", owner.UID)
+	}
+	return recorded
+}
+
+// activationFor is the owner record of a role hello that found it holding no activation while the actor's launcher
+// serves its link, as after a daemon restart that left a resume's answer unrecorded. One such hello at a time, and
+// only while no spawn, stop, cleanup or transition holds the actor's lock, sends ResumeActor again and records the
+// answer (resumeForActivation); the hellos that wait for it read the record it wrote. An actor whose record is not
+// intended running, holds a transition, or has no open launcher link is not resumed: nothing says that it runs.
+func (r *Runtime) activationFor(ctx context.Context, owner Owner) (Owner, error) {
+	held, _ := r.activations.LoadOrStore(owner.UID, make(chan struct{}, 1))
+	gate := held.(chan struct{})
+	select {
+	case gate <- struct{}{}:
+	case <-ctx.Done():
+		return owner, ctx.Err()
+	}
+	defer func() { <-gate }()
+	unlock, locked := r.tryLock(owner.Key)
+	if locked {
+		defer unlock()
+	}
+	current, ok, err := r.owners.ByUID(ctx, owner.UID)
+	switch {
+	case err != nil:
+		return owner, err
+	case !ok || current.Deleting() || current.Activation != "" || !locked:
+		return current, nil
+	}
+	records, err := r.sleepRecords()
+	if err != nil {
+		return current, err
+	}
+	sleep, err := sleepOf(ctx, records, current.UID)
+	if err != nil {
+		return current, err
+	}
+	if sleep.Suspended || sleep.Transition != "" || sleep.Phase != "" {
+		return current, nil
+	}
+	if link := r.links.Link(current.UID, current.UID); link == nil || link.Closed() {
+		return current, nil
+	}
+	return r.resumeForActivation(ctx, current), nil
 }
 
 // endRescue ends the rescue that the owner's record holds once the removal of its pod is confirmed: the record then
