@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -100,7 +101,7 @@ func (s *roleService) ask(ctx context.Context, verb string, caller *roleCaller, 
 		return nil, err
 	}
 	call := nats.NewMsg(subject)
-	call.Data, call.Reply = body, s.replies+"."+id.New()
+	call.Data = body
 	if verb != native.RoleSendVerb {
 		authority, err := native.EncodeRoleRequestAuthority(s.authority(caller))
 		if err != nil {
@@ -108,6 +109,11 @@ func (s *roleService) ask(ctx context.Context, verb string, caller *roleCaller, 
 		}
 		call.Header.Set(native.RoleAuthorityHeader, string(authority))
 	}
+	return s.request(ctx, call)
+}
+
+func (s *roleService) request(ctx context.Context, call *nats.Msg) ([]byte, error) {
+	call.Reply = s.replies + "." + id.New()
 	conn := s.conn()
 	if conn == nil || !conn.IsConnected() {
 		return nil, fmt.Errorf("%w: %w", errRoleServiceAbsent, nats.ErrDisconnected)
@@ -178,6 +184,47 @@ func (s *roleService) release(ctx context.Context, caller roleCaller, release na
 func (s *roleService) holders(ctx context.Context, after string) (native.RoleHoldersAnswer, error) {
 	return askRoleService(ctx, s, native.RoleHoldersVerb, nil, native.RoleHoldersRequest{After: after},
 		native.EncodeRoleHoldersRequest, native.DecodeRoleHoldersAnswer)
+}
+
+func (s *roleService) replacedBy(ctx context.Context, session string) ([]string, error) {
+	if !native.ValidNativeSessionID(session) {
+		return nil, nil
+	}
+	subject, err := native.RoleChainSubject(native.RoleChainCallerListener, s.identity)
+	if err != nil {
+		return nil, err
+	}
+	var successors []string
+	for ask := (native.RoleChainRequest{Kind: native.RoleChainKindReplacedBy, Session: session}); ; {
+		call := nats.NewMsg(subject)
+		if call.Data, err = native.EncodeRoleChainRequest(ask); err != nil {
+			return nil, err
+		}
+		raw, err := s.request(ctx, call)
+		if err != nil {
+			return nil, err
+		}
+		page, err := native.DecodeRoleChainAnswer(raw, ask)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %w", errRoleServiceSilent, err)
+		}
+		switch page.Outcome {
+		case native.RoleChainOutcomePage:
+		case native.RoleChainOutcomeRestart:
+			successors, ask.Continuation = nil, ""
+			continue
+		default:
+			return nil, fmt.Errorf("%w: it answered %s", errRoleServiceSilent, strings.TrimSpace(page.Outcome+" "+page.Reason))
+		}
+		for _, row := range page.Rows {
+			if row.Predecessor == session {
+				successors = append(successors, row.Successor)
+			}
+		}
+		if ask.Continuation = page.Continuation; ask.Continuation == "" {
+			return successors, nil
+		}
+	}
 }
 
 // tooLarge says whether the service refuses send for its size, by the limit of its request or by what it stores.

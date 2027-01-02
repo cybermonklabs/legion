@@ -53,7 +53,7 @@ func sessionSuccessors(ctx context.Context, d *listenerDeps, sessionID string, s
 		return listenerwire.SessionSuccessors{SessionID: sessionID, Successors: []string{}}, nil
 	}
 	sanitize := scope != nil || hold.mayHide()
-	principal, successors, err := handoverSuccessors(ctx, d.clk(), d.client, d.known, sessionID)
+	principal, successors, err := handoverSuccessors(ctx, d, sessionID)
 	readPending := errors.Is(err, session.ErrKnownSessionsUnavailable)
 	if err != nil && !readPending {
 		return none, successorFailure(logger, sessionID, err, sanitize)
@@ -103,39 +103,52 @@ func successorFailure(logger *logging.Logger, sessionID string, err error, sanit
 
 var errSuccessorUnchecked = errors.New("a session in its chain of successors could not be checked")
 
-func handoverSuccessors(ctx context.Context, clk clock.Timeouts, client *bus.Client, known *session.KnownSessions, sessionID string) (string, []string, error) {
-	principal, state, err := recordedPrincipal(ctx, clk, known, sessionID)
-	if err == nil && state == principalUnavailable {
+var errLinksUnread = errors.New("this listener cannot read whether the role service knows more sessions that replaced it")
+
+func handoverSuccessors(ctx context.Context, d *listenerDeps, sessionID string) (string, []string, error) {
+	principal, state, err := recordedPrincipal(ctx, d.clk(), d.known, sessionID)
+	switch {
+	case err != nil:
+		return "", []string{}, err
+	case state == principalUnavailable:
 		return "", nil, session.ErrKnownSessionsUnavailable
 	}
-	if err != nil || state != principalRecorded {
-		return "", []string{}, err
+	recorded := state == principalRecorded
+	linked, err := d.sides.linksSessions(ctx)
+	if err != nil {
+		return "", nil, fmt.Errorf("%w: %w", errLinksUnread, err)
+	}
+	if !recorded && !linked {
+		return "", []string{}, nil
 	}
 	named := map[string]bool{sessionID: true}
 	successors := []string{}
 	for from := []string{sessionID}; len(from) > 0; {
 		var next []string
 		for _, replaced := range from {
-			listed, err := client.HandoverSuccessors(ctx, replaced)
+			listed, err := successorsOf(ctx, d, replaced, linked)
 			if err != nil {
 				if replaced != sessionID {
 					err = successorUnchecked{err: err}
 				}
 				return "", nil, err
 			}
-			for _, successor := range listed {
+			for successor, ofOnePrincipal := range listed {
 				if named[successor] {
 					continue
 				}
-				named[successor] = true
-				other, state, err := recordedPrincipal(ctx, clk, known, successor)
+				other, state, err := recordedPrincipal(ctx, d.clk(), d.known, successor)
 				if err != nil {
 					return "", nil, successorUnchecked{err: err}
 				}
 				if state == principalUnavailable {
 					return "", nil, session.ErrKnownSessionsUnavailable
 				}
-				if state == principalRecorded && other == principal {
+				if recorded && state == principalRecorded {
+					ofOnePrincipal = other == principal
+				}
+				if ofOnePrincipal {
+					named[successor] = true
 					successors = append(successors, successor)
 					next = append(next, successor)
 				}
@@ -145,6 +158,30 @@ func handoverSuccessors(ctx context.Context, clk clock.Timeouts, client *bus.Cli
 	}
 	slices.Sort(successors)
 	return principal, successors, nil
+}
+
+func successorsOf(ctx context.Context, d *listenerDeps, replaced string, linked bool) (map[string]bool, error) {
+	recorded, err := d.client.HandoverSuccessors(ctx, replaced)
+	if err != nil {
+		return nil, err
+	}
+	listed := make(map[string]bool, len(recorded))
+	for _, successor := range recorded {
+		listed[successor] = false
+	}
+	if !linked {
+		return listed, nil
+	}
+	ctx, cancel := clock.WithShownTimeout(d.clk(), ctx, sendRequestBound(handoverReadBound))
+	defer cancel()
+	links, err := d.sides.service.replacedBy(ctx, replaced)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errLinksUnread, err)
+	}
+	for _, successor := range links {
+		listed[successor] = true
+	}
+	return listed, nil
 }
 
 func shownSuccessors(ctx context.Context, scope *edgeScope, sessions *session.SessionRegistry, successors []string) ([]string, error) {

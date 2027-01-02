@@ -6,14 +6,20 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func TestASuccessorGetsItsPredecessorsDirectMailAndNoCopyOfARoleOfTheService(t *testing.T) {
@@ -84,4 +90,89 @@ func TestASuccessorGetsItsPredecessorsDirectMailAndNoCopyOfARoleOfTheService(t *
 	if t.Failed() {
 		t.Log(fmt.Sprintf("the role service: %s", rig.serviceLogs), contracts.LegacyAgentSubject(sidesOther))
 	}
+}
+
+func TestWhoReplacedASessionIsJoinedFromTheListenersRecordsAndTheRoleServicesLinks(t *testing.T) {
+	t.Parallel()
+	const (
+		second  = "ses_sides_second"
+		unknown = "ses_sides_on_the_new_path_alone"
+		branch  = "ses_sides_branch"
+		left    = "ses_sides_of_another_principal"
+		last    = "ses_sides_last"
+		another = "INFRA.another"
+		third   = "INFRA.third"
+	)
+	rig := newLateSidesRig(t, straight, func(*natsgo.Conn) {})
+	rolestoretest.WriterBack(t, rig.admin, time.Hour)
+	first := rig.registerAs(t, sidesHolder, sidesPerson, native.TokenMemberFull, "INFRA")
+	for _, sessionID := range []string{second, branch, last} {
+		rig.registerAs(t, sessionID, sidesPerson, native.TokenMemberFull, "INFRA")
+	}
+	replacedAtTheListener := func(role, replaced, successor string) {
+		t.Helper()
+		writeHandoverRecords(t, rig.harness.client, bus.HandoverSubject(role, replaced, successor))
+	}
+	replacedAtTheService := func(role, replaced, successor string) {
+		t.Helper()
+		scope := namedScope(sidesPerson, "INFRA")
+		for _, claim := range []struct{ session, previous string }{{replaced, ""}, {successor, replaced}} {
+			if answer := rig.claimsItself(t, claim.session, role, scope, native.RoleClaimModeHard, claim.previous); answer.Result != native.RoleClaimResultHeld {
+				t.Fatalf("%s claims %s: %+v", claim.session, role, answer)
+			}
+		}
+		if !rig.linked(t, successor, replaced) {
+			t.Fatalf("the service wrote no link from %s to %s", successor, replaced)
+		}
+	}
+	names := func(when string, want ...string) {
+		t.Helper()
+		_, answered, err := successorsForDispatch(testwait.Context(t), rig.deps, rig.harness.config.logger, listenerwire.SessionsSuccessorsRequest{RequestID: "request-1", SessionID: sidesHolder})
+		if err != nil {
+			t.Fatalf("%s: %v\n%s", when, err, rig.serviceLogs)
+		}
+		got := answered.(listenerwire.SessionsSuccessorsAnswer).Successors
+		slices.Sort(want)
+		if !slices.Equal(got.Successors, want) || got.Principal == "" || got.ReadPending {
+			t.Errorf("%s: %+v, want %v with their principal", when, got, want)
+		}
+	}
+	saysThatItDoesNotKnow := func(when string) {
+		t.Helper()
+		if _, answered, err := successorsForDispatch(testwait.Context(t), rig.deps, rig.harness.config.logger, listenerwire.SessionsSuccessorsRequest{RequestID: "request-2", SessionID: sidesHolder}); !errors.Is(err, errLinksUnread) {
+			t.Errorf("%s the listener answers Dispatch %+v (%v), want that it does not know", when, answered, err)
+		}
+		requireStatus(t, rig.call(t, http.MethodGet, first, "/v1/sessions/"+sidesHolder+"/successors", ""), http.StatusServiceUnavailable, when)
+	}
+
+	replacedAtTheListener(sidesSmall, sidesHolder, second)
+	names("before anybody wrote who serves a group, and with no role service", second)
+
+	rig.serve(t, onListener(sidesSmall), onService())
+	saysThatItDoesNotKnow("while no role service runs")
+	rig.startService(t)
+	names("once the service runs and has no link", second)
+
+	replacedAtTheService(sidesRole, second, unknown)
+	replacedAtTheService(another, second, branch)
+	replacedAtTheService(third, branch, left)
+	recordKnown(t, rig.deps.known, session.KnownSession{SessionID: left, Principal: sidesAnother})
+	replacedAtTheListener("INFRA.fourth", unknown, last)
+	names("with a chain that changes sides two times and parts once", second, unknown, branch, last)
+
+	service := rig.deps.sides.service
+	edge, err := newRoleService(service.conn, "test-machine", []string{"INFRA"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig.deps.sides.service = edge
+	names("at a listener of some projects alone", second)
+	rig.deps.sides.service = service
+
+	rig.stopService(t)
+	saysThatItDoesNotKnow("while the role service does not answer")
+	rig.startService(t)
+	names("once it answers again", second, unknown, branch, last)
+	rig.loseKeys()
+	saysThatItDoesNotKnow("while the listener cannot read who serves a group")
 }

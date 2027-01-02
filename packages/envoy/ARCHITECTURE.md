@@ -3419,6 +3419,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - A handover gives a replaced session's mail only to a session whose known-session record names the same principal as the replaced session's.
   A replaced session with no record gives no access: its handover waits with nothing copied, and the successor is told, until a record shows that link or the handover's life ends.
 
+- Two places know which session replaced another: the listener's handover records, and, from the first move of a group of roles on, the links that the role service writes for the claims that it grants.
+  A chain can change from one to the other with each session, so a listener that is asked who replaced a session joins both, and asks both again for each session that it finds.
+  A successor that is missing in the answer has its reply refused for good, so where the role service does not answer, or the listener cannot read who serves a group, the listener says that it does not know, and Dispatch has the reply tried again.
+  Where nobody has ever written who serves a group, and no place of a move stands in the log, the role service has no link, and the listener answers from its own records, so such a stack does not depend on the service.
+  The service links two sessions of one principal alone, so its word is enough for a session that has never registered with a listener and has no known-session record; a record that names another principal still takes a session out.
+  A listener of some projects alone does not ask, since a chain can name sessions of other projects, and Dispatch asks no such listener.
+
 - The listener's copy of the role claims serves lists; every act on a role reads the claim from the bucket, since the copy can lag it.
 
 - No log line of Dispatch's server holds a name that a person or an agent gave to a document.

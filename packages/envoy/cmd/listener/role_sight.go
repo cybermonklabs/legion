@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 )
 
@@ -159,6 +160,22 @@ func (s *roleSides) neverMoved(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+func (s *roleSides) linksSessions(ctx context.Context) (bool, error) {
+	if s == nil || s.service.scope.Scope != native.RoleScopeAll {
+		return false, nil
+	}
+	now := s.now()
+	if now.small.none && !now.rest.read() && now.unfit(now.small) == "" {
+		return false, s.neverMoved(ctx)
+	}
+	for i, key := range []roleKey{now.small, now.rest} {
+		if why := now.unfit(key); why != "" {
+			return false, fmt.Errorf("who serves the group of roles %s is not known: %s", roleKeys[i], why)
+		}
+	}
+	return true, nil
 }
 
 func (k roleKey) note(atLeader bool) rolelease.GroupNote {
