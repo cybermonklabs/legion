@@ -1,0 +1,14 @@
+Fault: a review's pass stops standing once the open pull request's head moves, so each forward merge of main asks for a fresh planned review
+Expect: attempt [0-9a-f-]+ of default/review no longer stands after the event
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_standing.go b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+index 426c680b647..078f4c787fd 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_standing.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+@@ -192,2 +192,7 @@ func (w *TaskWorkflow) attemptPassStands(a *TaskAttempt) bool {
+ 	}
++	if latest := a.LatestLaunch(); w.TaskForAttempt(a).ReviewsWork() && latest != nil && latest.Placement != nil {
++		if pull := w.Pull(latest.Placement.Repository, latest.Placement.PullRequest); pull != nil && pull.State == "open" && pull.Head != a.Report.Commit {
++			return false
++		}
++	}
+ 	return w.InputsCurrent(a) && !w.missingMergeCheckHead(a)
