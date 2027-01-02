@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -112,6 +113,9 @@ func inV8(engine *editorengine.Engine, spent *speed) doctext.Codec {
 		},
 	}
 }
+
+// TestMain runs the tests with the harness of the API tests.
+func TestMain(m *testing.M) { os.Exit(testserver.RunTests(m)) }
 
 func body(row int, issue string) string {
 	words := strings.Repeat(fmt.Sprintf("The run of row %d reads `go.mod` and **writes** the table. ", row), 2)
