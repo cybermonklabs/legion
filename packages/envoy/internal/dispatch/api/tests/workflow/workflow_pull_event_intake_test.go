@@ -475,7 +475,7 @@ func checkOlderDaemonRenameLaunch(t *testing.T, f testserver.TaskSettlementFixtu
 		if got.Placement == nil || *got.Placement != want || got.ReportWriteRoute != report.DurableWriteRoute {
 			t.Fatalf("confirmation = %+v, want durable placement %+v", got, want)
 		}
-		return response.Body.String()
+		return apitest.WithoutRecipients(t, response)
 	}
 	first := confirm(1, binding)
 	if replay := confirm(1, binding); replay != first {
@@ -720,6 +720,9 @@ func TestDefaultCheckerRecoversRepositoryProofAfterReadingARenamedPull(t *testin
 		t.Fatalf("the refused confirmation stored %d launches", n)
 	}
 
+	if err := delivery.RecordReconcileProgress(ctx, pool, "repository-identities", "~", time.Now()); err != nil {
+		t.Fatalf("leave the pass no repository name to ask GitHub for: %v", err)
+	}
 	runLegacyPullReconcile(t, rig)
 	if current := read(); current.InRepository == nil || !*current.InRepository {
 		t.Fatalf("the recovery sweep did not restore proof to the original row: %+v", current)

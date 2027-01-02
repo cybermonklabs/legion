@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
 --- a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
 +++ b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go
-@@ -616,7 +616,7 @@
+@@ -648,7 +648,7 @@
  	if err := checkReportHandoffText(input.Body); err != nil {
  		return write.keepRefusal(launch.Number, err)
  	}

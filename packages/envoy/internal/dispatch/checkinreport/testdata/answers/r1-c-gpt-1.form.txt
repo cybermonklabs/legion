@@ -1,0 +1,23 @@
+# Check-in for ACME-7: Each customer gets a report of their monthly usage by email on the 2nd of the month
+# Write after each colon. Lines that start with # are from Dispatch, and it ignores them.
+# Deadline: 2 Jan 12:00Z. No forecast: the email task has no estimate, and the test send waits for it. 2 of 6 tasks done.
+Overall: Yes, the portal’s Files tab can show the reports once the December totals match invoices, with about an hour of setup. Email is stuck with no finish estimate and must work by 08:00Z on 2 Jan for the four-hour rollout before noon.
+# Finished since your last check-in (31 Dec 22:00Z), by Dispatch's record: backfill (1 Jan 02:05Z).
+Finished: Loaded 12 months of usage and verified it against the source for all 1,482 customers with no differences.
+Doing: We expect the December files for review around 06:30Z today and the help page draft around 06:00Z. The rollout waits for verified files and working email, then starts with five customers.
+# One line for each thing that waits: "Blocked <task or thing>: <what it waits for>". If nothing waits: "Blocked: nothing".
+# Dispatch records that mailer waits since 1 Jan 01:12Z.
+Blocked mailer: None of 14 test emails reached our inbox despite delivery receipts, and we don’t know why. Operations can fix the missing sender records, and a mail administrator can check quarantine.
+# What Pat must decide or do, with your recommendation; or "nothing".
+From you: I recommend using the portal with a banner if email misses that cutoff. Please confirm we can use that fallback and email customers once delivery works.
+
+# One line for each task under way. Dispatch shows the task's name and these facts above your line.
+# export: "Make each customer's monthly CSV file from the table"
+#   implement, open since 1 Jan 02:40Z · 11.3 h of 6 h expected · sent back 2 times · PRs: #4410 open
+Task export: Work resumed at 02:40Z. All 1,482 totals matched invoices to the cent on November test data, and the December result is pending.
+# mailer: "Email each customer their CSV file from billing@acme-usage.com"
+#   implement, open since 31 Dec 20:30Z · 8.0 h, no estimate · never sent back · waits since 1 Jan 01:12Z · PRs: #4433 open
+Task mailer: Operations hasn’t replied. We’ll try an outside inbox at 05:00Z to narrow down where delivery is failing.
+# docs: "Write the help page that tells customers what the report shows"
+#   implement, open since 1 Jan 03:55Z · 0.6 h of 2 h expected · never sent back
+Task docs: The draft is halfway done and covers the columns, time zones, rounding and where to get help.

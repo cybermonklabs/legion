@@ -307,6 +307,14 @@ export function issueResultsBody() {
   };
 }
 
+export type ChecksBody = Readonly<Record<string, unknown>> & {
+  readonly checks: readonly unknown[];
+};
+
+export function checksPageBody({ checks, ...around }: ChecksBody) {
+  return { ...around, items: checks, total: checks.length, limit: 200, offset: 0 };
+}
+
 export function checkResultRecordedBody() {
   return {
     result: checkResultBody(),
@@ -428,6 +436,7 @@ export function finishedIssueBody() {
     ended_at: "2026-01-02T03:01:05Z",
     duration_seconds: 5400,
     failed_steps: 1,
+    failures: 1,
     set_model_steps: { on: 3, off: 1, unknown: 2 },
     fixes: 1,
   };

@@ -229,8 +229,12 @@ A session id longer than 1,905 bytes gets no row, and the pass logs its event.
 The file text extractor claims the latest owed version first, so that a version inserted during the backfill does not wait for every older file.
 A version that the release before inserts during a roll has a lane of its own, so it is read at once.
 Where a search items worker of the release before takes that version's queue row first, search finds the file only after the roll, and only with `DISPATCH_FILE_SEARCH=all`.
-The backlog lane, which reads the files stored before this server started, pauses 30 s for each MiB of text so that it does not hold up other search writes; with thousands of files it takes days.
+The backlog lane, which reads the files stored before this server started, takes at most 250,000 bytes of text a second, so that it does not hold up other search writes.
+It counts only the text that a search reads, at most 64 KiB of each file.
+It also stands still while at least `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` other clients of the database are in a transaction, as [the two search fills](/legion/dispatch/running-dispatch/) do, and its log says when such a pause starts and ends.
 Only with `DISPATCH_FILE_SEARCH=all` does that lane also bring into the search table each stored text file that the table lacks, a file that another process left out during a roll among them.
+Of such files it takes up to 100 at once, with at most 1 MiB of such text together.
+So 200,000 files with 5 GB of such text take about six hours on a database that is not busy.
 
 ### The version pass
 

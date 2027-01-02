@@ -218,10 +218,12 @@ const BoundPullObservationOrder = `p.event_at desc nulls last, p.checked_at desc
 // to its own repository. A false value records a negative observation, and
 // null means there is no current repository observation.
 const PullRequestRepositoryProof = `case
-	when (h.number, h.pull_repository_id, h.pull_request_id, h.head_sha, h.event_at) in (
-		select deleted.number, deleted.pull_repository_id, deleted.pull_request_id, deleted.head_sha, deleted.event_at
-		from pull_request_heads deleted
-		where deleted.verified_head_repository = ''
+	when exists (
+		select from pull_request_heads deleted
+		where deleted.number = h.number
+		  and deleted.pull_repository_id = h.pull_repository_id and deleted.pull_request_id = h.pull_request_id
+		  and deleted.head_sha = h.head_sha and deleted.event_at = h.event_at
+		  and deleted.verified_head_repository = ''
 		  and deleted.pull_repository_id > 0 and deleted.pull_request_id > 0
 		  and deleted.verified_repository_pull_repository_id = deleted.pull_repository_id
 		  and deleted.verified_repository_pull_request_id = deleted.pull_request_id

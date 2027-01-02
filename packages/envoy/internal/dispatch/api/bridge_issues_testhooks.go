@@ -6,6 +6,7 @@ import (
 	"context"
 
 	"net/http"
+	"reflect"
 
 	"time"
 
@@ -22,6 +23,8 @@ import (
 
 // What the tests of issues alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
+
+func ItemUnionArmsForTest(row reflect.Type) map[string]reflect.Type { return itemUnions[row].Arms }
 
 type IssueStreamFieldsForTest struct {
 	Reader *lists.IssueBlock

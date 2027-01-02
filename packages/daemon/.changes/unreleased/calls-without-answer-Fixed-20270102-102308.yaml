@@ -1,0 +1,9 @@
+kind: Fixed
+body: >-
+  After an Oh My Pi agent or its pod ended in the middle of a turn, the agent's next turn now
+  names the tool calls that got no answer. Oh My Pi leaves such calls out when it opens the
+  conversation again. So the agent read that there were none, and did not check what they had done.
+  The launcher now reads them in the saved conversation.
+time: 2027-01-02T10:23:08Z
+custom:
+    Issue: calls-without-answer

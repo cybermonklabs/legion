@@ -28,6 +28,7 @@ type searchBootConfig struct {
 	SearchIndexJoinsInSteps  bool
 	SearchLiveMean           bool
 	SearchPagesWarmBytes     int64
+	SearchConditionStops     bool
 	MeaningVectorsFillPacing duty.FillPacing
 	MeaningGraphBuild        store.GraphBuildBudget
 	MeaningVectorPrewarm     searchkit.MeaningVectorPrewarm
@@ -62,6 +63,9 @@ func collectBootSearchCore(env settingValues, boot bootConfig, problems *setting
 	problems.invalid(searchKeywordMeanSetting, err)
 	boot.SearchPagesWarmBytes, _, err = integerSetting(env, searchPagesWarmBytesSetting)
 	problems.invalid(searchPagesWarmBytesSetting, err)
+	conditionStopOff, err := fillOff(env, searchConditionStopSetting)
+	boot.SearchConditionStops = !conditionStopOff
+	problems.invalid(searchConditionStopSetting, err)
 	boot.MeaningVectorsFillPacing = meaningVectorsFillPacing(env, problems)
 	boot.MeaningGraphBuild = meaningGraphBuildBudget(env, problems)
 	boot.MeaningVectorPrewarm = meaningVectorPrewarm(env, problems)

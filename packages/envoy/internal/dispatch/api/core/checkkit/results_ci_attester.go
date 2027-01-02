@@ -2,11 +2,16 @@ package checkkit
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -28,6 +33,20 @@ type ciAttesterPlan struct {
 	roleTypes map[string]string
 	runs      []workflowstore.StepRead
 	holders   []legionkit.IssueRoleHolderSetRecord
+}
+
+// OweCIAttesters asks for a new settlement of each check whose result without a CI job the runs of
+// issue decide. A trigger does so when a step node changes, and none watches the attempts of tasks,
+// so each write that changes what annotateCIAttesters reads of an attempt calls it.
+func OweCIAttesters(ctx context.Context, tx pgx.Tx, issue string) error {
+	_, err := tx.Exec(ctx, `
+		with owed as materialized (select check_states_owe_ci_attesters(array[$1::text]) as issues)
+		select merge_window_dispatch_rows(issues, 'result', 'workflow-task-attempts', clock_timestamp())
+		from owed where cardinality(issues) > 0`, issue)
+	if err != nil {
+		return fmt.Errorf("owe the checks that the runs of %s attest: %w", issue, err)
+	}
+	return nil
 }
 
 func ciResultRoleRefused(result *displaymodel.CheckResult) bool {
@@ -53,14 +72,14 @@ func annotateCIAttesters(ctx context.Context, q store.Queryer, results map[strin
 			}
 			basis, read := plans[result.IssueKey]
 			if !read {
-				var err error
-				basis.runs, err = workflowstore.IssueSteps(ctx, q, result.IssueKey)
+				runs, err := workflowstore.IssuesRuns(ctx, q, []string{result.IssueKey}, nil)
 				if err != nil {
 					return err
 				}
+				basis.runs = runs[result.IssueKey]
 				for i := range basis.runs {
 					run := &basis.runs[i]
-					if run.Kind == workflowstore.StepKindStep && run.Session == "" && run.EndedAt == nil && run.Agent != "" {
+					if run.Kind == workflowstore.StepKindStep && run.Session == "" && len(run.Starts) == 0 && run.EndedAt == nil && run.Agent != "" {
 						set, _, err := legionkit.ReadIssueRoleHolderSet(ctx, q, result.IssueKey)
 						if err != nil {
 							return err
@@ -74,24 +93,13 @@ func annotateCIAttesters(ctx context.Context, q store.Queryer, results map[strin
 				}
 				plans[result.IssueKey] = basis
 			}
-			step := basis.recordingStep(*result)
-			var stepType string
-			if step != nil {
-				stepType = step.Type
-			}
-			if stepType == "" {
-				switch result.Role {
-				case "tester":
-					stepType = "testing"
-				case "reviewer":
-					stepType = "review"
-				}
-			}
-			if stepType != "testing" && stepType != "review" {
+			step, types := basis.recordingStep(*result)
+			tests, reviews := ciAttesterTypes(result.Role, types)
+			if !tests && !reviews {
 				result.NotCounted = notCIResultRole
 				continue
 			}
-			if stepType == "testing" {
+			if tests {
 				continue
 			}
 			if !basis.readPlan {
@@ -103,7 +111,7 @@ func annotateCIAttesters(ctx context.Context, q store.Queryer, results map[strin
 				if basis.plan != nil && basis.plan.Document != nil {
 					basis.roleTypes, err = ciPlanRoleTypes(ctx, q, *basis.plan.Document)
 					if err != nil {
-						return err
+						return storedPlanErrorTold(ctx, q, result.IssueKey, basis.plan.Document.Version, err)
 					}
 				}
 				basis.readPlan = true
@@ -162,6 +170,29 @@ func ciPlanRoleTypes(ctx context.Context, q store.Queryer, doc workflowstore.Pla
 	return roles, nil
 }
 
+type storedPlanError struct {
+	words string
+	cause error
+}
+
+func (e *storedPlanError) Error() string { return e.words }
+
+func (e *storedPlanError) Is(target error) bool { return errors.Is(e.cause, target) }
+
+func storedPlanErrorTold(ctx context.Context, q store.Queryer, issue string, version int, err error) error {
+	if store.ReadSQLState(err).PgError() != nil {
+		return err
+	}
+	ctx, _, viewerErr := core.SnapshotViewerOf(ctx, q)
+	switch {
+	case errors.Is(viewerErr, core.ErrNoRequestViewer):
+		return err
+	case viewerErr == nil && core.IssueKeySeen(ctx)(issue):
+		return &storedPlanError{words: fmt.Sprintf("The stored plan of %s at version %d could not be read.", issue, version), cause: err}
+	}
+	return &storedPlanError{words: "A stored plan could not be read.", cause: err}
+}
+
 func (b ciAttesterPlan) taskOf(step *workflowstore.StepRead) *workflowstore.PlanTask {
 	if b.plan == nil {
 		return nil
@@ -169,15 +200,31 @@ func (b ciAttesterPlan) taskOf(step *workflowstore.StepRead) *workflowstore.Plan
 	if len(b.plan.Tasks) == 1 {
 		return &b.plan.Tasks[0]
 	}
-	if step != nil {
+	if step != nil && !b.plan.TaskForm() {
 		return b.task(step.Task)
 	}
 	return nil
 }
 
-func (b ciAttesterPlan) recordingStep(result displaymodel.CheckResult) *workflowstore.StepRead {
+func ciAttesterTypes(role string, types []string) (tests, reviews bool) {
+	if !slices.ContainsFunc(types, func(roleType string) bool { return roleType != "" }) {
+		return role == "tester", role == "reviewer"
+	}
+	for _, roleType := range types {
+		switch {
+		case roleType == "testing":
+		case report.IsReviewTaskRole("", roleType):
+			reviews = true
+		default:
+			return false, false
+		}
+	}
+	return !reviews, reviews
+}
+
+func (b ciAttesterPlan) recordingStep(result displaymodel.CheckResult) (step *workflowstore.StepRead, types []string) {
 	if result.Session == "" {
-		return nil
+		return nil, nil
 	}
 	var claim string
 	for i := range b.holders {
@@ -188,22 +235,29 @@ func (b ciAttesterPlan) recordingStep(result displaymodel.CheckResult) *workflow
 			break
 		}
 	}
-	var active *workflowstore.StepRead
+	ofResult := func(pull *workflowstore.StepPullRequest) bool {
+		return pull == nil || result.CommitRepo == nil || strings.EqualFold(pull.Repo, *result.CommitRepo)
+	}
 	for i := len(b.runs) - 1; i >= 0; i-- {
 		run := &b.runs[i]
 		if run.Kind != workflowstore.StepKindStep || run.Role != result.Role ||
-			run.StartedAt == nil || run.StartedAt.After(result.CreatedAt) ||
-			(run.PullRequest != nil && result.CommitRepo != nil && !strings.EqualFold(run.PullRequest.Repo, *result.CommitRepo)) {
+			run.StartedAt == nil || run.StartedAt.After(result.CreatedAt) {
 			continue
 		}
-		if run.Session == result.Session {
-			return run
+		var recorded []string
+		for _, start := range run.StartsAt(result.Session, result.CreatedAt) {
+			if ofResult(start.PullRequest) {
+				recorded = append(recorded, start.Type)
+			}
 		}
-		if active == nil && claim != "" && run.Agent == claim && run.Session == "" && run.EndedAt == nil {
-			active = run
+		if len(recorded) > 0 {
+			return run, recorded
+		}
+		if step == nil && claim != "" && run.Agent == claim && run.Session == "" && len(run.Starts) == 0 && run.EndedAt == nil && ofResult(run.PullRequest) {
+			step, types = run, []string{run.Type}
 		}
 	}
-	return active
+	return step, types
 }
 
 func (b ciAttesterPlan) task(id string) *workflowstore.PlanTask {

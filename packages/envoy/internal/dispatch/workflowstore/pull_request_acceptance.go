@@ -2,6 +2,7 @@ package workflowstore
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/commitid"
@@ -24,11 +25,11 @@ func IsLegionPR(ctx context.Context, q store.Queryer, issueKey, repo string, num
 	if IsLegionBranch(issueKey, headBranch) {
 		return true, nil
 	}
-	runs, err := IssueSteps(ctx, q, issueKey)
+	runs, err := IssuesRuns(ctx, q, []string{issueKey}, nil)
 	if err != nil {
 		return false, err
 	}
-	return hasProvenDaemonRun(runs, repo, number), nil
+	return hasProvenDaemonRun(runs[issueKey], repo, number), nil
 }
 
 // IsLegionBranch reports whether headBranch is the issue's default or task branch.
@@ -42,13 +43,11 @@ func IsLegionBranch(issueKey, headBranch string) bool {
 }
 
 func hasProvenDaemonRun(runs []StepRead, repo string, number int) bool {
-	for i := range runs {
-		run := &runs[i]
-		if namesPullRequest(run.PullRequest, repo, number) && run.MadeByDaemon() {
-			return true
-		}
-	}
-	return false
+	names := func(pr StepPullRequest) bool { return namesPullRequest(&pr, repo, number) }
+	return slices.ContainsFunc(runs, func(run StepRead) bool {
+		return run.recorded != nil && names(*run.recorded) && run.MadeByDaemon() ||
+			run.TeamProject != "" && slices.ContainsFunc(run.PullRequests, names)
+	})
 }
 
 func namesPullRequest(pr *StepPullRequest, repo string, number int) bool {

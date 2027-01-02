@@ -3,9 +3,9 @@
 # must fail: TestAPoolIsWholeAgainAfterTheServerEndedItsConnections
 --- a/packages/envoy/internal/cipher/logindb/logindb.go
 +++ b/packages/envoy/internal/cipher/logindb/logindb.go
-@@ -123,7 +123,7 @@
- 	config.MaxConns, config.MinConns, config.MinIdleConns = int32(size), int32(size), 0
- 	config.MaxConnLifetimeJitter = max(config.MaxConnLifetimeJitter, config.MaxConnLifetime)
+@@ -126,7 +126,7 @@
+ 	// A login finds each row by a key. A plan kept while a table was nearly empty would read all of it at each login once it is full.
+ 	pgdsn.SetRuntimeParam(config.ConnConfig.RuntimeParams, "enable_seqscan", "off")
  	config.ShouldPing = func(_ context.Context, params pgxpool.ShouldPingParams) bool {
 -		return params.IdleDuration > time.Second && params.Conn.PgConn().CheckConn() != nil
 +		return params.IdleDuration < 0 && params.Conn.PgConn().CheckConn() != nil

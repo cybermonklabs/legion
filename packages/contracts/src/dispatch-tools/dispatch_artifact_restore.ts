@@ -11,7 +11,7 @@ export function dispatch_artifact_restore() {
     order: 4000,
     example: { issue: "DSP-1", artifact: "design.md" },
     description:
-      "Dispatch does not restore documents. This command returns RESTORE_NOT_AVAILABLE for a document and writes nothing. " +
+      "Ask to restore a deleted document, which Dispatch always refuses. This command returns RESTORE_NOT_AVAILABLE for a document and writes nothing. " +
       "Reading or writing a document marked deleted returns ARTIFACT_DELETED and names who deleted it and when. Its events, comments, asks, reviews, check results and links remain readable. " +
       OWNER_REFERENCE,
     arguments: (z) => ({

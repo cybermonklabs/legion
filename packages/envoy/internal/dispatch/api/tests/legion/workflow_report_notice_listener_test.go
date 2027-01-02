@@ -236,8 +236,8 @@ func TestHeldReportRefusalReachesTheNewExecutingArchitectOnceAfterLostAcknowledg
 	if got := apitest.CountRows(t, source.Database, `select count(*) from comments where strpos(body, $1) > 0 and strpos(body, $2) > 0`, grant.Attempt, reason); got != 1 {
 		t.Errorf("Dispatch wrote %d copies of the final-refusal notice", got)
 	}
-	if got := apitest.CountRows(t, source.Database, `select count(*) from workflow_run_report_refusals
-		where issue_key = $1 and run_id = $2::uuid and request_key = $3`, source.Issue.Key, grant.Attempt, key); got != 1 {
+	if got := apitest.CountRows(t, source.Database, `select count(*) from workflow_run_report_answers
+		where issue_key = $1 and run_id = $2::uuid and request_key = $3 and receipt_id is null`, source.Issue.Key, grant.Attempt, key); got != 1 {
 		t.Errorf("the original task holds %d refusals under the worker's original key", got)
 	}
 	t.Logf("held refusal %s retained under %s, one message %s and envelope %s reached %s across a lost listener acknowledgement",
