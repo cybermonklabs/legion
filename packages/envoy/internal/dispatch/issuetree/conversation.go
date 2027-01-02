@@ -320,14 +320,13 @@ var conversationBodies = `select k.position, k.kind, k.id,
 	) responds on true
 	order by k.position`
 
-var conversationRevisions = `select k.position,
-	case when k.kind in ('` + graphstore.KindRequirement + `', '` + graphstore.KindCheck + `', '` + graphstore.KindSupersession + `')
-		then ` + graphstore.NodeRevisionSQL("k.kind", "k.id") + ` end,
-	case k.kind when '` + graphstore.KindComment + `' then ` + refs.WordsRevisionSQL(refs.ItemComment, "post.comment_id") + `
-		when '` + graphstore.KindAsk + `' then ` + refs.WordsRevisionSQL(refs.ItemAsk, "post.ask_id") + ` end
-	from unnest($1::text[], $2::text[]) with ordinality k(kind, id, position)
-	cross join lateral ` + postIDs("k.kind", "k.id") + `
-	order by k.position`
+var conversationRevisions = `select k.kind || '/' || k.id,
+	coalesce(case when k.kind in ('` + graphstore.KindRequirement + `', '` + graphstore.KindCheck + `', '` + graphstore.KindSupersession + `')
+		then ` + graphstore.NodeRevisionSQL("k.kind", "k.id") + ` end, ''),
+	coalesce(case k.kind when '` + graphstore.KindComment + `' then ` + refs.WordsRevisionSQL(refs.ItemComment, "post.comment_id") + `
+		when '` + graphstore.KindAsk + `' then ` + refs.WordsRevisionSQL(refs.ItemAsk, "post.ask_id") + ` end, '')
+	from unnest($1::text[], $2::text[]) k(kind, id)
+	cross join lateral ` + postIDs("k.kind", "k.id")
 
 const (
 	stateRejected  = "rejected"
@@ -425,9 +424,19 @@ func (s *StoreSource) Conversation(ctx context.Context, after *displaymodel.Issu
 			listed = append(listed, row)
 		}
 	}
-	page.Nodes, err = s.conversationNodes(ctx, listed, project)
-	if err == nil && superseded {
-		err = s.supersede(ctx, page.Nodes)
+	var marks []conversationSupersession
+	if superseded {
+		if marks, err = s.supersessions(ctx); err != nil {
+			return page, err
+		}
+	}
+	revisions, err := s.conversationRevisions(ctx, listed, marks)
+	if err != nil {
+		return page, err
+	}
+	page.Nodes, err = s.conversationNodes(ctx, listed, revisions, project)
+	if err == nil {
+		supersede(page.Nodes, marks, revisions)
 	}
 	return page, err
 }
@@ -521,22 +530,27 @@ func ConversationAddress(issue, kind, id string) string {
 
 type conversationRevision struct{ node, words string }
 
-func (s *StoreSource) conversationRevisions(ctx context.Context, kinds, ids []string) ([]conversationRevision, error) {
-	revisions := make([]conversationRevision, len(ids))
+func (s *StoreSource) conversationRevisions(ctx context.Context, listed []conversationRow, marks []conversationSupersession) (map[string]conversationRevision, error) {
+	if len(listed) == 0 {
+		return nil, nil
+	}
+	var kinds, ids []string
+	for _, row := range listed {
+		kinds, ids = append(kinds, row.kind), append(ids, row.id)
+	}
+	for _, m := range marks {
+		kinds, ids = append(kinds, graphstore.KindSupersession), append(ids, m.mark.ID)
+	}
+	revisions := make(map[string]conversationRevision, len(ids))
 	err := store.AsOwnerIn(ctx, s.q, store.OwnerReadsNodeRevisions, func(q store.Queryer) error {
 		rows, err := q.Query(ctx, conversationRevisions, kinds, ids)
 		if err != nil {
 			return err
 		}
-		var position int
-		var node, words *string
-		_, err = pgx.ForEachRow(rows, []any{&position, &node, &words}, func() error {
-			if node != nil {
-				revisions[position-1].node = *node
-			}
-			if words != nil {
-				revisions[position-1].words = *words
-			}
+		var row string
+		var held conversationRevision
+		_, err = pgx.ForEachRow(rows, []any{&row, &held.node, &held.words}, func() error {
+			revisions[row] = held
 			return nil
 		})
 		return err
@@ -547,7 +561,7 @@ func (s *StoreSource) conversationRevisions(ctx context.Context, kinds, ids []st
 	return revisions, nil
 }
 
-func (s *StoreSource) conversationNodes(ctx context.Context, listed []conversationRow, project ConversationProjection) ([]displaymodel.IssueTreeNode, error) {
+func (s *StoreSource) conversationNodes(ctx context.Context, listed []conversationRow, revisions map[string]conversationRevision, project ConversationProjection) ([]displaymodel.IssueTreeNode, error) {
 	nodes := make([]displaymodel.IssueTreeNode, len(listed))
 	if len(listed) == 0 {
 		return nodes, nil
@@ -555,10 +569,6 @@ func (s *StoreSource) conversationNodes(ctx context.Context, listed []conversati
 	kinds, ids, aboveKinds, aboveIDs := make([]string, len(listed)), make([]string, len(listed)), make([]string, len(listed)), make([]string, len(listed))
 	for i, row := range listed {
 		kinds[i], ids[i], aboveKinds[i], aboveIDs[i] = row.kind, row.id, row.aboveKind, row.aboveID
-	}
-	revisions, err := s.conversationRevisions(ctx, kinds, ids)
-	if err != nil {
-		return nil, err
 	}
 	rows, err := s.q.Query(ctx, conversationBodies, kinds, ids, aboveKinds, aboveIDs, s.actor, s.viewer, s.issue)
 	if err != nil {
@@ -623,9 +633,10 @@ func (s *StoreSource) conversationNodes(ctx context.Context, listed []conversati
 				n.DeletedBy = &by
 			}
 		}
-		n.Revision = revisions[position-1].node
+		held := revisions[kind+"/"+id]
+		n.Revision = held.node
 		if editable {
-			n.WordsRevision = revisions[position-1].words
+			n.WordsRevision = held.words
 		}
 		if respondsKind != nil && respondsID != nil {
 			n.RespondsTo = ConversationAddress(s.issue, *respondsKind, *respondsID)

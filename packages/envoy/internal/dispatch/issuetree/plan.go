@@ -74,7 +74,7 @@ order by source.id,link.kind,link.to_id`
 // blocked_by target must be. A target outside the read's issues still answers, as a serves pointer
 // names a requirement outside them.
 var planNeedRows = `select e.waiter,e.task,e.target,e.reference
-from (select * from (` + workflowstore.QualifiedNeedsOfStatement + `) need offset 0) e
+from (` + workflowstore.QualifiedNeedsOfStatement + `) e
 join issues i on i.key=e.target
 where ` + VisibleIssue("i", "$2", "$3") + `
 order by e.waiter collate "C",e.target collate "C",e.task collate "C",e.reference collate "C"`

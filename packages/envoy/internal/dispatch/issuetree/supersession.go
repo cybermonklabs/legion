@@ -112,10 +112,13 @@ type conversationSupersession struct {
 	answer  *displaymodel.IssueTreeSupersededAnswer
 }
 
-func (s *StoreSource) supersede(ctx context.Context, nodes []displaymodel.IssueTreeNode) error {
-	marks, err := s.supersessions(ctx)
-	if err != nil {
-		return err
+func supersede(nodes []displaymodel.IssueTreeNode, marks []conversationSupersession, revisions map[string]conversationRevision) {
+	for index := range marks {
+		m := &marks[index]
+		m.mark.Revision = revisions[graphstore.KindSupersession+"/"+m.mark.ID].node
+		if m.answer != nil {
+			m.answer.Supersession = m.mark
+		}
 	}
 	for index := range nodes {
 		n := &nodes[index]
@@ -137,7 +140,6 @@ func (s *StoreSource) supersede(ctx context.Context, nodes []displaymodel.IssueT
 		}
 		slices.SortFunc(n.SupersededAnswers, func(a, b displaymodel.IssueTreeSupersededAnswer) int { return a.FirstAt.Compare(b.FirstAt) })
 	}
-	return nil
 }
 
 func (s *StoreSource) supersessions(ctx context.Context) ([]conversationSupersession, error) {
@@ -170,7 +172,7 @@ func (s *StoreSource) supersessions(ctx context.Context) ([]conversationSuperses
 			if err != nil {
 				return nil, fmt.Errorf("decode who gave the answer the supersession %s names: %w", m.mark.ID, err)
 			}
-			m.answer = &displaymodel.IssueTreeSupersededAnswer{ReplacedAt: replacedAt, Supersession: m.mark}
+			m.answer = &displaymodel.IssueTreeSupersededAnswer{ReplacedAt: replacedAt}
 			m.answer.At, m.answer.FirstAt, m.answer.Text = *lastAt, *firstAt, words
 			m.answer.By = model.Actor{Kind: "user", Act: giver.Act}
 			if login != nil {
@@ -185,10 +187,6 @@ func (s *StoreSource) supersessions(ctx context.Context) ([]conversationSuperses
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read the supersessions of %s: %w", s.issue, err)
 	}
-	rows.Close()
-	if err := s.reviseSupersessions(ctx, marks); err != nil {
-		return nil, err
-	}
 	slices.SortFunc(marks, func(a, b conversationSupersession) int {
 		holds := func(m conversationSupersession) int {
 			if m.mark.State == graphstore.StateSettled {
@@ -199,23 +197,4 @@ func (s *StoreSource) supersessions(ctx context.Context) ([]conversationSuperses
 		return cmp.Or(cmp.Compare(holds(a), holds(b)), cmp.Compare(len(a.members), len(b.members)), cmp.Compare(a.mark.ID, b.mark.ID))
 	})
 	return marks, nil
-}
-
-func (s *StoreSource) reviseSupersessions(ctx context.Context, marks []conversationSupersession) error {
-	kinds, ids := make([]string, len(marks)), make([]string, len(marks))
-	for index, m := range marks {
-		kinds[index], ids[index] = graphstore.KindSupersession, m.mark.ID
-	}
-	revisions, err := s.conversationRevisions(ctx, kinds, ids)
-	if err != nil {
-		return err
-	}
-	for index := range marks {
-		m := &marks[index]
-		m.mark.Revision = revisions[index].node
-		if m.answer != nil {
-			m.answer.Supersession = m.mark
-		}
-	}
-	return nil
 }
