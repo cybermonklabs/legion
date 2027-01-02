@@ -778,7 +778,7 @@ html[data-issue-page-drawn]
 }
 
 :where(.dispatch-markdown) [data-markdown-table-frame] {
-  margin-block: 1em;
+  margin-block: calc(var(--spacing) * 4);
 }
 
 :is(.dispatch-doc .milkdown, .dispatch-markdown) [data-markdown-table-scroll] {

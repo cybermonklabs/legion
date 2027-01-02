@@ -7,6 +7,7 @@ import { pick } from "../../__tests__/list-picks";
 import { stepPageTasks } from "../../__tests__/page-tasks";
 import { renderWithQueries } from "../../__tests__/query-provider";
 import { markdownTableModelsBuilt } from "../../components/markdown-table-model";
+import { MarkdownTableViewsProvider } from "../../components/markdown-table-state";
 import { EventBody } from "../activity/EventBody";
 import fixtures from "./__fixtures__/display-trees.json";
 import { MarkdownBody } from "./MarkdownBody";
@@ -247,17 +248,24 @@ test("sorting an ask activity table keeps the question and answer independent", 
     type: "ask.answered",
   };
   const reader = userEvent.setup();
-  const { container } = renderWithQueries(<EventBody event={event} />);
+  const { container } = renderWithQueries(
+    <MarkdownTableViewsProvider>
+      <EventBody event={event} />
+    </MarkdownTableViewsProvider>
+  );
   const controls = within(container);
   const question = await controls.findByRole("button", { name: "Sort by Question" });
-  const answer = controls.getByRole("button", { name: "Sort by Answer" });
+  const answer = await controls.findByRole("button", { name: "Sort by Answer" });
   const rank = controls.getByRole("button", { name: "Sort by Rank" });
   const order = (sort: HTMLElement) => {
     const table = sort.closest("table");
     const body =
       table?.querySelector("[data-markdown-table-projected]:not([hidden])") ??
       table?.querySelector("[data-markdown-table-content]");
-    return Array.from(body?.querySelectorAll("tr > td:first-child") ?? [], (cell) => cell.textContent);
+    return Array.from(
+      body?.querySelectorAll("tr > td:first-child") ?? [],
+      (cell) => cell.textContent
+    );
   };
 
   expect(order(question)).toEqual(["Birch", "Alder"]);

@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Sort, search and filter Markdown tables in Dispatch posts. Long tables start at 50 rows per page. Copying a whole filtered table includes matching rows from every page in the displayed order.
+time: 2027-01-02T08:16:08Z
+custom:
+  Issue: INFRA-1722

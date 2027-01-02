@@ -1,6 +1,6 @@
 import type { DOMSerializer, ProseMirrorNode } from "@legion/proof-editor/display";
 import { TABLE_FRAME_MARKS, type TableFrameHost } from "@legion/proof-editor/table-frame-dom";
-import { cloneSelected, writeSelectedReferences } from "./copy-references";
+import { cloneSelected, registerTableCopy, writeSelectedReferences } from "./copy-references";
 
 export interface TableClipboardEngine {
   readonly serializer: DOMSerializer;
@@ -47,6 +47,16 @@ export function tableProjection(
   return rows;
 }
 
+const copiedOrders = new WeakMap<TableFrameHost, readonly number[]>();
+
+export function recordTableCopyOrder(
+  frame: TableFrameHost,
+  order: readonly number[] | undefined
+): void {
+  if (order === undefined) copiedOrders.delete(frame);
+  else copiedOrders.set(frame, order);
+}
+
 interface ClipboardTable {
   readonly text: string;
   readonly html: HTMLElement;
@@ -85,7 +95,8 @@ const tableParts = tableMarks.map(markSelector).join(", ");
 
 function stripTableChrome(copy: DocumentFragment): DocumentFragment {
   for (const control of copy.querySelectorAll(tableChrome)) control.remove();
-  for (const body of copy.querySelectorAll(`[${TABLE_FRAME_MARKS.projected}][hidden]`)) body.remove();
+  for (const body of copy.querySelectorAll(`[${TABLE_FRAME_MARKS.projected}][hidden]`))
+    body.remove();
   for (const wrapper of copy.querySelectorAll(tableWrappers)) {
     wrapper.replaceWith(...wrapper.childNodes);
   }
@@ -105,13 +116,13 @@ function clipboardTable(
   frame: TableFrameHost,
   range: Range,
   engine: TableClipboardEngine,
-  order: readonly number[] | undefined
+  whole: boolean
 ): ClipboardTable {
   const { contentDOM, node, projected } = frame;
   const document = contentDOM.ownerDocument;
-  const whole = coversTable(range, frame.table);
   let selected: ProseMirrorNode[];
   if (whole) {
+    const order = copiedOrders.get(frame);
     selected =
       order === undefined
         ? node.children.slice(1)
@@ -141,46 +152,44 @@ function clipboardTable(
   return { html, text: engine.serialize(node.type.schema.topNodeType.create(null, clean)) };
 }
 
-interface TableCopySource {
-  readonly engine: TableClipboardEngine;
-  readonly order: readonly number[] | undefined;
-  readonly post: boolean;
-}
-
 function copyVisibleTables(
   event: ClipboardEvent,
   document: Document,
-  frames: ReadonlyMap<TableFrameHost, TableCopySource>
+  range: Range,
+  entries: ReadonlySet<FrameCopies>
 ): void {
   const { clipboardData, target } = event;
   if (event.defaultPrevented || clipboardData === null) return;
   if (target instanceof Element && target.closest("input, textarea") !== null) return;
-  const selection = document.getSelection();
-  if (selection === null || selection.rangeCount !== 1 || selection.isCollapsed) return;
-  const range = selection.getRangeAt(0);
+  const covered: { frame: TableFrameHost; engine: TableClipboardEngine; post: boolean }[] = [];
+  for (const { documentTables, engine, frames } of entries) {
+    for (const frame of frames) {
+      if (frame.table.isConnected && range.intersectsNode(frame.table)) {
+        covered.push({ engine, frame, post: !documentTables });
+      }
+    }
+  }
+  if (covered.length === 0) return;
   const start = range.startContainer;
   const from = (start instanceof Element ? start : start.parentElement)?.closest("th, td");
   if (from?.contains(range.endContainer)) {
-    if (
-      event.type === "copy" &&
-      [...frames.keys()].some(({ projected }) => projected.contains(from))
-    ) {
+    if (event.type === "copy" && covered.some(({ frame }) => frame.projected.contains(from))) {
       writeSelectedReferences(event, range);
     }
     return;
   }
-  const covered = [...frames].filter(([{ table }]) => range.intersectsNode(table));
-  const hasProjection = covered.some(([{ projected }]) => !projected.hidden);
+  const hasProjection = covered.some(({ frame }) => !frame.projected.hidden);
   if (event.type === "cut" && !hasProjection) return;
   const copyPaged =
-    hasProjection || covered.some(([frame]) => isFirstPage(frame) && !frame.editable);
-  const copies = new Map<HTMLElement, ClipboardTable>();
-  for (const [frame, source] of covered) {
-    const restingPost = source.post && frame.projected.hidden && !isFirstPage(frame);
-    if (restingPost ? !coversTable(range, frame.table) : !copyPaged) continue;
-    copies.set(frame.frame, clipboardTable(frame, range, source.engine, source.order));
+    hasProjection || covered.some(({ frame }) => isFirstPage(frame) && !frame.editable);
+  const copies = new Map<Element, ClipboardTable>();
+  for (const { engine, frame, post } of covered) {
+    const whole = coversTable(range, frame.table);
+    const restingPost = post && frame.projected.hidden && !isFirstPage(frame);
+    if (restingPost ? !whole : !copyPaged) continue;
+    copies.set(frame.frame, clipboardTable(frame, range, engine, whole));
   }
-  const only = covered[0]?.[0];
+  const only = covered[0]?.frame;
   if (only !== undefined && copies.size === 1) {
     const one = copies.get(only.frame);
     const bounds = document.createRange();
@@ -195,7 +204,7 @@ function copyVisibleTables(
   if (
     copies.size === 0 &&
     !covered.some(
-      ([{ table }, { post }]) =>
+      ({ frame: { table }, post }) =>
         post && !(table.contains(start) && table.contains(range.endContainer))
     )
   ) {
@@ -203,7 +212,7 @@ function copyVisibleTables(
   }
   writeSelectedReferences(event, range, (selected, swap) => {
     const copy = cloneSelected(selected, (element) => {
-      const table = copies.get(element as HTMLElement);
+      const table = copies.get(element);
       if (table === undefined) return swap?.(element);
       if (swap === undefined) return table.html.firstElementChild ?? undefined;
       const lines = document.createElement("pre");
@@ -218,12 +227,13 @@ function copyVisibleTables(
 interface FrameCopies {
   readonly frames: readonly TableFrameHost[];
   readonly engine: TableClipboardEngine;
-  readonly orders: WeakMap<TableFrameHost, readonly number[]> | undefined;
+  readonly documentTables: boolean;
 }
 
 interface PageCopies {
   readonly entries: Set<FrameCopies>;
-  readonly copy: (event: ClipboardEvent) => void;
+  readonly cut: (event: ClipboardEvent) => void;
+  readonly stopCopy: () => void;
 }
 
 const pageCopies = new WeakMap<Document, PageCopies>();
@@ -231,42 +241,35 @@ const pageCopies = new WeakMap<Document, PageCopies>();
 export function registerTableCopies(
   frames: readonly TableFrameHost[],
   engine: TableClipboardEngine,
-  orders?: WeakMap<TableFrameHost, readonly number[]>
+  documentTables = false
 ): (() => void) | undefined {
   const document = frames[0]?.frame.ownerDocument;
   if (document === undefined) return;
   let page = pageCopies.get(document);
   if (page === undefined) {
     const entries = new Set<FrameCopies>();
-    const copy = (event: ClipboardEvent): void => {
-      if (event.defaultPrevented) return;
-      const tables = new Map<TableFrameHost, TableCopySource>();
-      for (const entry of entries) {
-        for (const table of entry.frames) {
-          if (!table.frame.isConnected) continue;
-          const previous = tables.get(table);
-          tables.set(table, {
-            engine: entry.engine,
-            order: entry.orders?.get(table) ?? previous?.order,
-            post: entry.orders === undefined || previous?.post === true,
-          });
-        }
-      }
-      copyVisibleTables(event, document, tables);
+    const cut = (event: ClipboardEvent): void => {
+      const selection = document.getSelection();
+      if (selection === null || selection.rangeCount !== 1 || selection.isCollapsed) return;
+      copyVisibleTables(event, document, selection.getRangeAt(0), entries);
     };
-    page = { entries, copy };
+    const stopCopy = registerTableCopy(document, (event, range) =>
+      copyVisibleTables(event, document, range, entries)
+    );
+    page = { entries, cut, stopCopy };
     pageCopies.set(document, page);
-    document.addEventListener("copy", copy, true);
-    document.addEventListener("cut", copy, true);
   }
-  const { entries, copy } = page;
-  const current = { frames, engine, orders };
+  const { entries, cut, stopCopy } = page;
+  const current = { documentTables, engine, frames };
+  if (documentTables) document.addEventListener("cut", cut, true);
   entries.add(current);
   return () => {
     entries.delete(current);
+    if (documentTables && ![...entries].some((entry) => entry.documentTables)) {
+      document.removeEventListener("cut", cut, true);
+    }
     if (entries.size !== 0) return;
-    document.removeEventListener("copy", copy, true);
-    document.removeEventListener("cut", copy, true);
+    stopCopy();
     pageCopies.delete(document);
   };
 }

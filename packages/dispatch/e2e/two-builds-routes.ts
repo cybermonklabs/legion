@@ -62,9 +62,10 @@ export const lazyPieces = {
     "the Mermaid renderer's Web Worker (features/refs/mermaid-render.worker.ts), which a body " +
     "holding a fenced `mermaid` block starts (features/refs/mermaid-diagrams.ts)",
   "table-controls":
-    "sort, search, filters and paging for document and post tables (features/refs/MarkdownTableFrame.tsx), " +
-    "loaded when a reader opens the controls, sorts a table or opens a table of more than 50 rows " +
-    "(features/doc/editor-table-frames.tsx, features/refs/post-table-frames.tsx)",
+    "sort, search, filters and paging for document and post tables " +
+    "(features/refs/MarkdownTableFrame.tsx), loaded on the first sort or search press, or " +
+    "when a table has more than 50 rows (features/doc/editor-table-frames.tsx, " +
+    "features/refs/post-table-frames.tsx). The document visit loads them by sorting on Step.",
 } as const;
 
 export type LazyPiece = keyof typeof lazyPieces;

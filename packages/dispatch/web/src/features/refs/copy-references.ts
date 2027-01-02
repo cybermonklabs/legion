@@ -109,7 +109,7 @@ function copyReferences(event: ClipboardEvent): void {
   }
 }
 
-export function selectedReferenceCopy(range: Range): {
+function selectedReferenceCopy(range: Range): {
   readonly count: number;
   readonly range: Range;
   swap(element: Element): Node | undefined;
@@ -242,7 +242,7 @@ function cloneWithin(
   return copy;
 }
 
-export function renderedText(copy: DocumentFragment): string {
+function renderedText(copy: DocumentFragment): string {
   const scratch = document.createElement("div");
   scratch.className = markdownClassName;
   scratch.setAttribute("aria-hidden", "true");
@@ -258,7 +258,7 @@ export function renderedText(copy: DocumentFragment): string {
   }
 }
 
-export function absoluteAddresses(markup: HTMLElement): HTMLElement {
+function absoluteAddresses(markup: HTMLElement): HTMLElement {
   for (const link of markup.querySelectorAll<HTMLAnchorElement>("a[href]")) {
     if (link.getAttribute("href") !== "") {
       link.setAttribute("href", link.href);
