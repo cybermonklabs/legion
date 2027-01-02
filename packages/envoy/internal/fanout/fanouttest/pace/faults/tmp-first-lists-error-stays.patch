@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/fanouttest/pace/play.go
++++ b/packages/envoy/internal/fanout/fanouttest/pace/play.go
+@@ -130,7 +130,7 @@
+ 	r.noteEnd(ctx, nil)
+ 	stood := len(rec.Lists)
+ 	var laterListsErr error
+-	if rec.Lists, laterListsErr = beside.MoreLists(reading, cfg.Lists, w, loaded, lastOfLog, rec.Lists); laterListsErr == nil {
++	if rec.Lists, laterListsErr = beside.MoreLists(reading, cfg.Lists, w, loaded, lastOfLog, rec.Lists); laterListsErr == nil && listsErr == nil {
+ 		listsErr = nil
+ 	}
+ 	if len(rec.Lists) > stood {

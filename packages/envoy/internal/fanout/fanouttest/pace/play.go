@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -113,7 +112,7 @@ func playBeside(ctx context.Context, cfg PlayConfig, rec *Record) (err error) {
 	if loaded.FirstSeq != 0 {
 		rec.Lists, listsErr = beside.ListsStood(reading, cfg.Lists, w, loaded, lastOfLog)
 	}
-	rec.Stored, copiesErr = beside.AwaitCopies(reading, waiting, w, loaded, before)
+	rec.Stored, copiesErr = beside.AwaitCopies(reading, waiting, w, loaded, before, nil)
 	r.noteEnd(ctx, nil)
 	if loaded.FirstSeq == 0 {
 		rec.Read = copiesErr == nil
@@ -129,9 +128,13 @@ func playBeside(ctx context.Context, cfg PlayConfig, rec *Record) (err error) {
 	case <-waiting.Done():
 	}
 	r.noteEnd(ctx, nil)
-	stood := loaded.ListSeqs
-	if rec.Lists, listsErr = beside.MoreLists(reading, cfg.Lists, w, loaded, lastOfLog, rec.Lists); !slices.Equal(stood, loaded.ListSeqs) {
-		rec.Stored, copiesErr = beside.AwaitCopies(reading, waiting, w, loaded, before)
+	stood := len(rec.Lists)
+	var laterListsErr error
+	if rec.Lists, laterListsErr = beside.MoreLists(reading, cfg.Lists, w, loaded, lastOfLog, rec.Lists); laterListsErr == nil {
+		listsErr = nil
+	}
+	if len(rec.Lists) > stood {
+		rec.Stored, copiesErr = beside.AwaitCopies(reading, waiting, w, loaded, before, rec.Stored)
 		r.noteEnd(ctx, nil)
 	}
 	if len(rec.Stored) > 0 {
@@ -143,7 +146,7 @@ func playBeside(ctx context.Context, cfg PlayConfig, rec *Record) (err error) {
 		copiesErr = nil
 	}
 	rec.Read, rec.LogRead = listsErr == nil && copiesErr == nil, timesErr == nil
-	return errors.Join(notRead("the lists", listsErr), notRead("the copies", copiesErr), notRead("the log's times", timesErr), notRead("the copies once more", laterErr))
+	return errors.Join(notRead("the lists", listsErr), notRead("the copies", copiesErr), notRead("the log's times", timesErr), notRead("the lists once more", laterListsErr), notRead("the copies once more", laterErr))
 }
 
 func notRead(what string, err error) error {

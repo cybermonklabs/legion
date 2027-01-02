@@ -303,6 +303,7 @@ The two minutes before its window count like the window, but for the 2 seconds: 
 - Where the copies could not be read at first and the last reading gave them, they are whole, and the play is judged like any other.
   A play in which any other reading failed never passes, and says which one it was.
   It is still judged, and its misses are named, where only the log's times or the last reading failed.
+  Only where that reading showed a new list and the copies could then not be read, it isn't, since the mail of that list would count as lost.
 
 - The record holds all that the judge needs of the two streams, so they need not stand until it is judged.
   `lists` has the entries by which the read service wrote the day's list changes: number, subject, time, headers and body.

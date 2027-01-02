@@ -186,7 +186,7 @@ func TestTheCopiesThatAFailedReadingReadAreKept(t *testing.T) {
 	w := readWindow(t, replayOf(t, []string{"a"}, listAt(0, "a", ListKind), messageAt(1, time.Minute, "notifications.agent.a", 0)), Arrangement{Name: "test", Span: time.Hour, Sets: 1})
 	over, end := context.WithCancel(ctx)
 	end()
-	if copies, err := b.AwaitCopies(ctx, over, w, &Loaded{Shared: true, Seqs: []uint64{1}}, 0); err == nil || len(copies) != 2 || copies[0].Reason != native.FanoutGapSubagentMailBeforeList || copies[1].LogSeq != 1 {
+	if copies, err := b.AwaitCopies(ctx, over, w, &Loaded{Shared: true, Seqs: []uint64{1}}, 0, nil); err == nil || len(copies) != 2 || copies[0].Reason != native.FanoutGapSubagentMailBeforeList || copies[1].LogSeq != 1 {
 		t.Errorf("a reading that fails at the third entry gives %+v, %v; want the gap with its reason, the copy, and why it failed", copies, err)
 	}
 }

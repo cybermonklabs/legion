@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/fanouttest/pace/play.go
++++ b/packages/envoy/internal/fanout/fanouttest/pace/play.go
+@@ -146,7 +146,7 @@
+ 		copiesErr = nil
+ 	}
+ 	rec.Read, rec.LogRead = listsErr == nil && copiesErr == nil, timesErr == nil
+-	return errors.Join(notRead("the lists", listsErr), notRead("the copies", copiesErr), notRead("the log's times", timesErr), notRead("the lists once more", laterListsErr), notRead("the copies once more", laterErr))
++	return errors.Join(notRead("the lists", listsErr), notRead("the copies", copiesErr), notRead("the log's times", timesErr), notRead("the lists once more", nil), notRead("the copies once more", laterErr))
+ }
+ 
+ func notRead(what string, err error) error {

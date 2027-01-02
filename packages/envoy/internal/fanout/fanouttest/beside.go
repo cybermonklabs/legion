@@ -144,21 +144,19 @@ func (b *Beside) CopiesPast(ctx context.Context, after uint64) ([]StoredCopy, er
 	return readCopies(ctx, b.mailboxes, after, last)
 }
 
-// AwaitCopies reads the mailboxes past the number after. It returns CopyWithin after they hold each copy that l owes,
-// or once none of these came for LostAfter, or with what they hold at the end of waiting. A second copy can come
-// later still, and only CopiesPast then shows it. The time without a copy begins with the call, and not with the last
-// message, so that fan-out may start again after the load and write for longer than LostAfter.
-func (b *Beside) AwaitCopies(ctx, waiting context.Context, w *Window, l *Loaded, after uint64) ([]StoredCopy, error) {
+// AwaitCopies reads the mailboxes behind stored, or past the number after where stored has none, and gives all of them,
+// also beside an error. It returns CopyWithin after they hold each copy that l owes, or once none of these came for
+// LostAfter, or with what they hold at the end of waiting. A second copy can come later still, and only CopiesPast then
+// shows it. The time without a copy begins with the call, and not with the last message, so that fan-out may start again
+// after the load and write for longer than LostAfter.
+func (b *Beside) AwaitCopies(ctx, waiting context.Context, w *Window, l *Loaded, after uint64, stored []StoredCopy) ([]StoredCopy, error) {
 	owed, _ := owedTo(w.As(l))
 	missing, seen := 0, map[string][]bool{}
 	for session, o := range owed {
 		missing, seen[session] = missing+len(o.seqs), make([]bool, len(o.seqs))
 	}
-	var copies []StoredCopy
 	came := time.Now()
-	for {
-		more, err := b.CopiesPast(ctx, after)
-		copies = append(copies, more...)
+	for more := stored; ; {
 		for _, c := range more {
 			after = c.Seq
 			if o := owed[c.Session]; o != nil {
@@ -168,9 +166,12 @@ func (b *Beside) AwaitCopies(ctx, waiting context.Context, w *Window, l *Loaded,
 				}
 			}
 		}
+		var err error
+		more, err = b.CopiesPast(ctx, after)
+		stored = append(stored, more...)
 		quiet := time.Since(came)
 		if waiting.Err() != nil || ctx.Err() != nil || quiet > LostAfter || err == nil && missing == 0 && quiet > CopyWithin {
-			return copies, err
+			return stored, err
 		}
 		select {
 		case <-time.After(copiesPoll):

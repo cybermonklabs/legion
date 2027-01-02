@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/fanouttest/pace/play.go
++++ b/packages/envoy/internal/fanout/fanouttest/pace/play.go
+@@ -133,7 +133,7 @@
+ 	if rec.Lists, laterListsErr = beside.MoreLists(reading, cfg.Lists, w, loaded, lastOfLog, rec.Lists); laterListsErr == nil {
+ 		listsErr = nil
+ 	}
+-	if len(rec.Lists) > stood {
++	if listsErr = errors.Join(listsErr, laterListsErr); len(rec.Lists) > stood {
+ 		rec.Stored, copiesErr = beside.AwaitCopies(reading, waiting, w, loaded, before, rec.Stored)
+ 		r.noteEnd(ctx, nil)
+ 	}
