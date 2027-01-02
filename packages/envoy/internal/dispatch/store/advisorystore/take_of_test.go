@@ -7,8 +7,7 @@ import (
 
 // TakeOf builds the take that the registry built for its row before it was exported, and refuses a
 // mode or a scope the row does not list, inputs that are not one for each input part of the key
-// form, a key form that folds its input in Postgres, and a statement that binds anything but the
-// key inputs.
+// form, and a statement that binds anything but the key inputs.
 func TestATakeOfARowIsTheRowsTakeAndRefusesWhatTheRowDoesNotList(t *testing.T) {
 	t.Parallel()
 	for name, c := range map[string]struct{ got, want Take }{
