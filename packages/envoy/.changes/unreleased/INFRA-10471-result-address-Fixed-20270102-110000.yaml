@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A caller addresses a carried pass by its id where they also see an earlier pass with the same run,
+  surface and negative control. One rule holds for `PUT /api/v2/results/{id}/state`,
+  `PUT /api/v2/results/{id}/supersession`, `POST /api/v1/results/{id}/retract` and the result that a
+  `supersession` names, and it is the rule of the lists of results.
+time: 2027-01-02T11:00:00Z
+custom:
+  Issue: INFRA-10471

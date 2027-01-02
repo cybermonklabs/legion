@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -588,6 +589,10 @@ func SeenProjects(ctx context.Context, named []string) []string {
 	return sightkit.SeenProjects(ctx, named)
 }
 
+func SeesResult(ctx context.Context, q store.Queryer, id string) (bool, error) {
+	return sightkit.SeesResult(ctx, q, id)
+}
+
 func ServiceSubjectOf(caller model.Actor) (sightkit.ServiceSubject, bool) {
 	return sightkit.ServiceSubjectOf(caller)
 }
@@ -658,6 +663,10 @@ func ViewerHidesRows(ctx context.Context) bool {
 
 func ViewerReadRefusal(err error) error {
 	return sightkit.ViewerReadRefusal(err)
+}
+
+func WithheldResults(ctx context.Context, results []displaymodel.CheckResult) map[string]bool {
+	return sightkit.WithheldResults(ctx, results)
 }
 
 func WithProtectedProjects(frame []byte, protected access.ProtectedProjects) ([]byte, error) {

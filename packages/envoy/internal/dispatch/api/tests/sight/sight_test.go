@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func sightWalkWant(route core.ApiRouteForTest, login string, hiddenPrivate bool) (refused bool) {
@@ -789,6 +790,10 @@ func (*sightRowReads) Query(context.Context, string, ...any) (pgx.Rows, error) {
 
 func (*sightRowReads) SendBatch(context.Context, *pgx.Batch) pgx.BatchResults {
 	return *core.NewRefusedBatchForTest(core.RefusedBatchFieldsForTest{Err: errors.New("a sight row is read by one row")})
+}
+
+func (reads *sightRowReads) WithOwnerReads(_ context.Context, _ store.OwnerRule, read func(store.Queryer) error) error {
+	return read(reads)
 }
 
 type seenSightRow struct{}
