@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -22,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -359,8 +361,16 @@ func TestAMarkedStatusWriteRefusesWhomPatchRefuses(t *testing.T) {
 	})
 }
 
-const buildWriteIDIndex = `create unique index if not exists events_write_id
-	on events (lower(payload->>'write_id')) where payload->>'write_id' is not null`
+func buildWriteIDIndex(t *testing.T, database *store.Store) {
+	t.Helper()
+	build, err := fs.ReadFile(store.Migrations(), "migrations/20270102031003_events_write_id.up.sql")
+	if err != nil {
+		t.Fatalf("read the build of the index on the events: %v", err)
+	}
+	if err := testdb.ExecSetupMaintenance(testwait.Context(t), database.Pool, string(build)); err != nil {
+		t.Fatalf("build the index on the events: %v", err)
+	}
+}
 
 type writeIDRow struct {
 	writeID  string
@@ -468,7 +478,7 @@ func TestAMarkedStatusWriteWhoseUUIDAnEventCarriesIsRefusedAndWritesNoEvent(t *t
 	})
 	t.Run("event_write_ids holds the UUID's one row", r.requireOneRow)
 	t.Run("by events_write_id alone, where event_write_ids has no row", func(t *testing.T) {
-		apitest.SeedExec(t, database, "build the index on the events", buildWriteIDIndex)
+		buildWriteIDIndex(t, database)
 		apitest.SeedExec(t, database, "take the UUID's row out of event_write_ids", `delete from event_write_ids`)
 		r.requireTaken(t, r.issue.Key, r.writeID)
 		r.requireTaken(t, other.Key, strings.ToUpper(r.writeID))
@@ -491,7 +501,7 @@ func TestTwoMarkedStatusWritesOfOneUUIDAtOnceLeaveItOnOneEvent(t *testing.T) {
 			if row.indexOwed {
 				apitest.SeedExec(t, database, "leave the index on the events owed", `drop index if exists events_write_id`)
 			} else {
-				apitest.SeedExec(t, database, "build the index on the events", buildWriteIDIndex)
+				buildWriteIDIndex(t, database)
 			}
 			id := uuid.NewString()
 			type write struct {
