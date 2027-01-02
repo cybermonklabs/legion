@@ -29,7 +29,7 @@ type Mover struct {
 // Command is one call of the operator. To is the side that the session moves to, the native one where it is
 // empty. Check writes nothing. Rewrite writes the damaged record of a session that has never moved anew, and moves
 // nothing. Served counts for a move to the native side alone. WithoutStores goes back to the old side also where
-// nothing but the log of the native side can be read.
+// nothing but the log of the native side can be read, and while fan-out still brings a new session its waiting mail.
 type Command struct {
 	Session       string
 	To            native.Side
