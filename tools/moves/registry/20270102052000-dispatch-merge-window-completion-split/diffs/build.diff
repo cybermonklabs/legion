@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/internal/dispatch/mergewindow/BUILD.bazel b/packages/envoy/internal/dispatch/mergewindow/BUILD.bazel
+index 63346a5480b718c4e52817b078590c87f0538c35..0fe951c74bd969817351e31e6e878144597e47b4 100644
+--- a/packages/envoy/internal/dispatch/mergewindow/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/mergewindow/BUILD.bazel
+@@ -12,7 +12,10 @@ go_library(
+         "checkrun.go",
+         "ci_gate.go",
+         "completion.go",
++        "completion_facts.go",
+         "completion_rank.go",
++        "completion_replay.go",
++        "completion_worlds.go",
+         "conflict_answers.go",
+         "decisions.go",
+         "evaluator.go",

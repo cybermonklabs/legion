@@ -61,6 +61,7 @@ import {
   issueCoverageQuery,
   issueResultsQuery,
   issueStepsQuery,
+  issueTimelineQuery,
   referenceTargetsQuery,
 } from "../../api/queries";
 import { SCROLLER_LABELS } from "../../components/scroller-labels";
@@ -139,6 +140,7 @@ import type { SlotProps } from "./slot-props";
 import { BodySlot } from "./slots/body";
 import { ProvidersSlot } from "./slots/providers";
 import { SLOT_FILLED, StageSlot, VIEW_SLOTS, type ViewSlots } from "./slots/stage";
+import { timelineRead } from "./timeline/timeline-fixture";
 import { FAILED_READ_RETRY, TAB_STOP_ROW } from "./tree-focus";
 import type { OnEditing, RowEditorHandlers } from "./useNodeEditing";
 import { overflowing } from "./words-scroll-fixtures";
@@ -8532,6 +8534,7 @@ function seedBodyReads(
   client.setQueryData(["asks", KEY], []);
   if (comments !== undefined) client.setQueryData(["comments", KEY], comments);
   client.setQueryData(["issue-messages", KEY], []);
+  client.setQueryData(issueTimelineQuery(KEY).queryKey, timelineRead());
 }
 
 test("the outline says the issue holds nothing only once the reads its nodes come from have answered", async () => {
