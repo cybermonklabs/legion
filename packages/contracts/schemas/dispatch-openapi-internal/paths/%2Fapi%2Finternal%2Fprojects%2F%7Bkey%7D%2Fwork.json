@@ -100,8 +100,7 @@
     },
     "x-auth": "any",
     "x-programs": [
-      "the Legion daemon",
-      "legion rank-readers"
+      "the Legion daemon"
     ],
     "x-refusal-codes": {
       "APPROVE_ONLY_TOKEN": 403,
