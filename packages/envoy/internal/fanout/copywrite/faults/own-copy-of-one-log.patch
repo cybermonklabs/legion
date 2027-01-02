@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/envoy/internal/fanout/copywrite/copywrite.go
 --- a/packages/envoy/internal/fanout/copywrite/copywrite.go
 +++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
-@@ -383,7 +383,7 @@
+@@ -411,7 +411,7 @@
  	case r.isGap():
  		return r.stay() == req.stay() && (own || req.isMessage() && r.reaches(req.message))
  	}

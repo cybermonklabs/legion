@@ -1,7 +1,0 @@
--- replaces: 0089_issues_title_lexemes_backfill.up.sql sha256:63314a5e27a7658dc78d268663f1fe0d2d294d972ce42355f77135f50da560e3
--- replaces: 0089_issues_title_lexemes_backfill.up.sql sha256:d7b3448b86b59ed39207f63a911a4ab962b0c796382517ad626c718c8bc36128
--- replaces: 0089_issues_title_lexemes_backfill.up.sql sha256:e234343313214db1699e061bf3b72fd62e0047c45c31a3f8f773b0d8b20e8ec6
--- replaces: 0089_issues_title_lexemes_backfill.up.sql sha256:8c4e003cbca0ac406e6eb9775b63690a82470fdc3cddf8eabe4b6465ab9efb27
-lock table issues in exclusive mode;
-
-update issues set title_lexemes = title_lexemes(title);

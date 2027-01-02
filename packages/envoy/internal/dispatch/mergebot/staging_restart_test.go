@@ -194,3 +194,22 @@ func TestStagingALayerThatWaitsLongerThanItsLowerLayerGivesItsOwnDeadline(t *tes
 		t.Fatalf("selection kept %v and dropped %v; want #1 alone, and each waiting layer with its own deadline %v", stagingNumbers(selected.Members), causes, want)
 	}
 }
+func TestStagingALayerOnALowerLayerThatWaitsLongerGivesTheLaterDeadline(t *testing.T) {
+	t.Parallel()
+	soon, later := time.Date(2026, 12, 31, 8, 0, 0, 0, time.UTC), time.Date(2026, 12, 31, 9, 0, 0, 0, time.UTC)
+	lower, upper := mergebot.Member{Number: 2, Head: "head-2"}, mergebot.Member{Number: 3, Head: "head-3", Lower: 2}
+	group := mergebot.Group{Repo: stagingRepo, BaseSHA: "base", Members: []mergebot.Member{{Number: 1, Head: "head-1"}, lower, upper}}
+	holds := []mergebot.StagingMemberHold{
+		{Members: []mergebot.Member{lower}, Cooldown: mergebot.StagingCooldown{Until: later, Active: true}, OneMember: true},
+		{Members: []mergebot.Member{upper}, Cooldown: mergebot.StagingCooldown{Until: soon, Active: true}, OneMember: true},
+	}
+	selected := mergebot.SelectStagingCandidates(group.Members, group, nil, holds)
+	causes := map[int]string{}
+	for _, d := range selected.Drops {
+		causes[d.Member.Number] = d.Cause
+	}
+	held := "held: cooling down until " + later.Format(time.RFC3339)
+	if want := map[int]string{2: held, 3: held}; !slices.Equal(stagingNumbers(selected.Members), []int{1}) || !maps.Equal(causes, want) {
+		t.Fatalf("selection kept %v and dropped %v; want #1 alone, and #3 with its lower layer's later deadline %v", stagingNumbers(selected.Members), causes, want)
+	}
+}

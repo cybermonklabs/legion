@@ -44,6 +44,39 @@ func invalidOp(field string) error {
 	return &ErrInvalidOp{Field: field}
 }
 
+func invalidSchemaOp(field string, err error) error {
+	if errors.Is(err, pmdoc.ErrSchema) {
+		return &ErrInvalidOp{Field: field, Reason: err.Error()}
+	}
+	return err
+}
+
+func invalidBlockPointerOp(err error) error {
+	if errors.Is(err, pmdoc.ErrBlockPointer) {
+		return &ErrInvalidOp{Field: "attributes", Reason: err.Error(), Err: err}
+	}
+	return err
+}
+
+func invalidTableIndexOp(err error) error {
+	var invalidIndex *pmdoc.TableIndexError
+	if errors.As(err, &invalidIndex) {
+		return &ErrInvalidOp{Field: "index", Reason: err.Error()}
+	}
+	return invalidSchemaOp("block", err)
+}
+
+func invalidTableIndex(tree *pmdoc.Node, blockID, axis, supplied, problem string) error {
+	return invalidTableIndexOp(pmdoc.TableIndexErrorFor(tree, blockID, axis, supplied, problem))
+}
+
+func invalidMarkdownOp(field string, err error) error {
+	if errors.Is(err, ErrInvalidMarkdown) {
+		return &ErrInvalidOp{Field: field, Reason: err.Error(), Err: err}
+	}
+	return err
+}
+
 type ErrQuoteNotFound struct {
 	opIndex
 	Quote   string
@@ -136,7 +169,7 @@ func blockHoldingText(tree *batchTree, quote string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	matches, err := finder.NearestFirst(quote, 0)
+	matches, err := finder.Matches(quote)
 	if err != nil {
 		return "", false
 	}

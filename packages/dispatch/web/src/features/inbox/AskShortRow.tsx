@@ -1,6 +1,5 @@
+import type { InboxRow } from "@legion/contracts";
 import type { ReactNode } from "react";
-
-import type { InboxRow } from "../../api/types";
 import { ShortRowFrame } from "../../components/list/InboxRowFrame";
 import { UrgencyBadge } from "../../components/list/urgency";
 import { AskHandOn } from "../ask-body/AskHandOn";

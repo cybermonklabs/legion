@@ -116,6 +116,15 @@ func (r *endedWaitRig) staysStopped(after string) {
 	}
 }
 
+// moves writes the issue's row as a change of its status does, and a raise starts the issue's next generation.
+func (r *endedWaitRig) moves(status string, raise int) {
+	r.t.Helper()
+	if _, err := r.pool.Exec(r.ctx, `update issues set status = $2, generation = generation + $3, tree_generation = tree_generation + $3
+		where key = $1`, pathRoot, status, raise); err != nil {
+		r.t.Fatalf("move %s to %s: %v", pathRoot, status, err)
+	}
+}
+
 func (r *endedWaitRig) heard() (times int) {
 	for _, task := range r.typed {
 		times += strings.Count(task, "Your wait wait-1 on")
@@ -137,6 +146,24 @@ func TestTheEndOfAWaitReachesAnArchitectThatAPersonStoppedOnceItIsRetried(t *tes
 	}
 	for name, event := range map[string]func(r *endedWaitRig){
 		"without a stop": queued,
+		"the issue's next generation starts as the word waits": func(r *endedWaitRig) {
+			queued(r)
+			r.moves("in_progress", 1)
+			r.reads()
+			r.works()
+			if got := r.heard(); got != 1 {
+				r.t.Fatalf("no read of the issue comes after the one of its new generation, and the architect heard %d times that its wait ended, want once", got)
+			}
+		},
+		"the issue leaves the workflow as the word waits, and comes back": func(r *endedWaitRig) {
+			queued(r)
+			r.moves("backlog", 0)
+			r.runs(record.OutboxKindSupervise)
+			if waits := r.waitingSteps(); waits != 0 {
+				r.t.Fatalf("UNKNOWN: %d starts wait in an issue that left the workflow, want none", waits)
+			}
+			r.moves("in_progress", 1)
+		},
 		"the word waits, and the stop cancels it": func(r *endedWaitRig) {
 			queued(r)
 			r.aPersonStops()
@@ -314,6 +341,14 @@ func TestTheEndOfAWaitDoesNotStartAStoppedArchitectOfCommands(t *testing.T) {
 	t.Parallel()
 	for name, event := range map[string]func(r *endedWaitRig){
 		"without a stop": func(*endedWaitRig) {},
+		"the issue's next generation starts as the word waits": func(r *endedWaitRig) {
+			r.reads()
+			r.moves("in_progress", 1)
+			r.works()
+			if got := r.heard(); got != 1 {
+				r.t.Fatalf("the architect heard %d times that its wait ended, want once", got)
+			}
+		},
 		"the word waits, and the stop cancels it": func(r *endedWaitRig) {
 			r.reads()
 			r.aPersonStops()

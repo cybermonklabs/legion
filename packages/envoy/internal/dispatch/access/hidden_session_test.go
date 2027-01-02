@@ -39,7 +39,6 @@ func judgeEachPlacement(t *testing.T, database, requests *store.Store) {
 	for _, test := range []struct {
 		session, person          string
 		placed                   []string
-		unseen                   bool
 		hidden, content, unfound answers
 	}{
 		{
@@ -70,7 +69,6 @@ func judgeEachPlacement(t *testing.T, database, requests *store.Store) {
 		{
 			session: "public", person: alice,
 			placed:  []string{`insert into session_projects (session_id, project_key) values ('public', 'PUB')`},
-			unseen:  true,
 			content: answers{alice: true, carol: true},
 		},
 		{session: "placed-nowhere", person: alice, content: answers{alice: true, carol: true}},
@@ -85,6 +83,7 @@ func judgeEachPlacement(t *testing.T, database, requests *store.Store) {
 			unfound: answers{carol: true},
 		},
 		{session: "nothing-recorded", unfound: answers{alice: true, carol: true}},
+		{session: "of-a-limited-member", person: bob, content: answers{alice: true, carol: true}},
 	} {
 		t.Run(test.session, func(t *testing.T) {
 			if test.person != "" {
@@ -152,7 +151,7 @@ func judgeEachPlacement(t *testing.T, database, requests *store.Store) {
 				if err != nil {
 					t.Fatalf("%s: Resolve: %v", reader.name, err)
 				}
-				want := test.hidden.alice && !reader.sees || test.unseen && !viewer.Open
+				want := test.hidden.alice && !reader.sees || test.person != bob && !viewer.Open
 				hidden(reader.name+", asked as the owner", database.Pool, HiddenSessionClause, viewer, want)
 				hidden(reader.name+", asked as the owner by the request's form", database.Pool, HiddenSessionOfRequestClause, viewer, want)
 				hidden(reader.name+", asked in a request", requests.Pool, HiddenSessionOfRequestClause, viewer, want)
@@ -170,15 +169,15 @@ func judgeEachPlacement(t *testing.T, database, requests *store.Store) {
 }
 
 func TestTheHiddenSessionFunctionStoresTheRuleOfTheClause(t *testing.T) {
-	rule := hiddenSessionSQL("$1", "reader.session", func(keyExpr string) string {
-		return `(public.dispatch_project_hidden_private(` + keyExpr + `, reader.sees) or reader.unseen and public.dispatch_projects_unseen(array[` + keyExpr + `], reader.sees))`
+	rule := hiddenSessionSQL("$1", "reader.session", "reader.unseen", func(keyExpr string) string {
+		return `public.dispatch_project_hidden_private(` + keyExpr + `, reader.sees)`
 	})
 	holdsTheRenderedBody(t, "dispatch_session_hidden", `select reader.blind or not reader.every_row and `+rule+`
 		from (
 			select
 				viewer.*,
 				not viewer.open and not public.session_clause_visible(
-					$1, jsonb_build_object('session', viewer.session, 'sees', to_jsonb(viewer.sees), 'private', viewer.private),
+					$1, jsonb_build_object('session', viewer.session, 'person', viewer.person, 'sees', to_jsonb(viewer.sees), 'private', viewer.private),
 					exists (select from public.session_projects_filled offset 0)
 				) as unseen
 			from (
@@ -188,6 +187,7 @@ func TestTheHiddenSessionFunctionStoresTheRuleOfTheClause(t *testing.T) {
 					case when role.request then public.dispatch_viewer_open() else coalesce(($2->>'open')::boolean, false) end as open,
 					case when role.request then public.dispatch_privacy_active() else coalesce(($2->>'private')::boolean, false) end as private,
 					case when role.request then public.dispatch_viewer_session() else $2->>'session' end as session,
+					case when role.request then public.dispatch_viewer_person() else $2->>'person' end as person,
 					case when role.request then coalesce(string_to_array(nullif(current_setting('dispatch.viewer_sees', true), ''), ','), '{}')
 						else array(select jsonb_array_elements_text($2->'sees')) end as sees
 				from (select public.dispatch_request_role() as request offset 0) role

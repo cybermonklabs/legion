@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -485,21 +486,26 @@ func TestAProvenWorkerReportsTheCurrentLaunchWithoutTheDaemon(t *testing.T) {
 	if !apitest.Replayed(keptBlock) || keptBlock.Body.String() != blockedAnswer.Body.String() {
 		t.Fatalf("handoff refusal after sweep = %s, replayed = %t, want %s", keptBlock.Body.String(), apitest.Replayed(keptBlock), blockedAnswer.Body.String())
 	}
-	_, err = rig.Database.Pool.Exec(t.Context(), `
-		insert into request_keys (login, idempotency_key, request_digest, method, path)
-		select key_owner, request_key, request_digest, 'PUT', $2
-		from workflow_run_report_refusals where request_key = $1
-	`, refusedKey, path)
-	if !issues.IsReportRefusalKeyForTest(err) {
-		t.Fatalf("the report-only trigger did not refuse a new ordinary claim for the kept key on %s: %v", path, err)
-	}
-	_, err = rig.Database.Pool.Exec(t.Context(), `
-		insert into request_keys (login, idempotency_key, request_digest, method, path)
-		select key_owner, request_key, request_digest, 'PUT', $2
-		from workflow_run_report_acceptances where request_key = $1
-	`, ordinaryKey, path)
-	if !issues.IsReportAcceptanceKeyForTest(err) {
-		t.Fatalf("the report-only trigger allowed a new ordinary claim for the accepted key on %s: %v", path, err)
+	for _, claimed := range []struct{ method, path string }{
+		{http.MethodPut, path},
+		{http.MethodPost, core.InternalPrefix + strings.TrimPrefix(path, "/api/v2")},
+	} {
+		_, err = rig.Database.Pool.Exec(t.Context(), `
+			insert into request_keys (login, idempotency_key, request_digest, method, path)
+			select key_owner, request_key, request_digest, $2, $3
+			from workflow_run_report_refusals where request_key = $1
+		`, refusedKey, claimed.method, claimed.path)
+		if !issues.IsReportRefusalKeyForTest(err) {
+			t.Fatalf("the report-only trigger did not refuse a new ordinary claim for the kept key on %s %s: %v", claimed.method, claimed.path, err)
+		}
+		_, err = rig.Database.Pool.Exec(t.Context(), `
+			insert into request_keys (login, idempotency_key, request_digest, method, path)
+			select key_owner, request_key, request_digest, $2, $3
+			from workflow_run_report_acceptances where request_key = $1
+		`, ordinaryKey, claimed.method, claimed.path)
+		if !issues.IsReportAcceptanceKeyForTest(err) {
+			t.Fatalf("the report-only trigger allowed a new ordinary claim for the accepted key on %s %s: %v", claimed.method, claimed.path, err)
+		}
 	}
 	commentPath := "/api/v1/issues/" + issue + "/comments"
 	commentBody := map[string]any{"body": "An unrelated write under an expired report key"}
