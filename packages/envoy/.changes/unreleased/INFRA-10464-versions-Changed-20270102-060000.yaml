@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  GET /api/v2/artifacts/{id}/versions answers 400 INVALID_INPUT, in place of INVALID_LIMIT, INVALID_OFFSET and INVALID_QUERY, to a limit, an offset or a sort that it does not take. Such a request for a document that does not exist is 404 ARTIFACT_NOT_FOUND. The values that it takes, and its answers to them, stay as they were.
+time: 2027-01-02T06:00:00Z
+custom:
+  Issue: INFRA-10464
