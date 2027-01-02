@@ -1,0 +1,4 @@
+file keep-program.py c01db513d877117c61af31d716463da2faebb52860dce8f0c615139a73c5b167
+step bring ends pairs 1b81181d96b0dbde590b104d9f31c23a85601c02
+step script keep-program.py keep side=pairs as=pairsbefore
+step program pairs 11d52018024c2aa628f7661edb7ca6025a8a95e8
