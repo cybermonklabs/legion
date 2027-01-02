@@ -89,7 +89,7 @@ func TestKnownSessionsKeepThePrincipalAWriteDoesNotCarry(t *testing.T) {
 
 	t.Run("an interest change, which carries no principal, keeps it", func(t *testing.T) {
 		changed := []string{"notifications.team.second"}
-		if err := known.ReconcileTopicsWithin(ctx, sessionID, SessionEntry{}, false, func(context.Context) ([]string, bool, error) { return changed, true, nil }, nil); err != nil {
+		if err := known.ReconcileTopicsWithin(ctx, sessionID, SessionEntry{}, false, func(context.Context) ([]string, bool, error) { return changed, true, nil }, nil, nil); err != nil {
 			t.Fatalf("record the interest change: %v", err)
 		}
 		requirePrincipal(t, "an interest change", person)
@@ -101,7 +101,7 @@ func TestKnownSessionsKeepThePrincipalAWriteDoesNotCarry(t *testing.T) {
 	t.Run("a rewrite of unchanged content past the refresh age keeps it", func(t *testing.T) {
 		before, _ := known.Get(sessionID)
 		clock.set(clock.Now().Add(KnownSessionRefreshAge + time.Minute))
-		if err := known.ReconcileTopicsWithin(ctx, sessionID, registrationNaming(), false, func(context.Context) ([]string, bool, error) { return before.Topics, true, nil }, nil); err != nil {
+		if err := known.ReconcileTopicsWithin(ctx, sessionID, registrationNaming(), false, func(context.Context) ([]string, bool, error) { return before.Topics, true, nil }, nil, nil); err != nil {
 			t.Fatalf("rewrite the record: %v", err)
 		}
 		if record, _ := known.Get(sessionID); record.LastSeen != clock.Now().UnixMilli() {
@@ -120,12 +120,12 @@ func TestKnownSessionsKeepThePrincipalAWriteDoesNotCarry(t *testing.T) {
 
 	t.Run("a write that is no registration's keeps it, whatever principal the record carries, inside the refresh age too", func(t *testing.T) {
 		before, _ := known.Get(sessionID)
-		if err := known.ReconcileTopicsWithin(ctx, sessionID, SessionEntry{}, false, func(context.Context) ([]string, bool, error) { return before.Topics, true, nil }, nil); err != nil {
+		if err := known.ReconcileTopicsWithin(ctx, sessionID, SessionEntry{}, false, func(context.Context) ([]string, bool, error) { return before.Topics, true, nil }, nil, nil); err != nil {
 			t.Fatalf("record a write carrying another principal: %v", err)
 		}
 		requirePrincipal(t, "a write that is no registration's carrying another principal", person)
 		clock.set(clock.Now().Add(KnownSessionRefreshAge + time.Minute))
-		if err := known.ReconcileTopicsWithin(ctx, sessionID, registrationNaming(), false, func(context.Context) ([]string, bool, error) { return before.Topics, true, nil }, nil); err != nil {
+		if err := known.ReconcileTopicsWithin(ctx, sessionID, registrationNaming(), false, func(context.Context) ([]string, bool, error) { return before.Topics, true, nil }, nil, nil); err != nil {
 			t.Fatalf("record a write carrying another principal past the refresh age: %v", err)
 		}
 		if record, _ := known.Get(sessionID); record.LastSeen != clock.Now().UnixMilli() {
@@ -197,14 +197,14 @@ func TestOnlyARegistrationCreatesAKnownSessionRecord(t *testing.T) {
 		{"case: an interest change of a session that never registered writes nothing", "ses_create_never",
 			func(*testing.T, string) {},
 			func(sessionID string) error {
-				return known.ReconcileTopicsWithin(ctx, sessionID, SessionEntry{}, false, func(context.Context) ([]string, bool, error) { return []string{"notifications.team.never"}, true, nil }, nil)
+				return known.ReconcileTopicsWithin(ctx, sessionID, SessionEntry{}, false, func(context.Context) ([]string, bool, error) { return []string{"notifications.team.never"}, true, nil }, nil, nil)
 			}},
 		{"case: an interest change of a session whose record was deleted writes nothing", "ses_create_deleted",
 			func(t *testing.T, sessionID string) { deleted(t, sessionID) },
 			func(sessionID string) error {
 				return known.ReconcileTopicsWithin(ctx, sessionID, SessionEntry{}, false, func(context.Context) ([]string, bool, error) {
 					return []string{"notifications.team.deleted-changed"}, true, nil
-				}, nil)
+				}, nil, nil)
 			}},
 		{"case: a clean stop of a session the copy holds and the stream holds no message for writes nothing", "ses_create_touch_absent",
 			func(t *testing.T, sessionID string) { holdInCopy(t, sessionID, 0) },
@@ -235,7 +235,7 @@ func TestOnlyARegistrationCreatesAKnownSessionRecord(t *testing.T) {
 		}
 		registered := leader(t, sessionID).Revision
 		changed := []string{"notifications.team.held-changed"}
-		if err := known.ReconcileTopicsWithin(ctx, sessionID, SessionEntry{}, false, func(context.Context) ([]string, bool, error) { return changed, true, nil }, nil); err != nil {
+		if err := known.ReconcileTopicsWithin(ctx, sessionID, SessionEntry{}, false, func(context.Context) ([]string, bool, error) { return changed, true, nil }, nil, nil); err != nil {
 			t.Fatalf("record the interest change: %v", err)
 		}
 		record, found := read(t, sessionID)
@@ -312,7 +312,7 @@ func TestKnownSessionsReadThePrincipalTheBucketHolds(t *testing.T) {
 		}
 		if err := known.ReconcileTopicsWithin(ctx, sessionID, SessionEntry{}, false, func(context.Context) ([]string, bool, error) {
 			return []string{"notifications.team.earlier-changed"}, true, nil
-		}, nil); err != nil {
+		}, nil, nil); err != nil {
 			t.Fatalf("record the interest change: %v", err)
 		}
 		if record, _ := read(t, sessionID); record.PrincipalRecorded || record.Principal != "" {
@@ -336,7 +336,7 @@ func TestKnownSessionsReadThePrincipalTheBucketHolds(t *testing.T) {
 		}
 		if err := known.ReconcileTopicsWithin(ctx, sessionID, SessionEntry{}, false, func(context.Context) ([]string, bool, error) {
 			return []string{"notifications.team.stale-changed"}, true, nil
-		}, nil); err != nil {
+		}, nil, nil); err != nil {
 			t.Fatalf("record the interest change: %v", err)
 		}
 		if stored := storedPrincipal(t, known, sessionID); stored != service {
@@ -497,7 +497,7 @@ func TestKnownSessionsWriteNoPrincipalTheLeaderDidNotConfirm(t *testing.T) {
 		behindCopy(t, known, sessionID, []string{"notifications.team.keep"}, clock.UnixMilli(), service, person)
 		if err := known.ReconcileTopicsWithin(testwait.Context(t), sessionID, SessionEntry{}, false, func(context.Context) ([]string, bool, error) {
 			return []string{"notifications.team.keep-changed"}, true, nil
-		}, nil); err == nil {
+		}, nil, nil); err == nil {
 			t.Errorf("an interest change whose leader read did not answer answered no error; want the read's")
 		}
 		if stored := storedPrincipal(t, known, sessionID); stored != service {
@@ -511,7 +511,7 @@ func TestKnownSessionsWriteNoPrincipalTheLeaderDidNotConfirm(t *testing.T) {
 		behindCopy(t, known, sessionID, []string{"notifications.team.keep"}, clock.UnixMilli(), service, person)
 		if err := known.ReconcileTopicsWithin(testwait.Context(t), sessionID, SessionEntry{}, false, func(context.Context) ([]string, bool, error) {
 			return []string{"notifications.team.keep-changed"}, true, nil
-		}, nil); err != nil {
+		}, nil, nil); err != nil {
 			t.Fatalf("record the interest change: %v", err)
 		}
 		if stored := storedPrincipal(t, known, sessionID); stored != service {
@@ -628,7 +628,7 @@ func TestKnownSessionsARegistrationThroughAStoreNotOpenRecordsNoPrincipal(t *tes
 		}
 	})
 	t.Run("control: a write through the store whose bucket is not open that is no registration", func(t *testing.T) {
-		if err := notOpen.ReconcileTopicsWithin(testwait.Context(t), sessionID, SessionEntry{}, false, func(context.Context) ([]string, bool, error) { return nil, true, nil }, nil); err != nil {
+		if err := notOpen.ReconcileTopicsWithin(testwait.Context(t), sessionID, SessionEntry{}, false, func(context.Context) ([]string, bool, error) { return nil, true, nil }, nil, nil); err != nil {
 			t.Errorf("ReconcileTopicsWithin answered %v; want nil", err)
 		}
 		if err := notOpen.TouchWithin(testwait.Context(t), sessionID, registrationNaming(), nil); err != nil {
@@ -947,7 +947,7 @@ func TestAdmissionTrustsNoKeyHolderAChunkedHeadDoesNotName(t *testing.T) {
 			}
 			if row.rewritten {
 				before := storedRevision(t, known, sessionID)
-				if err := known.ReconcileTopicsWithin(testwait.Context(t), sessionID, SessionEntry{}, true, func(context.Context) ([]string, bool, error) { return record.Topics, true, nil }, nil); err != nil {
+				if err := known.ReconcileTopicsWithin(testwait.Context(t), sessionID, SessionEntry{}, true, func(context.Context) ([]string, bool, error) { return record.Topics, true, nil }, nil, nil); err != nil {
 					t.Fatalf("rewrite the record: %v", err)
 				}
 				if after := storedRevision(t, known, sessionID); after == before {
