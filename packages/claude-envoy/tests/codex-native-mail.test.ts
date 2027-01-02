@@ -63,6 +63,38 @@ test("a pod's session whose record file is gone hears that at a gap of its mailb
   expect(await run.postToolUse()).toContain("messages that it handled was lost")
 })
 
+test.each(["the file", "the file and its lock"] as const)("PROOF Codex pod: gone is %s", async (gone) => {
+  const run = open(THREAD, { podSession: POD_SESSION, signsIn: true })
+  const journal = run.rollout({ made: 1 })
+  await run.start(journal, { native: NATIVE })
+  await run.kill()
+  rmSync(codexHostRecordsFile(run.state, POD_SESSION))
+  if (gone !== "the file") rmSync(`${codexHostRecordsFile(run.state, POD_SESSION)}.lock`)
+
+  await run.start(journal, { native: NATIVE })
+  expect(run.waiting()).toBe(0)
+  await run.native.call("loseMail", POD_SESSION)
+  await run.until("the line to reach Codex", () => run.waiting() > 0)
+  journal.append(turnStarted)
+  expect(await run.postToolUse()).toContain("messages that it handled was lost")
+})
+
+test.each(["the file", "the file and its lock"] as const)("PROOF Codex thread: gone is %s", async (gone) => {
+  const run = open(THREAD, { signsIn: true })
+  const journal = run.rollout({ made: 1 })
+  await run.start(journal, { native: NATIVE })
+  await run.kill()
+  rmSync(codexHostRecordsFile(run.state, THREAD))
+  if (gone !== "the file") rmSync(`${codexHostRecordsFile(run.state, THREAD)}.lock`)
+
+  await run.start(journal, { native: NATIVE })
+  expect(run.waiting()).toBe(0)
+  await run.native.call("loseMail", THREAD)
+  await run.until("the line to reach Codex", () => run.waiting() > 0)
+  journal.append(turnStarted)
+  expect(await run.postToolUse()).toContain("messages that it handled was lost")
+})
+
 test("a fork whose source showed a message with its marks hears of no lost record", async () => {
   const run = open(LAST, { signsIn: true })
   const source = run.rollout({ thread: THREAD, made: 1 })
