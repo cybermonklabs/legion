@@ -108,7 +108,7 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 			if index < r.sizes.AskFollowers {
 				followers = append(followers, []any{ask.ID, ask.Follower, ask.CreatedAt, graphstore.KindAsk, ask.ID})
 				followedBy = append(followedBy,
-					asks.FollowedBy(ask.ID, ask.Follower, true, seedAuthor, ask.CreatedAt, graphstore.NoEvent))
+					graphstore.FollowedBy(graphstore.KindAsk, ask.ID, ask.Follower, true, seedAuthor, ask.CreatedAt, graphstore.NoEvent))
 				if _, written := followed[ask.Follower]; !written {
 					followed[ask.Follower] = struct{}{}
 					followerNodes = append(followerNodes,

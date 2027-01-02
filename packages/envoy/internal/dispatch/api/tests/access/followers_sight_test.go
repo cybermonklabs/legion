@@ -8,6 +8,8 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
@@ -203,4 +205,29 @@ func TestTheFollowersOfAThreadLeaveOutASessionThatTheReaderMayNotSee(t *testing.
 	refusesTheLimitedMember("once a person made it follow")
 	requireListed("once a person made it follow", hidden, seen)
 	requireReplyReaches("once a person made it follow", true)
+}
+
+func TestTheFollowersOfADirectConversationAreTheOnesOfAnyThread(t *testing.T) {
+	t.Parallel()
+	f := newFollowersSight(t)
+	giveTheSeenSessionToTheLimitedMember(t, f)
+	root := uuid.NewString()
+	apitest.SeedExec(t, f.Database, "write a direct conversation in which two agents answer", `
+		insert into comments (id, direct_session_id, author, body, reply_to, created_at) values
+			($1, $2, jsonb_build_object('kind', 'user', 'id', $4::text), 'Which day do we cut the release?', null, now() - interval '3 minutes'),
+			(gen_random_uuid(), $2, jsonb_build_object('kind', 'session', 'id', $2::text), 'Friday.', $1, now() - interval '2 minutes'),
+			(gen_random_uuid(), $2, jsonb_build_object('kind', 'session', 'id', $3::text), 'Thursday.', $1, now() - interval '1 minute')`,
+		root, seenFollower, hiddenFollower, followersLimited)
+
+	hidden := conversations.CommentThreadFollowerForTest{SessionID: hiddenFollower, How: recipients.HowWriter}
+	seen := conversations.CommentThreadFollowerForTest{SessionID: seenFollower, How: recipients.HowWriter}
+	for login, want := range map[string][]conversations.CommentThreadFollowerForTest{
+		followersOwner: {seen, hidden}, followersFull: {seen}, followersLimited: {seen},
+	} {
+		response := apitest.DispatchRequest(t, f.Handler, http.MethodGet, "/api/v2/comments/"+root+"/followers", nil, login)
+		apitest.WantStatus(t, login+" reads the followers", response, http.StatusOK)
+		if got := apitest.DecodeBody[conversations.CommentThreadFollowersForTest](t, response).Followers; !slices.Equal(got, want) {
+			t.Errorf("the direct conversation lists to %s %+v, want %+v", login, got, want)
+		}
+	}
 }

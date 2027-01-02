@@ -147,7 +147,7 @@ func TestAHandWrittenRowHasTheFactsThatTheServerWrites(t *testing.T) {
 				nodes, facts = ended(t, nodes, facts, asks.StateAnswered, &answer, nil, model.Actor{Kind: "user", ID: "Carol", Act: act}, handEndedAt)
 				reader := model.Actor{Kind: "session", ID: "s-reader"}
 				return append(nodes, graphstore.SessionNode("s-reader", reader, handEndedAt, graphstore.NoEvent)),
-					append(facts, asks.FollowedBy(handID, "s-reader", true, reader, handEndedAt, graphstore.NoEvent))
+					append(facts, graphstore.FollowedBy(graphstore.KindAsk, handID, "s-reader", true, reader, handEndedAt, graphstore.NoEvent))
 			},
 		},
 		{
@@ -160,7 +160,7 @@ func TestAHandWrittenRowHasTheFactsThatTheServerWrites(t *testing.T) {
 			want: func(t *testing.T) ([]graphstore.Node, []graphstore.Tuple) {
 				nodes, facts := question(handSession, "HAND", nil, graphstore.AskPlaces{})
 				nodes, facts = ended(t, nodes, facts, asks.StateAnswered, &plain, nil, model.Actor{Kind: "user", ID: "carol"}, plain.At)
-				return nodes, append(facts, asks.FollowedBy(handID, "s-worker", true, handSession, handAt, graphstore.NoEvent))
+				return nodes, append(facts, graphstore.FollowedBy(graphstore.KindAsk, handID, "s-worker", true, handSession, handAt, graphstore.NoEvent))
 			},
 		},
 		{
