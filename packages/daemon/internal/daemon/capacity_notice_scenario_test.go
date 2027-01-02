@@ -6,6 +6,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -186,9 +187,20 @@ func TestTheParentKeepsItsOneSlotWhileItClosesAndCancelsItsChildren(t *testing.T
 		"observed":         "The default branch head carries the child's work.",
 		"negative_control": "The same read before the child's work found none of it.",
 	}, nil, asPerson)
-	status, answered, raw := requestClose(closed, "")
-	if status != http.StatusOK || answered.Outcome != "closed" || answered.Code != "" {
-		t.Fatalf("the architect's close of %s answered %d %s, want 200 closed", closed, status, raw)
+	for attempt := 0; ; attempt++ {
+		state, err := client.ReadCloseState(ctx, closed)
+		if err != nil {
+			t.Fatalf("read the close of %s: %v", closed, err)
+		}
+		verified, err := client.RequestClose(ctx, closed, dispatch.CloseRequest{RequestID: uuid.NewString(), ExpectedRevision: state.Revision})
+		var refusal *dispatch.Error
+		if errors.As(err, &refusal) && refusal.Code == dispatch.CloseRevisionStale && attempt < 5 {
+			continue
+		}
+		if err != nil || verified.Outcome != "closed" {
+			t.Fatalf("the daemon's close of %s for its managing parent answered %+v, %v, want closed", closed, verified, err)
+		}
+		break
 	}
 	if got := scratchIssueOf(t, board.base, closed).Status; got != "done" {
 		t.Fatalf("%s stands %s after its close, want done", closed, got)
@@ -207,7 +219,7 @@ func TestTheParentKeepsItsOneSlotWhileItClosesAndCancelsItsChildren(t *testing.T
 	if eligible, unmet := eligibility(dependent); eligible || !slices.Equal(unmet, []string{waiting}) {
 		t.Fatalf("before the cancellation %s reads eligible %t with unmet %v, want it blocked by %s", dependent, eligible, unmet, waiting)
 	}
-	status, answered, raw = requestClose(waiting, reason)
+	status, answered, raw := requestClose(waiting, reason)
 	if status != http.StatusOK || answered.Outcome != "closed" || answered.Reason != reason {
 		t.Fatalf("the architect's close of %s with a reason answered %d %s, want 200 closed with %q", waiting, status, raw, reason)
 	}
