@@ -87,6 +87,7 @@ func (r *successorNewsRig) planner() store.SavedTaskLaunch {
 
 func (r *successorNewsRig) implementer() store.SavedTaskLaunch {
 	r.t.Helper()
+	r.member(reconcileChild, reconcileRoot, phase.Implementing)
 	worker := r.holder(reconcileChild, claim.RoleImplementer, supervise.StateWorking, 1)
 	return r.bind(reconcileChild, "build", r.team(reconcileChild), worker, "worker-implementer")
 }
@@ -582,6 +583,7 @@ func TestSuccessorNewsKeepsArchitectPublicationIndependent(t *testing.T) {
 			}
 			r.approve(reconcileRoot, reconcileDoc, 10)
 			r.told(reconcileRoot, record.AudienceArchitect, 9)
+			r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateIdle, 0)
 			architect := r.machine(reconcileRoot, claim.RoleArchitect, supervise.StateIdle, 0)
 			shim := fake.NewConn()
 			r.sup.deps.Conns.(*fake.Conns).Register(architect.Claim().Token, shim)
