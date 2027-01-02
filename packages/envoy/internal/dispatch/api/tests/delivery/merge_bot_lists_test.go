@@ -37,6 +37,8 @@ var (
 	groupList   = recordList{address: "/api/internal/merge-bot/groups", whole: "/api/v2/merge-bot/groups", member: "groups", record: recordGroup}
 	journalList = recordList{address: "/api/internal/merge-bot/journal", whole: "/api/v2/merge-bot/journal", member: "entries", record: recordRefusedMerge}
 
+	targetReportList = recordList{address: "/api/internal/merge-bot/target-reports", whole: "/api/v2/merge-bot/target-reports", member: "batches"}
+
 	recordLists = []recordList{stagingList, groupList, journalList}
 )
 

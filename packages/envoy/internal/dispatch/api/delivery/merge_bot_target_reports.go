@@ -2,8 +2,8 @@ package delivery
 
 import (
 	"context"
-	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -30,17 +31,9 @@ type mergeBotTargetReportsV2 struct {
 
 func (s *Server) getMergeBotTargetReports(w http.ResponseWriter, r *http.Request) {
 	q := core.V2Query[mergeBotTargetReportsQuery](r)
-	owner, name, err := checkkit.ParseSourceRepo(q.Repo)
+	repo, err := s.mergeBotTargetReportsRepo(q.Repo, q.Commit)
 	if err != nil {
-		core.WriteError(w, r, apicode.InvalidRepository, fmt.Sprintf(`repo must name a repository "owner/name" (got %q)`, q.Repo))
-		return
-	}
-	if !commitid.Valid(q.Commit) {
-		core.WriteError(w, r, apicode.InvalidQuery, "commit is the staging commit: "+commitid.Words)
-		return
-	}
-	if s.Deps.MergeBot == nil {
-		core.WriteError(w, r, apicode.FeatureOff, "this Dispatch holds no merge bot records")
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	caller, _, ok := s.AdmittedCaller(w, r)
@@ -56,7 +49,6 @@ func (s *Server) getMergeBotTargetReports(w http.ResponseWriter, r *http.Request
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	repo := owner + "/" + name
 	batches, err := s.Deps.MergeBot.TargetReportBatches(r.Context(), repo, q.Commit)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -67,6 +59,19 @@ func (s *Server) getMergeBotTargetReports(w http.ResponseWriter, r *http.Request
 		return
 	}
 	routing.WriteJSON(w, http.StatusOK, mergeBotTargetReportsV2{Batches: batches})
+}
+
+func (s *Server) mergeBotTargetReportsRepo(rawRepo, commit string) (string, error) {
+	owner, name, err := checkkit.ParseSourceRepo(rawRepo)
+	switch {
+	case err != nil:
+		return "", apicode.Refuse(apicode.InvalidRepository, `repo must name a repository "owner/name" (got %q)`, rawRepo)
+	case !commitid.Valid(commit):
+		return "", apicode.Refuse(apicode.InvalidQuery, "commit is the staging commit: %s", commitid.Words)
+	case s.Deps.MergeBot == nil:
+		return "", apicode.Refuse(apicode.FeatureOff, "this Dispatch holds no merge bot records")
+	}
+	return owner + "/" + name, nil
 }
 
 // blankMergeBotTargetReports keeps, of a batch that holds a pull request the viewer does not see,
@@ -116,6 +121,14 @@ func blankMergeBotTargetReports(ctx context.Context, q store.Queryer, reads core
 		}
 	}
 	return nil
+}
+
+// mergeBotTargetReportPlace reads the push that the batch's run names, which mergebot.BuildTargetRun wrote.
+func mergeBotTargetReportPlace(batch mergebot.BuildTargetReportBatch) keyset.Place {
+	staging, number, _ := strings.Cut(batch.Run, "/")
+	id, _ := uuid.Parse(staging)
+	push, _ := strconv.ParseInt(number, 10, 64)
+	return keyset.Place{keyset.UUIDValue(id), keyset.IntegerValue(push)}
 }
 
 func mergeBotTargetReportNumbers(batch mergebot.BuildTargetReportBatch) []int {

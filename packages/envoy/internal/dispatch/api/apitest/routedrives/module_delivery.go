@@ -21,6 +21,8 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 		Statement: apitest.StatementOf(`\bfrom\s+merge_bot_groups\b`)},
 	"GET /api/internal/merge-bot/journal": {Target: "/api/internal/merge-bot/journal?repo=" + apitest.DriveWindowRepo + "&day=2026-12-07",
 		Statement: apitest.StatementOf(`\bfrom\s+merge_bot_merges\b`)},
+	"GET /api/internal/merge-bot/target-reports": {Target: "/api/internal/merge-bot/target-reports?repo=" + apitest.DriveWindowRepo + "&commit=0123456789abcdef0123456789abcdef01234567",
+		Statement: apitest.StatementOf(`\bfrom\s+merge_bot_target_report_chunks\b`)},
 	"GET /api/internal/merge-bot/staging": {Target: "/api/internal/merge-bot/staging?repo=" + apitest.DriveWindowRepo + "&day=2026-12-07",
 		Statement: apitest.StatementOf(`\bfrom\s+merge_bot_stagings\b`)},
 	"GET /api/v2/merge-bot/groups": {Target: "/api/v2/merge-bot/groups?repo=" + apitest.DriveWindowRepo + "&day=" + time.Now().UTC().Format(time.DateOnly),
