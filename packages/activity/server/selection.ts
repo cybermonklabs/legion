@@ -16,7 +16,13 @@ import { firstDataSetRetrySeconds, firstDataSetWords } from "./first-generation"
 import { ageLimitSeconds } from "./freshness";
 import { HttpError } from "./http";
 import { type ReadModel, type SurfacePreparation, stageMarksMissingStart } from "./model";
-import { issueTreeGap } from "./model/issue-tree";
+import {
+  issueTreeGap,
+  issueTreeSource,
+  noWalkDetail,
+  unknownPlaces,
+  unknownPlacesDetail,
+} from "./model/issue-tree";
 import { belongingPeriods, StaleSessionSpansError, sessionSpans } from "./model/session-spans";
 import { workDayMs } from "./model/work-comparison";
 import { currentWorkHistory, readWork, remeasurementOverlaps, workHourMs } from "./model/work-sums";
@@ -62,6 +68,21 @@ function coverageAt(
       versions === null
         ? detail
         : `${detail === null ? "" : `${detail} `}Classifier versions in this generation: ${versions}.`,
+  };
+}
+
+/**
+ * `row` with `gap` added to it when it is the `issue snapshots` receipt: a complete receipt turns
+ * partial, as `gap` says it cannot prove which issues a selection holds. Every other row stays.
+ */
+export function withIssueGap(row: Coverage, gap: string | undefined): Coverage {
+  if (gap === undefined || row.source !== issueSnapshotsSource || row.host !== null) return row;
+  const complete = row.state === "complete";
+  return {
+    ...row,
+    state: complete ? "partial" : row.state,
+    through: complete ? null : row.through,
+    detail: [row.detail, gap].filter(Boolean).join(" "),
   };
 }
 
@@ -578,6 +599,16 @@ export type SelectionRead = {
   to: number;
   scoped: string;
   bindings: Bindings;
+  /**
+   * Why the walk over the parents places some issues under no top-level issue (the `issue tree`
+   * receipt's detail), or that the read model holds no such receipt yet (`noWalkDetail`), for a
+   * project or all projects. Their receipt leaves it out because they
+   * pick their issues by project, but a figure that reads an issue's descendants, such as the
+   * agent hours of an issue's tree or Ask's answer about a named issue, still depends on the walk.
+   * An issue-tree selection states it in its `issue snapshots` receipt instead, and an experiment
+   * selection reads no issues.
+   */
+  walkGap?: string;
 };
 
 // Read the selection and its data in the same SQLite transaction so the receipt describes those rows.
@@ -660,28 +691,44 @@ function resolveSelection(
     WHERE CASE
       WHEN source IN ('experiment membership', 'legacy trial membership', '${spanMembershipSource}')
         THEN ?1
-      WHEN source IN ('dispatch', 'memberships', 'issue links', 'issue snapshots', 'stage_visits', 'stage marks', 'pull_requests')
+      WHEN source IN ('dispatch', 'memberships', 'issue links', 'issue snapshots', 'issue tree', 'stage_visits', 'stage marks', 'pull_requests')
         THEN NOT ?1 AND host IS NULL
       ELSE host IS NULL
     END
     ORDER BY source, host
   `)
     .all(scope.kind === "experiments" || scope.kind === "label" ? 1 : 0);
-  // The issue-snapshot receipt proves the parents; an issue tree's count also needs the read
-  // model's ancestor links to agree with them, which this read checks.
-  const treeGap = scope.kind === "roots" ? issueTreeGap(model.db, scope.roots) : undefined;
-  const coverage = stageMarksNotesIn(model.db, scope, rows).map((row) => {
-    const read = coverageAt(row, to);
-    if (treeGap === undefined || read.source !== issueSnapshotsSource || read.host !== null)
-      return read;
-    const complete = read.state === "complete";
-    return {
-      ...read,
-      state: complete ? ("partial" as const) : read.state,
-      through: complete ? null : read.through,
-      detail: [read.detail, treeGap].filter(Boolean).join(" "),
-    };
-  });
+  // The issue-snapshot receipt proves the parents. An issue tree's count also needs the walk over
+  // those parents to place every issue (the refresh's `issue tree` receipt) and the read model's
+  // ancestor links to agree with the parents, which this read checks. A project or all projects
+  // picks its issues by project, so its counts depend on neither, but the agent hours of each
+  // issue's tree, and Ask's answer about a named issue, read the walk's ancestor links, so the read
+  // keeps the walk's reason for them, and the issues below an issue with an unknown parent, which
+  // any tree may hold (`unknownPlaces`). An experiment or label selection reads no `issue tree` row. An
+  // issue tree checks the links against the parents itself (`issueTreeGap`), but a project or all
+  // projects without the row (a read model no refresh has written since the walk's receipt came
+  // in) cannot say whether the walk placed every issue, so its tree hours take that reason.
+  const walk = rows.find((row) => row.source === issueTreeSource && row.host === null);
+  const walkDetail = (walk?.state === "complete" ? null : walk?.detail) || undefined;
+  const unknown =
+    scope.kind === "experiments" || scope.kind === "label" || scope.kind === "roots"
+      ? 0
+      : unknownPlaces(model.db, null);
+  const walkGap =
+    scope.kind === "experiments" || scope.kind === "label"
+      ? undefined
+      : walk === undefined
+        ? noWalkDetail
+        : [walkDetail, unknown > 0 && unknownPlacesDetail(unknown)].filter(Boolean).join(" ") ||
+          undefined;
+  const treeGap =
+    scope.kind === "roots"
+      ? [walkDetail, issueTreeGap(model.db, scope.roots)].filter(Boolean).join(" ") || undefined
+      : undefined;
+  const kept = rows.filter((row) => row.source !== issueTreeSource);
+  const coverage = stageMarksNotesIn(model.db, scope, kept).map((row) =>
+    withIssueGap(coverageAt(row, to), treeGap)
+  );
   const clipped = from !== requestedFrom || to !== requestedTo;
   const available = { from: iso(from), to: iso(to) };
   coverage.push({
@@ -721,5 +768,6 @@ function resolveSelection(
     to,
     scoped,
     bindings: { ...bindings, from, to },
+    ...(scope.kind !== "roots" && walkGap !== undefined ? { walkGap } : {}),
   };
 }

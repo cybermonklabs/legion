@@ -38,7 +38,8 @@ export interface ItemSource {
 
 /**
  * The item answer's sources: the five of its contract, and any other it sends. The comparison reads
- * the session records, the model calls and the merge facts, and passes each source on as it came.
+ * the session records, the model calls and the experiment's record, and passes each source on as
+ * it came.
  */
 export interface ItemSources {
   sessions: ItemSource;
@@ -95,7 +96,13 @@ export interface ToolAnswer {
  * experiment routes: the agreed contract" and "The comparison").
  */
 export interface ItemNumbers {
-  delivered: { proofs: number | null; reason: string | null };
+  /** The grader's counts over the window: each its `added` and the reason it is null. */
+  proofs: {
+    points: { added: number | null; reason: string | null };
+    functions: { added: number | null; reason: string | null };
+  };
+  /** The merged pull requests of the experiment's repositories over the window, and why unknown. */
+  merged_pulls: { merges: number | null; reason: string | null };
   total: {
     open_ms: number | ExactMs | null;
     open_ms_unknown: string | null;
@@ -163,8 +170,12 @@ export interface RoleAnswer {
 export interface WindowAnswer {
   from: string;
   to: string;
-  proofs: number | null;
-  proofs_reason: string | null;
+  points: number | null;
+  points_reason: string | null;
+  functions: number | null;
+  functions_reason: string | null;
+  merges: number | null;
+  merges_reason: string | null;
   work_ms: number | ExactMs | null;
   work_ms_reason: string | null;
   usd: number | null;
@@ -277,16 +288,17 @@ function joined(reasons: (string | null)[]): string | null {
  * that cost as the item route gives it. Other finite numbers stay as read. An unknown number is
  * null with the item's reason, or a fixed explanation when the item gives no reason.
  * The comparison also gives a reason when a source was read short. Session records give agent
- * time open, the parts, the tools and each role's work. Model calls give the cost. Merge facts
- * give the delivered proofs. Each part of `requiredParts` is there, and each other part that the
- * route gives as its own member. A note of the item route beside a known number is
- * not its reason; the answer still shows the agent time's note in `open_ms_unknown`, as the route
- * sends it. Each tool number that is not a finite number is null, never 0: a null `ms` or `starts`
- * makes the tool list unknown, and a class's unknown tool work leaves the classes' sum unknown, so
- * no tool share is known. A tool flag that the route sets with an empty reason gets a fixed text.
+ * time open, the parts, the tools and each role's work. Model calls give the cost. The
+ * experiment's record gives the grader's counts. Each part of `requiredParts` is there, and each
+ * other part that the route gives as its own member. A note of the item route beside a known
+ * number is not its reason; the answer still shows the agent time's note in `open_ms_unknown`, as
+ * the route sends it. Each tool number that is not a finite number is null, never 0: a null `ms`
+ * or `starts` makes the tool list unknown, and a class's unknown tool work leaves the classes' sum
+ * unknown, so no tool share is known. A tool flag that the route sets with an empty reason gets a
+ * fixed text.
  */
 function windowOf(answer: ItemNumbers, from: number, to: number) {
-  const { delivered, total, cost, sources } = answer;
+  const { proofs, total, cost, sources } = answer;
   // API design, "The comparison": "Each number of a selection or a period is the item route's
   // number for the same experiment and window", so a window the item route read only in part is
   // labelled with the bounds it read, not the requested ones.
@@ -298,7 +310,8 @@ function windowOf(answer: ItemNumbers, from: number, to: number) {
   };
   const sessions = behind(sources.sessions, to, "session records");
   const calls = behind(sources.calls, to, "model calls");
-  const merges = behind(sources.merges, to, "merge facts");
+  const record = behind(sources.record, to, "record readings");
+  const mergeFacts = behind(sources.merges, to, "merge facts");
   const partReason = (part: string) => total.parts_unknown.find((u) => u.part === part)?.reason;
   const partOf = (part: string) =>
     Object.hasOwn(total.parts, part) ? total.parts[part] : undefined;
@@ -355,9 +368,25 @@ function windowOf(answer: ItemNumbers, from: number, to: number) {
   const measured: WindowNumbers = {
     from,
     to,
-    proofs: {
-      ...routeNumber(delivered.proofs, delivered.reason, "delivered proofs"),
-      short: merges,
+    points: {
+      ...routeNumber(proofs.points.added, proofs.points.reason, "the grader's point theorems"),
+      short: record,
+    },
+    functions: {
+      ...routeNumber(
+        proofs.functions.added,
+        proofs.functions.reason,
+        "the grader's proved functions"
+      ),
+      short: record,
+    },
+    merges: {
+      ...routeNumber(
+        answer.merged_pulls.merges,
+        answer.merged_pulls.reason,
+        "merged pull requests"
+      ),
+      short: mergeFacts,
     },
     usd: {
       ...measuredUsd,
@@ -380,8 +409,12 @@ function windowOf(answer: ItemNumbers, from: number, to: number) {
   const shown: WindowAnswer = {
     from: bound(answer.window?.from, from),
     to: bound(answer.window?.to, to),
-    proofs: measured.proofs.value,
-    proofs_reason: reasonOf(measured.proofs, "delivered proofs"),
+    points: measured.points.value,
+    points_reason: reasonOf(measured.points, "the grader's point theorems"),
+    functions: measured.functions.value,
+    functions_reason: reasonOf(measured.functions, "the grader's proved functions"),
+    merges: measured.merges.value,
+    merges_reason: reasonOf(measured.merges, "merged pull requests"),
     work_ms: shownMs(partOf("work"), work),
     work_ms_reason: reasonOf({ ...work, short: sessions }, "agent work"),
     usd: rounded?.displayed ?? usd.value,

@@ -56,7 +56,18 @@ const backgroundSteadyMs = 60_000;
 /** The file that the service's child processes run, and the surfaces that every process serves. */
 export type ServiceEntry = { path: string; surfaces: readonly SurfaceModule[] };
 
-export async function start(env: NodeJS.ProcessEnv = process.env, entry?: ServiceEntry) {
+/** What a test may change in a service it starts. */
+export type StartOptions = {
+  /** The wait before a background surface process that stopped starts again, after `failures`
+   * stops in a row. */
+  backgroundRestartMs?: (failures: number) => number;
+};
+
+export async function start(
+  env: NodeJS.ProcessEnv = process.env,
+  entry?: ServiceEntry,
+  { backgroundRestartMs = restartDelayMs }: StartOptions = {}
+) {
   checkSurfaceLauncher();
   const settings = config.parse(env);
   const web = resolve(settings.ACTIVITY_WEB_DIST);
@@ -187,7 +198,7 @@ export async function start(env: NodeJS.ProcessEnv = process.env, entry?: Servic
         if (lifetime.signal.aborted) return;
         const inRow = performance.now() - startedAt < backgroundSteadyMs ? failures + 1 : 1;
         console.error("An Activity background process stopped.", name);
-        setTimeout(() => runInBackground(name, inRow), restartDelayMs(inRow)).unref();
+        setTimeout(() => runInBackground(name, inRow), backgroundRestartMs(inRow)).unref();
       });
     };
     for (const { name } of registry.backgroundProcesses()) runInBackground(name);
@@ -327,6 +338,7 @@ async function refresh(env: NodeJS.ProcessEnv, surfaces: readonly SurfaceModule[
       }
       lifetime.signal.throwIfAborted();
       const to = fixedEnd ?? Date.now();
+      let failure: string | undefined;
       try {
         const generation = await model.refresh(
           sources,
@@ -344,11 +356,16 @@ async function refresh(env: NodeJS.ProcessEnv, surfaces: readonly SurfaceModule[
         if (!lifetime.signal.aborted) {
           console.error("Activity refresh failed", cause);
           // The model's refresh names only its stage and an SQLite code, never source data.
-          const reason = cause instanceof Error ? cause.message : "The refresh failed.";
-          report({ kind: "refresh-failed", reason, nextAt: Date.now() + refreshMs });
+          failure = cause instanceof Error ? cause.message : "The refresh failed.";
         }
       }
+      // After a failure as after a publish, the next try is one interval on; the log, the report
+      // and the wait all take this one time.
       nextRefreshAt = Date.now() + refreshMs;
+      if (failure !== undefined)
+        report({ kind: "refresh-failed", reason: failure, nextAt: nextRefreshAt });
+      if (!lifetime.signal.aborted)
+        console.info("Activity next refresh at", new Date(nextRefreshAt).toISOString());
     }
   } catch (cause) {
     if (!lifetime.signal.aborted) throw cause;

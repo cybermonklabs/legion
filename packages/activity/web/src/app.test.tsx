@@ -3,6 +3,7 @@ import { until } from "@legion/test-fixtures/wait";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { z } from "zod";
 import { receiptSchema, selectionFrom } from "../../shared/contract";
+import type { experimentCollectionSchema } from "../../shared/experiment-api";
 import { registerDom } from "../test/dom";
 import { readActivity } from "./api";
 import type { SurfaceDescriptor, SurfaceProps } from "./surface";
@@ -348,7 +349,8 @@ test("widening Change effect keeps a linked pull request and its custom dates", 
     }
   );
 });
-const experimentCollection = {
+
+const experimentCollection: z.input<typeof experimentCollectionSchema> = {
   items: [
     { label: "experiment:wren-one", experiment: "wren-one", sessions: 4, sessions_unknown: null },
   ],
@@ -373,6 +375,8 @@ test.each([
         preconnect: globalThis.fetch.preconnect,
       }),
       async () => {
+        const reads = () =>
+          fetchSpy.mock.calls.map(([input]) => new URL(String(input), location.href).pathname);
         const page = renderShell();
         expect(fetchSpy.mock.calls).toHaveLength(0);
         fireEvent.click(page.getByRole("button", { name: /change scope.*WREN/i }));
@@ -385,10 +389,7 @@ test.each([
           ...window,
         });
         expect(page.getByRole("banner").textContent).toContain("Experiment: wren-one (WREN)");
-        const asked = fetchSpy.mock.calls.map(([input]) => new URL(String(input), location.href));
-        expect(asked.map(({ pathname }) => pathname)).toEqual([
-          "/api/v2/projects/WREN/activity/experiments",
-        ]);
+        expect(reads()).toEqual(["/api/v2/projects/WREN/activity/experiments"]);
       }
     );
   }

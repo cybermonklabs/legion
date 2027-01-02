@@ -347,7 +347,8 @@ function changing(
  * `unlinked` issues come from Dispatch with no snapshot, so their parents, and their link to
  * DEMO-1, are unknown, while their own records stay. `urgent` issues carry critical priority, so
  * an unclaimed one that waits on nothing is on the should-move card. `parents` replaces the
- * ancestor chain, nearest first, that the snapshot of each issue it names gives.
+ * ancestor chain, nearest first, that the snapshot of each issue it names gives. `late` issues
+ * are created 6 hours before the cut, so the completion series has points before them.
  */
 export async function overviewFixture(
   path = ":memory:",
@@ -356,20 +357,24 @@ export async function overviewFixture(
     unlinked = [],
     urgent = [],
     parents = {},
+    late = [],
   }: {
     experimentSource?: boolean;
     unlinked?: readonly string[];
     urgent?: readonly string[];
     parents?: Readonly<Partial<Record<string, readonly string[]>>>;
+    late?: readonly string[];
   } = {}
 ) {
   const model = openModel(path, [...pullsMigrations, ...timelineMigrations, ...migrations]);
   const failing = { overview: false, pulls: false };
   const store = overviewStore(
     () => failing.overview,
-    snapshots.map((row) =>
-      urgent.includes(row.key) ? { ...row, priority: 0, resolvedPriority: 0 } : row
-    )
+    snapshots.map((row) => {
+      const ranked = urgent.includes(row.key) ? { ...row, priority: 0, resolvedPriority: 0 } : row;
+      if (!late.includes(row.key) || row.type !== "issue.created") return ranked;
+      return { ...ranked, at: to - 6 * hour, observedAt: to - 6 * hour + 500 };
+    })
   );
   const steps = [...refresh(store), pullsStep(() => failing.pulls), deploysStep()];
   const issueSources: Sources = {

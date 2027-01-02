@@ -133,3 +133,69 @@ test("every temporary directory of a test names its root", () => {
   expect(calls.length).toBeGreaterThan(0);
   expect(unrooted).toEqual([]);
 });
+
+// A store test sends SQL to a test ClickHouse and skips without its URL. Only bun_test_clickhouse
+// gives it a URL, and that target takes a test file by its name, so a store test under another
+// name, such as *.clickhouse.test.tsx or *-clickhouse.test.ts, skips in every CI run. A file is a
+// store test when its code names storeTest or either URL variable (an import, a call, a read of
+// the environment). A name as the key of an object literal (a test's own settings), or within a
+// longer string or a template, is not such a use.
+const storeNames = new Set([
+  "ACTIVITY_TEST_CLICKHOUSE_URL",
+  "ACTIVITY_TEST_STORE_URL",
+  "storeTest",
+]);
+
+function isStoreTest(file: string, text: string) {
+  if (![...storeNames].some((name) => text.includes(name))) return false;
+  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+  let uses = false;
+  const visit = (node: ts.Node): void => {
+    if (
+      (ts.isIdentifier(node) || ts.isStringLiteral(node)) &&
+      storeNames.has(node.text) &&
+      !(ts.isPropertyAssignment(node.parent) && node.parent.name === node)
+    )
+      uses = true;
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return uses;
+}
+
+const misnamed = (files: readonly string[]) =>
+  files.filter((file) => !file.endsWith(".clickhouse.test.ts"));
+
+test("a store test under a name that bun_test_clickhouse does not take is misnamed", () => {
+  const files: Record<string, string> = {
+    "server/a.clickhouse.test.tsx":
+      'import { storeTest } from "./store-fixture.test-helper";\nstoreTest("reads", () => {});\n',
+    "server/b-clickhouse.test.ts": "const url = process.env.ACTIVITY_TEST_CLICKHOUSE_URL;\n",
+    "web/src/c.test.tsx": 'const url = process.env["ACTIVITY_TEST_STORE_URL"];\n',
+    "server/d.clickhouse.test.ts": "const url = process.env.ACTIVITY_TEST_STORE_URL;\n",
+    "server/e.test.ts": 'const settings = { ACTIVITY_TEST_STORE_URL: "http://127.0.0.1:1/" };\n',
+    "server/f.test.ts": 'const line = "run it with ACTIVITY_TEST_STORE_URL set";\n',
+  };
+  const store = Object.keys(files).filter((file) => isStoreTest(file, files[file] ?? ""));
+  expect(store).toEqual([
+    "server/a.clickhouse.test.tsx",
+    "server/b-clickhouse.test.ts",
+    "web/src/c.test.tsx",
+    "server/d.clickhouse.test.ts",
+  ]);
+  expect(misnamed(store)).toEqual([
+    "server/a.clickhouse.test.tsx",
+    "server/b-clickhouse.test.ts",
+    "web/src/c.test.tsx",
+  ]);
+});
+
+test("every test file that names storeTest or a test ClickHouse URL is named *.clickhouse.test.ts", () => {
+  const self = relative(root, realpathSync(import.meta.path));
+  const store = typeScriptMatches
+    .map((match) => relative(root, realpathSync(match)))
+    .filter((file) => /\.test\.tsx?$/.test(file) && file !== self)
+    .filter((file) => isStoreTest(file, ts.sys.readFile(join(root, file)) ?? ""));
+  expect(store.length - misnamed(store).length).toBeGreaterThan(0);
+  expect(misnamed(store)).toEqual([]);
+});

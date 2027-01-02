@@ -14,19 +14,27 @@ import {
 } from "./method";
 
 // Every expected value here is worked by hand from the method in the framework (section "The
-// comparison") and the API design ("The comparison"): proofs per agent hour = delivered proofs /
-// hours of agent work; proofs per dollar = delivered proofs / model cost; a part's share and a tool
-// class's share = its time / the agent time open in the window; a role's share = its working time
-// / the whole working time; the spread = the largest period value less the smallest, over the 4
-// periods of the before selection (or the larger of the two selections' ranges with no change
-// time). A comparison period that starts before the change or a before selection that ends after
-// it blocks every measure. Proof rates have no detection figure. Time shares need held-out
-// calibration for a verdict. Whole-value reasons and spread reasons describe their own inputs.
+// comparison") and the API design ("The comparison"): points per agent hour = point theorems /
+// hours of agent work; points per dollar = point theorems / model cost; merged pull requests per
+// agent hour = merged pull requests / hours of agent work; a part's share and a tool class's share
+// = its time / the agent time open in the window; a role's share = its working time / the whole
+// working time; the spread = the largest period value less the smallest, over the 4 periods of the
+// before selection (or the larger of the two selections' ranges with no change time). A comparison
+// period that starts before the change or a before selection that ends after it blocks every
+// measure. Proof rates have no detection figure. Time shares need held-out calibration for a
+// verdict, and the merge rate a calibrated multiplier of its spread. Whole-value reasons and spread
+// reasons describe their own inputs.
 
 const hour = 3_600_000;
 const t0 = Date.parse("2026-12-27T00:00:00Z");
 const design: Design = { ...shippedDesign, calibration: [] };
-const proofDetection = "Detection has not been measured for proof rates.";
+const noGraderMinimum = "There is no measured minimum for grader counts.";
+const proofRates = [
+  "points_per_agent_hour",
+  "points_per_dollar",
+  "functions_per_agent_hour",
+  "functions_per_dollar",
+];
 const noCalibration =
   "False alarms and detection have not been measured for this measure, form and period length.";
 
@@ -34,16 +42,21 @@ const compare = (input: ComparisonInput, d = design) => compareWithDesign(input,
 
 /**
  * A window's numbers in these tests, each as the item route gives it: a null number comes with its
- * reason in `*Reason`, and a known one with none. `proofsShort`, `usdShort` and `sessionsShort` give
- * the short read of the merge facts, the model calls and the session records (the agent time, the
- * parts, the tools and the roles' work). `work` (ms) is the part `work`, the one number for the
- * whole working time; a fixture gives it there or in `parts`, never both. `tools` gives each tool
- * class's tool work, and `toolsReason` why it is not known.
+ * reason in `*Reason`, and a known one with none. `pointsShort`, `mergesShort`, `usdShort` and
+ * `sessionsShort` give the short read of the record, the merge facts, the model calls and the
+ * session records (the agent time, the parts, the tools and the roles' work). `work` (ms) is the
+ * part `work`, the one number for the whole working time; a fixture gives it there or in `parts`,
+ * never both. `tools` gives each tool class's tool work, and `toolsReason` why it is not known.
  */
 type Numbers = {
-  proofs?: number | null;
-  proofsReason?: string | null;
-  proofsShort?: string;
+  points?: number | null;
+  pointsReason?: string | null;
+  pointsShort?: string;
+  functions?: number | null;
+  functionsReason?: string | null;
+  merges?: number | null;
+  mergesReason?: string | null;
+  mergesShort?: string;
   usd?: number | null;
   usdReason?: string | null;
   usdShort?: string;
@@ -85,10 +98,11 @@ function split(ms: Record<string, number | null>, reasons: Record<string, string
 }
 
 /**
- * A window of `hours` hours. Unless the test says otherwise, each hour holds 5 delivered proofs,
- * $250, 12.5 h of agent time open, 10 h of work and 2.5 h of waiting, and the implementer's 6.25 h
- * and the reviewer's 3.75 h of the work. So a 4-hour whole holds 20 proofs, $1,000, 50 h open, 40 h
- * of work, 10 h of waiting, and 25 h and 15 h by role.
+ * A window of `hours` hours. Unless the test says otherwise, each hour holds 5 point theorems,
+ * 2 merged pull requests, $250, 12.5 h of agent time open, 10 h of work and 2.5 h of waiting, and
+ * the implementer's 6.25 h and the reviewer's 3.75 h of the work. So a 4-hour whole holds 20
+ * points, 8 merged pull requests, $1,000, 50 h open, 40 h of work, 10 h of waiting, and 25 h and
+ * 15 h by role.
  */
 function window(from: number, hours: number, n: Numbers = {}): WindowNumbers {
   if (n.work !== undefined && n.parts !== undefined)
@@ -101,7 +115,9 @@ function window(from: number, hours: number, n: Numbers = {}): WindowNumbers {
   return {
     from,
     to: from + hours * hour,
-    proofs: sourced(n.proofs === undefined ? 5 * hours : n.proofs, n.proofsReason, n.proofsShort),
+    points: sourced(n.points === undefined ? 5 * hours : n.points, n.pointsReason, n.pointsShort),
+    functions: sourced(n.functions === undefined ? 10 * hours : n.functions, n.functionsReason),
+    merges: sourced(n.merges === undefined ? 2 * hours : n.merges, n.mergesReason, n.mergesShort),
     usd: sourced(n.usd === undefined ? 250 * hours : n.usd, n.usdReason, n.usdShort),
     openMs: sourced(
       n.openMs === undefined ? 12.5 * hour * hours : n.openMs,
@@ -123,13 +139,13 @@ function selection(from: number, whole: Numbers, periods: Numbers[]): Selection 
   };
 }
 
-// 0.4, 0.490, 0.510, 0.6 delivered proofs for each agent hour: the four-period range is 0.2, and the
+// 0.4, 0.490, 0.510, 0.6 point theorems for each agent hour: the four-period range is 0.2, and the
 // range of the middle two periods alone is 0.02 (so a spread from two periods cannot pass for it).
 const steadyPeriods: Numbers[] = [
-  { proofs: 4, work: 10 * hour },
-  { proofs: 5, work: 10.2 * hour },
-  { proofs: 5, work: 9.8 * hour },
-  { proofs: 6, work: 10 * hour },
+  { points: 4, work: 10 * hour },
+  { points: 5, work: 10.2 * hour },
+  { points: 5, work: 9.8 * hour },
+  { points: 6, work: 10 * hour },
 ];
 
 function measure(result: Comparison, name: string) {
@@ -140,15 +156,15 @@ function measure(result: Comparison, name: string) {
 
 test("a known proof difference still has no verdict when detection is unmeasured", () => {
   const result = compare({
-    baseline: selection(t0, { proofs: 40 }, steadyPeriods),
-    compared: selection(t0 + 4 * hour, { proofs: 80 }, steadyPeriods),
+    baseline: selection(t0, { points: 40 }, steadyPeriods),
+    compared: selection(t0 + 4 * hour, { points: 80 }, steadyPeriods),
     changeAt: t0 + 4 * hour,
   });
-  expect(measure(result, "proofs_per_agent_hour")).toMatchObject({
+  expect(measure(result, "points_per_agent_hour")).toMatchObject({
     difference: 1,
     spread: 0.2,
     verdict: "not_verifiable",
-    reason: proofDetection,
+    reason: noGraderMinimum,
     issue_difference: null,
     issue_threshold: null,
     false_alarm_rate: null,
@@ -230,7 +246,7 @@ function expectUncalibrated(m: MeasureResult) {
 
 /**
  * A selection under a measure's minimum: not verifiable, naming that selection and not the other,
- * its number (hours rounded down to 2 places, or proofs), "fewer than" the minimum, and the form.
+ * its number (hours rounded down to 2 places, or points), "fewer than" the minimum, and the form.
  */
 function expectUnder(
   m: MeasureResult,
@@ -279,81 +295,81 @@ const varyingSplit: Numbers[] = steadyPeriods.map((p, i) => ({
   openMs: ([12.4, 12.5, 12.6, 12.5][i] as number) * hour,
 }));
 
-describe("proofs per agent hour", () => {
+describe("points per agent hour", () => {
   test("a four-period spread includes the outer periods", () => {
     const result = compare({
-      baseline: selection(t0, { proofs: 20 }, steadyPeriods),
-      compared: selection(t0 + 5 * hour, { proofs: 22 }, steadyPeriods),
+      baseline: selection(t0, { points: 20 }, steadyPeriods),
+      compared: selection(t0 + 5 * hour, { points: 22 }, steadyPeriods),
       changeAt: t0 + 4.5 * hour,
     });
-    const m = measure(result, "proofs_per_agent_hour");
+    const m = measure(result, "points_per_agent_hour");
     expect(m.baseline).toBeCloseTo(0.5, 12);
     expect(m.compared).toBeCloseTo(0.55, 12);
     expect(m.difference).toBeCloseTo(0.05, 12);
     expect(m.spread).toBeCloseTo(0.2, 12);
     expect(m.verdict).toBe("not_verifiable");
-    expect(m.reason).toBe(proofDetection);
+    expect(m.reason).toBe(noGraderMinimum);
   });
 
   test("the signed difference is positive when the comparison increases", () => {
     const result = compare({
-      baseline: selection(t0, { proofs: 20 }, steadyPeriods),
-      compared: selection(t0 + 5 * hour, { proofs: 32 }, steadyPeriods),
+      baseline: selection(t0, { points: 20 }, steadyPeriods),
+      compared: selection(t0 + 5 * hour, { points: 32 }, steadyPeriods),
       changeAt: t0 + 4.5 * hour,
     });
-    const m = measure(result, "proofs_per_agent_hour");
+    const m = measure(result, "points_per_agent_hour");
     expect(m.difference).toBeCloseTo(0.3, 12);
   });
 
   test("the signed difference is negative when the comparison falls", () => {
-    // Before periods: 8, 9, 7, 8 proofs in 10 h = 0.8, 0.9, 0.7, 0.8: spread 0.2.
+    // Before periods: 8, 9, 7, 8 points in 10 h = 0.8, 0.9, 0.7, 0.8: spread 0.2.
     // Before: 32 / 40 h = 0.8. After: 20 / 40 h = 0.5. Difference -0.3.
-    const falling = [8, 9, 7, 8].map((proofs) => ({ proofs, work: 10 * hour }));
+    const falling = [8, 9, 7, 8].map((points) => ({ points, work: 10 * hour }));
     const result = compare({
-      baseline: selection(t0, { proofs: 32 }, falling),
-      compared: selection(t0 + 5 * hour, { proofs: 20 }, falling),
+      baseline: selection(t0, { points: 32 }, falling),
+      compared: selection(t0 + 5 * hour, { points: 20 }, falling),
       changeAt: t0 + 4.5 * hour,
     });
-    const m = measure(result, "proofs_per_agent_hour");
+    const m = measure(result, "points_per_agent_hour");
     expect(m.difference).toBeCloseTo(-0.3, 12);
   });
 
   test("the difference and four-period spread can be equal", () => {
     // After: 28 / 40 h = 0.7. Difference 0.2 = spread 0.2.
     const result = compare({
-      baseline: selection(t0, { proofs: 20 }, steadyPeriods),
-      compared: selection(t0 + 5 * hour, { proofs: 28 }, steadyPeriods),
+      baseline: selection(t0, { points: 20 }, steadyPeriods),
+      compared: selection(t0 + 5 * hour, { points: 28 }, steadyPeriods),
       changeAt: t0 + 4.5 * hour,
     });
-    const m = measure(result, "proofs_per_agent_hour");
+    const m = measure(result, "points_per_agent_hour");
     expect([m.difference, m.spread]).toEqual([0.2, 0.2]);
   });
 
   test("equal before periods give a spread of zero", () => {
-    // 5 proofs in 10 h in every period: 0.5 each, spread 0. After: 32 / 40 h = 0.8.
-    const even = [5, 5, 5, 5].map((proofs) => ({ proofs, work: 10 * hour }));
+    // 5 points in 10 h in every period: 0.5 each, spread 0. After: 32 / 40 h = 0.8.
+    const even = [5, 5, 5, 5].map((points) => ({ points, work: 10 * hour }));
     const result = compare({
-      baseline: selection(t0, { proofs: 20 }, even),
-      compared: selection(t0 + 5 * hour, { proofs: 32 }, steadyPeriods),
+      baseline: selection(t0, { points: 20 }, even),
+      compared: selection(t0 + 5 * hour, { points: 32 }, steadyPeriods),
       changeAt: t0 + 4.5 * hour,
     });
-    const m = measure(result, "proofs_per_agent_hour");
+    const m = measure(result, "points_per_agent_hour");
     expect([m.difference, m.spread]).toEqual([0.3, 0]);
   });
 
   test("two selections constant at different rates have a zero spread", () => {
-    // The baseline's periods each hold 10 proofs per agent hour, and the compared periods hold 20.
-    const flat = (proofs: number) => [0, 1, 2, 3].map(() => ({ proofs, work: hour }));
+    // The baseline's periods each hold 10 points per agent hour, and the compared periods hold 20.
+    const flat = (points: number) => [0, 1, 2, 3].map(() => ({ points, work: hour }));
     const m = measure(
       compare({
-        baseline: selection(t0, { proofs: 40, work: 4 * hour }, flat(10)),
-        compared: selection(t0 + 5 * hour, { proofs: 80, work: 4 * hour }, flat(20)),
+        baseline: selection(t0, { points: 40, work: 4 * hour }, flat(10)),
+        compared: selection(t0 + 5 * hour, { points: 80, work: 4 * hour }, flat(20)),
         changeAt: null,
       }),
-      "proofs_per_agent_hour"
+      "points_per_agent_hour"
     );
     expect(m).toMatchObject({
-      measure: "proofs_per_agent_hour",
+      measure: "points_per_agent_hour",
       baseline: 10,
       baseline_reason: null,
       compared: 20,
@@ -362,24 +378,32 @@ describe("proofs per agent hour", () => {
       spread: 0,
       spread_reason: null,
       verdict: "not_verifiable",
-      reason: "The spread is 0.",
+      reason: noGraderMinimum,
     });
   });
 
   test("no agent work in a window leaves each measure that divides by it not verifiable, because the number it divides by is 0", () => {
-    // The proof rate per agent hour and each role's share divide by the agent work, which is 0
-    // (case 4): the reason names the work and says that the measure divides by it, which is 0, not
-    // that the work is unknown. The roles' own work stays as given (25 h and 15 h).
+    // The proof rate per agent hour, the merge rate and each role's share divide by the agent
+    // work, which is 0 (case 4): the reason names the work and says that the measure divides by it,
+    // which is 0, not that the work is unknown. The roles' own work stays as given (25 h and 15 h).
     const result = compare({
-      baseline: selection(t0, { proofs: 20, work: 0 }, steadyPeriods),
-      compared: selection(t0 + 5 * hour, { proofs: 22 }, steadyPeriods),
+      baseline: selection(t0, { points: 20, work: 0 }, steadyPeriods),
+      compared: selection(t0 + 5 * hour, { points: 22 }, steadyPeriods),
       changeAt: t0 + 4.5 * hour,
     });
     const noWork = "The agent work in the window is 0, and the measure divides by it.";
-    const m = measure(result, "proofs_per_agent_hour");
+    const m = measure(result, "points_per_agent_hour");
     expect(m.verdict).toBe("not_verifiable");
     expect(m.baseline).toBeNull();
-    for (const reason of [m.reason, m.baseline_reason]) expect(reason).toBe(noWork);
+    expect([m.reason, m.baseline_reason]).toEqual([noGraderMinimum, noWork]);
+    // The merge rate's verdict has no other reason before its baseline's.
+    const merges = measure(result, "merged_pulls_per_agent_hour");
+    expect([merges.verdict, merges.baseline, merges.baseline_reason, merges.reason]).toEqual([
+      "not_verifiable",
+      null,
+      noWork,
+      noWork,
+    ]);
     for (const name of ["role_share:implementer", "role_share:reviewer"]) {
       const role = measure(result, name);
       expect([role.baseline, role.baseline_reason]).toEqual([null, noWork]);
@@ -399,11 +423,11 @@ describe("proofs per agent hour", () => {
       met
     );
     const cost = "The model cost in the window is 0, and the measure divides by it.";
-    expect(measure(result, "proofs_per_dollar")).toMatchObject({
+    expect(measure(result, "points_per_dollar")).toMatchObject({
       baseline: null,
       baseline_reason: cost,
       verdict: "not_verifiable",
-      reason: cost,
+      reason: noGraderMinimum,
     });
     for (const name of ["part_share:work", "tool_share:bash"])
       expect(measure(result, name)).toMatchObject({
@@ -419,8 +443,8 @@ describe("proofs per agent hour", () => {
 describe("the change time", () => {
   test("a compared selection that starts before the change is not verifiable, with that reason", () => {
     const result = compare({
-      baseline: selection(t0, { proofs: 20 }, steadyPeriods),
-      compared: selection(t0 + 4 * hour, { proofs: 32 }, steadyPeriods),
+      baseline: selection(t0, { points: 20 }, steadyPeriods),
+      compared: selection(t0 + 4 * hour, { points: 32 }, steadyPeriods),
       changeAt: t0 + 4.5 * hour,
     });
     for (const m of result.measures) {
@@ -432,8 +456,8 @@ describe("the change time", () => {
 
   test("a before selection that ends after the change is not verifiable, with that reason", () => {
     const result = compare({
-      baseline: selection(t0, { proofs: 20 }, steadyPeriods),
-      compared: selection(t0 + 5 * hour, { proofs: 32 }, steadyPeriods),
+      baseline: selection(t0, { points: 20 }, steadyPeriods),
+      compared: selection(t0 + 5 * hour, { points: 32 }, steadyPeriods),
       changeAt: t0 + 3.5 * hour,
     });
     for (const m of result.measures) {
@@ -446,24 +470,24 @@ describe("the change time", () => {
     // Baseline 00:00Z to 04:00Z ends after the change at 03:00Z; compared 02:00Z to 06:00Z starts
     // before it. Case 1 comes before case 2.
     const result = compare({
-      baseline: selection(t0, { proofs: 20 }, steadyPeriods),
-      compared: selection(t0 + 2 * hour, { proofs: 32 }, steadyPeriods),
+      baseline: selection(t0, { points: 20 }, steadyPeriods),
+      compared: selection(t0 + 2 * hour, { points: 32 }, steadyPeriods),
       changeAt: t0 + 3 * hour,
     });
-    expect(measure(result, "proofs_per_agent_hour").reason).toContain("starts before the change");
+    expect(measure(result, "points_per_agent_hour").reason).toContain("starts before the change");
   });
 
   test("the before selection may end and the compared selection may start exactly at the change", () => {
     const result = compare({
-      baseline: selection(t0, { proofs: 20 }, steadyPeriods),
-      compared: selection(t0 + 4 * hour, { proofs: 32 }, steadyPeriods),
+      baseline: selection(t0, { points: 20 }, steadyPeriods),
+      compared: selection(t0 + 4 * hour, { points: 32 }, steadyPeriods),
       changeAt: t0 + 4 * hour,
     });
-    expect(measure(result, "proofs_per_agent_hour")).toMatchObject({
+    expect(measure(result, "points_per_agent_hour")).toMatchObject({
       difference: 0.3,
       spread: 0.2,
       verdict: "not_verifiable",
-      reason: proofDetection,
+      reason: noGraderMinimum,
     });
   });
 
@@ -473,14 +497,14 @@ describe("the change time", () => {
 
   test("a comparison period that starts before the change blocks every measure, whatever the samples", () => {
     const work = "part_share:work";
-    const baseline = selection(t0, { proofs: 20, tools: { bash: 4 * hour } }, withTool);
+    const baseline = selection(t0, { points: 20, tools: { bash: 4 * hour } }, withTool);
     baseline.issues = {
       [work]: [
         { numerator: 1, denominator: 16 },
         { numerator: 3, denominator: 16 },
       ],
     };
-    const compared = selection(t0 + 4 * hour, { proofs: 32, tools: { bash: 4 * hour } }, withTool);
+    const compared = selection(t0 + 4 * hour, { points: 32, tools: { bash: 4 * hour } }, withTool);
     compared.issues = {
       [work]: [
         { numerator: 13, denominator: 16 },
@@ -498,6 +522,7 @@ describe("the change time", () => {
           false_alarm: { events: 1, total: 20 },
           detection: { events: 10, total: 20 },
           reason: null,
+          unjudged_experiments: [],
         },
       ],
     };
@@ -506,14 +531,14 @@ describe("the change time", () => {
     expect(measure(control, work)).toMatchObject({ verdict: "real", reason: null });
     for (const m of control.measures)
       if (m.measure !== work && !unknownShares.includes(m.measure)) {
-        expect(m.reason).toBe(m.measure.startsWith("proofs_") ? proofDetection : noCalibration);
+        expect(m.reason).toBe(proofRates.includes(m.measure) ? noGraderMinimum : noCalibration);
       }
     const crossing = compare({ baseline, compared, changeAt: t0 + 4.5 * hour }, calibrated);
-    // The control's measures, in any order: the 2 proof rates, the shares of the 20 parts, and of
-    // the tool class and of the 2 roles that these selections give.
+    // The control's measures, in any order: the 4 proof rates, the merge rate, the shares of the 20
+    // parts, and of the tool class and of the 2 roles that these selections give.
     const names = (measures: MeasureResult[]) => measures.map((m) => m.measure).sort();
     expect(names(crossing.measures)).toEqual(names(control.measures));
-    expect(crossing.measures).toHaveLength(25);
+    expect(crossing.measures).toHaveLength(28);
     expect(names(crossing.measures)).toContain("tool_share:bash");
     for (const m of crossing.measures) {
       expect(m.verdict).toBe("not_verifiable");
@@ -528,13 +553,13 @@ describe("the change time", () => {
   test("a before selection that ends after the change blocks every measure, whatever the samples", () => {
     const result = compare(
       {
-        baseline: selection(t0, { proofs: 20, tools: { bash: 4 * hour } }, withTool),
-        compared: selection(t0 + 5 * hour, { proofs: 32, tools: { bash: 4 * hour } }, withTool),
+        baseline: selection(t0, { points: 20, tools: { bash: 4 * hour } }, withTool),
+        compared: selection(t0 + 5 * hour, { points: 32, tools: { bash: 4 * hour } }, withTool),
         changeAt: t0 + 3.5 * hour,
       },
       met
     );
-    expect(result.measures).toHaveLength(25);
+    expect(result.measures).toHaveLength(28);
     expect(result.measures.map((m) => m.measure)).toContain("tool_share:bash");
     for (const m of result.measures) {
       expect(m.verdict).toBe("not_verifiable");
@@ -551,11 +576,11 @@ describe("before and after: only the baseline's periods give the spread", () => 
   const pair = (after: Numbers, afterPeriods: Numbers[]) =>
     measure(
       compare({
-        baseline: selection(t0, { proofs: 20 }, steadyPeriods),
-        compared: selection(t0 + 5 * hour, { proofs: 32, ...after }, afterPeriods),
+        baseline: selection(t0, { points: 20 }, steadyPeriods),
+        compared: selection(t0 + 5 * hour, { points: 32, ...after }, afterPeriods),
         changeAt: t0 + 4.5 * hour,
       }),
-      "proofs_per_agent_hour"
+      "points_per_agent_hour"
     );
   const nullWork = (reason: string): Numbers => ({
     parts: split({ work: null, waiting: 10 * hour }, { work: reason }),
@@ -567,7 +592,7 @@ describe("before and after: only the baseline's periods give the spread", () => 
     const withNull = pair(
       {},
       steadyPeriods.map((p, i) =>
-        i === 2 ? { proofs: p.proofs, ...nullWork("AFTER-PERIOD-W") } : p
+        i === 2 ? { points: p.points, ...nullWork("AFTER-PERIOD-W") } : p
       )
     );
     expect(withNull).toEqual(clean);
@@ -579,241 +604,47 @@ describe("before and after: only the baseline's periods give the spread", () => 
     expect(m.verdict).toBe("not_verifiable");
     expect([m.compared, m.difference]).toEqual([null, null]);
     expect(m.compared_reason).toContain("AFTER-WHOLE-W");
-    expect(m.reason).toContain("AFTER-WHOLE-W");
+    expect(m.reason).toBe(noGraderMinimum);
     expect([m.baseline_reason, m.spread_reason]).toEqual([null, null]);
   });
 });
 
-describe("the smallest number of delivered proofs", () => {
-  test("19 delivered proofs gives the below-minimum reason only to the proof rates", () => {
-    const result = compare(
-      {
-        baseline: selection(t0, { proofs: 20 }, varyingSplit),
-        compared: selection(t0 + 5 * hour, { proofs: 19 }, varyingSplit),
-        changeAt: t0 + 4.5 * hour,
-      },
-      met
-    );
-    for (const name of ["proofs_per_agent_hour", "proofs_per_dollar"]) {
-      expectUnder(measure(result, name), "compared", "19", "20", "before and after");
-    }
-    expect(measure(result, "part_share:work").baseline).toBe(0.8);
-    const unknownShares = expectLeftOut(result);
-    const others = result.measures.filter(
-      (m) => !m.measure.startsWith("proofs_") && !unknownShares.includes(m.measure)
-    );
-    // The shares of the work, the waiting and the 2 roles.
-    expect(others).toHaveLength(4);
-    for (const m of others) expectUncalibrated(m);
-  });
-
-  test("the proof minimum is the design's: with 24 before and after, 20 delivered proofs give no verdict", () => {
-    // The proof minimum comes from the design passed, not the shipped one: this design sets 24 and
-    // 48, and the selections hold 20 each.
-    const input = {
-      baseline: selection(t0, { proofs: 20 }, steadyPeriods),
-      compared: selection(t0 + 5 * hour, { proofs: 20 }, steadyPeriods),
-      changeAt: t0 + 4.5 * hour,
-    };
-    const result = compare(input, {
-      ...design,
-      smallestProofs: { before_after: 24, two_selections: 48 },
-    });
-    for (const name of ["proofs_per_agent_hour", "proofs_per_dollar"]) {
-      expectUnder(measure(result, name), "baseline", "20", "24", "before and after");
-    }
-    expect(measure(compare(input), "proofs_per_agent_hour").reason).toBe(proofDetection);
-  });
-
-  test("20 delivered proofs clears the minimum reason but still has no detection figure", () => {
-    const result = compare({
-      baseline: selection(t0, { proofs: 20 }, steadyPeriods),
-      compared: selection(t0 + 5 * hour, { proofs: 20 }, steadyPeriods),
-      changeAt: t0 + 4.5 * hour,
-    });
-    // Both proof rates are the same in both selections (0.5 per agent hour, 0.02 per dollar).
-    for (const rate of ["proofs_per_agent_hour", "proofs_per_dollar"])
-      expect(measure(result, rate)).toMatchObject({
-        verdict: "not_verifiable",
-        reason: proofDetection,
-      });
-  });
-
-  test("the number applies to the baseline too", () => {
-    const result = compare({
-      baseline: selection(t0, { proofs: 19 }, steadyPeriods),
-      compared: selection(t0 + 5 * hour, { proofs: 30 }, steadyPeriods),
-      changeAt: t0 + 4.5 * hour,
-    });
-    const m = measure(result, "proofs_per_agent_hour");
-    expect(m.verdict).toBe("not_verifiable");
-    expect(m.reason).toContain("baseline");
-    expect(m.reason).toContain("19 delivered proofs");
-  });
-
-  test("with two selections, 39 delivered proofs is below the minimum and 40 clears it", () => {
-    // Two selections need 40 each. Periods 9, 10, 10, 11 proofs in 10 h: 0.9 to 1.1. The work share
-    // varies with the agent time open, as in varyingSplit: 10 h of 12.4, 12.5, 12.6 and 12.5 h by
-    // period, 40 h of 50 h in each whole.
-    const narrow = [9, 10, 10, 11].map((proofs, i) => ({
-      proofs,
-      work: 10 * hour,
-      openMs: ([12.4, 12.5, 12.6, 12.5][i] as number) * hour,
-    }));
-    const under = compare(
-      {
-        baseline: selection(t0, { proofs: 40 }, narrow),
-        compared: selection(t0 + 5 * hour, { proofs: 39 }, narrow),
-        changeAt: null,
-      },
-      met
-    );
-    const m = measure(under, "proofs_per_agent_hour");
-    expect(m.verdict).toBe("not_verifiable");
-    expect(m.reason).toContain("39 delivered proofs");
-    expect(m.reason).toContain("40");
-    expect(measure(under, "proofs_per_dollar").verdict).toBe("not_verifiable");
-    expect(measure(under, "part_share:work").baseline).toBe(0.8);
-    expectUncalibrated(measure(under, "part_share:work"));
-    const at = compare({
-      baseline: selection(t0, { proofs: 40 }, narrow),
-      compared: selection(t0 + 5 * hour, { proofs: 40 }, narrow),
-      changeAt: null,
-    });
-    for (const rate of ["proofs_per_agent_hour", "proofs_per_dollar"])
-      expect(measure(at, rate)).toMatchObject({
-        verdict: "not_verifiable",
-        reason: proofDetection,
-      });
-  });
-
-  test("the change time comes before the number of proofs in the reasons", () => {
-    const result = compare({
-      baseline: selection(t0, { proofs: 10 }, steadyPeriods),
-      compared: selection(t0 + 4 * hour, { proofs: 12 }, steadyPeriods),
-      changeAt: t0 + 4.5 * hour,
-    });
-    expect(measure(result, "proofs_per_agent_hour").reason).toContain("starts before the change");
-  });
-
-  test("the baseline comes before the compared selection in the reasons", () => {
-    const result = compare({
-      baseline: selection(t0, { proofs: 10 }, steadyPeriods),
-      compared: selection(t0 + 5 * hour, { proofs: 12 }, steadyPeriods),
-      changeAt: t0 + 4.5 * hour,
-    });
-    const m = measure(result, "proofs_per_agent_hour");
-    expect(m.reason).toContain("baseline");
-    expect(m.reason).toContain("10 delivered proofs");
-  });
-
-  test("unknown delivered proofs make each proof rate not verifiable, with the read's own reason", () => {
-    // The unknown count affects the proof rates without changing the time shares.
-    const reason = "the merge facts are not in the store yet";
-    const result = compare(
-      {
-        baseline: selection(t0, { proofs: null, proofsReason: reason }, varyingSplit),
-        compared: selection(t0 + 5 * hour, { proofs: 22 }, varyingSplit),
-        changeAt: t0 + 4.5 * hour,
-      },
-      met
-    );
-    for (const name of ["proofs_per_agent_hour", "proofs_per_dollar"]) {
-      expect(measure(result, name).verdict).toBe("not_verifiable");
-      expect(measure(result, name).reason).toBe(
-        `The baseline selection's delivered proofs are unknown: ${reason}`
-      );
-    }
-    expect(measure(result, "part_share:work").baseline).toBe(0.8);
-    expectUncalibrated(measure(result, "part_share:work"));
-  });
-
-  test("an unknown period leaves the spread unknown, with that period's reason, and the difference stays compared less baseline", () => {
-    // Before: 20 / 40 h = 0.5. After: 22 / 40 h = 0.55. The difference, 0.05, needs no spread: it
-    // is null only when the baseline or the compared value is.
-    const periods = steadyPeriods.slice();
-    periods[2] = { proofs: null, proofsReason: "a merge's evidence is not complete" };
-    const result = compare({
-      baseline: selection(t0, { proofs: 20 }, periods),
-      compared: selection(t0 + 5 * hour, { proofs: 22 }, steadyPeriods),
-      changeAt: t0 + 4.5 * hour,
-    });
-    const m = measure(result, "proofs_per_agent_hour");
-    const spread =
-      "The spread is unknown: the period from 2026-12-27T02:00:00Z to 2026-12-27T03:00:00Z has no value (a merge's evidence is not complete).";
-    expect(m).toMatchObject({
-      measure: "proofs_per_agent_hour",
-      baseline: 0.5,
-      baseline_reason: null,
-      compared: 0.55,
-      compared_reason: null,
-      difference: expect.closeTo(0.05, 12),
-      spread: null,
-      spread_reason: spread,
-      verdict: "not_verifiable",
-      reason: spread,
-    });
-  });
-
-  test("with two unknown periods, the reason names the first in time", () => {
-    // The second and the fourth before periods are unknown, each with its own reason.
-    const periods = steadyPeriods.slice();
-    periods[1] = { proofs: null, proofsReason: "SECOND-PERIOD-UNKNOWN" };
-    periods[3] = { proofs: null, proofsReason: "FOURTH-PERIOD-UNKNOWN" };
-    const m = measure(
-      compare({
-        baseline: selection(t0, { proofs: 20 }, periods),
-        compared: selection(t0 + 5 * hour, { proofs: 22 }, steadyPeriods),
-        changeAt: t0 + 4.5 * hour,
-      }),
-      "proofs_per_agent_hour"
-    );
-    expect(m.verdict).toBe("not_verifiable");
-    expect(m.reason).toBe(m.spread_reason);
-    expect(m.spread_reason).toContain("SECOND-PERIOD-UNKNOWN");
-    expect(m.spread_reason).not.toContain("FOURTH-PERIOD-UNKNOWN");
-    expect(words(m.spread_reason)).toEqual(
-      expect.arrayContaining(["2026-12-27T01:00:00Z", "2026-12-27T02:00:00Z"])
-    );
-  });
-});
-
 describe("two selections with no change time", () => {
-  // Narrow: 9, 10, 10, 11 proofs in 10 h = 0.9, 1.0, 1.0, 1.1 (range 0.2).
-  // Wide: 6, 18, 10, 10 proofs in 10 h = 0.6, 1.8, 1.0, 1.0 (range 1.2).
+  // Narrow: 9, 10, 10, 11 points in 10 h = 0.9, 1.0, 1.0, 1.1 (range 0.2).
+  // Wide: 6, 18, 10, 10 points in 10 h = 0.6, 1.8, 1.0, 1.0 (range 1.2).
   // Baseline 40 / 40 h = 1.0; compared 64 / 40 h = 1.6; difference 0.6.
-  const narrow = [9, 10, 10, 11].map((proofs) => ({ proofs, work: 10 * hour }));
-  const wide = [6, 18, 10, 10].map((proofs) => ({ proofs, work: 10 * hour }));
+  const narrow = [9, 10, 10, 11].map((points) => ({ points, work: 10 * hour }));
+  const wide = [6, 18, 10, 10].map((points) => ({ points, work: 10 * hour }));
 
   test("the spread is the larger range when the compared selection's is larger", () => {
     const result = compare({
-      baseline: selection(t0, { proofs: 40 }, narrow),
-      compared: selection(t0 + 5 * hour, { proofs: 64 }, wide),
+      baseline: selection(t0, { points: 40 }, narrow),
+      compared: selection(t0 + 5 * hour, { points: 64 }, wide),
       changeAt: null,
     });
     expect(result.form).toBe("two_selections");
-    const m = measure(result, "proofs_per_agent_hour");
+    const m = measure(result, "points_per_agent_hour");
     expect(m.spread).toBeCloseTo(1.2, 12);
   });
 
   test("the spread is the larger range when the baseline's is larger", () => {
     const result = compare({
-      baseline: selection(t0, { proofs: 40 }, wide),
-      compared: selection(t0 + 5 * hour, { proofs: 64 }, narrow),
+      baseline: selection(t0, { points: 40 }, wide),
+      compared: selection(t0 + 5 * hour, { points: 64 }, narrow),
       changeAt: null,
     });
-    const m = measure(result, "proofs_per_agent_hour");
+    const m = measure(result, "points_per_agent_hour");
     expect(m.spread).toBeCloseTo(1.2, 12);
   });
 
   test("with a change time, the compared selection's range is not used", () => {
     // Before and after uses the before range of 0.2 even though the compared range is 1.2.
     const result = compare({
-      baseline: selection(t0, { proofs: 20 }, steadyPeriods),
-      compared: selection(t0 + 5 * hour, { proofs: 32 }, wide),
+      baseline: selection(t0, { points: 20 }, steadyPeriods),
+      compared: selection(t0 + 5 * hour, { points: 32 }, wide),
       changeAt: t0 + 4.5 * hour,
     });
-    const m = measure(result, "proofs_per_agent_hour");
+    const m = measure(result, "points_per_agent_hour");
     expect(m.spread).toBeCloseTo(0.2, 12);
   });
 
@@ -821,10 +652,10 @@ describe("two selections with no change time", () => {
     // With two selections both give the spread, the baseline's periods first, also when the
     // compared selection runs before the baseline: the third baseline period is named.
     const before = narrow.map((p, i) =>
-      i === 2 ? { proofs: null, proofsReason: "BASELINE-P" } : p
+      i === 2 ? { points: null, pointsReason: "BASELINE-P" } : p
     );
     const after = narrow.map((p, i) =>
-      i === 0 ? { proofs: null, proofsReason: "COMPARED-P" } : p
+      i === 0 ? { points: null, pointsReason: "COMPARED-P" } : p
     );
     for (const [baselineFrom, comparedFrom, third] of [
       [t0, t0 + 5 * hour, "2026-12-27T02:00:00Z to 2026-12-27T03:00:00Z"],
@@ -832,53 +663,53 @@ describe("two selections with no change time", () => {
     ] as const) {
       const m = measure(
         compare({
-          baseline: selection(baselineFrom, { proofs: 40 }, before),
-          compared: selection(comparedFrom, { proofs: 40 }, after),
+          baseline: selection(baselineFrom, { points: 40 }, before),
+          compared: selection(comparedFrom, { points: 40 }, after),
           changeAt: null,
         }),
-        "proofs_per_agent_hour"
+        "points_per_agent_hour"
       );
       const spread = `The spread is unknown: the period from ${third} has no value (BASELINE-P).`;
       expect([m.verdict, m.spread, m.spread_reason, m.reason]).toEqual([
         "not_verifiable",
         null,
         spread,
-        spread,
+        noGraderMinimum,
       ]);
     }
   });
 
   test("one flat selection leaves the spread to the other's range, in either order", () => {
     // Flat has a range of 0. The other selection ranges over 0.2.
-    const flat = [10, 10, 10, 10].map((proofs) => ({ proofs, work: 10 * hour }));
+    const flat = [10, 10, 10, 10].map((points) => ({ points, work: 10 * hour }));
     for (const [before, after] of [
       [flat, narrow],
       [narrow, flat],
     ]) {
       const m = measure(
         compare({
-          baseline: selection(t0, { proofs: 40 }, before as Numbers[]),
-          compared: selection(t0 + 5 * hour, { proofs: 44 }, after as Numbers[]),
+          baseline: selection(t0, { points: 40 }, before as Numbers[]),
+          compared: selection(t0 + 5 * hour, { points: 44 }, after as Numbers[]),
           changeAt: null,
         }),
-        "proofs_per_agent_hour"
+        "points_per_agent_hour"
       );
       expect(m.spread).toBeCloseTo(0.2, 12);
     }
   });
 });
 
-describe("proofs per dollar", () => {
-  test("proofs over model cost, with its own spread", () => {
+describe("points per dollar", () => {
+  test("points over model cost, with its own spread", () => {
     // Periods: 4/250, 5/250, 5/250, 6/250 = 0.016, 0.020, 0.020, 0.024: spread 0.008.
     // Before 20 / $1,000 = 0.020. After 30 / $1,000 = 0.030. Difference 0.010 > 0.008.
     const periods = steadyPeriods.map((p) => ({ ...p, usd: 250 }));
     const result = compare({
-      baseline: selection(t0, { proofs: 20, usd: 1000 }, periods),
-      compared: selection(t0 + 5 * hour, { proofs: 30, usd: 1000 }, periods),
+      baseline: selection(t0, { points: 20, usd: 1000 }, periods),
+      compared: selection(t0 + 5 * hour, { points: 30, usd: 1000 }, periods),
       changeAt: t0 + 4.5 * hour,
     });
-    const m = measure(result, "proofs_per_dollar");
+    const m = measure(result, "points_per_dollar");
     expect(m.baseline).toBeCloseTo(0.02, 12);
     expect(m.compared).toBeCloseTo(0.03, 12);
     expect(m.spread).toBeCloseTo(0.008, 12);
@@ -886,16 +717,16 @@ describe("proofs per dollar", () => {
   });
 
   test("the difference keeps its sign when the rate per dollar falls", () => {
-    // Before periods: 8, 9, 7, 8 proofs for $250 each = 0.032, 0.036, 0.028, 0.032: spread 0.008.
+    // Before periods: 8, 9, 7, 8 points for $250 each = 0.032, 0.036, 0.028, 0.032: spread 0.008.
     // Before: 32 / $1,000 = 0.032. After: 20 / $1,000 = 0.02. Difference -0.012.
-    const falling = [8, 9, 7, 8].map((proofs) => ({ proofs, usd: 250 }));
+    const falling = [8, 9, 7, 8].map((points) => ({ points, usd: 250 }));
     const m = measure(
       compare({
-        baseline: selection(t0, { proofs: 32 }, falling),
-        compared: selection(t0 + 5 * hour, { proofs: 20 }, steadyPeriods),
+        baseline: selection(t0, { points: 32 }, falling),
+        compared: selection(t0 + 5 * hour, { points: 20 }, steadyPeriods),
         changeAt: t0 + 4.5 * hour,
       }),
-      "proofs_per_dollar"
+      "points_per_dollar"
     );
     expect([m.baseline, m.compared, m.difference, m.spread, m.verdict]).toEqual([
       0.032,
@@ -909,30 +740,31 @@ describe("proofs per dollar", () => {
   test("unknown cost is not verifiable, with the read's reason, and is never read as zero", () => {
     const reason = "a session that made tool calls has no model call";
     const result = compare({
-      baseline: selection(t0, { proofs: 20, usd: null, usdReason: reason }, steadyPeriods),
-      compared: selection(t0 + 5 * hour, { proofs: 30 }, steadyPeriods),
+      baseline: selection(t0, { points: 20, usd: null, usdReason: reason }, steadyPeriods),
+      compared: selection(t0 + 5 * hour, { points: 30 }, steadyPeriods),
       changeAt: t0 + 4.5 * hour,
     });
-    const m = measure(result, "proofs_per_dollar");
+    const m = measure(result, "points_per_dollar");
     expect(m.baseline).toBeNull();
     expect(m.verdict).toBe("not_verifiable");
-    expect(m.reason).toContain(reason);
-    expect(measure(result, "proofs_per_agent_hour")).toMatchObject({
+    expect(m.baseline_reason).toContain(reason);
+    expect(m.reason).toBe(noGraderMinimum);
+    expect(measure(result, "points_per_agent_hour")).toMatchObject({
       baseline: 0.5,
       baseline_reason: null,
-      reason: proofDetection,
+      reason: noGraderMinimum,
     });
   });
 });
 
 describe("the working time", () => {
   test("the proof rate per agent hour and each role share divide by the part work", () => {
-    // One number for the whole working time: the part work. Each whole: 20 delivered proofs, 40 h
+    // One number for the whole working time: the part work. Each whole: 20 point theorems, 40 h
     // open, 32 h of work and 8 h of waiting; the implementer works 24 h and the reviewer 8 h. So
-    // 20 / 32 h = 0.625 delivered proofs for each agent hour, and the implementer's share of the
+    // 20 / 32 h = 0.625 point theorems for each agent hour, and the implementer's share of the
     // work is 24 / 32 = 0.75.
     const whole = {
-      proofs: 20,
+      points: 20,
       openMs: 40 * hour,
       parts: split({ work: 32 * hour, waiting: 8 * hour }),
       roleWork: split({ implementer: 24 * hour, reviewer: 8 * hour }),
@@ -942,7 +774,7 @@ describe("the working time", () => {
       compared: selection(t0 + 5 * hour, whole, steadyPeriods),
       changeAt: t0 + 4.5 * hour,
     });
-    expect(measure(result, "proofs_per_agent_hour").baseline).toBeCloseTo(0.625, 12);
+    expect(measure(result, "points_per_agent_hour").baseline).toBeCloseTo(0.625, 12);
     expect(measure(result, "role_share:implementer").baseline).toBeCloseTo(0.75, 12);
   });
 });
@@ -1024,7 +856,7 @@ describe("the time split", () => {
     );
     // Each period: 10 h open; work 7.4, 7.6, 7.5, 7.5 h = 0.74, 0.76, 0.75, 0.75 (spread 0.02).
     const periods = [7.4, 7.6, 7.5, 7.5].map((work) => ({
-      proofs: 4,
+      points: 4,
       openMs: 10 * hour,
       parts: split(
         { work: work * hour, model_work: 3 * hour, waiting: (10 - work) * hour, build_wait: null },
@@ -1060,7 +892,7 @@ describe("the time split", () => {
     const periods = steadyPeriods.map((p, i) =>
       i === 1
         ? {
-            proofs: p.proofs,
+            points: p.points,
             parts: split({ work: 10.2 * hour, waiting: 2.5 * hour, extra_wait: hour }),
             tools: { grep: hour },
             roleWork: split({ implementer: 6 * hour, reviewer: 3.2 * hour, architect: hour }),
@@ -1096,7 +928,7 @@ describe("the time split", () => {
     // proof rate per agent hour reads too.
     const noWork = "The item route gives no agent work and no reason.";
     const reasonOf = (part: string) => (part === "work" ? noWork : noPart(part));
-    const empty = steadyPeriods.map((p) => ({ proofs: p.proofs, parts: split({}) }));
+    const empty = steadyPeriods.map((p) => ({ points: p.points, parts: split({}) }));
     const result = compare(
       {
         baseline: selection(t0, { parts: split({}) }, empty),
@@ -1121,7 +953,7 @@ describe("the time split", () => {
           reason: reasonOf(part),
         },
       ]);
-    expect(measure(result, "proofs_per_agent_hour").baseline_reason).toBe(noWork);
+    expect(measure(result, "points_per_agent_hour").baseline_reason).toBe(noWork);
   });
 
   test("a part that one period leaves out makes only the spread unknown; a part that a whole leaves out makes only that selection's value unknown", () => {
@@ -1140,7 +972,7 @@ describe("the time split", () => {
     };
     const periods = (left: string | null) =>
       steadyPeriods.map((p, i) => ({
-        proofs: p.proofs,
+        points: p.points,
         parts: parts(1, p.work as number, i === 1 ? left : null),
       }));
     const result = compare(
@@ -1183,7 +1015,11 @@ describe("the time split", () => {
       );
     const noWork = pair({ parts: split({ waiting: 10 * hour }) });
     const withWork = pair({});
-    for (const name of ["proofs_per_agent_hour", "role_share:implementer"]) {
+    for (const name of [
+      "points_per_agent_hour",
+      "merged_pulls_per_agent_hour",
+      "role_share:implementer",
+    ]) {
       const m = measure(noWork, name);
       expect(m.verdict).toBe("not_verifiable");
       expect(m.baseline).toBeNull();
@@ -1200,7 +1036,7 @@ describe("the time split", () => {
     // No build wait in any before period (0 of 10 h each, spread 0) and none before; 2 h of 40 h =
     // 0.05 after.
     const periods = [7.4, 7.6, 7.5, 7.5].map((work) => ({
-      proofs: 4,
+      points: 4,
       openMs: 10 * hour,
       parts: split({ work: work * hour, waiting: (10 - work) * hour, build_wait: 0 }),
     }));
@@ -1613,16 +1449,16 @@ describe("the selections", () => {
   });
 
   test("a spread reason names a period bound inside a millisecond", () => {
-    // The baseline's second period gives its delivered proofs as null.
+    // The baseline's second period gives its point theorems as null.
     const result = compare({
-      baseline: bounded(odd.baseline, [{}, { proofs: null, proofsReason: "PROOFS-NOT-READ" }]),
+      baseline: bounded(odd.baseline, [{}, { points: null, pointsReason: "POINTS-NOT-READ" }]),
       compared: bounded(odd.compared),
       changeAt: null,
     });
-    for (const name of ["proofs_per_agent_hour", "proofs_per_dollar"])
+    for (const name of ["points_per_agent_hour", "points_per_dollar"])
       expect([name, measure(result, name).spread_reason]).toEqual([
         name,
-        "The spread is unknown: the period from 2026-01-01T20:39:00.00025Z to 2026-01-01T22:09:00.0005Z has no value (PROOFS-NOT-READ).",
+        "The spread is unknown: the period from 2026-01-01T20:39:00.00025Z to 2026-01-01T22:09:00.0005Z has no value (POINTS-NOT-READ).",
       ]);
   });
 
@@ -1939,11 +1775,11 @@ describe("the smallest agent time open for a time-split measure", () => {
       two_selections: { "part_share:work": 200 },
     },
   };
-  // Each 1-hour period: the proofs of steadyPeriods (4, 5, 5, 6), 10 h open, and 7.4, 7.6, 7.5, 7.5 h
+  // Each 1-hour period: the points of steadyPeriods (4, 5, 5, 6), 10 h open, and 7.4, 7.6, 7.5, 7.5 h
   // of work (0.74 to 0.76, range 0.02). The whole selection holds 75 h of work and 25 h of waiting
   // in the agent time open that the test gives it.
   const periods = [7.4, 7.6, 7.5, 7.5].map((work, i) => ({
-    proofs: [4, 5, 5, 6][i],
+    points: [4, 5, 5, 6][i],
     openMs: 10 * hour,
     parts: split({ work: work * hour, waiting: (10 - work) * hour }),
   }));
@@ -1981,8 +1817,8 @@ describe("the smallest agent time open for a time-split measure", () => {
     const work = measure(under, "part_share:work");
     expectUnder(work, "compared", "99.99", "100", "before and after");
     expect(words(work.reason)).toContain("part_share:work");
-    expect(measure(under, "proofs_per_agent_hour").reason).toBe(proofDetection);
-    expect(measure(under, "proofs_per_dollar").reason).toBe(proofDetection);
+    expect(measure(under, "points_per_agent_hour").reason).toBe(noGraderMinimum);
+    expect(measure(under, "points_per_dollar").reason).toBe(noGraderMinimum);
   });
 
   test("a minimum written as a decimal is met at exactly that time: 1.1 hours is 3,960,000 ms, and 1 ms less is under it", () => {
@@ -2202,21 +2038,38 @@ describe("the smallest agent time open for a time-split measure", () => {
 describe("the shipped design", () => {
   test("before and after includes every share, and the proof rates lack detection", () => {
     const result = compare({
-      baseline: selection(t0, { proofs: 20 }, varyingSplit),
-      compared: selection(t0 + 5 * hour, { proofs: 32 }, varyingSplit),
+      baseline: selection(t0, { points: 20 }, varyingSplit),
+      compared: selection(t0 + 5 * hour, { points: 32 }, varyingSplit),
       changeAt: t0 + 4.5 * hour,
     });
-    expect(measure(result, "proofs_per_agent_hour")).toMatchObject({
+    expect(measure(result, "points_per_agent_hour")).toMatchObject({
       difference: 0.3,
       spread: 0.2,
-      reason: proofDetection,
+      reason: noGraderMinimum,
     });
-    expect(measure(result, "proofs_per_dollar")).toMatchObject({
+    expect(measure(result, "points_per_dollar")).toMatchObject({
       difference: 0.012,
       spread: 0.008,
-      reason: proofDetection,
+      reason: noGraderMinimum,
     });
-    const shares = result.measures.filter((m) => !m.measure.startsWith("proofs_"));
+    // 2 merged pull requests in each hour: 8 in 40 h of work in both wholes (0.2), and 2 in each
+    // before period's 10, 10.2, 9.8 and 10 h, a range of 2/9.8 - 2/10.2 = 20/2499. No calibration
+    // gives the merge rate a multiplier, so it has no spread threshold and no verdict.
+    expect(measure(result, "merged_pulls_per_agent_hour")).toMatchObject({
+      baseline: 0.2,
+      compared: 0.2,
+      difference: 0,
+      spread: expect.closeTo(20 / 2499, 12),
+      spread_threshold: null,
+      issue_difference: null,
+      issue_threshold: null,
+      detection_rate: null,
+      verdict: "not_verifiable",
+      reason: noCalibration,
+    });
+    const shares = result.measures.filter(
+      (m) => !proofRates.includes(m.measure) && m.measure !== "merged_pulls_per_agent_hour"
+    );
     // Every part has a share, including parts left out of these selections.
     expect(new Set(shares.map((m) => m.measure))).toEqual(
       new Set([
@@ -2232,23 +2085,23 @@ describe("the shipped design", () => {
 
   test("two selections give numeric proof rates and no verdict without evidence", () => {
     const result = compare({
-      baseline: selection(t0, { proofs: 40 }, varyingSplit),
-      compared: selection(t0 + 5 * hour, { proofs: 40 }, varyingSplit),
+      baseline: selection(t0, { points: 40 }, varyingSplit),
+      compared: selection(t0 + 5 * hour, { points: 40 }, varyingSplit),
       changeAt: null,
     });
     expectUncalibrated(measure(result, "part_share:work"));
-    expect(measure(result, "proofs_per_agent_hour")).toMatchObject({
+    expect(measure(result, "points_per_agent_hour")).toMatchObject({
       baseline: 1,
       compared: 1,
       verdict: "not_verifiable",
-      reason: proofDetection,
+      reason: noGraderMinimum,
     });
   });
 
-  // Each whole window holds 4,096 h open (or 1 ms less), 40 h of work and 40 proofs.
+  // Each whole window holds 4,096 h open (or 1 ms less), 40 h of work and 40 points.
   // The periods keep the independent waiting shares from varyingSplit.
   const openWhole = (openMs: number, waitingHours: number): Numbers => ({
-    proofs: 40,
+    points: 40,
     openMs,
     parts: split({ work: 40 * hour, waiting: waitingHours * hour }),
   });
@@ -2332,18 +2185,18 @@ describe("each number of a measure comes with its own reason", () => {
     // Every aggregate number is known. The proof rate still lacks a detection figure.
     const m = measure(
       compare({
-        baseline: selection(t0, { proofs: 20 }, steadyPeriods),
-        compared: selection(t0 + 5 * hour, { proofs: 32 }, steadyPeriods),
+        baseline: selection(t0, { points: 20 }, steadyPeriods),
+        compared: selection(t0 + 5 * hour, { points: 32 }, steadyPeriods),
         changeAt: t0 + 4.5 * hour,
       }),
-      "proofs_per_agent_hour"
+      "points_per_agent_hour"
     );
     expect(m.verdict).toBe("not_verifiable");
     expect([m.baseline_reason, m.compared_reason, m.spread_reason, m.reason]).toEqual([
       null,
       null,
       null,
-      proofDetection,
+      noGraderMinimum,
     ]);
   });
 
@@ -2475,7 +2328,7 @@ describe("when a case decides the verdict, each null number keeps its own reason
           compared: selection(comparedFrom, { usd: null, usdReason: "COMP-COST" }, steadyPeriods),
           changeAt,
         }),
-        "proofs_per_dollar"
+        "points_per_dollar"
       );
       expect(reasons(m)).toEqual({
         baseline_reason: "BASE-COST",
@@ -2484,24 +2337,6 @@ describe("when a case decides the verdict, each null number keeps its own reason
         reason: decides,
       });
     }
-  });
-
-  test("the compared selection's proofs under the minimum: the spread's reason stays", () => {
-    const m = measure(
-      compare({
-        baseline: selection(t0, {}, withNull({ usd: null, usdReason: "PERIOD-COST" })),
-        compared: selection(t0 + 5 * hour, { proofs: 19 }, steadyPeriods),
-        changeAt: t0 + 4.5 * hour,
-      }),
-      "proofs_per_dollar"
-    );
-    expect(reasons(m)).toEqual({
-      baseline_reason: null,
-      compared_reason: null,
-      spread_reason: spread("PERIOD-COST"),
-      reason:
-        "The compared selection has 19 delivered proofs, fewer than 20, the smallest number for the before and after form.",
-    });
   });
 
   test("the compared selection's agent time under the minimum: the spread's reason stays", () => {
@@ -2514,7 +2349,7 @@ describe("when a case decides the verdict, each null number keeps its own reason
             steadyPeriods.map((p, i) =>
               i === 1
                 ? {
-                    proofs: p.proofs,
+                    points: p.points,
                     parts: split({ work: 10 * hour, waiting: null }, { waiting: "PERIOD-WAIT" }),
                   }
                 : p
@@ -2642,14 +2477,14 @@ describe("a measure whose input and divisor are both null keeps both reasons, ea
   const changeAt = t0 + 4.5 * hour;
   /** The baseline's whole with the measure's input null for `input` and its divisor for `divisor`. */
   const nulls = {
-    proofs_per_agent_hour: (input: string, divisor: string): Numbers => ({
-      proofs: null,
-      proofsReason: input,
+    points_per_agent_hour: (input: string, divisor: string): Numbers => ({
+      points: null,
+      pointsReason: input,
       parts: split({ work: null, waiting: 10 * hour }, { work: divisor }),
     }),
-    proofs_per_dollar: (input: string, divisor: string): Numbers => ({
-      proofs: null,
-      proofsReason: input,
+    points_per_dollar: (input: string, divisor: string): Numbers => ({
+      points: null,
+      pointsReason: input,
       usd: null,
       usdReason: divisor,
     }),
@@ -2710,22 +2545,22 @@ describe("a measure whose input and divisor are both null keeps both reasons, ea
     const divisor = "DIVISOR-NULL";
     const rows: [string, Numbers, string][] = [
       [
-        "proofs_per_agent_hour",
+        "points_per_agent_hour",
         {
-          ...nulls.proofs_per_agent_hour(input, divisor),
-          proofsShort: "MERGES-SHORT",
+          ...nulls.points_per_agent_hour(input, divisor),
+          pointsShort: "RECORD-SHORT",
           sessionsShort: "SESSIONS-SHORT",
         },
-        "MERGES-SHORT; INPUT-NULL; SESSIONS-SHORT; DIVISOR-NULL",
+        "RECORD-SHORT; INPUT-NULL; SESSIONS-SHORT; DIVISOR-NULL",
       ],
       [
-        "proofs_per_dollar",
+        "points_per_dollar",
         {
-          ...nulls.proofs_per_dollar(input, divisor),
-          proofsShort: "MERGES-SHORT",
+          ...nulls.points_per_dollar(input, divisor),
+          pointsShort: "RECORD-SHORT",
           usdShort: "CALLS-SHORT",
         },
-        "MERGES-SHORT; INPUT-NULL; CALLS-SHORT; DIVISOR-NULL",
+        "RECORD-SHORT; INPUT-NULL; CALLS-SHORT; DIVISOR-NULL",
       ],
       [
         "part_share:waiting",
@@ -2751,8 +2586,8 @@ describe("a measure whose input and divisor are both null keeps both reasons, ea
   test("a null input over a divisor of 0 keeps the input's own reason", () => {
     // The divisor is known (0), so only the input's reason is the reason of a null number.
     const rows: [string, Numbers][] = [
-      ["proofs_per_agent_hour", { proofs: null, proofsReason: "INPUT-NULL", work: 0 }],
-      ["proofs_per_dollar", { proofs: null, proofsReason: "INPUT-NULL", usd: 0 }],
+      ["points_per_agent_hour", { points: null, pointsReason: "INPUT-NULL", work: 0 }],
+      ["points_per_dollar", { points: null, pointsReason: "INPUT-NULL", usd: 0 }],
       [
         "part_share:waiting",
         { openMs: 0, parts: split({ work: 40 * hour, waiting: null }, { waiting: "INPUT-NULL" }) },
@@ -2780,7 +2615,7 @@ describe("a measure whose input and divisor are both null keeps both reasons, ea
 
 describe("a number that is not finite is unknown, with a reason that names it", () => {
   // The comparison reads a number that is not finite as unknown, never as a value: at case 3 for the
-  // delivered proofs and the agent time open, as for a null, and at case 4 for every input. The
+  // point theorems and the agent time open, as for a null, and at case 4 for every input. The
   // documents give no words for the reason, so each test checks it by its parts: it names the
   // number and the value as given, and says that the value is not a finite number.
   // JSON carries no such number: only a caller of `compare` itself gives one. Before and after, with
@@ -2800,19 +2635,15 @@ describe("a number that is not finite is unknown, with a reason that names it", 
       met
     );
 
-  test("a delivered-proof count that is not finite is unknown at the proof minimum, in either selection, the baseline's first", () => {
+  test("a point count that is not finite is unknown, in either selection, each beside its own value", () => {
     for (const bad of [Number.NaN, Number.POSITIVE_INFINITY]) {
-      // The baseline's count beside a compared selection under the minimum, and the compared
-      // selection's count beside a baseline that meets it.
       for (const [name, result] of [
-        ["baseline", run({ proofs: bad }, { proofs: 10 })],
-        ["compared", run({}, { proofs: bad })],
+        ["baseline", run({ points: bad })],
+        ["compared", run({}, { points: bad })],
       ] as const)
-        for (const rate of ["proofs_per_agent_hour", "proofs_per_dollar"]) {
+        for (const rate of ["points_per_agent_hour", "points_per_dollar"]) {
           const m = measure(result, rate);
-          expect(m.verdict).toBe("not_verifiable");
-          expect(m.reason).toStartWith(`The ${name} selection's delivered proofs are unknown: `);
-          expect(words(m.reason)).toContain(String(bad));
+          expect([m.verdict, m.reason]).toEqual(["not_verifiable", noGraderMinimum]);
           expect(m[name]).toBeNull();
           expect(words(m[`${name}_reason`])).toContain(String(bad));
         }
@@ -2823,12 +2654,18 @@ describe("a number that is not finite is unknown, with a reason that names it", 
     // Each row: the kind, its numbers, the measures it feeds, and the words that name the number.
     const rows: [string, Numbers, string[], string[]][] = [
       [
-        "the delivered proofs",
-        { proofs: Number.NaN },
-        ["proofs_per_agent_hour", "proofs_per_dollar"],
-        ["delivered", "proofs"],
+        "the point theorems",
+        { points: Number.NaN },
+        ["points_per_agent_hour", "points_per_dollar"],
+        ["point", "theorems"],
       ],
-      ["the model cost", { usd: Number.NaN }, ["proofs_per_dollar"], ["model", "cost"]],
+      [
+        "the merged pull requests",
+        { merges: Number.NaN },
+        ["merged_pulls_per_agent_hour"],
+        ["merged", "pull", "requests"],
+      ],
+      ["the model cost", { usd: Number.NaN }, ["points_per_dollar"], ["model", "cost"]],
       [
         "the agent time open",
         { openMs: Number.NaN },
@@ -2845,7 +2682,8 @@ describe("a number that is not finite is unknown, with a reason that names it", 
         "the work",
         { work: Number.NaN },
         [
-          "proofs_per_agent_hour",
+          "points_per_agent_hour",
+          "merged_pulls_per_agent_hour",
           "part_share:work",
           "role_share:implementer",
           "role_share:reviewer",
@@ -2878,8 +2716,9 @@ describe("a number that is not finite is unknown, with a reason that names it", 
         ]);
         for (const word of [...named, "NaN"]) {
           expect(words(m.baseline_reason)).toContain(word);
-          expect(words(m.reason)).toContain(word);
+          if (!proofRates.includes(name)) expect(words(m.reason)).toContain(word);
         }
+        if (proofRates.includes(name)) expect(m.reason).toBe(noGraderMinimum);
         expect(m.baseline_reason).toContain("not a finite number");
       }
       // The control: the same measures with the numbers known have a value.
@@ -2888,21 +2727,18 @@ describe("a number that is not finite is unknown, with a reason that names it", 
   });
 
   test("a number that is not finite from a source read short keeps both reasons, the short read first", () => {
-    const proofs = run({ proofs: Number.NaN, proofsShort: "MERGES-SHORT" });
-    const perDollar = measure(proofs, "proofs_per_dollar");
-    expect(perDollar.baseline_reason).toStartWith("MERGES-SHORT; ");
+    const points = run({ points: Number.NaN, pointsShort: "RECORD-SHORT" });
+    const perDollar = measure(points, "points_per_dollar");
+    expect(perDollar.baseline_reason).toStartWith("RECORD-SHORT; ");
     expect(words(perDollar.baseline_reason)).toContain("NaN");
-    expect(perDollar.reason).toStartWith(
-      "The baseline selection's delivered proofs are unknown: MERGES-SHORT; "
-    );
-    expect(words(perDollar.reason)).toContain("NaN");
+    expect(perDollar.reason).toBe(noGraderMinimum);
     const cost = measure(
       run({ usd: Number.POSITIVE_INFINITY, usdShort: "CALLS-SHORT" }),
-      "proofs_per_dollar"
+      "points_per_dollar"
     );
     expect(cost.baseline_reason).toStartWith("CALLS-SHORT; ");
     expect(words(cost.baseline_reason)).toContain("Infinity");
-    expect(cost.reason).toBe(cost.baseline_reason);
+    expect(cost.reason).toBe(noGraderMinimum);
     const open = measure(
       run({ openMs: Number.NaN, sessionsShort: "SESSIONS-SHORT" }),
       "part_share:work"
@@ -2991,12 +2827,12 @@ describe("the displayed rates, differences and spreads use exact arithmetic", ()
   });
 
   test("equal rational differences and spreads display as the same number", () => {
-    // Before periods: 4, 4, 5 and 7 delivered proofs in 10 h each, 0.4 to 0.7: a spread of 3/10.
+    // Before periods: 4, 4, 5 and 7 point theorems in 10 h each, 0.4 to 0.7: a spread of 3/10.
     // Before: 20 / 40 h = 1/2. After: 32 / 40 h = 4/5. The difference is 3/10, the spread exactly;
     // in doubles 0.8 - 0.5 rounds above 0.7 - 0.4.
-    const periods = [4, 4, 5, 7].map((proofs) => ({ proofs, work: 10 * hour }));
-    const m = pair("proofs_per_agent_hour", { proofs: 20 }, { proofs: 32 }, periods);
-    expect(m).toMatchObject(known("proofs_per_agent_hour", [1 / 2, 4 / 5, 3 / 10, 3 / 10]));
+    const periods = [4, 4, 5, 7].map((points) => ({ points, work: 10 * hour }));
+    const m = pair("points_per_agent_hour", { points: 20 }, { points: 32 }, periods);
+    expect(m).toMatchObject(known("points_per_agent_hour", [1 / 2, 4 / 5, 3 / 10, 3 / 10]));
   });
 
   test("the share of waiting displays an equal difference and spread at 4,096 hours", () => {
@@ -3058,55 +2894,55 @@ describe("the displayed rates, differences and spreads use exact arithmetic", ()
   });
 
   test("four periods at one rate give a spread of 0, however the doubles round", () => {
-    // 1 delivered proof in 3,600,001 ms of work and 3 in 10,800,003 ms are one rate, 3,600,000 /
+    // 1 point theorem in 3,600,001 ms of work and 3 in 10,800,003 ms are one rate, 3,600,000 /
     // 3,600,001 for each agent hour. The two quotients differ by about 1e-16 in doubles.
-    const oneRate = [1, 3, 1, 3].map((proofs) => ({ proofs, work: proofs * 3_600_001 }));
-    const m = pair("proofs_per_agent_hour", { proofs: 20 }, { proofs: 32 }, oneRate);
+    const oneRate = [1, 3, 1, 3].map((points) => ({ points, work: points * 3_600_001 }));
+    const m = pair("points_per_agent_hour", { points: 20 }, { points: 32 }, oneRate);
     expect(m.spread).toBe(0);
   });
 
   test("a spread less than the difference by less than a double step displays as the same number", () => {
-    // Before periods: 4, 4 and 5 delivered proofs in 10 h each (0.4, 0.4, 0.5), and 972,222,222
+    // Before periods: 4, 4 and 5 point theorems in 10 h each (0.4, 0.4, 0.5), and 972,222,222
     // in 4,999,999,998,857,143 ms (about 2e-17 under 0.7): a spread about 2e-17 under 3/10. Before:
     // 20 / 40 h = 1/2; after: 32 / 40 h = 4/5. The difference of 3/10 is larger than the spread,
     // though each shows as the double 0.3.
     const periods = [
-      ...[4, 4, 5].map((proofs) => ({ proofs, work: 10 * hour })),
-      { proofs: 972_222_222, work: 4_999_999_998_857_143 },
+      ...[4, 4, 5].map((points) => ({ points, work: 10 * hour })),
+      { points: 972_222_222, work: 4_999_999_998_857_143 },
     ];
-    const m = pair("proofs_per_agent_hour", { proofs: 20 }, { proofs: 32 }, periods);
+    const m = pair("points_per_agent_hour", { points: 20 }, { points: 32 }, periods);
     expect(m.difference).toBe(0.3);
     expect(m.spread).toBe(0.3);
   });
 
-  test("proofs per dollar display equal differences and spreads in canonical dollars", () => {
-    // The cost is in dollars with 6 decimal places. Before periods: 4, 4, 5 and 7 proofs for $1.10
+  test("points per dollar display equal differences and spreads in canonical dollars", () => {
+    // The cost is in dollars with 6 decimal places. Before periods: 4, 4, 5 and 7 points for $1.10
     // each: a spread of 3 / 1.1. Before: 20 / $4.40; after: 32 / $4.40. The difference is
     // 12 / 4.4 = 3 / 1.1, the spread exactly; in doubles it rounds above the spread.
-    const periods = [4, 4, 5, 7].map((proofs) => ({ proofs, usd: 1.1 }));
+    const periods = [4, 4, 5, 7].map((points) => ({ points, usd: 1.1 }));
     const m = pair(
-      "proofs_per_dollar",
-      { proofs: 20, usd: 4.4 },
-      { proofs: 32, usd: 4.4 },
+      "points_per_dollar",
+      { points: 20, usd: 4.4 },
+      { points: 32, usd: 4.4 },
       periods
     );
-    expect(m).toMatchObject(known("proofs_per_dollar", [50 / 11, 80 / 11, 30 / 11, 30 / 11]));
+    expect(m).toMatchObject(known("points_per_dollar", [50 / 11, 80 / 11, 30 / 11, 30 / 11]));
   });
 
-  test("proofs per dollar retain equal differences and spreads with costs rounded down in binary", () => {
-    // Before periods: 4, 4, 5 and 7 proofs for $0.000104 each: a spread of
+  test("points per dollar retain equal differences and spreads with costs rounded down in binary", () => {
+    // Before periods: 4, 4, 5 and 7 points for $0.000104 each: a spread of
     // 3 / 0.000104. Before: 20 / $0.000416 = 5 / 0.000104; after: 312 / $0.004056 = 8 / 0.000104.
     // The difference is 3 / 0.000104, the spread exactly. In doubles $0.004056 is a little under
     // 4,056 micro-dollars, so reading it as 4,055 would make the difference larger.
-    const periods = [4, 4, 5, 7].map((proofs) => ({ proofs, usd: 0.000104 }));
+    const periods = [4, 4, 5, 7].map((points) => ({ points, usd: 0.000104 }));
     const m = pair(
-      "proofs_per_dollar",
-      { proofs: 20, usd: 0.000416 },
-      { proofs: 312, usd: 0.004056 },
+      "points_per_dollar",
+      { points: 20, usd: 0.000416 },
+      { points: 312, usd: 0.004056 },
       periods
     );
     expect(m).toMatchObject(
-      known("proofs_per_dollar", [
+      known("points_per_dollar", [
         5_000_000 / 104,
         8_000_000 / 104,
         3_000_000 / 104,
@@ -3115,18 +2951,18 @@ describe("the displayed rates, differences and spreads use exact arithmetic", ()
     );
   });
 
-  test("for the proofs per dollar, four periods at one rate give a spread of 0", () => {
-    // 1 proof for $0.02 and 7 for $0.14 are one rate, 50 proofs for each dollar; in doubles 7 / 0.14
+  test("for the points per dollar, four periods at one rate give a spread of 0", () => {
+    // 1 proof for $0.02 and 7 for $0.14 are one rate, 50 points for each dollar; in doubles 7 / 0.14
     // is 49.99999999999999.
-    const oneRate = [1, 7, 1, 7].map((proofs) => ({ proofs, usd: proofs === 1 ? 0.02 : 0.14 }));
-    const m = pair("proofs_per_dollar", { proofs: 20 }, { proofs: 32 }, oneRate);
+    const oneRate = [1, 7, 1, 7].map((points) => ({ points, usd: points === 1 ? 0.02 : 0.14 }));
+    const m = pair("points_per_dollar", { points: 20 }, { points: 32 }, oneRate);
     expect(m.spread).toBe(0);
   });
 });
 
 test("the margin field leaves the proof-rate difference and spread unchanged", () => {
-  const periods = [4, 5, 6, 5].map((proofs) => ({ proofs, work: 8 * hour }));
-  for (const [proofs, workHours, margin, difference] of [
+  const periods = [4, 5, 6, 5].map((points) => ({ points, work: 8 * hour }));
+  for (const [points, workHours, margin, difference] of [
     [32, 32, 1, 0.375],
     [32, 32, 1.5, 0.375],
     [33, 32, 1.5, 0.40625],
@@ -3143,18 +2979,18 @@ test("the margin field leaves the proof-rate difference and spread unchanged", (
   ] as const) {
     const result = compare(
       {
-        baseline: selection(t0, { proofs: 20, work: 32 * hour }, periods),
-        compared: selection(t0 + 5 * hour, { proofs, work: workHours * hour }, periods),
+        baseline: selection(t0, { points: 20, work: 32 * hour }, periods),
+        compared: selection(t0 + 5 * hour, { points, work: workHours * hour }, periods),
         changeAt: t0 + 4.5 * hour,
       },
       { ...design, margin }
     );
-    expect(measure(result, "proofs_per_agent_hour")).toMatchObject({
+    expect(measure(result, "points_per_agent_hour")).toMatchObject({
       baseline: 0.625,
       difference,
       spread: 0.25,
       verdict: "not_verifiable",
-      reason: proofDetection,
+      reason: noGraderMinimum,
     });
   }
 });
@@ -3172,8 +3008,8 @@ describe("a number whose source was read short", () => {
   const pair = (baseline: Numbers) =>
     compare(
       {
-        baseline: selection(t0, { proofs: 20, ...baseline }, steadyPeriods),
-        compared: selection(t0 + 5 * hour, { proofs: 32 }, steadyPeriods),
+        baseline: selection(t0, { points: 20, ...baseline }, steadyPeriods),
+        compared: selection(t0 + 5 * hour, { points: 32 }, steadyPeriods),
         changeAt: t0 + 4.5 * hour,
       },
       met
@@ -3181,33 +3017,32 @@ describe("a number whose source was read short", () => {
 
   test("a known cost whose model calls were read short gives no proof per dollar, at case 4 with that reason", () => {
     const result = pair({ usdShort: "CALLS-SHORT" });
-    const dollar = measure(result, "proofs_per_dollar");
+    const dollar = measure(result, "points_per_dollar");
     expect(dollar.verdict).toBe("not_verifiable");
     expect(dollar.baseline).toBeNull();
     expect(dollar.baseline_reason).toBe("CALLS-SHORT");
-    expect(dollar.reason).toBe("CALLS-SHORT");
+    expect(dollar.reason).toBe(noGraderMinimum);
     expect(dollar.compared).toBe(0.032);
-    // The cost feeds only the proofs per dollar.
-    expect(measure(result, "proofs_per_agent_hour")).toMatchObject({
+    // The cost feeds only the points per dollar.
+    expect(measure(result, "points_per_agent_hour")).toMatchObject({
       baseline: 0.5,
       baseline_reason: null,
-      reason: proofDetection,
+      reason: noGraderMinimum,
     });
-    expect(measure(pair({}), "proofs_per_dollar")).toMatchObject({
+    expect(measure(pair({}), "points_per_dollar")).toMatchObject({
       baseline: 0.02,
       baseline_reason: null,
-      reason: proofDetection,
+      reason: noGraderMinimum,
     });
   });
 
-  test("a null count whose merge facts were read short gives both reasons, the short read first", () => {
-    const result = pair({ proofs: null, proofsReason: "ROUTE-NULL", proofsShort: "MERGES-SHORT" });
-    for (const name of ["proofs_per_agent_hour", "proofs_per_dollar"]) {
+  test("a null count whose record was read short gives both reasons, the short read first", () => {
+    const result = pair({ points: null, pointsReason: "ROUTE-NULL", pointsShort: "RECORD-SHORT" });
+    for (const name of ["points_per_agent_hour", "points_per_dollar"]) {
       const m = measure(result, name);
       expect(m.verdict).toBe("not_verifiable");
-      expect(words(m.reason)).toContain("baseline");
-      expectBoth(m.reason, "MERGES-SHORT", "ROUTE-NULL");
-      expectBoth(m.baseline_reason, "MERGES-SHORT", "ROUTE-NULL");
+      expect(m.reason).toBe(noGraderMinimum);
+      expectBoth(m.baseline_reason, "RECORD-SHORT", "ROUTE-NULL");
     }
   });
 
@@ -3272,7 +3107,7 @@ describe("the method", () => {
     const hours: Design["smallestOpenHours"]["before_after"] = {
       "part_share:work": 40,
       // @ts-expect-error: a proof rate is not a time-split measure, so it has no hours minimum.
-      proofs_per_dollar: 1,
+      points_per_dollar: 1,
     };
     const { method } = compare(
       {
@@ -3283,9 +3118,9 @@ describe("the method", () => {
       { ...design, smallestOpenHours: { before_after: hours, two_selections: {} } }
     );
     expect(method.smallest_open_hours["part_share:work"]).toBe(40);
-    expect(Object.hasOwn(method.smallest_open_hours, "proofs_per_dollar")).toBe(false);
+    expect(Object.hasOwn(method.smallest_open_hours, "points_per_dollar")).toBe(false);
     // @ts-expect-error: the answer's hours minimums are keyed by time-split measures only.
-    expect(method.smallest_open_hours.proofs_per_dollar).toBeUndefined();
+    expect(method.smallest_open_hours.points_per_dollar).toBeUndefined();
   });
 
   test("rejects a configured hours minimum outside the range of finite nonnegative numbers", () => {
@@ -3316,7 +3151,7 @@ describe("the reasons kept under each deciding case", () => {
   const spreadUnknown = (reason: string) =>
     `The spread is unknown: the period from 2026-12-27T01:00:00Z to 2026-12-27T02:00:00Z has no value (${reason}).`;
   const nullInSecond = (p: Numbers): Numbers[] =>
-    steadyPeriods.map((q, i) => (i === 1 ? { proofs: q.proofs, ...p } : q));
+    steadyPeriods.map((q, i) => (i === 1 ? { points: q.points, ...p } : q));
   const waiting = (reason: string) =>
     split({ work: 40 * hour, waiting: null }, { waiting: reason });
   const rows: {
@@ -3333,7 +3168,7 @@ describe("the reasons kept under each deciding case", () => {
   }[] = [
     {
       name: "1: the compared selection starts before the change",
-      measure: "proofs_per_dollar",
+      measure: "points_per_dollar",
       baseline: { usd: null, usdReason: "USD-B" },
       compared: { usd: null, usdReason: "USD-C" },
       period: { usd: null, usdReason: "USD-P" },
@@ -3344,7 +3179,7 @@ describe("the reasons kept under each deciding case", () => {
     },
     {
       name: "2: the before selection ends after the change",
-      measure: "proofs_per_dollar",
+      measure: "points_per_dollar",
       baseline: { usd: null, usdReason: "USD-B" },
       compared: { usd: null, usdReason: "USD-C" },
       period: { usd: null, usdReason: "USD-P" },
@@ -3352,28 +3187,6 @@ describe("the reasons kept under each deciding case", () => {
       design,
       reason:
         "The before selection ends after the change: it ends at 2026-12-27T04:00:00Z, and the change is at 2026-12-27T03:30:00Z.",
-    },
-    {
-      name: "3: the baseline's delivered proofs are fewer than the minimum",
-      measure: "proofs_per_dollar",
-      baseline: { proofs: 19, usd: null, usdReason: "USD-B" },
-      compared: { usd: null, usdReason: "USD-C" },
-      period: { usd: null, usdReason: "USD-P" },
-      changeAt,
-      design,
-      reason:
-        "The baseline selection has 19 delivered proofs, fewer than 20, the smallest number for the before and after form.",
-    },
-    {
-      name: "3: the compared selection's delivered proofs are fewer than the minimum",
-      measure: "proofs_per_dollar",
-      baseline: { usd: null, usdReason: "USD-B" },
-      compared: { proofs: 19, usd: null, usdReason: "USD-C" },
-      period: { usd: null, usdReason: "USD-P" },
-      changeAt,
-      design,
-      reason:
-        "The compared selection has 19 delivered proofs, fewer than 20, the smallest number for the before and after form.",
     },
     {
       name: "the unknown whole value takes precedence when there is no hours minimum",
@@ -3414,26 +3227,26 @@ describe("the reasons kept under each deciding case", () => {
         "The compared selection has 50 hours of agent time, fewer than 60, the smallest number for part_share:waiting in the before and after form.",
     },
     {
-      name: "3: the baseline's delivered proofs are unknown",
-      measure: "proofs_per_dollar",
-      baseline: { proofs: null, proofsReason: "PROOFS-B", usd: null, usdReason: "USD-B" },
+      name: "3: the baseline's point theorems are unknown",
+      measure: "points_per_dollar",
+      baseline: { points: null, pointsReason: "POINTS-B", usd: null, usdReason: "USD-B" },
       compared: { usd: null, usdReason: "USD-C" },
       period: { usd: null, usdReason: "USD-P" },
       changeAt,
       design,
-      reason: "The baseline selection's delivered proofs are unknown: PROOFS-B",
-      kept: ["PROOFS-B; USD-B", "USD-C"],
+      reason: noGraderMinimum,
+      kept: ["POINTS-B; USD-B", "USD-C"],
     },
     {
-      name: "3: the compared selection's delivered proofs are unknown",
-      measure: "proofs_per_dollar",
+      name: "3: the compared selection's point theorems are unknown",
+      measure: "points_per_dollar",
       baseline: { usd: null, usdReason: "USD-B" },
-      compared: { proofs: null, proofsReason: "PROOFS-C", usd: null, usdReason: "USD-C" },
+      compared: { points: null, pointsReason: "POINTS-C", usd: null, usdReason: "USD-C" },
       period: { usd: null, usdReason: "USD-P" },
       changeAt,
       design,
-      reason: "The compared selection's delivered proofs are unknown: PROOFS-C",
-      kept: ["USD-B", "PROOFS-C; USD-C"],
+      reason: noGraderMinimum,
+      kept: ["USD-B", "POINTS-C; USD-C"],
     },
     {
       name: "3: the baseline's agent time is unknown",
@@ -3481,7 +3294,7 @@ describe("the reasons kept under each deciding case", () => {
         ),
         row.measure
       );
-      const own = row.measure === "proofs_per_dollar" ? "USD" : "WAIT";
+      const own = row.measure === "points_per_dollar" ? "USD" : "WAIT";
       const [baseline, compared] = row.kept ?? [`${own}-B`, `${own}-C`];
       expect([m.baseline, m.compared, m.difference, m.spread]).toEqual([null, null, null, null]);
       expect([m.baseline_reason, m.compared_reason, m.spread_reason, m.verdict, m.reason]).toEqual([
@@ -3491,7 +3304,7 @@ describe("the reasons kept under each deciding case", () => {
         "not_verifiable",
         row.reason,
       ]);
-      if (row.measure === "proofs_per_dollar") {
+      if (row.measure === "points_per_dollar") {
         expect([m.detection_rate, m.detection_rate_reason]).toEqual([
           null,
           "The detection rate has not been measured.",
@@ -3517,8 +3330,8 @@ describe("the reasons kept under each deciding case", () => {
     const rows: [string, string, Numbers, Numbers[], number, Design, string][] = [
       [
         "1",
-        "proofs_per_agent_hour",
-        { proofs: 16 },
+        "points_per_agent_hour",
+        { points: 16 },
         steadyPeriods,
         at(5.5),
         design,
@@ -3526,21 +3339,21 @@ describe("the reasons kept under each deciding case", () => {
       ],
       [
         "2",
-        "proofs_per_agent_hour",
-        { proofs: 16 },
+        "points_per_agent_hour",
+        { points: 16 },
         steadyPeriods,
         at(3.5),
         design,
         "The before selection ends after the change: it ends at 2026-12-27T04:00:00Z, and the change is at 2026-12-27T03:30:00Z.",
       ],
       [
-        "3, the proofs",
-        "proofs_per_agent_hour",
-        { proofs: 16 },
+        "the proof rate, with no measured minimum for grader counts",
+        "points_per_agent_hour",
+        { points: 16 },
         steadyPeriods,
         changeAt,
         design,
-        "The compared selection has 16 delivered proofs, fewer than 20, the smallest number for the before and after form.",
+        noGraderMinimum,
       ],
       [
         "3, the agent time",
@@ -3553,7 +3366,7 @@ describe("the reasons kept under each deciding case", () => {
       ],
     ];
     const numbers: Record<string, [number, number, number, number]> = {
-      proofs_per_agent_hour: [0.5, 0.4, -0.1, 0.2],
+      points_per_agent_hour: [0.5, 0.4, -0.1, 0.2],
       "part_share:work": [0.8, 0.6, -0.2, 0.1],
     };
     for (const [name, measureName, compared, periods, change, d, reason] of rows) {
@@ -3608,34 +3421,34 @@ describe("the reasons kept under each deciding case", () => {
     ];
     const rows: Row[] = [
       [
-        "3, the baseline's proofs: a rise",
-        "proofs_per_agent_hour",
-        { proofs: 16 },
-        { proofs: 20 },
+        "3, the baseline's points: a rise",
+        "points_per_agent_hour",
+        { points: 16 },
+        { points: 20 },
         design,
         [0.4, 0.5, 0.1, 0.2],
         [null, null, null],
-        "The baseline selection has 16 delivered proofs, fewer than 20, the smallest number for the before and after form.",
+        noGraderMinimum,
       ],
       [
-        "3, the baseline's proofs unknown",
-        "proofs_per_agent_hour",
-        { proofs: null, proofsReason: "PROOFS-B" },
-        { proofs: 16 },
+        "3, the baseline's points unknown",
+        "points_per_agent_hour",
+        { points: null, pointsReason: "POINTS-B" },
+        { points: 16 },
         design,
         [null, 0.4, null, 0.2],
-        ["PROOFS-B", null, null],
-        "The baseline selection's delivered proofs are unknown: PROOFS-B",
+        ["POINTS-B", null, null],
+        noGraderMinimum,
       ],
       [
-        "3, the compared proofs unknown",
-        "proofs_per_agent_hour",
+        "3, the compared points unknown",
+        "points_per_agent_hour",
         {},
-        { proofs: null, proofsReason: "PROOFS-C" },
+        { points: null, pointsReason: "POINTS-C" },
         design,
         [0.5, null, null, 0.2],
-        [null, "PROOFS-C", null],
-        "The compared selection's delivered proofs are unknown: PROOFS-C",
+        [null, "POINTS-C", null],
+        noGraderMinimum,
       ],
       [
         "3, the baseline agent time unknown",
@@ -3720,10 +3533,10 @@ describe("the reasons kept under each deciding case", () => {
     }
   });
 
-  test("case 3 names an unknown baseline sample before a compared selection under the minimum", () => {
-    // The framework, case 3: "the baseline selection's delivered proofs, as read, are unknown or
+  test("case 3 names an unknown baseline sample before a compared selection under the minimum, and a proof rate has no minimum", () => {
+    // The framework, case 3: "the baseline selection's point theorems, as read, are unknown or
     // fewer than the form's number; then the same for the compared selection", and the same for
-    // the agent time open. Two selections with `met`: 40 delivered proofs, and 40 h for each share.
+    // the agent time open. Two selections with `met`: 40 point theorems, and 40 h for each share.
     const reason = (baseline: Numbers, compared: Numbers, name: string) =>
       measure(
         compare(
@@ -3736,19 +3549,14 @@ describe("the reasons kept under each deciding case", () => {
         ),
         name
       ).reason;
-    for (const rate of ["proofs_per_agent_hour", "proofs_per_dollar"]) {
-      expect(reason({ proofs: null, proofsReason: "PROOFS-B" }, { proofs: 39 }, rate)).toBe(
-        "The baseline selection's delivered proofs are unknown: PROOFS-B"
-      );
-      // The control: a known baseline that meets the minimum leaves the compared selection's 39.
-      // A baseline under the minimum is named before an unknown compared count.
-      expect(reason({ proofs: 39 }, { proofs: null, proofsReason: "PROOFS-C" }, rate)).toBe(
-        "The baseline selection has 39 delivered proofs, fewer than 40, the smallest number for the two-selection form."
-      );
-      expect(reason({ proofs: 40 }, { proofs: 39 }, rate)).toBe(
-        "The compared selection has 39 delivered proofs, fewer than 40, the smallest number for the two-selection form."
-      );
-    }
+    // A proof rate gives the grader-count reason whatever its counts: no minimum is measured.
+    for (const rate of proofRates)
+      for (const [baseline, compared] of [
+        [{ points: null, pointsReason: "POINTS-B" }, { points: 39 }],
+        [{ points: 39 }, { points: null, pointsReason: "POINTS-C" }],
+        [{ points: 40 }, { points: 39 }],
+      ] as const)
+        expect([rate, reason(baseline, compared, rate)]).toEqual([rate, noGraderMinimum]);
     for (const share of ["part_share:work", "tool_share:bash", "role_share:implementer"]) {
       const tools = { bash: 4 * hour };
       expect(
@@ -3767,7 +3575,7 @@ describe("the reasons kept under each deciding case", () => {
 
   test("cases 3 and 4 name the baseline first also when the compared selection is earlier in time", () => {
     // Two selections: the compared one from 00:00Z, the baseline from 05:00Z; both under each
-    // minimum (40 proofs, and 40 h for part_share:work in `met`), or both with a null cost.
+    // minimum (40 points, and 40 h for part_share:work in `met`), or both with a null cost.
     const pair = (baseline: Numbers, compared: Numbers, name: string) =>
       measure(
         compare(
@@ -3779,26 +3587,28 @@ describe("the reasons kept under each deciding case", () => {
           met
         ),
         name
-      ).reason;
-    expect(pair({ proofs: 39 }, { proofs: 38 }, "proofs_per_agent_hour")).toBe(
-      "The baseline selection has 39 delivered proofs, fewer than 40, the smallest number for the two-selection form."
-    );
-    expect(pair({ openMs: 30 * hour }, { openMs: 20 * hour }, "part_share:work")).toBe(
+      );
+    expect(pair({ openMs: 30 * hour }, { openMs: 20 * hour }, "part_share:work").reason).toBe(
       "The baseline selection has 30 hours of agent time, fewer than 40, the smallest number for part_share:work in the two-selection form."
     );
-    const cost = (reason: string): Numbers => ({ proofs: 40, usd: null, usdReason: reason });
-    expect(pair(cost("USD-B"), cost("USD-C"), "proofs_per_dollar")).toBe("USD-B");
+    const cost = (reason: string): Numbers => ({ points: 40, usd: null, usdReason: reason });
+    const perDollar = pair(cost("USD-B"), cost("USD-C"), "points_per_dollar");
+    expect([perDollar.reason, perDollar.baseline_reason, perDollar.compared_reason]).toEqual([
+      noGraderMinimum,
+      "USD-B",
+      "USD-C",
+    ]);
   });
 
-  test("a known zero spread decides the proof rate's verdict without a spread value reason", () => {
-    // Each period: 5 proofs for $250, 0.02 proofs for each dollar.
+  test("a known zero spread has no spread reason, and the proof rate keeps the grader-count reason", () => {
+    // Each period: 5 points for $250, 0.02 points for each dollar.
     const m = measure(
       compare({
         baseline: selection(t0, {}, [{}, {}, {}, {}]),
-        compared: selection(at(5), { proofs: 24 }, [{}, {}, {}, {}]),
+        compared: selection(at(5), { points: 24 }, [{}, {}, {}, {}]),
         changeAt,
       }),
-      "proofs_per_dollar"
+      "points_per_dollar"
     );
     expect([m.baseline, m.compared, m.spread]).toEqual([0.02, 0.024, 0]);
     expect([m.baseline_reason, m.compared_reason, m.spread_reason, m.verdict, m.reason]).toEqual([
@@ -3806,7 +3616,7 @@ describe("the reasons kept under each deciding case", () => {
       null,
       null,
       "not_verifiable",
-      "The spread is 0.",
+      noGraderMinimum,
     ]);
     expect(m.detection_rate).toBeNull();
     expect(m.detection_rate_reason).toBe("The detection rate has not been measured.");
@@ -3825,59 +3635,59 @@ describe("the reasons kept under each deciding case", () => {
   }[] = [
     {
       name: "a null count",
-      measure: "proofs_per_dollar",
-      baseline: { proofs: null, proofsReason: "PROOFS-NULL" },
-      kept: "PROOFS-NULL",
-      reason: "The baseline selection's delivered proofs are unknown: PROOFS-NULL",
+      measure: "points_per_dollar",
+      baseline: { points: null, pointsReason: "POINTS-NULL" },
+      kept: "POINTS-NULL",
+      reason: noGraderMinimum,
     },
     {
       name: "a null divisor",
-      measure: "proofs_per_dollar",
+      measure: "points_per_dollar",
       baseline: { usd: null, usdReason: "USD-NULL" },
       kept: "USD-NULL",
-      reason: "USD-NULL",
+      reason: noGraderMinimum,
     },
     {
       name: "a null count and a null divisor",
-      measure: "proofs_per_dollar",
-      baseline: { proofs: null, proofsReason: "PROOFS-NULL", usd: null, usdReason: "USD-NULL" },
-      kept: "PROOFS-NULL; USD-NULL",
-      reason: "The baseline selection's delivered proofs are unknown: PROOFS-NULL",
+      measure: "points_per_dollar",
+      baseline: { points: null, pointsReason: "POINTS-NULL", usd: null, usdReason: "USD-NULL" },
+      kept: "POINTS-NULL; USD-NULL",
+      reason: noGraderMinimum,
     },
     {
       name: "a divisor of 0",
-      measure: "proofs_per_dollar",
+      measure: "points_per_dollar",
       baseline: { usd: 0 },
       kept: "The model cost in the window is 0, and the measure divides by it.",
-      reason: "The model cost in the window is 0, and the measure divides by it.",
+      reason: noGraderMinimum,
     },
     {
       name: "a count read short",
-      measure: "proofs_per_dollar",
-      baseline: { proofsShort: "MERGES-SHORT" },
-      kept: "MERGES-SHORT",
-      reason: "MERGES-SHORT",
+      measure: "points_per_dollar",
+      baseline: { pointsShort: "RECORD-SHORT" },
+      kept: "RECORD-SHORT",
+      reason: noGraderMinimum,
     },
     {
       name: "a divisor read short",
-      measure: "proofs_per_dollar",
+      measure: "points_per_dollar",
       baseline: { usdShort: "CALLS-SHORT" },
       kept: "CALLS-SHORT",
-      reason: "CALLS-SHORT",
+      reason: noGraderMinimum,
     },
     {
       name: "a null count read short",
-      measure: "proofs_per_dollar",
-      baseline: { proofs: null, proofsReason: "PROOFS-NULL", proofsShort: "MERGES-SHORT" },
-      kept: "MERGES-SHORT; PROOFS-NULL",
-      reason: "The baseline selection's delivered proofs are unknown: MERGES-SHORT; PROOFS-NULL",
+      measure: "points_per_dollar",
+      baseline: { points: null, pointsReason: "POINTS-NULL", pointsShort: "RECORD-SHORT" },
+      kept: "RECORD-SHORT; POINTS-NULL",
+      reason: noGraderMinimum,
     },
     {
       name: "a work of 0",
-      measure: "proofs_per_agent_hour",
+      measure: "points_per_agent_hour",
       baseline: { work: 0 },
       kept: "The agent work in the window is 0, and the measure divides by it.",
-      reason: "The agent work in the window is 0, and the measure divides by it.",
+      reason: noGraderMinimum,
     },
     {
       name: "a null agent time and a null part",
@@ -3900,14 +3710,14 @@ describe("the reasons kept under each deciding case", () => {
     },
     {
       name: "a null count and a null work",
-      measure: "proofs_per_agent_hour",
+      measure: "points_per_agent_hour",
       baseline: {
-        proofs: null,
-        proofsReason: "PROOFS-NULL",
+        points: null,
+        pointsReason: "POINTS-NULL",
         parts: split({ work: null, waiting: 10 * hour }, { work: "WORK-NULL" }),
       },
-      kept: "PROOFS-NULL; WORK-NULL",
-      reason: "The baseline selection's delivered proofs are unknown: PROOFS-NULL",
+      kept: "POINTS-NULL; WORK-NULL",
+      reason: noGraderMinimum,
     },
     {
       name: "a null tool list and a null agent time",
@@ -3940,8 +3750,8 @@ describe("the reasons kept under each deciding case", () => {
       const m = measure(
         compare(
           {
-            baseline: selection(t0, { proofs: 20, ...row.baseline }, steadyPeriods),
-            compared: selection(at(5), { proofs: 20, tools: { bash: 4 * hour } }, steadyPeriods),
+            baseline: selection(t0, { points: 20, ...row.baseline }, steadyPeriods),
+            compared: selection(at(5), { points: 20, tools: { bash: 4 * hour } }, steadyPeriods),
             changeAt,
           },
           met
@@ -3956,4 +3766,25 @@ describe("the reasons kept under each deciding case", () => {
         row.reason,
       ]);
     });
+});
+
+test("each of the four proof rates is not verifiable with the grader-count reason, and a crossed change time comes first", () => {
+  const at = (changeAt: number) =>
+    compare({
+      baseline: selection(t0, { points: 20 }, steadyPeriods),
+      compared: selection(t0 + 5 * hour, { points: 32 }, steadyPeriods),
+      changeAt,
+    });
+  const clear = at(t0 + 4.5 * hour);
+  const crossed = at(t0 + 5.5 * hour);
+  for (const rate of proofRates) {
+    const m = measure(clear, rate);
+    // The control: each rate has both values, so its reason is not an unknown number's.
+    expect([rate, m.baseline === null, m.compared === null]).toEqual([rate, false, false]);
+    expect([rate, m.verdict, m.reason]).toEqual([rate, "not_verifiable", noGraderMinimum]);
+    expect([rate, measure(crossed, rate).reason]).toEqual([
+      rate,
+      "The compared selection starts before the change: it starts at 2026-12-27T05:00:00Z, and the change is at 2026-12-27T05:30:00Z.",
+    ]);
+  }
 });

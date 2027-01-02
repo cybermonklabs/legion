@@ -6,7 +6,11 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../../../../dispatch/web/src/theme/shell-classes";
-import { experimentComparisonSchema } from "../../../../shared/experiment-api";
+import {
+  experimentComparisonSchema,
+  type mergeRateMeasure,
+  type proofRateMeasures,
+} from "../../../../shared/experiment-api";
 import { utcNanos } from "../../../../shared/experiment-window";
 import { hours } from "../../../../shared/timeline";
 import { readActivityResponse, untilWarm } from "../../api";
@@ -14,6 +18,7 @@ import { LoadError } from "../../receipt";
 import { TableScroll } from "../../table-scroll";
 import { windowTime } from "./answer-time";
 import { v2 } from "./item-query";
+import { countNames } from "./proof-counts";
 
 export const comparisonPath = `${v2}/activity/experiment-comparison`;
 
@@ -24,6 +29,7 @@ type Mode = "periods" | "change";
 
 const minuteMs = 60_000;
 const count = new Intl.NumberFormat();
+const signed = new Intl.NumberFormat(undefined, { signDisplay: "exceptZero" });
 const rate = new Intl.NumberFormat("en-US", { maximumSignificantDigits: 4 });
 const percent = new Intl.NumberFormat("en-US", {
   style: "percent",
@@ -52,9 +58,18 @@ function inputMs(value: string): number | null {
   return Number.isNaN(ms) ? null : ms;
 }
 
+const rateLabels: Record<(typeof proofRateMeasures)[number] | typeof mergeRateMeasure, string> = {
+  points_per_agent_hour: "Point theorems added per agent hour",
+  points_per_dollar: "Point theorems added per dollar",
+  functions_per_agent_hour: "Proved functions added per agent hour",
+  functions_per_dollar: "Proved functions added per dollar",
+  merged_pulls_per_agent_hour: "Merged pull requests per agent hour",
+};
+const isRate = (measure: string): measure is keyof typeof rateLabels =>
+  Object.hasOwn(rateLabels, measure);
+
 export function measureLabel(measure: string): string {
-  if (measure === "proofs_per_agent_hour") return "Delivered proofs per agent hour";
-  if (measure === "proofs_per_dollar") return "Delivered proofs per dollar";
+  if (isRate(measure)) return rateLabels[measure];
   const [kind, name = ""] = measure.split(/:(.*)/s);
   if (kind === "part_share") return `Share of open session time: ${name.replaceAll("_", " ")}`;
   if (kind === "tool_share") return `Share of open session time in ${name} tool work`;
@@ -111,7 +126,7 @@ function valueCell(measure: string, value: number | null, reason: string | null)
         <span className={`block text-xs ${textSecondaryOnSurface}`}>{sentence(reason)}</span>
       )}
     </>
-  ) : measure.startsWith("proofs_per_") ? (
+  ) : isRate(measure) ? (
     rate.format(value)
   ) : (
     percent.format(value)
@@ -135,7 +150,12 @@ function SideRow({ side, label }: { side: Side; label: string }) {
           {side.experiment}, {windowTime(side.from)} to {windowTime(side.to)} UTC
         </span>
       </th>
-      {figure(side.proofs === null ? null : count.format(side.proofs), side.proofs_reason)}
+      {figure(side.points === null ? null : signed.format(side.points), side.points_reason)}
+      {figure(
+        side.functions === null ? null : signed.format(side.functions),
+        side.functions_reason
+      )}
+      {figure(side.merges === null ? null : count.format(side.merges), side.merges_reason)}
       {figure(side.work_ms === null ? null : hours(side.work_ms), side.work_ms_reason)}
       {figure(side.usd === null ? null : dollars.format(side.usd), side.usd_reason)}
     </tr>
@@ -154,12 +174,14 @@ function Result({ answer }: { answer: Comparison }) {
       </p>
       <p className={`text-xs ${textMutedOnSurface}`}>{sentence(answer.method.rule)}</p>
       <TableScroll label="Compared selections">
-        <table className="w-full min-w-[32rem] text-sm">
+        <table className="w-full min-w-[44rem] text-sm">
           <caption className="sr-only">Compared selections</caption>
           <thead>
             <tr className={`text-xs ${textMutedOnSurface}`}>
               <th className="px-2 py-1 text-start font-medium">Selection</th>
-              <th className={`${numberCell} font-medium`}>Delivered proofs</th>
+              <th className={`${numberCell} font-medium`}>{countNames.points.label}</th>
+              <th className={`${numberCell} font-medium`}>{countNames.functions.label}</th>
+              <th className={`${numberCell} font-medium`}>Merged pull requests</th>
               <th className={`${numberCell} font-medium`}>Agent work</th>
               <th className={`${numberCell} font-medium`}>Model cost</th>
             </tr>

@@ -3,6 +3,7 @@ import { GridComponent, TooltipComponent } from "echarts/components";
 import { init, use } from "echarts/core";
 import { SVGRenderer } from "echarts/renderers";
 import { useEffect, useRef } from "react";
+import { formatCount } from "./layout";
 import { formatUtc } from "./present";
 
 use([GridComponent, TooltipComponent, LineChart, SVGRenderer]);
@@ -15,12 +16,25 @@ export type CompletionPoint = {
   unknown: number;
 };
 
+/**
+ * How the tooltip says one count: unknown when no receipt proves it, never "-" or 0, and
+ * "recorded" when the series is a lower bound, as the chart values below the chart say it.
+ */
+export function tooltipValue(value: unknown, lowerBound: boolean): string {
+  return typeof value === "number"
+    ? `${formatCount(value)}${lowerBound ? " recorded" : ""}`
+    : "unknown";
+}
+
 export default function CompletionsPlot({
   points,
   label,
+  lowerBound,
 }: {
   points: readonly CompletionPoint[];
   label: string;
+  /** Each count is a lower bound: what the records hold. */
+  lowerBound: boolean;
 }) {
   const host = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -32,7 +46,12 @@ export default function CompletionsPlot({
     chart.setOption({
       animation: false,
       grid: { top: 8, right: 8, bottom: 10, left: 30 },
-      tooltip: { trigger: "axis", renderMode: "richText", confine: true },
+      tooltip: {
+        trigger: "axis",
+        renderMode: "richText",
+        confine: true,
+        valueFormatter: (value: unknown) => tooltipValue(value, lowerBound),
+      },
       xAxis: {
         type: "category",
         data: points.map((point) => formatUtc(point.at)),
@@ -76,6 +95,6 @@ export default function CompletionsPlot({
       observer.disconnect();
       chart.dispose();
     };
-  }, [points]);
+  }, [points, lowerBound]);
   return <div ref={host} className="overview-chart" role="img" aria-label={label} />;
 }

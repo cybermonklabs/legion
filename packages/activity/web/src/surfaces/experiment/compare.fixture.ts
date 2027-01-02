@@ -1,5 +1,5 @@
 import type { z } from "zod";
-import { experimentComparisonSchema } from "../../../../shared/experiment-api";
+import { experimentComparisonSchema, proofRateMeasures } from "../../../../shared/experiment-api";
 import { fixture } from "./page.fixture";
 
 /*
@@ -12,6 +12,7 @@ type Comparison = z.output<typeof experimentComparisonSchema>;
 
 export const comparedExperiment = "WREN/experiment:wren-two";
 export const unknownShareReason = "this fixture leaves the work share unmeasured";
+export const noGraderMinimum = "There is no measured minimum for grader counts.";
 
 const hourMs = 3_600_000;
 const start = Date.parse("2026-12-20T00:00:00.000Z");
@@ -43,8 +44,12 @@ const role = "prover";
 const sources = fixture().sources;
 
 const numbers = (scale: number) => ({
-  proofs: 10 * scale,
-  proofs_reason: null,
+  points: 9 * scale,
+  points_reason: null,
+  functions: 45 * scale,
+  functions_reason: null,
+  merges: 5 * scale,
+  merges_reason: null,
   work_ms: 9_000_000 * scale,
   work_ms_reason: null,
   usd: 10 * scale,
@@ -88,14 +93,17 @@ const scored = (measure: string, values: Partial<Comparison["measures"][number]>
   false_alarm_rate_reason: null,
   detection_rate: 0.8,
   detection_rate_reason: null,
+  unjudged_experiments: [],
   issue_difference: 0.2,
   issue_threshold: 0.15,
+  spread_threshold: null,
   ...values,
 });
 
 /**
- * A whole comparison of two selections, where the proofs per agent hour differ, the proofs per
- * dollar are too close to tell apart, and the work share is not verifiable with its reason.
+ * A whole comparison of two selections, where the merged pull requests per agent hour differ, each
+ * proof rate is not verifiable for want of a measured minimum, and the work share is not
+ * verifiable with its own reason.
  */
 export function comparison({
   baseline = "wren-one",
@@ -110,7 +118,6 @@ export function comparison({
     method: {
       periods: 4,
       margin: 1,
-      smallest_proofs: 40,
       smallest_open_hours: { "part_share:work": 24 },
       rule: "Each selection is cut into 4 periods, and the spread of those periods decides the verdict",
     },
@@ -118,14 +125,27 @@ export function comparison({
     change_at: changeAt,
     selections: [selection(baseline, 0), selection(compared, 4)],
     measures: [
-      scored("proofs_per_agent_hour", {
+      scored("merged_pulls_per_agent_hour", {
         baseline: 1.5,
         compared: 2.4,
         difference: 0.9,
         spread: 0.2,
+        spread_threshold: 0.6,
+        issue_difference: null,
+        issue_threshold: null,
         verdict: "real",
       }),
-      scored("proofs_per_dollar", { baseline: 0.25, compared: 0.27, difference: 0.02 }),
+      ...proofRateMeasures.map((measure) =>
+        scored(measure, {
+          baseline: 0.25,
+          compared: 0.27,
+          difference: 0.02,
+          issue_difference: null,
+          issue_threshold: null,
+          verdict: "not_verifiable",
+          reason: noGraderMinimum,
+        })
+      ),
       scored("part_share:work", {
         baseline: null,
         baseline_reason: unknownShareReason,

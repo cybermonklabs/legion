@@ -9,7 +9,9 @@ const { fireEvent, render, waitFor, within } = await registerDom(
 );
 // React DOM checks for a document when it loads, so the panel loads after the DOM.
 const { ComparePanel, comparisonPath } = await import("./compare");
-const { comparedExperiment, comparison, unknownShareReason } = await import("./compare.fixture");
+const { comparedExperiment, comparison, noGraderMinimum, unknownShareReason } = await import(
+  "./compare.fixture"
+);
 
 const window = { from: "2026-12-20T00:00:00.000Z", to: "2026-12-21T00:00:00.000Z" };
 
@@ -115,24 +117,28 @@ test("each measure shows both values with its verdict, a rate every measure shar
   const rows = [
     ...page.getByRole("table", { name: "Measures and verdicts" }).querySelectorAll("tbody tr"),
   ];
-  const read = rows.slice(0, 3).map((row) => ({
-    measure: row.querySelector("th")?.textContent,
-    values: [...row.querySelectorAll("td")].map((cell) => cell.textContent),
-    verdict: row.querySelector("[data-verdict]")?.getAttribute("data-verdict"),
-  }));
+  const read = rows
+    .filter((_, index) => [0, 1, 5, 6].includes(index))
+    .map((row) => ({
+      measure: row.querySelector("th")?.textContent,
+      values: [...row.querySelectorAll("td")].map((cell) => cell.textContent),
+      verdict: row.querySelector("[data-verdict]")?.getAttribute("data-verdict"),
+    }));
   const shared = page.getByText(/False alarms/).textContent;
+  const sharedReason = page.getByText(/measures: There is no measured minimum/).textContent;
   served.view.unmount();
   expect(shared).toBe("False alarms 4%; detection 80%.");
+  expect(sharedReason).toBe(`4 of ${rows.length} measures: ${noGraderMinimum}`);
   expect(read).toEqual([
     {
-      measure: "Delivered proofs per agent hour",
+      measure: "Merged pull requests per agent hour",
       values: ["1.5", "2.4", "Real difference"],
       verdict: "real",
     },
     {
-      measure: "Delivered proofs per dollar",
-      values: ["0.25", "0.27", "Too small to tell"],
-      verdict: "too_small_to_tell",
+      measure: "Point theorems added per agent hour",
+      values: ["0.25", "0.27", "Not verifiable"],
+      verdict: "not_verifiable",
     },
     {
       measure: "Share of open session time: work",
@@ -143,10 +149,15 @@ test("each measure shows both values with its verdict, a rate every measure shar
       ],
       verdict: "not_verifiable",
     },
+    {
+      measure: "Share of open session time: model work",
+      values: ["50%", "70%", "Too small to tell"],
+      verdict: "too_small_to_tell",
+    },
   ]);
 });
 
-test("both selections are named with their window, proofs, work and cost", async () => {
+test("both selections are named with their window, grader counts, merges, work and cost", async () => {
   using served = show(() => Response.json(comparison()));
   compare(served.view);
   const page = within(served.view.container);
@@ -161,8 +172,15 @@ test("both selections are named with their window, proofs, work and cost", async
   ]);
   served.view.unmount();
   expect(rows).toEqual([
-    ["Baselinewren-one, 20 Dec, 00:00 to 20 Dec, 04:00 UTC", "40", "10 h", "$40"],
-    [`Compared${comparedExperiment}, 20 Dec, 04:00 to 20 Dec, 08:00 UTC`, "40", "10 h", "$40"],
+    ["Baselinewren-one, 20 Dec, 00:00 to 20 Dec, 04:00 UTC", "+36", "+180", "20", "10 h", "$40"],
+    [
+      `Compared${comparedExperiment}, 20 Dec, 04:00 to 20 Dec, 08:00 UTC`,
+      "+36",
+      "+180",
+      "20",
+      "10 h",
+      "$40",
+    ],
   ]);
 });
 

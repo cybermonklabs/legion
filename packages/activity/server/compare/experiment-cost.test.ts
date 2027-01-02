@@ -10,10 +10,9 @@ import {
   fixtureProject,
   hour,
   measured,
-  mergesRead,
   prepared,
-  proofMerged,
   read as readItem,
+  recordStored,
 } from "../surfaces/experiment/read.fixture";
 import { experimentSurface } from "../surfaces/experiment/storage";
 import type { NativeCost } from "./method";
@@ -29,18 +28,22 @@ const windowsOf = ({ from, to }: { from: number; to: number }) => [
   ...[0, 1, 2, 3].map((index) => ({ from: from + index * hour, to: from + (index + 1) * hour })),
 ];
 
-function proofModel() {
+/** The grader counts 5 more point theorems in each hour, over a standing 0 the hour before. */
+function gradedModel() {
   const model = experimentModel();
   model.db.run("DELETE FROM experiment_memberships WHERE session_id <> 'measured'");
-  mergesRead(model);
-  for (let index = 0; index < 8; index++)
-    for (let proof = 1; proof <= 5; proof++)
-      proofMerged(model, index * 5 + proof, day.from + index * hour + proof);
+  recordStored(model, {
+    readings: [-1, 0, 1, 2, 3, 4, 5, 6, 7].map((index) => ({
+      at: day.from + index * hour + 1,
+      step: index + 1,
+      values: { "checked.points": 5 * (index + 1) },
+    })),
+  });
   return model;
 }
 
 function costModel(usd: number | null) {
-  const model = proofModel();
+  const model = gradedModel();
   prepared(model, experimentSurface, "g", day.to);
   for (let index = 0; index < 8; index++) {
     const price = index % 4 === 0 ? usd : 0;
@@ -68,7 +71,11 @@ function itemSource({
 
 function numbersOf(item: Experiment, canonical?: NativeCost): ItemNumbers {
   return {
-    delivered: { proofs: item.delivered.proofs, reason: item.delivered.reason },
+    proofs: {
+      points: { added: item.proofs.points.added, reason: item.proofs.points.reason },
+      functions: { added: item.proofs.functions.added, reason: item.proofs.functions.reason },
+    },
+    merged_pulls: { merges: item.mergedPulls.merges, reason: item.mergedPulls.reason },
     cost: {
       usd: item.cost?.usd ?? null,
       usd_unknown: item.cost?.usdReason ?? null,
@@ -90,7 +97,7 @@ function numbersOf(item: Experiment, canonical?: NativeCost): ItemNumbers {
       calls: itemSource(item.sources.calls),
       merges: itemSource(item.sources.merges),
       grades: itemSource(item.sources.grades),
-      record: itemSource({ observedAt: null, reason: null }),
+      record: itemSource(item.sources.record),
     },
   };
 }
@@ -100,8 +107,9 @@ const nativeItems = (model: Model) => async (ref: string, from: number, to: numb
   return numbersOf(item, canonicalCost);
 };
 
-const proofsPerDollar = (answer: ComparisonAnswer) =>
-  answer.measures.find(({ measure }) => measure === "proofs_per_dollar");
+const pointsPerDollar = (answer: ComparisonAnswer) =>
+  answer.measures.find(({ measure }) => measure === "points_per_dollar");
+const noGraderMinimum = "There is no measured minimum for grader counts.";
 
 const shownUsd = (answer: ComparisonAnswer, index: number) => {
   const selection = answer.selections[index];
@@ -164,13 +172,14 @@ for (const [stored, usd, rate, cause] of [
           periods
         );
       }
-      const measure = proofsPerDollar(answer);
+      const measure = pointsPerDollar(answer);
       expect([measure?.baseline, measure?.compared]).toEqual([rate, rate]);
       if (rate === null) {
         expect(measure).toMatchObject({
           baseline_reason: itemReasons[0]?.[0],
           compared_reason: itemReasons[1]?.[0],
-          reason: itemReasons[0]?.[0],
+          verdict: "not_verifiable",
+          reason: noGraderMinimum,
         });
       } else {
         const spreadReason =
@@ -182,7 +191,7 @@ for (const [stored, usd, rate, cause] of [
           verdict: "not_verifiable",
           spread: null,
           spread_reason: spreadReason,
-          reason: spreadReason,
+          reason: noGraderMinimum,
           detection_rate: null,
           detection_rate_reason: "The detection rate has not been measured.",
         });
@@ -206,7 +215,7 @@ test("the native comparison divides by the native read's micro-dollars and shows
 
   expect(shownUsd(answer, 0)).toEqual([0.000001, 0.000001, 0, 0, 0]);
   expect(shownUsd(answer, 1)).toEqual([0.000001, 0.000001, 0, 0, 0]);
-  expect(proofsPerDollar(answer)).toMatchObject({
+  expect(pointsPerDollar(answer)).toMatchObject({
     baseline: 5_000_000,
     baseline_reason: null,
     compared: 5_000_000,
@@ -216,9 +225,9 @@ test("the native comparison divides by the native read's micro-dollars and shows
 });
 
 test("the native comparison gives the native read's cost reason after the calls source's short read", async () => {
-  using model = proofModel();
+  using model = gradedModel();
   const answer = await readComparison(nativeItems(model), request);
-  const rate = proofsPerDollar(answer);
+  const rate = pointsPerDollar(answer);
 
   expect(shownUsd(answer, 0)).toEqual([null, null, null, null, null]);
   expect(shownUsd(answer, 1)).toEqual([null, null, null, null, null]);
@@ -234,7 +243,7 @@ test("the native comparison gives the native read's cost reason after the calls 
 });
 
 test("the native comparison omits a different public cost reason and keeps the calls coverage reason", async () => {
-  using model = proofModel();
+  using model = gradedModel();
   const { item, canonicalCost } = nativeRead(model, before.ref, before.from, before.to);
   expect(item.sources.calls.observedAt).toBeNull();
   expect(item.sources.calls.reason).toBeTruthy();
@@ -244,7 +253,7 @@ test("the native comparison omits a different public cost reason and keeps the c
     const numbers = await nativeItems(model)(ref, from, to);
     return { ...numbers, cost: { ...numbers.cost, usd_unknown: "ROUTE-COST-REASON" } };
   }, request);
-  const rate = proofsPerDollar(answer);
+  const rate = pointsPerDollar(answer);
 
   expect(answer.selections[0].usd_reason).toBe(expected);
   expect(rate?.baseline_reason).toBe(expected);

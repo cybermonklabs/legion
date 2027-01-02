@@ -118,7 +118,8 @@ export function PagedRows<T>({
       ))}
       {pages.error && <LoadError error={pages.error} reload={reload} action="Reload Overview" />}
       {!pages.error && (pages.hasNextPage || shown.length < rows.length) && (
-        <div className="overview-pager">
+        // The button names how many rows the claim counts, so it carries the claim's state.
+        <div className="overview-pager" data-count-claim={claim.state}>
           <Button
             type="button"
             variant="secondary-compact"

@@ -3,12 +3,18 @@
  * "The comparison"). A selection is one experiment over a window of whole milliseconds in UTC.
  * Each selection comes with its numbers for the whole window and for each of its 4 periods, each
  * an exact quarter of the window, all read from the experiment item route, so every number here
- * equals that route's. The module computes share and proof ratios, their four-period spreads and
- * verdicts from the calibration of the compared issues.
+ * equals that route's. The module computes share, proof and merge ratios, their four-period spreads
+ * and verdicts: a share's from the calibration of the compared issues, the merge rate's from the
+ * calibration of a multiple of its spread.
  */
 
 import { canonicalCost, microDollars } from "../../shared/canonical-cost";
-import { type Calibration, type Counts, calibrationHourMs } from "./calibration";
+import {
+  type Calibration,
+  type Counts,
+  calibrationHourMs,
+  type UnjudgedExperiment,
+} from "./calibration";
 import calibrationRecords from "./calibration-records.json";
 import { absentShareSample } from "./issue-samples";
 import { type IssueSamples, issueComparison } from "./issues";
@@ -57,8 +63,6 @@ export interface Design {
   calibration?: readonly Calibration[];
   /** @internal Value supplied for the API's `method.margin` field during migration. */
   margin: number;
-  /** The delivered proofs a selection needs for a verdict on a proof rate, by form. */
-  smallestProofs: Record<Form, number>;
   /**
    * For each form, the observed open session hours a selection needs for each time-split measure
    * with a sample minimum.
@@ -69,13 +73,6 @@ export interface Design {
 /** The design that the comparison applies unless it is given another. */
 export const design: Design = {
   margin: 1,
-  /**
-   * The smallest number of delivered proofs a selection needs before a verdict on a proof rate, by
-   * form: the smallest multiple of 4 at which a doubling of the proof rate reads "real" in at least
-   * half of the cases, for random arrivals (exact: 0.5625 at 20 before and after, 0.5022 at 40 with
-   * two selections).
-   */
-  smallestProofs: { before_after: 20, two_selections: 40 },
   smallestOpenHours: { before_after: {}, two_selections: { "part_share:waiting": 4096 } },
 };
 
@@ -137,8 +134,13 @@ export interface ComparisonDurationsNs {
 export interface WindowNumbers {
   from: number;
   to: number;
-  /** The delivered proofs, from the merge facts. */
-  proofs: SourceNumber;
+  /**
+   * The grader's point theorems added over the window, from the experiment's own record. A count
+   * can be negative: the grader may count fewer at the window's end.
+   */
+  points: SourceNumber;
+  /** The grader's proved functions added over the window, from the experiment's own record. */
+  functions: SourceNumber;
   /**
    * The model cost in USD, with its canonical amount when a reader has one: the amount the
    * comparison rounded from the item route's cost, or the one the native Experiment read computed.
@@ -146,13 +148,18 @@ export interface WindowNumbers {
    */
   usd: SourceNumber & { canonical?: NativeCost };
   /**
+   * The merged pull requests of the experiment's repositories over the window, from the item
+   * route's `merged_pulls.merges`, whose source is the merge facts (`sources.merges`).
+   */
+  merges: SourceNumber;
+  /**
    * The agent time that the sessions were open, in ms, from the session records: the divisor of
    * each part and tool share.
    */
   openMs: SourceNumber;
   /**
    * The parts of the time split. Its `work` is the whole working time: the one input for the
-   * divisor of the proofs per agent hour and of each role share.
+   * divisor of each proof rate per agent hour and of each role share.
    */
   parts: Split;
   tools: ToolWork;
@@ -192,10 +199,22 @@ export interface MeasureResult {
   spread_reason: string | null;
   issue_difference: number | null;
   issue_threshold: number | null;
+  /**
+   * The merge rate's threshold: the calibrated multiplier times the spread. Its difference is real
+   * when the difference's absolute value is above it. Null for the other measures, and while the
+   * calibration or the spread gives no threshold.
+   */
+  spread_threshold: number | null;
   false_alarm_rate: number | null;
   false_alarm_rate_reason: string | null;
   detection_rate: number | null;
   detection_rate_reason: string | null;
+  /**
+   * Each held-out experiment of the calibration that could not be judged, with its judged pairs, so
+   * that rates from a record never hide an experiment without a measured rate. Empty when the
+   * measure has no calibration record or every held-out experiment was judged.
+   */
+  unjudged_experiments: UnjudgedExperiment[];
   verdict: Verdict;
   /** Why the verdict is "not verifiable"; null for the other verdicts. */
   reason: string | null;
@@ -203,14 +222,13 @@ export interface MeasureResult {
 
 /**
  * The method that a comparison applies, for its form (API design, "The comparison", `method`):
- * `smallest_proofs` is the proof minimum of the form and `smallest_open_hours` gives the sample
- * minima in open session hours. `rule` describes the calibrated verdict.
+ * `smallest_open_hours` gives the sample minima in open session hours. `rule` describes the
+ * calibrated verdict.
  */
 export interface Method {
   periods: typeof periods;
   /** @deprecated The per-measure `issue_threshold` is the bound for the verdict. */
   margin: number;
-  smallest_proofs: number;
   smallest_open_hours: Partial<Record<TimeSplitMeasure, number | null>>;
   rule: string;
 }
@@ -369,7 +387,9 @@ function entry(split: Split, name: string, absent: RouteNumber): SourceNumber {
 /** A window with the inputs that its measures share, each converted once. */
 interface Operands {
   window: WindowNumbers;
-  proofs: Value;
+  points: Value;
+  functions: Value;
+  merges: Value;
   usd: Value;
   openMs: Value;
   work: Value;
@@ -397,7 +417,9 @@ function operandsOf(w: WindowNumbers): Operands {
   );
   return {
     window: w,
-    proofs: operand(w.proofs, "delivered proofs", exact),
+    points: operand(w.points, "the grader's point theorems", exact),
+    functions: operand(w.functions, "the grader's proved functions", exact),
+    merges: operand(w.merges, "merged pull requests", exact),
     usd: costOperand(w.usd),
     openMs: durationOperand(w.openMs, "agent time", durations?.open),
     work,
@@ -443,15 +465,25 @@ function over(part: Value, whole: Value, zeroReason: string): Value {
 const noWork = "The agent work in the window is 0, and the measure divides by it.";
 const noTime = "The agent time in the window is 0, and the measure divides by it.";
 
-/** The two proof rates; every other measure is a share of the time split. */
-const rates: Measure[] = [
-  { name: "proofs_per_agent_hour", of: (o) => over(o.proofs, o.workHours, noWork) },
+/**
+ * The proof rates: each grader count per agent hour and per dollar. The merge rate (`merges`) is
+ * the one other rate; every other measure is a share of the time split.
+ */
+const rates: Measure[] = (["points", "functions"] as const).flatMap((count) => [
+  { name: `${count}_per_agent_hour`, of: (o: Operands) => over(o[count], o.workHours, noWork) },
   {
-    name: "proofs_per_dollar",
-    of: (o) =>
-      over(o.proofs, o.usd, "The model cost in the window is 0, and the measure divides by it."),
+    name: `${count}_per_dollar`,
+    of: (o: Operands) =>
+      over(o[count], o.usd, "The model cost in the window is 0, and the measure divides by it."),
   },
-];
+]);
+
+/**
+ * The merge rate: merged pull requests per agent hour. A merged pull request is not a proof. Its
+ * verdict compares the difference with a calibrated multiple of its spread.
+ */
+export const mergeRate = "merged_pulls_per_agent_hour";
+const merges: Measure = { name: mergeRate, of: (o) => over(o.merges, o.workHours, noWork) };
 
 /**
  * A share for each part of `requiredParts`, and for each part, tool class and role that one of
@@ -648,23 +680,6 @@ function firstReason(
   return null;
 }
 
-/**
- * Case 3 for a proof rate: each selection's delivered proofs, as read; null if both have enough.
- * Unknown proofs, and a count that is not a finite number, give each of their reasons
- * (`reasonOf`).
- */
-function proofReason(input: ComparisonInput, form: Form, d: Design): string | null {
-  const smallest = d.smallestProofs[form];
-  return firstReason(input, (name, w) => {
-    const count = w.proofs.value;
-    if (count === null || !Number.isFinite(count))
-      return `The ${name} selection's delivered proofs are unknown: ${reasonOf(w.proofs, "delivered proofs")}`;
-    if (count < smallest)
-      return `The ${name} selection has ${count} delivered proofs, fewer than ${smallest}, the smallest number for the ${formNames[form]} form.`;
-    return null;
-  });
-}
-
 /** `ms` in hours, rounded down to 2 places, exactly: so a time under a number never shows as it. */
 const hoursDown = (ms: Ratio) => Number((ms.n * 100n) / (ms.d * BigInt(hourMs))) / 100;
 
@@ -700,7 +715,7 @@ function ruleOf(form: Form): string {
     form === "two_selections"
       ? "The spread is the larger of the two within-selection ranges over four equal periods."
       : "The spread is the range over the four equal periods of the before selection.";
-  return `${spread} A difference in issue-assigned shares is real when its absolute value exceeds the threshold from the issues in the two selections. The threshold must meet the 5% false-alarm limit in every held-out experiment and detect at least half of the doubled shares. Comparisons with incomplete inputs, a spread of 0, or no qualifying calibration are not verifiable. A selection that crosses the change also blocks the verdict.`;
+  return `${spread} A difference in issue-assigned shares is real when its absolute value exceeds the threshold from the issues in the two selections. A difference in merged pull requests per agent hour is real when its absolute value exceeds the calibrated multiplier times the spread. The threshold must meet the 5% false-alarm limit in every held-out experiment and detect at least half of the doubled values. Comparisons with incomplete inputs, a spread of 0, or no qualifying calibration are not verifiable. A selection that crosses the change also blocks the verdict.`;
 }
 
 /**
@@ -731,7 +746,12 @@ function spreadOf(from: Prepared[], m: Measure): Value {
   return { value: spread, reasons: null };
 }
 
-const proofDetection = "Detection has not been measured for proof rates.";
+/**
+ * Why every proof rate is not verifiable: grader counts change in steps, once per graded commit,
+ * and can fall, so the minimum sample that merge counts had does not describe them, and none is
+ * measured for them yet.
+ */
+const noGraderMinimum = "There is no measured minimum for grader counts.";
 const noCalibration =
   "False alarms and detection have not been measured for this measure, form and period length.";
 const rateOf = (counts: Counts | null | undefined) =>
@@ -746,8 +766,12 @@ type VerdictEvidence = Pick<
   | "false_alarm_rate_reason"
   | "detection_rate"
   | "detection_rate_reason"
+  | "unjudged_experiments"
   | "reason"
->;
+> & {
+  /** The merge rate's calibrated multiplier of the spread; null for every other measure. */
+  spreadMultiplier: number | null;
+};
 
 function verdictEvidence(
   m: string,
@@ -767,8 +791,9 @@ function verdictEvidence(
   let reason: string | null = null;
   let issueDifference: number | null = null;
   let issueThreshold: number | null = null;
-  if (m === "proofs_per_agent_hour" || m === "proofs_per_dollar") {
-    reason = proofDetection;
+  let spreadMultiplier: number | null = null;
+  if (rates.some((rate) => rate.name === m)) {
+    reason = noGraderMinimum;
   } else if (calibration === undefined) {
     reason = noCalibration;
   } else if (calibration.reason !== null || calibration.multiplier === null) {
@@ -782,6 +807,8 @@ function verdictEvidence(
   ) {
     reason =
       "The calibration covers distinct, nonoverlapping periods that start on whole hours and adjacent periods before and after a change.";
+  } else if (m === mergeRate) {
+    spreadMultiplier = calibration.multiplier;
   } else {
     const first =
       baseline.issues?.[m] ?? absentShareSample(baseline.issues, m, baseline.whole.tools.unknown);
@@ -811,7 +838,9 @@ function verdictEvidence(
       falseAlarm === null ? "The false-alarm rate has not been measured." : null,
     detection_rate: detection,
     detection_rate_reason: detection === null ? "The detection rate has not been measured." : null,
+    unjudged_experiments: calibration?.unjudged_experiments ?? [],
     reason,
+    spreadMultiplier,
   };
 }
 
@@ -836,13 +865,26 @@ function judge(
     comparedReason ??
     spreadReason ??
     (spread.value?.n === 0n ? "The spread is 0." : evidence.reason);
-  const { issue_difference: delta, issue_threshold: threshold } = evidence;
-  const verdict =
-    reason !== null || delta === null || threshold === null
-      ? "not_verifiable"
-      : Math.abs(delta) > threshold
-        ? "real"
-        : "too_small_to_tell";
+  const {
+    issue_difference: delta,
+    issue_threshold: threshold,
+    spreadMultiplier,
+    ...shown
+  } = evidence;
+  const spreadThreshold =
+    spreadMultiplier === null || spread.value === null
+      ? null
+      : ratio(
+          spread.value.n * exact(spreadMultiplier).n,
+          spread.value.d * exact(spreadMultiplier).d
+        );
+  let verdict: Verdict = "not_verifiable";
+  if (reason === null && spreadThreshold !== null && difference !== null) {
+    const size = difference.n < 0n ? { n: -difference.n, d: difference.d } : difference;
+    verdict = less(spreadThreshold, size) ? "real" : "too_small_to_tell";
+  } else if (reason === null && delta !== null && threshold !== null) {
+    verdict = Math.abs(delta) > threshold ? "real" : "too_small_to_tell";
+  }
   return {
     measure: m.name,
     baseline: a.value === null ? null : nearest(a.value),
@@ -852,7 +894,10 @@ function judge(
     difference: difference === null ? null : nearest(difference),
     spread: spread.value === null ? null : nearest(spread.value),
     spread_reason: spreadReason,
-    ...evidence,
+    issue_difference: delta,
+    issue_threshold: threshold,
+    spread_threshold: spreadThreshold === null ? null : nearest(spreadThreshold),
+    ...shown,
     verdict,
     reason,
   };
@@ -875,22 +920,21 @@ export function compare(input: ComparisonInput, d: Design = design): Comparison 
   };
   const shares = sharesOf([baseline, compared].flatMap((s) => [s.whole, ...s.periods]));
   const changed = changeReason(input);
-  const proofs = proofReason(input, form, d);
   const hours = d.smallestOpenHours[form];
   return {
     form,
     method: {
       periods,
       margin: d.margin,
-      smallest_proofs: d.smallestProofs[form],
       smallest_open_hours: Object.fromEntries(shares.map((m) => [m.name, hours[m.name] ?? null])),
       rule: ruleOf(form),
     },
     measures: [
       ...rates.map((m) => {
         const evidence = verdictEvidence(m.name, form, input, d);
-        return judge(prepared, form, m, changed ?? proofs, evidence);
+        return judge(prepared, form, m, changed ?? noGraderMinimum, evidence);
       }),
+      judge(prepared, form, merges, changed, verdictEvidence(mergeRate, form, input, d)),
       ...shares.map((m) =>
         judge(
           prepared,

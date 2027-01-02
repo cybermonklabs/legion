@@ -13,7 +13,7 @@ import {
   type SelectionRead,
 } from "../../selection";
 import { pullCreditCoverageReason, pullsCoverageSources } from "../pulls/contract";
-import { deploysSurface } from "./deploys";
+import { deploysSurface, type Production } from "./deploys";
 import { type Claims, laggingHost } from "./figures";
 
 /**
@@ -50,6 +50,10 @@ export interface OverviewSources {
   /** Why the selection's issue counts are not proved complete: unset only when a complete
    * issue-snapshot receipt proves them, so an absent receipt is a gap too. */
   issueGap?: string;
+  /** Why the walk over the parents places some issues under no top-level issue, for a project
+   * or all projects, whose receipt leaves it out (`SelectionRead.walkGap`). The agent hours of
+   * each row's tree read the walk, so they cannot be proved complete without it. */
+  walkGap?: string;
   /** S5: the pull requests linked to the selection whose state at the cutoff is unknown, once the
    * Pulls reader has answered. They are in no list, so the lists can miss some. */
   pullsUnknown?: number;
@@ -70,6 +74,9 @@ export interface OverviewSources {
   productionNotKnown?: { merges: number; reasons: { reason: string; merges: number }[] };
   /** S10: why current production is unknown for the selection. */
   productionUnknown?: string;
+  /** S10: how many of the check-in's merges the production step answered for (live, partly
+   * live, waiting for a deploy or not known), once it has answered. */
+  productionRecorded?: number;
 }
 
 /** What a claim needs from the request besides its sources. */
@@ -176,6 +183,7 @@ export function readOverviewSources(
     sessionCount,
     hosts: hostPopulation ? readHostCoverage(db, read, hostPopulation) : [],
     ...(issueGap === undefined ? {} : { issueGap }),
+    ...(read.walkGap === undefined ? {} : { walkGap: read.walkGap }),
     refreshError: read.receipt.refreshError,
   };
 }
@@ -188,6 +196,22 @@ export function pullsRefused(sources: OverviewSources): OverviewSources {
       ? pulls.reason
       : "its refresh has not finished";
   return { ...sources, pulls: { state: "missing", reason } };
+}
+
+/**
+ * The sources the production step's answer sets: the merges it cannot place, with each reason,
+ * and how many merges it answered for. A merge it cannot place is answered too, so a check-in
+ * whose only merges are not known is not a production 0.
+ */
+export function productionSources(
+  production: Production
+): Pick<OverviewSources, "productionNotKnown" | "productionRecorded" | "productionUnknown"> {
+  const { inProduction, partly, waiting, notKnown } = production.counts;
+  return {
+    productionNotKnown: { merges: notKnown, reasons: production.reasons },
+    productionRecorded: inProduction + partly + waiting + notKnown,
+    ...(production.unknownReason ? { productionUnknown: production.unknownReason } : {}),
+  };
 }
 
 /** The receipt cutoff at which to read the Overview's own tables. */
@@ -342,6 +366,13 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
     sources.productionNotKnown && sources.productionNotKnown.merges > 0
       ? "Production is answered for the merges of this selection, not read for the rest, so it is not a count for a whole repository."
       : null;
+  // The production line counts the selection's merges, so its 0 is unknown wherever the merged
+  // count's 0 is: when merge credit or the issue gap can hide merges.
+  const productionGaps = [pullLists, productionData, unknownPulls, notPlaced, creditGap, issueGap];
+  const productionZero =
+    (creditGap !== null || issueGap !== null) && sources.productionRecorded === 0
+      ? detailOf(productionGaps)
+      : null;
 
   const figure = (
     source: string,
@@ -411,8 +442,8 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
         missing(pulls, pullData) ??
         missing(deploys, productionData) ??
         sources.productionUnknown ??
-        null,
-      [pullLists, productionData, unknownPulls, notPlaced, issueGap]
+        productionZero,
+      productionGaps
     ),
     finished: figure(checkin, [overview], noIssues ?? missing(overview, checkinData), [
       checkinData,
@@ -454,10 +485,11 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
     ),
     // The hosts figure already says once that the lists leave out work on a lagging host, and
     // the hours are one of those lists, so this figure states its own source's gap and whether
-    // the receipt proves which issues each row's tree holds.
+    // the receipt and the walk over the parents prove which issues each row's tree holds.
     agentHours: figure("session hours", [hours], noIssues ?? missing(hours, hourData), [
       hourData,
       issueGap,
+      noIssues === null ? (sources.walkGap ?? null) : null,
     ]),
     doneThrough: line(
       `${pullRequests} and ${checkin}`,

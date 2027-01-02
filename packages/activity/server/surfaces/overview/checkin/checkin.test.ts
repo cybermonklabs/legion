@@ -21,7 +21,7 @@ import {
   selection,
   sourceReader,
 } from "./fixture";
-import { checkinMigrations, checkinRefresh, type PullHoldsReader } from "./index";
+import { checkinMigrations, checkinRefresh, type PullHoldsReader, productionOf } from "./index";
 import { dispatchLink } from "./links";
 import { windowSliceMs } from "./storage";
 
@@ -662,3 +662,34 @@ function recording(db: Database, sql: string[]): Database {
     },
   });
 }
+
+test("under a partial production claim a count of 0 is null, as it proves nothing", () => {
+  const claim = (state: "complete" | "partial") => ({
+    source: "pull requests and deploy records",
+    host: null,
+    through: null,
+    state,
+    detail: state === "partial" ? "Some pull request credits are not held." : null,
+  });
+  const production = (unknownReason: string | null) => ({
+    rows: new Map(),
+    counts: { inProduction: 0, partly: 2, waiting: 0, notKnown: 0 },
+    reasons: [],
+    repositories: [],
+    newestDeployAt: null,
+    unknownReason,
+    readThrough: epoch,
+    coversFrom: epoch,
+  });
+  const counts = (card: Checkin["production"]) =>
+    card && [card.inProduction, card.partly, card.waiting, card.notKnown];
+  // A partial claim leaves a 0 null and keeps every other count, and the contract accepts it.
+  const partial = productionOf(production(null), claim("partial"));
+  expect(counts(partial)).toEqual([null, 2, null, 0]);
+  expect(checkinSchema.shape.production.parse(partial)).toEqual(partial);
+  // A complete claim proves its zeros.
+  expect(counts(productionOf(production(null), claim("complete")))).toEqual([0, 2, 0, 0]);
+  // While current production is unknown there is no card at all.
+  expect(productionOf(production("the deploys are not read"), claim("partial"))).toBeNull();
+  expect(productionOf(null, claim("complete"))).toBeNull();
+});

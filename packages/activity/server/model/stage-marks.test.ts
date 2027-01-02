@@ -202,6 +202,38 @@ test("any other source that fails keeps the last whole generation, and its cause
   }
 });
 
+test("a failed refresh logs the failed read's statement and query ID, and none of its text, parameters or store error", async () => {
+  const model = openModel(":memory:");
+  const said: string[] = [];
+  const errors = spyOn(console, "error").mockImplementation((...parts: unknown[]) => {
+    said.push(parts.join(" "));
+  });
+  try {
+    await model.refresh(source(new Set()), firstCut, signal());
+    const failing = source(new Set());
+    failing.activity = async function* () {
+      yield* [];
+      throw new StoreResponseError(
+        500,
+        241,
+        "Code: 241. DB::Exception: Query memory limit exceeded: While executing ReplacingSorted",
+        undefined,
+        "7c0e2f0a-q1",
+        "cutSessions"
+      );
+    } as never;
+    await expect(model.refresh(failing, secondCut, signal())).rejects.toThrow(
+      "Activity refresh failed while reading activity."
+    );
+    expect(said).toEqual([
+      "Activity refresh failed while reading activity: StoreResponseError (ClickHouse 241, statement cutSessions, query id 7c0e2f0a-q1).",
+    ]);
+  } finally {
+    errors.mockRestore();
+    model.close();
+  }
+});
+
 test("a read that fails after some rows publishes none of them, says nothing of other issues, and a failure after a recovery starts a new since time", async () => {
   const model = openModel(":memory:");
   const errors = spyOn(console, "error").mockImplementation(() => undefined);

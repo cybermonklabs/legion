@@ -24,7 +24,7 @@ processRowWithSetup(
       `#!/bin/sh\ncd ${quoted(cwd)} && exec ${quoted(process.execPath)} ${quoted(fixture)} "$@"\n`
     );
     await chmod(tq, 0o755);
-    const reads = new NativeReads(tq);
+    const reads = new NativeReads([tq, "sql", "--format", "JSONEachRow"]);
     // As in the controls' workload, an error ends the `await using` scope, which stops each read
     // still running.
     let ended = false;

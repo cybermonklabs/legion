@@ -216,40 +216,57 @@ function item() {
       tools_unknown: null,
       tools_work_unknown: null,
     },
-    delivered: {
+    merged_pulls: {
       repositories: ["acme/exp-a"],
       merges: 2,
-      proofs: 1,
-      proof_changes: 1,
-      unknown: 0,
       reason: null,
-      days: [{ day: "2026-12-26T00:00:00Z", merges: 2, proofs: 1, proof_changes: 1 }],
+      days: [{ day: "2026-12-26T00:00:00Z", merges: 2 }],
       pulls: [
-        {
-          repo: "acme/exp-a",
-          number: 41,
-          sha: "d4e5f6",
-          merged_at: "2026-12-26T21:00:00Z",
-          kind: "proof",
-          changed_paths: [{ path: "proofs/a.v", reason: null }],
-        },
-      ],
-      commits: [
-        {
-          repo: "acme/exp-a",
-          sha: "0a1b2c",
-          committed_at: "2026-12-26T22:00:00Z",
-          kind: "proof_change",
-          changed_paths: [{ path: "proofs/b.v", reason: "The facts give no count for this file." }],
-        },
+        { repo: "acme/exp-a", number: 41, sha: "d4e5f6", merged_at: "2026-12-26T21:00:00Z" },
+        { repo: "acme/exp-a", number: 42, sha: "0a1b2c", merged_at: "2026-12-26T22:00:00Z" },
       ],
     },
+    // The grader's counts: a standing reading from before the window starts each, and the window's
+    // newest reading ends it.
+    proofs: {
+      points: {
+        start: 3,
+        end: 5,
+        added: 2,
+        from: "2026-12-26T01:00:00Z",
+        through: "2026-12-26T23:05:00Z",
+        covers_window: true,
+        total: 8,
+        reason: null,
+      },
+      functions: {
+        start: 40,
+        end: 52,
+        added: 12,
+        from: "2026-12-26T01:00:00Z",
+        through: "2026-12-26T23:05:00Z",
+        covers_window: true,
+        total: 1_000,
+        linked: 12,
+        unmeasured: 95,
+        reason: null,
+      },
+    },
     per_proof: {
-      work_ms: 9_000_000,
-      work_ms_reason: null,
-      usd: 41.203117,
-      usd_reason: null,
-      proofs: 1,
+      points: {
+        work_ms: 4_500_000,
+        work_ms_reason: null,
+        usd: 20.601559,
+        usd_reason: null,
+        added: 2,
+      },
+      functions: {
+        work_ms: 750_000,
+        work_ms_reason: null,
+        usd: 3.433593,
+        usd_reason: null,
+        added: 12,
+      },
     },
     grades: {
       measures: [gradeMeasure("acme-boot"), gradeMeasure("acme-boot-points")],
@@ -263,6 +280,11 @@ function item() {
         "checked.built.proofs",
         "checked.built.links",
         "total.functions",
+        "functions.proved",
+        "functions.linked",
+        "functions.not_proved",
+        "functions.unmeasured",
+        "functions.judged",
       ],
       run_id: "0123456789abcdef0123456789abcdef",
       run_name: "exp-a",
@@ -346,8 +368,12 @@ const hours = (start: number) => ({
 // periods'.
 const period = (start: number) => ({
   ...hours(start),
-  proofs: 10,
-  proofs_reason: null,
+  points: 10,
+  points_reason: null,
+  functions: 20,
+  functions_reason: null,
+  merges: 2,
+  merges_reason: null,
   work_ms: 9_000_000,
   work_ms_reason: null,
   usd: 10,
@@ -370,8 +396,12 @@ const selection = (start: number) => ({
   experiment: "ACME/experiment:exp-a",
   from: hours(start).from,
   to: hours(start + 3).to,
-  proofs: 40,
-  proofs_reason: null,
+  points: 40,
+  points_reason: null,
+  functions: 80,
+  functions_reason: null,
+  merges: 8,
+  merges_reason: null,
   work_ms: 36_000_000,
   work_ms_reason: null,
   usd: 40,
@@ -392,7 +422,8 @@ const selection = (start: number) => ({
   sources: item().sources,
 });
 // A `real` verdict, decided under a measured false-alarm rate of at most 0.05 and a difference in
-// issue-assigned shares whose absolute value exceeds the measure's threshold.
+// issue-assigned shares whose absolute value exceeds the measure's threshold. Its calibration has
+// one held-out experiment with too few judged pairs to be judged, and the answer names it.
 const measure = (name: string) => ({
   measure: name,
   baseline: 0.5,
@@ -408,14 +439,41 @@ const measure = (name: string) => ({
   false_alarm_rate_reason: null,
   detection_rate: 0.8,
   detection_rate_reason: null,
+  unjudged_experiments: [{ experiment: "exp-d", judged_pairs: 7 }],
   issue_difference: 0.2,
   issue_threshold: 0.15,
+  spread_threshold: null,
 });
-// The example's measures: the two proof rates, a share of each of the 20 parts, and a share of its
-// one tool class and of its one role.
+// The proof rates: each grader count per agent hour and per dollar. No minimum sample is measured
+// for a grader count, so each is not verifiable, with that reason.
+const proofRates = [
+  "points_per_agent_hour",
+  "points_per_dollar",
+  "functions_per_agent_hour",
+  "functions_per_dollar",
+];
+const noGraderMinimum = "There is no measured minimum for grader counts.";
+const proofRate = (name: string) => ({
+  ...measure(name),
+  verdict: "not_verifiable",
+  reason: noGraderMinimum,
+});
+// The merge rate: merged pull requests per agent hour. Its `real` verdict is decided under a
+// measured false-alarm rate of at most 0.05 and a difference, 0.2, whose absolute value exceeds
+// spread_threshold, 0.15: a calibrated multiplier of 1.5 times the spread 0.1. It has no issue
+// difference or issue threshold.
+const mergeRateName = "merged_pulls_per_agent_hour";
+const mergeRate = {
+  ...measure(mergeRateName),
+  issue_difference: null,
+  issue_threshold: null,
+  spread_threshold: 0.15,
+};
+// The example's measures: the four proof rates, the merge rate, a share of each of the 20 parts,
+// and a share of its one tool class and of its one role.
 const exampleMeasures = [
-  "proofs_per_agent_hour",
-  "proofs_per_dollar",
+  ...proofRates,
+  mergeRateName,
   ...Object.keys(parts).map((part) => `part_share:${part}`),
   "tool_share:build",
   "role_share:prover",
@@ -426,7 +484,6 @@ const comparison = <M extends { measure: string }>(measures: M[]) =>
     method: {
       periods: 4,
       margin: 1,
-      smallest_proofs: 40,
       smallest_open_hours: {
         "part_share:work": 24,
         "tool_share:build": 24,
@@ -441,7 +498,13 @@ const comparison = <M extends { measure: string }>(measures: M[]) =>
       ...measures,
       ...exampleMeasures
         .filter((name) => !measures.some((scored) => scored.measure === name))
-        .map(measure),
+        .map((name) =>
+          name === mergeRateName
+            ? mergeRate
+            : proofRates.includes(name)
+              ? proofRate(name)
+              : measure(name)
+        ),
     ],
   });
 /**
@@ -523,22 +586,59 @@ function holder<A>(
   };
 }
 
-// per_proof.work_ms is null here, since it is null while total.parts.work is.
-const total = holder(
-  experimentItemSchema,
-  () =>
-    changed(item(), (answer) => answer.per_proof, {
-      work_ms: null,
-      work_ms_reason: "The view does not carry this part yet.",
-    }),
-  (answer) => answer.total
-);
+// The grader counts add none here, so per_proof divides nothing whichever part of total is null.
+const total = holder(experimentItemSchema, undivided, (answer) => answer.total);
 const role = holder(experimentItemSchema, item, (answer) => answer.roles[0]);
 const sessionRow = holder(experimentItemSchema, item, (answer) => answer.sessions[0]);
 const topSession = holder(experimentItemSchema, item, (answer) => answer.roles[0]?.top[0]);
 const cost = holder(experimentItemSchema, item, (answer) => answer.cost);
 const others = holder(experimentItemSchema, item, (answer) => answer.others);
-const perProof = holder(experimentItemSchema, item, (answer) => answer.per_proof);
+const perPoint = holder(experimentItemSchema, item, (answer) => answer.per_proof.points);
+const perFunction = holder(experimentItemSchema, item, (answer) => answer.per_proof.functions);
+const points = holder(experimentItemSchema, item, (answer) => answer.proofs.points);
+const functions = holder(experimentItemSchema, item, (answer) => answer.proofs.functions);
+const mergedPulls = holder(experimentItemSchema, item, (answer) => answer.merged_pulls);
+// The objects that hold a grader count, and those that divide by one.
+const countHolders: [string, Holder][] = [
+  ["proofs.points", points],
+  ["proofs.functions", functions],
+];
+const perCountHolders: [string, Holder][] = [
+  ["per_proof.points", perPoint],
+  ["per_proof.functions", perFunction],
+];
+const kinds = ["points", "functions"] as const;
+// A per_proof count that divides nothing, as it is while its added is not known or not positive.
+const notDivided = {
+  work_ms: null,
+  work_ms_reason: "No count was added in the window.",
+  usd: null,
+  usd_reason: "No count was added in the window.",
+};
+/** `item()` whose grader counts each add none, so no per_proof number is divided. */
+function undivided() {
+  const whole = item();
+  for (const kind of kinds) {
+    Object.assign(whole.proofs[kind], { end: whole.proofs[kind].start, added: 0 });
+    Object.assign(whole.per_proof[kind], { ...notDivided, added: 0 });
+  }
+  return whole;
+}
+/**
+ * `item()` with its grader count `kind` changed by `members`, and `per` in its per_proof count. By
+ * default per_proof is what the route sends: the item's numbers beside the count's reason over a
+ * positive added, and no number otherwise.
+ */
+function withCount(kind: (typeof kinds)[number], members: object, per?: object) {
+  const whole = item();
+  const count = Object.assign(whole.proofs[kind], members);
+  const sent =
+    count.added !== null && count.added > 0
+      ? { work_ms_reason: count.reason, usd_reason: count.reason }
+      : notDivided;
+  Object.assign(whole.per_proof[kind], { added: count.added }, per ?? sent);
+  return whole;
+}
 const aSelection = holder(
   experimentComparisonSchema,
   () => comparison([]),
@@ -578,7 +678,13 @@ describe("the item's answer", () => {
   test("accepts a whole answer, and refuses a member the contract does not list, at any depth", () => {
     expect(accepts(experimentItemSchema, item())).toBe(true);
     expect(accepts(experimentItemSchema, { ...item(), extra: 1 })).toBe(false);
-    for (const [name, object] of [...toolHolders, ["cost", cost], ["per_proof", perProof]] as const)
+    for (const [name, object] of [
+      ...toolHolders,
+      ["cost", cost],
+      ["merged_pulls", mergedPulls],
+      ...countHolders,
+      ...perCountHolders,
+    ] as const)
       expect([name, accepts(object.schema, object.with({ extra: 1 }))]).toEqual([name, false]);
     const row = changed(item(), (answer) => answer.sessions[0], { title: "a title" });
     expect(accepts(experimentItemSchema, row)).toBe(false);
@@ -707,8 +813,19 @@ describe("the item's answer", () => {
     ["others", others, "sessions_unknown"],
     ["a role", role, "sessions"],
     ["a role", role, "sessions_unknown"],
-    ["per_proof", perProof, "work_ms_reason"],
-    ["per_proof", perProof, "usd_reason"],
+    ...perCountHolders.flatMap(([name, object]) =>
+      (["work_ms_reason", "usd_reason", "added"] as const).map(
+        (member) => [name, object, member] as const
+      )
+    ),
+    ...countHolders.flatMap(([name, object]) =>
+      (["added", "reason", "covers_window", "total"] as const).map(
+        (member) => [name, object, member] as const
+      )
+    ),
+    ["functions", functions, "linked"],
+    ["functions", functions, "unmeasured"],
+    ["merged_pulls", mergedPulls, "reason"],
   ] as const)("%s's %s is never left out, also while its number is known", (_, object, member) => {
     expect(accepts(object.schema, object.without(member))).toBe(false);
   });
@@ -761,7 +878,7 @@ describe("the item's answer", () => {
   test.each([
     ["cost", cost],
     ["others", others],
-    ["per_proof", perProof],
+    ...perCountHolders,
     ...rowHolders,
     ["a comparison selection", aSelection],
     ["a comparison period", aPeriod],
@@ -807,9 +924,9 @@ describe("the item's answer", () => {
     }
   );
 
-  test("per_proof.work_ms keeps its round-down to a whole millisecond", () => {
-    expect(accepts(perProof.schema, perProof.with({ work_ms: 9_000_001 }))).toBe(true);
-    expect(accepts(perProof.schema, perProof.with({ work_ms: 9_000_000.5 }))).toBe(false);
+  test.each(perCountHolders)("%s.work_ms keeps its round-down to a whole millisecond", (_, per) => {
+    expect(accepts(per.schema, per.with({ work_ms: 4_500_001 }))).toBe(true);
+    expect(accepts(per.schema, per.with({ work_ms: 4_500_000.5 }))).toBe(false);
   });
 
   test("numbers that share one reason are null together", () => {
@@ -1045,7 +1162,7 @@ describe("the item's answer", () => {
     expect(named("2026-12-26T20:05:02.000000001Z")).toBe(false);
   });
 
-  test("a record reading holds only the record's six metric keys", () => {
+  test("a record reading holds only the record's eleven metric keys", () => {
     const other = changed(item(), (answer) => answer.record, {
       readings: [{ at, step: 1, values: { "checked.points": 0, "derived.rate": 1 } }],
     });
@@ -1092,86 +1209,186 @@ describe("the item's answer", () => {
     expect(total({ ...none, sessions_unknown: null, hours: null })).toBe(false);
   });
 
-  test("a day's null count needs delivered's reason, as delivered's own counts do", () => {
-    for (const count of ["merges", "proofs", "proof_changes"])
-      for (const [why, accepted] of [
-        ["No coverage of the day.", true],
-        [null, false],
-      ] as const) {
-        const answer = changed(item(), (day) => day.delivered.days[0], { [count]: null });
-        Object.assign(answer.delivered, { reason: why });
-        expect([count, why, accepts(experimentItemSchema, answer)]).toEqual([count, why, accepted]);
-      }
+  test("merged_pulls counts merges and never proofs: no proof count, kind, changed file or direct push", () => {
+    expect(accepts(mergedPulls.schema, mergedPulls.with({}))).toBe(true);
+    for (const members of [
+      { proofs: 1 },
+      { proof_changes: 1 },
+      { unknown: 0 },
+      { commits: [] },
+      { days: [{ day: "2026-12-26T00:00:00Z", merges: 2, proofs: 1 }] },
+      { days: [{ day: "2026-12-26T00:00:00Z", merges: null }] },
+    ])
+      expect([members, accepts(mergedPulls.schema, mergedPulls.with(members))]).toEqual([
+        members,
+        false,
+      ]);
+    const pull = (members: object) =>
+      accepts(
+        experimentItemSchema,
+        changed(item(), (answer) => answer.merged_pulls.pulls[0], members)
+      );
+    expect(pull({ number: null })).toBe(true);
+    expect(pull({ kind: "proof" })).toBe(false);
+    expect(pull({ changed_paths: [] })).toBe(false);
   });
 
-  test("a change lists its files, each with the reason the proof rule could not read it", () => {
-    for (const [name, at] of [
-      ["a pull", (answer: Item) => answer.delivered.pulls[0]],
-      ["a direct push", (answer: Item) => answer.delivered.commits[0]],
+  test("merged_pulls.merges is null with its reason while the facts do not cover the window", () => {
+    const why = "The merge facts do not cover the window.";
+    const merges = (members: object) => accepts(mergedPulls.schema, mergedPulls.with(members));
+    expect(merges({ merges: null, reason: why })).toBe(true);
+    expect(merges({ merges: null, reason: null })).toBe(false);
+    // A reason beside a known count says what the facts leave unsettled.
+    expect(merges({ reason: "The pull request of 1 merge commit is not known." })).toBe(true);
+  });
+
+  test("per_proof's numbers are null while their totals are not known, for each grader count", () => {
+    for (const [total, at, members, why] of [
+      [
+        "total.parts.work",
+        (answer: Item) => answer.total,
+        {
+          parts: { ...parts, work: null },
+          parts_unknown: [{ part: "work", reason: "No R6 set covers the window." }],
+        },
+        { work_ms: null, work_ms_reason: "No R6 set covers the window." },
+      ],
+      [
+        "cost.usd",
+        (answer: Item) => answer.cost,
+        { usd: null, usd_unknown: "The store refused the read of the calls." },
+        { usd: null, usd_reason: "The store refused the read of the calls." },
+      ],
     ] as const) {
-      const lists = (changed_paths: unknown) =>
-        accepts(experimentItemSchema, changed(item(), at, { changed_paths }));
-      const read = { path: "proofs/c.v", reason: null };
-      const unread = {
-        path: "proofs/d.v",
-        reason: "The merge facts give no reason for this file.",
-      };
-      expect([name, lists([read, unread])]).toEqual([name, true]);
-      // A merge whose comparison is unavailable lists no file.
-      expect([name, lists([])]).toEqual([name, true]);
-      for (const wrong of [
-        ["proofs/c.v"],
-        null,
-        [{ path: "proofs/c.v" }],
-        [{ ...read, reason: "" }],
-      ])
-        expect([name, wrong, lists(wrong)]).toEqual([name, wrong, false]);
+      const unknown = changed(item(), at, members);
+      expect([total, accepts(experimentItemSchema, unknown)]).toEqual([total, false]);
+      for (const kind of kinds) {
+        const one = changed(changed(item(), at, members), (answer) => answer.per_proof[kind], why);
+        expect([total, kind, accepts(experimentItemSchema, one)]).toEqual([total, kind, false]);
+      }
+      const both = changed(
+        changed(changed(item(), at, members), (answer) => answer.per_proof.points, why),
+        (answer) => answer.per_proof.functions,
+        why
+      );
+      expect([total, accepts(experimentItemSchema, both)]).toEqual([total, true]);
     }
   });
 
-  test("per_proof's numbers are null while proofs is not known or 0, or while their totals are not known", () => {
-    const why = { work_ms_reason: "No delivered proof in the window.", usd_reason: "No proof." };
-    for (const proofs of [null, 0]) {
-      const both = changed(item(), (answer) => answer.per_proof, {
-        proofs,
-        work_ms: null,
-        usd: null,
-        ...why,
-      });
-      expect([proofs, accepts(experimentItemSchema, both)]).toEqual([proofs, true]);
-      for (const known of [
-        { work_ms: 9_000_000, work_ms_reason: null },
-        { usd: 41.2, usd_reason: null },
-      ])
-        expect([
-          proofs,
-          known,
-          accepts(
-            experimentItemSchema,
-            changed(both, (answer) => answer.per_proof, known)
-          ),
-        ]).toEqual([proofs, known, false]);
+  test("per_proof's numbers are known while their totals are and the count added is positive", () => {
+    const made = "A reason the route never gives.";
+    for (const kind of kinds) {
+      // The control: the item's own count adds a positive number, and its numbers are known.
+      expect([kind, (item().per_proof[kind].added ?? 0) > 0]).toEqual([kind, true]);
+      expect([kind, accepts(experimentItemSchema, item())]).toEqual([kind, true]);
+      for (const [number, why] of [
+        ["work_ms", "work_ms_reason"],
+        ["usd", "usd_reason"],
+      ] as const) {
+        const unknown = changed(item(), (answer) => answer.per_proof[kind], {
+          [number]: null,
+          [why]: made,
+        });
+        expect([kind, number, accepts(experimentItemSchema, unknown)]).toEqual([
+          kind,
+          number,
+          false,
+        ]);
+      }
     }
-    const noWork = changed(item(), (answer) => answer.total, {
-      parts: { ...parts, work: null },
-      parts_unknown: [{ part: "work", reason: "No R6 set covers the window." }],
+  });
+
+  describe.each([...kinds])("the grader count proofs.%s", (kind) => {
+    const why = "No reading of the record in the window holds the count.";
+    // The count with no standing reading: `start` is unknown, `end` is the window's newest.
+    const noStart = { start: null, added: null, from: null, covers_window: null, reason: why };
+    const refused = (members: object, per?: object) =>
+      !accepts(experimentItemSchema, withCount(kind, members, per));
+
+    test("accepts a known change, a known 0 and a negative change, and divides only a positive one", () => {
+      expect(refused({})).toBe(false);
+      // Over a positive added, per_proof divides each known total.
+      expect(refused({}, notDivided)).toBe(true);
+      for (const [start, end] of [
+        [5, 5],
+        [5, 3],
+      ] as const) {
+        const count = { start, end, added: end - start };
+        expect([start, end, refused(count)]).toEqual([start, end, false]);
+        // per_proof keeps its known numbers only over a positive added.
+        expect([start, end, refused(count, {})]).toEqual([start, end, true]);
+      }
     });
-    expect(accepts(experimentItemSchema, noWork)).toBe(false);
-    const workUnknown = changed(noWork, (answer) => answer.per_proof, {
-      work_ms: null,
-      work_ms_reason: "No R6 set covers the window.",
+
+    test("added is known exactly when start and end are, and is end minus start", () => {
+      expect(refused(noStart)).toBe(false);
+      expect(refused({ ...noStart, end: null, through: null })).toBe(false);
+      expect(refused({ start: 5, end: 7, added: 2 })).toBe(false);
+      expect(refused({ start: 5, end: 7, added: 3 })).toBe(true);
+      expect(refused({ added: null, covers_window: null, reason: why })).toBe(true);
+      expect(refused({ ...noStart, added: 0, covers_window: true })).toBe(true);
     });
-    expect(accepts(experimentItemSchema, workUnknown)).toBe(true);
-    const noUsd = changed(item(), (answer) => answer.cost, {
-      usd: null,
-      usd_unknown: "The store refused the read of the calls.",
+
+    test("from and through are the times of start and end, null exactly when they are", () => {
+      expect(refused({ from: null })).toBe(true);
+      expect(refused({ through: null })).toBe(true);
+      expect(refused({ ...noStart, from: "2026-12-26T01:00:00Z" })).toBe(true);
+      expect(refused({ ...noStart, end: null })).toBe(true);
     });
-    expect(accepts(experimentItemSchema, noUsd)).toBe(false);
-    const usdUnknown = changed(noUsd, (answer) => answer.per_proof, {
-      usd: null,
-      usd_reason: "The store refused the read of the calls.",
+
+    test("covers_window is null exactly when added is", () => {
+      const inside = { from: "2026-12-26T20:00:00Z", covers_window: false };
+      expect(refused(inside)).toBe(false);
+      expect(refused({ covers_window: null })).toBe(true);
+      expect(refused({ ...noStart, covers_window: false })).toBe(true);
     });
-    expect(accepts(experimentItemSchema, usdUnknown)).toBe(true);
+
+    test("the count's endpoints are readings of the window, or of the seven days before it", () => {
+      // The window is 2026-12-26T19:00Z to 2026-12-27T01:00Z, and `from` is 01:00Z before it.
+      expect(refused({ from: "2026-12-19T19:00:00Z" })).toBe(false);
+      for (const members of [
+        { covers_window: false },
+        { from: "2026-12-26T20:00:00Z" },
+        { through: "2026-12-27T01:00:00Z" },
+        { through: "2026-12-26T18:59:59.999Z" },
+        { from: "2026-12-26T23:30:00Z", covers_window: false },
+        { from: "2026-12-19T18:59:59.999Z" },
+      ])
+        expect([members, refused(members)]).toEqual([members, true]);
+    });
+
+    test("a null added has its reason, and a known count may keep one", () => {
+      expect(refused({ ...noStart, reason: null })).toBe(true);
+      const missed =
+        "The record was last read at 2026-12-26T23:05:00Z, so a later grade is not counted.";
+      expect(refused({ reason: missed })).toBe(false);
+    });
+
+    test("a reason beside a known per_proof number is the count's own reason", () => {
+      const missed =
+        "The record was last read at 2026-12-26T23:05:00Z, so a later grade is not counted.";
+      const divided = (why: string | null) => ({ work_ms_reason: why, usd_reason: why });
+      expect(refused({ reason: missed }, divided(missed))).toBe(false);
+      // The server always sends the count's reason there, so a known number with none is refused.
+      expect(refused({ reason: missed }, divided(null))).toBe(true);
+      expect(refused({ reason: missed }, divided("Another reason."))).toBe(true);
+      expect(refused({}, divided(missed))).toBe(true);
+    });
+
+    test("start and end are whole counts", () => {
+      for (const members of [
+        { start: -1, end: 1, added: 2 },
+        { start: 2.5, end: 4.5, added: 2 },
+      ])
+        expect([members, refused(members)]).toEqual([members, true]);
+      expect(refused({ start: 2, end: 4, added: 2 })).toBe(false);
+    });
+
+    test("per_proof's added is proofs' added", () => {
+      const added = item().proofs[kind].added;
+      expect(refused({}, { added })).toBe(false);
+      expect(refused({}, { added: added + 1 })).toBe(true);
+    });
   });
 
   test("the wire example's parts hold the design's three sums", () => {
@@ -1445,12 +1662,13 @@ const nullNumbers: NullCase[] = [
   [
     "cost.usd, by usd_unknown",
     experimentItemSchema,
-    (why) =>
-      changed(
-        changed(item(), (answer) => answer.per_proof, { usd: null, usd_reason: "No cost." }),
-        (answer) => answer.cost,
-        { usd: null, usd_unknown: why }
-      ),
+    (why) => {
+      // Each per_proof.usd is null while cost.usd is.
+      const whole = item();
+      for (const perCount of [whole.per_proof.points, whole.per_proof.functions])
+        Object.assign(perCount, { usd: null, usd_reason: "No cost." });
+      return changed(whole, (answer) => answer.cost, { usd: null, usd_unknown: why });
+    },
   ],
   nullIn("cost.model_calls, unpriced and uncosted, by calls_unknown", cost, (why) => ({
     model_calls: null,
@@ -1519,18 +1737,21 @@ const nullNumbers: NullCase[] = [
       tools_work_unknown: why,
     }))
   ),
-  ...["merges", "proofs", "proof_changes", "unknown"].map((count) =>
-    nullIn(
-      `delivered.${count}, by reason`,
-      holder(experimentItemSchema, item, (answer) => answer.delivered),
-      (why) => ({ [count]: null, reason: why })
-    )
-  ),
-  nullIn("per_proof.work_ms, by work_ms_reason", perProof, (why) => ({
-    work_ms: null,
-    work_ms_reason: why,
-  })),
-  nullIn("per_proof.usd, by usd_reason", perProof, (why) => ({ usd: null, usd_reason: why })),
+  nullIn("merged_pulls.merges, by reason", mergedPulls, (why) => ({ merges: null, reason: why })),
+  // A per_proof number is null while its count adds none, whichever total is known.
+  ...kinds.flatMap((kind) => {
+    const object = holder(experimentItemSchema, undivided, (answer) => answer.per_proof[kind]);
+    return [
+      nullIn(`per_proof.${kind}.work_ms, by work_ms_reason`, object, (why) => ({
+        work_ms: null,
+        work_ms_reason: why,
+      })),
+      nullIn(`per_proof.${kind}.usd, by usd_reason`, object, (why) => ({
+        usd: null,
+        usd_reason: why,
+      })),
+    ];
+  }),
   ...["build_functions", "build_proofs", "build_links", "points"].map((count) =>
     nullIn(
       `a grade run's ${count}, by the run's reason`,
@@ -1575,7 +1796,9 @@ const nullNumbers: NullCase[] = [
   ).flatMap(([name, object]) =>
     (
       [
-        ["proofs", "proofs_reason"],
+        ["points", "points_reason"],
+        ["functions", "functions_reason"],
+        ["merges", "merges_reason"],
         ["work_ms", "work_ms_reason"],
         ["usd", "usd_reason"],
         ["open_ms", "open_ms_unknown"],
@@ -1748,9 +1971,10 @@ describe("the comparison's answer", () => {
   });
 
   test("a measure is a pattern over the parts, any tool class and any role, not a closed list", () => {
+    for (const name of proofRates)
+      expect([name, compares(comparison([proofRate(name)]))]).toEqual([name, true]);
+    expect(compares(comparison([mergeRate]))).toBe(true);
     for (const name of [
-      "proofs_per_agent_hour",
-      "proofs_per_dollar",
       "part_share:model_work",
       "part_share:work",
       "part_share:cause_unknown",
@@ -1766,7 +1990,14 @@ describe("the comparison's answer", () => {
       starts: 2,
     });
     expect(compares(later)).toBe(true);
-    for (const name of ["part_share:no_such_part", "tool_share:", "role_share:", "share", "proofs"])
+    for (const name of [
+      "part_share:no_such_part",
+      "tool_share:",
+      "role_share:",
+      "share",
+      "proofs",
+      "proofs_per_dollar",
+    ])
       expect([name, compares(comparison([measure(name)]))]).toEqual([name, false]);
   });
 
@@ -1774,7 +2005,7 @@ describe("the comparison's answer", () => {
     const minimums = (smallest_open_hours: object) =>
       compares(changed(comparison([]), (answer) => answer.method, { smallest_open_hours }));
     expect(minimums({ "part_share:idle": 12.5, "tool_share:edit": null })).toBe(true);
-    for (const key of ["proofs_per_dollar", "part_share:no_such_part", "share"])
+    for (const key of ["points_per_dollar", "part_share:no_such_part", "share"])
       expect([key, minimums({ [key]: 12 })]).toEqual([key, false]);
     expect(minimums({ "part_share:idle": -1 })).toBe(false);
   });
@@ -1822,8 +2053,7 @@ describe("the comparison's answer", () => {
           {
             ...measure("part_share:work"),
             verdict: "not_verifiable",
-            reason:
-              "Too few observed period pairs could be judged across all held-out experiments.",
+            reason: "Too few doubled values could be judged across the held-out experiments.",
             issue_difference: null,
             issue_threshold: null,
             ...members,
@@ -1839,7 +2069,7 @@ describe("the comparison's answer", () => {
         {
           false_alarm_rate: 1 / 20,
           detection_rate: 9 / 20,
-          reason: "The held-out calibration detected fewer than half of the doubled shares.",
+          reason: "The held-out calibration detected fewer than half of the doubled values.",
         },
       ],
       ["both null, each with its own reason", { ...noFalseAlarms, ...noDetection }],
@@ -1887,8 +2117,27 @@ describe("the comparison's answer", () => {
       }
     );
 
-    test("the shipped four-hour before-and-after part_share:work cell: false alarms 4/19, detection 17/64", () => {
-      // The comparison study's registered Pair 3: the cell's held-out false alarms exceed the 0.05 limit.
+    test("each held-out experiment that could not be judged is named with its judged pairs", () => {
+      expect(blocked({ unjudged_experiments: [] })).toBe(true);
+      expect(blocked({ unjudged_experiments: [{ experiment: "exp-b", judged_pairs: 0 }] })).toBe(
+        true
+      );
+      for (const entry of [
+        { experiment: "", judged_pairs: 7 },
+        { experiment: "exp-b", judged_pairs: -1 },
+        { experiment: "exp-b", judged_pairs: 7.5 },
+        { experiment: "exp-b" },
+        { judged_pairs: 7 },
+        { experiment: "exp-b", judged_pairs: 7, reason: "Too few judged pairs." },
+      ])
+        expect([entry, blocked({ unjudged_experiments: [entry] })]).toEqual([entry, false]);
+      expect(blocked({ unjudged_experiments: null })).toBe(false);
+    });
+
+    test("the four-hour before-and-after part_share:work cell of the 28 December fit: false alarms 4/19, detection 17/64", () => {
+      // Pair 3 of the registered pairs, under the pooled fit of 28 December: the cell's held-out
+      // false alarms exceed the 0.05 limit. The prediction-bound fit now ships this cell with
+      // neither rate measured: only one of its four experiments has 20 judged pairs.
       const pair = {
         ...measure("part_share:work"),
         verdict: "not_verifiable",
@@ -1930,23 +2179,28 @@ describe("the comparison's answer", () => {
       expect(judged({ ...verdict, false_alarm_rate: 0.050001 })).toBe(false);
       expect(judged({ ...verdict, false_alarm_rate: 4 / 19 })).toBe(false);
       expect(judged({ ...verdict, ...noFalseAlarms })).toBe(false);
-      // The contract withholds a verdict for an unmeasured detection rate from proof rates only.
+      // An unmeasured detection rate withholds no verdict; only a proof rate has none (below).
       expect(judged({ ...verdict, ...noDetection })).toBe(true);
     });
 
-    test("a proof rate has none while its detection rate is unmeasured", () => {
-      const proofRate = (members: object) =>
-        compares(comparison([{ ...measure("proofs_per_dollar"), ...members }]));
-      expect(proofRate({})).toBe(true);
-      expect(proofRate(noDetection)).toBe(false);
-      expect(proofRate({ verdict: "too_small_to_tell", ...noDetection })).toBe(false);
-      expect(
-        proofRate({
-          ...noDetection,
-          verdict: "not_verifiable",
-          reason: "Detection has not been measured for proof rates.",
-        })
-      ).toBe(true);
+    test("a proof rate has none, since no minimum sample of a grader count is measured", () => {
+      const refusedAt = (value: unknown) =>
+        experimentComparisonSchema.safeParse(value).error?.issues.map((issue) => issue.path.at(-1));
+      for (const name of proofRates) {
+        const rate = (members: object) => comparison([{ ...proofRate(name), ...members }]);
+        expect([name, compares(rate({}))]).toEqual([name, true]);
+        expect([name, refusedAt(rate({ verdict: "real", reason: null }))]).toEqual([
+          name,
+          ["verdict"],
+        ]);
+        expect([
+          name,
+          refusedAt(rate({ verdict: "too_small_to_tell", reason: null, issue_difference: 0.1 })),
+        ]).toEqual([name, ["verdict"]]);
+      }
+      // The control: the same verdicts on a part share are accepted.
+      expect(judged({})).toBe(true);
+      expect(judged({ verdict: "too_small_to_tell", issue_difference: 0.1 })).toBe(true);
     });
 
     test("real passes the measure's issue_threshold: the issue difference's absolute value exceeds it", () => {
@@ -1963,6 +2217,34 @@ describe("the comparison's answer", () => {
           issue_threshold: null,
         })
       ).toBe(true);
+    });
+
+    test("the merge rate's real passes its spread_threshold: the difference's absolute value exceeds it", () => {
+      // The members that the schema refuses a merge rate at; undefined when it accepts it.
+      const refusedAt = (members: object) =>
+        experimentComparisonSchema
+          .safeParse(comparison([{ ...mergeRate, ...members }]))
+          .error?.issues.map((issue) => issue.path.at(-1));
+      expect(refusedAt({})).toBeUndefined();
+      expect(refusedAt({ baseline: 0.9, difference: -0.2 })).toBeUndefined();
+      expect(refusedAt({ compared: 0.6, difference: 0.1 })).toEqual(["spread_threshold"]);
+      expect(refusedAt({ spread_threshold: 0.2 })).toEqual(["spread_threshold"]);
+      expect(refusedAt({ spread_threshold: null })).toEqual(["spread_threshold"]);
+      expect(refusedAt({ verdict: "too_small_to_tell", spread_threshold: 0.2 })).toBeUndefined();
+      // The issue threshold does not decide the merge rate, and spread_threshold does not decide a
+      // share.
+      expect(
+        refusedAt({ issue_difference: 0.2, issue_threshold: 0.15, spread_threshold: null })
+      ).toEqual(["spread_threshold"]);
+      expect(judged({ issue_threshold: null, spread_threshold: 0.15 })).toBe(false);
+      expect(
+        refusedAt({
+          verdict: "not_verifiable",
+          reason:
+            "False alarms and detection have not been measured for this measure, form and period length.",
+          spread_threshold: null,
+        })
+      ).toBeUndefined();
     });
   });
 
@@ -1983,7 +2265,7 @@ describe("the comparison's answer", () => {
     const isShare = ({ measure: name }: { measure: string }) => /^(part|tool)_share:/.test(name);
     const partShares = Object.keys(parts).map((part) => `part_share:${part}`);
 
-    test("the measures are both proof rates, a share of each of the 20 parts, and a share of each listed tool class and role, each once", () => {
+    test("the measures are the four proof rates, the merge rate, a share of each of the 20 parts, and a share of each listed tool class and role, each once", () => {
       const named = (measures: object[]) => compares({ ...comparison([]), measures });
       const all = comparison([]).measures;
       expect(named(all)).toBe(true);
@@ -2202,7 +2484,8 @@ describe("the comparison's answer", () => {
     };
     expect(compares(comparison([blocked]))).toBe(true);
     expect(compares(comparison([{ ...blocked, reason: null }]))).toBe(false);
-    expect(compares(comparison([{ ...measure("proofs_per_dollar"), reason: "x" }]))).toBe(false);
+    expect(compares(comparison([{ ...measure("part_share:work"), reason: "x" }]))).toBe(false);
+    expect(compares(comparison([{ ...proofRate("points_per_dollar"), reason: null }]))).toBe(false);
   });
 
   test("a measure's reasons are null while their numbers are known, and difference is null exactly when baseline or compared is", () => {

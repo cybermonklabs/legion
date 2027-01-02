@@ -25,20 +25,6 @@ export const experiment = "exp-one";
 export const runKey = "one-launch-1";
 export const repo = "acme/linux-exp-one";
 export const launched = '["experiment_path"]';
-export const proofDrop = [
-  {
-    old_path: "Linux/A/Proof.lean",
-    new_path: "Linux/A/Proof.lean",
-    status: "modified",
-    before_count: 1,
-    after_count: 0,
-    complete: 1,
-    declarations: [
-      { side: "before", kind: "theorem", name: "Sample.proof", count: 1 },
-      { side: "after", kind: "theorem", name: "Sample.proof", count: 0 },
-    ],
-  },
-] as const;
 
 export type Raw = Record<string, unknown>;
 export const coverage = (fields: Raw = {}): Raw => ({
@@ -58,13 +44,8 @@ export const coverage = (fields: Raw = {}): Raw => ({
   state: "complete",
   reason: null,
   sha: null,
-  firstParent: null,
   pr: null,
-  prState: null,
   mergedAt: null,
-  committedAt: null,
-  evidence: null,
-  files: [],
   ...fields,
 });
 export const mergeRow = (
@@ -80,15 +61,10 @@ export const mergeRow = (
     extendedAt: null,
     state: null,
     sha,
-    firstParent: `${sha}^`,
     pr,
     mergedAt,
-    evidence: "declarations_complete",
-    files: proofDrop,
     ...fields,
   });
-export const commitRow = (sha: string, prState: string, committedAt: string | null) =>
-  mergeRow(sha, null, null, { kind: "commit", prState, committedAt });
 
 export function model(
   members: readonly (string | readonly [string, string])[] = [experiment],
@@ -122,7 +98,7 @@ export async function refreshed(
     surfaceStepBudgetMs
   );
   writeSurfaces(db, prepared, "g1", over.to, surfaceStepBudgetMs);
-  return readMerges(db, scope, from, to, "g1", requestedProject).delivered;
+  return readMerges(db, scope, from, to, "g1", requestedProject).mergedPulls;
 }
 
 export function answering(answers: Record<string, Raw[]> | ((params: Params) => Raw[])) {
@@ -138,11 +114,5 @@ export function answering(answers: Record<string, Raw[]> | ((params: Params) => 
   return { reads, store };
 }
 
-export const counts = (delivered: Experiment["delivered"]) => ({
-  merges: delivered.merges,
-  proofs: delivered.proofs,
-  unknown: delivered.unknown,
-});
-export const unknownCounts = { merges: null, proofs: null, unknown: null };
-export const numbers = (delivered: Experiment["delivered"]) =>
-  delivered.pulls.map((pull) => pull.number);
+export const numbers = (merged: Experiment["mergedPulls"]) =>
+  merged.pulls.map((pull) => pull.number);

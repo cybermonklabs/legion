@@ -22,7 +22,7 @@ export type ExperimentProofCounts =
   | { state: "failed"; error: string }
   | {
       state: "ready";
-      merged: ExperimentProofCount;
+      delivered: readonly ExperimentProofCount[];
       graded: readonly ExperimentProofCount[];
       from: string;
       through: string;
@@ -30,8 +30,15 @@ export type ExperimentProofCounts =
 
 type Measure = ExperimentItem["grades"]["measures"][number];
 type Added = NonNullable<Measure["added"]>;
+export type CountName = keyof ExperimentItem["proofs"];
+type GraderCount = ExperimentItem["proofs"][CountName];
 
 const count = new Intl.NumberFormat();
+/** Each grader count as the page names it. */
+export const countNames: Record<CountName, { one: string; many: string; label: string }> = {
+  points: { one: "point theorem", many: "point theorems", label: "Point theorems added" },
+  functions: { one: "proved function", many: "proved functions", label: "Proved functions added" },
+};
 const signed = (value: number) => (value > 0 ? `+${count.format(value)}` : count.format(value));
 
 export function gradeAddedText(added: Added): string {
@@ -43,17 +50,33 @@ export function gradeAddedText(added: Added): string {
   return `Built functions ${functions} and points ${points} from ${windowTime(added.from)} to ${windowTime(added.through)} UTC.${start}`;
 }
 
-function mergedCount({ delivered }: ExperimentItem): ExperimentProofCount {
-  return {
-    id: "merged-proofs",
-    label: "Merged pull requests that add a proof",
-    value: delivered.proofs,
-    reason: delivered.proofs === null ? (delivered.reason ?? "The answer gives no reason.") : null,
-    detail:
-      delivered.merges === null
-        ? null
-        : `Of ${count.format(delivered.merges)} merged pull request${delivered.merges === 1 ? "" : "s"}.`,
-  };
+/**
+ * Where a grader count starts and ends, of the release's total at its end, and for proved
+ * functions how many of them are linked and how many functions the grader could not judge.
+ */
+export function countDetail(graded: GraderCount) {
+  const of = graded.total === null ? "" : ` of ${count.format(graded.total)}`;
+  const span =
+    graded.start !== null && graded.end !== null
+      ? `From ${count.format(graded.start)} to ${count.format(graded.end)}${of}`
+      : graded.end !== null
+        ? `${count.format(graded.end)}${of} at the window's last graded reading`
+        : "No graded reading in the window";
+  if (!("linked" in graded) || graded.linked === null || graded.unmeasured === null) return span;
+  return `${span}; ${count.format(graded.linked)} of them linked, ${count.format(graded.unmeasured)} not judged`;
+}
+
+function deliveredCounts({ proofs }: ExperimentItem): ExperimentProofCount[] {
+  return (["points", "functions"] as const).map((kind) => {
+    const graded = proofs[kind];
+    return {
+      id: `delivered-proofs:${kind}`,
+      label: countNames[kind].label,
+      value: graded.added,
+      reason: graded.added === null ? (graded.reason ?? "The answer gives no reason.") : null,
+      detail: countDetail(graded),
+    };
+  });
 }
 
 function gradedCounts({ grades }: ExperimentItem): ExperimentProofCount[] {
@@ -85,7 +108,7 @@ function gradedCounts({ grades }: ExperimentItem): ExperimentProofCount[] {
 export function experimentProofCounts(item: ExperimentItem): ExperimentProofCounts {
   return {
     state: "ready",
-    merged: mergedCount(item),
+    delivered: deliveredCounts(item),
     graded: gradedCounts(item),
     from: item.window.from,
     through: item.window.to,

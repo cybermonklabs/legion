@@ -6,8 +6,9 @@ The recording covers modern-only and configured experiment membership queries an
 Each key is the SHA-256 fingerprint of the emitted SQL and the sorted list of bound parameter names and values, including unused parameters sent by the reader.
 Only the multipart transport's CRLF line endings are decoded back to LF; there is no SQL or parameter fallback.
 
-Run `bun server/sources/sql-controls.ts` with a configured `tq` to execute the same workload on ClickHouse.
+Run `ACTIVITY_CLICKHOUSE_LOCAL=<path of a clickhouse binary> bun server/sources/sql-controls.ts` to execute the same workload on `clickhouse local`, with no store.
 Set `ACTIVITY_RECORD_SYNTHETIC_SQL=1` on that command to replace the recordings after all assertions pass.
+Record only this way: without `ACTIVITY_CLICKHOUSE_LOCAL`, the command runs through `tq`, which reaches a store.
 The recorder accepts only the emitted Activity queries and replaces their table references with checked-in inline synthetic rows before execution.
 It refuses unknown relations, table functions, and SQL outside its supported fixture forms; it does not capture a production request or production rows.
 

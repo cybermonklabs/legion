@@ -305,8 +305,7 @@ storeTest(
         matched: false,
       },
     ]);
-  },
-  30_000
+  }
 );
 
 storeTest(
@@ -346,8 +345,7 @@ storeTest(
         ],
       ],
     ]);
-  },
-  30_000
+  }
 );
 
 function splitOf(row: IntervalRow, span: Span) {
@@ -441,33 +439,28 @@ storeTest(
     const reason = unmatched.unknownMembers.find((u) => u.member === "failed_model_request");
     expect(reason?.reason).toContain("model_request_failed");
     expect(reason?.reason).toContain("no whole interval");
-  },
-  30_000
+  }
 );
 
-storeTest(
-  "the interval read without facts runs on a store that has no facts column",
-  async () => {
-    const sets = inline(setColumns, [
-      setRowSql("legion-exa", sessionA, prior, "ok", 1, [iv("model", 0, 10, "whole", 1)]),
-    ]);
-    const rows = await runOn(timeSplitSql.intervals(keys, window), {
-      "events.session_state_sets": sets,
-    });
-    expect(rows).toEqual([
-      {
-        host: "legion-exa",
-        session_id: sessionA,
-        set_version: 1,
-        classifier_version: prior,
-        classified_from: sec(0),
-        classified_to: sec(10),
-        in_window: [["model", sec(0), sec(10), "", []]],
-      },
-    ]);
-  },
-  30_000
-);
+storeTest("the interval read without facts runs on a store that has no facts column", async () => {
+  const sets = inline(setColumns, [
+    setRowSql("legion-exa", sessionA, prior, "ok", 1, [iv("model", 0, 10, "whole", 1)]),
+  ]);
+  const rows = await runOn(timeSplitSql.intervals(keys, window), {
+    "events.session_state_sets": sets,
+  });
+  expect(rows).toEqual([
+    {
+      host: "legion-exa",
+      session_id: sessionA,
+      set_version: 1,
+      classifier_version: prior,
+      classified_from: sec(0),
+      classified_to: sec(10),
+      in_window: [["model", sec(0), sec(10), "", []]],
+    },
+  ]);
+});
 
 storeTest(
   "the ask reads: the sessions' own ask.opened events in the span, and the named issues' person-wait spans",
@@ -516,8 +509,7 @@ storeTest(
       { ask_id: "ask-1", from_ms: sec(60), to_ms: sec(600) },
       { ask_id: "ask-2", from_ms: sec(120), to_ms: null },
     ]);
-  },
-  30_000
+  }
 );
 
 storeTest(
@@ -599,8 +591,7 @@ storeTest(
         to: Date.UTC(2026, 11, 26, 20, 1, 30, 1),
       },
     ]);
-  },
-  30_000
+  }
 );
 
 storeTest(
@@ -697,8 +688,7 @@ storeTest(
         newest: ["eval", sec(55), false, wide, false],
       },
     ]);
-  },
-  30_000
+  }
 );
 
 storeTest(
@@ -725,8 +715,7 @@ storeTest(
       { at: sec(2), role: "user", kind: "user", text: relaunchTurn.slice(0, 300) },
     ]);
     expect(errorKind(got[0]?.text ?? "")).toBe("refusal");
-  },
-  30_000
+  }
 );
 
 const capturePatterns = {
@@ -822,8 +811,7 @@ storeTest(
       return port === note ? [] : [{ text: t, capture: note, port }];
     });
     expect(differ).toEqual([]);
-  },
-  30_000
+  }
 );
 
 storeTest(
@@ -912,8 +900,7 @@ storeTest(
     });
     expect(later.find((row) => row.pr === 62)?.queue).toEqual([]);
     expect(later.find((row) => row.pr === 62)?.active).toEqual(rows[0]?.active);
-  },
-  30_000
+  }
 );
 
 storeTest(
@@ -964,8 +951,7 @@ storeTest(
       { run_id: 8, run_attempt: 1, pull_request: 62, from_ms: w - 25 * H, to_ms: w + H },
       { run_id: 9, run_attempt: 1, pull_request: 63, from_ms: w - 2 * D, to_ms: null },
     ]);
-  },
-  30_000
+  }
 );
 
 test("pull-request facts keep bounded attempts, witnessed merges and only the PRs with state evidence", () => {

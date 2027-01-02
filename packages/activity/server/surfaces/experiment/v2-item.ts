@@ -51,22 +51,39 @@ export function publishedHours(rows: readonly number[] | null, window: ExactWind
 
 /** A number the route sends, or null and why. */
 export type Known<V = number> = { value: V; reason: null } | { value: null; reason: string };
+/** A grader count's change: null and why, or known, with the count's reason where it may miss some. */
+export type Added = { value: number; reason: string | null } | { value: null; reason: string };
 
 /**
- * Work and cost per delivered proof, from the numbers the answer sends: `total.parts.work` and the
- * sent `cost.usd` (API design, `per_proof`). An unknown or zero proof count names its reason
- * before an unknown total does. The work is divided in whole nanoseconds, since the double of a
- * large exact work can round up to the next millisecond before it is rounded down. The cost is
- * divided in whole micro-dollars, since a binary quotient such as 0.123457 / 2 can fall just
- * under the half that rounds up.
+ * Work and cost per point theorem or per proved function, from the numbers the answer sends:
+ * `total.parts.work`, the sent `cost.usd` and the count's `added` (API design, `per_proof`). An
+ * unknown count, or one that is not positive, names its reason before an unknown total does. A
+ * known count's own reason, such as a window past the record's last read, stands beside each
+ * number divided by it, and after the reason of a count that is not positive. The work is divided
+ * in whole nanoseconds, since the double of a large exact work can round up to the next
+ * millisecond before it is rounded down. The cost is divided in whole micro-dollars, since a binary
+ * quotient such as 0.123457 / 2 can fall just under the half that rounds up.
  */
-export function perProof(work: Known<Ms>, usd: Known, proofs: Known) {
-  const per = <V>(total: Known<V>, quotient: (value: V, by: number) => number): Known => {
-    if (proofs.value === null) return { value: null, reason: proofs.reason };
-    if (proofs.value === 0) return { value: null, reason: "no delivered proof in the window" };
+export function perCount(work: Known<Ms>, usd: Known, added: Added) {
+  const per = <V>(
+    total: Known<V>,
+    quotient: (value: V, by: number) => number
+  ): { value: number | null; reason: string | null } => {
+    if (added.value === null) return { value: null, reason: added.reason };
+    const beside = (reason: string) =>
+      added.reason === null ? reason : `${reason.replace(/\.$/, "")}; ${added.reason}`;
+    if (added.value <= 0)
+      return {
+        value: null,
+        reason: beside(
+          added.value === 0
+            ? "the grader counts none added in the window"
+            : "the grader counts fewer at the window's end than at its start"
+        ),
+      };
     return total.reason === null
-      ? { value: quotient(total.value, proofs.value), reason: null }
-      : { value: null, reason: total.reason };
+      ? { value: quotient(total.value, added.value), reason: added.reason }
+      : { value: null, reason: beside(total.reason) };
   };
   const workMs = per(work, (ms, by) =>
     ms instanceof ExactMs ? Number(ms.ns / (BigInt(by) * nanosPerMs)) : Math.floor(ms / by)
@@ -81,7 +98,7 @@ export function perProof(work: Known<Ms>, usd: Known, proofs: Known) {
     work_ms_reason: workMs.reason,
     usd: cost.value,
     usd_reason: cost.reason,
-    proofs: proofs.value,
+    added: added.value,
   };
 }
 
@@ -198,7 +215,8 @@ export interface ItemFacts {
     sessions: Known | { value: number; reason: string };
     usd: Known | { value: number; reason: string };
   };
-  delivered: Item["delivered"];
+  merged_pulls: Item["merged_pulls"];
+  proofs: Item["proofs"];
   grades: Item["grades"];
   record: Item["record"];
   sources: Item["sources"];
@@ -377,7 +395,7 @@ export interface Notices {
 
 /** The item answer of `facts`; `sessions` is present with `include=sessions` alone. */
 export function itemAnswer(facts: ItemFacts, include: readonly "sessions"[]): Item {
-  const { read, cost, others, delivered, window, notices = {}, notProved } = facts;
+  const { read, cost, others, proofs, window, notices = {}, notProved } = facts;
   const rows = "reason" in read ? [] : read.sessions.map((session) => sessionRow(session, window));
   const counted = totalOf(read, rows);
   const tieless = provesNoSession(read);
@@ -417,10 +435,12 @@ export function itemAnswer(facts: ItemFacts, include: readonly "sessions"[]): It
             "agent work is not known",
         }
       : { value: total.parts.work, reason: null };
-  const proofs: Known =
-    delivered.proofs === null
-      ? { value: null, reason: delivered.reason ?? "the merges are not known" }
-      : { value: delivered.proofs, reason: null };
+  const added = (kind: keyof Item["proofs"]): Added => {
+    const { added: value, reason } = proofs[kind];
+    return value === null
+      ? { value: null, reason: reason ?? `the grader's ${kind} count is not known` }
+      : { value, reason };
+  };
   // API design: "If an authorized read returns no eligible tie, the item gives null total
   // sessions, hours and calls, with reasons." Once membership is proved a count of none is known,
   // so the total's sessions and hours are 0; the calls keep the design's null.
@@ -467,8 +487,12 @@ export function itemAnswer(facts: ItemFacts, include: readonly "sessions"[]): It
       tools_unknown: others.tools_unknown,
       tools_work_unknown: others.tools_work_unknown,
     },
-    delivered,
-    per_proof: perProof(work, usd, proofs),
+    merged_pulls: facts.merged_pulls,
+    proofs,
+    per_proof: {
+      points: perCount(work, usd, added("points")),
+      functions: perCount(work, usd, added("functions")),
+    },
     grades: facts.grades,
     record: facts.record,
     sources: facts.sources,
@@ -488,7 +512,8 @@ export function itemNumbers(facts: ItemFacts) {
   const usd = sentCost(cost.usd);
   return {
     window: windowText(facts.window),
-    delivered: facts.delivered,
+    proofs: facts.proofs,
+    merged_pulls: { merges: facts.merged_pulls.merges, reason: facts.merged_pulls.reason },
     total: { ...total, tools_unknown: total.tools_unknown ?? notices.tools ?? null },
     roles: "reason" in read || provesNoSession(read) ? [] : read.roles,
     cost: { usd: usd.value, usd_unknown: usd.reason ?? notices.usd ?? null },

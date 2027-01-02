@@ -26,7 +26,7 @@ export function ExperimentProofFacts({ selection }: { selection: Selection }) {
         {sentence(`The proof counts were not read: ${counts.error}`)}
       </p>
     );
-  const facts = [counts.merged, ...counts.graded];
+  const facts = [...counts.delivered, ...counts.graded];
   return (
     <section
       aria-labelledby="experiment-proof-counts"

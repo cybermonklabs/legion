@@ -4,14 +4,6 @@ import { nanosPerMs, utcNanos } from "../../../shared/experiment-window";
 import type { Migration, RefreshStep, WriteGeneration } from "../../model";
 import type { StoreReader } from "../../sources/store";
 import { experimentIdsOf, generationMembers, mergeFactsSurface } from "./merges";
-import {
-  classifyDeclarations,
-  type DeclarationVerdict,
-  declarationConflictComparison,
-  hasComparedFileList,
-  isDeclarationEvidence,
-  isProofDeclaration,
-} from "./proof-declarations";
 import { scopedHourPieces } from "./scoped-hours";
 
 /**
@@ -32,44 +24,31 @@ import { scopedHourPieces } from "./scoped-hours";
  * `segment` key (a JSON array of `repository_id`, `repo`, `registration_version` and `measure`
  * in which a missing measure and the empty string share the unnamed key),
  * those four fields, the covered period `covered_from` to `covered_until`, `extended_at`,
- * `state` and `reason`. A consistent answer with no row at all names no source, and a merge or
- * commit of a segment with no coverage row has no coverage recorded.
+ * `state` and `reason`. A consistent answer with no row at all names no source, and a merge of
+ * a segment with no coverage row has no coverage recorded.
  *
- * `experiment_merge_facts` holds each merge (`kind` `merge`) and each commit pushed outside a
- * known pull request (`kind` `commit`) of a consistent answer, keyed by its answer, segment, exact
- * `sha` and kind: the segment's `repository_id` and `repo`, the pull request `number` and
- * `merged_at` of a merge as `attribution` settles them, a commit's `pr_state` (`direct` only when
- * every row of the commit says so) and `committed_at` (null where its rows give no single time),
- * and the evidence of the file list. `disagree` records rows of one commit whose evidence or
- * files differ. `attribution` is `matched` when the merge has one positive pull request number and one
- * exact merge time; `unattributed` when its rows give no single positive number (none, two, or
- * one and none) or no merge time; and `times` when they give two merge times. The step writes no
- * `shas`, which the column still admits: the read finds a pull request that two merge commits
- * name. `number` is null where the rows give no single positive number, and `merged_at` is null
- * where they give no single time.
- * `candidate_numbers` holds all distinct positive pull request numbers the rows name, even
- * when `number` is null. A null candidate list on a saved merge means it predates
- * `experiment.010`, which adds the column without changing the saved answers.
- * `comparison` preserves the evidence tag and file fields needed to compare observations
- * across measures, including declarations in their supplied order. It excludes file reasons.
- * It marks a conflict between declaration reads explicitly. It is null where a save or current
- * answer lacks a declaration comparison.
+ * `experiment_merge_facts` holds each merge of a consistent answer, keyed by its answer, segment
+ * and exact `sha`: the segment's `repository_id` and `repo`, and the pull request `number` and
+ * `merged_at` as `attribution` settles them. `attribution` is `matched` when the merge has one
+ * positive pull request number and one exact merge time; `unattributed` when its rows give no
+ * single positive number (none, two, or one and none) or no merge time; and `times` when they give
+ * two merge times. The step writes no `shas`, which the column still admits: the read finds a pull
+ * request that two merge commits name. `number` is null where the rows give no single positive
+ * number, and `merged_at` is null where they give no single time. `candidate_numbers` holds all
+ * distinct positive pull request numbers the rows name, even when `number` is null.
  *
  * Every row of `experiment_merge_coverage` and `experiment_merge_facts` names a positive
  * `repository_id`, and the `run_key` of its answer is not empty, though the columns admit null:
  * the step keeps the rows of a consistent answer only, and `answerOf` checks both. `readMerges`
  * checks repository IDs again so an older model's rows cannot reach the response without one.
  *
- * `experiment_merge_files` holds the read's entries of each merge's or commit's files: `old_path`
- * and `new_path` (null for a side that does not exist), `status`, the placeholder counts
- * `sorry_before` and `sorry_after` (null where the file does not exist on that side or the read
- * could not count it), `complete` (0 where the read could not read or count the file with
- * certainty), the provider's optional `reason`, and whether its declarations include a proof.
- *
  * `experiment.003` keeps its fourth text, an earlier form of `experiment_merge_files`.
  * `experiment.005` drops each of the four tables that any text of `experiment.003` made and
- * creates them as above. A refresh writes all their rows again; until it does, the merges read
- * unknown, because no answer is kept.
+ * creates them. `experiment.025` drops what only the merge-as-proof rule read: the file lists with
+ * their placeholder and declaration counts (`experiment_merge_files`), the commits pushed outside
+ * a pull request, and each merge's evidence, comparison and declaration verdict; it creates
+ * `experiment_merge_facts` as above and empties the reads, so the merges read unknown until a
+ * refresh writes all their rows again.
  */
 export const mergeFactsMigrations: readonly Migration[] = [
   {
@@ -185,6 +164,26 @@ export const mergeFactsMigrations: readonly Migration[] = [
       DROP TABLE temp.merge_answers_with_unnamed_duplicates;
     `,
   },
+  {
+    id: "experiment.025",
+    sql: `
+      DROP TABLE IF EXISTS experiment_merge_files;
+      DROP TABLE IF EXISTS experiment_merge_facts;
+      DELETE FROM experiment_merge_coverage;
+      DELETE FROM experiment_merge_reads;
+      CREATE TABLE experiment_merge_facts (
+        experiment_id TEXT NOT NULL, requested_since INTEGER NOT NULL, segment TEXT NOT NULL,
+        sha TEXT NOT NULL, repository_id INTEGER, repo TEXT NOT NULL, number INTEGER,
+        merged_at INTEGER,
+        attribution TEXT NOT NULL
+          CHECK (attribution IN ('matched', 'unattributed', 'times', 'shas')),
+        candidate_numbers TEXT
+          CHECK (candidate_numbers IS NULL OR json_type(candidate_numbers) = 'array'),
+        PRIMARY KEY (experiment_id, requested_since, segment, sha)
+      ) WITHOUT ROWID, STRICT;
+      CREATE INDEX experiment_merge_facts_merged ON experiment_merge_facts (merged_at);
+    `,
+  },
 ];
 
 /**
@@ -192,17 +191,18 @@ export const mergeFactsMigrations: readonly Migration[] = [
  * over [since, until), each bound a UTC time to the millisecond. The read resolves the run key and
  * the sources itself, takes the latest committed whole publication before it filters, and returns
  * one `coverage` row for each source segment it is authorized for, then that publication's
- * `merge` and `commit` rows.
+ * `merge` rows. The view's `commit` rows and file lists fed only the merge-as-proof rule, so the
+ * statement reads neither.
  */
 export const mergeFactsSql = `/* experiment:merge-facts */
   SELECT kind, project, experiment_id AS experimentId, run_key AS runKey, measure,
     registration_version AS registrationVersion, repository_id AS repositoryId, repo, version,
     run_at AS runAt, covered_from AS coveredFrom, covered_until AS coveredUntil,
-    extended_at AS extendedAt, state, reason, sha, first_parent AS firstParent, pr,
-    pr_state AS prState, merged_at AS mergedAt, committed_at AS committedAt, evidence, files
+    extended_at AS extendedAt, state, reason, sha, pr, merged_at AS mergedAt
   FROM events.experiment_merge_facts_scoped(project = {project:String},
     experiment_id = {experiment_id:String}, since = {since:DateTime64(3, 'UTC')},
-    until = {until:DateTime64(3, 'UTC')})`;
+    until = {until:DateTime64(3, 'UTC')})
+  WHERE kind IN ('coverage', 'merge')`;
 
 const executionSeconds = 30;
 const readsAtOnce = 4;
@@ -232,62 +232,9 @@ const instant = z.union([
     .transform((ns) => Number(ns / nanosPerMs)),
 ]);
 const text = z.string().nullable().optional();
-const declarationCount = whole.pipe(z.int().nonnegative());
-const declaration = z.union([
-  z.object({
-    side: z.string().default(""),
-    kind: z.string(),
-    name: z.string().nullable().default(null),
-    count: declarationCount.nullable().default(null),
-  }),
-  z
-    .tuple([z.string(), z.string(), z.string().nullable(), declarationCount])
-    .transform(([side, kind, name, count]) => ({ side, kind, name, count })),
-]);
-
-const mergeFile = z
-  .preprocess(
-    (value) => {
-      if (!Array.isArray(value) || value.length < 6 || value.length > 8) return value;
-      const [
-        old_path,
-        new_path,
-        status,
-        before_count,
-        after_count,
-        complete,
-        declarations,
-        reason,
-      ] = value;
-      return {
-        old_path,
-        new_path,
-        status,
-        before_count,
-        after_count,
-        complete,
-        declarations,
-        reason,
-      };
-    },
-    z.object({
-      old_path: z.string(),
-      new_path: z.string(),
-      status: z.string().min(1),
-      before_count: whole.pipe(z.int().nonnegative()).nullable(),
-      after_count: whole.pipe(z.int().nonnegative()).nullable(),
-      complete: whole.pipe(z.union([z.literal(0), z.literal(1)])),
-      declarations: z.array(declaration).nullish(),
-      reason: z.string().optional(),
-    })
-  )
-  .transform((file) => ({
-    ...file,
-    hasProofDeclaration: file.declarations?.some(isProofDeclaration) ?? false,
-  }));
 
 const factRow = z.object({
-  kind: z.enum(["coverage", "merge", "commit"]),
+  kind: z.enum(["coverage", "merge"]),
   project: z.string(),
   experimentId: z.string(),
   runKey: z.string(),
@@ -307,20 +254,15 @@ const factRow = z.object({
   state: text,
   reason: text,
   sha: text,
-  firstParent: text,
   pr: whole.nullable().optional(),
-  prState: text,
   mergedAt: instant.nullable().optional(),
-  committedAt: instant.nullable().optional(),
-  evidence: text,
-  files: z.array(mergeFile).nullish(),
 });
 type FactRow = z.output<typeof factRow>;
 
 function decode(raw: unknown): FactRow {
   const parsed = factRow.safeParse(raw);
   const row = parsed.success ? parsed.data : null;
-  if (row === null || (row.kind !== "coverage" && (!row.sha || row.evidence == null)))
+  if (row === null || (row.kind !== "coverage" && !row.sha))
     throw new Error("The activity store returned an invalid Experiment merge facts row.");
   return row;
 }
@@ -330,18 +272,10 @@ type Attribution = "matched" | "unattributed" | "times";
 interface Fact {
   row: FactRow;
   segment: string;
-  kind: "merge" | "commit";
   number: number | null;
-  candidateNumbers: number[] | null;
+  candidateNumbers: number[];
   mergedAt: number | null;
-  attribution: Attribution | null;
-  prState: string | null;
-  committedAt: number | null;
-  conflictingCommitTimes: boolean;
-  evidence: string;
-  comparison: string | null;
-  declarationVerdict: DeclarationVerdict | null;
-  files: NonNullable<FactRow["files"]>;
+  attribution: Attribution;
 }
 
 interface Answer {
@@ -365,65 +299,6 @@ const byCommit = (rows: readonly FactRow[]) => {
   return [...commits.values()] as [FactRow, ...FactRow[]][];
 };
 
-function comparisonOf(row: FactRow): string {
-  const declared = isDeclarationEvidence(row.evidence ?? "");
-  const files = (row.files ?? [])
-    .map((file) =>
-      JSON.stringify([
-        file.old_path || null,
-        file.new_path || null,
-        file.status,
-        file.before_count,
-        file.after_count,
-        file.complete,
-        declared ? (file.declarations ?? null) : null,
-      ])
-    )
-    .sort();
-  return JSON.stringify([row.evidence, files]);
-}
-
-function evidenceOf(
-  group: readonly [FactRow, ...FactRow[]]
-): Pick<Fact, "evidence" | "comparison" | "files" | "declarationVerdict"> {
-  const [first, ...rest] = group;
-  const evidence = first.evidence ?? "";
-  const comparison = comparisonOf(first);
-  const files = group.flatMap((row) => row.files ?? []);
-  const disagree = rest.some((row) => comparisonOf(row) !== comparison);
-  if (
-    !isDeclarationEvidence(evidence) ||
-    rest.some((row) => !isDeclarationEvidence(row.evidence ?? "")) ||
-    files.some((file) => file.complete === 1 && file.declarations == null)
-  )
-    return {
-      evidence: disagree ? "disagree" : evidence,
-      comparison: null,
-      files: disagree ? [] : files,
-      declarationVerdict: { kind: "unknown", gap: "declarations" },
-    };
-  if (group.some((row) => !hasComparedFileList(row.evidence ?? "", row.files?.length ?? 0)))
-    return {
-      evidence: "declarations_incomplete",
-      comparison: null,
-      files: [],
-      declarationVerdict: { kind: "unknown", gap: "comparison_unavailable" },
-    };
-  if (disagree)
-    return {
-      evidence: "disagree",
-      comparison: declarationConflictComparison,
-      files: [],
-      declarationVerdict: { kind: "unknown", gap: "fit" },
-    };
-  return {
-    evidence,
-    comparison,
-    files,
-    declarationVerdict: classifyDeclarations(evidence, first.files ?? []),
-  };
-}
-
 function attribute(segment: string, rows: readonly FactRow[]): Fact[] {
   return byCommit(rows).map((group): Fact => {
     const [row] = group;
@@ -434,40 +309,12 @@ function attribute(segment: string, rows: readonly FactRow[]): Fact[] {
     const merge = {
       row,
       segment,
-      kind: "merge" as const,
       candidateNumbers: [...pulls].filter((pull) => pull !== null),
-      prState: null,
-      committedAt: null,
-      conflictingCommitTimes: false,
-      ...evidenceOf(group),
     };
     if (number === null || (mergedAt === null && times.size === 0))
       return { ...merge, number, mergedAt, attribution: "unattributed" };
     if (times.size > 1) return { ...merge, number, mergedAt: null, attribution: "times" };
     return { ...merge, number, mergedAt, attribution: "matched" };
-  });
-}
-
-function commitsOf(segment: string, rows: readonly FactRow[]): Fact[] {
-  return byCommit(rows).map((group) => {
-    const [row] = group;
-    const times = new Set(
-      group.flatMap((fact) => (fact.committedAt == null ? [] : [fact.committedAt]))
-    );
-    const unresolved = group.find((fact) => fact.prState !== "direct");
-    return {
-      row,
-      segment,
-      kind: "commit",
-      number: null,
-      candidateNumbers: null,
-      mergedAt: null,
-      attribution: null,
-      prState: unresolved ? (unresolved.prState ?? null) : "direct",
-      committedAt: times.size === 1 ? ([...times][0] ?? null) : null,
-      conflictingCommitTimes: times.size > 1,
-      ...evidenceOf(group),
-    };
   });
 }
 
@@ -513,23 +360,11 @@ function answerOf(
     version: consistent ? (first?.version ?? null) : null,
     runAt: consistent ? (first?.runAt ?? null) : null,
     coverage: consistent ? [...coverage].map(([segment, row]) => ({ segment, row })) : [],
-    facts: consistent
-      ? [...bySegment].flatMap(([segment, list]) => [
-          ...attribute(
-            segment,
-            list.filter((row) => row.kind === "merge")
-          ),
-          ...commitsOf(
-            segment,
-            list.filter((row) => row.kind === "commit")
-          ),
-        ])
-      : [],
+    facts: consistent ? [...bySegment].flatMap(([segment, list]) => attribute(segment, list)) : [],
   };
 }
 
 function writeAnswers(db: Database, project: string, answers: readonly Answer[]) {
-  db.run("DELETE FROM experiment_merge_files");
   db.run("DELETE FROM experiment_merge_facts");
   db.run("DELETE FROM experiment_merge_coverage");
   db.run("DELETE FROM experiment_merge_reads");
@@ -583,57 +418,24 @@ function writeAnswers(db: Database, project: string, answers: readonly Answer[])
 export function mergeFactsWriter(db: Database) {
   const fact = db.query(
     `INSERT INTO experiment_merge_facts
-       (experiment_id, requested_since, segment, sha, kind, repository_id, repo, number,
-        merged_at, attribution, pr_state, committed_at, evidence, candidate_numbers,
-        declaration_kind, declaration_gap, conflicting_commit_times, comparison)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  );
-  const file = db.query(
-    `INSERT INTO experiment_merge_files
-       (experiment_id, requested_since, segment, sha, kind, old_path, new_path, status,
-        sorry_before, sorry_after, complete, reason, has_proof_declaration)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       (experiment_id, requested_since, segment, sha, repository_id, repo, number, merged_at,
+        attribution, candidate_numbers)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   );
   return ({ experimentId, since, facts }: Answer) => {
-    for (const each of facts) {
-      const sha = each.row.sha ?? "";
+    for (const each of facts)
       fact.run(
         experimentId,
         since,
         each.segment,
-        sha,
-        each.kind,
+        each.row.sha ?? "",
         each.row.repositoryId,
         each.row.repo,
         each.number,
         each.mergedAt,
         each.attribution,
-        each.prState,
-        each.committedAt,
-        each.evidence,
-        each.candidateNumbers === null ? null : JSON.stringify(each.candidateNumbers),
-        each.declarationVerdict?.kind ?? null,
-        each.declarationVerdict?.gap ?? null,
-        each.conflictingCommitTimes ? 1 : 0,
-        each.comparison
+        JSON.stringify(each.candidateNumbers)
       );
-      for (const entry of each.files)
-        file.run(
-          experimentId,
-          since,
-          each.segment,
-          sha,
-          each.kind,
-          entry.old_path === "" ? null : entry.old_path,
-          entry.new_path === "" ? null : entry.new_path,
-          entry.status,
-          entry.before_count,
-          entry.after_count,
-          entry.complete,
-          entry.reason ?? null,
-          entry.hasProofDeclaration ? 1 : 0
-        );
-    }
   };
 }
 

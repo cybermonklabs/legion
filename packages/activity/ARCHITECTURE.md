@@ -187,9 +187,36 @@ An issue snapshot can predate the selected window, so the writer keeps the order
 A retained issue can lack an ancestor path when Activity cannot establish its parent from the public history it reads.
 A refresh after a generation whose writer kept them reads only the events that generation did not: those the store wrote since its observation and those issued since its window's end.
 Each issue it reads keeps the newer of its kept and new answers, for its project and for its snapshot apart, and every other issue keeps its rows; a writer from before that table publishes without it, so the next refresh reads every issue's events.
-Each issue's parent comes from its own newest snapshot (`issue_tree_nodes`), and its ancestors (`issue_ancestors`) are its parent and its parent's ancestors.
-The writer does not keep the chain an issue's snapshot names, because Dispatch writes no event for an issue when an issue above it moves; only an issue whose parent is not in the read model, or has no snapshot, keeps its own chain.
-The writer records a complete `issue snapshots` receipt only when it holds the snapshot of every issue it read and every issue's parents reach a top-level issue; an issue that names itself or its own descendant as its parent, and each issue below it, makes the receipt partial with their count and the reason.
+Each issue's parent comes from the snapshots that name it (`issue_parents`), as its own issue or on an ancestor chain:
+the next issue on a snapshot's chain, or none when the issue is the last on a chain that reaches a top-level issue.
+Its ancestors (`issue_ancestors`) are its parent and its parent's ancestors.
+Dispatch writes an event for an issue that moves but none for the issues below it, and Activity reads no event of an issue outside the read model, so a newer snapshot of an issue below can show a move that no event of the moved issue shows.
+Snapshots are ordered by their place in the store's event order (`issue_events.snapshot_event`); of two at the same place, the greater owner key is the newer.
+A chain names the ancestors nearest first, and Dispatch follows a loop of parents around it, so an issue's parent is the issue after its first place on the chain.
+The store read (`issueParents`) gives each named issue's newest snapshot with its parent by it, and the newest snapshot that says its parent, from every snapshot, or after a previous refresh from the snapshots among the events that refresh reads.
+The writer keeps both rows for each issue and replaces each only with a row of its kind from a newer snapshot or one that ties with it, so the rows only move forward, also over a refresh that keeps an issue.
+A tie is the same snapshot read again, or, from a source with no event order, a later-read snapshot of the same issue.
+A row whose newest snapshot says the parent always has a known row, since that snapshot is one that says it;
+a refresh after a generation that kept a row without one, as an earlier build of this change writes, reads every issue again.
+A chain of 32 ancestors, as many as Dispatch names, can stop before a top-level issue, and an older snapshot names its issue's parent with no ancestor chain.
+Neither says the parent of its last issue.
+An issue whose own snapshot the read model holds takes its parent from the newest snapshot that says it, its own included.
+Any other issue takes its parent from the newest snapshot that names it, and that parent is unknown when that snapshot stops at the issue, even if an older snapshot said one: Activity reads no event of an issue whose snapshot the read model does not hold, so only a newer snapshot of an issue below it can show where it went.
+A source with no `issueParents` read gives each issue's newest snapshot alone, through `issues`, and there a snapshot with no ancestor chain looks like a chain that ends at a top-level issue.
+A move of an issue shows once the walk reads a snapshot that says the issue's new parent: its own snapshot, or a newer snapshot of an issue below it.
+Until then the issue stays where an older snapshot put it, unless the read model holds no snapshot of it and a newer snapshot that stops at it makes its parent unknown.
+The writer records a complete `issue snapshots` receipt only when it holds the snapshot of every issue it read.
+It records the walk over the parents in its own `issue tree` receipt:
+a loop in the parents that the snapshots read say makes that receipt partial with the count of the issues on and below the loop and the reason, and those issues keep no ancestor links, since going round the loop can name an ancestor that an unread move took away.
+A snapshot whose chain repeats an issue records such a loop.
+A chain that stops at an issue in the read model can also give one, when it puts that issue's former parent under it and no snapshot read shows the issue's own move.
+Each refresh finds such a loop again until a newer snapshot reads differently.
+An issue below an issue with an unknown parent keeps its ancestor links up to that issue, and the walk's receipt leaves it out.
+Each read that may hold it takes the reason instead:
+an issue-tree selection unless that issue is one of its roots or every root is below it, and a project or all projects for the reads below that follow the walk's links.
+An issue-tree selection depends on the walk for every figure, so it takes the `issue tree` receipt into its `issue snapshots` receipt.
+A project or all projects picks its issues by project, so its receipt leaves the walk out;
+the agent hours of each issue's tree, and Ask's answer about a named issue and its descendants, still read the walk's ancestor links, so they take the walk's reason, or, when the read model holds no `issue tree` receipt yet, a reason that says so.
 A read of an issue tree marks that receipt partial with the reason when the ancestor links disagree with the parents: an issue whose parent is in the selection is missing from it, or an issue in it has a parent outside it.
 A link gets the word `claim` when a claim event of its issue by its session falls in its span, so the writer also keeps every such claim (`issue_claims`): reading a claim's session reads the event's payload, which the store's view reads for every event, so a refresh after a generation whose writer kept the claims reads only those written or issued since, the same way.
 The marks of Dispatch events go the same way: a refresh after a generation reads the marks of the events written or issued since, each with all its rows in the window, and keeps the generation's other Dispatch marks in the window; pull request marks are read whole on every refresh.
@@ -315,7 +342,7 @@ A host with no confirmed transcript cutoff marks each selected session's work in
 Before publishing, the writer compares working hours on each closed UTC day for sessions that belong to the same project in both generations.
 The Timeline reports a warning when project hours fall by more than 0.1% or when a session loses all of its recorded hours for that day.
 The writer records the losing sessions and still publishes.
-The Timeline shows the transcript cutoff once as the time activity is measured through.
+The Timeline shows the transcript cutoff as the time activity is measured through, and when that is before the window's end the chart legend says "Not measured after" that time.
 A host whose newest record and import time are both more than half a day before the window's end leaves "measured through".
 The store records imports that load data, so it infers that this host's newer imports found no records.
 A host whose import time is recent still imports and is not idle, even when none of its new records is linked to an issue.

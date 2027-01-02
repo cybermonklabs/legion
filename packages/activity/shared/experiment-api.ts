@@ -293,12 +293,108 @@ const roleSchema = withReasons(
       });
   });
 
-const deliveredKind = z.enum(["proof", "proof_change", "other", "unknown"]);
 /**
- * The changed files of a change. A file's `reason` is null when the proof rule read it, and names
- * why the rule could not. A merge whose comparison is unavailable lists no file.
+ * One count of the experiment's grader over the window, read from the experiment's own MLflow
+ * record (the recorder's copy of the grade store), never counted by this tool. Each reading of the
+ * record is one push. The count runs between the pushes the CI grade listing takes: `start` is the
+ * count at the newest push in the seven days before the window, or, when those days hold none, at
+ * the window's oldest graded push while the window holds two or more; `end` is the count at the
+ * window's newest push. The record finds each push by its revision and its push time, so a commit
+ * pushed twice is two pushes. An endpoint push whose grade does not stand (its grade failed, CI is
+ * still grading it, or its grading saved no result), that the record holds no reading of, or whose
+ * reading does not hold the count leaves it null, and no other push stands in for it. Where the CI
+ * grades cannot name the pushes, the record's own readings do: its newest reading of the seven days
+ * before the window, or else the window's oldest reading while the window holds two or more, and
+ * the window's newest reading. A reading with the not-graded mark then gives no count, and the
+ * reason beside a known count says that failed grades and pushes CI is still grading are not
+ * checked. `from` and `through` are the times of known endpoints. `added` is `end` minus `start`,
+ * and is negative when the grader counts fewer at the end. `covers_window` is true exactly when
+ * `start` comes from before the window. `total` is the release's denominator at `end`, null where
+ * the record holds none. A count with no push to start or end from is null with its reason, never
+ * 0. A reason beside a known count says what the count may miss, such as grades after the record's
+ * last read, a listing that may be incomplete, or two measures the one count cannot both give.
  */
-const changedPaths = z.array(z.strictObject({ path: name, reason }));
+const graderCountMembers = {
+  start: count.nullable(),
+  end: count.nullable(),
+  added: z.int().nullable(),
+  from: timestampSchema.nullable(),
+  through: timestampSchema.nullable(),
+  covers_window: z.boolean().nullable(),
+  total: count.nullable(),
+};
+
+function graderCountHolds(
+  graded: z.output<z.ZodObject<typeof graderCountMembers>>,
+  ctx: z.RefinementCtx
+) {
+  const refuse = (path: string, message: string) =>
+    ctx.addIssue({ code: "custom", path: [path], message });
+  const known = graded.start !== null && graded.end !== null;
+  if ((graded.added === null) === known)
+    refuse("added", "added is known exactly when start and end are");
+  if (known && graded.added !== (graded.end ?? 0) - (graded.start ?? 0))
+    refuse("added", "added is end minus start");
+  if ((graded.from === null) !== (graded.start === null))
+    refuse("from", "from is the time of start, and null exactly when start is");
+  if ((graded.through === null) !== (graded.end === null))
+    refuse("through", "through is the time of end, and null exactly when end is");
+  if ((graded.covers_window === null) !== (graded.added === null))
+    refuse("covers_window", "covers_window is null exactly when added is");
+}
+
+/** The grader's point theorems: `checked.points`, over `total.points`. */
+const pointCountSchema = withReasons(z.strictObject({ ...graderCountMembers, reason }), [
+  { reason: "reason", numbers: ["added"] },
+]).superRefine(graderCountHolds);
+
+/**
+ * The grader's proved functions: at each graded commit whose function verdicts the record holds
+ * (`functions.judged` 1), `functions.proved` plus `functions.linked`, over `total.functions`.
+ * `linked` and `unmeasured` are `functions.linked` and `functions.unmeasured` at `end`, beside the
+ * count, so the reader sees how many functions the grader could not judge. The verdicts rest on
+ * the team's contracts, so CI's checked counts do not include them.
+ */
+const functionCountSchema = withReasons(
+  z.strictObject({
+    ...graderCountMembers,
+    linked: count.nullable(),
+    unmeasured: count.nullable(),
+    reason,
+  }),
+  [{ reason: "reason", numbers: ["added"] }]
+).superRefine(graderCountHolds);
+
+/**
+ * Agent work and model cost over the window, each divided by one grader count's `added`. Each
+ * number is null, with its reason, when `added` is not known or is not positive, and when its
+ * total is not known; over a positive `added` a known total gives a known number (both checked on
+ * the item). A reason beside a known number is the count's own reason, such as a window past the
+ * record's last read, so the number may miss what the count misses (checked on the item).
+ */
+const perCountSchema = withReasons(
+  z.strictObject({
+    /** `total.parts.work` over `added`, rounded down to a whole millisecond. */
+    work_ms: z.int().nonnegative().nullable(),
+    work_ms_reason: reason,
+    usd: dollars.nullable(),
+    usd_reason: reason,
+    added: z.int().nullable(),
+  }),
+  [
+    { reason: "work_ms_reason", numbers: ["work_ms"] },
+    { reason: "usd_reason", numbers: ["usd"] },
+  ]
+).superRefine((perCount, ctx) => {
+  if (perCount.added !== null && perCount.added > 0) return;
+  for (const number of ["work_ms", "usd"] as const)
+    if (perCount[number] !== null)
+      ctx.addIssue({
+        code: "custom",
+        path: [number],
+        message: `${number} is null while added is ${perCount.added === null ? "not known" : "not positive"}`,
+      });
+});
 
 /**
  * One grade row of a measure. Its build counts and points are the run's checked counts, known only
@@ -409,6 +505,11 @@ const recordMetrics = [
   "checked.built.proofs",
   "checked.built.links",
   "total.functions",
+  "functions.proved",
+  "functions.linked",
+  "functions.not_proved",
+  "functions.unmeasured",
+  "functions.judged",
 ] as const;
 
 const readingValues = z.strictObject(
@@ -440,6 +541,9 @@ function instantOf(time: string): bigint | null {
   const ns = utcNanos(time);
   return typeof ns === "bigint" ? ns : null;
 }
+
+/** The seven days before a window in which a grader count's standing reading can be, in ns. */
+const standingNs = 7n * 24n * 3_600_000n * 1_000_000n;
 
 /**
  * Each source but the merge facts names its publication by a time, and `published_at` is that
@@ -551,84 +655,43 @@ const itemMembers = z.strictObject({
       { reason: "usd_unknown", numbers: ["usd"] },
     ]
   ),
-  delivered: withReasons(
+  /**
+   * The experiment's merged pull requests in the window, from the scoped merge facts read. They are
+   * not proofs: the grader's counts are in `proofs`. `merges` is null, with the reason, while the
+   * facts do not cover the window; a reason beside a known count says what the facts leave
+   * unsettled, such as the pull request of a merge commit. `repositories` names each repository
+   * that the facts cover for the window once, in name order. Each `days` item's `day` is the UTC
+   * midnight that starts the day.
+   */
+  merged_pulls: withReasons(
     z.strictObject({
       repositories: z.array(name),
       merges: count.nullable(),
-      proofs: count.nullable(),
-      proof_changes: count.nullable(),
-      unknown: count.nullable(),
       reason,
-      days: z.array(
-        z.strictObject({
-          day: timestampSchema,
-          merges: count.nullable(),
-          proofs: count.nullable(),
-          proof_changes: count.nullable(),
-        })
-      ),
+      days: z.array(z.strictObject({ day: timestampSchema, merges: count })),
       pulls: z.array(
         z.strictObject({
           repo: name,
-          /** Null when the facts name two pull requests for the merge commit. */
+          /**
+           * Null when the facts do not settle the merge commit's pull request: they name two pull
+           * requests for it, or none. The merge still counts in `merges` and `days`.
+           */
           number: z.int().positive().nullable(),
           sha: name,
           merged_at: timestampSchema,
-          kind: deliveredKind,
-          changed_paths: changedPaths,
-        })
-      ),
-      /** Direct pushes that change a proof file; they add nothing to the merges or the proofs. */
-      commits: z.array(
-        z.strictObject({
-          repo: name,
-          sha: name,
-          committed_at: timestampSchema,
-          kind: deliveredKind,
-          changed_paths: changedPaths,
         })
       ),
     }),
-    [{ reason: "reason", numbers: ["merges", "proofs", "proof_changes", "unknown"] }]
-  ).superRefine((delivered, ctx) => {
-    // A day's counts have no reason of their own: `reason` names why any of them is not known.
-    const unknownDay = delivered.days.findIndex(
-      (day) => day.merges === null || day.proofs === null || day.proof_changes === null
-    );
-    if (unknownDay !== -1 && delivered.reason === null)
-      ctx.addIssue({
-        code: "custom",
-        path: ["reason"],
-        message: `reason must give the reason for the null counts of days[${unknownDay}]`,
-      });
-  }),
+    [{ reason: "reason", numbers: ["merges"] }]
+  ),
   /**
-   * Each reason names why its number is null, and is null when the number is known. Each number is
-   * null when `proofs` is not known or is 0, and when its total is not known (checked on the item).
+   * The delivered proofs: the grader's counts over the window, as the record holds them. For
+   * Verified Linux, `points` is the grader's point theorems (`pointCountSchema`) and `functions`
+   * its proved functions (`functionCountSchema`).
    */
-  per_proof: withReasons(
-    z.strictObject({
-      /** `total.parts.work` over `proofs`, rounded down to a whole millisecond. */
-      work_ms: z.int().nonnegative().nullable(),
-      work_ms_reason: reason,
-      usd: dollars.nullable(),
-      usd_reason: reason,
-      proofs: count.nullable(),
-    }),
-    [
-      { reason: "work_ms_reason", numbers: ["work_ms"], exactly: true },
-      { reason: "usd_reason", numbers: ["usd"], exactly: true },
-    ]
-  ).superRefine((perProof, ctx) => {
-    if (perProof.proofs !== null && perProof.proofs > 0) return;
-    for (const number of ["work_ms", "usd"] as const)
-      if (perProof[number] !== null)
-        ctx.addIssue({
-          code: "custom",
-          path: [number],
-          message: `${number} is null while proofs is ${perProof.proofs === null ? "not known" : "0"}`,
-        });
-  }),
+  proofs: z.strictObject({ points: pointCountSchema, functions: functionCountSchema }),
+  /** Work and cost per point theorem and per proved function: one figure for each count of `proofs`. */
+  per_proof: z.strictObject({ points: perCountSchema, functions: perCountSchema }),
   /** From the experiment's scoped grade read; `measures` has one item for each measure. */
   grades: z.strictObject({
     measures: z.array(gradeMeasureSchema).superRefine((measures, ctx) => {
@@ -710,10 +773,61 @@ export const experimentItemSchema = itemMembers
       if (role.hours !== null && rows.some((row) => row.hours === null))
         refuse(["roles", index, "hours"], `a session of ${role.role} has no published hour`);
     }
-    if (item.total.parts.work === null && item.per_proof.work_ms !== null)
-      refuse(["per_proof", "work_ms"], "per_proof.work_ms is null while total.parts.work is");
-    if (item.cost.usd === null && item.per_proof.usd !== null)
-      refuse(["per_proof", "usd"], "per_proof.usd is null while cost.usd is");
+    const windowFrom = instantOf(item.window.from);
+    const windowTo = instantOf(item.window.to);
+    for (const kind of ["points", "functions"] as const) {
+      const perCount = item.per_proof[kind];
+      const count = item.proofs[kind];
+      if (perCount.added !== count.added)
+        refuse(["per_proof", kind, "added"], `per_proof.${kind}.added is proofs.${kind}.added`);
+      // The route divides every known total by a positive added, so over one a number is null
+      // exactly when its total is.
+      const divides = perCount.added !== null && perCount.added > 0;
+      for (const [number, total, member] of [
+        ["work_ms", item.total.parts.work, "total.parts.work"],
+        ["usd", item.cost.usd, "cost.usd"],
+      ] as const) {
+        if (total === null && perCount[number] !== null)
+          refuse(
+            ["per_proof", kind, number],
+            `per_proof.${kind}.${number} is null while ${member} is`
+          );
+        if (divides && total !== null && perCount[number] === null)
+          refuse(
+            ["per_proof", kind, number],
+            `per_proof.${kind}.${number} is known while ${member} is and added is positive`
+          );
+      }
+      for (const [number, why] of [
+        ["work_ms", "work_ms_reason"],
+        ["usd", "usd_reason"],
+      ] as const)
+        if (perCount[number] !== null && perCount[why] !== count.reason)
+          refuse(
+            ["per_proof", kind, why],
+            `the reason beside a known per_proof.${kind}.${number} is proofs.${kind}.reason`
+          );
+      // The count's endpoints are readings of the record: `through` in the window, `from` in it or
+      // in the seven days before it, and never after `through`.
+      const from = count.from === null ? null : instantOf(count.from);
+      const through = count.through === null ? null : instantOf(count.through);
+      if (windowFrom === null || windowTo === null) continue;
+      if (through !== null && (through < windowFrom || through >= windowTo))
+        refuse(["proofs", kind, "through"], "through is the time of a reading in the window");
+      if (from !== null && from < windowFrom - standingNs)
+        refuse(["proofs", kind, "from"], "from is at most seven days before the window");
+      if (from !== null && through !== null && from > through)
+        refuse(["proofs", kind, "from"], "from is not after through");
+      if (
+        from !== null &&
+        count.covers_window !== null &&
+        count.covers_window !== from < windowFrom
+      )
+        refuse(
+          ["proofs", kind, "covers_window"],
+          "covers_window is true exactly when from is before the window"
+        );
+    }
     // The record's version is the time of its newest reading, and null while it is unknown.
     const { record } = item;
     const readings = record !== null && record.reason === null ? record.readings : [];
@@ -818,13 +932,19 @@ function toolNumbersHaveReason(
 
 /**
  * The item route's numbers for one selection or period of its window. A null number keeps its
- * reason in its `*_unknown` member, or for `proofs`, `work_ms` and `usd` in its `*_reason`. A
- * `*_reason` also names a source read only to a time before the window's end, beside the number as
- * read.
+ * reason in its `*_unknown` member, or for `points`, `functions`, `work_ms` and `usd` in its
+ * `*_reason`. A `*_reason` also names a source read only to a time before the window's end, beside
+ * the number as read. `points` and `functions` are the item's `proofs.points.added` and
+ * `proofs.functions.added`: the grader's counts, which can be negative. `merges` is the item's
+ * `merged_pulls.merges`: merged pull requests, which are not proofs.
  */
 const selectionNumbers = {
-  proofs: count.nullable(),
-  proofs_reason: reason,
+  points: z.int().nullable(),
+  points_reason: reason,
+  functions: z.int().nullable(),
+  functions_reason: reason,
+  merges: z.int().nonnegative().nullable(),
+  merges_reason: reason,
   work_ms: milliseconds.nullable(),
   work_ms_reason: reason,
   usd: dollars.nullable(),
@@ -853,7 +973,9 @@ const selectionNumbers = {
   ),
 };
 const selectionReasons = [
-  { reason: "proofs_reason", numbers: ["proofs"] },
+  { reason: "points_reason", numbers: ["points"] },
+  { reason: "functions_reason", numbers: ["functions"] },
+  { reason: "merges_reason", numbers: ["merges"] },
   { reason: "work_ms_reason", numbers: ["work_ms"] },
   { reason: "usd_reason", numbers: ["usd"] },
   { reason: "open_ms_unknown", numbers: ["open_ms"] },
@@ -873,12 +995,29 @@ const periodSchema = withReasons(
 const timeSplitMeasure = `part_share:(${experimentParts.join("|")})|tool_share:.+|role_share:.+`;
 
 /**
+ * The proof rates: each grader count of the item's `proofs` per agent hour and per dollar. No
+ * minimum sample is measured for a grader count, so each is "not verifiable" until one is.
+ */
+export const proofRateMeasures = [
+  "points_per_agent_hour",
+  "points_per_dollar",
+  "functions_per_agent_hour",
+  "functions_per_dollar",
+] as const;
+
+/**
+ * The merge rate: merged pull requests per agent hour. Its verdict compares the difference with
+ * `spread_threshold`, a calibrated multiple of the spread.
+ */
+export const mergeRateMeasure = "merged_pulls_per_agent_hour";
+
+/**
  * A measure's name. Tool classes and roles are as the item route writes them, so the name is a
  * pattern over those, not a closed list.
  */
 const measureSchema = z
   .string()
-  .regex(new RegExp(`^(proofs_per_agent_hour|proofs_per_dollar|${timeSplitMeasure})$`));
+  .regex(new RegExp(`^(${proofRateMeasures.join("|")}|${mergeRateMeasure}|${timeSplitMeasure})$`));
 
 /**
  * A rate is a count of eligible rows over a positive denominator that already counts those rows,
@@ -903,9 +1042,19 @@ const measureValues = {
   false_alarm_rate_reason: reason,
   detection_rate: rate.nullable(),
   detection_rate_reason: reason,
+  /**
+   * Each held-out experiment of the calibration that could not be judged: too few judged pairs, or
+   * too few other experiments with enough of them to fit its multiplier. Empty when the measure has
+   * no calibration record or every held-out experiment was judged.
+   */
+  unjudged_experiments: z.array(
+    z.strictObject({ experiment: name, judged_pairs: z.number().int().nonnegative() })
+  ),
   /** The difference in issue-assigned shares, and the threshold the verdict judges it against. */
   issue_difference: z.number().nullable(),
   issue_threshold: z.number().nullable(),
+  /** The merge rate's threshold: the calibrated multiplier times the spread; null otherwise. */
+  spread_threshold: z.number().nullable(),
 };
 const measureReasons = [
   { reason: "baseline_reason", numbers: ["baseline"], exactly: true },
@@ -925,7 +1074,6 @@ const comparisonMembers = z.strictObject({
      * measure's `issue_threshold` is the active threshold.
      */
     margin: z.number().nonnegative(),
-    smallest_proofs: count,
     /**
      * The fewest observed open session hours of each time-split measure. A null or absent entry
      * sets no minimum.
@@ -992,11 +1140,23 @@ const comparisonMembers = z.strictObject({
             "false_alarm_rate",
             "a verdict is decided under a measured false-alarm rate of at most 0.05"
           );
-        if (scored.detection_rate === null && scored.measure.startsWith("proofs_per_"))
+        if ((proofRateMeasures as readonly string[]).includes(scored.measure))
           refuse(
-            "detection_rate",
-            "a proof rate has no verdict while its detection rate is unmeasured"
+            "verdict",
+            "a proof rate has no verdict while no minimum sample of a grader count is measured"
           );
+        if (scored.measure === mergeRateMeasure) {
+          const { difference, spread_threshold: threshold } = scored;
+          if (
+            scored.verdict === "real" &&
+            (difference === null || threshold === null || Math.abs(difference) <= threshold)
+          )
+            refuse(
+              "spread_threshold",
+              "a real difference in merged pull requests per agent hour has an absolute value above spread_threshold"
+            );
+          return;
+        }
         const { issue_difference: difference, issue_threshold: threshold } = scored;
         if (
           scored.verdict === "real" &&
@@ -1014,14 +1174,15 @@ type ComparisonAnswer = z.output<typeof comparisonMembers>;
 type ShareWindow = z.output<typeof periodSchema>;
 
 /**
- * The measures are one of each: the two proof rates, a share of each of the 20 parts, and a share
- * of each tool class and each role that a selection or a period lists (API design, `measure`).
+ * The measures are one of each: the proof rates, the merge rate, a share of each of the 20 parts,
+ * and a share of each tool class and each role that a selection or a period lists (API design,
+ * `measure`).
  */
 function holdsEachMeasure(answer: ComparisonAnswer, ctx: z.RefinementCtx) {
   const windows = answer.selections.flatMap((selection) => [selection, ...selection.periods]);
   const expected = new Set([
-    "proofs_per_agent_hour",
-    "proofs_per_dollar",
+    ...proofRateMeasures,
+    mergeRateMeasure,
     ...experimentParts.map((part) => `part_share:${part}`),
     ...windows.flatMap((window) => window.tools.map((tool) => `tool_share:${tool.class}`)),
     ...windows.flatMap((window) => window.roles.map((role) => `role_share:${role.role}`)),

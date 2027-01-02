@@ -149,6 +149,35 @@ test("waiting is incomplete for the same sessions as work, not for the import's 
   ).toBe("1 h recorded");
 });
 
+test("hours of a selection no receipt proves are recorded above 0 and unknown at 0", () => {
+  const timeByPart = {
+    work: 0,
+    waiting: 0,
+    stalled: 0,
+    interrupted: 0,
+    outsideClassifier: 0,
+    residualGap: 0,
+    unknown: 0,
+  };
+  const totals = {
+    issues: 1,
+    sessions: 2,
+    timeByState: {},
+    timeByPart,
+    partialWorkSessions: 0,
+    activityThrough: "2026-01-01T02:30:00.000Z",
+  };
+  const measured = { ...timeByPart, work: 3 * 3_600_000, waiting: 3_600_000 };
+  expect(activeEffortLabel(measured, 0, true)).toBe("3 h recorded");
+  expect(activeEffortLabel(timeByPart, 0, true)).toBe("Unknown");
+  expect(classifiedWaitingLabel({ ...totals, timeByPart: measured }, true)).toBe("1 h recorded");
+  expect(classifiedWaitingLabel(totals, true)).toBe("Unknown");
+  // A proved selection keeps its plain hours and its proved 0.
+  expect(activeEffortLabel(measured, 0)).toBe("3 h");
+  expect(classifiedWaitingLabel({ ...totals, timeByPart: measured })).toBe("1 h");
+  expect(classifiedWaitingLabel(totals)).toBe("0 h");
+});
+
 test("Timeline keeps detailed work coverage out of the active effort header", () => {
   const window = { from: "2026-01-01T00:00:00.000Z", to: "2026-01-02T00:00:00.000Z" };
   const receipt: Receipt = {

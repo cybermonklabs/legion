@@ -16,7 +16,8 @@ import {
   measured,
   mergesRead,
   prepared,
-  proofMerged,
+  pullMerged,
+  recordStored,
   toolHour,
   workHour,
 } from "./read.fixture";
@@ -59,8 +60,9 @@ function withProject(model: Model) {
 }
 
 /**
- * The label's one session, `measured`, with two hours of work, tool time and cost, and two proofs
- * merged in the day, so that every figure of the proved control is known.
+ * The label's one session, `measured`, with two hours of work, tool time and cost, two pull
+ * requests merged in the day, and a record in which the grader counts 2 more point theorems and 4
+ * more proved functions over the day, so that every figure of the proved control is known.
  */
 function oneSession() {
   const model = experimentModel();
@@ -76,8 +78,29 @@ function oneSession() {
   mergesRead(model);
   model.db.run("UPDATE experiment_merge_reads SET project = 'ACME'");
   prepared(model, mergeFactsSurface("ACME"), "g", day.to + hour);
-  proofMerged(model, 1, day.from + 2 * hour);
-  proofMerged(model, 2, day.from + 10 * hour);
+  pullMerged(model, 1, day.from + 2 * hour);
+  pullMerged(model, 2, day.from + 10 * hour);
+  recordStored(model, {
+    experiment: label,
+    recordExperiment: "forest-exp-a",
+    readings: (
+      [
+        [day.from - hour, 0],
+        [day.from + 10 * hour, 2],
+      ] as const
+    ).map(([at, points], index) => ({
+      at,
+      step: index + 1,
+      values: {
+        "checked.points": points,
+        "functions.proved": 2 * points,
+        "functions.linked": 0,
+        "functions.not_proved": 0,
+        "functions.unmeasured": 0,
+        "functions.judged": 1,
+      },
+    })),
+  });
   return model;
 }
 
@@ -227,29 +250,31 @@ test("while membership is not proved, each role's top sessions are not ranked, w
   });
 });
 
-test("while membership is not proved, per_proof is null with the reason beside the known proof count; proved, it is known", async () => {
+test("while membership is not proved, per_proof is null with the reason beside each known grader count; proved, it is known", async () => {
   const { unproved, proved } = await itemPair();
+  // No grade listing is read here, so each count keeps the reason that none checks its pushes, and
+  // per_proof carries it beside each number.
+  const unchecked = proved.proofs.points.reason;
+  expect(unchecked).toContain("the CI grades do not name the window's pushes");
+  const beside = `${notProved}; ${unchecked}`;
+  const unknown = { work_ms: null, work_ms_reason: beside, usd: null, usd_reason: beside };
   expect(unproved.per_proof).toEqual({
-    work_ms: null,
-    work_ms_reason: notProved,
-    usd: null,
-    usd_reason: notProved,
-    proofs: 2,
+    points: { ...unknown, added: 2 },
+    functions: { ...unknown, added: 4 },
   });
+  const known = { work_ms: expect.any(Number), work_ms_reason: unchecked, usd_reason: unchecked };
   expect(proved.per_proof).toMatchObject({
-    work_ms: expect.any(Number),
-    work_ms_reason: null,
-    usd: 0.5,
-    usd_reason: null,
-    proofs: 2,
+    points: { ...known, usd: 0.5, added: 2 },
+    functions: { ...known, usd: 0.25, added: 4 },
   });
 });
 
-test("while membership is not proved, the session rows, delivered, grades, sources and the other sessions' hosts are the proved control's", async () => {
+test("while membership is not proved, the session rows, merged pull requests, grader counts, grades, sources and the other sessions' hosts are the proved control's", async () => {
   const { unproved, proved } = await itemPair();
   const kept = (answer: Record<string, unknown> & { others: { hosts: string[] } }) => ({
     sessions: answer.sessions,
-    delivered: answer.delivered,
+    merged_pulls: answer.merged_pulls,
+    proofs: answer.proofs,
     grades: answer.grades,
     sources: answer.sources,
     hosts: answer.others.hosts,
@@ -260,7 +285,12 @@ test("while membership is not proved, the session rows, delivered, grades, sourc
     { session_id: "measured", hours: 24, usd: 1, usd_unknown: null, tools_unknown: null },
   ]);
   expect(unproved.sessions[0].parts.work).toEqual(expect.any(Number));
-  expect(unproved.delivered).toMatchObject({ proofs: 2, merges: 2, reason: null });
+  expect(unproved.merged_pulls).toMatchObject({ merges: 2, reason: null });
+  const unchecked = expect.stringContaining("the CI grades do not name the window's pushes");
+  expect(unproved.proofs).toMatchObject({
+    points: { added: 2, reason: unchecked },
+    functions: { added: 4, reason: unchecked },
+  });
   expect(unproved.grades).toEqual({
     measures: [],
     reason: "the selected experiment's scoped grades have not been read",

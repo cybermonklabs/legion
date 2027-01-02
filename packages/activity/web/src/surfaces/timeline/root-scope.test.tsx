@@ -6,6 +6,7 @@ import { createSources } from "../../../../server/sources";
 import type { CoverageRecord, Sources } from "../../../../server/sources/types";
 import { migrations, refresh, routes } from "../../../../server/surfaces/timeline";
 import type { Scope, Selection } from "../../../../shared/contract";
+import { unverifiedIssueSnapshotsReason } from "../../../../shared/issue-coverage";
 import {
   rolesSchema,
   type Timeline,
@@ -16,7 +17,9 @@ import {
 import { registerDom } from "../../../test/dom";
 
 const { act, fireEvent, render, within } = await registerDom("http://activity.test/timeline");
+// The page's modules load after registerDom, so that they find the DOM it sets up.
 const { default: timeline, minimapChunk } = await import("./index");
+const { stamp } = await import("./present");
 
 const firstScope: Scope = { kind: "roots", roots: ["SAMPLE-1"] };
 const nextScope: Scope = { kind: "roots", roots: ["SAMPLE-2"] };
@@ -142,9 +145,9 @@ async function scopeFixture(
      * "partial" makes it partial; "missing snapshot" drops the recorded issue's snapshot, and with
      * it the issue's parent, so the refresh writes its own partial receipt; "detached" puts the
      * issue under the root and then deletes only its ancestor link, keeping the snapshot and the
-     * complete receipt; "cycle" makes the recorded issue and the child name each other as parent,
-     * and "self-parent" makes the recorded issue name itself, so the refresh places them under no
-     * root and writes a partial receipt; "complete" keeps the issue outside the root and
+     * complete receipt; "cycle" makes the snapshots of the recorded issue and the child each record
+     * a loop through both, and "self-parent" makes the recorded issue name itself, so the refresh
+     * places them under no root and writes a partial receipt; "complete" keeps the issue outside the root and
      * "populated" puts it under the root, each with the complete receipt the refresh writes.
      */
     issueCoverage?:
@@ -177,9 +180,9 @@ async function scopeFixture(
             : issueCoverage === "populated" || issueCoverage === "detached"
               ? [emptyRoot]
               : issueCoverage === "cycle"
-                ? [emptyChild, emptyRoot]
+                ? [emptyChild, recordedIssue, emptyChild]
                 : issueCoverage === "self-parent"
-                  ? [recordedIssue, emptyRoot]
+                  ? [recordedIssue, recordedIssue]
                   : [],
       };
       if (includeEmptyChild || issueCoverage === "cycle")
@@ -188,7 +191,10 @@ async function scopeFixture(
           project: "SAMPLE",
           title: "Test child issue",
           status: null,
-          ancestors: issueCoverage === "cycle" ? [recordedIssue, emptyRoot] : [recordedIssue],
+          ancestors:
+            issueCoverage === "cycle"
+              ? [recordedIssue, emptyChild, recordedIssue]
+              : [recordedIssue],
         };
     },
     async *memberships() {
@@ -455,8 +461,14 @@ test.each([
         expect(figure?.textContent).toContain(String(coverage("issue links")?.detail));
         expect(figure?.textContent).toMatch(/\bissue links\b/i);
       }
-      if (missingParent && linksComplete && membershipsComplete)
-        expect(figure?.textContent).toContain(String(coverage("issue snapshots")?.detail));
+      // An unknown session count points to the issue count's note for the same reason.
+      if (missingParent && linksComplete && membershipsComplete) {
+        expect(figure?.textContent).not.toContain(String(coverage("issue snapshots")?.detail));
+        expect(figure?.getAttribute("aria-describedby")).toBe("timeline-issue-note");
+        expect(summary.querySelector("#timeline-issue-note")?.textContent).toContain(
+          String(coverage("issue snapshots")?.detail)
+        );
+      }
     }
   } finally {
     client.clear();
@@ -538,7 +550,8 @@ test.each([
         const notes = [...(figure?.querySelectorAll(".work-coverage-note") ?? [])].map((note) =>
           (note.textContent ?? "").replace(/^ · /, "")
         );
-        expect(notes.some((note) => reason.test(note))).toBe(true);
+        // The note after the unknown count states the reason once, never also in the tree's note.
+        expect(notes.filter((note) => reason.test(note)).length).toBe(1);
         expect(screen.queryByRole("heading", { name: /no issues in this scope/i })).toBeNull();
         expect(screen.getByRole("heading", { name: /issue list incomplete/i })).toBeDefined();
       } else if (fixture.count === 0) {
@@ -554,12 +567,17 @@ test.each([
       const sessionText = sessions?.textContent ?? "";
       if (fixture.reason !== null) {
         const reason = fixture.reason;
-        expect(sessionText).toMatch(/^Session count unknown · Issue snapshots\. /);
-        expect(sessionText).not.toMatch(/\b0 linked sessions?\b/);
-        const notes = [...(sessions?.querySelectorAll(".work-coverage-note") ?? [])].map((note) =>
-          (note.textContent ?? "").replace(/^ · Issue snapshots\. /, "")
+        // The session count points to the note beside the issue count instead of repeating it.
+        expect(sessionText).toBe("Session count unknown");
+        expect(sessions?.getAttribute("aria-describedby")).toBe("timeline-issue-note");
+        const note = container.querySelector("#timeline-issue-note");
+        expect(figure?.contains(note ?? null)).toBe(true);
+        expect((note?.textContent ?? "").replace(/^ · (?:Issue snapshots\. )?/, "")).toMatch(
+          reason
         );
-        expect(notes.some((note) => reason.test(note))).toBe(true);
+        // The figures of the same sessions beside it read unknown without repeating it.
+        expect(summaryFigure(container, "Active effort:")).toBe("Active effort: Unknown");
+        expect(summaryFigure(container, "Classified waiting:")).toBe("Classified waiting: Unknown");
       } else if (fixture.count === 0) expect(sessionText).toBe("0 linked sessions");
     } finally {
       client.clear();
@@ -664,11 +682,21 @@ test("the Timeline reports the count and shows a coverage action when transcript
     through: window.from,
     detail: "Transcript import is behind.",
   });
+  // Receipts for the issue links and memberships prove that the empty tree has no session, so
+  // its 0 compactions are a recorded 0, not unknown.
+  const empty = page(nextScope, "SAMPLE-20");
+  for (const source of ["issue links", "memberships"])
+    empty.receipt.coverage.push({
+      source,
+      host: null,
+      through: window.to,
+      state: "complete",
+      detail: null,
+    });
   const fetchMock = mockTimelineFetch({
     [timelineQuery("SAMPLE-1")]: () =>
       Response.json({ ...page(firstScope, "SAMPLE-10"), recordedCompactions: 2 }),
-    [timelineQuery("SAMPLE-2")]: () =>
-      Response.json({ ...page(nextScope, "SAMPLE-20"), recordedCompactions: 0 }),
+    [timelineQuery("SAMPLE-2")]: () => Response.json({ ...empty, recordedCompactions: 0 }),
     [timelineQuery("SAMPLE-3")]: () => Response.json({ ...partial, recordedCompactions: 17 }),
   });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -976,6 +1004,253 @@ test.each([
   } finally {
     pending.resolve(Response.error());
     client.clear();
+    fetchMock.mockRestore();
+  }
+});
+
+/** The one figure of the summary line whose text starts with `label`. */
+const summaryElement = (container: HTMLElement, label: string) =>
+  [...container.querySelectorAll(".scope-summary > *")].find((node) =>
+    (node.textContent ?? "").startsWith(label)
+  );
+/** The text of the one figure of the summary line that starts with `label`. */
+const summaryFigure = (container: HTMLElement, label: string) =>
+  summaryElement(container, label)?.textContent ?? "";
+
+const partialSnapshotsReason = "Some selected issue snapshots could not be read.";
+
+test.each([
+  { receipt: "complete", zeroHours: false, compactions: 0 },
+  { receipt: "partial", zeroHours: false, compactions: 0 },
+  { receipt: "absent", zeroHours: false, compactions: 0 },
+  { receipt: "partial", zeroHours: true, compactions: 2 },
+] as const)(
+  "a root with linked sessions under a $receipt receipt (no hours: $zeroHours, $compactions compactions) states its hours and compactions as recorded or unknown, with the reason",
+  async ({ receipt, zeroHours, compactions }) => {
+    const query = timelineQuery(recordedIssue, { to: issueHoursEnd });
+    const { page: served } = await scopeFixture(query, {
+      recordedWork: "own",
+      linksComplete: true,
+      membershipsComplete: true,
+    });
+    const parts = served.totals.timeByPart ?? expect.unreachable();
+    expect(served.totals.sessions).toBeGreaterThan(0);
+    expect(parts.work).toBeGreaterThan(0);
+    const coverage = served.receipt.coverage.flatMap((row) =>
+      row.source !== "issue snapshots" || receipt === "complete"
+        ? [row]
+        : receipt === "partial"
+          ? [{ ...row, state: "partial" as const, through: null, detail: partialSnapshotsReason }]
+          : []
+    );
+    const zero = <T extends Record<string, number>>(record: T) =>
+      Object.fromEntries(Object.keys(record).map((key) => [key, 0])) as T;
+    const totals = zeroHours
+      ? {
+          ...served.totals,
+          timeByPart: zero(parts),
+          timeByState: zero(served.totals.timeByState ?? {}),
+        }
+      : served.totals;
+    const shown = {
+      ...served,
+      receipt: { ...served.receipt, coverage },
+      totals,
+      recordedCompactions: compactions,
+    };
+    const fetchMock = mockTimelineFetch({ [query]: () => Response.json(shown) });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      const { container } = render(view(client, served.receipt.scope, served.receipt.window));
+      await within(container).findByRole("button", { name: `Inspect ${recordedIssue}` });
+      const effort = summaryFigure(container, "Active effort:");
+      const waiting = summaryFigure(container, "Classified waiting:");
+      const issues = container.querySelector(".scope-summary > span:first-child")?.textContent;
+      const compacted = container.querySelector(".scope-summary output")?.textContent ?? "";
+      if (receipt === "complete") {
+        for (const figure of [effort, waiting]) {
+          expect(figure).not.toContain("recorded");
+          expect(figure).not.toContain("Unknown");
+        }
+        // A receipt that proves the tree proves its 0 compactions too.
+        expect(compacted).toBe("0 recorded compactions");
+        return;
+      }
+      const reason =
+        receipt === "partial" ? partialSnapshotsReason : unverifiedIssueSnapshotsReason;
+      // The issue figure of a tree gives the receipt's own reason, once.
+      expect(issues).toContain(reason);
+      expect(issues).not.toMatch(/Parent issues unknown/);
+      const summary = container.querySelector(".scope-summary")?.textContent ?? "";
+      expect(summary.split(reason).length).toBe(2);
+      const label = (ms: number) => (ms > 0 && !zeroHours ? /^[\d.<]+ h recorded$/ : /^Unknown$/);
+      expect(effort).toStartWith("Active effort: ");
+      expect(effort.slice("Active effort: ".length).split(" · ")[0]).toMatch(label(parts.work));
+      expect(waiting.slice("Classified waiting: ".length).split(" · ")[0]).toMatch(
+        label(parts.waiting)
+      );
+      // The compactions are those of the same sessions: a 0 is unknown, a positive count a
+      // recorded lower bound. Each figure points to the reason beside the issue count.
+      expect(compacted.split(" · ")[0]).toBe(
+        compactions === 0 ? "Compaction count unknown" : `${compactions} recorded compactions`
+      );
+      expect(container.querySelector("#timeline-issue-note")?.textContent).toContain(reason);
+      expect(
+        [
+          container.querySelector(".scope-summary output"),
+          summaryElement(container, "Active effort:"),
+          summaryElement(container, "Classified waiting:"),
+        ].map((figure) => figure?.getAttribute("aria-describedby"))
+      ).toEqual(["timeline-issue-note", "timeline-issue-note", "timeline-issue-note"]);
+    } finally {
+      client.clear();
+      fetchMock.mockRestore();
+    }
+  }
+);
+
+test.each([
+  { issueCoverage: "absent", unknown: true },
+  { issueCoverage: "complete", unknown: false },
+] as const)(
+  "an empty root with a $issueCoverage receipt shows its compactions as unknown beside an unknown session count, and a proved 0 as 0",
+  async ({ issueCoverage, unknown }) => {
+    const query = timelineQuery(emptyRoot);
+    const served = await scopePage(query, {
+      issueCoverage,
+      linksComplete: true,
+      membershipsComplete: true,
+    });
+    expect(served.recordedCompactions).toBe(0);
+    const fetchMock = mockTimelineFetch({ [query]: () => Response.json(served) });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      const { container } = render(view(client, emptyScope));
+      const screen = within(container);
+      await screen.findByText(/Session count unknown|0 linked sessions/);
+      const compactions = container.querySelector(".scope-summary output")?.textContent;
+      if (!unknown) {
+        expect(compactions).toBe("0 recorded compactions");
+        return;
+      }
+      const sessions = summaryElement(container, "Session count unknown");
+      expect(sessions?.textContent).toBe("Session count unknown");
+      expect(sessions?.getAttribute("aria-describedby")).toBe("timeline-issue-note");
+      expect(container.querySelector("#timeline-issue-note")?.textContent).toContain(
+        unverifiedIssueSnapshotsReason
+      );
+      expect(compactions).toBe("Compaction count unknown");
+      // The link beside the counts opens a panel that states the same reason in its own row.
+      fireEvent.click(screen.getByRole("button", { name: /compaction coverage/i }));
+      const panel = container.querySelector<HTMLDetailsElement>("#timeline-coverage");
+      expect(panel?.open).toBe(true);
+      expect(panel?.textContent).toContain(unverifiedIssueSnapshotsReason);
+    } finally {
+      client.clear();
+      fetchMock.mockRestore();
+    }
+  }
+);
+
+// An 8-hour window, long enough for the chart, whose activity is measured through 03:08.
+const longWindow = { from: "2025-04-06T00:00:00.000Z", to: "2025-04-06T08:00:00.000Z" };
+const measuredThrough = "2025-04-06T03:08:00.000Z";
+const snapshotReason =
+  "1 issue in the read model has no retained snapshot. Its ancestors are unknown.";
+
+/** A page of `scope` over the long window whose issue-snapshot receipt is partial, with 2 sessions. */
+function partialSnapshotPage(scope: Scope, activityThrough: string): Timeline {
+  const base = page(scope, "SAMPLE-10");
+  return {
+    ...base,
+    receipt: {
+      ...base.receipt,
+      window: longWindow,
+      coverage: base.receipt.coverage.map((receipt) =>
+        receipt.source === "issue snapshots"
+          ? { ...receipt, state: "partial", detail: snapshotReason }
+          : receipt
+      ),
+    },
+    totals: { ...base.totals, sessions: 2, activityThrough },
+    recordedCompactions: 3,
+  };
+}
+
+const longQuery = (key: Record<string, string>) => {
+  const params = new URLSearchParams({ ...key, ...longWindow, compactions: "1" });
+  params.sort();
+  return params.toString();
+};
+
+test.each([
+  { scope: firstScope, key: { root: "SAMPLE-1" } as Record<string, string> },
+  {
+    scope: { kind: "project", project: "SAMPLE" } as Scope,
+    key: { project: "SAMPLE" } as Record<string, string>,
+  },
+])(
+  "a Timeline summary of $scope.kind states the issue snapshots' reason once, beside the issue count, and its other figures point to it",
+  async ({ scope, key }) => {
+    const fetchMock = mockTimelineFetch({
+      [longQuery(key)]: () => Response.json(partialSnapshotPage(scope, measuredThrough)),
+    });
+    const chart = spyOn(minimapChunk, "load").mockRejectedValue(
+      new Error("No canvas in this DOM test.")
+    );
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    try {
+      const { container } = render(view(client, scope, longWindow));
+      await within(container).findByRole("button", { name: "Inspect SAMPLE-10" });
+      const summary = container.querySelector(".scope-summary");
+      // Four times before: beside the issue count, the compactions, Active effort and waiting.
+      expect(summary?.textContent?.split(snapshotReason).length).toBe(2);
+      const note = container.querySelector("#timeline-issue-note");
+      expect(note?.closest(".scope-summary > span:first-child")).not.toBeNull();
+      expect(note?.textContent).toContain(snapshotReason);
+      const pointing = [...(summary?.querySelectorAll("[aria-describedby]") ?? [])];
+      expect(
+        pointing.map((figure) => [
+          figure.getAttribute("aria-describedby"),
+          figure.textContent?.split(" · ")[0],
+        ])
+      ).toEqual([
+        ["timeline-issue-note", "3 recorded compactions"],
+        ["timeline-issue-note", "Active effort: Unknown"],
+        ["timeline-issue-note", "Classified waiting: Unknown"],
+      ]);
+      // Where the data stops comes first after Active effort's figure, before any other note.
+      expect(summaryFigure(container, "Active effort:")).toBe(
+        `Active effort: Unknown · measured through ${stamp(measuredThrough)} UTC`
+      );
+    } finally {
+      client.clear();
+      chart.mockRestore();
+      fetchMock.mockRestore();
+    }
+  }
+);
+
+test.each([
+  { activityThrough: measuredThrough, legend: `Not measured after ${stamp(measuredThrough)} UTC` },
+  { activityThrough: longWindow.to, legend: "Incomplete activity coverage" },
+])("the chart legend names the shading $legend", async ({ activityThrough, legend }) => {
+  const fetchMock = mockTimelineFetch({
+    [longQuery({ root: "SAMPLE-1" })]: () =>
+      Response.json(partialSnapshotPage(firstScope, activityThrough)),
+  });
+  const chart = spyOn(minimapChunk, "load").mockRejectedValue(
+    new Error("No canvas in this DOM test.")
+  );
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  try {
+    const { container } = render(view(client, firstScope, longWindow));
+    await within(container).findByRole("button", { name: "Inspect SAMPLE-10" });
+    const shading = container.querySelector(".plot-legend .activity-coverage-key")?.parentElement;
+    expect(shading?.textContent?.trim()).toBe(legend);
+  } finally {
+    client.clear();
+    chart.mockRestore();
     fetchMock.mockRestore();
   }
 });

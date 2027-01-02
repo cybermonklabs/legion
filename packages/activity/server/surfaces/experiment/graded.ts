@@ -34,6 +34,37 @@ const outsideWindow = "the scoped grade read does not cover the window";
 const noMeasure = "the scoped grade read lists no measure for the selected experiment";
 const competingRuns = "the experiment's saved mapping names more than one run";
 
+/**
+ * A push of the CI grade listing, as the record finds it: by its commit and the time it was pushed
+ * (a commit pushed twice is two pushes). `grade` is why the push's grade gives no count from its
+ * collector (`gradeStanding`), such as a grade that failed or a push CI is still grading, and null
+ * where the grade stands.
+ */
+export interface ListedPush {
+  commit: string | null;
+  at: number | null;
+  grade: string | null;
+}
+
+/**
+ * The pushes the CI grades' endpoint rule takes for the window (`readMeasure`): `prior`, the newest
+ * push of the 7 days before it, whatever it holds; with no prior push, `oldest`, the window's
+ * oldest graded push where the window lists two or more graded pushes; and `newest`, the window's
+ * newest push, whatever it holds. The record takes its counts at these same pushes, and only where
+ * each one's grade stands (`graderCountsOf`). `caveat` says what the count may miss where the grade
+ * read itself says so: the 7 days before the window were not read, so the change starts inside the
+ * window, or the listing may be incomplete. Where the listing cannot name the pushes, a reason
+ * stands in their place.
+ */
+export type GradePushes =
+  | {
+      prior: ListedPush | null;
+      oldest: ListedPush | null;
+      newest: ListedPush | null;
+      caveat: string | null;
+    }
+  | string;
+
 function instant(value: number | null | undefined): string | null {
   return value == null ? null : iso(value);
 }
@@ -222,29 +253,32 @@ function nonnegativeInteger(raw: unknown) {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
 
-function gradeCount(run: Reading, key: string, evidence: "build" | "collector") {
-  if (run.countsReason !== null) return { value: null, reason: run.countsReason };
-  if (run.state !== "graded") return { value: null, reason: "the run has no standing grade" };
+/**
+ * Why a run's grade gives no count from the `evidence` source, before any count is read: no
+ * standing grade (a push CI is still grading, or whose grading failed), not one output, a grade
+ * that failed (a red grading run, also where its collector counted), no completion time, or
+ * evidence that is not ok. Null where the grade stands.
+ */
+function gradeStanding(run: Reading, evidence: "build" | "collector"): string | null {
+  if (run.countsReason !== null) return run.countsReason;
+  if (run.state !== "graded") return "the run has no standing grade";
   // `result_count` counts the distinct outputs of the selected grading attempt alone (the grade
   // read's plan). More than one is ambiguous output for that attempt, which reads unknown,
   // and a count the projection could not verify cannot show that there was one.
   if (run.result_count == null)
-    return {
-      value: null,
-      reason: "the scoped grade read does not count the outputs of this grading attempt",
-    };
+    return "the scoped grade read does not count the outputs of this grading attempt";
   if (run.result_count !== 1)
-    return {
-      value: null,
-      reason: `the scoped grade read counts ${run.result_count} outputs for this grading attempt`,
-    };
-  if (run.grade_failed === null)
-    return { value: null, reason: "whether the grade failed is unknown" };
-  if (run.grade_failed === true || run.grade_failed === 1)
-    return { value: null, reason: "the grade failed" };
-  if (run.graded_at === null) return { value: null, reason: "the grade has no completion time" };
-  if (run.evidence[evidence] !== "ok")
-    return { value: null, reason: `the grade lacks complete ${evidence} evidence` };
+    return `the scoped grade read counts ${run.result_count} outputs for this grading attempt`;
+  if (run.grade_failed === null) return "whether the grade failed is unknown";
+  if (run.grade_failed === true || run.grade_failed === 1) return "the grade failed";
+  if (run.graded_at === null) return "the grade has no completion time";
+  if (run.evidence[evidence] !== "ok") return `the grade lacks complete ${evidence} evidence`;
+  return null;
+}
+
+function gradeCount(run: Reading, key: string, evidence: "build" | "collector") {
+  const standing = gradeStanding(run, evidence);
+  if (standing !== null) return { value: null, reason: standing };
   const value = nonnegativeInteger(run.checked[key]);
   return {
     value,
@@ -316,6 +350,7 @@ function change(from: Endpoint | null, through: Endpoint | null, coversWindow: b
 interface MeasureRead {
   item: MeasureGrades;
   problem: string | null;
+  pushes: GradePushes;
 }
 
 function readMeasure(
@@ -426,12 +461,46 @@ function readMeasure(
     added,
     reason: reasons(missingWindow, missingBaseline, missingStart, ...endpointReasons),
   };
-  return { item, problem: current.reason };
+  // A run with no standing grade also gives the projection's own reason, such as `result_missing`
+  // for a push CI is still grading, so the record's reason can say which it is.
+  const listed = (run: Reading | undefined): ListedPush | null => {
+    if (run === undefined) return null;
+    const standing = gradeStanding(run, "collector");
+    const sent = sentReason(run.reason);
+    return {
+      commit: run.commit ?? null,
+      at: run.pushed_at ?? null,
+      grade:
+        standing === null || run.state === "graded" || sent === null || sent === standing
+          ? standing
+          : `${standing}: ${[run.state, sent].filter((part) => part !== null).join(", ")}`,
+    };
+  };
+  // A problem with the 7 days before the window leaves `newestPrior` undefined, so the grades and
+  // the record both start at the window's oldest graded push, and the caveat says why.
+  const caveat =
+    [
+      beforeProblem === null
+        ? null
+        : `the grades of the seven days before the window are not read (${beforeProblem}), so the change starts at the window's oldest graded push`,
+      replicaReason === null
+        ? null
+        : `the CI grade listing of the window may be incomplete (${replicaReason}), so the count may miss a push it does not list`,
+    ]
+      .filter((part) => part !== null)
+      .join("; ") || null;
+  const pushes: GradePushes =
+    audited === null
+      ? (current.reason ?? replicaReason ?? "the grade listing of the window is not complete")
+      : { prior: listed(newestPrior), oldest: listed(oldest), newest: listed(newest), caveat };
+  return { item, problem: current.reason, pushes };
 }
 
 interface GradeRead {
   graded: Graded;
   source: Experiment["sources"]["grades"];
+  /** The pushes the record takes its counts at, or why the listing cannot name them. */
+  pushes: GradePushes;
 }
 
 function gradeSource(
@@ -443,7 +512,46 @@ function gradeSource(
 }
 
 function unread(reason: string): GradeRead {
-  return { graded: { reason }, source: gradeSource(reason, null, null) };
+  return { graded: { reason }, source: gradeSource(reason, null, null), pushes: reason };
+}
+
+/**
+ * The record's pushes where the read lists `measures`. The record holds one count, so every
+ * measure's listing must name the same endpoint pushes; a push's grade stands only where it stands
+ * in each measure, and a measure whose grade does not stand names itself in the reason.
+ */
+function sharedPushes(measures: readonly { measure: string; pushes: GradePushes }[]): GradePushes {
+  const [first, ...rest] = measures;
+  if (first === undefined) return "the scoped grade read lists no measure";
+  if (rest.length === 0) return first.pushes;
+  const listings: { measure: string; pushes: Exclude<GradePushes, string> }[] = [];
+  for (const { measure, pushes } of measures) {
+    if (typeof pushes === "string")
+      return `the scoped grade read lists ${measures.length} measures, and the listing of ${measure} cannot name the window's pushes (${pushes})`;
+    listings.push({ measure, pushes });
+  }
+  const endpoint = (key: "prior" | "oldest" | "newest"): ListedPush | null | undefined => {
+    const named = listings.map(({ pushes }) => pushes[key]);
+    const [one] = named;
+    if (!named.every((push) => push?.commit === one?.commit && push?.at === one?.at))
+      return undefined;
+    if (one === null || one === undefined) return null;
+    const failed = listings.flatMap(({ measure, pushes }) => {
+      const grade = pushes[key]?.grade ?? null;
+      return grade === null ? [] : [`${measure}: ${grade}`];
+    });
+    return { ...one, grade: failed.length === 0 ? null : failed.join("; ") };
+  };
+  const prior = endpoint("prior");
+  const oldest = endpoint("oldest");
+  const newest = endpoint("newest");
+  if (prior === undefined || oldest === undefined || newest === undefined)
+    return `the scoped grade read lists ${measures.length} measures whose listings name different pushes, so no one listing names the record's pushes`;
+  const caveats = [
+    `the CI grades list ${measures.length} measures (${measures.map(({ measure }) => measure).join(", ")}) and the record holds one count, so it gives the change of at most one of them`,
+    ...listings.flatMap(({ pushes }) => (pushes.caveat === null ? [] : [pushes.caveat])),
+  ];
+  return { prior, oldest, newest, caveat: [...new Set(caveats)].join("; ") };
 }
 
 /** The selected experiment's scoped grade listing and last kept observation. */
@@ -518,6 +626,7 @@ export function readGraded(
     return {
       graded: { reason: reason ?? notRead },
       source: gradeSource(reason, observedAt, publishedAt),
+      pushes: reason ?? notRead,
     };
   }
   const measures = new Set<string>();
@@ -539,5 +648,6 @@ export function readGraded(
       observedAt,
       publishedAt
     ),
+    pushes: sharedPushes(results.map(({ item, pushes }) => ({ measure: item.measure, pushes }))),
   };
 }

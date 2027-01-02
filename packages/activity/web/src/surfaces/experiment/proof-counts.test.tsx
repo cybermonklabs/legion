@@ -9,7 +9,7 @@ const { render, waitFor, within } = await registerDom("http://activity.test/");
 // React DOM checks for a document when it loads, so the cards load after the DOM.
 const { ExperimentProofFacts } = await import("./proof-facts");
 const { experimentProofCounts } = await import("./proof-counts");
-const { fixture, kindsReason, label, mergesNotRead, project } = await import("./page.fixture");
+const { fixture, label, project, proofsUnknown } = await import("./page.fixture");
 
 const window = { from: "2026-12-20T00:00:00.000Z", to: "2026-12-27T00:00:00.000Z" };
 const labelScope = { scope: { kind: "label", project, label }, window } satisfies Selection;
@@ -86,33 +86,54 @@ function showFacts(selection: Selection, answer: () => Response) {
   return { asked, view, [Symbol.dispose]: () => spy.mockRestore() };
 }
 
-test("the merged count is the answer's delivered proofs, of its merges", () => {
-  const read = counts(fixture());
-  expect(read.state === "ready" && read.merged).toEqual({
-    id: "merged-proofs",
-    label: "Merged pull requests that add a proof",
-    value: 9,
-    reason: null,
-    detail: "Of 53 merged pull requests.",
-  });
+const delivered = (item: object) => {
+  const read = counts(item);
+  if (read.state !== "ready") throw new Error(`The counts are ${read.state}.`);
+  return read.delivered;
+};
+
+test("the delivered counts are the grader's point theorems and proved functions added, and a merged pull request counts in neither", () => {
+  const known = [
+    {
+      id: "delivered-proofs:points",
+      label: "Point theorems added",
+      value: 9,
+      reason: null,
+      detail: "From 3 to 12 of 41",
+    },
+    {
+      id: "delivered-proofs:functions",
+      label: "Proved functions added",
+      value: 45,
+      reason: null,
+      detail: "From 100 to 145 of 480; 5 of them linked, 20 not judged",
+    },
+  ];
+  expect(delivered(fixture())).toEqual(known);
+  expect(delivered(fixture({ mergesUnknown: true }))).toEqual(known);
 });
 
-test("a merge read that did not finish leaves the merged count unknown with the server's reason, never zero", () => {
-  const read = counts(fixture({ mergesUnknown: true }));
-  expect(read.state === "ready" && read.merged).toMatchObject({
-    value: null,
-    reason: mergesNotRead,
-  });
-  const kinds = counts(fixture({ kindsUnknown: true }));
-  expect(kinds.state === "ready" && kinds.merged).toMatchObject({
-    value: null,
-    reason: kindsReason,
-  });
+test("a grader count the record does not hold stays unknown with the server's reason, never zero", () => {
+  expect(delivered(fixture({ proofs: "unknown" }))).toEqual(
+    ["points", "functions"].map((kind) =>
+      expect.objectContaining({
+        id: `delivered-proofs:${kind}`,
+        value: null,
+        reason: proofsUnknown,
+        detail: "No graded reading in the window",
+      })
+    )
+  );
 });
 
-test("an experiment with no delivered proof counts 0, which is not an unknown", () => {
-  const read = counts(fixture({ noProofs: true }));
-  expect(read.state === "ready" && read.merged).toMatchObject({ value: 0, reason: null });
+test("a grader count that added none counts 0 and one that fell counts below 0, neither of them unknown", () => {
+  expect(
+    delivered(fixture({ proofs: "none" })).map(({ value, reason }) => [value, reason])
+  ).toEqual([
+    [0, null],
+    [0, null],
+  ]);
+  expect(delivered(fixture({ proofs: "fell" }))[0]).toMatchObject({ value: -2, reason: null });
 });
 
 test("the graded count is the grader's own added built functions, one count for each measure and never a sum", () => {
@@ -186,7 +207,7 @@ test("a measure with no graded run, and a grade read that did not finish, each l
 });
 
 test("the row reads the item route once, heads the counts with its window, and shows each count and an unknown with its reason", async () => {
-  const item = fixture({ mergesUnknown: true });
+  const item = fixture({ proofs: "unknown" });
   item.grades = { reason: null, measures: [measure("boot")] };
   using served = showFacts(labelScope, () => Response.json(item));
   const page = within(served.view.container);
@@ -201,7 +222,18 @@ test("the row reads the item route once, heads the counts with its window, and s
     "/api/v2/projects/WREN/activity/experiments/experiment%3Awren-one",
   ]);
   expect(cards).toEqual([
-    ["merged-proofs", "Merged pull requests that add a proof", "Unknown", `${mergesNotRead}.`],
+    ...(
+      [
+        ["delivered-proofs:points", "Point theorems added"],
+        ["delivered-proofs:functions", "Proved functions added"],
+      ] as const
+    ).map(([id, text]) => [
+      id,
+      text,
+      "Unknown",
+      `${proofsUnknown}.`,
+      "No graded reading in the window",
+    ]),
     [
       "graded-proofs:boot",
       "Built functions the grader adds (boot)",

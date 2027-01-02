@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Coverage } from "../../../shared/contract";
 import { unverifiedIssueSnapshotsReason } from "../../../shared/issue-coverage";
+import { unplacedIssuesDetail as loopReason, noWalkDetail } from "../../model/issue-tree";
 import { checkinSchema } from "./checkin/contract";
 import {
   type OverviewFixture as Fixture,
@@ -28,8 +29,12 @@ const urgent = ["DEMO-6"];
 // issue, DEMO-3 the one done, and DEMO-6 the one that should move. Their records stay.
 const unlinked = ["DEMO-2", "DEMO-3", "DEMO-6"];
 
-async function figures(f: Fixture, root: string) {
-  const query = { root, since: fixtureSince };
+/** The figures of one root, or of a project or all projects, as the routes send them. */
+async function figures(f: Fixture, scope: string | { project: string } | { scope: "all" }) {
+  const query = {
+    ...(typeof scope === "string" ? { root: scope } : { root: null, ...scope }),
+    since: fixtureSince,
+  };
   const overviewResponse = await f.get("/api/overview", query);
   expect(overviewResponse.status).toBe(200);
   const overview = overviewSchema.parse(overviewResponse.body);
@@ -43,6 +48,7 @@ async function figures(f: Fixture, root: string) {
     receipt: overview.receipt.coverage
       .filter(({ source }) => source === "issue snapshots")
       .map(({ state, detail }) => ({ state, detail })),
+    sources: overview.receipt.coverage.map(({ source }) => source),
     values: {
       issues: overview.activity.issues,
       open: work.counts?.open ?? null,
@@ -55,6 +61,7 @@ async function figures(f: Fixture, root: string) {
       changes: checkin.counts?.changes ?? null,
       comments: checkin.counts?.comments ?? null,
       stateChanges: checkin.counts?.stateChanges ?? null,
+      deployed: checkin.counts?.deployed ?? null,
       summaries: checkin.counts?.summaries ?? null,
       decisions: checkin.counts?.decisions ?? null,
     },
@@ -90,6 +97,7 @@ const claimOf = {
   changes: "records",
   comments: "records",
   stateChanges: "records",
+  deployed: "records",
   summaries: "records",
   decisions: "records",
 } as const satisfies Record<keyof Figures["values"], keyof Figures["claims"]>;
@@ -152,6 +160,8 @@ describe("Overview issue figures", () => {
       changes: 4,
       comments: 2,
       stateChanges: 1,
+      // The fixture records no deploy, and the complete receipt proves the 0.
+      deployed: 0,
       summaries: 1,
       decisions: 1,
     });
@@ -180,6 +190,7 @@ describe("Overview issue figures", () => {
       changes: 0,
       comments: 0,
       stateChanges: 0,
+      deployed: 0,
       summaries: 0,
       decisions: 0,
     });
@@ -214,6 +225,8 @@ describe("Overview issue figures", () => {
         changes: 4,
         comments: 2,
         stateChanges: 1,
+        // No deploy is recorded, and no receipt proves that 0.
+        deployed: null,
         summaries: 1,
         decisions: 1,
       });
@@ -413,17 +426,13 @@ describe("Overview issue figures without the ancestor links their parents imply"
   });
 });
 
-const loopReason = (count: number) =>
-  count === 1
-    ? "1 issue in the read model has parents that never reach a top-level issue, because an issue among them names itself or its own descendant as its parent. Its ancestors are unknown."
-    : `${count} issues in the read model have parents that never reach a top-level issue, because an issue among them names itself or its own descendant as its parent. Their ancestors are unknown.`;
-
 // Every snapshot is read, but the parents loop, so the walk places those issues under no root.
+// Dispatch follows the parents of a loop around it, so a chain through a loop repeats its issues.
 describe.each([
   {
     loop: "a parent cycle",
     // DEMO-2 (blocked, with session-one) and DEMO-3 (done, with session-two) name each other.
-    parents: { "DEMO-2": ["DEMO-3", "DEMO-1"], "DEMO-3": ["DEMO-2", "DEMO-1"] },
+    parents: { "DEMO-2": ["DEMO-3", "DEMO-2", "DEMO-3"], "DEMO-3": ["DEMO-2", "DEMO-3", "DEMO-2"] },
     unplaced: 2,
     unknown: ["blocked", "done", "finished", "linkedSessions"],
     series: "unknown",
@@ -431,7 +440,7 @@ describe.each([
   {
     loop: "a parent cycle that leaves the done issue",
     // DEMO-2 (blocked) and DEMO-6 (should move) name each other; DEMO-3 stays done under DEMO-1.
-    parents: { "DEMO-2": ["DEMO-6", "DEMO-1"], "DEMO-6": ["DEMO-2", "DEMO-1"] },
+    parents: { "DEMO-2": ["DEMO-6", "DEMO-2", "DEMO-6"], "DEMO-6": ["DEMO-2", "DEMO-6", "DEMO-2"] },
     unplaced: 2,
     unknown: ["blocked", "shouldMove", "unclaimed"],
     series: "lower bound",
@@ -439,7 +448,7 @@ describe.each([
   {
     loop: "an issue that names itself as parent",
     // DEMO-6 is the one issue that should move.
-    parents: { "DEMO-6": ["DEMO-6", "DEMO-1"] },
+    parents: { "DEMO-6": ["DEMO-6", "DEMO-6"] },
     unplaced: 1,
     unknown: ["shouldMove", "unclaimed"],
     series: "lower bound",
@@ -457,6 +466,17 @@ describe.each([
 
   test("the refresh marks the issue-snapshot receipt partial with the reason", () => {
     expect(page.receipt).toEqual([{ state: "partial", detail: loopReason(unplaced) }]);
+  });
+
+  test("no receipt lists the walk's own issue tree row: a tree states it in its issue snapshots, a project or all projects in its hours", async () => {
+    for (const scope of ["DEMO-1", { project: "DEMO" }, { scope: "all" }] as const) {
+      const { sources } = await figures(looped, scope);
+      expect([scope, sources.includes("issue snapshots"), sources.includes("issue tree")]).toEqual([
+        scope,
+        true,
+        false,
+      ]);
+    }
   });
 
   test("each figure the loop takes issues from is unknown or a lower bound, never 0", () => {
@@ -478,4 +498,78 @@ describe.each([
   test("an empty root under the same receipt shows each figure as unknown", async () => {
     expectUnknown(await figures(looped, "DEMO-99"), loopReason(unplaced));
   });
+
+  test("a project or all projects picks its issues by project, so the loop leaves its counts complete, but each row's tree hours read the walk and are partial", async () => {
+    for (const scope of [{ project: "DEMO" }, { scope: "all" }] as const) {
+      const scoped = await figures(looped, scope);
+      expect([scope, scoped.receipt]).toEqual([scope, [{ state: "complete", detail: null }]]);
+      for (const [name, claim] of Object.entries(scoped.claims))
+        expect([scope, name, claim.state, claim.detail ?? ""]).toEqual([
+          scope,
+          name,
+          "complete",
+          expect.not.stringContaining("never reach a top-level issue"),
+        ]);
+      // A row's tree is its issue and every issue the walk places below it, so the loop can
+      // leave issues out of it.
+      expect([scope, scoped.agentHours]).toEqual([
+        scope,
+        expect.objectContaining({ state: "partial", detail: loopReason(unplaced) }),
+      ]);
+    }
+  });
+});
+
+test("a completion point before any issue of the selection is unknown under the gap, never 0 in scope", async () => {
+  // DEMO-3 is created 6 hours before the cut, so the series has earlier points with nothing in
+  // scope; DEMO-6 names itself, so no receipt proves those 0s.
+  const late = await overviewFixture(":memory:", { urgent, late: ["DEMO-3"] });
+  const looped = await overviewFixture(":memory:", {
+    urgent,
+    late: ["DEMO-3"],
+    parents: { "DEMO-6": ["DEMO-6", "DEMO-6"] },
+  });
+  try {
+    const proved = (await figures(late, "DEMO-3")).history?.points ?? [];
+    expect(proved.some(({ total }) => total === 0)).toBe(true);
+    const page = await figures(looped, "DEMO-3");
+    const points = page.history?.points ?? [];
+    expect(points.at(-1)).toMatchObject({ total: 1, done: 1 });
+    expect(points.filter(({ total }) => total === 0)).toEqual([]);
+    expect(points.filter(({ total }) => total === null).length).toBe(
+      proved.filter(({ total }) => total === 0).length
+    );
+    expect(page.claims.series).toMatchObject({ state: "partial", detail: loopReason(1) });
+  } finally {
+    late.close();
+    looped.close();
+  }
+});
+
+test("a project or all projects whose read model holds no walk receipt reads its tree hours as partial with that reason", async () => {
+  const fixture = await overviewFixture(":memory:", { urgent });
+  const scopes = [{ project: "DEMO" }, { scope: "all" }] as const;
+  try {
+    for (const scope of scopes)
+      expect([scope, (await figures(fixture, scope)).agentHours.state]).toEqual([
+        scope,
+        "complete",
+      ]);
+    // A read model from before the walk had its own receipt holds none until the next refresh.
+    fixture.db.run("DELETE FROM coverage WHERE source = 'issue tree'");
+    for (const scope of scopes) {
+      const read = await figures(fixture, scope);
+      expect([scope, read.agentHours]).toEqual([
+        scope,
+        expect.objectContaining({ state: "partial", detail: noWalkDetail }),
+      ]);
+      expect([scope, read.receipt]).toEqual([scope, [{ state: "complete", detail: null }]]);
+    }
+    // An issue tree checks its ancestor links against the parents itself.
+    expect((await figures(fixture, "DEMO-1")).receipt).toEqual([
+      { state: "complete", detail: null },
+    ]);
+  } finally {
+    fixture.close();
+  }
 });

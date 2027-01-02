@@ -23,6 +23,7 @@ import {
   NoRows,
   Period,
   ReadThrough,
+  recorded,
   Timestamp,
 } from "./layout";
 import { PagedRows, readOverviewPage } from "./pages";
@@ -151,7 +152,10 @@ function DoneIssueRow({ issue, claims }: { issue: CheckinDoneIssue; claims: Chec
         <Claimed quiet figure="merged" claim={claims.merged} value={issue.merges}>
           {(merges) => (
             <>
-              {formatCount(merges)} merged pull request{merges === 1 ? "" : "s"}
+              {formatCount(merges)}
+              {recorded(claims.merged)
+                ? ` pull request${merges === 1 ? "" : "s"} recorded as merged`
+                : ` merged pull request${merges === 1 ? "" : "s"}`}
               {issue.newestMerge && (
                 <>
                   {" "}
@@ -169,7 +173,7 @@ function DoneIssueRow({ issue, claims }: { issue: CheckinDoneIssue; claims: Chec
         {claims.agentHours.state !== "unknown" && issue.agentMs === null ? (
           <span className="overview-gap" data-row-hours="none">
             {" · agent hours not known: no agent records for this tree in the window"}
-            {claims.agentHours.detail && ` ${claims.agentHours.detail}`}
+            {claims.agentHours.detail && `. ${claims.agentHours.detail}`}
           </span>
         ) : (
           <Claimed
@@ -182,6 +186,7 @@ function DoneIssueRow({ issue, claims }: { issue: CheckinDoneIssue; claims: Chec
               <span data-row-hours={ms}>
                 {" · "}
                 {hours.format(ms / 3_600_000)} agent hours
+                {recorded(claims.agentHours) && " recorded"}
               </span>
             )}
           </Claimed>
@@ -196,7 +201,13 @@ function DoneIssueRow({ issue, claims }: { issue: CheckinDoneIssue; claims: Chec
       >
         {(reasons) => (
           <p className="overview-meta" data-row-open={issue.key}>
-            Open: {reasons.map(({ label, count }) => `${label} ${formatCount(count)}`).join(" · ")}
+            Open:{" "}
+            {reasons
+              .map(
+                ({ label, count }) =>
+                  `${label} ${formatCount(count)}${recorded(claims.openPulls) ? " recorded" : ""}`
+              )
+              .join(" · ")}
           </p>
         )}
       </Claimed>
@@ -210,7 +221,9 @@ function DoneIssueRow({ issue, claims }: { issue: CheckinDoneIssue; claims: Chec
       {rest.length > 0 && (
         <details data-row-more={issue.key}>
           {/* The row's meta line already gives the whole count, so this names the rest only. */}
-          <summary>{`Show ${formatCount(rest.length)} more`}</summary>
+          <summary data-count-claim={claims.merged.state}>
+            {`Show ${formatCount(rest.length)} more${recorded(claims.merged) ? " recorded" : ""}`}
+          </summary>
           <ul className="overview-list">
             {rest.map((pull) => (
               <MergedRow key={`${pull.repository}#${pull.number}`} row={pull} />
@@ -375,7 +388,7 @@ export function DoneFigure({
           <>
             <Claimed figure="merged" claim={claims.merged} value={checkin.pullCounts}>
               {({ merged }) =>
-                `${formatCount(merged)} ${merged === 1 ? "pull request" : "pull requests"} merged`
+                `${formatCount(merged)} ${merged === 1 ? "pull request" : "pull requests"}${recorded(claims.merged) ? " recorded as" : ""} merged`
               }
             </Claimed>
             {mergedShown ? ", " : <br />}
@@ -385,7 +398,9 @@ export function DoneFigure({
               value={checkin.counts?.finished}
               unknownLabel="Unknown count of issues done"
             >
-              {(finished) => `${formatCount(finished)} ${finished === 1 ? "issue" : "issues"} done`}
+              {(finished) =>
+                `${formatCount(finished)} ${finished === 1 ? "issue" : "issues"}${recorded(claims.finished) ? " recorded as" : ""} done`
+              }
             </Claimed>
           </>
         ) : pending ? (
@@ -414,7 +429,9 @@ export function NotMergedFigure({
       value={
         checkin ? (
           <Claimed figure="openPulls" claim={checkin.claims.openPulls} value={checkin.notMerged}>
-            {({ total }) => `${formatCount(total)} open pull requests`}
+            {({ total }) =>
+              `${formatCount(total)} open ${total === 1 ? "pull request" : "pull requests"}${recorded(checkin.claims.openPulls) ? " recorded" : ""}`
+            }
           </Claimed>
         ) : pending ? (
           "Loading…"
@@ -447,6 +464,7 @@ export function NotMergedFigure({
                       >
                         {formatCount(count)}
                       </a>
+                      {recorded(checkin.claims.openPulls) && " recorded"}
                     </li>
                   ))}
                 </ul>
@@ -484,9 +502,23 @@ export function ProductionFigure({
       value={
         checkin ? (
           <Claimed figure="production" claim={checkin.claims.production} value={checkin.production}>
-            {({ inProduction, partly, waiting }) =>
-              `${formatCount(inProduction)} ${inProduction === 1 ? "merge" : "merges"} live, ${formatCount(partly)} partly, ${formatCount(waiting)} waiting for a deploy`
-            }
+            {({ inProduction, partly, waiting }) => {
+              // Each count is a lower bound under a partial claim, so each reads "recorded", and a
+              // 0 there proves nothing, so the server leaves it null: that count reads unknown,
+              // and the card states the claim's reason.
+              const as = recorded(checkin.claims.production) ? " recorded as" : "";
+              return [
+                inProduction === null
+                  ? "Merges live unknown"
+                  : `${formatCount(inProduction)} ${inProduction === 1 ? "merge" : "merges"}${as} live`,
+                partly === null
+                  ? "partly live unknown"
+                  : `${formatCount(partly)}${as} partly${as ? " live" : ""}`,
+                waiting === null
+                  ? "waiting for a deploy unknown"
+                  : `${formatCount(waiting)}${as} waiting for a deploy`,
+              ].join(", ");
+            }}
           </Claimed>
         ) : pending ? (
           "Loading…"
@@ -515,10 +547,19 @@ export function ProductionFigure({
                     </>
                   )}
                   {notKnown > 0 && (
-                    <p data-production-not-known={notKnown}>
-                      Not known for {formatCount(notKnown)}:{" "}
+                    <p
+                      data-production-not-known={notKnown}
+                      data-count-claim={checkin.claims.production.state}
+                    >
+                      Not known for {formatCount(notKnown)}
+                      {recorded(checkin.claims.production) &&
+                        ` recorded ${notKnown === 1 ? "merge" : "merges"}`}
+                      :{" "}
                       {reasons
-                        .map(({ reason, merges }) => `${reason} (${formatCount(merges)})`)
+                        .map(
+                          ({ reason, merges }) =>
+                            `${reason} (${formatCount(merges)}${recorded(checkin.claims.production) ? " recorded" : ""})`
+                        )
                         .join("; ")}
                       .
                     </p>
@@ -703,10 +744,22 @@ export function IssueRows({
   since,
   observedAt,
   reload,
-}: Omit<ColumnProps, "selection" | "error" | "apply">) {
+  said,
+}: Omit<ColumnProps, "selection" | "error" | "apply"> & {
+  /** The gap sentences the page's line of gaps already states. */
+  said: readonly string[];
+}) {
   if (!checkin || receipt.scope.kind === "experiments") return null;
   const { claims } = checkin;
+  const hoursGap = unsaidGaps(claims.agentHours, said);
   const { rows } = listReader(receipt, since, observedAt, reload);
+  // The rows are the issues done or merged since the checkpoint, so they are every such issue only
+  // when both counts are complete: under a count that is not, the rows are what the records hold.
+  const bound = [claims.finished, claims.merged].find(({ state }) => state !== "complete");
+  const rowsClaim: Coverage =
+    claims.doneThrough.state === "complete" && bound
+      ? { ...claims.doneThrough, state: "partial", detail: bound.detail }
+      : claims.doneThrough;
   return (
     <Card id="issue-rows" title="What the agents worked on since the checkpoint">
       <p className="overview-muted">
@@ -714,22 +767,21 @@ export function IssueRows({
           {(at) => (
             <>
               Agent hours of each tree, <Period from={at} to={checkin.asOf} />.
+              {hoursGap.length > 0 && (
+                <span className="overview-gap" data-hours-gap>
+                  {hoursGap.join(" ")}
+                </span>
+              )}
             </>
           )}
         </Claimed>
       </p>
-      <Claimed
-        block
-        quiet
-        figure="issueRows"
-        claim={claims.doneThrough}
-        value={checkin.doneByIssue}
-      >
+      <Claimed block quiet figure="issueRows" claim={rowsClaim} value={checkin.doneByIssue}>
         {(done) => (
           <PagedRows
-            {...rows("doneByIssue", { rows: done.rows, next: done.next }, claims.doneThrough)}
+            {...rows("doneByIssue", { rows: done.rows, next: done.next }, rowsClaim)}
             empty="No merge or issue done recorded after this checkpoint"
-            more={`Show all ${formatCount(done.total)} ${done.total === 1 ? "issue" : "issues"}`}
+            more={`Show all ${formatCount(done.total)}${recorded(rowsClaim) ? " recorded" : ""} ${done.total === 1 ? "issue" : "issues"}`}
             render={(issue) => <DoneIssueRow key={issue.key} issue={issue} claims={claims} />}
           />
         )}
@@ -765,6 +817,7 @@ export function RecordsCard({
             <section className="overview-group" aria-label="Changes">
               <h3 className="overview-item-title">
                 Changes{known.changes !== null && ` ${formatCount(known.changes)}`}
+                {known.changes !== null && recorded(claims.records) && " recorded"}
               </h3>
               <Claimed block figure="changes" claim={claims.records} value={known.changes}>
                 {() => (
@@ -782,6 +835,7 @@ export function RecordsCard({
               <h3 className="overview-item-title">
                 Decisions in comments
                 {known.decisions !== null && ` ${formatCount(known.decisions)}`}
+                {known.decisions !== null && recorded(claims.records) && " recorded"}
               </h3>
               <p className="overview-section-note overview-muted">
                 These requests appear in comments. This list does not say whether anyone answered

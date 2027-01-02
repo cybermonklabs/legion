@@ -15,13 +15,19 @@ export type StoreReader = {
   proveReplica?(signal: AbortSignal): Promise<void>;
 };
 
-/** A read the store answered with an error. `storeText` keeps the start of the store's own text. */
+/**
+ * A read the store answered with an error. `storeText` keeps the start of the store's own text.
+ * `statement` names the read's statement (`statementLabel`) and `queryId` is the store's ID of the
+ * query, from `X-ClickHouse-Query-Id`, so an operator can find it without its text.
+ */
 export class StoreResponseError extends Error {
   constructor(
     readonly status: number,
     readonly clickHouseCode?: number,
     readonly storeText = "",
-    readonly replicaBackend?: string
+    readonly replicaBackend?: string,
+    readonly queryId?: string,
+    readonly statement?: string
   ) {
     super(
       clickHouseCode === undefined
@@ -49,7 +55,9 @@ function answerText(utf8: TextDecoder, bytes?: Uint8Array): string {
 export class UnreadSessionsError extends Error {
   constructor(
     readonly sessions: readonly { host: string; sessionId: string }[],
-    readonly clickHouseCode: number
+    readonly clickHouseCode: number,
+    /** The last refused part's read, which names its statement and query. */
+    readonly last?: Pick<StoreResponseError, "statement" | "queryId">
   ) {
     super(
       `The activity store did not answer the read of ${sessions.length} sessions (ClickHouse ${clickHouseCode}).`
@@ -68,7 +76,14 @@ export class UnreadIssuesError extends StoreResponseError {
     readonly issueKeys: readonly string[],
     cause: StoreResponseError
   ) {
-    super(cause.status, cause.clickHouseCode, cause.storeText);
+    super(
+      cause.status,
+      cause.clickHouseCode,
+      cause.storeText,
+      undefined,
+      cause.queryId,
+      cause.statement
+    );
     this.name = "UnreadIssuesError";
     this.message = `The activity store did not answer the read of ${issueKeys.length} issue${issueKeys.length === 1 ? "" : "s"} (ClickHouse ${cause.clickHouseCode}).`;
   }
@@ -254,15 +269,21 @@ export function isRecoveryReadFailure(error: unknown) {
   );
 }
 
+/** The statement label and the store's query ID of a failed read, as the operator's line shows them. */
+function namedRead(read: Pick<StoreResponseError, "statement" | "queryId"> | undefined) {
+  return `${read?.statement ? `, statement ${read.statement}` : ""}${read?.queryId ? `, query id ${read.queryId}` : ""}`;
+}
+
 /**
  * What an operator needs to know about a failed read or write: the error's class and its store,
- * HTTP or SQLite code. Never the query text, an answer, or a connection's address.
+ * HTTP or SQLite code, and for a store read its statement's label and the store's query ID. Never
+ * the query text, its parameters, an answer, the store's error text, or a connection's address.
  */
 export function operatorCause(error: unknown): string {
   if (error instanceof ReplicaCutError) return `ReplicaCutError (${error.reason})`;
   if (error instanceof UnreadSessionsError) {
     const sessions = error.sessions.length;
-    return `UnreadSessionsError (ClickHouse ${error.clickHouseCode}, ${sessions} session${sessions === 1 ? "" : "s"})`;
+    return `UnreadSessionsError (ClickHouse ${error.clickHouseCode}, ${sessions} session${sessions === 1 ? "" : "s"}${namedRead(error.last)})`;
   }
   if (error instanceof HostCoverageError)
     return `HostCoverageError (${error.hosts.map(({ host, status }) => `${host} ${status}`).join(", ")})`;
@@ -276,10 +297,10 @@ export function operatorCause(error: unknown): string {
       : `StoreIncompleteError (${error.received} of ${error.expected} rows)`;
   if (error instanceof StoreResponseError)
     return error.clickHouseCode === undefined
-      ? `StoreResponseError (HTTP ${error.status})`
-      : `StoreResponseError (ClickHouse ${error.clickHouseCode})`;
+      ? `StoreResponseError (HTTP ${error.status}${namedRead(error)})`
+      : `StoreResponseError (ClickHouse ${error.clickHouseCode}${namedRead(error)})`;
   if (error instanceof StoreUnavailableError)
-    return `StoreUnavailableError (${recoveryFailureSummary(error)})`;
+    return `StoreUnavailableError (${recoveryFailureSummary(error)}${namedRead(error.cause instanceof StoreResponseError ? error.cause : undefined)})`;
   const code = (error as { code?: unknown } | null)?.code;
   // `name` holds the class a runtime error reports, which `constructor.name` does not: Bun's
   // SQLiteError is built from Error, and its constructor says so. A name of another shape, or
@@ -515,6 +536,26 @@ function statementText(sql: string) {
   return text;
 }
 
+const statementNames = new Map<string, string>();
+
+/** Names statements for the operator's lines, which never carry a statement's text. */
+export function nameStatements(named: Iterable<readonly [name: string, sql: string]>) {
+  for (const [name, sql] of named) statementNames.set(sql, name);
+}
+
+/**
+ * A fixed label of a statement that holds none of its text: the name `nameStatements` gave it, else
+ * the label of its leading comment (`/* pulls:credits *\/`), else `sql-` and the start of the
+ * SHA-256 of its text.
+ */
+export function statementLabel(sql: string): string {
+  const named = statementNames.get(sql);
+  if (named !== undefined) return named;
+  const comment = /^\s*\/\*\s*([A-Za-z][\w:.-]{0,80})\s*\*\//.exec(sql)?.[1];
+  if (comment !== undefined) return comment;
+  return `sql-${new Bun.CryptoHasher("sha256").update(sql).digest("hex").slice(0, 12)}`;
+}
+
 function namesGradedRuns(value: Param): boolean {
   if (typeof value === "number") return false;
   if (typeof value === "string") return gradedRuns.test(value);
@@ -655,11 +696,14 @@ export function createReader(
       });
       if (!response.ok || response.headers.has("X-ClickHouse-Exception-Code")) {
         const code = response.headers.get("X-ClickHouse-Exception-Code");
+        const id = response.headers.get("X-ClickHouse-Query-Id") ?? queryId;
         throw new StoreResponseError(
           response.status,
           code && /^\d+$/.test(code) ? Number(code) : undefined,
           await errorText(response),
-          response.headers.get("X-ClickHouse-Server-Display-Name") ?? undefined
+          response.headers.get("X-ClickHouse-Server-Display-Name") ?? undefined,
+          id && /^[\w.:-]{1,128}$/.test(id) ? id : undefined,
+          statementLabel(sql)
         );
       }
       if (!response.body) throw new StoreAnswerError("The activity store returned no answer body.");
