@@ -1,0 +1,11 @@
+{
+  "properties": {
+    "state_url": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "state_url"
+  ],
+  "type": "object"
+}

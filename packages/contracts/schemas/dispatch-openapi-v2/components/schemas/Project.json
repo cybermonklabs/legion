@@ -1,6 +1,10 @@
 {
   "additionalProperties": false,
   "properties": {
+    "controller": {
+      "$ref": "#/components/schemas/Controller",
+      "description": "With include=controller, the record of the project's Legion controller."
+    },
     "created_at": {
       "format": "date-time",
       "type": "string"

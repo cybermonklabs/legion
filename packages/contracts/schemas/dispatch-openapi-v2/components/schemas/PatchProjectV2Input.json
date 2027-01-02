@@ -10,6 +10,16 @@
         }
       ]
     },
+    "daemon": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/ProjectDaemonInput"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "default_assignee": {
       "type": [
         "null",

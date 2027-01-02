@@ -1,0 +1,42 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "revision": {
+      "description": "The highest daemon revision that was accepted, or null before the first publication. A manual clear does not change it.",
+      "minimum": 0,
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "session": {
+      "description": "The session that controls P0 writes, or null where no session holds that authority.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "status_session": {
+      "description": "The registered controller for status writes, or null where no session holds that authority.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "written_at": {
+      "description": "When session last changed, or null where it never has.",
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "session",
+    "status_session",
+    "written_at",
+    "revision"
+  ],
+  "type": "object"
+}
