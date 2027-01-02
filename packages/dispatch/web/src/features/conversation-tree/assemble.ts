@@ -57,7 +57,7 @@ export interface AssembledTree {
   readonly byAddress: ReadonlyMap<string, string>;
 }
 
-const NONE_ASKED_BACK: ReadonlySet<string> = new Set();
+export const NONE_ASKED_BACK: ReadonlySet<string> = new Set();
 
 export function rowIdOf(kind: string, id: string): string {
   return `${kind}/${id}`;

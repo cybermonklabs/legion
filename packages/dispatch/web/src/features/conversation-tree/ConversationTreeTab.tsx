@@ -287,7 +287,15 @@ function ReadersTree({
     () => treeMap(tree, maySettle, reader, askedBack),
     [askedBack, maySettle, reader, tree]
   );
-  const { here, marks } = useTreePoint(tree, itemOf, lines.live, reader, askedBack);
+  const [askedBackAtOpening, setAskedBackAtOpening] = useState<ReadonlySet<string>>();
+  const { here, marks } = useTreePoint(
+    tree,
+    itemOf,
+    lines.live,
+    reader,
+    askedBack,
+    askedBackAtOpening
+  );
 
   const afterOwnScroll = useRef<() => void>(() => {});
   const focusRow = useCallback((id: string, scroll: boolean) => {
@@ -461,6 +469,7 @@ function ReadersTree({
   useEffect(() => {
     if (opened.current || read.loading || read.error !== null || read.first === undefined) return;
     opened.current = true;
+    setAskedBackAtOpening(askedBack);
     if (tree.rows.size === 0 && lines.lines.length === 0 && mayWrite) {
       stopWatching.current();
       if (!window.matchMedia(TOUCH_FIRST).matches) lines.open({ after: null, parent: null });
