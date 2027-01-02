@@ -4,7 +4,7 @@
 #     OUT/bin      the services, the daemon, the Kubernetes control plane, the Sandbox controller
 #     OUT/legion   what the worker image holds at /opt/legion
 #     OUT/web      Dispatch's pages
-#   It needs go, bun, jq, curl and git with the history of origin/main. Run `bun install` first.
+#   It needs go, bun, npm, jq, curl and git with the history of origin/main. Run `bun install` first.
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -83,6 +83,10 @@ scripted() {
   plugin plugins/pi-dispatch dist/extension.js
   (cd packages/claude-envoy && bun scripts/build.ts --out "$out/legion/claude-envoy")
   cp -R packages/pi-legion/preload "$out/legion/preload"
+  mkdir "$out/legion/codex-acp"
+  cp packages/daemon/docker/codex-acp/package{,-lock}.json "$out/legion/codex-acp/"
+  (cd "$out/legion/codex-acp" && npm ci --ignore-scripts --omit=dev --omit=optional --no-audit --no-fund)
+  sh packages/daemon/docker/change-acp-adapter.sh "$out/legion/codex-acp"
   cd packages/dispatch
   bun run build:contracts
   bun run build:web

@@ -38,11 +38,12 @@ without one. COMMAND finds kubectl for the copy on its PATH, and AGENT_SYSTEM na
 the address of each part. Exit: COMMAND's own, or 2 when the copy did not start.
 MODEL_TOKEN_COMMAND prints the key of the model; the copy runs it again every ten minutes.
 
-  --program PROGRAM        omp or claude-code, for every role of an issue but the architect (omp)
+  --program PROGRAM        omp, claude-code or codex, for every role of an issue but the architect (omp)
   --settings FILE          a piece of legion.yaml, laid over the copy's own
   --without-plugins        the pods do not have the Envoy and Legion plugins of the image
   --model URL              the base URL of Anthropic's messages API ($MODEL_GATEWAY_URL)
-  --model-name NAME        the model of every agent (claude-sonnet-5-6)
+  --model-name NAME        the model of every agent but Codex (claude-sonnet-5-6)
+  --codex-model NAME       the model of Codex, which it asks for at URL/v1 (gpt-6.2-sol-daybreak)
   --services-only          start PostgreSQL, NATS, the listener and Dispatch alone
   --addresses FILE         write where each part is, once all are healthy, as JSON
   --listen HOST            the address of each service (127.0.0.1)
@@ -64,6 +65,7 @@ const { values, positionals } = parseArgs({
     program: { ...text, default: "omp" },
     model: { ...text, default: process.env.MODEL_GATEWAY_URL ?? "http://127.0.0.1:1" },
     "model-name": { ...text, default: "claude-sonnet-5-6" },
+    "codex-model": { ...text, default: "gpt-6.2-sol-daybreak" },
     "services-only": { type: "boolean" },
     addresses: text,
     listen: { ...text, default: "127.0.0.1" },
@@ -79,7 +81,7 @@ const { values, positionals } = parseArgs({
   },
   allowPositionals: true,
 });
-const backend = { omp: "omp", "claude-code": "claude" }[values.program];
+const backend = { omp: "omp", "claude-code": "claude", codex: "codex" }[values.program];
 if (values.help || !backend || !values.binaries || !existsSync(join(values.binaries, "commit"))) {
   console.error(usage);
   process.exit(values.help ? 0 : 2);
@@ -293,6 +295,7 @@ async function start() {
     model: {
       url: doors.model,
       name: values["model-name"],
+      codex: values["codex-model"],
       tokenCommand: process.env.MODEL_TOKEN_COMMAND,
     },
     addresses: { ...doors, daemonOwn, host: doorsHost, nats: `nats://${natsName}:${ports.nats}` },

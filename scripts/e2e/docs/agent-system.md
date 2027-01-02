@@ -61,7 +61,8 @@ A model behind `https` or behind a path has no door there, and the pods reach it
 - `AGENT_ROLES_ENVOY_URL` and `AGENT_ROLES_ENVOY_TOKEN_FILE`, for a caller that speaks with the listener itself.
 
 `--settings FILE` lays a piece of `legion.yaml` over that of the copy, for a case that needs another limit or another list of roles.
-`--program claude-code` lets Claude Code run the roles that `acp_roles` names, and the architect stays with Oh My Pi.
+`--program claude-code` or `--program codex` lets Claude Code or Codex run the roles that `acp_roles` names, and the architect stays with Oh My Pi.
+Codex itself comes from the worker image, its adapter from the build, and it starts only where the pods have `NATS_AUTH: broker`.
 `MODEL_TOKEN_COMMAND` runs again every ten minutes, and the agents read the new key from a file.
 
 `--services-only` starts PostgreSQL, NATS, the listener and Dispatch alone, for a case without agents.
