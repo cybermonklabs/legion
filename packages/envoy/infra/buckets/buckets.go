@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/flagerr"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsurl"
 )
 
 type Runner func(ctx context.Context, name string, args ...string) ([]byte, error)
@@ -234,7 +235,7 @@ func command(ctx context.Context, clk clock.Clock, env func(string) (string, boo
 		stderrf(stderr, "envoy-infra buckets: %s\n", refusal)
 		return 2
 	}
-	service, refusal := serviceReader(env, flags, tokenFile, googleAudience, breakGlass)
+	service, refusal := serviceReader(env, flags, natsURL, tokenFile, googleAudience, breakGlass)
 	if refusal != "" {
 		stderrf(stderr, "envoy-infra buckets: %s\n", refusal)
 		return 2
@@ -704,7 +705,7 @@ const (
 
 var credentialVariables = [...]string{natscred.NkeySeedFileEnvVar, natscred.NkeySeedEnvVar, natscred.ServiceTokenFileEnvVar, natscred.ServiceGoogleAudienceEnvVar}
 
-func serviceReader(env func(string) (string, bool), flags *flag.FlagSet, tokenFile, googleAudience string, breakGlass bool) (natscred.TokenReader, string) {
+func serviceReader(env func(string) (string, bool), flags *flag.FlagSet, natsURL, tokenFile, googleAudience string, breakGlass bool) (natscred.TokenReader, string) {
 	var named []string
 	flags.Visit(func(set *flag.Flag) {
 		if set.Name == "token-file" || set.Name == "google-audience" {
@@ -724,9 +725,15 @@ func serviceReader(env func(string) (string, bool), flags *flag.FlagSet, tokenFi
 			return nil, named[0] + " signs in as the buckets service, and " + variable + " is set in the environment; a run connects to NATS as one identity, so unset it"
 		}
 	}
+	if strings.Contains(natsURL, "@") {
+		return nil, named[0] + " signs in as the buckets service, and the --nats URL carries a user name or password, which the NATS client would present in place of the service's token (not echoed): give the URL without it"
+	}
 	if named[0] == "--token-file" {
 		if tokenFile == "" {
 			return nil, "--token-file is set but names no file"
+		}
+		if info, err := os.Stat(tokenFile); err == nil && !info.Mode().IsRegular() {
+			return nil, "--token-file names no regular file, and a read of anything else, such as a named pipe, can wait without end: name the file that holds the token"
 		}
 		return natscred.ServiceFile(tokenFile, "--token-file"), ""
 	}
@@ -744,6 +751,10 @@ func connect(ctx context.Context, stderr io.Writer, natsURL string, service nats
 	}
 	var keeper natscred.Keeper
 	if service != nil {
+		if _, _, why := natsurl.Check([]string{natsURL}); why != "" {
+			stderrf(stderr, "%s\n", unreadableURL)
+			return nil
+		}
 		if _, err := service.Read(); err != nil {
 			stderrf(stderr, "envoy-infra buckets: connect: %v\n", err)
 			return nil

@@ -10,6 +10,7 @@ go_library(
         "//packages/envoy/infra/internal/flagerr",
         "//packages/envoy/internal/bus",
         "//packages/envoy/natscred",
+        "//packages/envoy/natsurl",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],
@@ -42,7 +43,9 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/natscred",
         "//packages/envoy/roundtrip",
+        "@com_github_nats_io_jwt_v2//:jwt",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_nats_io_nkeys//:nkeys",
     ],
 )

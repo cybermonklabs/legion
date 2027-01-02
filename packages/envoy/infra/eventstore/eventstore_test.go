@@ -2,6 +2,7 @@ package eventstore_test
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/xml"
 	"os"
 	"os/exec"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/eventstoreaccess"
@@ -240,6 +242,69 @@ func TestReaderEnvRefusesAURLItCannotJoin(t *testing.T) {
 				require.NotContains(t, err.Error(), seed)
 			})
 		}
+	}
+}
+
+func readerGrant() testnats.Grant {
+	return testnats.Grant{Publish: testnats.GrantRules{Allow: []string{"$JS.API.INFO"}}, Subscribe: testnats.GrantRules{Allow: []string{"_INBOX.>"}}}
+}
+
+func signIn(urls, user, password string) error {
+	conn, err := natsgo.Connect(urls, natsgo.UserInfo(user, password), natsgo.NoReconnect())
+	if err != nil {
+		return err
+	}
+	conn.Close()
+	return nil
+}
+
+func readerValues(env []eventstore.EnvVar) map[string]string {
+	values := map[string]string{}
+	for _, v := range env {
+		values[v.Name] = v.Value
+	}
+	return values
+}
+
+func TestTheTokenReadersEnvironmentSignsInWithThePlatformsPassword(t *testing.T) {
+	t.Parallel()
+	token := "reader-token-" + rand.Text()
+	hub := testnats.StartGranted(t, testnats.GrantedUser{User: natscred.ClickHouseUser, Password: token, Grant: readerGrant()})
+	env, err := eventstore.ReaderTokenEnv([]string{hub.URL()}, "store:9000")
+	require.NoError(t, err)
+	values := readerValues(env)
+
+	require.NoError(t, signIn(values[eventstore.ReaderNATSURLsEnv], values[eventstore.ReaderNATSUserEnv], token),
+		"the reader's URLs and user with the platform's token as the password")
+	refused := signIn(values[eventstore.ReaderNATSURLsEnv], values[eventstore.ReaderNATSUserEnv], "refused-token-"+rand.Text())
+	require.Error(t, refused, "control: a token the hub does not hold")
+	require.Contains(t, strings.ToLower(refused.Error()), "authorization violation")
+}
+
+func TestTheTokenReaderRefusesAURLThatCarriesACredential(t *testing.T) {
+	t.Parallel()
+	token, password := "reader-token-"+rand.Text(), "other-password-"+rand.Text()
+	hub := testnats.StartGranted(t,
+		testnats.GrantedUser{User: natscred.ClickHouseUser, Password: token, Grant: readerGrant()},
+		testnats.GrantedUser{User: "other", Password: password, Grant: readerGrant()})
+	host := strings.TrimPrefix(hub.URL(), "nats://")
+	withCredential := "nats://other:" + password + "@" + host
+
+	require.NoError(t, signIn(withCredential, natscred.ClickHouseUser, "refused-token-"+rand.Text()),
+		"control: the NATS client signs in with the URL's credential in place of the password it is given")
+	for _, row := range []struct{ name, url string }{
+		{"a user name and password", withCredential},
+		{"a token as the user name", password + "@" + host},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := eventstore.ReaderTokenEnv([]string{hub.URL(), row.url}, "store:9000")
+			var refused *core.InputError
+			require.ErrorAs(t, err, &refused)
+			require.Equal(t, "natsUrls", refused.Input)
+			require.ErrorContains(t, err, "natsUrls[1] carries a user name or password, which the NATS client would present in place of the reader's token (not echoed)")
+			require.NotContains(t, err.Error(), password)
+		})
 	}
 }
 

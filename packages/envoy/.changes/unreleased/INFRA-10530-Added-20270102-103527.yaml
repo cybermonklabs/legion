@@ -1,7 +1,7 @@
 kind: Added
 body: |-
-    `envoy-infra buckets create` and `check` sign in through the auth service's NATS callout as the buckets service with `--token-file`, which reads a renewed token again at each login, or with `--google-audience`, in place of a stored nkey seed. Either flag refuses a NATS credential variable in the environment and `--break-glass`.
-    The event store reader has a token form, `eventstore.ReaderTokenConfig` and `eventstore.ReaderTokenEnv`: it signs in to NATS as user `clickhouse` with the platform token that `LEGION_READER_NATS_PASSWORD` holds, in place of an nkey seed file.
+    `envoy-infra buckets create` and `check` sign in through the auth service's NATS callout as the buckets service with `--token-file`, which reads a renewed token again at each login, or with `--google-audience`, in place of a stored nkey seed. The auth service admits that token only with a broker that has the `buckets` service kind and a `buckets/-/*=<account>` entry in `BROKER_NATS_SERVICES`. Either flag refuses a NATS credential variable in the environment, `--break-glass` and a user name or password in the `--nats` URL; `--token-file` also refuses a path that names no regular file.
+    The event store reader has a token form, `eventstore.ReaderTokenConfig` and `eventstore.ReaderTokenEnv`: it signs in to NATS as user `clickhouse` with the platform token that `LEGION_READER_NATS_PASSWORD` holds, in place of an nkey seed file. The auth service admits that token only with a broker that has the `clickhouse` service kind and a `clickhouse/-/*=<account>` entry in `BROKER_NATS_SERVICES`; an older broker takes the password for a NATS user JWT and refuses it. `ReaderTokenEnv` refuses a NATS URL that carries a user name or password.
 time: 2027-01-02T10:35:27Z
 custom:
     Issue: INFRA-10530

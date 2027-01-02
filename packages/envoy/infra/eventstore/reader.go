@@ -53,12 +53,20 @@ func ReaderEnv(natsURLs []string, nkeyFile, clickHouseAddress string) ([]EnvVar,
 
 // ReaderTokenEnv is the environment of ReaderTokenConfig but for the two passwords: the reader signs in to
 // NATS as natscred.ClickHouseUser, which the auth service admits with a platform token of the account that
-// its clickhouse entry lists. The platform sets ReaderNATSPasswordEnv from that token and ReaderPasswordEnv
-// from the ClickHouse password.
+// its clickhouse entry lists. That entry, clickhouse/-/*=<account> in BROKER_NATS_SERVICES, needs a broker
+// that has the clickhouse service kind; an older one takes every password of user clickhouse for a NATS user
+// JWT and refuses the token. The platform sets ReaderNATSPasswordEnv from that token and ReaderPasswordEnv
+// from the ClickHouse password. It refuses a URL that carries a user name or password, which the NATS client
+// would present in place of the token.
 func ReaderTokenEnv(natsURLs []string, clickHouseAddress string) ([]EnvVar, error) {
 	urls, err := readerURLs(natsURLs)
 	if err != nil {
 		return nil, err
+	}
+	for i, u := range natsURLs {
+		if strings.Contains(u, "@") {
+			return nil, core.InputErrorf("natsUrls", "natsUrls[%d] carries a user name or password, which the NATS client would present in place of the reader's token (not echoed): give the URL without it", i)
+		}
 	}
 	return []EnvVar{
 		{ReaderNATSURLsEnv, urls},

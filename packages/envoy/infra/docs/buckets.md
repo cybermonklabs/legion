@@ -57,9 +57,15 @@ Under the callout, the command signs in as the buckets service and holds no seed
 so a sidecar that renames a renewed token into place, such as an AWS role token writer, keeps it signed in.
 `--google-audience AUDIENCE` presents this machine's Google identity token for that audience instead.
 The auth service decides the grant from the token's account.
+It admits the buckets service only where `BROKER_NATS_SERVICES` lists a `buckets/-/*=<account>` entry for that account,
+which needs a broker release that has the `buckets` service kind;
+an older broker refuses the token, and the command then exits 1 with the server's authorization refusal.
 Give one of the two flags, with no NATS credential variable in the environment
-(`NATS_NKEY_SEED_FILE`, `NATS_NKEY_SEED`, `NATS_SERVICE_TOKEN_FILE` or `NATS_SERVICE_GOOGLE_AUDIENCE`) and no `--break-glass`:
+(`NATS_NKEY_SEED_FILE`, `NATS_NKEY_SEED`, `NATS_SERVICE_TOKEN_FILE` or `NATS_SERVICE_GOOGLE_AUDIENCE`), no `--break-glass`
+and no user name or password in the `--nats` URL, which the NATS client would present in place of the token:
 the command refuses a second identity with exit 2 and reads no token.
+It also refuses with exit 2 a `--token-file` that names no regular file, such as a named pipe, whose read can wait without end,
+and it checks the form of the `--nats` URL before it reads a token.
 
 ```sh
 envoy-infra buckets create --nats nats://<hub>:4222 --replicas 3 --token-file /run/envoy/nats-token
