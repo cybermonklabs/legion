@@ -79,6 +79,7 @@ type ComparisonReader struct {
 	words             CheckWordsMemo
 	ReadOnly          bool `json:"-" dispatch:"private"`
 	resultBases       bool
+	only              map[string]bool
 	at                string
 	repos             map[string]core.RepositoryAnswer
 	repositoryIDs     map[string]repositoryIDAnswer
@@ -223,6 +224,7 @@ func (c *ComparisonReader) Answer(ctx context.Context, check *displaymodel.Check
 	compared := c.comparisonOf(ctx, check)
 	check.ComparedWith = compared.served()
 	check.ComparedNothing = compared.reason
+	check.Results = slices.DeleteFunc(check.Results, c.leavesOut)
 	if err := c.words.Annotate(ctx, c.server.Deps.Store.Pool, check); err != nil {
 		return comparison{}, err
 	}
@@ -235,6 +237,10 @@ func (c *ComparisonReader) Answer(ctx context.Context, check *displaymodel.Check
 	check.PassStands = passStandsOf(*check, compared)
 	check.CIUnread = ciUnread(*check, compared)
 	return compared, nil
+}
+
+func (c *ComparisonReader) leavesOut(result displaymodel.CheckResult) bool {
+	return c.only != nil && !c.only[result.ID]
 }
 
 // PrepareAnswers chooses what each of checks is compared with, asks GitHub side by side whether the

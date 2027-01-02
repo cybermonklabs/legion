@@ -272,7 +272,8 @@ func (w *DriveWorld) SeedStoredTexts(t *testing.T) {
 	if recorded.Code != http.StatusCreated {
 		t.Fatalf("seed a check result with an observed text: status=%d body=%s", recorded.Code, apitest.CutBody(recorded.Body.String()))
 	}
-	w.Values["resultRef"] = url.QueryEscape("dispatch://result/" + apitest.DecodeBody[apitest.RecordedResult](t, recorded).Result.ID)
+	w.Values["result"] = apitest.DecodeBody[apitest.RecordedResult](t, recorded).Result.ID
+	w.Values["resultRef"] = url.QueryEscape("dispatch://result/" + w.Values["result"])
 
 	guideComment := apitest.DecodeBody[model.Comment](t, write("a comment whose head a reference excerpts", http.MethodPost,
 		"/api/v1/artifacts/"+w.Values["guide"]+"/comments",
