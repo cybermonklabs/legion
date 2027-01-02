@@ -175,7 +175,11 @@
 ["TestAResultsWriteReadsTheCheckAgainWhenALaterVersionRestoredItsDigest"]	300
 ["TestAResultsWriteReadsTheChecksWordsWithBothIssuesOwnerLocksFree"]	300
 ["TestAResultsWriteRefusesACheckRewordedAtEveryAttempt"]	300
+["TestARetirementMarksTheIssueWhoseVerificationDocumentItChanges"]	300
+["TestARetirementThatChangesNoVerificationDocumentMarksNone"]	300
 ["TestARetractedPassDoesNotStand"]	300
+["TestARoleWriteMarksTheIssueWhoseVerificationDocumentItChanges"]	300
+["TestARoleWriteThatChangesNoVerificationDocumentMarksNone"]	300
 ["TestARowRefusedForGoodDropsTheSettlesMarksAndSaysSo"]	300
 ["TestASecondDefinitionFollowsThePartOfItsContainer"]	300
 ["TestASecondDefinitionInAClosedIssueSaysToReopenIt"]	300

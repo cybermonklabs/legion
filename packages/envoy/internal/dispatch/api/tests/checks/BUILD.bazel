@@ -21,6 +21,7 @@ go_test(
         "check_states_ci_ok_test.go",
         "check_states_ci_select_test.go",
         "check_states_ci_test.go",
+        "check_states_document_role_marks_test.go",
         "check_states_former_heads_test.go",
         "check_states_handoff_test.go",
         "check_states_marks_test.go",
