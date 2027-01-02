@@ -106,6 +106,9 @@ func settleRecordedKeptEnd(ctx context.Context, deps Deps, instance uuid.UUID, e
 		if err := deps.Broker.LockOwners(ctx, tx, attempts.owner); err != nil {
 			return holderWrite{}, err
 		}
+		if err := store.LockRoleAttempts(ctx, tx, end.PostID, end.Role); err != nil {
+			return holderWrite{}, err
+		}
 		var found bool
 		if forward, found, err = store.ReadKeptDeliveryExpiry(ctx, tx, end); err != nil || !found {
 			return holderWrite{}, err
@@ -500,11 +503,11 @@ func eventKeptAgain(ctx context.Context, deps Deps, held expiredCopy, holder str
 	if !mayCarryIntents(event.event) {
 		return event, false, nil
 	}
-	found := &lookups{eventIntents: map[int64][]eventIntent{}}
-	if err := loadEventIntents(ctx, deps.Store.Pool, deps.relaying, []int64{held.eventID}, found); err != nil {
+	found, err := loadEventIntents(ctx, deps.Store.Pool, deps.relaying, []int64{held.eventID})
+	if err != nil {
 		return nil, false, err
 	}
-	intents := found.intentsOfEvent(held.eventID)
+	intents := found[held.eventID]
 	if comment := intentCommentOf(intents); comment != "" {
 		taken, event.item.MentionDedupeKeys, err = decideRoleIntentCopy(ctx, deps, comment, held.eventID, held.role, holder, intentTargetsOf(intents), lostAnswersOf(intents))
 	}
