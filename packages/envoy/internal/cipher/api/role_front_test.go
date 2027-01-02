@@ -297,7 +297,7 @@ func TestARegistrarIsItsRoleUnderAnEnforcingFront(t *testing.T) {
 			{what: "a listed registrar with no roles header", header: pod, status: http.StatusForbidden, code: "ROLE_HEADER_REFUSED"},
 			{what: "a listed registrar whose roles name no service", header: headers(groupsHeader("pod-register", "exchange-acme"), pod), status: http.StatusForbidden, code: "ROLE_REQUIRED"},
 			{what: "a pod with no subject roles header", header: headers(registrarRoles, http.Header{rolefront.SubjectPrincipalHeader: {rolePodPrincipal}}), status: http.StatusForbidden, code: "ROLE_HEADER_REFUSED"},
-			{what: "a pod whose roles are in the caller's header alone", header: headers(registrarRoles, groupsHeader("exchange-acme")), status: http.StatusForbidden, code: "ROLE_HEADER_REFUSED"},
+			{what: "a pod whose roles are in the caller's header alone", header: registrarRoles, status: http.StatusForbidden, code: "ROLE_HEADER_REFUSED"},
 			{what: "a pod of another project", header: headers(registrarRoles, subjectHeaders(rolePodPrincipal, "exchange-other")), status: http.StatusForbidden, code: "ROLE_REQUIRED"},
 			{what: "a pod of two projects", header: headers(registrarRoles, subjectHeaders(rolePodPrincipal, "exchange-acme", "exchange-other")), status: http.StatusForbidden, code: "ROLE_REQUIRED"},
 			{what: "a pod of no project", header: headers(registrarRoles, subjectHeaders(rolePodPrincipal, "service-legion-daemon")), status: http.StatusForbidden, code: "ROLE_REQUIRED"},

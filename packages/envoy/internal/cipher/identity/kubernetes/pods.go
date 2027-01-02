@@ -238,7 +238,8 @@ func (p *Provider) pod(ctx context.Context, raw string, token map[string]any, se
 //
 // A session the trade names must be the one the principal or the daemon's project gives, where
 // one does (exchange.FixedSessions.Resolve). IssueCreate is the issue-create role's beside
-// jobs-<project> or exchange-<project>.
+// exchange-<project> alone: a job acts for no person and a daemon's session is fixed, and the
+// exchange gives neither the right to create issues.
 func (p *Provider) rolePod(ctx context.Context, raw string, token map[string]any, read PodToken, session string, projects []string) (exchange.Claims, error) {
 	account, uid := read.Subject, read.PodUID
 	if err := podBound(account, uid); err != nil {
@@ -298,7 +299,7 @@ func (p *Provider) rolePod(ctx context.Context, raw string, token map[string]any
 		}
 		claims.OwnerOf, claims.LegionStatus = scope.owned, scope.daemon
 	}
-	claims.IssueCreate = front.Roles.Holds(identity.IssueCreateRole)
+	claims.IssueCreate = !scope.jobs && !scope.daemon && front.Roles.Holds(identity.IssueCreateRole)
 	return claims, nil
 }
 
