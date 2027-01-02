@@ -123,15 +123,14 @@ func bothBuildsShareTheFactsOfARepository(t *testing.T, build previousBuild) {
 
 	var current *dispatchProcess
 	facts.during(t, "the earlier build while this one migrates and starts", []*dispatchProcess{previous}, func() {
+		facts.reach(repositoryFactsMigrating)
 		page := lanePage(t)
 		requireLaneMigrate(t, b.database, page, startLaneMigrate(t, b.executable, b.databaseURL(t), page, nil))
 		if *repositoryFactsControl != "" {
 			facts.takeOut(t, *repositoryFactsControl)
 		}
+		facts.reach(repositoryFactsMigrated)
 		current = b.startCurrent(t, env)
-		facts.mu.Lock()
-		facts.migrated = true
-		facts.mu.Unlock()
 	})
 	both := func() []*dispatchProcess { return []*dispatchProcess{previous, current} }
 	together := func() {
@@ -154,12 +153,20 @@ func bothBuildsShareTheFactsOfARepository(t *testing.T, build previousBuild) {
 	t.Logf("%d rounds, the slowest answer after %v", facts.rounds, facts.slowest)
 }
 
+type repositoryFactsSchema int
+
+const (
+	repositoryFactsBefore repositoryFactsSchema = iota
+	repositoryFactsMigrating
+	repositoryFactsMigrated
+)
+
 type repositoryFacts struct {
 	database *store.Store
 	github   *repositoryFactsGitHub
-	migrated bool
 
 	mu      sync.Mutex
+	schema  repositoryFactsSchema
 	rounds  int
 	next    map[string]int
 	named   []string
@@ -195,6 +202,12 @@ func (f *repositoryFacts) env(t *testing.T) map[string]string {
 		"DISPATCH_APP_PEM_B64":     pemText,
 		"DISPATCH_PPROF_PORT":      "0",
 	}
+}
+
+func (f *repositoryFacts) reach(schema repositoryFactsSchema) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.schema = schema
 }
 
 func (f *repositoryFacts) takeOut(t *testing.T, trigger string) {
@@ -236,7 +249,7 @@ func (f *repositoryFacts) during(t *testing.T, phase string, builds []*dispatchP
 	if err := errors.Join(f.faults...); err != nil {
 		t.Fatal(err)
 	}
-	if f.migrated {
+	if f.schema == repositoryFactsMigrated {
 		f.requireStored(t, phase)
 	}
 }
@@ -246,7 +259,7 @@ func (f *repositoryFacts) round(ctx context.Context, repository string, builds [
 	round := f.next[repository]
 	f.next[repository]++
 	f.rounds++
-	migrated, named := f.migrated, slices.Contains(f.named, repository)
+	schema, named := f.schema, slices.Contains(f.named, repository)
 	f.mu.Unlock()
 	readable := round%2 == 0
 	before := f.github.answerFrom(repository, repositoryFactsAnswer{repositoryFactsIDs[repository], repositoryFactsCommit, readable})
@@ -260,7 +273,7 @@ func (f *repositoryFacts) round(ctx context.Context, repository string, builds [
 			return fmt.Errorf("round %d, answer %d of %d: %w", round, at+1, len(builds), err)
 		}
 		now := f.github.questions(repository) - before
-		again := now == 2 && readable && migrated && !named
+		again := now == 2 && readable && schema != repositoryFactsBefore && !named
 		if now != max(asked, 1) && !again {
 			return fmt.Errorf("round %d: GitHub was asked %d times for %d answers, and %d times before the last one: the first build asks once, and the next one answers by the decision that the first one stored. "+
 				"Only the first answer after a refusal that was stored without an id may cost a second question",
@@ -268,7 +281,7 @@ func (f *repositoryFacts) round(ctx context.Context, repository string, builds [
 		}
 		asked = now
 	}
-	if readable && migrated && !named {
+	if readable && schema == repositoryFactsMigrated && !named {
 		f.mu.Lock()
 		f.named = append(f.named, repository)
 		f.mu.Unlock()
