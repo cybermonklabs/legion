@@ -801,34 +801,45 @@ func TestThePreviousDaemonCanDecodeAnUnansweredTaskReturn(t *testing.T) {
 
 func TestAnEarlierDispatchRefusalLeavesIndependentTaskWorkRunnable(t *testing.T) {
 	t.Parallel()
-	g := newHeldReturnRig(t, false, func(take dispatch.TaskTake) (int, any) {
-		if take.Retry != nil {
-			return http.StatusBadRequest, map[string]string{"code": "QUERY_KEY_UNKNOWN", "error": "unknown return query"}
-		}
-		return http.StatusOK, dispatch.TaskGrant{Task: "independent", Attempt: heldReturnTeamPlan, TeamRun: take.TeamRun}
-	})
-	_ = g.reconcile(g.daemon(nil), g.source)
-	sent := g.dispatch.requests()
-	if len(sent) != 1 || sent[0].take.Retry == nil {
-		t.Fatalf("Dispatch received %+v, want one unanswered grouped return", sent)
-	}
-	request := sent[0].take.RequestID
-	snapshot := g.source
-	snapshot.Plan.Tasks = append(snapshot.Plan.Tasks, dispatch.WorkflowTask{ID: "independent", Role: "reviewer"})
-	snapshot.Tasks = append(snapshot.Tasks, dispatch.WorkflowTaskSlot{
-		ID: "independent", Key: "independent", Role: "reviewer", Ready: true, ReadinessRevision: 1,
-	})
-	snapshot.FailureRounds = nil
-	err := g.reconcile(g.daemon(nil), snapshot)
-	sent = g.dispatch.requests()
-	var refusal *dispatch.Error
-	if !errors.As(err, &refusal) || refusal.Code != "QUERY_KEY_UNKNOWN" ||
-		len(sent) != 3 || sent[1].take.RequestID != request || sent[1].take.Retry == nil ||
-		sent[2].take.Retry != nil || !strings.HasSuffix(sent[2].path, "/tasks/independent/take") {
-		t.Fatalf("reconcile after refusal: %v; Dispatch received %+v, want the same return and a take for the independent task", err, sent)
-	}
-	if takes := g.returnTakes(); !slices.Equal(takes, []heldReturnTake{{request: request}}) {
-		t.Fatalf("saved grouped returns = %+v, want %s still unanswered", takes, request)
+	for _, refused := range []struct {
+		status     int
+		code, text string
+	}{
+		{http.StatusBadRequest, "QUERY_KEY_UNKNOWN", "unknown return query"},
+		{http.StatusNotFound, "NO_ROUTE", "no route for POST /api/v2/issues/{key}/tasks/{task}/take"},
+	} {
+		t.Run(refused.code, func(t *testing.T) {
+			t.Parallel()
+			g := newHeldReturnRig(t, false, func(take dispatch.TaskTake) (int, any) {
+				if take.Retry != nil {
+					return refused.status, map[string]string{"code": refused.code, "error": refused.text}
+				}
+				return http.StatusOK, dispatch.TaskGrant{Task: "independent", Attempt: heldReturnTeamPlan, TeamRun: take.TeamRun}
+			})
+			_ = g.reconcile(g.daemon(nil), g.source)
+			sent := g.dispatch.requests()
+			if len(sent) != 1 || sent[0].take.Retry == nil {
+				t.Fatalf("Dispatch received %+v, want one unanswered grouped return", sent)
+			}
+			request := sent[0].take.RequestID
+			snapshot := g.source
+			snapshot.Plan.Tasks = append(snapshot.Plan.Tasks, dispatch.WorkflowTask{ID: "independent", Role: "reviewer"})
+			snapshot.Tasks = append(snapshot.Tasks, dispatch.WorkflowTaskSlot{
+				ID: "independent", Key: "independent", Role: "reviewer", Ready: true, ReadinessRevision: 1,
+			})
+			snapshot.FailureRounds = nil
+			err := g.reconcile(g.daemon(nil), snapshot)
+			sent = g.dispatch.requests()
+			var refusal *dispatch.Error
+			if !errors.As(err, &refusal) || refusal.Code != refused.code ||
+				len(sent) != 3 || sent[1].take.RequestID != request || sent[1].take.Retry == nil ||
+				sent[2].take.Retry != nil || !strings.HasSuffix(sent[2].path, "/tasks/independent/take") {
+				t.Fatalf("reconcile after refusal: %v; Dispatch received %+v, want the same return and a take for the independent task", err, sent)
+			}
+			if takes := g.returnTakes(); !slices.Equal(takes, []heldReturnTake{{request: request}}) {
+				t.Fatalf("saved grouped returns = %+v, want %s still unanswered", takes, request)
+			}
+		})
 	}
 }
 

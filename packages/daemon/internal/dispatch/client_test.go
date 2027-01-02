@@ -650,7 +650,7 @@ func TestIssueRowReadsTheRowWithOneRequest(t *testing.T) {
 		{name: "an issue that does not exist", answer: issueNotFound, fails: refused(http.StatusNotFound, IssueNotFound), missing: true},
 		{name: "an issue that does not exist, answered as an RFC 9457 problem", answer: issueNotFoundProblem,
 			fails: refused(http.StatusNotFound, IssueNotFound), missing: true},
-		{name: "a router with no such route", answer: noRouteV2Problem, fails: refused(http.StatusNotFound, "NO_ROUTE"), missing: true},
+		{name: "a router with no such route", answer: noRouteV2Problem, fails: refused(http.StatusNotFound, "NO_ROUTE")},
 		{name: "a codeless 404 from a proxy",
 			answer: issueRowAnswer{status: http.StatusNotFound, contentType: "text/plain; charset=utf-8", body: "404 page not found\n"},
 			fails:  refused(http.StatusNotFound, ""), missing: true},
