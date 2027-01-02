@@ -12,6 +12,10 @@
   `--case own-turns --program claude` runs `TestOwnTurnsOnClaudeCode`: the same for Claude Code, which starts the turn with the result itself.
   A stop ends neither its background commands nor its background subagents.
   The daemon sees each such turn.
+  `--case own-turns --program omp` runs `TestOwnTurnsOnOhMyPi`: the same for Oh My Pi, which also starts the turn itself.
+  A result that comes while the model writes goes into that turn.
+  After a stop, the end of a job starts no turn, and the agent gets the result with its next message.
+  After a death of the program, the agent hears once which jobs still ran.
   `--case message-ids` runs `TestMessageIDsOnCodex` or `TestMessageIDsOnClaudeCode`: the program's saved conversation has each message in one row, under the ID that the launcher gave it.
   Messages come as prompts, with the same words, with a large picture, while a tool runs, while the model writes, and just before a death.
   The IDs are still there after a compaction and after a death, and a message that comes again starts no turn.
@@ -19,9 +23,10 @@
   Run it for both programs before a version of an adapter, of `.claude-code-pin` or of `.codex-pin` moves, and after a change of `change-acp-adapter.sh`: no program promises to keep the ID.
   It fails when the program, or the adapter of Claude Code, has another version than the image.
 
-  Each case needs `LEGION_TEST_CODEX_ACP` or `LEGION_TEST_CLAUDE_ACP`, the directory of an install of `@agentclientprotocol/codex-acp` or `@agentclientprotocol/claude-agent-acp` that `packages/daemon/docker/change-acp-adapter.sh` changed;
+  For Codex and Claude Code, each case needs `LEGION_TEST_CODEX_ACP` or `LEGION_TEST_CLAUDE_ACP`, the directory of an install of `@agentclientprotocol/codex-acp` or `@agentclientprotocol/claude-agent-acp` that `packages/daemon/docker/change-acp-adapter.sh` changed;
   `LEGION_TEST_MODEL_URL`, a model gateway that speaks the APIs of OpenAI and Anthropic under `/v1`;
   and `LEGION_TEST_MODEL_TOKEN_FILE`, the file of its bearer token.
+  For Oh My Pi, a case needs `LEGION_TEST_OMP_ACP`, the command that starts it as an ACP agent, with spaces between its words, such as `/usr/local/bin/omp acp`, and `LEGION_TEST_PG_DSN`, a PostgreSQL database for its conversations.
   `LEGION_TEST_MODEL_ROUTE` is what the gateway puts before the name of a model of OpenAI, `openai` when it is empty.
   `LEGION_TEST_CODEX` or `LEGION_TEST_CLAUDE` is the program, the one of that install when it is empty; `message-ids` and `background-jobs` cannot do without it.
   `LEGION_TEST_CLAUDE_MODEL` is the model of `background-jobs`, as the gateway names it, `anthropic/claude-haiku-5-5` when it is empty.
