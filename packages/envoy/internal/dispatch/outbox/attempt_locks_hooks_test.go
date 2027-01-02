@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package outbox
 
 import (
@@ -25,17 +27,6 @@ func beginBeside(t *testing.T, database *store.Store) pgx.Tx {
 	}
 	testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
 	return tx
-}
-
-func requireWaitsBehind(t *testing.T, holder pgx.Tx, what string, answered <-chan error) {
-	t.Helper()
-	testwait.UntilBeforeAnswer(t, what+" to queue behind the held attempt", what, answered, func() (int, bool) {
-		waiting, err := storetest.LockWaiters(context.Background(), holder)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return waiting, waiting == 1
-	})
 }
 
 func TestTheRenewalOfClaimsRunsBesideAWriterOfTheAttemptsOfTwoIssues(t *testing.T) {
@@ -76,7 +67,13 @@ func TestTheRenewalOfClaimsRunsBesideAWriterOfTheAttemptsOfTwoIssues(t *testing.
 			write(posts[first])
 			renewed := make(chan error, 1)
 			go func() { renewed <- outbox.renewPendingIntentClaims(ctx, outbox.instance) }()
-			requireWaitsBehind(t, writer, "the renewal", renewed)
+			testwait.UntilBeforeAnswer(t, "the renewal to queue behind the held attempt", "the renewal", renewed, func() (int, bool) {
+				waiting, err := storetest.LockWaiters(ctx, writer)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return waiting, waiting == 1
+			})
 			write(posts[1-first])
 			if err := writer.Commit(ctx); err != nil {
 				t.Fatalf("commit beside the renewal: %v", err)
@@ -136,7 +133,10 @@ func TestTheEndOfAKeptCopyWaitsForTheRelayThatRecordsTheCopy(t *testing.T) {
 			}
 			ended := make(chan error, 1)
 			go func() { ended <- tc.end(ctx, outbox, post) }()
-			requireWaitsBehind(t, relay, "the end of the copy", ended)
+			testwait.UntilBeforeAnswer(t, "the end of the copy to give its locks back and wait for the held attempt", "the end of the copy", ended, func() (int, bool) {
+				waiting := rig.database.Pool.WritersInMemoryForTest()
+				return waiting, waiting == 1
+			})
 			if err := relay.Commit(ctx); err != nil {
 				t.Fatalf("commit the kept copy: %v", err)
 			}
