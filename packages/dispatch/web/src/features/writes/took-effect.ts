@@ -35,5 +35,5 @@ async function standsInThread(request: WriteRequest, key: string): Promise<boole
 export function tookEffect(request: WriteRequest | null, key: string): Promise<boolean> {
   return request === null
     ? Promise.resolve(false)
-    : standsInThread(request, key).catch(() => false);
+    : standsInThread(request, key).then(() => false, () => false);
 }

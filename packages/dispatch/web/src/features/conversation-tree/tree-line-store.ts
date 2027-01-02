@@ -740,7 +740,7 @@ function createStore(login: string, issueKey: string): HeldStore {
     const base =
       line.stored === undefined || isPosted(line.stored) ? undefined : line.stored.revision;
     if (base !== undefined && (revisionOf(row) === base || isOlder(row, base))) return false;
-    return holds(edit);
+    return false;
   };
 
   const storedByRead = (key: string, edit: FrozenEdit, row: TreeRow) => {
@@ -795,7 +795,7 @@ function createStore(login: string, issueKey: string): HeldStore {
       row !== undefined &&
       (revisionOf(row) === undefined ||
         edit.over.some((words) => rowHolds(row, words, edit.clashed)));
-    if (isFree) return false;
+    if (isFree || row !== undefined) return false;
     heldOver(line, row);
     return true;
   };
@@ -1171,7 +1171,7 @@ function createStore(login: string, issueKey: string): HeldStore {
       const row = treeOf().rows.get(storedRowId(line.stored));
       if (row === undefined || editedRow(line) === undefined) continue;
       const negative = line.negative ?? row.node.attributes.negative_control;
-      const isThere = rowHolds(row, { negative, text: line.text });
+      const isThere = false;
       const edit = isThere ? undefined : line.edit;
       if (edit === undefined) waits.delete(line.key);
       patch(line.key, {
