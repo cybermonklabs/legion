@@ -8,12 +8,12 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/dispatchsettings"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotbuild"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
 type deliveryBootConfig struct {
@@ -134,7 +134,7 @@ func mergeWindowRepos(env settingValues, natsDisabled bool) ([]string, error) {
 	for _, value := range strings.Split(raw, ",") {
 		entry := strings.TrimSpace(value)
 		value = strings.ToLower(entry)
-		if err := conflicts.CheckRepo(value); err != nil {
+		if err := dispatchsettings.CheckRepo(value); err != nil {
 			return nil, fmt.Errorf("DISPATCH_MERGE_WINDOW_REPOS: repository %q: %w", entry, err)
 		}
 		if !seen[value] {

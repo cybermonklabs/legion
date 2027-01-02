@@ -561,6 +561,9 @@ var workerAloneWork = []workerAloneRow{
 		select from artifact_versions v join artifacts a on a.id = v.artifact_id join artifact_version_forms f on f.version_id = v.id
 		where a.slug = 'version-pass' and v.number = 1 and v.markdown is null and f.text_form = 2
 			and artifact_version_text(v.artifact_id, v.number) = 'The older version.')`)},
+	{job: jobGraphCopy, seed: (*workerAloneRig).seedGraphCopy, check: workerAloneSQL(`select exists (
+		select from table_copies where copy = 'graph_stores' and proved_at is not null)
+		and exists (select from graph_nodes where kind = 'priority' and id = 'of-before-the-copy')`)},
 	{job: jobVersionWords, wait: time.Second, seed: (*workerAloneRig).seedVersionWords, check: workerAloneSQL(`select
 		not exists (select from artifact_versions where search is null and mime is null)
 		and exists (select from document_search d join artifacts a on a.id = d.artifact_id
@@ -706,6 +709,7 @@ func TestAWorkerAloneDoesTheWorkOfEachLoop(t *testing.T) {
 	for _, name := range []string{
 		"DISPATCH_TEST_LEASE_INTERVAL", "DISPATCH_TEST_CI_RECONCILE_INTERVAL", "DISPATCH_TEST_REDELIVERY_INTERVAL",
 		"DISPATCH_TEST_SUGGESTION_OUTCOME_PERIOD", "DISPATCH_TEST_INDEX_BUILD_RETRY", "DISPATCH_TEST_VERSION_PASS_INTERVAL",
+		"DISPATCH_TEST_TABLE_COPY_INTERVAL",
 	} {
 		env[name] = "2s"
 	}

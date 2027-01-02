@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/githubauthorityevents"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -402,7 +403,7 @@ func intakeKey(msg *natsgo.Msg, windowRepos []string) (key string, envelope *con
 	mergeGroup := tokens[4] == "merge_group" && len(tokens) == 5 && window
 	workflow := tokens[4] == "workflow" && len(tokens) == 7
 	branchPush := tokens[4] == "push" && len(tokens) == 7 && tokens[5] == "branch"
-	authority := len(tokens) == 5 && contracts.IsGitHubAuthorityKind(tokens[4])
+	authority := len(tokens) == 5 && githubauthorityevents.IsKind(tokens[4])
 	mergeConflict := window && tokens[4] == "stream" && len(tokens) == 7 && tokens[6] == "merge_conflict"
 	readiness := len(tokens) == 5 && tokens[4] == contracts.GithubReadinessKind &&
 		(window || tokens[3] == contracts.GithubOrganizationSegment && slices.ContainsFunc(windowRepos, func(repo string) bool {
@@ -417,6 +418,7 @@ func intakeKey(msg *natsgo.Msg, windowRepos []string) (key string, envelope *con
 		return subjectKey(msg.Subject, tokens), nil, true
 	}
 	var event struct {
+		Kind  string `json:"kind"`
 		Repo  string `json:"repo"`
 		RunID string `json:"run_id"`
 	}
@@ -424,6 +426,12 @@ func intakeKey(msg *natsgo.Msg, windowRepos []string) (key string, envelope *con
 		return subjectKey(msg.Subject, tokens), &decoded, true
 	}
 	if !subjectNamesRepo(tokens, event.Repo) {
+		return "", nil, false
+	}
+	// While the listener copies CI events, it sends one of these for each check run and commit status,
+	// well over a thousand a minute for one repository. Applied one after another under that
+	// repository's key, they fill every place of the durable, and its pull requests wait behind them.
+	if readiness && readinessOfACheck(event.Kind) {
 		return "", nil, false
 	}
 	if workflow {
@@ -442,8 +450,8 @@ func subjectKey(subject string, tokens []string) string {
 		return "merge_group " + tokens[2] + "/" + tokens[3]
 	case contracts.GithubReadinessKind:
 		return "readiness " + tokens[2] + "/" + tokens[3]
-	case contracts.GitHubAuthorityKindRepository, contracts.GitHubAuthorityKindInstallation,
-		contracts.GitHubAuthorityKindInstallationRepositories, contracts.GitHubAuthorityKindAuthorization:
+	case githubauthorityevents.KindRepository, githubauthorityevents.KindInstallation,
+		githubauthorityevents.KindInstallationRepositories, githubauthorityevents.KindAuthorization:
 		return "github_authority " + tokens[2] + "/" + tokens[3]
 	}
 	return "workflow " + subject
