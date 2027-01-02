@@ -129,6 +129,7 @@ While nobody serves, messages to roles wait, and they go out once the role servi
 A comment, a direct message or an event that is too large for one message arrives without its long parts, such as the replacement text of a suggestion, at either value, and the agent reads the item in Dispatch.
 While the role service keeps a mention, an agent that holds both the mentioned role and the issue's role sees the comment twice, once for each role.
 At either value, a mention that an agent was handed goes to the role's next holder if the agent gives the role up before it reads the mention. An agent that also follows the issue then gets no copy of the comment, and finds it in Dispatch alone.
+A session that follows the issue sees the comment twice, as the mention and as its own copy, when it takes the role after another session was handed the mention and gave the role up without reading it, before this session's own copy went. At `listener` this follows too, since the listener keeps such a mention for the role's next holder.
 The role service takes no message for a role until its stores hold the record that says who serves that role (`packages/envoy/cmd/role-service/README.md`, "Which side serves a role").
 Meanwhile Dispatch logs a warning, `dispatch outbox: role sends wait`.
 It logs an error, `dispatch outbox: role sends are not taken`, when somebody has to act. Its `reason` says why:

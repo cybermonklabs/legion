@@ -229,6 +229,7 @@ var namedOrders = []order{
 	{reader: aFollows, copies: copiesSecond, read: readsHolder, try: stoppedNothing, then: thenBack, next: nextRetry},
 	{reader: aFollows, copies: copiesLast, read: readsNoAnswer, try: tryVanished, then: thenStays, next: nextUnread},
 	{reader: aFollows, copies: copiesLast, read: readsHolder, try: tryNothing, then: thenStays, next: nextUnread},
+	{reader: aFollows, copies: copiesLast, read: readsHolder, try: tryUnread, then: thenGives, next: nextTry},
 }
 
 // everyOrder is every order of part, those of namedOrders last, and how many each row of impossibleOrders leaves
@@ -351,8 +352,11 @@ var orderLimits = []struct {
 			slices.Contains([]orderNext{nextTry, nextNothing, nextReply, nextLateReply}, o.next)
 		return !o.fromListener && o.answerLost() && handedOn && wrong == "a is shown the comment again as a copy"
 	}},
-	{"the known end 4, \"the copy is missed\": the session that Dispatch's attempt names gets no copy, so where it gives the role up with the mention unread, the next holder gets the mention and the named session nothing", orderCounts{endedFollower: 1, endedFollowerLost: 1}, func(o order, wrong string) bool {
-		return o.next == nextUnread && wrong == "a misses the comment"
+	{"the known end 4, \"the copy is missed\": the session that Dispatch's attempt names gets no copy, so where it gives the role up with the mention unread, the next holder gets the mention and the named session nothing", orderCounts{endedFollower: 2, endedFollowerLost: 1}, func(o order, wrong string) bool {
+		return (o.next == nextUnread || o.try == tryUnread) && wrong == "a misses the comment"
+	}},
+	{"the known end 1, a request that a session can see twice: it takes the role after another session was handed the mention and gave the role up without reading it, before this session's own copy went", orderCounts{endedFollower: 1}, func(o order, wrong string) bool {
+		return o.try == tryUnread && o.then == thenGives && wrong == "f is shown the comment again as a copy"
 	}},
 }
 
@@ -436,7 +440,7 @@ func TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfARouteAfterALostAnswe
 	playEveryOrder(t, endedRouteLost)
 }
 
-var ordersPlayed = orderCounts{ofMessages: 1208, besideFollower: 470, besideFollowerLost: 737, besideRoute: 470, besideRouteLost: 737, beforeFollower: 568, beforeFollowerLost: 743, beforeRoute: 568, beforeRouteLost: 737, endedFollower: 570, endedFollowerLost: 739, endedRoute: 568, endedRouteLost: 737}
+var ordersPlayed = orderCounts{ofMessages: 1208, besideFollower: 470, besideFollowerLost: 737, besideRoute: 470, besideRouteLost: 737, beforeFollower: 568, beforeFollowerLost: 743, beforeRoute: 568, beforeRouteLost: 737, endedFollower: 571, endedFollowerLost: 739, endedRoute: 568, endedRouteLost: 737}
 
 // playEveryOrder plays the orders of part side by side in a few worlds. It fails where another number of orders
 // ran, or where a reason leaves out or a limit excuses another number than it says, so that no change of them
