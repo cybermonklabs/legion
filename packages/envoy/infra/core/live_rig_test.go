@@ -255,7 +255,6 @@ var rigServices = []rigServiceEntry{
 	{natsgrant.KindCatchupStore, "catchup-store/-/*", natscred.CatchupStoreUser, natsgrant.CatchupStoreInbox},
 	{natsgrant.KindCatchupAnswer, "catchup-answer/-/*", natscred.CatchupAnswerUser, natsgrant.CatchupAnswerInbox},
 	{natsgrant.KindCaptureRead, "capture-read/-/*", natscred.CaptureReadUser, natsgrant.CaptureReadInbox},
-	{natsgrant.KindBackup, "backup/-/*", natscred.ServiceUser, natsgrant.BackupInbox},
 	{natsgrant.KindSessionWatch, "session-watch/-/*", natscred.ServiceUser, natsgrant.SessionWatchInbox},
 	{natsgrant.KindRoleService, "role-service/-/*", natscred.RoleServiceUser, natsgrant.RoleServiceInbox},
 	{natsgrant.KindRoleStorage, "role-storage/-/*", natscred.RoleStorageUser, natsgrant.RoleStorageInbox},
@@ -270,12 +269,13 @@ var rigServices = []rigServiceEntry{
 // edge listener entry, and the session watch's reader.
 var rigWakeReaders = []string{"legion-go-P1-wake", "legion-go-P1-wake-project", natsgrant.SessionWatchDurable}
 
-// Every kind the auth service admits (config.NATSServiceKinds) has an entry in rigServices.
+// Every kind that the auth service admits on today's servers has an entry in rigServices. The backup signs in on
+// the servers of the native layout alone.
 func TestTheRigAdmitsEveryServiceKind(t *testing.T) {
 	t.Parallel()
 	var missing []string
 	for _, kind := range config.NATSServiceKinds() {
-		if !slices.ContainsFunc(rigServices, func(s rigServiceEntry) bool { return s.kind == string(kind) }) {
+		if kind != config.NATSBackup && !slices.ContainsFunc(rigServices, func(s rigServiceEntry) bool { return s.kind == string(kind) }) {
 			missing = append(missing, string(kind))
 		}
 	}

@@ -74,6 +74,7 @@
     { "name": "TOPOLOGY", "stores": [] },
     { "name": "STEPDOWN", "stores": [] },
     { "name": "MOVETOOL", "stores": [] },
+    { "name": "BACKUP", "stores": [] },
     { "name": "READER_MAILBOXES", "stores": [] },
     { "name": "READER_ROLELEASES", "stores": [] },
     { "name": "READER_ROLESUCCESSION", "stores": [] },
@@ -1212,6 +1213,151 @@
       "subject": "_INBOX_envoy._session_move.catchup.>",
       "answers": "one"
     },
+    {
+      "from": "MAILBOXES",
+      "to": "BACKUP",
+      "subject": "$JS.API.STREAM.INFO.ENVOY_MAILBOXES",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "BACKUP",
+      "subject": "$JS.API.CONSUMER.LIST.ENVOY_MAILBOXES",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "BACKUP",
+      "subject": "$JS.API.STREAM.MSG.GET.ENVOY_MAILBOXES",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "BACKUP",
+      "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_0",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "BACKUP",
+      "subject": "$JS.API.CONSUMER.LIST.ENVOY_ROLE_MAILBOXES_0",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "BACKUP",
+      "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_0",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "BACKUP",
+      "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_1",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "BACKUP",
+      "subject": "$JS.API.CONSUMER.LIST.ENVOY_ROLE_MAILBOXES_1",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "BACKUP",
+      "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_1",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "BACKUP",
+      "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_2",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "BACKUP",
+      "subject": "$JS.API.CONSUMER.LIST.ENVOY_ROLE_MAILBOXES_2",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "BACKUP",
+      "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_2",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "BACKUP",
+      "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_3",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "BACKUP",
+      "subject": "$JS.API.CONSUMER.LIST.ENVOY_ROLE_MAILBOXES_3",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "BACKUP",
+      "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_3",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "BACKUP",
+      "subject": "$JS.API.STREAM.INFO.KV_envoy_fanout",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "BACKUP",
+      "subject": "$JS.API.CONSUMER.LIST.KV_envoy_fanout",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "BACKUP",
+      "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_fanout",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "BACKUP",
+      "subject": "$JS.API.STREAM.INFO.KV_envoy_session_records",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "BACKUP",
+      "subject": "$JS.API.CONSUMER.LIST.KV_envoy_session_records",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "BACKUP",
+      "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_session_records",
+      "answers": "one"
+    },
+    {
+      "from": "ROLESUCCESSION",
+      "to": "BACKUP",
+      "subject": "$JS.API.STREAM.INFO.KV_envoy_role_succession",
+      "answers": "one"
+    },
+    {
+      "from": "ROLESUCCESSION",
+      "to": "BACKUP",
+      "subject": "$JS.API.CONSUMER.LIST.KV_envoy_role_succession",
+      "answers": "one"
+    },
+    {
+      "from": "ROLESUCCESSION",
+      "to": "BACKUP",
+      "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_role_succession",
+      "answers": "one"
+    },
+    { "from": "STORE", "to": "BACKUP", "subject": "$JS.API.INFO", "answers": "read" },
     { "from": "MAILBOXES", "to": "READER_MAILBOXES", "subject": "$JS.API.INFO", "answers": "read" },
     {
       "from": "MAILBOXES",
@@ -1250,36 +1396,6 @@
       "answers": "read"
     },
     {
-      "from": "MAILBOXES",
-      "to": "READER_MAILBOXES",
-      "subject": "$JS.API.STREAM.MSG.GET.ENVOY_MAILBOXES",
-      "answers": "one"
-    },
-    {
-      "from": "MAILBOXES",
-      "to": "READER_MAILBOXES",
-      "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_0",
-      "answers": "one"
-    },
-    {
-      "from": "MAILBOXES",
-      "to": "READER_MAILBOXES",
-      "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_1",
-      "answers": "one"
-    },
-    {
-      "from": "MAILBOXES",
-      "to": "READER_MAILBOXES",
-      "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_2",
-      "answers": "one"
-    },
-    {
-      "from": "MAILBOXES",
-      "to": "READER_MAILBOXES",
-      "subject": "$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES_3",
-      "answers": "one"
-    },
-    {
       "from": "ROLELEASES",
       "to": "READER_ROLELEASES",
       "subject": "$JS.API.INFO",
@@ -1362,12 +1478,6 @@
       "to": "READER_ROLESUCCESSION",
       "subject": "$JS.API.CONSUMER.INFO.*.*",
       "answers": "read"
-    },
-    {
-      "from": "ROLESUCCESSION",
-      "to": "READER_ROLESUCCESSION",
-      "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_role_succession",
-      "answers": "one"
     },
     { "from": "STORE", "to": "READER_STORE", "subject": "$JS.API.INFO", "answers": "read" },
     { "from": "STORE", "to": "READER_STORE", "subject": "$JS.API.STREAM.NAMES", "answers": "read" },
@@ -1395,18 +1505,6 @@
       "to": "READER_STORE",
       "subject": "$JS.API.CONSUMER.INFO.*.*",
       "answers": "read"
-    },
-    {
-      "from": "STORE",
-      "to": "READER_STORE",
-      "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_fanout",
-      "answers": "one"
-    },
-    {
-      "from": "STORE",
-      "to": "READER_STORE",
-      "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_session_records",
-      "answers": "one"
     }
   ],
   "streams": [

@@ -584,14 +584,15 @@ func TestParseNATSServicesReadsTheBackupKind(t *testing.T) {
 	services, err := ParseNATSServices(raw, noIssuers)
 	require.NoError(t, err)
 	require.Equal(t, []NATSService{{Kind: NATSBackup, Account: inCluster(account), AllProjects: true, Text: raw}}, services)
-	require.Equal(t, []string{"service", "backup-mailboxes", "backup-roleleases", "backup-rolesuccession", "backup-store"}, services[0].Users())
-	require.True(t, services[0].HasUser("backup-store"))
+	require.Equal(t, []string{"backup"}, services[0].Users())
+	require.True(t, services[0].HasUser("backup"))
 	require.False(t, services[0].HasUser("jsread-store"))
+	require.False(t, services[0].HasUser("service"))
 	for raw, why := range map[string]string{
 		"backup/host-a/*=" + account:          "names a machine id, which a backup's grant does not take",
 		"backup/-/-=" + account:               "holds the backup to its exchange projects",
 		"backup/-/*=google:" + measureAccount: "must name a Kubernetes ServiceAccount",
-		raw + " jsread/-/*=" + account:        "one account connects as one service for each CONNECT user",
+		raw + " " + raw:                       "one account connects as one service for each CONNECT user",
 	} {
 		_, err := ParseNATSServices(raw, noIssuers)
 		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", raw)

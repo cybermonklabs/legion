@@ -3040,10 +3040,10 @@ Four accounts have stores, and no program stands in them:
 Role mail stands in the four numbered streams alone.
 
 Each of them also holds its operator user, and has a reader account, `READER_<account>`.
-There stand the two logins that only read: the diagnostic reader's, `jsread-<account>`, and the backup's, `backup-<account>`.
-The reader account takes only reads from its one store account.
+The diagnostic reader stands there, as `jsread-<account>`.
+The reader account takes only reads from its one store account, and no stored message.
 
-The logins stand in ten accounts without stores:
+The logins stand in eleven accounts without stores:
 
 | Account | Who stands there |
 | --- | --- |
@@ -3057,12 +3057,16 @@ The logins stand in ten accounts without stores:
 | `TOPOLOGY` | the job that makes the stores |
 | `STEPDOWN` | the login that moves a store's leader |
 | `MOVETOOL` | the tool that moves a session between message paths |
+| `BACKUP` | `backup`, the job that copies the stores |
 
 `MOVETOOL` has of the stores only the leader reads of `KV_envoy_fanout` and `KV_envoy_session_records`; the records of moves stay with the notification stream.
 Its request that ends a session's list on the native path crosses to the read service in `CLIENTS` as a stream, and the answer comes back as a service that `MOVETOOL` offers.
 Servers that started with an earlier release get this account by a restart, and until then the auth service can let the tool in nowhere on them.
 
 `role-move`, the login of the tool that moves role groups, stands apart from `role-storage`: in one account it could have an answer of the server delivered to the call with which the role service empties the leases or the successions.
+
+`BACKUP` has of each store that the job copies the stream's info, the list of its consumers and the read of a stored message by its number.
+`KV_envoy_role_leases`, `KV_envoy_role_outcomes` and `KV_envoy_fanout_liveness` are not copied, and it cannot read them.
 
 A kind of login without a row has no place on these servers, and the auth service refuses it there.
 Nobody gets a right for repairs there from a maintenance stop, so `hold-census` has no place either.

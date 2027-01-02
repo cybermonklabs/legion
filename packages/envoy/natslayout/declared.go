@@ -467,7 +467,7 @@ func declare(step Step, in Inputs) (Layout, error) {
 		CalloutAccount: ClientsAccount,
 		Accounts:       b.accounts,
 		Placements:     placements(step, storeAccounts),
-		Absent:         []string{KindProgram},
+		Absent:         []string{KindProgram, natsgrant.KindBackup},
 		Moves:          moves,
 		FanoutReaders:  slices.Clone(in.FanoutReaders),
 	}, nil
@@ -606,7 +606,6 @@ func placements(step Step, storeAccounts []string) []Placement {
 		place(natsgrant.KindAuditRead, natscred.ServiceUser, ClientsAccount),
 		place(natsgrant.KindAuditDrill, natscred.AuditDrillUser, ClientsAccount),
 		place(natsgrant.KindAuditDrillControl, natscred.AuditDrillControlUser, ClientsAccount),
-		place(natsgrant.KindBackup, natscred.ServiceUser, ClientsAccount),
 		place(natsgrant.KindSessionWatch, natscred.ServiceUser, ClientsAccount),
 		place(natsgrant.KindConnectionCut, natscred.ConnectionCutUser, SystemAccount),
 		place(natsgrant.KindRoleMove, natscred.RoleMoveCensusUser, SystemAccount),

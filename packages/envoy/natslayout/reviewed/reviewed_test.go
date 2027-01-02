@@ -508,8 +508,8 @@ func TestTheReviewedKindsAreNatsgrantKinds(t *testing.T) {
 		if unknown := outside(placed, placeable); len(unknown) > 0 {
 			t.Errorf("%s places the kinds %q, which natsgrant does not name", step, unknown)
 		}
-		if missing := outside(placeable, placed); len(missing) > 0 {
-			t.Errorf("%s places no %q", step, missing)
+		if missing := outside(placeable, placed); !slices.Equal(missing, []string{natsgrant.KindBackup}) {
+			t.Errorf("%s places no %q, want the backup alone, which signs in on the new servers", step, missing)
 		}
 	}
 	var operated []string

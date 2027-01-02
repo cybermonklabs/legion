@@ -42,6 +42,7 @@ const (
 	TopologyAccount       = "TOPOLOGY"
 	RoleMoveAccount       = "ROLE_MOVE"
 	StepDownAccount       = "STEPDOWN"
+	BackupAccount         = "BACKUP"
 )
 
 // SystemAccount is nats-server's system account, which no step declares: the hold's census user and
@@ -350,16 +351,6 @@ func JSReadUsers() []string {
 	users := make([]string, len(nativeStoreAccounts))
 	for i, account := range nativeStoreAccounts {
 		users[i] = readerUser(account)
-	}
-	return users
-}
-
-// BackupUsers are the CONNECT users of the backup at StepNative, one for each account with stores, in its reader
-// account.
-func BackupUsers() []string {
-	users := make([]string, len(nativeStoreAccounts))
-	for i, account := range nativeStoreAccounts {
-		users[i] = natscred.BackupUserPrefix + AccountWord(account)
 	}
 	return users
 }

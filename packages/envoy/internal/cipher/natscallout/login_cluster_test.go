@@ -895,6 +895,9 @@ func TestLoginLevelFollowNamesEachKind(t *testing.T) {
 	require.NoError(t, err)
 	users := map[string]nats.Option{natsgrant.KindClickHouse: nats.UserInfo(natscred.ClickHouseUser, r.clickHouse)}
 	for _, kind := range config.NATSServiceKinds() {
+		if kind == config.NATSBackup {
+			continue
+		}
 		users[string(kind)] = nats.UserInfo(config.NATSService{Kind: kind}.User(), string(kind)+"-token")
 	}
 	for kind, user := range users {

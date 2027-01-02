@@ -394,7 +394,7 @@ func readerAccount(j *judge) {
 			j.refuse(RuleReaderAccount, o.account, occupantName(o.Occupant), "a diagnostic reader sits in a store account")
 		}
 	}
-	reads, stepDowns := j.readerCalls(), j.stepDownsBesideTheLog()
+	reads, stepDowns := natsgrant.JSRead().Publish, j.stepDownsBesideTheLog()
 	notificationsReader := natslayout.ReaderAccount(j.holder(bus.Stream))
 	readers := j.readerAccounts()
 	names := make([]string, 0, len(readers))
@@ -424,13 +424,6 @@ func readerAccount(j *judge) {
 			j.refuse(RuleReaderAccount, name, i.Subject, "a reader takes no stream import")
 		}
 	}
-}
-
-func (j *judge) readerCalls() []string {
-	if j.onNewServers() {
-		return slices.Concat(natsgrant.JSRead().Publish, natsgrant.Backup().Publish)
-	}
-	return natsgrant.JSRead().Publish
 }
 
 func (j *judge) stepDownsBesideTheLog() []string {
@@ -1054,7 +1047,7 @@ func fanoutCrossing(j *judge) {
 	holder := j.holder(fanoutStream)
 	readers := j.readerAccounts()
 	notificationsReader := natslayout.ReaderAccount(j.holder(bus.Stream))
-	reads, stepDowns, signCalls := j.readerCalls(), j.stepDownsBesideTheLog(), natsgrant.FanoutSignCalls()
+	reads, stepDowns, signCalls := natsgrant.JSRead().Publish, j.stepDownsBesideTheLog(), natsgrant.FanoutSignCalls()
 	for _, a := range j.l.Accounts {
 		for _, i := range a.ServiceImports {
 			if !crossesFanoutState(i.Subject, i.From == holder) {
@@ -1069,6 +1062,7 @@ func fanoutCrossing(j *judge) {
 			case j.firstHoldAPI(a.Name, i):
 			case j.onNewServers() && i.From == holder && a.Name == natslayout.TopologyAccount && slices.Contains(natsgrant.Topology().Publish, i.Subject):
 			case j.onNewServers() && i.From == holder && a.Name == natslayout.StepDownAccount && slices.Contains(natsgrant.StepDown().Publish, i.Subject):
+			case j.onNewServers() && i.From == holder && a.Name == natslayout.BackupAccount && slices.Contains(natsgrant.Backup().Publish, i.Subject):
 			default:
 				j.refuse(RuleFanoutCrossing, a.Name, i.Subject, "an import from %s reaches %s", i.From, native.FanoutBucket)
 			}

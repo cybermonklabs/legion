@@ -6,12 +6,12 @@
 --- a/packages/envoy/natscred/service.go
 +++ b/packages/envoy/natscred/service.go
 @@ -96,6 +96,9 @@
- 		AuditDrillControlUser, CatchupStoreUser, CatchupAnswerUser, FanoutUser, FanoutAnswerUser, HoldCensusUser, ConnectionCutUser:
+ 		AuditDrillControlUser, CatchupStoreUser, CatchupAnswerUser, FanoutUser, FanoutAnswerUser, BackupUser, HoldCensusUser, ConnectionCutUser:
  		return true
  	}
 +	if strings.HasPrefix(user, "catchup") {
 +		return true
 +	}
- 	for _, prefix := range []string{OperatorUserPrefix, ReaderUserPrefix, BackupUserPrefix} {
+ 	for _, prefix := range []string{OperatorUserPrefix, ReaderUserPrefix} {
  		if word, named := strings.CutPrefix(user, prefix); named {
  			return word != "" && !strings.ContainsFunc(word, func(r rune) bool {

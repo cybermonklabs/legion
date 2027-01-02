@@ -1282,9 +1282,8 @@ type Config struct {
 	// user of its kind's name;
 	// backup, the job that copies the stores, whose grant reads the info, the consumers and every stored
 	// message of each store that it copies, makes no consumer and writes nothing (natsgrant.Backup): it
-	// takes no machine id and requires * and a Kubernetes ServiceAccount. On a server with the tag
-	// envoy-layout-native it signs in as backup-<account word>, once for each account with stores
-	// (natscred.BackupUserPrefix), and elsewhere as service;
+	// takes no machine id and requires * and a Kubernetes ServiceAccount. It signs in only on a server with
+	// the tag envoy-layout-native, as the CONNECT user backup (natscred.BackupUser);
 	// connection-cut, the auth service's own login that ends connections whose right has ended, whose
 	// grant lists the hub's connections and ends them (natsgrant.ConnectionCut): it takes no machine id
 	// and requires * and a Kubernetes ServiceAccount, uses the CONNECT user connection-cut, and is refused

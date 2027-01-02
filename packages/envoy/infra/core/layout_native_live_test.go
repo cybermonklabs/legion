@@ -160,6 +160,7 @@ func TestEachProgramReachesItsStoresAtNative(t *testing.T) {
 		nativeLogin(l, natsgrant.KindOperator, natscred.ServiceUser, natslayout.OperatorAtNative()),
 		nativeLogin(l, natsgrant.KindStepDown, natscred.StepDownUser, natsgrant.StepDown()),
 		nativeLogin(l, natsgrant.KindSessionMove, natscred.ServiceUser, natsgrant.SessionMove()),
+		nativeLogin(l, natsgrant.KindBackup, natscred.BackupUser, natsgrant.Backup()),
 	}
 	admins := map[string]*rigStatic{}
 	users := slices.Clone(programs)
@@ -527,77 +528,147 @@ func TestASessionHearsOnlyItsMailAtNative(t *testing.T) {
 	}
 }
 
-func TestAnAnswerToTheBackupReachesNoSessionAndNoStoreAtNative(t *testing.T) {
+func TestTheBackupReadsOnlyItsStoresAtNative(t *testing.T) {
 	t.Parallel()
 	h := newNativeHub(t)
 	l := h.layout(t, nil)
 	const id, contextID = "ses-layout", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	const stored = `"data":"c3RvcmVk"`
+	const answered, stored = `"type":"io.nats.jetstream.api.`, `"data":"c3RvcmVk"`
+	copied := []string{
+		native.MailboxStream, "ENVOY_ROLE_MAILBOXES_0", "ENVOY_ROLE_MAILBOXES_1", "ENVOY_ROLE_MAILBOXES_2", "ENVOY_ROLE_MAILBOXES_3",
+		"KV_envoy_fanout", "KV_envoy_session_records", "KV_envoy_role_succession",
+	}
 	live, err := native.SessionLiveSubject(id, contextID)
 	require.NoError(t, err)
-	mail := native.SessionMailboxPrefix + id + "." + contextID
-	hears := func(account string, subjects ...string) *rigStatic {
-		return &rigStatic{name: "fixture-hears-" + account, account: account, grant: natsgrant.Permissions{Publish: []string{"layout.none"}, Subscribe: subjects}}
+	hears := func(account, subject string) *rigStatic {
+		return &rigStatic{name: "fixture-hears-" + account, account: account, grant: natsgrant.Permissions{Publish: []string{"layout.none"}, Subscribe: []string{subject}}}
 	}
-	backup := nativeLogin(l, natsgrant.KindBackup, natscred.BackupUserPrefix+"mailboxes", natsgrant.Backup())
-	admin := everythingIn(natslayout.MailboxesAccount)
-	own, session, program := hears(backup.account, live, mail), hears(natslayout.SessionAccount, live), hears(natslayout.ProgramsAccount, live)
-	c := startRigCluster(t, withStatic(t, h.text(t, l), backup, admin, own, session, program))
+	backup := nativeLogin(l, natsgrant.KindBackup, natscred.BackupUser, natsgrant.Backup())
+	require.Equal(t, natslayout.BackupAccount, backup.account)
+	tap, session, program := hears(backup.account, ">"), hears(natslayout.SessionAccount, live), hears(natslayout.ProgramsAccount, live)
+	users := []*rigStatic{backup, tap, session, program}
+	type storeAccount struct {
+		admin, reader, tap *rigStatic
+		stores             []reviewed.NativeStore
+	}
+	var accounts []storeAccount
+	for _, account := range reviewed.Native().Accounts {
+		if len(account.Stores) == 0 {
+			continue
+		}
+		reader := nativeLogin(l, natsgrant.KindJSRead, "jsread-"+natslayout.AccountWord(account.Name), natsgrant.JSRead())
+		a := storeAccount{everythingIn(account.Name), reader, hears(reader.account, ">"), account.Stores}
+		accounts, users = append(accounts, a), append(users, a.admin, a.reader, a.tap)
+	}
+	c := startRigCluster(t, withStatic(t, h.text(t, l), users...))
 	c.awaitMetaLeader(t)
-	storing := static(t, c.servers[0].url, admin.name, admin.seed)
-	mailbox := createIn(t, storing.Conn, native.MailboxStream, "notifications.envoy.mailbox.session.>")
-	storeOn(t, storing.Conn, mail, "stored")
-	hear := func(s *rigServer, user *rigStatic, subject string) *natsgo.Subscription {
-		conn := static(t, s.url, user.name, user.seed)
+	on := func(server int, user *rigStatic) *rigClient {
+		return static(t, c.servers[server].url, fmt.Sprintf("%s/%d", user.name, server), user.seed)
+	}
+	hear := func(conn *rigClient, subject string) *natsgo.Subscription {
 		sub, err := conn.SubscribeSync(subject)
 		require.NoError(t, err)
 		require.NoError(t, conn.Flush())
 		return sub
 	}
-	var others []*natsgo.Subscription
-	for _, s := range c.servers {
-		others = append(others, hear(s, session, live), hear(s, program, live))
+
+	type keptStore struct {
+		admin  *rigClient
+		stream jetstream.Stream
+		sample string
 	}
-	answers := map[string]*natsgo.Subscription{live: hear(c.servers[0], own, live), mail: hear(c.servers[0], own, mail)}
+	kept := map[string]keptStore{}
+	elsewhere := []string{live}
+	for _, a := range accounts {
+		admin := on(0, a.admin)
+		for _, store := range a.stores {
+			sample := instance(store.Subjects[0])
+			kept[store.Stream] = keptStore{admin, createIn(t, admin.Conn, store.Stream, store.Subjects...), sample}
+			storeOn(t, admin.Conn, sample, "stored")
+			elsewhere = append(elsewhere, sample)
+		}
+	}
+	require.Len(t, kept, 11)
+
+	asking := backup.connect(t, c.servers[0].url)
+	get := func(stream string) string { return "$JS.API.STREAM.MSG.GET." + stream }
+	for stream := range kept {
+		if slices.Contains(copied, stream) {
+			answer, err := asking.RequestWithContext(rigContext(t), get(stream), []byte(`{"seq":1}`))
+			require.NoError(t, err, stream)
+			require.Contains(t, string(answer.Data), stored, stream)
+			continue
+		}
+		for _, call := range []string{"$JS.API.STREAM.INFO." + stream, "$JS.API.CONSUMER.LIST." + stream, get(stream)} {
+			require.NoError(t, asking.PublishRequest(call, asking.NewInbox(), []byte(`{"seq":1}`)))
+			testwait.Until(t, "the server's refusal of "+call, func() (string, bool) {
+				said := asking.errs.String()
+				return said, strings.Contains(said, `Publish to "`+call+`"`)
+			})
+		}
+	}
+
+	type listener struct {
+		name string
+		sub  *natsgo.Subscription
+	}
+	var others []listener
+	for i := range c.servers {
+		others = append(others, listener{"a session", hear(on(i, session), live)}, listener{"a program", hear(on(i, program), live)})
+	}
+	mailboxes := kept[native.MailboxStream].admin
 	testwait.Until(t, "a live message that the session and the program hear on each server", func() (int, bool) {
-		require.NoError(t, storing.Publish(live, []byte("live")))
-		require.NoError(t, storing.Flush())
+		require.NoError(t, mailboxes.Publish(live, []byte("live")))
+		require.NoError(t, mailboxes.Flush())
 		heard := 0
-		for _, sub := range others {
-			if n, _, err := sub.Pending(); err == nil && n > 0 {
+		for _, other := range others {
+			if n, _, err := other.sub.Pending(); err == nil && n > 0 {
 				heard++
 			}
 		}
 		return heard, heard == len(others)
 	})
 
-	asking := backup.connect(t, c.servers[0].url)
-	get, question := "$JS.API.STREAM.MSG.GET."+native.MailboxStream, []byte(`{"seq":1}`)
-	answer, err := asking.RequestWithContext(rigContext(t), get, question)
-	require.NoError(t, err)
-	require.Contains(t, string(answer.Data), stored)
-	for _, aimed := range []string{live, mail} {
-		require.NoError(t, asking.PublishRequest(get, aimed, question))
-		for said := ""; !strings.Contains(said, stored); {
-			m, err := answers[aimed].NextMsgWithContext(rigContext(t))
-			require.NoError(t, err, "the answer to %s", aimed)
-			said = string(m.Data)
+	type question struct {
+		asker, tap *rigClient
+		call       string
+		body       []byte
+		own        string
+		to         []string
+	}
+	const readersInbox, backupsInbox = natsgrant.JSReadInbox + ".other", natsgrant.BackupInbox + ".other"
+	questions := []question{{asking, on(0, tap), get(native.MailboxStream), []byte(`{"seq":1}`), backupsInbox, append(slices.Clone(elsewhere), readersInbox)}}
+	for _, a := range accounts {
+		questions = append(questions, question{a.reader.connect(t, c.servers[1].url), on(1, a.tap), "$JS.API.STREAM.INFO." + a.stores[0].Stream, nil, readersInbox, append(slices.Clone(elsewhere), backupsInbox)})
+	}
+	for _, q := range questions {
+		inbox := hear(q.asker, q.own)
+		require.NoError(t, q.asker.PublishRequest(q.call, q.own, q.body))
+		answer, err := inbox.NextMsgWithContext(rigContext(t))
+		require.NoError(t, err, q.call)
+		require.Contains(t, string(answer.Data), answered, q.call)
+		others = append(others, listener{q.own + " of " + q.asker.Opts.Name, inbox})
+	}
+	for _, q := range questions {
+		for _, to := range q.to {
+			here := hear(q.tap, to)
+			require.NoError(t, q.asker.PublishRequest(q.call, to, q.body))
+			answer, err := here.NextMsgWithContext(rigContext(t))
+			require.NoError(t, err, "%s, with %s", q.call, to)
+			require.Contains(t, string(answer.Data), answered, "%s, with %s", q.call, to)
 		}
 	}
-	testwait.Span(t, noAnswer, "an answer that crosses comes as fast as the one in the backup's account")
-	heard := 0
-	for _, sub := range others {
-		n, _, err := sub.Pending()
-		require.NoError(t, err)
-		for range n {
-			m, err := sub.NextMsgWithContext(rigContext(t))
-			require.NoError(t, err)
-			if strings.Contains(string(m.Data), stored) {
-				heard++
-			}
+	testwait.Span(t, noAnswer, "what crosses comes as fast as what stays")
+	for _, other := range others {
+		for _, said := range drain(t, other.sub) {
+			require.NotContains(t, said, answered, other.name)
 		}
 	}
-	require.Equal(t, map[string]uint64{"heard": 0, "stored": 1}, map[string]uint64{"heard": uint64(heard), "stored": streamMsgs(t, mailbox)})
+	for stream, store := range kept {
+		require.EqualValues(t, 1, streamMsgs(t, store.stream), stream)
+		storeOn(t, store.admin.Conn, store.sample, "one more")
+		require.EqualValues(t, 2, streamMsgs(t, store.stream), stream)
+	}
 }
 
 // Each account with stores reports the calls on them to the audit reader under its own name, once, and the

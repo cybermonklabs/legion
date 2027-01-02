@@ -91,24 +91,24 @@ const OperatorUserPrefix = "operator-"
 // tag envoy-layout-native, jsread-<account word>. Elsewhere that reader signs in as ServiceUser.
 const ReaderUserPrefix = "jsread-"
 
-// BackupUserPrefix begins the CONNECT user that copies the stores of one store account on a server with the
-// tag envoy-layout-native, backup-<account word>. Elsewhere that job signs in as ServiceUser.
-const BackupUserPrefix = "backup-"
+// BackupUser is the CONNECT user of the job that copies the stores, on a server with the tag
+// envoy-layout-native. Every other server refuses it.
+const BackupUser = "backup"
 
 // IsServiceUser reports whether user is a CONNECT user that a service presents beside its
 // platform identity token: ServiceUser, StepDownUser, CaptureReadUser, RoleServiceUser,
 // RoleStorageUser, RoleMoveUser, RoleMoveCensusUser, AuditDrillUser, AuditDrillControlUser, CatchupStoreUser, CatchupAnswerUser,
-// FanoutUser, FanoutAnswerUser, HoldCensusUser, ConnectionCutUser, or OperatorUserPrefix,
-// ReaderUserPrefix or BackupUserPrefix and one account word of lower-case letters, digits and '_'. Every other user is no
+// FanoutUser, FanoutAnswerUser, BackupUser, HoldCensusUser, ConnectionCutUser, or OperatorUserPrefix or
+// ReaderUserPrefix and one account word of lower-case letters, digits and '_'. Every other user is no
 // service's, so the auth service reads no platform token beside it. Which entry a user asks for, and
 // whether a step declares the store account such a user names, is the auth service's to decide.
 func IsServiceUser(user string) bool {
 	switch user {
 	case ServiceUser, StepDownUser, CaptureReadUser, RoleServiceUser, RoleStorageUser, RoleMoveUser, RoleMoveCensusUser, AuditDrillUser,
-		AuditDrillControlUser, CatchupStoreUser, CatchupAnswerUser, FanoutUser, FanoutAnswerUser, HoldCensusUser, ConnectionCutUser:
+		AuditDrillControlUser, CatchupStoreUser, CatchupAnswerUser, FanoutUser, FanoutAnswerUser, BackupUser, HoldCensusUser, ConnectionCutUser:
 		return true
 	}
-	for _, prefix := range []string{OperatorUserPrefix, ReaderUserPrefix, BackupUserPrefix} {
+	for _, prefix := range []string{OperatorUserPrefix, ReaderUserPrefix} {
 		if word, named := strings.CutPrefix(user, prefix); named {
 			return word != "" && !strings.ContainsFunc(word, func(r rune) bool {
 				return (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '_'

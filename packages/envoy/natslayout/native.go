@@ -74,7 +74,7 @@ func standsOnTodaysServers(stream string) bool {
 var nativeStoreAccounts = []string{MailboxesAccount, RoleLeasesAccount, RoleSuccessionAccount, StoreAccount}
 
 var nativeProgramAccounts = []string{
-	SessionAccount, ProgramsAccount, ClientsAccount, CatchupStoreAccount, RoleAccount, RoleMoveAccount, FanoutAccount, TopologyAccount, StepDownAccount, MoveToolAccount,
+	SessionAccount, ProgramsAccount, ClientsAccount, CatchupStoreAccount, RoleAccount, RoleMoveAccount, FanoutAccount, TopologyAccount, StepDownAccount, MoveToolAccount, BackupAccount,
 }
 
 var nativeWhys = map[string]string{
@@ -101,6 +101,7 @@ var nativeWhys = map[string]string{
 	StepDownAccount: "The login that moves a store's leader, apart from the programs, so none of them can move one.",
 	MoveToolAccount: "The tool that takes a session from one path to the other. Here it reads fan-out's places and the read service's " +
 		"records, and asks the read service to end a session's list; what it writes stands on the log's servers.",
+	BackupAccount: "The job that copies the stores, with nobody beside it. Of each store that it copies it has the reads alone.",
 }
 
 var nativeAbsent = []string{
@@ -142,14 +143,10 @@ func declareNative() (Layout, error) {
 	n.right(StepDownAccount, natsgrant.StepDown().Publish)
 	n.right(FanoutAccount, natsgrant.Fanout().Publish)
 	n.right(MoveToolAccount, natsgrant.SessionMove().Publish)
+	n.right(BackupAccount, slices.DeleteFunc(natsgrant.Backup().Publish, func(call string) bool { return n.account(calledStream(call)) == "" }))
 	for _, account := range nativeStoreAccounts {
 		for _, read := range natsgrant.JSRead().Publish {
 			n.service(account, ReaderAccount(account), read, readResponse)
-		}
-	}
-	for _, st := range stores {
-		if get := jsAPI + "STREAM.MSG.GET." + st.stream; slices.Contains(natsgrant.Backup().Publish, get) {
-			n.service(st.account, ReaderAccount(st.account), get, Response{})
 		}
 	}
 
@@ -205,7 +202,6 @@ func nativePlacements() []Placement {
 	for _, account := range nativeStoreAccounts {
 		p = append(p,
 			place(natsgrant.KindOperator, OperatorUser(account), account),
-			place(natsgrant.KindBackup, natscred.BackupUserPrefix+AccountWord(account), ReaderAccount(account)),
 			place(natsgrant.KindJSRead, readerUser(account), ReaderAccount(account)),
 		)
 	}
@@ -225,6 +221,7 @@ func nativePlacements() []Placement {
 		place(natsgrant.KindTopology, natscred.ServiceUser, TopologyAccount),
 		place(natsgrant.KindStepDown, natscred.StepDownUser, StepDownAccount),
 		place(natsgrant.KindSessionMove, natscred.ServiceUser, MoveToolAccount),
+		place(natsgrant.KindBackup, natscred.BackupUser, BackupAccount),
 		place(natsgrant.KindConnectionCut, natscred.ConnectionCutUser, SystemAccount),
 		place(KindStatic, "", GlobalAccount),
 	)
@@ -335,7 +332,7 @@ func nativeResponse(call string) (Response, error) {
 	}
 	if slices.ContainsFunc([]string{
 		"STREAM.INFO.", "STREAM.MSG.GET.", "STREAM.MSG.DELETE.", "STREAM.PURGE.", "STREAM.CREATE.", "STREAM.UPDATE.", "STREAM.LEADER.STEPDOWN.",
-		"CONSUMER.INFO.", "CONSUMER.CREATE.", "CONSUMER.DELETE.", "CONSUMER.RESET.", "CONSUMER.LEADER.STEPDOWN.", "DIRECT.GET.",
+		"CONSUMER.INFO.", "CONSUMER.LIST.", "CONSUMER.CREATE.", "CONSUMER.DELETE.", "CONSUMER.RESET.", "CONSUMER.LEADER.STEPDOWN.", "DIRECT.GET.",
 	}, func(once string) bool { return strings.HasPrefix(operation, once) }) {
 		return Response{}, nil
 	}

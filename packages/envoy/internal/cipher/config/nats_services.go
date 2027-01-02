@@ -127,6 +127,8 @@ func (s NATSService) User() string {
 		return natscred.FanoutUser
 	case NATSFanoutAnswer:
 		return natscred.FanoutAnswerUser
+	case NATSBackup:
+		return natscred.BackupUser
 	case NATSCaptureRead, NATSAuditDrill, NATSAuditDrillControl, NATSConnectionCut:
 		return string(s.Kind)
 	case NATSRoleService:
@@ -148,8 +150,6 @@ func (s NATSService) Users() []string {
 		return append([]string{natscred.ServiceUser}, natslayout.JSReadUsers()...)
 	case NATSRoleMove:
 		return []string{natscred.RoleMoveUser, natscred.RoleMoveCensusUser}
-	case NATSBackup:
-		return append([]string{natscred.ServiceUser}, natslayout.BackupUsers()...)
 	}
 	return []string{s.User()}
 }
@@ -158,7 +158,7 @@ func (s NATSService) HasUser(user string) bool {
 	switch s.Kind {
 	case NATSOperator:
 		return user == natscred.ServiceUser || user == natscred.HoldCensusUser || natslayout.IsOperatorUser(user)
-	case NATSJSRead, NATSBackup, NATSRoleMove:
+	case NATSJSRead, NATSRoleMove:
 		return slices.Contains(s.Users(), user)
 	}
 	return user == s.User()

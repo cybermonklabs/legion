@@ -36,9 +36,6 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// nativeHub is a server of the new set, on the file that the hub component renders for it. It is a process of
-// its own, so that it can be the nats-server that NATS publishes: releasedNATSServer names that one, and
-// without it the server is this module's own.
 type nativeHub struct {
 	binary, dir      string
 	address, monitor string
@@ -54,7 +51,6 @@ const (
 
 type nativeStore struct{ stream, account, subjects string }
 
-// nativeStores are the stores that the layout's table places on the new servers.
 var nativeStores = sync.OnceValue(func() []nativeStore {
 	layout, err := natslayout.Declared(natslayout.StepNative, natslayout.Inputs{})
 	if err != nil {
@@ -101,7 +97,6 @@ func newNativeHub(t *testing.T, keys testnats.CalloutKeys) *nativeHub {
 	return h
 }
 
-// newNativeCluster is a new set of three servers that are routed to each other.
 func newNativeCluster(t *testing.T, keys testnats.CalloutKeys) []*nativeHub {
 	t.Helper()
 	var hubs []*nativeHub
@@ -174,7 +169,6 @@ func (h *nativeHub) stop(t *testing.T) {
 	h.process.WaitExit(t, "its stop")
 }
 
-// freeze stops the server where it is, with its connections open, until the caller calls goOn.
 func (h *nativeHub) freeze(t *testing.T) (goOn func()) {
 	t.Helper()
 	process := h.process.Cmd.Process
@@ -203,8 +197,6 @@ func (h *nativeHub) makeStores(t *testing.T) {
 	h.asOwners(t, func(store nativeStore, conn *nats.Conn) { store.makeOver(t, conn) })
 }
 
-// asOwners runs the server on a file of its own for as long as it takes do for each store, over a user that may do
-// anything in the store's account.
 func (h *nativeHub) asOwners(t *testing.T, do func(store nativeStore, conn *nats.Conn)) {
 	t.Helper()
 	accounts := map[string]string{}
@@ -227,8 +219,6 @@ func (h *nativeHub) asOwners(t *testing.T, do func(store nativeStore, conn *nats
 	h.stop(t)
 }
 
-// makeOver makes the store with the readers of fan-out and of old mail on it. Each has one copy, since each set of this
-// stand is one server, and that copy on disk, since the new server starts again once its stores are made.
 func (store nativeStore) makeOver(t *testing.T, conn *nats.Conn) {
 	t.Helper()
 	js, err := conn.JetStream()
@@ -247,7 +237,6 @@ func (store nativeStore) makeOver(t *testing.T, conn *nats.Conn) {
 	}
 }
 
-// makeStores gives each set the same stores: the new servers each in its own account, today's in their one.
 func (s *setsStand) makeStores(t *testing.T) {
 	t.Helper()
 	s.native.makeStores(t)
@@ -275,7 +264,6 @@ func (h *nativeHub) connections(t *testing.T) []*natsserver.ConnInfo {
 	return inNamedAccounts(list.Conns)
 }
 
-// inNamedAccounts gives each connection its account's name, which nats-server leaves out of its list for $G.
 func inNamedAccounts(connections []*natsserver.ConnInfo) []*natsserver.ConnInfo {
 	for _, conn := range connections {
 		conn.Account = cmp.Or(conn.Account, "$G")
@@ -298,7 +286,6 @@ type setsStand struct {
 	makerSeed string
 }
 
-// programAccount is the platform account of one kind. Fan-out signs in as both of its kinds with one.
 func programAccount(kind config.NATSServiceKind) string {
 	switch kind {
 	case config.NATSOperator:
@@ -334,7 +321,6 @@ func newSetsStand(t *testing.T) *setsStand {
 	maker := testnats.StaticUser{NKey: makerKey, Publish: []string{">"}, Subscribe: []string{">"}}
 	s := &setsStand{pathStand: newPathStandOn(t, storetest.URL(t), deployedTimesBuild(), maker), makerSeed: makerSeed}
 	s.native = newNativeHub(t, s.keys)
-	// everyProgram lists a wake-advisories entry, which the broker refuses without the wake readers its grant enrolls.
 	s.env = append(s.env, "BROKER_NATS_SERVICES="+everyProgram(), config.NATSWakeReadersVariable+"="+natsgrant.SessionWatchDurable)
 	return s
 }
@@ -343,8 +329,6 @@ func (s *setsStand) onBothSets() []string {
 	return []string{"BROKER_NATIVE_NATS_URLS=" + s.native.url()}
 }
 
-// program is a login of one kind. Describes are the stores of the new set whose state it may read there, and reads
-// those whose messages it may read. Unsaid are those of which this test says neither.
 type program struct {
 	kind                     config.NATSServiceKind
 	user, account, inbox     string
@@ -386,9 +370,6 @@ func (s *setsStand) awaitIn(t *testing.T, url string, p program) *nats.Conn {
 
 var errNoStore = errors.New("the client's account has no store of that name")
 
-// ask sends one request and waits until the server refuses it, until nobody is there to answer it, or until its
-// answer is here. An answer that the client's account has no such store, or none at all, is an error, and every other
-// answer came from the store.
 func ask(t *testing.T, conn *nats.Conn, subject, body string) error {
 	t.Helper()
 	answers, err := conn.SubscribeSync(conn.NewInbox())
@@ -434,12 +415,10 @@ func callsOn(right natsgrant.Permissions, store nativeStore) []string {
 	return calls
 }
 
-// everyProgramAs are the sign-ins of the kinds that everyProgram lists, each as the user that its kind has on
-// today's servers.
 func everyProgramAs() []program {
 	var programs []program
 	for _, kind := range config.NATSServiceKinds() {
-		if kind != config.NATSConnectionCut {
+		if kind != config.NATSConnectionCut && kind != config.NATSBackup {
 			programs = append(programs, program{kind: kind, user: config.NATSService{Kind: kind}.User(), inbox: "_INBOX_test"})
 		}
 	}
@@ -474,8 +453,6 @@ func (s *setsStand) requireRefused(t *testing.T, url, hub string, p program, rea
 	s.requireOneMoreRefusal(t, hub, "service", p.String(), reason, when, func() (*nats.Conn, error) { return s.signIn(t, url, p) })
 }
 
-// requireOneMoreRefusal has the servers refuse signIn, which is of one kind of login, and asks for one more
-// refusal for reason in the series of that kind. Hub is the label that the series of those servers have.
 func (s *setsStand) requireOneMoreRefusal(t *testing.T, hub, kind, who, reason, when string, signIn func() (*nats.Conn, error)) {
 	t.Helper()
 	series := fmt.Sprintf(`kind=%q,outcome="refused",reason=%q`, kind, reason)

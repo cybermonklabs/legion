@@ -29,6 +29,7 @@ func programsOnNewServers() []program {
 	roleService := []string{"KV_envoy_role_leases", "KV_envoy_role_succession", "KV_envoy_role_outcomes"}
 	fanout := []string{"ENVOY_MAILBOXES", "KV_envoy_session_records", "KV_envoy_fanout", "KV_envoy_fanout_liveness"}
 	moveTool := []string{"KV_envoy_session_records", "KV_envoy_fanout"}
+	copied := slices.Concat(readService, []string{"KV_envoy_role_succession"}, roleMail)
 	programs := []program{
 		{kind: config.NATSCatchupStore, user: "catchup-store", account: "CATCHUP_STORE", inbox: natsgrant.CatchupStoreInbox,
 			right: natsgrant.CatchupStore(), describes: readService, reads: readService},
@@ -49,19 +50,12 @@ func programsOnNewServers() []program {
 		{kind: config.NATSStepDown, user: "stepdown", account: "STEPDOWN", inbox: natsgrant.StepDownInbox, right: natsgrant.StepDown()},
 		{kind: config.NATSOperator, user: "service", account: "CLIENTS", inbox: natsgrant.OperatorInbox,
 			right: operatorWithoutLeadMoves(), reads: []string{"ENVOY_MAILBOXES"}},
+		{kind: config.NATSBackup, user: natscred.BackupUser, account: "BACKUP", inbox: natsgrant.BackupInbox,
+			right: natsgrant.Backup(), describes: copied, reads: copied},
 	}
 	for _, account := range storeAccounts() {
 		word := strings.ToLower(account)
-		copied := slices.DeleteFunc(storesOf(account), func(stream string) bool {
-			return !slices.Contains(slices.Concat(readService, []string{"KV_envoy_role_succession"}, roleMail), stream)
-		})
-		backup := natsgrant.Backup()
-		backup.Publish = slices.DeleteFunc(backup.Publish, func(call string) bool {
-			return !slices.ContainsFunc(copied, func(stream string) bool { return strings.HasSuffix(call, "."+stream) })
-		})
 		programs = append(programs,
-			program{kind: config.NATSBackup, user: natscred.BackupUserPrefix + word, account: "READER_" + account, inbox: natsgrant.BackupInbox,
-				right: backup, describes: copied, reads: copied},
 			program{kind: config.NATSJSRead, user: natscred.ReaderUserPrefix + word, account: "READER_" + account, inbox: natsgrant.JSReadInbox, describes: storesOf(account)},
 			program{kind: config.NATSOperator, user: natscred.OperatorUserPrefix + word, account: account, inbox: natsgrant.OperatorInbox, describes: storesOf(account)})
 	}
@@ -256,13 +250,13 @@ func TestTheDiagnosticLoginGetsNoStoredMessage(t *testing.T) {
 					t.Errorf("it hears a stored message on %s", m.Subject)
 				}
 			}
-			backup, err := nats.Connect(s.native.url(), nats.UserInfo(natscred.BackupUserPrefix+word, s.platformToken(t, programAccount(config.NATSJSRead))),
+			backup, err := nats.Connect(s.native.url(), nats.UserInfo(natscred.BackupUser, s.platformToken(t, programAccount(config.NATSJSRead))),
 				nats.NoReconnect(), nats.Timeout(10*time.Second))
 			if err == nil {
 				backup.Close()
 			}
 			if !errors.Is(err, nats.ErrAuthorization) {
-				t.Errorf("its account signs in as %s%s and gets %v, want a refusal", natscred.BackupUserPrefix, word, err)
+				t.Errorf("its account signs in as %s and gets %v, want a refusal", natscred.BackupUser, err)
 			}
 		})
 	}
@@ -270,9 +264,9 @@ func TestTheDiagnosticLoginGetsNoStoredMessage(t *testing.T) {
 
 func userOnTodaysServers(p program) string {
 	switch {
-	case p.kind == config.NATSJSRead, p.kind == config.NATSBackup:
+	case p.kind == config.NATSJSRead:
 		return natscred.ServiceUser
-	case strings.HasPrefix(p.user, natscred.OperatorUserPrefix):
+	case p.kind == config.NATSBackup, strings.HasPrefix(p.user, natscred.OperatorUserPrefix):
 		return ""
 	}
 	return p.user
@@ -309,6 +303,36 @@ func TestAKindWithoutAnAccountIsRefusedOnTheNewServersAlone(t *testing.T) {
 		}
 	}
 	s.requireOnlyTheAuthServiceInG(t)
+}
+
+func TestTheBackupSignsInOnTheNewServersAlone(t *testing.T) {
+	t.Parallel()
+	backup := func(user string) program {
+		return program{kind: config.NATSBackup, user: user, inbox: natsgrant.BackupInbox}
+	}
+	t.Run("with an entry", func(t *testing.T) {
+		t.Parallel()
+		s := newSetsStand(t)
+		s.native.start(t)
+		s.start(t, s.onBothSets())
+		s.awaitIn(t, s.native.url(), dispatcher)
+		s.requireIn(t, s.native.url(), backup(natscred.BackupUser))
+		s.requireRefused(t, s.hub, "", backup(natscred.BackupUser), "no_account", "on today's servers")
+		s.requireRefused(t, s.hub, "", backup(natscred.ServiceUser), "service_not_listed", "on today's servers")
+		s.requireRefusedOnNewServers(t, backup(natscred.ServiceUser), "service_not_listed")
+	})
+	t.Run("without an entry", func(t *testing.T) {
+		t.Parallel()
+		s := newSetsStand(t)
+		s.native.start(t)
+		others := slices.DeleteFunc(strings.Fields(everyProgram()), func(entry string) bool { return strings.HasPrefix(entry, "backup/") })
+		s.start(t, append(s.onBothSets(), "BROKER_NATS_SERVICES="+strings.Join(others, " ")))
+		s.awaitIn(t, s.native.url(), dispatcher)
+		for _, user := range []string{natscred.ServiceUser, natscred.BackupUser} {
+			s.requireRefused(t, s.hub, "", backup(user), "service_not_listed", "on today's servers")
+			s.requireRefusedOnNewServers(t, backup(user), "service_not_listed")
+		}
+	})
 }
 
 func TestANewServerWithoutALayoutLetsNobodyIn(t *testing.T) {
