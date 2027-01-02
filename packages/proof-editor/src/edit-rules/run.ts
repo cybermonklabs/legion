@@ -209,7 +209,7 @@ export class Run {
     for (const index of [this.#seats.at.indexOf(seat), ...path]) {
       $at = this.#doc.resolve($at.posAtIndex(index) + 1);
     }
-    return $at.pos + offset;
+    return $at.pos - 1 + offset;
   }
 
   givenThrough(from: number, to: number): boolean {

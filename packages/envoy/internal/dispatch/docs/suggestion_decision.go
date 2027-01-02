@@ -151,7 +151,7 @@ func editorPlaceOf(tree *pmdoc.Node, position int) (editorPlace, error) {
 	if !found {
 		return editorPlace{}, fmt.Errorf("no text block holds the place %d of a suggestion", position)
 	}
-	place := editorPlace{Offset: position - at.Content.From}
+	place := editorPlace{Offset: position - at.Content.From + 1}
 	inside := at.Node
 	for _, holder := range at.Ancestors {
 		place.Block = append(place.Block, slices.Index(holder.Children, inside))
