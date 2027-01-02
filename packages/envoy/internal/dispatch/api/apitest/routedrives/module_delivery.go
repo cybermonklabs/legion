@@ -36,6 +36,10 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 		FromMemory: "it refuses 403 SERVICE_CALLER_REQUIRED a credential that acts for a person, as each of the drive's does, before it reads anything",
 		Status:     http.StatusForbidden,
 	},
+	"GET /api/internal/merge-window/decisions": {
+		Target:    "/api/internal/merge-window/decisions?repo=" + apitest.DriveWindowRepo + "&day=2026-12-07",
+		Statement: apitest.StatementOf(`\bfrom\s+merge_window_events\b`),
+	},
 	"GET /api/v2/merge-window/decisions": {
 		Target:    "/api/v2/merge-window/decisions?repo=" + apitest.DriveWindowRepo + "&day=2026-12-07",
 		Statement: apitest.StatementOf(`\bfrom\s+merge_window_events\b`),

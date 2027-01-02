@@ -42,6 +42,7 @@ var _ = apitest.AppendRows(&sendsNothing, "sendsNothing", apitest.Itself, []stri
 	"GET /api/v2/merge-bot/shadow: unserved repository",
 	"GET /api/v2/merge-bot/staging",
 	"GET /api/v2/merge-bot/target-reports",
+	"GET /api/internal/merge-window/decisions",
 	"GET /api/v2/merge-window/decisions",
 	"GET /api/v2/merge-window/labels",
 	"GET /api/v2/merge-window/tail",

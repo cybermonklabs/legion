@@ -7,6 +7,14 @@ type MergeWindowDecisionsV2 struct {
 	RepositoryReads MergeWindowRepositoryReadsV2 `json:"repository_reads"`
 }
 
+// MergeWindowDecisionListV2 is a page of the events of MergeWindowDecisionsV2.
+type MergeWindowDecisionListV2 struct {
+	Items           []MergeWindowDecisionEventV2 `json:"items" nullable:"false"`
+	Total           int                          `json:"total" doc:"How many events the day holds."`
+	Next            *string                      `json:"next" doc:"The address of the next page, to be sent as it stands. It is null on the last page and with limit=0."`
+	RepositoryReads MergeWindowRepositoryReadsV2 `json:"repository_reads"`
+}
+
 type MergeWindowRepositoryReadsV2 struct {
 	ReadAt                    *time.Time `json:"read_at"`
 	CompleteReadAt            *time.Time `json:"complete_read_at"`

@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `GET /api/internal/merge-window/decisions` answers the merge window's decisions of a day as a list with pages, for
+  `merge-bot-check`: `{items, total, next}`, 50 events on a page unless `limit` says another number up to 200, and `next` is
+  the address of the next page. Each page also gives `repository_reads`. `GET /api/v2/merge-window/decisions` still answers
+  the whole day.
+time: 2027-01-02T09:02:00Z
+custom:
+  Issue: INFRA-10582
