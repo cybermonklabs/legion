@@ -187,7 +187,10 @@ function claudeNative(scenarios: Scenarios, dir: string, environment: Readonly<R
     },
     terminal: {
       goesBy,
-      goesTo: async (command) => goesBy(command, () => host.prompt(command)),
+      goesTo: (command) =>
+        goesBy(command, async () => {
+          await host.prompt(command);
+        }),
       isNoted: (session) => [...new Bun.Glob(`**/roles/${session}.left`).scanSync({ cwd: host.root, dot: true })].length > 0,
       registers: (session) => registersForThePodOf(rig.realServices!, host, session),
       silencesTheServer: () => {

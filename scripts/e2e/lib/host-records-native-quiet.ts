@@ -145,23 +145,24 @@ export async function quietCardsOnNative(session: NativeSession, then: "goes-on"
     const places = [...(await ofTheSix()), ...((await session.heldLines?.(old).catch(() => [])) ?? []), ...(third === undefined ? [] : ((await session.heldLines?.(third).catch(() => [])) ?? []))];
     return all.every(({ from }) => places.some((place) => place.includes(from))) ? true : undefined;
   };
-  // Codex shows such a card with the next prompt alone. It opens no way from the new conversation to the cards of the one before, so there the person goes back first.
-  const isBack = third !== undefined && session.startsWithAWord === true;
+  // Oh My Pi and Codex keep such a card with the conversation that the person leaves, so the person goes back there first. Codex shows it with the next prompt alone.
+  const isBack = third !== undefined && session.terminal === undefined;
   const waitsMs = then === "dies" || isBack ? AFTER_A_KILL_MS : MAIL_MS;
-  if (session.startsWithAWord === true) {
+  if (session.startsWithAWord === true || isBack) await Bun.sleep(LATE_COPY_MS);
+  if (isBack) {
+    if (session.startsWithAWord === true) await session.prompt(marker("a-person-works-in-the-newer-one"));
+    else await arrives(session, marker("for-the-newest-conversation"));
+    const lists = (await stores.lists()).length;
+    await session.kill();
+    await resumeLeft();
+    await until("the old conversation to have its list once more", async () => ((await stores.lists()).length > lists ? true : undefined), AFTER_A_KILL_MS, session.log).catch((error: unknown) => {
+      throw new Refusal(String(error).slice(0, 900));
+    });
     await Bun.sleep(LATE_COPY_MS);
-    if (isBack) {
-      await session.prompt(marker("a-person-works-in-the-newer-one"));
-      const lists = (await stores.lists()).length;
-      await session.kill();
-      await resumeLeft();
-      await until("the old conversation to have its list once more", async () => ((await stores.lists()).length > lists ? true : undefined), AFTER_A_KILL_MS, session.log).catch((error: unknown) => {
-        throw new Refusal(String(error).slice(0, 900));
-      });
-      await Bun.sleep(LATE_COPY_MS);
-      // A new conversation there asks the model twice at its start, a resumed one once, and a prompt with a tool twice.
-      driverTurns += 4;
-    }
+    // A new conversation on Codex asks the model twice at its start, a resumed one once, and a prompt with a tool twice.
+    if (session.startsWithAWord === true) driverTurns += 4;
+  }
+  if (session.startsWithAWord === true) {
     const from = Date.now();
     do {
       await session.prompt(marker("a-person-goes-on"));
@@ -216,14 +217,12 @@ export async function quietCardsOnNative(session: NativeSession, then: "goes-on"
   if (saved < 2) throw new Refusal(`The host saved ${saved} of the six before the turn ended, so the run shows nothing about saved messages: ${JSON.stringify(found)}`);
   const waiting = savedBehindTheTurn.filter((isSaved, number) => isSaved && shownBehindTheTurn[number] === 0).length;
   if (then !== "goes-on" && waiting === 0) throw new Refusal(`No saved message still waited when the program ${then === "dies" ? "died" : "got the new conversation"}: ${JSON.stringify(found)}`);
-  if (isBack) assert.deepEqual(inTheThird, all.map(() => 0), "On Codex a card crosses to the newer conversation");
+  if (isBack) assert.deepEqual(inTheThird, all.map(() => 0), "A card crosses to the newer conversation");
   assert.equal(cameByItself, true, "The six messages do not show again by themselves");
   assert.deepEqual(again.map((each) => each.length), all.map(() => 1), "The six messages do not each show once more");
   assert(again.flat().every(({ isWhole }) => isWhole), "A card is cut short");
   assert(again.flat().every(({ says }) => says !== "nothing"), "A card does not say that another session has, or may have, handled it");
   if (again.flat().some(({ says }) => says === "maybe")) throw new Refusal("Envoy did not say of each message that another session has handled it, so the turns show nothing about quiet cards");
-  // Claude Code keeps a saved message with the conversation that the person leaves, so nothing crosses there.
-  if (inTheThird !== null && session.oldMayTakeIt === true && session.terminal === undefined && inTheThird.every((count) => count === 0)) throw new Refusal(`The conversation that the person left took all six as its turn ended, so no saved message crossed the clear: ${JSON.stringify(found)}`);
   const isQuiet = ({ ofEach, inAll }: Turns, others: number): boolean => ofEach.every((count) => count <= others) && (session.startsWithAWord !== true || inAll <= others);
   // The turn that is held can hold the cards that came before it.
   assert(isQuiet(turnsBehindTheTurn, oneOfTheDriver + 1), `A message that another session has handled starts a turn before the held one: ${JSON.stringify(turnsBehindTheTurn)}`);
