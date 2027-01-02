@@ -62,6 +62,7 @@ func seedIndexedTree(t *testing.T, database *store.Store) {
 				values ($1, $2, $3, $4, $5, statement_timestamp(), $6::jsonb, 0, true)`, kind, id, name, toKind, toID, conversationScalePerson)
 		}
 		tuple(graphstore.KindAsk, indexedAsk, graphstore.TupleAnsweredAt, graphstore.KindValue, "2026-12-01T10:15:00Z")
+		tuple(graphstore.KindAsk, indexedAsk, graphstore.TuplePartOf, graphstore.KindIssue, conversationScaleIssue)
 		for mark, head := range map[string]Position{"mark-post": {Kind: graphstore.KindComment, ID: indexedPost}, "mark-answer": {Kind: graphstore.KindAsk, ID: indexedAsk}} {
 			s.exec("the mark "+mark, `insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key)
 				values ($1, $2, $1, 'project', 'settled', '{}'::jsonb, '2026-12-01T11:00:00Z', $3::jsonb, 0, 'CONV')`, graphstore.KindSupersession, mark, conversationScalePerson)
