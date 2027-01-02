@@ -1,0 +1,12 @@
+# no-dedupe: a drain that does not move the stream past the events it sent violates StreamContiguous with a repeat.
+--- a/tests/models/agentsession_stream/stream.qnt
++++ b/tests/models/agentsession_stream/stream.qnt
+@@ -200,7 +200,7 @@ module stream {
+     all {
+       c.phase == LIVE,
+       c.kick,
+-      setClient(id, shownUpTo({ ...c, kick: false, streamAt: logHead + 1 }, c.streamAt, logHead)),
++      setClient(id, shownUpTo({ ...c, kick: false, streamAt: c.streamAt }, c.streamAt, logHead)),
+     }
+   }
+ 

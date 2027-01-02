@@ -1,0 +1,12 @@
+# respond-before-replay: a load answered before its replay ends violates ReplayBeforeResponse.
+--- a/tests/models/agentsession_stream/stream.qnt
++++ b/tests/models/agentsession_stream/stream.qnt
+@@ -189,7 +189,7 @@ module stream {
+   action respond(id: str): bool = {
+     val c = clients.get(id)
+     all {
+-      c.phase == LIVE,
++      c.phase == REPLAYING or c.phase == LIVE,
+       not(c.responded),
+       setClient(id, { ...c, responded: true }),
+     }

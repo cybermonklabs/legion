@@ -49,6 +49,10 @@ E2E_PARTS = {
     "e2e_steps_reads_split_test": ["TestStepOverheadReadsSplit"],
     "e2e_steps_deep_run_test": ["TestStepOverheadDeepRun"],
     "e2e_steps_deep_split_test": ["TestStepOverheadDeepSplit"],
+    "e2e_stream_test": [
+        "TestAttachMidTurn",
+        "TestReconnectReplaysFromLast",
+    ],
 }
 
 # keep
@@ -256,6 +260,7 @@ go_test(
     srcs = [
         "acp_test.go",
         "actors_test.go",
+        "attach_test.go",
         "footprint_test.go",
         "model_test.go",
         "recovery_test.go",
@@ -263,6 +268,9 @@ go_test(
         "smoke_live_test.go",
         "smoke_test.go",
         "steps_long_test.go",
+        "stdio_test.go",
+        "stream_seqs_test.go",
+        "stream_writer_test.go",
         "tooluser_test.go",
         "turn_test.go",
     ],

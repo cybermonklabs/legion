@@ -1,0 +1,12 @@
+# snapshot-before-listen: a stream that starts at the head it reads when it attaches, not at the snapshot's head + 1, violates StreamContiguous with a gap.
+--- a/tests/models/agentsession_stream/stream.qnt
++++ b/tests/models/agentsession_stream/stream.qnt
+@@ -182,7 +182,7 @@ module stream {
+     all {
+       c.phase == REPLAYING,
+       c.seen >= c.snap,
+-      setClient(id, { ...c, phase: LIVE, streamAt: c.snap + 1, kick: true, behind: logHead > c.snap }),
++      setClient(id, { ...c, phase: LIVE, streamAt: logHead + 1, kick: true, behind: logHead > c.snap }),
+     }
+   }
+ 

@@ -1,0 +1,12 @@
+# redial-no-catchup: a redial that does not kick every attached stream violates CaughtUp.
+--- a/tests/models/agentsession_stream/stream.qnt
++++ b/tests/models/agentsession_stream/stream.qnt
+@@ -149,7 +149,7 @@ module stream {
+     drops' = drops,
+     missed' = missed,
+     keepLog,
+-    kickAll,
++    keepClients,
+   }
+ 
+   action checkpoint(upTo: int): bool = all {
