@@ -1,0 +1,14 @@
+Fault: settle reads the daemon's Dispatch consumer while the daemon is stopped
+Expect: settle-control: the daemon's Dispatch consumer \S+ did not take every notification: [1-9][0-9]* waiting
+diff --git a/packages/daemon/internal/daemon/first_approval_merger_scenario_test.go b/packages/daemon/internal/daemon/first_approval_merger_scenario_test.go
+index dd32abe4fcee..1497f00006a2 100644
+--- a/packages/daemon/internal/daemon/first_approval_merger_scenario_test.go
++++ b/packages/daemon/internal/daemon/first_approval_merger_scenario_test.go
+@@ -105,6 +105,7 @@ func (arm firstApprovalArm) prove(t *testing.T) {
+ 	case arm.restart:
+ 		s.r.d.stop()
+ 		s.approve()
++		s.settle("settle-control")
+ 		s.draft(3)
+ 		if n := s.mergerStarts(); n != 0 {
+ 			t.Fatalf("starts-once-after-restart: %d merger starts while the daemon was stopped, want zero", n)
