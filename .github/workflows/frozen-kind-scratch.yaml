@@ -1,0 +1,17 @@
+name: Frozen kind scratch
+
+on:
+  push:
+    branches: ['infra-8609/frozen-kind-scratch-*']
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  cases:
+    uses: ./.github/workflows/agent-kind-cases.yaml
+    with:
+      commit: ${{ github.sha }}
+      program: omp
+      cases: '["frozen-pod:microvm-hypervisor","frozen-pod:microvm-sandbox","frozen-pod:microvm-hypervisor:frozen-pod/restart-not-seen","frozen-pod:microvm-sandbox:frozen-pod/no-readiness-probe"]'
