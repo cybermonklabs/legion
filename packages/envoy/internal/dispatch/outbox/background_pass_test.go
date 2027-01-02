@@ -27,7 +27,7 @@ func TestABatchOfThePublisherLetsTheWritesGoFirstForOneTime(t *testing.T) {
 	})
 	rig.exec(t, `update events set notify = true where id = $1`, other.ID)
 	rig.told.tell(rolesend.Answer{Outcome: rolesend.Refused, Reason: "key_taken"})
-	storetest.RequireOneTimeToGiveWay(t, rig.database, store.IssueOwner(relayIssue), store.IssueOwner(second), func(ctx context.Context) error {
+	storetest.RequireOneTimeToGiveWay(t, rig.database, store.IssueOwner(servedIssue), store.IssueOwner(second), func(ctx context.Context) error {
 		rig.outbox.scan(ctx, unfenced{})
 		return nil
 	})
@@ -40,7 +40,7 @@ func TestABatchOfThePublisherLetsTheWritesGoFirstForOneTime(t *testing.T) {
 	for _, comment := range undeliveredComments(t, rig.database) {
 		comments[comment.issue]++
 	}
-	if fmt.Sprint(comments) != "map[T-1:1 T-2:1]" {
+	if fmt.Sprint(comments) != "map[T-2:1 TT-1:1]" {
 		t.Errorf("the issues were told %v, want each once", comments)
 	}
 }
