@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -166,6 +167,29 @@ func TestAStopReachesEachAgentOfItsIssueBeforeOneHasEnded(t *testing.T) {
 		rig.left(len(stoppedRoles) - i - 1)
 	}
 	rig.wantEnds(1, stoppedRoles...)
+}
+
+func TestTheEndsOfAStopWaitForTheirLeasesAtTheSameTime(t *testing.T) {
+	t.Parallel()
+	rig := newStopRig(t, stoppedIssuePool(t), microClock())
+	stopped := stoppedRoles[:2]
+	commitRows(t, rig.pool, wakingRecords(rig.runner), "stop", rig.stop(stopped...)...)
+	if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "lock table outbox in share mode"); err != nil {
+			return err
+		}
+		runLanes(t, rig.runner, rig.clock)
+		testwait.Eventually(t, "the end of each agent waits for its row's lease", func() bool {
+			var waiting int
+			err := rig.pool.QueryRow(t.Context(), lockwaittest.CountWaiting).Scan(&waiting)
+			return err == nil && waiting == len(stopped)
+		})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rig.left(0)
+	rig.wantEnds(1, stopped...)
 }
 
 func TestAStopEndsAnotherTimeOnlyTheAgentWhoseEndFailed(t *testing.T) {

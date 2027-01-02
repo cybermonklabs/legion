@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -16,7 +17,7 @@ func (r *outbox) runTogether(ctx context.Context, rows []record.OutboxRow) error
 	close(left)
 	var mu sync.Mutex
 	var failed error
-	take := func() {
+	take := func(ctx context.Context) {
 		for row := range left {
 			if ctx.Err() != nil {
 				return
@@ -37,14 +38,14 @@ func (r *outbox) runTogether(ctx context.Context, rows []record.OutboxRow) error
 				select {
 				case <-permit:
 					defer r.permits.release()
-					take()
+					take(pg.Worker(ctx, pg.ClassOutbox))
 				case <-taken:
 					r.permits.cancel(permit)
 				}
 			})
 		}
 	}
-	take()
+	take(ctx)
 	close(taken)
 	beside.Wait()
 	return failed
