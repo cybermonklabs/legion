@@ -1416,7 +1416,7 @@ func handleMessage(work context.Context, log messageLog, position *streamPositio
 
 	prepared, err := prepareRepository(work, spec, decoded.Fact)
 	if err != nil {
-		return nakOutcome("prepare the issue's repository", "nak the repository preparation", err).droppingUnowned(decoded.Fact)
+		return nakOutcome("prepare the issue's repository", "nak the repository preparation", err)
 	}
 	decoded.Fact = prepared
 
