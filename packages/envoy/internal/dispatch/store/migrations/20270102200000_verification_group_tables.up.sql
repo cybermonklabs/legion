@@ -11,6 +11,14 @@
 -- group, and a write of the group's check names its revision. The triggers that mark a group come in
 -- the next migrations, one for each table they watch.
 --
+-- A binding reads a stored queue read, the groups the window records and the heads Dispatch stores,
+-- and each of those comes in its own transaction. So a binding holds a lock per repository, and
+-- reads the stored rows after it takes it. The triggers bind when their transaction commits, and
+-- only try the lock: where another transaction holds it, they mark every live group of the
+-- repository instead (verification_group_lock), and the writer binds from the stored read at the
+-- start of its next round, where it waits for the lock. A trigger never waits for the lock, so it
+-- forms no cycle with the row locks that other triggers take at commit.
+--
 -- Locks: it creates relations and functions and locks no existing relation.
 -- The way back is an image rollback alone: the release before reads none of these tables.
 
@@ -42,6 +50,7 @@ create table public.verification_group_members (
   primary key (repo, head_sha, number)
 );
 create index verification_group_members_pull on public.verification_group_members (lower(repo), number);
+create index verification_group_members_member_head on public.verification_group_members (lower(repo), member_head);
 
 create table public.verification_group_decisions (
   revision bigint generated always as identity primary key,
@@ -68,13 +77,15 @@ end
 $$;
 
 -- verification_owe_group marks each live group of p_repo whose commit is in p_heads, or each live
--- group of p_repo where p_heads is null, and wakes the writer.
+-- group of p_repo where p_heads is null, and wakes the writer. It takes the rows in commit order, so
+-- two transactions that mark the same groups lock them in one order.
 create function public.verification_owe_group(p_repo text, p_heads text[]) returns void
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
   insert into public.verification_owed_groups as owed (repo, head_sha)
   select g.repo, g.head_sha from public.merge_window_merge_groups g
    where g.repo = p_repo and g.destroyed_at is null and (p_heads is null or g.head_sha = any(p_heads))
+   order by g.head_sha collate "C"
   on conflict (repo, head_sha) do update
     set mark = nextval('public.verification_owed_groups_marks'), due_at = now(), failures = 0;
   if found then
@@ -92,7 +103,8 @@ revoke all on function public.verification_owe_group(text, text[]) from public;
 -- one names no pull request or head, or names a head other than the one Dispatch stores for that
 -- pull request: a read can list a pushed pull request's new head before GitHub drops it from the
 -- queue, and the group commit merges the old one. A later read, or Dispatch storing the listed head,
--- binds it.
+-- binds it. It waits for the repository's binding lock and holds it until its transaction ends; only
+-- the writer calls it outside a transaction that already holds the lock.
 create function public.verification_bind_groups(p_repo text, p_entries jsonb) returns void
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
@@ -101,6 +113,7 @@ begin
   if p_entries is null or jsonb_typeof(p_entries) <> 'array' then
     return;
   end if;
+  perform pg_advisory_xact_lock(pg_catalog.hashtext('dispatch-verification-bind-groups'), pg_catalog.hashtext(lower(p_repo)));
   with entries_read as (
     select e.entry, e.ord, nullif(coalesce((e.entry->>'position')::integer, 0), 0) as place
       from jsonb_array_elements(p_entries) with ordinality as e(entry, ord)
@@ -135,3 +148,34 @@ begin
 end
 $$;
 revoke all on function public.verification_bind_groups(text, jsonb) from public;
+
+-- verification_group_lock tries p_repo's binding lock, which its transaction then holds until it
+-- ends, and answers whether it holds it. Where another transaction holds it, it marks every live
+-- group of the repository, so the writer binds and decides each of them once that transaction ends.
+create function public.verification_group_lock(p_repo text) returns boolean
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+begin
+  if pg_try_advisory_xact_lock(pg_catalog.hashtext('dispatch-verification-bind-groups'), pg_catalog.hashtext(lower(p_repo))) then
+    return true;
+  end if;
+  perform public.verification_owe_group(g.repo, null)
+    from (select distinct repo from public.merge_window_merge_groups
+           where lower(repo) = lower(p_repo) and destroyed_at is null order by repo) g;
+  return false;
+end
+$$;
+revoke all on function public.verification_group_lock(text) from public;
+
+-- verification_bind_stored_groups binds from the queue read the window stores for p_repo now, where
+-- it holds p_repo's binding lock (verification_group_lock). A statement after the lock reads what
+-- each transaction that held the lock before committed.
+create function public.verification_bind_stored_groups(p_repo text) returns void
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+begin
+  if p_repo is null or not public.verification_group_lock(p_repo) then
+    return;
+  end if;
+  perform public.verification_bind_groups(q.repo, q.entries) from public.merge_window_queues q where lower(q.repo) = lower(p_repo);
+end
+$$;
+revoke all on function public.verification_bind_stored_groups(text) from public;

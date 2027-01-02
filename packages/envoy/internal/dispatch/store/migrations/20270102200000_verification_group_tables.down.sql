@@ -3,6 +3,8 @@
 -- since their triggers call these functions, and only with no process of that release serving. The
 -- marks, the bindings and the group decisions it drops are lost; a later release binds and decides
 -- each live group again from the next read of the merge queue.
+drop function if exists public.verification_bind_stored_groups(text);
+drop function if exists public.verification_group_lock(text);
 drop function if exists public.verification_bind_groups(text, jsonb);
 drop function if exists public.verification_owe_group(text, text[]);
 drop table if exists public.verification_group_decisions;

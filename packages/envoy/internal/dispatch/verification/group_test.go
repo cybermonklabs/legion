@@ -131,7 +131,7 @@ func TestAGroupTheQueueHasNotListedIsOwedAndAnEndedGroupHasNoDecision(t *testing
 func TestAGroupFailsAMemberThatNoIssueOwns(t *testing.T) {
 	d := DecideGroup(group(
 		GroupMember{Number: 7, Head: head1, Position: 1, Current: head1, Decisions: []MemberDecision{passing("ACME-1", 3)}},
-		GroupMember{Number: 8, Head: head2, Position: 2, Current: head2, NoIssue: true},
+		GroupMember{Number: 8, Head: head2, Position: 2, Current: head2, Decisions: []MemberDecision{{Number: 8}}},
 	))
 	if d.Outcome != GroupDecided || d.Pass || len(d.Missing) != 1 || d.Missing[0].Detail != "#8 has no issue" {
 		t.Fatalf("decision = %+v, want a failure that names #8 as having no issue", d)

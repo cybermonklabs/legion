@@ -523,10 +523,24 @@ func sameDeciders(deciding []openPull, prs []DecidedPR) bool {
 // run differs from the one it posted last, and then logs each planned head's run that the journal
 // holds as posted and the writer has not logged (logPosted).
 func (w *Writer) publishRepo(ctx context.Context, lease *pgxpool.Conn, repo string, plans map[openHead]*headPlan, works map[string]*issueWork) error {
+	keys := sortedHeads(plans, repo)
+	heads := make([]string, len(keys))
+	for i, key := range keys {
+		heads[i] = key.head
+	}
+	groups, err := liveGroupCommits(ctx, lease, repo, heads)
+	if err != nil {
+		return err
+	}
 	var planned, posts []headPost
 	var served []*headPlan
-	for _, key := range sortedHeads(plans, repo) {
+	for _, key := range keys {
 		plan := plans[key]
+		if groups[plan.head] {
+			w.log().Info("dispatch: verification: the head is a live merge group commit; the group's decision is written there",
+				"repository", repo, "head", plan.head)
+			continue
+		}
 		if !plan.stable {
 			for _, issue := range plan.issues {
 				works[issue].failed = true

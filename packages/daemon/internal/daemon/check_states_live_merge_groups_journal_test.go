@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The case group approval-foreign-writes: each `Dispatch verification` run Dispatch writes has a
-// journal row. For now it holds the journal row of a group commit's write alone. Its document is
-// scripts/e2e/docs/check-states/approval-foreign-writes.md.
 const statesForeignWritesGroup = "approval-foreign-writes"
 
 const statesJournalSettle = 30 * time.Second
@@ -56,7 +53,6 @@ func (row statesJournalRow) String() string {
 		row.id, row.conclusion, row.title, row.revision, row.app, row.posted.UTC().Format(time.RFC3339Nano), row.confirmed)
 }
 
-// journalRow reads the journal row of the group commit's `Dispatch verification` run.
 func (g *statesGroupRun) journalRow(group string) (statesJournalRow, bool, error) {
 	var row statesJournalRow
 	err := g.dispatchDB.QueryRow(context.Background(), `select check_run_id, conclusion, title, decision_revision, app_id, posted_at, confirmed
@@ -68,7 +64,6 @@ func (g *statesGroupRun) journalRow(group string) (statesJournalRow, bool, error
 	return row, err == nil, err
 }
 
-// verificationRunsAt is every `Dispatch verification` run GitHub's stand-in holds at head.
 func (g *statesGroupRun) verificationRunsAt(head string) []rankCheckRun {
 	stand := g.w.github
 	stand.mu.Lock()
@@ -82,8 +77,6 @@ func (g *statesGroupRun) verificationRunsAt(head string) []rankCheckRun {
 	return runs
 }
 
-// journal: the stand-in takes Dispatch's create of the group commit's run and loses its answer
-// once; after a restart Dispatch's journal holds one row for that run, and GitHub one run.
 func (g *statesGroupRun) journal() {
 	manual := statesManualCheck()
 	j1 := g.member("J1", manual, map[string]string{"k1": "pass"}, true)

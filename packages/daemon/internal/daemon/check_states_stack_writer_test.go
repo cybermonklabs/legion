@@ -7,11 +7,6 @@ import (
 	"strings"
 )
 
-// statesWriterStack turns on Dispatch's verification writer for both repositories of the merge
-// window's stack part, which must start before it in a case's Stack: DISPATCH_VERIFICATION=on and
-// one DISPATCH_VERIFICATION_REPOS entry for each repository, owned by the run's project. The
-// window's GitHub stand-in then takes the writer's `Dispatch verification` runs and keeps each write
-// (rankWindowGitHub.writes).
 const statesWriterStack = "verification-writer"
 
 const statesVerificationCheck = "Dispatch verification"
@@ -40,8 +35,6 @@ func startStatesWriter(r *statesProof) {
 	r.dispatchEnv = append(r.dispatchEnv, "DISPATCH_VERIFICATION=on", "DISPATCH_VERIFICATION_REPOS="+strings.Join(entries, ","))
 }
 
-// verificationWrites is every create and update of a `Dispatch verification` run at head in repo,
-// in the order the stand-in took them.
 func (r *statesProof) verificationWrites(repo, head string) []rankCheckWrite {
 	g := r.windows[repo].github
 	g.mu.Lock()
@@ -55,8 +48,6 @@ func (r *statesProof) verificationWrites(repo, head string) []rankCheckWrite {
 	return writes
 }
 
-// verificationRun is the `Dispatch verification` run GitHub shows at head in repo, the newest one,
-// and whether one exists.
 func (r *statesProof) verificationRun(repo, head string) (rankCheckRun, bool) {
 	g := r.windows[repo].github
 	g.mu.Lock()

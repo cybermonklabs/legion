@@ -22,9 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The case group approval-merge-groups: on acme/legion, a repository that keeps GitHub's merge
-// queue, Dispatch writes a completed `Dispatch verification` run on each merge group commit from
-// its members' decisions. Its document is scripts/e2e/docs/check-states/approval-merge-groups.md.
 const (
 	statesMergeGroupsGroup = "approval-merge-groups"
 	statesGroupRepo        = "acme/legion"
@@ -43,20 +40,10 @@ func init() {
 	})
 }
 
-// statesAcceptanceNamespace is the namespace of a person's acceptance id in Dispatch
-// (workflowstore.AcceptanceNamespace): the version 5 uuid of "dispatch-acceptance" in the OID
-// namespace.
 var statesAcceptanceNamespace = uuid.MustParse("defc261e-1c99-5eb3-8b55-0df00d117e45")
 
-// statesGroupNumbers numbers the members' pull requests, above the numbers the other window cases
-// take.
 var statesGroupNumbers = 900
 
-// statesGroupRun drives the merge group rows on acme/legion. Each member is a pull request of an
-// issue of its own that is not Legion's: its branch is not the issue's Legion branch, its body
-// names the issue, and no daemon or task record names it. A member passes through Dispatch's real
-// routes alone: the check results route records its results, and its assignee's acceptance is a
-// step record the assignee writes through the steps route.
 type statesGroupRun struct {
 	*statesProof
 	w       *rankWindow
@@ -103,16 +90,10 @@ func (r *statesProof) approvalMergeGroups() {
 	fmt.Printf("ok %s (%ds)\n", statesMergeGroupsGroup, int(time.Since(started).Seconds()))
 }
 
-// statesManualCheck and statesJobCheck are the members' checks: a manual check whose result a
-// person records, and a check the CI job `ci` proves.
 func statesManualCheck() string { return statesDoneCheck("k1", "before_merge", "", "") }
 
 func statesJobCheck() string { return statesDoneCheck("kci", "before_merge", "", statesWindowCIJob) }
 
-// member files an issue with checks as its Verification document, opens its pull request on
-// acme/legion, records each verdict at the head through the results route and the assignee's
-// acceptance of the head through the steps route, and waits until Dispatch's verification decision
-// of the pull request at its head is pass.
 func (g *statesGroupRun) member(label, checks string, verdicts map[string]string, pass bool) *statesGroupMember {
 	issue := g.createIssue("Merge group member " + label)
 	status, answer := g.asUser(http.MethodPost, "/api/v1/issues/"+issue.key+"/artifacts",
@@ -161,10 +142,6 @@ func statesVerdictWords(checks []string, verdicts map[string]string) string {
 	return strings.Join(append(words, "accepted by the assignee"), ", ")
 }
 
-// repository is acme/legion's repository object in a delivery, with the id its stand-in answers
-// GET /repos/acme/legion with. Dispatch records that id for the project's repository, and credits a
-// pull request to an issue only for a repository id a project recorded, so a delivery that names
-// the fixture's shared id (statesRepository) attributes no member to its issue.
 func (g *statesGroupRun) repository() map[string]any {
 	repository := statesRepository(statesGroupRepo)
 	g.w.github.mu.Lock()
@@ -173,7 +150,6 @@ func (g *statesGroupRun) repository() map[string]any {
 	return repository
 }
 
-// pullEvent posts a signed pull_request delivery of the member with action, in GitHub's envelope.
 func (g *statesGroupRun) pullEvent(action string, m *statesGroupMember) {
 	repository := g.repository()
 	pull := statesPullObject(m.p.pull)
@@ -209,8 +185,6 @@ func (g *statesGroupRun) createIssue(title string) *statesIssue {
 	return &statesIssue{key: created.Key, title: title}
 }
 
-// asUser sends a request as the person handoffRecordsUser, the members' assignee, through the
-// sign-in header Dispatch's front sets, and answers the status and body.
 func (g *statesGroupRun) asUser(method, path string, body any) (int, []byte) {
 	encoded, err := json.Marshal(body)
 	if err != nil {
@@ -235,8 +209,6 @@ func (g *statesGroupRun) recordResult(m *statesGroupMember, check, verdict strin
 	}
 }
 
-// accept records the assignee's acceptance of the member's head: a step record of role acceptance
-// and kind step that names the pull request and the head, under its acceptance id.
 func (g *statesGroupRun) accept(m *statesGroupMember) {
 	id := uuid.NewSHA1(statesAcceptanceNamespace, fmt.Appendf(nil, "%s/%s/%d/%s", m.issue.key, statesGroupRepo, m.number(), m.head())).String()
 	now := time.Now().UTC().Format(time.RFC3339)
@@ -262,7 +234,6 @@ type statesVerificationRead struct {
 	} `json:"missing"`
 }
 
-// awaitDecision waits until GET /api/v2/verification decides the member at its head as pass.
 func (g *statesGroupRun) awaitDecision(m *statesGroupMember, pass bool) {
 	path := "/api/v2/verification?repo=" + url.QueryEscape(statesGroupRepo) + "&number=" + strconv.Itoa(m.number())
 	g.appWait("member-decisions", func() (bool, string) {
@@ -286,8 +257,6 @@ func (g *statesGroupRun) awaitDecision(m *statesGroupMember, pass bool) {
 	})
 }
 
-// groupCommit makes a merge group commit on main's base that merges the members' changes, and
-// pushes it to the fixture origin.
 func (g *statesGroupRun) groupCommit(label string, members ...*statesGroupMember) string {
 	files := map[string]string{}
 	numbers := make([]string, 0, len(members))
@@ -312,8 +281,6 @@ func (g *statesGroupRun) commitObject(sha, message string) map[string]any {
 		"timestamp": time.Now().UTC().Format(time.RFC3339), "author": person, "committer": person}
 }
 
-// mergeGroupEvent posts a signed merge_group delivery for the group commit whose last entry is
-// the pull request number, in GitHub's envelope, and answers the group's ref.
 func (g *statesGroupRun) mergeGroupEvent(action, group string, number int, reason string) string {
 	ref := "refs/heads/" + g.queueRef(number)
 	body := map[string]any{"action": action, "merge_group": map[string]any{
@@ -327,8 +294,6 @@ func (g *statesGroupRun) mergeGroupEvent(action, group string, number int, reaso
 	return ref
 }
 
-// groupCI posts the CI job `ci`'s completed run at head, as a merge_group run on branch: its
-// check run, workflow run and suite, with no pull request.
 func (g *statesGroupRun) groupCI(head, branch, conclusion string) statesRun {
 	g.ciRuns++
 	now := time.Now()
@@ -350,7 +315,6 @@ func (g *statesGroupRun) groupCI(head, branch, conclusion string) statesRun {
 	return run
 }
 
-// groupRow reads how the window records a group commit.
 func (g *statesGroupRun) groupRow(group string) (ref string, destroyed, held bool, err error) {
 	err = g.dispatchDB.QueryRow(context.Background(), `select head_ref, destroyed_at is not null
 		from merge_window_merge_groups where lower(repo) = lower($1) and head_sha = $2`, statesGroupRepo, group).Scan(&ref, &destroyed)
@@ -392,8 +356,6 @@ func (g *statesGroupRun) writeWords(group string) string {
 	return "the stand-in took: " + strings.Join(words, "; ")
 }
 
-// awaitGroupRun waits until GitHub's stand-in shows a completed `Dispatch verification` run at the
-// group commit, and answers it.
 func (g *statesGroupRun) awaitGroupRun(assertion, group string, within time.Duration) rankCheckRun {
 	var run rankCheckRun
 	if !testwait.Holds(within, 200*time.Millisecond, func() bool {
@@ -424,10 +386,6 @@ func (g *statesGroupRun) requireNoWrite(assertion, group, why string) {
 	}
 }
 
-// queueRepository: members A and B pass, D fails its manual check, and E lacks its CI job's pass at
-// its head. The queue lists A, B and D; the group commit of A and B gets success and that of A, B
-// and D failure naming D. Then D leaves the queue and E enters it after B: a `ci` success of the
-// group commit proves nothing for E, whose group commit gets failure naming E.
 func (g *statesGroupRun) queueRepository() {
 	manual := statesManualCheck()
 	a := g.member("A", manual, map[string]string{"k1": "pass"}, true)
@@ -474,9 +432,6 @@ func (g *statesGroupRun) queueRepository() {
 	g.note("read back: GitHub shows run %d at %.12s: failure %q", run.ID, g8, run.Title)
 }
 
-// destroyed: a group commit GitHub destroyed before a queue read lists it, as a read answered from
-// before the destroy does, gets no write; the next group commit of the same read is the witness
-// that the read was taken and decided.
 func (g *statesGroupRun) destroyed() {
 	a, b := g.require("A"), g.require("B")
 	g4, g5 := g.groupCommit("4", a), g.groupCommit("5", a, b)
@@ -498,9 +453,6 @@ func (g *statesGroupRun) destroyed() {
 	g.note("read back: run %d at the witness %.12s is success; %s at %.12s %s later: %s", run.ID, g5, statesVerificationCheck, g4, statesHold, g.writeWords(g4))
 }
 
-// forgedQueueBranch: a pushed gh-readonly-queue/ branch whose commit no queue entry lists gets no
-// write, though its push and a merge_group CI run at its commit are delivered and the branch
-// listings name it; a later group commit is the witness.
 func (g *statesGroupRun) forgedQueueBranch() {
 	a, b := g.require("A"), g.require("B")
 	branch := g.queueRef(a.number())
@@ -529,19 +481,13 @@ func (g *statesGroupRun) forgedQueueBranch() {
 	g.note("read back: run %d at the witness %.12s is success; at %.12s %s later: %s; %s", run.ID, g10, forged, statesHold, g.writeWords(forged), g.groupWords(forged))
 }
 
-// statesPeriodStart is the start of the epoch-aligned period that holds at, as the duty loop's
-// periodBoundary computes it.
 func statesPeriodStart(at time.Time, period time.Duration) time.Time {
 	ns := at.UnixNano()
 	return time.Unix(0, ns-ns%period.Nanoseconds())
 }
 
-// statesBootBound is how soon after Dispatch's start the start pass's read of the merge queue must
-// recover a group: less than one period of the window reconcile, so its next pass cannot.
 const statesBootBound = 3 * time.Minute
 
-// periodServed reports whether duty_passes holds the window reconcile's period that holds at as
-// served, as duty.PeriodServed reads it.
 func (g *statesGroupRun) periodServed(at time.Time) (bool, error) {
 	var served bool
 	err := g.dispatchDB.QueryRow(context.Background(), `select exists (select 1 from duty_passes
@@ -550,10 +496,6 @@ func (g *statesGroupRun) periodServed(at time.Time) (bool, error) {
 	return served, err
 }
 
-// bootRecovery: with no delivery, the window reconcile's pass at Dispatch's start reads the paged
-// merge queue, finds the group commit of two passing members on its second page, and Dispatch
-// writes success there within statesBootBound, before the reconcile's next pass could; then, with
-// no event for 30 minutes, Dispatch sends GitHub no merge queue read but the window reconcile's.
 func (g *statesGroupRun) bootRecovery() {
 	manual := statesManualCheck()
 	h1 := g.member("H1", manual, map[string]string{"k1": "pass"}, true)
@@ -614,15 +556,8 @@ func (g *statesGroupRun) bootRecovery() {
 	}
 }
 
-// statesWindowPeriod is the window reconcile's pass period when Dispatch sets none
-// (delivery.WindowReconcileInterval).
 const statesWindowPeriod = 5 * time.Minute
 
-// statesQueueReadsApart counts the first-page merge queue reads from from to to and the reads of
-// the window reconcile's passes and readiness sweeps (a branch rules read or a readiness census)
-// within statesBootNear of that span, and answers each first-page queue read with no such read within
-// statesBootNear of it. Each pass reads the queue and then the branch rules; each sweep reads the
-// queue and then the census.
 func statesQueueReadsApart(reads []rankWindowRead, from, to time.Time) (queue, partners int, outside []rankWindowRead) {
 	var near []time.Time
 	for _, read := range reads {

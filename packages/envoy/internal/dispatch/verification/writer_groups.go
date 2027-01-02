@@ -11,63 +11,65 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// groupsPerRound is the most owed merge groups one round reads.
 const groupsPerRound = 50
 
-// groupMark is one row of verification_owed_groups: a merge group commit whose Dispatch
-// verification the writer owes. mark is the number the row had when the round read it, so the
-// round ends or keeps only that mark: a trigger that marks the group again meanwhile gives it a new
-// number, and the group stays owed.
 type groupMark struct {
 	repo, head string
 	mark       int64
 	failures   int
 }
 
-// groupWork is one owed group a round decided. post says that its run changed, so the round handed
-// the publisher its post.
 type groupWork struct {
 	groupMark
-	post    bool
-	failed  bool
-	retryAt time.Time
+	changed    bool
+	superseded bool
+	failed     bool
+	again      bool
+	retryAt    time.Time
 }
 
-// readGroupSQL reads one merge group in one statement, so in one snapshot: whether the window
-// records it live, and each member it is bound to with the head Dispatch stores for the pull request
-// now, the issue that owns it now, whether that issue's project is private, and that issue's newest
-// stored decision at the member's queued head. A decision at any other commit, the group commit or a later head of the member among them,
-// is not read.
 const readGroupSQL = `
 	with live as (
 		select exists (
 			select 1 from merge_window_merge_groups g
-			where g.repo = $1 and g.head_sha = $2 and g.destroyed_at is null) as live)
-	select live.live, m.number, m.member_head, m.position, m.current_head, m.issue, m.private, m.revision, m.pass, m.missing
-	from live left join (
-		select b.number, b.member_head, b.position, coalesce(h.head_sha, '') as current_head,
-			owner.issue, coalesce((select p.visibility = 'private' from issues i join projects p on p.key = i.project_key
-				where i.key = owner.issue), false) as private,
-			d.revision, d.pass, d.missing
+			where g.repo = $1 and g.head_sha = $2 and g.destroyed_at is null) as live),
+	members as (
+		select b.number, b.member_head, b.position, coalesce(h.head_sha, '') as current_head
 		from verification_group_members b
 		left join pull_request_heads h on lower(h.repo) = lower(b.repo) and h.number = b.number
-		cross join lateral (select verification_pr_issue(b.repo, b.number) as issue) owner
-		left join lateral (
-			select v.revision, v.pass, v.missing from verification_decisions v
-			where lower(v.repo) = lower(b.repo) and v.number = b.number and v.head_sha = b.member_head
-			  and v.issue_key = owner.issue
-			order by v.revision desc limit 1) d on true
-		where b.repo = $1 and b.head_sha = $2) m on true
-	order by m.position, m.number`
+		where b.repo = $1 and b.head_sha = $2),
+	pulls as (
+		select m.number as member, p.number, p.issue, p.in_repo, bool_or(p.in_repo) over (partition by m.number) as has_in_repo
+		from members m
+		cross join lateral (
+			select o.number, verification_pr_issue(o.repo, o.number) as issue, pull_request_head_in_repo(o.repo, o.number) as in_repo
+			from pull_request_heads o
+			where lower(o.repo) = lower($1) and o.head_sha = m.member_head and o.state = 'open') p),
+	deciding as (
+		select p.member, p.number, p.issue,
+			coalesce((select pr.visibility = 'private' from issues i join projects pr on pr.key = i.project_key
+				where i.key = p.issue), false) as private,
+			exists (select 1 from verification_owed o
+				where o.issue_key = p.issue and (o.app_id is null or o.app_id = $3)) as owed
+		from pulls p
+		where p.in_repo or not p.has_in_repo)
+	select live.live, m.number, m.member_head, m.position, m.current_head,
+		d.number, d.issue, d.private, d.owed, v.revision, v.pass, v.missing
+	from live
+	left join members m on true
+	left join deciding d on d.member = m.number
+	left join lateral (
+		select v.revision, v.pass, v.missing from verification_decisions v
+		where lower(v.repo) = lower($1) and v.number = d.number and v.head_sha = m.member_head and v.issue_key = d.issue
+		order by v.revision desc limit 1) v on true
+	order by m.position, m.number, d.number`
 
-// readGroup reads and decides the merge group commit head of repo.
-func readGroup(ctx context.Context, q store.Queryer, repo, head string) (GroupDecision, error) {
-	rows, err := q.Query(ctx, readGroupSQL, repo, head)
+func readGroup(ctx context.Context, q store.Queryer, appID int64, repo, head string) (GroupDecision, error) {
+	rows, err := q.Query(ctx, readGroupSQL, repo, head, appID)
 	if err != nil {
 		return GroupDecision{}, fmt.Errorf("read the merge group %s: %w", head, err)
 	}
@@ -76,31 +78,39 @@ func readGroup(ctx context.Context, q store.Queryer, repo, head string) (GroupDe
 		live                bool
 		number, position    *int
 		memberHead, current *string
+		decider             *int
 		issue               *string
-		private             *bool
+		private, owed       *bool
 		revision            *int64
 		pass                *bool
 		missing             []byte
 	)
-	if _, err := pgx.ForEachRow(rows, []any{&live, &number, &memberHead, &position, &current, &issue, &private, &revision, &pass, &missing}, func() error {
+	scan := []any{&live, &number, &memberHead, &position, &current, &decider, &issue, &private, &owed, &revision, &pass, &missing}
+	if _, err := pgx.ForEachRow(rows, scan, func() error {
 		in.Live = live
 		if number == nil {
 			return nil
 		}
-		m := GroupMember{Number: *number, Head: *memberHead, Position: *position, Current: *current}
-		switch {
-		case issue == nil:
-			m.NoIssue = true
-		case revision != nil:
-			d := MemberDecision{Issue: *issue, Private: private != nil && *private, Revision: *revision, Pass: *pass}
+		if n := len(in.Members); n == 0 || in.Members[n-1].Number != *number {
+			in.Members = append(in.Members, GroupMember{Number: *number, Head: *memberHead, Position: *position, Current: *current})
+		}
+		if decider == nil {
+			return nil
+		}
+		d := MemberDecision{Number: *decider, Private: private != nil && *private, Owed: owed != nil && *owed}
+		if issue != nil {
+			d.Issue = *issue
+		}
+		if revision != nil {
+			d.Revision, d.Pass = *revision, *pass
 			if len(missing) > 0 {
 				if err := json.Unmarshal(missing, &d.Missing); err != nil {
 					return fmt.Errorf("read the missing items of decision %d: %w", *revision, err)
 				}
 			}
-			m.Decisions = []MemberDecision{d}
 		}
-		in.Members = append(in.Members, m)
+		m := &in.Members[len(in.Members)-1]
+		m.Decisions = append(m.Decisions, d)
 		return nil
 	}); err != nil {
 		return GroupDecision{}, fmt.Errorf("read the merge group %s: %w", head, err)
@@ -109,8 +119,6 @@ func readGroup(ctx context.Context, q store.Queryer, repo, head string) (GroupDe
 	return DecideGroup(in), nil
 }
 
-// storeGroupDecision stores decided where it differs from the group's newest stored decision, and
-// answers the revision that names it.
 func storeGroupDecision(ctx context.Context, q store.Queryer, repo, head string, decided GroupDecision) (int64, error) {
 	members, err := json.Marshal(decided.Members)
 	if err != nil {
@@ -139,12 +147,7 @@ func storeGroupDecision(ctx context.Context, q store.Queryer, repo, head string,
 	return revision, nil
 }
 
-// groupCurrent answers whether a group's decision of revision still stands just before the
-// publisher posts its success: the window records the group live, revision is the group's newest
-// stored decision, and a new read decides the same pass with the same members, heads and decisions.
-// A member that moved, a newer decision of a member, or a destroyed group each withhold the
-// success.
-func groupCurrent(repo, head string, revision int64) func(context.Context, store.Queryer) (bool, error) {
+func groupCurrent(appID int64, repo, head string, revision int64, pass bool) func(context.Context, store.Queryer) (bool, error) {
 	return func(ctx context.Context, q store.Queryer) (bool, error) {
 		var newest int64
 		var members []byte
@@ -159,11 +162,11 @@ func groupCurrent(repo, head string, revision int64) func(context.Context, store
 		if newest != revision {
 			return false, nil
 		}
-		again, err := readGroup(ctx, q, repo, head)
+		again, err := readGroup(ctx, q, appID, repo, head)
 		if err != nil {
 			return false, err
 		}
-		if again.Outcome != GroupDecided || !again.Pass {
+		if again.Outcome != GroupDecided || again.Pass != pass {
 			return false, nil
 		}
 		now, err := json.Marshal(again.Members)
@@ -184,17 +187,16 @@ func jsonEqual(a, b any) bool {
 	return errA == nil && errB == nil && string(left) == string(right)
 }
 
-// drainGroups decides one round of owed merge group commits of the writer's repositories (spec
-// R28 (4)). A group that is no longer live ends its mark. A group owed a record, a member's
-// decision at its queued head or a queue read that binds it, writes nothing and ends its mark: the
-// trigger on that record marks it again when it comes. A decided group stores its decision where it
-// changed and goes to the publisher at its commit with no pull request, once per repository, where
-// its run changed. After each repository's publish step, logPosted logs each decided group's posted
-// run that it has not logged. A post that GitHub took and whose run logPosted read ends the mark; a
-// failed post, or a run logPosted could not read or record, keeps it with a back-off.
 func (w *Writer) drainGroups(ctx context.Context, lease *pgxpool.Conn) (bool, error) {
 	if len(w.Repos) == 0 {
 		return false, nil
+	}
+	if _, err := lease.Exec(ctx, `
+		select verification_bind_groups(q.repo, q.entries) from merge_window_queues q
+		where lower(q.repo) = any($1::text[])
+		  and exists (select 1 from verification_owed_groups o where lower(o.repo) = lower(q.repo) and o.due_at <= $2)
+		order by q.repo`, w.repos(), w.now()); err != nil {
+		return false, fmt.Errorf("bind the owed merge groups from the stored queue reads: %w", err)
 	}
 	rows, err := lease.Query(ctx, `
 		select repo, head_sha, mark, failures from verification_owed_groups
@@ -218,7 +220,7 @@ func (w *Writer) drainGroups(ctx context.Context, lease *pgxpool.Conn) (bool, er
 	works := map[string][]*groupWork{}
 	var ended []int64
 	for _, m := range marks {
-		decided, err := readGroup(ctx, lease, m.repo, m.head)
+		decided, err := readGroup(ctx, lease, w.AppID, m.repo, m.head)
 		if err != nil {
 			return false, err
 		}
@@ -235,23 +237,30 @@ func (w *Writer) drainGroups(ctx context.Context, lease *pgxpool.Conn) (bool, er
 		if err != nil {
 			return false, err
 		}
+		work := &groupWork{groupMark: m}
+		check := groupCurrent(w.AppID, m.repo, m.head, revision, decided.Pass)
 		post := mergewindow.HeadPost{Head: m.head, Conclusion: decided.Conclusion(), Title: decided.Title(), Summary: decided.Summary(),
-			Revision: revision, Current: groupCurrent(m.repo, m.head, revision)}
+			Revision: revision, Current: func(ctx context.Context, q store.Queryer) (bool, error) {
+				ok, err := check(ctx, q)
+				work.superseded = !ok && err == nil
+				return ok, err
+			}}
 		unchanged, err := w.posted(ctx, lease, m.repo, post)
 		if err != nil {
 			return false, err
 		}
+		work.changed = !unchanged
 		if _, seen := works[m.repo]; !seen {
 			order = append(order, m.repo)
 		}
 		planned[m.repo] = append(planned[m.repo], headPost{HeadPost: post})
-		works[m.repo] = append(works[m.repo], &groupWork{groupMark: m, post: !unchanged})
+		works[m.repo] = append(works[m.repo], work)
 	}
 	var again []*groupWork
 	for _, repo := range order {
 		var posts []headPost
 		for i, work := range works[repo] {
-			if work.post {
+			if work.changed {
 				posts = append(posts, planned[repo][i])
 			}
 		}
@@ -261,13 +270,12 @@ func (w *Writer) drainGroups(ctx context.Context, lease *pgxpool.Conn) (bool, er
 		}
 		failed := err != nil || !out.Complete || !out.RetryAt.IsZero()
 		for _, work := range works[repo] {
-			if !work.post {
-				continue
-			}
-			if failed {
+			switch {
+			case !work.changed:
+			case work.superseded && out.Superseded > 0:
+				work.again = true
+			case failed:
 				work.failed, work.retryAt = true, out.RetryAt
-			} else if out.Superseded > 0 {
-				again = append(again, work)
 			}
 		}
 		unlogged := w.logPosted(ctx, lease, repo, planned[repo])
@@ -275,7 +283,10 @@ func (w *Writer) drainGroups(ctx context.Context, lease *pgxpool.Conn) (bool, er
 			if slices.Contains(unlogged, work.head) {
 				work.failed = true
 			}
-			if !work.failed {
+			switch {
+			case work.again:
+				again = append(again, work)
+			case !work.failed:
 				ended = append(ended, work.mark)
 			}
 		}
@@ -286,9 +297,6 @@ func (w *Writer) drainGroups(ctx context.Context, lease *pgxpool.Conn) (bool, er
 	return len(marks) == groupsPerRound, nil
 }
 
-// settleGroups ends the marks a round served, keeps each failed one until the later of the
-// publisher's retry time and its back-off with one failure more, and marks again each group whose
-// success the publisher found superseded.
 func (w *Writer) settleGroups(ctx context.Context, q *pgxpool.Conn, ended []int64, works map[string][]*groupWork, again []*groupWork) error {
 	if len(ended) > 0 {
 		if _, err := q.Exec(ctx, `delete from verification_owed_groups where mark = any($1::bigint[])`, ended); err != nil {
@@ -319,54 +327,16 @@ func (w *Writer) settleGroups(ctx context.Context, q *pgxpool.Conn, ended []int6
 	return nil
 }
 
-// catchUpGroups binds, at boot, each live merge group of the writer's repositories that its
-// repository's stored queue read lists and no read bound, such as a group recorded before this
-// release. It then marks owed each live group that no stored decision of its own confirmed run
-// covers, so a group recorded while no writer ran, or whose write a restart cut off, is decided
-// (spec R28 (5)). A group whose newest decision this App's confirmed run already carries gets no
-// mark.
 func (w *Writer) catchUpGroups(ctx context.Context, tx pgx.Tx) error {
 	if _, err := tx.Exec(ctx, `
-		select verification_bind_groups(q.repo, q.entries) from merge_window_queues q where lower(q.repo) = any($1::text[])`,
-		w.repos()); err != nil {
-		return fmt.Errorf("bind the live merge groups from the stored queue reads: %w", err)
-	}
-	rows, err := tx.Query(ctx, `
-		select g.repo, array_agg(g.head_sha order by g.head_sha) from merge_window_merge_groups g
-		where g.destroyed_at is null and lower(g.repo) = any($1::text[])
-		  and not exists (
-			select 1 from check_run_verdicts v
-			where v.repo = g.repo and v.head_sha = g.head_sha and v.check_name = $2 and v.app_id = $3 and v.confirmed
-			  and v.decision_revision = (
-				select max(d.revision) from verification_group_decisions d where d.repo = g.repo and d.head_sha = g.head_sha))
-		group by g.repo`, w.repos(), checknames.DispatchVerificationCheck, w.AppID)
-	if err != nil {
-		return fmt.Errorf("read the live merge groups: %w", err)
-	}
-	type owed struct {
-		repo  string
-		heads []string
-	}
-	groups, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (owed, error) {
-		var o owed
-		return o, row.Scan(&o.repo, &o.heads)
-	})
-	if err != nil {
-		return fmt.Errorf("read the live merge groups: %w", err)
-	}
-	for _, o := range groups {
-		if _, err := tx.Exec(ctx, `select verification_owe_group($1, $2::text[])`, o.repo, o.heads); err != nil {
-			return fmt.Errorf("mark the live merge groups of %s: %w", o.repo, err)
-		}
+		select verification_owe_group(g.repo, null)
+		from (select distinct repo from merge_window_merge_groups
+			where destroyed_at is null and lower(repo) = any($1::text[]) order by repo) g`, w.repos()); err != nil {
+		return fmt.Errorf("mark the live merge groups: %w", err)
 	}
 	return nil
 }
 
-// oweMemberGroups marks owed each live merge group of the writer's repositories that holds a pull
-// request an issue of works owns now, or whose newest stored decision counted a decision of such an
-// issue. A round calls it for the issues it decided: a pull request can lose its issue, or change
-// it, with no new decision at the head its group merges, and the group's answer changes all the
-// same.
 func (w *Writer) oweMemberGroups(ctx context.Context, lease *pgxpool.Conn, works []*issueWork) error {
 	issues := make([]string, 0, len(works))
 	for _, work := range works {
@@ -376,12 +346,16 @@ func (w *Writer) oweMemberGroups(ctx context.Context, lease *pgxpool.Conn, works
 		return nil
 	}
 	if _, err := lease.Exec(ctx, `
-		select verification_owe_group(held.repo, array_agg(held.head_sha))
+		select verification_owe_group(held.repo, array_agg(held.head_sha order by held.head_sha))
 		from (
 			select distinct b.repo, b.head_sha from verification_group_members b
 			join merge_window_merge_groups g on g.repo = b.repo and g.head_sha = b.head_sha and g.destroyed_at is null
 			where lower(b.repo) = any($2::text[]) and (
 				verification_pr_issue(b.repo, b.number) = any($1::text[])
+				or exists (
+					select 1 from pull_request_heads h
+					where lower(h.repo) = lower(b.repo) and h.head_sha = b.member_head and h.state = 'open'
+					  and verification_pr_issue(h.repo, h.number) = any($1::text[]))
 				or exists (
 					select 1 from verification_group_decisions d
 					where d.repo = b.repo and d.head_sha = b.head_sha
@@ -389,8 +363,30 @@ func (w *Writer) oweMemberGroups(ctx context.Context, lease *pgxpool.Conn, works
 					  and exists (select 1 from unnest($1::text[]) issue
 						where d.members @> jsonb_build_array(jsonb_build_object('decisions', jsonb_build_array(jsonb_build_object('issue', issue)))))))
 		) held
-		group by held.repo`, issues, w.repos()); err != nil {
+		group by held.repo
+		order by held.repo`, issues, w.repos()); err != nil {
 		return fmt.Errorf("mark the merge groups of the decided issues: %w", err)
 	}
 	return nil
+}
+
+func liveGroupCommits(ctx context.Context, q store.Queryer, repo string, heads []string) (map[string]bool, error) {
+	if len(heads) == 0 {
+		return nil, nil
+	}
+	rows, err := q.Query(ctx, `
+		select head_sha from merge_window_merge_groups
+		where lower(repo) = lower($1) and destroyed_at is null and head_sha = any($2::text[])`, repo, heads)
+	if err != nil {
+		return nil, fmt.Errorf("read the live merge group commits of %s: %w", repo, err)
+	}
+	commits := map[string]bool{}
+	var head string
+	if _, err := pgx.ForEachRow(rows, []any{&head}, func() error {
+		commits[head] = true
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read the live merge group commits of %s: %w", repo, err)
+	}
+	return commits, nil
 }

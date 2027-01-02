@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// owedChannel is the channel on which a mark wakes the verification writer
-// (verification.OwedChannel).
 const owedChannel = "dispatch_verification_owed"
 
 const (
@@ -29,8 +27,6 @@ const (
 	mainHead   = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 )
 
-// queued is one entry of a read of the merge queue, as the merge window stores it in
-// merge_window_queues.entries.
 type queued struct {
 	Number   int    `json:"number,omitempty"`
 	Head     string `json:"head,omitempty"`
@@ -39,9 +35,6 @@ type queued struct {
 	State    string `json:"state,omitempty"`
 }
 
-// groupMarks is a database with the migrations applied and no writer: each test writes the merge
-// window's and the delivery read's rows itself, as they write them, and reads what the triggers
-// stored.
 type groupMarks struct {
 	t  *testing.T
 	db *store.Store
@@ -69,20 +62,17 @@ func (g *groupMarks) count(query string, args ...any) int {
 	return n
 }
 
-// recordGroup stores a live merge group commit as a merge_group event or a queue read records it.
 func (g *groupMarks) recordGroup(head string) {
 	g.t.Helper()
 	g.exec(`insert into merge_window_merge_groups (repo, head_sha, head_ref, base_sha) values ($1, $2, '', $3)
 		on conflict (repo, head_sha) do update set received_at = now()`, wRepo, head, mainHead)
 }
 
-// destroyGroup ends a group as a destroyed event or a queue read that no longer lists it ends it.
 func (g *groupMarks) destroyGroup(head string) {
 	g.t.Helper()
 	g.exec(`update merge_window_merge_groups set destroyed_at = now() where repo = $1 and head_sha = $2`, wRepo, head)
 }
 
-// readQueue stores a read of the merge queue as the window's recordWindowQueue stores it.
 func (g *groupMarks) readQueue(entries ...queued) {
 	g.t.Helper()
 	body, err := json.Marshal(entries)
@@ -93,7 +83,6 @@ func (g *groupMarks) readQueue(entries ...queued) {
 		on conflict (repo) do update set read_at = excluded.read_at, entries = excluded.entries`, wRepo, string(body))
 }
 
-// moveHead stores head as number's head, as the delivery read stores a synchronize.
 func (g *groupMarks) moveHead(number int, head string) {
 	g.t.Helper()
 	tag, err := g.db.Pool.Exec(g.t.Context(), `update pull_request_heads set head_sha = $3 where lower(repo) = lower($1) and number = $2`,
@@ -107,7 +96,6 @@ func (g *groupMarks) moveHead(number int, head string) {
 	}
 }
 
-// members answers the pull requests a group is bound to, in queue order, as "#number@head".
 func (g *groupMarks) members(head string) []string {
 	g.t.Helper()
 	rows, err := g.db.Pool.Query(g.t.Context(), `
@@ -131,7 +119,6 @@ func (g *groupMarks) members(head string) []string {
 	return out
 }
 
-// mark answers the mark number of a group's owed row, 0 where none is kept.
 func (g *groupMarks) mark(head string) int64 {
 	g.t.Helper()
 	var mark int64
@@ -311,12 +298,14 @@ func TestADestroyedGroupEndsItsMarkAndADeletedOneItsRows(t *testing.T) {
 	wantMembers(t, g.members(groupTwo), member(7, head1), member(8, head2))
 }
 
-// A member's new head marks each live group that holds it; a pull request no live group holds marks
-// none.
+// A member's new head marks each live group that holds it, and so does a pull request that comes to
+// a member's queued head, since it decides the run there too. A pull request that moves between
+// commits no member is queued at marks none. A change of the issue that owns a member marks its
+// groups.
 func TestAMembersNewHeadMarksTheLiveGroupsThatHoldIt(t *testing.T) {
 	g := newGroupMarks(t)
 	g.moveHead(7, head1)
-	g.moveHead(9, head3)
+	g.moveHead(9, mainHead)
 	g.recordGroup(groupOne)
 	g.recordGroup(groupTwo)
 	g.readQueue(
@@ -324,10 +313,15 @@ func TestAMembersNewHeadMarksTheLiveGroupsThatHoldIt(t *testing.T) {
 		queued{Number: 8, Head: head2, Group: groupTwo, Position: 2, State: "QUEUED"},
 	)
 	g.clearMarks()
-	g.moveHead(9, head1)
+	g.moveHead(9, head3)
 	if g.mark(groupOne) != 0 || g.mark(groupTwo) != 0 {
 		t.Fatal("a pull request outside every group marked a group")
 	}
+	g.moveHead(9, head1)
+	if g.mark(groupOne) == 0 || g.mark(groupTwo) == 0 {
+		t.Fatalf("#9 at #7's queued head marked groups one %d and two %d, want both", g.mark(groupOne), g.mark(groupTwo))
+	}
+	g.clearMarks()
 	g.moveHead(8, head2)
 	if g.mark(groupOne) != 0 || g.mark(groupTwo) == 0 {
 		t.Fatalf("a first head row of #8 marked groups one %d and two %d, want two alone", g.mark(groupOne), g.mark(groupTwo))
@@ -341,11 +335,16 @@ func TestAMembersNewHeadMarksTheLiveGroupsThatHoldIt(t *testing.T) {
 	if g.mark(groupOne) == 0 || g.mark(groupTwo) == 0 {
 		t.Fatalf("#7's new head marked groups one %d and two %d, want both", g.mark(groupOne), g.mark(groupTwo))
 	}
+	g.clearMarks()
+	g.exec(`update pull_request_heads set issue_key = 'PROJ-9' where lower(repo) = lower($1) and number = 8`, wRepo)
+	if g.mark(groupOne) != 0 || g.mark(groupTwo) == 0 {
+		t.Fatalf("#8's new issue marked groups one %d and two %d, want two alone", g.mark(groupOne), g.mark(groupTwo))
+	}
 }
 
-// A member's new decision at the head its group merges marks each live group that holds it at that
-// head. A decision of the member at another commit, a decision of a pull request outside every
-// group and a decision of a destroyed group's member mark none.
+// A new decision at the head a group merges a member at marks each live group that holds a member
+// queued there, the member's own decision or another pull request's that decides there too. A
+// decision at another commit and a decision at a destroyed group's member head mark none.
 func TestAMembersDecisionAtTheMergedHeadMarksTheGroup(t *testing.T) {
 	g := newGroupMarks(t)
 	decide := func(number int, head string) {
@@ -361,7 +360,7 @@ func TestAMembersDecisionAtTheMergedHeadMarksTheGroup(t *testing.T) {
 	)
 	g.clearMarks()
 	decide(7, head2)
-	decide(9, head1)
+	decide(9, head3)
 	decide(7, groupOne)
 	if g.mark(groupOne) != 0 || g.mark(groupTwo) != 0 {
 		t.Fatalf("decisions at other commits marked groups one %d and two %d, want none", g.mark(groupOne), g.mark(groupTwo))
@@ -374,6 +373,11 @@ func TestAMembersDecisionAtTheMergedHeadMarksTheGroup(t *testing.T) {
 	decide(7, head1)
 	if g.mark(groupOne) == 0 || g.mark(groupTwo) == 0 {
 		t.Fatalf("#7's decision at its merged head marked groups one %d and two %d, want both", g.mark(groupOne), g.mark(groupTwo))
+	}
+	g.clearMarks()
+	decide(9, head1)
+	if g.mark(groupOne) == 0 || g.mark(groupTwo) == 0 {
+		t.Fatalf("#9's decision at #7's merged head marked groups one %d and two %d, want both", g.mark(groupOne), g.mark(groupTwo))
 	}
 	g.clearMarks()
 	g.destroyGroup(groupOne)
@@ -449,13 +453,32 @@ func TestAQueueReadAndAHeadWriteOpenAtOnceBindTheGroup(t *testing.T) {
 }
 
 // verification_owe_group marks its groups in commit order, so two transactions that mark the same
-// groups take their rows in one order.
+// groups take their rows in one order. The window stores group two first, and the call reads the
+// table by a scan, which reads the rows in the order they were stored.
 func TestAGroupMarkTakesItsGroupsInCommitOrder(t *testing.T) {
 	g := newGroupMarks(t)
 	g.recordGroup(groupTwo)
 	g.recordGroup(groupOne)
 	g.clearMarks()
-	g.exec(`select verification_owe_group($1, array[$2, $3]::text[])`, wRepo, groupTwo, groupOne)
+	ctx := t.Context()
+	tx, err := g.db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	for _, statement := range []string{
+		`discard plans`, `set local enable_indexscan = off`, `set local enable_indexonlyscan = off`, `set local enable_bitmapscan = off`,
+	} {
+		if _, err := tx.Exec(ctx, statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := tx.Exec(ctx, `select verification_owe_group($1, array[$2, $3]::text[])`, wRepo, groupTwo, groupOne); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
 	if one, two := g.mark(groupOne), g.mark(groupTwo); one == 0 || two == 0 || one > two {
 		t.Fatalf("marks: group one %d, group two %d, want group one marked first", one, two)
 	}

@@ -85,6 +85,8 @@ Just before it posts a success, the writer reads the open pull requests at that 
 It posts the success only while the pull requests that decide there are the ones in the run, each with the issue the run decided it for, and each one's newest stored decision is the one in the run.
 Otherwise it posts nothing for that head and marks its issues owed again.
 A run whose conclusion, title, summary and revision are already posted is not handed to the publisher again.
+While the merge window records a live [merge group](#merge-group-commits) at a head, the writer posts nothing there for a pull request open at that head: the group's run is the one there.
+Once the group ends, or the window's retention deletes it, the issue of each pull request open at that head is marked owed, and the writer posts that pull request's own run.
 An input that can change a decision marks its issue owed in `verification_owed`; a change of which pull requests decide at a head (one opens, closes, moves or changes issue, or its head repository fact changes) marks every open pull request at that head, and a move marks those at the head it left as well as those at the head it reached.
 Its log lines start `dispatch: verification:`, such as `dispatch: verification: decided` and `dispatch: verification: posted the check run`; the publisher logs its own lines under `dispatch: check publisher:`.
 `dispatch: verification: posted the check run` is logged once for each post and each pull request that decides it, and names the `repository`, the pull request (`pr`), the `head`, the GitHub check run's id (`check_run_id`), its `conclusion` and the `revision` of that pull request's own decision, which `dispatch verification --repo <repository> --pr <pr> --revision <revision>` reads (0 for a pull request of no issue, which has no decision); a run that no pull request decides gets one line with `pr` 0 and the run's revision.
@@ -98,22 +100,30 @@ A group's members are the queue entries up to the group's last entry, at the hea
 Queue order is GitHub's position where each entry of the read has one, else the order the read listed the entries in.
 The first read of the queue that lists the group with each of those entries naming its pull request and the head Dispatch stores for that pull request binds the group to them (`verification_group_members`), and a later read changes nothing bound: the group commit merges those heads.
 A read can list a pushed pull request's new head before GitHub drops it from the queue, so an entry whose listed head is not the stored one binds nothing; once Dispatch stores the listed head, the stored read binds the group.
+An entry whose pull request Dispatch stores no head for binds at the listed head.
+A queue read, the window recording a group, and Dispatch storing a head each bind when their transaction commits, from the rows stored then, under a lock per repository.
+So of two such transactions open at once, the one that commits second binds from what the first one committed.
+A transaction that finds the lock held waits for nothing: it marks every live group of the repository, and the writer binds from the stored queue read at the start of its next round.
 
-The group commit's run passes when each member passes at its bound head: the newest stored decision of the issue that owns the member (`verification_pr_issue`) at that head passes, and the member still has that head.
-A member that moved after the queue listed it, that fails at its bound head, or that no issue owns fails the group, and the run's title names it, such as `#7 of this merge group does not pass`.
+The group commit's run passes when each member passes at its bound head, as the member's own run of `Dispatch verification` at that head does: every pull request that decides the run there (the rule of [the verification writer](#the-verification-writer)) passes by the newest stored decision of the issue that owns it (`verification_pr_issue`), and the member still has that head.
+A member fails the group, and the run's title names it, such as `#7 of this merge group does not pass`, where it moved after the queue listed it, where a pull request that decides at its bound head fails there, or where such a pull request has no issue; a failure of another pull request names that pull request too.
 For a member whose issue is of a private project, the run names neither the issue nor the details of its missing items, as the pull request's own run does not.
 A decision stored at any other commit, the group commit or a later head of the member among them, counts for nothing.
-While no member fails but one has no stored decision at its bound head, or no read of the queue has bound the group yet, the writer writes nothing there, since a failure makes GitHub drop the queue entry.
+A member waits where Dispatch stores no head for it, where an issue that decides at its bound head is owed a new decision (`verification_owed`), or where a pull request that decides there has no stored decision at that head.
+While no member fails but one waits, or no read of the queue has bound the group yet, the writer writes nothing there, since a failure makes GitHub drop the queue entry.
+The summary says that such a member is not decided yet.
 A destroyed group gets no write, and its mark ends.
 
-Each change that can change a group's answer marks the group owed in the same transaction (`verification_owed_groups`) and wakes the writer: the window recording a live group, a changed read of the queue, a member's new head, and a new decision of a member at its bound head.
-Each round that decides an owed issue also marks each live group that holds a pull request the issue owns, or whose last decision counted a decision of the issue, so a member that loses or changes its issue with no new decision at its bound head is decided again.
+Each change that can change a group's answer marks the group owed (`verification_owed_groups`) and wakes the writer: the window recording a live group, a changed read of the queue, a new decision at a member's bound head of any pull request that decides there, and a pull request that Dispatch first stores, deletes, moves, or changes in a fact that decides its issue or whether it decides at its head (the facts the writer's own mark watches), where the pull request is a member or its old or new head is a member's bound head.
+A pull request's change marks its groups when its transaction commits.
+Each round that decides an owed issue also marks each live group with a member the issue owns, a member whose bound head is the head of an open pull request the issue owns, or whose last decision counted a decision of the issue, so a member that loses or changes its issue, or whose issue was owed while the group waited, is decided again.
+A mark takes its groups in commit order, so two transactions that mark the same groups lock them in one order.
 The run keeps its summary within 60,000 bytes and says how much it left out.
 A read of the queue equal to the last one marks nothing.
 The writer stores each changed decision of a group (`verification_group_decisions`), whose revision its run names, and posts it through the window's publisher, which keeps the journal row of the run in `check_run_verdicts`.
 The writer logs the group's posted run as a run that no pull request decides, with `pr` 0 and the revision of the group decision that the run names, and a group whose run it could not read or record after the publish step keeps its mark, so a later round logs it.
-Just before it posts a success, the publisher asks whether the group is still live, the decision is still the group's newest, and a new read decides the same pass with the same members.
-At boot, the writer first binds each live group that its repository's stored queue read lists and no read bound, such as a group recorded before this release, then marks each live group whose newest decision no confirmed run of its App carries.
+Just before it posts a success, the publisher asks whether the group is still live, the decision is still the group's newest, and a new read decides the same answer with the same members.
+At boot, the writer marks every live group, since a change that reached a group while no writer ran left no mark; the round binds each group that no read bound yet, such as a group recorded before this release, and a group whose run already carries its decision posts nothing.
 
 ## Checks that prove no check
 
