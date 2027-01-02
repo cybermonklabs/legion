@@ -68,13 +68,11 @@ func TestOnlyACopyForOneAgentOrOneRoleNamesTheHiddenProjects(t *testing.T) {
 		name, keys string
 		states     []string
 		small      bool
-		recorded   bool
 		member     string
 	}{
 		{name: "every project is public", keys: namesOther},
 		{name: "both projects are private", keys: namesOther, states: []string{projectClosed, otherPrivate}, member: `,"protected_projects":["OTHER","TT"]`},
 		{name: "both projects are private and only a small copy fits", keys: namesOther, states: []string{projectClosed, otherPrivate}, small: true, member: `,"protected_projects":["OTHER","TT"]`},
-		{name: "both projects are private and the write recorded who gets a copy", keys: namesOther, states: []string{projectClosed, otherPrivate}, recorded: true, member: `,"protected_projects":["OTHER","TT"]`},
 		{name: "another project is being prepared", keys: namesOther, states: []string{otherPreparing}, member: `,"protected_projects":["OTHER"]`},
 		{name: "its preparation was cancelled", keys: namesOther, states: []string{otherPreparing, otherCancelled}},
 		{name: "the event is for readers of every project", keys: `target_project_keys = '{*}', copied_project_keys = '{}'`, states: []string{otherPrivate}, member: `,"protected_projects":["OTHER"]`},
@@ -90,11 +88,7 @@ func TestOnlyACopyForOneAgentOrOneRoleNamesTheHiddenProjects(t *testing.T) {
 			root := seedThreadComment(t, database, "T-1", "", alice, nil)
 			chooseThread(t, database, root, "follower", true)
 			reply := seedThreadComment(t, database, "T-1", "", alice, &root)
-			broker := events.NewBroker()
-			if !test.recorded {
-				broker.LeaveRecipients()
-			}
-			event := appendCommentEvent(t, database, broker, "comment.created", alice, model.Comment{ID: reply, ReplyTo: &root})
+			event := appendCommentEvent(t, database, events.NewBroker(), "comment.created", alice, model.Comment{ID: reply, ReplyTo: &root})
 			setStoredEvent(t, database, event.ID, test.keys)
 			execAll(t, database, test.states...)
 

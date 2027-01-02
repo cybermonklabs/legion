@@ -38,26 +38,6 @@ func newAnswersFixtureOn(t *testing.T, c clock.Clock, intercepts ...func(http.Re
 	return testserver.NewAnswersFixtureWith(t, c, nil, intercepts...)
 }
 
-// inBothRecordings runs test on a server whose writes record their recipients at the commit, and on
-// one whose outbox records them once it sent.
-func inBothRecordings(t *testing.T, test func(t *testing.T, f *testserver.AnswersFixture)) {
-	t.Helper()
-	for name, atCommit := range map[string]bool{"recorded at the commit": true, "recorded at the send": false} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			f := testserver.NewAnswersFixtureServing(t, testserver.TestServerOptions{RecipientsByLookup: !atCommit})
-			test(t, f)
-			var marked bool
-			if err := f.Database.Pool.QueryRow(context.Background(), `select exists (select from event_recipients_written)`).Scan(&marked); err != nil {
-				t.Fatalf("read whether a write left a mark: %v", err)
-			}
-			if marked != atCommit {
-				t.Fatalf("the writes left a mark=%t, want %t", marked, atCommit)
-			}
-		})
-	}
-}
-
 var answersAlice = model.Actor{Kind: "user", ID: "alice"}
 
 var answersAliceProven = model.Actor{Kind: "user", ID: "alice", Proven: true}
@@ -716,22 +696,21 @@ func TestSessionAnswersLeavesOutAnEventDeliveredToAnotherSession(t *testing.T) {
 
 func TestSessionAnswersLeavesOutADeliveryToARoleRoute(t *testing.T) {
 	t.Parallel()
-	inBothRecordings(t, func(t *testing.T, f *testserver.AnswersFixture) {
-		f.Route(t, "role:reviewer")
-		comment := f.Comment(t, map[string]any{"body": "Reviewers, please look."}, "alice")
-		f.PublishOutbox(t)
-		topics := f.Destinations(t, "comment.created", comment)
-		if !slices.Contains(topics, subjectnamestest.RoleTopic("reviewer")) {
-			t.Fatalf("the comment reached %v, want the role's topic", topics)
+	f := testserver.NewAnswersFixture(t)
+	f.Route(t, "role:reviewer")
+	comment := f.Comment(t, map[string]any{"body": "Reviewers, please look."}, "alice")
+	f.PublishOutbox(t)
+	topics := f.Destinations(t, "comment.created", comment)
+	if !slices.Contains(topics, subjectnamestest.RoleTopic("reviewer")) {
+		t.Fatalf("the comment reached %v, want the role's topic", topics)
+	}
+	for _, topic := range topics {
+		if strings.HasPrefix(topic, contracts.AgentTopicPrefix) {
+			t.Fatalf("the comment reached a session's own topic %s", topic)
 		}
-		for _, topic := range topics {
-			if strings.HasPrefix(topic, contracts.AgentTopicPrefix) {
-				t.Fatalf("the comment reached a session's own topic %s", topic)
-			}
-		}
-		f.Empty(t, apitest.AnswersSession)
-		f.Empty(t, apitest.AnswersOther)
-	})
+	}
+	f.Empty(t, apitest.AnswersSession)
+	f.Empty(t, apitest.AnswersOther)
 }
 
 func TestSessionAnswersLeavesOutAnAnswer73HoursOld(t *testing.T) {
@@ -801,24 +780,23 @@ func TestSessionAnswersListsAnEditedCommentAtItsCurrentBody(t *testing.T) {
 // mention.
 func TestSessionAnswersLeavesAFollowersReplyToTheDeliveredMentionAndListsItOnce(t *testing.T) {
 	t.Parallel()
-	inBothRecordings(t, func(t *testing.T, f *testserver.AnswersFixture) {
-		askID := f.Ask(t, apitest.AnswersSession, "Which database backs the queue?")
-		reply := f.Comment(t, map[string]any{
-			"body": "@answers, Postgres.", "ask_id": askID, "mentions": []map[string]any{{"target": "session:" + apitest.AnswersSession}},
-		}, "alice")
-		f.PublishOutbox(t)
-		if !f.SentCommentDelivery(t, reply, apitest.AnswersSession) {
-			t.Fatal("the mention was not delivered to the session")
-		}
-		if topics := f.Destinations(t, "comment.created", reply); slices.Contains(topics, contracts.LegacyAgentSubject(apitest.AnswersSession)) {
-			t.Fatalf("the reply reached %v, want the follower copy left to the delivered mention", topics)
-		}
+	f := testserver.NewAnswersFixture(t)
+	askID := f.Ask(t, apitest.AnswersSession, "Which database backs the queue?")
+	reply := f.Comment(t, map[string]any{
+		"body": "@answers, Postgres.", "ask_id": askID, "mentions": []map[string]any{{"target": "session:" + apitest.AnswersSession}},
+	}, "alice")
+	f.PublishOutbox(t)
+	if !f.SentCommentDelivery(t, reply, apitest.AnswersSession) {
+		t.Fatal("the mention was not delivered to the session")
+	}
+	if topics := f.Destinations(t, "comment.created", reply); slices.Contains(topics, contracts.LegacyAgentSubject(apitest.AnswersSession)) {
+		t.Fatalf("the reply reached %v, want the follower copy left to the delivered mention", topics)
+	}
 
-		item := f.Only(t, apitest.AnswersSession)
-		if item.ID != reply || item.Relation != model.SessionAnswerRelationRepliedOnYourAsk || item.Ask == nil || item.Ask.ID != askID {
-			t.Fatalf("item = %+v, want the reply once, as a reply on the session's own ask", item)
-		}
-	})
+	item := f.Only(t, apitest.AnswersSession)
+	if item.ID != reply || item.Relation != model.SessionAnswerRelationRepliedOnYourAsk || item.Ask == nil || item.Ask.ID != askID {
+		t.Fatalf("item = %+v, want the reply once, as a reply on the session's own ask", item)
+	}
 }
 
 // One comment both sources hold, the row recorded for the session (the route) and a sent
@@ -826,37 +804,36 @@ func TestSessionAnswersLeavesAFollowersReplyToTheDeliveredMentionAndListsItOnce(
 // mentions the session its issue is routed to.
 func TestSessionAnswersListsACommentBothTheRouteAndAMentionHoldOnce(t *testing.T) {
 	t.Parallel()
-	inBothRecordings(t, func(t *testing.T, f *testserver.AnswersFixture) {
-		f.Route(t, "session:"+apitest.AnswersSession)
-		comment := f.Comment(t, map[string]any{
-			"body": "@answers, the queue is yours.", "mentions": []map[string]any{{"target": "session:" + apitest.AnswersSession}},
-		}, "alice")
-		if !f.SentCommentDelivery(t, comment, apitest.AnswersSession) {
-			t.Fatal("the mention was not delivered to the session")
-		}
-		f.PublishOutbox(t)
-		f.SetCommentDelivery(t, comment, apitest.AnswersSession, "failed")
-		putBack, err := f.Database.Pool.Exec(context.Background(), `
+	f := testserver.NewAnswersFixture(t)
+	f.Route(t, "session:"+apitest.AnswersSession)
+	comment := f.Comment(t, map[string]any{
+		"body": "@answers, the queue is yours.", "mentions": []map[string]any{{"target": "session:" + apitest.AnswersSession}},
+	}, "alice")
+	if !f.SentCommentDelivery(t, comment, apitest.AnswersSession) {
+		t.Fatal("the mention was not delivered to the session")
+	}
+	f.PublishOutbox(t)
+	f.SetCommentDelivery(t, comment, apitest.AnswersSession, "failed")
+	putBack, err := f.Database.Pool.Exec(context.Background(), `
 		update event_delivery_state set published_at = null, published_destinations = '{}', next_attempt_at = now()
 		where id in (select id from events where type = 'comment.created' and payload->>'id' = $1)
 	`, comment)
-		if err != nil || putBack.RowsAffected() != 1 {
-			t.Fatalf("put the comment's event back as it stood before its publish: %d rows (%v), want 1", putBack.RowsAffected(), err)
-		}
-		if _, err := f.Database.Pool.Exec(context.Background(), `select pg_notify($1, '')`, events.EventsChannel); err != nil {
-			t.Fatalf("wake the outbox for the event put back: %v", err)
-		}
-		f.PublishOutbox(t)
-		if !slices.Contains(f.Destinations(t, "comment.created", comment), contracts.LegacyAgentSubject(apitest.AnswersSession)) {
-			t.Fatal("the route copy did not reach the session's topic")
-		}
-		f.SetCommentDelivery(t, comment, apitest.AnswersSession, "sent")
+	if err != nil || putBack.RowsAffected() != 1 {
+		t.Fatalf("put the comment's event back as it stood before its publish: %d rows (%v), want 1", putBack.RowsAffected(), err)
+	}
+	if _, err := f.Database.Pool.Exec(context.Background(), `select pg_notify($1, '')`, events.EventsChannel); err != nil {
+		t.Fatalf("wake the outbox for the event put back: %v", err)
+	}
+	f.PublishOutbox(t)
+	if !slices.Contains(f.Destinations(t, "comment.created", comment), contracts.LegacyAgentSubject(apitest.AnswersSession)) {
+		t.Fatal("the route copy did not reach the session's topic")
+	}
+	f.SetCommentDelivery(t, comment, apitest.AnswersSession, "sent")
 
-		item := f.Only(t, apitest.AnswersSession)
-		if item.ID != comment || item.Relation != model.SessionAnswerRelationMentionedYou || item.Text != "@answers, the queue is yours." {
-			t.Fatalf("item = %+v, want the comment %s once, as a mention", item, comment)
-		}
-	})
+	item := f.Only(t, apitest.AnswersSession)
+	if item.ID != comment || item.Relation != model.SessionAnswerRelationMentionedYou || item.Text != "@answers, the queue is yours." {
+		t.Fatalf("item = %+v, want the comment %s once, as a mention", item, comment)
+	}
 }
 
 func TestSessionAnswersListsNewestFirst(t *testing.T) {

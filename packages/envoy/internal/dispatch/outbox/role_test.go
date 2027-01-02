@@ -681,7 +681,7 @@ func TestABatchWhoseOnlyRouteLeftIsAnUnclaimedRoleKeepsItForTheNextHolder(t *tes
 // next holder as an unclaimed role's is, rather than being retried for a session that will not
 // answer. The claim is not touched - releasing it is the listener's role-claim reaper's alone,
 // and a resolution that released it here would take an unresponsive holder's role on the next
-// event (dispatch://INFRA-392).
+// event.
 // The copy on the role's kept lane is the envelope as its sender sent it, kept for the holder the
 // role-claim reaper's release of this claim lets claim the role next.
 func TestARoleRouteWhoseHolderIsGoneKeepsTheClaimAndIsPublished(t *testing.T) {
@@ -748,7 +748,7 @@ func TestARoleRouteToAnUnresponsiveHolderStaysPending(t *testing.T) {
 }
 
 // A role route's holder is judged by the windows Dispatch was given, never by the package's
-// compiled ones. Raising the gone horizon is the answer this change names for a stall longer
+// compiled ones. Raising the gone horizon is the answer for a stall longer
 // than an hour, and a deployment raises it in Dispatch as well as in its listeners
 // (ENVOY_SESSION_GONE_HORIZON, cmd/dispatch's roleHolderWindows): a holder silent for longer
 // than the compiled hour but inside the raised horizon is unresponsive, so its event stays
@@ -757,8 +757,7 @@ func TestARoleRouteToAnUnresponsiveHolderStaysPending(t *testing.T) {
 //
 // That publish is the harm, not a slower delivery: the listener, carrying the operator's
 // horizon, still calls the holder unresponsive and keeps its role, so an event Dispatch marks
-// reached with nothing sent reaches the holder never, however long it stalled
-// (dispatch://INFRA-392).
+// reached with nothing sent reaches the holder never, however long it stalled.
 func TestARoleRouteIsJudgedOnTheWindowsDispatchWasGiven(t *testing.T) {
 	t.Parallel()
 	rig := newRoleRig(t)
@@ -808,9 +807,7 @@ func TestARoleRouteIsJudgedOnTheWindowsDispatchWasGiven(t *testing.T) {
 // The test removes the record the way expiry does, without a delete marker. A missing key says
 // the bucket forgot the holder, not that the holder died. The event stays pending for the
 // role-claim reaper or the holder's own return to settle,
-// and is not published with nothing sent. This is the case that cost a stalled Legion architect
-// its role: the resolution read the expired key as a session that is gone and released the claim
-// on the next event routed to the role (dispatch://INFRA-392).
+// and is not published with nothing sent.
 func TestARoleRouteWhoseHolderSessionKeyExpiredKeepsTheClaimAndStaysPending(t *testing.T) {
 	t.Parallel()
 	rig := newRoleRig(t)
@@ -859,10 +856,8 @@ func TestARoleRouteWhoseHolderSessionKeyExpiredKeepsTheClaimAndStaysPending(t *t
 }
 
 // An event its role's own holder acted is not forwarded back to it, as the listener skips a role
-// echo: the route counts as reached and the event is published. The broker marks a session's own
-// event as one that notifies nobody (events.Broker.Notify), which leaves it no route at all, so the
-// row is marked to notify here: the echo is what keeps such a row from reaching its own actor.
-// Unmark it so the batch reads the injected notify value rather than committed recipients.
+// echo: the route counts as reached and the event is published. A child's status notifies whoever
+// acted (events.Broker.Notify), so its write records the role that the actor itself holds.
 func TestARoleRouteWhoseHolderIsTheActorIsPublishedWithoutAForward(t *testing.T) {
 	t.Parallel()
 	t.Run("at listener", func(t *testing.T) {
@@ -887,11 +882,11 @@ func requireNoForwardToTheActor(t *testing.T, sender rolesend.Sender) {
 	rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 	rig.silent(t, contracts.RoleTopicPrefix+role)
 	rig.silent(t, contracts.LegacyAgentSubject(holder))
-	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "session", ID: holder})
-	if _, err := rig.database.Pool.Exec(context.Background(), `update events set notify = true where id = $1`, event.ID); err != nil {
-		t.Fatalf("mark the event to notify: %v", err)
-	}
-	unmark(t, rig.database, event.ID)
+	seedIssue(t, rig.database, "T-1", new("role:"+role))
+	event := appendEvent(t, rig.database, rig.broker, model.Event{
+		IssueKey: new("T-1"), Type: contracts.DispatchChildStatus, Actor: model.Actor{Kind: "session", ID: holder},
+		Payload: model.ChildStatusEventPayload{ChildKey: "T-child", From: "todo", To: "done"},
+	})
 
 	deps := rig.deps()
 	deps.RoleSender = sender

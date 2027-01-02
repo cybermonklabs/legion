@@ -3,8 +3,8 @@ package outbox
 // planChains orders each owner's sends. An owner's events are walked in id order, and each
 // destination an event has not reached yet goes on its owner's chain for that destination's key -
 // unless an earlier event of the owner that is not due has that key unreached or the owner's topic
-// family neither reached nor refused for good (below), or an earlier event whose list is incomplete
-// may still owe that key (below), in which case the event is held back from it (batchEvent.held).
+// family neither reached nor refused for good (below), in which case the event is held back from it
+// (batchEvent.held).
 // Every destination key of every owner is a chain of its own, and a chain's sends reach their
 // destination in order (sendChains): one at a time, but for a run of plain publishes, which goes as
 // one fast batch the stream stores in order and never past a missing message - the listener
@@ -38,24 +38,6 @@ package outbox
 // relays runs on none of these chains, and waits behind the same earlier events by the copy rule
 // (relayIntentLane).
 //
-// The other hold wider than a destination is an event whose recipient read failed
-// (batchEvent.incomplete): its list ends at the read, so it may be bound for any session the read
-// would name. Every later event of its owner is held back from each session key - an agent
-// subject, or a role route's key - that the incomplete event neither names in its list nor already
-// reached or had refused (batchEvent.delivered: its published_destinations and its
-// refused_destinations), behind a blocker that falls due when the incomplete event is tried again:
-// the event itself when it is due, whose back-off or release its outcome carries, and its
-// nextAttempt when it is not. A key the list names and the event has not reached chains as any
-// other, and a key the event already reached or had refused holds nothing back: such a
-// destination counts by the subject it recorded, a published one in its old form (recordedSet), not
-// by its key now, so a role route reached names its role topic and not the agent subject of whoever
-// holds the role in this batch, a session the failed read may yet name. The owner's topic comes before every read (eventDestinations), so the
-// owner's topic family is never held this way, and the two holds add up: a later event is held
-// back from a session key by either. So a recipient read that fails holds back, until the retry of
-// the event that asked it, its owner's later session copies on the keys that event could still
-// owe; and every event, its reads answered or not, holds back the destinations it has neither
-// reached nor had refused, and every key while one of them is the owner's topic family.
-//
 // A copy that waits on a mention still being sent (sendState waiting) is on its session's chain
 // and holds the rest of it back, as a failed send does: nothing else may deliver the comment to
 // that session, so a later event let past it would overtake the comment there. Its event settles
@@ -69,14 +51,9 @@ package outbox
 // An event with no owner has no destination and forms no chain; an event that cannot be read has
 // none either, and holds nothing back.
 func planChains(events []*batchEvent) []*chain {
-	type unknownSessions struct {
-		named map[string]struct{}
-		by    blocker
-	}
 	var chains []*chain
 	byOwner := map[string]map[string]*chain{}
 	blocked := map[string]map[string]blocker{}
-	unknown := map[string][]unknownSessions{}
 	for _, event := range events {
 		if event.failure != nil || event.owner == "" {
 			continue
@@ -118,11 +95,6 @@ func planChains(events []*batchEvent) []*chain {
 					event.held = append(event.held, by)
 				}
 			}
-			for _, earlier := range unknown[event.owner] {
-				if _, ok := earlier.named[key]; !ok {
-					event.held = append(event.held, earlier.by)
-				}
-			}
 			if len(event.held) > held {
 				continue
 			}
@@ -138,22 +110,6 @@ func planChains(events []*batchEvent) []*chain {
 			}
 			keyed.sends = append(keyed.sends, send)
 			event.sends = append(event.sends, send)
-		}
-		if event.incomplete {
-			hold := unknownSessions{named: make(map[string]struct{}, len(event.destinationsOf)+len(event.delivered)), by: blocker{event: event}}
-			if !event.due {
-				hold.by = blocker{until: event.nextAttempt}
-			}
-			for _, dest := range event.destinationsOf {
-				if event.delivered.has(dest.subject) {
-					continue
-				}
-				hold.named[dest.key()] = struct{}{}
-			}
-			for key := range event.delivered {
-				hold.named[recordedKeyLane(key)] = struct{}{}
-			}
-			unknown[event.owner] = append(unknown[event.owner], hold)
 		}
 	}
 	return chains

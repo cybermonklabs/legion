@@ -34,7 +34,7 @@ import (
 // (contracts.DispatchEventTypes) on an issue, a document and a
 // project (Envelope, ownerSubjects), a record type's on its issue and that issue's project, which
 // every record row names (readBatchSQL reads it off the issue's row, whose project_key is never
-// null), the subject of a role route and of a session route (addRoute), a role route's forward
+// null), the subject of a role route and of a session route (addRecipients), a role route's forward
 // to its holder (roleForward.forward) and its copy kept on the role's kept lane, a first keep or
 // a keep again (roleForward.keep), Dispatch's form of a session's copy with and
 // without a project (native.DispatchAgentSubject), the topic of Dispatch's publish for a role
@@ -84,11 +84,10 @@ func TestEveryDispatchSubjectParsesUnderAContractsRow(t *testing.T) {
 	}
 	routed := &destinations{seen: map[string]struct{}{}}
 	routeProjects := map[string]string{"role:" + role: project, "session:" + session: contracts.NoProject}
-	for _, route := range []string{"role:" + role, "session:" + session} {
-		if err := addRoute(routed, &route); err != nil {
-			t.Fatalf("add route %s: %v", route, err)
-		}
-	}
+	routed.addRecipients(model.Event{}, []eventRecipient{
+		{Kind: model.RecipientKindRole, Addressee: role, Reason: model.RecipientReasonRoute},
+		{Kind: model.RecipientKindSession, Addressee: session, Reason: model.RecipientReasonRoute},
+	})
 	if len(routed.list) != 2 {
 		t.Fatalf("the two routes added %d destinations, want 2", len(routed.list))
 	}
@@ -160,19 +159,17 @@ func TestPublishedSubjectsKeepTheirRecordedNames(t *testing.T) {
 			}
 		})
 	}
-	for _, row := range []struct{ route, want string }{
-		{"session:s-subjects", "notifications.agent.s-subjects"},
-		{"role:legion-acme-controller", "notifications.role.ACME.legion-acme-controller"},
+	for _, row := range []struct{ kind, addressee, want string }{
+		{model.RecipientKindSession, "s-subjects", "notifications.agent.s-subjects"},
+		{model.RecipientKindRole, "legion-acme-controller", "notifications.role.ACME.legion-acme-controller"},
 	} {
 		d := &destinations{seen: map[string]struct{}{}}
-		if err := addRoute(d, &row.route); err != nil {
-			t.Fatal(err)
-		}
+		d.addRecipients(model.Event{}, []eventRecipient{{Kind: row.kind, Addressee: row.addressee, Reason: model.RecipientReasonRoute}})
 		if len(d.list) != 1 {
-			t.Fatalf("%s added %d destinations, want one", row.route, len(d.list))
+			t.Fatalf("the route to %s %s added %d destinations, want one", row.kind, row.addressee, len(d.list))
 		}
 		if got := d.list[0].subject; got != row.want {
-			t.Errorf("%s subject = %q, recorded %q", row.route, got, row.want)
+			t.Errorf("the route to %s %s has subject %q, recorded %q", row.kind, row.addressee, got, row.want)
 		}
 	}
 	for _, row := range []struct{ target, holder, want string }{

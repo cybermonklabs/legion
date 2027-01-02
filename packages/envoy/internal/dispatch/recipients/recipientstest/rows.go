@@ -1,6 +1,6 @@
 // Package recipientstest lists, for the tests of the write's static recipients, every pair of a
-// route and an event type whose recipients the outbox chose by a lookup or a rule, and every case
-// of the rules that keep or leave out a session.
+// route's arm and an event type that takes it, and every case of the rules that keep or leave out a
+// session.
 package recipientstest
 
 // Row is one entry. Route is the arm's number in the route table (recipients.Arm's Route: "1",
