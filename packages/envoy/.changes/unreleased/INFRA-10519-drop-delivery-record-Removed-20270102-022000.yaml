@@ -6,7 +6,7 @@ body: |-
 
   The snapshot and the delta of an issue's or a board's Legion view on the live socket no longer carry `seq` and `changed_at`, which said nothing since the record went: `seq` was always `"0"` and `changed_at` always `null`. The server still takes a `resume` that names a `seq`. A page that stays open through the update goes on without a reload.
 
-  The metrics `envoy_dispatch_background_*` no longer have the values `deployed-event` and `stored-attribution` of their label `step`. The release before this one already kept both at zero.
+  The metrics `envoy_dispatch_background_*` no longer have the values `deployed-event`, `stored-attribution` and `production-deploys` of their label `step`. The release before this one already kept all three at zero.
 time: 2027-01-02T02:20:00Z
 custom:
   Issue: INFRA-10519

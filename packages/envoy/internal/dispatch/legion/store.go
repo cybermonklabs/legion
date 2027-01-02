@@ -104,8 +104,7 @@ func ProjectsOfSignals(ctx context.Context, q store.Queryer, payloads []string) 
 //
 // Every insert this build makes into legion_observations takes the lock immediately before it
 // draws its ids and holds it until commit. This includes recordObservations, recordEvents and
-// clearBootGenerations. The history and load-test seeds also take it. Its key follows the
-// change log's key (advisorystore.DeliveryChangeLog, (6900, 0)). No other lock in the module
+// clearBootGenerations. The history and load-test seeds also take it. No other lock in the module
 // uses this key. An id this build draws is therefore drawn only once every row of this build below
 // it has committed or rolled back, so a reader that pages the table by id never meets a row of
 // this build below one it has read. Without it the intake's runners, one per project, insert at

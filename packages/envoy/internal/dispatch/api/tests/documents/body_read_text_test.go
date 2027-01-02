@@ -146,9 +146,9 @@ func TestAKeyedProblemFormWriteRefusesAnUnreadableBodyInFixedWords(t *testing.T)
 	holdUnreadableBody(t, logged, handler, request, canary, "POST /api/v2/issues")
 }
 
-// A write of the delivery settings or of a project's Legion daemon, and a Rewrite without a key, read
-// their body in their handler. Each refuses one whose read fails in the same fixed words, whatever
-// came before the failure. A write on /api/v1 keeps INVALID_JSON with the read's own words.
+// A write of a project's Legion daemon, and a Rewrite without a key, read their body in their handler.
+// Each refuses one whose read fails in the same fixed words, whatever came before the failure. A write on
+// /api/v1 keeps INVALID_JSON with the read's own words.
 //
 //nolint:paralleltest // it swaps the default logger (captureDebugLog, logtest.SetDefault).
 func TestAHandlersOwnReadRefusesAnUnreadableBodyInFixedWords(t *testing.T) {
