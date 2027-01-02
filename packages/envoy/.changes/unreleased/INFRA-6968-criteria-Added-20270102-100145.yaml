@@ -1,8 +1,9 @@
 kind: Added
 body: |-
   Dispatch stores criteria in an issue's conversation tree. `POST /api/v2/issues/{key}/node-operations`
-  takes `create {kind: criterion, text, under, after}`: the writer's own words, kept as sent, under an
-  ask, a comment or a message of the issue that every reader sees, else 400 NODE_NEEDS_SOURCE. A
+  takes `create {kind: criterion, text, under, after}`: the writer's own words, with each CRLF and lone CR
+  stored as LF as for a requirement, under an ask, a comment or a message of the issue that every reader
+  sees, else 400 NODE_NEEDS_SOURCE; blank text is 400 NODE_OPERATION_INPUT. A
   criterion is settled, unsettled, edited, moved, deleted and restored as a requirement is, and a
   requirement's `under` may name a criterion of the issue that is not gone. No issue takes these writes
   yet: a create of a criterion, and a create or a move that places a node under one or moves one, are
