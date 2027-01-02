@@ -127,7 +127,7 @@ func TestAHandoverRecordNamesItsRoleAndSessionsInItsSubjectAlone(t *testing.T) {
 	if err := client.WriteHandoverRecord(ctx, subject, TakeoverRecord{Role: role, Previous: previous, ClaimedAt: 2}); err != nil {
 		t.Fatalf("write the handover record again: %v", err)
 	}
-	plain := TakeoverSubject(role, previous, "attempt1")
+	plain := NewTakeoverAttempt(role, previous, "attempt1")
 	if err := client.WriteTakeoverRecord(ctx, plain, TakeoverRecord{Role: role, Previous: previous, ClaimedAt: 1}); err != nil {
 		t.Fatalf("write the takeover record: %v", err)
 	}
@@ -158,11 +158,11 @@ func TestAHandoverRecordNamesItsRoleAndSessionsInItsSubjectAlone(t *testing.T) {
 	if named, ok := TakeoverSuccessor(subject); !ok || named != successor {
 		t.Errorf("TakeoverSuccessor(%s) = %q, %v; want %s", subject, named, ok, successor)
 	}
-	if record := got[plain]; record.Role != role || record.Previous != previous {
+	if record := got[plain.Subject()]; record.Role != role || record.Previous != previous {
 		t.Errorf("the takeover record reads back as %+v; want role %s, previous %s", record, role, previous)
 	}
-	if named, ok := TakeoverSuccessor(plain); ok {
-		t.Errorf("TakeoverSuccessor(%s) = %q; want none", plain, named)
+	if named, ok := TakeoverSuccessor(plain.Subject()); ok {
+		t.Errorf("TakeoverSuccessor(%s) = %q; want none", plain.Subject(), named)
 	}
 }
 
@@ -180,12 +180,14 @@ func TestHandoverSuccessorsAreTheSessionsTheHandoverRecordsOfASessionName(t *tes
 		HandoverSubject("ACME.reviewer", "ses_a", "ses_b"),
 		HandoverSubject("plain-role", "ses_a", "ses_c"),
 		HandoverSubject("ACME.tester", "ses_a", "ses_b"),
-		TakeoverSubject("plain-role", "ses_a", "attempt1"),
 		HandoverSubject("plain-role", "ses_other", "ses_d"),
 	} {
-		if err := client.WriteTakeoverRecord(ctx, subject, TakeoverRecord{ClaimedAt: 1}); err != nil {
+		if err := client.WriteHandoverRecord(ctx, subject, TakeoverRecord{ClaimedAt: 1}); err != nil {
 			t.Fatalf("write the record %s: %v", subject, err)
 		}
+	}
+	if err := client.WriteTakeoverRecord(ctx, NewTakeoverAttempt("plain-role", "ses_a", "attempt1"), TakeoverRecord{ClaimedAt: 1}); err != nil {
+		t.Fatalf("write plain-role's takeover record from ses_a: %v", err)
 	}
 
 	successors, err := client.HandoverSuccessors(ctx, "ses_a")

@@ -25,6 +25,11 @@ var streamConfigurationCalls = []string{
 	"$JS.API.STREAM.CREATE.>", "$JS.API.STREAM.UPDATE.>", "$JS.API.STREAM.DELETE.>", "$JS.API.STREAM.RESTORE.>",
 }
 
+var ciReaderCalls = []string{
+	"$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS", "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.>",
+	"$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_CI_EVENTS.>", "$JS.API.CONSUMER.DELETE.ENVOY_CI_EVENTS.>",
+}
+
 func grantedUser(t *testing.T, name string, permissions core.Permissions) core.User {
 	t.Helper()
 	pair, err := nkeys.CreateUser()
@@ -44,12 +49,16 @@ func realGrants(t *testing.T) []core.User {
 	t.Helper()
 	protected, err := natsgrant.NewProtectedConsumers([]string{"INFRA"}, []string{"example-hub", "example-dispatch"})
 	require.NoError(t, err)
-	user := func(name string, kind core.UserKind, machineID string, owner natsgrant.ConsumerOwner) core.User {
-		grant, built := core.KindGrant(kind, machineID, false)
+	build := func(name string, kind core.UserKind, machineID string, githubWebhook bool, owner natsgrant.ConsumerOwner) core.User {
+		grant, built := core.KindGrant(kind, machineID, githubWebhook)
 		require.True(t, built, "no builder makes the grant of %s", kind)
 		return grantedUser(t, name, core.WithProtectedConsumerDenies(grant, protected, owner))
 	}
+	user := func(name string, kind core.UserKind, machineID string, owner natsgrant.ConsumerOwner) core.User {
+		return build(name, kind, machineID, false, owner)
+	}
 	return []core.User{
+		build("example-webhook-listener", core.KindListenerHost, "example-webhook", true, natsgrant.WebhookListenerOwner("example-webhook")),
 		user("example-listener", core.KindListenerHost, "example-hub", natsgrant.SessionListenerOwner("example-hub")),
 		user("example-dispatch-user", core.KindDispatch, "example-dispatch", natsgrant.DispatchOwner("example-dispatch")),
 		user("example-host", core.KindHost, "example-host-a", natsgrant.ListenerPairOwner("example-host-a")),
@@ -89,10 +98,18 @@ func renderedPublishRules(t *testing.T, text string) map[string]core.Rules {
 }
 
 func streamWriters(users map[string]core.Rules) []string {
+	return entriesReaching(users, streamConfigurationCalls)
+}
+
+func ciReaderMakers(users map[string]core.Rules) []string {
+	return entriesReaching(users, ciReaderCalls)
+}
+
+func entriesReaching(users map[string]core.Rules, calls []string) []string {
 	var writers []string
 	for name, rules := range users {
 		for _, entry := range rules.Allow {
-			if slices.ContainsFunc(streamConfigurationCalls, func(call string) bool {
+			if slices.ContainsFunc(calls, func(call string) bool {
 				return server.SubjectsCollide(entry, call) && !slices.ContainsFunc(rules.Deny, func(deny string) bool { return server.SubjectMatchesFilter(call, deny) })
 			}) {
 				writers = append(writers, name+": "+entry)
@@ -114,19 +131,20 @@ func operatorMade() core.Authorization {
 // is true answers no client but the operator and the topology service with one
 // (natsgrant.ForCallout), and a static user beside it, which names no kind, is narrowed as every
 // other client is, so the callout golden's placeholder users and a hub's users built from
-// natsgrant's sets each render no stream create, update, delete or restore, every other entry and
-// every deny kept. Control: renderedPublish narrowing no user; the first assertion fails naming
-// example-dispatch's $JS.API.>.
+// natsgrant's sets each render no stream create, update, delete or restore, and no create or delete
+// of a consumer of ENVOY_CI_EVENTS, every other entry and every deny kept. Control: renderedPublish
+// narrowing no user; the first assertion fails naming example-dispatch's $JS.API.>.
 func TestNoRenderedStaticUserCreatesOrChangesAStream(t *testing.T) {
 	t.Parallel()
 	text, err := operatorMade().Render(hubHeader)
 	require.NoError(t, err)
 	placeholders := renderedPublishRules(t, text)
 	require.Empty(t, streamWriters(placeholders), "a static user rendered beside a callout may make, change or remove a stream")
+	require.Empty(t, ciReaderMakers(placeholders), "a static user rendered beside a callout may make, change or remove a consumer of ENVOY_CI_EVENTS")
 	require.Equal(t, core.Rules{
 		Allow: []string{"notifications.dispatch.>", "$JS.API.>"},
-		Deny:  []string{"$JS.API.STREAM.CREATE.>", "$JS.API.STREAM.UPDATE.>", "$JS.API.STREAM.DELETE.>", "$JS.API.STREAM.RESTORE.>"},
-	}, placeholders["example-dispatch"], "a wide entry beside a callout is kept beside a deny of each stream call")
+		Deny:  slices.Concat(streamConfigurationCalls, ciReaderCalls),
+	}, placeholders["example-dispatch"], "a wide entry beside a callout is kept beside a deny of each call")
 
 	real := operatorMade()
 	grants := realGrants(t)
@@ -136,6 +154,8 @@ func TestNoRenderedStaticUserCreatesOrChangesAStream(t *testing.T) {
 	require.NoError(t, err)
 	rules := renderedPublishRules(t, text)
 	require.Empty(t, streamWriters(rules), "a static user rendered beside a callout may make, change or remove a stream")
+	require.Empty(t, ciReaderMakers(rules), "a static user rendered beside a callout may make, change or remove a consumer of ENVOY_CI_EVENTS")
+	require.Contains(t, rules["example-webhook-listener"].Allow, "$JS.API.CONSUMER.INFO.ENVOY_CI_EVENTS.clickhouse-ci")
 	for _, user := range grants {
 		require.ElementsMatch(t, user.Publish.Deny, rules[user.Name].Deny, "%s's denies changed as its stream calls were taken out", user.Name)
 	}
@@ -240,6 +260,10 @@ func TestTheStaticGrantSetsAreUnchanged(t *testing.T) {
 	got := renderedPublishRules(t, text)
 	require.Equal(t, natsgrant.ListenerHost("example-hub", natslayout.StoreAccountWords()).Publish, got["example-listener"].Allow,
 		"a static listener beside a callout was narrowed with streamsOperatorMade unset")
+	require.Equal(t, []string{
+		"example-webhook-listener: $JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci",
+		"example-webhook-listener: $JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci.>",
+	}, ciReaderMakers(got), "the static users that may make a consumer of ENVOY_CI_EVENTS with streamsOperatorMade unset")
 	want["example-auth"] = *authService().Publish
 	require.Equal(t, want, got, "a static user beside a callout renders other rules than without one, with streamsOperatorMade unset")
 

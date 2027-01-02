@@ -107,7 +107,7 @@ func Presence() []string {
 // stream lists its consumers before it moves the role lanes off a stream an older listener made
 // with them. Only a listener's start owns the stream, and the listener beside envoy-dispatch
 // connects as Dispatch's user, so Dispatch holds that read too.
-// Then come the session consumers' selection bucket's leader read and key writes (KVRecordStore of
+// Then come the session consumers' selection bucket's leader reads and key writes (KVRecordStore of
 // consumernames.SessionBucket), which the fresh consumer naming mode keeps and the operator alone
 // creates, then the repair claims' calls (ConsumerRepairs), then those of the sessions' presence
 // records and of the one record that says that the listeners run (Presence), of which Host holds none
@@ -433,6 +433,7 @@ func KVWrite(bucket string) []string {
 
 func KVRecordStore(bucket string) []string {
 	return []string{
+		jsAPI + "STREAM.INFO." + kvStream + bucket,
 		jsAPI + "STREAM.MSG.GET." + kvStream + bucket,
 		kvSubjects + bucket + ".>",
 	}
@@ -446,15 +447,18 @@ func KVRead(bucket string) []string {
 	}
 }
 
+// ListenerState grants the listener state bucket's stream info, create and update, direct gets and writes
+// on this machine's own keys, and the stream message get by which the lease's first write learns from the
+// leader whether its key is empty (bus.CreateIfAbsent). NATS limits that get to the stream, not to a key.
 func ListenerState(machineID string) []string {
 	durable := bus.ListenerDurable(machineID)
-	return keyedBucketCalls(bus.ListenerStateBucket,
+	return append(keyedBucketCalls(bus.ListenerStateBucket,
 		bus.ListenerLeaseKey(machineID),
 		bus.ListenerHandBackPrefix(durable)+"*",
 		bus.ListenerStandbyPrefix(durable)+"*",
 		bus.ListenerLedgerPrefix(durable)+"*.*",
 		bus.ListenerRenewalFailurePrefix(durable)+"*",
-	)
+	), jsAPI+"STREAM.MSG.GET."+kvStream+bus.ListenerStateBucket)
 }
 
 func keyedBucketCalls(bucket string, keys ...string) []string {
@@ -892,6 +896,9 @@ func Measure() Permissions {
 			MeasureInbox + ".cutover.>",
 		},
 		Subscribe: []string{legacyMeasureInbox + ".>", MeasureInbox + ".>"},
+		// Asked with a subject filter, a stream's info counts the messages of each subject. The
+		// grant's other reads of this stream answer configurations and totals alone.
+		PublishDeny: []string{jsAPI + "STREAM.INFO." + topology.CIEventsStream},
 	})
 }
 
@@ -1195,24 +1202,15 @@ const TopologyInbox = ReplyRoot + "._topology"
 
 // Topology is the topology service's grant. It reads the stream info of KV_envoy_privacy_answer, which
 // topology.Declared does not name: an earlier envoy-infra topology reads it, and stops at the first read that is refused.
-// It updates the notification stream, whose session listener makes it, for the lanes that ENVOY_TOPOLOGY_ADD_LANES names.
 // It deletes topology.LeftoverStream, and no other stream.
 func Topology() Permissions {
 	publish := []string{jsAPI + "INFO"}
 	for _, store := range topology.Declared() {
 		stream := store.Name()
-		publish = append(publish,
-			jsAPI+"STREAM.INFO."+stream,
-			jsAPI+"STREAM.CREATE."+stream,
-			jsAPI+"STREAM.UPDATE."+stream,
-		)
+		publish = append(publish, jsAPI+"STREAM.INFO."+stream, jsAPI+"STREAM.CREATE."+stream, jsAPI+"STREAM.UPDATE."+stream)
 		publish = append(publish, declaredConsumerCalls(store)...)
 	}
-	publish = append(publish, jsAPI+"STREAM.INFO.KV_envoy_privacy_answer", jsAPI+"STREAM.INFO."+bus.Stream, jsAPI+"STREAM.UPDATE."+bus.Stream)
-	for _, reader := range topology.FanoutLogReaders() {
-		publish = append(publish, consumerMakingCalls(reader.Stream, reader.Consumer)...)
-	}
-	publish = append(publish,
+	publish = append(publish, jsAPI+"STREAM.INFO.KV_envoy_privacy_answer",
 		jsAPI+"STREAM.INFO."+topology.LeftoverStream, jsAPI+"STREAM.DELETE."+topology.LeftoverStream,
 		jsAPI+"CONSUMER.INFO."+topology.LeftoverStream+"."+topology.LeftoverStreamReader)
 	return built(Permissions{Publish: publish, Subscribe: []string{TopologyInbox + ".>"}})
@@ -1269,42 +1267,52 @@ const MeasureInbox = ReplyRoot + "._measure"
 
 const legacyMeasureInbox = "_INBOX_envoy_measure"
 
-var streamConfigurationCalls = []string{
+var operatorMadeCalls = []string{
 	jsAPI + "STREAM.CREATE.>",
 	jsAPI + "STREAM.UPDATE.>",
 	jsAPI + "STREAM.DELETE.>",
 	jsAPI + "STREAM.RESTORE.>",
+	jsAPI + "CONSUMER.CREATE." + topology.CIEventsStream,
+	jsAPI + "CONSUMER.CREATE." + topology.CIEventsStream + ".>",
+	jsAPI + "CONSUMER.DURABLE.CREATE." + topology.CIEventsStream + ".>",
+	jsAPI + "CONSUMER.DELETE." + topology.CIEventsStream + ".>",
 }
 
 // ForCallout is p as the auth service answers it: no publish entry can reach a stream create,
-// update, delete or restore (streamConfigurationCalls), and every other subject p allows it still
-// allows, in lists of its own. An entry those calls contain (a create of one stream, or of every
-// stream) is dropped; an entry that reaches one of them and other subjects too (a wildcard such as
-// $JS.API.> or >) stays, and each call it reaches is added to the publish deny list, which
-// nats-server applies after the allow list. One exception: the two audit drills keep the delete of
-// audit/drill, a stream that cannot exist, with no deny for it, since a deny wins over an allow.
+// update, delete or restore, or a create or delete of a consumer of ENVOY_CI_EVENTS
+// (operatorMadeCalls), and every other subject p allows it still allows, in lists of its own. An
+// entry those calls contain (a create of one stream, or of every stream) is dropped; an entry that
+// reaches one of them and other subjects too (a wildcard such as $JS.API.> or >) stays, and each
+// call it reaches is added to the publish deny list, which nats-server applies after the allow
+// list. One exception: the two audit drills keep the delete of audit/drill, a stream that cannot
+// exist, with no deny for it, since a deny wins over an allow.
 // internal/cipher/natscallout answers every connection but the operator's and the topology
 // service's through it once the broker's BROKER_NATS_STREAMS_OPERATOR_MADE is true, and infra/core
 // renders every static user beside a callout through it once the hub's streamsOperatorMade input is
 // true (core.Authorization.StreamsOperatorMade), so no other client can make, change or remove a
 // stream: a create or an update carries a configuration of the caller's choosing, and a source or a
 // republish in it reads every stream of the account, since nats-server checks a republish
-// destination only against the stream's own subjects. The topology service keeps Topology whole,
-// the create and update of each stream of topology.Declared by name, the update of the log and the
-// delete of topology.LeftoverStream, since the topology Job makes the first from that table and adds
-// lanes to the log, and no other login could remove the last outside a hold; so its account can read
-// every stream that way, and a deployment runs it only in that Job. The operator's grant holds stream
-// calls only while the writer hold is held (Operator), and every other start beside the auth service
-// reads its streams and makes none (bus.StreamsOperatorMadeEnvVar).
+// destination only against the stream's own subjects. A consumer's create, which is its update
+// too, names the subject that the consumer delivers to, so a client that may send one for
+// ENVOY_CI_EVENTS can have the whole stream delivered to its own inbox. The topology service keeps
+// Topology whole, the create and update of each stream of topology.Declared by name, the create of
+// each consumer declared there and the delete of topology.LeftoverStream, since the topology Job
+// makes the first two from that table, and no other login could remove the last outside a hold; so
+// its account can read every stream that way, and a deployment runs it only in that Job. The
+// operator's grant holds stream calls only while the writer hold is held (Operator), and every
+// other start beside the auth service reads its streams and makes none
+// (bus.StreamsOperatorMadeEnvVar).
 //
 // A bucket's writer (KVWrite) keeps its stream info, its direct and stream gets, its key writes,
 // its watchers' consumer calls and their flow-control replies; the listener's grant keeps the
-// notification stream's info and stored-message get. Measure holds no stream call to remove. No
-// grant of this package holds a wildcard that reaches one of the calls, so none of them is answered
-// with a deny. The static sets stay as they are: a hub that runs no auth service renders them, and
-// so does a hub beside one whose streamsOperatorMade input is unset, and the programs of either
-// make their own streams. An auth service whose BROKER_NATS_STREAMS_OPERATOR_MADE is false answers
-// each grant whole too.
+// notification stream's info and stored-message get. The webhook listener's grant keeps the info of
+// ENVOY_CI_EVENTS and of its declared consumer, and that consumer's reader (ClickHouse) keeps its
+// pulls and acknowledgements. Measure holds no stream call to remove. No grant that the auth
+// service answers through it holds a wildcard that reaches one of the calls, so none of them is
+// answered with a deny. The static sets stay as they are: a hub that runs no auth service renders
+// them, and so does a hub beside one whose streamsOperatorMade input is unset, and the programs of
+// either make their own streams. An auth service whose BROKER_NATS_STREAMS_OPERATOR_MADE is false
+// answers each grant whole too.
 func ForCallout(p Permissions) Permissions {
 	var publish []string
 	if p.Publish != nil {
@@ -1317,13 +1325,13 @@ func ForCallout(p Permissions) Permissions {
 			continue
 		}
 		tokens := strings.Split(entry, ".")
-		if slices.ContainsFunc(streamConfigurationCallTokens, func(call []string) bool { return bus.TokensContain(call, tokens) }) {
+		if slices.ContainsFunc(operatorMadeCallTokens, func(call []string) bool { return bus.TokensContain(call, tokens) }) {
 			continue
 		}
 		publish = append(publish, entry)
-		for index, call := range streamConfigurationCallTokens {
-			if bus.TokensOverlap(tokens, call) && !slices.Contains(deny, streamConfigurationCalls[index]) {
-				deny = append(deny, streamConfigurationCalls[index])
+		for index, call := range operatorMadeCallTokens {
+			if bus.TokensOverlap(tokens, call) && !slices.Contains(deny, operatorMadeCalls[index]) {
+				deny = append(deny, operatorMadeCalls[index])
 			}
 		}
 	}
@@ -1335,9 +1343,9 @@ func ForCallout(p Permissions) Permissions {
 	}
 }
 
-var streamConfigurationCallTokens = func() [][]string {
-	tokens := make([][]string, len(streamConfigurationCalls))
-	for index, call := range streamConfigurationCalls {
+var operatorMadeCallTokens = func() [][]string {
+	tokens := make([][]string, len(operatorMadeCalls))
+	for index, call := range operatorMadeCalls {
 		tokens[index] = strings.Split(call, ".")
 	}
 	return tokens

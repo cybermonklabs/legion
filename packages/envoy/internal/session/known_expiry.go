@@ -563,7 +563,8 @@ func (s *KnownSessions) ReadExpiryWalk(ctx context.Context) (walk ExpiryWalk, re
 }
 
 // WriteExpiryWalk stores walk over revision. It reports stored false where another listener moved
-// the place first.
+// the place first. ReadExpiryWalk finds no place, at revision 0, also where the bucket's leader holds
+// one that it cannot read: a write at 0 is then an error, and that place stays.
 func (s *KnownSessions) WriteExpiryWalk(ctx context.Context, walk ExpiryWalk, revision uint64) (written uint64, stored bool, err error) {
 	if s == nil || !s.Opened() {
 		return 0, false, ErrKnownSessionsUnavailable
@@ -574,7 +575,11 @@ func (s *KnownSessions) WriteExpiryWalk(ctx context.Context, walk ExpiryWalk, re
 	}
 	watcher := s.watch()
 	kv, epoch := watcher.Handle()
-	written, err = kv.UpdateWithin(ctx, ExpiryWalkKey, value, revision)
+	if revision == 0 {
+		written, err = createIfAbsent(ctx, s.subjectGuard(kv), kv, ExpiryWalkKey, knownExpiryWalkWriter, value)
+	} else {
+		written, err = kv.UpdateWithin(ctx, ExpiryWalkKey, value, revision)
+	}
 	if bus.IsCASConflict(err) {
 		return 0, false, nil
 	}

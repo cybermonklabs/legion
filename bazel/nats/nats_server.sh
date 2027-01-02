@@ -14,7 +14,8 @@ if [ "${NATS_JETSTREAM:-}" = 1 ]; then
 elif [ "${NATS_JETSTREAM:-}" = event-store ]; then
   : "${TEST_TMPDIR:?nats_server.sh: TEST_TMPDIR is unset (svcinit and bazel test set it)}"
   store=$(mktemp -d "$TEST_TMPDIR/nats-jetstream.XXXXXX")
-  printf 'jetstream { max_file_store: 1TB }\n' >"$store/nats.conf"
+  # testnats.LargeFileStoreLimit: the event store holds ENVOY_CI_EVENTS at its row's limit.
+  printf 'jetstream { max_file_store: 1PB }\n' >"$store/nats.conf"
   set -- -js -sd "$store" -c "$store/nats.conf" "$@"
 fi
 exec "$runfiles/$NATS_SERVER" -a 127.0.0.1 "$@"

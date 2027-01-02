@@ -96,7 +96,9 @@ var listenerCloudWatchDescriptions = map[string]string{
 		"`/healthz` lists `missing_buckets` and returns 503 `waiting` at startup. " +
 		"For `envoy_known_sessions`, the listener serves without it and logs a missing WARN once per start; " +
 		"the alarm clears after one five-minute period even if it is still missing. " +
-		"Run `envoy-infra buckets create`, with `--break-glass` until the auth service's cutover. Read %s for the bucket.",
+		"The line's `action` names the repair: `envoy-infra buckets create` " +
+		"(packages/envoy/infra/README.md#envoy-infra-buckets) or, on a hub no plain create can repair, " +
+		"Recovery of the hub (packages/envoy/infra/docs/nats-hub.md#recovery-of-the-hub). Read %s for the bucket.",
 	"interest-row-held": "An Envoy listener held a session consumer's filter (`listener held a session consumer " +
 		"filter: the session's interest row is missing`): its rebuild found the session's row in " +
 		"envoy_interests missing while the session is not gone, so the consumer keeps the filter it " +

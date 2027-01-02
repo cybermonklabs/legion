@@ -176,6 +176,12 @@ func (h *Hub) RequestWithContext(ctx context.Context, subject string, data []byt
 	return h.Request(ctx, &nats.Msg{Subject: subject, Data: data})
 }
 
+// CreateIfAbsent makes Hub a consumernames.Requester. The command reads that store's records and
+// creates none. Where the hub refuses one of its requests, it fails only at the end of its wait.
+func (h *Hub) CreateIfAbsent(ctx context.Context, stream, subject, writer string, write func(ctx context.Context, expected uint64) (uint64, error)) (uint64, error) {
+	return bus.ConnRequester{Conn: h.conn}.CreateIfAbsent(ctx, stream, subject, writer, write)
+}
+
 func (h *Hub) api() bus.JetStreamAPI { return bus.JetStreamAPI{Requests: h} }
 
 type bucketName struct {

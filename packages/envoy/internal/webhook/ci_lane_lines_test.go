@@ -99,7 +99,7 @@ func TestACILanePublishFailureLogsTheLineThePublishFailureAlarmCounts(t *testing
 				delivery := uuid.NewString()
 				for attempt := range 2 {
 					rec := postToLane(t, handler, event, delivery, body)
-					wantFailureAnswer(t, fmt.Sprintf("attempt %d", attempt), rec, row.code)
+					wantFailureAnswer(t, fmt.Sprintf("attempt %d", attempt), rec, "service unavailable", row.code)
 				}
 				lines := loggedLines(logged)
 				first := fmt.Sprintf("github publish %s: %v delivery=%q event=%q topic=%s", row.counted, row.err, delivery, event, lane.subject)
@@ -129,23 +129,23 @@ func TestACILanePublishFailureLogsTheLineThePublishFailureAlarmCounts(t *testing
 }
 
 // wantFailureAnswer holds a delivery's failure to a 503 in the listener's refusal form: JSON whose
-// error keeps the words "service unavailable" and whose code is the listenerwire code given.
-func wantFailureAnswer(t *testing.T, name string, rec *httptest.ResponseRecorder, code string) {
+// error is words and whose code is the listenerwire code given.
+func wantFailureAnswer(t *testing.T, name string, rec *httptest.ResponseRecorder, words, code string) {
 	t.Helper()
 	var answer listenerwire.APIError
 	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Content-Type") != "application/json" ||
-		json.Unmarshal(rec.Body.Bytes(), &answer) != nil || answer.Error != "service unavailable" || answer.Code != code {
+		json.Unmarshal(rec.Body.Bytes(), &answer) != nil || answer.Error != words || answer.Code != code {
 		t.Fatalf("%s answered %d (Content-Type %q) %q, want 503 application/json with the error %q and the code %s",
-			name, rec.Code, rec.Header().Get("Content-Type"), rec.Body.String(), "service unavailable", code)
+			name, rec.Code, rec.Header().Get("Content-Type"), rec.Body.String(), words, code)
 	}
 }
 
 // A delivery the route could not take answers 503 with the code that names why, as the /v1 routes
 // name the same answer of the bus: an earlier publish of the same delivery still in process, or one
-// whose acknowledgement was lost, may have stored it; a full stream stored nothing; a subject the
-// deployed stream does not capture sent nothing; a record that changed under every write is a
-// store conflict; anything else is a bus that did not answer. Both of the routes' failure writers
-// answer so. A delivery the bus refused is a 422 in plain text, as before.
+// whose acknowledgement was lost, may have stored it; a full store stored nothing, and the error says
+// that it is full; a subject the deployed stream does not capture sent nothing; a record that changed
+// under every write is a store conflict; anything else is a bus that did not answer. Both of the
+// routes' failure writers answer so. A delivery the bus refused is a 422 in plain text, as before.
 func TestADeliveryThatFailedNamesItsCauseInItsCode(t *testing.T) {
 	captureDatedLog(t)
 	failers := []struct {
@@ -160,22 +160,24 @@ func TestADeliveryThatFailedNamesItsCauseInItsCode(t *testing.T) {
 		}},
 	}
 	for _, row := range []struct {
-		name string
-		err  error
-		code string
+		name  string
+		err   error
+		words string
+		code  string
 	}{
-		{"a bus that did not answer", errors.New("nats: timeout"), listenerwire.CodeBusUnanswered},
-		{"an earlier publish still in process", fmt.Errorf("%w: duplicate message id is in process", bus.ErrDuplicateInProcess), listenerwire.CodeMaybeStored},
-		{"a lost acknowledgement", fmt.Errorf("%w: nats: timeout", bus.ErrUnacknowledged), listenerwire.CodeMaybeStored},
-		{"a full stream", fmt.Errorf("%w: maximum bytes exceeded", bus.ErrStreamFull), listenerwire.CodeStreamFull},
-		{"a full stream whose acknowledgement was lost", fmt.Errorf("%w: %w", bus.ErrUnacknowledged, bus.ErrStreamFull), listenerwire.CodeMaybeStored},
-		{"a subject the stream does not capture", fmt.Errorf("publish: %w", bus.ErrSubjectNotDeployed), listenerwire.CodeNotSent},
-		{"a record that moved under every write", fmt.Errorf("record the suite: %w", nats.ErrKeyExists), listenerwire.CodeStoreConflict},
+		{"a bus that did not answer", errors.New("nats: timeout"), "service unavailable", listenerwire.CodeBusUnanswered},
+		{"an earlier publish still in process", fmt.Errorf("%w: duplicate message id is in process", bus.ErrDuplicateInProcess), "service unavailable", listenerwire.CodeMaybeStored},
+		{"a lost acknowledgement", fmt.Errorf("%w: nats: timeout", bus.ErrUnacknowledged), "service unavailable", listenerwire.CodeMaybeStored},
+		{"a full stream", fmt.Errorf("%w: maximum bytes exceeded", bus.ErrStreamFull), bus.StoreFullPrefix + ": " + bus.ErrStreamFull.Error() + ": maximum bytes exceeded", listenerwire.CodeStreamFull},
+		{"a full bucket", fmt.Errorf("record the suite: %w", bus.ErrStoreFull), bus.StoreFullPrefix + ": record the suite: " + bus.ErrStoreFull.Error(), listenerwire.CodeStreamFull},
+		{"a full stream whose acknowledgement was lost", fmt.Errorf("%w: %w", bus.ErrUnacknowledged, bus.ErrStreamFull), bus.StoreFullPrefix + ": " + bus.ErrUnacknowledged.Error() + ": " + bus.ErrStreamFull.Error(), listenerwire.CodeMaybeStored},
+		{"a subject the stream does not capture", fmt.Errorf("publish: %w", bus.ErrSubjectNotDeployed), "service unavailable", listenerwire.CodeNotSent},
+		{"a record that moved under every write", fmt.Errorf("record the suite: %w", nats.ErrKeyExists), "service unavailable", listenerwire.CodeStoreConflict},
 	} {
 		for _, failer := range failers {
 			rec := httptest.NewRecorder()
 			failer.fail(rec, row.err)
-			wantFailureAnswer(t, failer.name+": "+row.name, rec, row.code)
+			wantFailureAnswer(t, failer.name+": "+row.name, rec, row.words, row.code)
 		}
 	}
 	for _, failer := range failers {

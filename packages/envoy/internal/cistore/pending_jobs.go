@@ -53,6 +53,7 @@ func (s *Store) notePending(ctx context.Context, job contracts.JobAttempt) error
 	id := checkRunID(job.JobID)
 	unlock := s.pendingLock(key)
 	defer unlock()
+	var refused error
 	for attempt := 0; attempt < pendingJobsAttempts; {
 		if attempt > 0 {
 			if err := s.clock.Sleep(ctx, casBackoff(attempt-1)); err != nil {
@@ -61,6 +62,7 @@ func (s *Store) notePending(ctx context.Context, job contracts.JobAttempt) error
 		}
 		rewatched, kv := s.currentHandle()
 		entry, err := kvCall(ctx, s.logger, rewatched, func() (nats.KeyValueEntry, error) { return kv.GetListedFromLeader(ctx, key) })
+		s.countUnreadable(kv, err, pendingJobsWriter)
 		pending := pendingJobs{Kind: pendingJobsKind, Owner: job.Owner, Repo: job.Repo, SHA: job.SHA}
 		var rev uint64
 		switch {
@@ -94,19 +96,20 @@ func (s *Store) notePending(ctx context.Context, job contracts.JobAttempt) error
 		s.testHooks.beforeSwap(key)
 		_, err = kvCall(ctx, s.logger, rewatched, func() (uint64, error) {
 			if rev == 0 {
-				return kv.CreateWithin(ctx, key, buf)
+				return s.create(ctx, kv, key, buf, pendingJobsWriter)
 			}
 			return kv.UpdateWithin(ctx, key, buf, rev)
 		})
 		if errors.Is(err, errKVRewatched) {
 			continue
 		}
-		if err == nil || !bus.IsCASConflict(err) {
+		if err == nil || !bus.IsCASConflict(err) && !errors.Is(err, bus.ErrSubjectExists) && !errors.Is(err, bus.ErrWriteUnknown) {
 			return err
 		}
+		refused = err
 		attempt++
 	}
-	return fmt.Errorf("cistore: the pending jobs of %s lost every race for the entry", key)
+	return fmt.Errorf("cistore: the pending jobs of %s were not noted in %d attempts: %w", key, pendingJobsAttempts, refused)
 }
 
 func (s *Store) takePendingJobs(ctx context.Context, owner, repo, number, sha string) {
@@ -148,6 +151,7 @@ func (s *Store) readPending(ctx context.Context, owner, repo, sha string) (pendi
 	for tries := 0; ; {
 		rewatched, kv := s.currentHandle()
 		entry, err := kvCall(ctx, s.logger, rewatched, func() (nats.KeyValueEntry, error) { return kv.GetListedFromLeader(ctx, key) })
+		s.countUnreadable(kv, err, pendingJobsWriter)
 		if err == nil {
 			var pending pendingJobs
 			if err := json.Unmarshal(entry.Value(), &pending); err != nil {

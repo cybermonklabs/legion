@@ -40,26 +40,26 @@ func leftoverUse(ctx context.Context, conn Requester) (use string, found bool, e
 		return "", false, err
 	case config.Name != topology.LeftoverStream:
 		return "", false, fmt.Errorf("read %s: %w: it is about %q", named(topology.LeftoverStream, ""), bus.ErrOtherAnswer, config.Name)
-	case stream.State.LastSeq > 0:
-		return fmt.Sprintf("messages were stored in it (last_seq %d)", stream.State.LastSeq), true, nil
+	case stream.stored.LastSeq > 0:
+		return fmt.Sprintf("messages were stored in it (last_seq %d)", stream.stored.LastSeq), true, nil
 	}
 	reader, found, code, err := readConfig(ctx, conn, consumerInfoSubject(topology.LeftoverStream, topology.LeftoverStreamReader), errCodeConsumerNotFound)
 	eventline.APIErrorCode("leftoverUse", "CONSUMER.INFO", code)
 	if err == nil && found {
-		err = bus.AnsweredByLeader(reader.Cluster, config.Replicas)
+		err = bus.AnsweredByLeader(reader.cluster, config.Replicas)
 	}
 	if err != nil {
 		return "", false, fmt.Errorf("read %s: %w", named(topology.LeftoverStream, topology.LeftoverStreamReader), err)
 	}
-	others := stream.State.Consumers
+	others := stream.stored.Consumers
 	if found {
 		others--
 	}
 	switch {
-	case reader.NumWaiting > 0:
-		return fmt.Sprintf("a program waits on its reader %s (num_waiting %d)", topology.LeftoverStreamReader, reader.NumWaiting), true, nil
+	case reader.waiting > 0:
+		return fmt.Sprintf("a program waits on its reader %s (num_waiting %d)", topology.LeftoverStreamReader, reader.waiting), true, nil
 	case others > 0:
-		return fmt.Sprintf("it has a reader besides %s (consumer_count %d)", topology.LeftoverStreamReader, stream.State.Consumers), true, nil
+		return fmt.Sprintf("it has a reader besides %s (consumer_count %d)", topology.LeftoverStreamReader, stream.stored.Consumers), true, nil
 	}
 	return "", true, nil
 }

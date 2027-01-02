@@ -24,7 +24,6 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -88,7 +87,7 @@ func newStandAt(t *testing.T, url string, names consumernames.Mode, way func(url
 	env = append(env, consumernames.ModeEnvVar+"="+string(names), noSweep)
 	listenertest.Provision(t, url, env)
 	if names == consumernames.ModeFresh {
-		if _, err := consumernames.CreateSessionBucket(testwait.Context(t), s.hub.Admin, bustest.ConnRequester{Conn: s.hub.Admin}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+		if _, err := consumernames.CreateSessionBucket(testwait.Context(t), s.hub.Admin, bus.ConnRequester{Conn: s.hub.Admin}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 			t.Fatal(err)
 		}
 	}

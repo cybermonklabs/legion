@@ -129,9 +129,14 @@ func podJSON(namespace, name, uid, node, container string, terminated bool) stri
 		name, namespace, uid, node, container, container, state)
 }
 
+// largeFileStore is a file store limit a server takes as given: a create reserves each copied
+// bucket's byte limit in the store as it makes the stream, and envoy_ci_state's alone is past the
+// 75% of the free disk a server takes by default on a test machine.
+var largeFileStore = fmt.Sprintf("jetstream { max_file_store: %d }\n", int64(testnats.LargeFileStoreLimit))
+
 func server(t *testing.T) (string, natsgo.JetStreamContext) {
 	t.Helper()
-	_, uri := testnats.Start(t)
+	_, uri := testnats.StartConfig(t, largeFileStore, []string{"-js"}, true)
 	_, js := jetStream(t, uri)
 	return uri, js
 }
@@ -1140,7 +1145,7 @@ func TestAReplicaCountOutsideOneToFiveIsAUsageError(t *testing.T) {
 
 func TestCreateMakesTheCopiedBucketsAtTheDeploymentsCopies(t *testing.T) {
 	t.Parallel()
-	cluster := testnats.StartCluster(t, 3)
+	cluster := testnats.LargeFileStoreLimit.StartCluster(t, 3)
 	uri := cluster.Servers[0].URL()
 	_, js := jetStream(t, uri)
 	for _, step := range []struct {

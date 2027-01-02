@@ -98,8 +98,7 @@ func TestExpectEmptyGuardRefusesALeaderlessAnswer(t *testing.T) {
 			} {
 				registry := metrics.New()
 				answers := &leaderAnswers{infos: arm.infos, get: arm.get}
-				api := JetStreamAPI{Requests: answers, Unreadable: RegisterUnreadableSubjects(registry)}
-				api.RegisterUnreadableSeries(stream, guardWriter)
+				api := JetStreamAPI{Requests: answers, Unreadable: RegisterUnreadableSubjects(registry, UnreadableSeries{Stream: stream, Writer: guardWriter})}
 				wrote := 0
 				err := ask.run(api, &wrote)
 				if wrote > 0 {

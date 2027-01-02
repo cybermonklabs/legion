@@ -54,11 +54,13 @@ refuses a test that two targets run:
    or a part of the package whose names match it whole, with no slash. A tagged wrapper runs only
    its tag's tests, so it covers none of these.
 4. Each name of a target's `-test.skip` is a test its package declares, and all that it takes, a
-   whole test or a subtest, is run by one other Go test target of the package by its `-test.run`
-   and not excluded by its `-test.skip`, or by a model's Go test at the CI depth. So parts that
+   whole test or a subtest, is run by one other Go test target of the package by its `-test.run`,
+   in a build that compiles the test (built_tests), and not excluded by its `-test.skip`, or by a
+   model's Go test at the CI depth. So parts that
    each run a listed subtest do not cover a skip of the whole test, whose next subtest would run
    nowhere: the target skips the listed subtests. A subtest that the other target skips in turn
-   needs a target of its own. A race target covers no test that only a plain run covers. Each
+   needs a target of its own. A race target covers no test that only a plain run covers, and a
+   plain target that runs the package with no `-test.run` covers one that it does not skip. Each
    model Go test's `run` must name declared tests too.
 5. Each public `telemetry_containers_*_test` part reserves `resources:memory:1500` or more:
    a part whose store runs two ClickHouse replicas reserves more.
@@ -526,8 +528,8 @@ def built_tests(builds: set) -> dict:
     package's _test.go files that `go list` lists under the build's gotags, and under the race tag too
     for a race build, as the race build sets it, with CGO_ENABLED=1. A test of a `//go:build !race`
     file is no test of a race build, a test of a file of another tag is none of an untagged build, and
-    a test that a race file and a !race file both declare is one of each. The daemon Go Job
-    (scripts/e2e/lib/daemon-go-job-envoy.py) reads it; no rule here does."""
+    a test that a race file and a !race file both declare is one of each. Rule 4 and the daemon Go
+    Job (scripts/e2e/lib/daemon-go-job-envoy.py) read it."""
     listing = {build: (module_of(Path(build[0])), tuple(sorted({*build[1], *(("race",) if build[2] else ())})))
                for build in builds if Path(build[0]).is_dir()}
     dirs: dict = {}
@@ -1308,12 +1310,17 @@ def selection_covers(outer, inner) -> bool:
         for left, right in zip(outer, inner))
 
 
+def skip_levels(name: str, selection: tuple, skip: str | None) -> list:
+    """The levels below the test of each alternative of a skip that can match a case of a subtest
+    selection, or a case under or above it, in the skip's order."""
+    return [below for top, *below in (selector_levels(skip) if skip else ())
+            if re.search(top, name) and all(map(patterns_overlap, below, selection))]
+
+
 def skipped_selection(name: str, selection: tuple, skip: str | None) -> bool:
     """Whether a skip excludes every case a subtest selection can run. Go reads the first alternative
     that matches a case, and one deeper than the case leaves it running."""
-    for top, *below in selector_levels(skip) if skip else ():
-        if not re.search(top, name) or not all(map(patterns_overlap, below, selection)):
-            continue
+    for below in skip_levels(name, selection, skip):
         if len(below) > len(selection):
             return False
         if selection_covers(below, selection):
@@ -1323,9 +1330,7 @@ def skipped_selection(name: str, selection: tuple, skip: str | None) -> bool:
 
 def skip_takes_part(name: str, selection: tuple, skip: str | None) -> bool:
     """Whether a skip no deeper than a subtest selection can exclude a case of it."""
-    return any(re.search(top, name) and len(below) <= len(selection)
-               and all(map(patterns_overlap, below, selection))
-               for top, *below in (selector_levels(skip) if skip else ()))
+    return any(len(below) <= len(selection) for below in skip_levels(name, selection, skip))
 
 
 def case_name(name: str, selection: tuple) -> str:
@@ -1506,6 +1511,11 @@ def make_variables(args) -> list:
                     found.append(argument[at:end + 1])
             at = argument.find("$", end + 1)
     return found
+
+
+def build_key(test: GoTest) -> tuple:
+    """The build of a target's tests as built_tests keys it."""
+    return (test.package, test.gotags, test.race)
 
 
 def model_go_tests() -> list:
@@ -2004,6 +2014,11 @@ def main() -> str | None:
         except ValueError as error:
             problems.append(str(error))
 
+    plain = {label for label, test in rules.items() if not test.race and test.tag is None}
+    whole_plain = {label for label in plain
+                   if plain_only.get(rules[label].package) and flag_value(rules[label].args, "-test.run") is None}
+    build_tests = built_tests({build_key(rules[label]) for label in selections_of.keys() | whole_plain})
+
     for label, (package, args, *_) in sorted(rules.items()):
         pattern = flag_value(args, "-test.skip")
         if not pattern:
@@ -2014,9 +2029,12 @@ def main() -> str | None:
                             "the name out of the list")
         parts = [part for part in selections_of if rules[part].package == package]
         for name, found in sorted(selections(pattern, declared[package]).items()):
+            needs_plain = name in plain_only.get(package, ())
             routes = [(selection, flag_value(rules[part].args, "-test.skip")) for part in parts
-                      if not (rules[part].race and name in plain_only.get(package, ()))
+                      if name in build_tests[build_key(rules[part])] and not (rules[part].race and needs_plain)
                       for selection in selections_of[part].get(name, ())]
+            routes += [((), flag_value(rules[whole].args, "-test.skip")) for whole in whole_plain
+                       if needs_plain and rules[whole].package == package and name in build_tests[build_key(rules[whole])]]
             routes += [(selection, None) for selection in model_selections.get((package, name), ())]
             for taken in dict.fromkeys(found):
                 if not any(selection_covers(selection, taken) and not skip_takes_part(name, taken, skip)
@@ -2024,9 +2042,9 @@ def main() -> str | None:
                     problems.append(f"{label}: its -test.skip takes {case_name(name, taken)}, which no other Go test "
                                     f"target of {package} runs by its -test.run without skipping it and no CI model "
                                     "test runs, so all or part of it runs in no target: name all of it in the part "
-                                    "that runs it, or take it out of the skip")
+                                    "that runs it, take it out of the skip, or skip only the subtests that the parts "
+                                    "run")
 
-    plain = {label for label, test in rules.items() if not test.race and test.tag is None}
     for package, only_plain in plain_only.items():
         if not only_plain:
             continue

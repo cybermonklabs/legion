@@ -1376,13 +1376,14 @@ type Config struct {
 	// written.
 	// BROKER_NATS_STREAMS_OPERATOR_MADE, true or false, default false, is whether the auth service
 	// answers every client but the operator and the topology service without a stream create, update,
-	// delete or restore (natsgrant.ForCallout), except that the two audit drills keep the delete of
-	// audit/drill, a stream that cannot exist: false, every client is answered its kind's grant
-	// whole, stream calls included, so a program that makes its own streams keeps the calls its start
-	// sends; true, only the operator and the topology Job, which keeps the create and update of the
-	// topology table's streams by name and the update of the log (natsgrant.Topology), make or
-	// change a stream, and only the operator removes one, but for topology.LeftoverStream, which the
-	// Job may, for a hub whose every other program beside the auth service starts with
+	// delete or restore and without a create or delete of a consumer of ENVOY_CI_EVENTS
+	// (natsgrant.ForCallout), except that the two audit drills keep the delete of audit/drill, a
+	// stream that cannot exist: false, every client is answered its kind's grant whole, stream calls
+	// included, so a program that makes its own streams keeps the calls its start sends; true, only
+	// the operator and the topology Job, which keeps the create and update of the topology table's
+	// streams by name (natsgrant.Topology), make or change a stream, and only the operator removes
+	// one, but for topology.LeftoverStream, which the Job may, for a hub whose every other program
+	// beside the auth service starts with
 	// ENVOY_STREAMS_OPERATOR_MADE=1 and only reads its streams, so it is set true only after each of
 	// them does and the hub holds every store they need: the operator's grant holds those calls only
 	// while the writer hold is held.

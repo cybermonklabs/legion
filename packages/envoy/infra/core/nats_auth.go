@@ -102,8 +102,9 @@ type Rules struct {
 // StreamsOperatorMade says that every program beside the hub but the topology Job, which signs in
 // through the auth service, reads its streams and makes none (bus.StreamsOperatorMadeEnvVar), so
 // beside a callout each static user but the auth service's renders without a stream create, update,
-// delete or restore (renderedPublish), and the auth service's is refused a grant wider than the
-// auth service needs, since it renders as given.
+// delete or restore and without a create or delete of a consumer of ENVOY_CI_EVENTS
+// (renderedPublish), and the auth service's is refused a grant wider than the auth service needs,
+// since it renders as given.
 // Layout declares a step of the account layout. EdgeMachines names the edge listeners whose
 // inbox prefixes that step exports. Held restricts static writers that have no stop path.
 // StaticPublishDeny adds denies after the held grants, so they apply in either render.

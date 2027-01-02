@@ -72,6 +72,7 @@ go_test(
         "delete_copy_behind_test.go",
         "delete_leader_lost_test.go",
         "entry_owner_test.go",
+        "expect_empty_writes_test.go",
         "expiry_facts_test.go",
         "expiry_progress_test.go",
         "expiry_test.go",

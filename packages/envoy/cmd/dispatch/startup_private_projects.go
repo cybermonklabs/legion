@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/privateprojects"
 )
@@ -30,7 +31,7 @@ func (state *startupState) startPrivateProjects() (closeBucket func()) {
 	state.privateProjectsCompared = compared
 	state.privateProjects = &privateprojects.Writer{
 		Bucket: bucket, DB: state.database.Pool, Events: state.broker, Admins: state.boot.Admins,
-		Wake: state.wakes.privateProjects, Compared: compared,
+		Wake: state.wakes.privateProjects, Compared: compared, Unreadable: state.countUnreadablePrivateProjects,
 	}
 	state.runner.startJob(jobPrivateProjects, func() {
 		state.privateProjects.Run(state.ctx)
@@ -46,7 +47,8 @@ func (state *startupState) awaitPrivateListed(ctx context.Context, project strin
 }
 
 func (state *startupState) connectPrivateProjects() (*envoybus.PrivateProjects, error) {
-	return envoybus.ConnectPrivateProjects("dispatch-private-projects", state.envoyConfig.Envoy.NatsURLs, state.env.lookup, state.boot.NATSCredential, state.natsLogger(), state.natsTries.After(state.natsClient))
+	return envoybus.ConnectPrivateProjects("dispatch-private-projects", state.envoyConfig.Envoy.NatsURLs, state.env.lookup, state.boot.NATSCredential, state.natsLogger(),
+		bus.WithStoreFullRefusals(state.storeFullRefusals), state.natsTries.After(state.natsClient))
 }
 
 func (state *startupState) awaitPrivateProjects() {

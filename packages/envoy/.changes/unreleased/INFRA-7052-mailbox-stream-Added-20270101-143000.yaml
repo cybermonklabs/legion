@@ -6,6 +6,10 @@ body: |-
   20,000,000,000 bytes. `apply` gives it an identity in its metadata and keeps it. A run without `--set`, or
   with `--set today`, neither makes nor misses the stream. No program of this release writes to it.
 
+  A run makes the stream only where `ENVOY_COPIED_BUCKET_REPAIR` tells it to: `create`, `create:all` or
+  `create:ENVOY_MAILBOXES`. Any other run names it as missing and exits 1. No run looks at the login level,
+  so the native servers have to stand at `loginLevel` 8 or higher before one makes the stream.
+
   **Before the topology job makes the stream,** roll out this release's auth service on every deployment that
   answers the hub, since the job's rights come from the auth service that answers it. One of an earlier
   release refuses the job, and the run fails with the refused call in its error. A hub at `loginLevel` 8 or

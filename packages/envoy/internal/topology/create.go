@@ -39,10 +39,12 @@ func CreateOnly(ctx context.Context, conn Requester, store topology.Store) ([]Ch
 	}
 	var changes []Change
 	if !found {
-		err := makeStream(ctx, conn, newStream(store))
+		config := createConfig(store)
+		created := madeStream(store, config.MaxBytes)
+		err := makeStream(ctx, conn, config)
 		switch {
 		case err == nil:
-			changes = append(changes, Change{Stream: name})
+			changes = append(changes, created)
 		case isAPIError(err, errCodeStreamNameExists):
 			held, found, code, err = heldAfterCreate(ctx, conn, streamInfoSubject(name), errCodeStreamNotFound, named(name, ""), err)
 			eventline.APIErrorCode("CreateOnly", "STREAM.INFO", code)
@@ -50,13 +52,13 @@ func CreateOnly(ctx context.Context, conn Requester, store topology.Store) ([]Ch
 				return nil, nil, err
 			}
 		default:
-			return nil, nil, unanswered(Change{Stream: name}, err)
+			return nil, nil, unanswered(created, err)
 		}
 	}
 	var differences []Difference
 	replicas := store.Config().Replicas
 	if found {
-		compared, err := compareStream(store, held)
+		compared, err := compareStream(store, held, Options{})
 		if err != nil {
 			return nil, nil, fmt.Errorf("read %s: %w", named(name, ""), err)
 		}

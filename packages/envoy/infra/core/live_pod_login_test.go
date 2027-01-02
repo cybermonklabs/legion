@@ -57,10 +57,34 @@ func podLiteral(pattern string) string {
 var podLedger = regexp.MustCompile("^" + regexp.QuoteMeta(testnats.KVSubject(bus.ListenerStateBucket, bus.ListenerLedgerPrefix(bus.ListenerDurable(rigListener)))) +
 	`[0-9a-f]{32}\.` + regexp.QuoteMeta(bus.SessionKeyToken(podSession)) + "$")
 
+// podTable is the topology table. A row whose byte limit its owners still owe takes one here: Apply makes no
+// store without a limit, and the login must land nothing on it either.
+func podTable(t *testing.T) []topology.Store {
+	t.Helper()
+	table := topology.Declared()
+	for _, store := range table {
+		if store.Unresolved() {
+			store.Stream.MaxBytes = 64 << 20
+		}
+	}
+	return table
+}
+
+// podStores is podTable without the stores the listener itself reads and writes during the test: a mark
+// in one could change what the listener does, and its own writes change what the store holds.
+func podStores(t *testing.T) []topology.Store {
+	t.Helper()
+	kept := []string{bus.Stream}
+	for _, bucket := range append(bus.CopiedBuckets(), bus.LegionAgentBucket, bus.DPoPProofBucket) {
+		kept = append(kept, "KV_"+bucket)
+	}
+	return slices.DeleteFunc(podTable(t), func(store topology.Store) bool { return slices.Contains(kept, store.Name()) })
+}
+
 func podPatterns(t *testing.T) []string {
 	t.Helper()
 	var patterns []string
-	for _, store := range topology.Declared() {
+	for _, store := range podStores(t) {
 		patterns = append(patterns, store.Config().Subjects...)
 	}
 	for _, family := range natsgrant.ProtectedFamilies() {
@@ -69,15 +93,18 @@ func podPatterns(t *testing.T) []string {
 	return patterns
 }
 
+// podInventory is what each store captures once a listener that makes its own streams has started on a hub
+// that Apply made: Apply leaves the private wake lane out of the notification stream, and the listener adds it.
 func podInventory(t *testing.T) map[string][]string {
 	t.Helper()
-	inventory := map[string][]string{bus.Stream: bus.StreamCarriedSubjects()}
+	inventory := map[string][]string{}
 	for _, bucket := range slices.Concat(bus.CopiedBuckets(), bus.ListenerBuckets(), []string{consumernames.SessionBucket}) {
 		inventory["KV_"+bucket] = []string{"$KV." + bucket + ".>"}
 	}
-	for _, store := range topology.Declared() {
-		inventory[store.Name()] = store.Config().Subjects
+	for _, store := range podTable(t) {
+		inventory[store.Name()] = store.CreateConfig().Subjects
 	}
+	inventory[bus.Stream] = append(inventory[bus.Stream], bus.PrivateLegionWakeSubjects())
 	return inventory
 }
 
@@ -106,11 +133,11 @@ func startPodHub(t *testing.T) *podHub {
 	}
 	h.js = rigJetStream(t, h.admins[0].Conn)
 
-	_, err := reconcile.Apply(rigContext(t), h.admins[0].Conn, topology.Declared())
+	_, err := reconcile.Apply(rigContext(t), h.admins[0].Conn, podTable(t), reconcile.Options{MakeMissing: true})
 	require.NoError(t, err)
 	h.keepMarks(t)
 	require.NoError(t, bustest.ProvisionOn(t, h.admins[0].Conn, 3))
-	_, err = consumernames.CreateSessionBucket(rigContext(t), h.admins[0].Conn, bustest.ConnRequester{Conn: h.admins[0].Conn}, 3, consumernames.StoreState{Boundary: 1})
+	_, err = consumernames.CreateSessionBucket(rigContext(t), h.admins[0].Conn, bus.ConnRequester{Conn: h.admins[0].Conn}, 3, consumernames.StoreState{Boundary: 1})
 	require.NoError(t, err)
 	return h
 }
@@ -189,8 +216,8 @@ func (h *podHub) list(t *testing.T) {
 	slices.Sort(h.subjects)
 	h.subjects = slices.Compact(h.subjects)
 	h.aims = append(slices.Clone(h.subjects), bus.DeliverSubject(podSession))
-	t.Logf("%d subjects, from %d captures of %d streams and %d protected families; the code declares %d of the streams, %d of them in topology.Declared",
-		len(h.subjects), captured, len(h.captures), len(families), len(inventory), len(topology.Declared()))
+	t.Logf("%d subjects, from %d captures of %d streams and %d protected families; the code declares %d of the streams, %d of them in podStores",
+		len(h.subjects), captured, len(h.captures), len(families), len(inventory), len(podStores(t)))
 }
 
 func ownReport(subject string, data []byte) bool {
@@ -234,7 +261,7 @@ func (h *podHub) mark(t *testing.T) {
 func (h *podHub) stored(t *testing.T) map[string]string {
 	t.Helper()
 	wholes := map[string]string{}
-	for _, store := range topology.Declared() {
+	for _, store := range podStores(t) {
 		stream, err := h.js.Stream(rigContext(t), store.Name())
 		require.NoError(t, err)
 		if store.Name() == "KV_"+bus.ListenerStateBucket {

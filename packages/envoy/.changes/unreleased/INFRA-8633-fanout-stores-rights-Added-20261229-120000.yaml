@@ -3,15 +3,10 @@ body: |-
   `envoy-infra topology apply` makes the stores of the fan-out service: `envoy_fanout`, with a limit
   of 16,558 MiB and eight readers, and `envoy_fanout_liveness`, whose keys end 7 seconds after their
   last write. `apply` gives `envoy_fanout` an identity in its metadata and keeps it, as it does for
-  `envoy_private_projects`. It then makes sixteen readers of `ENVOY_NOTIFICATIONS` by name, `fanout-log-<slice>` and
-  `fanout-oldlog-<slice>`, and leaves that stream's configuration as it is; on a hub without the
-  stream it makes none of them, says so and still ends with 0. `check` compares them too. A run
-  with `--set native`, or with `--stores` and no `--set`, leaves these sixteen readers alone. No program
-  of this release uses the stores or the readers. Each server needs about 18 GiB more room for
-  `envoy_fanout`: see `fileStore` in `envoy-infra topology list --json --set one`, or `--set native` for the
-  native servers. That listing gains the key
-  `readers`: for each stream that the table does not declare and on which `apply` makes readers, its
-  name and theirs.
+  `envoy_private_projects`. With `ENVOY_NOTIFICATIONS` it makes sixteen readers of that stream,
+  `fanout-log-<slice>` and `fanout-oldlog-<slice>`. No program of this release uses the stores or the
+  readers. Each server that holds `envoy_fanout` needs about 18 GiB more room: see `fileStore` in
+  `envoy-infra topology list --json --set one`, or `--set native` for the native servers.
 
   The NATS auth service accepts the kinds `fanout` and `fanout-answer` in `BROKER_NATS_SERVICES`, as
   `<kind>/-/*=system:serviceaccount:<namespace>:<name>`, one entry for each kind and the same account

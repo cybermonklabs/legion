@@ -166,8 +166,7 @@ func uncertainRemovalAfterCleanRead(t *testing.T, absent, topicPresent bool, sch
 	roles := reg.roles()
 	counters := metrics.New()
 	stream, subject := claimSubject(role)
-	reg.subjectGuard.Unreadable = bus.RegisterUnreadableSubjects(counters)
-	reg.subjectGuard.RegisterUnreadableSeries(stream, roleClaimWriter)
+	reg.subjectGuard.Unreadable = bus.RegisterUnreadableSubjects(counters, bus.UnreadableSeries{Stream: stream, Writer: roleClaimWriter})
 	guard := &claimGuardFixture{conn: roles.Conn(), stream: stream, subject: subject}
 	reg.subjectGuard.Requests = guard
 	roleReads := &cleanupReadKeyValue{afterGetKeyValue: &afterGetKeyValue{KeyValue: roles.Legacy(), leader: roles}}

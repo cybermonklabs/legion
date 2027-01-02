@@ -94,7 +94,7 @@ func (s *Server) RecordIdentity(t testing.TB, sessionID, principal, keyThumbprin
 // RecordHandover records that successor took role over from previous.
 func (s *Server) RecordHandover(t testing.TB, role, previous, successor string) {
 	t.Helper()
-	if err := s.client.WriteTakeoverRecord(testwait.Context(t), bus.HandoverSubject(role, previous, successor), bus.TakeoverRecord{ClaimedAt: 1}); err != nil {
+	if err := s.client.WriteHandoverRecord(testwait.Context(t), bus.HandoverSubject(role, previous, successor), bus.TakeoverRecord{ClaimedAt: 1}); err != nil {
 		t.Fatalf("record the handover of %s from %s to %s: %v", role, previous, successor, err)
 	}
 }

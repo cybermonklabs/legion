@@ -222,16 +222,16 @@ func publishTakeover(ctx context.Context, cfg listenerDeliveryHandlerConfig, rol
 		}
 	}
 	record := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: cfg.now().UnixMilli()}
-	if err := writeTakeoverClaim(ctx, cfg, bus.TakeoverSubject(role, previous, id.New()), record); err != nil {
+	if err := writeTakeoverClaim(ctx, cfg, bus.NewTakeoverAttempt(role, previous, id.New()), record); err != nil {
 		return fmt.Errorf("record role %s's takeover from %s: %w", role, previous, err)
 	}
 	return nil
 }
 
-func writeTakeoverClaim(ctx context.Context, cfg listenerDeliveryHandlerConfig, subject string, record bus.TakeoverRecord) error {
+func writeTakeoverClaim(ctx context.Context, cfg listenerDeliveryHandlerConfig, attempt *bus.TakeoverAttempt, record bus.TakeoverRecord) error {
 	writeCtx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, sendRequestBound(takeoverRecordWindow))
 	defer cancel()
-	return cfg.client.WriteTakeoverRecord(writeCtx, subject, record)
+	return cfg.client.WriteTakeoverRecord(writeCtx, attempt, record)
 }
 
 func runTakenRoleDrain(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) {

@@ -3,10 +3,10 @@
 # must fail: TestAProjectIsMadePrivateAgainWhereTheLeaderCannotOpenItsDeletion
 --- a/packages/envoy/internal/bus/private_projects_writer.go
 +++ b/packages/envoy/internal/bus/private_projects_writer.go
-@@ -258,7 +258,7 @@
+@@ -279,7 +279,7 @@
  	}
  	var failed []error
- 	onlyRewrites := true
+ 	onlyRewrites, counted := true, p.countedUnreadable()
 -	for i, project := range slices.Concat(changed, copied, again) {
 +	for i, project := range slices.Concat(slices.Sorted(slices.Values(slices.Concat(changed, copied))), again) {
  		key, says := standing.keys[project], standing.projects[project]

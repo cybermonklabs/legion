@@ -33,8 +33,7 @@ func requireWriteUnknown(t *testing.T, err error) {
 
 func guardedAPI(requests Requester, prefix, stream string) (JetStreamAPI, *metrics.Registry) {
 	registry := metrics.New()
-	api := JetStreamAPI{Requests: requests, Prefix: prefix, Unreadable: RegisterUnreadableSubjects(registry)}
-	api.RegisterUnreadableSeries(stream, guardWriter)
+	api := JetStreamAPI{Requests: requests, Prefix: prefix, Unreadable: RegisterUnreadableSubjects(registry, UnreadableSeries{Stream: stream, Writer: guardWriter})}
 	return api, registry
 }
 

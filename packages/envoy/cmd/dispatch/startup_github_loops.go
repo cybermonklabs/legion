@@ -29,7 +29,7 @@ import (
 func (startup *startupState) startGitHubLoops() func() {
 	stopCIPolling := func() {}
 	ctx, database, appCfg := startup.ctx, startup.database, startup.appCfg
-	boot, natsClient, gitHubCalls := startup.boot, startup.natsClient, startup.gitHubCalls
+	boot, natsClient, gitHubCalls, unreadableSubjects := startup.boot, startup.natsClient, startup.gitHubCalls, startup.unreadableSubjects
 	appCtx, mergeWindow, attributor, broker := startup.appCtx, startup.mergeWindow, startup.attributor, startup.broker
 	leases, wakes, runner := startup.leases, startup.wakes, &startup.runner
 	gitHubReadsWake, windowRefreshWake := wakes.gitHubReads, wakes.windowRefresh
@@ -73,7 +73,7 @@ func (startup *startupState) startGitHubLoops() func() {
 	var sweeper *redeliver.Sweeper
 	var err error
 	if runner.allows(jobWebhookRedelivery) {
-		sweeper, err = webhookSweeper(natsClient, database, appCfg, boot.GitHubAPIBase, boot.NATSReplicas, boot.RedeliveryHook, serverSweepAppID, gitHubCalls, startup.gitHubConditional)
+		sweeper, err = webhookSweeper(natsClient, database, appCfg, boot.GitHubAPIBase, boot.NATSReplicas, boot.RedeliveryHook, serverSweepAppID, gitHubCalls, startup.gitHubConditional, unreadableSubjects)
 		if err != nil {
 			slog.Error("dispatch: open webhook redelivery", "error", err)
 			startup.exitBoot()
@@ -106,7 +106,7 @@ func (startup *startupState) startGitHubLoops() func() {
 	}
 	var mergeReadsStopped <-chan struct{}
 	if runner.allows(jobMergeStateReads) {
-		mergeReads, err := mergeStateLoop(natsClient, database, appCfg, boot.GitHubAPIBase, gitHubCalls, startup.gitHubConditional)
+		mergeReads, err := mergeStateLoop(natsClient, database, appCfg, boot.GitHubAPIBase, gitHubCalls, startup.gitHubConditional, unreadableSubjects)
 		if err != nil {
 			slog.Error("dispatch: open the merge-state reader", "error", err)
 			startup.exitBoot()

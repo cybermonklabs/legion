@@ -157,20 +157,27 @@ func (c *Client) RecordDirectSendHandling(ctx context.Context, key DirectSendAtt
 	return writeDirectSendRecord(ctx, c, DirectSendReceiptPrefix+"handled."+attempt+"."+publication, directSendHandled{pub, requestKey, token, at.UTC()})
 }
 
+const directSendReceiptWriter = "direct_send_receipt"
+
 func writeDirectSendRecord[T comparable](ctx context.Context, c *Client, subject string, value T) error {
 	data, err := json.Marshal(value)
 	if err != nil {
 		return err
 	}
-	writeCtx, cancel := clock.WithShownTimeout(c.ownClock(), ctx, 250*time.Millisecond)
-	header := expectLastSubjectSequence(0)
-	header.Set(nats.MsgIdHdr, string(c.storageID("direct-record", subject)))
-	ack, err := c.publishStoredRaw(writeCtx, subject, data, header)
-	cancel()
+	ack, err := CreateIfAbsent(ctx, c.subjectGuard, Stream, subject, directSendReceiptWriter, func(ctx context.Context, expected uint64) (StoredAck, error) {
+		writeCtx, cancel := clock.WithShownTimeout(c.ownClock(), ctx, 250*time.Millisecond)
+		defer cancel()
+		header := expectLastSubjectSequence(expected)
+		header.Set(nats.MsgIdHdr, string(c.storageID("direct-record", subject)))
+		return c.publishStoredRaw(writeCtx, subject, data, header)
+	})
 	if err == nil && !ack.Duplicate {
 		return nil
 	}
-	if err == nil || IsCASConflict(err) || errors.Is(err, ErrUnacknowledged) || errors.Is(err, context.DeadlineExceeded) {
+	if errors.Is(err, ErrUnreadableSubject) {
+		return err
+	}
+	if err == nil || errors.Is(err, ErrSubjectExists) || errors.Is(err, ErrUnacknowledged) || errors.Is(err, context.DeadlineExceeded) {
 		stored, found, readErr := readDirectSendRecord[T](ctx, c.LastStoredMessage, subject)
 		if readErr == nil && found && stored == value {
 			return nil

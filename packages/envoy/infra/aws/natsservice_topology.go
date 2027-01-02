@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/infra/aws/rendering"
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/topology"
+	"github.com/sjawhar/envoy/internal/bus"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 )
 
@@ -51,7 +52,7 @@ func (a *NatsTopologyArgs) validate(args *NatsServiceArgs, storeGb int) error {
 	if err := topology.CheckLanes("topology.addLanes", a.AddLanes); err != nil {
 		return core.InputErrorf("topology.addLanes", "%w", err)
 	}
-	if need := reconcile.FileStore(rows); need >= int64(storeGb)<<30 {
+	if need := reconcile.FileStore(rows, nil); need >= int64(storeGb)<<30 {
 		return core.InputErrorf("topology.stores", "the selected declarations need at least %d bytes per member including Raft headroom, above maxFileStoreGb", need)
 	}
 	if (a.SeedSecretArn != nil) == (a.NatsAudience != "") {
@@ -195,13 +196,15 @@ func natsTopologyDefinitions(a *NatsTopologyArgs, urls []string, seed, logGroup,
 		wait += `for attempt in $(seq 1 60); do getent ahostsv4 ` + core.ShellQuote(host) + ` >/dev/null && break; [ "$attempt" -lt 60 ] || { echo 'NATS Cloud Map did not return an IPv4 address' >&2; exit 1; }; sleep 2; done` + "\n"
 	}
 	args := " topology apply --set one --servers " + core.ShellQuote(strings.Join(urls, ",")) + " --stores " + core.ShellQuote(strings.Join(a.Stores, ",")) + " --admit-wait 5m --placement-wait 10m"
+	env := []core.Object{environment(bus.CopiedBucketRepairEnvVar, "create")}
+	if len(a.AddLanes) > 0 {
+		env = append(env, environment(topology.AddLanesVariable, strings.Join(a.AddLanes, ",")))
+	}
 	main := core.Object{
 		{Key: "name", Value: natsTopologyContainer}, {Key: "image", Value: a.Image}, {Key: "essential", Value: true},
 		{Key: "entryPoint", Value: []string{"/bin/sh", "-c"}},
 		{Key: "logConfiguration", Value: awslogs(logGroup, region, natsTopologyContainer)},
-	}
-	if len(a.AddLanes) > 0 {
-		main = append(main, core.Field{Key: "environment", Value: []core.Object{environment(topology.AddLanesVariable, strings.Join(a.AddLanes, ","))}})
+		{Key: "environment", Value: env},
 	}
 	script := "set -eu\n" + wait
 	var containers []core.Object

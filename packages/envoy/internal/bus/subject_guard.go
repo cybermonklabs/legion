@@ -10,6 +10,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -80,12 +81,21 @@ const (
 	listenerRoleUnreadableWriter    = "listener_role"
 )
 
-func RegisterUnreadableSubjects(registry *metrics.Registry) *metrics.Counter {
+// RegisterUnreadableSubjects registers envoy_unreadable_subject_total on registry with each of
+// series at 0, and beside it the gauge envoy_unreadable_subjects, which serves at every scrape each
+// series the counter holds, at its count, and no other: those series from the registration on, and
+// one a writer declares later (RegisterUnreadableSeries) from then on. A process names there the
+// series of every writer its settings open: Managed Prometheus drops the first sample it scrapes
+// of each counter series but keeps a gauge's, so a counter series that first appeared when its
+// writer opened could lose that writer's first counts, and the gauge keeps them. A nil registry
+// registers nothing.
+func RegisterUnreadableSubjects(registry *metrics.Registry, series ...UnreadableSeries) *metrics.Counter {
 	if registry == nil {
 		return nil
 	}
 	counter := registry.NewCounter("envoy_unreadable_subject_total",
 		"Reads of a value that the stream's leader lists and does not return, by stream and writer")
+	JetStreamAPI{Unreadable: counter}.RegisterUnreadableSeries(series...)
 	registry.NewGaugeSetFunc("envoy_unreadable_subjects",
 		"Each series of envoy_unreadable_subject_total at its count, read at each scrape",
 		counter.Samples)
@@ -116,8 +126,15 @@ func (api JetStreamAPI) subject(kind, stream string) string {
 	return prefix + "." + kind + "." + stream
 }
 
-func (api JetStreamAPI) RegisterUnreadableSeries(stream, writer string) {
-	api.Unreadable.Declare(unreadableLabels(stream, writer)...)
+func (api JetStreamAPI) RegisterUnreadableSeries(series ...UnreadableSeries) {
+	for _, s := range series {
+		api.Unreadable.Declare(unreadableLabels(s.Stream, s.Writer)...)
+	}
+}
+
+// CountUnreadable counts one value of stream that writer read and could not use.
+func (api JetStreamAPI) CountUnreadable(stream, writer string) {
+	api.Unreadable.Inc(unreadableLabels(stream, writer)...)
 }
 
 func unreadableLabels(stream, writer string) [][2]string {
@@ -143,13 +160,21 @@ func (s unreadableSeries) count(listenerWriter string) string {
 // ClientUnreadableSeries names every envoy_unreadable_subject_total series of a client that
 // WithUnreadableSubjects gives writer: its stored-message reads', which are listener_session and
 // listener_role for writer "listener" and writer itself for any other, and its guarded writes',
-// each under its own writer: the handover record's (WriteHandoverRecord).
+// each under its own writer: the handover record's (WriteHandoverRecord), a takeover record's
+// resend (WriteTakeoverRecord), a direct Send's origin and handling records (RecordDirectSendOrigin,
+// RecordDirectSendHandling) and a consumer-name record's first write (consumernames.RecordWriter). A
+// kept-role cursor's write (PublishCursorAt) has none: a cursor in a part of the stream that the server
+// cannot read is replaced by one behind it.
 func ClientUnreadableSeries(writer string) []UnreadableSeries {
 	reads := []UnreadableSeries{{Stream: Stream, Writer: writer}}
 	if writer == "listener" {
 		reads = []UnreadableSeries{{Stream: Stream, Writer: listenerSessionUnreadableWriter}, {Stream: Stream, Writer: listenerRoleUnreadableWriter}}
 	}
-	return append(reads, UnreadableSeries{Stream: Stream, Writer: handoverRecordWriter})
+	return append(reads,
+		UnreadableSeries{Stream: Stream, Writer: handoverRecordWriter},
+		UnreadableSeries{Stream: Stream, Writer: takeoverRecordWriter},
+		UnreadableSeries{Stream: Stream, Writer: directSendReceiptWriter},
+		UnreadableSeries{Stream: "KV_" + consumernames.SessionBucket, Writer: consumernames.RecordWriter})
 }
 
 // WithUnreadableSubjects counts each persistent stored-message miss on counter and its gauge.
@@ -194,7 +219,7 @@ func listedValue(ctx context.Context, api JetStreamAPI, stream, subject, writer 
 	}
 	stored, err = reads.once(ctx)
 	if LeaderReturnedNoMessage(err) {
-		api.Unreadable.Inc(unreadableLabels(stream, writer)...)
+		api.CountUnreadable(stream, writer)
 		return StreamValue{}, &UnreadableSubjectError{Stream: stream, Subject: subject}
 	}
 	return stored, err

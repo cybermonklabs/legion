@@ -1355,3 +1355,114 @@ func TestALookupNoRuleHoldsProbesARecordedSessionBeforeItReadsItsAgentEntry(t *t
 			got.Code, got.Body.String(), time.Since(started), listenerSendRequestBudget)
 	}
 }
+
+type hiddenReadRig struct {
+	*privateRig
+	outsider, insider string
+	stored            *session.SessionRegistry
+	storedKnown       *session.KnownSessions
+	index             map[string]*testnats.UnansweredRelay
+}
+
+type hiddenRead struct {
+	name, bucket string
+	ask          func(h *hiddenReadRig, t *testing.T, token, id string) *httptest.ResponseRecorder
+	register     func(h *hiddenReadRig, t *testing.T, id string)
+}
+
+var hiddenReads = []hiddenRead{
+	{"the registration view", bus.SessionBucket, func(h *hiddenReadRig, t *testing.T, token, id string) *httptest.ResponseRecorder {
+		return h.call(t, http.MethodGet, token, "/v1/registry/"+id+"?view=registration", "")
+	}, func(h *hiddenReadRig, t *testing.T, id string) {
+		if err := h.stored.Put(id, session.SessionEntry{MachineID: "shared-listener", SelfSubscribed: true, Projects: []string{"PRIV"}}); err != nil {
+			t.Errorf("register %s: %v", id, err)
+		}
+	}},
+	{"the send", bus.KnownSessionBucket, func(h *hiddenReadRig, t *testing.T, token, id string) *httptest.ResponseRecorder {
+		return h.sendTo(t, token, id)
+	}, func(h *hiddenReadRig, t *testing.T, id string) {
+		registerScoped(t, h.storedKnown, "named:PRIV:fleet@example.com", []string{"PRIV"}, id)
+	}},
+}
+
+func newHiddenReadRig(t *testing.T, ids ...string) *hiddenReadRig {
+	t.Helper()
+	rig := newPrivateRig(t)
+	h := &hiddenReadRig{privateRig: rig, outsider: rig.namedToken(privIntruder, "INFRA"), insider: rig.personToken(privIntruder, "INFRA", "PRIV"),
+		stored: rig.deps.sessions, storedKnown: rig.deps.known, index: map[string]*testnats.UnansweredRelay{}}
+	requireStatus(t, rig.subscribe(t, h.outsider, privIntruder), http.StatusOK, "the INFRA session's registration")
+	rig.makePrivate(t, "PRIV")
+	rig.makePrivate(t, "HUSH")
+	url := rig.url
+	for _, read := range hiddenReads {
+		for _, id := range ids {
+			relay := testnats.StartUnansweredSubjectInfoRelayOn(t, url, "KV_"+read.bucket, testnats.KVSubject(read.bucket, id))
+			url, h.index[read.bucket+id] = relay.URL(), relay
+		}
+	}
+	conn := testnats.Connect(t, url)
+	t.Cleanup(conn.Close)
+	sessions, err := session.OpenSessionRegistry(t.Context(), bustest.Fixture(conn), session.WithSessionReplicas(1), session.WithSessionClock(rig.harness.sessionClock.Now))
+	if err != nil {
+		t.Fatalf("open the session registry through the relays: %v", err)
+	}
+	t.Cleanup(sessions.StopWatch)
+	rig.deps.sessions, rig.deps.known = sessions, openKnownSessionsOn(t, conn, time.Now)
+	if rig.deps.handoff != nil {
+		rig.deps.handoff.sessions = sessions
+	}
+	rig.rebuildRoutes()
+	return h
+}
+
+func TestABrokenCopyAnswersForAHiddenSessionAsForAMissingOne(t *testing.T) {
+	t.Parallel()
+	const hidden, broken = "ses_priv_behind_a_broken_copy", "test.a_broken_copy."
+	h := newHiddenReadRig(t, hidden, noTarget)
+	member := testnats.Connect(t, h.url)
+	t.Cleanup(member.Close)
+	for _, read := range hiddenReads {
+		read.register(h, t, hidden)
+		testnats.RespondOn(t, member, broken+read.bucket, `{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":"KV_`+read.bucket+`","num_replicas":3},"state":{},`+
+			`"cluster":{"name":"envoy-nats","leader":"n1","replicas":[{"name":"n1","current":true},{"name":"n3","current":true}]}}`)
+		for wrong, want := range []int{http.StatusNotFound, http.StatusNotFound, http.StatusNotFound, http.StatusNotFound, http.StatusServiceUnavailable} {
+			what := fmt.Sprintf("%s after %d answers of a broken copy", read.name, wrong)
+			answer := func(id string) (*httptest.ResponseRecorder, int) {
+				h.index[read.bucket+id].Misdirect(0, wrong, broken+read.bucket)
+				return read.ask(h, t, h.outsider, id), h.index[read.bucket+id].Sent()
+			}
+			missing, asked := answer(noTarget)
+			got, sent := answer(hidden)
+			requireStatus(t, missing, want, what+" of a missing session")
+			requireAnsweredAs(t, what, hidden, got, missing, noTarget)
+			if sent != asked || asked != min(wrong+1, 4) {
+				t.Errorf("%s: the leader's index is asked %d times for a hidden session and %d for a missing one, want %d", what, sent, asked, min(wrong+1, 4))
+			}
+			if body := got.Body.String() + missing.Body.String(); strings.Contains(body, "$KV") || strings.Contains(body, "sequence") {
+				t.Errorf("%s names a subject or a sequence: %s", what, body)
+			}
+		}
+	}
+}
+
+func TestASessionThatRegistersDuringItsReadIsJudgedBeforeItIsAnswered(t *testing.T) {
+	t.Parallel()
+	const unseen, seen = "ses_priv_registers_unseen_", "ses_priv_registers_seen_"
+	h := newHiddenReadRig(t, unseen+bus.SessionBucket, seen+bus.SessionBucket, unseen+bus.KnownSessionBucket, seen+bus.KnownSessionBucket)
+	for _, read := range hiddenReads {
+		forOutsider, forInsider := unseen+read.bucket, seen+read.bucket
+		during := func(token, id string) *httptest.ResponseRecorder {
+			relay, release, answered := h.index[read.bucket+id], make(chan struct{}), make(chan *httptest.ResponseRecorder, 1)
+			relay.HoldNext(release)
+			go func() { answered <- read.ask(h, t, token, id) }()
+			testwait.Eventually(t, "the read of the index of "+id, func() bool { return relay.Sent() == 1 })
+			read.register(h, t, id)
+			close(release)
+			return testwait.Receive(t, "the answer for "+id, answered)
+		}
+		missing := read.ask(h, t, h.outsider, noTarget)
+		requireStatus(t, missing, http.StatusNotFound, read.name+" of a missing session")
+		requireAnsweredAs(t, read.name+" by a caller who may not see it", forOutsider, during(h.outsider, forOutsider), missing, noTarget)
+		requireStatus(t, during(h.insider, forInsider), http.StatusOK, "control: "+read.name+" by a caller who may see it")
+	}
+}

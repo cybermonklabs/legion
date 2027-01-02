@@ -679,7 +679,7 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 			for len(replies) > 0 {
 				reply := <-replies
 				read = w.client.windowClock.Now()
-				if settled, err := requestOutcome(subject, reply); settled {
+				if settled, err := w.client.requestOutcome(subject, reply); settled {
 					return true, err
 				}
 			}
@@ -725,7 +725,7 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 				flushHook.settledForTest()
 			case reply := <-replies:
 				read = w.client.windowClock.Now()
-				if settled, err := requestOutcome(subject, reply); settled {
+				if settled, err := w.client.requestOutcome(subject, reply); settled {
 					replied = true
 					return err
 				}
@@ -776,7 +776,7 @@ func acknowledgement(reply *nats.Msg) (replyAck, bool) {
 	return ack, true
 }
 
-func requestOutcome(subject string, reply *nats.Msg) (bool, error) {
+func (c *Client) requestOutcome(subject string, reply *nats.Msg) (bool, error) {
 	ack, ok := acknowledgement(reply)
 	if !ok || (ack.Error == nil && ack.Sequence == 0) {
 		return false, nil
@@ -785,7 +785,7 @@ func requestOutcome(subject string, reply *nats.Msg) (bool, error) {
 		if errors.Is(ack.Error, expectedStreamMismatch) {
 			return true, fmt.Errorf("bus: request to %q: expected stream %q: %w", subject, Stream, ack.Error)
 		}
-		return true, fmt.Errorf("bus: request to %q: the stream refused the copy: %w", subject, streamFull(ack.Error))
+		return true, fmt.Errorf("bus: request to %q: the stream refused the copy: %w", subject, c.streamFull(Stream, storeWriteWindowRequest, ack.Error))
 	}
 	if ack.Stream != Stream {
 		return true, fmt.Errorf("bus: request to %q: expected stream %q, acknowledged by %q", subject, Stream, ack.Stream)
@@ -836,7 +836,7 @@ func (w *window) acknowledged(future nats.PubAckFuture, topic string, sentAt tim
 			if errors.Is(err, nats.ErrAsyncPublishTimeout) || errors.Is(err, nats.ErrNoResponders) {
 				return StoredAck{}, time.Time{}, fmt.Errorf("bus: %w: %w", ErrNotAcknowledged, err)
 			}
-			return StoredAck{}, time.Time{}, streamFull(err)
+			return StoredAck{}, time.Time{}, w.client.streamFull(Stream, storeWriteWindowPublish, err)
 		case <-signal:
 			signal = w.client.refusalSignal()
 			if denied := w.client.deniedPublish(topic, sentAt); denied != nil {

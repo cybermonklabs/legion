@@ -138,7 +138,7 @@ func (state *startupState) startDelivery() {
 
 func (state *startupState) connectIntake(extra ...bus.ConnectOption) func(name string) (*bus.Client, error) {
 	return func(name string) (*bus.Client, error) {
-		return state.connectNATS(name, append(extra, state.natsTries.After(state.natsClient))...)
+		return state.connectNATS(name, append(extra, bus.WithStoreFullRefusals(state.storeFullRefusals), state.natsTries.After(state.natsClient))...)
 	}
 }
 

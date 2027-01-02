@@ -78,6 +78,7 @@ go_test(
         "e2e_helpers_test.go",
         "e2e_test.go",
         "empty_suite_test.go",
+        "expect_empty_writes_test.go",
         "expiry_test.go",
         "failed_checks_running_test.go",
         "grant_test.go",

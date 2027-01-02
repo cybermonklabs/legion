@@ -36,7 +36,7 @@ func ApplyLanes(ctx context.Context, conn Requester, stream string, lanes []stri
 		return nil, true, fmt.Errorf("update %s: %w", named(stream, ""), errUnsettledLeader)
 	}
 	wanted := slices.Concat(subjects, missing)
-	config := maps.Clone(held.Config)
+	config := maps.Clone(held.config)
 	var body []byte
 	if config["subjects"], err = json.Marshal(wanted); err == nil {
 		body, err = json.Marshal(config)
@@ -75,9 +75,9 @@ func readStream(ctx context.Context, conn Requester, stream string) (heldConfig,
 	if !found {
 		return heldConfig{}, nats.StreamConfig{}, false, nil
 	}
-	config, err := legacyConfig[nats.StreamConfig](held.Config)
+	config, err := legacyConfig[nats.StreamConfig](held.config)
 	if err == nil {
-		err = bus.AnsweredByLeader(held.Cluster, config.Replicas)
+		err = bus.AnsweredByLeader(held.cluster, config.Replicas)
 	}
 	if err != nil {
 		return heldConfig{}, nats.StreamConfig{}, false, fmt.Errorf("read %s: %w", named(stream, ""), err)

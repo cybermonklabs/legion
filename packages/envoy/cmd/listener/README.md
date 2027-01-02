@@ -69,6 +69,11 @@ With `ENVOY_STREAMS_OPERATOR_MADE=1` the listener neither makes nor changes that
 The `<durable>` of every key of this bucket, the lease's, the hand-back and standby marks' and the ledger's, is the durable's name as one KV key token (`bus.ListenerLeaseKey`, `bus.ListenerHandBackPrefix`, `bus.ListenerStandbyPrefix`, `bus.ListenerLedgerPrefix`): each byte outside nats.go's key alphabet, and a `.`, is `/` and two upper-case hex digits, since nats.go refuses the `%` a dotted machine id's durable spells its dots with.
 So `host.example.internal`, whose durable is `listener-host%2Eexample%2Einternal`, holds the lease `lease.listener-host/252Eexample/252Einternal`, and an id with none of the characters the durable escapes keeps the key it has always had.
 The record lives for 20 minutes after its last write.
+Where a read finds no record, a pod asks the bucket's leader before it takes or releases the lease (`bus.CreateIfAbsent`), since a read answers "no record" also for one that the server cannot read.
+Where the leader lists a record, the pod takes nothing and waits for a whole `leaseTTL`, as after a lost record: a pod that holds the lease writes a new record within it.
+A record that the leader lists and does not return counts in `envoy_unreadable_subject_total{stream="KV_envoy_listener",writer="listener_lease"}`.
+A write that the server refuses as `wrong last sequence: 0` names no newer record.
+After such a refusal of a take, or of the write that clears `subscribed` after a drain, the pod asks the leader what stands at the key: the take is reported on `/healthz` and tried again, and the drain is logged as not cleared where the leader still holds the released record or cannot read it.
 Only its subscription evidence, not its age or expiry, permits a successor to receive beside a push binding.
 The bucket holds the lease, the clean-hand-back and standby marks, the delivery ledger and the pods' failed role renewals alone, so no record of it outlives its 20 minutes; the sessions' last-seen records, which must outlive the session's last-seen window, are in a bucket of their own, `envoy_last_seen` ("State the pods share" below).
 The lease record's value is JSON: `holder` (the holding pod's instance), `boot` (random per process start), `acquisition_id` (new at every take), `deliver_subject`, `service_since`, `acquired_at`, `released`, `subscribed`, `former_boots` (below), and `stale_binding`, `unsettled` and `ack_wait_owed` ("Take-over" below);
@@ -99,7 +104,7 @@ One key per holder boot is one mark for the one pod without a lease that can rec
 | --- | --- | --- |
 | `leaseRenewEvery` | 1 s | The holder renews the record with a compare-and-set at its last revision. |
 | `leaseRetryEvery` | 100 ms | The holder tries a failed renewal again after this wait, not after `leaseRenewEvery`: the last full interval ends 1 s before its validity does, and a link that is back in that second still saves the term. |
-| `leaseTTL` | 5 s | A standby takes an unreleased record only after its acquisition identity and revision have stayed unchanged this long on its monotonic clock; a known-lost absent record must stay absent for the same interval. |
+| `leaseTTL` | 5 s | A standby takes an unreleased record only after its acquisition identity and revision have stayed unchanged this long on its monotonic clock; a known-lost absent record must stay absent for the same interval, and so must one that a fresh pod's read does not find while the bucket's leader lists it. |
 | `leaseMargin` | 1 s | The holder counts itself the holder until the start of its last successful renewal plus `leaseTTL` minus this, so its term ends before an unchanged-record TTL permits takeover. |
 | `leaseStandbyPoll` | 500 ms | How often a standby reads the record. |
 | `leaseReceiveLost` | 3 s | How long this pod's receive connection may be down before the holder stops renewing and releases the record ("Take-over" below). |
@@ -478,6 +483,7 @@ Each kind of refusal backs off on a wait of its own, so a refusal of one kind th
   Any other failure of the CI events stream's read or create is backed off the same way, `CI events stream read or create failed; retrying` at ERROR at each try with the `stream`, the `error` and `retry_in` (`openCIEventsStream`): an answer the hub gives to the request itself, as a stream of another program that holds the lane's subjects or an account with no room for the row's copies or bytes draws, and a member that still lags behind the stream's create among them.
   The stream and its consumer are the topology row's, which no setting of the listener's changes, so another program, the operator or the hub itself lifts each.
   With `ENVOY_STREAMS_OPERATOR_MADE=1` the start makes no CI events stream, and a missing one ends it with an error that names the topology Job, the stream's maker (`operatorMadeStreams`).
+  It makes no consumer on that stream either: where the stream lacks `clickhouse-ci`, the start logs one WARN that names the consumer and the topology Job, and goes on, since the listener only publishes there.
 
 ### A NATS that does not answer keeps the pod up, and the start waits for it
 
@@ -671,6 +677,7 @@ Every pod of a machine id reads and writes the same records, so a pod that takes
 
   - A takeover record (`bus.TakeoverSubject`, `cmd/listener/role_takeover.go`) is a message of the stream rather than a key, written by a pass only while its subject's newest message is the one its pass read (`bus.Client.WriteTakeoverRecordAt`), and never over a finished record (`bus.ErrTakeoverRecordFinished`); a write that lost that race, or whose record the stream removed meanwhile, stores nothing (`bus.ErrTakeoverRecordMoved`) unless the stream refused a resend after a first send nobody answered, which may have stored the record, and the record's next pass reads it again either way.
     The claim route's first write of a record stores only while the record's subject holds nothing (`bus.Client.WriteTakeoverRecord`), so no send of it lands over a pass's write, a finish included; a resend after a first send nobody answered, refused because the subject holds a message, counts as stored only when the subject's newest record names the same claim (role, previous holder and claim time), and fails the write otherwise.
+    A release, a registration that releases a role and the role claim reaper write a new record by that same first write before they free the role (`recordFreedRoles`, `cmd/listener/role_release_record.go`), and start no pass of it.
     The claim route writes a new record and runs its passes on whichever pod served the claim, within its handover window (10 min, `roleKeepHandoverWindow`) and not the request's;
     the kept lane's sweep runs the passes of every unfinished record on the lease holder alone, each copy and record write held to its receive term and the lease's loss deadline (`takeoverWriteContext`), as the reapers' deletes are.
     Two pods' passes over one record store each copy once, under its message id (`takenCopyIdentity`), which the stream's 72-hour duplicate window keeps for as long as the frame it copies is stored.
@@ -844,11 +851,11 @@ A rollback that stops every pod of this build before starting the old one avoids
 
 The listener's NATS user needs the `envoy_listener` bucket in its grant (`infra/core` `ListenerPermissions`, `DispatchPermissions` and `HostPermissions`, and the NATS auth service's answer to a listener or Dispatch connection, carry it).
 That grant names only the machine's own keys, `lease.listener-<machine id>`, `handback.listener-<machine id>.*`, `standby.listener-<machine id>.*`, `delivery.listener-<machine id>.*.*` and `renewal.listener-<machine id>.*` (each `listener-<machine id>` in the key spelling "The delivery lease" gives), and lets the listener write each of them and read each by key ("State the pods share" says what the renewal keys hold).
-The listener's other calls on the bucket are the bucket stream's info, create and update, which the open and the raises send (`natsgrant.ListenerState` names the call behind each subject);
+The listener's other calls on the bucket are the bucket stream's info, create and update, which the open and the raises send, and the stream message get, with which a pod asks the leader for a record that its own read does not find (`natsgrant.ListenerState` names the call behind each subject);
 that is a subject's reach.
 The same grants hold the `envoy_last_seen` bucket, every session's last-seen record: the bucket stream's info, create and update, and a write and a read by key of every session's `seen.*` record (`natsgrant.LastSeen`).
 A hub's users gain it only when envoy-infra renders their grant again; a pod whose grant lacks it serves all the same, keeping last-seen in its own process, and opens the bucket once the grant carries it ("Start" above).
-The grant reads each of the listener's other buckets by key too, a direct get on the key's own subject, and on every bucket it refuses a get by revision, a direct get on the stream's bare subject.
+The grant reads each of the listener's other buckets by key too, a direct get on the key's own subject, and on every bucket it refuses a direct get on the stream's bare subject.
 So the listener reads back each write it must stamp, the lease's acquiring write and a session registration in `envoy_sessions`, by key, and counts it as its own only at the revision it wrote;
 another revision there means a newer write landed first, except that a registration's read back that finds an older revision or no record, which a copy behind the stream's leader can answer, reads the key again from the leader, a stream message get the grant holds on `envoy_sessions` (`session.SessionRegistry`'s `recordSeen`).
 A grant that allows the bucket and refuses the machine's lease key gives no delivery without a lease: the listener tries the key again and stays not ready.

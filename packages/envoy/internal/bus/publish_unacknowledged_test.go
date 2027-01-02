@@ -209,12 +209,16 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 			t.Fatalf("connect through the reply gate: %v", err)
 		}
 		t.Cleanup(func() { bustest.Close(t, reconnecting) })
+		ctx := testwait.Context(t)
+		first, err := reconnecting.PublishCursorAt(ctx, subject, []byte(`{"kept":6}`), 0)
+		if err != nil {
+			t.Fatalf("the cursor's first write: %v", err)
+		}
 		proxy.FreezeServerReplies()
 		body := []byte(`{"kept":7}`)
 		answered := make(chan error, 1)
-		ctx := testwait.Context(t)
 		go func() {
-			if _, err := reconnecting.PublishCursorAt(ctx, subject, body, 0); err == nil || !testwait.PastGiveUp(ctx) {
+			if _, err := reconnecting.PublishCursorAt(ctx, subject, body, first); err == nil || !testwait.PastGiveUp(ctx) {
 				answered <- err
 			}
 		}()
@@ -222,7 +226,7 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 			func() (uint64, bool) {
 				failIfReturnedWithin(ctx, t, "the cursor write", "the stream stored it", answered)
 				stored := storedOn(t, subject)
-				return stored, stored == 1
+				return stored, stored == 2
 			})
 		if err := reconnecting.Connection().ForceReconnect(); err != nil {
 			t.Fatalf("force reconnect: %v", err)
@@ -245,14 +249,15 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 		if string(stored.Data) != string(body) {
 			t.Fatalf("the cursor reads back %q, want this write's %q", stored.Data, body)
 		}
-		if n := storedOn(t, subject); n != 1 {
-			t.Fatalf("the stream holds %d cursor writes on %s, want the one this call stored", n, subject)
+		if n := storedOn(t, subject); n != 2 {
+			t.Fatalf("the stream holds %d cursor writes on %s, want the first write and the one this call stored", n, subject)
 		}
 	})
 
 	t.Run("a takeover record stored before a reconnect cut its answer is written", func(t *testing.T) {
 		const role, previous = "unacknowledged-claim", "ses_unacknowledged_previous"
-		subject := bus.TakeoverSubject(role, previous, id.New())
+		attempt := bus.NewTakeoverAttempt(role, previous, id.New())
+		subject := attempt.Subject()
 		record := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: time.Now().UnixMilli()}
 		proxy := testnats.StartProxy(t, uri)
 		reconnecting, err := bus.ConnectOwningStream([]string{proxy.URL()}, bus.WithReplicas(1), bus.WithPublishAcknowledgementClock(pastTheRunAcknowledgements{}))
@@ -264,7 +269,7 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 		answered := make(chan error, 1)
 		ctx := testwait.Context(t)
 		go func() {
-			if err := reconnecting.WriteTakeoverRecord(ctx, subject, record); err == nil || !testwait.PastGiveUp(ctx) {
+			if err := reconnecting.WriteTakeoverRecord(ctx, attempt, record); err == nil || !testwait.PastGiveUp(ctx) {
 				answered <- err
 			}
 		}()

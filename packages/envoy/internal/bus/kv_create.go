@@ -16,7 +16,7 @@ import (
 )
 
 func createBucketStream(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig) (bool, error) {
-	answer, err := addBucketStream(ctx, conn, js, config, openOrCreate)
+	answer, err := addBucketStream(ctx, conn, js, config, openOrCreate, nil)
 	stream := answer.stream
 	if errors.Is(err, nats.ErrStreamNameAlreadyInUse) && ctx.Err() == nil {
 		info, readErr := js.StreamInfo(stream.Name)
@@ -33,7 +33,7 @@ func createBucketStream(ctx context.Context, conn *nats.Conn, js nats.JetStreamC
 	return answer.sent, err
 }
 
-func addBucketStream(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig, mode bucketOpen) (bucketCreateAnswer, error) {
+func addBucketStream(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig, mode bucketOpen, metadata map[string]string) (bucketCreateAnswer, error) {
 	version, err := ServerVersion(conn)
 	if err != nil {
 		return bucketCreateAnswer{}, err
@@ -63,6 +63,7 @@ func addBucketStream(ctx context.Context, conn *nats.Conn, js nats.JetStreamCont
 	if err != nil {
 		return bucketCreateAnswer{}, err
 	}
+	stream.Metadata = metadata
 	answer := bucketCreateAnswer{stream: stream}
 	if err := ctx.Err(); err != nil {
 		return answer, err

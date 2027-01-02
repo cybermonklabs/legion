@@ -26,6 +26,9 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   The verifier brings in NATS server subject validation for the plugin and command.
   `core` takes the names of the login levels from Envoy's `natslevel`, `census` the level tags of a client, and `barrierread` the records.
 
+- `gcp` imports Envoy's `topology`, so that a hub's disk and memory follow the byte limits and counts of the table that `envoy-infra topology apply` makes.
+  That makes the table a release input of the plugin, so each change of a row cuts a plugin release.
+
 - `hubfile` is the one place in Go that knows which `auth.conf` and `nats.conf` a clustered hub's servers are told to run.
   It starts from the StatefulSet and reads what the pod template, or a pod, mounts as its volume `config` or `hub-file`, as the kubelet writes it.
   The two forms of a hub's file have a name each, so the StatefulSet alone says which form a hub has.
@@ -160,6 +163,10 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
 - The deny digest has one input, the static users' names and nonempty deny sets read from the hub's `auth.conf` with the NATS server parser.
   The held marker and layout step have their own pod-template annotations and do not change that digest by themselves.
   The writer hold checks effective flow-control protection after apply.
+
+- No run of the topology Job looks at the hub's login level.
+  A stream keeps whatever any client publishes on its subjects, so a capture of a protected family (`natsgrant.ProtectedFamilies`) that is made before the deny would hand the family's readers messages that no writer of it sent.
+  Whoever gives the word for a store (`ENVOY_COPIED_BUCKET_REPAIR`) or names a lane (`ENVOY_TOPOLOGY_ADD_LANES`) keeps the order: first the login level that denies the family to every client that is no writer of it, then the run.
 
 - The provider's census gate starts no external work during preview and checks a fresh reading on every update.
   Its live mode and the census command share one UID-fenced Job starter, while its output mode binds a reading to the consuming run, attempt and commit.

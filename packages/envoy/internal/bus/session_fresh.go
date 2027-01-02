@@ -2,6 +2,7 @@ package bus
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -37,7 +38,65 @@ type keyRefusal struct {
 type clientRequester struct{ client *Client }
 
 func (r clientRequester) Request(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
-	return r.client.requestConfirmedMsg(ctx, msg)
+	reply, err := r.client.requestConfirmedMsg(ctx, msg)
+	if err != nil {
+		return nil, err
+	}
+	if err := r.client.selectionFull(msg, reply); err != nil {
+		return nil, err
+	}
+	return reply, nil
+}
+
+func (c *Client) selectionFull(msg, reply *nats.Msg) error {
+	if !strings.HasPrefix(msg.Subject, "$KV.") {
+		return nil
+	}
+	var ack struct {
+		Error *jetstream.APIError `json:"error"`
+	}
+	if err := json.Unmarshal(reply.Data, &ack); err != nil || ack.Error == nil || !storeFullAnswer(ack.Error) {
+		return nil
+	}
+	method := storeWriteUpdate
+	if msg.Header.Get(jetstream.ExpectedLastSubjSeqHeader) == "0" {
+		method = storeWriteCreate
+	}
+	return c.bucketFull(consumernames.SessionBucket, method, ack.Error)
+}
+
+func (r clientRequester) CreateIfAbsent(ctx context.Context, stream, subject, writer string, write func(ctx context.Context, expected uint64) (uint64, error)) (uint64, error) {
+	return createSelection(ctx, r.client.subjectGuard, stream, subject, writer, write)
+}
+
+// ConnRequester sends a confirmed request on Conn (RequestConfirmedOnConn): a selection store's
+// requests (consumernames.Requester), and the guard's reads of a write that expects its subject
+// empty (JetStreamAPI.Requests).
+type ConnRequester struct{ Conn *nats.Conn }
+
+func (r ConnRequester) Request(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
+	return RequestConfirmedMsgOnConn(ctx, r.Conn, msg)
+}
+
+func (r ConnRequester) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
+	return RequestConfirmedOnConn(ctx, r.Conn, subject, data)
+}
+
+// CreateIfAbsent sends a selection record's first write through the guard (CreateIfAbsent) on
+// Conn, counting nothing.
+func (r ConnRequester) CreateIfAbsent(ctx context.Context, stream, subject, writer string, write func(ctx context.Context, expected uint64) (uint64, error)) (uint64, error) {
+	return createSelection(ctx, JetStreamAPI{Requests: r}, stream, subject, writer, write)
+}
+
+func createSelection(ctx context.Context, api JetStreamAPI, stream, subject, writer string, write func(ctx context.Context, expected uint64) (uint64, error)) (uint64, error) {
+	revision, err := CreateIfAbsent(ctx, api, stream, subject, writer, write)
+	switch {
+	case errors.Is(err, ErrSubjectExists):
+		return 0, fmt.Errorf("%w: %w", consumernames.ErrConflict, err)
+	case errors.Is(err, ErrWriteUnknown):
+		return 0, fmt.Errorf("%w: %w", consumernames.ErrWriteUnknown, err)
+	}
+	return revision, err
 }
 
 type sessionNamesServer struct{ s *SessionConsumers }

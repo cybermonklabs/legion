@@ -84,6 +84,9 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 	}
 	held := target.hold.mayHide()
 	if held && h.agents.store() == nil {
+		if target.read != nil {
+			*target.read = legionEntryRead{made: true, err: errLegionRegistryNotOpen}
+		}
 		return nil, fmt.Errorf("%w: %w", errLegionEntryUnread, errLegionRegistryNotOpen)
 	}
 	agent, answers, err := h.answeringAgent(ctx, target)

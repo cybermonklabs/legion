@@ -195,6 +195,33 @@ func CopiedBuckets() []string {
 	return []string{InterestBucket, RoleClaimBucket, SessionBucket, KnownSessionBucket, CIStateBucket}
 }
 
+// CopiedBucketRepairEnvVar is how a deployment says which repair a finding of a missing copied
+// bucket (CopiedBuckets) names, the listener's and `envoy-infra topology apply`'s: neither can read
+// whether its hub has a static user that can run `envoy-infra buckets create`.
+const CopiedBucketRepairEnvVar = "ENVOY_COPIED_BUCKET_REPAIR"
+
+type CopiedBucketRepair string
+
+func ParseCopiedBucketRepair(value string) (CopiedBucketRepair, error) {
+	switch repair := CopiedBucketRepair(value); repair {
+	case "", "create", "restore":
+		return repair, nil
+	default:
+		return "", fmt.Errorf("invalid %s %q: want create, restore or no value", CopiedBucketRepairEnvVar, value)
+	}
+}
+
+func (r CopiedBucketRepair) String() string {
+	switch r {
+	case "create":
+		return "make it with plain `envoy-infra buckets create`, by the runbook at packages/envoy/infra/README.md#envoy-infra-buckets"
+	case "restore":
+		return "follow Recovery of the hub in the hub's manual, packages/envoy/infra/docs/nats-hub.md#recovery-of-the-hub: no plain create makes a copied bucket on this hub, and a person decides on the recovery first"
+	default:
+		return "make it with `envoy-infra buckets create --nats <hub> --inbox-prefix _INBOX. --bucket <bucket>`, run as a listener's NATS user (NATS_NKEY_SEED_FILE), or without --inbox-prefix as the bucket operator, by the runbook at packages/envoy/infra/README.md#envoy-infra-buckets"
+	}
+}
+
 // The ages the copied buckets are created with: the session registry's record lifetime, which
 // ENVOY_SESSION_MAX_AGE changes on a running bucket (session.BucketMaxAge: session.GoneHorizon, an
 // hour, plus an hour, written out here since this package cannot import that one); a known
@@ -206,9 +233,10 @@ const (
 	CIStateBucketMaxAge      = 7 * 24 * time.Hour
 )
 
-// CopiedBucketConfig is the configuration a copied bucket (CopiedBuckets) is created with, at
-// replicas copies: file storage, and the age above where it has one. It answers false for any
-// other bucket.
+// CopiedBucketConfig is a copied bucket's configuration (CopiedBuckets) at replicas copies, with
+// no byte limit and no topology stamps: file storage, and the age above where it has one. Test
+// fixtures make copied buckets with it; `envoy-infra buckets create` makes each from its topology
+// row. It answers false for any other bucket.
 func CopiedBucketConfig(bucket string, replicas int) (nats.KeyValueConfig, bool) {
 	config := nats.KeyValueConfig{Bucket: bucket, Replicas: replicas, Storage: nats.FileStorage}
 	switch bucket {
@@ -1492,35 +1520,44 @@ var ErrStreamNotMade = errors.New(StreamsOperatorMadeEnvVar + "=1 makes no store
 type Repair int
 
 const (
-	// RepairBucketsCreate is `envoy-infra buckets create`, the maker of each copied bucket
-	// (CopiedBuckets). A missing one is ErrBucketMissing, whose text names it.
+	// RepairBucketsCreate is the repair of a copied bucket (CopiedBuckets), whose missing one is
+	// ErrBucketMissing: `envoy-infra buckets create` where the hub has a static user to run it. A
+	// process that does not read CopiedBucketRepairEnvVar cannot tell, so the words say when it holds.
 	RepairBucketsCreate Repair = iota + 1
-	// RepairTopologyJob is the topology Job, which applies the topology table (topology.Declared)
-	// and makes each store of it.
+	// RepairTopologyJob is the topology Job, which applies the topology table (topology.Declared):
+	// the repair of each row but the copied buckets and ENVOY_NOTIFICATIONS.
 	RepairTopologyJob
-	// RepairSessionListener is a restart of the hub's session listener, envoy-nats-listener,
-	// which runs with StreamsOperatorMadeEnvVar unset and makes every other store at its start.
+	// RepairSessionListener is a restart of the hub's session listener, envoy-nats-listener, which
+	// makes a store outside the table at its start where it runs with StreamsOperatorMadeEnvVar unset.
 	RepairSessionListener
+	// RepairRecovery is a person's decision about a lost ENVOY_NOTIFICATIONS: whatever makes the stream
+	// makes it empty, which hides what the hub lost.
+	RepairRecovery
 )
 
 func (r Repair) String() string {
 	switch r {
 	case RepairBucketsCreate:
-		return "only `envoy-infra buckets create` creates it"
+		return "`envoy-infra buckets create` makes it on a hub that has a static user to run it, and packages/envoy/infra/docs/buckets.md#missing-buckets-and-replica-counts names the repair of any other hub"
 	case RepairTopologyJob:
-		return "the topology Job makes it from its table, and a change to the Job's pod template runs the Job again"
+		return "the topology Job makes it from its table where ENVOY_COPIED_BUCKET_REPAIR says so, and a change to the Job's pod template runs the Job again"
 	case RepairSessionListener:
 		return "restart the hub's session listener (envoy-nats-listener), whose start makes it"
+	case RepairRecovery:
+		return "where the hub has lost it, follow packages/envoy/infra/docs/nats-hub.md#recovery-of-the-hub; on a new hub, the start of its session listener (envoy-nats-listener) makes it, or a run of the topology Job with ENVOY_COPIED_BUCKET_REPAIR=create where that listener makes no store"
 	default:
 		return fmt.Sprintf("Repair(%d)", int(r))
 	}
 }
 
 // MissingStoreRepair is the repair of stream, a stream's name (KV_<bucket> for a bucket), when the
-// hub lacks it: the step that makes it.
+// hub lacks it: the step that makes it, or for ENVOY_NOTIFICATIONS the recovery that a person decides on.
 func MissingStoreRepair(stream string) Repair {
 	if bucket, ok := strings.CutPrefix(stream, "KV_"); ok && slices.Contains(CopiedBuckets(), bucket) {
 		return RepairBucketsCreate
+	}
+	if stream == Stream {
+		return RepairRecovery
 	}
 	for _, store := range topology.Declared() {
 		if store.Name() == stream {
@@ -1546,12 +1583,13 @@ type StoreNotMadeError struct {
 // and answer the server's answer to the read that found it missing, nil where the process sent
 // none. The message names the repair of the store's maker (MissingStoreRepair) and is followed by
 // the answer, which the error reads as too. A copied bucket is ErrBucketMissing named for its
-// stream, with the variable set or not, since no process makes one. With the variable set any
-// other store is a *StoreNotMadeError. With it unset the message names no variable.
+// stream and followed by the repair, with the variable set or not, since no process makes one.
+// With the variable set any other store is a *StoreNotMadeError. With it unset the message names
+// no variable.
 func MissingStore(stream string, operatorMade, processMakesIt bool, answer error) error {
 	switch repair := MissingStoreRepair(stream); {
 	case repair == RepairBucketsCreate:
-		return &missingStoreError{text: stream + ": " + ErrBucketMissing.Error(), reads: withAnswer([]error{ErrBucketMissing}, answer)}
+		return &missingStoreError{text: fmt.Sprintf("%s: %v; %v", stream, ErrBucketMissing, repair), reads: withAnswer([]error{ErrBucketMissing}, answer)}
 	case operatorMade:
 		return &StoreNotMadeError{Stream: stream, ProcessMakesIt: processMakesIt, answer: answer}
 	default:
@@ -1564,7 +1602,7 @@ func (e *StoreNotMadeError) Repair() Repair { return MissingStoreRepair(e.Stream
 
 // Error names the store, the variable and the repair. Where the repair is the session listener's
 // restart and the process makes the store with the variable unset, it names the variable's
-// removal too: a store with a row has the topology Job alone as its maker.
+// removal too.
 func (e *StoreNotMadeError) Error() string {
 	repair := e.Repair()
 	message := fmt.Sprintf("%s is missing, and %v: %v", e.Stream, ErrStreamNotMade, repair)

@@ -11,42 +11,12 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-const (
-	todaySet  = "today"
-	nativeSet = "native"
-	oneSet    = "one"
-
-	setRefusal = "--set is today, native or one"
-)
-
-func isSet(set string) bool { return slices.Contains([]string{todaySet, nativeSet, oneSet}, set) }
-
-func isOn(set, stream string) (bool, error) {
-	if set == oneSet {
-		return true, nil
-	}
-	servers, err := topology.ServersOf(stream)
-	return (servers == topology.NativeServers) == (set == nativeSet), err
-}
-
-func readersOn(set string) ([]topology.FixedReader, error) {
-	var own []topology.FixedReader
-	for _, reader := range topology.FanoutLogReaders() {
-		on, err := isOn(set, reader.Stream)
-		if err != nil {
-			return nil, err
-		}
-		if on {
-			own = append(own, reader)
-		}
-	}
-	return own, nil
-}
+const setRefusal = "--set is today, native or one"
 
 func divideRows(set string, rows []topology.Store) (own, others []topology.Store, err error) {
 	own = make([]topology.Store, 0, len(rows))
 	for _, row := range rows {
-		on, err := isOn(set, row.Name())
+		on, err := topology.SetHolds(set, row.Name())
 		if err != nil {
 			return nil, nil, err
 		}
@@ -59,8 +29,22 @@ func divideRows(set string, rows []topology.Store) (own, others []topology.Store
 	return own, others, nil
 }
 
+func retiredOn(set string) ([]topology.RetiredStream, error) {
+	var own []topology.RetiredStream
+	for _, stream := range topology.Retired() {
+		on, err := topology.SetHolds(set, stream.Name)
+		if err != nil {
+			return nil, err
+		}
+		if on {
+			own = append(own, stream)
+		}
+	}
+	return own, nil
+}
+
 func otherServers(set string) string {
-	if set == nativeSet {
+	if set == topology.NativeSet {
 		return "today's servers"
 	}
 	return "the native servers"
@@ -71,8 +55,8 @@ func wrongSet(set, stream string) string {
 }
 
 func refuseCluster(set, cluster string) error {
-	native := slices.Contains(strings.Split(cluster, "-"), nativeSet)
-	if native == (set == nativeSet) {
+	native := slices.Contains(strings.Split(cluster, "-"), topology.NativeSet)
+	if native == (set == topology.NativeSet) {
 		return nil
 	}
 	if native {

@@ -89,7 +89,8 @@ no_auth_user: "admin"
 			}
 			var stderr bytes.Buffer
 			var admissions int
-			wait := &grantWait{clock: clk, bound: 11 * time.Second, end: end, stderr: &stderr,
+			wait := &grantWait{start: noRecord, stores: declaredRows(t, "KV_envoy_listener", "ENVOY_MEASURE"), options: reconcile.Options{MakeMissing: true},
+				clock: clk, bound: 11 * time.Second, end: end, stderr: &stderr,
 				admit: func(ctx context.Context, bounded bool) (*attempt, error) {
 					admissions++
 					if admissions == 1 {

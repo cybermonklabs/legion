@@ -45,6 +45,7 @@ var calloutIdentities = map[string][]string{
 	natsgrant.KindEdgeListener:     {reviewed.IdentityEdgeListener},
 	natsgrant.KindDaemon:           {reviewed.IdentityDaemon},
 	natsgrant.KindOperator:         {reviewed.IdentityOperator},
+	natsgrant.KindTopology:         {reviewed.IdentityTopology},
 }
 
 func calloutGrant(t *testing.T, kind string) natsgrant.Permissions {

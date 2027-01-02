@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -115,12 +116,41 @@ func takeoverBody(subject string, record TakeoverRecord) ([]byte, error) {
 	return json.Marshal(record)
 }
 
-func (c *Client) WriteTakeoverRecord(ctx context.Context, subject string, record TakeoverRecord) error {
+// TakeoverAttempt is the subject of one takeover record, named by an attempt id drawn for its first
+// send. WriteTakeoverRecord sends and resends it.
+type TakeoverAttempt struct {
+	subject string
+	sent    atomic.Bool
+}
+
+// NewTakeoverAttempt is role's takeover from previous under attempt, an id the caller drew for
+// this attempt's first send (id.New()).
+func NewTakeoverAttempt(role, previous, attempt string) *TakeoverAttempt {
+	return &TakeoverAttempt{subject: TakeoverSubject(role, previous, attempt)}
+}
+
+func (a *TakeoverAttempt) Subject() string { return a.subject }
+
+// WriteTakeoverRecord stores record on attempt's subject while the subject is empty. The first send
+// on attempt expects the subject empty with no read before it, since nothing is stored under an
+// attempt id drawn for that send. Each later send on attempt, a resend, goes through the guard of a
+// write that expects its subject empty (CreateIfAbsent): a subject that holds a record answers an
+// error wrapping ErrSubjectExists, as the stream's refusal of a resend answers, and one the
+// stream's leader lists but cannot read answers ErrUnreadableSubject and sends no write. A write
+// whose acknowledgement was lost answers nil once the subject holds this claim's record.
+func (c *Client) WriteTakeoverRecord(ctx context.Context, attempt *TakeoverAttempt, record TakeoverRecord) error {
+	subject := attempt.subject
 	data, err := takeoverBody(subject, record)
 	if err != nil {
 		return err
 	}
-	_, err = c.publishStoredRaw(ctx, subject, data, expectLastSubjectSequence(0))
+	if attempt.sent.CompareAndSwap(false, true) {
+		_, err = c.publishStoredRaw(ctx, subject, data, expectLastSubjectSequence(0))
+	} else {
+		_, err = CreateIfAbsent(ctx, c.subjectGuard, Stream, subject, takeoverRecordWriter, func(ctx context.Context, expected uint64) (StoredAck, error) {
+			return c.publishStoredRaw(ctx, subject, data, expectLastSubjectSequence(expected))
+		})
+	}
 	if err == nil {
 		return nil
 	}
@@ -142,7 +172,10 @@ func (c *Client) heldTakeoverClaim(ctx context.Context, subject string, record T
 	return held.Role == record.Role && held.Previous == record.Previous && held.ClaimedAt == record.ClaimedAt
 }
 
-const handoverRecordWriter = "handover_record"
+const (
+	handoverRecordWriter = "handover_record"
+	takeoverRecordWriter = "takeover_record"
+)
 
 // WriteHandoverRecord stores record on subject while the subject is empty, through the guard of a
 // write that expects its subject empty (CreateIfAbsent). A subject that already holds a record

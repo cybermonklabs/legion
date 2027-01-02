@@ -92,14 +92,26 @@ func (h *HandshakeHold) HoldReconnectUntilEnded(t testing.TB, conn *natsgo.Conn)
 func OwnConnectTimeout(t testing.TB, conn *natsgo.Conn) {
 	t.Helper()
 	timeout := left(t)
+	setOption(t, conn, "the connect timeout", func(options *natsgo.Options) { options.Timeout = timeout })
+}
+
+// AllowReconnect turns on the reconnect the program under test turned off for conn, so that a test
+// can hold or cut one.
+func AllowReconnect(t testing.TB, conn *natsgo.Conn) {
+	t.Helper()
+	setOption(t, conn, "the reconnect", func(options *natsgo.Options) { options.AllowReconnect = true })
+}
+
+func setOption(t testing.TB, conn *natsgo.Conn, what string, set func(*natsgo.Options)) {
+	t.Helper()
 	lock := connLock(t, conn)
-	testwait.Until(t, "nats.go to let its connection lock go, so the row can set the connect timeout under it", func() (string, bool) {
+	testwait.Until(t, "nats.go to let its connection lock go, so the row can set "+what+" under it", func() (string, bool) {
 		if lock.TryLock() {
 			return "the lock taken", true
 		}
 		return "the lock held", false
 	})
-	conn.Opts.Timeout = timeout
+	set(&conn.Opts)
 	lock.Unlock()
 }
 

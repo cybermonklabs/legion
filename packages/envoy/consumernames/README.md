@@ -37,6 +37,10 @@ revision:
   - The session family keeps its records in the KV bucket `envoy_session_consumers` (`SessionBucket`, `NewKVStore(request)`):
     one key per session id, and the sentinel under `envoy.bucket` (`SentinelKey`).
     Each read takes the key's last message from the stream's leader, so a delete or purge marker is seen as one.
+    A record's first write, at revision 0, goes through the requester's guard (`Requester.CreateIfAbsent`, the bus's `CreateIfAbsent` under the writer `consumer_name`), which writes only where the stream's leader finds the key empty:
+    a key the leader lists but cannot read answers an error that is no `ErrConflict`, and nothing is written.
+    A first write the stream refused over a key that then holds no record answers `ErrWriteUnknown`, never `ErrConflict`: no other writer is known to have won.
+    `Ensure` reads the record again on either, up to `MaxConflicts` times, and then answers the last one it met.
     A restore also accepts `durable.…` records from older backups; no listener reads them.
 
 ## The protocol (`Names`)

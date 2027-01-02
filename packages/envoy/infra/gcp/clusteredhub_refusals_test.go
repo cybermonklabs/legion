@@ -1,6 +1,7 @@
 package gcp_test
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -129,23 +130,41 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 			[]string{`notificationsRetention "Interest" must be "limits" or "interest"`}},
 
 		{"maxFileStoreGb 0", func(a *A) { a.MaxFileStoreGb = pulumi.IntRef(0) }, "maxFileStoreGb", []string{"maxFileStoreGb 0 must be at least 1"}},
-		{"maxFileStoreGb equal to the default disk", func(a *A) { a.MaxFileStoreGb = pulumi.IntRef(10) }, "maxFileStoreGb",
-			[]string{"maxFileStoreGb 10 must be below diskSizeGb 10"}},
-		{"maxFileStoreGb above diskSizeGb", func(a *A) { a.DiskSizeGb, a.MaxFileStoreGb = pulumi.IntRef(20), pulumi.IntRef(21) }, "maxFileStoreGb",
-			[]string{"maxFileStoreGb 21 must be below diskSizeGb 20"}},
+		{"maxFileStoreGb a GiB below the topology table's need", func(a *A) {
+			a.DiskSizeGb, a.MaxFileStoreGb = pulumi.IntRef(tableStoreGiB+1), pulumi.IntRef(tableStoreGiB-1)
+		},
+			"maxFileStoreGb", []string{fmt.Sprintf("maxFileStoreGb %d is below the ", tableStoreGiB-1), fmt.Sprintf("set it to at least %d", tableStoreGiB)}},
+		{"maxFileStoreGb at the need above the default disk", func(a *A) { a.MaxFileStoreGb = pulumi.IntRef(tableStoreGiB) }, "maxFileStoreGb",
+			[]string{fmt.Sprintf("maxFileStoreGb %d must be below diskSizeGb 10", tableStoreGiB)}},
+		{"maxFileStoreGb above diskSizeGb", func(a *A) {
+			a.DiskSizeGb, a.MaxFileStoreGb = pulumi.IntRef(tableStoreGiB), pulumi.IntRef(tableStoreGiB+1)
+		}, "maxFileStoreGb",
+			[]string{fmt.Sprintf("maxFileStoreGb %d must be below diskSizeGb %d", tableStoreGiB+1, tableStoreGiB)}},
 		{"diskSizeGb 1, at its default store", func(a *A) { a.DiskSizeGb = pulumi.IntRef(1) }, "diskSizeGb",
 			[]string{"diskSizeGb 1 must be above maxFileStoreGb 1"}},
 		{"diskSizeGb 0", func(a *A) { a.DiskSizeGb = pulumi.IntRef(0) }, "diskSizeGb", []string{"diskSizeGb 0 must be above maxFileStoreGb 1"}},
-		{"diskSizeGb at an explicit store", func(a *A) { a.DiskSizeGb, a.MaxFileStoreGb = pulumi.IntRef(5), pulumi.IntRef(5) }, "maxFileStoreGb",
-			[]string{"maxFileStoreGb 5 must be below diskSizeGb 5"}},
-		{"maxFileStoreGb below S", func(a *A) { limit(a).MaxFileStoreGb = pulumi.IntRef(46) }, "maxFileStoreGb",
-			[]string{"maxFileStoreGb 46 is below the 46.1 GiB that streamMaxBytes 44023414784 needs", "leave it unset for 47"}},
-		{"diskSizeGb at the store streamMaxBytes needs", func(a *A) { limit(a).DiskSizeGb = pulumi.IntRef(47) }, "diskSizeGb",
-			[]string{"diskSizeGb 47 must be above maxFileStoreGb 47, its default for streamMaxBytes 44023414784"}},
-		{"natsMemory 4Gi below F", func(a *A) { limit(a).NatsMemory = str("4Gi") }, "natsMemory",
-			[]string{`natsMemory "4Gi" is below the 4.31 GiB that streamMaxBytes 44023414784 needs`, "21170387 messages", "172.9 B each", "leave it unset for 5Gi"}},
-		{"natsMemory a MiB below F", func(a *A) { limit(a).NatsMemory = str("4409Mi") }, "natsMemory",
-			[]string{`natsMemory "4409Mi" is below the 4.31 GiB that streamMaxBytes 44023414784 needs`}},
+		{"diskSizeGb at an explicit store", func(a *A) {
+			a.DiskSizeGb, a.MaxFileStoreGb = pulumi.IntRef(tableStoreGiB), pulumi.IntRef(tableStoreGiB)
+		}, "maxFileStoreGb",
+			[]string{fmt.Sprintf("maxFileStoreGb %[1]d must be below diskSizeGb %[1]d", tableStoreGiB)}},
+		{"maxFileStoreGb below the need with streamMaxBytes", func(a *A) { limit(a).MaxFileStoreGb = pulumi.IntRef(tableStoreGiB - 1) }, "maxFileStoreGb",
+			[]string{fmt.Sprintf("maxFileStoreGb %d is below the ", tableStoreGiB-1), fmt.Sprintf("leave it unset for %d", tableStoreGiB)}},
+		{"diskSizeGb at the store streamMaxBytes needs", func(a *A) { limit(a).DiskSizeGb = pulumi.IntRef(tableStoreGiB) }, "diskSizeGb",
+			[]string{fmt.Sprintf("diskSizeGb %[1]d must be above maxFileStoreGb %[1]d, its default for streamMaxBytes 44023414784", tableStoreGiB)}},
+		{"natsMemory 32Gi below F", func(a *A) { limit(a).NatsCpu, a.NatsMemory = str(sizedCPU), str("32Gi") }, "natsMemory",
+			[]string{`natsMemory "32Gi" is below the 42.32 GiB that ENVOY_NOTIFICATIONS at its declared limit of 109947387904 B and the rest of the topology table need`, "52872518 messages", "261.57 B each", "320.11 B for each of the 21671704 subjects",
+				"runs with GOMEMLIMIT at 70% of natsMemory less 2271 MiB", "leave it unset for 43Gi"}},
+		{"streamMaxBytes above ENVOY_NOTIFICATIONS' declared limit, whose floor no Autopilot pod holds", func(a *A) {
+			a.StreamMaxBytes, a.NatsCpu = pulumi.IntRef(520_000_000_000), str("18")
+		}, "natsMemory",
+			[]string{`natsMemory "111Gi" must be at most 112448Mi`}},
+		{"natsMemory a MiB below F", func(a *A) { limit(a).NatsCpu, a.NatsMemory = str(sizedCPU), str("43333Mi") }, "natsMemory",
+			[]string{`natsMemory "43333Mi" is below the 42.32 GiB that ENVOY_NOTIFICATIONS at its declared limit of 109947387904 B`}},
+		{"natsMemory a MiB below F without streamMaxBytes", func(a *A) {
+			a.DiskSizeGb, a.MaxFileStoreGb = pulumi.IntRef(tableStoreGiB+1), pulumi.IntRef(tableStoreGiB)
+			a.NatsCpu, a.NatsMemory = str(sizedCPU), str("43333Mi")
+		}, "natsMemory",
+			[]string{`natsMemory "43333Mi" is below the 42.32 GiB that ENVOY_NOTIFICATIONS at its declared limit of 109947387904 B`}},
 
 		{"an empty storage class", func(a *A) { a.StorageClassName = str("") }, "storageClassName", []string{"storageClassName"}},
 		{"a storage class with an underscore", func(a *A) { a.StorageClassName = str("premium_rwo") }, "storageClassName", []string{`storageClassName "premium_rwo"`}},

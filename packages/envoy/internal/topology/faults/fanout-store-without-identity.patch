@@ -1,12 +1,11 @@
-diff --git a/packages/envoy/topology/topology.go b/packages/envoy/topology/topology.go
---- a/packages/envoy/topology/topology.go
-+++ b/packages/envoy/topology/topology.go
-@@ -413,7 +413,7 @@
- 	case native.MailboxStream,
- 		"KV_" + PrivateProjectsBucket,
- 		"KV_" + SessionRecordsBucket,
--		"KV_" + native.FanoutBucket:
-+		native.FanoutBucket:
- 		return true
- 	}
- 	return false
+diff --git a/packages/envoy/internal/topology/identity.go b/packages/envoy/internal/topology/identity.go
+--- a/packages/envoy/internal/topology/identity.go
++++ b/packages/envoy/internal/topology/identity.go
+@@ -10,7 +10,6 @@
+ func createConfig(store topology.Store) topology.WireConfig {
+ 	config := store.CreateConfig()
+ 	config.MaxBytes = cappedBytes(config.MaxBytes, store.MaxBytesCap, 0)
+-	config.Metadata = withFreshIdentity(config.Metadata)
+ 	return config
+ }
+ 

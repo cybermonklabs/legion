@@ -188,6 +188,24 @@ func TestTheRaiseOperationRaisesEveryStandingClaimAndCountsWhatItLeft(t *testing
 		requireNothingOnStderr(t, &errOut)
 	})
 
+	for _, row := range []struct{ repair, want, never string }{
+		{"", "run as a listener's NATS user (NATS_NKEY_SEED_FILE)", "Recovery of the hub"},
+		{"restore", "packages/envoy/infra/docs/nats-hub.md#recovery-of-the-hub", "envoy-infra buckets"},
+	} {
+		t.Run("no role bucket, repair "+row.repair+": the repair named, exit 1", func(t *testing.T) {
+			t.Parallel()
+			stdout, stderr, exit := runRaiseCommand(t, cmdtest.Build(t, "envoy-listener"), []string{
+				"NATS_URLS=" + testnats.URL(t),
+				"ENVOY_MACHINE_ID=raise-holder-epochs",
+				"ENVOY_COPIED_BUCKET_REPAIR=" + row.repair,
+			})
+
+			if stdout != "" || exit != 1 || !strings.Contains(stderr, row.want) || strings.Contains(stderr, row.never) {
+				t.Fatalf("the raise printed %q, reported %q and exited %d, want no line, a report with %q and without %q, and 1", stdout, stderr, exit, row.want, row.never)
+			}
+		})
+	}
+
 	t.Run("a write changed a claim first: counted, exit 1", func(t *testing.T) {
 		t.Parallel()
 		const changed, raised = "raise-changed-a", "raise-changed-b"

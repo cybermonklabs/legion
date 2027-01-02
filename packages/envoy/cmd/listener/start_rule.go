@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/natsversion"
 )
 
@@ -518,8 +519,8 @@ func (c *leaseConn) end() {
 	c.conn.Close()
 }
 
-func openDeliveryLease(ctx context.Context, urls []string, replicas int, machineID, instance string, logger *logging.Logger, start *natsStart) (*lease, *leaseBucketOpen) {
-	open := &leaseBucketOpen{conn: &leaseConn{}, urls: urls, replicas: replicas, instance: instance}
+func openDeliveryLease(ctx context.Context, urls []string, replicas int, machineID, instance string, logger *logging.Logger, start *natsStart, unreadable, storeFull *metrics.Counter) (*lease, *leaseBucketOpen) {
+	open := &leaseBucketOpen{conn: &leaseConn{}, urls: urls, replicas: replicas, instance: instance, unreadable: unreadable, storeFull: storeFull}
 	opened := open.conn
 	l := runStartStep(deliveryLeaseStep(replicas, logger, start, &opened.stepConn), func() (*lease, error) {
 		if opened.conn != nil && opened.conn.IsClosed() {
@@ -544,6 +545,7 @@ func openDeliveryLease(ctx context.Context, urls []string, replicas int, machine
 		}
 		l := newLease(kv, machineID, instance, productionLeaseConfig(), time.Now, logger, open.open)
 		l.disconnect = opened.end
+		l.unreadable, l.storeFull = unreadable, storeFull
 		return l, nil
 	})
 	return l, open
@@ -615,6 +617,8 @@ type leaseBucketOpen struct {
 	urls     []string
 	replicas int
 	instance string
+	// unreadable and storeFull are the counters of each lease that is opened here.
+	unreadable, storeFull *metrics.Counter
 }
 
 func leaseBucketOpener(conn *nats.Conn, urls []string, replicas int, instance string) *leaseBucketOpen {
@@ -643,6 +647,7 @@ func joinDeliveryLease(ctx context.Context, open *leaseBucketOpen, replicas int,
 			logger.Info("listener state bucket opened: joining the machine's delivery lease", slog.String("bucket", bus.ListenerStateBucket))
 			joined := newLease(kv, machineID, instance, productionLeaseConfig(), time.Now, logger, open.open)
 			joined.disconnect = open.conn.end
+			joined.unreadable, joined.storeFull = open.unreadable, open.storeFull
 			return joined
 		}
 		wait = step.logFailure(backoff, err)

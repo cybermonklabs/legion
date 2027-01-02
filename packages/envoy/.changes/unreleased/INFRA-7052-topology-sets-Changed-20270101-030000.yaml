@@ -6,7 +6,7 @@ body: |-
   readers of the log. It no longer makes or checks `envoy_session_records`, and it makes neither of fan-out's
   two stores. `--set native` takes the stores of the native servers. `--set one` takes every
   store, as a run did before, and the sixteen readers. The AWS topology job passes `--set one`. With
-  `--stores`, a run takes the sixteen readers only where `--set` is given too. A store that `--set one`
+  `--stores`, a run takes a stream's readers where it names the stream. A store that `--set one`
   or `--set native` makes on a hub without accounts stays in the hub's single account, so set up planned
   accounts before the first run with either.
 
@@ -23,9 +23,10 @@ body: |-
 
   The topology login loses its right to ask for its own account, and `ENVOY_NEW_STORES_IN_GLOBAL` is gone.
   Only the releases from `legion-envoy` 83.1.0 up to the one before this change had them. Roll out the auth
-  service first, then the topology job. Where the topology job comes from one of those releases, move the
-  job first, or both together: the new auth service refuses the question that such a job asks, and then the
-  whole run stops.
+  service first, then the listeners, last the job. The new auth service refuses the question that a job of
+  one of those releases asks, and then that job's whole run stops, so run none of them in between. Where one
+  deployment rolls out the auth service and the job, give the new job `--admit-wait`: it then waits for the
+  rights that the earlier auth service does not give.
 time: 2027-01-01T03:00:00Z
 custom:
   Issue: INFRA-7052

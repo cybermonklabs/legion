@@ -3,7 +3,7 @@
 # must fail: TestTheGuardAdmitsOnlyTheHoldCensusException/added-nrg-subscribe
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -499,7 +499,9 @@
+@@ -539,7 +539,9 @@
  }
  
  func guard(account string, d Decision) *Refusal {

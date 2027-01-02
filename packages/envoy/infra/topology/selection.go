@@ -8,6 +8,10 @@ import (
 
 // SelectStores resolves an explicit list of names to the corresponding declarations, in registry order.
 func SelectStores(names []string) ([]topology.Store, error) {
+	return selectStores(topology.Declared(), names)
+}
+
+func selectStores(declared []topology.Store, names []string) ([]topology.Store, error) {
 	if len(names) == 0 {
 		return nil, fmt.Errorf("name at least one declared store")
 	}
@@ -19,7 +23,7 @@ func SelectStores(names []string) ([]topology.Store, error) {
 		requested[name] = true
 	}
 	rows := make([]topology.Store, 0, len(names))
-	for _, row := range topology.Declared() {
+	for _, row := range declared {
 		if requested[row.Name()] {
 			rows = append(rows, row)
 			delete(requested, row.Name())

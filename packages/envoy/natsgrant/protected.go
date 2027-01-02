@@ -358,8 +358,8 @@ func (owner ConsumerOwner) keeps(name *protectedConsumer, retentionGeneration in
 		if owner.phase != OperatorPhaseHeld {
 			return 0
 		}
-		// The rollout of the dedicated CI streams retires dispatch-ci on the notification stream under
-		// a hold, and no other grant can delete it.
+		// No other grant can delete dispatch-ci on the notification stream, and the rollout of the
+		// dedicated CI streams retires it under a hold.
 		if name.family == consumerDispatchCI || name.family == consumerRetention && name.generation < retentionGeneration {
 			return consumerDelete
 		}

@@ -71,7 +71,7 @@ func TestADrainingClientMakesNoStoreWhenStreamsAreOperatorMade(t *testing.T) {
 			require.Equal(t, row.writes, writes.Take(t), "the stream writes of a client that drains")
 			require.NoError(t, ageErr)
 			if len(row.writes) == 0 {
-				requireMissing(t, missingErr, "KV_legion_agents"+notMadeWords+sessionListenerRepair+variableRemoval+bucketNotFound, natsgo.ErrBucketNotFound)
+				requireMissing(t, missingErr, "KV_legion_agents"+notMadeWords+topologyJobRepair+bucketNotFound, natsgo.ErrBucketNotFound)
 				require.NoError(t, heldErr, "an open of a bucket its maker made at fewer copies")
 				require.Equal(t, time.Hour, age, "the age the bucket's maker gave it")
 			} else {
@@ -114,7 +114,7 @@ func TestARedialledConnectionMakesNoStoreWhenStreamsAreOperatorMade(t *testing.T
 	require.NoError(t, err)
 	writes := testnats.WatchStreamWrites(t, uri)
 	_, err = bus.EnsureKeyValue(t.Context(), redialled, js, &natsgo.KeyValueConfig{Bucket: bus.LegionAgentBucket, Storage: natsgo.FileStorage})
-	requireMissing(t, err, "KV_legion_agents"+notMadeWords+sessionListenerRepair+variableRemoval+bucketNotFound, natsgo.ErrBucketNotFound)
+	requireMissing(t, err, "KV_legion_agents"+notMadeWords+topologyJobRepair+bucketNotFound, natsgo.ErrBucketNotFound)
 	require.Empty(t, writes.Take(t), "the stream writes on the redialled connection")
 
 	age, err := bus.SetKeyValueMaxAge(t.Context(), first, client.JS(), bus.MergeStateBucket, 2*time.Hour)

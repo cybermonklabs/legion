@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
-	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/topology"
@@ -94,6 +93,9 @@ func (h *isolationHub) applied(t *testing.T, stores []topology.Store) []reconcil
 func (h *isolationHub) settle(t *testing.T, stores []topology.Store) {
 	t.Helper()
 	for _, store := range stores {
+		if store.Unresolved() {
+			continue
+		}
 		testnats.AwaitStreamCopies(t, h.admin, store.Name(), store.Config().Replicas)
 		for _, consumer := range store.Consumers {
 			testnats.AwaitConsumerCopies(t, h.admin, store.Name(), consumer.Config.Durable, consumerCopies(store, consumer))
@@ -151,8 +153,11 @@ func serviceOfKind(t *testing.T, kind config.NATSServiceKind) isolationService {
 	return isolationService{entry: entries[0], token: "test-token-" + string(kind), inbox: inbox}
 }
 
-// Applying as the topology service creates every declared store and durable. Removing only
-// clickhouse-ci's create permission from a copy of the grant makes Apply fail at that publish.
+// On an empty hub, applying as the topology service, with nothing held and missing stores made as a
+// stack that stands up from nothing does, creates every declared store and durable: the reserved
+// streams and the buckets a listener copies included, and the unresolved stores alone left out.
+// Removing only clickhouse-ci's create permission from a copy of the grant makes Apply fail at that
+// publish.
 func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 	t.Parallel()
 	binary := isolationBinary(t)
@@ -167,42 +172,34 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 	control := staticIdentity(t, "topology-without-consumer-create", natsgrant.TopologyInbox, restricted)
 	h := startIsolationHub(t, binary, []isolationService{service}, control)
 	conn, _ := service.connect(t, h.cluster.Servers[0].URL())
-	changes, err := reconcile.Apply(testwait.Context(t), conn, topology.Declared())
+	changes, err := reconcile.Apply(testwait.Context(t), conn, topology.Declared(), reconcile.Options{MakeMissing: true})
 	require.NoError(t, err)
-	want := []reconcile.Change{
-		{Stream: "KV_" + topology.ListenerStateBucket},
-		{Stream: topology.MeasureStream},
-		{Stream: "KV_legion_tasks"},
-		{Stream: "KV_envoy_private_projects"},
-		{Stream: topology.CIEventsStream},
-		{Stream: topology.CIEventsStream, Consumer: topology.ClickHouseCIDurable},
-		{Stream: "ENVOY_INTAKE_DELIVERIES"},
-		{Stream: "ENVOY_INTAKE_DELIVERIES", Consumer: "envoy-intake-github"},
-		{Stream: "ENVOY_INTAKE_DELIVERIES", Consumer: "envoy-intake-slack"},
-		{Stream: "OBJ_envoy_intake_bodies"},
-		{Stream: "KV_envoy_merge_state"},
-		{Stream: "KV_envoy_webhook_redelivery"},
-		{Stream: "KV_envoy_webhook_handled"},
-		{Stream: "KV_envoy_presence"},
-		{Stream: "KV_envoy_session_records"},
-		{Stream: "ENVOY_CI_COPIES"},
-		{Stream: "ENVOY_CI_COPIES", Consumer: "dispatch-ci"},
-		{Stream: "ENVOY_CI_RECEIPTS"},
-		{Stream: "ENVOY_CI_RECEIPTS", Consumer: "dispatch-ci-receipts"},
-		{Stream: "KV_" + native.FanoutBucket},
+	var made []reconcile.Change
+	var unresolved, owed []string
+	for _, store := range topology.Declared() {
+		if store.Unresolved() {
+			unresolved = append(unresolved, store.Name())
+			continue
+		}
+		made = append(made, reconcile.Change{Stream: store.Name()})
+		for _, consumer := range store.Consumers {
+			made = append(made, reconcile.Change{Stream: store.Name(), Consumer: consumer.Config.Durable})
+		}
 	}
-	for slice := range native.FanoutSlices {
-		want = append(want, reconcile.Change{Stream: "KV_" + native.FanoutBucket, Consumer: topology.FanoutRowsReaderName(slice)})
-	}
-	want = append(want,
-		reconcile.Change{Stream: "KV_" + topology.FanoutLivenessBucket},
-		reconcile.Change{Stream: native.MailboxStream},
-		reconcile.Change{Stream: native.MailboxStream, Consumer: topology.CatchupOldMailDurable})
-	require.Equal(t, want, changes)
+	changes = slices.DeleteFunc(changes, func(c reconcile.Change) bool {
+		if c.Owed != "" && c.Field == "" {
+			owed = append(owed, c.Stream)
+		}
+		return c.Owed != ""
+	})
+	require.Equal(t, made, changes)
+	require.Equal(t, unresolved, owed)
 	h.settle(t, topology.Declared())
-	differences, err := reconcile.Check(testwait.Context(t), conn, topology.Declared())
+	differences, err := reconcile.Check(testwait.Context(t), conn, topology.Declared(), reconcile.Options{})
 	require.NoError(t, err)
-	require.Empty(t, differences)
+	for _, difference := range differences {
+		require.NotEmpty(t, difference.Owed, "Check returned %v, which nothing owes", difference)
+	}
 
 	require.NoError(t, h.admin.DeleteConsumer(topology.CIEventsStream, topology.ClickHouseCIDurable, nats.Context(testwait.Context(t))))
 	h.cluster.AwaitMetaApplied(t)
@@ -211,7 +208,7 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 	defer cancel()
 	returned := make(chan error, 1)
 	go func() {
-		_, err := reconcile.Apply(ctx, limited, topology.Declared())
+		_, err := reconcile.Apply(ctx, limited, topology.Declared(), reconcile.Options{MakeMissing: true})
 		returned <- err
 	}()
 	create := createPrefix + "." + topology.CIEventsSubjects

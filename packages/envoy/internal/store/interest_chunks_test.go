@@ -770,21 +770,25 @@ func TestAReaperPassCollectsChunksWhenItsReapFailed(t *testing.T) {
 
 type headRefusingKeyValue struct {
 	natsgo.KeyValue
-	key string
+	key     string
+	refusal error
 }
 
-var errStorageRefused = &natsgo.APIError{Code: 503, ErrorCode: 10047, Description: "insufficient storage resources available"}
+var (
+	errStorageRefused = &natsgo.APIError{Code: 503, ErrorCode: 10047, Description: "insufficient storage resources available"}
+	errOutrunRefused  = &natsgo.APIError{Code: 400, ErrorCode: natsgo.JSErrCodeStreamWrongLastSequence, Description: "wrong last sequence: 7"}
+)
 
 func (kv headRefusingKeyValue) Create(key string, value []byte) (uint64, error) {
 	if key == kv.key {
-		return 0, errStorageRefused
+		return 0, kv.refusal
 	}
 	return kv.KeyValue.Create(key, value)
 }
 
 func (kv headRefusingKeyValue) Update(key string, value []byte, revision uint64) (uint64, error) {
 	if key == kv.key {
-		return 0, errStorageRefused
+		return 0, kv.refusal
 	}
 	return kv.KeyValue.Update(key, value, revision)
 }
@@ -798,7 +802,7 @@ func TestAWriteWhoseHeadTheBusRefusedLeavesNoChunkOfItsOwn(t *testing.T) {
 	longID := "ses_" + strings.Repeat("l", 4100)
 	for what, write := range map[string]func() error{
 		"by the server": func() error {
-			useKV(t, reg, headRefusingKeyValue{KeyValue: legacy, key: "ses_head_refused"})
+			useKV(t, reg, headRefusingKeyValue{KeyValue: legacy, key: "ses_head_refused", refusal: errStorageRefused})
 			_, err := reg.Upsert(Interest{SessionID: "ses_head_refused", MachineID: "m1"}, kvchunktest.Topics("refused", 400))
 			if !errors.Is(err, errStorageRefused) {
 				t.Fatalf("the write the server refused answered %v, want its refusal", err)
@@ -810,6 +814,29 @@ func TestAWriteWhoseHeadTheBusRefusedLeavesNoChunkOfItsOwn(t *testing.T) {
 			_, err := reg.Upsert(Interest{SessionID: longID, MachineID: "m1"}, kvchunktest.Topics("long", 400))
 			if !errors.Is(err, bus.ErrRefused) {
 				t.Fatalf("the write of a session id of %d bytes answered %v, want a bus.ErrRefused", len(longID), err)
+			}
+			return err
+		},
+		"by the guard, whose subject cannot be read": func() error {
+			const key = "ses_head_unreadable"
+			stream, subject := interestSubject(key)
+			useKV(t, reg, legacy)
+			reg.interestRequests = &claimGuardFixture{conn: conn, stream: stream, subject: subject, answers: map[string][]string{
+				claimStreamInfo: {claimLeaderInfo(t, stream, subject)},
+				claimMessageGet: {claimNoMessage},
+			}}
+			defer func() { reg.interestRequests = nil }()
+			_, err := reg.Upsert(Interest{SessionID: key, MachineID: "m1"}, kvchunktest.Topics("unreadable", 400))
+			if !errors.Is(err, bus.ErrUnreadableSubject) {
+				t.Fatalf("the write over a subject the leader lists and cannot read answered %v, want ErrUnreadableSubject", err)
+			}
+			return err
+		},
+		"as outrun, with no value held after it": func() error {
+			useKV(t, reg, headRefusingKeyValue{KeyValue: legacy, key: "ses_head_outrun", refusal: errOutrunRefused})
+			_, err := reg.Upsert(Interest{SessionID: "ses_head_outrun", MachineID: "m1"}, kvchunktest.Topics("outrun", 400))
+			if !errors.Is(err, bus.ErrWriteUnknown) {
+				t.Fatalf("the write the stream refused as outrun, over a subject that holds no value, answered %v, want ErrWriteUnknown", err)
 			}
 			return err
 		},

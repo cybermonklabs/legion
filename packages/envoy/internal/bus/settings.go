@@ -17,7 +17,7 @@ const (
 // make: set to 1, the program's start reads every stream and bucket it needs and makes none,
 // stopping, naming the store and the step that makes it, when one is missing (MissingStore), but
 // a missing copied bucket (CopiedBuckets), which is ErrBucketMissing here as everywhere, since
-// `envoy-infra buckets create` makes it; its client runs no keeper, a
+// no program of a deployment makes one; its client runs no keeper, a
 // bucket's age is left as its maker set it (SetKeyValueMaxAge, ClearKeyValueMaxAge), and the
 // retention switch sends no stream update (switchRetention). The topology Job makes each store
 // of its table (topology.Declared), and the hub's session listener, which runs with the setting
@@ -149,7 +149,7 @@ func ParseSessionMaxAge(raw string) (time.Duration, error) {
 	}
 	maxAge, err := time.ParseDuration(value)
 	if err != nil || maxAge <= 0 {
-		return 0, fmt.Errorf("invalid %s %q: want a positive Go duration such as 90m, or unset to leave the bucket's own maximum age", SessionMaxAgeEnvVar, value)
+		return 0, fmt.Errorf("invalid %s %q: want a positive Go duration such as 90m, or no value", SessionMaxAgeEnvVar, value)
 	}
 	return maxAge, nil
 }

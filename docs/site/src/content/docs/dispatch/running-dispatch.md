@@ -106,7 +106,7 @@ Set `ENVOY_STREAM_MAX_BYTES` on the listener alone.
 Dispatch ignores the setting and warns at startup if it is set.
 
 With `ENVOY_STREAMS_OPERATOR_MADE=1`, Dispatch makes no stream or bucket: it opens the existing redelivery bucket without creating it or raising its replicas.
-The topology Job (`envoy-infra topology apply`) makes that bucket from its table, and the hub's session listener makes the notification stream at its start.
+The topology Job (`envoy-infra topology apply`) makes that bucket from its table where `ENVOY_COPIED_BUCKET_REPAIR` tells it to, and the hub's session listener makes the notification stream at its start.
 A missing redelivery bucket does not end Dispatch's boot.
 It fails the sweep's open, and the next sweep tries again.
 The error names the bucket's stream and the topology Job; Dispatch creates nothing while it waits.
@@ -1250,6 +1250,23 @@ Four series show how writes wait for their turn on an issue, a document or a pro
 No request has a limit, in time or in number, but the write of an approved Going row, so `full` stays at 0 and `expired` counts such rows alone.
 `envoy_dispatch_owner_turn_held_seconds` is a histogram of the time that a write kept its turn, and `envoy_dispatch_owner_turn_longest_wait_seconds` is the longest wait since the server started.
 `envoy_dispatch_owner_turn_places_in_use`, which has no label, is how many writes of this server stand at a lock that another process holds, each with a connection: at most eight, or, in a pool of two to eight connections, one less than the pool has.
+
+`envoy_unreadable_subject_total{stream, writer}` counts each read that found a subject on which the stream's leader lists a message it does not return.
+Where the read guarded a write that expects an empty subject, or an act that an absent record would have started, that write or act was not made.
+The process registers the counter once, when it connects to NATS, with a series at 0 for each writer its settings open:
+
+- the client's stored-message reads (`dispatch` on `ENVOY_NOTIFICATIONS`) and guarded writes (`handover_record`, `takeover_record`, `kept_role_cursor` and `direct_send_receipt` on `ENVOY_NOTIFICATIONS`, and `consumer_name` on `KV_envoy_session_consumers`);
+- where Dispatch does not connect as a static NATS user, the private projects' writer (`private_projects` on `KV_envoy_private_projects`);
+- where the GitHub App's private key is loaded, the webhook redelivery sweep (`webhook_redelivery` on `KV_envoy_webhook_redelivery`), the merge-state reader (`merge_state` on `KV_envoy_merge_state`) and the CI reconcile's record writer (`ci_record` and `ci_pending_jobs` on `KV_envoy_ci_state`).
+
+The gauge `envoy_unreadable_subjects{stream, writer}` serves the counter's value at each scrape, at 0 from the same registration.
+Managed Prometheus drops the first sample it scrapes of a counter's series and keeps a gauge's, so read the gauge to see a first count.
+
+`envoy_store_full_refusals_total{store, method}` counts each write that a full store refused, once, by the store's stream (`ENVOY_NOTIFICATIONS` or `KV_<bucket>`) and the client's write (`publish`, `window_publish`, `window_request`, `put`, `create`, `update`, `delete` or `purge`).
+An outbox send that the full stream refused is counted here and is also a `failed` destination of the outbox.
+The process registers it when it connects to NATS, with each declared store's series at 0.
+The gauge `envoy_store_full_refusals{store, method}` serves its value at each scrape, at 0 from the same registration.
+A process with `DISPATCH_NATS_DISABLED=1` has none of these four series.
 
 Two series show how document writes leave their block index to the background pass.
 `envoy_dispatch_block_index_left_total` counts each version whose write left it, labelled `write` (`edit`, `upload` or `settlement`), `reason` and `actor`, the kind of actor that wrote.

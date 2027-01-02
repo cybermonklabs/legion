@@ -1,7 +1,6 @@
 package bustest
 
 import (
-	"context"
 	"slices"
 	"testing"
 	"time"
@@ -18,13 +17,6 @@ const (
 	StreamMaxBytes   = 8 << 20
 	DeployedStreamID = "deployed-id"
 )
-
-// ConnRequester makes the requests of a consumernames store on a connection that no bus client owns.
-type ConnRequester struct{ Conn *natsgo.Conn }
-
-func (r ConnRequester) Request(ctx context.Context, msg *natsgo.Msg) (*natsgo.Msg, error) {
-	return bus.RequestConfirmedMsgOnConn(ctx, r.Conn, msg)
-}
 
 func DeployedThreeCopyStream(change func(*natsgo.StreamConfig)) natsgo.StreamConfig {
 	deployed := natsgo.StreamConfig{

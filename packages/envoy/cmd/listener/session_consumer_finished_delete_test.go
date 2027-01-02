@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -89,7 +88,7 @@ func retireBeside(t *testing.T, admin *natsgo.Conn, sessionID string) string {
 		t.Fatal(err)
 	}
 	record.Retired = append(record.Retired, config.Name)
-	if _, err := consumernames.NewKVStore(bustest.ConnRequester{Conn: admin}).Write(ctx, sessionID, record, revision); err != nil {
+	if _, err := consumernames.NewKVStore(bus.ConnRequester{Conn: admin}).Write(ctx, sessionID, record, revision); err != nil {
 		t.Fatal(err)
 	}
 	return record.Current

@@ -49,7 +49,7 @@ func run(args []string) error {
 	tokenDir := flags.String("service-tokens", "", "the directory of the services' tokens: each file is named by an account and holds that account's token")
 	daemonProjects := flags.String("daemon-projects", "", "the verified daemon account's exchange row, account=PROJECT[,PROJECT]")
 	refuseFor := flags.Duration("refuse-services-for", 0, "how long after its first service request every service is refused")
-	operatorMade := flags.Bool("streams-operator-made", false, "answer every client but the operator and the topology service without a stream create, update, delete or restore, except that the two audit drills keep the delete of audit/drill, a stream that cannot exist")
+	operatorMade := flags.Bool("streams-operator-made", false, "answer every client but the operator and the topology service without a stream create, update, delete or restore and without a create or delete of a consumer of ENVOY_CI_EVENTS, except that the two audit drills keep the delete of audit/drill, a stream that cannot exist")
 	account := flags.String("account", "", "the hub account every client is placed in, as BROKER_NATS_ACCOUNT names it")
 	clickHouse := flags.String("clickhouse-issuer", "", "the public key ClickHouse's user JWTs are signed by, as BROKER_NATS_CLICKHOUSE_ISSUER names it")
 	clickHouseGrant := flags.String("clickhouse-grant", "", "a JSON file of the grant ClickHouse's reader is answered with in place of its own, for a negative control")

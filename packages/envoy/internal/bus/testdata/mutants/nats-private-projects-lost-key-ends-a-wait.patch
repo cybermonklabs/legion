@@ -3,7 +3,7 @@
 # must fail: TestAKeyThatAPassLostEndsNoWait
 --- a/packages/envoy/internal/dispatch/privateprojects/privateprojects.go
 +++ b/packages/envoy/internal/dispatch/privateprojects/privateprojects.go
-@@ -183,9 +183,6 @@
+@@ -187,9 +187,6 @@
  	for _, key := range result.Put {
  		listed[key] = projects[key].Newest
  	}
@@ -11,5 +11,5 @@
 -		delete(listed, key)
 -	}
  	w.logKeys(result)
- 	if result.Marked && (err == nil || result.RewritesFailed) {
- 		w.tellListed(listed)
+ 	if result.Unreadable > 0 && w.Unreadable != nil {
+ 		w.Unreadable(result.Unreadable)

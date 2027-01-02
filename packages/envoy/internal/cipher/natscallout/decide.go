@@ -59,14 +59,15 @@ type Deps struct {
 	Hold           *HoldView
 	// StreamsOperatorMade is BROKER_NATS_STREAMS_OPERATOR_MADE: true, every client but the operator
 	// and the topology service is answered its grant less any stream create, update, delete or
-	// restore (natsgrant.ForCallout), except that the two audit drills keep the delete of
-	// audit/drill, a stream that cannot exist. The topology service keeps natsgrant.Topology whole,
-	// the create and update of each stream of its table by name, the update of the log, to which it
-	// adds lanes, and the delete of topology.LeftoverStream, since the topology Job makes the first
-	// and removes the last. It is for a hub whose every other program beside the auth service
-	// starts with ENVOY_STREAMS_OPERATOR_MADE=1, reads its streams and makes none. False, the
-	// default, answers each its grant whole, stream calls included, so a program that makes its own
-	// streams keeps the calls its start sends.
+	// restore and any create or delete of a consumer of ENVOY_CI_EVENTS (natsgrant.ForCallout),
+	// except that the two audit drills keep the delete of audit/drill, a stream that cannot exist.
+	// The topology service keeps natsgrant.Topology whole, the create and update of each stream of
+	// its table by name, the create of each consumer declared there and the delete of
+	// topology.LeftoverStream, since the topology Job makes the first two and removes the last. It is
+	// for a hub whose every other program beside the auth service starts with
+	// ENVOY_STREAMS_OPERATOR_MADE=1, reads its streams and makes none. False, the default, answers
+	// each its grant whole, stream calls included, so a program that makes its own streams keeps the
+	// calls its start sends.
 	StreamsOperatorMade bool
 	ClickHouseIssuer    string
 	// wakeReaders are the readers the wake-advisories subscriber's grant enrolls
@@ -455,8 +456,8 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, us
 // service is refused but the operator's; the connection-cut login gets in too then, since an
 // unread end would else keep ended connections. Both last a minute at most then (loginEnd).
 // While Deps.StreamsOperatorMade is true, every answer but the operator's and the topology
-// service's is the grant so decided less any stream create, update, delete or restore
-// (natsgrant.ForCallout, applied to whatever natsgrant.Session with its role sends,
+// service's is the grant so decided less any stream create, update, delete or restore and any
+// create or delete of a consumer of ENVOY_CI_EVENTS (natsgrant.ForCallout, applied to whatever natsgrant.Session with its role sends,
 // Deps.NativeGrant or scopeGrant returns, never in place of them), except that the two audit
 // drills keep the delete of audit/drill, a stream that cannot exist, so no connection it admits
 // but those two makes or changes a stream, and only the operator's removes one, beside the topology

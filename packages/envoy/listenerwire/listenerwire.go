@@ -209,7 +209,7 @@ const (
 	// CodeStoreConflict: a bucket answered that the record changed under the listener's write, or
 	// is gone, or the record changed under every attempt of a write that then gave up.
 	CodeStoreConflict = "store_conflict"
-	// CodeStreamFull: the stream is full and stored nothing.
+	// CodeStreamFull: the stream, or a bucket the request writes, is full and stored nothing.
 	CodeStreamFull = "stream_full"
 	// CodeNotSent: nothing was sent, since the deployed stream does not capture the subject of the
 	// message, or the lookup of a copy stored under the message's key did not answer; the same

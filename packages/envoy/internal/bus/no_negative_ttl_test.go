@@ -60,9 +60,10 @@ func TestNoWriteIntoNotificationsCarriesANegativeTTL(t *testing.T) {
 	}
 
 	const role, previous, successor = "ttl-proof", "ses_ttl_previous", "ses_ttl_successor"
-	takeover := TakeoverSubject(role, previous, "attempt")
+	attempt := NewTakeoverAttempt(role, previous, "attempt")
+	takeover := attempt.Subject()
 	record := TakeoverRecord{Role: role, Previous: previous, ClaimedAt: time.Now().UnixMilli()}
-	if err := client.WriteTakeoverRecord(ctx, takeover, record); err != nil {
+	if err := client.WriteTakeoverRecord(ctx, attempt, record); err != nil {
 		t.Fatalf("A1 takeover record was not acknowledged: %v", err)
 	}
 	first := lastSequence(takeover)

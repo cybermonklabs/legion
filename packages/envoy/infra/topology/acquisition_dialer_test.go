@@ -38,6 +38,7 @@ func TestTopologyAcquisitionDetachesFromOtherServerReconnect(t *testing.T) {
 	conn := acquired.conn
 	t.Cleanup(conn.Close)
 	connected := conn.ConnectedUrlRedacted()
+	testnats.AllowReconnect(t, conn)
 	clk.Advance(12 * time.Second)
 	cancel()
 	require.NoError(t, conn.FlushWithContext(testwait.Context(t)))
@@ -82,6 +83,7 @@ func TestTopologyAcquisitionRejectsOtherServerReconnectAtSharedBound(t *testing.
 	clk.before = func() {
 		conn := testwait.Receive(t, "the pending acquisition to connect", connected)
 		testnats.OwnConnectTimeout(t, conn)
+		testnats.AllowReconnect(t, conn)
 		first.Cut()
 		second.AwaitAttempt(t, conn, 0)
 		ready <- conn

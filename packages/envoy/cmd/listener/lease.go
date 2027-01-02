@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 const (
@@ -224,6 +225,9 @@ type lease struct {
 	receiveUp      func() bool
 	reopen         func(context.Context) (bus.KeyValue, error)
 	disconnect     func()
+	leaderRequests func(bus.KeyValue) bus.Requester
+	unreadable     *metrics.Counter
+	storeFull      *metrics.Counter
 	reopening      bool
 	runCtx         context.Context
 	stop           context.CancelFunc
@@ -251,6 +255,9 @@ func newLease(kv bus.KeyValue, machineID, instance string, cfg leaseConfig, now 
 		wakes:        make(chan struct{}, 1),
 		lastRead:     now(),
 		reopen:       reopen,
+		leaderRequests: func(kv bus.KeyValue) bus.Requester {
+			return bus.ConnRequester{Conn: kv.Conn()}
+		},
 	}
 }
 
@@ -678,7 +685,17 @@ func (l *lease) clearDrained(ctx context.Context) error {
 		case behind:
 			return fmt.Errorf("read the released lease %s: %w", l.key, errLeaseUnproven)
 		case entry.Revision() == rev && recordOf(entry).id() == record.id():
-			if _, err := l.write(ctx, cleared, rev); err != nil && !bus.IsCASConflict(err) {
+			_, err := l.write(ctx, cleared, rev)
+			if bus.WrongLastSequenceAtZero(err) {
+				standing, readErr := l.standingAfter(ctx, err)
+				switch {
+				case readErr != nil:
+					err = readErr
+				case standing == rev:
+					err = l.bucket().ExpectedEmptyRefusal(l.key, err)
+				}
+			}
+			if err != nil && !bus.IsCASConflict(err) {
 				return fmt.Errorf("clear the binding of the released lease %s: %w", l.key, err)
 			}
 		}
@@ -754,7 +771,7 @@ func (l *lease) finishRelease(ctx context.Context, holding bool) (uint64, error)
 		}
 		l.doubt(claim)
 		place, at, _ := l.locate(ctx)
-		if place == leaseUntaken && bus.IsCASConflict(err) {
+		if place == leaseUntaken && contended(err) {
 			if waitErr := clock.Real().Sleep(ctx, leaseReadBackSpacing); waitErr != nil {
 				return 0, fmt.Errorf("mark lease %s released: %w", l.key, waitErr)
 			}
@@ -951,17 +968,81 @@ func (l *lease) stepDown() time.Duration {
 	return 0
 }
 
+const (
+	leaseStream           = "KV_" + bus.ListenerStateBucket
+	leaseUnreadableWriter = "listener_lease"
+)
+
+func leaseUnreadableSeries() []bus.UnreadableSeries {
+	return []bus.UnreadableSeries{{Stream: leaseStream, Writer: leaseUnreadableWriter}}
+}
+
+func (l *lease) subject() string { return "$KV." + bus.ListenerStateBucket + "." + l.key }
+
+func (l *lease) leader() bus.JetStreamAPI {
+	return bus.JetStreamAPI{Requests: l.leaderRequests(l.bucket()), Unreadable: l.unreadable}
+}
+
+// write puts record at rev. At 0 it asks the bucket's leader first (bus.CreateIfAbsent), since a read
+// answers "no record" also for one that the server cannot read.
 func (l *lease) write(ctx context.Context, record leaseRecord, rev uint64) (uint64, error) {
+	if rev > 0 {
+		return l.put(ctx, record, rev)
+	}
+	return bus.CreateIfAbsent(ctx, l.leader(), leaseStream, l.subject(), leaseUnreadableWriter, func(ctx context.Context, expected uint64) (uint64, error) {
+		return l.put(ctx, record, expected)
+	})
+}
+
+// writeLost puts record where no read found one for a whole TTL. A pod that holds the lease writes a new
+// record within that time, so this write needs no question to the leader before it.
+func (l *lease) writeLost(ctx context.Context, record leaseRecord) (uint64, error) {
+	next, err := l.put(ctx, record, 0)
+	if !bus.WrongLastSequenceAtZero(err) {
+		return next, err
+	}
+	if _, readErr := l.standingAfter(ctx, err); readErr != nil {
+		return 0, readErr
+	}
+	return 0, l.bucket().ExpectedEmptyRefusal(l.key, err)
+}
+
+// standingAfter is the revision of the lease's record at the bucket's leader, 0 for none, after a write
+// that the leader refused as "wrong last sequence: 0". That refusal names no newer record: the leader
+// found no record to read, or could not read the one that stands (bus.WrongLastSequenceAtZero).
+func (l *lease) standingAfter(ctx context.Context, refused error) (uint64, error) {
+	read, err := bus.ReadSubject(ctx, l.leader(), leaseStream, l.subject(), leaseUnreadableWriter)
+	if err != nil {
+		return 0, fmt.Errorf("%w (the stream answered %q)", err, refused.Error())
+	}
+	if read.Marker {
+		return 0, nil
+	}
+	return read.Seq, nil
+}
+
+// countFull counts a write that the full bucket refused. The lease has a connection of its own, which no
+// bus.Client serves, so its bucket handle counts nothing.
+func (l *lease) countFull(method string, err error) {
+	if store, full := bus.FullStoreName(err); full {
+		l.storeFull.Inc([2]string{"store", store}, [2]string{"method", method})
+	}
+}
+
+func (l *lease) put(ctx context.Context, record leaseRecord, rev uint64) (uint64, error) {
 	value, err := record.encode()
 	if err != nil {
 		return 0, fmt.Errorf("encode the lease record: %w", err)
 	}
 	var next uint64
+	method := "update"
 	if rev == 0 {
+		method = "create"
 		next, err = l.bucket().CreateWithin(ctx, l.key, value)
 	} else {
 		next, err = l.bucket().UpdateWithin(ctx, l.key, value, rev)
 	}
+	l.countFull(method, err)
 	if err != nil {
 		if lost := context.Cause(ctx); errors.Is(lost, bus.ErrRequestLostWithConnection) {
 			return next, lost
@@ -974,8 +1055,14 @@ func (l *lease) write(ctx context.Context, record leaseRecord, rev uint64) (uint
 	return next, nil
 }
 
+// contended reports whether another write of the lease refused this one.
+func contended(err error) bool {
+	return bus.IsCASConflict(err) || errors.Is(err, bus.ErrSubjectExists) || errors.Is(err, bus.ErrWriteUnknown)
+}
+
 func noStreamTook(err error) bool {
-	return errors.Is(err, nats.ErrNoStreamResponse) || errors.Is(err, jetstream.ErrNoStreamResponse)
+	return errors.Is(err, nats.ErrNoStreamResponse) || errors.Is(err, jetstream.ErrNoStreamResponse) ||
+		errors.Is(err, nats.ErrStreamNotFound) || errors.Is(err, jetstream.ErrStreamNotFound)
 }
 
 func (l *lease) doubt(claim *leaseClaim) {
@@ -1378,10 +1465,27 @@ func (l *lease) acquire(previous nats.KeyValueEntry, record leaseRecord, how lea
 	claim.record = record
 	l.claim = claim
 	l.mu.Unlock()
-	rev, err := l.write(ctx, record, claim.rev)
+	unseen := !l.absentLost
+	var rev uint64
+	var err error
+	if how == leaseTakenAbsent && !unseen {
+		rev, err = l.writeLost(ctx, record)
+	} else {
+		rev, err = l.write(ctx, record, claim.rev)
+	}
 	if err != nil {
 		l.doubt(claim)
-		if !bus.IsCASConflict(err) {
+		newer := errors.Is(err, bus.ErrSubjectExists)
+		if newer || unseen && errors.Is(err, bus.ErrUnreadableSubject) {
+			// The pod that wrote the record that this one did not read may hold the lease, so the next
+			// take waits out its term, as after a lost record.
+			l.absentLost, l.absentSince = true, start
+			if newer {
+				return 0
+			}
+			return l.cfg.standbyPoll
+		}
+		if !contended(err) {
 			l.noteFailure("take", err)
 			return l.cfg.standbyPoll
 		}
@@ -1432,7 +1536,10 @@ func (l *lease) lostRace(over leaseSighting, action string, err error) time.Dura
 		return 0
 	}
 	if now.Sub(l.lostTo.at) >= l.cfg.ttl {
-		l.noteFailure(action, fmt.Errorf("%w: %w", errLeaseWinnerUnseen, err))
+		if !bus.WrongLastSequenceAtZero(err) && !errors.Is(err, bus.ErrWriteUnknown) {
+			err = fmt.Errorf("%w: %w", errLeaseWinnerUnseen, err)
+		}
+		l.noteFailure(action, err)
 	}
 	return l.cfg.standbyPoll
 }
@@ -1492,6 +1599,7 @@ func (l *lease) writeMark(ctx context.Context, what, key string, mark any) error
 	}
 	kv := l.bucket()
 	if _, _, err := bus.BoundedOn(ctx, kv, func() (uint64, error) { return kv.PutWithin(ctx, key, value) }); err != nil {
+		l.countFull("put", err)
 		return fmt.Errorf("write the %s %s: %w", what, key, err)
 	}
 	return nil

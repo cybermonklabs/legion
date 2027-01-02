@@ -313,7 +313,7 @@ func loadWith(t *testing.T, values map[string]string) (Service, error) {
 	t.Helper()
 	t.Setenv("ENVOY_MACHINE_ID", "test-machine")
 	t.Setenv("NATS_URLS", "nats://127.0.0.1:4222")
-	for _, name := range []string{"ENVOY_NATS_REPLICAS", "ENVOY_STREAM_MAX_BYTES", "ENVOY_SESSION_MAX_AGE", "ENVOY_NOTIFICATIONS_RETENTION", ProfilePortEnvVar, RelayLogEnvVar, "ENVOY_LISTEN_HOST"} {
+	for _, name := range []string{"ENVOY_NATS_REPLICAS", "ENVOY_STREAM_MAX_BYTES", "ENVOY_SESSION_MAX_AGE", "ENVOY_COPIED_BUCKET_REPAIR", "ENVOY_NOTIFICATIONS_RETENTION", ProfilePortEnvVar, RelayLogEnvVar, "ENVOY_LISTEN_HOST"} {
 		if value, ok := values[name]; ok {
 			t.Setenv(name, value)
 		} else {
@@ -426,6 +426,7 @@ func TestLoadRefusesASettingItsParserRefuses(t *testing.T) {
 		{"ENVOY_NATS_REPLICAS", "6"},
 		{"ENVOY_STREAM_MAX_BYTES", "10GB"},
 		{"ENVOY_SESSION_MAX_AGE", "90"},
+		{"ENVOY_COPIED_BUCKET_REPAIR", "recreate"},
 		{ProfilePortEnvVar, "65536"},
 		{ProfilePortEnvVar, "-1"},
 		{ProfilePortEnvVar, "not-a-port"},

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"runtime"
+	"slices"
 	"testing"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
+	"github.com/sjawhar/envoy/topology"
 )
 
 type heldRefusalLog struct {
@@ -39,7 +41,22 @@ func startClusterInMemory(t *testing.T, config string) *testnats.Cluster {
 	if runtime.GOOS == "linux" {
 		t.Setenv("TEST_TMPDIR", "/dev/shm")
 	}
-	return testnats.StartClusterConfig(t, 3, config)
+	return testnats.StartClusterConfig(t, 3, fmt.Sprintf("jetstream { max_file_store: %d }\n", int64(testnats.LargeFileStoreLimit))+config)
+}
+
+func noRecord(context.Context) error { return nil }
+
+// declaredRows are the table's rows of those names, in the order given, which an apply follows.
+func declaredRows(t *testing.T, names ...string) []topology.Store {
+	t.Helper()
+	declared := topology.Declared()
+	rows := make([]topology.Store, 0, len(names))
+	for _, name := range names {
+		i := slices.IndexFunc(declared, func(store topology.Store) bool { return store.Name() == name })
+		require.GreaterOrEqual(t, i, 0, "the table declares no %s", name)
+		rows = append(rows, declared[i])
+	}
+	return rows
 }
 
 func TestTopologyRefusedRequestReturnsDuringOtherServerReconnect(t *testing.T) {
@@ -95,9 +112,10 @@ no_auth_user: "admin"
 			close(stderr.resume)
 		}
 	}()
+	testnats.AllowReconnect(t, conn)
 	held := &attempt{conn: conn, owner: acquired.owner, work: work, cancel: cancel}
 	defer held.close()
-	wait := &grantWait{held: held, clock: clk, stderr: stderr}
+	wait := &grantWait{held: held, start: noRecord, stores: declaredRows(t, "KV_envoy_listener", "ENVOY_MEASURE"), options: reconcile.Options{MakeMissing: true}, clock: clk, stderr: stderr}
 	type result struct {
 		changes []reconcile.Change
 		err     error

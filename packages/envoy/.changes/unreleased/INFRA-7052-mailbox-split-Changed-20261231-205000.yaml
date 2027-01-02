@@ -1,0 +1,37 @@
+kind: Changed
+body: |-
+  **Before you deploy,** check each `gcp:ClusteredNatsHub` that sets `streamMaxBytes` or `maxFileStoreGb`.
+  The topology table now needs 42.32 GiB of memory and 3,331.64 GiB of file store on each server. So the
+  hub refuses a `natsMemory` of `42Gi` or less and a `maxFileStoreGb` below 3332. The defaults are `43Gi`
+  and, with `streamMaxBytes`, 3332 with a `diskSizeGb` of 3703. GKE Autopilot runs `43Gi` with a `natsCpu`
+  of at least `6545m`.
+
+  A small hub whose stores `envoy-infra topology apply --max-store-bytes` caps leaves both inputs unset. Nothing
+  then compares it with the table: its file store is 90% of `diskSizeGb`, and its `natsMemory` stays as you set it.
+
+  **If the hub is to take webhooks,** first raise its `natsMemory` by 27.23 GiB and deploy it. Only then run
+  `envoy-infra topology apply` with `--webhook-intake` and the word `create:envoy_webhook_handled`, which makes
+  that bucket. The hub does not check this. The number is for 63.9 million subjects, the load that the bucket's limit of 25 GiB is for, and
+  not for ten times today's.
+
+  **`ENVOY_MAILBOXES` holds session mail alone.** Its row takes only `notifications.envoy.mailbox.session.>`,
+  keeps a message for 72 hours and holds 20 GB, enough at ten times today's load while at most one
+  session in ten has moved. It turns on neither a life for one message nor
+  the refusal of purges, since NATS takes neither setting back.
+
+  A run makes that stream and its reader `catchup-old-mail` only where `ENVOY_COPIED_BUCKET_REPAIR` is
+  `create` or `create:all`, or names the stream. Any other run names it as missing and exits 1. No run looks
+  at the login level: the native servers have to stand at level 8 or higher before one makes the stream.
+  If a hub already holds an `ENVOY_MAILBOXES` that captures
+  `notifications.envoy.mailbox.>` or has `allow_msg_ttl` on, delete that stream before you deploy, since
+  no run can update it to this row.
+
+  The table now declares the bucket `envoy_transfers`, which holds the records of session moves, at
+  1 GiB. The table's version is 6.
+
+  `topology apply` gives `envoy_transfers` an `envoy_stream_id` where it stands without one, since the
+  read service refuses a store without one. An `ENVOY_MAILBOXES` that stands without one gets it only
+  under `ENVOY_TOPOLOGY_HOLD=off`.
+time: 2026-12-31T20:50:00Z
+custom:
+  Issue: INFRA-7052

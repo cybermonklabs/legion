@@ -8,7 +8,7 @@
 // token's sub and in the principal_id of its https://sts.amazonaws.com/ claim; it refuses a key no --role names with
 // InvalidClientTokenId, as STS refuses an unknown key. It does not verify the signature. It serves its discovery
 // document and its key set, one RS256 key and one ES384 key, under --issuer, and writes one JSON line to stdout for
-// each call it answers.
+// each call it answers. To Secrets Manager's ListSecrets it answers that the account holds no secret.
 package main
 
 import (
@@ -131,6 +131,8 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		})
 	case r.Method == http.MethodGet && r.URL.Path == "/.well-known/jwks.json":
 		writeJSON(w, s.keys)
+	case r.Method == http.MethodPost && r.URL.Path == "/" && r.Header.Get("X-Amz-Target") == "secretsmanager.ListSecrets":
+		writeJSON(w, map[string]any{"SecretList": []any{}})
 	case r.Method == http.MethodPost && r.URL.Path == "/":
 		s.answer(w, r)
 	default:

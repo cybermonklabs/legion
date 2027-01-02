@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -18,9 +19,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/acpview"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natscred"
@@ -54,12 +57,14 @@ func (state *startupState) connectMessageBus() (closeNATS func()) {
 	if boot.NATSDisabled {
 		slog.Info("dispatch: NATS publisher disabled")
 	} else if runner.allows(jobNATSStreamPresence) {
+		state.unreadableSubjects = bus.RegisterUnreadableSubjects(state.met, dispatchUnreadableSeries(state.appCfg, !bus.ConnectsAsStaticUser(state.env.lookup))...)
+		state.storeFullRefusals = bus.RegisterStoreFullRefusals(state.met)
 		var outboxDialed <-chan outboxDial
 		if runner.allows(jobOutboxPublisher) {
 			outboxDialed = state.startOutboxDial()
 		}
 		var err error
-		natsClient, err = state.connectNATS("dispatch", bus.WithKeepInterval(boot.StreamKeepPeriod), state.natsTries.First())
+		natsClient, err = state.connectNATS("dispatch", append(state.refusalCounters(), bus.WithKeepInterval(boot.StreamKeepPeriod), state.natsTries.First())...)
 		if err != nil {
 			slog.Error("dispatch: connect NATS", "error", err)
 			state.exitBoot()
@@ -186,8 +191,9 @@ func (state *startupState) startOutboxDial() <-chan outboxDial {
 	inbox, laneWindow := outboxReplies(state.boot.MachineID, state.boot.OutboxLaneWindow)
 	state.outboxLaneWindow = laneWindow
 	dialed := make(chan outboxDial, 1)
+	extra := append(state.refusalCounters(), state.natsLogger(), state.natsTries.First())
 	go func() {
-		path, err := dialOutbox(state.envoyConfig.Envoy.NatsURLs, state.env.lookup, state.boot.NATSCredential, inbox, state.outboxRoundTrips.Observe, state.natsLogger(), state.natsTries.First())
+		path, err := dialOutbox(state.envoyConfig.Envoy.NatsURLs, state.env.lookup, state.boot.NATSCredential, inbox, state.outboxRoundTrips.Observe, extra...)
 		dialed <- outboxDial{path, err}
 	}()
 	return dialed
@@ -212,6 +218,23 @@ func dialOutbox(urls []string, lookup func(string) (string, bool), credential na
 	}
 	path.ObserveSends(observe)
 	return path, nil
+}
+
+const dispatchUnreadableWriter = "dispatch"
+
+func dispatchUnreadableSeries(app *auth.AppConfig, writesPrivateProjects bool) []bus.UnreadableSeries {
+	series := bus.ClientUnreadableSeries(dispatchUnreadableWriter)
+	if writesPrivateProjects {
+		series = append(series, bus.PrivateProjectsUnreadableSeries())
+	}
+	if app == nil || app.PEM == "" {
+		return series
+	}
+	return slices.Concat(series, redeliver.UnreadableSeries(), mergeStateUnreadableSeries(), ciReconcilerUnreadableSeries())
+}
+
+func (state *startupState) refusalCounters() []bus.ConnectOption {
+	return []bus.ConnectOption{bus.WithUnreadableSubjects(state.unreadableSubjects, dispatchUnreadableWriter), bus.WithStoreFullRefusals(state.storeFullRefusals)}
 }
 
 func dialAgentStream(name string, urls []string, lookup func(string) (string, bool), credential natscred.Credential, extra ...bus.DialOption) (*natsgo.Conn, error) {
@@ -322,4 +345,11 @@ func busGitHubRate(client *bus.Client) githubRateStore {
 
 func busGitHubRateReady(client *bus.Client) githubrateevents.Ready {
 	return client.ClickHouseDurableReads
+}
+
+func (state *startupState) countUnreadablePrivateProjects(keys int64) {
+	series := bus.PrivateProjectsUnreadableSeries()
+	for range keys {
+		bus.JetStreamAPI{Unreadable: state.unreadableSubjects}.CountUnreadable(series.Stream, series.Writer)
+	}
 }

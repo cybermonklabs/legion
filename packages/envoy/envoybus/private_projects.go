@@ -54,6 +54,8 @@ type ForeignEntry struct {
 // comparison, so the bucket holds each private project: Marked is true for an older mark too. NoProject names
 // the keys that it wrote again, and that are not in Put, because the key's deletion is not Dispatch's and the
 // database does not have the project.
+// Unreadable is how many keys it did not write because NATS lists a record of the key and no copy of the
+// stream gives it, so that a write could replace it unseen; the Sync answers an error too.
 // Lost names the keys that another process wrote or deleted first, so what they name now is not known.
 // RewritesFailed says, beside an error, that only writes of keys that it writes again as they stood failed, so
 // each key that a switch changes was written, refused or lost.
@@ -70,6 +72,7 @@ type PrivateProjectsSync struct {
 	Refused        []string
 	Lost           []string
 	Unexplained    []UnexplainedProject
+	Unreadable     int64
 }
 
 // ConnectPrivateProjects connects in the background. It still tries each server once before it
@@ -102,8 +105,8 @@ func (p *PrivateProjects) AwaitConnected(ctx context.Context) bool {
 // of every other one that is private or whose newest switch is not cancelled. Sync then writes the
 // key of each project whose newest switch is prepared or committed, as that switch's revision and
 // state, and deletes the key of each one whose newest switch is cancelled, both only over what it
-// read: that key, its delete marker or nothing. A key that the server refuses to write keeps no
-// other one from being written or deleted. A refusal by the grant ends the Sync, and so does a write
+// read: that key, its delete marker or nothing. A key that the server refuses to write, or whose
+// record it cannot read, keeps no other one from being written or deleted. A refusal by the grant ends the Sync, and so does a write
 // with no answer. All its writes have 2 seconds together, because the caller repairs the unexplained
 // projects after them. A project that no switch explains it answers, also beside the error of a write that
 // failed, and it never deletes the key of one, but can write it again as it stood (Rewritten).
@@ -129,6 +132,7 @@ func (p *PrivateProjects) Sync(ctx context.Context, read func(ctx context.Contex
 	result := PrivateProjectsSync{
 		Compared: synced.Compared, Overtaken: synced.Overtaken, Marked: synced.Marked, Complete: synced.Complete, RewritesFailed: synced.RewritesFailed,
 		Put: synced.Put, Deleted: synced.Deleted, NoProject: synced.NoProject, Rewritten: synced.Rewritten, Refused: synced.Refused, Lost: synced.Lost,
+		Unreadable: synced.Unreadable,
 	}
 	for _, entry := range synced.Foreign {
 		result.Foreign = append(result.Foreign, ForeignEntry(entry))

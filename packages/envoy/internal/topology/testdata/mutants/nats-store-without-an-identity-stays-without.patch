@@ -3,14 +3,15 @@
 # must fail: TestAStoresIdentity/IsGivenToAStoreThatHoldsNone
 # must fail: TestAStoresIdentity/IsGivenBesideTheKeysAndTheirMarker
 # must fail: TestAStoresIdentity/IsNewWhereAnOlderStepRemovedIt
---- a/packages/envoy/internal/topology/identity.go
-+++ b/packages/envoy/internal/topology/identity.go
-@@ -25,7 +25,7 @@
- 			config.Metadata[key] = value
+# must fail: TestTheNotificationStreamsIdentity/IsGivenOnceItsLeaderHasLedForAMinute
+--- a/packages/envoy/internal/topology/check.go
++++ b/packages/envoy/internal/topology/check.go
+@@ -295,7 +295,7 @@
+ 			}
  		}
  	}
--	if config.Metadata[bus.StreamIDMetadataKey] == "" {
-+	if config.Metadata[bus.StreamIDMetadataKey] == "" && deployed.Name == "" {
- 		config.Metadata[bus.StreamIDMetadataKey] = id.New()
- 	}
- 	return config
+-	if identifies {
++	if false {
+ 		f.add(metadataPrefix+topology.StreamIDMetadataKey, shown("a fresh identity"), shown("absent"), "", func(c *nats.StreamConfig) {
+ 			c.Metadata = withFreshIdentity(c.Metadata)
+ 		})

@@ -4,6 +4,7 @@ package bus
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -96,7 +97,12 @@ func TestForcedOrderASelectionBucketIsReadOnlyOnceTheMetaLeaderHasAppliedIt(t *t
 	id := "ses_forced_bucket_applied"
 	agent := contracts.LegacyAgentSubject(id)
 	seqs := r.publish(t, agent, 2)
-	start, err := r.consumers.Ensure(ctx, id, []string{agent}, seqs[0])
+	var start SessionConsumerStart
+	err = testwait.Until(t, "the stream's leader to answer the first registration", func() (error, bool) {
+		var err error
+		start, err = r.consumers.Ensure(ctx, id, []string{agent}, seqs[0])
+		return err, !errors.Is(err, ErrNoLeaderAnswer)
+	})
 	if err != nil {
 		t.Fatalf("the first registration after the rig was made: %v", err)
 	}

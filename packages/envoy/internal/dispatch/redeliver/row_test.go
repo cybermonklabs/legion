@@ -1,6 +1,8 @@
 package redeliver
 
 import (
+	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/nats-io/nats.go"
@@ -35,14 +37,15 @@ func jetStreamOf(t *testing.T, url string) (*nats.Conn, nats.JetStreamContext) {
 	return conn, js
 }
 
-// The topology table's redelivery row and OpenState make the same bucket. Over the row applied on
-// a three-member hub, OpenState at the deployment's three copies sends no stream create or update.
-// Over the bucket OpenState made at one copy, the apply refuses nothing and changes the copies
-// alone.
+// The topology table's redelivery row and OpenState make the same bucket but for its byte limit,
+// which OpenState leaves unset. Over the row applied on a three-member hub, OpenState at the
+// deployment's three copies sends no stream create or update. Over the bucket OpenState made at one
+// copy, the apply raises the copies and sets the table's stamps and the limit, since the bucket refuses
+// a new record when it is full and holds none.
 func TestApplyAndOpenStateAgreeOnTheRedeliveryBucket(t *testing.T) {
 	t.Parallel()
 	t.Run("the row applied, then OpenState", func(t *testing.T) {
-		cluster := testnats.StartCluster(t, 3)
+		cluster := testnats.LargeFileStoreLimit.StartCluster(t, 3)
 		url := cluster.Servers[0].URL()
 		conn, js := jetStreamOf(t, url)
 		envoybustest.ApplyTopology(t, conn, redeliveryRow(t))
@@ -56,14 +59,23 @@ func TestApplyAndOpenStateAgreeOnTheRedeliveryBucket(t *testing.T) {
 		}
 	})
 	t.Run("OpenState at one copy, then the row applied", func(t *testing.T) {
-		cluster := testnats.StartCluster(t, 3)
+		cluster := testnats.LargeFileStoreLimit.StartCluster(t, 3)
 		conn, js := jetStreamOf(t, cluster.Servers[0].URL())
 		if _, err := OpenState(testwait.Context(t), conn, js, 1); err != nil {
 			t.Fatalf("OpenState on an empty hub: %v", err)
 		}
-		changes := envoybustest.ApplyTopology(t, conn, redeliveryRow(t))
-		if len(changes) != 1 || changes[0].Stream != redeliveryStream || changes[0].Consumer != "" || changes[0].Field != "num_replicas" {
-			t.Fatalf("the apply over the bucket OpenState made returned %v, want the copies alone raised", changes)
+		row := redeliveryRow(t)
+		changes := envoybustest.ApplyTopology(t, conn, row)
+		limit := envoybustest.TopologyChange{Stream: redeliveryStream, Field: "max_bytes", From: "-1", To: strconv.FormatInt(row[0].Config().MaxBytes, 10)}
+		if !slices.Contains(changes, limit) {
+			t.Fatalf("the apply over the bucket OpenState made returned %v, want its first byte limit set: %v", changes, limit)
+		}
+		var fields []string
+		for _, change := range changes {
+			fields = append(fields, change.Stream+" "+change.Field)
+		}
+		if want := []string{redeliveryStream + " num_replicas", redeliveryStream + " max_bytes", redeliveryStream + " metadata.envoy.topology.inputs", redeliveryStream + " metadata.envoy.topology.version"}; !slices.Equal(fields, want) {
+			t.Fatalf("the apply over the bucket OpenState made returned %v, want the copies raised and the limit and the table's stamps set alone", changes)
 		}
 	})
 }

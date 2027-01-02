@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natscred"
 )
@@ -100,6 +101,7 @@ var (
 	ErrReconnecting              = bus.ErrReconnecting
 	ErrRefused                   = bus.ErrRefused
 	ErrRequestLostWithConnection = bus.ErrRequestLostWithConnection
+	ErrStoreFull                 = bus.ErrStoreFull
 	ErrStreamFull                = bus.ErrStreamFull
 	ErrStreamNotMade             = bus.ErrStreamNotMade
 	ErrSubscriptionHeld          = bus.ErrSubscriptionHeld
@@ -208,6 +210,10 @@ func StreamConfig() nats.StreamConfig {
 
 func MissingStore(stream string, operatorMade, processMakesIt bool, answer error) error {
 	return bus.MissingStore(stream, operatorMade, processMakesIt, answer)
+}
+
+func RegisterUnreadableSubjects(registry *metrics.Registry, series ...bus.UnreadableSeries) *metrics.Counter {
+	return bus.RegisterUnreadableSubjects(registry, series...)
 }
 
 func StreamCaptures(topic string) bool {

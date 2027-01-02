@@ -5,13 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -163,8 +166,61 @@ func writerStoredOn(t *testing.T, client *Client, subject string) uint64 {
 	return info.State.Subjects[subject]
 }
 
+func writerStoreReadsNothingOn(t *testing.T, client *Client, subject string) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	stored, err := client.JS().GetLastMsg(Stream, subject, nats.Context(ctx))
+	if err != nil {
+		t.Fatalf("read the message stored on %s: %v", subject, err)
+	}
+	if err := client.JS().DeleteMsg(Stream, stored.Sequence, nats.Context(ctx)); err != nil {
+		t.Fatalf("delete message %d on %s: %v", stored.Sequence, subject, err)
+	}
+}
+
 func TestExpectEmptyWritesUseTheGuard(t *testing.T) {
 	t.Parallel()
+	t.Run("A1", func(t *testing.T) {
+		t.Parallel()
+		const role, previous = "guarded-takeover", "ses_guarded_taken"
+		attempt := NewTakeoverAttempt(role, previous, id.New())
+		subject := attempt.Subject()
+		fixture := &writerGuardFixture{stream: Stream, subject: subject, answers: map[string][]string{
+			writerStreamInfo: {writerLeaderInfo(t, Stream, subject, true)},
+			writerMessageGet: {writerNoMessage},
+		}}
+		registry := metrics.New()
+		client := writerClient(t, registry, fixture)
+		if count, exported := writerSeries(t, registry, Stream, "takeover_record"); !exported || count != 0 {
+			t.Fatalf("before any write the series of the takeover record's writer reads %d, exported %t; want it exported at 0", count, exported)
+		}
+		record := TakeoverRecord{Role: role, Previous: previous, ClaimedAt: 1}
+
+		if err := client.WriteTakeoverRecord(testwait.Context(t), attempt, record); err != nil {
+			t.Fatalf("the first send on a fresh attempt id answered %v, want the record stored", err)
+		}
+		if info, get := fixture.askedFor(writerStreamInfo), fixture.askedFor(writerMessageGet); info != 0 || get != 0 {
+			t.Fatalf("the first send on a fresh attempt id made %d filtered stream info reads and %d last-message gets, want none", info, get)
+		}
+		if stored := writerStoredOn(t, client, subject); stored != 1 {
+			t.Fatalf("the stream holds %d messages on %s after the first send, want its record", stored, subject)
+		}
+		writerStoreReadsNothingOn(t, client, subject)
+
+		err := client.WriteTakeoverRecord(testwait.Context(t), attempt, record)
+		if !errors.Is(err, ErrUnreadableSubject) {
+			t.Fatalf("the resend on the attempt over a subject the leader lists and cannot read answered %v, want ErrUnreadableSubject", err)
+		}
+		if info, get := fixture.askedFor(writerStreamInfo), fixture.askedFor(writerMessageGet); info == 0 || get == 0 {
+			t.Fatalf("the resend made %d filtered stream info reads and %d last-message gets, want both reads", info, get)
+		}
+		if stored := writerStoredOn(t, client, subject); stored != 0 {
+			t.Fatalf("the stream holds %d messages on %s after the resend, want none: the resend was sent over an unreadable subject", stored, subject)
+		}
+		if count, _ := writerSeries(t, registry, Stream, "takeover_record"); count != 1 {
+			t.Fatalf("the series of the takeover record's writer reads %d, want 1", count)
+		}
+	})
 	t.Run("A2", func(t *testing.T) {
 		t.Parallel()
 		const role, previous, successor = "guarded-handover", "ses_guarded_replaced", "ses_guarded_successor"
@@ -190,4 +246,97 @@ func TestExpectEmptyWritesUseTheGuard(t *testing.T) {
 			t.Fatalf("the series of the handover record's writer reads %d, want 1", count)
 		}
 	})
+	t.Run("private_projects", func(t *testing.T) {
+		t.Parallel()
+		const stream, unreadable, readable = "KV_" + PrivateProjectsBucket, "XX", "YY"
+		subject := "$KV." + PrivateProjectsBucket + "." + unreadable
+		fixture := &writerGuardFixture{stream: stream, subject: subject, answers: map[string][]string{
+			writerStreamInfo: {writerLeaderInfo(t, stream, subject, true)},
+			writerMessageGet: {writerNoMessage},
+		}}
+		kv, err := writerClient(t, metrics.New(), fixture).JS().CreateKeyValue(&nats.KeyValueConfig{Bucket: PrivateProjectsBucket, History: 1})
+		if err != nil {
+			t.Fatalf("create the private-projects bucket: %v", err)
+		}
+		first, err := kv.Put(readable, []byte("1 committed"))
+		if err != nil {
+			t.Fatalf("put %s: %v", readable, err)
+		}
+
+		// The server holds nothing on the unreadable key's subject, so it accepts a write at revision 0,
+		// as a leader that cannot open the record's block does.
+		writer, err := ConnectPrivateProjects([]string{testnats.URL(t)})
+		if err != nil {
+			t.Fatalf("connect the private-projects writer: %v", err)
+		}
+		t.Cleanup(writer.Close)
+		writer.client.subjectGuard.Requests = fixture
+		synced, err := writer.Sync(testwait.Context(t), func(context.Context, map[string]int64) (map[string]ProjectPrivacy, error) {
+			return map[string]ProjectPrivacy{
+				unreadable: {Explained: true, Newest: 5, NewestState: switchCommitted},
+				readable:   {Explained: true, Newest: 2, NewestState: switchCommitted},
+			}, nil
+		})
+		if !errors.Is(err, ErrUnreadableSubject) || IsCASConflict(err) {
+			t.Fatalf("a Sync over a key the leader lists and cannot read answered %v, want ErrUnreadableSubject and no conflict", err)
+		}
+		if info, get := fixture.askedFor(writerStreamInfo), fixture.askedFor(writerMessageGet); info == 0 || get == 0 {
+			t.Fatalf("the Sync made %d filtered stream info reads and %d last-message gets of the key, want both reads", info, get)
+		}
+		if synced.Unreadable != 1 {
+			t.Fatalf("the Sync counts %d unreadable keys, want 1", synced.Unreadable)
+		}
+		if entry, err := kv.Get(unreadable); !errors.Is(err, nats.ErrKeyNotFound) {
+			t.Fatalf("the bucket holds %v under %s (%v), want nothing: the write was sent over an unreadable key", entry, unreadable, err)
+		}
+		entry, err := kv.Get(readable)
+		if err != nil {
+			t.Fatalf("read %s: %v", readable, err)
+		}
+		if string(entry.Value()) != "2 committed" || entry.Revision() <= first || !slices.Equal(synced.Put, []string{readable}) {
+			t.Fatalf("%s reads %q at revision %d, and the Sync says that it put %q; want its update over revision %d beside the refused key", readable, entry.Value(), entry.Revision(), synced.Put, first)
+		}
+		if _, err := kv.Get(PrivateProjectsSyncedKey); !errors.Is(err, nats.ErrKeyNotFound) {
+			t.Fatalf("the read of the completion marker answered %v, want none while a private project has no key that a listener can read", err)
+		}
+	})
+	const sendMessage = "6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4a"
+	sendAttempt := DirectSendAttempt{Session: "ses_guarded_send", Message: sendMessage, Attempt: 1}
+	sendPublication := DirectSendPublication{StreamID: "guardedstream", Sequence: 7, EventID: "evt_guarded_send",
+		Epoch: "receipt-v1-26e7bc18-8092-4c8f-aec8-25f9528cbe7e.09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"}
+	for _, row := range []struct {
+		name, subject string
+		write         func(ctx context.Context, client *Client) error
+	}{
+		{"A17_origin", "envoy.private.direct_send.origin.ses_guarded_send." + sendMessage + ".1", func(ctx context.Context, client *Client) error {
+			return client.RecordDirectSendOrigin(ctx, sendAttempt, sendPublication)
+		}},
+		{"A17_handled", "envoy.private.direct_send.handled.ses_guarded_send." + sendMessage + ".1.guardedstream.7.evt_guarded_send", func(ctx context.Context, client *Client) error {
+			return client.RecordDirectSendHandling(ctx, sendAttempt, sendPublication, "09cfdc3a-615f-4751-b4b8-0a4a6ac331c8", "ABCDEFGHIJKLMNOPQRSTUVWXYZ", time.Unix(1_767_225_600, 0))
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			fixture := &writerGuardFixture{stream: Stream, subject: row.subject, answers: map[string][]string{
+				writerStreamInfo: {writerLeaderInfo(t, Stream, row.subject, true)},
+				writerMessageGet: {writerNoMessage},
+			}}
+			registry := metrics.New()
+			client := writerClient(t, registry, fixture)
+			if count, exported := writerSeries(t, registry, Stream, "direct_send_receipt"); !exported || count != 0 {
+				t.Fatalf("before any write the series of the direct Send receipt's writer reads %d, exported %t; want it exported at 0", count, exported)
+			}
+
+			err := row.write(testwait.Context(t), client)
+			if !errors.Is(err, ErrUnreadableSubject) {
+				t.Fatalf("the record over a subject the leader lists and cannot read answered %v, want ErrUnreadableSubject", err)
+			}
+			if stored := writerStoredOn(t, client, row.subject); stored != 0 {
+				t.Fatalf("the stream holds %d messages on %s, want none: the write was sent over an unreadable subject", stored, row.subject)
+			}
+			if count, _ := writerSeries(t, registry, Stream, "direct_send_receipt"); count != 1 {
+				t.Fatalf("the series of the direct Send receipt's writer reads %d, want 1", count)
+			}
+		})
+	}
 }

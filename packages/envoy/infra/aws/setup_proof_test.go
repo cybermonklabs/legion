@@ -270,6 +270,8 @@ func (s *awsSetup) startAuthService(t *testing.T, r *setupRig) {
 		"BROKER_NATS_URLS": strings.Join(s.urls, ","), "BROKER_NATS_SERVICES": strings.Join(entries, " "),
 		"BROKER_AWS_OIDC_ISSUER": "https://" + setupSTS, "BROKER_NATS_AWS_AUDIENCE": setupAudience,
 		"BROKER_NATS_LEGION_PROJECTS": setupProject, "BROKER_NATS_LISTENER_MACHINE_IDS": setupMachine + ",dispatch",
+		"AWS_ENDPOINT_URL_SECRETS_MANAGER": "https://" + setupSTS,
+		"BROKER_SECRETS_KMS_KEY_ARN":       "arn:aws:kms:us-west-2:" + setupAccount + ":key/0c12d44a-980a-4d32-9cf6-16091579166a",
 	}
 	for setting, pair := range map[string]nkeys.KeyPair{"BROKER_NATS_SEED_FILE": s.keys.auth, "BROKER_NATS_ISSUER_SEED_FILE": s.keys.issuer, "BROKER_NATS_XKEY_SEED_FILE": s.keys.xkey} {
 		path := "/run/secrets/" + strings.ToLower(setting)

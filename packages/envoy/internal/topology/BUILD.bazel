@@ -31,13 +31,13 @@ go_library(
     name = "topology",
     srcs = [
         "apply.go",
+        "captures.go",
         "check.go",
         "create.go",
         "filestore.go",
         "identity.go",
         "lanes.go",
         "leftovers.go",
-        "readers.go",
         "topology.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/topology",
@@ -59,12 +59,21 @@ go_test(
         "byte_cap_test.go",
         "create_test.go",
         "export_test.go",
+        "first_creation_test.go",
+        "first_limit_test.go",
+        "forced_order_lower_empty_test.go",
+        "full_bucket_test.go",
+        "hold_test.go",
         "identity_test.go",
         "isolation_test.go",
         "lanes_test.go",
         "leftovers_test.go",
+        "limit_lowering_test.go",
+        "lower_empty_test.go",
+        "mailbox_stream_test.go",
         "presence_row_test.go",
-        "readers_test.go",
+        "provision_test.go",
+        "read_back_test.go",
         "session_records_row_test.go",
         "show_internal_test.go",
         "topology_test.go",
@@ -81,6 +90,7 @@ go_test(
     env = _CALLOUTD_ENV,  # keep
     shards = 1,  # keep
     shared_inner = True,  # keep
+    visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
         "//packages/envoy/eventline",
         "//packages/envoy/eventline/eventlinetest",
@@ -197,10 +207,25 @@ go_control_run_test(
     size = "small",
     timeout = "short",
     env = _CALLOUTD_ENV,
-    filter = "TestFanoutsRowStoreAloneCarriesAnIdentity",
-    library = "//packages/envoy/topology",
-    message = "apply gave the store of fan-out's rows no identity",
+    filter = "TestEachOfFanoutsStoresKeepsAnIdentityOfItsOwn",
+    library = ":topology",
+    message = "metadata.envoy_stream_id is absent and not a fresh identity",
     patch = "faults/fanout-store-without-identity.patch",
+    services = [],
+    target_compatible_with = ["@platforms//os:linux"],
+    test = ":topology_test_shard_1",
+)
+
+# keep
+go_control_run_test(
+    name = "control_full_bucket_drops_its_oldest_key",
+    size = "small",
+    timeout = "short",
+    env = _CALLOUTD_ENV,
+    filter = "TestABucketTheProvisioningStepMadeRefusesAPutAtItsByteLimitAndKeepsEveryKey",
+    library = "//packages/envoy/topology",
+    message = "want nats-server's full-store refusal (10077, maximum bytes exceeded)",
+    patch = "faults/full-bucket-drops-its-oldest-key.patch",
     services = [],
     target_compatible_with = ["@platforms//os:linux"],
     test = ":topology_test_shard_1",
@@ -213,5 +238,8 @@ control_run_inventory_test(
     timeout = "short",
     patches = glob(["faults/*.patch"]),
     roots = ["packages/envoy/internal/topology/faults/"],
-    runs = [":control_fanout_store_without_identity"],
+    runs = [
+        ":control_fanout_store_without_identity",
+        ":control_full_bucket_drops_its_oldest_key",
+    ],
 )

@@ -1,35 +1,26 @@
 package topology
 
 import (
-	"strings"
+	"maps"
 
-	"github.com/nats-io/nats.go"
-
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/topology"
 )
 
-func newStream(store topology.Store) nats.StreamConfig {
-	return declaredFor(store, nats.StreamConfig{})
+func createConfig(store topology.Store) topology.WireConfig {
+	config := store.CreateConfig()
+	config.MaxBytes = cappedBytes(config.MaxBytes, store.MaxBytesCap, 0)
+	config.Metadata = withFreshIdentity(config.Metadata)
+	return config
 }
 
-func declaredFor(store topology.Store, deployed nats.StreamConfig) nats.StreamConfig {
-	config := store.Config()
-	config.MaxBytes = cappedBytes(config.MaxBytes, store.MaxBytesCap, deployed.MaxBytes)
-	if !store.CarriesStreamID() {
-		return config
+func withFreshIdentity(metadata map[string]string) map[string]string {
+	given := maps.Clone(metadata)
+	if given == nil {
+		given = map[string]string{}
 	}
-	config.Metadata = bus.OwnMetadata(config.Metadata, 1)
-	for key, value := range deployed.Metadata {
-		if key == bus.StreamIDMetadataKey || strings.HasPrefix(key, topology.RecoveryMetadataPrefix) {
-			config.Metadata[key] = value
-		}
-	}
-	if config.Metadata[bus.StreamIDMetadataKey] == "" {
-		config.Metadata[bus.StreamIDMetadataKey] = id.New()
-	}
-	return config
+	given[topology.StreamIDMetadataKey] = id.New()
+	return given
 }
 
 func cappedBytes(declared, limit, deployed int64) int64 {

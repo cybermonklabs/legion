@@ -71,8 +71,8 @@ func (s *Sweeper) sweepUntilComplete(ctx context.Context) bool {
 
 func (s *Sweeper) claimRuns() (bool, error) {
 	now := s.now()
-	open, _, err := s.openDue(now, now.Add(claimDeadline()), true)
-	return slices.ContainsFunc(open, func(stored openRecord) bool {
+	open, _, whole, err := s.openDue(now, now.Add(claimDeadline()), true)
+	return !whole || slices.ContainsFunc(open, func(stored openRecord) bool {
 		return stored.record.InFlight && now.Before(stored.record.claimEndsAt())
 	}), err
 }

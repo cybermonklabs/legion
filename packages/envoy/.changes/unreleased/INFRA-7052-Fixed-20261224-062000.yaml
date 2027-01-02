@@ -29,7 +29,7 @@ body: |-
   leave the winner's topic absent. Ordinary registration does not rebuild
   role topics from claims, and renewal writes no interest row; a later registration repairs the
   topic only if it requests it, or an explicit successful re-claim can merge it into a valid
-  registered row. The kept-role cursor, the CI read request, `cievidence/kvask`'s
+  registered row. The CI read request, `cievidence/kvask`'s
   `Ask`, the spent DPoP proof and the webhook redelivery state answer that refusal as their store
   being unavailable, never as another writer's win.
 time: 2026-12-24T06:20:00Z

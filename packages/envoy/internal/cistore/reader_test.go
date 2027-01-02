@@ -175,7 +175,7 @@ func missingBucketErrors(logs *logtest.Recorder) []string {
 
 func wantMissingBucketLines(t *testing.T, logs *logtest.Recorder, when string, want int) {
 	t.Helper()
-	const words = "KV_envoy_ci_state: bucket is missing; only `envoy-infra buckets create` creates it"
+	const words = "KV_envoy_ci_state: bucket is missing; no listener creates a bucket it copies: nats: bucket not found; `envoy-infra buckets create` makes it"
 	named := missingBucketErrors(logs)
 	if len(named) != want {
 		t.Fatalf("%s: the reader wrote %d lines, want %d: %q", when, len(named), want, named)

@@ -68,7 +68,7 @@ func TestWebhookRepeatConcurrentAttemptCannotConfirmActiveWork(t *testing.T) {
 	testwait.Receive(t, "the first attempt to reach its last write", entered)
 	active := &repeatSignalWriter{ResponseRecorder: httptest.NewRecorder()}
 	second.ServeHTTP(wrappedRepeatWriter{ResponseWriter: active}, request())
-	wantFailureAnswer(t, "in-progress repeat", active.ResponseRecorder, listenerwire.CodeMaybeStored)
+	wantFailureAnswer(t, "in-progress repeat", active.ResponseRecorder, "service unavailable", listenerwire.CodeMaybeStored)
 	if active.uncountedStatus != http.StatusServiceUnavailable {
 		t.Fatalf("in-progress repeat marked status %d as uncounted, want 503", active.uncountedStatus)
 	}
@@ -159,7 +159,7 @@ func TestWebhookRepeatSignalExcludesOtherFailures(t *testing.T) {
 			handler := GitHubHandler("s", "@legion", "", &mockPublisher{err: tc.err}, &mockRecorder{},
 				bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithGitHubRepeatGuard(tc.guard))
 			handler.ServeHTTP(answer, req)
-			wantFailureAnswer(t, tc.name, answer.ResponseRecorder, tc.code)
+			wantFailureAnswer(t, tc.name, answer.ResponseRecorder, "service unavailable", tc.code)
 			if answer.uncountedStatus != 0 {
 				t.Fatal("an unrelated failure signalled a repeat or a no-op")
 			}

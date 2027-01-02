@@ -79,9 +79,9 @@ func TestATakeoverThatNobodyCanJudgeStaysDuePastItsTime(t *testing.T) {
 			t.Parallel()
 			rig := newSidesRig(t, onListener(sidesSmall), row.rest)
 			ctx, cfg := testwait.Context(t), *rig.deps.delivery
-			subject := bus.TakeoverSubject(sidesRole, sidesHolder, "one")
+			attempt := bus.NewTakeoverAttempt(sidesRole, sidesHolder, "one")
 			record := bus.TakeoverRecord{Role: sidesRole, Previous: sidesHolder, ClaimedAt: time.Now().Add(-2 * takeoverRecordLife).UnixMilli()}
-			if err := cfg.client.WriteTakeoverRecord(ctx, subject, record); err != nil {
+			if err := cfg.client.WriteTakeoverRecord(ctx, attempt, record); err != nil {
 				t.Fatal(err)
 			}
 			keepOneFor(t, rig, sidesHolder)

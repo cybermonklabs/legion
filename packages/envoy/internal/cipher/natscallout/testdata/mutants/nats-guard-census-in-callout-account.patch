@@ -3,7 +3,7 @@
 # must fail: TestTheGuardAdmitsOnlyTheHoldCensusException/census-in-callout-account
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -395,7 +395,7 @@
+@@ -543,7 +543,7 @@
  	if system && natsgrant.IsConnectionCut(d.Grant) {
  		return nil
  	}

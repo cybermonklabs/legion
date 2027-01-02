@@ -3,10 +3,10 @@
 # must fail: TestARewriteWithoutAnAnswerHoldsUpNoWait
 --- a/packages/envoy/internal/dispatch/privateprojects/privateprojects.go
 +++ b/packages/envoy/internal/dispatch/privateprojects/privateprojects.go
-@@ -187,7 +187,7 @@
- 		delete(listed, key)
+@@ -194,7 +194,7 @@
+ 	if result.Unreadable > 0 && w.Unreadable != nil {
+ 		w.Unreadable(result.Unreadable)
  	}
- 	w.logKeys(result)
 -	if result.Marked && (err == nil || result.RewritesFailed) {
 +	if result.Marked && err == nil {
  		w.tellListed(listed)

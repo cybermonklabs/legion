@@ -16,6 +16,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func TestTopologyApplyRefusesSelectedStoresBesideARecord(t *testing.T) {
+	t.Setenv("ENVOY_TOPOLOGY_REPORT", "envoy/envoy-topology-report")
+	var stderr bytes.Buffer
+	args := []string{"apply", "--servers", "nats://127.0.0.1:4222", "--seed-file", "fixture", "--stores", "ENVOY_MEASURE"}
+	require.Equal(t, 2, command.Command(testwait.Context(t), args, io.Discard, &stderr), stderr.String())
+	require.Contains(t, stderr.String(), "ENVOY_TOPOLOGY_REPORT records a run over the whole set")
+}
+
 func TestTopologyApplySelectedStoresPreservesExistingMessagesAndSkipsOtherStores(t *testing.T) {
 	seed, key := testnats.User(t)
 	cluster := testnats.StartClusterConfigWithSeed(t, 3, fmt.Sprintf("authorization { users: [ { nkey: %q } ] }\n", key), seed)
@@ -26,6 +34,7 @@ func TestTopologyApplySelectedStoresPreservesExistingMessagesAndSkipsOtherStores
 	js, err := conn.JetStream()
 	require.NoError(t, err)
 	seedFile := writeFile(t, t.TempDir(), "runtime.seed", seed)
+	t.Setenv("ENVOY_COPIED_BUCKET_REPAIR", "create")
 	ctx := testwait.Context(t)
 	call := func(word, names string) (int, string) {
 		var stderr bytes.Buffer

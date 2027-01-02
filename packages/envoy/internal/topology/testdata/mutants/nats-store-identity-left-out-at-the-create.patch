@@ -4,12 +4,11 @@
 # must fail: TestAStoresIdentity/IsMadeByCreateOnly
 --- a/packages/envoy/internal/topology/identity.go
 +++ b/packages/envoy/internal/topology/identity.go
-@@ -11,7 +11,7 @@
- )
- 
- func newStream(store topology.Store) nats.StreamConfig {
--	return declaredFor(store, nats.StreamConfig{})
-+	return store.Config()
+@@ -10,7 +10,6 @@
+ func createConfig(store topology.Store) topology.WireConfig {
+ 	config := store.CreateConfig()
+ 	config.MaxBytes = cappedBytes(config.MaxBytes, store.MaxBytesCap, 0)
+-	config.Metadata = withFreshIdentity(config.Metadata)
+ 	return config
  }
  
- func declaredFor(store topology.Store, deployed nats.StreamConfig) nats.StreamConfig {

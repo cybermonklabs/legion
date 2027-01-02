@@ -30,13 +30,14 @@ func (e *APIError) Error() string {
 }
 
 const (
-	errCodeStreamNotFound         = 10059
-	errCodeConsumerNotFound       = 10014
-	errCodeConsumerDoesNotExist   = 10149
-	errCodeStreamNameExists       = 10058
-	errCodeConsumerExists         = 10148
-	ErrCodeTemporarilyUnavailable = 10008
-	ErrCodeNoSuitablePeers        = 10005
+	errCodeStreamNotFound           = 10059
+	errCodeConsumerNotFound         = 10014
+	errCodeConsumerDoesNotExist     = 10149
+	errCodeStreamNameExists         = 10058
+	errCodeConsumerExists           = 10148
+	ErrCodeTemporarilyUnavailable   = 10008
+	ErrCodeNoSuitablePeers          = 10005
+	errCodeStorageResourcesExceeded = 10047
 )
 
 func isAPIError(err error, code uint16) bool {
@@ -132,19 +133,25 @@ func request(ctx context.Context, conn Requester, subject string, body []byte, a
 
 type rawConfig map[string]json.RawMessage
 
+// heldConfig is a stream or a consumer as the hub holds it, with what a stream stores.
 type heldConfig struct {
-	Config  rawConfig              `json:"config"`
-	Cluster *jetstream.ClusterInfo `json:"cluster"`
-	Now     time.Time              `json:"ts"`
-	State   struct {
-		LastSeq   uint64 `json:"last_seq"`
-		Consumers int    `json:"consumer_count"`
-	} `json:"state"`
-	NumWaiting int `json:"num_waiting"`
+	config  rawConfig
+	stored  storedState
+	cluster *jetstream.ClusterInfo
+	now     time.Time
+	// waiting is how many pulls a consumer holds.
+	waiting int
 }
 
 func (h heldConfig) fromSettledLeader() bool {
-	return h.Cluster.LeaderSince == nil || h.Now.Sub(*h.Cluster.LeaderSince) >= settledTerm
+	return h.cluster.LeaderSince == nil || h.now.Sub(*h.cluster.LeaderSince) >= settledTerm
+}
+
+type storedState struct {
+	Messages  uint64 `json:"messages"`
+	Bytes     uint64 `json:"bytes"`
+	LastSeq   uint64 `json:"last_seq"`
+	Consumers int    `json:"consumer_count"`
 }
 
 type UnansweredRead struct {
@@ -162,7 +169,13 @@ var errReadBound = errors.New("the read's bound passed")
 func readConfig(ctx context.Context, conn Requester, subject string, missing uint16) (heldConfig, bool, int, error) {
 	bounded, cancel := context.WithTimeoutCause(ctx, requestTimeout, errReadBound)
 	defer cancel()
-	var answer heldConfig
+	var answer struct {
+		Config  rawConfig              `json:"config"`
+		State   storedState            `json:"state"`
+		Cluster *jetstream.ClusterInfo `json:"cluster"`
+		Now     time.Time              `json:"ts"`
+		Waiting int                    `json:"num_waiting"`
+	}
 	err := request(bounded, conn, subject, nil, &answer)
 	code := answerCode(err)
 	if code == int(missing) {
@@ -177,7 +190,7 @@ func readConfig(ctx context.Context, conn Requester, subject string, missing uin
 	if answer.Config == nil {
 		return heldConfig{}, false, code, fmt.Errorf("the answer on %s holds no config", subject)
 	}
-	return answer, true, code, nil
+	return heldConfig{config: answer.Config, stored: answer.State, cluster: answer.Cluster, now: answer.Now, waiting: answer.Waiting}, true, code, nil
 }
 
 func legacyConfig[C any](held rawConfig) (C, error) {

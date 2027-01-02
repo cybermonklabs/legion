@@ -716,6 +716,18 @@ func inactiveThresholdFor(sessions *session.SessionRegistry, reapInterval, sweep
 	return bus.InactiveThresholdFor(max(goneHorizon, sessions.TTL()), reapInterval, sweepInterval)
 }
 
+func listenerUnreadableSeries(github, leased bool) []bus.UnreadableSeries {
+	series := slices.Concat(bus.ClientUnreadableSeries("listener"), store.UnreadableSeries(), session.SessionRegistryUnreadableSeries(),
+		legionagents.UnreadableSeries(), session.KnownSessionsUnreadableSeries())
+	if github {
+		series = slices.Concat(series, cistore.StoreUnreadableSeries(), mergestate.UnreadableSeries())
+	}
+	if leased {
+		series = slices.Concat(series, leaseUnreadableSeries())
+	}
+	return series
+}
+
 var processStart = time.Now()
 
 func main() {
@@ -871,6 +883,8 @@ func main() {
 	var deps, v1Deps atomic.Pointer[listenerDeps]
 
 	met := metrics.New()
+	unreadableSubjects := bus.RegisterUnreadableSubjects(met, listenerUnreadableSeries(webhookCfg.GitHub != nil, len(cfg.EdgeProjects) == 0)...)
+	storeFullRefusals := bus.RegisterStoreFullRefusals(met)
 	var edge *edgeGrant
 	if len(cfg.EdgeProjects) > 0 {
 		grant, err := newEdgeGrant(cfg.MachineID, cfg.EdgeProjects, met)
@@ -916,7 +930,7 @@ func main() {
 	}
 	registerListGauges(met, &v1Deps)
 	brokerTokenAuth.registerMetrics(met)
-	missing := &missingBuckets{}
+	missing := &missingBuckets{repair: cfg.CopiedBucketRepair}
 	met.NewGaugeFunc("envoy_kv_buckets_missing", "Operator-managed KV buckets the listener last found missing", func() int64 { return int64(missing.count()) })
 
 	mux := http.NewServeMux()
@@ -925,8 +939,7 @@ func main() {
 
 	var startingClient atomic.Pointer[startingListener]
 	start := newNATSStart(listenerCredentialWait)
-	unreadableSubjects := bus.RegisterUnreadableSubjects(met)
-	dialOptions = append(slices.Clip(dialOptions), bus.WithUnreadableSubjects(unreadableSubjects, "listener"))
+	dialOptions = append(slices.Clip(dialOptions), bus.WithUnreadableSubjects(unreadableSubjects, "listener"), bus.WithStoreFullRefusals(storeFullRefusals))
 	start.extra = dialOptions
 	endpointsOn, endpointsErr := dispatchEndpointsSetting(os.LookupEnv)
 	if endpointsErr != nil {
@@ -995,7 +1008,7 @@ func main() {
 	var deliveryLease *lease
 	var leaseOpen *leaseBucketOpen
 	if edge == nil {
-		deliveryLease, leaseOpen = openDeliveryLease(starting, cfg.NATSURLs, cfg.NATSReplicas, cfg.MachineID, instance, logger, start)
+		deliveryLease, leaseOpen = openDeliveryLease(starting, cfg.NATSURLs, cfg.NATSReplicas, cfg.MachineID, instance, logger, start, unreadableSubjects, storeFullRefusals)
 	} else {
 		logger.Info("delivery lease not opened: an edge listener's grant holds no listener state bucket; delivering without a lease",
 			slog.String("bucket", bus.ListenerStateBucket))
@@ -1050,7 +1063,7 @@ func main() {
 			return openExisting(awaitBuckets, func() (*cistore.Store, error) {
 				return cistore.Open(starting, conn, logger, cistore.WithReplicas(cfg.NATSReplicas), cistore.WithTTL(bus.CIStateBucketMaxAge),
 					cistore.WithVerify(verify), cistore.WithMergeWindowApp(mergeWindowApp), cistore.WithMergeBotApp(mergeBotApp),
-					cistore.WithVerdictApp(webhookCfg.GitHub.VerdictAppID))
+					cistore.WithVerdictApp(webhookCfg.GitHub.VerdictAppID), cistore.WithUnreadableSubjects(unreadableSubjects))
 			})
 		})
 		if webhookCfg.GitHub.CILane {
@@ -1097,7 +1110,7 @@ func main() {
 	var mergeStateReady *mergeStateReadiness
 	if ciStore != nil {
 		mergeState = &mergestate.Listener{
-			Bucket:      &mergestate.Bound{Client: client, Log: logger.Slog()},
+			Bucket:      &mergestate.Bound{Client: client, Log: logger.Slog(), Unreadable: unreadableSubjects},
 			Subscribers: mergeStateSubs,
 			Publisher:   publisher,
 			Client:      client,
@@ -1206,6 +1219,7 @@ func main() {
 		session.WithSessionScanIdleTimeout(listenerSessionScanIdle),
 		session.WithSessionRereadDelay(listenerSessionRereadDelay),
 		session.WithSessionStaleBound(listenerListStaleBound),
+		session.WithSessionUnreadableSubjects(unreadableSubjects),
 	}
 	sessions := openStartStore(client, logger, grantName(edge), "session registry", []string{bus.SessionBucket}, cfg.NATSReplicas, func(conn *nats.Conn) (*session.SessionRegistry, error) {
 		return openExisting(awaitBuckets, func() (*session.SessionRegistry, error) {
@@ -1246,7 +1260,7 @@ func main() {
 
 	agentsConn := client.Connection()
 	legionAgents := openLegionAgentRegistry(agentsConn, logger, legionagents.WithReplicas(cfg.NATSReplicas), legionagents.WithLogger(logger.Slog()),
-		legionagents.WithOpenWait(storeRequestWait()), legionagents.WithReadWait(storeRequestWait()))
+		legionagents.WithOpenWait(storeRequestWait()), legionagents.WithReadWait(storeRequestWait()), legionagents.WithUnreadableSubjects(unreadableSubjects))
 
 	knownConn := client.Connection()
 	known, knownErr := session.OpenKnownSessions(
@@ -1254,10 +1268,12 @@ func main() {
 		knownConn,
 		session.WithKnownSessionReplicas(cfg.NATSReplicas),
 		session.WithKnownSessionLogger(logger.Slog()),
+		session.WithKnownSessionBucketRepair(cfg.CopiedBucketRepair),
 		session.WithKnownSessionOpenWait(storeRequestWait()),
 		session.WithKnownSessionServeWait(storeRequestWait()),
 		session.WithKnownSessionTouches(knownTouchSessions(sessions, cfg.MachineID)),
 		session.WithKnownSessionCounters(checkCounters.knownSessions()),
+		session.WithKnownSessionUnreadableSubjects(unreadableSubjects),
 	)
 	if knownErr != nil {
 		logger.Error("the known-session store was not built; no session's 30-day record is written or read for the life of this listener",
@@ -1413,6 +1429,9 @@ func main() {
 	serveSessionMoves(met, delivery.paths)
 	deliveryConfig.consumerGrant.set(delivery.holdsConsumerGrant)
 	deliveryConfig.consumerGrant.setRefused(delivery.grantRefused)
+	if !cfg.HostListener {
+		recordFreedRoles(registry, deliveryConfig)
+	}
 	relays.restartWait = func() time.Duration { return relayRestartWait(podLease.Load()) }
 	converted := func(err error) {
 		logger.Error("session consumer naming stops the listener: "+err.Error(), slog.String("error", err.Error()))

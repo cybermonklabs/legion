@@ -1,0 +1,14 @@
+# nats-guard-own-login-in-another-kind: the guard admits every grant whose first system subject is a connection's request about its own login, whatever kind holds it.
+# package: ./internal/cipher/natscallout/
+# must fail: TestTheGuardAdmitsOnlyTheHoldCensusException/login-info-in-another-kind
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -543,7 +543,7 @@
+ 	if system && natsgrant.IsConnectionCut(d.Grant) {
+ 		return nil
+ 	}
+-	if entry, named := natsgrant.NamesSystemSubject(d.Grant); named && !(census && system) {
++	if entry, named := natsgrant.NamesSystemSubject(d.Grant); named && !(census && system) && entry != natsgrant.LoginSubject {
+ 		return refuse(labelSystemSubject, "grant names a system subject: "+entry)
+ 	}
+ 	if system && !census {

@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `envoy-infra topology apply` and `check` take `--copies`, the number of copies that the hub keeps of
+  each store, from 1 to 5. A hub of one server needs `--copies 1`: it refuses a store of three copies,
+  which is the number in the table and stays the default. Give both commands the same number. A store that
+  stands with more copies keeps them, and both commands name it as owed. In Go, a row takes the number
+  with `topology.Store.WithCopies`.
+time: 2027-01-02T05:15:00Z
+custom:
+  Issue: INFRA-10180

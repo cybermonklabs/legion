@@ -18,7 +18,6 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/store"
@@ -51,7 +50,7 @@ func newFilterLostRigAfter(t *testing.T, mode consumernames.Mode, prepare func(*
 	url := testnats.URL(t)
 	if mode == consumernames.ModeFresh {
 		admin := testnats.Connect(t, url)
-		if _, err := consumernames.CreateSessionBucket(testwait.Context(t), admin, bustest.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 2}); err != nil {
+		if _, err := consumernames.CreateSessionBucket(testwait.Context(t), admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 2}); err != nil {
 			t.Fatalf("create the selection bucket: %v", err)
 		}
 	}

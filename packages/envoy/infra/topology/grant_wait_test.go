@@ -19,7 +19,6 @@ import (
 	command "github.com/sjawhar/envoy/infra/topology"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
-	"github.com/sjawhar/envoy/topology"
 )
 
 type grantFile string
@@ -115,7 +114,7 @@ const grantRetry = 10 * time.Second
 
 func newGrantCase(t *testing.T) grantCase {
 	t.Helper()
-	declared := rowsOn(t, topology.LogServers)
+	declared := defaultRows()
 	c := grantCase{last: declared[len(declared)-1].Name(), full: natsgrant.Topology()}
 	c.short = lacking(c.full, c.last)
 	require.Less(t, len(c.short.Publish), len(c.full.Publish), "the grant names no call of the row %s", c.last)
@@ -124,11 +123,6 @@ func newGrantCase(t *testing.T) grantCase {
 
 func (c grantCase) namesRow(subject string) bool {
 	return slices.Contains(strings.Split(subject, "."), c.last)
-}
-
-func (c grantCase) madeBefore() []string {
-	made := madeLines()
-	return made[:slices.Index(made, "made stream "+c.last)]
 }
 
 func (c grantCase) widen(t *testing.T, file grantFile) (func(string), *bool) {
@@ -149,6 +143,10 @@ func (c grantCase) subjectOf(t *testing.T, r grantRun, i int) string {
 	require.Greater(t, len(r.refused), i, "refused lines: %+v", r.refused)
 	require.True(t, c.namesRow(r.refused[i].subject), "refusal %d names no subject of %s: %+v", i, c.last, r.refused)
 	return r.refused[i].subject
+}
+
+func (c grantCase) linesBeforeLast() []string {
+	return slices.DeleteFunc(appliedLines(), func(line string) bool { return strings.HasSuffix(line, " "+c.last) })
 }
 
 func admittedAtThirdTry(t *testing.T, h *commandHub) ([]string, func(int)) {
@@ -172,7 +170,7 @@ func TestTopologyApplyWaitsForALateGrant(t *testing.T) {
 	on, widened := c.widen(t, file)
 	r := applyWithin(t, h.args("apply"), time.Minute, 0, on, nil)
 	require.True(t, *widened, "no refused line named a subject of %s", c.last)
-	require.Equal(t, madeLines(), lines(r.stdout))
+	require.Equal(t, appliedLines(), storeLines(r.stdout))
 	subject := c.subjectOf(t, r, 0)
 	require.Equal(t, []refusedLine{{0, subject}}, r.refused)
 	require.Equal(t, []time.Duration{grantRetry}, r.waits)
@@ -185,14 +183,14 @@ func TestTopologyApplyKeepsWebhookIntakeOnGrantRetry(t *testing.T) {
 	short := lacking(full, webhookHandledStream)
 	h, file := startGrantHub(t, calloutBinary(t), short)
 	previous := applyWithin(t, h.args("apply"), time.Minute, 0, nil, nil)
-	require.Equal(t, madeLines(), lines(previous.stdout))
+	require.Equal(t, appliedLines(), storeLines(previous.stdout))
 	require.Empty(t, previous.refused)
 	require.Empty(t, previous.waits)
 	h.settle(t)
 
 	var stdout, stderr bytes.Buffer
 	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("check"), &stdout, &stderr), stderr.String())
-	require.Empty(t, stdout.String())
+	requireOwedOnly(t, stdout.String())
 	require.Empty(t, stderr.String())
 
 	infoSubject := "$JS.API.STREAM.INFO." + webhookHandledStream
@@ -203,7 +201,7 @@ func TestTopologyApplyKeepsWebhookIntakeOnGrantRetry(t *testing.T) {
 	})
 	require.Equal(t, []refusedLine{{0, infoSubject}}, withIntake.refused)
 	require.Equal(t, []time.Duration{grantRetry}, withIntake.waits)
-	require.Equal(t, []string{"made stream " + webhookHandledStream}, lines(withIntake.stdout))
+	require.Equal(t, append([]string{"made stream " + webhookHandledStream}, unmadeLines()...), storeLines(withIntake.stdout))
 }
 
 // A grant that never comes ends apply in exit 1 at --admit-wait, naming the last refused subject,
@@ -222,8 +220,7 @@ func TestTopologyApplyEndsItsGrantWaitAtTheBound(t *testing.T) {
 	require.Equal(t, []time.Duration{grantRetry, grantRetry, 5 * time.Second}, r.waits)
 	require.Equal(t, 25*time.Second, r.elapsed)
 	require.Contains(t, r.stderr, "grant wait of 25s ended; last refused subject: "+r.refused[2].subject)
-	made := c.madeBefore()
-	require.Equal(t, made, lines(r.stdout), "each change the attempts made, once")
+	require.Equal(t, c.linesBeforeLast(), storeLines(r.stdout), "each change the attempts made, once")
 }
 
 // A refused reply subscription is waited for as a refused request is.
@@ -246,7 +243,7 @@ func TestTopologyApplyWaitsForAGrantOfItsReplySubscription(t *testing.T) {
 		}
 	}, nil)
 	require.True(t, restored, "no refused line named the reply subscription under %s", inbox)
-	require.Equal(t, madeLines(), lines(r.stdout))
+	require.Equal(t, appliedLines(), storeLines(r.stdout))
 	require.Len(t, r.refused, 1)
 	require.Equal(t, []time.Duration{grantRetry}, r.waits)
 	require.Equal(t, grantRetry, r.elapsed)
@@ -281,7 +278,7 @@ func TestTopologyApplyWaitsForAGrantAfterAnAdmissionWait(t *testing.T) {
 	on, widened := c.widen(t, file)
 	r := applyWithin(t, args, time.Minute, 0, on, onWait)
 	require.True(t, *widened, "no refused line named a subject of %s", c.last)
-	require.Equal(t, madeLines(), lines(r.stdout))
+	require.Equal(t, appliedLines(), storeLines(r.stdout))
 	require.Len(t, r.refused, 3, "two admission refusals, then one refused subject: %+v", r.refused)
 	c.subjectOf(t, r, 2)
 	require.Equal(t, 2*grantRetry, r.refused[2].after)
@@ -311,6 +308,5 @@ func TestTopologyApplyKeepsItsLastGrantRefusalWhenAdmissionEnds(t *testing.T) {
 	require.Equal(t, 25*time.Second, r.elapsed)
 	require.Contains(t, r.stderr, "connect: admission wait of 25s ended; last refusal: "+serverAuthorizationRefusal)
 	require.Contains(t, r.stderr, "grant wait of 25s ended; last refused subject: "+subject)
-	made := c.madeBefore()
-	require.Equal(t, made, lines(r.stdout), "each change the attempts made, once")
+	require.Equal(t, c.linesBeforeLast(), storeLines(r.stdout), "each change the attempts made, once")
 }

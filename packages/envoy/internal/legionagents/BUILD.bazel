@@ -18,6 +18,7 @@ go_library(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/kvwatch",
         "//packages/envoy/internal/legionclaim",
+        "//packages/envoy/internal/metrics",
         "//packages/envoy/listenerwire",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
@@ -28,6 +29,7 @@ go_test(
     size = "small",  # keep
     srcs = [
         "callers_loss_recovery_test.go",
+        "expect_empty_writes_test.go",
         "export_test.go",
         "malformed_record_test.go",
         "project_test.go",
@@ -45,6 +47,7 @@ go_test(
         "//packages/envoy/internal/kvwatch",
         "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "@com_github_nats_io_nats_go//:nats_go",

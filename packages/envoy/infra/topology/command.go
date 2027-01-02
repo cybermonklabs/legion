@@ -27,57 +27,105 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-file <path> | --seed-file <path> | --google-audience <audience>) [--set <set>] [--stores <names>] [--max-store-bytes <bytes>] [--admit-wait <duration>] [--placement-wait <duration>] [--webhook-intake]
-       envoy-infra topology check --servers <urls> (--token-file <path> | --seed-file <path>) [--set <set>] [--stores <names>] [--max-store-bytes <bytes>] [--admit-wait <duration>] [--webhook-intake]
+const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-file <path> | --seed-file <path> | --google-audience <audience>) [--set <set>] [--stores <names>] [--max-store-bytes <bytes>] [--copies <number>] [--admit-wait <duration>] [--placement-wait <duration>] [--webhook-intake]
+       envoy-infra topology check --servers <urls> (--token-file <path> | --seed-file <path>) [--set <set>] [--stores <names>] [--max-store-bytes <bytes>] [--copies <number>] [--admit-wait <duration>] [--owed-report <namespace>/<name>] [--webhook-intake]
        envoy-infra topology list --json [--set <set>] [--webhook-intake]
   apply makes missing stores and their declared consumers, and updates toward the declared
-    settings without deleting any of them or lowering a limit. While every failure of a run is a
+    settings while messages flow, without deleting any of them. It lowers no limit but the byte
+    limit of a stream that holds no message, where the stream's row allows that. After it lowers
+    one, it tries a raise that the hub refuses for want of room again for up to 5 seconds. It reads
+    each store before it changes it and again after, and a setting the hub then holds other than
+    the run meant ends the run in exit 1. While every failure of a run is a
     create, or an update that raises a stream's replicas, answered "no suitable peers for
     placement, peer offline" (error code 10005), as a hub answers after a member's route pool
     registers again until that member's next statistics reach the meta leader and while a member
     is down; a request answered "JetStream system temporarily unavailable" (error code 10008);
     a read of a stream no member answers within 5 seconds, these two as a hub leaves them while
-    it elects a leader; or, for a store that carries an identity, a read that another member than
-    its leader answers, or an update while its leader has led for less than a minute, apply runs
-    again after each pause of 1 second, a chosen length, until a run is taken or fails another
-    way, --placement-wait passes, or the command is stopped. It logs each such answer with the
-    time. A create or an update answered 10008, or 10005 for a peer
-    offline, which the hub may still have made, is listed once a later run is taken.
+    it elects a leader; for a stream that holds no message and whose byte limit apply would lower, a
+    read that another member than the stream's leader answers; or, for ENVOY_MAILBOXES, for the
+    buckets envoy_private_projects, envoy_session_records and envoy_fanout and for a store that
+    stands without the identity that apply gives it, such a read, or an update while that leader has
+    led for less than a minute, apply runs again after each pause of 1 second, a chosen length, until
+    a run is taken or fails another way, --placement-wait passes, or the command is stopped. A
+    refusal, a store the hub has no file-store room for or a missing store beside such an answer does
+    not end the wait. It logs each such answer with the time. A create or an update answered 10008, or
+    10005 for a peer offline, which the hub may still have made, is listed once a later run is taken.
   check reads the declared stores and consumers without changing anything and compares every
     key of each configuration; each difference is printed on its own line, named by its JSON
     key.
-  Except with --set native, both also take fan-out's readers of the notification stream, which the
-    table does not declare:
-    apply makes and updates each by its name, after the table's rows, and check compares it. Neither
-    reports or changes that stream's own configuration, but for the lanes below. Where the hub has no
-    such stream, apply makes none of them, says so on standard error and is not failed by it; check
-    reports each as missing.
-  ENVOY_TOPOLOGY_ADD_LANES names, comma-separated, lanes of that stream that apply adds and check
-    wants, whatever --stores selects: notifications.envoy.list.*, notifications.envoy.notice.>,
-    notifications.envoy.deadletter.*.* and notifications.envoy.brokerwake.>. Any other name ends the
-    command with exit code 2 before it connects, and so does the setting with --set native. apply
-    takes the configuration from the stream's leader and sends it back with the lanes added and
-    nothing else changed; it updates only under a leader that has led for a minute, and runs again
-    until then. It removes no lane, also not one that a later run names no more. Where the hub has no
-    such stream, apply says so on standard error and is not failed by it. check prints each named
-    lane that the stream lacks as a difference. Unset or empty, neither looks at that stream's lanes.
+  None of them reads, reports or changes a stream the table does not declare, but for the leftover
+    stream below. Each store apply
+    makes or updates carries the table's version and the digest of its inputs in its metadata.
+    The one input is the session bucket's age, which each reads from ENVOY_SESSION_MAX_AGE, a
+    positive Go duration, or the table's own 2h0m0s where it is unset or blank.
+  A store whose byte limit waits for numbers that are not known yet is unresolved: apply makes none
+    of it and prints a line that names it and them. A keyed lane that a stream lacks and that
+    ENVOY_TOPOLOGY_ADD_LANES does not name prints as owed too, and so does a setting whose row makes
+    something smaller than the hub holds, where apply may not lower it: a byte, message or
+    per-subject limit, an age, a count of copies or a consumer's limit of unacknowledged deliveries.
+    apply names such a setting with both values and never sends it, and does the same with the first
+    age of a store that has none, since the server deletes the older messages at once. A subject that a stream
+    captures and its row does not declare, and a deny of deletes or purges that the row does not
+    declare, came from a newer release: apply leaves both and names them. check prints each of
+    these as owed, and neither command exits 1 for one alone.
+  apply sets a first byte or message limit only on a stream that refuses a new message when it is
+    full: on one that discards old messages it refuses the limit. Where the stream holds more than
+    70% of the limit, apply sets none, prints it as owed with the numbers and exits 0, and check
+    prints it as owed and exits 1: the row's limit is too small for what the hub holds. apply turns
+    per-message TTLs on only in an empty stream, and refuses them in any other.
+  A missing store held writes that an empty one in its place would hide, and no run can tell a lost
+    store from one that this release has just added. So apply makes a missing store only where
+    ENVOY_COPIED_BUCKET_REPAIR says so, on both sets of servers, under the hold or not. Otherwise it
+    sends no create of it, names it with both repairs, applies every other store and exits 1. check
+    names it on stderr in the same way.
+  apply reads its pod input from the environment, and a malformed value exits 2:
+    ENVOY_TOPOLOGY_HOLD unset or reserved holds the reserved rows, ENVOY_NOTIFICATIONS' and
+      ENVOY_MAILBOXES'. For a reserved stream the hub holds, apply prints a held line, sends no
+      create or update of the stream or its consumers, makes each declared consumer it lacks, and
+      refuses every other difference it would change. Under the hold a refusal, an update the hub
+      has no file-store room for included, exits 0. off holds nothing: the two are rows like any
+      other, and a refusal exits 1.
+    ENVOY_COPIED_BUCKET_REPAIR says which missing stores apply makes, empty: create, each one in every
+      run, for a hub whose stores may start empty; create:<name>[,<name>]..., those that it names;
+      create:all, each one. Unset and restore make none.
+      create:<name>[,<name>]... and create:all need ENVOY_TOPOLOGY_REPORT. A bucket goes by its
+      bucket name, a stream by its stream name, a reader by its durable name. apply names each in
+      the record before it makes it, and makes each once for one value of the variable: a run after
+      one that broke off makes the rest, and once nothing is missing the value makes nothing more. A
+      run without such a value forgets it. A name that the table does not declare, or declares for the
+      other set of servers, exits 2, unless the record shows the value as done.
+    ENVOY_TOPOLOGY_REPORT, <namespace>/<name>, names the ConfigMap apply records its run in,
+      through the pod's Kubernetes API access. Unset, apply writes no record.
+    ENVOY_TOPOLOGY_STAND_UP is unset or 1, and changes nothing in this release.
+  ENVOY_TOPOLOGY_ADD_LANES names, comma-separated, keyed lanes of ENVOY_NOTIFICATIONS that apply adds
+    and check wants, whatever --stores selects and also under the hold: notifications.envoy.list.*,
+    notifications.envoy.notice.>, notifications.envoy.deadletter.*.*, notifications.envoy.brokerwake.>
+    and private.*.notifications.legion.wake. Any other name ends the command with exit code 2 before it
+    connects, and so does the setting with --set native. apply takes the configuration from the
+    stream's leader and sends it back with the lanes added and nothing else changed; it updates only
+    under a leader that has led for a minute, and runs again until then. It removes no lane, also not
+    one that a later run names no more. Where the hub has no such stream, apply says so on standard
+    error and is not failed by it. check prints each named lane that the stream lacks as a difference.
     Set it only once the hub's login level denies these lanes to every login but their writers.
-  Where a run takes fan-out's readers, it also looks for the stream ENVOY_CI_REVISIONS, a leftover of
+  Where a run takes ENVOY_NOTIFICATIONS, it also looks for the stream ENVOY_CI_REVISIONS, a leftover of
     earlier releases. apply deletes it if it was never used, and prints a line that says so or why it
     stays: a message was once stored in it, a program waits on its consumer dispatch-ci-revisions, or
     it has another consumer. check prints a line while it stands. Neither is failed by it, nor by an
     auth service of an earlier release that refuses these calls: then one line on standard error says
     so.
-  Beside those readers, those lanes and that stream, apply and check act only on the selected rows.
-  list prints the selected rows as one JSON object without connecting: fileStore (the bytes
-    each hub member's file store needs: the byte limits of the stores that have one, with a tenth
-    more for Raft; an unbounded bucket adds nothing), each store's name, kind, byte and
-    message limits, age, copies, durables and subjects, and readers: for each stream the table does
-    not declare and on which apply makes readers, its name and their durables.
-  --webhook-intake includes KV_envoy_webhook_handled, the bucket for the webhook repeat guard.
+  --webhook-intake includes KV_envoy_webhook_handled, the bucket for the webhook repeat guard. Without
+    it, each command leaves that row out.
     It adds the bucket's 25 GiB byte limit plus Raft room to list's fileStore. The bucket belongs on
     the servers that hold the log, so --set native refuses the flag.
-  --servers is the hub's NATS URLs, comma-separated.
+  list prints the rows of its set, at the table's own inputs, as one JSON object without connecting: the
+    table's version, fileStore (the bytes each hub member's file store needs: the byte limits of
+    the stores that have one and of the retired streams, with a tenth more for Raft; a store
+    without a byte limit adds nothing), each store's name, kind, byte, message and per-subject
+    limits, age, copies, durables and subjects, and, in retired, the name, last byte limit, copies
+    and durables of each stream the table no longer declares and a hub can still hold.
+  --servers is the hub's NATS URLs, comma-separated. A command connects to one of them, and when
+    that connection drops, it exits 1. Only apply connects again, and only after a request its
+    grant refuses, within --admit-wait.
   --set says for which servers the run is, where a deployment has two sets of them. today, the
     default, takes the rows of the servers that hold the log, and native those of the native
     servers. one takes both, for a deployment with a single set. A cluster is native if native
@@ -90,9 +138,10 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
     accounts it stays there for good, so a deployment that plans accounts sets them up before its
     first run with either.
   --stores selects comma-separated stream names from topology list, including KV_ and OBJ_ prefixes.
-    Each must be a store of the run's set. Without it, apply and check use every row
-    enabled by the other flags. With it, they take fan-out's readers of the notification stream only
-    where --set is given too.
+    Each must be a store of the run's set. Without it, apply and check use every row enabled by the
+    other flags. A selected store is a row like any other: the hold and the repair of a missing store
+    stand for it too. apply refuses the flag beside ENVOY_TOPOLOGY_REPORT, whose record is of a run
+    over every row of its set.
   --max-store-bytes caps the byte limit of each store that apply makes: the store gets the smaller
     of the cap and its declared limit, and the line that names it gives both. A store that stands
     with a limit between the two stays as it is and is no difference for check, one below the cap is
@@ -100,9 +149,13 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
     raises each limit to the declared one. KV_envoy_webhook_handled takes no cap below its 25 GiB,
     since the listener refuses a smaller bucket and then answers each webhook with an error. It
     defaults to 0, no cap.
+  --copies is how many copies the hub keeps of each store, from 1 to 5, in place of the table's 3: 1
+    for a hub of a single server, which can keep no more. A declared reader with a number of copies of
+    its own gets the same. Give apply and check one number. A store that stands with more copies
+    keeps them, and both commands name it as owed. It defaults to 0, the table's own.
   --token-file holds the topology service's token for the auth service. --seed-file instead
-    holds a static topology user's nkey seed. apply also takes --google-audience for a Google
-    service identity token from the metadata server. Choose exactly one credential.
+    holds a static topology user's nkey seed. apply also takes --google-audience
+    for a Google service identity token from the metadata server. Choose exactly one credential.
   --admit-wait defaults to 0. It is one bound, from the command's start, on the wait for admission
     and apply's wait for a grant together. Authorization refusals are logged with the time and
     retried every 10 seconds until it passes. After a refusal, retry credential acquisition and
@@ -115,17 +168,25 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
     "<time> refused: <subject>"; apply then closes the connection and, 10 seconds later, connects
     again, which takes the auth service's grant at that moment, and applies again from the first
     row, until a run is taken or the bound passes, where it exits 1 naming the last refused
-    subject. A bound that cancels retry acquisition keeps the last refusal and last refused
-    subject; other cancellation, credential-read failures and connection errors keep their own
-    errors. At 0 the first refusal of either kind ends the command, and a refused request ends
-    check whatever the bound.
+    subject. A bound that cancels retry acquisition keeps the last refusal and last refused subject; other cancellation,
+    credential-read failures and connection errors keep their own errors. At 0 the first refusal
+    of either kind ends the command, and a refused request ends check whatever the bound.
   --placement-wait bounds apply's wait on those answers, from its first such answer; past it
     apply exits 1 with the last answer. It defaults to 0, no bound of its own, unlike
     --admit-wait's 0: a member that stays down, or a hub that stays without a leader, then holds
     apply until the command gets SIGINT or SIGTERM, as a Job's deadline sends it. apply alone takes
     it.
+  --owed-report makes check a scheduled one, after the record of the last apply that it names. The
+    environment carries that record's key owed as ENVOY_TOPOLOGY_OWED. A store or a reader that is
+    missing then exits 1 unless the record owes it, and a setting on a row that the hold left exits
+    0. check prints each difference as without the flag. It exits 1 where ENVOY_TOPOLOGY_OWED is
+    unset, empty or no list, as after a run that broke off.
   --help prints this help.
-  Exit codes: 0 applied or no differences; 1 a difference, refusal or failed request; 2 usage.
+  Exit codes: 0 applied, or no difference but owed ones, or under the hold refusals alone, each of
+    a store that stands; 1 a difference, for check a first limit owed too, a refusal outside the
+    hold, a store the hub has no file-store room to make, a missing store that apply may not make,
+    a setting other than the run meant, or a failed request or record write; 2 usage or a malformed
+    pod input.
 `
 
 const admissionInterval = 10 * time.Second
@@ -133,10 +194,16 @@ const admissionInterval = 10 * time.Second
 // Command runs `envoy-infra topology` with args, the words after "topology", and returns its
 // exit code.
 func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	return commandWithClock(ctx, args, stdout, stderr, clock.Real())
+	return run(ctx, args, stdout, stderr, surroundings{clock: clock.Real(), configMap: inClusterConfigMap})
 }
 
-func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writer, c admissionClock) int {
+type surroundings struct {
+	clock     admissionClock
+	configMap func(configMapName) configMaps
+}
+
+func run(ctx context.Context, args []string, stdout, stderr io.Writer, around surroundings) int {
+	c := around.clock
 	word := ""
 	if len(args) > 0 {
 		word = args[0]
@@ -159,15 +226,24 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 	servers := flags.String("servers", "", "the hub's NATS URLs, comma-separated")
 	tokenFile := flags.String("token-file", "", "the topology service's token file")
 	seedFile := flags.String("seed-file", "", "the static topology user's nkey seed file")
-	set := flags.String("set", todaySet, "the set of servers the run is for: today, native or one")
-	stores := flags.String("stores", "", "comma-separated declared stream names")
+	set := flags.String("set", topology.TodaySet, "the set of servers the run is for: today, native or one")
 	maxStoreBytes := flags.Int64("max-store-bytes", 0, "the cap on the byte limit of each store the run makes")
+	copies := flags.Int("copies", 0, "the copies of each store, 0 for the table's own")
 	var googleAudience string
-	if word == "apply" {
+	if word != "check" {
 		flags.StringVar(&googleAudience, "google-audience", "", "the topology service's Google identity token audience")
 	}
 	admitWait := flags.Duration("admit-wait", 0, "the bound on waiting for authorization")
 	placementWait := flags.Duration("placement-wait", 0, "the bound on applying again on a peer offline or a hub with no leader")
+	var storeNames []string
+	flags.Func("stores", "comma-separated declared stream names", func(names string) error {
+		storeNames = strings.Split(names, ",")
+		return nil
+	})
+	var owedReportName string
+	if word == "check" {
+		flags.StringVar(&owedReportName, "owed-report", "", "the record whose key owed ENVOY_TOPOLOGY_OWED carries")
+	}
 	webhookIntake := flags.Bool("webhook-intake", false, "include the webhook repeat guard's bucket")
 	usage := func(problem string) int {
 		stderrf(stderr, "%s: %s\n", program, problem)
@@ -192,7 +268,7 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 		}
 	}
 	if credentials != 1 {
-		if word == "apply" {
+		if word != "check" {
 			return usage("exactly one of --token-file, --seed-file and --google-audience is required")
 		}
 		return usage("exactly one of --token-file and --seed-file is required, not both or neither")
@@ -200,7 +276,7 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 	if *servers == "" {
 		return usage("--servers is required")
 	}
-	if !isSet(*set) {
+	if !topology.IsSet(*set) {
 		return usage(setRefusal)
 	}
 	lanes, err := lanesToAdd(os.Getenv(AddLanesVariable), *set)
@@ -210,58 +286,84 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 	if *maxStoreBytes < 0 {
 		return usage("--max-store-bytes must be 0 or greater")
 	}
+	if *copies < 0 || *copies > topology.MaxCopies {
+		return usage(fmt.Sprintf("--copies must be from 1 to %d, or 0 for the table's own", topology.MaxCopies))
+	}
 	if *admitWait < 0 {
 		return usage("--admit-wait must be 0 or greater")
 	}
 	if *placementWait < 0 {
 		return usage("--placement-wait must be 0 or greater")
 	}
-	if word == "check" {
+	sessionMaxAge, err := bus.ParseSessionMaxAge(os.Getenv(bus.SessionMaxAgeEnvVar))
+	if err != nil {
+		return usage(err.Error())
+	}
+	stores := topology.DeclaredFor(topology.Inputs{SessionMaxAge: sessionMaxAge})
+	if _, ok := namespaced(owedReportName); owedReportName != "" && !ok {
+		return usage(fmt.Sprintf("--owed-report is %q: want <namespace>/<name> of a ConfigMap", owedReportName))
+	}
+	if word != "apply" {
 		set := false
 		flags.Visit(func(f *flag.Flag) { set = set || f.Name == "placement-wait" })
 		if set {
 			return usage("--placement-wait is a flag of apply alone")
 		}
 	}
-	readers, err := readersOn(*set)
-	if err != nil {
-		stderrf(stderr, "%s: %v\n", program, err)
-		return 1
-	}
-	rows := topology.Declared()
-	given := map[string]bool{}
-	flags.Visit(func(f *flag.Flag) { given[f.Name] = true })
-	selected := given["stores"]
-	if selected {
-		if !given["set"] {
-			readers = nil
-		}
-		rows, err = SelectStores(strings.Split(*stores, ","))
-		if err != nil {
+	if storeNames != nil {
+		if stores, err = selectStores(stores, storeNames); err != nil {
 			return usage(err.Error())
 		}
-		if !*webhookIntake && slices.ContainsFunc(rows, isWebhookHandledStore) {
+		if !*webhookIntake && slices.ContainsFunc(stores, isWebhookHandledStore) {
 			return usage("selecting KV_envoy_webhook_handled requires --webhook-intake")
 		}
 	}
-	leftover := len(readers) > 0
-	rows, others, err := divideRows(*set, rows)
+	stores, others, err := divideRows(*set, stores)
 	if err != nil {
 		stderrf(stderr, "%s: %v\n", program, err)
 		return 1
 	}
-	if selected && len(others) > 0 {
+	if storeNames != nil && len(others) > 0 {
 		return usage(wrongSet(*set, others[0].Name()))
 	}
-	if *webhookIntake && *set == nativeSet {
+	if *webhookIntake && *set == topology.NativeSet {
 		return usage(wrongSet(*set, "KV_"+topology.WebhookHandledBucket))
 	}
-	rows = selectedStores(rows, *webhookIntake)
-	if 0 < *maxStoreBytes && *maxStoreBytes < topology.WebhookHandledMaxBytes && slices.ContainsFunc(rows, isWebhookHandledStore) {
+	stores = selectedStores(stores, *webhookIntake)
+	if 0 < *maxStoreBytes && *maxStoreBytes < topology.WebhookHandledMaxBytes && slices.ContainsFunc(stores, isWebhookHandledStore) {
 		return usage(fmt.Sprintf("--max-store-bytes %d is below the %d bytes that the listener needs in KV_envoy_webhook_handled", *maxStoreBytes, topology.WebhookHandledMaxBytes))
 	}
-	for i := range rows {
-		rows[i].MaxBytesCap = *maxStoreBytes
+	for i := range stores {
+		stores[i].MaxBytesCap = *maxStoreBytes
+		stores[i] = stores[i].WithCopies(*copies)
+	}
+	var pod podInput
+	if word != "check" {
+		if pod, err = readPodInput(os.LookupEnv); err != nil {
+			return usage(err.Error())
+		}
+	}
+	if storeNames != nil && pod.report != nil {
+		return usage(fmt.Sprintf("--stores selects a part of the set, and %s records a run over the whole set: give one of them", reportEnv))
+	}
+	if pod.word.text != "" {
+		object, err := around.configMap(*pod.report).read(ctx)
+		var made created
+		if err == nil {
+			made, err = createdBy(object.data, pod.word)
+		}
+		if err != nil {
+			stderrf(stderr, "%s: read what %s has made: %v\n", program, pod.word.text, err)
+			return 1
+		}
+		if unknown := pod.word.undeclared(stores); len(unknown) > 0 && !made.Done {
+			if other := slices.IndexFunc(others, func(store topology.Store) bool {
+				return slices.ContainsFunc(unknown, func(name string) bool { return declares(store, name) })
+			}); other >= 0 {
+				return usage(wrongSet(*set, others[other].Name()))
+			}
+			return usage(fmt.Sprintf("%s is %q: the table declares no store or reader %q; want a bucket, a stream that holds none, or a reader's durable name, such as envoy_fanout", bus.CopiedBucketRepairEnvVar, pod.word.text, unknown))
+		}
 	}
 
 	readToken := func(ctx context.Context, bounded bool) (string, error) {
@@ -286,25 +388,12 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 		return held, nil
 	}
 	if word == "apply" {
-		wait := &grantWait{admit: admit, clock: c, bound: *admitWait, end: end, stderr: stderr, stores: rows, readers: readers, lanes: lanes}
+		options := pod.options()
+		options.Lowered = new(bool)
+		wait := &grantWait{admit: admit, clock: c, bound: *admitWait, end: end, stderr: stderr, stores: stores, options: options, lanes: lanes}
 		defer wait.close()
-		changes, err := applyWhileMomentary(ctx, c, stderr, *placementWait, wait.apply)
-		var printErr error
-		for _, change := range changes {
-			if _, printErr = fmt.Fprintln(stdout, change.String()); printErr != nil {
-				break
-			}
-		}
-		printOutputError(stderr, program, "the changes it made", printErr)
-		if err != nil {
-			printErrors(stderr, program, err)
-			return 1
-		}
-		nameStrays(wait.held.work, wait.held, *set, others, program, stdout, stderr)
-		if leftover {
-			clearLeftover(wait.held.work, wait.held, true, program, stdout, stderr)
-		}
-		return 0
+		return applyRun{program: program, stdout: stdout, stderr: stderr, clock: c, placementWait: *placementWait,
+			wait: wait, set: *set, others: others, pod: pod, configMap: around.configMap}.run(ctx)
 	}
 	held, err := admit(ctx, false)
 	if err != nil {
@@ -312,21 +401,21 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 		return 1
 	}
 	defer held.close()
-	differences, err := reconcile.Check(held.work, held, rows)
-	if err == nil {
-		var ofReaders []reconcile.Difference
-		ofReaders, err = reconcile.CheckReaders(held.work, held, readers)
-		differences = append(differences, ofReaders...)
-	}
+	differences, err := reconcile.Check(held.work, held, stores, reconcile.Options{LowerEmpty: true})
 	if err == nil && len(lanes) > 0 {
-		var ofLanes []reconcile.Difference
-		ofLanes, err = reconcile.CheckLanes(held.work, held, bus.Stream, lanes)
-		differences = append(differences, ofLanes...)
+		var lacked []reconcile.Difference
+		lacked, err = reconcile.CheckLanes(held.work, held, topology.Stream, lanes)
+		differences = append(slices.DeleteFunc(differences, func(d reconcile.Difference) bool {
+			return d.Owing == reconcile.OwedLane && slices.Contains(lanes, strings.Trim(d.Declared, `"`))
+		}), lacked...)
 	}
 	var printErr error
 	for _, difference := range differences {
 		if _, printErr = fmt.Fprintln(stdout, difference.String()); printErr != nil {
 			break
+		}
+		if difference.Field == "" && difference.Consumer == "" && difference.Lane == "" && difference.Owed == "" {
+			stderrf(stderr, "%s: stream %s is missing: %s\n", program, difference.Stream, missingRepair(stores, difference.Stream))
 		}
 	}
 	printOutputError(stderr, program, "the differences it found", printErr)
@@ -335,10 +424,17 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 		return 1
 	}
 	nameStrays(held.work, held, *set, others, program, stdout, stderr)
-	if leftover {
-		clearLeftover(held.work, held, false, program, stdout, stderr)
+	clearLeftover(held.work, held, stores, false, program, stdout, stderr)
+	passes := passes
+	if owedReportName != "" {
+		report, err := readOwedReport(os.Getenv(owedEnv))
+		if err != nil {
+			stderrf(stderr, "%s: read what the record %s owes: %v\n", program, owedReportName, err)
+			return 1
+		}
+		passes = report.passes
 	}
-	if len(differences) > 0 {
+	if slices.ContainsFunc(differences, func(d reconcile.Difference) bool { return !passes(d) }) {
 		return 1
 	}
 	return 0
@@ -392,6 +488,10 @@ func admitted(ctx context.Context, c admissionClock, servers, seedFile string, r
 }
 
 func (a *attempt) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
+	return a.RequestMsgWithContext(ctx, &nats.Msg{Subject: subject, Data: data})
+}
+
+func (a *attempt) RequestMsgWithContext(ctx context.Context, request *nats.Msg) (*nats.Msg, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -415,7 +515,7 @@ func (a *attempt) RequestWithContext(ctx context.Context, subject string, data [
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		return a.conn.RequestWithContext(ctx, subject, data)
+		return a.conn.RequestMsgWithContext(ctx, request)
 	})
 	if launch.CompareAndSwap(reserved, declined) {
 		<-a.requestSlot
@@ -452,7 +552,12 @@ func (a *attempt) refused() (string, bool) {
 }
 
 type grantWait struct {
-	admit       func(context.Context, bool) (*attempt, error)
+	admit func(context.Context, bool) (*attempt, error)
+	// start runs on the first connection, before its first request to the hub.
+	start       func(context.Context) error
+	started     bool
+	stores      []topology.Store
+	options     reconcile.Options
 	clock       waitClock
 	bound       time.Duration
 	end         time.Time
@@ -460,16 +565,34 @@ type grantWait struct {
 	held        *attempt
 	lastSubject string
 	lastRefusal error
-	stores      []topology.Store
-	readers     []topology.FixedReader
-	lanes       []string
+	// lanes are those that ENVOY_TOPOLOGY_ADD_LANES names.
+	lanes []string
+}
+
+func (g *grantWait) applyOnce() ([]reconcile.Change, error) {
+	if !g.started {
+		if err := g.start(g.held.work); err != nil {
+			return nil, err
+		}
+		g.started = true
+	}
+	changes, err := reconcile.Apply(g.held.work, g.held, g.stores, g.options)
+	if len(g.lanes) == 0 || !reconcile.OnlyLeftAside(err) {
+		return changes, err
+	}
+	added, found, lanesErr := reconcile.ApplyLanes(g.held.work, g.held, topology.Stream, g.lanes)
+	if lanesErr == nil && found {
+		changes = slices.DeleteFunc(changes, func(change reconcile.Change) bool {
+			return change.Owing == reconcile.OwedLane && slices.Contains(g.lanes, lackedSubject(change))
+		})
+	}
+	if lanesErr == nil && !found {
+		stderrf(g.stderr, "%s added no lane to stream %s: the hub has no such stream; apply again once it stands\n", g.clock.Now().Format(time.RFC3339Nano), topology.Stream)
+	}
+	return append(changes, added...), errors.Join(err, lanesErr)
 }
 
 func (g *grantWait) apply(ctx context.Context) ([]reconcile.Change, error) {
-	stores, readers := g.stores, g.readers
-	if stores == nil {
-		stores, readers = selectedStores(topology.Declared(), false), topology.FanoutLogReaders()
-	}
 	var made []reconcile.Change
 	for {
 		if g.held == nil {
@@ -487,24 +610,8 @@ func (g *grantWait) apply(ctx context.Context) ([]reconcile.Change, error) {
 			}
 			g.held = held
 		}
-		changes, err := reconcile.Apply(g.held.work, g.held, stores)
+		changes, err := g.applyOnce()
 		made = append(made, changes...)
-		if reconcile.OnlyRefusals(err) {
-			changes, absent, readersErr := reconcile.ApplyReaders(g.held.work, g.held, readers)
-			made = append(made, changes...)
-			err = errors.Join(err, readersErr)
-			for _, stream := range absent {
-				stderrf(g.stderr, "%s made no reader on stream %s: the hub has no such stream; apply again once it stands\n", g.clock.Now().Format(time.RFC3339Nano), stream)
-			}
-		}
-		if len(g.lanes) > 0 && reconcile.OnlyRefusals(err) {
-			changes, found, lanesErr := reconcile.ApplyLanes(g.held.work, g.held, bus.Stream, g.lanes)
-			made = append(made, changes...)
-			err = errors.Join(err, lanesErr)
-			if lanesErr == nil && !found {
-				stderrf(g.stderr, "%s added no lane to stream %s: the hub has no such stream; apply again once it stands\n", g.clock.Now().Format(time.RFC3339Nano), bus.Stream)
-			}
-		}
 		subject, refused := g.held.refused()
 		if err == nil || !refused {
 			return made, err
@@ -545,7 +652,8 @@ func connect(ctx context.Context, servers, seedFile string, readToken func(conte
 	}
 	state := ctx.Value(acquisitionStateKey{}).(*acquisitionState)
 	options := []nats.Option{nats.Name("envoy-infra-topology"), nats.CustomInboxPrefix(natsgrant.TopologyInbox),
-		nats.Timeout(connectTimeout), nats.MaxReconnects(0), handler,
+		// MaxReconnects(0) would still dial each of the other --servers.
+		nats.Timeout(connectTimeout), nats.NoReconnect(), handler,
 		nats.SetCustomDialer(state.dialer(net.Dialer{Timeout: connectTimeout})), nats.SkipHostLookup()}
 	if seedFile != "" {
 		credential, err := acquisitionSeed(ctx, seedFile)
@@ -673,7 +781,7 @@ func applyWhileMomentary(ctx context.Context, c waitClock, stderr io.Writer, bou
 	list := func(change reconcile.Change, possiblyMade bool) {
 		at := len(changes)
 		if i := slices.IndexFunc(tentative, func(held reconcile.Change) bool {
-			return held.Stream == change.Stream && held.Consumer == change.Consumer && held.Field == change.Field
+			return held.Stream == change.Stream && held.Consumer == change.Consumer && held.Field == change.Field && held.Owed == change.Owed
 		}); i >= 0 {
 			at = slices.Index(changes, tentative[i])
 			changes = slices.Delete(changes, at, at+1)
@@ -700,13 +808,20 @@ func applyWhileMomentary(ctx context.Context, c waitClock, stderr io.Writer, bou
 				list(change, true)
 			}
 		}
-		if !reconcile.IsMomentary(err) {
+		answer := withoutRefusals(err)
+		if !reconcile.IsMomentary(answer) {
+			if answer == nil {
+				// This run read every store, so what only an earlier run left owed is done.
+				changes = slices.DeleteFunc(changes, func(change reconcile.Change) bool {
+					return change.Owed != "" && !slices.Contains(made, change)
+				})
+			}
 			if err != nil && momentary != nil && ctx.Err() != nil {
 				return finish(errors.Join(momentary, err))
 			}
 			return finish(err)
 		}
-		momentary = err
+		momentary = answer
 		now := c.Now()
 		if bound > 0 && end.IsZero() {
 			end = now.Add(bound)
@@ -718,7 +833,7 @@ func applyWhileMomentary(ctx context.Context, c waitClock, stderr io.Writer, bou
 			}
 			pause, until = min(pause, end.Sub(now)), end.Format(time.RFC3339Nano)
 		}
-		stderrf(stderr, "%s %v; applying again until %s\n", now.Format(time.RFC3339Nano), err, until)
+		stderrf(stderr, "%s %v; applying again until %s\n", now.Format(time.RFC3339Nano), answer, until)
 		ended := c.Sleep(ctx, pause)
 		if ended == nil {
 			ended = ctx.Err()
@@ -727,6 +842,22 @@ func applyWhileMomentary(ctx context.Context, c waitClock, stderr io.Writer, bou
 			return finish(errors.Join(err, ended))
 		}
 	}
+}
+
+// withoutRefusals leaves out of err what another run finds again however long it waits, so that it
+// does not hide a momentary answer beside it.
+func withoutRefusals(err error) error {
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		var kept []error
+		for _, each := range joined.Unwrap() {
+			kept = append(kept, withoutRefusals(each))
+		}
+		return errors.Join(kept...)
+	}
+	if errors.As(err, new(*reconcile.Refusal)) || errors.As(err, new(*reconcile.RoomRefusal)) || errors.As(err, new(*reconcile.MissingStore)) {
+		return nil
+	}
+	return err
 }
 
 func authorizationRefusal(err error) bool {

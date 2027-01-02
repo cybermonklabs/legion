@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -28,7 +27,7 @@ func TestHealthzFollowsTheSessionsSelectionWithNoSessionCall(t *testing.T) {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(owner.Close)
-	if _, err := consumernames.CreateSessionBucket(testwait.Context(t), owner.Conn, bustest.ConnRequester{Conn: owner.Conn}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+	if _, err := consumernames.CreateSessionBucket(testwait.Context(t), owner.Conn, bus.ConnRequester{Conn: owner.Conn}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 		t.Fatalf("create the selection bucket: %v", err)
 	}
 	delivery, err := connectSessionDelivery([]string{hub.URL()}, bus.SessionConsumerInactiveThreshold, owner, logging.NewWithWriter("test", io.Discard),

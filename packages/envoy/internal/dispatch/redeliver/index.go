@@ -105,13 +105,13 @@ func (s *Sweeper) scanIndex(filters []string) (keys []string, read int, err erro
 	return keys, scan.Puts, nil
 }
 
-func (s *Sweeper) openDue(floor, now time.Time, dryRun bool) ([]openRecord, int, error) {
+func (s *Sweeper) openDue(floor, now time.Time, dryRun bool) (open []openRecord, entries int, whole bool, err error) {
 	prefix := s.pendingPrefix()
 	keys, read, err := s.scanIndex(pendingFilters(prefix, floor, now))
 	if err != nil {
-		return nil, 0, fmt.Errorf("list the due redelivery index entries: %w", err)
+		return nil, 0, false, fmt.Errorf("list the due redelivery index entries: %w", err)
 	}
-	var open []openRecord
+	whole = true
 	seen := map[string]bool{}
 	repairable := now.Add(-strayMargin)
 	for _, key := range keys {
@@ -120,8 +120,12 @@ func (s *Sweeper) openDue(floor, now time.Time, dryRun bool) ([]openRecord, int,
 			continue
 		}
 		current, revision, err := s.readRecord(guid)
+		if recordUnread(err) {
+			whole = false
+			continue
+		}
 		if err != nil {
-			return nil, read, err
+			return nil, read, false, err
 		}
 		if revision == 0 || !current.open() || (current.Pending != "" && current.Pending != key) {
 			if !dryRun && at.Before(repairable) {
@@ -135,7 +139,7 @@ func (s *Sweeper) openDue(floor, now time.Time, dryRun bool) ([]openRecord, int,
 		seen[guid] = true
 		open = append(open, openRecord{guid: guid, record: current, revision: revision})
 	}
-	return open, read, nil
+	return open, read, whole, nil
 }
 
 const indexKey = "index"

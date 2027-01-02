@@ -116,7 +116,7 @@ func checkExpiredAcquisition(t *testing.T, result acquisitionCommandResult, boun
 		if assert.True(t, c.namesRow(result.subject), "last grant refusal: %q", result.subject) {
 			assert.Contains(t, result.stderr, "grant wait of "+bound.String()+" ended; last refused subject: "+result.subject)
 		}
-		assert.Equal(t, c.madeBefore(), lines(result.stdout))
+		assert.Equal(t, c.linesBeforeLast(), storeLines(result.stdout))
 	} else {
 		assert.Contains(t, result.stderr, "admission wait of "+bound.String()+" ended; last refusal: "+serverAuthorizationRefusal)
 		assert.NotContains(t, result.stderr, "grant wait of")
@@ -167,7 +167,7 @@ func TestTopologyRetryCredentialAcquisitionStopsAtSharedBound(t *testing.T) {
 			if row.wantCode == 0 {
 				checkAcquisitionResult(t, result)
 				assert.Zero(t, result.code, result.stderr)
-				assert.Equal(t, madeLines(), lines(result.stdout))
+				assert.Equal(t, appliedLines(), storeLines(result.stdout))
 				_, err := h.admin.StreamInfo(c.last)
 				assert.NoError(t, err)
 			} else {
@@ -234,7 +234,7 @@ func TestTopologyRetryConnectionAcquisitionStopsAtSharedBound(t *testing.T) {
 			if row.wantCode == 0 {
 				checkAcquisitionResult(t, result)
 				assert.Zero(t, result.code, result.stderr)
-				assert.Equal(t, madeLines(), lines(result.stdout))
+				assert.Equal(t, appliedLines(), storeLines(result.stdout))
 			} else {
 				checkExpiredAcquisition(t, result, 11*time.Second, c, row.grantRefused)
 				assert.Empty(t, watch.take(t), "an expired acquisition must send no topology write")
@@ -275,7 +275,7 @@ func TestTopologyFirstAcquisitionHasNoAdmissionDeadline(t *testing.T) {
 				checkAcquisitionResult(t, result)
 				assert.Zero(t, result.code, result.stderr)
 				assert.Empty(t, result.stderr)
-				assert.Equal(t, madeLines(), lines(result.stdout))
+				assert.Equal(t, appliedLines(), storeLines(result.stdout))
 				assert.Empty(t, fake.waits)
 			})
 		}
@@ -312,7 +312,7 @@ func TestTopologyAdmittedApplyOutlivesAcquisitionBound(t *testing.T) {
 			result := testwait.Receive(t, "the admitted apply to complete past the acquisition bound", returned)
 			checkAcquisitionResult(t, result)
 			assert.Zero(t, result.code, result.stderr)
-			assert.Equal(t, madeLines(), lines(result.stdout))
+			assert.Equal(t, appliedLines(), storeLines(result.stdout))
 			assert.NotContains(t, result.stderr, "wait of 11s ended")
 			if retry {
 				assert.True(t, c.namesRow(result.subject), "the retry must follow a real grant refusal")

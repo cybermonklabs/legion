@@ -1,12 +1,12 @@
-diff --git a/packages/envoy/topology/fanout_stores.go b/packages/envoy/topology/fanout_stores.go
---- a/packages/envoy/topology/fanout_stores.go
-+++ b/packages/envoy/topology/fanout_stores.go
-@@ -36,7 +36,7 @@
- 		Replicas:     3,
- 	})
- 	state.AllowRollup = false
--	state.AllowMsgTTL = true
-+	state.AllowMsgTTL = false
- 	var rows []Consumer
- 	for slice := range native.FanoutSlices {
- 		rows = append(rows, fanoutReader(FanoutRowsReaderName(slice), fanoutKeysOf("newest", slice), fanoutKeysOf("behind", slice)))
+diff --git a/packages/envoy/topology/rows_infra-8633.go b/packages/envoy/topology/rows_infra-8633.go
+--- a/packages/envoy/topology/rows_infra-8633.go
++++ b/packages/envoy/topology/rows_infra-8633.go
+@@ -140,7 +140,7 @@
+ 			Replicas:     Replicas,
+ 		},
+ 		Consumers:   fanoutRowsReaders(),
+-		AllowMsgTTL: true,
++		AllowMsgTTL: false,
+ 		NoRollup:    true,
+ 		Writer:      "fan-out, with its operator's sign command",
+ 		WriteRule:   "newest.<slice>.<session>, behind.<slice>.<session>, place.<slice>, owner.<slice>, sign.<slice> and loss.<store>, each a write of its own conditional on a revision; a newest value ends 144 hours after its last write, and an ended behind mark is a delete marker with a 1-hour Nats-TTL",

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -24,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testnatsstream"
+	"github.com/sjawhar/envoy/topology"
 )
 
 type windowSender interface {
@@ -81,6 +84,172 @@ func TestOnlyTheOutboxsConnectionTakesDispatchsInbox(t *testing.T) {
 		}
 		return ends, slices.Equal(ends["dispatch"], closed) && slices.Equal(ends["dispatch-outbox"], closed)
 	})
+}
+
+// The outbox publishes and reads its kept lanes on a connection of its own. A stored message that the
+// stream's leader cannot read and a publish that the full stream refuses there count on the counters
+// Dispatch exports, as they do on its first connection.
+func TestTheOutboxsConnectionCountsOnDispatchsCounters(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	reads := envoybustest.StartUnreadableReads(t, url)
+	admin := testnats.Connect(t, url)
+	t.Cleanup(admin.Close)
+	registry := metrics.New()
+	ctx, cancel := context.WithCancel(t.Context())
+	state := &startupState{ctx: ctx, cancel: cancel, runner: jobRunner{roles: workerRole}, env: envGetter(nil), boot: bootConfig{MachineID: "counted.example"}, met: registry,
+		envoyConfig: &config.EnvoyConfig{Envoy: config.EnvoySection{NatsURLs: []string{reads.URL()}}}}
+	closeNATS := state.connectMessageBus()
+	t.Cleanup(func() {
+		cancel()
+		closeNATS()
+	})
+	testwait.Until(t, "the outbox's reply path confirmed", func() (bool, bool) { return true, state.replyPath.Connected() })
+	topic := contracts.LegacyDispatchIssueSubject("T-1", "message.created")
+	send := func(id string) error {
+		return testwait.Receive(t, "the outbox's send "+id, state.replyPath.WindowUntil(nil).PublishAsync(
+			contracts.Envelope{EventID: id, DedupeKey: id, Source: "dispatch", SourceEventID: id, Topic: topic, Payload: `{}`}))
+	}
+	if err := send("counted-stored"); err != nil {
+		t.Fatalf("the send that the stream has room for: %v", err)
+	}
+	reads.Fail(envoybustest.NextRead, topic, -1)
+	if _, err := state.replyPath.NextStoredMessage(testwait.Context(t), topic, 1); !errors.Is(err, envoybustest.ErrUnreadableSubject) {
+		t.Fatalf("the outbox's read of a message that the leader cannot read = %v, want envoybustest.ErrUnreadableSubject", err)
+	}
+	envoybustest.SetStreamMaxMsgs(t, admin, 1)
+	if err := send("counted-refused"); !errors.Is(err, envoybustest.ErrStoreFull) {
+		t.Fatalf("the outbox's send into the full stream = %v, want envoybustest.ErrStoreFull", err)
+	}
+	for _, want := range []string{
+		`envoy_unreadable_subject_total{stream="ENVOY_NOTIFICATIONS",writer="dispatch"} 1`,
+		`envoy_store_full_refusals_total{store="ENVOY_NOTIFICATIONS",method="window_publish"} 1`,
+	} {
+		name, _, _ := strings.Cut(want, "{")
+		if text := string(registry.Text(name)); !slices.Contains(strings.Split(text, "\n"), want) {
+			t.Errorf("Dispatch's counter holds no line %s, only:\n%s", want, text)
+		}
+	}
+}
+
+// Every envoy_unreadable_subject_total series of a writer Dispatch's settings open reads 0 from the
+// counter's registration when Dispatch connects to NATS, before any writer opens, and no other
+// series is there; envoy_unreadable_subjects serves each of them at 0 from then too. Managed
+// Prometheus drops the first sample it scrapes of each counter series, so a series that first
+// appeared when its writer opened could lose that writer's first counts.
+func TestDispatchExportsEachUnreadableSeriesOfItsWritersFromItsStart(t *testing.T) {
+	t.Parallel()
+	client := []string{
+		`stream="ENVOY_NOTIFICATIONS",writer="dispatch"`,
+		`stream="ENVOY_NOTIFICATIONS",writer="handover_record"`,
+		`stream="ENVOY_NOTIFICATIONS",writer="takeover_record"`,
+		`stream="ENVOY_NOTIFICATIONS",writer="direct_send_receipt"`,
+		`stream="KV_envoy_session_consumers",writer="consumer_name"`,
+	}
+	projects := []string{`stream="KV_envoy_private_projects",writer="private_projects"`}
+	appKey := []string{
+		`stream="KV_envoy_webhook_redelivery",writer="webhook_redelivery"`,
+		`stream="KV_envoy_merge_state",writer="merge_state"`,
+		`stream="KV_envoy_ci_state",writer="ci_record"`,
+		`stream="KV_envoy_ci_state",writer="ci_pending_jobs"`,
+	}
+	for _, row := range []struct {
+		name     string
+		app      *auth.AppConfig
+		projects bool
+		want     []string
+	}{
+		{"Dispatch with no GitHub App", nil, true, slices.Concat(client, projects)},
+		{"Dispatch as a static NATS user, which writes no private project's key", nil, false, client},
+		{"Dispatch with a GitHub App and no private key", &auth.AppConfig{ClientID: "Iv1.unreadable"}, true, slices.Concat(client, projects)},
+		{"Dispatch with a GitHub App's private key", &auth.AppConfig{ClientID: "Iv1.unreadable", PEM: "a private key"}, true, slices.Concat(client, projects, appKey)},
+	} {
+		registry := metrics.New()
+		envoybustest.RegisterUnreadableSubjects(registry, dispatchUnreadableSeries(row.app, row.projects)...)
+		var exported []string
+		for line := range strings.Lines(string(registry.Text("envoy_unreadable_subject_total"))) {
+			if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {
+				exported = append(exported, line)
+			}
+		}
+		var missing, unopened []string
+		for _, labels := range row.want {
+			if line := "envoy_unreadable_subject_total{" + labels + "} 0"; !slices.Contains(exported, line) {
+				missing = append(missing, line)
+			}
+		}
+		for _, line := range exported {
+			if !slices.ContainsFunc(row.want, func(labels string) bool { return line == "envoy_unreadable_subject_total{"+labels+"} 0" }) {
+				unopened = append(unopened, line)
+			}
+		}
+		if len(missing) > 0 || len(unopened) > 0 {
+			t.Errorf("%s exports at its start, before any writer opens:\n%s\nmissing, so first exported when its writer opens:\n%s\nexported for no writer its settings open:\n%s",
+				row.name, strings.Join(exported, "\n"), strings.Join(missing, "\n"), strings.Join(unopened, "\n"))
+		}
+		gauge := strings.Split(string(registry.Text("envoy_unreadable_subjects")), "\n")
+		for _, labels := range row.want {
+			if line := "envoy_unreadable_subjects{" + labels + "} 0"; !slices.Contains(gauge, line) {
+				t.Errorf("%s serves at its start no line %s, only:\n%s", row.name, line, strings.Join(gauge, "\n"))
+			}
+		}
+	}
+}
+
+func TestAPrivateProjectKeyThatNATSCannotReadCountsOnDispatchsOwnCounter(t *testing.T) {
+	t.Parallel()
+	registry := metrics.New()
+	state := &startupState{unreadableSubjects: envoybustest.RegisterUnreadableSubjects(registry, dispatchUnreadableSeries(nil, true)...)}
+	state.countUnreadablePrivateProjects(2)
+	const want = `envoy_unreadable_subject_total{stream="KV_envoy_private_projects",writer="private_projects"} 2`
+	if text := string(registry.Text("envoy_unreadable_subject_total")); !slices.Contains(strings.Split(text, "\n"), want) {
+		t.Fatalf("after two unreadable keys Dispatch's counter holds no line %s, only:\n%s", want, text)
+	}
+}
+
+func TestAWriteThatAFullPrivateProjectsBucketRefusesCountsOnDispatchsOwnCounter(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	_, js := streamCheckBus(t, url)
+	if err := envoybustest.ProvisionPrivateProjects(js, 1); err != nil {
+		t.Fatalf("provision the private-projects bucket: %v", err)
+	}
+	stream := "KV_" + topology.PrivateProjectsBucket
+	info, err := js.StreamInfo(stream)
+	if err != nil {
+		t.Fatalf("read %s: %v", stream, err)
+	}
+	full := info.Config
+	full.MaxBytes = int64(info.State.Bytes) + 1
+	if _, err := js.UpdateStream(&full); err != nil {
+		t.Fatalf("leave %s no room: %v", stream, err)
+	}
+	state, _ := startWithOutbox(t, url)
+	refused := func() (count string) {
+		for line := range strings.Lines(string(state.met.Text("envoy_store_full_refusals_total"))) {
+			if strings.Contains(line, fmt.Sprintf("store=%q", stream)) && strings.Contains(line, `method="update"`) {
+				return strings.TrimSpace(line[strings.LastIndex(line, " "):])
+			}
+		}
+		return "no series"
+	}
+	if count := refused(); count != "0" {
+		t.Fatalf("before the first write the refusals of %s are %s, want 0", stream, count)
+	}
+	bucket, err := state.connectPrivateProjects()
+	if err != nil {
+		t.Fatalf("connect the writer: %v", err)
+	}
+	t.Cleanup(bucket.Close)
+	testwait.Eventually(t, "the writer to connect", bucket.Connected)
+	_, err = bucket.Sync(testwait.Context(t), func(context.Context, map[string]int64) (map[string]envoybus.ProjectPrivacy, error) {
+		return map[string]envoybus.ProjectPrivacy{"ONE": {Explained: true, Newest: 1, NewestState: "committed"}}, nil
+	})
+	if count := refused(); err == nil || count != "1" {
+		t.Fatalf("after one write into the full bucket (%v) the refusals of %s are %s, want an error and 1", err, stream, count)
+	}
 }
 
 type laterConnection struct {

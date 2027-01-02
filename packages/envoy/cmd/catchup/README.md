@@ -28,11 +28,12 @@ With [two sets of NATS servers](#two-sets-of-nats-servers), each store stands on
 | `envoy_transfers` | Reads at each call the record of the session's move, which `envoy-admin` keeps |
 
 The listener gives the log its identity.
-`envoy-infra topology apply` gives `ENVOY_MAILBOXES`, `envoy_session_records`, `envoy_fanout` and `envoy_private_projects` theirs, so run it from this release or a later one before the mail is switched on.
+`envoy-infra topology apply` gives `ENVOY_MAILBOXES`, `envoy_session_records`, `envoy_fanout`, `envoy_private_projects` and `envoy_transfers` theirs, so run it from this release or a later one before the mail is switched on.
 On a deployment with one set of NATS servers, run it with `--set one`: without that flag it leaves `ENVOY_MAILBOXES`, `envoy_session_records` and `envoy_fanout` out.
-With two sets, `--set native` on the native servers makes these three, and a run without the flag on the others makes `envoy_private_projects`.
+With two sets, `--set native` on the native servers makes these three, and a run without the flag on the others makes `envoy_private_projects` and `envoy_transfers`.
+A run makes a store that the hub lacks only where `ENVOY_COPIED_BUCKET_REPAIR` says so.
+An `ENVOY_MAILBOXES` that stands without an identity gets one only from a run with `ENVOY_TOPOLOGY_HOLD=off`.
 Run no older one on that hub afterwards: it removes the identity, and with it what a recovery wrote beside it, and the mail stays shut until a newer one has run again.
-Nothing in this release makes `envoy_transfers` or gives it an identity.
 A session that never moved is served while `envoy_transfers` is missing.
 One that a move has led here hears `unavailable` until the record of its move can be read: at its first list after the move, and at each later sign-in without the `path_change_saved` of that move.
 

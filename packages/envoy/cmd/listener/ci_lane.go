@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -30,8 +31,9 @@ func ciLaneRow() (topology.Store, bool) {
 }
 
 // openCIEventsStream makes the CI events stream that row declares, or uses the one the hub holds,
-// and tries again until it has it. With operatorMade it makes no stream (operatorMadeStreams), and
-// a missing one ends it with the *bus.StoreNotMadeError that names the stream's maker.
+// and tries again until it has it. With operatorMade it makes no stream and no consumer
+// (operatorMadeStreams): a missing stream ends it with the *bus.StoreNotMadeError that names the
+// stream's maker, and a missing consumer is logged and left, since the listener only publishes.
 func openCIEventsStream(ctx context.Context, conn reconcile.Requester, operatorMade bool, row topology.Store, logger *logging.Logger) error {
 	if operatorMade {
 		conn = &operatorMadeStreams{Requester: conn, readAnswers: map[string]error{}}
@@ -75,9 +77,16 @@ func ciEventsStreamStep(logger *logging.Logger, declared int) startStep {
 }
 
 const (
-	streamCreatePrefix = "$JS.API.STREAM.CREATE."
-	streamInfoPrefix   = "$JS.API.STREAM.INFO."
+	streamCreatePrefix   = "$JS.API.STREAM.CREATE."
+	streamInfoPrefix     = "$JS.API.STREAM.INFO."
+	consumerCreatePrefix = "$JS.API.CONSUMER.CREATE."
 )
+
+type consumerNotMadeError struct{ stream, durable string }
+
+func (e *consumerNotMadeError) Error() string {
+	return fmt.Sprintf("consumer %s on stream %s is missing, and %v: %v", e.durable, e.stream, bus.ErrStreamNotMade, bus.MissingStoreRepair(e.stream))
+}
 
 type operatorMadeStreams struct {
 	reconcile.Requester
@@ -87,6 +96,11 @@ type operatorMadeStreams struct {
 func (o *operatorMadeStreams) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
 	if stream, ok := strings.CutPrefix(subject, streamCreatePrefix); ok {
 		return nil, bus.MissingStore(stream, true, true, o.readAnswers[stream])
+	}
+	if consumer, ok := strings.CutPrefix(subject, consumerCreatePrefix); ok {
+		stream, rest, _ := strings.Cut(consumer, ".")
+		durable, _, _ := strings.Cut(rest, ".")
+		return nil, &consumerNotMadeError{stream: stream, durable: durable}
 	}
 	msg, err := o.Requester.RequestWithContext(ctx, subject, data)
 	if stream, ok := strings.CutPrefix(subject, streamInfoPrefix); ok && err == nil {
@@ -111,6 +125,11 @@ func ciLaneClusterState(err error) (code int, ok bool) {
 func ensureCIEventsStream(ctx context.Context, conn reconcile.Requester, row topology.Store, logger *logging.Logger, unanswered *[]reconcile.Change) error {
 	changes, differences, err := reconcile.CreateOnly(ctx, conn, row)
 	stream := slog.String("stream", topology.CIEventsStream)
+	var notMade *consumerNotMadeError
+	if errors.As(err, &notMade) {
+		logger.Warn("github ci lane: "+notMade.Error()+"; the listener starts without it", stream)
+		err = nil
+	}
 	made := func(change reconcile.Change) string {
 		return "github ci lane: " + change.String() + " as its topology row declares it"
 	}

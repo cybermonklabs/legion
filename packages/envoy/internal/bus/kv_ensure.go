@@ -33,7 +33,7 @@ func ensureKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duratio
 	if fixtureConn(conn) || !slices.Contains(CopiedBuckets(), config.Bucket) {
 		mode = openOrCreate
 	}
-	return openKeyValue(ctx, logger, guard, owner, conn, js, config, mode)
+	return openKeyValue(ctx, logger, guard, owner, conn, js, config, mode, nil)
 }
 
 type bucketOpen int
@@ -44,7 +44,7 @@ const (
 	createOnly
 )
 
-func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration, owner *Client, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig, mode bucketOpen) (KeyValue, error) {
+func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration, owner *Client, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig, mode bucketOpen, metadata map[string]string) (KeyValue, error) {
 	ctx, cancel := hangGuard(ctx, guard)
 	defer cancel()
 	ctx = withReadLimit(ctx)
@@ -77,7 +77,7 @@ func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration,
 		}
 		send := func() (streamCreateOutcome, error) {
 			if mode == createOnly {
-				answer, err := addBucketStream(ctx, conn, js, config, mode)
+				answer, err := addBucketStream(ctx, conn, js, config, mode, metadata)
 				note(answer.sent, err)
 				return answer.outcome, err
 			}

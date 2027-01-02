@@ -55,7 +55,7 @@ func healthzHandler(deps *atomic.Pointer[listenerDeps], missing *missingBuckets,
 				return
 			}
 			if names := missing.required(); len(names) > 0 {
-				answered <- waitingForBuckets(names)
+				answered <- waitingForBuckets(missing.finding(names))
 				return
 			}
 			answered <- startingHealth(ctx, starting)
@@ -217,7 +217,7 @@ func runningHealth(ctx context.Context, d *listenerDeps, missing *missingBuckets
 	if d.ciStore == nil {
 		response.CICache = "not_applicable"
 	}
-	return receiveHealth(ctx, response, d, held)
+	return receiveHealth(ctx, response, d, missing, held)
 }
 
 func carryLease(response *listenerwire.Health, report receiveReport) {
@@ -231,7 +231,7 @@ func carryLease(response *listenerwire.Health, report receiveReport) {
 	}
 }
 
-func standbyHealth(ctx context.Context, response listenerwire.Health, report receiveReport, d *listenerDeps, held []string) healthAnswer {
+func standbyHealth(ctx context.Context, response listenerwire.Health, report receiveReport, d *listenerDeps, missing *missingBuckets, held []string) healthAnswer {
 	response.Role = listenerwire.RoleStandby
 	response.ActiveInstance = report.Lease.ActiveInstance
 	if report.State != receiveStandby {
@@ -249,17 +249,17 @@ func standbyHealth(ctx context.Context, response listenerwire.Health, report rec
 			return unhealthy(response)
 		}
 	}
-	return okAnswer(ctx, response, d, held)
+	return okAnswer(ctx, response, d, missing, held)
 }
 
 func boundHere(report receiveReport, info *nats.ConsumerInfo) bool {
 	return report.SubscriptionValid && info.PushBound && report.deliversHere(info)
 }
 
-func receiveHealth(ctx context.Context, response listenerwire.Health, d *listenerDeps, held []string) healthAnswer {
+func receiveHealth(ctx context.Context, response listenerwire.Health, d *listenerDeps, missing *missingBuckets, held []string) healthAnswer {
 	report := d.receiver.report()
 	if report.State != receiveActive {
-		return standbyHealth(ctx, response, report, d, held)
+		return standbyHealth(ctx, response, report, d, missing, held)
 	}
 	if !report.SubscriptionValid {
 		inactive := listenerwire.Health{Role: listenerwire.RoleActive, Error: "subscription inactive"}
@@ -278,7 +278,7 @@ func receiveHealth(ctx context.Context, response listenerwire.Health, d *listene
 		consumerInfo, counting, err = durableInfoCounted(ctx, d.client, d.receiver.consumer)
 	}
 	if report = d.receiver.report(); report.State != receiveActive {
-		return standbyHealth(ctx, response, report, d, held)
+		return standbyHealth(ctx, response, report, d, missing, held)
 	}
 	response.Role = listenerwire.RoleActive
 	carryLease(&response, report)
@@ -306,7 +306,7 @@ func receiveHealth(ctx context.Context, response listenerwire.Health, d *listene
 	case !counting:
 		response.DurableLag = &listenerwire.DurableLag{NumAckPending: consumerInfo.NumAckPending, NumPending: consumerInfo.NumPending}
 	}
-	return okAnswer(ctx, response, d, held)
+	return okAnswer(ctx, response, d, missing, held)
 }
 
 func roleClaimRepairHealthOf(report store.RoleClaimRepairReport) *listenerwire.RoleClaimRepair {
@@ -351,10 +351,10 @@ func dependencyHealthWith(dependency string, err error, terminal bool, extra lis
 	return healthAnswer{statusCode, extra}
 }
 
-func okAnswer(ctx context.Context, response listenerwire.Health, d *listenerDeps, held []string) healthAnswer {
+func okAnswer(ctx context.Context, response listenerwire.Health, d *listenerDeps, missing *missingBuckets, held []string) healthAnswer {
 	if len(held) > 0 {
 		slices.Sort(held)
-		return missingBucketHealth(held)
+		return missingBucketHealth(missing.finding(held))
 	}
 	for _, c := range d.caches {
 		if c.readsReportedApart {

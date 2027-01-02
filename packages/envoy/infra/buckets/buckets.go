@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -25,6 +26,9 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/infra/internal/flagerr"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/id"
+	reconcile "github.com/sjawhar/envoy/internal/topology"
+	"github.com/sjawhar/envoy/topology"
 )
 
 type Runner func(ctx context.Context, name string, args ...string) ([]byte, error)
@@ -92,10 +96,12 @@ const usage = `usage: envoy-infra buckets create|recreate|check --nats URL [opti
        envoy-infra buckets create --break-glass --operator NAME --bucket NAME --nats URL
 
   create     make every absent operator-managed bucket (or each --bucket), at --replicas copies
-             with its own configuration, and take no writer proof: an absent bucket holds no
-             write to lose. A bucket there at those copies with that configuration is present
-             and left as it is (exit 0); one there with other copies or another configuration
-             refuses the run, naming each difference, and nothing is created (exit 1)
+             with its row of the topology table this build carries, at ENVOY_SESSION_MAX_AGE as
+             the topology Job reads it, and take no writer proof: an absent bucket holds no write
+             to lose. A bucket there at those copies with its own configuration, its byte limit and
+             the table's stamps not compared, is present and left as it is (exit 0); one there with
+             other copies or another configuration refuses the run, naming each difference, and
+             nothing is created (exit 1)
   recreate   refused: it deletes no bucket outside the writer hold, envoy-infra hold, which this
              build does not carry. It reads, connects to and deletes nothing, whatever its flags
              (exit 1)
@@ -252,7 +258,14 @@ func command(ctx context.Context, clk clock.Clock, env func(string) (string, boo
 		}
 	}
 	if action == "create" {
-		return createCommand(ctx, clk, stdout, stderr, natsURL, options, breakGlass, operator, buckets, replicas)
+		sessionMaxAgeText, _ := env(bus.SessionMaxAgeEnvVar)
+		sessionMaxAge, err := bus.ParseSessionMaxAge(sessionMaxAgeText)
+		if err != nil {
+			stderrf(stderr, "envoy-infra buckets: %v\n", err)
+			return 2
+		}
+		rows := topology.DeclaredFor(topology.Inputs{SessionMaxAge: sessionMaxAge})
+		return createCommand(ctx, clk, stdout, stderr, natsURL, options, breakGlass, operator, buckets, replicas, rows)
 	}
 	if len(f.kubeContexts) == 0 && len(f.hosts) == 0 && !f.thisMachine {
 		stderrf(stderr, "envoy-infra buckets: name every place a writer of the deployment runs: --kube-context for each cluster, --host for each machine and --this-machine for the one the command runs on; --first-deployment proves no writer absent and needs them too\n")
@@ -336,7 +349,7 @@ func inboxOption(prefix string) ([]bus.ConnectOption, bool) {
 	return []bus.ConnectOption{bus.WithInboxPrefix(prefix)}, true
 }
 
-func createCommand(ctx context.Context, clk clock.Clock, stdout, stderr io.Writer, natsURL string, options []bus.ConnectOption, breakGlass bool, operator string, buckets []string, replicas int) int {
+func createCommand(ctx context.Context, clk clock.Clock, stdout, stderr io.Writer, natsURL string, options []bus.ConnectOption, breakGlass bool, operator string, buckets []string, replicas int, rows []topology.Store) int {
 	name := connectionName
 	if breakGlass {
 		name += "-break-glass"
@@ -353,10 +366,46 @@ func createCommand(ctx context.Context, clk clock.Clock, stdout, stderr io.Write
 			stderrf(stderr, "envoy-infra buckets: break-glass: operator %s creates %s on %s, as the environment's NATS user and with no writer proof\n", operator, bucket, hub)
 		}
 	}
-	return createBuckets(ctx, clk, stdout, stderr, nc.Conn, nc.JS(), buckets, replicas, announce)
+	return createBuckets(ctx, clk, stdout, stderr, nc.Conn, nc.JS(), buckets, replicas, rows, announce)
 }
 
-func createBuckets(ctx context.Context, clk clock.Clock, stdout, stderr io.Writer, conn *nats.Conn, js nats.JetStreamContext, buckets []string, replicas int, announce func(bucket string)) int {
+// rowBucket is what create makes a copied bucket with and judges one that is there by: its row of the topology
+// table, the configuration and stamps the topology Job's apply and check compare it
+// with, so they find nothing to change on it. Only its copies are the run's own (--replicas), since
+// a single server holds one and the row states a clustered hub's.
+type rowBucket struct {
+	config   nats.KeyValueConfig
+	metadata map[string]string
+}
+
+func rowBuckets(rows []topology.Store, buckets []string, replicas int) (map[string]rowBucket, error) {
+	table := make(map[string]rowBucket, len(buckets))
+	for _, bucket := range buckets {
+		i := slices.IndexFunc(rows, func(row topology.Store) bool { return row.Copied && row.Bucket != nil && row.Bucket.Bucket == bucket })
+		if i < 0 {
+			return nil, fmt.Errorf("no copied row of the topology table declares %s", bucket)
+		}
+		config := *rows[i].Bucket
+		config.Replicas = replicas
+		table[bucket] = rowBucket{config: config, metadata: rows[i].Config().Metadata}
+	}
+	return table, nil
+}
+
+// newMetadata is the row's stamps with an identity of its own for one stream to be made. Each send
+// of its create carries the one identity, so the server knows a repeat for the same create.
+func (r rowBucket) newMetadata() map[string]string {
+	metadata := maps.Clone(r.metadata)
+	metadata[topology.StreamIDMetadataKey] = id.New()
+	return metadata
+}
+
+func createBuckets(ctx context.Context, clk clock.Clock, stdout, stderr io.Writer, conn *nats.Conn, js nats.JetStreamContext, buckets []string, replicas int, rows []topology.Store, announce func(bucket string)) int {
+	table, err := rowBuckets(rows, buckets, replicas)
+	if err != nil {
+		stderrf(stderr, "envoy-infra buckets create: %v, so this build cannot make it; nothing is read or created\n", err)
+		return 1
+	}
 	deadline := clk.Now().Add(refusalWait)
 	version, err := bus.ServerVersion(conn)
 	if err != nil {
@@ -364,7 +413,7 @@ func createBuckets(ctx context.Context, clk clock.Clock, stdout, stderr io.Write
 	}
 	var absent, differ []string
 	for _, bucket := range buckets {
-		missing, differences, err := judgeBucket(ctx, clk, stderr, deadline, conn, version, bucket, replicas)
+		missing, differences, err := judgeBucket(ctx, clk, stderr, deadline, conn, version, table[bucket])
 		switch {
 		case ctx.Err() != nil:
 			return stopped(ctx, stderr)
@@ -402,10 +451,11 @@ func createBuckets(ctx context.Context, clk clock.Clock, stdout, stderr io.Write
 		if ctx.Err() != nil {
 			return stopped(ctx, stderr)
 		}
+		metadata := table[bucket].newMetadata()
 		announce(bucket)
 		var sent bool
 		kv, err := untilGranted(ctx, clk, stderr, deadline, "create KV_"+bucket, func() (bus.KeyValue, error) {
-			kv, err := bus.CreateMissingCopiedBucket(ctx, conn, js, bucket, replicas)
+			kv, err := bus.CreateMissingCopiedBucket(ctx, conn, js, table[bucket].config, metadata)
 			sent = sent || errors.Is(err, bus.ErrStreamCreateSent)
 			return kv, err
 		})
@@ -444,10 +494,10 @@ func createBuckets(ctx context.Context, clk clock.Clock, stdout, stderr io.Write
 			var have jetstream.StreamConfig
 			have, readErr = reply.StreamConfig()
 			if readErr == nil {
-				differences, readErr = compareBucketConfig(have, version, bucket, replicas)
+				differences, readErr = compareBucketConfig(have, version, table[bucket])
 			}
 		} else {
-			missing, differences, readErr = judgeMadeBucket(ctx, clk, stderr, deadline, conn, version, bucket, replicas)
+			missing, differences, readErr = judgeMadeBucket(ctx, clk, stderr, deadline, conn, version, table[bucket])
 		}
 		switch {
 		case ctx.Err() != nil:
@@ -510,7 +560,8 @@ func untilGranted[T any](ctx context.Context, clk clock.Clock, stderr io.Writer,
 	}
 }
 
-func judgeBucket(ctx context.Context, clk clock.Clock, stderr io.Writer, deadline time.Time, conn *nats.Conn, version, bucket string, replicas int) (missing bool, differences []string, err error) {
+func judgeBucket(ctx context.Context, clk clock.Clock, stderr io.Writer, deadline time.Time, conn *nats.Conn, version string, made rowBucket) (missing bool, differences []string, err error) {
+	bucket := made.config.Bucket
 	have, err := untilGranted(ctx, clk, stderr, deadline, "read KV_"+bucket, func() (jetstream.StreamConfig, error) {
 		read, cancel := clock.WithShownTimeout(clk, ctx, bus.RequestTimeout)
 		defer cancel()
@@ -522,12 +573,13 @@ func judgeBucket(ctx context.Context, clk clock.Clock, stderr io.Writer, deadlin
 	if err != nil {
 		return false, nil, fmt.Errorf("read %s: %w", bucket, err)
 	}
-	differences, err = compareBucketConfig(have, version, bucket, replicas)
+	differences, err = compareBucketConfig(have, version, made)
 	return false, differences, err
 }
 
-func compareBucketConfig(have jetstream.StreamConfig, version, bucket string, replicas int) ([]string, error) {
-	stream, ok := bus.CopiedBucketStreamConfig(bucket, replicas, version)
+func compareBucketConfig(have jetstream.StreamConfig, version string, made rowBucket) ([]string, error) {
+	bucket := made.config.Bucket
+	stream, ok := bus.CreatedCopiedBucketStream(made.config, made.metadata, version)
 	if !ok {
 		return nil, fmt.Errorf("compare %s: no copied bucket's stream", bucket)
 	}
@@ -552,9 +604,9 @@ func asServed(stream nats.StreamConfig) (jetstream.StreamConfig, error) {
 
 const appliedRetry = 100 * time.Millisecond
 
-func judgeMadeBucket(ctx context.Context, clk clock.Clock, stderr io.Writer, deadline time.Time, conn *nats.Conn, version, bucket string, replicas int) (missing bool, differences []string, err error) {
+func judgeMadeBucket(ctx context.Context, clk clock.Clock, stderr io.Writer, deadline time.Time, conn *nats.Conn, version string, made rowBucket) (missing bool, differences []string, err error) {
 	for {
-		missing, differences, err = judgeBucket(ctx, clk, stderr, deadline, conn, version, bucket, replicas)
+		missing, differences, err = judgeBucket(ctx, clk, stderr, deadline, conn, version, made)
 		if err != nil || !missing || !clk.Now().Add(appliedRetry).Before(deadline) {
 			return missing, differences, err
 		}
@@ -564,11 +616,16 @@ func judgeMadeBucket(ctx context.Context, clk clock.Clock, stderr io.Writer, dea
 	}
 }
 
+// bucketDifferences compares a bucket that is there with the stream create would make of its row,
+// its byte limit, the topology stamps and the metadata no row declares (reconcile.KeptStreamMetadata)
+// left out: the topology Job's apply raises the first and sets the stamps, and a bucket an older
+// create made holds no limit, stamp or identity, which a create run again must leave as it is.
 func bucketDifferences(bucket string, have, want jetstream.StreamConfig) []string {
 	if bucket == bus.SessionBucket {
 		have.MaxAge = want.MaxAge
 	}
-	have.Metadata, want.Metadata = withoutServerMetadata(have.Metadata), withoutServerMetadata(want.Metadata)
+	have.MaxBytes = want.MaxBytes
+	have.Metadata, want.Metadata = comparedMetadata(have.Metadata), comparedMetadata(want.Metadata)
 	haveFields, wantFields := reflect.ValueOf(have), reflect.ValueOf(want)
 	config := haveFields.Type()
 	names := make(map[string]string, len(differenceNames))
@@ -603,7 +660,6 @@ var differenceNames = []struct{ field, name string }{
 	{"MaxMsgsPerSubject", "history"},
 	{"MaxAge", "max age"},
 	{"Storage", "storage"},
-	{"MaxBytes", "max bytes"},
 	{"MaxMsgSize", "max value size"},
 	{"Compression", "compression"},
 	{"Discard", "discard policy"},
@@ -614,12 +670,10 @@ var differenceNames = []struct{ field, name string }{
 	{"RePublish", "republish"},
 }
 
-const serverMetadataPrefix = "_nats."
-
-func withoutServerMetadata(metadata map[string]string) map[string]string {
+func comparedMetadata(metadata map[string]string) map[string]string {
 	kept := map[string]string{}
 	for key, value := range metadata {
-		if !strings.HasPrefix(key, serverMetadataPrefix) {
+		if !reconcile.KeptStreamMetadata(key) && key != topology.VersionMetadataKey && key != topology.InputsMetadataKey {
 			kept[key] = value
 		}
 	}
