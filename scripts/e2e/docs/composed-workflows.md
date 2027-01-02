@@ -119,6 +119,7 @@ The broader workflow verification also needs the protected delivery and real-age
 
 The previous Dispatch build creates the reader case's database.
 The last release that holds the covered migrations then serves on it until it has copied the delivery state of the older events, since the current build refuses a database that lacks a covered migration or that copy.
+The release that copies the work records into the graph serves after it until it has proved that copy, which the current build asks for too.
 The server built with `testhooks` migrates it forward before the case's first step.
 The `issue` attribute is readable from schema 17, and this build can create it.
 The reader case writes the new issue attribute with that build itself, through the real CLI and with no test hook.
@@ -179,6 +180,8 @@ bash scripts/e2e/composed-workflows.sh --cases upgrade --seed writers --evidence
 
 Each release's writer populates its own databases and runs an implementer in Oh My Pi.
 The last Dispatch release that holds the covered migrations then serves on the writer's Dispatch database until it has copied the delivery state of the older events.
+After it, the release that copies the work records into the graph serves there until it has proved that copy.
+The key fill is paused before the first of the two serves, since the candidate refuses a database where a release has begun a key fill and not ended it.
 The candidate imports that work in three top-level tests, each in a driver run of its own, with its own broker, databases and daemons:
 
 - `TestTaskWorkflowImportContinuesAReleasedWriterLive` imports the `legion-v34.1.0` writer's work.
@@ -198,7 +201,7 @@ It reads the original worker's workspace path from the process and checks the sa
 The evidence contains a `task-import-complete.json` and process logs for each import.
 The idle import of `legion-v35.2.2` keeps its evidence in `legion-v35.2.2/idle_between_turns/`.
 
-In the Bazel run, `LEGION_E2E_COVERED_MIGRATIONS_DISPATCH` names the server of that last release, and the script builds it from its commit when the variable is unset.
+In the Bazel run, `LEGION_E2E_COVERED_MIGRATIONS_DISPATCH` names the server of that last release and `LEGION_E2E_GRAPH_COPY_DISPATCH` the server of the release that copies the work records, and the script builds each from its commit when its variable is unset.
 `LEGION_E2E_UPGRADE_WRITERS` names each writer's build, and `LEGION_E2E_UPGRADE_CLIENT` names the candidate's.
 The candidate's build is a Git bundle of its sources, with its legion and legiond linked to that bundle's commit and to the candidate's order of the contract entries ([owner_order.txt](../../../packages/daemon/internal/daemon/owner_order.txt)).
 The script clones the bundle as the client's tree, so the expected client identities are the bundle's.

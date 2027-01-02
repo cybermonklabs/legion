@@ -212,6 +212,7 @@ def live_proofs():
         data = [
             ":composed_previous",
             "//packages/envoy/scripts:dispatch_covered_migrations",
+            "//packages/envoy/scripts:dispatch_graph_copy",
             "//scripts/e2e/lib:bounded_docker_runner",
             "//scripts/e2e/lib:driver-junit.py",
             "//scripts/e2e/lib:target_go",
@@ -219,6 +220,7 @@ def live_proofs():
         env = {
             "LEGION_E2E_COMPOSED_BUILD": _runfile(":composed_previous"),
             "LEGION_E2E_COVERED_MIGRATIONS_DISPATCH": _runfile("//packages/envoy/scripts:dispatch_covered_migrations") + "/envoy-dispatch",
+            "LEGION_E2E_GRAPH_COPY_DISPATCH": _runfile("//packages/envoy/scripts:dispatch_graph_copy") + "/envoy-dispatch",
         } | upgrade.env,
         cli = True,
         args = ["--cases", "readers,upgrade"],

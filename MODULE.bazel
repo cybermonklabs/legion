@@ -697,6 +697,10 @@ dispatch_release_sources.release(
     commit = "9e0815693078eba7e6fe1b0866ff832db26866f0",
 )
 dispatch_release_sources.release(
+    name = "dispatch_graph_copy_source",
+    commit = "675c7b75e01d05903536ece0a3b0ff1798a47974",
+)
+dispatch_release_sources.release(
     name = "dispatch_owner_source",
     commit = "7e7470c1d1fd957c2e0db0681af8c98e9bfc1891",
     include_pi_shared = True,
@@ -714,6 +718,7 @@ use_repo(
     "dispatch_composed_source",
     "dispatch_covered_migrations_source",
     "dispatch_earlier_page_release_source",
+    "dispatch_graph_copy_source",
     "dispatch_owner_source",
     "dispatch_previous_release_source",
     "dispatch_release_recipes",

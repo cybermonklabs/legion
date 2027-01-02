@@ -171,18 +171,24 @@ upgrade_runfile() {
   esac
 }
 
-if [[ -n "$readers_case$upgrade_case" && -n "${LEGION_E2E_COVERED_MIGRATIONS_DISPATCH:-}" ]]; then
-  LEGION_E2E_COVERED_MIGRATIONS_DISPATCH=$(upgrade_runfile "$LEGION_E2E_COVERED_MIGRATIONS_DISPATCH")
-  export LEGION_E2E_COVERED_MIGRATIONS_DISPATCH
-elif [[ -n "$readers_case$upgrade_case" ]]; then
-  # shellcheck source-path=SCRIPTDIR source=lib/merge-base.sh
-  . "$root/scripts/e2e/lib/merge-base.sh"
-  covered_commit=9e0815693078eba7e6fe1b0866ff832db26866f0
-  fetch_base_commit "$root" "$covered_commit"
-  mkdir "$scratch/covered"
-  git -C "$root" archive "$covered_commit" | tar -xf - -C "$scratch/covered"
-  go -C "$scratch/covered/packages/envoy" build -tags testhooks -o "$scratch/covered-dispatch" ./cmd/dispatch
-  export LEGION_E2E_COVERED_MIGRATIONS_DISPATCH=$scratch/covered-dispatch
+earlier_dispatch() {
+  local variable=$1 name=$2 commit=$3
+  if [[ -n "${!variable:-}" ]]; then
+    printf -v "$variable" '%s' "$(upgrade_runfile "${!variable}")"
+  else
+    # shellcheck source-path=SCRIPTDIR source=lib/merge-base.sh
+    . "$root/scripts/e2e/lib/merge-base.sh"
+    fetch_base_commit "$root" "$commit"
+    mkdir "$scratch/$name"
+    git -C "$root" archive "$commit" | tar -xf - -C "$scratch/$name"
+    go -C "$scratch/$name/packages/envoy" build -tags testhooks -o "$scratch/$name-dispatch" ./cmd/dispatch
+    printf -v "$variable" '%s' "$scratch/$name-dispatch"
+  fi
+  export "${variable?}"
+}
+if [[ -n "$readers_case$upgrade_case" ]]; then
+  earlier_dispatch LEGION_E2E_COVERED_MIGRATIONS_DISPATCH covered 9e0815693078eba7e6fe1b0866ff832db26866f0
+  earlier_dispatch LEGION_E2E_GRAPH_COPY_DISPATCH graph-copy 675c7b75e01d05903536ece0a3b0ff1798a47974
 fi
 
 upgrade_built_client() {
