@@ -69,6 +69,7 @@ import {
   THREAD_SESSION,
 } from "./inbox-threads";
 import { expectView } from "./issue-views";
+import { answerTo } from "./keyed-writes";
 import { sql } from "./psql";
 import { refPicker } from "./ref-picker";
 import { rowGround, themeGround } from "./row-grounds";
@@ -3673,6 +3674,26 @@ async function actsAndWords(
   }, ACT_LINE);
 }
 
+async function waitForPinWrite(
+  page: Page,
+  key: string,
+  marker: string,
+  pinned: boolean
+): Promise<void> {
+  await page.waitForResponse((response) => {
+    const request = response.request();
+    if (
+      !response.ok() ||
+      request.method() !== "PUT" ||
+      new URL(response.url()).pathname !== `/api/v1/me/issues/${key}/state`
+    ) {
+      return false;
+    }
+    const body = request.postDataJSON() as { dismissed?: unknown } | null;
+    return Array.isArray(body?.dismissed) && body.dismissed.includes(marker) === pinned;
+  });
+}
+
 // SLOW(>=2s): six items of one issue opened at two widths, each held until a second passes with nothing redrawn.
 test("Pin, Resolve and New thread each stand once on the screen in the Threads tab, on one line that neither the read of the item nor a press of them moves, at 1440 and 390 px, where a question's Pin is in its More menu", async ({
   browser,
@@ -3760,25 +3781,37 @@ test("Pin, Resolve and New thread each stand once on the screen in the Threads t
         const still = await actsAndWords(page);
         await openMenu();
         await expectOnScreenOnce(pin("Pin"), `Pin of the ${at}`);
+        const kind = item.name === "message" || item.name === "suggestion" ? "comment" : item.name;
+        const marker = `pinned_items:${kind}:${item.record}`;
+        const pinned = waitForPinWrite(page, item.key, marker, true);
         await pin("Pin").click();
         await expect(pin("Pin")).toBeHidden();
         expect(await actsAndWords(page), `the ${at}, pinned`).toEqual(still);
         await openMenu();
         await expect(pin("Unpin")).toBeVisible();
+        await pinned;
         if (item.acts.includes("Resolve")) {
+          const comment = `/api/v1/comments/${item.record}`;
+          const resolved = answerTo(page, "POST", `${comment}/resolve`);
           await pane(page).getByRole("button", { exact: true, name: "Resolve" }).click();
           await expect(
             pane(page).getByRole("button", { exact: true, name: "Reopen" })
           ).toBeVisible();
           expect(await actsAndWords(page), `the ${at}, resolved`).toEqual(still);
+          expect((await resolved).ok(), `Resolve saved for ${at}`).toBe(true);
+          const reopened = answerTo(page, "POST", `${comment}/reopen`);
           await pane(page).getByRole("button", { exact: true, name: "Reopen" }).click();
           await expect(
             pane(page).getByRole("button", { exact: true, name: "Resolve" })
           ).toBeVisible();
+          expect((await reopened).ok(), `Reopen saved for ${at}`).toBe(true);
         }
+        const unpinned = waitForPinWrite(page, item.key, marker, false);
         await pin("Unpin").click();
         await openMenu();
         await expect(pin("Pin")).toBeVisible();
+        // The Pin label changes before the write lands, so wait before loading another page.
+        await unpinned;
       }
       await page.goto(threadsAt(seeded.key));
       await expect(list(page)).toBeVisible();
