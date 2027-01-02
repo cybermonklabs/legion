@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"slices"
@@ -33,7 +34,10 @@ import (
 	"github.com/sjawhar/envoy/natslevel"
 )
 
-const judgeAccount = "system:serviceaccount:example-ns:example-envoy-login"
+const (
+	judgeAccount = "system:serviceaccount:example-ns:example-envoy-login"
+	judgeListens = "the judge listens in the hub's second queue, and answers nobody"
+)
 
 // judgeStand is a broker and envoy-login as its judge, at a hub of three servers whose file has both queues of the
 // login. At its end neither program's log holds a token or a seed of the stand.
@@ -124,19 +128,51 @@ func (s *judgeStand) startJudge(t *testing.T, settings ...string) *brokerProcess
 		}
 		return "", false
 	})
+	judge := s.startProgram(t, append([]string{"ENVOY_LOGIN_CIPHER_URL=http://" + broker.Addr, "ENVOY_LOGIN_DATABASE_ID=" + id}, settings...)...)
+	judge.AwaitRecord(t, judgeListens, nil)
+	s.joined = time.Now()
+	return judge
+}
+
+func loginCommand(t *testing.T, arguments ...string) *exec.Cmd {
+	t.Helper()
+	return exec.Command(cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-login", Target: "../envoy-login"}), arguments...)
+}
+
+func (s *judgeStand) startProgram(t *testing.T, settings ...string) *brokerProcess {
+	t.Helper()
 	token := s.kept(accountToken(t, s.cluster, s.key, judgeAccount))
-	command := exec.Command(cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-login", Target: "../envoy-login"}))
+	command := loginCommand(t)
 	command.Env = slices.Concat(os.Environ(), s.env, s.settings, []string{
-		"ENVOY_LOGIN_MODE=judge", "ENVOY_LOGIN_CIPHER_URL=http://" + broker.Addr, "ENVOY_LOGIN_DATABASE_ID=" + id,
+		"ENVOY_LOGIN_MODE=judge",
 		"ENVOY_LOGIN_CIPHER_TOKEN_FILE=" + writeTempFile(t, "cipher-token", []byte(token+"\n")),
 		fmt.Sprintf("ENVOY_LOGIN_HUB_KEYS=user=%s,issuer=%s,xkey=%s", s.keys.ServicePublic, s.keys.IssuerPublic, s.keys.XKeyPublic),
 		"ENVOY_LOGIN_METRICS_LISTEN_ADDR=127.0.0.1:0",
 	}, settings)
-	judge := &brokerProcess{Process: cmdtest.Start(t, "envoy-login", command)}
-	s.programs = append(s.programs, judge)
-	judge.AwaitRecord(t, "the judge listens in the hub's second queue, and answers nobody", nil)
-	s.joined = time.Now()
-	return judge
+	program := &brokerProcess{Process: cmdtest.Start(t, "envoy-login", command)}
+	s.programs = append(s.programs, program)
+	return program
+}
+
+func TestTheProgramJoinsWithoutCipher(t *testing.T) {
+	t.Parallel()
+	s := newJudgeStand(t)
+	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"active": false, "login": {"path": {}, "records": {}}}`)
+	}))
+	t.Cleanup(service.Close)
+	program := s.startProgram(t, "ENVOY_LOGIN_CIPHER_URL="+service.URL, "ENVOY_LOGIN_WITHOUT_CIPHER=true")
+	program.AwaitRecord(t, "envoy-login: ENVOY_LOGIN_WITHOUT_CIPHER is true, so the program checks less: it joins the hub's login also where the answer about a token names no database", nil)
+	program.AwaitRecord(t, "the NATS login's database lacks tables: this program decides no sign-in until the broker or envoy-login migrate has made them", nil)
+
+	command := loginCommand(t, "migrate")
+	command.Env = append(os.Environ(), config.NATSLoginDatabaseVariable+"="+s.loginURL)
+	id, err := command.Output()
+	if err != nil {
+		t.Fatalf("envoy-login migrate: %v", err)
+	}
+	program.AwaitRecord(t, judgeListens, nil)
+	program.AwaitRecord(t, "envoy-login: ENVOY_LOGIN_DATABASE_ID is not set, so nothing shows whether this is the right database: set it to this id at the next deploy", map[string]any{"id": strings.TrimSpace(string(id))})
 }
 
 func (s *judgeStand) program(t *testing.T, user, account string) hubSignIn {

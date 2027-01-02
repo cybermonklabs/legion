@@ -6147,6 +6147,27 @@ series: a judge that fails keeps nobody out.
 The judge's read `token` in `broker_nats_callout_reads_total` is its question to the broker. It fails also
 while the broker or the broker's database is away.
 
+### A setup without the broker
+
+Another service can give out the sessions' tokens. Set `ENVOY_LOGIN_WITHOUT_CIPHER=true` there, and
+`ENVOY_LOGIN_CIPHER_URL` to the address of that service. It has to answer
+`POST /v1/nats/login/introspect` as the broker does, with the member `login`. That member needs no
+`database`. This release answers nobody there either.
+
+1. Run `envoy-login migrate` before the program starts
+   ([The NATS login's tables without the broker](#the-nats-logins-tables-without-the-broker)). The program
+   makes no table itself, and waits until they are there.
+2. Set `ENVOY_LOGIN_DATABASE_ID` to the id that the command printed. At the first deploy you can leave it
+   out: then each copy warns once it has passed its looks, and names the id of its database. Once
+   the id is set, a copy that has another database stays out.
+
+Look 2 then passes also where the service names no database. One that it names has to be the program's own.
+Every other check stays.
+
+**Do not set `ENVOY_LOGIN_WITHOUT_CIPHER` beside a broker.** The program would take a broker that names no
+database for such a service, and would join without knowing whether both have the same one. Each copy logs
+at its start that it checks less.
+
 ### The settings that it shares with the broker
 
 These have the names and the values that they have at the broker, and the same code reads them.
@@ -6177,7 +6198,8 @@ These have the names and the values that they have at the broker, and the same c
 | `ENVOY_LOGIN_MODE` | `judge`. This release has no other, and there is no default |
 | `ENVOY_LOGIN_CIPHER_URL` | The address of the broker, which the program asks about each session's token |
 | `ENVOY_LOGIN_CIPHER_TOKEN_FILE` | The file with the program's own token for the broker. Its audience is one of the broker's `BROKER_K8S_OIDC_AUDIENCE` |
-| `ENVOY_LOGIN_DATABASE_ID` | The id that the login's database has to have, as the broker logs it |
+| `ENVOY_LOGIN_DATABASE_ID` | The id that the login's database has to have, as the broker logs it. You can leave it out only with `ENVOY_LOGIN_WITHOUT_CIPHER=true` |
+| `ENVOY_LOGIN_WITHOUT_CIPHER` | `true` where another service than the broker answers about the sessions' tokens ([A setup without the broker](#a-setup-without-the-broker)). The default is `false` |
 | `ENVOY_LOGIN_HUB_KEYS` | The public keys of the login in the hub's file, `user=U...,issuer=A...,xkey=X...`. Take them from that file and not from the seeds: look 3 compares the two |
 | `ENVOY_LOGIN_METRICS_LISTEN_ADDR` | Where `/metrics`, `/livez` and `/readyz` are. The default is `127.0.0.1:13392`, which reaches nobody outside the pod. In a pod set `0.0.0.0:13392` |
 

@@ -256,6 +256,7 @@ _ENVOY_LOGIN_LIVE_TESTS = [
     "TestAJudgeStoresNothing",
     "TestTheJudgeDecidesAsCipherDoes",
     "TestTheJudgeTakesTheRulesOfTheServersLayout",
+    "TestTheProgramJoinsWithoutCipher",
 ]
 
 _ENVOY_LOGIN_PACE_TESTS = [

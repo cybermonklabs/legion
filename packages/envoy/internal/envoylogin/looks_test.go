@@ -72,6 +72,52 @@ func newSeedFile(t *testing.T, kind nkeys.PrefixByte) seedFile {
 	return file
 }
 
+func readerOf(t *testing.T, clock *clocktest.Fake, answer func() brokerAnswer) *ciphertoken.LoginReader {
+	t.Helper()
+	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		answer := answer()
+		w.WriteHeader(answer.status)
+		fmt.Fprint(w, answer.body)
+	}))
+	t.Cleanup(broker.Close)
+	token := filepath.Join(t.TempDir(), "token")
+	require.NoError(t, os.WriteFile(token, []byte("the-program's-own-token"), 0o600))
+	reader, err := ciphertoken.NewLoginReader(broker.URL, ciphertoken.NewAccountToken(cipherTokenFileSetting, token), broker.Client(), clock)
+	require.NoError(t, err)
+	return reader
+}
+
+func TestOnlyASetupWithoutCipherPassesWithoutItsAnswers(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct {
+		withoutCipher   bool
+		set, own, named string
+		cause           error
+	}{
+		"Cipher names no id":                                {false, exampleDatabase, exampleDatabase, "", errBrokerNamesNone},
+		"the service names no id":                           {true, exampleDatabase, exampleDatabase, "", nil},
+		"neither the service nor the setting names an id":   {true, "", exampleDatabase, "", nil},
+		"the service names the program's own database":      {true, "", exampleDatabase, exampleDatabase, nil},
+		"the service names another database":                {true, exampleDatabase, exampleDatabase, anotherDatabase, errBrokersOtherDatabase},
+		"the service alone names a database, another one":   {true, "", exampleDatabase, anotherDatabase, errBrokersOtherDatabase},
+		"the setting names another database":                {true, anotherDatabase, exampleDatabase, "", errOtherDatabase},
+		"nobody names an id, and the program's is not read": {true, "", "", "", errDatabaseUnread},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			clock := clocktest.New(time.Now())
+			reader := readerOf(t, clock, func() brokerAnswer {
+				if row.named == "" {
+					return namingDatabase("")
+				}
+				return namingDatabase(`, "database": "` + row.named + `"`)
+			})
+			look := databaseLook(Settings{DatabaseID: row.set, WithoutCipher: row.withoutCipher}, func() string { return row.own }, reader, clock)
+			require.ErrorIs(t, look.check(t.Context()), row.cause)
+		})
+	}
+}
+
 func TestAFailedLookKeepsTheProgramOutUntilItsCauseIsGone(t *testing.T) {
 	t.Parallel()
 	for name, row := range map[string]struct {
@@ -106,20 +152,11 @@ func TestAFailedLookKeepsTheProgramOutUntilItsCauseIsGone(t *testing.T) {
 			}
 			around.mend(t)
 			row.fault(t, around)
-			broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				answer := *around.broker.Load()
-				w.WriteHeader(answer.status)
-				fmt.Fprint(w, answer.body)
-			}))
-			t.Cleanup(broker.Close)
-			token := filepath.Join(t.TempDir(), "token")
-			require.NoError(t, os.WriteFile(token, []byte("the-program's-own-token"), 0o600))
 			clock := clocktest.New(time.Now())
-			reader, err := ciphertoken.NewLoginReader(broker.URL, ciphertoken.NewAccountToken(cipherTokenFileSetting, token), broker.Client(), clock)
-			require.NoError(t, err)
+			reader := readerOf(t, clock, func() brokerAnswer { return *around.broker.Load() })
 			user, issuer, xkey := around.seeds[nkeys.PrefixByteUser], around.seeds[nkeys.PrefixByteAccount], around.seeds[nkeys.PrefixByteCurve]
 			looks := []*look{
-				databaseLook(exampleDatabase, func() string { return *around.database.Load() }, reader, clock),
+				databaseLook(Settings{DatabaseID: exampleDatabase}, func() string { return *around.database.Load() }, reader, clock),
 				keysLook(HubKeys{User: user.public, Issuer: issuer.public, XKey: xkey.public}, config.NATSCallout{SeedFile: user.path, IssuerSeedFile: issuer.path, XKeySeedFile: xkey.path}),
 			}
 			registry, health := metrics.New(), newHealth(&natslogin.Sets{})

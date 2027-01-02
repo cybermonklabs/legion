@@ -56,6 +56,23 @@ func TestLoadReadsTheProgramsSettings(t *testing.T) {
 // retiredSetting is one that the broker reads only to log that it does nothing any more.
 const retiredSetting = "BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS"
 
+func TestOnlyASetupWithoutCipherMayLackTheDatabasesID(t *testing.T) {
+	t.Parallel()
+	given := exampleSettings(t)
+	given["ENVOY_LOGIN_WITHOUT_CIPHER"] = "true"
+	for id, refused := range map[string]bool{exampleDatabase: false, "": false, "login": true} {
+		given["ENVOY_LOGIN_DATABASE_ID"] = id
+		settings, err := Load(from(given))
+		if refused {
+			require.ErrorContains(t, err, "ENVOY_LOGIN_DATABASE_ID", id)
+			continue
+		}
+		require.NoError(t, err, id)
+		require.True(t, settings.WithoutCipher, id)
+		require.Equal(t, id, settings.DatabaseID)
+	}
+}
+
 // The guide's tables are what whoever deploys the program takes its settings from.
 func TestTheGuideListsEachSettingOfTheProgram(t *testing.T) {
 	t.Parallel()
@@ -203,6 +220,7 @@ func TestEachRefusalOfASettingNamesIt(t *testing.T) {
 		"no token for the broker":                 {"ENVOY_LOGIN_CIPHER_TOKEN_FILE", ""},
 		"no id of the database":                   {"ENVOY_LOGIN_DATABASE_ID", ""},
 		"an id of another form":                   {"ENVOY_LOGIN_DATABASE_ID", "login"},
+		"a switch that is neither on nor off":     {"ENVOY_LOGIN_WITHOUT_CIPHER", "yes"},
 		"no keys of the hub":                      {keys, ""},
 		"two keys of the hub":                     {keys, "user=" + newSeedFile(t, nkeys.PrefixByteUser).public + ",issuer=" + newSeedFile(t, nkeys.PrefixByteAccount).public},
 		"a key of another kind":                   {keys, "user=" + newSeedFile(t, nkeys.PrefixByteAccount).public + ",issuer=" + newSeedFile(t, nkeys.PrefixByteAccount).public + ",xkey=" + newSeedFile(t, nkeys.PrefixByteCurve).public},

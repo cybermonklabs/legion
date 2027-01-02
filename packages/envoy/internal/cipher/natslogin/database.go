@@ -83,7 +83,7 @@ func openDatabase(ctx context.Context, cfg config.NATSCallout, broker *store.Sto
 // Start makes the login's tables where they are missing and reads what a sign-in needs. The broker's own database has to
 // answer. A database of the login's own gets five seconds, and is then asked on until ctx ends; only its refusal is an
 // error. Nothing waits for the database's id, and a login is judged without it. A program outside the broker makes no
-// table: it asks on until the broker has made them, also where the database refuses this release's list.
+// table: it asks on until they are made, also where the database refuses this release's list.
 func (l *Database) Start(ctx context.Context) error {
 	go l.learnID(ctx)
 	if !l.Apart() {
@@ -141,7 +141,7 @@ func (l *Database) unready(err error) string {
 	case !l.waits:
 		return "the NATS login's database cannot be read: the hub admits the operator alone until it can"
 	case errors.Is(err, errTablesMissing):
-		return "the NATS login's database lacks tables: this program decides no sign-in until the broker has made them"
+		return "the NATS login's database lacks tables: this program decides no sign-in until the broker or envoy-login migrate has made them"
 	}
 	return "the NATS login's database cannot be read: this program decides no sign-in until it can"
 }

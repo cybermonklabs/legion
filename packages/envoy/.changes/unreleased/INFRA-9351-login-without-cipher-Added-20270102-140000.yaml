@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `envoy-login` can run on a setup without the broker, where another service gives out the sessions'
+  tokens and answers `POST /v1/nats/login/introspect`. Set `ENVOY_LOGIN_WITHOUT_CIPHER=true` there. The
+  program then joins the hub's login also where that service names no database, and
+  `ENVOY_LOGIN_DATABASE_ID` may be missing: each copy warns and names the id to set. By default the
+  setting is off and nothing changes. Do not set it beside a broker.
+time: 2027-01-02T14:00:00Z
+custom:
+  Issue: INFRA-9351
