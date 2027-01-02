@@ -75,10 +75,10 @@ The limit appears with the first connection, and the two ages of a slice only wh
 
 SIGTERM starts the stop, and `/readyz` answers 503 from then on.
 
-1. The slices read no more, and wait at most 20 seconds for the answers of their open writes.
-2. Each slice stores its place.
-3. The owner keys go, and then the liveness key, so another process takes the slices at once.
-4. The connections close.
+1. The liveness key says that this process leaves. It takes no slice from then on.
+2. The slices go back one after another: a slice reads no more, waits for the answers of its open writes, stores its place, and its owner key goes. The next one follows once another process owns this one, and copies on until then.
+3. The slices that are left go back at once: where no other process stays, where a slice has no new owner after three looks, or after half of the 25 seconds. They wait for their answers for at most 20 seconds, or until the 25 are nearly over.
+4. The liveness key goes, and the connections close.
 
 The stop ends within 25 seconds.
 A slice whose place was not stored keeps its owner key. Another process takes it once the liveness key is gone, and the program ends with 1.

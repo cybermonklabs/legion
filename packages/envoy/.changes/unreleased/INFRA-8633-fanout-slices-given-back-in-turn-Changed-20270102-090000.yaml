@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  A replica of `envoy-fanout` that stops gives its slices back one after another, each once the one before has a new
+  owner, and the slices that wait for their turn copy on. So the other replica mostly takes over one slice at a time,
+  and each slice stands still for a shorter time. The stopping replica gives the rest back at once, as before, where no
+  other replica stays, where a slice has no new owner after three seconds, and after 12 seconds. So it does beside a
+  replica of an older release.
+time: 2027-01-02T09:00:00Z
+custom:
+  Issue: INFRA-8633

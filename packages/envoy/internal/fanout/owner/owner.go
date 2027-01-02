@@ -21,7 +21,8 @@ import (
 // DefaultBeat is the time between two writes of the liveness key.
 const DefaultBeat = 2 * time.Second
 
-// DefaultLook is the time between two looks at the liveness and owner keys.
+// DefaultLook is the time between two looks at the liveness and owner keys. It is a quarter of that while
+// another process leaves or this one holds less than its share.
 const DefaultLook = time.Second
 
 // DefaultIdle is how long a slice may stand free for this process to take before the process says so.
@@ -114,9 +115,16 @@ type Process struct {
 	quitOnce  sync.Once
 	beatsDone chan struct{}
 	beatNow   chan struct{}
+	told      context.Context
+	tell      context.CancelFunc
 	running   sync.WaitGroup
 
+	leavers      []string
+	quick        bool
+	turn, waited int
+
 	mu          sync.Mutex
+	leaving     bool
 	claims      [native.FanoutSlices]*claim
 	deleting    [native.FanoutSlices]bool
 	revision    uint64
@@ -153,6 +161,7 @@ func Open(ctx context.Context, liveness Liveness, owners Owners, work Work, cfg 
 		beatsDone: make(chan struct{}), beatNow: make(chan struct{}, 1),
 	}
 	p.looks, p.stopLooks = context.WithCancel(context.Background())
+	p.told, p.tell = context.WithCancel(context.Background())
 	return p, nil
 }
 
@@ -257,10 +266,13 @@ func (p *Process) Drop(slice int, reason Reason) {
 	}
 }
 
-// Release gives every slice back for a clean stop, while Run runs: it takes no more slices, has the
-// caller store each place, deletes the owner keys and then the liveness key, each on its revision. A
-// slice whose place was not stored keeps its owner key, which is then a dead owner's.
+// Release gives every slice back for a clean stop, while Run runs, and then deletes the liveness key. It tells
+// the others that this process leaves, and gives the slices back one after another, each once the one before
+// has an owner, so that the next owner begins them in turn. The rest goes at once where nobody is left to take
+// it, where a slice has no new owner after three looks, and after half of the time up to ctx's deadline. A slice
+// whose place was not stored keeps its owner key, which is then a dead owner's.
 func (p *Process) Release(ctx context.Context) error {
+	p.releaseInTurn(ctx)
 	p.stopLooks()
 	if err := ended(ctx, p.looksDone); err != nil {
 		return err
@@ -273,8 +285,14 @@ func (p *Process) Release(ctx context.Context) error {
 		}
 	}
 	p.mu.Unlock()
+	storing := ctx
+	if end, limited := ctx.Deadline(); limited {
+		var cancel context.CancelFunc
+		storing, cancel = context.WithDeadline(ctx, end.Add(-p.look/2))
+		defer cancel()
+	}
 	errs := make([]error, len(held), len(held)+1)
-	each(len(held), func(i int) { errs[i] = p.storePlace(ctx, held[i]) })
+	each(len(held), func(i int) { errs[i] = p.storePlace(storing, held[i]) })
 	each(len(held), func(i int) {
 		if errs[i] == nil {
 			errs[i] = p.deleteOwner(ctx, held[i])
@@ -289,6 +307,25 @@ func (p *Process) Release(ctx context.Context) error {
 		return errors.Join(append(errs, err)...)
 	}
 	return errors.Join(append(errs, p.deleteLiveness(ctx))...)
+}
+
+func (p *Process) releaseInTurn(ctx context.Context) {
+	if end, limited := ctx.Deadline(); limited {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Until(end)/2)
+		defer cancel()
+	}
+	p.mu.Lock()
+	p.leaving = true
+	p.mu.Unlock()
+	p.beatSoon()
+	select {
+	case <-p.told.Done():
+		_ = ended(ctx, p.looksDone)
+	case <-p.looksDone:
+	case <-time.After(p.beat):
+	case <-ctx.Done():
+	}
 }
 
 func ended(ctx context.Context, done <-chan struct{}) error {
@@ -469,6 +506,13 @@ func (p *Process) beats(run context.Context) {
 	}
 }
 
+func (p *Process) beatSoon() {
+	select {
+	case p.beatNow <- struct{}{}:
+	default:
+	}
+}
+
 func changed(ctx context.Context, what string, failing bool, err error) bool {
 	if err != nil && !failing && ctx.Err() == nil {
 		slog.WarnContext(ctx, what, "error", err)
@@ -477,7 +521,10 @@ func changed(ctx context.Context, what string, failing bool, err error) bool {
 }
 
 func (p *Process) writeLiveness(run context.Context, sent time.Time) error {
-	body, err := native.FanoutOwner{Process: p.id}.Encode()
+	p.mu.Lock()
+	leaving := p.leaving
+	p.mu.Unlock()
+	body, err := encodeLiveness(p.id, leaving)
 	if err != nil {
 		return err
 	}
@@ -493,6 +540,9 @@ func (p *Process) writeLiveness(run context.Context, sent time.Time) error {
 		p.endAll(LivenessUnproven)
 	}
 	p.revision, p.provenUntil = revision, sent.Add(p.hold)
+	if leaving {
+		p.tell()
+	}
 	return nil
 }
 
