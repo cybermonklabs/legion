@@ -4,7 +4,10 @@ import { SCROLLER_LABELS } from "./scroller-labels";
 
 const DIAGRAM_PREVIEW = "dispatch-mermaid-preview";
 
-const SCROLLABLE = `pre, table, .${DIAGRAM_PREVIEW}, [style*="overflow"]`;
+const TABLE_SCROLL_BOX = "[data-markdown-table-scroll]";
+const FRAMED_TABLE = `${TABLE_SCROLL_BOX} > table`;
+
+const SCROLLABLE = `pre, table, ${TABLE_SCROLL_BOX}, .${DIAGRAM_PREVIEW}, [style*="overflow"]`;
 
 export const KEPT_SCROLLER = "data-kept-scroller";
 
@@ -25,7 +28,11 @@ function typedInEditor(record: MutationRecord): boolean {
 
 function scrollerName(scroller: HTMLElement): string {
   if (scroller.localName === "pre") return SCROLLER_LABELS.code;
-  if (scroller.localName === "table" || scroller.querySelector(":scope > table") !== null) {
+  if (
+    scroller.localName === "table" ||
+    scroller.matches(TABLE_SCROLL_BOX) ||
+    scroller.querySelector(":scope > table") !== null
+  ) {
     return SCROLLER_LABELS.table;
   }
   if (scroller.classList.contains(DIAGRAM_PREVIEW)) return SCROLLER_LABELS.diagram;
@@ -55,6 +62,15 @@ interface RegisteredWatcher {
 const watchersByRoot = new WeakMap<HTMLElement, RegisteredWatcher[]>();
 
 const activeWithScrollers = new Set<RegisteredWatcher>();
+const tableOverflow = new WeakMap<HTMLElement, boolean>();
+
+export function updateRowTableOverflow(scroller: HTMLElement, overflowing: boolean): boolean {
+  tableOverflow.set(scroller, overflowing);
+  const watcher = ownerOf(scroller);
+  if (watcher?.mode !== "out-of-tab-order") return false;
+  watcher.sync();
+  return true;
+}
 
 function ownerOf(scroller: HTMLElement): RegisteredWatcher | undefined {
   const editor = scroller.closest(".ProseMirror");
@@ -115,6 +131,7 @@ export function observeScrollers(
   const keeps = rowFocus === "held";
   const parks = manageTabOrder && rowFocus === "elsewhere";
   const namesOverflowing = !manageTabOrder || keeps;
+  const skip = manageTabOrder ? FRAMED_TABLE : `${FRAMED_TABLE}, ${TABLE_SCROLL_BOX}`;
   let disposed = false;
 
   const named = new Map<HTMLElement, { label: string | null; role: string | null }>();
@@ -155,11 +172,20 @@ export function observeScrollers(
     if (found.length > 0) activeWithScrollers.add(watcher);
     else activeWithScrollers.delete(watcher);
 
-    const owned = found.filter((scroller) => ownerOf(scroller) === watcher && scrolls(scroller));
+    const owned = found.filter(
+      (scroller) =>
+        !scroller.matches(skip) &&
+        ownerOf(scroller) === watcher &&
+        (scroller.matches(TABLE_SCROLL_BOX) || scrolls(scroller))
+    );
     const kept = new Map<HTMLElement, string>(
       namesOverflowing
         ? owned
-            .filter(overflows)
+            .filter((scroller) =>
+              scroller.matches(TABLE_SCROLL_BOX)
+                ? tableOverflow.get(scroller) === true
+                : overflows(scroller)
+            )
             .map((scroller) => [scroller, name ?? scrollerName(scroller)] as const)
         : []
     );
@@ -212,7 +238,9 @@ export function observeScrollers(
     }
     const observer = ensureSizes();
     if (observer === undefined) return;
-    const wanted = new Set<Element>([element, ...owned]);
+    const wanted = new Set<Element>(
+      [element, ...owned].filter((scroller) => !scroller.matches(TABLE_SCROLL_BOX))
+    );
     if (selfOnly) {
       for (const child of element.children) wanted.add(child);
     }
