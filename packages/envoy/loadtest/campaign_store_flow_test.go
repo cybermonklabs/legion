@@ -112,7 +112,9 @@ func TestCampaignMovesForARunOnAWordOnlyOnceTheWordCame(t *testing.T) {
 		}
 		return &campaignFirstWord{Shapes: []string{"n4-48"}, Reference: "the architect's word"}
 	}
-	if err := tc.run(tc.start...); err != nil {
+	// A slow run makes no pause for its copy's recall check, so its dump can end with that run owed to the next one.
+	var exit exitStatusError
+	if err := tc.run(tc.start...); err != nil && (!errors.As(err, &exit) || exit.status != campaignExitNextDump) {
 		t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
 	}
 	if before {
@@ -160,7 +162,9 @@ func TestCampaignStartsTheRunsThatAWordNamesWhileTheFirstRunsGoOn(t *testing.T) 
 		}
 		return &campaignFirstWord{Shapes: []string{"alone-32", "ep-32-cache"}, Reference: "the architect's word"}
 	}
-	if err := tc.run(tc.start...); err != nil {
+	// A slow run makes no pause for its copy's recall check, so its dump can end with that run owed to the next one.
+	var exit exitStatusError
+	if err := tc.run(tc.start...); err != nil && (!errors.As(err, &exit) || exit.status != campaignExitNextDump) {
 		t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &tc.out)
 	}
 	first := runOf("alone-32", shapeKindFirst)
