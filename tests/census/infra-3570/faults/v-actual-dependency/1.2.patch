@@ -1,0 +1,10 @@
+Fault: The blocker's planned protected integrations count for nothing, so its blocked_by waiter waits for the blocker's close
+Expect: ^both merges are protected and the child is open: the daemon did not start the blocked issue [A-Z0-9]+-3 within 20s
+diff --git a/packages/envoy/internal/dispatch/store/issue_unmet_blockers.go b/packages/envoy/internal/dispatch/store/issue_unmet_blockers.go
+--- a/packages/envoy/internal/dispatch/store/issue_unmet_blockers.go
++++ b/packages/envoy/internal/dispatch/store/issue_unmet_blockers.go
+@@ -15,3 +15,3 @@
+ 			'delegated', ` + target + `.parent_key = (` + dependent + `),
+-			'integrations', ` + delivery + `.integrations,
++			'integrations', 0,
+ 			'qualified', ` + delivery + `.qualified,
