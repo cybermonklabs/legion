@@ -494,9 +494,8 @@ func TestSignedDirectCheckTellsTheOriginalArchitectWhatStillLacksAPass(t *testin
 	await("retained-production-restart")
 	applyResult(recordResult(second, "pass", priorRepairBuild))
 	await("original-deliveries-complete")
-	finalized := func(pull int, merge string) intake.IssueHint {
+	storeFinalized := func(payload map[string]any) intake.IssueHint {
 		t.Helper()
-		setMergeVisible(true, pull)
 		conn, err := pgx.Connect(ctx, board.database)
 		if err != nil {
 			t.Fatal(err)
@@ -507,14 +506,17 @@ func TestSignedDirectCheckTellsTheOriginalArchitectWhatStillLacksAPass(t *testin
 			update issues set last_seq = last_seq + 1 where key = $1 returning last_seq
 		)
 		insert into events (issue_key, seq, type, actor, payload, notify)
-		select $1, last_seq, $2, '{"kind":"system","id":"pull-request-finalized"}',
-			jsonb_build_object('repository', $3::text, 'number', $4::int, 'merge', $5::text,
-				'base', 'main', 'state', 'merged', 'protected', true), false from next
-		returning id, seq`, issue, hint.Kind, repo, pull, merge).Scan(&hint.Event, &hint.Revision)
+		select $1, last_seq, $2, '{"kind":"system","id":"pull-request-finalized"}', $3, false from next
+		returning id, seq`, issue, hint.Kind, payload).Scan(&hint.Event, &hint.Revision)
 		if err != nil {
-			t.Fatalf("store the finalization of %s#%d: %v", repo, pull, err)
+			t.Fatalf("store the finalization %v: %v", payload, err)
 		}
 		return hint
+	}
+	finalized := func(pull int, merge string) intake.IssueHint {
+		t.Helper()
+		setMergeVisible(true, pull)
+		return storeFinalized(map[string]any{"repository": repo, "number": pull, "merge": merge, "base": "main", "state": "merged", "protected": true})
 	}
 	applyFinalized := func(hint intake.IssueHint) {
 		t.Helper()
@@ -596,6 +598,13 @@ func TestSignedDirectCheckTellsTheOriginalArchitectWhatStillLacksAPass(t *testin
 	applyResult(recordResult(first, "pass", fourthMerge))
 	await("later-result-with-the-same-list")
 	recordResult(second, "fail", fourthMerge)
+	unnamed := storeFinalized(map[string]any{})
+	applyFinalized(unnamed)
+	applyFinalized(unnamed)
+	if leased, waiting, _ := finalizedReads(); leased != 0 || waiting != 1 {
+		t.Errorf("a finalization without its pull request, applied twice, left %d leased and %d waiting reads, want one waiting", leased, waiting)
+	}
+	await("finalization-without-its-pull-request", reason(45, fourthMerge, second))
 	pendingFinalizations := func(pull int) int {
 		t.Helper()
 		var count int

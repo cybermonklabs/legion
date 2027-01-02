@@ -9,14 +9,18 @@ import (
 
 // TestAnEventOfATypeThatNobodyJudgedIsForReadersOfEveryProject: its payload can name an item of another project. Each type
 // that Dispatch writes is judged, and a new one is red here until judgedEventTypes names it, beside an edge of events for
-// each item that its payload names. An open page judges such a type by the event's project and one second issue
-// (seesEvent, in the package api), so a type whose payload names anything else needs a case there too.
+// each item that its payload names. A type in emptiedEventTypes needs no edge: its payload goes where its item is hidden. An
+// open page judges such a type by the event's project and one second issue (seesEvent, in the package api), so a type whose
+// payload names anything else needs a case there too.
 func TestAnEventOfATypeThatNobodyJudgedIsForReadersOfEveryProject(t *testing.T) {
 	t.Parallel()
-	open := []string{"pull_request.finalized", "workflow.task.github_readiness.changed"}
 	for _, kind := range contracts.DispatchEventTypes {
-		if slices.Contains(judgedEventTypes, kind) == slices.Contains(open, kind) {
-			t.Errorf("Dispatch writes the event type %s: name it in judgedEventTypes, or in open while no rule reads its pull request", kind)
+		emptied := slices.Contains(emptiedEventTypes, kind)
+		if slices.Contains(judgedEventTypes, kind) == emptied {
+			t.Errorf("Dispatch writes the event type %s: name it in judgedEventTypes, or in emptiedEventTypes", kind)
+		}
+		if emptied != contracts.DispatchPullRequestEvent(kind) {
+			t.Errorf("%s is in emptiedEventTypes: %t, and a reader who may not see what it names gets it with the payload {}: %t", kind, emptied, !emptied)
 		}
 	}
 	if gone := slices.DeleteFunc(slices.Clone(judgedEventTypes), func(kind string) bool { return slices.Contains(contracts.DispatchEventTypes, kind) }); len(gone) != 0 {

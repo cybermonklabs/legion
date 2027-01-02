@@ -801,6 +801,9 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		if err := json.Unmarshal(event.Payload, &pull); err != nil {
 			return nil, fmt.Errorf("decode Dispatch %s payload: %w", event.Type, err)
 		}
+		if pull.Repository == "" && pull.Number == 0 && pull.State == "" {
+			return DispatchPullRequestFinalized{Key: event.IssueKey}, nil
+		}
 		if !pull.Protected || pull.State != "merged" || pull.Repository == "" || pull.Number < 1 || !commitid.Valid(pull.Merge) {
 			return nil, nil
 		}

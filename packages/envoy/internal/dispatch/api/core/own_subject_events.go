@@ -8,15 +8,18 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // OwnSubjectEvents answers each of events, an event of an issue or of a project, under its id as the event lists answer it to a
 // reader who sees the public projects and the event's own, and no private one beside it. It leaves out an event that the lists
-// withhold from that reader, a role.undelivered whose event is of a project hidden from them or does not say its projects, and an
-// event whose stored text the lists can never read. A payload keeps its members for the listener alone (contracts.ListenerFields),
+// withhold from that reader, an event stored for readers of every project while that reader does not see every one, a role.undelivered
+// whose event is of a project hidden from them or does not say its projects, and an event whose stored text the lists can never read. A payload keeps its members for the listener alone (contracts.ListenerFields),
 // without what they say of a hidden project, and an ask's has no count of the items that name it, since the lists count those again
 // for each reader. A read that fails fails the whole answer.
 func (s *Server) OwnSubjectEvents(ctx context.Context, events []model.Event) (map[int64]model.Event, error) {
@@ -67,20 +70,44 @@ func (s *Server) ownSubjectPage(ctx context.Context, events []model.Event, viewe
 			page = append(page, event)
 		}
 	}
+	everyProject, err := s.eventsForReadersOfEveryProject(ctx, page)
+	if err != nil {
+		return nil, err
+	}
 	var unread error
-	err := s.projectEventPage(ctx, page, viewer, viewer, sync.OnceValue(func() bool {
+	seesEveryProject := sync.OnceValue(func() bool {
 		var misses bool
 		misses, unread = MissesProject(ctx, s.Deps.Store.Pool, viewer)
 		return unread == nil && !misses
-	}))
+	})
+	err = s.projectEventPage(ctx, page, viewer, viewer, seesEveryProject)
+	page = slices.DeleteFunc(page, func(event model.Event) bool {
+		return event.Type == contracts.DispatchWithheldEvent || slices.Contains(everyProject, event.ID) && !seesEveryProject()
+	})
 	if err := errors.Join(err, unread); err != nil {
 		return nil, err
 	}
-	page = slices.DeleteFunc(page, func(event model.Event) bool { return event.Type == contracts.DispatchWithheldEvent })
 	if err := leaveOutReferenceCounts(page); err != nil {
 		return nil, err
 	}
 	return page, s.hideEventOrigins(ctx, page, viewer)
+}
+
+func (s *Server) eventsForReadersOfEveryProject(ctx context.Context, page []model.Event) ([]int64, error) {
+	ids := make([]int64, 0, len(page))
+	for _, event := range page {
+		ids = append(ids, event.ID)
+	}
+	rows, err := s.Deps.Store.Pool.Query(ctx, `select id from events
+		where id = any($1) and $2 = any(target_project_keys || copied_project_keys) and type <> $3`, ids, store.EveryProjectTarget, model.RoleUndeliveredEventType)
+	if err != nil {
+		return nil, fmt.Errorf("read which events are for readers of every project: %w", err)
+	}
+	marked, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return nil, fmt.Errorf("read which events are for readers of every project: %w", err)
+	}
+	return marked, nil
 }
 
 func leaveOutReferenceCounts(page []model.Event) error {

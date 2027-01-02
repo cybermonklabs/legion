@@ -236,7 +236,7 @@ func recordOwnMessages(t *testing.T, private ...string) ownMessages {
 		names.session, hiddenAgentTitle, names.project)
 	recorded := storeRecordedEvents(t, rig, names, actor)
 	for _, event := range maps.Clone(recorded) {
-		if strings.HasPrefix(event.kind, "project.") {
+		if strings.HasPrefix(event.kind, "project.") || event.kind == model.GroupRecordedEventType {
 			event.recording += " on the project"
 			recorded[event.storeOnProject(t, rig, apitest.BrokerTestProject)] = event
 		}
@@ -458,7 +458,7 @@ func requireNothingHiddenIn(t *testing.T, messages ownMessages) {
 				continue
 			}
 			item, sent := said[id]
-			withheld := answer["type"] == contracts.DispatchWithheldEvent || undeliveredElsewhere(event)
+			withheld := answer["type"] == contracts.DispatchWithheldEvent || undeliveredElsewhere(event) || event.kind == model.GroupRecordedEventType
 			if sent == withheld {
 				t.Errorf("%s: its own subject has a message: %t; it is withheld: %t", event.recording, sent, withheld)
 			}
@@ -638,6 +638,26 @@ func requireNothingHiddenIn(t *testing.T, messages ownMessages) {
 			t.Errorf("the listener gives the whole message and not the shorter one for %v, want %v", lost, want)
 		}
 	})
+}
+
+// TestAGroupOfTheMergeBotIsToldOnAProjectsSubjectWhereItsReadersSeeEveryProject holds the group of a project that is the only private
+// one: its readers see every project. requireNothingHiddenIn holds that no subject has the group while another project is private.
+func TestAGroupOfTheMergeBotIsToldOnAProjectsSubjectWhereItsReadersSeeEveryProject(t *testing.T) {
+	t.Parallel()
+	messages := recordOwnMessages(t, apitest.BrokerTestProject)
+	said, groups := messages.sent(t), 0
+	for _, id := range messages.ids() {
+		if messages.recorded[id].kind != model.GroupRecordedEventType {
+			continue
+		}
+		groups++
+		if _, sent := said[id]; !sent {
+			t.Errorf("%s: no message on its own subject", messages.recorded[id].recording)
+		}
+	}
+	if groups == 0 {
+		t.Fatal("no group of the merge bot is recorded")
+	}
 }
 
 func TestAMessageOnItsOwnSubjectIsWholeWhileEveryProjectIsPublic(t *testing.T) {

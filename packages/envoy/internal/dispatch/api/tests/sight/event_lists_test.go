@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -498,6 +500,60 @@ func (event namingEvent) check(t *testing.T, where, row string, sees bool) {
 	}
 }
 
+const (
+	namedRepository = "acme/named"
+	hiddenMerge     = "the merge of a pull request that a hidden issue links too"
+)
+
+func plantPullRequests(t *testing.T, f *routedrives.SightFixture) (seen, hidden int) {
+	t.Helper()
+	seen, hidden = 901, 902
+	at, repository := time.Now().UTC(), namedRepository
+	address := func(number int) string { return fmt.Sprintf("https://github.com/%s/pull/%d", namedRepository, number) }
+	for _, number := range []int{seen, hidden} {
+		if err := delivery.UpsertPullRequest(t.Context(), f.Rig.Database.Pool, delivery.DeliveryPullRequest{
+			Repo: namedRepository, Number: number, Title: "Work", URL: address(number), Author: "octocat", CreatedAt: &at, MergedAt: &at, IssueKey: &f.Seen.Issue,
+			Attribution: &delivery.AttributionInputs{BranchKeys: []string{f.Seen.Issue}, HeadRepo: &repository},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := delivery.UpsertPullRequestHead(t.Context(), f.Rig.Database.Pool, nil, delivery.PullRequestHead{
+			Repo: namedRepository, Number: number, HeadSHA: pullRequestCommit(number), HeadRef: "legion/" + f.Seen.Issue, BaseRef: "main", State: "merged",
+			IssueKey: &f.Seen.Issue, AttributionSource: "branch", AttributionComplete: true, Title: "Work", URL: address(number), EventAt: &at, CheckedAt: &at,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	storetest.StoreWholeRead(t, f.Rig.Database.Pool, namedRepository, seen, hidden)
+	apitest.SeedExec(t, f.Rig.Database, "link the pull request to the hidden issue",
+		`insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, f.Hidden.Issue, address(hidden))
+	return seen, hidden
+}
+
+func pullRequestEventsOf(t *testing.T, f *routedrives.SightFixture) []namingEvent {
+	t.Helper()
+	seen, hidden := plantPullRequests(t, f)
+	merge := strings.Repeat("d", 40)
+	merged := func(number int) map[string]any {
+		return map[string]any{"repository": namedRepository, "number": number, "head": pullRequestCommit(number), "merge": merge, "state": "merged", "base": "main", "protected": true}
+	}
+	ready := func(number int) map[string]any {
+		return map[string]any{"repository": namedRepository, "number": number, "head": pullRequestCommit(number)}
+	}
+	return []namingEvent{
+		{plantedEvent{name: hiddenMerge, issue: f.Seen.Issue, kind: "pull_request.finalized", payload: merged(hidden)},
+			[]string{namedRepository, pullRequestCommit(hidden), merge}, nil, `"payload":{}`},
+		{plantedEvent{name: "the readiness of a pull request that a hidden issue links too", issue: f.Seen.Issue, kind: "workflow.task.github_readiness.changed", payload: ready(hidden)},
+			[]string{namedRepository, pullRequestCommit(hidden)}, nil, `"payload":{}`},
+		{plantedEvent{name: "the merge of a pull request of the visible issue alone", issue: f.Seen.Issue, kind: "pull_request.finalized", payload: merged(seen)},
+			nil, []string{namedRepository, pullRequestCommit(seen), merge, `"protected":true`}, ""},
+		{plantedEvent{name: "the readiness of a pull request of the visible issue alone", issue: f.Seen.Issue, kind: "workflow.task.github_readiness.changed", payload: ready(seen)},
+			nil, []string{namedRepository, pullRequestCommit(seen)}, ""},
+	}
+}
+
+func pullRequestCommit(number int) string { return fmt.Sprintf("%040x", number) }
+
 func namingEventsOf(t *testing.T, f *routedrives.SightFixture) []namingEvent {
 	t.Helper()
 	const title, seen, failed = "The title of a hidden agent's session", "session-in-seen-0001", `"the delivery failed"`
@@ -627,6 +683,7 @@ func namingEventsOf(t *testing.T, f *routedrives.SightFixture) []namingEvent {
 		{plantedEvent{name: "an author in the payload", kind: "comment.created", payload: map[string]any{"author": placed}}, nil, []string{f.HiddenSession}, ""},
 		{plantedEvent{name: "an actor of a document's event", document: f.Seen.Document, kind: "artifact.renamed", actor: agent}, nil, []string{f.HiddenSession}, ""},
 	}
+	rows = append(rows, pullRequestEventsOf(t, f)...)
 	for index := range rows {
 		row := &rows[index]
 		if row.document == "" && !row.direct && !row.closed {

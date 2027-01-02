@@ -232,6 +232,37 @@ func TestACutShowsWhatItsReaderMaySee(t *testing.T) {
 	}
 }
 
+func TestAPullRequestsEventNamesItToAReaderOfEveryProjectAlone(t *testing.T) {
+	t.Parallel()
+	for kind, payload := range map[string]string{
+		"pull_request.finalized":                 `{"repository":"acme/widgets","number":42,"merge":"a-merge","state":"merged","protected":true}`,
+		"workflow.task.github_readiness.changed": `{"repository":"acme/widgets","number":42,"head":"a-head"}`,
+	} {
+		data := stored(t, lane, "dispatch", issueEvent(kind, `"issue_key":"ACME-1",`, payload))
+		for _, every := range []bool{false, true} {
+			shown, err := Read(data).Cut(Reader{Sees: only("ACME").Sees, SeesUnplaced: func() bool { return every }})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var message struct{ Payload string }
+			var event struct {
+				Type    string
+				Payload json.RawMessage
+			}
+			if err := errors.Join(json.Unmarshal(shown, &message), json.Unmarshal([]byte(message.Payload), &event)); err != nil {
+				t.Fatal(err)
+			}
+			want := "{}"
+			if every {
+				want = payload
+			}
+			if event.Type != kind || string(event.Payload) != want {
+				t.Errorf("%s for a reader who sees every project: %t, gives %s with %s, want %s", kind, every, event.Type, event.Payload, want)
+			}
+		}
+	}
+}
+
 func TestAPlanCutKeepsMemberOrderOfVisibleNeeds(t *testing.T) {
 	t.Parallel()
 	const visibleNeed = `{"issue":"ACME-2","reference":"dispatch://ACME-2"}`
