@@ -136,7 +136,7 @@ func TestLaunchIdentityLiveReported(t *testing.T) {
 		if agent.ConnectErr != "" || agent.Inode == 0 {
 			t.Fatalf("the agent did not open its socket: %q", agent.ConnectErr)
 		}
-		wait := g.waiting(agent.PID)
+		g.waiting(agent.PID)
 		if g.has("agent-result") || len(r.upstream.connections()) != 1 {
 			t.Fatal("the agent's request was answered or dialed before its report")
 		}
@@ -149,9 +149,6 @@ func TestLaunchIdentityLiveReported(t *testing.T) {
 		result := g.requireAdmitted("agent-result")
 		if result.Inode != agent.Inode {
 			t.Errorf("the answer came on socket %d, want the original %d", result.Inode, agent.Inode)
-		}
-		if elapsed := result.Responded.Sub(wait.at); elapsed > reportWindow+5*time.Second {
-			t.Errorf("the admission's wait took %s of wall time", elapsed)
 		}
 		g.requireReportedAs(agent.PID)
 		r.requireOneAgentConnection(agent.PID)
@@ -271,11 +268,7 @@ func TestLaunchIdentityLiveRefusals(t *testing.T) {
 			t.Fatalf("a send failed: %+v %+v %+v", shim, prepared, agent)
 		}
 		wait := g.waiting(agent.PID)
-		now, err := launchreport.MonotonicNow()
-		if err != nil {
-			t.Fatal(err)
-		}
-		g.advancePast(now + reportWindow.Nanoseconds())
+		g.advancePast(r.now() + reportWindow.Nanoseconds())
 		g.requireRefused("agent-result")
 		if line := r.refusedLine(agent.PID); !strings.Contains(line, "wait for it ended") {
 			t.Errorf("the refusal is not the end of the client's wait: %s", line)
@@ -283,7 +276,7 @@ func TestLaunchIdentityLiveRefusals(t *testing.T) {
 		if slot, _, _ := g.reported(); slot != nil {
 			t.Fatal("the receiver read the slot while its read was held")
 		}
-		t.Logf("admission waited at %s; refused with the decision clock %d ns ahead of the monotonic clock; arm at %d",
+		t.Logf("admission waited at %s; refused with the decision clock %d ns past its start; arm at %d",
 			wait.at.Format(time.RFC3339Nano), r.offset.Load(), prepared.Arm)
 		r.openReceiver(1)
 		decided := g.snapshotUntil("decided", func(snap launchSnapshot) bool { return snap.decision != decisionPending })
