@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  In Done in the Inbox, the keyboard focus goes to the first new row when Show more brings the last page. Before, no row had it. Show more there looks as it does in the other lists.
+time: 2027-01-02T07:34:15Z
+custom:
+    Issue: INFRA-9221

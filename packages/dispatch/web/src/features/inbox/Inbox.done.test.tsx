@@ -1947,9 +1947,120 @@ test("Show more pressed without a connection hands the focus on once the last pa
     await pressWithoutConnection(userEvent.setup(), more, "Show more");
     await waitFor(() => expect(more).not.toBeInTheDocument());
     await afterFrameAndTasks();
-    expect(screen.getByRole("separator", { name: "Resize the list" })).toHaveFocus();
+    const list = screen.getByTestId("inbox-list");
+    act(() => {
+      list.scrollTop = 50 * DISMISSED_STRIDE_PX;
+      list.dispatchEvent(new Event("scroll"));
+    });
+    await waitFor(() => expect(shortRow("ask-last")).toHaveFocus());
   } finally {
     unmount();
+    widthWas();
+  }
+});
+
+async function lastAnswerHeld() {
+  restores.push(
+    spyOn(api, "getAsk").mockImplementation(async (id) =>
+      askRead(answeredQuestion(SHIP_ANSWER, { id }), [SHIP_ANSWER])
+    )
+  );
+  const firstPage = Array.from({ length: 50 }, (_, index) =>
+    answerEntry({
+      ask_id: `ask-${index}`,
+      at: `2026-10-08T03:${String(59 - index).padStart(2, "0")}:00Z`,
+      event_id: 1000 + index,
+    })
+  );
+  const lastPage = Promise.withResolvers<MyAnswersResponse>();
+  const listMyAnswers = doneReads({ answers: () => answersPage(firstPage, 51, 0) });
+  listMyAnswers.mockImplementation(
+    answeringV2(async ({ offset }) =>
+      offset === 0 ? answersPage(firstPage, 51, 0) : lastPage.promise
+    )
+  );
+  const { unmount } = renderInbox("/?show=done", { main: true });
+  const more = await waitFor(() => {
+    const found = document.querySelector<HTMLElement>('[data-inbox-show-more="done"]');
+    if (found === null) throw new Error("no Show more");
+    return found;
+  });
+  const list = screen.getByTestId("inbox-list");
+  const scrollTo = (top: number) =>
+    act(() => {
+      list.scrollTop = top;
+      list.dispatchEvent(new Event("scroll"));
+    });
+  act(() => more.focus({ preventScroll: true }));
+  await userEvent.setup().keyboard("{Enter}");
+  await waitFor(() => expect(more).toHaveTextContent("Loading…"));
+  return {
+    answer: async () => {
+      const scrolls: string[] = [];
+      const stop = watchScrolls(({ element, how }) =>
+        scrolls.push(
+          `${how} of ${element?.getAttribute("data-testid") ?? element?.tagName ?? "the window"}`
+        )
+      );
+      try {
+        await act(async () =>
+          lastPage.resolve(
+            answersPage(
+              [answerEntry({ ask_id: "ask-last", at: "2026-10-07T00:00:00Z", event_id: 2000 })],
+              51,
+              50
+            )
+          )
+        );
+        await waitFor(() => expect(more).not.toBeInTheDocument());
+        await afterFrameAndTasks();
+      } finally {
+        stop();
+      }
+      return scrolls;
+    },
+    list,
+    more,
+    scrollByWheel: (by: number) => {
+      act(() => {
+        list.dispatchEvent(new Event("wheel", { bubbles: true }));
+      });
+      scrollTo(list.scrollTop + by);
+    },
+    unmount,
+  };
+}
+
+test("Show more's last page leaves the list where the reader scrolled it while the page loaded, and gives the first new row the focus where the list draws it", async () => {
+  const widthWas = widenToReadingPane();
+  const held = await lastAnswerHeld();
+  try {
+    held.scrollByWheel(37 * DISMISSED_STRIDE_PX);
+    const taken = held.list.scrollTop;
+    expect(held.more).toHaveFocus();
+    expect(await held.answer()).toEqual([]);
+    expect(held.list.scrollTop).toBe(taken);
+    expect(rowIds()).toContain("ask-last");
+    expect(shortRow("ask-last")).toHaveFocus();
+  } finally {
+    held.unmount();
+    widthWas();
+  }
+});
+
+test("Show more's last page leaves the list where the reader scrolled it while the page loaded, and gives the focus to the drawn row nearest the first new one where the list does not draw it", async () => {
+  const widthWas = widenToReadingPane();
+  const held = await lastAnswerHeld();
+  try {
+    held.scrollByWheel(530);
+    expect(held.more).toHaveFocus();
+    expect(await held.answer()).toEqual([]);
+    expect(held.list.scrollTop).toBe(530);
+    expect(rowIds()).not.toContain("ask-last");
+    const drawn = [...held.list.querySelectorAll<HTMLElement>("[data-inbox-row]")];
+    expect(document.activeElement?.closest("[data-inbox-row]")).toBe(drawn.at(-1) ?? null);
+  } finally {
+    held.unmount();
     widthWas();
   }
 });

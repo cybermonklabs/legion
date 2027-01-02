@@ -25,7 +25,7 @@ import { BarAction, type BarActionProps } from "../../components/BarAction";
 import { type ControlSize, controlPadding } from "../../components/control-names";
 import { EmptyState } from "../../components/EmptyState";
 import { ownStopOf, pressMadeIn } from "../../components/focus-place";
-import { useHeldThroughAnswer, useReadPress } from "../../components/held-press";
+import { useHeldThroughAnswer } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { ControlRow } from "../../components/list/ControlRow";
 import { compactInboxRowAge } from "../../components/list/InboxRowFrame";
@@ -37,8 +37,10 @@ import { PeopleReads } from "../../components/people-read";
 import { SearchBox, type SearchBoxProps } from "../../components/SearchBox";
 import type { SegmentedControlProps } from "../../components/SegmentedControl";
 import { focusListStop, SelectionBar, type SelectionOverflow } from "../../components/SelectionBar";
+import { SHOW_MORE_WORDS } from "../../components/show-more-words";
 import { DIALOG_SCOPE, type KeymapScope, takesText } from "../../hooks/keymap";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../../hooks/useDialog";
+import { LIST_BOX_PLACE } from "../../hooks/useFirstNewRow";
 import { useFocusHandOff, useLeavingWatch } from "../../hooks/useFocusHandOff";
 import {
   capSearchQuery,
@@ -196,6 +198,7 @@ const BAR_CONTROL_CLASS = `shrink-0 rounded-lg text-sm font-medium ${controlPadd
  *  list keeps no room for that bar, and the List keeps none for the drawer's. */
 const INBOX_SELECTION_BAR_TOP_PROPERTY = "--inbox-selection-bar-top";
 
+const DONE_MORE_MARK = Object.freeze({ "data-inbox-show-more": "done" });
 const askListRows = new WeakMap<InboxRow, InboxListRow>();
 
 interface DrawnBands {
@@ -772,7 +775,6 @@ function InboxBody({
     listRef,
     show,
   });
-  const donePress = useReadPress(threads.showingMore, () => threads.showMore?.());
   /** Every row this list could hold before its five fields narrow it: what the bar counts. */
   const candidates = [...askRows, ...threads.rows];
   const labels = labelsKnown(candidates);
@@ -1285,6 +1287,18 @@ function InboxBody({
       pressRefused: () => barAction.current === "dismiss" && dismissWrite.refusal !== undefined,
       shown: bulkBarShown,
     },
+    more: done
+      ? {
+          held: threads.showMore !== undefined && threads.showingMore,
+          heldWords: "Loading…",
+          left: undefined,
+          marks: DONE_MORE_MARK,
+          onMore: threads.showMore === undefined ? undefined : () => void threads.showMore?.(),
+          place: LIST_BOX_PLACE,
+          rows: shown.map(rowId),
+          words: SHOW_MORE_WORDS,
+        }
+      : undefined,
     onOpen: () => setRowLeft(false),
     onOpenStart: openTiming.start,
     // The status line is for a row gone from the reader's Inbox, not one that only left this
@@ -1838,17 +1852,6 @@ function InboxBody({
       />
     );
 
-  // Done's own **Show more**: the next page of whichever of its two reads is behind, read from
-  // that read's cursor or offset, rather than rows this page is holding back, held while that
-  // page loads (`useReadPress`). It stands under the list, and under the empty line where nothing
-  // the reads have loaded is drawn: a match can be on the page behind it.
-  const doneShowMore =
-    threads.showMore === undefined ? null : (
-      <Button data-inbox-show-more="done" onClick={donePress.onClick} pending={threads.showingMore}>
-        {threads.showingMore ? "Loading…" : "Show more"}
-      </Button>
-    );
-
   const emptyFacts = () => {
     const emptyMessage = emptyStateMessage({
       agent,
@@ -1938,7 +1941,7 @@ function InboxBody({
             ) : undefined}
           </EmptyState>
         )}
-        {doneShowMore}
+        {list.showMore}
       </ListFrame>
     );
     const failureOnly = onlyCredentialSection(list) && credentials.requests.length === 0;
@@ -2151,7 +2154,7 @@ function InboxBody({
               )}
             </ul>
           )}
-          {doneShowMore}
+          {list.showMore}
         </>
       )}
     </ListFrame>

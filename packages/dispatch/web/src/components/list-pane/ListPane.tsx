@@ -9,8 +9,10 @@ import {
   useState,
 } from "react";
 import { type KeyBinding, type KeymapScope, useKeymap } from "../../hooks/keymap";
-import { focusLost, scrollToNearest } from "../focus-place";
+import { LIST_BOX_PLACE, type RowPlace, useFirstNewRowIn } from "../../hooks/useFirstNewRow";
+import { focusLost, ownStopOf, scrollToNearest } from "../focus-place";
 import { landMarkedControl, type MarkedPlace, useLastMarkedPlace } from "../SelectionBar";
+import { ListMoreControl, type ListMoreValue } from "../ShowMore";
 import { ViewportAnchor } from "../ViewportAnchor";
 import { holdRows, withHeld } from "./hold-rows";
 import { changeEndAfterKeep } from "./keep-start";
@@ -50,6 +52,8 @@ const NO_LANDING: MarkedPlace = { land: () => false, rows: () => [] };
 const NOTHING: ReadonlySet<string> = new Set();
 
 const NO_ROWS: readonly never[] = [];
+
+const NO_IDS: readonly string[] = [];
 
 export interface PageActs<Row extends ListRow> {
   readonly barSnoozing: ReadonlySet<string>;
@@ -107,6 +111,17 @@ export interface UndrawnRows {
   readonly indexOf: (id: string) => number;
   readonly window: RefObject<RowWindow | null>;
   readonly windowed: boolean;
+}
+
+export interface ListMore {
+  readonly held: boolean;
+  readonly heldWords?: string;
+  readonly left: number | undefined;
+  readonly marks: Readonly<Record<string, string>>;
+  readonly onMore: (() => void) | undefined;
+  readonly place: RowPlace;
+  readonly rows: readonly string[];
+  readonly words: ListMoreValue["words"];
 }
 
 export interface ListViewport {
@@ -183,6 +198,8 @@ export interface ListPaneState<Row extends ListRow> extends PaneSelection<Row> {
   readonly release: () => void;
   readonly rowAround: (node: Element | null) => HTMLElement | null;
   readonly rows: () => HTMLElement[];
+  // biome-ignore lint/plugin/free-element-prop: the list's Show more, which ListPane draws and the page places after its rows
+  readonly showMore: ReactNode;
   readonly tightHead: boolean;
   // biome-ignore lint/plugin/free-element-prop: the list's anchor, which ListPane draws around the rows the page gives it
   readonly viewportAnchor: (children: ReactNode) => ReactNode;
@@ -237,6 +254,7 @@ export interface ListPaneProps<Row extends ListRow, Bands> {
     placed: Placement<Row, Bands | undefined>
   ) => ReactNode;
   readonly marks?: ListMarks;
+  readonly more?: ListMore;
   // biome-ignore lint/plugin/free-element-prop: the notices under the list, which the page draws from the handle
   readonly notices?: (list: ListPaneState<Row>) => ReactNode;
   readonly onOpen?: () => void;
@@ -360,6 +378,7 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
   keys: pageKeys = allKeys,
   list: listContent,
   marks = NO_MARKS,
+  more,
   notices,
   onOpen = doNothing,
   onOpenStart = doNothing,
@@ -460,6 +479,33 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
     return true;
   };
   useLayoutEffect(() => beforeSettle?.(list));
+  const firstNew = useFirstNewRowIn<HTMLElement>({
+    busy: more?.held ?? false,
+    onShow: () => more?.onMore?.(),
+    place: more?.place ?? LIST_BOX_PLACE,
+    reach: (id) => focusUndrawnRow(id),
+    rowOf: (_list, id) => listRef.current?.querySelector(`[${ROW_ATTRIBUTE}="${CSS.escape(id)}"]`),
+    rows: more?.rows ?? NO_IDS,
+    stays: () => {
+      const last = rows().at(-1);
+      return last === undefined ? null : ownStopOf(last);
+    },
+    stopOf: (row) => row,
+  });
+  const showMore =
+    more === undefined || (more.onMore === undefined && !more.held) ? null : (
+      <ListMoreControl
+        marks={more.marks}
+        more={{
+          held: firstNew.control.busy,
+          heldWords: more.heldWords,
+          left: more.left,
+          onMore: firstNew.control.onShow,
+          words: more.words,
+        }}
+        ref={firstNew.control.ref}
+      />
+    );
   /** Whether the reader's own answer to the row with this id has landed: their own send or a
    *  decline (`ownSend.landed`), or an approval's Request changes, which the Inbox hands on at
    *  the write's answer (`ownSend.reviewLanded`). What tells the column's hand-off that the item
@@ -819,6 +865,7 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
     replying: NOTHING,
     rowAround,
     rows,
+    showMore,
     subject: undefined,
     tightHead,
     unlisted: unlisted.current,

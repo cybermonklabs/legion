@@ -822,6 +822,65 @@ test("Show more of the Threads tab is the page's shared control, its last page g
   }
 });
 
+// SLOW(>=2s): it seeds 21 threads and holds the read of their last page.
+test("Threads' last page leaves the list beside the reading pane where the reader scrolled it while the page was held, and gives the focus to the first new row", async ({
+  browser,
+}) => {
+  const { key, newest } = await seedMirrors(21);
+  const alice = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
+  const held = Promise.withResolvers<void>();
+  const asked = Promise.withResolvers<void>();
+  try {
+    const page = await alice.newPage();
+    await page.route(
+      (url) => url.pathname === `/api/v1/issues/${key}/comments` && url.searchParams.has("before"),
+      async (route) => {
+        asked.resolve();
+        await held.promise;
+        await route.continue();
+      }
+    );
+    await page.goto(threadsAt(key));
+    const rows = list(page).locator("[data-inbox-row]");
+    const more = list(page).locator("[data-issue-threads-more]");
+    const scroller = page.locator("[data-issue-threads-scroller]");
+    await expect(rows).toHaveCount(20);
+    await more.scrollIntoViewIfNeeded();
+    const end = await settledScrollTop(scroller);
+    expect(end, "SETUP: the list scrolls in its own column").toBeGreaterThan(300);
+    await more.focus();
+    await page.keyboard.press("Enter");
+    await asked.promise;
+    await scroller.hover({ position: { x: 100, y: 100 } });
+    await page.mouse.wheel(0, -end);
+    await expect.poll(() => scroller.evaluate((box) => box.scrollTop)).toBe(0);
+    expect(
+      await more.evaluate((control) => {
+        const box = control.closest("[data-issue-threads-scroller]")?.getBoundingClientRect();
+        return box === undefined ? -1 : control.getBoundingClientRect().top - box.bottom;
+      }),
+      "SETUP: the reader's move takes Show more out of the list's view"
+    ).toBeGreaterThan(0);
+    const taken = await settledScrollTop(scroller);
+    const pageAt = await page.evaluate(() => window.scrollY);
+    held.resolve();
+    await expect(more, "the last page takes Show more away").toHaveCount(0);
+    await expect(rows).toHaveCount(21);
+    expect(
+      await settledScrollTop(scroller),
+      "the last page leaves the list where the reader took it"
+    ).toBe(taken);
+    expect(
+      await page.evaluate(() => window.scrollY),
+      "the last page leaves the page where it was"
+    ).toBe(pageAt);
+    await expect(row(page, nth(newest, 20)), "the first new row has the focus").toBeFocused();
+  } finally {
+    held.resolve();
+    await alice.close();
+  }
+});
+
 // SLOW(>=2s): it seeds an issue with one live agent for each of two widths, then opens New thread twice on each.
 test("New thread writes a comment to the agent the reader chooses: it opens that thread, the agent's reply comes back in it, and Close shuts New thread with Message picked, beside the list and on a phone", async ({
   browser,
