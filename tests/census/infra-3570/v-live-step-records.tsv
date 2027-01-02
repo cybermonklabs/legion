@@ -1,9 +1,5 @@
 check_sha256	runner	target	test	subtests	role	fault_id	patch
 e62bbc8a39e583184387b7bc393c2cda91ad9108e57805c0453d86ef481fbb57	bazel	//packages/daemon/internal/daemon:step_records_writer_live_test	TestStepRecordsWriterLive	-	treatment	-	-
 e62bbc8a39e583184387b7bc393c2cda91ad9108e57805c0453d86ef481fbb57	bazel	//packages/daemon/internal/daemon:step_records_read_live_test	TestStepRecordsReadLive	-	treatment	-	-
+e62bbc8a39e583184387b7bc393c2cda91ad9108e57805c0453d86ef481fbb57	none	names no case; each case of this test runs in a target of its own	TestComposedWorkflowsLive	-	treatment	-	-
 e62bbc8a39e583184387b7bc393c2cda91ad9108e57805c0453d86ef481fbb57	bazel	//packages/daemon/internal/daemon:step_records_writer_live_test	TestStepRecordsWriterLive	-	control	1	tests/census/infra-3570/faults/v-live-step-records/1.patch
-e62bbc8a39e583184387b7bc393c2cda91ad9108e57805c0453d86ef481fbb57	bazel	//packages/daemon/internal/daemon:step_records_read_live_test	TestStepRecordsReadLive	-	control	2	tests/census/infra-3570/faults/v-live-step-records/2.patch
-e62bbc8a39e583184387b7bc393c2cda91ad9108e57805c0453d86ef481fbb57	bazel	//packages/daemon/internal/daemon:composed_review_pass_first_test	TestComposedWorkflowsLive	review-pass-first	treatment	-	-
-e62bbc8a39e583184387b7bc393c2cda91ad9108e57805c0453d86ef481fbb57	bazel	//packages/daemon/internal/daemon:composed_review_pass_merge_only_test	TestComposedWorkflowsLive	review-pass-merge-only	treatment	-	-
-e62bbc8a39e583184387b7bc393c2cda91ad9108e57805c0453d86ef481fbb57	bazel	//packages/daemon/internal/daemon:composed_review_pass_ci_ok_test	TestComposedWorkflowsLive	review-pass-ci-ok	treatment	-	-
-e62bbc8a39e583184387b7bc393c2cda91ad9108e57805c0453d86ef481fbb57	bazel	//packages/daemon/internal/daemon:composed_review_pass_ci_ok_after_merge_test	TestComposedWorkflowsLive	review-pass-ci-ok-after-merge	treatment	-	-
