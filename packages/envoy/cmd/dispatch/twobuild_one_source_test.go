@@ -23,19 +23,22 @@ type oneSourceStep struct {
 	do      func(w *oneSourceWorld, p *dispatchProcess) error
 }
 
-func (w *oneSourceWorld) take(step oneSourceStep, mainly *dispatchProcess) error {
+func (w *oneSourceWorld) take(t *testing.T, step oneSourceStep, mainly *dispatchProcess) error {
 	through := mainly
 	if step.crosses {
 		through = w.servers.other(mainly)
 	}
 	w.note("== " + step.name)
+	phase := questionTurnClock(t, w.name+" operation and agreement")
 	if err := step.do(w, through); err != nil {
 		return fmt.Errorf("%s: %s through the %s: %w", w.name, step.name, w.servers.builds.buildName(through), err)
 	}
+	phase(step.name + " / operation")
 	w.seen = nil
 	if err := w.agree(); err != nil {
 		return fmt.Errorf("%s: after %s through the %s: %w", w.name, step.name, w.servers.builds.buildName(through), err)
 	}
+	phase(step.name + " / agreement")
 	w.note(w.seen...)
 	return nil
 }
@@ -58,7 +61,7 @@ func (w *oneSourceWorld) run(t *testing.T, steps []oneSourceStep, mainly *dispat
 	t.Helper()
 	phase := questionTurnClock(t, w.name+" steps")
 	for _, step := range steps {
-		if err := w.take(step, mainly); err != nil {
+		if err := w.take(t, step, mainly); err != nil {
 			t.Fatal(err)
 		}
 		phase(step.name)
@@ -152,7 +155,7 @@ func runAtOnce(t *testing.T, steps []oneSourceStep, copied ...string) {
 		failed := make([]error, len(worlds))
 		var both sync.WaitGroup
 		for i, w := range worlds {
-			both.Go(func() { failed[i] = w.take(step, servers[i]) })
+			both.Go(func() { failed[i] = w.take(t, step, servers[i]) })
 		}
 		both.Wait()
 		if err := errors.Join(failed...); err != nil {
