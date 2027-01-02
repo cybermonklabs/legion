@@ -499,11 +499,22 @@ func (s *taskStart) wait(ctx context.Context, step taskgraph.StartStep) error {
 	return nil
 }
 
+// admits asks main's launch gate (mayLaunch) whether the pass may start the worker's process now. When the gate
+// refuses, or cannot answer, the pass keeps the worker's ask unanswered (refuseTaskProcessStart): it started nothing,
+// and the worker's machine must not start the process past the gate.
+func (s *taskStart) admits(ctx context.Context) (bool, error) {
+	allowed, err := s.mayLaunch(ctx)
+	if !allowed || err != nil {
+		refuseTaskProcessStart(ctx, s.c.Token)
+	}
+	return allowed, err
+}
+
 func (s *taskStart) startForMessage(ctx context.Context) error {
-	noteTaskProcessStart(ctx, s.c.Token)
-	if allowed, err := s.mayLaunch(ctx); !allowed || err != nil {
+	if allowed, err := s.admits(ctx); !allowed || err != nil {
 		return err
 	}
+	noteTaskProcessStart(ctx, s.c.Token)
 	err := s.m.StartTaskProcess(ctx, "", false, s.kind, nil)
 	if s.w.waitsForFailedPod(s.snapshot, err) {
 		return nil
@@ -700,7 +711,7 @@ func (s *taskStart) attach(ctx context.Context, step taskgraph.StartStep) error 
 	if err := w.bootStore.RecordTaskSession(ctx, s.launch, s.binding.Session); err != nil || step.NoticeOnly {
 		return err
 	}
-	if allowed, err := s.mayLaunch(ctx); !allowed || err != nil {
+	if allowed, err := s.admits(ctx); !allowed || err != nil {
 		return err
 	}
 	if err := w.taskTreeHold(ctx, s.issue, m.View().Claim); err != nil {
@@ -731,7 +742,7 @@ func (s *taskStart) start(ctx context.Context, step taskgraph.StartStep) (over b
 		return true, err
 	}
 	if step.Do == taskgraph.ReplaceSession || step.Do == taskgraph.RestartProcess {
-		if allowed, err := s.mayLaunch(ctx); !allowed || err != nil {
+		if allowed, err := s.admits(ctx); !allowed || err != nil {
 			return true, err
 		}
 		if step.Do == taskgraph.RestartProcess {

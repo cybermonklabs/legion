@@ -28,8 +28,8 @@ const (
 // A start that the task roster's pass makes for a worker that holds a task of its own, and that main's launch gate
 // refuses, is kept and made exactly once by the first pass after the gate admits it (INFRA-10393). The pass makes that
 // start in taskStart.startForMessage (a worker of a role that an agent program runs starts for a message of no
-// launch): it notes the start for its answer (noteTaskProcessStart), main's gate (mayLaunch) reads the hold of the
-// issue that runs the task, and only then the machine starts the process. The worker is the reported tester of
+// launch): main's gate (mayLaunch) reads the hold of the issue that runs the task, and only then the pass notes the
+// start for its answer (noteTaskProcessStart) and the machine starts the process. The worker is the reported tester of
 // LEGION-208, whose role an agent program runs. A start row wakes it for a message to its role, so it holds the row's
 // task, has no process, and asks the roster for its start. The pass over the issue then finds a new attempt of a
 // tester slot (test-2, which an earlier pass took in Dispatch): it reserves that attempt's first launch for the tester
@@ -40,10 +40,11 @@ const (
 // row's task, its machine starts nothing of its own, the roster keeps its ask, and the pass does not answer the
 // machine that it started the tester: it started nothing. While the stop holds, the pass answers no ask under the
 // issue's hold (answerTaskStarts). In the second case the stop ends after the gate refused and before the pass answers
-// (beforeTaskStartAnswers), so the pass answers its asks. (b) With the stop lifted, the next pass starts the tester
-// exactly once. (c) The control is the same ask with no stop: the pass that answers it starts the tester exactly once.
-// In (b) and (c) the roster's pass makes the start, not the machine, and a later pass, after the started tester was
-// sent the row's task, starts nothing more.
+// (beforeTaskStartAnswers), so the pass reads no hold, and it keeps unanswered the ask whose start the gate refused
+// (refuseTaskProcessStart). (b) With the stop lifted, the next pass starts the tester exactly once. (c) The control is
+// the same ask with no stop: the pass that answers it starts the tester exactly once. In (b) and (c) the roster's pass
+// makes the start, not the machine, and a later pass, after the started tester was sent the row's task, starts nothing
+// more.
 func TestAStartThatTheLaunchGateRefusesIsMadeOnceTheGateAdmitsIt(t *testing.T) {
 	t.Parallel()
 	const (
