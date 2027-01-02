@@ -39,7 +39,7 @@ Use `jj --ignore-working-copy` for Jujutsu reads and use `dispatch` and `gh` to 
 
 4. **Report your findings.**
    Use your assigned perspective to assess how the plan is organized and how the work is going.
-   Recheck the evidence before you answer another council member's finding.
+   In round two, read the spec, plans, steps and pull requests yourself, as in steps 1 to 3, before you answer the other members' findings.
    Report one finding per line with links to the records that support it.
    Say what the team could do next, what remains disputed and what evidence you could not read.
    Say when the evidence supports keeping the plan as it is.
