@@ -1,5 +1,5 @@
 // Package compare holds the rules by which two copies of the code that reads and writes Markdown give
-// the same answer.
+// the same answer. It takes two values of doctext.Codec and names neither.
 package compare
 
 import (
