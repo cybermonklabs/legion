@@ -96,6 +96,11 @@ pub trait Plugin {
     fn taken(&mut self, _requests: &[u64]) -> Result<()> {
         Ok(())
     }
+    /// It gets no more units before one of its open requests ends, or another run in this project does
+    /// ([`Request::AllOut`]).
+    fn all_out(&mut self) -> Result<()> {
+        Ok(())
+    }
     /// The next thing that it says of the units that run. `None` where it says nothing until then.
     fn event(&mut self, until: Option<Instant>) -> Result<Option<Event>>;
     /// Asks for each of these units that no other run in this project writes what it reads or makes, until
@@ -410,6 +415,7 @@ pub struct Program {
     version: String,
     takes: usize,
     taken: bool,
+    all_out: bool,
     askers: bool,
     places: BTreeMap<String, String>,
     load: Option<Load>,
@@ -468,6 +474,7 @@ impl Program {
             version: String::new(),
             takes: 1,
             taken: false,
+            all_out: false,
             askers: false,
             places: BTreeMap::new(),
             ended: 0,
@@ -514,6 +521,7 @@ impl Program {
                 version,
                 takes,
                 taken,
+                all_out,
                 numbers,
                 askers,
                 places,
@@ -522,7 +530,7 @@ impl Program {
                 abilities,
             } => {
                 (self.name, self.version, self.takes, self.askers) = (name, version, takes.max(1), askers);
-                self.taken = taken;
+                (self.taken, self.all_out) = (taken, all_out);
                 let mut named = Places::new(self.root.clone());
                 named.name(places.clone())?;
                 self.process.greeted(named.locations(), hears);
@@ -755,6 +763,10 @@ impl Plugin for Program {
             return Ok(());
         }
         requests.iter().try_for_each(|id| self.ask(&Request::Taken(*id)))
+    }
+
+    fn all_out(&mut self) -> Result<()> {
+        if self.all_out && self.to.is_some() { self.ask(&Request::AllOut(())) } else { Ok(()) }
     }
 
     fn event(&mut self, until: Option<Instant>) -> Result<Option<Event>> {

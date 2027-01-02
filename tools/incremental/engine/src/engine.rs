@@ -2623,6 +2623,11 @@ impl<'a> Engine<'a> {
         self.plugin.as_ref().is_none_or(|plugin| self.open.len() < plugin.takes())
     }
 
+    /// Tells the plug-in that it gets no more units before something ends ([`Plugin::all_out`]).
+    pub fn all_out(&mut self) -> Result<()> {
+        self.plugin.as_deref_mut().map_or(Ok(()), Plugin::all_out)
+    }
+
     /// How many requests are open.
     pub fn open(&self) -> usize {
         self.open.len()

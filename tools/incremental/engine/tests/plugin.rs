@@ -128,6 +128,18 @@ fn several_requests_are_open_at_once_and_a_unit_that_ends_frees_what_needs_it() 
 }
 
 #[test]
+fn a_plug_in_hears_when_it_has_all_units_that_can_run_now() {
+    for (takes, rounds) in [(8, "a b c d e\nlast\n"), (1, "a\nb\nc\nd\ne\nlast\n")] {
+        let scratch = Scratch::new();
+        let greeting = json!({"speaks": 3, "name": "program", "version": "1", "takes": takes, "all_out": true});
+        let command = vec![env!("CARGO_BIN_EXE_test-plugin").into(), "all out".into(), greeting.to_string().into()];
+        let ends = run(&scratch, command, 8).unwrap();
+        assert!(ends.iter().all(|(_, end)| *end == End::Ran(Why::NoRecord, None)), "{ends:?}");
+        assert_eq!(fs::read_to_string(scratch.path("rounds")).unwrap(), rounds, "{takes} requests at a time");
+    }
+}
+
+#[test]
 fn a_unit_that_takes_too_long_fails_and_the_others_go_on() {
     let scratch = Scratch::new();
     let ends = run(&scratch, program("slow", 3), 3).unwrap();

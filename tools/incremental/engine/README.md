@@ -538,6 +538,11 @@ Your reply may depend on nothing but the two answers, because the engine keeps i
   What a record names and you change after that is another answer for the next run, as if somebody else had changed it.
   So delete only what no record names.
 
+- With `"all_out": true` in your first line, the engine says `{"all_out": null}` once it gives out nothing more before one of the open `run` requests ends, or another run in the project does.
+  It wants no reply.
+  So a program that does many units in one process can wait for this line, and then do all that it has at once.
+  Without it you can only guess: the engine gives out the first units while it still decides about others.
+
 - `{"names": [question, …]}` gives numbers to questions, from 0 on.
   Later lines can say the number in place of the question.
   With `"numbers": true` in your first line, the engine does the same.

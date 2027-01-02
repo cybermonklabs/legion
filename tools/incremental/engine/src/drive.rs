@@ -565,6 +565,8 @@ struct Drive<'a, 'b> {
     ended_again: Vec<Listed>,
     /// Whether the profile was told how many units were decided before the first unit started.
     told_first: bool,
+    /// Whether the plug-in knows that it has all units that can run now ([`Engine::all_out`]).
+    is_out_told: bool,
     /// How many requests started and how many units were put back in this pass: what can make a round other than the one
     /// before it ([`Standstill`]).
     did: usize,
@@ -658,6 +660,7 @@ impl<'a, 'b> Drive<'a, 'b> {
             again: BTreeSet::new(),
             ended_again: Vec::new(),
             told_first: false,
+            is_out_told: false,
             did: 0,
             standstill: Standstill::default(),
             dropped: BTreeSet::new(),
@@ -701,7 +704,11 @@ impl<'a, 'b> Drive<'a, 'b> {
                 continue;
             }
             if !self.open.is_empty() || self.waits_for_others() {
-                self.wait(is_left && self.engine.can_ask())?;
+                let is_left = is_left && self.engine.can_ask();
+                if !is_left && !self.open.is_empty() && !std::mem::replace(&mut self.is_out_told, true) {
+                    self.engine.all_out()?;
+                }
+                self.wait(is_left)?;
                 if self.open.is_empty() && !self.waits_for_others() {
                     self.engine.alone.begin(self.settled.len(), "decides about the units that are left");
                 }
@@ -1362,6 +1369,7 @@ impl<'a, 'b> Drive<'a, 'b> {
                 self.started.insert(unit.unit.clone(), self.count);
             }
             self.did += 1;
+            self.is_out_told = false;
             let until = time.map(|time| Instant::now() + Duration::from_millis(time));
             self.open.insert(id, Open { units, until, ended: false, since: Instant::now() });
             if is_over {

@@ -104,6 +104,37 @@ fn beside(unit: &str) {
     ran(unit, json!({"outputs": {"most": {"text": before.max(after).to_string()}}}));
 }
 
+/// Holds all units back until it has all that can run now, and runs them then. `rounds` has the units of each time.
+fn all_out() {
+    let (mut waiting, mut ids, mut rounds) = (Vec::new(), Vec::new(), String::new());
+    for request in stdin().lock().lines() {
+        let request: Value = serde_json::from_str(&request.unwrap()).unwrap();
+        if let Some(asked) = request["answer"]["questions"].as_array() {
+            let units: Vec<Value> =
+                ["a", "b", "c", "d", "e"].iter().map(|one| json!({"unit": one, "asker": one})).collect();
+            let units = [units, vec![json!({"unit": "last", "asker": "last", "needs": ["c"]})]].concat();
+            let answer = |question: &Value| {
+                if question.get("units").is_some() { json!({ "value": units }) } else { json!("yes") }
+            };
+            let value =
+                |question: &Value| if question.get("asks").is_some() { json!({"value": {}}) } else { answer(question) };
+            say(&json!({"answers": asked.iter().map(value).collect::<Vec<_>>()}));
+        } else if request.get("all_out").is_some() {
+            assert!(!ids.is_empty(), "it has nothing to run");
+            waiting.sort();
+            rounds.push_str(&format!("{}\n", waiting.join(" ")));
+            fs::write("rounds", &rounds).unwrap();
+            waiting.drain(..).for_each(|unit: String| ran(&unit, json!({})));
+            ids.drain(..).for_each(|id: Value| say(&json!({ "done": id })));
+        } else {
+            waiting.extend(
+                request["run"]["units"].as_array().unwrap().iter().map(|one| one["unit"].as_str().unwrap().to_owned()),
+            );
+            ids.push(request["run"]["id"].clone());
+        }
+    }
+}
+
 fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let greeting: Value = serde_json::from_str(&arguments[1]).unwrap();
@@ -125,6 +156,7 @@ fn main() {
             let units = json!([{"unit": "a"}, {"unit": "alone", "beside": 1}, {"unit": "b"}, {"unit": "c"}]);
             serve(&units, beside);
         }
+        "all out" => all_out(),
         "long" => serve(&json!([{"unit": "long"}, {"unit": "quick"}]), long),
         // One unit, whose asker has the standpoint that the third argument holds.
         "standpoint" => {

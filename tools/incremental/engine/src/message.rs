@@ -380,6 +380,10 @@ pub enum Request {
     /// records any more. So the plug-in can change or delete it. It comes once for each request that ended, and there is no
     /// reply. Only a plug-in that asked for `taken` gets such lines.
     Taken(u64),
+    /// `{"all_out": null}`: the engine gives out no more units before one of the open [`Request::Run`] ends, or another run
+    /// in this project does. It comes once after the last of them, and there is no reply. Only a plug-in that asked for
+    /// `all_out` gets such lines.
+    AllOut(()),
     /// Under which keys do these answers give something else? The reply is [`Reply::Differs`], in the same order. The engine
     /// asks it only about questions in [`Unit::sees`], once for each two answers, and keeps the reply for this version of the
     /// plug-in. Where one answer is false, that is every key that the other one gives.
@@ -524,6 +528,10 @@ pub enum Reply {
         /// Whether the engine says when it needs what the units of a request used no more ([`Request::Taken`]).
         #[serde(default)]
         taken: bool,
+        /// Whether the engine says when it has given out all units that can run now ([`Request::AllOut`]). A program that does
+        /// many units in one process then knows when it has them all.
+        #[serde(default)]
+        all_out: bool,
         /// Whether the engine says questions by their numbers.
         #[serde(default)]
         numbers: bool,
