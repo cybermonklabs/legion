@@ -1,0 +1,11 @@
+Fault: the legacy (older role) start gate skips the pod hold, so an older-protocol agent starts while the issue is held
+Expect: the task start of [a-z]+ on [A-Z]+-[0-9]+ is held but its legacy start is admitted
+diff --git a/packages/daemon/internal/daemon/launchgate.go b/packages/daemon/internal/daemon/launchgate.go
+index f01d33540b4..c1172578109 100644
+--- a/packages/daemon/internal/daemon/launchgate.go
++++ b/packages/daemon/internal/daemon/launchgate.go
+@@ -42,3 +42,3 @@ func (s launchGatedStore) CheckLaunch(ctx context.Context, c supervise.Claim) er
+ 	}
+-	for _, check := range []func(context.Context, supervise.Claim) error{s.check, s.podTries} {
++	for _, check := range []func(context.Context, supervise.Claim) error{s.check} {
+ 		if check == nil {
