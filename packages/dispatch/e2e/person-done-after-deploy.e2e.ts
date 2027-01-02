@@ -4,7 +4,6 @@ import { createHash, createHmac, randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { newDpopKey } from "@legion/cipher-client/dpop";
 import type { Actor } from "@legion/contracts";
 import type { Result } from "../web/src/api/paths";
 import {
@@ -357,6 +356,43 @@ async function requestVerifiedClose(context: BrowserContext, copy: Copy, reason?
   return { requestId, status: answer.status(), body: JSON.parse(body) };
 }
 
+const proofCurve = { name: "ECDSA", namedCurve: "P-256" } as const;
+const base64url = (bytes: ArrayBuffer | string) =>
+  Buffer.from(typeof bytes === "string" ? bytes : new Uint8Array(bytes)).toString("base64url");
+
+async function newProofKey() {
+  const { privateKey, publicKey } = await crypto.subtle.generateKey(proofCurve, true, [
+    "sign",
+    "verify",
+  ]);
+  const { crv, kty, x, y } = await crypto.subtle.exportKey("jwk", publicKey);
+  const publicJwk: JsonWebKey = { crv, kty, x, y };
+  const proof = async (accessToken: string, method: string, url: string) => {
+    const target = new URL(url);
+    target.search = "";
+    target.hash = "";
+    const ath = base64url(
+      await crypto.subtle.digest("SHA-256", new TextEncoder().encode(accessToken))
+    );
+    const header = { alg: "ES256", jwk: publicJwk, typ: "dpop+jwt" };
+    const claims = {
+      ath,
+      htm: method.toUpperCase(),
+      htu: target.href,
+      iat: Math.floor(Date.now() / 1000),
+      jti: randomUUID(),
+    };
+    const input = `${base64url(JSON.stringify(header))}.${base64url(JSON.stringify(claims))}`;
+    const signature = await crypto.subtle.sign(
+      { hash: "SHA-256", name: "ECDSA" },
+      privateKey,
+      new TextEncoder().encode(input)
+    );
+    return `${input}.${base64url(signature)}`;
+  };
+  return { publicJwk, proof };
+}
+
 async function brokerCaller(claims: {
   session: string;
   person?: string;
@@ -365,7 +401,7 @@ async function brokerCaller(claims: {
   projects: string[];
   scope: string;
 }) {
-  const signer = await newDpopKey();
+  const signer = await newProofKey();
   const token = fakeBrokerToken({
     active: true,
     client_id: "dispatch-token-exchange",
@@ -381,7 +417,7 @@ async function brokerCaller(claims: {
       body: body === undefined ? undefined : JSON.stringify(body),
       headers: {
         Authorization: `DPoP ${token}`,
-        DPoP: await signer.proof({ accessToken: token, method, url }),
+        DPoP: await signer.proof(token, method, url),
         ...(body === undefined ? {} : { "Content-Type": "application/json" }),
       },
     });
