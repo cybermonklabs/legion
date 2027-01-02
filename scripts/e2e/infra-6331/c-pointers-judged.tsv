@@ -1,0 +1,2 @@
+# c-pointers hits judged as no pointer to a deleted target: text<TAB>needle<TAB>line<TAB>reason
+legion:skills/dispatch-writing-specs/references/conversation-tree-commands.md	`dispatch`	These commands need an installed `dispatch` and a server that have the conversation tree. Where `dispatch requirement --help` or the tree read is refused, write the spec in documents, as the skill says.	names the dispatch command (an installed `dispatch`, `dispatch requirement --help`); "the skill" is dispatch-writing-specs, which exists at HEAD; not the deleted dispatch skill
