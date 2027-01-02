@@ -49,12 +49,6 @@ func ForTrees(roots ...string) Scope { return Scope{Kind: KindTrees, Trees: root
 
 func ForPullRequests(refs ...PullRequestRef) Scope { return Scope{Kind: KindTrees, PullRequests: refs} }
 
-func ForClaims(tokens ...string) Scope { return Scope{Kind: KindTrees, Claims: tokens} }
-
-func ForIssueIfRecorded(issue string) Scope {
-	return Scope{Kind: KindTrees, OptionalIssues: []string{issue}}
-}
-
 var (
 	ErrNeedsExclusive   = errors.New("tree lock: the transaction needs the exclusive barrier")
 	ErrNotReadCommitted = errors.New("tree lock: transaction is not read committed")

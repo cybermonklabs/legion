@@ -14,18 +14,6 @@ var hookState struct {
 	hooks Hooks
 }
 
-func UseHooks(h Hooks) func() {
-	hookState.Lock()
-	previous := hookState.hooks
-	hookState.hooks = h
-	hookState.Unlock()
-	return func() {
-		hookState.Lock()
-		hookState.hooks = previous
-		hookState.Unlock()
-	}
-}
-
 type afterTakeError struct{ err error }
 
 func (e afterTakeError) Error() string { return e.err.Error() }

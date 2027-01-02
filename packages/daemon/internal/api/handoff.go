@@ -736,18 +736,6 @@ func doneNotServed(key string, check *record.ProductionCheck, retro *record.RunR
 		key, works, says)
 }
 
-func finishedTaskCompletion(role claim.Role, issue, task string, state record.TaskState) *intake.Refusal {
-	stands := "is done"
-	if state == record.TaskPassed {
-		stands = "passed its own steps and waits for attestation"
-	}
-	if state == record.TaskLeft {
-		stands = "left the workflow with its issue before it was done"
-	}
-	return &intake.Refusal{Status: http.StatusConflict, Code: "HANDOFF_NOT_CURRENT_PHASE", Message: fmt.Sprintf(
-		"task %s of %s %s, so the %s runs no phase of it; this completion changed nothing", task, issue, stands, role)}
-}
-
 func agentRole(agent claim.Token) string {
 	if _, name, ok := agent.Cut(); ok {
 		return string(name)

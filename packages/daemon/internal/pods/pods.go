@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -89,16 +88,6 @@ func RunPhase(kind string, role claim.Role) (phase.Phase, bool) {
 		return plan.RunsAs(string(role)), true
 	}
 	return "", false
-}
-
-var legionStepRoles = builtSQL("'" + strings.Join([]string{string(claim.RolePlanner), string(claim.RoleImplementer),
-	string(claim.RoleTester), string(claim.RoleReviewer), "acceptance"}, "', '") + "'")
-
-func StepRoleSQL(key, generation string) string {
-	return `coalesce((select s.role from retained_tasks t join retained_roles s on s.issue = t.issue and s.generation = t.generation
-		and s.task = t.task and s.position = t.position
-		where t.issue = ` + key + ` and t.generation = ` + generation + ` and t.running_kind = 'step' and s.role not in (` + string(legionStepRoles) + `)
-		and t.state in ('running', 'held') and t.step_wait = '' order by t.task limit 1), '')`
 }
 
 type RunningRow struct {

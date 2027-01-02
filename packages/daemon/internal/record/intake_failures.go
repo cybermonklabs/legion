@@ -302,16 +302,6 @@ func SetIntakeHeldReview(ctx context.Context, tx pgx.Tx, failureID, reviewID int
 	return nil
 }
 
-func IntakeHeldReviewWithinBound(ctx context.Context, tx pgx.Tx, failureID int64, before time.Time) (bool, error) {
-	var held bool
-	err := tx.QueryRow(ctx, `select exists (select 1 from intake_failures f join kept_pull_request_facts k
-		on k.id = f.held_review_id where f.id = $1 and k.kept_at > $2)`, failureID, before).Scan(&held)
-	if err != nil {
-		return false, fmt.Errorf("read the kept review holding intake failure %d: %w", failureID, err)
-	}
-	return held, nil
-}
-
 func (s *Postgres) GiveUpIntakeMessage(ctx context.Context, tx pgx.Tx, project string, id int64, reason IntakeGiveUpReason, lastError string, now time.Time) (IntakeFailure, bool, error) {
 	switch reason {
 	case GiveUpBound, GiveUpDidNotEnd, GiveUpRetention, GiveUpUndecodable, GiveUpConsumerMovedPast:

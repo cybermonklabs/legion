@@ -310,15 +310,6 @@ func BuiltinRoles() map[string]RoleDef {
 	return roles
 }
 
-func BuiltinRoleNames() []string {
-	names := make([]string, 0, len(builtinRoles))
-	for _, role := range builtinRoles {
-		names = append(names, role.Name)
-	}
-	slices.Sort(names)
-	return names
-}
-
 func BuiltinRolesInOrder() []RoleDef {
 	return append(make([]RoleDef, 0, len(builtinRoles)), builtinRoles...)
 }

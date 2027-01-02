@@ -2,14 +2,11 @@ package record
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
@@ -37,30 +34,6 @@ type CloseFacts struct {
 	Told                  []string
 	Unmerged              []UnmergedHead
 	InFlight              []UnmergedHead
-}
-
-func CloseCheckFacts(ctx context.Context, records Store, tx pgx.Tx, issue Issue, renames ghrepo.Renames, checks []dispatch.CheckBlock) (CloseFacts, error) {
-	facts := CloseFacts{Repo: issue.Repo, Merge: issue.Merge, Renames: renames}
-	scoped := false
-	for _, check := range checks {
-		if strings.TrimSpace(check.CIRepo) != "" {
-			scoped = true
-			break
-		}
-	}
-	if !scoped {
-		return facts, nil
-	}
-	sets, err := records.PullRequestSetsOf(ctx, tx, []string{issue.Key})
-	if err != nil {
-		return CloseFacts{}, err
-	}
-	for _, pull := range sets[issue.Key] {
-		if IssueMerged(&pull) {
-			facts.Merges = append(facts.Merges, pull.MergeSnapshot())
-		}
-	}
-	return facts, nil
 }
 
 func (f CloseFacts) CheckMerge(check dispatch.CheckBlock) (Merge, bool) {
@@ -337,11 +310,6 @@ func (f CloseFacts) freshAnswer() (CheckReadAnswer, bool) {
 	return DecodeCheckAnswer(read.Answer)
 }
 
-func (f CloseFacts) ReadCounts() bool {
-	_, counts := f.freshAnswer()
-	return counts
-}
-
 func DecodeCheckAnswer(raw json.RawMessage) (CheckReadAnswer, bool) {
 	if len(raw) == 0 || string(bytes.TrimSpace(raw)) == "null" {
 		return CheckReadAnswer{}, false
@@ -414,27 +382,6 @@ func (f CloseFacts) AfterMergeBasis(check dispatch.CheckBlock, ancestry []MergeA
 		}
 	}
 	return basis, false
-}
-
-func (f CloseFacts) LookTarget(answer CheckReadAnswer) string {
-	var target string
-	for _, check := range answer.Results.Checks {
-		if check.When == dispatch.CheckAfterMerge {
-			basis, counts := f.AfterMergeBasis(check, answer.MergeAncestry)
-			if !counts {
-				return f.Merge.SHA
-			}
-			if target == "" && f.Renames.Same(f.basisRepository(basis), f.Merge.Repo) {
-				target = basis.MergeCommit
-			}
-		} else if _, fresh := f.checkAtNewestMerge(check, answer); !fresh {
-			return f.Merge.SHA
-		}
-	}
-	if target == "" {
-		return f.Merge.SHA
-	}
-	return target
 }
 
 func (f CloseFacts) checkAtMergeHead(check dispatch.CheckBlock, atMergeHead *dispatch.IssueResults) (CheckWait, bool) {

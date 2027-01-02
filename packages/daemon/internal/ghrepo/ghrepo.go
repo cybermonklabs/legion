@@ -12,10 +12,6 @@ var (
 	repositoryName = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
 )
 
-func IsLegion(owner, name string) bool {
-	return strings.EqualFold(name, "legion") && (strings.EqualFold(owner, "cybermonklabs") || strings.EqualFold(owner, "sjawhar"))
-}
-
 type Repository struct {
 	owner, name string
 }

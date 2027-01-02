@@ -554,15 +554,6 @@ func rememberSettled(settled []record.Settlement, pr record.PullRequest) []recor
 	return append(kept, fenceEntry(pr))
 }
 
-func HeadPushKnown(pr record.PullRequest, head string) bool {
-	for _, p := range pr.Pushes {
-		if p.SHA == head {
-			return true
-		}
-	}
-	return false
-}
-
 func unspentPushes(pushes []record.ClassifiedPush, moves []record.Move, arrival bool) []record.ClassifiedPush {
 	made := map[[2]string]bool{}
 	for _, m := range moves {
@@ -717,15 +708,6 @@ func LateLifecycle(observed, applied time.Time) bool {
 	return !observed.IsZero() && !applied.IsZero() && observed.Before(applied)
 }
 
-func SynchronizeNeedsHeadRead(pr record.PullRequest, move record.Named) bool {
-	return pr.State == record.PullRequestOpen && move.Before != "" && move.SHA != "" &&
-		move.Before != pr.HeadSHA && !move.At.IsZero() && !move.At.Before(pr.HeadUpdatedAt)
-}
-
-func RepeatedClose(pr record.PullRequest, observed time.Time) bool {
-	return pr.State == record.PullRequestClosed && !observed.After(pr.HeadUpdatedAt)
-}
-
 func LatestClock(applied, observed time.Time) time.Time {
 	if observed.After(applied) {
 		return observed
@@ -825,10 +807,6 @@ func EvidenceStands(pr record.PullRequest) bool {
 	return pr.EvidenceReadAt.Equal(pr.StateReadAt)
 }
 
-func NullMergeableStanding(pr record.PullRequest) bool {
-	return EvidenceStands(pr) && pr.NullMergeableReads > 0
-}
-
 const NullMergeableFloor = 90 * time.Second
 
 const NullMergeableTellAfter = 30 * time.Minute
@@ -887,10 +865,6 @@ func SameCount(a, b *int) bool {
 
 func FirstConflictReadWaits(pr record.PullRequest) bool {
 	return pr.ConflictRead != nil && pr.ConflictRead.Head == pr.HeadSHA
-}
-
-func MergeStateReadOnce(issue record.Issue) bool {
-	return record.StandsIn(issue, phase.Merging)
 }
 
 func ConflictRound(pr record.PullRequest) bool {

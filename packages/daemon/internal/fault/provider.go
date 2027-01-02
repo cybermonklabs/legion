@@ -91,7 +91,3 @@ var providerRows = [...]ruleRow[providerInput]{
 		},
 	}},
 }
-
-func providerOperations() []Operation {
-	return ruleOperations(ProviderBoundary, providerRows[:])
-}

@@ -11,10 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func endChildrenFirst(hold string) string {
-	return endChildWords + " When a child can neither finish nor take one of these moves, ask the person. Hold the " + hold + " until they answer."
-}
-
 const endChildWords = record.EndChildRule + " " + record.StatusNotTakenYet
 
 const childrenLeave = otherProjectChild + " " + record.EndChildRule

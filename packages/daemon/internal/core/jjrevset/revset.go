@@ -14,7 +14,3 @@ func Origin(branch string) string {
 func OneOrigin(branch string) string {
 	return "exactly(" + Origin(branch) + ", 1)"
 }
-
-func OneOriginShell(branch string) string {
-	return "'" + strings.ReplaceAll(OneOrigin(branch), "'", `'\''`) + "'"
-}

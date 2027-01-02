@@ -279,10 +279,6 @@ func (e *Engine) PrepareCarriedReviewHistory(ctx context.Context, tx pgx.Tx, iss
 	return nil
 }
 
-func taskReviewer(s TaskScope, rows []record.PhaseRow) (phase.Phase, record.PhaseRow) {
-	return s.at(), phaseRowIn(rows, s.issue, s.walk, claim.RoleReviewer)
-}
-
 func otherReviewForRound(ctx context.Context, tx pgx.Tx, store record.Store, issue record.Issue, at phase.Phase, stored *record.StoredPlan, rows []record.PhaseRow, row record.PhaseRow) (string, error) {
 	if !recordsSteps(issue) || row.Role == claim.RoleReviewer || !stepTypeNamesTheRound(row.Role, at) || stepTypeOf(stored, row) != plan.TypeReview ||
 		row.ReviewedHead != "" || row.StepTask == "" {

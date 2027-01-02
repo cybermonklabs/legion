@@ -308,7 +308,3 @@ var procRows = [...]ruleRow[procInput]{
 		{input: "EACCES", class: Permanent, matches: procErrorIs(syscall.EACCES)},
 	}},
 }
-
-func procOperations() []Operation {
-	return ruleOperations(ProcBoundary, procRows[:])
-}

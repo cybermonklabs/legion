@@ -243,10 +243,6 @@ const (
 	EndFailed              ProcessEnd = "failed"
 )
 
-func ProcessEnds() []ProcessEnd {
-	return []ProcessEnd{EndNotMade, EndRelaunched, EndRelaunchParked, EndRelaunchWaitsForPod, EndRelaunchPending, EndFailed}
-}
-
 func (e ProcessEnd) TellsOwner() bool { return e != EndNotMade }
 
 func (m *Machine) replaceProcess(ctx context.Context, interruption string, outOfMemory bool, ending string) (ProcessEnd, error) {

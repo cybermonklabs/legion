@@ -275,11 +275,3 @@ var envoyStatusRows = [...]ruleRow[int]{
 func envoyStatusIs(want int) func(int) bool {
 	return func(status int) bool { return status == want }
 }
-
-func envoyOperations() []Operation {
-	return slices.Concat(
-		ruleOperations(EnvoyBoundary, envoyPublishRows[:]),
-		ruleOperations(EnvoyBoundary, envoyStateRows[:]),
-		ruleOperations(EnvoyBoundary, envoyStatusRows[:]),
-	)
-}

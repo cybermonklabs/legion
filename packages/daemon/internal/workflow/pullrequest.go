@@ -1,9 +1,7 @@
 package workflow
 
 import (
-	"cmp"
 	"context"
-	"fmt"
 	"slices"
 	"strings"
 
@@ -11,7 +9,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -120,12 +117,10 @@ func pullRequestNews(before, after record.PullRequest) bool {
 }
 
 type MergeAt struct {
-	Issue       *record.Issue
-	PullRequest *record.PullRequest
-	Task        string
-	Merger      claim.Token
-	RunID       string
-	Left        string
+	Issue  *record.Issue
+	Merger claim.Token
+	RunID  string
+	Left   string
 }
 
 func (at MergeAt) NoticeLeft() string {
@@ -134,89 +129,6 @@ func (at MergeAt) NoticeLeft() string {
 	}
 	if at.Merger == "" {
 		return "the pull request has no open merger run"
-	}
-	return ""
-}
-
-func MergingAt(ctx context.Context, store record.Store, tx pgx.Tx, key string, repoOf func(string) string, number int, head string) (MergeAt, error) {
-	issue, err := store.Issue(ctx, tx, key)
-	if err != nil || issue == nil {
-		return MergeAt{}, err
-	}
-	lingers, err := record.TreeLingers(ctx, store, tx, issue.Tree)
-	if err != nil {
-		return MergeAt{}, err
-	}
-	stored, err := store.Plan(ctx, tx, key, issue.Generation)
-	if err != nil {
-		return MergeAt{}, err
-	}
-	repo := repoOf(issue.GitHubRepo)
-	rows, err := store.MergeRunPullRequestRows(ctx, tx, key)
-	if err != nil {
-		return MergeAt{}, err
-	}
-	at := MergeAt{Issue: issue}
-	for i := range rows {
-		if rows[i].Number == number && strings.EqualFold(rows[i].Repo, repo) {
-			at.PullRequest, at.Task = &rows[i], rows[i].Task
-			break
-		}
-	}
-	var assignedLink bool
-	if at.PullRequest == nil {
-		if task, sole := stored.MergingTask(); sole || stored == nil {
-			linked, err := store.PullRequestRowByNumber(ctx, tx, repo, number)
-			if err != nil {
-				return MergeAt{}, err
-			}
-			at.Task = task
-			if linked != nil && linked.Issue == key && linked.Linked {
-				at.PullRequest = linked
-				assignedLink = true
-			}
-		}
-	}
-	standing := *issue
-	runTask := at.Task
-	if stored == nil {
-		runTask = defaultTask
-	} else if s, ok := scopeOn(*issue, stored, at.Task); ok {
-		standing.Phase = s.at()
-	}
-	at.Left = leftMergingAt(standing, lingers, at.PullRequest, repo, number, head)
-	if at.Left != "" || runTask == "" {
-		return at, nil
-	}
-	place := record.StepPlace{Task: runTask, Kind: record.PlaceMerge}
-	run, ran, err := store.LatestRun(ctx, tx, key, place)
-	if err != nil {
-		return MergeAt{}, err
-	}
-	if ran && run.Mark == record.RunOpen && run.Ref.Generation() == issue.Generation && run.Role == claim.RoleMerger &&
-		(assignedLink || run.PullRequest.Names(repo, number)) {
-		at.Task, at.Merger = runTask, run.Claim
-		at.RunID = cmp.Or(run.Kept.ID, StepID(key, run.Ref.Generation(), run.Ref.Place(), run.Ref.Starts()))
-	}
-	return at, nil
-}
-
-func leftMergingAt(issue record.Issue, lingers bool, pr *record.PullRequest, repo string, number int, head string) string {
-	switch {
-	case issue.Phase != phase.Merging:
-		return fmt.Sprintf("the issue stands in %s, not merging", issue.Phase)
-	case record.OutOfWorkflow(issue.Status):
-		return fmt.Sprintf("the issue is out of the workflow at status %s", issue.Status)
-	case lingers:
-		return "the issue's tree lingers or has closed"
-	case pr == nil:
-		return "the record holds no pull request for the issue"
-	case pr.Number != number || !strings.EqualFold(pr.Repo, repo):
-		return fmt.Sprintf("the record holds pull request %s for the issue", prName(pr.Repo, pr.Number))
-	case pr.State != record.PullRequestOpen:
-		return fmt.Sprintf("the pull request is %s", pr.State)
-	case pr.HeadSHA != head:
-		return fmt.Sprintf("the record holds the pull request at %s", pr.HeadSHA)
 	}
 	return ""
 }

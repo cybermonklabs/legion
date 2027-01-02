@@ -217,19 +217,6 @@ func (t PlanTask) BranchOf(issueKey string) string {
 	return t.Branch
 }
 
-func IssueBranches(issueKey string, plan *StoredPlan) []string {
-	branches := []string{claim.IssueBranch(issueKey)}
-	if plan == nil {
-		return branches
-	}
-	for _, task := range plan.Tasks {
-		if branch := task.BranchOf(issueKey); !slices.Contains(branches, branch) {
-			branches = append(branches, branch)
-		}
-	}
-	return branches
-}
-
 func (t PlanTask) ReadsRun(run Run, position int, entry int64) bool {
 	return !t.ID.zero() && !run.Ref.zero() && run.Ref.Task() == t.ID &&
 		run.Ref.Place() == t.Place.StepPlace(t.Task) && t.Place.Position == position && run.Entry.Entry == entry

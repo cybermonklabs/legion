@@ -1517,20 +1517,6 @@ func TaskAwaitsPerson(issue, task string) *Refusal {
 		"%s waits on a person before its first step, and Legion cannot stop task %s there. To change the task, give a later version of the plan with register_plan; to stop it, call stop_task again once the person has answered. This stop changed nothing.", issue, task)}
 }
 
-func TaskRequired(issue string, tasks []string, at phase.Phase) *Refusal {
-	return &Refusal{Status: 409, Code: "TASK_REQUIRED", Message: fmt.Sprintf(
-		"tasks %s of %s each stand at %s: name the task with task.", strings.Join(tasks, ", "), issue, at)}
-}
-
-func TaskNotAtPhase(issue, task string, stands, at phase.Phase) *Refusal {
-	if stands == "" {
-		return &Refusal{Status: 409, Code: "TASK_NOT_AT_PHASE", Message: fmt.Sprintf(
-			"the plan of %s holds no task %s, so it stands at no %s.", issue, task, at)}
-	}
-	return &Refusal{Status: 409, Code: "TASK_NOT_AT_PHASE", Message: fmt.Sprintf(
-		"task %s of %s stands at %s, not at %s.", task, issue, stands, at)}
-}
-
 func TaskOfNoPlan(issue, task string) *Refusal {
 	return &Refusal{Status: 409, Code: "TASK_NOT_AT_PHASE", Message: fmt.Sprintf(
 		"%s has no plan of tasks in Legion's record, so it has no task %s; a call that names no task acts on %s itself. This call changed nothing.", issue, task, issue)}

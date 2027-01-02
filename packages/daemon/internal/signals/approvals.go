@@ -20,9 +20,8 @@ const (
 type AskReport string
 
 const (
-	ReportsNothing AskReport = ""
-	ReportsOpen    AskReport = "open"
-	ReportsClosed  AskReport = "closed"
+	ReportsOpen   AskReport = "open"
+	ReportsClosed AskReport = "closed"
 )
 
 type AskWaiting string
