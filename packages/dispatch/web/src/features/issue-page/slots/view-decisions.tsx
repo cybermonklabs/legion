@@ -4,8 +4,8 @@ import { useLocation } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
 import { issueAsksQuery, whoAmIQuery } from "../../../api/queries";
+import { useRowReads } from "../../../hooks/row-reads";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
-import { useRowReads } from "../../issue/row-reads";
 import { EVENT_FRESH } from "../../refs/reference-queries";
 import { useAddressTarget } from "../address-target";
 import { DecisionsFilterBody } from "../decisions-filter/DecisionsFilterBody";
@@ -58,6 +58,7 @@ export function ViewDecisionsSlot({
         emptyLine={
           address.filter.trim() === "" ? EMPTY_STATE_LINES.decisions : EMPTY_STATE_LINES.no_match
         }
+        failed={failed}
         holdsEscape
         isClosed={issue.closed_at !== null}
         issue={issue}

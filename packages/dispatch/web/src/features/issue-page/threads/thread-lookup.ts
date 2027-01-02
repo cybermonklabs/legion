@@ -11,7 +11,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { api, isRefusal } from "../../../api/client";
 import { queryRetry } from "../../../api/query-client";
-import { useRowReads } from "../../issue/row-reads";
+import { useRowReads } from "../../../hooks/row-reads";
 import { EVENT_FRESH } from "../../refs/reference-queries";
 import { askQuery, commentQuery } from "../../refs/reference-target";
 import { quoteOf, type ThreadRecord, type ThreadSource, threadRecords } from "./thread-records";
@@ -24,8 +24,9 @@ export type ThreadLookup =
       readonly record: ThreadRecord;
       readonly thread: readonly ThreadRecord[];
     }
-  | { readonly kind: "missing" }
+  | { readonly hashes: readonly string[]; readonly kind: "missing" }
   | {
+      readonly hashes: readonly string[];
       readonly kind: "failed";
       readonly error?: unknown;
       readonly failures: number;
@@ -129,7 +130,7 @@ export function useThreadLookup(
   const [retried, setRetried] = useState<string>();
   const out = answers.some((answer) => answer.out);
   if (retried !== undefined && (retried !== named || !out)) setRetried(undefined);
-  if (named === undefined) return { kind: "missing" };
+  if (named === undefined) return { hashes: [], kind: "missing" };
   if (held === true) return { kind: "held" };
 
   for (const answer of answers) {
@@ -139,16 +140,18 @@ export function useThreadLookup(
     if (record !== undefined) return { kind: "found", record, thread: records };
   }
   const failures = answers.reduce((count, answer) => count + answer.failures, 0);
+  const hashes = answers.map(({ queryKey }) => hashKey(queryKey));
   if (out) {
     return retried === named
-      ? { failures, kind: "failed", retry: () => undefined, retrying: true }
+      ? { failures, hashes, kind: "failed", retry: () => undefined, retrying: true }
       : { kind: "reading" };
   }
   const failed = answers.filter((answer) => answer.failed);
-  if (failed.length === 0) return { kind: "missing" };
+  if (failed.length === 0) return { hashes, kind: "missing" };
   return {
     error: failed[0]?.error,
     failures,
+    hashes,
     kind: "failed",
     retry: () => {
       setRetried(named);

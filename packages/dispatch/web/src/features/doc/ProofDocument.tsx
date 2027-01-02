@@ -40,7 +40,6 @@ import { usePageRead } from "../../api/page-error";
 import {
   artifactBlocksQuery,
   artifactQueryOptions,
-  issueAsksQuery,
   issueDocumentAsksQuery,
   type SignedInUser,
 } from "../../api/queries";
@@ -181,20 +180,14 @@ const CONTROL_CHARACTERS = /\p{Cc}/gu;
 
 type OwnerAsk = Ask & Pick<AskWithTrees, "question_tree">;
 
-export const ownerAsksQueryOptions = (
-  artifactId: string,
-  issueKey: string | null,
-  isSpec = false
-) => {
+export const ownerAsksQueryOptions = (artifactId: string, issueKey: string | null) => {
   const { queryKey, queryFn } =
     issueKey === null
       ? {
           queryKey: ["artifact", artifactId, "asks"],
           queryFn: () => api.listArtifactAsks(artifactId),
         }
-      : isSpec
-        ? issueDocumentAsksQuery(issueKey, artifactId)
-        : issueAsksQuery(issueKey);
+      : issueDocumentAsksQuery(issueKey, artifactId);
   return queryOptions<OwnerAsk[], Error, OwnerAsk[], string[]>({ queryKey, queryFn });
 };
 
@@ -559,6 +552,7 @@ export function ProofDocument({
   const shownLoadError = admission?.kind === "failed" ? admission.message : loadError;
   const blockReferencesQuery = useQuery({
     ...artifactBlocksQuery(artifact.id),
+    meta: undefined,
     enabled: version === undefined,
   });
   const hasBlockReferences = blockReferencesQuery.data?.some(
@@ -569,7 +563,7 @@ export function ProofDocument({
   const liveTextRead = usePageRead(liveTextQueryOptions(artifact.id).queryKey, liveTextQuery);
   const shownReads = showDiff ? [versionRead, liveTextRead] : [versionRead];
   const asksQuery = useQuery(
-    ownerAsksQueryOptions(artifact.id, owner.kind === "issue" ? owner.key : null, artifact.primary)
+    ownerAsksQueryOptions(artifact.id, owner.kind === "issue" ? owner.key : null)
   );
   const blockAsks = useMemo(
     () =>

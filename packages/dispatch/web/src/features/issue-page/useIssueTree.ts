@@ -160,12 +160,12 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
           results: results.data,
         },
         failed: failedLines([
-          [coverage, SOURCE_LINES.coverage],
-          [decisions, SOURCE_LINES.decisions],
-          [results, SOURCE_LINES.results],
-          [asks, SOURCE_LINES.asks],
-          [comments, SOURCE_LINES.comments],
-          [messages, SOURCE_LINES.messages],
+          [coverage, SOURCE_LINES.coverage, issueCoverageQuery(key)],
+          [decisions, SOURCE_LINES.decisions, issueDecisionsQuery(key, true)],
+          [results, SOURCE_LINES.results, issueResultsQuery(key)],
+          [asks, SOURCE_LINES.asks, issueAsksQuery(key)],
+          [comments, SOURCE_LINES.comments, issueCommentsQuery(key)],
+          [messages, SOURCE_LINES.messages, issueMessagesQuery(key)],
         ]),
         held: answers.every((answer) => answer.data !== undefined),
         pending: answers.some((answer) => answer.isPending),
@@ -206,7 +206,7 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
             key: blocksKey(id),
             message: blocksUnreadable(issue, id),
           };
-          return [[answer, line] as const];
+          return [[answer, line, artifactBlocksQuery(id)] as const];
         })
       ),
       held: answers.every((answer) => answer.data !== undefined),

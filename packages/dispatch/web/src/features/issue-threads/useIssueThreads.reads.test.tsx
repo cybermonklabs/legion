@@ -28,7 +28,6 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import { type ReactNode, use, useRef } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
-
 import { appQueryClient } from "../../__tests__/app-query-client";
 import { jump, realClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -43,7 +42,7 @@ import {
   type IntersectionControl,
   installIntersectionObserver,
 } from "../../__tests__/intersection-observer";
-import { expectNothingActsAtOnce } from "../../__tests__/kept-page";
+import { expectNothingActsAtOnce, refusal } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
 import { installResizeObserver } from "../../__tests__/scroll-box";
@@ -63,14 +62,16 @@ import {
   whoAmIQuery,
 } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import { forgetUndrawnReads, refreshQueries } from "../../api/query-refresh";
+import { forgetUndrawnReads, refreshQueries, trackQueryFetches } from "../../api/query-refresh";
 import { readContext } from "../../api/read-purpose";
+import { pressOfSave, pressSaveStarts } from "../../components/focus-place";
 import { PanelShown } from "../../components/KeptPanel";
 import { useFocusAfterPress } from "../../components/press-focus";
 import { readOut } from "../../hooks/read-button";
 import { landOnPageMain } from "../../lib/page-main";
 import { dashboardRepliesQuery } from "../dashboard/unread-replies";
 import { useAskThreadRead } from "../inbox/useAskThreadRead";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import askBody from "../issue-page/threads/fixtures/ask.json";
 import commentBody from "../issue-page/threads/fixtures/comment-head.json";
 import commentsBody from "../issue-page/threads/fixtures/comments-in.json";
@@ -450,6 +451,36 @@ function focusedTitle(id: string): HTMLAnchorElement {
   expect(document.activeElement).toBe(link);
   return link;
 }
+
+function aSaveLands(): void {
+  const lands = pressSaveStarts(pressOfSave());
+  act(() => lands(true));
+}
+
+test("Waiting on me that is refused after a save gives the focus of its row to the list's controls, and moves no focus with no save", async () => {
+  const replies = spyOn(api, "listMyReplies").mockRejectedValue(refusal());
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  try {
+    for (const saves of [false, true]) {
+      const client = seededClient({ replies: UNREAD.slice(0, 1) });
+      trackQueryFetches(client);
+      drawWaiting(client);
+      if (saves) aSaveLands();
+      const title = focusedTitle("healthy-message");
+      await act(() =>
+        client.refetchQueries({ queryKey: dashboardRepliesQuery(ISSUE.key).queryKey })
+      );
+      await act(afterFrameAndTasks);
+      expect(screen.getByText("Couldn't load this issue's threads.")).toBeVisible();
+      expect(title.isConnected, "the row stayed").toBe(false);
+      expect(focusedName()).toBe(saves ? "View" : "");
+      cleanup();
+    }
+  } finally {
+    stopFocusFixup();
+    replies.mockRestore();
+  }
+});
 
 function answered(id: string): AskRead {
   const read = askBody as unknown as AskRead;
@@ -3615,6 +3646,42 @@ async function handoffSays(words: string): Promise<void> {
     expect(field).toHaveTextContent(words);
   });
 }
+
+test("under Agents, an open handoff that is refused after a save gives its focus to the list's controls, and moves no focus with no save", async () => {
+  const listReads = spyOn(api, "listHandoffs").mockRejectedValue(refusal());
+  const detailReads = spyOn(api, "getHandoff").mockRejectedValue(refusal());
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  try {
+    for (const saves of [false, true]) {
+      const client = seededClient({ handoffs: [OPEN_HANDOFF] });
+      const restore = drawOpenHandoff(client, 1_440);
+      try {
+        await handoffSays("Written before");
+        if (saves) aSaveLands();
+        const control = document.querySelector<HTMLElement>(
+          `[data-issue-threads-handoff="${OPEN_HANDOFF.id}"] button`
+        );
+        act(() => control?.focus());
+        expect(document.activeElement).toBe(control);
+
+        act(() => refreshQueries(client, lostConnectionReads));
+        await waitFor(() =>
+          expect(document.querySelector("[data-issue-threads-pane-note]")).toBeVisible()
+        );
+        await act(afterFrameAndTasks);
+        expect(control?.isConnected, "the handoff stayed").toBe(false);
+        expect(focusedName()).toBe(saves ? "View" : "");
+      } finally {
+        cleanup();
+        restore();
+      }
+    }
+  } finally {
+    stopFocusFixup();
+    detailReads.mockRestore();
+    listReads.mockRestore();
+  }
+});
 
 for (const [change, targets] of Object.entries(ACCESS_CHANGES)) {
   for (const [layout, width] of Object.entries({ "beside the list": 1_440, alone: 0 })) {

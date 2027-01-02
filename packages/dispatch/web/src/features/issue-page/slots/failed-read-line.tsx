@@ -9,7 +9,9 @@ import {
   useState,
 } from "react";
 
+import { useCachedReads } from "../../../api/page-error";
 import { isHandedFocus } from "../../../components/focus-place";
+import { useErrorControl } from "../../../components/PageError";
 import { RETRYING } from "../../../components/QueryError";
 import { useDelayedFocus } from "../../../components/reader-acts";
 import { type ButtonRead, ownRead, useReadButton } from "../../../hooks/read-button";
@@ -104,4 +106,14 @@ export function FailedReadLine({
       </PageButton>
     </div>
   );
+}
+
+export function RefusedReadLine({
+  hashes,
+  ...line
+}: Omit<FailedReadLineProps, "errorControl"> & {
+  readonly hashes: readonly string[];
+}): ReactNode {
+  const control = useErrorControl(useCachedReads(hashes));
+  return <FailedReadLine {...line} {...(hashes.length === 0 ? {} : { errorControl: control })} />;
 }

@@ -77,6 +77,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
 import { type PublishedReferences, ReferenceNamesProvider } from "../refs/reference-names";
 import { buildDispatchReference } from "../refs/routes";
+import { ENTRY_CONTROLS } from "../shell/roving";
 import { defaultRuns, stepRecord } from "../steps/step-record-fixture";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { DetailsHistory } from "./details-more";
@@ -4996,10 +4997,19 @@ test.each(HISTORY_PARTS)(
       const { history, queryClient, refresh } = await draw();
       trackQueryFetches(queryClient);
       await waitFor(() => expect(drawnIds()).toContain(part.entry));
+      const entry = drawnEntries().find((one) => one.dataset.historyEntry === part.entry);
+      const control = entry?.querySelector<HTMLElement>(ENTRY_CONTROLS) ?? entry ?? null;
+      act(() => control?.focus());
+      expect(document.activeElement).toBe(control);
 
       read.mockRejectedValue(new ApiError(410, { error: "no" }));
       await refresh();
       await history.findByText(part.unread);
+      expect(document.activeElement).toBe(
+        control?.isConnected === true
+          ? control
+          : history.getByRole("heading", { name: CONTROL_LABELS.history })
+      );
       expect(history.queryByText(part.notRefreshed)).toBeNull();
       expect(queryClient.getQueryData(part.key)).toBeUndefined();
     } finally {

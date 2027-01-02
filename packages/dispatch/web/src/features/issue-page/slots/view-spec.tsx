@@ -4,7 +4,7 @@ import { useLocation } from "react-router-dom";
 
 import { primarySpec, roleDocument } from "../../../api/issue-cache";
 import { whoAmIQuery } from "../../../api/queries";
-import { useRowReads } from "../../issue/row-reads";
+import { useRowReads } from "../../../hooks/row-reads";
 import { EVENT_FRESH } from "../../refs/reference-queries";
 import { useAddressTarget } from "../address-target";
 import { IssuePresetPanels, useOutlineEditing } from "../IssuePresetPanels";

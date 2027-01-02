@@ -10,7 +10,7 @@ import { answerRequests } from "../../../__tests__/network";
 import { issueCollaborators } from "../../../__tests__/search-fixture";
 import { api } from "../../../api/client";
 import { RefreshFailed } from "../../../components/RefreshFailed";
-import { RowReadsProvider, useShownRowReads } from "../../issue/row-reads";
+import { RowReadsProvider, useShownRowReads } from "../../../hooks/row-reads";
 import { parseIssuePath } from "../../refs/page-routes";
 import type { PublishedReferences } from "../../refs/reference-names";
 import { useKeymapScope } from "../../shell/keymap";
@@ -204,10 +204,11 @@ function mediaMatches(width: number, query: string): boolean {
   const negated = /^not all and (.+)$/.exec(query.trim());
   if (negated !== null) return !mediaMatches(width, negated[1] ?? "");
   if (query.trim() === REDUCED_MOTION_QUERY) return false;
-  const clause = /^\((min|max)-width:\s*([\d.]+)(px|rem)\)$/.exec(query.trim());
+  const clause = /^\((min-width:|max-width:|width <)\s*([\d.]+)(px|rem)\)$/.exec(query.trim());
   if (clause === null) throw new Error(`The window's stub answers no media query "${query}".`);
   const px = Number(clause[2]) * (clause[3] === "rem" ? 16 : 1);
-  return clause[1] === "min" ? width >= px : width <= px;
+  if (clause[1] === "width <") return width < px;
+  return clause[1] === "min-width:" ? width >= px : width <= px;
 }
 
 export function stubWindow(width: number) {

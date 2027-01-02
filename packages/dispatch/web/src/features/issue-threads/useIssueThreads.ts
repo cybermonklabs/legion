@@ -823,21 +823,28 @@ function placed(
   return { facts: facts ?? { kind: "thread", thread: opened }, kind: "row", row: opened };
 }
 
+const openingQueries = (issueKey: string, id: string | undefined) =>
+  [askQuery(id), commentQuery(id), messageQuery(issueKey, id), handoffQuery(id ?? "")] as const;
+
+export const openingHashes = (issueKey: string, id: string | undefined): readonly string[] =>
+  openingQueries(issueKey, id).map(({ queryKey }) => hashKey(queryKey));
+
 export function useIssueThread(
   issue: IssueOfThreads,
   id: string | undefined,
   listed: IssueThreadsEntry | undefined
 ): IssueThreadOpening | undefined {
   const look = id !== undefined && listed === undefined;
+  const [ask, comment, message, handoff] = openingQueries(issue.key, id);
   const reads = useQueries({
     queries: [
-      { ...askQuery(id), enabled: look, retry: false },
-      { ...commentQuery(id), enabled: look, retry: false },
-      { ...messageQuery(issue.key, id), enabled: look, retry: false },
-      { ...handoffQuery(id ?? ""), enabled: look, retry: false },
+      { ...ask, enabled: look, retry: false },
+      { ...comment, enabled: look, retry: false },
+      { ...message, enabled: look, retry: false },
+      { ...handoff, enabled: look, retry: false },
     ],
   });
-  const refused = useReadState(handoffQuery(id ?? "").queryKey).kind === "refused";
+  const refused = useReadState(handoff.queryKey).kind === "refused";
   const opening = threadOpening(issue, id, listed, reads, refused);
   const [shown, setShown] = useState<HandoffHead | undefined>(undefined);
   const holds = opening?.kind === "opening" && shown?.id === id && !reads[3].isError;

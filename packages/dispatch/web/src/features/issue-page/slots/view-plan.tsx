@@ -1,5 +1,5 @@
 import type { StepRecord } from "@legion/contracts";
-import { useQuery } from "@tanstack/react-query";
+import { hashKey, useQuery } from "@tanstack/react-query";
 import {
   type ReactNode,
   type RefObject,
@@ -12,7 +12,7 @@ import {
 import { useLocation } from "react-router-dom";
 import { primarySpec, roleDocument } from "../../../api/issue-cache";
 import { artifactBlocksQuery, issueStepsQuery } from "../../../api/queries";
-import { useRowReads } from "../../issue/row-reads";
+import { useRowReads } from "../../../hooks/row-reads";
 import { newestRun, planRuns } from "../../plan/plan-runs";
 import { standsFailed } from "../../refs/reference-target";
 import { StepHistory, TaskSection } from "../../steps/StepsTab";
@@ -74,6 +74,7 @@ export function ViewPlanSlot({
             {
               error: query.error,
               failure: query.errorUpdateCount,
+              hashes: [hashKey(artifactBlocksQuery(id).queryKey)],
               read,
               retry: query.refetch,
               retrying: query.fetchStatus !== "idle",
@@ -86,6 +87,7 @@ export function ViewPlanSlot({
           {
             error: stepsRead.error,
             failure: stepsRead.errorUpdateCount,
+            hashes: [hashKey(issueStepsQuery(issue.key).queryKey)],
             read: "steps",
             retry: stepsRead.refetch,
             retrying: stepsRead.fetchStatus !== "idle",

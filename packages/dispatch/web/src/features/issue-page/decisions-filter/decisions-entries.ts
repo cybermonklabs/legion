@@ -13,6 +13,7 @@ import { changeDocumentIds, decisionChanges } from "../decision-review";
 import type { DocumentBlocks, TreeNode } from "../issue-tree";
 import { treeContext } from "../target-naming";
 import { nodesInOrder } from "../tree-keys";
+import { blocksKey, SOURCE_LINES } from "../tree-read-state";
 import { issueCommentsQuery, treeDocumentIds } from "../useIssueTree";
 import {
   askIdOf,
@@ -25,6 +26,7 @@ import {
 type DecisionsRead = "issue-decisions" | "asks";
 
 interface DecisionsEntries {
+  readonly changeReads: ReadonlySet<string>;
   readonly errors: Readonly<Record<DecisionsRead, unknown>>;
   readonly failures: Readonly<Record<DecisionsRead, number>>;
   readonly parts: DecisionsParts;
@@ -104,6 +106,7 @@ export function useDecisionsEntries({
     },
     [refetchAsks, refetchDecisions]
   );
+  const changeReads = new Set<string>([SOURCE_LINES.comments.key, ...documentIds.map(blocksKey)]);
   const changes = useMemo(
     () => decisionChanges(decisions, comments, issue, documents),
     [decisions, comments, issue, documents]
@@ -145,7 +148,18 @@ export function useDecisionsEntries({
     (asks === undefined && !asksRefused) || (decisions === undefined && !decisionsRefused)
       ? undefined
       : restating;
-  return { errors, failures, parts, reads, readsHeld, retry, retrying, unreadable, writeUps };
+  return {
+    changeReads,
+    errors,
+    failures,
+    parts,
+    reads,
+    readsHeld,
+    retry,
+    retrying,
+    unreadable,
+    writeUps,
+  };
 }
 
 function newestFirst(

@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 
-import { RowReadsProvider } from "../../issue/row-reads";
+import { RowReadsProvider } from "../../../hooks/row-reads";
 import { DocumentAdmissionProvider } from "../document-admission";
 import { FocusedNodeProvider } from "../focused-node";
 import { NoTooltips } from "../NoTooltips";
