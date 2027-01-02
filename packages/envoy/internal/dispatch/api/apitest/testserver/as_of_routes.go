@@ -50,7 +50,7 @@ func asOfProbe(route core.ApiRouteForTest, method, target, query, body, reader s
 	request := httptest.NewRequest(method, target, strings.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
 	switch route.Caller.Kind {
-	case core.CallerProjectRepositoryReaderForTest:
+	case core.CallerProjectRepositoryReaderForTest, core.CallerAccessAccountForTest, core.CallerPrivacyStoreForTest:
 		request.Header.Set("Authorization", "Bearer "+reader)
 	case core.CallerServiceAloneForTest:
 		request = request.WithContext(context.WithValue(request.Context(), core.ResolvedCallerKeyForTest{}, coveredRepositoriesReader))

@@ -99,6 +99,8 @@ var callerWholeMounts = []string{
 	// A token with a cut searches only what the index held at the cut.
 	"GET /api/v1/search",
 	"GET /api/v1/search/results",
+	// Its rule admits the reader of the project's roster alone.
+	"GET /api/internal/projects/{key}/exclusion-roster",
 }
 
 func deployedCallerMounts(mounts []callerfixture.CallerMount) []callerfixture.CallerMount {

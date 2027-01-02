@@ -71,6 +71,9 @@ func requireOnlyTheRosterReader(t *testing.T, prefix string) {
 				if got.Code != tc.want {
 					t.Fatalf("status %d: %s; want %d", got.Code, got.Body, tc.want)
 				}
+				if cached := got.Header().Get("Cache-Control"); tc.want == http.StatusOK && cached != "no-store" {
+					t.Errorf("the roster has Cache-Control %q, want no-store", cached)
+				}
 				if tc.want == http.StatusOK {
 					body := apitest.DecodeBody[struct {
 						Project, Name string
