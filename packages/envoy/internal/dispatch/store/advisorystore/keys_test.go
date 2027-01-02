@@ -277,7 +277,7 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &GoingPlanWrites:
 		return TakeOf(&GoingPlanWrites, mode, Transaction, in["run"])
 	case &AgentThreadRoot:
-		return TakeOf(&AgentThreadRoot, Exclusive, Transaction, in["root"])
+		return take(&AgentThreadRoot, mode, Transaction, in["root"], AgentThreadRootNamespace, in["root"])
 	case &ExternalLink:
 		return TakeOf(&ExternalLink, Exclusive, Transaction, in["link"])
 	case &ProvenSessions:
