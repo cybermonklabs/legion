@@ -64,7 +64,7 @@ func (route RecoverableWrite[T]) On(s *Server) RecoveryRoute {
 func (s *Server) ReplayFromPoint(keepsAnswer bool, replay func(w http.ResponseWriter, r *http.Request, point json.RawMessage, stored []byte)) KeyedReplay {
 	return func(w http.ResponseWriter, r *http.Request, held HeldRequestKey, stored []byte) {
 		if held.Recovery == nil || keepsAnswer && stored != nil {
-			s.ReplayStoredAnswer(w, r, KeyedRoute{}, held, false)
+			s.ReplayStoredAnswer(w, r, keyedByMounted(r), held, false)
 			return
 		}
 		if mounted, ok := MountedRoute(r.Context()); ok && mounted.NoWriteRecipients {

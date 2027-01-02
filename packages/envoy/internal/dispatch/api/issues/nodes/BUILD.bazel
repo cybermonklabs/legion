@@ -18,6 +18,7 @@ go_library(
         "issue_references.go",
         "node_address.go",
         "node_changed.go",
+        "node_operations.go",
         "node_state.go",
         "pointer_routes.go",
         "reasoning_routes.go",
