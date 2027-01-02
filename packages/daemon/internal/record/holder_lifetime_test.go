@@ -70,7 +70,7 @@ func TestHolderClaimSlotsReadingKeepsTasksIndependentOfStartsAndDatesOnlyEndedTu
 			t.Parallel()
 			facts := holderFactsAt(phase.Implementing)
 			c := HolderClaim{Issue: facts.Issue.Key, State: row.state, LastTurnStart: start,
-				LastTurnEnd: end, ProcessEndedAt: ended, Pending: row.pending, QueuedAt: queued}
+				LastTurnEnd: end, ProcessEndedAt: ended}
 			if row.open {
 				c.LastTurnEnd = start.Add(-time.Minute)
 			}

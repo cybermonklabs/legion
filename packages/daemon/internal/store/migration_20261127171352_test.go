@@ -77,9 +77,6 @@ func TestTheLookIDColumnsArriveEmptyAndTheWayBackStripsWhatTheReleaseBeforeRefus
 	if got := check(); got.LookID != "" || got.LookIDLook != 0 || !got.LookIDOpenedAt.IsZero() || got.OpenedGeneration != 0 || got.CurrentLookID() != "" {
 		t.Fatalf("the check the migration found reads %+v, want no look id, look 0, no opening time and generation 0", got)
 	}
-	if got := onlyClaim(t, store).Pending; got == nil || got.ID != "outbox:7" || got.CheckLook.Look != 2 || got.LookID != "" {
-		t.Fatalf("the delivery the migration found reads %+v, want outbox:7 of look 2 with no look id", got)
-	}
 
 	current := check()
 	current.LookID, current.LookIDLook, current.LookIDOpenedAt, current.OpenedGeneration = "LOOKIDOFLOOKTWOOFTHECHECK", 2, opened, 3

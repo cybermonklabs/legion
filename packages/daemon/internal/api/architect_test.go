@@ -580,20 +580,6 @@ func working(t *testing.T, h *harness, token claim.Token) {
 	}
 }
 
-func issueGeneration(t *testing.T, h *harness, issue string) uint64 {
-	t.Helper()
-	var generation uint64
-	err := h.store.Pool().QueryRow(context.Background(),
-		"select generation from issues where key = $1", issue).Scan(&generation)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return 1
-	}
-	if err != nil {
-		t.Fatalf("read the generation of %s: %v", issue, err)
-	}
-	return generation
-}
-
 func planTasksOf(t *testing.T, h *harness, key string) map[string]record.PlanTask {
 	t.Helper()
 	var stored *record.StoredPlan

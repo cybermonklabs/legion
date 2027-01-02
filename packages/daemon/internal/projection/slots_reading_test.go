@@ -692,17 +692,16 @@ func TestHolderStatesInTheState(t *testing.T) {
 
 	f.hold(implementing("ACME-2", "b"), admitted)
 	f.claim(t, "ACME-2", "ACME-2", claim.RoleImplementer, supervise.StateLaunching, func(c *supervise.Claim) {
-		c.Pending = &supervise.Delivery{ID: "task-2", Task: "Implement ACME-2.", Generation: 1, Entry: 1, Phase: phase.Implementing,
-			QueuedAt: slotsBefore(15)}
-		c.Handshake = supervise.EntryHandshake{Entry: 1, Generation: 1, QueuedAt: slotsBefore(15)}
+		c.StartOwedSince, c.StartOwedGeneration = slotsBefore(15), c.Generation
 	})
 	holders = append(holders, holder{"ACME-2", record.HolderWorking, slotsBeforePtr(15)})
 
 	f.hold(implementing("ACME-3", "c"), admitted)
 	f.claim(t, "ACME-3", "ACME-3", claim.RoleImplementer, supervise.StateIdle, func(c *supervise.Claim) {
 		c.LastTurnStart, c.LastTurnEnd = slotsBefore(70), slotsBefore(65)
-		c.Pending = &supervise.Delivery{ID: "task-3", Task: "Implement ACME-3.", Generation: 1, Entry: 2, Phase: phase.Implementing,
-			QueuedAt: slotsBefore(10)}
+		c.Locator = sandboxLocator(c.Token, "legion-acme-3", "pod-acme-3", c.Generation)
+		c.ProcessEnded = supervise.EndedProcess{At: slotsBefore(12), Generation: c.Generation, Incarnation: c.Locator.Incarnation}
+		c.StartOwedSince, c.StartOwedGeneration = slotsBefore(10), c.Generation
 	})
 	holders = append(holders, holder{"ACME-3", record.HolderWorking, slotsBeforePtr(10)})
 

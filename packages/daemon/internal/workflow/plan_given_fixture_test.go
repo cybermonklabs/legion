@@ -9,8 +9,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -410,8 +412,15 @@ func stopsEnded(fact intake.PlanGiven, given givenVersion, written writtenVersio
 	return ended
 }
 
+func reentersAtFirstStep(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue) (bool, error) {
+	if record.StandsAt(issue) != phase.Done || claim.IsTreeRoot(issue.Key, issue.Tree) || record.OnNextChange(issue) {
+		return false, nil
+	}
+	return record.RequestRunsToday(ctx, store, tx, issue)
+}
+
 func (e *Engine) waitsAtZero(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
-	if reenters, err := record.ReentersAtFirstStep(ctx, e.store, tx, issue); err != nil || reenters {
+	if reenters, err := reentersAtFirstStep(ctx, e.store, tx, issue); err != nil || reenters {
 		return reenters, err
 	}
 	if !beforeItsWork(issue) {

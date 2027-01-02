@@ -157,7 +157,6 @@ func TestATurnsStartIsPublishedAsItIsWrittenWithTheTaskItCarries(t *testing.T) {
 	}
 	h.start(queuedClaim())
 	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 
 	held.armed.Store(true)
 	var (
@@ -217,16 +216,11 @@ func TestTheJointWriteOfAClaimAndItsTaskPublishesTheClaimTheStoreTakes(t *testin
 	}
 	h.start(queuedClaim())
 	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 
 	h.m.mu.Lock()
 	h.m.claim.Locator, h.m.claim.DeathCharged = nil, true
-	err := h.m.putClaimAndPending(h.ctx)
 	published := h.m.Published()
 	h.m.mu.Unlock()
-	if err != nil {
-		t.Fatalf("the joint write of the claim and its task: %v", err)
-	}
 	stored := h.store.load(h.token)
 	for _, held := range []struct {
 		what             string

@@ -471,7 +471,6 @@ func TestAWakeTakenUpAgainAtItsPlaceWritesNoDropLine(t *testing.T) {
 	tasked := h.machineFor(wakeClaim(taskedToken, StateQueued))
 	h.mustPostTo(tasked, RequestSpawn{Claim: taskedToken})
 	taskedJoin := h.wantJoinLine(tasked, "other", 0, 0, 0, 1)
-	h.mustPostTo(tasked, RequestDeliver{Claim: taskedToken, Task: "look at the production check"})
 	h.clock.Advance(waitingAt(t, tasked).Sub(h.clock.Now()))
 	testwait.Returns(t, "the tasked machine's decisions in flight to end", tasked.Wait)
 	ranOnce(taskedToken, taskedJoin)

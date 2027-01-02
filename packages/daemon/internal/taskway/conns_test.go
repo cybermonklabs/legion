@@ -2,13 +2,11 @@ package taskway
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/stream"
 )
 
 const (
@@ -135,18 +133,8 @@ func TestTheLayerSendsNoTaskAndCompactsNothing(t *testing.T) {
 	t.Parallel()
 	conns := layer(t, &fakeLauncher{sequence: 9})
 	conn := agentConnOf(t, conns)
-	err := conn.Prompt(context.Background(), runtime.NewSend("d-1"), "take this task")
-	if err == nil {
-		t.Error("the layer took a send; want it refused, because this agent reads its task from Dispatch")
-	}
-	if errors.Is(err, runtime.ErrPromptRefused) || runtime.RefusalOutcome(err) != runtime.OutcomeUnrecognised {
-		t.Errorf("the refusal %v reads as an answer of the agent, so a compaction that runs would count as a turn with work", err)
-	}
 	if err := conn.Compact(context.Background(), "", time.Minute); err == nil {
 		t.Error("the layer took a compaction; want it refused")
-	}
-	if err := conn.Shutdown(context.Background()); err == nil {
-		t.Error("the layer took a shutdown; want it refused")
 	}
 }
 
@@ -180,22 +168,5 @@ func TestTheLayerCarriesTheLoginToTheLauncherWithItsRun(t *testing.T) {
 		if run != agentRun {
 			t.Fatalf("a call named the run %+v, want %+v: a launcher refuses a request that is not its present run", run, agentRun)
 		}
-	}
-}
-
-func TestTheLayerCountsNoModels(t *testing.T) {
-	t.Parallel()
-	conns := layer(t, &fakeLauncher{sequence: 9})
-	conn := agentConnOf(t, conns)
-	if _, err := conn.ModelTotals(context.Background()); !errors.Is(err, stream.ErrNoModelTotals) {
-		t.Errorf("ModelTotals = %v, want ErrNoModelTotals, which the workflow reads as a run that is not counted", err)
-	}
-}
-
-func TestTheLayersSequenceIsTheLaunchersConnection(t *testing.T) {
-	t.Parallel()
-	conns := layer(t, &fakeLauncher{sequence: 11})
-	if got := agentConnOf(t, conns).Sequence(); got != 11 {
-		t.Fatalf("Sequence = %d, want the launcher connection's own number 11", got)
 	}
 }

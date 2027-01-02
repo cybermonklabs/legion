@@ -161,26 +161,18 @@ func TestAStaleAddressMidTurnInterruptsTheTaskChargingNothing(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan"})
 	h.must(StreamTurnStart{Claim: testToken})
-	sent := h.wantPrompts(1)[0].DeliveryID
 
 	h.observe(runtime.StaleAddress)
 
 	h.wantState(StateLaunching)
 	h.wantBudgets(Budgets{})
-	if p := h.pending(); !p.Interrupted || p.ID != sent || !p.ConfirmedAt.IsZero() {
-		t.Fatalf("pending after the stale observation = %+v, want the task %s taken back, unconfirmed and interrupted", p, sent)
-	}
 	stored := h.store.load(testToken)
-	if stored.Pending == nil || stored.ServingGeneration != 0 {
+	if stored.ServingGeneration != 0 {
 		t.Fatalf("stored claim %+v, want the task kept and no run served", stored)
 	}
 
 	h.relaunched()
-	if resent := h.wantPrompts(2)[1]; resent.DeliveryID != sent {
-		t.Fatalf("re-sent %+v, want the task under its id %s", resent, sent)
-	}
 }
 
 func profileStale(h *harness) RuntimeObservation {
@@ -192,7 +184,6 @@ func TestAStaleRoleProfileMidTurnRelaunchesOnlyAfterTheTurnEnds(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan"})
 	h.must(StreamTurnStart{Claim: testToken})
 	stale := h.locator()
 
@@ -202,9 +193,6 @@ func TestAStaleRoleProfileMidTurnRelaunchesOnlyAfterTheTurnEnds(t *testing.T) {
 	h.wantState(StateWorking)
 	h.wantCalls("Resume", 0)
 	h.wantCalls("Stop", 0)
-	if p := h.pending(); p.Interrupted || p.ConfirmedAt.IsZero() {
-		t.Fatalf("pending while the turn runs = %+v, want the task the turn confirmed, untouched", p)
-	}
 
 	h.must(StreamTurnEnd{Claim: testToken})
 
@@ -238,7 +226,6 @@ func TestAStaleRoleProfileHeldForATurnIsDroppedWithItsProcess(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan"})
 	h.must(StreamTurnStart{Claim: testToken})
 	h.must(profileStale(h))
 	if h.m.turnRepoint == nil {

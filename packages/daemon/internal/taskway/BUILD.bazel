@@ -35,7 +35,6 @@ go_test(
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/runtime",
-        "//packages/daemon/internal/stream",
         "//packages/daemon/internal/supervise",
         "//packages/envoy/commitid",
         "//packages/envoy/dispatchwire/report",

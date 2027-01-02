@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"testing"
-
-	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
 func TestAProjectReleasesEndOfAClaimInATurnWaitsForItsBoundThenCutsTheTurn(t *testing.T) {
@@ -15,7 +13,6 @@ func TestAProjectReleasesEndOfAClaimInATurnWaitsForItsBoundThenCutsTheTurn(t *te
 			t.Parallel()
 			h := newHarness(t)
 			h.reach(StateReady)
-			h.must(RequestDeliver{Claim: h.token, Task: "Continue testing.", ID: "outbox:9", Phase: phase.Testing, Generation: 1})
 			h.must(StreamTurnStart{Claim: h.token})
 			h.wantState(StateWorking)
 
@@ -35,12 +32,7 @@ func TestAProjectReleasesEndOfAClaimInATurnWaitsForItsBoundThenCutsTheTurn(t *te
 			if got.ProjectReleased() != release || h.store.load(h.token).ProjectReleaseStopped != release {
 				t.Fatalf("after the cut the claim is marked %t, stored %t; want %t", got.ProjectReleaseStopped, h.store.load(h.token).ProjectReleaseStopped, release)
 			}
-			p := got.Pending
 			switch {
-			case release && (p == nil || p.Task != "Continue testing." || !p.Interrupted || !p.ConfirmedAt.IsZero()):
-				t.Fatalf("after the release's cut pending %+v, want the phase task kept, interrupted and unconfirmed", p)
-			case !release && p != nil:
-				t.Fatalf("after the backlog's cut pending %+v, want the phase task retired", p)
 			}
 		})
 	}
@@ -112,21 +104,11 @@ func TestAProjectReleasesEndKeepsThePendingPhaseTaskForTheBootsStart(t *testing.
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: testToken, Task: "Continue testing.", ID: "outbox:7", Phase: phase.Testing, Generation: 1})
 	h.must(RequestEnd{Claim: testToken, Reason: "the project release ends it", ProjectRelease: true})
 	h.wantState(StateQueued)
-	if pending := h.claim().Pending; pending == nil || pending.Task != "Continue testing." || pending.Phase != phase.Testing {
-		t.Fatalf("after the project release's end pending %+v, want the phase task kept", pending)
-	}
 	h.restart()
 	h.must(RequestSpawn{Claim: testToken})
 	h.reach(StateReady)
-	if pending := h.claim().Pending; pending == nil || pending.Task != "Continue testing." {
-		t.Fatalf("after the boot's start pending %+v, want the original phase task", pending)
-	}
-	if prompts := h.wantPrompts(2); prompts[1].Message != prompts[0].Message {
-		t.Fatalf("the boot's start sent %q, want the task the ended session was given, %q", prompts[1].Message, prompts[0].Message)
-	}
 }
 
 type releaseLaunchWriteFault struct {

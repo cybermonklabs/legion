@@ -424,13 +424,6 @@ func TestAReleaseEndsAStartItCutWhileTheOldProcessStops(t *testing.T) {
 			attempt, cut = h.m.CutStartShort(h.m.Published().Generation, why)
 		}
 	})
-	answered, written, done := h.m.HandleAnswering(h.ctx, RequestRegister{
-		Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
-		CapabilityHash: []byte("capability"),
-	})
-	testwait.Receive(t, "the early answer", answered)
-	written()
-	testwait.Receive(t, "the relaunch's decision to end", done)
 	if !cut {
 		t.Fatal("the release's cut did not reach the relaunch while it stopped the old process")
 	}

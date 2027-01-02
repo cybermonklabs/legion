@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -31,19 +32,13 @@ func TestAClaimReadsCompletionAndProcessLifetimeTogether(t *testing.T) {
 				c.WorkRevision = 1
 				wantOperation = "assignment"
 				c.WorkAdvance = supervise.WorkAdvance{IDs: []string{"assignment"}}
-				d := supervise.Delivery{ID: "phase-task", Task: "test", Phase: phase.Testing, Generation: c.Generation,
-					PhaseAssignment: true, PhaseAssignmentEntry: 4, PhaseAssignmentRevision: 1}
-				if _, err := st.PutClaimAndDelivery(ctx, c, d); err != nil {
-					t.Fatal(err)
-				}
-				c.WorkAdvance = supervise.WorkAdvance{}
 				want = supervise.PhaseCompletion{Session: c.Session, Generation: c.Generation, Phase: phase.Testing, Entry: 4, Revision: 1}
-				c.CompletionWrite = want
-				if _, err := st.RetireDelivery(ctx, c, d.ID); err != nil {
-					t.Fatal(err)
-				}
-			} else if _, err := st.PutClaim(ctx, c); err != nil {
+			}
+			if _, err := st.PutClaim(ctx, c); err != nil {
 				t.Fatal(err)
+			}
+			if tc.populated {
+				completedPhase(t, st, c.Token, want)
 			}
 			got, found, err := st.ReadClaim(ctx, c.Token)
 			if err != nil || !found || got.CompletedPhase != want || got.WorkRevision != c.WorkRevision || got.WorkRevisionOp != wantOperation ||
@@ -58,7 +53,7 @@ func TestAClaimReadsCompletionAndProcessLifetimeTogether(t *testing.T) {
 	}
 }
 
-func TestAStaleDeliveryCannotCertifyANewerWorkRevision(t *testing.T) {
+func TestAClaimWriteRefusesInvalidWorkOperations(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -68,16 +63,13 @@ func TestAStaleDeliveryCannotCertifyANewerWorkRevision(t *testing.T) {
 	}
 	c.WorkRevision = 1
 	c.WorkAdvance = supervise.WorkAdvance{Base: 0, IDs: []string{"assignment"}}
-	d := supervise.Delivery{ID: "phase-task", Task: "test", Phase: phase.Testing, Generation: 1,
-		PhaseAssignment: true, PhaseAssignmentEntry: 4, PhaseAssignmentRevision: 1}
-	if _, err := st.PutClaimAndDelivery(ctx, c, d); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := st.PutClaimAndDelivery(ctx, c, d); err != nil {
-		t.Fatalf("repeat the assignment: %v", err)
+	for range 2 {
+		if _, err := st.PutClaim(ctx, c); err != nil {
+			t.Fatal(err)
+		}
 	}
 	got, found, err := st.ReadClaim(ctx, c.Token)
-	if err != nil || !found || got.WorkRevision != 1 || got.Pending == nil || got.Pending.PhaseAssignmentRevision != 1 {
+	if err != nil || !found || got.WorkRevision != 1 {
 		t.Fatalf("the repeated assignment left %+v, found %v, error %v", got, found, err)
 	}
 	for _, ids := range [][]string{{""}, {"duplicate", "duplicate"}} {
@@ -89,7 +81,7 @@ func TestAStaleDeliveryCannotCertifyANewerWorkRevision(t *testing.T) {
 			t.Fatalf("accept invalid work operations %q: %v", ids, err)
 		}
 		after, ok, err := st.ReadClaim(ctx, c.Token)
-		if err != nil || !ok || after.WorkRevision != 1 || after.Pending == nil {
+		if err != nil || !ok || after.WorkRevision != 1 {
 			t.Fatalf("invalid operations changed the row to %+v, found %v, error %v", after, ok, err)
 		}
 	}
@@ -98,69 +90,9 @@ func TestAStaleDeliveryCannotCertifyANewerWorkRevision(t *testing.T) {
 	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
-	c.WorkAdvance = supervise.WorkAdvance{}
-	for _, revision := range []supervise.WorkRevision{1, 2} {
-		c.CompletionWrite = supervise.PhaseCompletion{Session: c.Session, Generation: 1, Phase: phase.Testing, Entry: 4, Revision: revision}
-		if _, err := st.RetireDelivery(ctx, c, d.ID); err != nil {
-			t.Fatalf("retire the old delivery with revision %d: %v", revision, err)
-		}
-		got, found, err = st.ReadClaim(ctx, c.Token)
-		if err != nil || !found || got.WorkRevision != 2 || got.Pending != nil || got.CompletedPhase.Session != "" {
-			t.Fatalf("the stale retirement left %+v, found %v, error %v", got, found, err)
-		}
-		if revision == 1 {
-			if _, err := st.PutClaimAndDelivery(ctx, c, d); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-}
-
-func TestAStaleCompletionDoesNotRefuseRetirement(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name          string
-		freshSession  bool
-		otherSession  bool
-		differentTask bool
-	}{
-		{name: "fresh session", freshSession: true},
-		{name: "another certificate session", otherSession: true},
-		{name: "different task", differentTask: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
-			st := migratedStore(t)
-			c := tmuxClaim("legion-LEGION-209-tester")
-			if _, err := st.PutClaim(ctx, c); err != nil {
-				t.Fatal(err)
-			}
-			c.WorkRevision = 1
-			c.WorkAdvance = supervise.WorkAdvance{IDs: []string{"assignment"}}
-			d := supervise.Delivery{ID: "phase-task", Task: "test", Phase: phase.Testing, Generation: 1,
-				PhaseAssignment: true, PhaseAssignmentEntry: 4, PhaseAssignmentRevision: 1}
-			if _, err := st.PutClaimAndDelivery(ctx, c, d); err != nil {
-				t.Fatal(err)
-			}
-			c.WorkAdvance = supervise.WorkAdvance{}
-			c.CompletionWrite = supervise.PhaseCompletion{Session: c.Session, Generation: 1, Phase: phase.Testing, Entry: 4, Revision: 1}
-			if tc.freshSession {
-				c.Session = "fresh-session"
-			}
-			if tc.otherSession {
-				c.CompletionWrite.Session = "another-session"
-			}
-			if tc.differentTask {
-				c.CompletionWrite.PlanTask = "another-task"
-			}
-			if _, err := st.RetireDelivery(ctx, c, d.ID); err != nil {
-				t.Fatalf("retire the delivery without its stale certificate: %v", err)
-			}
-			got, found, err := st.ReadClaim(ctx, c.Token)
-			if err != nil || !found || got.Pending != nil || got.Session != c.Session || got.CompletedPhase.Session != "" {
-				t.Fatalf("the retirement left %+v, found %v, error %v; want session %q, no delivery and no completion", got, found, err, c.Session)
-			}
-		})
+	got, found, err = st.ReadClaim(ctx, c.Token)
+	if err != nil || !found || got.WorkRevision != 2 || got.WorkRevisionOp != "background-loss" {
+		t.Fatalf("the valid operation left %+v, found %v, error %v; want revision 2 by background-loss", got, found, err)
 	}
 }
 
@@ -175,17 +107,11 @@ func TestAnOrdinaryClaimWriteCannotEraseAPhaseCompletion(t *testing.T) {
 	stale := c
 	c.WorkRevision = 1
 	c.WorkAdvance = supervise.WorkAdvance{Base: 0, IDs: []string{"assignment"}}
-	d := supervise.Delivery{ID: "phase-task", Task: "test", Phase: phase.Testing, Generation: 1,
-		PhaseAssignment: true, PhaseAssignmentEntry: 4, PhaseAssignmentRevision: 1}
-	if _, err := st.PutClaimAndDelivery(ctx, c, d); err != nil {
+	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
-	c.WorkAdvance = supervise.WorkAdvance{}
 	want := supervise.PhaseCompletion{Session: c.Session, Generation: 1, Phase: phase.Testing, Entry: 4, Revision: 1}
-	c.CompletionWrite = want
-	if _, err := st.RetireDelivery(ctx, c, d.ID); err != nil {
-		t.Fatal(err)
-	}
+	completedPhase(t, st, c.Token, want)
 	if _, err := st.PutClaim(ctx, stale); err != nil {
 		t.Fatal(err)
 	}
@@ -199,33 +125,6 @@ func TestAnOrdinaryClaimWriteCannotEraseAPhaseCompletion(t *testing.T) {
 	}
 	if _, _, err := ReadPhaseCompletion(ctx, st.Pool(), "absent"); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("the absent resume lookup returned %v, want no rows", err)
-	}
-}
-
-func TestALegacyDeliveryReplacementDoesNotInheritAWorkRevision(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	st := migratedStore(t)
-	c := tmuxClaim("legion-LEGION-209-tester")
-	if _, err := st.PutClaim(ctx, c); err != nil {
-		t.Fatal(err)
-	}
-	c.WorkRevision = 1
-	c.WorkAdvance = supervise.WorkAdvance{Base: 0, IDs: []string{"assignment"}}
-	d := supervise.Delivery{ID: "phase-task", Task: "test", Phase: phase.Testing, Generation: 1,
-		PhaseAssignment: true, PhaseAssignmentEntry: 4, PhaseAssignmentRevision: 1}
-	if _, err := st.PutClaimAndDelivery(ctx, c, d); err != nil {
-		t.Fatal(err)
-	}
-	tag, err := st.Pool().Exec(ctx, `update pending_task_deliveries set delivery_id='legacy-task', task='legacy'
-		where claim_token=$1`, string(c.Token))
-	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("replace the delivery as the older release: rows %d, error %v", tag.RowsAffected(), err)
-	}
-	got, found, err := st.ReadClaim(ctx, c.Token)
-	if err != nil || !found || got.Pending == nil || got.Pending.ID != "legacy-task" ||
-		got.Pending.PhaseAssignment || got.Pending.PhaseAssignmentRevision != 0 {
-		t.Fatalf("the legacy replacement is %+v, found %v, error %v; want no inherited work revision", got.Pending, found, err)
 	}
 }
 
@@ -265,5 +164,15 @@ func TestAWorkRevisionRetryAppliesOnlyItsUncommittedSuffix(t *testing.T) {
 	got, found, err := st.ReadClaim(ctx, c.Token)
 	if err != nil || !found || got.WorkRevision != 2 || got.WorkRevisionOp != "second" || got.CompletedPhase != want {
 		t.Fatalf("the retries left %+v, found %v, error %v; want revision 2 at second with %+v", got, found, err, want)
+	}
+}
+
+func completedPhase(t *testing.T, st *Store, token claim.Token, completion supervise.PhaseCompletion) {
+	t.Helper()
+	if _, err := st.Pool().Exec(context.Background(), `update claims set completed_phase_session = $2, completed_phase_generation = $3,
+		completed_phase_name = $4, completed_phase_task = $5, completed_phase_entry = $6, completed_phase_revision = $7 where token = $1`,
+		string(token), string(completion.Session), int64(completion.Generation), string(completion.Phase), string(completion.PlanTask),
+		int64(completion.Entry), int64(completion.Revision)); err != nil {
+		t.Fatalf("write the completed phase of %s as the release before did: %v", token, err)
 	}
 }

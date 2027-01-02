@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"sync"
 	"testing"
 
@@ -128,7 +127,6 @@ var (
 		},
 		raise: func(r *profileRig) {
 			r.restart()
-			r.must(RequestDeliver{Claim: r.token, Task: proofTask})
 			r.must(RequestSpawn{Claim: r.token})
 		},
 	}
@@ -184,12 +182,7 @@ func (r *profileRig) wantResumed(from int, tc profileCase) {
 	if lines := r.records.of(forgetLine(SessionLossProfileChanged)); len(lines) != 0 {
 		r.t.Errorf("the relaunch logged %d forgets for a changed profile, want none", len(lines))
 	}
-	base := len(r.prompts())
 	r.relaunched()
-	first := r.wantPrompts(base + 1)[base].Message
-	if !strings.HasSuffix(first, tc.relaunch.task) || strings.Contains(first, "abandoned") {
-		r.t.Errorf("the resumed agent's first prompt is %q, want the task %q, naming no abandoned session", first, tc.relaunch.task)
-	}
 }
 
 func TestAClaudeCodeRelaunchOnAnotherRoleProfileStartsAFreshSession(t *testing.T) {
@@ -246,14 +239,9 @@ func TestAClaudeCodeRelaunchOnAnotherRoleProfileStartsAFreshSession(t *testing.T
 				}
 			}
 
-			base := len(r.prompts())
 			r.registerFresh()
 			if c := r.claim(); c.Session != replacingSession || c.SessionFile != replacingSessionFile {
 				t.Fatalf("the claim records session %q (%s) after the fresh agent registered, want %s (%s)", c.Session, c.SessionFile, replacingSession, replacingSessionFile)
-			}
-			first := r.wantPrompts(base + 1)[base].Message
-			if want := abandonedTask(r.claim(), nil, true) + tc.relaunch.task; first != want {
-				t.Errorf("the fresh agent's first prompt is %q, want %q: the abandoned session's sentence in front of the task the relaunch owes", first, want)
 			}
 		})
 	}

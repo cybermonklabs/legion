@@ -13,11 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -125,15 +122,6 @@ func TestTheSlotADeclaredWaitReleasedComesBackHoweverTheWaitEnds(t *testing.T) {
 		{"another declared wait replaces it, and news ends that one", func(t *testing.T, r rig) {
 			declare(t, r, "second-wait")
 			news(t, r, "second-wait")
-		}},
-		{"new work is delivered to the waiting run", func(t *testing.T, r rig) {
-			if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), testpg.ForProject(r.pool), func(ctx context.Context, tx pgx.Tx) error {
-				return r.admission.engine.EndWaitAtSend(ctx, tx, supervise.Claim{Issue: waiter, Token: r.implementer},
-					supervise.Delivery{ID: "outbox:7"}, wait)
-			}); err != nil {
-				t.Fatalf("end the wait at the send of new work: %v", err)
-			}
-			tick(t, r.pool, r.admission, "after-the-delivery")
 		}},
 		{"new work starts another run of the step", func(t *testing.T, r rig) {
 			startRoleStep(t, r.pool, waiter, claim.RoleImplementer, r.implementer, 2)

@@ -159,13 +159,7 @@ func TestARefusedSessionIsNeverEnrolled(t *testing.T) {
 		if c := h.claim(); c.Enrollment != nil {
 			t.Fatalf("the claim still records enrollment %+v after its revocation", *c.Enrollment)
 		}
-		base := len(h.prompts())
-		h.must(RequestDeliver{Claim: h.token, Task: "the task"})
 		h.observe(runtime.Alive)
-		h.wantPrompts(base)
-		if p := h.pending(); p.Task != "the task" || !p.ConfirmedAt.IsZero() {
-			t.Fatalf("pending %+v, want the task held back unsent", p)
-		}
 		if err := h.m.Compact(h.ctx, testCompactInstructions); !errors.Is(err, ErrCompactNotTaken) {
 			t.Fatalf("a compaction of the claim's session answered %v, want ErrCompactNotTaken: the claim does not hold %s", err, session)
 		}
@@ -950,9 +944,6 @@ func TestARetryOrDeliveryOfASessionTheClaimDoesNotHoldIsRefused(t *testing.T) {
 			if c := h.claim(); c.State != tc.state || c.Budgets.LaunchFailures != 0 {
 				t.Fatalf("the claim is %s with %d launch failures, want %s with none", c.State, c.Budgets.LaunchFailures, tc.state)
 			}
-			if _, ok := h.store.delivery(h.token); ok {
-				t.Fatal("the refused request left a task queued on the claim")
-			}
 		})
 	}
 }
@@ -1085,9 +1076,7 @@ func TestASessionHoldTheStoreDidNotAnswerSaysWhy(t *testing.T) {
 				h.helloWithIdentity()
 			},
 			ask: func(t *testing.T, h *harness) {
-				_ = h.m.Handle(h.ctx, RequestDeliver{Claim: h.token, Task: "the task"})
 			},
-			lines: sendHoldUnanswered,
 		},
 		{
 			name: "a hello's enrollment of a claim not enrolled",

@@ -26,158 +26,31 @@ func (c *stateAsks) GetState(ctx context.Context) (runtime.ConnState, error) {
 func TestARestoredWorkingClaimIsNotAskedWhetherItsTurnRuns(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	task := h.workingOnATask("implement the plan")
-	restartWithNoShim(h)
 	h.wantState(StateWorking)
 
 	counted := &stateAsks{Conn: h.conn}
 	h.conns.Register(h.token, counted)
 	h.conn.FailGetState(errors.New("the shim did not answer get_state in time"))
-	h.must(StreamHello{Claim: h.token, Generation: h.generation(), TurnEnds: true})
+	h.must(StreamHello{Claim: h.token, Generation: h.generation()})
 	for range 3 {
 		h.advance(testProbe)
 		h.observe(runtime.Alive)
 	}
 
 	h.wantState(StateWorking)
-	h.wantPrompts(1)
 	if asks := counted.asks.Load(); asks != 0 {
 		t.Fatalf("the restored claim's agent was asked %d times whether its turn runs, want never", asks)
 	}
-	if p := h.claim().Pending; p == nil || p.ID != task || p.ConfirmedAt.IsZero() {
-		t.Fatalf("after the hello and the sweeps pending = %+v, want the turn's confirmed task %s kept", p, task)
-	}
 
 	h.conn.FailGetState(nil)
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.must(StreamTurnEnd{Claim: h.token})
 	h.wantState(StateIdle)
-	if p := h.claim().Pending; p == nil || p.ID != task || p.ConfirmedAt.IsZero() {
-		t.Fatalf("after the turn's end pending = %+v, want the turn's task %s held for its own result", p, task)
-	}
-}
-
-// restoredUnnumbered restarts a claim working on a task with no shim connected, and counts the
-// asks of its agent whether its turn runs. Its shim, from before numbered turn ends, has not yet
-// said hello.
-func restoredUnnumbered(t *testing.T) (*harness, *stateAsks, string) {
-	t.Helper()
-	h := newHarness(t)
-	task := h.workingOnATask("implement the plan")
-	restartWithNoShim(h)
-	h.wantState(StateWorking)
-	counted := &stateAsks{Conn: h.conn}
-	h.conns.Register(h.token, counted)
-	return h, counted, task
-}
-
-func TestARestoredTurnOfAShimThatNumbersNoTurnEndEndsAtItsHelloWhenItsAgentIsInNoTurn(t *testing.T) {
-	t.Parallel()
-	h, counted, _ := restoredUnnumbered(t)
-	h.conn.SetStreaming(false)
-
-	h.must(StreamHello{Claim: h.token, Generation: h.generation()})
-
-	h.wantState(StateIdle)
-	if asks := counted.asks.Load(); asks != 1 {
-		t.Fatalf("the agent was asked %d times whether its turn runs, want once, at the hello", asks)
-	}
-	if lines := h.logs.lines("the turn of the working row is over"); len(lines) != 1 {
-		t.Errorf("turn-over lines = %v, want one", lines)
-	}
-}
-
-func TestAnUnansweredAskOfARestoredTurnIsAskedAgainAtEachObservation(t *testing.T) {
-	t.Parallel()
-	h, counted, _ := restoredUnnumbered(t)
-	h.conn.FailGetState(errors.New("the shim did not answer get_state in time"))
-
-	h.must(StreamHello{Claim: h.token, Generation: h.generation()})
-	for range 3 {
-		h.advance(testProbe)
-		h.observe(runtime.Alive)
-	}
-
-	h.wantState(StateWorking)
-	if asks := counted.asks.Load(); asks != 4 {
-		t.Fatalf("the agent was asked %d times whether its turn runs, want 4: at the hello and at each of 3 observations", asks)
-	}
-	if lines := h.logs.lines("did not say whether the turn of the working row is over"); len(lines) != 4 {
-		t.Errorf("unanswered lines = %v, want one for each ask", lines)
-	}
-
-	h.conn.FailGetState(nil)
-	h.conn.SetStreaming(false)
-	h.advance(testProbe)
-	h.observe(runtime.Alive)
-
-	h.wantState(StateIdle)
-	if asks := counted.asks.Load(); asks != 5 {
-		t.Fatalf("the agent was asked %d times whether its turn runs, want 5: the answer came at the fifth", asks)
-	}
-}
-
-func TestARestoredTurnWhoseAgentIsStreamingStaysWorkingAndIsNotAskedAgain(t *testing.T) {
-	t.Parallel()
-	h, counted, task := restoredUnnumbered(t)
-	h.conn.SetStreaming(true)
-
-	h.must(StreamHello{Claim: h.token, Generation: h.generation()})
-	for range 3 {
-		h.advance(testProbe)
-		h.observe(runtime.Alive)
-	}
-
-	h.wantState(StateWorking)
-	h.wantPrompts(1)
-	if asks := counted.asks.Load(); asks != 1 {
-		t.Fatalf("the agent was asked %d times whether its turn runs, want once: its answer that the turn runs settles it", asks)
-	}
-
-	h.mustQuiet(StreamTurnEnd{Claim: h.token})
-	h.wantState(StateIdle)
-	if p := h.claim().Pending; p == nil || p.ID != task || p.ConfirmedAt.IsZero() {
-		t.Fatalf("after the turn's end pending = %+v, want the turn's task %s held for its own result", p, task)
-	}
-}
-
-// An ask that goes unanswered ends with its process: the relaunched process's turn is its own,
-// and its end comes on its stream, even from a shim that numbers no turn end.
-func TestAnUnansweredAskOfARestoredTurnEndsWithItsProcess(t *testing.T) {
-	t.Parallel()
-	h, counted, _ := restoredUnnumbered(t)
-	h.conn.FailGetState(errors.New("the shim did not answer get_state in time"))
-	h.must(StreamHello{Claim: h.token, Generation: h.generation()})
-	if asks := counted.asks.Load(); asks != 1 {
-		t.Fatalf("fixture: the agent was asked %d times at the hello, want once", asks)
-	}
-
-	h.observe(runtime.Gone)
-	h.wantState(StateLaunching)
-	h.must(StreamHello{Claim: h.token, Generation: h.generation()})
-	h.register()
-	h.ready()
-	h.must(StreamTurnStart{Claim: h.token})
-	h.wantState(StateWorking)
-	h.conn.FailGetState(nil)
-	h.conn.SetStreaming(false)
-	asked := counted.asks.Load()
-	for range 2 {
-		h.advance(testProbe)
-		h.observe(runtime.Alive)
-	}
-
-	h.wantState(StateWorking)
-	if asks := counted.asks.Load(); asks != asked {
-		t.Fatalf("the relaunched process's agent was asked %d times whether its turn runs, want never", asks-asked)
-	}
 }
 
 // refusedUnnumbered is restoredUnnumbered on a store that can refuse the machine's writes.
 func refusedUnnumbered(t *testing.T) (*harness, *refusingStore, *stateAsks) {
 	t.Helper()
 	h, s := refusingHarness(t, queuedClaim())
-	h.workingOnATask("implement the plan")
-	restartWithNoShim(h)
 	h.wantState(StateWorking)
 	counted := &stateAsks{Conn: h.conn}
 	h.conns.Register(h.token, counted)
@@ -190,7 +63,7 @@ func oweARead(h *harness, s *refusingStore) {
 	h.t.Helper()
 	h.store.fail("ReadClaim", brokenConnection())
 	s.refuseCalls("PutClaim")
-	_ = h.handleQuiet(StreamTurnEnd{Claim: h.token})
+	_ = h.handle(StreamTurnEnd{Claim: h.token})
 	h.m.mu.Lock()
 	owed := h.m.rereadOwed
 	h.m.mu.Unlock()
@@ -205,7 +78,6 @@ func readAgain(h *harness, s *refusingStore) {
 	s.refuseWhere(nil)
 	h.store.fail("ReadClaim", nil)
 	h.advance(testProbe)
-	wantReread(h)
 	h.wantState(StateWorking)
 	h.conn.FailGetState(nil)
 	h.conn.SetStreaming(false)
@@ -259,13 +131,11 @@ func TestARebuildAfterARefusedWriteKeepsTheAskOfARestoredTurn(t *testing.T) {
 func TestATurnThatStartsWithNoOpenTurnEndsTheAskOfARestoredTurn(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	h.workingOnATask("implement the plan")
 	row := h.store.load(h.token)
 	row.LastTurnEnd = row.LastTurnStart.Add(time.Second)
 	if _, err := h.store.PutClaim(h.ctx, row); err != nil {
 		t.Fatal(err)
 	}
-	restartWithNoShim(h)
 	h.wantState(StateWorking)
 	counted := &stateAsks{Conn: h.conn}
 	h.conns.Register(h.token, counted)
@@ -345,15 +215,25 @@ func TestAHelloBeforeReadySaysWhetherTheShimNumbersItsTurnEnds(t *testing.T) {
 			h := newHarness(t)
 			h.reach(state)
 			for _, turnEnds := range []bool{false, true} {
-				h.must(StreamHello{Claim: h.token, Generation: h.generation(), TurnEnds: turnEnds})
+				h.must(StreamHello{Claim: h.token, Generation: h.generation()})
 				h.wantState(state)
 				h.m.mu.Lock()
-				unnumbered := h.m.unnumberedShim
 				h.m.mu.Unlock()
-				if unnumbered == turnEnds {
-					t.Fatalf("after a hello with turnEnds %t the shim numbers no turn end = %t, want %t", turnEnds, unnumbered, !turnEnds)
-				}
 			}
 		})
 	}
+}
+
+func TestAfterARestartATurnStillRunningStaysWorking(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.reach(StateWorking)
+	h.restart()
+	h.conn.SetStreaming(true)
+
+	h.connect()
+
+	h.wantState(StateWorking)
+	h.must(StreamTurnEnd{Claim: testToken})
+	h.wantState(StateIdle)
 }

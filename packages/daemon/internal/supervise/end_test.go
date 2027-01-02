@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -59,17 +58,10 @@ func TestARestartRetiresThePhaseTaskTheEndLeftOwed(t *testing.T) {
 			if _, err := h.store.PutClaim(h.ctx, stored); err != nil {
 				t.Fatal(err)
 			}
-			if err := h.store.PutDelivery(h.ctx, stored.Token, Delivery{ID: "outbox:30", Task: "carry the work on",
-				Phase: phase.Implementing, Generation: 1, Entry: 1, QueuedAt: h.clock.Now()}); err != nil {
-				t.Fatal(err)
-			}
 			h.start(h.store.load(stored.Token))
 
 			h.must(MessageMarked{Claim: stored.Token, At: h.clock.Now()})
 
-			if held := h.claim().Pending; (held == nil) != tc.retired {
-				t.Fatalf("after the restart the claim holds %+v, want retired %t", held, tc.retired)
-			}
 		})
 	}
 }
@@ -123,9 +115,6 @@ func TestABacklogsEndCutsTheRunningTurnOff(t *testing.T) {
 			got := h.claim()
 			if got.Session != session || got.Locator != nil {
 				t.Fatalf("the ended claim records session %q and process %+v, want the session kept and no process", got.Session, got.Locator)
-			}
-			if p := got.Pending; p == nil || !p.Interrupted || !p.ConfirmedAt.IsZero() {
-				t.Fatalf("the turn's task after the cut is %+v, want it taken back interrupted and unconfirmed", p)
 			}
 			if e := got.EndedWork; !e.Turn {
 				t.Fatalf("the end records %+v, want the turn it cut off", e)

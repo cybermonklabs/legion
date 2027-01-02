@@ -23,7 +23,7 @@ func TestAFalseDeathCannotUndoARealTurnBoundaryAtTheSameClockInstant(t *testing.
 			if h.claim().ProcessEnded.TurnClosedAt.IsZero() {
 				t.Fatal("the death saved no undo for the turn it closed")
 			}
-			h.mustQuiet(StreamTurnEnd{Claim: h.token})
+			h.must(StreamTurnEnd{Claim: h.token})
 			if boundary == "new turn" {
 				h.must(StreamTurnStart{Claim: h.token})
 			}

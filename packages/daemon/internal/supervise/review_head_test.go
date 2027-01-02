@@ -3,12 +3,10 @@ package supervise
 import (
 	"context"
 	"errors"
-	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -61,10 +59,6 @@ func TestANativeReviewProcessKeepsItsPlacedHead(t *testing.T) {
 			h.ready()
 			if tc.recover {
 				testwait.Returns(t, "the recovery delivery to settle", h.m.Wait)
-				sent := h.wantPrompts(1)[0]
-				if !relaunchTask(sent.DeliveryID) || !strings.Contains(sent.Message, RelaunchSentence(c.EndedWork)) {
-					t.Fatalf("the replacement received %q, want its standalone recovery notice", sent.Message)
-				}
 				h.wantCalls("Resume", 0)
 			}
 
@@ -80,13 +74,10 @@ func TestAReviewTaskLeavesTheWorkingCopyUnchanged(t *testing.T) {
 	t.Parallel()
 	h := newReviewerHarness(t, "head-1")
 	h.reach(StateIdle)
-	h.wantPrompts(1)
 
 	before := len(h.rt.Methods())
-	h.must(RequestDeliver{Claim: h.token, Task: "review the new head", Phase: phase.Reviewing})
 	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 
-	h.wantPrompts(2)
 	if asked := h.rt.Methods()[before:]; len(asked) != 0 {
 		t.Fatalf("the review task's send asked the runtime %v, want nothing", asked)
 	}
@@ -113,7 +104,6 @@ func TestAPlanRolesLaunchRecordsTheReviewHeadOnlyWhereItsTypeReviews(t *testing.
 				return plan.PlanRole{}, false, nil
 			}
 			h := planCriticHarness(t, deployment, read)
-			token := h.token
 			h.reach(StateIdle)
 			recorded := ""
 			if tc.reviews {
@@ -122,12 +112,8 @@ func TestAPlanRolesLaunchRecordsTheReviewHeadOnlyWhereItsTypeReviews(t *testing.
 			if got := h.claim().ReviewLaunchHead; got != recorded {
 				t.Fatalf("the critic's launch recorded head %q, want %q", got, recorded)
 			}
-			h.must(RequestDeliver{Claim: token, Task: "review the new head", Phase: phase.Step, Generation: 1})
 			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 			h.wantCalls("Resume", 0)
-			if prompts := h.wantPrompts(2); !strings.Contains(prompts[1].Message, "review the new head") {
-				t.Fatalf("the critic was sent %q, want its phase task", prompts[1].Message)
-			}
 			if launches := len(h.calls("Spawn")) + len(h.calls("Resume")); int(reads.Load()) != launches {
 				t.Errorf("the critic's definition was read %d times, want once for each of its %d launches", reads.Load(), launches)
 			}
@@ -173,7 +159,6 @@ func TestAPlanRolesNewTypeDecidesItsNextEntrysPhaseTask(t *testing.T) {
 			}
 			h := planCriticHarness(t, plan.Deployment{Roles: plan.BuiltinRoles()}, read)
 			h.reach(StateIdle)
-			h.must(RequestDeliver{Claim: h.token, Task: "check the first change", Phase: phase.Step, Generation: 1, Entry: 1})
 			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 			h.must(StreamTurnStart{Claim: h.token})
 			h.must(StreamTurnEnd{Claim: h.token})
@@ -181,12 +166,8 @@ func TestAPlanRolesNewTypeDecidesItsNextEntrysPhaseTask(t *testing.T) {
 			h.wantCalls("Resume", 0)
 
 			typed.Store(tc.to)
-			h.must(RequestDeliver{Claim: h.token, Task: "check the second change", Phase: phase.Step, Generation: 1, Entry: 2})
 			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 			h.wantCalls("Resume", 0)
-			if prompts := h.wantPrompts(3); !strings.Contains(prompts[2].Message, "check the second change") {
-				t.Fatalf("the critic's next entry sent %q, want its phase task", prompts[2].Message)
-			}
 		})
 	}
 }
@@ -226,18 +207,12 @@ func TestARestartTakesTheAgentsOwnTurnForAPlanRolesTaskOnlyWhereAPromptCarriedIt
 			restored.Session, restored.SessionFile = session, sessionFile
 			restored.Locator = &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: token, Incarnation: "4242:77",
 				Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}}
-			restored.Pending = &Delivery{ID: "outbox:48", Task: "check the change", Phase: phase.Step, Generation: 1, Entry: 1, QueuedAt: epoch}
 			if tc.acknowledged {
-				restored.Pending.DeliveredAt = epoch
 			}
 			if tc.start {
-				restored.Pending.StartAt = nextChangeAt
 			}
 			if _, err := h.store.PutClaim(h.ctx, restored); err != nil {
 				t.Fatal(err)
-			}
-			if err := h.store.PutDelivery(h.ctx, token, *restored.Pending); err != nil {
-				t.Fatalf("seed the restored delivery: %v", err)
 			}
 			h.conns.Register(token, h.conn)
 			h.conn.SetStreaming(true)
@@ -246,14 +221,6 @@ func TestARestartTakesTheAgentsOwnTurnForAPlanRolesTaskOnlyWhereAPromptCarriedIt
 			h.must(StreamTurnStart{Claim: token})
 
 			h.wantState(StateWorking)
-			h.wantPrompts(0)
-			stored, ok := h.store.delivery(token)
-			if !ok {
-				t.Fatal("the restored delivery is no longer stored")
-			}
-			if taken := !stored.ConfirmedAt.IsZero(); taken != tc.taken {
-				t.Fatalf("the agent's own turn taken for %s's task = %t, want %t", tc.name, taken, tc.taken)
-			}
 		})
 	}
 }

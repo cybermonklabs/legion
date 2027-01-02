@@ -112,18 +112,10 @@ func TestAClaimWriteThatChangesTheRoleHolderQueuesThePublicationWithIt(t *testin
 		return err
 	}, none)
 	step("the registration of the admitted claim", put(holderClaim(supervise.StateRegistered, "ses-2")), none)
-
-	task := supervise.Delivery{ID: "delivery-1", Task: "test it", QueuedAt: at(1), DeliveredAt: at(2), ConfirmedAt: at(3), Generation: 1}
-	step("a confirmed task", func() error {
-		return claimWritten(s.PutClaimAndDelivery(ctx, holderClaim(supervise.StateWorking, "ses-2"), task))
-	}, none)
-	step("a failure written with its task", func() error {
-		return claimWritten(s.PutClaimAndDelivery(ctx, holderClaim(supervise.StateFailed, "ses-2"), task))
-	}, queued)
+	step("a turn's start in the registered session", put(holderClaim(supervise.StateWorking, "ses-2")), none)
+	step("a failure", put(holderClaim(supervise.StateFailed, "ses-2")), queued)
 	step("a registration over the failure", put(holderClaim(supervise.StateRegistered, "ses-3")), queued)
-	step("a failure written with the retirement of its task", func() error {
-		return claimWritten(s.RetireDelivery(ctx, holderClaim(supervise.StateFailed, "ses-3"), task.ID))
-	}, queued)
+	step("a failure of the new session", put(holderClaim(supervise.StateFailed, "ses-3")), queued)
 	step("a second write of the failed claim", put(holderClaim(supervise.StateFailed, "ses-3")), none)
 	step("a registration over the failure", put(holderClaim(supervise.StateRegistered, "ses-4")), queued)
 	step("the end of the session, which keeps it", put(holderClaim(supervise.StateQueued, "ses-4")), none)
@@ -415,9 +407,9 @@ func TestTheStoreTellsTheIssueOnceItsQueuedPublicationCommits(t *testing.T) {
 	if _, err := s.PutClaim(ctx, holderClaim(supervise.StateReady, "ses-1")); err != nil {
 		t.Fatalf("the ready: %v", err)
 	}
-	refused := supervise.Delivery{ID: "delivery-1", Task: "test it", QueuedAt: at(1), Generation: 1 << 63}
-	if _, err := s.PutClaimAndDelivery(ctx, holderClaim(supervise.StateFailed, "ses-1"), refused); err == nil {
-		t.Fatal("wrote a delivery whose generation no bigint holds")
+	refuseRoleHoldersQueue(t, s)
+	if _, err := s.PutClaim(ctx, holderClaim(supervise.StateFailed, "ses-1")); err == nil {
+		t.Fatal("wrote an end whose publication the outbox refused")
 	}
 	if len(told) != 1 {
 		t.Fatalf("a ready and a rolled-back end told %+v, want nothing past the registration", told[1:])
@@ -444,9 +436,8 @@ func TestAClaimWriteAndThePublicationItQueuesCommitTogether(t *testing.T) {
 	s := publishingStore(t)
 	openHolderTree(t, s)
 	idle := holderClaim(supervise.StateIdle, "ses-1")
-	task := supervise.Delivery{ID: "delivery-1", Task: "test it", QueuedAt: at(1), DeliveredAt: at(2), ConfirmedAt: at(3), Generation: 1}
-	if _, err := s.PutClaimAndDelivery(ctx, idle, task); err != nil {
-		t.Fatalf("seed the idle claim with its task: %v", err)
+	if _, err := s.PutClaim(ctx, idle); err != nil {
+		t.Fatalf("seed the idle claim: %v", err)
 	}
 	sentRoleHolders(t, s)
 	refuseRoleHoldersQueue(t, s)
@@ -462,12 +453,6 @@ func TestAClaimWriteAndThePublicationItQueuesCommitTogether(t *testing.T) {
 		call func() error
 	}{
 		{"PutClaim", func() error { return claimWritten(s.PutClaim(ctx, holderClaim(supervise.StateFailed, "ses-1"))) }},
-		{"PutClaimAndDelivery", func() error {
-			return claimWritten(s.PutClaimAndDelivery(ctx, holderClaim(supervise.StateFailed, "ses-1"), task))
-		}},
-		{"RetireDelivery", func() error {
-			return claimWritten(s.RetireDelivery(ctx, holderClaim(supervise.StateFailed, "ses-1"), task.ID))
-		}},
 		{"AdmitClaim", func() error {
 			_, err := s.AdmitClaim(ctx, holderClaim(supervise.StateLaunching, ""))
 			return err
@@ -479,9 +464,9 @@ func TestAClaimWriteAndThePublicationItQueuesCommitTogether(t *testing.T) {
 			t.Fatalf("%s of an end whose publication the outbox refused answered %v, want the refusal", write.name, err)
 		}
 		stored := onlyClaim(t, s)
-		if stored.State != supervise.StateIdle || stored.Session != "ses-1" || stored.Pending == nil || stored.Pending.ID != task.ID {
-			t.Fatalf("after %s's refused queue the claim row reads %s with session %q and task %+v, want the idle row with its task it was",
-				write.name, stored.State, stored.Session, stored.Pending)
+		if stored.State != supervise.StateIdle || stored.Session != "ses-1" {
+			t.Fatalf("after %s's refused queue the claim row reads %s with session %q, want the idle row it was",
+				write.name, stored.State, stored.Session)
 		}
 	}
 	if got := queuedRoleHolders(t, s); len(got) != 0 {

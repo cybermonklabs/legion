@@ -52,11 +52,6 @@ func TestTheStoresOwnRefusalsCarryTheRefusalType(t *testing.T) {
 		change(&c)
 		return c
 	}
-	delivery := func(change func(*supervise.Delivery)) supervise.Delivery {
-		d := supervise.Delivery{ID: "delivery-1", Task: "test it", QueuedAt: at(1)}
-		change(&d)
-		return d
-	}
 	inTx := func(write func(ctx context.Context, tx pgx.Tx) error) error {
 		return Transact(ctx, st.pool, write)
 	}
@@ -86,26 +81,14 @@ func TestTheStoresOwnRefusalsCarryTheRefusalType(t *testing.T) {
 		{"a start's run no bigint holds", func() error {
 			return claimWritten(st.PutClaim(ctx, claimWith(func(c *supervise.Claim) { c.Start.Generation = math.MaxUint64 })))
 		}, supervise.RuleBigintFit},
-		{"a delivery's generation no bigint holds", func() error {
-			return st.PutDelivery(ctx, held.Token, delivery(func(d *supervise.Delivery) { d.Generation = math.MaxUint64 }))
-		}, supervise.RuleBigintFit},
-		{"a delivery's retro run no bigint holds", func() error {
-			return st.PutDelivery(ctx, held.Token, delivery(func(d *supervise.Delivery) { d.RetroRun = math.MaxUint64 }))
-		}, supervise.RuleBigintFit},
 		{"a claim whose JSON does not encode", func() error {
 			return claimWritten(st.PutClaim(ctx, claimWith(func(c *supervise.Claim) {
 				c.Abandoned = supervise.AbandonedSession{Session: "ses_abandoned", Why: "a retry asked for a new session",
 					At: time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)}
 			})))
 		}, supervise.RuleJSONEncode},
-		{"a delivery whose JSON does not encode", func() error {
-			return st.PutDelivery(ctx, held.Token, delivery(func(d *supervise.Delivery) { d.Resume = []byte("{") }))
-		}, supervise.RuleJSONEncode},
 		{"a claim's integer past its column", func() error {
 			return claimWritten(st.PutClaim(ctx, claimWith(func(c *supervise.Claim) { c.Budgets.LaunchFailures = math.MaxInt32 + 1 })))
-		}, supervise.RuleInt4Fit},
-		{"a delivery's integer past its column", func() error {
-			return st.PutDelivery(ctx, held.Token, delivery(func(d *supervise.Delivery) { d.SendFailures = math.MaxInt32 + 1 }))
 		}, supervise.RuleInt4Fit},
 		{"a pause's stop of a claim it does not name", func() error {
 			return inTx(func(ctx context.Context, tx pgx.Tx) error {
@@ -128,9 +111,8 @@ func TestTheStoresOwnRefusalsCarryTheRefusalType(t *testing.T) {
 			wantRefusedRow(t, tc.write(), tc.rule)
 		})
 	}
-	if stored := onlyClaimOf(t, st, held.Token); stored.Generation != held.Generation || stored.Pending != nil {
-		t.Fatalf("the refused writes left the claim at generation %d with pending %+v, want the seeded row unchanged",
-			stored.Generation, stored.Pending)
+	if stored := onlyClaimOf(t, st, held.Token); stored.Generation != held.Generation {
+		t.Fatalf("the refused writes left the claim at generation %d, want the seeded row unchanged", stored.Generation)
 	}
 }
 
@@ -191,12 +173,6 @@ func TestAnOlderLaunchWithoutAProcessChangesNothingOfTheNewerOne(t *testing.T) {
 		role  claim.Role
 		write func(older supervise.Claim, hold supervise.Hold) error
 	}{
-		{"a delivery", claim.RoleImplementer, func(older supervise.Claim, _ supervise.Hold) error {
-			return claimWritten(st.PutClaimAndDelivery(ctx, older, supervise.Delivery{ID: "delivery-2", Task: "test the older launch", QueuedAt: at(2)}))
-		}},
-		{"a retired delivery", claim.RoleTester, func(older supervise.Claim, _ supervise.Hold) error {
-			return claimWritten(st.RetireDelivery(ctx, older, "delivery-1"))
-		}},
 		{"a released session", claim.RoleReviewer, func(older supervise.Claim, hold supervise.Hold) error {
 			_, _, err := st.ReleaseHolds(ctx, older, []supervise.Hold{hold})
 			return err
@@ -208,8 +184,8 @@ func TestAnOlderLaunchWithoutAProcessChangesNothingOfTheNewerOne(t *testing.T) {
 			older := newer
 			older.State, older.Locator = supervise.StateQueued, nil
 			newer.Generation++
-			if _, err := st.PutClaimAndDelivery(ctx, newer, supervise.Delivery{ID: "delivery-1", Task: "test it", QueuedAt: at(1)}); err != nil {
-				t.Fatalf("write generation %d and its delivery: %v", newer.Generation, err)
+			if _, err := st.PutClaim(ctx, newer); err != nil {
+				t.Fatalf("write generation %d: %v", newer.Generation, err)
 			}
 			hold := supervise.Hold{Kind: supervise.HoldSessionID, Name: "ses_" + string(tc.role)}
 			if _, err := st.HoldSessions(ctx, newer.Project, newer.Token, []supervise.Hold{hold}); err != nil {
@@ -294,6 +270,21 @@ func TestTheStorePreservesTheServersRefusalOfAClaimWrite(t *testing.T) {
 			class: fault.Transient, sqlstate: "25006",
 		},
 		{
+			name: "a table the schema has not got",
+			write: func(t *testing.T) error {
+				if _, err := st.Pool().Exec(ctx, `alter table claim_launches rename to claim_launches_gone`); err != nil {
+					t.Fatalf("take the table away: %v", err)
+				}
+				defer func() {
+					if _, err := st.Pool().Exec(ctx, `alter table claim_launches_gone rename to claim_launches`); err != nil {
+						t.Fatalf("give the table back: %v", err)
+					}
+				}()
+				return claimWritten(st.PutClaim(ctx, seeded))
+			},
+			class: fault.Transient, sqlstate: "42P01",
+		},
+		{
 			name: "a column the schema has not got",
 			write: func(t *testing.T) error {
 				if _, err := st.Pool().Exec(ctx, `alter table claims drop column leak_check_cause`); err != nil {
@@ -302,16 +293,6 @@ func TestTheStorePreservesTheServersRefusalOfAClaimWrite(t *testing.T) {
 				return claimWritten(st.PutClaim(ctx, seeded))
 			},
 			class: fault.Transient, sqlstate: "42703",
-		},
-		{
-			name: "a table the schema has not got",
-			write: func(t *testing.T) error {
-				if _, err := st.Pool().Exec(ctx, `alter table pending_task_deliveries rename to pending_task_deliveries_gone`); err != nil {
-					t.Fatalf("take the table away: %v", err)
-				}
-				return st.PutDelivery(ctx, seeded.Token, supervise.Delivery{ID: "delivery-1", Task: "test it", QueuedAt: at(1)})
-			},
-			class: fault.Transient, sqlstate: "42P01",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -346,27 +327,12 @@ func intColumnWrites(ctx context.Context, token claim.Token) map[string]intColum
 			return claimWritten(st.PutClaim(ctx, c))
 		}
 	}
-	deliveryWrite := func(set func(*supervise.Delivery, int)) intColumnWrite {
-		return func(st *Store, value int) error {
-			d := supervise.Delivery{ID: "delivery-1", Task: "test it", QueuedAt: at(1)}
-			set(&d, value)
-			return st.PutDelivery(ctx, token, d)
-		}
-	}
 	return map[string]intColumnWrite{
-		"claims.launch_failures":                claimWrite(func(c *supervise.Claim, v int) { c.Budgets.LaunchFailures = v }),
-		"claims.deaths":                         claimWrite(func(c *supervise.Claim, v int) { c.Budgets.Deaths = v }),
-		"claims.prompt_failures":                claimWrite(func(c *supervise.Claim, v int) { c.Budgets.PromptFailures = v }),
-		"claims.prompt_retires":                 claimWrite(func(c *supervise.Claim, v int) { c.Budgets.PromptRetires = v }),
-		"claims.architect_exit_streak":          claimWrite(func(c *supervise.Claim, v int) { c.ArchitectExitStreak = v }),
-		"claims.uncertain_streak":               claimWrite(func(c *supervise.Claim, v int) { c.UncertainStreak = v }),
-		"claims.provider_error_run":             claimWrite(func(c *supervise.Claim, v int) { c.ProviderErrorRun = v }),
-		"claims.serving_check_look":             claimWrite(func(c *supervise.Claim, v int) { c.ServingCheckLook.Look = v }),
-		"pending_task_deliveries.check_look":    deliveryWrite(func(d *supervise.Delivery, v int) { d.CheckLook.Look = v }),
-		"pending_task_deliveries.send_failures": deliveryWrite(func(d *supervise.Delivery, v int) { d.SendFailures = v }),
-		"pending_task_deliveries.provider_error_retries": deliveryWrite(func(d *supervise.Delivery, v int) {
-			d.ProviderErrorRetries = v
-		}),
+		"claims.launch_failures":       claimWrite(func(c *supervise.Claim, v int) { c.Budgets.LaunchFailures = v }),
+		"claims.deaths":                claimWrite(func(c *supervise.Claim, v int) { c.Budgets.Deaths = v }),
+		"claims.architect_exit_streak": claimWrite(func(c *supervise.Claim, v int) { c.ArchitectExitStreak = v }),
+		"claims.uncertain_streak":      claimWrite(func(c *supervise.Claim, v int) { c.UncertainStreak = v }),
+		"claims.serving_check_look":    claimWrite(func(c *supervise.Claim, v int) { c.ServingCheckLook.Look = v }),
 	}
 }
 
@@ -380,7 +346,7 @@ func TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement(t *testing.T
 		t.Fatalf("seed the claim: %v", err)
 	}
 	rows, err := st.Pool().Query(ctx, `select table_name, column_name, data_type from information_schema.columns
-		where table_schema = current_schema() and table_name in ('claims', 'pending_task_deliveries')
+		where table_schema = current_schema() and table_name = 'claims'
 			and data_type in ('integer', 'smallint')
 		order by table_name, column_name`)
 	if err != nil {
@@ -398,11 +364,12 @@ func TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement(t *testing.T
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	const outOfScope = "claims.step_args_bytes"
-	if _, ok := columns[outOfScope]; !ok {
-		t.Fatalf("the schema has no %s; the scope this test names is stale", outOfScope)
+	for _, outOfScope := range []string{"claims.step_args_bytes", "claims.prompt_failures", "claims.prompt_retires", "claims.provider_error_run"} {
+		if _, ok := columns[outOfScope]; !ok {
+			t.Fatalf("the schema has no %s; the scope this test names is stale", outOfScope)
+		}
+		delete(columns, outOfScope)
 	}
-	delete(columns, outOfScope)
 	if len(columns) == 0 {
 		t.Fatal("the schema has no integer column a claim write sends; the read found nothing to check")
 	}
@@ -437,8 +404,7 @@ func TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement(t *testing.T
 			t.Errorf("this test writes %s, which is no integer column of the schema: %s", name, fmt.Sprint(names))
 		}
 	}
-	if stored := onlyClaimOf(t, st, token); stored.Budgets != seeded.Budgets || stored.Pending != nil {
-		t.Fatalf("the refused writes left the claim with budgets %+v and pending %+v, want the seeded row unchanged",
-			stored.Budgets, stored.Pending)
+	if stored := onlyClaimOf(t, st, token); stored.Budgets != seeded.Budgets {
+		t.Fatalf("the refused writes left the claim with budgets %+v, want the seeded row unchanged", stored.Budgets)
 	}
 }

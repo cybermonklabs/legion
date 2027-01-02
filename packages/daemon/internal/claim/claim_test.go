@@ -72,18 +72,6 @@ func TestWireMemberNames(t *testing.T) {
 				`"issue":"LEGION-208","role":"merger","generation":1,"secret":"sec-3",` +
 				`"promptAgents":[]}`,
 		},
-		{
-			name: "exit request",
-			value: ExitRequest{
-				ClaimToken: "legion-omp-LEGION-208-tester",
-				SessionID:  "ses_tester_208",
-				Secret:     "sec-2",
-				Generation: 4,
-				Reason:     "phase complete",
-			},
-			want: `{"claimToken":"legion-omp-LEGION-208-tester","sessionId":"ses_tester_208",` +
-				`"secret":"sec-2","generation":4,"reason":"phase complete"}`,
-		},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			encoded, err := json.Marshal(testCase.value)

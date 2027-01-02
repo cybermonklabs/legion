@@ -269,8 +269,8 @@ func TestAnOperatorsSpawnWhoseStepMovesUnderItLaunchesNothing(t *testing.T) {
 			if len(launched) != 0 || len(h.runtime.CallsOf("Resume")) != 0 {
 				t.Fatalf("the spawn launched %+v and resumed %+v, want nothing: the step it was for moved to %s", launched, h.runtime.CallsOf("Resume"), later)
 			}
-			if m, ok := h.supervisor.Machine(keyed); ok && (m.Claim().State != supervise.StateQueued || m.Claim().Pending != nil) {
-				t.Fatalf("the claim the spawn created is %s holding %+v, want it queued holding no task", m.Claim().State, m.Claim().Pending)
+			if m, ok := h.supervisor.Machine(keyed); ok && m.Claim().State != supervise.StateQueued {
+				t.Fatalf("the claim the spawn created is %s, want it queued", m.Claim().State)
 			}
 		})
 	}
@@ -316,8 +316,8 @@ func TestARefusedSpawnDoesNotRetireTheClaimAnotherSpawnLaunched(t *testing.T) {
 	if got.Code != http.StatusConflict {
 		t.Fatalf("the creating spawn = %d %s after the step moved, want 409", got.Code, got.Body)
 	}
-	if c := h.stored(token); c.State != supervise.StateLaunching || c.Locator == nil || c.Pending != nil {
-		t.Fatalf("the claim is %s with locator %+v and task %+v, want the other spawn's launch with no task", c.State, c.Locator, c.Pending)
+	if c := h.stored(token); c.State != supervise.StateLaunching || c.Locator == nil {
+		t.Fatalf("the claim is %s with locator %+v, want the other spawn's launch", c.State, c.Locator)
 	}
 	if spawns := h.runtime.CallsOf("Spawn"); len(spawns) != 2 || spawns[1].Spec.Claim != token {
 		t.Fatalf("spawns = %+v, want the architect's and the second request's only", spawns)

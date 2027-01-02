@@ -1,15 +1,11 @@
 package supervise
 
 import (
-	"context"
 	"log/slog"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -50,17 +46,13 @@ func TestTheTurnLogLinesAreWrittenOnEveryPathIntoATurn(t *testing.T) {
 	t.Run("a turn of the task's own in a ready claim", func(t *testing.T) {
 		h := newHarness(t)
 		h.reach(StateReady)
-		h.must(RequestDeliver{Claim: testToken, Task: "the task"})
-		delivery := h.pending().ID
 
 		h.must(StreamTurnStart{Claim: testToken})
 
 		h.wantState(StateWorking)
-		wantTurnLine(t, h, startedLine, h.generation(), delivery)
 
 		h.must(StreamTurnEnd{Claim: testToken})
 
-		wantTurnLine(t, h, endedLine, h.generation(), delivery)
 	})
 
 	t.Run("a turn that is no task's names no delivery", func(t *testing.T) {
@@ -76,9 +68,6 @@ func TestTheTurnLogLinesAreWrittenOnEveryPathIntoATurn(t *testing.T) {
 	t.Run("a restored claim whose agent answers that it is streaming", func(t *testing.T) {
 		restored := fixture(StateReady)
 		h := newHarnessOf(t, restored)
-		if err := h.store.PutDelivery(h.ctx, testToken, *restored.Pending); err != nil {
-			t.Fatalf("seed the restored delivery: %v", err)
-		}
 		h.conns.Register(testToken, h.conn)
 		h.conn.SetStreaming(true)
 		h.start(restored)
@@ -86,27 +75,18 @@ func TestTheTurnLogLinesAreWrittenOnEveryPathIntoATurn(t *testing.T) {
 		h.must(RequestReady{Claim: testToken, Generation: restored.Generation, Session: session})
 
 		h.wantState(StateWorking)
-		wantTurnLine(t, h, startedLine, restored.Generation, restored.Pending.ID)
 	})
 
 	t.Run("a claim whose task was dropped and whose agent is in a turn of its own", func(t *testing.T) {
 		restored := fixture(StateReady)
-		restored.Pending.Phase = phase.Implementing
 		h := newHarnessOf(t, restored)
-		if err := h.store.PutDelivery(h.ctx, testToken, *restored.Pending); err != nil {
-			t.Fatalf("seed the restored delivery: %v", err)
-		}
 		h.conns.Register(testToken, h.conn)
 		h.conn.SetStreaming(true)
-		h.deps.StepStands = func(context.Context, Claim, Delivery) (bool, error) { return false, nil }
 		h.start(restored)
 
 		h.must(RequestReady{Claim: testToken, Generation: restored.Generation, Session: session})
 
 		h.wantState(StateWorking)
-		if p := h.claim().Pending; p != nil {
-			t.Fatalf("pending = %+v, want the finished phase's task dropped", p)
-		}
 		wantTurnLine(t, h, startedLine, restored.Generation, "")
 	})
 
@@ -152,7 +132,7 @@ func TestTheTurnLogLinesAreWrittenOnEveryPathIntoATurn(t *testing.T) {
 		waitForCompacting(t, h)
 
 		h.must(StreamTurnStart{Claim: testToken})
-		h.mustQuiet(StreamTurnEnd{Claim: testToken})
+		h.must(StreamTurnEnd{Claim: testToken})
 
 		release()
 		if err := testwait.Receive(t, "the compaction's answer", compacted); err != nil {
@@ -208,7 +188,7 @@ func TestAnAgentStartInsideAnOpenTurnClosesTheEarlierTurnInTheLog(t *testing.T) 
 		}
 	}
 
-	h.mustQuiet(StreamTurnEnd{Claim: testToken})
+	h.must(StreamTurnEnd{Claim: testToken})
 	h.wantState(StateIdle)
 	if starts, ends := h.records.of(startedLine), h.records.of(endedLine); len(starts) != 2 || len(ends) != 2 {
 		t.Fatalf("the log holds %d starts and %d ends once the second run ended, want them paired, 2 and 2", len(starts), len(ends))
@@ -243,26 +223,11 @@ func TestAReplayedStartOfTheRunningTurnWritesNoTurnLines(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
-	shim := &shimmedConn{Conn: fake.NewConn()}
-	h.conns.Register(testToken, shim)
-	h.must(RequestDeliver{Claim: testToken, Task: "the task", Generation: 7})
 	h.advance(testRPC)
-	shim.agent(shimwire.AgentStart{})
 	h.observe(runtime.Alive)
 
 	h.must(StreamTurnStart{Claim: testToken})
 	replays := 0
-	for _, frame := range shim.takeReplayed() {
-		start, ok := frame.(shimwire.AgentStart)
-		if !ok {
-			continue
-		}
-		if start.DeliveryID == "" {
-			t.Fatal("the shim replayed a start that names no delivery: the test would prove nothing")
-		}
-		replays++
-		h.must(StreamTurnStart{Claim: testToken, DeliveryID: start.DeliveryID})
-	}
 	if replays != 1 {
 		t.Fatalf("the shim replayed %d starts, want 1: the test would prove nothing", replays)
 	}

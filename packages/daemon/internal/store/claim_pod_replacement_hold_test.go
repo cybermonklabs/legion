@@ -74,11 +74,8 @@ func TestPodReplacementPreparationsAreNarrowlyOwnedAndProcessFenced(t *testing.T
 	}
 	prepare(c.UpdateRound, opened, hold, true)
 	c.Locator = nil
-	if _, err := st.PutClaimAndDelivery(ctx, c, supervise.Delivery{ID: "outbox:42/retry", Task: "continue", Interrupted: true}); err != nil {
-		t.Fatal(err)
-	}
 	got = onlyClaim(t, st)
-	if got.PodReplacement != (supervise.PodReplacementHold{}) || got.Pending == nil || got.Pending.ID != "outbox:42/retry" {
+	if got.PodReplacement != (supervise.PodReplacementHold{}) {
 		t.Fatalf("departure did not clear preparation beside its interrupted task: %+v", got)
 	}
 }

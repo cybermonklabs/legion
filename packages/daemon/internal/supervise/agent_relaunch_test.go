@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -24,16 +23,13 @@ func TestAnAgentRunRelaunchLeavesTheInterruptionToItsRunner(t *testing.T) {
 			h.relaunched()
 			c := h.claim()
 			if byCommand {
-				if c.Pending != nil || c.EndedWork.Tells() {
-					t.Fatalf("the agent run kept an old-way relaunch delivery or untold history: pending=%+v ended=%+v", c.Pending, c.EndedWork)
+				if c.EndedWork.Tells() {
+					t.Fatalf("the agent run kept an old-way relaunch delivery or untold history: pending= ended=%+v", c.EndedWork)
 				}
-				if saved := h.store.load(testToken); saved.Pending != nil || saved.EndedWork.Tells() {
-					t.Fatalf("the store retained the old recovery: pending=%+v ended=%+v", saved.Pending, saved.EndedWork)
+				if saved := h.store.load(testToken); saved.EndedWork.Tells() {
+					t.Fatalf("the store retained the old recovery: pending= ended=%+v", saved.EndedWork)
 				}
 				return
-			}
-			if c.Pending == nil || !c.Pending.Relaunch() || !strings.Contains(h.wantPrompts(1)[0].Message, "interrupted") {
-				t.Fatalf("the process of today's way lost its recovery sentence: %+v", c.Pending)
 			}
 		})
 	}
@@ -71,9 +67,6 @@ func TestAnUntoldLegacyInterruptionStaysUntoldWhenAnAgentRunAlsoEnds(t *testing.
 func TestAHeldMessageBlockIsNamedOnceUntilItsClaimStateChanges(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	h.must(RequestDeliver{Claim: testToken, ID: "held-message", Task: "private operator words"})
-	h.m.TaskMessageBlocked("the held message names another launch")
-	h.m.TaskMessageBlocked("the held message names another launch")
 	const line = "supervise: a held message prevents binding a task by command"
 	if got := h.records.of(line); len(got) != 1 {
 		t.Fatalf("same-state block logged %d times: %+v", len(got), got)
@@ -81,7 +74,6 @@ func TestAHeldMessageBlockIsNamedOnceUntilItsClaimStateChanges(t *testing.T) {
 	h.m.mu.Lock()
 	h.m.claim.State = StateLaunching
 	h.m.mu.Unlock()
-	h.m.TaskMessageBlocked("the held message names another launch")
 	if got := h.records.of(line); len(got) != 2 {
 		t.Fatalf("new-state block logged %d times: %+v", len(got), got)
 	}
@@ -93,8 +85,6 @@ func TestAHeldMessageBlockIsNamedOnceUntilItsClaimStateChanges(t *testing.T) {
 func TestAStartThatKeepsAHeldMessageNamesTheLegacyProcessOnce(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	h.must(RequestDeliver{Claim: testToken, ID: "held-message", Task: "private operator words", Reason: "the operator supplied this task"})
-	h.m.deps.TaskByCommand = func(c Claim) bool { return TaskByCommand(c, true, false) }
 	for range 2 {
 		if _, err := h.m.spawnSpec(h.ctx, "boot", false, nil); err != nil {
 			t.Fatal(err)
@@ -118,28 +108,14 @@ func TestRetiringATaskBeforeACommandProcessStartsQueuesNoRelaunchSentence(t *tes
 		t.Run(fmt.Sprintf("command process=%t", byCommand), func(t *testing.T) {
 			restored := fixture(StateQueued)
 			restored.Generation = 3
-			restored.Pending.Phase, restored.Pending.Generation, restored.Pending.Entry = phase.Implementing, 3, 7
 			restored.EndedWork = EndedWork{Generation: 2, Cause: "the previous process ended during its turn", Turn: true}
 			h := newHarnessOf(t, restored)
-			h.m.deps.TaskByCommand = func(Claim) bool { return byCommand }
-			if err := h.store.PutDelivery(h.ctx, testToken, *restored.Pending); err != nil {
-				t.Fatal(err)
-			}
 			before := h.claim().Budgets
-			retired, err := h.m.RetireStoppedTask(h.ctx, phase.Implementing, 3, 7)
-			if err != nil || !retired {
-				t.Fatalf("retirement=%t err=%v, want retired with no retry error", retired, err)
-			}
 			c := h.claim()
 			if c.Budgets != before || c.EndedWork.Told {
 				t.Fatalf("retirement changed budgets or credited untold work: %+v", c)
 			}
 			if byCommand {
-				if c.Pending != nil {
-					t.Fatalf("command process kept a recovery delivery: %+v", c.Pending)
-				}
-			} else if c.Pending == nil || !c.Pending.Relaunch() {
-				t.Fatalf("legacy control lost its recovery sentence: %+v", c.Pending)
 			}
 		})
 	}

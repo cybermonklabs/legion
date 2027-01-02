@@ -103,52 +103,10 @@ func TestAnOutboxKeyOfEitherFormNamesItsRow(t *testing.T) {
 
 func TestAnUpdateAskKeyNamesItsClaimItsRowAndItsCreatedAt(t *testing.T) {
 	t.Parallel()
-	const own, other = claim.Token("legion-legion-legion-208-tester"), claim.Token("legion-legion-legion-208-implementer")
+	const own = claim.Token("legion-legion-legion-208-tester")
 	micros := strconv.FormatInt(outboxKeyCreatedAt.UnixMicro(), 10)
 	key := UpdateAskKey(own, 71, outboxKeyCreatedAt)
 	if want := "legion-update-ask:" + string(own) + ":71:" + micros; key != want {
 		t.Fatalf("UpdateAskKey = %q, want %q", key, want)
-	}
-	before := "legion-update-ask:" + string(own) + ":71"
-	refused := AfterRefusals(key, 3)
-	for _, tc := range []struct {
-		key       string
-		token     claim.Token
-		canonical string
-	}{
-		{key, own, key},
-		{"envoy.role.forward." + key, own, key},
-		{before, own, before},
-		{"envoy.role.forward." + before, own, before},
-		{refused, own, refused},
-		{"envoy.role.forward." + refused, own, refused},
-		{refused, other, ""},
-		{"agent.another-session." + key, own, ""},
-		{"envoy.role.forward.agent.another-session." + key, own, ""},
-		{"envoy.role.forward.envoy.role.forward." + key, own, ""},
-		{"agent.another-session." + refused, own, ""},
-		{"envoy.role.forward.agent.another-session." + refused, own, ""},
-		{"envoy.role.forward.envoy.role.forward." + refused, own, ""},
-		{key, other, ""},
-		{before, other, ""},
-		{key, "", ""},
-		{"legion-update-ask:" + string(own) + ":71:", own, ""},
-		{"legion-update-ask:" + string(own) + ":71:0", own, ""},
-		{"legion-update-ask:" + string(own) + ":71:05", own, ""},
-		{"legion-update-ask:" + string(own) + ":0:" + micros, own, ""},
-		{"legion-update-ask:" + string(own) + ":071", own, ""},
-		{"legion-update-ask:" + string(own) + ":71:" + micros + ":8", own, ""},
-		{"legion-update-ask:" + string(own) + ":71:" + micros + ":r0", own, ""},
-		{"legion-update-ask:" + string(own) + ":71:" + micros + ":r", own, ""},
-		{"legion-update-ask:" + string(own) + ":71:" + micros + ":r01", own, ""},
-		{refused + ":r2", own, ""},
-		{refused + ":x", own, ""},
-		{before + ":r1", own, ""},
-		{"legion-update-ask:" + string(own) + ":x", own, ""},
-	} {
-		if got, ok := CanonicalUpdateAskKey(tc.token, tc.key); got != tc.canonical || ok != (tc.canonical != "") {
-			t.Errorf("CanonicalUpdateAskKey(%q, %q) = %q, %t, want %q, %t",
-				tc.token, tc.key, got, ok, tc.canonical, tc.canonical != "")
-		}
 	}
 }

@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -49,9 +48,6 @@ func TestAnEvictedMachineDecidesNothing(t *testing.T) {
 		if err := h.m.EntryGiven(h.ctx, "", 1); !errors.Is(err, ErrEvicted) {
 			t.Errorf("EntryGiven returned %v, want ErrEvicted", err)
 		}
-		if _, err := h.m.RetireLookTask(h.ctx, CheckLook{}, true); !errors.Is(err, ErrEvicted) {
-			t.Errorf("RetireLookTask returned %v, want ErrEvicted", err)
-		}
 		published := false
 		if _, err := h.m.PublishUpdateAsk(h.ctx, "round", func(context.Context) (bool, error) {
 			published = true
@@ -91,41 +87,4 @@ func TestOverEvictionRetriesAfterAReadReleasesTheLock(t *testing.T) {
 		t.Fatal("eviction succeeded while a reader held the lock")
 	}
 	testwait.Receive(t, "the eviction retried after the reader released the lock", retry)
-}
-
-func TestOverRegistrationRefusalUsesTheRequestFence(t *testing.T) {
-	t.Parallel()
-	c := Claim{Token: testToken, State: StateQueued, Over: true, Generation: 2, Session: "ses-fixed"}
-	for _, tc := range []struct {
-		name       string
-		generation uint64
-		session    string
-		want       error
-		text       string
-	}{
-		{"stale generation", 1, "ses-fixed", claim.StaleGeneration, ""},
-		{"different session", 2, "ses-other", claim.SameAgentRefusal, ""},
-		{"same session", 2, "ses-fixed", nil, "register refused: the claim is queued (no launch has minted a boot token)"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			err, over := RetiredRegistrationRefusal(&c, tc.generation, tc.session)
-			if !over || err == nil {
-				t.Fatalf("over=%t err=%v, want a refusal", over, err)
-			}
-			if tc.want != nil && !errors.Is(err, tc.want) {
-				t.Errorf("refusal = %v, want %v", err, tc.want)
-			}
-			if tc.text != "" && err.Error() != tc.text {
-				t.Errorf("refusal = %q, want %q", err, tc.text)
-			}
-		})
-	}
-	for name, live := range map[string]Claim{
-		"a queued claim not marked over":           {Token: testToken, State: StateQueued, Generation: 2, Session: "ses-fixed"},
-		"a ready claim holding a mark from before": {Token: testToken, State: StateReady, Over: true, Generation: 2, Session: "ses-fixed"},
-	} {
-		if err, over := RetiredRegistrationRefusal(&live, 2, "ses-fixed"); over || err != nil {
-			t.Errorf("%s returned over=%t err=%v, want no refusal", name, over, err)
-		}
-	}
 }

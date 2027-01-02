@@ -391,7 +391,6 @@ func TestEveryLaunchOfAClaimWithASessionAndNoFileNamesItsSession(t *testing.T) {
 		{"the start of an ended claim holding a delivered task", []path{{
 			claim: byIDClaim(StateQueued, 3),
 			trigger: func(r *byIDRig) {
-				r.must(RequestDeliver{Claim: testToken, Task: "the next task"})
 				r.must(RequestSpawn{Claim: testToken})
 			},
 		}}},

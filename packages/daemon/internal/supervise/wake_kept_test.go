@@ -1,7 +1,6 @@
 package supervise
 
 import (
-	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -485,9 +484,6 @@ func TestAReleasedKeptPositionIsNotReusedAfterARefusedWrite(t *testing.T) {
 
 	mark := s.mark()
 	s.refuseCalls("PutClaimAndDelivery")
-	if err := h.handle(RequestDeliver{Claim: h.token, ID: "row-7", Task: "implement the plan", Row: 7}); !errors.Is(err, s.err) {
-		t.Fatalf("the task's delivery returned %v, want the store's refusal", err)
-	}
 	s.refuseWhere(nil)
 	s.wantOneRefusalLast(t, mark, "PutClaimAndDelivery")
 	if lines := h.logs.lines(RereadLine, "claim="+string(h.token)); len(lines) != 1 {

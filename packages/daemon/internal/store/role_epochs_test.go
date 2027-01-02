@@ -52,9 +52,6 @@ func TestAClearAtALowerEpochLeavesTheClaimAsItWas(t *testing.T) {
 
 	for name, write := range map[string]func(supervise.Claim) error{
 		"PutClaim": func(c supervise.Claim) error { return claimWritten(st.PutClaim(ctx, c)) },
-		"PutClaimAndDelivery": func(c supervise.Claim) error {
-			return claimWritten(st.PutClaimAndDelivery(ctx, c, supervise.Delivery{ID: "delivery-1", Task: "test it", QueuedAt: at(1)}))
-		},
 		"ReleaseHolds": func(c supervise.Claim) error {
 			_, _, err := st.ReleaseHolds(ctx, c, nil)
 			return err

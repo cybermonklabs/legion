@@ -94,7 +94,6 @@ func TestTheAgeOfASessionWhoseIDTellsNoTimeCountsFromItsFirstRegistration(t *tes
 
 			for range 2 {
 				h.clock.setNow(h.clock.Now().Add(time.Hour))
-				h.must(StreamClosed{Claim: h.token})
 				h.connect()
 				h.must(RequestRegister{Claim: h.token, Generation: h.generation(), Session: id, SessionFile: sessionFile,
 					CapabilityHash: []byte("capability")})

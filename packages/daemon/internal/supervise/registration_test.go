@@ -82,8 +82,6 @@ func TestAStreamClosedAfterAShutdownInterruptedRelaunchDoesNotCrash(t *testing.T
 	}
 	before := len(h.rt.Methods())
 
-	h.must(StreamClosed{Claim: h.token})
-
 	h.wantState(StateLaunching)
 	if loc := h.claim().Locator; loc != nil {
 		t.Errorf("claim %+v, want still no Locator: the stream closing records no new process", loc)
@@ -362,7 +360,6 @@ func TestARegisteredAgentThatNeverSaysReadyIsRelaunchedAtTheDeadline(t *testing.
 			}
 			h.register()
 			h.wantState(StateRegistered)
-			h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 			alive := h.locator()
 
 			h.advance(deadline - time.Nanosecond)
@@ -379,15 +376,11 @@ func TestARegisteredAgentThatNeverSaysReadyIsRelaunchedAtTheDeadline(t *testing.
 			}
 			h.wantBudgets(Budgets{LaunchFailures: 1})
 			h.wantState(StateLaunching)
-			h.wantPrompts(0)
 			if lines := h.logs.lines("the agent registered and never said it was ready"); len(lines) != 1 {
 				t.Errorf("logged %q, want one line naming the agent that never said ready", lines)
 			}
 
 			h.relaunched()
-			if prompts := h.wantPrompts(1); prompts[0].Message != "implement the plan" {
-				t.Errorf("the relaunched agent was prompted %q, want the task the claim held", prompts[0].Message)
-			}
 			h.wantBudgets(Budgets{})
 		})
 	}

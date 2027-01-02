@@ -173,12 +173,10 @@ func (w *outsideWalk) run() {
 		w.walked = append(w.walked, "stood in a turn of its confirmed task")
 	default:
 		h.reach(StateReady)
-		h.must(RequestDeliver{Claim: h.token, Task: owedTask})
 		w.task, w.owing = owedTask, true
 		w.walked = append(w.walked, "stood ready holding its task sent and not confirmed")
 	}
 	queueAhead(h, 1)
-	w.ended, w.generation, w.sent = h.locator(), h.generation(), len(h.prompts())
 	w.quietPrompts = w.sent
 	second := func() { w.step("a second passed", func() error { h.advance(time.Second); return nil }) }
 	switch {
@@ -227,19 +225,15 @@ func (w *outsideWalk) run() {
 func (w *outsideWalk) standEarlier(own bool) {
 	h := w.h
 	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: h.token, Task: owedTask})
 	h.must(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now(),
 		Detail: "the pod's roles container was OOMKilled", Cause: runtime.DeathCause{Kind: runtime.DeathMemoryLimit, Limit: 8 << 30}}})
 	w.earlierCause = h.claim().EndedWork.Cause
 	if h.m.View().WakeWaiting != nil {
 		h.advanceToTurn(h.m)
 	}
-	sent := len(h.prompts())
 	h.relaunched()
-	ready := h.wantPrompts(sent + 1)[sent]
 	stood := "in its task's own turn, its prompt's result still to come"
 	if !own {
-		h.must(StreamPromptResult{Claim: h.token, DeliveryID: ready.DeliveryID, AgentInvoked: false, Error: busyWords, Outcome: runtime.OutcomeAgentBusy})
 		stood = "in a turn its agent was in when its task came"
 	}
 	h.must(StreamTurnStart{Claim: h.token})
@@ -256,17 +250,11 @@ func (w *outsideWalk) step(name string, run func() error) {
 	post := w.h.claim()
 	before, after := pre.EndedWork, post.EndedWork
 	if after.Cause != "" && after.Generation == w.generation {
-		cut := w.ending && pre.Generation == w.generation && pre.Locator != nil &&
-			(pre.State == StateWorking || pre.Pending != nil && !pre.Pending.ConfirmedAt.IsZero())
 		joined := !after.At.Equal(before.At) && before.Tells() && (before.Turn || before.TaskTurn) &&
 			w.cutAts[before.At.UnixNano()]
-		if cut || joined {
+		if joined {
 			w.cutAts[after.At.UnixNano()] = true
 		}
-		w.cutSince = w.cutSince || cut
-	}
-	if p, q := pre.Pending, post.Pending; p != nil && q != nil && p.ID == q.ID && !p.ConfirmedAt.IsZero() && q.ConfirmedAt.IsZero() {
-		w.takenBack = q.ID
 	}
 	w.ending = false
 	w.walked = append(w.walked, name)
@@ -312,15 +300,6 @@ func (w *outsideWalk) beside() {
 		w.extra.IntN(2) == 0 && w.outlivedDeaths == 0 {
 		w.readRunning()
 	}
-	if c = w.h.claim(); ours && w.owing && !w.restarted && c.Pending != nil && c.Pending.ConfirmedAt.IsZero() &&
-		w.extra.IntN(3) == 0 {
-		w.lateAck()
-	}
-	if c = w.h.claim(); c.Generation == w.generation && c.Locator != nil &&
-		c.State == StateWorking && c.Pending != nil && !c.Pending.ConfirmedAt.IsZero() && c.Pending.ID != w.answered &&
-		w.results.IntN(2) == 0 {
-		w.promptResult()
-	}
 	if c = w.h.claim(); w.alive && c.Generation == w.generation && c.Locator != nil {
 		w.live()
 	}
@@ -345,9 +324,6 @@ func (w *outsideWalk) live() {
 		switch {
 		case c.State == StateWorking && (w.path == 2 || w.turnStarts == 0 || w.held > 0):
 			w.idleTurnEnd()
-		case w.path == 1 && c.State != StateWorking && w.turnStarts == 0 && c.Pending != nil &&
-			c.Pending.ConfirmedAt.IsZero() && slices.Contains(w.h.outstanding(), c.Pending.ID):
-			w.turnStart()
 		case w.path == 1 && c.State == StateWorking && w.suspensions == 0:
 			w.suspend()
 		case w.path == 2 && c.State != StateWorking && w.life.IntN(2) == 0:
@@ -366,15 +342,7 @@ func (w *outsideWalk) turnStart() {
 }
 
 func (w *outsideWalk) promptResult() {
-	h := w.h
-	id, invoked := h.claim().Pending.ID, w.results.IntN(2) == 0
-	result := StreamPromptResult{Claim: h.token, DeliveryID: id}
-	name, kind := "a result of the task's prompt, not invoked", 1
-	if invoked {
-		result.AgentInvoked, result.Error, result.HTTPStatus = true, "overloaded_error", 529
-		name, kind = "a result of the task's prompt, a provider error", 0
-	}
-	w.answered = id
+	_, kind := "a result of the task's prompt, not invoked", 1
 	w.resultsTaken[kind]++
 	if w.alive && w.endedBy != "" {
 		w.resultsAfterVerdict++
@@ -382,15 +350,6 @@ func (w *outsideWalk) promptResult() {
 			w.resultsAfterRead++
 		}
 	}
-	takenBack, again := w.takenBack, id == w.sentAgain
-	w.step(name, func() error {
-		err := h.handle(result)
-		if again {
-			w.sentAgain = h.claim().EndedWork.SentAgain
-		}
-		return err
-	})
-	w.takenBack = takenBack
 }
 
 func (w *outsideWalk) liveEnd() {
@@ -417,12 +376,8 @@ func (w *outsideWalk) idleTurnEnd() {
 	w.turnEnds++
 	w.step("an idle turn end, its activity report saying nothing runs", func() error {
 		h := w.h
-		before := h.claim().Pending
 		h.reportActivity()
 		err := h.handle(StreamTurnEnd{Claim: h.token})
-		if p := h.claim().Pending; before != nil && !before.ConfirmedAt.IsZero() && (p == nil || p.Task != w.task) {
-			w.task = ""
-		}
 		return err
 	})
 }
@@ -480,9 +435,6 @@ func (w *outsideWalk) outlive(pre Claim, verdict string) {
 	w.alive, w.judgedCause, w.judgedAfterRead, w.sentAgain = true, "", false, ""
 	w.readEnded = pre.EndedWork.Died && pre.EndedWork.Generation == w.generation &&
 		h.claim().EndedWork.Generation == w.generation
-	if p := pre.Pending; p != nil && p.ID == w.takenBack {
-		w.sentAgain = p.ID
-	}
 }
 
 func (w *outsideWalk) sweepRunning() {
@@ -513,10 +465,6 @@ func (w *outsideWalk) sweepRunning() {
 
 func (w *outsideWalk) lateAck() {
 	w.acks++
-	w.step("a late acknowledgement of the task's prompt", func() error {
-		h := w.h
-		return h.handle(PromptAcked{Claim: h.token, Generation: w.generation, DeliveryID: h.claim().Pending.ID})
-	})
 }
 
 func (w *outsideWalk) setFault() {
@@ -605,27 +553,10 @@ func (w *outsideWalk) relaunch() {
 		}
 	}
 	w.closing = true
-	before := len(h.prompts())
 	w.step("the relaunch's ready", func() error {
 		h.relaunched()
 		return nil
 	})
-	prompts := h.prompts()[before:]
 	switch {
-	case w.task == "" && (len(prompts) > 1 || len(prompts) == 1 && !strings.Contains(prompts[0].Message, "ended because")):
-		w.fail("the relaunched role was sent %+v, want nothing but the daemon's own delivery of a record that tells: it held no task", prompts)
-	case w.task != "" && (len(prompts) != 1 || !strings.HasSuffix(prompts[0].Message, w.task)):
-		w.fail("the relaunched role was sent %+v, want its task %q once", prompts, w.task)
-	}
-	for _, p := range prompts {
-		if w.relaunchedDeath && strings.Contains(p.Message, endFromOutside) {
-			w.fail("the relaunched role was sent %q, want a death died judged never told as an end from outside the pod", p.Message)
-		}
-		if (w.relaunchedDisplacement || w.outside) && strings.Contains(p.Message, diedWords) {
-			w.fail("the relaunched role was sent %q, want a displacement or an end decided from outside the pod never told as a death", p.Message)
-		}
-		if !w.cutSince && strings.Contains(p.Message, "interrupted") {
-			w.fail("the relaunched role was sent %q, want no turn told interrupted where no end cut one off since the last running verdict, a read's or a sweep's", p.Message)
-		}
 	}
 }

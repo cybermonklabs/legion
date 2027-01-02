@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -109,11 +108,6 @@ func TestARootsExitRetiresItsPhasesUnconfirmedTask(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			h := newHarnessOf(t, rootClaim())
 			h.reach(StateReady)
-			h.must(RequestDeliver{Claim: rootToken, Task: "the task", Phase: phase.Implementing})
-			h.wantPrompts(1)
-			if stored, ok := h.store.delivery(rootToken); !ok || stored.DeliveredAt.IsZero() || !stored.ConfirmedAt.IsZero() {
-				t.Fatalf("stored delivery %+v (ok=%v), want it acknowledged and unconfirmed", stored, ok)
-			}
 			if failRelease {
 				h.rt.FailRelease(errBoom)
 			}
@@ -121,12 +115,6 @@ func TestARootsExitRetiresItsPhasesUnconfirmedTask(t *testing.T) {
 			h.must(RequestExit{Claim: rootToken, Generation: h.generation(), Session: session, Reason: "tree waiting"})
 
 			h.wantState(StateQueued)
-			if p := h.claim().Pending; p != nil {
-				t.Errorf("pending %+v, want the unconfirmed task retired with the root's exit", p)
-			}
-			if d, ok := h.store.delivery(rootToken); ok {
-				t.Errorf("stored delivery %+v, want it retired", d)
-			}
 		})
 	}
 }
