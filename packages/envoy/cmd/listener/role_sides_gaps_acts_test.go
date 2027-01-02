@@ -187,9 +187,9 @@ func TestEachActLeavesNothingOnTheSideThatDoesNotServeTheRole(t *testing.T) {
 	}
 }
 
-// storedByTheListener counts the messages of the listener's stream by their subject. Two kinds are left out: the wakes
-// that the role service itself stores there, and the record that the listener keeps of each take-over, on either side,
-// so that the successor gets the direct mail.
+// storedByTheListener counts the messages of the listener's stream by their subject. Three kinds are left out: the wakes
+// and the marks of each change of a role's holder that the role service itself stores there, and the record that the
+// listener keeps of each take-over, on either side, so that the successor gets the direct mail.
 func (r *sidesRig) storedByTheListener(t *testing.T) map[string]uint64 {
 	t.Helper()
 	info, err := r.harness.client.JS().StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: ">"})
@@ -198,7 +198,7 @@ func (r *sidesRig) storedByTheListener(t *testing.T) map[string]uint64 {
 	}
 	stored := maps.Clone(info.State.Subjects)
 	maps.DeleteFunc(stored, func(subject string, _ uint64) bool {
-		return subject == bus.LegionWakeTopic || strings.HasPrefix(subject, bus.TakeoverSubjectPrefix)
+		return subject == bus.LegionWakeTopic || strings.HasPrefix(subject, bus.TakeoverSubjectPrefix) || strings.HasPrefix(subject, bus.HolderFenceSubjectPrefix)
 	})
 	return stored
 }
