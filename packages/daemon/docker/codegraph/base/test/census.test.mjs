@@ -3,13 +3,13 @@
 // parser of its own, and checks it against what the row did: a full build it forced, a worktree it named and hid, a
 // store it seeded over its limit, a path and a file name it planted.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { processAlive } from "../lib/holds.mjs";
 import { HISTORY } from "./flow-helpers.mjs";
-import { env, FAKE_CLI, git, repo, run, tmpdir } from "./helpers.mjs";
+import { env, FAKE_CLI, git, repo, run, TOOL, tmpdir } from "./helpers.mjs";
 import { fakeBase, gen, holdBase, MiB } from "./store-helpers.mjs";
 
 const LEGION_ID = "1146927990";
@@ -198,6 +198,63 @@ test("a pass that finds no repository writes one line for the pod, and no line g
   assert.equal(off.code, 0, off.stderr);
   assert.equal(off.json.route, "off");
   assert.equal(fs.readFileSync(p.log, "utf8").split("\n").filter(Boolean).length, 1);
+});
+
+// What a terminal receives from the command after the script on its command line, run on a pseudo-terminal with
+// python3's pty (the image's codegraph needs python3 too): the bytes on stdout, as the pod's container runtime reads them.
+const ON_A_TERMINAL = `import os, pty, sys
+pid, fd = pty.fork()
+if pid == 0:
+    os.execv(sys.argv[1], sys.argv[1:])
+seen = b""
+while True:
+    try:
+        chunk = os.read(fd, 65536)
+    except OSError:
+        break
+    if not chunk:
+        break
+    seen += chunk
+os.waitpid(pid, 0)
+sys.stdout.buffer.write(seen)
+`;
+
+test("on a terminal each line ends in a newline, so the log takes it at once, inside a cursor save that leaves the screen as it was", () => {
+  const p = pod({ CODEGRAPH_BASES_CENSUS_LOG: "/dev/tty" });
+  const args = [
+    process.execPath,
+    "--disable-warning=ExperimentalWarning",
+    TOOL,
+    "census-report",
+    "--log",
+  ];
+  const r = spawnSync("python3", ["-I", "-c", ON_A_TERMINAL, ...args], {
+    env: p.e,
+    encoding: "latin1",
+    timeout: 30_000,
+  });
+  assert.equal(r.status, 0, `python3 ran the report on a terminal: ${r.error ?? ""}${r.stderr}`);
+  const seen = r.stdout;
+  assert.match(
+    seen,
+    /"route":"terminal"/,
+    `CONTROL: the report wrote to a terminal: ${JSON.stringify(seen)}`
+  );
+  const osc = "\x1b]6812;";
+  const at = seen.indexOf(`${osc}codegraph-census/1 `);
+  const end = seen.indexOf("\x1b\\", at);
+  assert.ok(
+    at >= 0 && end > at,
+    `CONTROL: the terminal got a census line: ${JSON.stringify(seen)}`
+  );
+  const line = seen.slice(at + osc.length, end);
+  // A container runtime ends a log record at a newline alone; the terminal driver sends the newline as \r\n.
+  assert.equal(
+    seen.slice(Math.max(0, at - 5), end + 6),
+    `\x1b7\x1b[A${osc}${line}\x1b\\\r\n\x1b8`,
+    "save, up one row, the line, a newline, restore"
+  );
+  assert.match(line, / repo=none .* walk=complete /);
 });
 
 test("the gc loop writes its lines to the log after each pass", async () => {

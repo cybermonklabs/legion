@@ -39,9 +39,9 @@
 // container's TTY; in a Legion issue pod on a microVM /proc/1 is the launcher, whose error output is the container's;
 // in a Legion issue pod on gVisor /proc/1 is the role's role-init, whose error output the launcher copies to its own
 // with the prefix "<role>: ". Not /proc/1/fd/1: in a gVisor role that runs its agent over the agent protocol,
-// role-init's output is the protocol's pipe. On a terminal the line goes inside an operating system command sequence
-// that a terminal ignores, so a person attached to the pod sees nothing and the log keeps the bytes; elsewhere it is a
-// line of its own.
+// role-init's output is the protocol's pipe. On a terminal (terminalLine) the line goes inside an operating system
+// command sequence that a terminal ignores, so a person attached to the pod sees nothing and the log keeps the bytes;
+// elsewhere it is a line of its own.
 import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -416,6 +416,16 @@ export function parseLines(text) {
   return found;
 }
 
+// A line as it goes to a terminal: save the cursor, up one row, the line inside an operating system command sequence
+// (OSC 6812, which a terminal ignores), a newline, restore the cursor. The container runtime ends a log record only at
+// a newline, so without one the line waits in the runtime's buffer until another writer prints one: in a session job
+// pod six passes waited six minutes. Up first, so the newline returns to the row it left and never scrolls; the
+// restore puts back the row and the column that the newline's carriage return moved. omp's own image placement uses
+// the same save, up and restore. One write, so no other writer's bytes land between the save and the restore.
+export function terminalLine(line) {
+  return `\x1b7\x1b[A\x1b]6812;${line}\x1b\\\n\x1b8`;
+}
+
 // Writes the lines where CODEGRAPH_BASES_CENSUS_LOG says (see the header): { route, lines } or { route, error }. One
 // write per line, each far below PIPE_BUF, so no other writer's bytes land inside it. Never blocks on a full pipe.
 export function writeReport(lines, env = process.env) {
@@ -432,7 +442,7 @@ export function writeReport(lines, env = process.env) {
     const terminal = tty.isatty(fd);
     for (const fields of lines) {
       const line = formatLine(fields);
-      fs.writeSync(fd, terminal ? `\x1b]6812;${line}\x1b\\` : `${line}\n`);
+      fs.writeSync(fd, terminal ? terminalLine(line) : `${line}\n`);
     }
     return { route: terminal ? "terminal" : "stream", lines: lines.length };
   } catch (error) {

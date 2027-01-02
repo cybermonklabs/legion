@@ -139,9 +139,12 @@ function asLegionLog(w) {
   const lines = fs.readFileSync(w.log, "utf8").split("\n").filter(Boolean);
   return `${AGENT_NOISE}${lines.map((l) => `worker: ${l}\n`).join("")}${AGENT_NOISE}`;
 }
+// A session pod's log as the runtime records its terminal: each census line ends its record (the runtime drops the
+// \r of the terminal's \r\n), and the cursor restore after it begins the next record.
 function asSessionLog(w) {
   const lines = fs.readFileSync(w.log, "utf8").split("\n").filter(Boolean);
-  return `\x1b[2J TUI ${lines.map((l) => `\x1b]6812;${l}\x1b\\`).join("TUI ")} more TUI\r\n`;
+  const framed = lines.map((l) => `\x1b7\x1b[A\x1b]6812;${l}\x1b\\\n\x1b8`);
+  return `\x1b[2J TUI ${framed.join("TUI ")} more TUI\n`;
 }
 
 // The two check lines of the collector's output: { r10: {verdict, podsRead, ...}, r19: {...} }, read here.
