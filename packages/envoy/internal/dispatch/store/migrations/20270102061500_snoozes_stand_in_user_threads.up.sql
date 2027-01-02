@@ -12,6 +12,8 @@ lock table user_threads, user_ask_snooze in access exclusive mode nowait;
 
 alter table user_threads
   add column snoozed_until timestamptz,
+  -- Each read of a part in a thread asks for a read_through since legion-envoy-v91.0.0.
+  -- squawk-ignore ban-drop-not-null
   alter column read_through drop not null,
   add constraint user_threads_snooze_alone check (
     read_through is not null
@@ -49,7 +51,10 @@ begin
 end
 $$;
 
+-- Each of the two reads the table once, under the lock that this file holds, as the comparison above does.
+-- squawk-ignore constraint-missing-not-valid
 alter table user_threads validate constraint user_threads_snooze_alone;
+-- squawk-ignore constraint-missing-not-valid
 alter table user_threads validate constraint user_threads_snoozed_kind;
 
 create function user_threads_snooze_states_old() returns trigger
