@@ -350,6 +350,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A previous test can run a subtest for each column of a table and fail the one for a column it does not know, as 49.0.0's `TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement` does, and such a subtest has no untouched result to compare with.
   The check prints each such name as left out, whether or not a subtest of that name runs, since `go test` reports no subtest that its skip pattern leaves out.
   It reports identical failures on both schemas as uncovered cases.
+  It ends its comparison with one line that counts and names those tests, subtests and package outputs, or counts 0, and on GitHub Actions a count above 0 is also a warning annotation of the run.
+  A parent test and each of its subtests that fails count one each.
   A failure is identical when the test wrote the same output on both schemas, with the result lines of its subtests in name order.
   For a test that fails on both schemas, the comparison keeps every line the test writes: its result lines, the `t.Log`, `t.Error`, `t.Fatal` and `T.Output` lines that start with four spaces, and all panic or timeout output from its first `panic: ` or `fatal error: ` line on.
   It replaces only each run's own database names and the duration of a result line that `go test -json` frames for that test, when the test's result event holds the same duration.
