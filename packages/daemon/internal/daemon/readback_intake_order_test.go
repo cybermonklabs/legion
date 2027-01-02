@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -109,8 +110,19 @@ func TestReadbackHoldsOneIssuesSecondReadBehindItsFirstAndLeavesAnotherIssueFree
 	}
 }
 
-func TestReadbackAFalseFutureSequenceBlocksNeitherTheNextTaskStartNorTheHeldListing(t *testing.T) {
-	t.Parallel()
+type readbackTaskStart struct {
+	r       *busRig
+	issue   string
+	genuine busEvent
+	forged  busEvent
+	enabled *atomic.Bool
+	listing chan struct{}
+	release func()
+	spawned func() bool
+}
+
+func newReadbackTaskStart(t *testing.T, holdListing bool, event func(r *busRig, issue string, seq int64) busEvent) *readbackTaskStart {
+	t.Helper()
 	const (
 		taskID = "work"
 		block  = "5f0b7c1e-2c4d-4a7b-9d41-6e0d2a9c3b10"
@@ -125,22 +137,21 @@ func TestReadbackAFalseFutureSequenceBlocksNeitherTheNextTaskStartNorTheHeldList
 		return r.records.PutSlot(ctx, tx, record.Slot{Issue: issue, AdmittedAt: time.Now().UTC()})
 	})
 	r.board.feed(issue, 1)
-	genuine := r.storeNext(issue, func(seq int64) busEvent { return r.issueUpdated(issue, "in_progress", seq) })
-	forged := r.issueUpdated(issue, "in_progress", 50)
-
-	var enabled atomic.Bool
+	s := &readbackTaskStart{r: r, issue: issue, enabled: new(atomic.Bool), listing: make(chan struct{})}
+	s.genuine = r.storeNext(issue, func(seq int64) busEvent { return event(r, issue, seq) })
+	s.forged = event(r, issue, 50)
 	var mu sync.Mutex
 	var team string
-	listEntered, releaseList := make(chan struct{}), make(chan struct{})
 	var listOnce sync.Once
-	releaseListing := sync.OnceFunc(func() { close(releaseList) })
-	defer releaseListing()
+	releaseList := make(chan struct{})
+	s.release = sync.OnceFunc(func() { close(releaseList) })
+	t.Cleanup(s.release)
 	path := "/api/v2/issues/" + issue
 	definition := map[string]any{"id": taskID, "block_id": block, "role": "implementer", "type": "implementation",
 		"needs": []string{}, "attests": []string{}, "merges": false}
 	cutoverBoard(r, func(w http.ResponseWriter, req *http.Request) bool {
-		if req.Method == http.MethodGet && req.URL.Path == "/api/v2/issues" {
-			listOnce.Do(func() { close(listEntered) })
+		if holdListing && req.Method == http.MethodGet && req.URL.Path == "/api/v2/issues" {
+			listOnce.Do(func() { close(s.listing) })
 			select {
 			case <-releaseList:
 			case <-req.Context().Done():
@@ -153,11 +164,11 @@ func TestReadbackAFalseFutureSequenceBlocksNeitherTheNextTaskStartNorTheHeldList
 		var answer any
 		switch {
 		case cutoverSnapshot(req, issue):
-			if !enabled.Load() {
+			if !s.enabled.Load() {
 				writeCutoverSnapshot(t, w, r.cfg.Project, issue, 1)
 				return true
 			}
-			revision := genuine.Seq
+			revision := s.genuine.Seq
 			task := map[string]any{"id": taskID, "key": block, "role": "implementer", "serves": nil, "merge_occurrence": nil,
 				"child": nil, "readiness_revision": revision, "ready": true, "launch_ready": false, "cancelled": false}
 			attempts := []any{}
@@ -183,8 +194,8 @@ func TestReadbackAFalseFutureSequenceBlocksNeitherTheNextTaskStartNorTheHeldList
 				Request   string `json:"request_id"`
 				Readiness int64  `json:"readiness_revision"`
 			}
-			if err := json.NewDecoder(req.Body).Decode(&take); err != nil || take.Team == "" || take.Request == "" || take.Readiness != genuine.Seq || !enabled.Load() {
-				t.Errorf("the take of %s carried %+v, decode error %v; want readiness %d", issue, take, err, genuine.Seq)
+			if err := json.NewDecoder(req.Body).Decode(&take); err != nil || take.Team == "" || take.Request == "" || take.Readiness != s.genuine.Seq || !s.enabled.Load() {
+				t.Errorf("the take of %s carried %+v, decode error %v; want readiness %d", issue, take, err, s.genuine.Seq)
 				w.WriteHeader(http.StatusBadRequest)
 				return true
 			}
@@ -209,36 +220,74 @@ func TestReadbackAFalseFutureSequenceBlocksNeitherTheNextTaskStartNorTheHeldList
 		}
 		return true
 	})
+	s.spawned = func() bool {
+		return slices.ContainsFunc(r.rt.Calls(), func(call fake.Call) bool {
+			return call.Method == "Spawn" && call.Spec.Issue == issue && call.Spec.Role == claim.RoleImplementer
+		})
+	}
+	return s
+}
+
+func readbackTaskChanged(r *busRig, issue string, seq int64) busEvent {
+	return r.event(issue, report.TaskChangedEvent, seq, busSession, map[string]any{"task": "work"})
+}
+
+func TestReadbackAFalseFutureSequenceBlocksNeitherTheNextTaskStartNorTheHeldListing(t *testing.T) {
+	t.Parallel()
+	s := newReadbackTaskStart(t, true, func(r *busRig, issue string, seq int64) busEvent { return r.issueUpdated(issue, "in_progress", seq) })
+	r, issue, genuine, forged := s.r, s.issue, s.genuine, s.forged
 	_, cancel, done := runTo(t, r.cfg, r.bootOverrides(), r.logs)
 	t.Cleanup(func() { stopRun(t, cancel, done, r.logs, stopHangGuard(stopBudget)) })
-	testwait.ReceiveWithin(t, taskCutoverObservation, "the boot's roster listing", "the notices go out while the listing is held", listEntered)
-	enabled.Store(true)
+	testwait.ReceiveWithin(t, taskCutoverObservation, "the boot's roster listing", "the notices go out while the listing is held", s.listing)
+	s.enabled.Store(true)
 	forgedStream := r.publish(forged)
 	genuineStream := r.publish(genuine)
 	testwait.WithinPolling(t, taskCutoverObservation, testwait.Poll, "JetStream to deliver both notices while the listing is held", func() bool {
 		return readbackConsumer(t, r).Delivered.Stream >= genuineStream
 	})
-	releaseListing()
-	spawned := func() bool {
-		return slices.ContainsFunc(r.rt.Calls(), func(call fake.Call) bool {
-			return call.Method == "Spawn" && call.Spec.Issue == issue && call.Spec.Role == claim.RoleImplementer
-		})
-	}
-	if !testwait.Holds(2*taskCutoverObservation, testwait.Poll, spawned) {
+	s.release()
+	if !testwait.Holds(2*taskCutoverObservation, testwait.Poll, s.spawned) {
 		t.Errorf("no implementer started for %s after the genuine notice of event %d at sequence %d, behind a notice of absent event %d claiming sequence %d",
 			issue, genuine.ID, genuine.Seq, forged.ID, forged.Seq)
 	}
 	if !testwait.Holds(taskCutoverObservation, testwait.Poll, func() bool { return len(r.lines(bootPassLine, nil)) > 0 }) {
 		t.Errorf("the boot's first roster pass did not finish once its held listing was released")
 	}
-	floor := func() bool { return readbackConsumer(t, r).AckFloor.Stream >= genuineStream }
-	if !testwait.Holds(3*taskCutoverObservation, testwait.Poll, floor) {
-		info := readbackConsumer(t, r)
-		t.Errorf("the notice of absent event %d at stream %d still holds the acknowledgment floor at %d below the genuine notice at %d; %d wait for acknowledgment",
-			forged.ID, forgedStream, info.AckFloor.Stream, genuineStream, info.NumAckPending)
-	}
+	info := readbackConsumer(t, r)
+	t.Logf("forged=%d stream=%d genuine=%d stream=%d ack floor %d, %d awaiting acknowledgment", forged.ID, forgedStream, genuine.ID, genuineStream,
+		info.AckFloor.Stream, info.NumAckPending)
 	readbackRequireReceipts(t, r, forged.ID, 0)
 	if got := r.recorded(issue).LastDispatchSeq; got >= forged.Seq {
 		t.Errorf("%s records sequence %d, the false sequence of the notice of absent event %d", issue, got, forged.ID)
 	}
+}
+
+func TestReadbackARetryingNoticeDoesNotDelayALaterGenuineNoticeOfTheSameIssue(t *testing.T) {
+	t.Parallel()
+	s := newReadbackTaskStart(t, false, readbackTaskChanged)
+	r, issue, genuine, forged := s.r, s.issue, s.genuine, s.forged
+	r.boot()
+	s.enabled.Store(true)
+	forgedStream := r.publish(forged)
+	testwait.WithinPolling(t, taskCutoverObservation, testwait.Poll, "the notice of absent event to be read and returned", func() bool {
+		return len(r.board.idReadsOf(forged.ID)) > 0
+	})
+	genuineStream := r.publish(genuine)
+	if !testwait.Holds(taskCutoverObservation, testwait.Poll, s.spawned) {
+		t.Fatalf("no implementer started for %s after the genuine notice of event %d at sequence %d while the notice of absent event %d claiming sequence %d retried",
+			issue, genuine.ID, genuine.Seq, forged.ID, forged.Seq)
+	}
+	info := readbackConsumer(t, r)
+	t.Logf("forged=%d stream=%d genuine=%d stream=%d delivered %d ack floor %d, %d awaiting acknowledgment", forged.ID, forgedStream, genuine.ID, genuineStream,
+		info.Delivered.Stream, info.AckFloor.Stream, info.NumAckPending)
+	if info.AckFloor.Stream >= forgedStream {
+		t.Errorf("the notice of absent event %d at stream message %d was acknowledged (ack floor %d) before the task started; want it still retrying", forged.ID, forgedStream, info.AckFloor.Stream)
+	}
+	if owed := r.lines(intake.DispatchNoticeOwedLine, map[string]any{"event_id": intake.DispatchEventID(forged.ID)}); len(owed) != 0 {
+		t.Errorf("the task started only after the notice of absent event %d was kept for a read-back: %+v", forged.ID, owed)
+	}
+	if reads := r.board.idReadsOf(genuine.ID); len(reads) == 0 || reads[0].Issue != issue {
+		t.Errorf("the reads of the genuine event %d = %+v, want a read under %s", genuine.ID, reads, issue)
+	}
+	readbackRequireReceipts(t, r, forged.ID, 0)
 }

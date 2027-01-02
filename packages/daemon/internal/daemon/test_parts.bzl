@@ -179,6 +179,9 @@ _READBACK_INTAKE = {
     "daemon_readback_stored_parent_change_test": "TestReadbackQueuesTheRootsOfAParentChangeOnlyDispatchStores",
     "daemon_readback_claimed_parent_change_test": "TestReadbackQueuesNoRootForAParentChangeOnlyTheNoticeClaims",
     "daemon_readback_stored_lifecycle_test": "TestReadbackTakesTheStoredLifecycleLabelsAndPriority",
+    "daemon_readback_retrying_notice_test": "TestReadbackARetryingNoticeDoesNotDelayALaterGenuineNoticeOfTheSameIssue",
+    "daemon_readback_owed_notice_taken_test": "TestReadbackANoticeKeptWhileItsWorkflowLagsTakesEffectOnceTheWorkflowReachesIt",
+    "daemon_readback_owed_notice_absent_test": "TestReadbackAKeptNoticeWhoseEventStaysAbsentIsWarnedOnceTheWorkflowReachesIt",
 }
 
 _READBACK_CLOSE_RANK = {

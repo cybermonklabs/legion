@@ -78,6 +78,8 @@ type taskIssueQueue struct {
 	pass            *rosterPass
 	retryReplays    []listedReplay
 	retryAdmissions map[string]bool
+	owedWake        chan struct{}
+	owedIssues      sync.Map
 
 	// The notice composition offers delivery only while this exact parent task owns the remedy.
 	offerClosedChildCheckNotice func(context.Context, pgx.Tx, string, record.ClosedChildCheckNotice) error
@@ -89,7 +91,8 @@ func newTaskIssueQueue(w *workflowRuntime, client dispatch.TaskIssueClient, appl
 		return nil, err
 	}
 	return &taskIssueQueue{engine: workers, work: w, client: client, apply: apply, issues: make(map[string]*pendingTaskIssue),
-		outside: make(taskIssueLinks), teamSources: make(taskIssueLinks), room: make(chan struct{}), roster: make(chan struct{}, 1)}, nil
+		outside: make(taskIssueLinks), teamSources: make(taskIssueLinks), room: make(chan struct{}), roster: make(chan struct{}, 1),
+		owedWake: make(chan struct{}, 1)}, nil
 }
 
 func (q *taskIssueQueue) offer(ctx context.Context, hint intake.IssueHint, complete func(error)) bool {
@@ -109,7 +112,7 @@ func (q *taskIssueQueue) offerIssue(ctx context.Context, hint intake.IssueHint, 
 	discoverOutside := local && hint.Kind == report.TaskDependencyChangedEvent
 	refreshRank := local && (discoverOutside || hint.Kind == "plan.recorded" || hint.Kind == "pull_request.finalized" ||
 		hint.Kind == "issue.pull_request_attribution_changed")
-	coalesce := hint.Reload && replayGuard == nil
+	coalesce := hint.Reload && replayGuard == nil && (hint.Event <= 0 || hint.Revision <= 0)
 	if coalesce && pending.reload != nil {
 		pending.reload.discoverOutside = pending.reload.discoverOutside || discoverOutside
 		pending.reload.refreshRank = pending.reload.refreshRank || refreshRank
@@ -255,6 +258,7 @@ const dispatchNoticeSource = "dispatch-notice"
 
 type notifiedEvent struct {
 	hint     intake.IssueHint
+	read     bool
 	numbered bool
 	absent   bool
 	settled  bool
@@ -294,10 +298,10 @@ func (q *taskIssueQueue) readNotifiedEvent(ctx context.Context, hint intake.Issu
 			return notifiedEvent{}, err
 		}
 		if matched {
-			return notifiedEvent{hint: stored, numbered: true}, nil
+			return notifiedEvent{hint: stored, read: true, numbered: true}, nil
 		}
 	}
-	return notifiedEvent{hint: hint, absent: true}, nil
+	return notifiedEvent{hint: hint, read: true, absent: true}, nil
 }
 
 func (q *taskIssueQueue) settleNotice(ctx context.Context, event int64) error {
@@ -324,10 +328,16 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 	}
 	if _, behind := err.(workflowBehindError); behind && ctx.Err() == nil &&
 		hint.Event > 0 && hint.Revision > 0 && claim.KeyOfProject(q.work.dispatchProject, hint.Issue) {
-		return &intake.DispatchEventUnconfirmedError{Issue: hint.Issue, Event: hint.Event, Revision: hint.Revision, Err: err}
+		return &intake.DispatchEventUnconfirmedError{Issue: hint.Issue, Event: hint.Event, Revision: hint.Revision,
+			Read: notified.read, Found: notified.numbered, Err: err}
 	}
 	if err == nil && notified.numbered && ctx.Err() == nil {
-		return q.settleNotice(ctx, hint.Event)
+		err = q.settleNotice(ctx, hint.Event)
+	}
+	if err == nil && ctx.Err() == nil {
+		if _, owed := q.owedIssues.Load(hint.Issue); owed {
+			wake(q.owedWake)
+		}
 	}
 	return err
 }
@@ -620,10 +630,13 @@ func (q *taskIssueQueue) wakeQueuedRootsAfterParentChange(ctx context.Context, a
 		return err
 	}
 	for _, root := range roots {
+		q.work.log.Info(parentChangeQueuesRootLine, "issue", root.Key, "ancestor", ancestor)
 		q.wakeLifecycleIssue(ctx, root.Key)
 	}
 	return nil
 }
+
+const parentChangeQueuesRootLine = "issue worker: a parent change that Dispatch stores queues a read of a root beneath it"
 
 func (q *taskIssueQueue) applyTaskTreeEvidence(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint, readEvent taskIssueEventRead) error {
 	if !snapshot.Open || len(q.lifecycleHandlers) == 0 || q.work.records == nil || !claim.KeyOfProject(q.work.dispatchProject, hint.Issue) {
@@ -1090,6 +1103,7 @@ func (q *taskIssueQueue) recordedBeneath(ctx context.Context, key string) ([]str
 func (q *taskIssueQueue) configureIntake(spec *intake.ConsumerSpec) {
 	spec.OutsideIssue = q.tracksOutsideIssue
 	spec.HandoffIssue = q.offer
+	spec.OweIssueNotice = q.oweNotice
 	spec.ReplayIssue = q.offerIssue
 	spec.DispatchGap = func() {
 		q.requestRoster()
