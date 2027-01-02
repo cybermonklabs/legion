@@ -1,6 +1,9 @@
 package release
 
 import (
+	"encoding/json"
+	"fmt"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -49,5 +52,61 @@ func TestCarriersAreTheCallers(t *testing.T) {
 		if names = slices.Compact(names); !slices.Equal(names, carriers) {
 			t.Errorf("%s passes the plugins %q; carriers holds %q", caller.file, names, carriers)
 		}
+	}
+}
+
+// TestImageCommandsComeOnlyFromTheRelease: worker.Dockerfile copies nothing into /opt/legion/bin
+// under the name of a command the list installs in the image, so the image runs the released
+// binary that image-install writes there and no checked-in file that replaces it.
+func TestImageCommandsComeOnlyFromTheRelease(t *testing.T) {
+	root := filepath.Join("..", "..", "..", "..")
+	var list struct {
+		Binaries map[string]struct {
+			Image bool `json:"image"`
+		} `json:"binaries"`
+	}
+	if err := json.Unmarshal([]byte(get(t, filepath.Join(root, ".github", "legion-cli.json"))), &list); err != nil {
+		t.Fatal(err)
+	}
+	imaged := map[string]bool{}
+	for name, entry := range list.Binaries {
+		imaged[name] = entry.Image
+	}
+	if !imaged["dispatch"] {
+		t.Fatalf("the list installs no dispatch in the image: %v", imaged)
+	}
+	var copied []string
+	for number, line := range strings.Split(get(t, filepath.Join(root, "packages", "daemon", "docker", "worker.Dockerfile")), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 || fields[0] != "COPY" {
+			continue
+		}
+		var args []string
+		for _, field := range fields[1:] {
+			if !strings.HasPrefix(field, "--") {
+				args = append(args, field)
+			}
+		}
+		if len(args) < 2 {
+			continue
+		}
+		destination := args[len(args)-1]
+		var names []string
+		switch {
+		case strings.HasSuffix(destination, "/opt/legion/bin/"):
+			for _, source := range args[:len(args)-1] {
+				names = append(names, path.Base(source))
+			}
+		case strings.HasSuffix(path.Dir(destination), "/opt/legion/bin"):
+			names = append(names, path.Base(destination))
+		}
+		for _, name := range names {
+			if imaged[name] {
+				copied = append(copied, fmt.Sprintf("line %d copies %s", number+1, name))
+			}
+		}
+	}
+	if len(copied) > 0 {
+		t.Errorf("worker.Dockerfile puts a file at /opt/legion/bin under the name of a command the list installs in the image: %s", strings.Join(copied, "; "))
 	}
 }

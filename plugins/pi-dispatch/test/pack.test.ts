@@ -1,12 +1,5 @@
 import { beforeAll, describe, expect, test } from "bun:test";
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import * as path from "node:path";
 import {
   brokenSkillLinks,
@@ -15,8 +8,6 @@ import {
   oversizedFiles,
   skillLinks,
 } from "@legion/pi-shared/test/skills-guard";
-import { shellQuote } from "@legion/pi-shared/test/test-paths";
-import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 
@@ -39,7 +30,6 @@ describe("the packed @sjawhar/pi-dispatch", () => {
   let tarball = "";
   let listing: string[] = [];
   let unpacked = "";
-  let noInstallPath = "";
 
   beforeAll(() => {
     const pack = Bun.spawnSync(
@@ -64,28 +54,20 @@ describe("the packed @sjawhar/pi-dispatch", () => {
     expect(
       Bun.spawnSync(["tar", "xzf", tarball, "-C", unpacked, "--strip-components=1"]).exitCode
     ).toBe(0);
-    const bin = path.join(work, "no-install-bin");
-    mkdirSync(bin);
-    writeFileSync(
-      path.join(bin, "bun"),
-      `#!/bin/sh\nexec ${shellQuote(process.execPath)} --no-install "$@"\n`
-    );
-    chmodSync(path.join(bin, "bun"), 0o755);
-    noInstallPath = `${bin}:${process.env.PATH ?? ""}`;
   });
 
   const entry = (name: string) => listing.find((line) => line.endsWith(` package/${name}`));
 
-  test("ships an executable bin/dispatch, both bundles and their notices, none writable by group or others", () => {
-    expect(entry("bin/dispatch")).toStartWith("-rwxr-xr-x ");
-    for (const shipped of ["dist/dispatch.js", "dist/extension.js", "dist/THIRD_PARTY_NOTICES"]) {
+  test("ships the extension bundle and its notices, none writable by group or others, and no TypeScript dispatch: no dist/dispatch.js and no bin/ until the release's carry adds the launcher", () => {
+    for (const shipped of ["dist/extension.js", "dist/THIRD_PARTY_NOTICES"]) {
       expect({ shipped, entry: entry(shipped)?.slice(0, 11) }).toEqual({
         shipped,
         entry: "-rw-r--r-- ",
       });
     }
     expect(listing.filter((line) => /^.{5}w|^.{8}w/.test(line))).toEqual([]);
-    expect(readdirSync(path.join(unpacked, "bin"))).toEqual(["dispatch"]);
+    expect(listing.filter((line) => / package\/(bin\/|dist\/dispatch\.js$)/.test(line))).toEqual([]);
+    expect(existsSync(path.join(unpacked, "bin"))).toBe(false);
   });
 
   test("the packed manifest points the host at the bundled extension, the skills and bin/", () => {
@@ -130,45 +112,7 @@ describe("the packed @sjawhar/pi-dispatch", () => {
     expect(oversizedFiles(shipped)).toEqual([]);
   });
 
-  test("a bin/dispatch whose bundle lacks a package fails under the no-install PATH", () => {
-    const plugin = path.join(work, "lacking");
-    mkdirSync(path.join(plugin, "bin"), { recursive: true });
-    mkdirSync(path.join(plugin, "dist"), { recursive: true });
-    writeFileSync(
-      path.join(plugin, "bin/dispatch"),
-      readFileSync(path.join(unpacked, "bin/dispatch"))
-    );
-    chmodSync(path.join(plugin, "bin/dispatch"), 0o755);
-    writeFileSync(
-      path.join(plugin, "dist/dispatch.js"),
-      'import isNumber from "is-number";\nconsole.log(isNumber(1));\n'
-    );
-    const run = Bun.spawnSync([path.join(plugin, "bin/dispatch")], {
-      env: { PATH: noInstallPath, HOME: work },
-    });
-    expect(run.exitCode).not.toBe(0);
-    expect(run.stderr.toString()).toContain("is-number");
-  });
-
-  test("bin/dispatch --help runs the bundled command under the no-install PATH", () => {
-    const help = Bun.spawnSync([path.join(unpacked, "bin/dispatch"), "--help"], {
-      env: {
-        ...bunCacheOff,
-        PATH: noInstallPath,
-        HOME: work,
-        DISPATCH_HOST: "omp",
-        DISPATCH_SESSION_ID: "pack-check",
-      },
-      stderr: "pipe",
-    });
-    expect({ exit: help.exitCode, stderr: help.stderr.toString() }).toEqual({
-      exit: 0,
-      stderr: "",
-    });
-    expect(help.stdout.toString()).toStartWith("Usage: dispatch ");
-  });
-
-  test("the notices name every third-party package the dispatch bundle inlines", () => {
+  test("the notices name every third-party package the extension bundle inlines", () => {
     const notices = readFileSync(path.join(unpacked, "dist/THIRD_PARTY_NOTICES"), "utf8");
     const listed = new Set(
       notices.split("\n").flatMap((line) => {
@@ -176,21 +120,11 @@ describe("the packed @sjawhar/pi-dispatch", () => {
         return name === undefined ? [] : [name];
       })
     );
-    const inlined = (bundle: string) =>
-      new Set(
-        [
-          ...readFileSync(path.join(unpacked, bundle), "utf8").matchAll(
-            /^\/\/ \S*node_modules\/((?:@[^/]+\/)?[^/]+)\//gm
-          ),
-        ].map((match) => match[1] as string)
-      );
-    const dispatch = inlined("dist/dispatch.js");
-    expect(dispatch.size).toBeGreaterThan(0);
-    for (const bundle of ["dist/dispatch.js", "dist/extension.js"]) {
-      expect({
-        bundle,
-        unlisted: [...inlined(bundle)].filter((name) => !listed.has(name)),
-      }).toEqual({ bundle, unlisted: [] });
-    }
+    const inlined = [
+      ...readFileSync(path.join(unpacked, "dist/extension.js"), "utf8").matchAll(
+        /^\/\/ \S*node_modules\/((?:@[^/]+\/)?[^/]+)\//gm
+      ),
+    ].map((match) => match[1] as string);
+    expect(inlined.filter((name) => !listed.has(name))).toEqual([]);
   });
 });

@@ -35,6 +35,7 @@ go_test(
         "ship_test.go",
     ],
     data = [
+        "//:.github/legion-cli.json",  # keep
         "//:.github/workflows/dispatch-grant-backfill.yaml",  # keep
         "//:.github/workflows/release.yaml",  # keep
         "//packages/daemon:docker/worker.Dockerfile",  # keep

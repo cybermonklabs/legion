@@ -1037,6 +1037,7 @@ _RELEASE_WORKFLOW_DATA = [
     ".github/release-version-args.json",
     ".github/scripts/ci-tools.sh",
     ".github/scripts/release-bump.sh",
+    ".github/scripts/release-check-packed-dispatch.sh",
     ".github/scripts/release-check-packed-repository.sh",
     ".github/scripts/release-cipher-manifest.sh",
     ".github/scripts/release-claude-envoy-manifest-repository.sh",

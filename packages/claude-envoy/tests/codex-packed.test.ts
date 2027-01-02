@@ -78,49 +78,14 @@ afterAll(async () => {
   await rm(scratch, { recursive: true, force: true })
 }, 60_000)
 
-async function dispatchProblems(tar: string, name: string): Promise<string[]> {
-  const modules = join(scratch, name, "node_modules")
-  const installed = join(modules, "@sjawhar", "codex-envoy")
-  await mkdir(installed, { recursive: true })
-  await ran(["tar", "-xzpf", tar, "-C", installed, "--strip-components=1"], scratch)
-  const problems: string[] = []
+test("the pack holds no TypeScript dispatch, and its bin still names bin/dispatch for the launcher the release's carry adds", async () => {
+  const listed = await ran(["tar", "-tzf", tarball], scratch)
+  const members = listed.stdout.split("\n").filter((member) => /^package\/(bin\/|dist\/dispatch\.js$)/.test(member))
+  const installed = join(scratch, "installed")
+  await mkdir(installed)
+  await ran(["tar", "-xzpf", tarball, "-C", installed, "--strip-components=1"], scratch)
   const manifest = JSON.parse(await readFile(join(installed, "package.json"), "utf8"))
-  if (manifest.bin?.dispatch !== "bin/dispatch") {
-    problems.push(`package.json's bin is ${JSON.stringify(manifest.bin)}, not bin/dispatch`)
-  }
-  const shim = join(installed, "bin", "dispatch")
-  const mode = await stat(shim).then(
-    (entry) => entry.mode & 0o777,
-    () => null,
-  )
-  if (mode === null) return [...problems, "it holds no package/bin/dispatch"]
-  if ((mode & 0o111) !== 0o111) {
-    return [...problems, `package/bin/dispatch has mode ${mode.toString(8)}, not executable by all`]
-  }
-  const link = join(modules, ".bin", "dispatch")
-  await mkdir(join(modules, ".bin"))
-  await symlink(join("..", "@sjawhar", "codex-envoy", "bin", "dispatch"), link)
-  for (const [how, path] of [
-    ["bin/dispatch", shim],
-    ["node_modules/.bin/dispatch", link],
-  ] as const) {
-    const result = await run([path, "--help"], join(scratch, name), {
-      PATH: process.env["PATH"] ?? "",
-      HOME: join(scratch, name),
-    })
-    if (
-      result.exitCode !== 0 ||
-      result.stderr !== "" ||
-      !result.stdout.startsWith("Usage: dispatch ")
-    ) {
-      problems.push(`${how} --help exited ${result.exitCode}: ${result.stderr.trim()}`)
-    }
-  }
-  return problems
-}
-
-test("the packed bin/dispatch runs the bundled CLI, as the installed plugin's and as npm's link to the package bin", async () => {
-  expect(await dispatchProblems(tarball, "installed")).toEqual([])
+  expect({ members, bin: manifest.bin }).toEqual({ members: [], bin: { dispatch: "bin/dispatch" } })
 }, 60_000)
 
 test.each([

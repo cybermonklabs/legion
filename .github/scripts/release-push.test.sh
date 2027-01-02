@@ -505,7 +505,7 @@ mkdir -p "$tars"
 plugin_tree() {
   local dir=$1 marker=$2 file role plugin
   local helpers=legion/roles/implementer/superpowers/skills
-  local files=(dist/envoy-channel.js dist/session-hook.js dist/session-title-hook.js dist/dispatch.js
+  local files=(dist/envoy-channel.js dist/session-hook.js dist/session-title-hook.js
     dist/THIRD_PARTY_NOTICES legion/codex-role-server.js legion/THIRD_PARTY_NOTICES)
   for role in architect planner implementer tester reviewer merger controller; do
     for plugin in legion superpowers compound-engineering; do
@@ -595,20 +595,20 @@ check_refused "an empty agent" "member legion/roles/tester/agents/deep-worker\.m
 built_tar symlink rebuilt 'ln -s envoy-channel.js dist/link.js'
 check_built "$tars/symlink.tar"
 check_refused "a symlink member" "member dist/link\.js of .*symlink\.tar is a symlink"
-built_tar hardlink rebuilt 'ln dist/dispatch.js dist/dispatch-copy.js'
+built_tar hardlink rebuilt 'ln dist/session-hook.js dist/session-hook-copy.js'
 check_built "$tars/hardlink.tar"
-check_refused "a hard link member" "member dist/dispatch[-a-z]*\.js of .*hardlink\.tar is a hard link"
-built_tar dotdot rebuilt '' --transform 's,^dist/dispatch\.js$,../dispatch.js,' dist legion
-check "the ../ tar holds ../dispatch.js" "$(contains "$(tar -tf "$tars/dotdot.tar" 2>/dev/null)" '^\.\./dispatch\.js$')"
+check_refused "a hard link member" "member dist/session-hook[-a-z]*\.js of .*hardlink\.tar is a hard link"
+built_tar dotdot rebuilt '' --transform 's,^dist/session-hook\.js$,../session-hook.js,' dist legion
+check "the ../ tar holds ../session-hook.js" "$(contains "$(tar -tf "$tars/dotdot.tar" 2>/dev/null)" '^\.\./session-hook\.js$')"
 check_built "$tars/dotdot.tar"
-check_refused "a ../ member" "member \.\./dispatch\.js of .* has a '\.\.' component"
-built_tar dotdot-inner rebuilt '' --transform 's,^dist/dispatch\.js$,dist/../../dispatch.js,' dist legion
+check_refused "a ../ member" "member \.\./session-hook\.js of .* has a '\.\.' component"
+built_tar dotdot-inner rebuilt '' --transform 's,^dist/session-hook\.js$,dist/../../session-hook.js,' dist legion
 check_built "$tars/dotdot-inner.tar"
-check_refused "a member climbing out through dist/../.." "member dist/\.\./\.\./dispatch\.js of .* has a '\.\.' component"
-built_tar absolute rebuilt '' --transform 's,^dist/dispatch\.js$,/dispatch.js,' -P dist legion
-check "the absolute tar holds /dispatch.js" "$(contains "$(tar -tf "$tars/absolute.tar" 2>/dev/null)" '^/dispatch\.js$')"
+check_refused "a member climbing out through dist/../.." "member dist/\.\./\.\./session-hook\.js of .* has a '\.\.' component"
+built_tar absolute rebuilt '' --transform 's,^dist/session-hook\.js$,/session-hook.js,' -P dist legion
+check "the absolute tar holds /session-hook.js" "$(contains "$(tar -tf "$tars/absolute.tar" 2>/dev/null)" '^/session-hook\.js$')"
 check_built "$tars/absolute.tar"
-check_refused "an absolute member" "member /dispatch\.js of .* is an absolute path"
+check_refused "an absolute member" "member /session-hook\.js of .* is an absolute path"
 built_tar readme rebuilt 'printf "x\n" > README.md' dist legion README.md
 check_built "$tars/readme.tar"
 check_refused "a member outside the two directories, README.md" "member README\.md of .* is not dist, legion or a path under them"
@@ -644,9 +644,9 @@ check_refused "a plugin no role loads" "member legion/roles/tester/other/ of .* 
 built_tar no-channel rebuilt 'rm dist/envoy-channel.js'
 check_built "$tars/no-channel.tar"
 check_refused "a tar missing dist/envoy-channel.js" ".*no-channel\.tar lacks dist/envoy-channel\.js, a file every build of the plugin holds"
-built_tar no-dispatch rebuilt 'rm dist/dispatch.js'
-check_built "$tars/no-dispatch.tar"
-check_refused "a tar missing dist/dispatch.js" ".*no-dispatch\.tar lacks dist/dispatch\.js, a file every build of the plugin holds"
+built_tar ts-dispatch rebuilt 'printf "x\n" > dist/dispatch.js'
+check_built "$tars/ts-dispatch.tar"
+check_refused "a tar holding the TypeScript dist/dispatch.js" "member dist/dispatch\.js of .*ts-dispatch\.tar is the TypeScript dispatch, which the Legion CLI launcher at bin/dispatch replaces"
 built_tar no-manifest rebuilt 'rm legion/roles/merger/superpowers/.claude-plugin/plugin.json'
 check_built "$tars/no-manifest.tar"
 check_refused "a tar missing a role's plugin manifest" ".*no-manifest\.tar lacks legion/roles/merger/superpowers/\.claude-plugin/plugin\.json"

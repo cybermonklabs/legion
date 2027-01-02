@@ -91,7 +91,7 @@ describe("parseMode", () => {
 describe("the built Codex plugin", () => {
   const root = temporaryDirectory("codex-plugin")
   const out = join(root, "codex-envoy")
-  const modeChecked = ["package.json", join("bin", "dispatch")]
+  const modeChecked = ["package.json"]
   const sourceState = (name: string) => {
     const file = join(packageRoot, "codex", name)
     const { mode, ino, ctimeMs, mtimeMs } = lstatSync(file)
@@ -129,13 +129,13 @@ describe("the built Codex plugin", () => {
     })
     expect(writable.map((path) => path.slice(out.length))).toEqual([])
     const modes = modeChecked.map((name) => lstatSync(join(out, name)).mode & 0o777)
-    expect(modes).toEqual([0o644, 0o755])
+    expect(modes).toEqual([0o644])
   })
 
   // If this test fails because it is brittle, delete it.
-  test("holds the manifests, the hooks, the skills and the given dist/", () => {
+  test("holds the manifests, the hooks, the skills and the given dist/, and no bin/ until the release's carry adds the launcher", () => {
     expect(readdirSync(out).sort()).toEqual(
-      [".codex-plugin", "README.md", "bin", "dist", "hooks", "package.json", "skills"].sort(),
+      [".codex-plugin", "README.md", "dist", "hooks", "package.json", "skills"].sort(),
     )
     expect(readFileSync(join(out, "dist", "envoy-channel.js"), "utf8")).toBe(
       "// a stand-in bundle\n",
