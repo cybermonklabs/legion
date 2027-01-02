@@ -71,7 +71,7 @@ func TestAnAddedCheckTaskSettlesOnlyOnItsAssignedResultAtTheProtectedMerge(t *te
 		i.checker("explicit", "implementer", "other", "", i.ref("deliver"))
 	status, body := i.relay(reverse)
 	i.refused("the relay of a check task that attests its merged work", status, body, "verify",
-		"cannot attest its implementation input work", selected, "verify", "explicit")
+		"cannot attest its implementation input work", selected)
 
 	quiet := i.report(explicit, merged, "")
 	i.pending(explicit, quiet, string(report.TaskWaiting), "after its report with no verdict")
@@ -240,7 +240,7 @@ func TestBothPlanWritersRefuseACheckTaskWithoutOneNamedMerge(t *testing.T) {
 	i.stage("both writers refused each ambiguous check task")
 
 	// A separate document keeps the block identities of the selected plan's document.
-	roleless := r.document("roleless.md", prodCTTask("work", "", "Implement the change.")+i.checker("verify", "", "protected", "", "#b-work"))
+	roleless := r.document("roleless.md", prodCTTask("work", "", "Implement the change.")+i.checker("verify", "", "protected", "", "dispatch://"+i.key+"/artifact/roleless-md#b-work"))
 	status, body := r.registerPlan(roleless, 1)
 	i.refused("the relay of a document with no task role", status, body, "verify", "names a check without a task role", held, "verify")
 	artifact, version := i.artifact, i.version
