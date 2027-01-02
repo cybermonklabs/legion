@@ -5,7 +5,7 @@ worker_stream_port: 13371
 advertise_host: ${PASS_THROUGH}
 daemon_url: http://${PASS_THROUGH}:13370
 state_dir: /legion/state
-operator_token_file: /etc/legion/operator-token
+operator_token_file: /legion/operator-token
 controller: daemon
 dispatch_url: http://${PASS_THROUGH}:8766
 dispatch_token_broker: true
