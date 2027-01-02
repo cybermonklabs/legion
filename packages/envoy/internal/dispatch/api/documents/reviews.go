@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -104,12 +105,12 @@ func (s *Server) recordArtifactReview(w http.ResponseWriter, r *http.Request, ve
 		}
 		readVersion = &number
 	}
-	s.recordReview(w, r, actor, input, readVersion)
+	s.recordReview(w, r, actor, input, readVersion, nil)
 }
 
-func (s *Server) recordReview(w http.ResponseWriter, r *http.Request, actor model.Actor, input createArtifactReviewInput, readVersion *int) {
+func (s *Server) recordReview(w http.ResponseWriter, r *http.Request, actor model.Actor, input createArtifactReviewInput, readVersion *int, readDocuments []model.AskApprovalDocument) {
 	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
-		s.recordReview(w, r, actor, input, readVersion)
+		s.recordReview(w, r, actor, input, readVersion, readDocuments)
 	}) {
 		return
 	}
@@ -183,6 +184,16 @@ func (s *Server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 			recorded, artifact.Name, *readVersion, recorded))
 		return
 	}
+	var requested []model.AskApprovalDocument
+	if request != nil && len(request.Documents) > 1 {
+		requested = request.Documents
+	}
+	if readDocuments != nil && !sameDocumentVersions(requested, readDocuments) {
+		core.WriteError(w, r, apicode.ReviewVersionMoved, fmt.Sprintf(
+			"the review would record %s, not %s: read the document again and review it",
+			documentVersionWords(requested), documentVersionWords(readDocuments)))
+		return
+	}
 	appended := []*model.Event{}
 	var askID *string
 	var dismissed asking.Dismissal
@@ -215,6 +226,28 @@ func (s *Server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 		graphkit.Of(s.Server).StoreDisplayTrees(r.Context(), artifact.ID, *reason)
 	}
 	routing.WriteJSON(w, http.StatusCreated, *review)
+}
+
+func sameDocumentVersions(requested, read []model.AskApprovalDocument) bool {
+	versions := func(documents []model.AskApprovalDocument) map[string]int {
+		held := make(map[string]int, len(documents))
+		for _, document := range documents {
+			held[document.ArtifactID] = document.Version
+		}
+		return held
+	}
+	return len(requested) == len(read) && maps.Equal(versions(requested), versions(read))
+}
+
+func documentVersionWords(documents []model.AskApprovalDocument) string {
+	if len(documents) == 0 {
+		return "no other document"
+	}
+	words := make([]string, len(documents))
+	for at, document := range documents {
+		words[at] = fmt.Sprintf("%s version %d", document.Name, document.Version)
+	}
+	return strings.Join(words, " and ")
 }
 
 type ApprovalRequestInput struct {

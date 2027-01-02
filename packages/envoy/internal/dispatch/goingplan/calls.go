@@ -646,14 +646,11 @@ func translateCall(lookups Lookups, row Row) (Call, error) {
 		if body == nil {
 			body = map[string]any{}
 		}
-		var shown map[string]json.RawMessage
-		_ = json.Unmarshal(row.Before, &shown)
-		for _, member := range slices.Sorted(maps.Keys(operation.Since.Sends)) {
-			value := shown[operation.Since.Sends[member]]
-			if len(value) == 0 || string(value) == "null" {
+		for _, value := range lookups.Catalogue.Sending(operation, row.Before) {
+			if string(value.Value) == "null" {
 				return Call{}, ErrNothingShown
 			}
-			body[member] = value
+			body[value.Name] = value.Value
 		}
 		if translated.Body, err = json.Marshal(body); err != nil {
 			return Call{}, err
