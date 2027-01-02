@@ -284,7 +284,7 @@ func (w *sightWalk) readMilestone() {
 func sightRunReportRow(route core.ApiRouteForTest) bool {
 	const run = "/api/v2/issues/{key}/runs/{run}"
 	return route.Method == http.MethodGet && slices.Contains([]string{run + "/launches/{number}", run + "/report", run + "/reports/{receipt}",
-		"/api/internal/issues/{key}/runs/{run}/reports/{receipt}"}, route.Pattern)
+		"/api/internal/issues/{key}/runs/{run}/reports/{receipt}", "/api/internal/issues/{key}/runs/{run}/launches/{number}"}, route.Pattern)
 }
 
 func holdSightWalkPart(t *testing.T) { holdSightWalkIn(t, sightWhilePrivate) }
