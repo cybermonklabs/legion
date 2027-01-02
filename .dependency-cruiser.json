@@ -476,6 +476,7 @@
           "^packages/dispatch/web/src/features/writes/discard-write\\.ts$",
           "^packages/dispatch/web/src/features/writes/draft-store\\.ts$",
           "^packages/dispatch/web/src/features/writes/earlier-conversation-write\\.ts$",
+          "^packages/dispatch/web/src/features/writes/kept-folds\\.ts$",
           "^packages/dispatch/web/src/features/writes/keyed-write\\.ts$",
           "^packages/dispatch/web/src/features/writes/read-hold\\.tsx$",
           "^packages/dispatch/web/src/features/writes/second-press\\.ts$",

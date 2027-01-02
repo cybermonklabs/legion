@@ -72,6 +72,7 @@ import { READING_PAPER, type RowAct, type RowHands, rowDomId, TreeRowItem } from
 import { withAnswered } from "./tree-answered";
 import { useRowCopy } from "./tree-copy";
 import { useReaderFirst, useTreeAfterAsks } from "./tree-first-paint";
+import { foldItems, opensFirst, pathTo, shownAt, useTreeFolds } from "./tree-folds";
 import { LinesNowProvider } from "./tree-line-now";
 import {
   drawnItems,
@@ -257,7 +258,31 @@ function ReadersTree({
   treeNow.current = tree;
   const threadMarks = useMemo(() => treeThreadMarks(tree), [tree]);
   const [selected, setSelected] = useState<string | null>(null);
-  const [folded, setFolded] = useState<ReadonlySet<string>>(() => new Set());
+  const onOthers = useMemo(
+    () => new Set(asks?.filter((ask) => waitsOnOthers(ask, reader)).map((ask) => ask.id)),
+    [asks, reader]
+  );
+  const {
+    folded,
+    foldUnder,
+    show: showFolded,
+    toggle: toggleFold,
+    unfoldAll,
+    unfoldUnder,
+  } = useTreeFolds({
+    issueKey,
+    opens: () =>
+      opensFirst(tree, {
+        maySettle,
+        onOthers,
+        reader,
+        target,
+        writing: lines.lines.map((line) => line.parent),
+      }),
+    read,
+    reader,
+    tree,
+  });
   const [answering, setAnswering] = useState<string | null>(null);
   const [zoom, setZoom] = useState<string | null>(null);
   const [menuRow, setMenuRow] = useState<string | null>(null);
@@ -315,10 +340,6 @@ function ReadersTree({
     () => treeMap(tree, maySettle, reader, askedBack),
     [askedBack, maySettle, reader, tree]
   );
-  const onOthers = useMemo(
-    () => new Set(asks?.filter((ask) => waitsOnOthers(ask, reader)).map((ask) => ask.id)),
-    [asks, reader]
-  );
   const [onOthersAtOpening, setOnOthersAtOpening] = useState<ReadonlySet<string>>();
   const { here, marks } = useTreePoint(
     tree,
@@ -360,41 +381,33 @@ function ReadersTree({
     [focusRow]
   );
 
-  const zoomTo = useCallback((id: string | null) => {
-    setZoom(id);
-    if (id === null) return;
-    setFolded((before) => {
-      if (!before.has(id)) return before;
-      const after = new Set(before);
-      after.delete(id);
-      return after;
-    });
-  }, []);
+  const zoomTo = useCallback(
+    (id: string | null) => {
+      setZoom(id);
+      if (id !== null) showFolded([id]);
+    },
+    [showFolded]
+  );
 
   const [showing, setShowing] = useState<{ id: string; into: boolean } | null>(null);
-  const showRow = useCallback((id: string, into = false) => {
-    const { rows } = treeNow.current;
-    if (!rows.has(id)) return;
-    setFolded((before) => {
-      let after: Set<string> | undefined;
-      const lowest = into ? id : rows.get(id)?.parent;
-      for (let up = lowest; up != null; up = rows.get(up)?.parent) {
-        if (!before.has(up)) continue;
-        after ??= new Set(before);
-        after.delete(up);
-      }
-      return after ?? before;
-    });
-    setZoom((now) => {
-      if (into) return id;
-      for (let at: string | null | undefined = id; at != null; at = rows.get(at)?.parent) {
-        if (at === now) return now;
-      }
-      return null;
-    });
-    setSelected(id);
-    setShowing({ id, into });
-  }, []);
+  const showRow = useCallback(
+    (id: string, into = false) => {
+      const { rows } = treeNow.current;
+      if (!rows.has(id)) return;
+      const path = pathTo(treeNow.current, id);
+      showFolded(into ? [id, ...path] : path);
+      setZoom((now) => {
+        if (into) return id;
+        for (let at: string | null | undefined = id; at != null; at = rows.get(at)?.parent) {
+          if (at === now) return now;
+        }
+        return null;
+      });
+      setSelected(id);
+      setShowing({ id, into });
+    },
+    [showFolded]
+  );
   useLayoutEffect(() => {
     if (showing === null || !itemOf.has(showing.id)) return;
     const element = document.getElementById(rowDomId(showing.id));
@@ -509,12 +522,13 @@ function ReadersTree({
       if (!window.matchMedia(TOUCH_FIRST).matches) lines.open({ after: null, parent: null });
       return;
     }
-    const id =
+    const at =
       lines.live !== null
         ? undefined
         : target !== null && tree.rows.has(target)
           ? target
           : landingOf(tree, reader, onOthers);
+    const id = at === undefined ? undefined : shownAt(tree, folded, at);
     if (id === undefined) {
       stopWatching.current();
       return;
@@ -527,6 +541,7 @@ function ReadersTree({
   }, [
     first,
     focusRow,
+    folded,
     lines,
     mayWrite,
     onOthers,
@@ -962,21 +977,14 @@ function ReadersTree({
       if (!mayWrite) return;
       if (kindsAt(parent).length === 0) return;
       const at = placeFor(parent);
-      if (at !== null) {
-        setFolded((before) => {
-          if (!before.has(at)) return before;
-          const after = new Set(before);
-          after.delete(at);
-          return after;
-        });
-      }
+      if (at !== null) showFolded([at]);
       const children = at === null ? [] : (tree.rows.get(at)?.children ?? []);
       const checks = children.filter((id) => tree.rows.get(id)?.kind === "check");
       const key = lines.open({ after: checks.at(-1) ?? null, parent: at });
       if (words !== undefined && words !== "") lines.type(key, words);
       setSelected(key);
     },
-    [kindsAt, lines, mayWrite, placeFor, tree.rows]
+    [kindsAt, lines, mayWrite, placeFor, showFolded, tree.rows]
   );
 
   const besidePost = useCallback(
@@ -1030,18 +1038,6 @@ function ReadersTree({
     else openUnder(row.id);
   }, [besidePost, lineOf, openBeside, openUnder, reader, reopenLineAt, selected, tree.rows]);
 
-  const toggleFold = useCallback((id: string, open?: boolean) => {
-    setFolded((before) => {
-      const isFolded = before.has(id);
-      const fold = open === undefined ? !isFolded : !open;
-      if (fold === isFolded) return before;
-      const after = new Set(before);
-      if (fold) after.add(id);
-      else after.delete(id);
-      return after;
-    });
-  }, []);
-
   const handsNow = useMemo<RowHands>(
     () => ({
       quote: (id: string, blocks: readonly string[]) => {
@@ -1078,8 +1074,9 @@ function ReadersTree({
         setMenuRow(null);
         const row = treeNow.current.rows.get(id);
         if (row === undefined) return;
-        if (act === "fold") {
-          toggleFold(id);
+        if (act === "fold" || act === "foldUnder" || act === "unfoldUnder") {
+          const fold = { fold: toggleFold, foldUnder, unfoldUnder }[act];
+          fold(id);
           select(id, false);
           return;
         }
@@ -1131,6 +1128,7 @@ function ReadersTree({
       copyRow,
       deleteRow,
       focusRowSoon,
+      foldUnder,
       holdDatePicker,
       leaveRow,
       moveRow,
@@ -1139,6 +1137,7 @@ function ReadersTree({
       select,
       startEdit,
       toggleFold,
+      unfoldUnder,
       writeLine,
       zoomTo,
     ]
@@ -1276,6 +1275,7 @@ function ReadersTree({
           : "own",
     enter,
     folded,
+    foldUnder,
     show: showRow,
     unsaved: unsavedRows,
     leave: () => {
@@ -1316,6 +1316,8 @@ function ReadersTree({
     startEdit,
     toggleFold,
     tree,
+    unfoldAll,
+    unfoldUnder,
   });
 
   const pressed = useRef<{ readonly selected: string | null; readonly touch: boolean }>(undefined);
@@ -1471,13 +1473,7 @@ function ReadersTree({
       items.push({ act: "reopen", words: TREE_WORDS.menu.reopen });
     }
     if (mayDelete(row)) items.push({ act: "delete", words: TREE_WORDS.menu.delete });
-    if (row.children.length > 0) {
-      items.push({
-        act: "fold",
-        keys: folded.has(row.id) ? "→" : "←",
-        words: folded.has(row.id) ? TREE_WORDS.menu.unfold : TREE_WORDS.menu.fold,
-      });
-    }
+    items.push(...foldItems(row, tree, folded));
     items.push({ act: "zoom", keys: ".", words: TREE_WORDS.menu.zoom });
     if (rowReference(row, issueKey, asks) !== undefined) {
       items.push({ act: "copy", words: TREE_WORDS.menu.copy });
