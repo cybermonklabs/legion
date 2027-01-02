@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -105,6 +106,41 @@ func TestTheActorLauncherReportsSIGTERMAsADrainAndKeepsItsRoles(t *testing.T) {
 	case <-released:
 	default:
 		t.Error("Run returned and still catches SIGTERM")
+	}
+}
+
+// An actor's launcher catches the SIGTERM the kubelet sends its process, with no test hook, and
+// reports it as a drain. The test holds a catch of its own, so a launcher that does not catch the
+// signal leaves the test process running and the test fails for want of the drain. It runs alone,
+// since the signal goes to every catch in the test process.
+func TestTheActorLauncherCatchesTheProcesssSIGTERMAsADrain(t *testing.T) {
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	guard := make(chan os.Signal, 1)
+	signal.Notify(guard, syscall.SIGTERM)
+	defer signal.Stop(guard)
+	r := startActorLauncher(t, ctx, shimwire.LauncherHelloAck{ActorFrames: true}, nil)
+	if hello := received(ctx, t, r.daemon.hellos, r.done, "the actor hello"); !hello.Actor {
+		t.Fatalf("the first hello is %+v, want the actor hello", hello)
+	}
+	if answer, ok := received(ctx, t, r.daemon.actor, r.done, "the adoption's answer").(shimwire.LauncherAdoptResult); !ok || !answer.OK {
+		t.Fatalf("the adoption's answer is %+v, want OK", answer)
+	}
+	received(ctx, t, r.daemon.links, r.done, "the actor link")
+
+	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Receive(t, "the test's own catch of SIGTERM", guard)
+	waiting, stopWaiting := context.WithTimeout(ctx, 10*time.Second)
+	defer stopWaiting()
+	frame := received(waiting, t, r.daemon.actor, r.done, "the drain after the process's SIGTERM")
+	if drain, ok := frame.(shimwire.LauncherDrain); !ok || drain.ID == "" || drain.Reason != shimwire.LauncherDrainSIGTERM {
+		t.Fatalf("the actor link sent %#v after the process's SIGTERM, want launcher_drain{reason: sigterm}", frame)
+	}
+	cancel()
+	if err := <-r.done; err != nil && !errors.Is(err, context.Canceled) {
+		t.Errorf("Run = %v", err)
 	}
 }
 
