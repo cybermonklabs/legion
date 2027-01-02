@@ -87,7 +87,7 @@ function TreeLineView({
   pickRows,
 }: TreeLineProps): ReactNode {
   const line = useLineNow(drawn.key) ?? drawn;
-  const waits = line.failed === TREE_WORDS.notes.waitsForReopening;
+  const waits = drawn.failed === TREE_WORDS.notes.waitsForReopening;
   const live = chosen && !waits;
   const field = useRef<MentionFieldHandle | null>(null);
   const negative = useRef<HTMLTextAreaElement | null>(null);
@@ -239,13 +239,13 @@ function TreeLineView({
             {TREE_WORDS.needsFailsWhen}
           </span>
         )}
-        {line.failed === undefined ? null : (
+        {drawn.failed === undefined ? null : (
           <span
             className={`basis-full pt-1 text-xs ${waits ? "text-page-quiet" : "text-page-failed"}`}
             data-tree-unsaved=""
             role="status"
           >
-            {line.failed}
+            {drawn.failed}
           </span>
         )}
       </div>

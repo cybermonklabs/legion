@@ -1,4 +1,4 @@
-import { beforeAll, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -20,9 +20,15 @@ import {
   sampleNodes,
   treeNode,
 } from "./tree-fixtures";
+import { resetTreeLineStores } from "./tree-line-store";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
+});
+
+afterEach(() => {
+  resetTreeLineStores();
+  window.localStorage.clear();
 });
 
 const POSTS = 40;
@@ -88,14 +94,15 @@ async function withLongTree(body: (user: UserEvent) => Promise<void>): Promise<v
   }
 }
 
+function propsOf(element: HTMLElement): unknown {
+  const name = Object.keys(element).find((key) => key.startsWith("__reactProps$"));
+  if (name === undefined) throw new Error("React keeps no props on a drawn element");
+  return Reflect.get(element, name);
+}
+
 function drawnProps(): Map<string, unknown> {
-  const drawn = new Map<string, unknown>();
-  for (const element of document.querySelectorAll<HTMLElement>('[role="treeitem"]')) {
-    const name = Object.keys(element).find((key) => key.startsWith("__reactProps$"));
-    if (name === undefined) throw new Error("React keeps no props on a drawn row");
-    drawn.set(element.getAttribute("data-tree-row") ?? "", Reflect.get(element, name));
-  }
-  return drawn;
+  const rows = document.querySelectorAll<HTMLElement>('[role="treeitem"]');
+  return new Map([...rows].map((row) => [row.getAttribute("data-tree-row") ?? "", propsOf(row)]));
 }
 
 async function drawnAgainBy(user: UserEvent, letter: string): Promise<readonly string[]> {
@@ -135,20 +142,14 @@ async function pressMenu(row: string, act: string, user: UserEvent): Promise<voi
 async function expectOnlyTypedRow(user: UserEvent): Promise<void> {
   const row = typedRow();
   for (const letter of ["t", "h", "e"]) {
-    const drawn = await drawnAgainBy(user, letter);
-    expect(
-      drawn.filter((id) => id !== row),
-      `the letter ${letter} drew other rows again`
-    ).toEqual([]);
+    expect(await drawnAgainBy(user, letter), `the rows drawn again by ${letter}`).toEqual([row]);
   }
 }
 
 function treeProps(): unknown {
   const tree = document.querySelector<HTMLElement>('[role="tree"]');
   if (tree === null) throw new Error("the tab draws no tree");
-  const name = Object.keys(tree).find((key) => key.startsWith("__reactProps$"));
-  if (name === undefined) throw new Error("React keeps no props on the tree");
-  return Reflect.get(tree, name);
+  return propsOf(tree);
 }
 
 async function expectTreeNotDrawnAgain(user: UserEvent): Promise<void> {
@@ -201,10 +202,13 @@ test("a letter in a line opened under a row in the middle of a long tree draws t
   });
 });
 
-test("a letter in the reader's own row, opened to edit in a long tree, draws no other row", async () => {
+test("letters in the reader's own row, opened to edit in a long tree, draw that row for the first and no row after it", async () => {
   await withLongTree(async (user) => {
-    await pressMenu(`comment/c-many-${POSTS / 2}`, "edit", user);
+    const row = `comment/c-many-${POSTS / 2}`;
+    await pressMenu(row, "edit", user);
     await caretIn();
-    await expectOnlyTypedRow(user);
+    const drawn: (readonly string[])[] = [];
+    for (const letter of ["t", "h", "e"]) drawn.push(await drawnAgainBy(user, letter));
+    expect(drawn).toEqual([[row], [], []]);
   });
 });

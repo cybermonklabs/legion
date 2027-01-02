@@ -12,7 +12,6 @@ import {
 import type { AssembledTree } from "./assemble";
 import type { AnsweredWords } from "./kept-lines";
 import {
-  holdsTreeLineStore,
   type LiftPlace,
   type LinePlace,
   type LinesPage,
@@ -42,7 +41,7 @@ export interface TreeLines {
   readonly lines: readonly Line[];
   readonly live: string | null;
   readonly sending: ReadonlySet<string>;
-  readonly store: Pick<TreeLineStore, "snapshot" | "subscribe" | "sync">;
+  readonly store: Pick<TreeLineStore, "lineOf" | "snapshot" | "subscribe" | "sync">;
   open(place: LinePlace, kind?: LineKind, respondsTo?: string): string;
   reopen(key: string): void;
   type(key: string, text: string): void;
@@ -104,15 +103,7 @@ export function useTreeLines({
   };
   const page = useRef(now);
   page.current = now;
-  const shape = useMemo(
-    () =>
-      linesShape(
-        store.snapshot,
-        () => page.current.live,
-        () => holdsTreeLineStore(login, issueKey, store)
-      ),
-    [issueKey, login, store]
-  );
+  const shape = useMemo(() => linesShape(store.snapshot, live), [live, store]);
   const shown = useSyncExternalStore(store.subscribe, shape, shape);
 
   useEffect(() => store.attach(page), [store]);

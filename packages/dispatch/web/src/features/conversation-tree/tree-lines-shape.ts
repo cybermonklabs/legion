@@ -13,6 +13,7 @@ function sameBesideWords(before: Line, after: Line): boolean {
     return false;
   }
   if ((before.text.trim() === "") !== (after.text.trim() === "")) return false;
+  if (before.typed?.left !== after.typed?.left) return false;
   for (const field of new Set([...Object.keys(before), ...Object.keys(after)])) {
     if (Object.hasOwn(WORDS, field)) continue;
     if (Reflect.get(before, field) !== Reflect.get(after, field)) return false;
@@ -33,29 +34,19 @@ function onlyWordsOfLive(live: string, before: readonly Line[], after: readonly 
   return typed;
 }
 
-export function linesShape(
-  snapshot: () => LinesShown,
-  liveNow: () => string | null,
-  isHeld: () => boolean
-): () => LinesShown {
-  let read: LinesShown | undefined;
-  let readLive: string | null = null;
+export function linesShape(snapshot: () => LinesShown, live: string | null): () => LinesShown {
   let shaped: LinesShown | undefined;
   return () => {
     const now = snapshot();
-    const live = liveNow();
-    if (shaped !== undefined && now === read && live === readLive) return shaped;
-    const holds =
-      shaped !== undefined &&
-      live !== null &&
-      isHeld() &&
-      live === readLive &&
-      now.answered === shaped.answered &&
-      now.sending === shaped.sending &&
-      onlyWordsOfLive(live, shaped.lines, now.lines);
-    read = now;
-    readLive = live;
-    if (!holds) shaped = now;
-    return shaped ?? now;
+    if (
+      shaped === undefined ||
+      live === null ||
+      now.answered !== shaped.answered ||
+      now.sending !== shaped.sending ||
+      !onlyWordsOfLive(live, shaped.lines, now.lines)
+    ) {
+      shaped = now;
+    }
+    return shaped;
   };
 }
