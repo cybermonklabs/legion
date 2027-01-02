@@ -43,9 +43,10 @@ type Hooks struct {
 // fields are planted faults: CobraHelp keeps cobra's help command, CobraComplete passes
 // __complete and __completeNoDesc to cobra, RefusedCompletionExitsZero ends a refused
 // completion request with exit 0, FirstWord names the first space-separated word of a refused
-// word, NoCandidates answers a valid completion request with its directive alone, and
+// word, NoCandidates answers a valid completion request with its directive alone,
 // UndeclaredCandidate offers a word that the tree does not declare, as a lookup of the product's
-// data would.
+// data would, and QuietRefusedCompletion keeps a refused completion request silent with
+// sensitive mode off.
 type Mode struct {
 	Sensitive                  bool
 	CobraHelp                  bool
@@ -54,6 +55,7 @@ type Mode struct {
 	FirstWord                  bool
 	NoCandidates               bool
 	UndeclaredCandidate        bool
+	QuietRefusedCompletion     bool
 	Hooks                      Hooks
 }
 
@@ -239,7 +241,7 @@ func (m Mode) complete(root *cobra.Command, words []string, descriptions bool, s
 	initHelpFlags(root)
 	candidates, ok := candidatesFor(root, words, descriptions)
 	if !ok {
-		if !m.Sensitive {
+		if !m.Sensitive && !m.QuietRefusedCompletion {
 			fmt.Fprintf(stderr, "fixture: cannot complete %q\n", words)
 		}
 		fmt.Fprintf(stdout, ":%d\n", cobra.ShellCompDirectiveError)
