@@ -6,7 +6,10 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 const dispatchNatsSecret = "arn:aws:secretsmanager:us-west-2:000000000000:secret:example/dispatch/nats-seed-a1b2c3"
@@ -182,6 +186,72 @@ func dispatchNatsSeedSetting(t *testing.T, children map[string]pulumitest.Regist
 	_, plaintext := env[name]
 	require.False(t, plaintext, "%s is also set in the plaintext environment", name)
 	return name
+}
+
+func TestDispatchSignsInToNATSAsItsTaskRole(t *testing.T) {
+	t.Parallel()
+	in := inputs(t, *minimalDispatchArgs(), fromUpstream)
+	in["natsAudience"] = property.New("fixture-nats-login")
+	m, _, err := constructDispatchFrom(t, "dispatch", in)
+	require.NoError(t, err)
+	children := childrenOf(t, m)
+	var containers []listenerTaskContainer
+	require.NoError(t, json.Unmarshal([]byte(children["dispatch-task"].Inputs["containerDefinitions"].StringValue()), &containers))
+	dispatch, writer := containers[0], containers[1]
+
+	file := dispatch.env(t)["NATS_SERVICE_TOKEN_FILE"]
+	require.Equal(t, []string{"envoy-infra", "aws-role-token", "--audience", "fixture-nats-login", "--file", file}, slices.Concat(writer.EntryPoint, writer.Command[:4]))
+	require.Equal(t, dispatch.Image, writer.Image)
+	require.True(t, writer.Essential, "Dispatch reads the file for each login, so ECS replaces the task when the writer stops")
+	require.Len(t, dispatch.MountPoints, 1)
+	require.True(t, dispatch.MountPoints[0].ReadOnly)
+	require.Len(t, writer.MountPoints, 1)
+	require.False(t, writer.MountPoints[0].ReadOnly)
+	require.Equal(t, path.Dir(file), dispatch.MountPoints[0].ContainerPath)
+	require.Equal(t, path.Dir(file), writer.MountPoints[0].ContainerPath)
+	require.Equal(t, writer.MountPoints[0].SourceVolume, dispatch.MountPoints[0].SourceVolume)
+	require.Contains(t, inputsOf(t, children, "dispatch-task")["volumes"], map[string]any{"name": writer.MountPoints[0].SourceVolume})
+	for _, secret := range dispatch.Secrets {
+		require.NotContains(t, secret.Name, "NATS")
+	}
+
+	policy := inputsOf(t, children, "dispatch-task-mint-role-tokens")
+	require.Equal(t, children["dispatch-task"].RPC.GetPropertyDependencies()["taskRoleArn"].GetUrns(),
+		children["dispatch-task-mint-role-tokens"].RPC.GetPropertyDependencies()["role"].GetUrns())
+	require.Contains(t, policy["policy"], `"sts:IdentityTokenAudience":["fixture-nats-login"]`)
+	requireWaitsFor(t, children, "dispatch-task", "dispatch-task-mint-role-tokens")
+
+	dir := t.TempDir()
+	program, token := filepath.Join(dir, "envoy-dispatch"), filepath.Join(dir, "token")
+	require.NoError(t, testexec.WriteFile(program, []byte("#!/bin/sh\necho started\n"), 0o755))
+	require.NoError(t, os.WriteFile(token, []byte("fixture-token"), 0o600))
+	command := strings.NewReplacer("/usr/local/bin/envoy-dispatch", program, file, token)
+	var start []string
+	for _, word := range slices.Concat(dispatch.EntryPoint, dispatch.Command) {
+		start = append(start, command.Replace(word))
+	}
+	out, err := exec.CommandContext(t.Context(), start[0], start[1:]...).CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	require.Equal(t, "started\n", string(out))
+}
+
+func TestDispatchRefusesANATSAudienceItCannotUse(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, field string
+		edit        func(*envoyaws.DispatchArgs)
+	}{
+		{"beside a seed", "natsSeedSecretArn", func(a *envoyaws.DispatchArgs) { a.NatsSeedSecretArn = pulumi.String(dispatchNatsSecret) }},
+		{"with a space", "natsAudience", func(a *envoyaws.DispatchArgs) { a.NatsAudience = "fixture login" }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			args := minimalDispatchArgs()
+			args.NatsAudience = "fixture-nats-login"
+			require.NoError(t, envoyaws.ResolveDispatch("dispatch", args))
+			row.edit(args)
+			requireInputError(t, envoyaws.ResolveDispatch("dispatch", args), row.field)
+		})
+	}
 }
 
 func TestDispatchRefusesASeedOrWildcardInsteadOfASecretARN(t *testing.T) {

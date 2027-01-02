@@ -93,7 +93,13 @@ The task role needs the matching AWS role-token policy and the broker's `topolog
 The topology grant covers the stores listed by `envoy-infra topology list --json --set one`, and the update of `ENVOY_NOTIFICATIONS`.
 Use the dedicated bucket operator for the copied listener buckets.
 
-Give `aws:Dispatch` the NATS address and a separate Secrets Manager seed in `natsSeedSecretArn`.
+Give `aws:Dispatch` the NATS address and one identity of its own at the message servers.
+For a broker-backed hub, set `natsAudience` and `ownReplyInbox`.
+Dispatch then signs in as its task role, with a token that its task keeps current.
+Register `dispatch/<component name>/*` with its task role's ARN in the broker's `BROKER_NATS_SERVICES` before you set `natsAudience`.
+The role is called `<namePrefix><component name>-task-role` under `iamPath`, so its ARN is known before the role exists.
+The output `taskRoleArn` holds it.
+For a seeded Dispatch, set `natsSeedSecretArn` to a separate Secrets Manager seed and omit `natsAudience`.
 Use the `SecretVersion` resource's `secretArn` output if this update creates the Dispatch seed.
 Set the listener's `internalUrl` as Dispatch's `envoyUrl` and pass the listener component in Dispatch's Pulumi `dependsOn` option.
 The listener creates the `ENVOY_NOTIFICATIONS` stream that Dispatch needs to start.
