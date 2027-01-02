@@ -56,6 +56,7 @@ var allowed = []string{
 	"internal/store: OpenGated uses pg.Open",
 	"internal/store: concurrently uses ExecUngated",
 	"internal/waysback: (*runner).run uses pg.Open",
+	"internal/waysback: pinnedPool uses pg.Open",
 }
 
 type use struct {
