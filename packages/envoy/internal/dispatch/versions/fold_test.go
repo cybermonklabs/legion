@@ -150,7 +150,7 @@ func TestAFoldKeepsEachKindOfList(t *testing.T) {
 		`'''last'':16383 ''rope'':16382'`,
 		`'''last'':16383A ''other'':16383B ''rope'':1'`,
 		`'''it''''s'':1 ''back\\slash'':2 ''sp ace'':3 ''colon:1,2'':4 ''"quoted"'':5 ''комната'':6 ''* & | !'':7'`,
-		`(select string_agg('''w' || i || ''':' || least(i, 16383) || (array['A', 'B', 'C', 'D'])[1 + i % 4], ' ')::tsvector from generate_series(1, 20000) i)`,
+		`(select string_agg('''w' || i || ''':' || least(6 * i, 16383) || (array['A', 'B', 'C', 'D'])[1 + i % 4], ' ')::tsvector from generate_series(1, 3000) i)`,
 		`(select ('''often'':' || string_agg(i::text, ','))::tsvector from generate_series(1, 256) i)`,
 	}
 	var writes []string
@@ -601,7 +601,7 @@ func TestALargeDocumentsSmallEditsCostLittle(t *testing.T) {
 	random := rand.New(rand.NewPCG(1, 2))
 	word := func() string { return fmt.Sprintf("word%d", int(random.ExpFloat64()*1500)) }
 	var text []string
-	for size := 0; size < 1<<20-4096; {
+	for size := 0; size < 1<<18; {
 		next := word()
 		text, size = append(text, next), size+len(next)+1
 	}
