@@ -1003,8 +1003,8 @@ func TestDialControlRefusesAMissingOrEmptyTokenFile(t *testing.T) {
 	create(t, c, "infra-15-abcdefgh")
 	must(t, os.Remove(token))
 	_, err = c.CreateActor(t.Context(), space, "infra-16-abcdefgh", issue, newRequestID(t))
-	if status.Code(err) != codes.Unavailable || !strings.Contains(err.Error(), "read the daemon's Agent Substrate API token") {
-		t.Fatalf("CreateActor once the token file is gone = %v, want Unavailable naming the token file", err)
+	if status.Code(err) != codes.Unavailable || Answered(err) || !strings.Contains(err.Error(), "read the daemon's Agent Substrate API token") {
+		t.Fatalf("CreateActor once the token file is gone = %v (answered %t), want Unavailable naming the token file, which is no answer", err, Answered(err))
 	}
 	if got := seen(); !slices.Equal(got, []string{"Bearer token-1"}) {
 		t.Fatalf("Agent Substrate saw authorization %q, want only the call made while the token file held its token", got)

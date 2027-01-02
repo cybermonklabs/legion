@@ -86,13 +86,16 @@ func controlOrigin(origin string) (target, serverName string, err error) {
 }
 
 // tokenFile is the per-call credential of the Control API: the bearer token its file holds at
-// each call. It goes only over TLS.
+// each call. It goes only over TLS. A call whose token cannot be read fails with Unavailable, as
+// nothing of it was sent: the owner sends it again, and does not take it for Agent Substrate's
+// answer (Answered). gRPC would make any other error of a credential Unauthenticated, which is an
+// answer.
 type tokenFile struct{ path string }
 
 func (f tokenFile) GetRequestMetadata(context.Context, ...string) (map[string]string, error) {
 	token, err := readToken(f.path)
 	if err != nil {
-		return nil, err
+		return nil, status.Error(codes.Unavailable, err.Error())
 	}
 	return map[string]string{"authorization": "Bearer " + token}, nil
 }
