@@ -208,22 +208,6 @@ var projections = []projection{{
 	nodes: nodesOfKind(graphstore.KindRole),
 	pastBound: `
 		select count(*) from unnest($1::text[]) r (name) where octet_length(r.name) > ` + addressBound,
-}, {
-	name:     graphstore.KindPage,
-	nodeKind: graphstore.KindPage,
-	table:    "comment_deliveries.target, issues.route, events.payload",
-	note: "a role's page, whose id is its role's: the row side is the pages of the roles those tables address" +
-		" now and the event log ever named, and a session's own page is no part of this census",
-	rows: `
-		select 'page ' || '` + graphstore.KindRole + `/' || r.name, '` + graphstore.KindPage + `',
-		       '` + graphstore.KindRole + `/' || r.name, ''
-		from unnest($1::text[]) r (name)
-		where octet_length('` + graphstore.KindRole + `/' || r.name) <= ` + addressBound,
-	names: roleNames,
-	nodes: nodesOfKind(graphstore.KindPage) + ` and n.id like '` + graphstore.KindRole + `/%'`,
-	pastBound: `
-		select count(*) from unnest($1::text[]) r (name)
-		where octet_length('` + graphstore.KindRole + `/' || r.name) > ` + addressBound,
 },
 	tieProjection(graphstore.TupleShaped,
 		"a decision's shaped, and an ask's, which hangs on the ask's node: the row side is every shaped row of"+

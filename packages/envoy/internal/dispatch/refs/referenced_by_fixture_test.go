@@ -193,9 +193,9 @@ func newReferencedByArmsFixture(t *testing.T) referencedByArmsFixture {
 		return graphViewArm{table: table, fromKind: fromKind, kind: kind, toKind: toKind}.String()
 	}
 	return referencedByArmsFixture{database: database, issue: "ACME-1", arms: map[string]referencedByArmRow{
-		view("issues", "issue", "child_of", "issue"):                                 {"child_of", "issue", "ACME-2"},
-		view("issue_links", "issue", "blocked_by", "issue"):                          {"blocked_by", "issue", "ACME-3"},
-		view("artifacts", "artifact", "attached_to", "issue"):                        {"attached_to", "artifact", attached},
+		view("issues", "issue", "part_of", "issue"):                                  {"child_of", "issue", "ACME-2"},
+		view("issue_links", "issue", "needs", "issue"):                               {"blocked_by", "issue", "ACME-3"},
+		view("artifacts", "artifact", "part_of", "issue"):                            {"attached_to", "artifact", attached},
 		view("refs", "", "", ""):                                                     {"mentions", "comment", mentioning},
 		view("block_refs", "block", "", ""):                                          {"mentions", "block", oldRefKey + "#b1"},
 		view("graph_tuples", "", "", ""):                                             {"mentions", "block", storeRefKey + "#b1"},

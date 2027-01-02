@@ -45,9 +45,8 @@ type identityRow struct {
 //   - two logins one character apart, and two personal tokens of one deployment held by two
 //     people, answer two person nodes;
 //   - an actor that merely claims another person's session earns no alias;
-//   - the role's held_by tuple names the proved session, the session hangs under the role and
-//     the role's page under the role, and a delivery to the role ends at the role and on no
-//     person's page;
+//   - the role's held_by tuple names the proved session, the session hangs under the role, and
+//     a delivery to the role ends at the role and on no person's page;
 //   - a delivery to the person's proved session reaches that person's page and count, and
 //     neither the page nor the count of the person one character away.
 //
@@ -214,18 +213,8 @@ func TestAPersonAndTheirProvedSessionAreOneNodeAndSeeOnlyTheirOwn(t *testing.T) 
 		}) {
 		t.Errorf("the proved session is part of %+v, want the role it claimed", parts)
 	}
-	if parts := rig.CurrentOut(t, graphstore.KindPage, graphstore.RolePageID(apitest.IdentityRole), graphstore.TuplePartOf); len(parts) != 1 ||
-		parts[0].ToKind != graphstore.KindRole || parts[0].ToID != apitest.IdentityRole {
-		t.Errorf("the role's page hangs under %+v, want the role", parts)
-	}
-	for _, kind := range []string{graphstore.KindRole, graphstore.KindPage} {
-		id := apitest.IdentityRole
-		if kind == graphstore.KindPage {
-			id = graphstore.RolePageID(apitest.IdentityRole)
-		}
-		if _, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, rig.Database.Pool, kind, id); err != nil || !held {
-			t.Errorf("the store holds no %s node %s (err %v)", kind, id, err)
-		}
+	if _, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, rig.Database.Pool, graphstore.KindRole, apitest.IdentityRole); err != nil || !held {
+		t.Errorf("the store holds no role node %s (err %v)", apitest.IdentityRole, err)
 	}
 	delivered := rig.CurrentOut(t, graphstore.KindComment, byTwin, graphstore.TupleDeliveredTo)
 	if len(delivered) == 0 {

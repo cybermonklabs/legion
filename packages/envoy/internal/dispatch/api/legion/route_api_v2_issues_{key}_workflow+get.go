@@ -16,6 +16,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Description: "Read one issue's selected plan, current custody, attempts, launches, report evidence, " +
 			"applicable check states, recorded delivery, open failure rounds, approval basis and exact asks and waits in one database snapshot. " +
 			"A task's ready field describes a new take. Its launch_ready field tells the holder whether the current attempt still meets the input requirements for confirmation at the returned readiness revision. " +
+			"The admission's blocked_by lists only the issues that still hold the work and that the caller can see. " +
 			"Daemons sending Legion-Task-Return: grouped use an explicit Return. For other proven daemons, ready can also offer settled failed work for an ordinary take. " +
 			"A historical run that an agent of a private project recorded is left out of the attempts for a caller who cannot see that project, and step.attempt counts the runs that are left. " +
 			"The authenticated person or proven session sees only the notices it can receive. " +

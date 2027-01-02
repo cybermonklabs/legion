@@ -32,15 +32,15 @@ func liveLegionBoard(at time.Time, started bool) core.LegionBoardResponseForTest
 		legion.ColumnImplementing: {{
 			Key: "ACME-2", Title: "The implementer's child", Priority: new(1), ResolvedPriority: new(1),
 			Phase: legion.PhaseImplementing, PhaseSince: new(liveLegionAt.Add(-3 * time.Hour)), Slot: new(0),
-			Roles: []string{"implementer"}, BlockedBy: []string{}, Needs: []string{}, SlotUse: new(legion.SlotUseWorking), Tree: "ACME-1",
+			Roles: []string{"implementer"}, BlockedBy: []string{}, SlotUse: new(legion.SlotUseWorking), Tree: "ACME-1",
 		}},
 		legion.ColumnAwaitingChildren: {{
 			Key: "ACME-1", Title: "The parent waiting on its child", Priority: new(1), ResolvedPriority: new(1),
 			Phase: legion.PhaseAwaitingChildren, PhaseSince: new(liveLegionAt.Add(-4 * time.Hour)), Roles: []string{},
-			BlockedBy: []string{"ACME-2"}, Needs: []string{"ACME-2"},
+			BlockedBy: []string{"ACME-2"},
 			Waiting: &core.LegionBoardWaitingForTest{
 				Reason: legion.WaitingBlocked, Since: new(liveLegionAt.Add(-4 * time.Hour)),
-				BlockedBy: []string{"ACME-2"}, Needs: []string{"ACME-2"},
+				BlockedBy: []string{"ACME-2"},
 			},
 			Tree: "ACME-1",
 		}},
@@ -48,7 +48,7 @@ func liveLegionBoard(at time.Time, started bool) core.LegionBoardResponseForTest
 	queued := core.LegionBoardCardForTest{
 		Key: "ACME-3", Title: "The queued root", Priority: new(2), ResolvedPriority: new(2),
 		Phase: legion.PhaseAdmitted, PhaseSince: new(liveLegionAt.Add(-3 * time.Hour)), Roles: []string{},
-		BlockedBy: []string{}, Needs: []string{}, Tree: "ACME-3",
+		BlockedBy: []string{}, Tree: "ACME-3",
 	}
 	segments := []telemetry.IssueSegment{
 		{Project: "ACME", IssueKey: "ACME-1", IssueType: "task", Kind: "stage", Segment: "design", Segments: 1, Minutes: new(120.0), ComputedAt: new(liveLegionAt.Add(-10 * time.Minute))},
@@ -64,7 +64,7 @@ func liveLegionBoard(at time.Time, started bool) core.LegionBoardResponseForTest
 		slots = 2
 	} else {
 		queued.WaitingPlace = new(1)
-		queued.Waiting = &core.LegionBoardWaitingForTest{Reason: legion.WaitingReady, Since: new(liveLegionAt.Add(-3 * time.Hour)), BlockedBy: []string{}, Needs: []string{}}
+		queued.Waiting = &core.LegionBoardWaitingForTest{Reason: legion.WaitingReady, Since: new(liveLegionAt.Add(-3 * time.Hour)), BlockedBy: []string{}}
 		cards[legion.ColumnQueue] = []core.LegionBoardCardForTest{queued}
 	}
 	columns := make([]core.LegionBoardColumnForTest, 0, len(legion.Columns))

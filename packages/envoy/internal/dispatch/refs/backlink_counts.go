@@ -649,13 +649,13 @@ var changedByRun = backlinkArm{kind: graphstore.TupleChangedByRun, storedFrom: [
 var backlinkArms = map[string][]backlinkArm{
 	"issue": {
 		// issues_parent_key, partial on parent_key is not null.
-		{kind: "child_of", from: `issues i`, alias: "i", where: `i.parent_key is not null`, toID: `i.parent_key`,
+		{kind: graphstore.TuplePartOf, from: `issues i`, alias: "i", where: `i.parent_key is not null`, toID: `i.parent_key`,
 			fromKind: "issue", fromID: `i.key`},
 		// issue_links_target (target_key, kind).
-		{kind: "blocked_by", from: `issue_links l`, alias: "l", where: `l.kind = 'blocked_by'`, toID: `l.target_key`,
+		{kind: "needs", from: `issue_links l`, alias: "l", where: `l.kind = 'blocked_by'`, toID: `l.target_key`,
 			fromKind: "issue", fromID: `l.issue_key`},
 		// artifacts_issue_key, partial on issue_key is not null.
-		{kind: "attached_to", from: `artifacts a`, alias: "a", where: `a.issue_key is not null`, toID: `a.issue_key`,
+		{kind: graphstore.TuplePartOf, from: `artifacts a`, alias: "a", where: `a.issue_key is not null`, toID: `a.issue_key`,
 			fromKind: "artifact", fromID: `a.ref_key`},
 		// graph_tuples_as_of_in: a lens invoked on the issue, and a constraint written under it,
 		// each placed there by its part_of tuple (lensStandsOn).
@@ -719,7 +719,7 @@ var backlinkArms = map[string][]backlinkArm{
 		{kind: "part_of", from: `components c`, alias: "c", where: `c.parent is not null`, toID: `c.project_key || '/' || c.parent`,
 			fromKind: "component", fromID: `c.project_key || '/' || c.id`},
 		// component_depends_to_node.
-		{kind: "depends_on", from: `component_depends d`, alias: "d", toID: `d.project_key || '/' || d.to_id`,
+		{kind: "needs", from: `component_depends d`, alias: "d", toID: `d.project_key || '/' || d.to_id`,
 			fromKind: "component", fromID: `d.project_key || '/' || d.from_id`},
 		// issue_component_members_node.
 		{kind: "affects", from: `issue_component_members m`, alias: "m", toID: `m.project_key || '/' || m.component_id`,

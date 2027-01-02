@@ -131,7 +131,6 @@ func fieldArguments(row Row) (goingtools.Tool, goingtools.Arguments, error) {
 	if err != nil {
 		return tool, nil, err
 	}
-	nameIssueFields(args)
 	if err := checkArguments(tool, args); err != nil {
 		return tool, nil, err
 	}
@@ -199,7 +198,10 @@ func prepareFieldChange(ctx context.Context, lookups Lookups, row Row, tool goin
 			return change, fmt.Errorf("project lookup %q returned no key", args.Text("project"))
 		}
 		change.project = project.Key
-		change.body = pickFields(args, "title", "parent", "blocked_by", "advances", "labels", "priority", "assignee", "components", "repo", "due_date", "force")
+		change.body = pickFields(args, "title", "parent", "advances", "labels", "priority", "assignee", "components", "repo", "due_date", "force")
+		if needed, named := args["blocked_by"]; named {
+			change.body[needsField] = needed
+		}
 		change.body["project"] = goingtools.ArgumentString(project.Key)
 	case goingtools.Link:
 		if !hasText(lookups.SessionID) {
@@ -290,7 +292,7 @@ func resolveIssueArguments(ctx context.Context, lookups Lookups, row Row, body g
 		issue, err := readPlanIssue(ctx, lookups, reference)
 		return issue.Key, err
 	}
-	for _, name := range []string{"parent", "blocked_by", "needs_add", "needs_remove", "before", "after"} {
+	for _, name := range []string{"parent", needsField, "needs_add", "needs_remove", "before", "after"} {
 		mayBeSymbolic := name != "needs_remove"
 		var err error
 		if keys, list := goingtools.ArgumentList[string](body[name]); list {

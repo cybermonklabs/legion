@@ -5,18 +5,22 @@ import { graphNode } from "../../__tests__/graph-fixture";
 import { compiledBlockSchema } from "../doc/schema";
 import { drawnKinds, drawsEdge } from "./referenced-by-kinds";
 
-const STRUCTURAL_KINDS: readonly GraphEdgeKind[] = [
-  "mentions",
+const OLDER_NAMES: readonly GraphEdgeKind[] = [
   "child_of",
   "blocked_by",
   "attached_to",
+  "depends_on",
+];
+
+const STRUCTURAL_KINDS: readonly GraphEdgeKind[] = [
+  "mentions",
   "anchored_to",
   "owned_by",
   "replies_to",
   "answers",
   "followed_by",
   "part_of",
-  "depends_on",
+  "needs",
   "affects",
   "changed_by_run",
   "has_kind",
@@ -58,6 +62,7 @@ const EDGE_KINDS = [
   ...new Set([
     ...edgeKinds,
     ...STRUCTURAL_KINDS,
+    ...OLDER_NAMES,
     ...MANIFEST_ATTRIBUTE_NAMES,
     ...nodeKinds,
     ...NAMES_NO_BUILD_DECLARES,
@@ -66,9 +71,9 @@ const EDGE_KINDS = [
 const NODE_KINDS = [...new Set([...nodeKinds, ...UNDRAWN_NODE_KINDS, ...STRUCTURAL_KINDS])];
 
 describe("drawnKinds", () => {
-  test("names exactly the edge kinds drawsEdge draws, of every kind the graph or the manifest names", () => {
+  test("names the edge kinds drawsEdge draws, of every kind the graph or the manifest names, but no older name of one", () => {
     const drawn = EDGE_KINDS.filter((kind) => drawsEdge(edgeOf(kind, "issue")));
-    expect([...drawn].sort()).toEqual([...edgeKinds]);
+    expect([...drawn].sort()).toEqual([...edgeKinds, ...OLDER_NAMES].sort());
   });
 
   test("names exactly the citing node kinds drawsEdge draws", () => {
@@ -83,8 +88,9 @@ describe("drawnKinds", () => {
     expect(undrawn).toEqual([]);
   });
 
-  test("drawsEdge draws no edge of a kind it does not name, from any node kind", () => {
-    const other = EDGE_KINDS.filter((kind) => !edgeKinds.includes(kind));
+  test("drawsEdge draws no edge of a kind with no name in it, from any node kind", () => {
+    const named: readonly string[] = [...edgeKinds, ...OLDER_NAMES];
+    const other = EDGE_KINDS.filter((kind) => !named.includes(kind));
     expect(other.length).toBeGreaterThan(0);
     const drawn = other.flatMap((kind) =>
       NODE_KINDS.filter((nodeKind) => drawsEdge(edgeOf(kind, nodeKind))).map((n) => `${kind}/${n}`)

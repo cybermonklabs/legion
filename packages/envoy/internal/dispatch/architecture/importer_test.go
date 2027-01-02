@@ -1461,8 +1461,8 @@ func TestGraphEdgesCarriesTheComponentArms(t *testing.T) {
 	}
 	want := []string{
 		"issue CORE-1 affects component CORE/api null",
-		"component CORE/api depends_on component CORE/store build",
-		"component CORE/server depends_on component CORE/store runtime",
+		"component CORE/api needs component CORE/store build",
+		"component CORE/server needs component CORE/store runtime",
 		"component CORE/api part_of component CORE/server null",
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -1471,9 +1471,9 @@ func TestGraphEdgesCarriesTheComponentArms(t *testing.T) {
 	var kindedElsewhere int
 	if err := database.Pool.QueryRow(ctx, `
 		select count(*) from graph_edges
-		where dependency_kind is not null and not (from_kind = 'component' and kind = 'depends_on')
+		where dependency_kind is not null and not (from_kind = 'component' and kind = 'needs')
 	`).Scan(&kindedElsewhere); err != nil || kindedElsewhere != 0 {
-		t.Fatalf("graph_edges rows with a dependency_kind outside the component depends_on arm = %d err %v, want 0", kindedElsewhere, err)
+		t.Fatalf("graph_edges rows with a dependency_kind outside a component's needs = %d err %v, want 0", kindedElsewhere, err)
 	}
 
 	var refRows int
@@ -1944,7 +1944,7 @@ func TestEverySourceOfAProjectImportsItsOwnHeadAndComponents(t *testing.T) {
 		t.Fatalf("components = %#v\nwant %#v", got, wantComponents)
 	}
 	before := projectionState(t, database)
-	for _, edge := range []string{"CORE/api depends_on CORE/store", "CORE/api part_of CORE/server", "CORE/infra-db part_of CORE/infra", "CORE/infra-dns depends_on CORE/infra-db"} {
+	for _, edge := range []string{"CORE/api needs CORE/store", "CORE/api part_of CORE/server", "CORE/infra-db part_of CORE/infra", "CORE/infra-dns needs CORE/infra-db"} {
 		if !strings.Contains(before, edge) {
 			t.Fatalf("projection lacks %q:\n%s", edge, before)
 		}

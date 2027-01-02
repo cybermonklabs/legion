@@ -10,11 +10,11 @@ type shownAdvances struct {
 type issueProjection struct {
 	Advances         *shownAdvances   `json:"advances,omitempty"`
 	Assignee         **string         `json:"assignee,omitempty"`
-	BlockedBy        *[]string        `json:"blocked_by,omitempty"`
 	Components       *json.RawMessage `json:"components,omitempty"`
 	DueDate          **string         `json:"due_date,omitempty"`
 	ExternalLinks    *[]externalLink  `json:"external_links,omitempty"`
 	Labels           *[]string        `json:"labels,omitempty"`
+	Needs            *[]string        `json:"needs,omitempty"`
 	Parent           **string         `json:"parent,omitempty"`
 	Priority         **int            `json:"priority,omitempty"`
 	PriorityFrom     **string         `json:"priority_from,omitempty"`
@@ -46,8 +46,8 @@ func issueValues(issue *issueSnapshot, fields []string) issueProjection {
 			values.Route = &issue.Route
 		case "parent":
 			values.Parent = &issue.Parent
-		case "blocked_by":
-			values.BlockedBy = &issue.BlockedBy
+		case needsField:
+			values.Needs = &issue.Needs
 		case "components":
 			values.Components = &issue.Components
 		case "repo":

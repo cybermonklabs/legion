@@ -380,7 +380,7 @@ func referencedByCandidateArms(test func(referencedByArm) (string, bool)) []stri
 		if structural.where != "" {
 			where = structural.where + ` and ` + where
 		}
-		add(referencedByArm{kind: `'` + structural.kind + `'`, fromKind: `'` + structural.fromKind + `'`, fromID: fromID, literalKind: structural.fromKind},
+		add(referencedByArm{kind: `'` + olderEdgeName(structural.kind, structural.fromKind, "issue") + `'`, fromKind: `'` + structural.fromKind + `'`, fromID: fromID, literalKind: structural.fromKind},
 			structural.alias+`.created_at`, refKey, structural.from, where)
 	}
 	add(referencedByArm{kind: `r.kind`, fromKind: `r.from_kind`, fromID: `r.from_id`, row: `not ` + heldByABlockOfTheIssue("r", nodeIDParam)},

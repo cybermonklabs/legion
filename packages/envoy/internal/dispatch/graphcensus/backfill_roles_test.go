@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func TestTheBackfillGivesEveryRoleTheCensusNamesItsNodeAndItsPage(t *testing.T) {
+func TestTheBackfillGivesEveryRoleTheCensusNamesItsNode(t *testing.T) {
 	const (
 		routedFirst = "backfill-route-first"
 		routedNow   = "backfill-route-now"
@@ -61,9 +61,9 @@ func TestTheBackfillGivesEveryRoleTheCensusNamesItsNodeAndItsPage(t *testing.T) 
 		requireBackfilledRole(t, writes.database, role, cause)
 	}
 	done := backfilledRoles(t, report)
-	if done.Rows != int64(len(causes)) || done.Nodes != 2*int64(len(causes)) || done.Remaining != 0 || !done.Complete {
+	if done.Rows != int64(len(causes)) || done.Nodes != int64(len(causes)) || done.Remaining != 0 || !done.Complete {
 		t.Fatalf("the backfill reports roles %+v, want %d roles given %d nodes and none remaining",
-			done, len(causes), 2*len(causes))
+			done, len(causes), len(causes))
 	}
 
 	nodes, tuples := storeSize(t, writes.database)
@@ -93,25 +93,13 @@ func backfilledRoles(t *testing.T, report BackfillReport) KindBackfill {
 
 func requireBackfilledRole(t *testing.T, database *store.Store, role string, cause int64) {
 	t.Helper()
-	ctx := context.Background()
-	page := graphstore.RolePageID(role)
-	for _, node := range []struct{ kind, id string }{{graphstore.KindRole, role}, {graphstore.KindPage, page}} {
-		held, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, node.kind, node.id)
-		if err != nil || !found {
-			t.Fatalf("read node %s %s: found %t, %v", node.kind, node.id, found, err)
-		}
-		if held.SourceEvent != cause || !held.MadeBy.SameAs(backfillActor) {
-			t.Fatalf("node %s %s was made by %+v under event %d, want the backfill under event %d",
-				node.kind, node.id, held.MadeBy, held.SourceEvent, cause)
-		}
+	held, found, err := graphstore.ReadNode[graphstore.NoAttributes](context.Background(), database.Pool, graphstore.KindRole, role)
+	if err != nil || !found {
+		t.Fatalf("read the node of role %s: found %t, %v", role, found, err)
 	}
-	parts, err := graphstore.History(ctx, database.Pool, graphstore.KindPage, page, graphstore.TuplePartOf)
-	if err != nil {
-		t.Fatalf("read the part_of history of %s: %v", page, err)
-	}
-	if len(parts) != 1 || parts[0].ToKind != graphstore.KindRole || parts[0].ToID != role || !parts[0].Asserted ||
-		parts[0].SourceEvent != cause || !parts[0].Who.SameAs(backfillActor) {
-		t.Fatalf("the page %s hangs under %+v, want the role %s alone, by the backfill under event %d", page, parts, role, cause)
+	if held.SourceEvent != cause || !held.MadeBy.SameAs(backfillActor) {
+		t.Fatalf("the node of role %s was made by %+v under event %d, want the backfill under event %d",
+			role, held.MadeBy, held.SourceEvent, cause)
 	}
 }
 

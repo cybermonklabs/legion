@@ -28,7 +28,6 @@
               "architect"
             ],
             "blocked_by": [],
-            "needs": [],
             "waiting_on": null,
             "slot_use": "working",
             "waiting": null,
@@ -60,7 +59,6 @@
               "implementer"
             ],
             "blocked_by": [],
-            "needs": [],
             "waiting_on": null,
             "slot_use": "working",
             "waiting": null,
@@ -122,18 +120,12 @@
             "blocked_by": [
               "ACME-2"
             ],
-            "needs": [
-              "ACME-2"
-            ],
             "waiting_on": null,
             "slot_use": null,
             "waiting": {
               "reason": "blocked",
               "since": "2026-10-02T20:00:00Z",
               "blocked_by": [
-                "ACME-2"
-              ],
-              "needs": [
                 "ACME-2"
               ]
             },
@@ -259,7 +251,7 @@
   "counts": {},
   "revs": {
     "fields": {
-      "columns": "89a49bf6dff67ac9",
+      "columns": "60afacf4636af06d",
       "header": "6cb7e48c29395f74",
       "telemetry": "f7b6b8080c9b8c1d"
     }

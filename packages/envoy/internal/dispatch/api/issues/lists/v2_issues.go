@@ -157,7 +157,8 @@ var IssueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"sort=-closed_at alike. created is fixed: an issue that matches the filters, and that "+
 	"the reader may see, from the first page to the last comes exactly once. status, rank and closed_at are moving: an issue whose "+
 	"status, rank, close or place in the board order changes during the read can come twice or not at all. "+
-	"Each is one row: its own fields (%s), last_event_id (the id of the issue's newest event, null with none), "+
+	"Each is one row: its own fields (%s; needs, every issue that it needs, done ones included; and blocked_by, the same list "+
+	"under an older name), last_event_id (the id of the issue's newest event, null with none), "+
 	"its route's reach (route_status, route_holder, "+
 	"route_status_reason), closed_at, null while it is open, open_asks, how many open asks it has, and progress "+
 	"{tasks, children}, tasks and children each null when it has none. To its reader a row's parent is null where "+

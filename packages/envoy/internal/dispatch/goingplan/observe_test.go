@@ -14,7 +14,7 @@ func TestE3ObserveFieldReads(t *testing.T) {
 	reads := e3ReadFixtures()
 	before := reads[e3ReadKey{"issue", e3IssueSlug}].(model.Issue)
 	blocked := before
-	blocked.BlockedBy = []string{"DSP-5", "DSP-8"}
+	blocked.Needs = []string{"DSP-5", "DSP-8"}
 	claim := &model.IssueClaim{Actor: model.Actor{Kind: "user", ID: "owner@example.test"}}
 	claimed := before
 	claimed.Claim = claim
@@ -37,9 +37,9 @@ func TestE3ObserveFieldReads(t *testing.T) {
 			before, []string{"external_links"},
 			`{"external_links":[{"url":"https://example.test/held","kind":"pull_request"}]}`},
 		{"add reads the blockers", "dispatch_issue_blocker_add", `{"issue":"acme/worker#42","blocked_by":["DSP-8"]}`,
-			before, []string{"blocked_by"}, `{"blocked_by":["DSP-5"]}`},
+			before, []string{"needs"}, `{"needs":["DSP-5"]}`},
 		{"remove reads the blockers", "dispatch_issue_blocker_remove", `{"issue":"acme/worker#42","blocked_by":["DSP-8"]}`,
-			blocked, []string{"blocked_by"}, `{"blocked_by":["DSP-5","DSP-8"]}`},
+			blocked, []string{"needs"}, `{"needs":["DSP-5","DSP-8"]}`},
 		{"claim reads no holder", "dispatch_claim", `{"issue":"acme/worker#42"}`,
 			before, []string{"claim"}, `null`},
 		{"release reads the holder", "dispatch_claim", `{"issue":"acme/worker#42","release":true}`,
@@ -168,6 +168,19 @@ func TestAShownRankNamesNoHiddenNeighbour(t *testing.T) {
 		if string(shown.Before) != `{"rank":"h"}` || string(shown.After) != `{"rank":{"after":"DSP-7","before":null}}` {
 			t.Fatalf("a move between a seen issue and a hidden one shows %s, then %s", shown.Before, shown.After)
 		}
+	}
+}
+
+func TestAShownNeedsNamesNoHiddenIssue(t *testing.T) {
+	t.Parallel()
+	shown := Observation{Fields: []string{"needs"}, Before: []byte(`{"needs":["DSP-7","VAULT-1"]}`), After: []byte(`{"needs":["DSP-7","DSP-8","VAULT-1"]}`)}
+	if err := shown.FilterRelationships(t.Context(), func(context.Context, []string) (map[string]bool, error) {
+		return map[string]bool{"DSP-7": true, "DSP-8": true}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if string(shown.Before) != `{"needs":["DSP-7"]}` || string(shown.After) != `{"needs":["DSP-7","DSP-8"]}` {
+		t.Fatalf("a change of needs beside a hidden issue shows %s, then %s", shown.Before, shown.After)
 	}
 }
 

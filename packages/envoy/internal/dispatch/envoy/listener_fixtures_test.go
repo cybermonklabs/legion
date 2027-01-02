@@ -321,7 +321,7 @@ func edgeVerdictFrames(t *testing.T) map[string]string {
 	related := model.IssueEventPayload{
 		Issue: model.Issue{
 			Key: "ALPHA-1", Title: "The reader's issue", Status: "todo",
-			Parent: new("PRIV-2"), BlockedBy: []string{"PRIV-2", "ALPHA-2"}, Needs: []string{"PRIV-2", "ALPHA-2"},
+			Parent: new("PRIV-2"), BlockedBy: []string{"PRIV-2", "ALPHA-2"},
 			PriorityFrom: new("PRIV-2"), ResolvedPriority: &priority,
 		},
 		Ancestors: []string{"PRIV-2", "ALPHA-2"},
@@ -333,14 +333,14 @@ func edgeVerdictFrames(t *testing.T) map[string]string {
 	}
 	frames["issue.updated on ALPHA-1, naming PRIV-2 and ALPHA-2 in its relationships"] = routedFrame(t, frameIssueEvent("ALPHA", "issue.updated", related), alpha("issue.updated"), "", "")
 	related.Parent, related.PriorityFrom, related.Cause = nil, nil, nil
-	related.BlockedBy, related.Needs, related.Ancestors = []string{"ALPHA-2"}, []string{"ALPHA-2"}, []string{"ALPHA-2"}
+	related.BlockedBy, related.Ancestors = []string{"ALPHA-2"}, []string{"ALPHA-2"}
 	related.ReferencesChanged = related.ReferencesChanged[1:]
 	related.Forced = &model.ForcedCreate{Past: []string{"ALPHA-2"}}
 	frames["issue.updated on ALPHA-1, naming ALPHA-2 alone in its relationships"] = routedFrame(t, frameIssueEvent("ALPHA", "issue.updated", related), alpha("issue.updated"), "", "")
 	frames["issue.created on ALPHA-1, naming PRIV's parent, dependency and citation"] = routedFrame(t, frameIssueEvent("ALPHA", "issue.created", model.IssueEventPayload{
 		Issue: model.Issue{
 			Key: "ALPHA-1", Project: "ALPHA", Number: 1, Title: "Visible issue with relationships", Status: "todo",
-			Parent: new("PRIV-1"), BlockedBy: []string{"PRIV-2", "ALPHA-2"}, Needs: []string{"PRIV-2", "ALPHA-2"},
+			Parent: new("PRIV-1"), BlockedBy: []string{"PRIV-2", "ALPHA-2"},
 		},
 		Ancestors: []string{"PRIV-1"},
 		ReferenceChangesPayload: model.ReferenceChangesPayload{ReferencesChanged: []model.ChangedReference{
