@@ -1,0 +1,12 @@
+Fault: a run that has begun to end still takes a notice fetched before the end and begins a turn for it, in place of leaving it to the next run
+Expect: run g1 began the turns .* after it began to end, want none
+diff --git a/packages/daemon/internal/agentrun/runner.go b/packages/daemon/internal/agentrun/runner.go
+index 7f7e09498f21..09291148fae8 100644
+--- a/packages/daemon/internal/agentrun/runner.go
++++ b/packages/daemon/internal/agentrun/runner.go
+@@ -310,5 +310,4 @@ func (r *runner) run(ctx context.Context, listener, clients net.Listener) error
+ 
+ 	r.mu.Lock()
+-	r.closing = true
+ 	r.programEnded.Store(true)
+ 	r.notify()

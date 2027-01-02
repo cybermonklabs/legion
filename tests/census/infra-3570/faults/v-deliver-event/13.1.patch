@@ -1,0 +1,13 @@
+Fault: a proven session's message addressed to a vacant controller gets the ordinary one-hour keep, so it ends with the ordinary copy before the controller claims its role
+Expect: the controller session that took the role after the ordinary hour received 0 messages
+diff --git a/packages/envoy/cmd/listener/role_keep.go b/packages/envoy/cmd/listener/role_keep.go
+index 0f5349b981bf..f0691d9032ef 100644
+--- a/packages/envoy/cmd/listener/role_keep.go
++++ b/packages/envoy/cmd/listener/role_keep.go
+@@ -56,5 +56,5 @@ func keepForDirectController(role string, item contracts.Envelope, sender reques
+ 	}
+ 	if _, controller := bus.ControllerNoticeLane(role); controller {
+-		keep.For, keep.Key = directControllerKeepWindow, item.DedupeKey
++		return keep
+ 	}
+ 	return keep

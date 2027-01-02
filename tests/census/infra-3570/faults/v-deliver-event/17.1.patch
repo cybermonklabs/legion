@@ -1,0 +1,13 @@
+Fault: the runner no longer holds back a notice whose turn a person stopped, so the notice that comes again after the stop begins a turn of its own
+Expect: began the turns .* after a person stopped turn .*, which it had gone into, want none
+diff --git a/packages/daemon/internal/agentrun/messages.go b/packages/daemon/internal/agentrun/messages.go
+index a878d7beaad8..e3d2554582f7 100644
+--- a/packages/daemon/internal/agentrun/messages.go
++++ b/packages/daemon/internal/agentrun/messages.go
+@@ -214,5 +214,5 @@ func (r *runner) commandWaits(blocks []acp.ContentBlock) (held, known bool) {
+ 
+ func (r *runner) stopHolds(id string) bool {
+-	if !r.journal.Message(id).Dropped {
++	if true {
+ 		return false
+ 	}

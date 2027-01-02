@@ -1,0 +1,13 @@
+Fault: envoy-agent tells the broker a notice is done as soon as it fetches it, before the runner saved the notice in a turn, so a cut before that turn loses the notice
+Expect: notice \S+ was confirmed to the broker before
+diff --git a/packages/envoy/internal/beside/mail.go b/packages/envoy/internal/beside/mail.go
+index b634a6c23274..a0b315c20bee 100644
+--- a/packages/envoy/internal/beside/mail.go
++++ b/packages/envoy/internal/beside/mail.go
+@@ -163,5 +163,5 @@ func (m *Mail) Receive(msg *nats.Msg) {
+ 	m.mu.Lock()
+ 	defer m.mu.Unlock()
+-	m.reply(msg.Reply, bus.RelayReplyReceived)
++	m.reply(msg.Reply, bus.RelayReplyDone)
+ 	if gap != nil {
+ 		m.tellGap(*gap, gap.StreamID != d.stream || gap.Sequence != d.seq)
