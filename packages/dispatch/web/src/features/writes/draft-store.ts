@@ -100,6 +100,14 @@ const RENAMED_BOXES = [
     from: `${ENTRY_PREFIX}unsent:["threads-message",`,
     to: `${ENTRY_PREFIX}unsent:["threads-reply",`,
   },
+  {
+    from: `${ENTRY_PREFIX}unsent:["threads-comment-edit",`,
+    to: `${ENTRY_PREFIX}unsent:["comment-edit",`,
+  },
+  {
+    from: `${ENTRY_PREFIX}away:["threads-comment-edit",`,
+    to: `${ENTRY_PREFIX}away:["comment-edit",`,
+  },
 ] as const;
 
 function keepEntry(storage: Storage, entry: string, text: string): boolean {

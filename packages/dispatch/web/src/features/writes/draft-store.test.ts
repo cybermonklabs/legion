@@ -230,6 +230,23 @@ test("the first load gives a Threads reply box the draft an older page kept unde
   expect(store.read(at("threads-message", "post-2"))).toContain("The older words");
 });
 
+test("the first load gives a comment's editor the unsent and the away draft an older outline kept under its former name", () => {
+  const { storage } = keptTab();
+  const kept = (text: string) => JSON.stringify({ login: "alice", text, version: 1 });
+  const at = (name: string) => JSON.stringify([name, "comment-1"]);
+  storage.setItem(`dispatch.draft:unsent:${at("threads-comment-edit")}`, kept("Words not saved"));
+  storage.setItem(`dispatch.draft:away:${at("threads-comment-edit")}`, kept("Words kept away"));
+  const unsent = createDraftStore("unsent", storage);
+  unsent.signedIn("alice");
+  const away = createDraftStore("away", storage);
+  away.signedIn("alice");
+  expect({
+    away: away.read(at("comment-edit")),
+    former: storage.getItem(`dispatch.draft:unsent:${at("threads-comment-edit")}`),
+    unsent: unsent.read(at("comment-edit")),
+  }).toEqual({ away: "Words kept away", former: null, unsent: "Words not saved" });
+});
+
 test("the first load keeps the draft under a Threads reply box's former name in a tab with no room left", () => {
   const { storage } = keptTab();
   const at = (box: string) => JSON.stringify([box, "thread-1", "foot"]);

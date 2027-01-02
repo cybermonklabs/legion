@@ -17,6 +17,7 @@ import { COMPOSITION_MARKS } from "../../../__tests__/composition-marks";
 import { correction, EDITED_AT, expectReadKept } from "../../../__tests__/correction-feed";
 import {
   BODY,
+  endAsAReload,
   newQueryClient,
   REFUSAL,
   signedInAsReader,
@@ -561,6 +562,91 @@ describe("the boxes and the send (R9, R11)", () => {
         }).toEqual({ editor: false, onBody: false, onEdit: true });
       } finally {
         drawn.done();
+        window.restore();
+        saveCommentBody.mockRestore();
+      }
+    }
+  );
+
+  test.each([
+    ["a stopped save that an older outline kept under its former name", ["threads-comment-edit"]],
+    [
+      "two stopped saves of one comment, the newer under the present name",
+      ["threads-comment-edit", "comment-edit"],
+    ],
+    [
+      "two stopped saves of one comment, the newer under the former name",
+      ["comment-edit", "threads-comment-edit"],
+    ],
+  ] as const)(
+    "after %s, Edit on a fresh page opens the newer words and offers Discard draft",
+    async (_kept, names) => {
+      const window = stubWindow(1440);
+      answerThreads();
+      const user = userEvent.setup();
+      const id = REMARK.comment.id;
+      const saveCommentBody = spyOn(api, "saveCommentBody");
+      const edit = {
+        base: REMARK.comment.body,
+        blocks: undefined,
+        id,
+        ifMatch: '"0"',
+        save: saveCommentEdit,
+      };
+      const words = ["The reader's older words", "The reader's newer words"].slice(-names.length);
+      let drawn: ReturnType<typeof drawThreads> | undefined;
+      try {
+        const keptWrites = () =>
+          Array.from(
+            { length: sessionStorage.length },
+            (_, index) => sessionStorage.key(index) ?? ""
+          )
+            .filter((name) => name.startsWith("dispatch.write:"))
+            .map((name) => [name, sessionStorage.getItem(name) ?? ""] as const);
+        const stopped: (readonly [string, string])[] = [];
+        for (const [index, name] of names.entries()) {
+          await stopSend(
+            signedInAsReader(newQueryClient()),
+            [name, id],
+            sentRequest(words[index] ?? "", null, {
+              edit,
+              owner: { issueKey: KEY, kind: "issue" },
+              sendKey: `stopped-send-${index}`,
+            }),
+            [saveCommentBody]
+          );
+          for (const write of keptWrites()) {
+            stopped.push(write);
+            sessionStorage.removeItem(write[0]);
+          }
+        }
+        for (const [name, value] of stopped) sessionStorage.setItem(name, value);
+        const stored = keptWrites()
+          .map(([, value]) => JSON.parse(value))
+          .sort((left, right) => left.pressedAt - right.pressedAt)
+          .map((write) =>
+            JSON.stringify(write.detail).includes('"threads-comment-edit"')
+              ? "threads-comment-edit"
+              : "comment-edit"
+          );
+        expect(stored, "the stopped saves in the tab's storage, oldest first").toEqual([...names]);
+        endAsAReload(() => undefined);
+
+        drawn = drawThreads(threadsAt(id), { client: signedInAsReader(newQueryClient()) });
+        await waitFor(() => expect(entry(id)).toBeDefined());
+        await user.click(
+          within(entry(id) as HTMLElement).getByRole("button", { name: CONTROL_LABELS.edit })
+        );
+        const field = await within(entry(id) as HTMLElement).findByRole<HTMLTextAreaElement>(
+          "textbox",
+          { name: "Edit comment" }
+        );
+        expect(field.value).toBe(words.at(-1) ?? "");
+        expect(
+          await within(entry(id) as HTMLElement).findByRole("button", { name: "Discard draft" })
+        ).toBeTruthy();
+      } finally {
+        drawn?.done();
         window.restore();
         saveCommentBody.mockRestore();
       }
