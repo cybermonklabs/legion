@@ -1987,8 +1987,8 @@ async function selfTest() {
   await slow.on(order("store refuse", { times: "1" }));
   podsRead = Promise.withResolvers<void>();
   podsRead.reject(new Error("no pods"));
-  const cut = await connect("127.0.0.1", slowStore);
-  same("a connection that is refused, without the pods", await cut.end, "");
+  const cutConnection = await connect("127.0.0.1", slowStore);
+  same("a connection that is refused, without the pods", await cutConnection.end, "");
   for (const server of [...servers, ...slowly, upstream, echo]) server.close();
 
   same(
