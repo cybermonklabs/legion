@@ -158,7 +158,7 @@ func readGroupsBody(body io.Reader) (asOf time.Time, named []namedGroup, err err
 		case "groups":
 			named, err = namedGroups(decoder)
 		default:
-			err = fmt.Errorf("the body gives %q, which is neither as_of nor groups", key)
+			err = decoder.Decode(&json.RawMessage{})
 		}
 		if err != nil {
 			return asOf, nil, err
