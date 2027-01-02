@@ -166,7 +166,7 @@ func TestAFirstTryThatCannotBeWrittenMakesNoSend(t *testing.T) {
 	rig := testserver.NewIntentRig(t, "UNW", listener, nil, testserver.TestServerOptions{})
 	for _, statement := range []string{
 		`create function refuse_first_try() returns trigger language plpgsql as $$ begin raise exception 'no first try'; end $$`,
-		`create trigger refuse_first_try before update of first_tried_at on delivery_intents
+		`create trigger refuse_first_try before update of send_first_tried_at on comment_deliveries
 			for each row execute function refuse_first_try()`,
 	} {
 		if _, err := rig.Database.Pool.Exec(t.Context(), statement); err != nil {

@@ -1183,13 +1183,22 @@ func (*settlementLockTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ 
 
 func (*settlementLockTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-func (*settlementLockTrace) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+func (tr *settlementLockTrace) locksTheAttempt(ctx context.Context, sql string) bool {
+	return core.SweepCutoffClockOfForTest(core.SweepCutoffFromForTest(ctx)) == tr.wall &&
+		strings.Contains(sql, "from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3 for update")
+}
+
+func (tr *settlementLockTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if slices.ContainsFunc(data.Batch.QueuedQueries, func(queued *pgx.QueuedQuery) bool { return tr.locksTheAttempt(ctx, queued.SQL) }) {
+		if _, err := conn.Exec(ctx, `set local statement_timeout = 0`); err != nil {
+			tr.t.Errorf("isolate the attempt's lock timeout: %v", err)
+		}
+	}
 	return ctx
 }
 
 func (tr *settlementLockTrace) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
-	if core.SweepCutoffClockOfForTest(core.SweepCutoffFromForTest(ctx)) != tr.wall ||
-		!strings.Contains(data.SQL, "from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3 for update") {
+	if !tr.locksTheAttempt(ctx, data.SQL) {
 		return
 	}
 	select {
