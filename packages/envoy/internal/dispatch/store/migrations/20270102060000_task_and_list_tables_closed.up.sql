@@ -19,6 +19,7 @@ revoke select, insert, update, delete on
   public.issue_continuations,
   public.issue_list_times,
   public.person_node_hours,
+  public.person_node_notes,
   public.person_nodes,
   public.project_repository_ids,
   public.repository_default_branch_read_retries,
