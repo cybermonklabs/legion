@@ -3742,7 +3742,10 @@ test("ready_for_update returns the daemon's round refusal without reading the is
     const route = new URL(input.toString()).pathname;
     routes.push(route);
     if (route === "/legion/v1/claims/ready-for-update") {
-      return Response.json({ code: "WRONG_ROUND", error: "the update round is over" }, { status: 409 });
+      return Response.json(
+        { code: "WRONG_ROUND", error: "the update round is over" },
+        { status: 409 }
+      );
     }
     return new Response(null, { status: 503 });
   }) as typeof fetch;

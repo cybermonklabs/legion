@@ -82,11 +82,21 @@ func TestReadyForUpdateTakesTheOpenRoundsAnswerAndRefusesAnother(t *testing.T) {
 	}
 	withoutHead := answer
 	withoutHead.LegacyHead = ""
+	withoutHead.Round = supervise.PodRound("another-pod")
+	if err := machine.Handle(h.ctx, supervise.PodUpdateOpen{
+		Claim: token, Round: withoutHead.Round, Reasons: "image",
+	}); err != nil {
+		t.Fatalf("open a fresh round for the answer without a head: %v", err)
+	}
+	if c := machine.Claim(); c.UpdateRound != withoutHead.Round || c.UpdateSignalledAt != nil {
+		t.Fatalf("claim before the answer without a head: round = %q, answered at = %v, want round %q without an answer",
+			c.UpdateRound, c.UpdateSignalledAt, withoutHead.Round)
+	}
 	if recorder := h.readyForUpdate(withoutHead); recorder.Code != http.StatusNoContent {
 		t.Fatalf("the answer without a head = %d, want 204; body %s", recorder.Code, recorder.Body)
 	}
 	if c := machine.Claim(); c.UpdateSignalledAt == nil {
-		t.Fatalf("claim after the answer without a head = %+v, want the answer recorded", c)
+		t.Fatalf("answer without a head was not recorded for round %q", withoutHead.Round)
 	}
 }
 

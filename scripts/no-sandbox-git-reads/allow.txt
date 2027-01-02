@@ -1,4 +1,4 @@
-# One exact path, exact match, count and reason per line, separated by tabs.
+# One exact path, match key, count and reason per line, separated by tabs.
 
 # Historical records, compatibility fixtures and negative controls.
 docs/site/src/content/docs/legion/running-legion.md	a-pod-no-reader-can-read	1	links to troubleshooting for an earlier release
@@ -297,79 +297,80 @@ packages/daemon/internal/workspace/virtual_test.go	ReadWork	1	removed by INFRA-9
 packages/daemon/internal/workspace/work.go	ReadReleaseWork	1	removed by INFRA-9487 C2
 packages/daemon/internal/workspace/work.go	ReadWork	1	removed by INFRA-9487 C2
 packages/daemon/internal/workspace/work_test.go	ReadWork	14	removed by INFRA-9487 C2
-packages/daemon/internal/workspace/work_test.go	exec.Command("git", "fast-import", "--quiet")	1	removed by INFRA-9487 C2
+packages/daemon/internal/workspace/work_test.go	git fast-import	1	removed by INFRA-9487 C2
 
 # Git and Jujutsu commands that operate outside a sandbox inspection.
-packages/claude-envoy/tests/legion-phase-hook-claude.test.ts	Bun.spawnSync(["git", ...identity, ...args], { cwd: workspace, env })	1	creates a test working copy
-packages/claude-envoy/tests/legion-plugin-fresh.test.ts	Bun.spawn(["git", ...identity, ...args], { cwd: repo, env, stdout: "pipe", stderr: "pipe", })	1	creates a test working copy
-packages/daemon/cmd/legion/gh_gitconfig.go	exec.CommandContext(ctx, "git", "config", "--show-origin", "--null", "--get-regexp", `^(http|credential)\.|^include\.path$|^includeif\..*\.path$|^extensions\.worktreeconfig$`)	1	configuration for the agent's own GitHub command
-packages/daemon/cmd/legion/gh_gitconfig_test.go	exec.Command("git", "config", "--get", key)	1	Git configuration fixture
-packages/daemon/cmd/legion/gh_gitconfig_test.go	exec.Command("git", "config", "--show-scope", "--get-regexp", ".*")	1	Git configuration fixture
-packages/daemon/cmd/legion/gh_gitconfig_test.go	exec.Command("git", args...)	1	Git configuration fixture
-packages/daemon/cmd/legion/gh_printed_test.go	exec.Command("git", args...)	1	Git credential fixture
-packages/daemon/cmd/legion/zz_guard_routing_test.go	exec.CommandContext(ctx, "git", "init", "-q", workspace)	1	initializes a disposable checkout for the credential routing test
-packages/daemon/cmd/migration-rollback-check/main.go	exec.Command("git", args...)	1	reads a named revision for migration replay
-packages/daemon/cmd/migration-rollback-check/replay.go	exec.Command("git", append([]string{"archive", "--format=tar", ref}, paths...)...)	1	reads a named revision for migration replay
-packages/daemon/cmd/migration-rollback-check/rollback_test.go	exec.Command("git", append([]string{"-c", "core.hooksPath=" + os.DevNull, "-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"}, args...)...)	1	reads a named revision for migration replay
-packages/daemon/internal/daemon/architect_world_live_test.go	exec.Command("git", "--git-dir", repo.git.Dir(), "show", ref+":"+file)	1	reads or prepares the test rig repository or its fixture origin
-packages/daemon/internal/daemon/composed_workflows_cancel_last_task_live_test.go	exec.CommandContext(r.Context(), "git", "--git-dir", *repo, "merge-base", "--", base, head)	1	reads or prepares the test rig repository or its fixture origin
-packages/daemon/internal/daemon/composed_workflows_cancel_last_task_live_test.go	exec.CommandContext(r.Context(), "git", "--git-dir", *repo, "rev-parse", "--verify", ref)	1	reads or prepares the test rig repository or its fixture origin
-packages/daemon/internal/daemon/composed_workflows_worker_live_test.go	exec.CommandContext(t.Context(), "git", "rev-parse", "--verify", "HEAD")	1	reads or prepares the test rig repository or its fixture origin
-packages/daemon/internal/daemon/delivery_rank_base_live_test.go	exec.Command("git", "-C", p.root, "cat-file", "-e", rev+":"+reader)	1	locates a test revision
-packages/daemon/internal/daemon/delivery_rank_base_live_test.go	exec.Command("git", "-C", p.root, "show-ref", "--verify", "--quiet", main)	1	locates a test revision
-packages/daemon/internal/daemon/goal_check_live_test.go	exec.Command("git", "-C", r.rt.workDir(repo.full(), r.key), "fetch", "--quiet", repo.git.Dir(), branch)	1	reads or prepares the test rig repository or its fixture origin
-packages/daemon/internal/daemon/goal_check_live_test.go	exec.CommandContext(t.Context(), "git", "--git-dir="+repo.git.Dir(), "show", head+":"+source)	1	reads or prepares the test rig repository or its fixture origin
-packages/daemon/internal/daemon/idle_rig_workspace_test.go	exec.CommandContext(t.Context(), "git", "fast-import", "--quiet", "--done")	1	seeds the test origin
-packages/daemon/internal/daemon/prod_run_live_test.go	exec.Command("git", "-C", repo.Dir(), "show-ref", "--verify", "refs/heads/legion/"+key)	1	reads or prepares the test rig repository or its fixture origin
-packages/daemon/internal/daemon/prod_run_live_test.go	exec.CommandContext(request.Context(), "git", "-C", repo.Dir(), "for-each-ref", "--format=%(refname)", "refs/"+prefix)	1	reads or prepares the test rig repository or its fixture origin
-packages/daemon/internal/daemon/prod_run_live_test.go	exec.CommandContext(request.Context(), "git", "-C", repo.Dir(), "update-ref", "-d", "refs/heads/legion/"+key)	1	reads or prepares the test rig repository or its fixture origin
-packages/daemon/internal/daemon/rig_runtime_live_test.go	exec.Command("git", "-C", root, "rev-parse", "--verify", "HEAD")	1	locates a test revision
-packages/daemon/internal/fixturegit/gitcache_test.go	exec.Command("git", "-C", dir, "show", commit+":gitcache/image/gitconfig")	1	checks the test cache seed commit
-packages/daemon/internal/fixturegit/gitcache_test.go	exec.Command("git", "config", "--file", file, "--list")	1	checks the test cache configuration
-packages/daemon/internal/fixturegit/gitcache_test.go	exec.Command("git", args...)	1	prepares a test cache
-packages/daemon/internal/ghbranch/holds_test.go	exec.Command("git", "--git-dir", g.Dir(), "merge-base", "--is-ancestor", older, newer)	1	compares commits on the fixture server
-packages/daemon/internal/ghroute/remotes.go	exec.CommandContext(ctx, "git", args...)	1	resolves the remote for the agent's own GitHub command
-packages/daemon/internal/githubtest/gitrepo.go	exec.Command("git", "cat-file", "blob", sha)	1	test Git server serves a named object
-packages/daemon/internal/githubtest/gitrepo.go	exec.Command("git", args...)	1	test Git server creates and reads its own repositories
-packages/daemon/internal/launcher/gitpack_test.go	exec.Command("git", "update-ref", "--stdin")	1	prepares a test repository
-packages/daemon/internal/launcher/gitpack_test.go	exec.Command("git", append(args, "update-ref", "--stdin")...)	1	prepares a test repository
-packages/daemon/internal/launcher/reviewclonereplay/launch.go	exec.Command("git", "rev-parse", "HEAD")	1	identifies the replay tool's build inputs
-packages/daemon/internal/launcher/watchman_test.go	exec.CommandContext(testwait.Context(t), "jj", append([]string{`--config=fsmonitor.backend="watchman"`, "--config=git.abandon-unreachable-commits=false"}, args...)...)	1	tests the role's Watchman integration using a disposable checkout
-packages/daemon/internal/repocache/server_test.go	exec.Command("git", "--git-dir="+gitDir, "cat-file", "-e", tagged)	1	checks a cache test's object store
-packages/daemon/internal/repocache/server_test.go	exec.Command("git", "--git-dir="+gitDir, "pack-objects", "--all", "--stdout", "-q")	1	creates a pack for the test cache
-packages/daemon/internal/repocache/server_test.go	exec.Command("git", "show-index")	1	checks a cache test's pack index
-packages/daemon/internal/repocache/verified_test.go	exec.Command("git", append([]string{"--git-dir=" + dir}, args...)...)	1	sets up and checks a cache test's object store
-packages/daemon/internal/runtime/sandbox/boundary_test.go	exec.Command("git", "clone", "--bare", "--single-branch", "--no-tags", "--quiet", "--no-local", remote, clone)	1	prepares a provisioning test repository
-packages/daemon/internal/runtime/sandbox/manifest_test.go	exec.Command("git", "credential", "fill")	1	test client of the role's credential helper
-packages/daemon/internal/testbin/testbin.go	exec.CommandContext(ctx, "jj", "config", "list", "--include-defaults", "git.filter.enabled")	1	tests which features the host's Jujutsu supports
-packages/daemon/internal/workspace/bookmark_test.go	exec.Command("git", "--git-dir="+run.remote, "merge-base", "--is-ancestor", onMain, orphan)	1	checks ancestry in a provisioning fixture
-packages/daemon/internal/workspace/bookmark_test.go	exec.Command("git", "-C", other, "rev-parse", "--verify", "--quiet", "origin/"+branch)	1	checks a provisioned branch
-packages/daemon/internal/workspace/fetch_test.go	exec.Command("/usr/bin/git", "--git-dir="+cache, "gc", "--prune=now")	1	packs a test cache
-packages/daemon/internal/workspace/fetch_test.go	exec.Command("git", "--git-dir="+cache, "cat-file", "-e", object)	1	checks an object in a test cache
-packages/daemon/internal/workspace/fetch_test.go	exec.Command("git", "--git-dir="+cache, "pack-objects", "--quiet", filepath.Join(cache, "objects", "pack", "pack"))	1	packs a test cache
-packages/daemon/internal/workspace/fetch_test.go	exec.Command("git", "cat-file", "-e", commit+"^{commit}")	1	checks or constructs a repository used by a workspace test
-packages/daemon/internal/workspace/isolation_test.go	exec.CommandContext(testwait.Context(t), "git", "credential", "fill")	1	exercises the credential helper with a local fixture and test token
-packages/daemon/internal/workspace/keptdownload_test.go	exec.Command("git", "pack-objects", "--revs", "--stdout", "-q")	3	checks or constructs a repository used by a workspace test
-packages/daemon/internal/workspace/keptdownload_test.go	exec.Command("git", args...)	1	checks or constructs a repository used by a workspace test
-packages/daemon/internal/workspace/virtual_halfbuilt_test.go	exec.Command("git", "cat-file", "-e", passed)	1	checks or constructs a repository used by a workspace test
-packages/daemon/internal/workspace/virtual_test.go	exec.Command("git", "--git-dir="+filepath.Join(clone, ".git"), "config", "--local", "--get-all", "core.fsmonitor")	1	checks that a provisioned test clone has no file monitor configured
-packages/daemon/internal/workspace/virtual_test.go	exec.Command("git", "--git-dir="+gitDir, "cat-file", "-e", behind+"^{tree}")	1	checks that an old tree was not fetched into a test clone
-packages/daemon/internal/workspace/virtual_test.go	exec.Command("git", "rev-parse", "--verify", "--quiet", "refs/heads/"+branch)	1	selects or creates a history branch in a test clone
-packages/daemon/internal/workspace/virtual_treeless_test.go	exec.Command("git", "--git-dir="+gitDir, "cat-file", "--batch-all-objects", "--batch-check=%(objecttype) %(objectname)")	1	counts object types in the test cache fetch and its control
-packages/daemon/stockgit/stockgit.go	exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)	1	runs the separately scoped stock Git workflow
-packages/daemon/stockgit/stockgit_test.go	exec.Command("git", args...)	1	prepares a test repository
-packages/envoy-client/src/__tests__/ci-result-refusal-log.live.test.ts	Bun.spawnSync( [ "git", "-c", "user.name=ACME CI", "-c", "user.email=ci@example.com", "-c", "commit.gpgsign=false", ...args, ], { cwd, env: { PATH: SHELL_PATH, HOME: work, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", }, } )	1	prepares a test repository
-packages/envoy-client/test/actions-result-proof.ts	Bun.spawn(["git", ...args], { cwd: checkout, env: { PATH: SHELL_PATH, HOME: SHELL_HOME, ...GIT_ISOLATION, GIT_OPTIONAL_LOCKS: "0", }, signal: stopped, stdout: "pipe", stderr: "pipe", })	1	creates a test working copy
-packages/envoy-client/test/ci-report-step.ts	Bun.spawnSync( [ "git", "-c", "user.name=ACME CI", "-c", "user.email=ci@example.com", "-c", "commit.gpgsign=false", ...args, ], { cwd, env: { PATH: SHELL_PATH, HOME: home, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", }, } )	1	prepares a test repository
-packages/pi-legion/scripts/skill-scenarios/case-patch.ts	Bun.spawn(["git", "-c", "core.hooksPath=/dev/null", ...args], { cwd, env, stdin: patch ?? "ignore", stdout: "pipe", stderr: patch === undefined ? "inherit" : "ignore", })	1	applies the test's control patch
-packages/pi-legion/scripts/skill-scenarios/case-world.ts	Bun.spawnSync(["git", "-C", repository, ...args], { env: gitEnvironment, stdout: "pipe", stderr: "pipe", })	2	prepares fixture repositories
-packages/pi-legion/scripts/skill-scenarios/dispatch-fixtures.ts	Bun.spawnSync(["git", ...args], { cwd: module, env: gitEnvironment })	1	prepares fixture repositories
-packages/pi-legion/scripts/skill-scenarios/gh-service.ts	Bun.spawn(["git", "http-backend"], { env: { PATH: process.env.PATH, GIT_PROJECT_ROOT: run, GIT_HTTP_EXPORT_ALL: "1", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", PATH_INFO: `/remote.git/${operation}`, REQUEST_METHOD: request.method, QUERY_STRING: url.search.slice(1), CONTENT_TYPE: request.headers.get("content-type") ?? "", CONTENT_LENGTH: String(body.byteLength), ...(encoding === null ? {} : { HTTP_CONTENT_ENCODING: encoding }), HTTP_GIT_PROTOCOL: request.headers.get("git-protocol") ?? "", REMOTE_USER: "git", }, stdin: body, stdout: "pipe", stderr: "inherit", })	1	test Git server
-packages/pi-legion/scripts/skill-scenarios/gh-standin.ts	Bun.spawnSync([ "git", "--git-dir", route.branch, "for-each-ref", "--format=%(refname:strip=2)%00%(objectname)", "refs/heads/", ])	1	test Git server enumerates its own refs
-packages/pi-legion/scripts/skill-scenarios/label-features.test.ts	Bun.spawnSync(["git", ...argv], { cwd: label, env, stdout: "pipe", stderr: "pipe", })	1	prepares a test repository
-packages/pi-legion/scripts/skill-scenarios/owner-cases-run.ts	Bun.spawnSync(["git", "-C", checkout, "rev-parse", "--git-path", "info/exclude"])	1	prepares a test checkout
-packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts	Bun.spawn(["git", "push", "--quiet", "origin", "HEAD:refs/heads/example-branch"], { stdout: "ignore", stderr: "ignore", })	1	pushes a test branch
-packages/pi-legion/scripts/skill-scenarios/score.ts	Bun.spawnSync(["git", "-C", remote, "diff", "--name-only", world.head, tip.sha], { timeout: REQUEST_TIMEOUT_MS, })	1	compares named commits on the test's Git server
-packages/pi-legion/src/capability-report.test.ts	Bun.spawnSync(["git", "-C", options.cwd, "remote", "-v"], { env, stderr: "pipe", })	1	test of the plugin's own GitHub capabilities
-packages/pi-legion/src/capability-report.test.ts	Bun.spawnSync(["git", "-C", repo, ...args], { env, stderr: "pipe" })	1	prepares a test repository
-packages/pi-shared/src/jj-attribution.ts	Bun.spawn(["jj", "config", "path", "--user"], { detached: true, env, stdin: "ignore", stdout: "pipe", stderr: "pipe", })	1	role's own commit attribution configuration
+packages/claude-envoy/tests/legion-phase-hook-claude.test.ts	git <dynamic> cwd=workspace	1	creates a test working copy
+packages/claude-envoy/tests/legion-plugin-fresh.test.ts	git <dynamic> cwd=repo	1	creates a test working copy
+packages/daemon/cmd/legion/gh_gitconfig.go	git config	1	configuration for the agent's own GitHub command
+packages/daemon/cmd/legion/gh_gitconfig_test.go	git config	2	Git configuration fixture
+packages/daemon/cmd/legion/gh_gitconfig_test.go	git <dynamic>	1	Git configuration fixture
+packages/daemon/cmd/legion/gh_printed_test.go	git <dynamic>	1	Git credential fixture
+packages/daemon/cmd/legion/zz_guard_routing_test.go	git init	1	initializes a disposable checkout for the credential routing test
+packages/daemon/cmd/migration-rollback-check/main.go	git <dynamic>	1	reads a named revision for migration replay
+packages/daemon/cmd/migration-rollback-check/replay.go	git archive	1	reads a named revision for migration replay
+packages/daemon/cmd/migration-rollback-check/rollback_test.go	git <dynamic>	1	reads a named revision for migration replay
+packages/daemon/internal/daemon/architect_world_live_test.go	git show --git-dir=repo.git.Dir()	1	reads or prepares the test rig repository or its fixture origin
+packages/daemon/internal/daemon/composed_workflows_cancel_last_task_live_test.go	git merge-base --git-dir=*repo	1	reads or prepares the test rig repository or its fixture origin
+packages/daemon/internal/daemon/composed_workflows_cancel_last_task_live_test.go	git rev-parse --git-dir=*repo	1	reads or prepares the test rig repository or its fixture origin
+packages/daemon/internal/daemon/composed_workflows_worker_live_test.go	git rev-parse	1	reads or prepares the test rig repository or its fixture origin
+packages/daemon/internal/daemon/delivery_rank_base_live_test.go	git cat-file -C=p.root	1	locates a test revision
+packages/daemon/internal/daemon/delivery_rank_base_live_test.go	git show-ref -C=p.root	1	locates a test revision
+packages/daemon/internal/daemon/goal_check_live_test.go	git fetch -C=r.rt.workDir(repo.full(), r.key)	1	reads or prepares the test rig repository or its fixture origin
+packages/daemon/internal/daemon/goal_check_live_test.go	git show "--git-dir="+repo.git.Dir()	1	reads or prepares the test rig repository or its fixture origin
+packages/daemon/internal/daemon/idle_rig_workspace_test.go	git fast-import	1	seeds the test origin
+packages/daemon/internal/daemon/prod_run_live_test.go	git show-ref -C=repo.Dir()	1	reads or prepares the test rig repository or its fixture origin
+packages/daemon/internal/daemon/prod_run_live_test.go	git for-each-ref -C=repo.Dir()	1	reads or prepares the test rig repository or its fixture origin
+packages/daemon/internal/daemon/prod_run_live_test.go	git update-ref -C=repo.Dir()	1	reads or prepares the test rig repository or its fixture origin
+packages/daemon/internal/daemon/rig_runtime_live_test.go	git rev-parse -C=root	1	locates a test revision
+packages/daemon/internal/fixturegit/gitcache_test.go	git show -C=dir	1	checks the test cache seed commit
+packages/daemon/internal/fixturegit/gitcache_test.go	git config	1	checks the test cache configuration
+packages/daemon/internal/fixturegit/gitcache_test.go	git <dynamic>	1	prepares a test cache
+packages/daemon/internal/ghbranch/holds_test.go	git merge-base --git-dir=g.Dir()	1	compares commits on the fixture server
+packages/daemon/internal/ghroute/remotes.go	git <dynamic>	1	resolves the remote for the agent's own GitHub command
+packages/daemon/internal/githubtest/gitrepo.go	git cat-file	1	test Git server serves a named object
+packages/daemon/internal/githubtest/gitrepo.go	git <dynamic>	1	test Git server creates and reads its own repositories
+packages/daemon/internal/launcher/gitpack_test.go	git update-ref	1	prepares a test repository
+packages/daemon/internal/launcher/gitpack_test.go	git <dynamic>	1	prepares a test repository
+packages/daemon/internal/launcher/reviewclonereplay/launch.go	git rev-parse	1	identifies the replay tool's build inputs
+packages/daemon/internal/launcher/watchman_test.go	jj <dynamic>	1	tests the role's Watchman integration using a disposable checkout
+packages/daemon/internal/repocache/server_test.go	git cat-file "--git-dir="+gitDir	1	checks a cache test's object store
+packages/daemon/internal/repocache/server_test.go	git pack-objects "--git-dir="+gitDir	1	creates a pack for the test cache
+packages/daemon/internal/repocache/server_test.go	git show-index	1	checks a cache test's pack index
+packages/daemon/internal/repocache/verified_test.go	git <dynamic> "--git-dir=" + dir	1	sets up and checks a cache test's object store
+packages/daemon/internal/runtime/sandbox/boundary_test.go	git clone	1	prepares a provisioning test repository
+packages/daemon/internal/runtime/sandbox/manifest_test.go	git credential	1	test client of the role's credential helper
+packages/daemon/internal/testbin/testbin.go	jj config	1	tests which features the host's Jujutsu supports
+packages/daemon/internal/workspace/bookmark_test.go	git merge-base "--git-dir="+run.remote	1	checks ancestry in a provisioning fixture
+packages/daemon/internal/workspace/bookmark_test.go	git rev-parse -C=other	1	checks a provisioned branch
+packages/daemon/internal/workspace/fetch_test.go	git gc "--git-dir="+cache	1	packs a test cache
+packages/daemon/internal/workspace/fetch_test.go	git cat-file "--git-dir="+cache	1	checks an object in a test cache
+packages/daemon/internal/workspace/fetch_test.go	git pack-objects "--git-dir="+cache	1	packs a test cache
+packages/daemon/internal/workspace/fetch_test.go	git cat-file	1	checks or constructs a repository used by a workspace test
+packages/daemon/internal/workspace/isolation_test.go	git credential	1	exercises the credential helper with a local fixture and test token
+packages/daemon/internal/workspace/keptdownload_test.go	git pack-objects	3	checks or constructs a repository used by a workspace test
+packages/daemon/internal/workspace/keptdownload_test.go	git <dynamic>	1	checks or constructs a repository used by a workspace test
+packages/daemon/internal/workspace/virtual_halfbuilt_test.go	git cat-file	1	checks or constructs a repository used by a workspace test
+packages/daemon/internal/workspace/virtual_test.go	git config "--git-dir="+filepath.Join(clone, ".git")	1	checks that a provisioned test clone has no file monitor configured
+packages/daemon/internal/workspace/virtual_test.go	git cat-file "--git-dir="+gitDir	1	checks that an old tree was not fetched into a test clone
+packages/daemon/internal/workspace/virtual_test.go	git rev-parse	1	selects or creates a history branch in a test clone
+packages/daemon/internal/workspace/virtual_treeless_test.go	git cat-file "--git-dir="+gitDir	1	counts object types in the test cache fetch and its control
+packages/daemon/stockgit/stockgit.go	git <dynamic> -C=dir	1	runs the separately scoped stock Git workflow
+packages/daemon/stockgit/stockgit_test.go	git <dynamic>	1	prepares a test repository
+packages/envoy-client/src/__tests__/ci-result-refusal-log.live.test.ts	git <dynamic> cwd=cwd	1	prepares a test repository
+packages/envoy-client/test/actions-result-proof.ts	git <dynamic> cwd=checkout	1	creates a test working copy
+packages/envoy-client/test/ci-report-step.ts	git <dynamic> cwd=cwd	1	prepares a test repository
+packages/pi-legion/scripts/skill-scenarios/case-patch.ts	git <dynamic> cwd=cwd	1	applies the test's control patch
+packages/pi-legion/scripts/skill-scenarios/case-world.ts	git <dynamic> -C=repository	2	prepares fixture repositories
+packages/pi-legion/scripts/skill-scenarios/dispatch-fixtures.ts	git <dynamic> cwd=module	1	prepares fixture repositories
+packages/pi-legion/scripts/skill-scenarios/gh-service.ts	git http-backend	1	test Git server
+packages/pi-legion/scripts/skill-scenarios/gh-standin.ts	git for-each-ref --git-dir=route.branch	1	test Git server enumerates its own refs
+packages/pi-legion/scripts/skill-scenarios/label-features.test.ts	git <dynamic> cwd=label	1	prepares a test repository
+packages/pi-legion/scripts/skill-scenarios/owner-cases-run.ts	git rev-parse -C=checkout	1	prepares a test checkout
+packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts	git push	1	pushes a test branch
+packages/pi-legion/scripts/skill-scenarios/score.ts	git diff -C=remote	1	compares named commits on the test's Git server
+packages/pi-legion/scripts/skill-scenarios/visible-world.ts	git <dynamic> cwd=scratch	1	reads a copied scenario repository for test assertions
+packages/pi-legion/src/capability-report.test.ts	git remote -C=options.cwd	1	test of the plugin's own GitHub capabilities
+packages/pi-legion/src/capability-report.test.ts	git <dynamic> -C=repo	1	prepares a test repository
+packages/pi-shared/src/handoff-record.ts	jj <dynamic> cwd=cwd -R=cwd	1	validates commits and pushed bookmarks for handoff reports
+packages/pi-shared/src/jj-attribution.ts	jj config	1	role's own commit attribution configuration
