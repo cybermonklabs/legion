@@ -2727,6 +2727,44 @@ test("Threads opens behind a plain link on an issue with no parent under the rul
   }
 });
 
+test("a Threads address drawn while the new page is on stays on Threads, behind ?threads=1, when another tab turns the new page off for a reader whose Conversation choice is today's", async () => {
+  const restore = stubIssuePage(issue);
+  const getInbox = answerThreadsTab();
+  const pageKey = "dispatch.issue.page:alice";
+  window.localStorage.setItem("dispatch.conversation.page:alice", "today");
+  window.localStorage.setItem(pageKey, "outline");
+  const view = renderIssuePage("/issues/CORE-1/threads");
+  try {
+    await screen.findByRole("tab", { name: /^Threads/u, selected: true });
+    window.localStorage.setItem(pageKey, "tabs");
+    act(() => {
+      window.dispatchEvent(
+        new StorageEvent("storage", {
+          key: pageKey,
+          newValue: "tabs",
+          oldValue: "outline",
+          storageArea: window.localStorage,
+        })
+      );
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId("current-route").textContent).toBe(
+        "/issues/CORE-1/threads?threads=1"
+      )
+    );
+    expect(
+      await screen.findByRole("tab", { name: /^Threads/u, selected: true }),
+      "Threads after the new page was turned off"
+    ).not.toBeNull();
+    expect(screen.queryByRole("heading", { name: "Page not found" })).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+    window.localStorage.removeItem(pageKey);
+    getInbox.mockRestore();
+    restore();
+  }
+});
+
 function todaysComposerDrawn(): boolean {
   const panel = document.getElementById("issue-conversation-panel");
   return panel !== null && within(panel).queryByRole("form", { name: "Comment composer" }) !== null;

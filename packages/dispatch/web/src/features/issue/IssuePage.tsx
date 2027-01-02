@@ -57,6 +57,7 @@ import {
   type IssueRoute,
   type IssueTab,
   parseIssuePath,
+  THREADS_TAB,
   treeRowOf,
   treeRowPath,
 } from "../refs/page-routes";
@@ -110,11 +111,28 @@ function hasNothingToShow(
   return standsFailed(read) || (read.isError && isReadRefusal(read.error));
 }
 
+function useThreadsDrawnAt(pathname: string, drawn: boolean): boolean {
+  const [drawnAt, setDrawnAt] = useState(drawn ? pathname : undefined);
+  if (drawn && drawnAt !== pathname) setDrawnAt(pathname);
+  return drawnAt === pathname;
+}
+
+function withThreadsTab(search: string): string {
+  const query = new URLSearchParams(search);
+  query.set(THREADS_TAB.name, THREADS_TAB.value);
+  return `?${query}`;
+}
+
 export function IssuePage({ opened, ...frame }: PageFrame): ReactNode {
   const { hash, pathname, search } = useLocation();
   const threadsRuledOut = useThreadsRuledOut(search);
   const route = parseIssuePath(pathname, search);
-  if (route === undefined || (route.kind === "threads" && threadsRuledOut)) {
+  const threadsHere = route?.kind === "threads";
+  const threadsKept = useThreadsDrawnAt(pathname, threadsHere && !threadsRuledOut);
+  if (threadsHere && threadsRuledOut && threadsKept) {
+    return <Navigate replace to={{ hash, pathname, search: withThreadsTab(search) }} />;
+  }
+  if (route === undefined || (threadsHere && threadsRuledOut)) {
     return (
       <section {...frame.root}>
         <div className={frame.inset}>
