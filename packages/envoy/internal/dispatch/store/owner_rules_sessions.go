@@ -19,13 +19,15 @@ const OwnerManagesSessionMoves ownerrule.Rule = "manage a verified session's San
 const OwnerReadsPodMetrics ownerrule.Rule = "read and demand pod metrics for visible sessions"
 
 // OwnerReadsSessionAnswers reads what people wrote to a session that the server's own check lets the caller ask for, and where
-// the event log stands for its cursor. Each statement passes only the items that the caller may read.
+// the event log stands for its cursor. Each statement passes only the items that the caller may read, but the check of the cursor
+// counts every event after it.
 const OwnerReadsSessionAnswers ownerrule.Rule = "read the answers that a session got"
 
 // OwnerTalliesSeenAgents reads how many open asks the agents of a list have, when each last acted and what each holds back. The
 // server's own check has picked those agents, and the count holds the asks that the caller can open.
 const OwnerTalliesSeenAgents ownerrule.Rule = "tally the agents that a caller sees"
 
-// OwnerFindsKnownSessions finds which of the sessions that a caller names left a record, whoever may read it. The caller is
-// told only of those that they see.
+// OwnerFindsKnownSessions finds which of the sessions that a caller names left a record, whoever may read it, and the title that
+// the Envoy listener gives each. The caller is told only of those that they see, and its reader has to blank the title of each
+// one that the caller may not hear the listener's words of.
 const OwnerFindsKnownSessions ownerrule.Rule = "find which sessions left a record"

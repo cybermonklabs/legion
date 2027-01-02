@@ -33,6 +33,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			apicode.Refusal{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput},
 			apicode.Refusal{Condition: apicode.AgentPodsReadOnly, Code: apicode.ReadOnlyToken},
 			apicode.Refusal{Condition: apicode.AgentPodsDelegated, Code: apicode.DelegationOnlyToken},
+			core.ActingSessionMismatchRefusal,
 		)...),
 	}
 })

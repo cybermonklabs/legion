@@ -22,7 +22,8 @@ var ownerPoolRoutes = routeList{dir: "../../testdata/owner-pool-routes", root: "
 // limited member has to set OnRequestPool, or FullMembersOnly, or have an empty file in testdata/owner-pool-routes/, named as
 // those of testdata/v1-routes/ are. A route that moves loses its file in the same change, and a new route gets none, which the
 // test can't tell from an old one. Two kinds of route are the exception and get a file: one that takes an Idempotency-Key, which
-// moves once the tables of the kept answers are closed to requests, and one that waits before it reads its rows.
+// moves once the tables of the kept answers are closed to requests, and one that Dispatch had already when it opened to limited
+// members.
 func TestEachRouteRunsOnTheRequestPoolOrIsListed(t *testing.T) {
 	t.Parallel()
 	var routes []core.ApiRoute

@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -20,7 +21,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	write, keyedFor := (&Server{Server: s}).patchIssueV2(statusChange, fields)
 	return core.RouteRow{
 		Method: http.MethodPatch, Pattern: "/issues/{key}", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath, OwnerRules: []store.OwnerRule{store.OwnerFindsKnownSessions},
+		Sight:      routing.SightPath,
+		OwnerRules: []ownerrule.Rule{store.OwnerFindsKnownSessions, store.OwnerJudgesChecks},
 		Description: fmt.Sprintf("Change an issue, a bearer naming its session in actor: title (over %d "+
 			"characters is 400 CAP_EXCEEDED), status, priority, labels (or labels_add, which adds to the labels the "+
 			"issue holds when the write commits rather than replacing them; not with labels), route, parent, "+
@@ -55,6 +57,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"400 INVALID_ISSUE. "+
 			issuekit.LimitedAssigneeDescription+
 			issuekit.LimitedPrioritiesDescription+
+			issuekit.LimitedRouteDescription+
 			issueFoldDescription+
 			"needs_add and needs_remove are each a list of issue keys (at most %d) whose blocked-by links "+
 			"the write adds or removes when it commits, keeping every other link the issue holds. Neither goes with a "+

@@ -21,8 +21,8 @@ import (
 
 // TestALimitedMemberReadsTheirOwnAgentsAndNothingOfAnyOther reads the lists of agents and the answers that an agent got, in each
 // state of row security, and with a Prefer header as without one. A limited member gets the agent that signed in for them, by its id
-// also the one that only their token named, and of both the answers in their project. An agent of a colleague, one that a colleague
-// used too, and one of another limited member answer as an id that nobody has.
+// also each one that only their token named, whatever the listener lists and others wrote to it, and of each the answers in their
+// project. An agent of a colleague, one that a colleague used too, and one of another limited member answer as an id that nobody has.
 func TestALimitedMemberReadsTheirOwnAgentsAndNothingOfAnyOther(t *testing.T) {
 	t.Parallel()
 	const (
@@ -35,14 +35,20 @@ func TestALimitedMemberReadsTheirOwnAgentsAndNothingOfAnyOther(t *testing.T) {
 		shared     = "ses_d_used_by_both"
 		unknown    = "ses_e_unknown"
 
+		usedAndListed = "ses_f_used_and_listed"
+		usedAlone     = "ses_g_used_alone"
+		usedToRead    = "ses_h_used_to_read"
+		usedAndSentTo = "ses_i_used_and_sent_to"
+
 		stampedTitle = "A title of its own"
 	)
 	var ended atomic.Bool
 	var roles atomic.Pointer[storetest.RequestRoles]
 	roles.Store(&storetest.RequestRoles{})
 	agents := []string{own, named, colleagues, shared}
+	used := []string{usedAndListed, usedAlone, usedToRead, usedAndSentTo}
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{
-		EnvoyURL: agentsListener(t, agents, own, &ended).URL,
+		EnvoyURL: agentsListener(t, append([]string{usedAndListed}, agents...), own, &ended).URL,
 		Register: testserver.BesideRequests(t, roles.Load, storetest.RequestAsReleased, api.RegisterForTest),
 	})
 	tokens := map[string]string{}
@@ -70,6 +76,16 @@ func TestALimitedMemberReadsTheirOwnAgentsAndNothingOfAnyOther(t *testing.T) {
 	byUnlisted := answered(listed, own, publicProject, unlisted)
 	asks := []string{ofOwn, ofNamed, byUnlisted, answered(colleague, colleagues, privateProject, colleague),
 		answered(listed, shared, privateProject, colleague), answered(colleague, shared, privateProject, colleague)}
+	for _, agent := range []string{usedAndListed, usedAlone, usedAndSentTo} {
+		comment := apitest.AgentRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+privateProject+"-999/comments",
+			map[string]any{"body": "Soon.", "actor": map[string]any{"kind": "session", "id": agent}}, tokens[listed])
+		apitest.WantStatus(t, agent+" comments on an issue that nobody has", comment, http.StatusNotFound)
+	}
+	since := url.QueryEscape(time.Now().UTC().Add(-time.Hour).Format(time.RFC3339))
+	read := apitest.AgentRequest(t, rig.Handler, http.MethodGet, "/api/v1/agents/"+usedToRead+"/answers?since="+since, nil, tokens[listed])
+	apitest.WantStatus(t, "the member's token reads the answers of "+usedToRead, read, http.StatusOK)
+	apitest.SeedExec(t, rig.Database, "the colleague writes to an agent that does not run",
+		`insert into comments (direct_session_id, author, body) values ($1, jsonb_build_object('kind', 'user', 'id', $2::text), 'Soon.')`, usedAndSentTo, colleague)
 	apitest.SeedExec(t, rig.Database, "sign two agents in", `insert into session_owners (session_id, login) values ($1, $3), ($2, $4)`, own, colleagues, listed, colleague)
 	apitest.SeedExec(t, rig.Database, "mark the session pairs filled", `insert into session_projects_filled default values`)
 	rig.MakePrivate(t)
@@ -78,7 +94,6 @@ func TestALimitedMemberReadsTheirOwnAgentsAndNothingOfAnyOther(t *testing.T) {
 	held.Session, held.Person, held.Projects = own, listed, []string{privateProject}
 	rig.Broker.Says(tokenOfOwn, held)
 
-	since := url.QueryEscape(time.Now().UTC().Add(-time.Hour).Format(time.RFC3339))
 	byID := func(route string) func(...string) string {
 		return func(ids ...string) string { return route + "?id=" + strings.Join(ids, "&id=") }
 	}
@@ -115,6 +130,7 @@ func TestALimitedMemberReadsTheirOwnAgentsAndNothingOfAnyOther(t *testing.T) {
 	testserver.InEachRowSecurityState(t, rig.Database, &roles, limit, func(state testserver.RowSecurityState) {
 		when := "while " + state.Name + ", "
 		all := append([]string{unknown}, agents...)
+		every := slices.Concat(all, used)
 		wantOnly(when+"the colleague lists the agents", get(colleague, "/api/v1/agents"), all, agents...)
 		for _, list := range lists {
 			wantOnly(when+"the colleague asks at "+list(), get(colleague, list(all...)), all, agents...)
@@ -125,21 +141,27 @@ func TestALimitedMemberReadsTheirOwnAgentsAndNothingOfAnyOther(t *testing.T) {
 		if !state.Policies {
 			return
 		}
-		wantOnly(when+"a limited member lists the agents", get(listed, "/api/v1/agents"), all, own)
-		wantOnly(when+"a limited member without an agent lists the agents", get(unlisted, "/api/v1/agents"), all)
+		wantOnly(when+"a limited member lists the agents", get(listed, "/api/v1/agents"), every, own)
+		wantOnly(when+"a limited member without an agent lists the agents", get(unlisted, "/api/v1/agents"), every)
 		for _, list := range lists {
-			target := list(all...)
+			target := list(every...)
 			want := []string{own}
 			if strings.Contains(list(), "known") {
 				want = append(want, named)
-				for id, title := range map[string]string{own: own, named: stampedTitle} {
-					if row, body := `{"session_id":"`+id+`","title":"`+title+`"}`, get(listed, target); !strings.Contains(body, row) {
+				want = append(want, used...)
+				rows := []string{`{"session_id":"` + own + `","title":"` + own + `"}`, `{"session_id":"` + named + `","title":"` + stampedTitle + `"}`}
+				for _, agent := range used {
+					rows = append(rows, `{"session_id":"`+agent+`","title":null}`)
+				}
+				body := get(listed, target)
+				for _, row := range rows {
+					if !strings.Contains(body, row) {
 						t.Errorf("%sa limited member reads %s: %s, want %s in it", when, target, body, row)
 					}
 				}
 			}
-			wantOnly(when+"a limited member asks at "+list(), get(listed, target), all, want...)
-			wantOnly(when+"a limited member without an agent asks at "+list(), get(unlisted, target), all)
+			wantOnly(when+"a limited member asks at "+list(), get(listed, target), every, want...)
+			wantOnly(when+"a limited member without an agent asks at "+list(), get(unlisted, target), every)
 		}
 		for _, list := range answers {
 			wantOnly(when+"a limited member asks for the answers of their agent", get(listed, list(own)), asks, ofOwn)
@@ -147,7 +169,7 @@ func TestALimitedMemberReadsTheirOwnAgentsAndNothingOfAnyOther(t *testing.T) {
 			wantOnly(when+"the limited member's agent asks for its answers", rig.Send(t, tokenOfOwn, http.MethodGet, list(own), nil).Body.String(), asks, ofOwn)
 		}
 		for _, one := range slices.Concat(lists, answers) {
-			for reader, others := range map[string][]string{listed: {colleagues, shared}, unlisted: agents} {
+			for reader, others := range map[string][]string{listed: {colleagues, shared}, unlisted: slices.Concat(agents, used)} {
 				nobody := get(reader, one(unknown))
 				for _, other := range others {
 					if body := strings.ReplaceAll(get(reader, one(other)), other, unknown); body != nobody {
