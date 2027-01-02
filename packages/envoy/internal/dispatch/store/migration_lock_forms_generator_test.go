@@ -29,6 +29,15 @@ func (l lockTrace) mayWaitFor(standing map[string]standingRelation) string {
 	return name
 }
 
+func (l lockTrace) dropsWhatPointsTo(name string, standing map[string]standingRelation) bool {
+	for dropped := range l.dropped {
+		if slices.Contains(standing[dropped].pointsTo, name) {
+			return true
+		}
+	}
+	return false
+}
+
 // alone names what is wrong with the locks of a migration that ran alone.
 func (l lockTrace) alone(standing map[string]standingRelation) []string {
 	roots := map[string]bool{}
@@ -47,7 +56,9 @@ func (l lockTrace) alone(standing map[string]standingRelation) []string {
 		}
 	}
 	for _, name := range l.idle {
-		failures = append(failures, fmt.Sprintf("stops the reads of %s and leaves it as it was", name))
+		if !l.dropsWhatPointsTo(name, standing) {
+			failures = append(failures, fmt.Sprintf("stops the reads of %s and leaves it as it was", name))
+		}
 	}
 	for _, name := range l.givenBack {
 		failures = append(failures, fmt.Sprintf("gives back its lock of %s before it ends", name))
@@ -103,6 +114,7 @@ func TestALockFormWaitsForOneRelationOrTakesSeveralAtOnce(t *testing.T) {
 	if _, err := db.Pool.Exec(ctx, `
 		create table comments (a text); create table quiet (a text); create table quiet_too (a text); create table quiet_third (a text); create view seen as select a from quiet;
 		create table projects (key text primary key); create table marks (project_key text references projects); create table marks_too (project_key text references projects); create table merge_bot_one (a text); create table merge_bot_two (a text);
+		create table older (key text primary key); create table old (older_key text references older);
 		create table meaning_vectors (a text) partition by list (a); create table meaning_vectors_default partition of meaning_vectors default;`); err != nil {
 		t.Fatal(err)
 	}
@@ -118,6 +130,7 @@ func TestALockFormWaitsForOneRelationOrTakesSeveralAtOnce(t *testing.T) {
 		{"no lock", `create table fresh (a text); alter table fresh add column b text`, ""},
 		{"one, 3 s", `set local lock_timeout = '3s'; alter table comments add column b text`, ""},
 		{"one, for a column that stands", `set local lock_timeout = '3s'; alter table comments add column if not exists a text`, "stops the reads of comments and leaves it as it was"},
+		{"one, for a column that stands, and a new table that points to it", `set local lock_timeout = '3s'; alter table projects add column if not exists key text; create table fresh (project_key text references projects)`, "stops the reads of projects and leaves it as it was"},
 		{"a view, 3 s", `set local lock_timeout = '3s'; alter view seen set (security_invoker = on)`, ""},
 		{"a view's new predicate, 3 s", `set local lock_timeout = '3s'; create or replace view seen as select a from quiet where a <> ''`, ""},
 		{"a view replaced as it was", `set local lock_timeout = '3s'; create or replace view seen as select a from quiet`, "stops the reads of seen and leaves it as it was"},
@@ -141,6 +154,7 @@ func TestALockFormWaitsForOneRelationOrTakesSeveralAtOnce(t *testing.T) {
 		{"a busy table's reads beside others", `lock table comments, quiet in access exclusive mode nowait; alter table quiet add column b text`, "stops the reads of the busy table comments"},
 		{"a busy table's saves beside others", `lock table comments, quiet in share row exclusive mode nowait`, ""},
 		{"several at once, each of which it drops", `lock table merge_bot_one, merge_bot_two in access exclusive mode nowait; drop table merge_bot_one, merge_bot_two`, ""},
+		{"several at once, a table that it drops and the one to which that points", `lock table older, old in access exclusive mode nowait; drop table old`, ""},
 		{"a busy table, 500 ms, beside a table that it drops", `set local lock_timeout = '500ms'; lock table projects in access exclusive mode; lock table marks in access exclusive mode nowait; drop table marks`, ""},
 		{"a busy table, 500 ms, beside several that it drops, each locked by its own statement", `set local lock_timeout = '500ms'; lock table projects in access exclusive mode; lock table marks in access exclusive mode nowait; lock table marks_too in access exclusive mode nowait; drop table marks, marks_too`, ""},
 		{"a busy table, 1 s, beside a table that it drops", `set local lock_timeout = '1s'; lock table projects in access exclusive mode; lock table marks in access exclusive mode nowait; drop table marks`, "asks for projects under a lock_timeout of 1s, want one above 0 and at most 500ms"},
