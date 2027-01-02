@@ -60,7 +60,7 @@ func searchRecordSeenWhereSQL(alias, viewerParam, ofItsMaker string) string {
 	}
 	everyProject := access.EveryProjectClause(viewerParam)
 	makerProject := alias + `.maker_project_key`
-	directKey := alias + `.shape = ` + store.QuoteLiteral(searchkit.SearchShapeIssueKey)
+	directKey := alias + `.shape in (` + store.QuoteLiteral(searchkit.SearchShapeIssueKey) + `, ` + store.QuoteLiteral(searchkit.SearchShapeReferences) + `)`
 	keyProjects := text.WrittenKeyProjectsSQL(alias + ".words")
 	caller, kind := alias+".caller_id", alias+".caller_kind"
 	ownPerson := caller + ` = (` + access.ViewerPerson(viewerParam) + `)`

@@ -202,6 +202,7 @@ func (i *Importer) SyncProject(ctx context.Context, project string) ([]SyncResul
 		return nil, fmt.Errorf("%w for %s", ErrNoSource, project)
 	}
 	results := make([]SyncResult, 0, len(repos))
+	ctx = store.WithBackgroundPass(ctx)
 	for _, repo := range repos {
 		source, err := i.Sync(ctx, project, repo)
 		if errors.Is(err, ErrNoSource) {
@@ -444,27 +445,33 @@ func (i *Importer) inTransaction(ctx context.Context, write func(pgx.Tx) error) 
 // fence: the read stores nothing, and a person's sync waits for the read the save owes. moved says
 // the source's repository changed, or the row is gone.
 func lockSourceRow(ctx context.Context, tx pgx.Tx, source loadedSource, claim *readClaim) (locked lockedSource, moved bool, err error) {
+	if _, err := store.LockRows(ctx, tx, `select 1 from architecture_sources where project_key = $1 and id = $2 for update`, source.Project, source.ID); err != nil {
+		return lockedSource{}, false, fmt.Errorf("lock architecture source: %w", err)
+	}
 	var repo, branch string
 	if err := tx.QueryRow(ctx, `
 		select repo, branch, last_commit, last_error, `+fencedColumn("$3", "$4")+`
-		from architecture_sources where project_key = $1 and id = $2 for update`,
+		from architecture_sources where project_key = $1 and id = $2`,
 		source.Project, source.ID, claim.token, claim.saves).Scan(&repo, &branch, &locked.lastCommit, &locked.lastError, &locked.fenced); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return lockedSource{}, true, nil
 		}
-		return lockedSource{}, false, fmt.Errorf("lock architecture source: %w", err)
+		return lockedSource{}, false, fmt.Errorf("read the locked architecture source: %w", err)
 	}
 	locked.fenced = locked.fenced || branch != source.Branch
 	return locked, repo != source.Repo, nil
 }
 
 func lockProjectSources(ctx context.Context, tx pgx.Tx, source loadedSource, claim *readClaim) (locked lockedSource, repos map[int64]string, moved bool, err error) {
+	if _, err := store.LockRows(ctx, tx, `select 1 from architecture_sources where project_key = $1 order by id for update`, source.Project); err != nil {
+		return lockedSource{}, nil, false, fmt.Errorf("lock architecture sources: %w", err)
+	}
 	rows, err := tx.Query(ctx, `
 		select id, repo, branch, last_commit, last_error, `+fencedColumn("$2", "$3")+`
-		from architecture_sources where project_key = $1 order by id for update`,
+		from architecture_sources where project_key = $1`,
 		source.Project, claim.token, claim.saves)
 	if err != nil {
-		return lockedSource{}, nil, false, fmt.Errorf("lock architecture sources: %w", err)
+		return lockedSource{}, nil, false, fmt.Errorf("read the locked architecture sources: %w", err)
 	}
 	defer rows.Close()
 	repos = map[int64]string{}
@@ -474,7 +481,7 @@ func lockProjectSources(ctx context.Context, tx pgx.Tx, source loadedSource, cla
 		var repo, branch string
 		var state lockedSource
 		if err := rows.Scan(&id, &repo, &branch, &state.lastCommit, &state.lastError, &state.fenced); err != nil {
-			return lockedSource{}, nil, false, fmt.Errorf("lock architecture sources: %w", err)
+			return lockedSource{}, nil, false, fmt.Errorf("read the locked architecture sources: %w", err)
 		}
 		repos[id] = repo
 		if id == source.ID {
@@ -485,7 +492,7 @@ func lockProjectSources(ctx context.Context, tx pgx.Tx, source loadedSource, cla
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return lockedSource{}, nil, false, fmt.Errorf("lock architecture sources: %w", err)
+		return lockedSource{}, nil, false, fmt.Errorf("read the locked architecture sources: %w", err)
 	}
 	return locked, repos, moved || !found, nil
 }
@@ -508,8 +515,7 @@ type lockedSource struct {
 	fenced     bool
 }
 
-func (i *Importer) abortMoved(ctx context.Context, tx pgx.Tx, source model.ArchitectureSource) (model.ArchitectureSource, error) {
-	_ = tx.Rollback(ctx)
+func (i *Importer) abortMoved(ctx context.Context, source model.ArchitectureSource) (model.ArchitectureSource, error) {
 	updated, err := i.reloadSource(ctx, source)
 	if err != nil {
 		return model.ArchitectureSource{}, err
@@ -535,25 +541,6 @@ func answered(failure error) bool {
 
 func (i *Importer) recordFailure(ctx context.Context, source loadedSource, failure error, flight *syncFlight, mapWrite *ciChecksMapWrite, claim *readClaim) (model.ArchitectureSource, error) {
 	message := capFailureMessage(failure)
-	tx, err := i.store.Pool.Begin(ctx)
-	if err != nil {
-		return model.ArchitectureSource{}, fmt.Errorf("begin architecture failure record: %w", err)
-	}
-	defer tx.Rollback(ctx)
-	if err := store.LockOwner(ctx, tx, store.ProjectOwner(source.Project)); err != nil {
-		return model.ArchitectureSource{}, fmt.Errorf("lock the project of an architecture failure record: %w", err)
-	}
-	locked, moved, err := lockSourceRow(ctx, tx, source, claim)
-	if err != nil {
-		return model.ArchitectureSource{}, err
-	}
-	if moved {
-		return i.abortMoved(ctx, tx, source.ArchitectureSource)
-	}
-	if locked.fenced {
-		return model.ArchitectureSource{}, errFenced
-	}
-
 	var failedTree, failedKind, failedBuild *string
 	var refused *contentFailure
 	switch {
@@ -569,32 +556,57 @@ func (i *Importer) recordFailure(ctx context.Context, source loadedSource, failu
 	if err != nil {
 		return model.ArchitectureSource{}, err
 	}
-	updated, err := ScanSource(tx.QueryRow(ctx, `
-		update architecture_sources
-		set last_sync_at = now(), last_error = $3, last_error_class = $8,
-		    failed_tree_sha = $4, failed_tree_kind = $5, failed_tree_build = $6,
-		    failed_tree_at = case when $5::text is null then null else now() end,
-		    `+succeededAtColumn("$7", "coalesce(succeeded_at, '-infinity')")+`, `+ended+`
-		where project_key = $1 and id = $2
-		returning `+SourceColumns, args...))
-	if err != nil {
-		return model.ArchitectureSource{}, fmt.Errorf("record architecture sync failure: %w", err)
-	}
-	mapMoved, mapAdded, err := writeCIChecksMap(ctx, tx, mapWrite)
+	var updated model.ArchitectureSource
+	var moved, changed, mapMoved, mapAdded bool
+	var event model.Event
+	err = i.store.Pool.InBackground(ctx, store.BackgroundStep{
+		Name: "architecture-sync", Subject: source.Project, Hold: -1,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) (err error) {
+			if err := store.LockOwner(ctx, tx, store.ProjectOwner(source.Project)); err != nil {
+				return fmt.Errorf("lock the project of an architecture failure record: %w", err)
+			}
+			var locked lockedSource
+			if locked, moved, err = lockSourceRow(ctx, tx, source, claim); err != nil || moved {
+				return err
+			}
+			if locked.fenced {
+				return errFenced
+			}
+			if changed = locked.lastError == nil || *locked.lastError != message; !changed {
+				return nil
+			}
+			return events.LockProjectRows(ctx, tx, source.Project)
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) (err error) {
+			if moved {
+				return tx.Rollback(ctx)
+			}
+			if updated, err = ScanSource(tx.QueryRow(ctx, `
+				update architecture_sources
+				set last_sync_at = now(), last_error = $3, last_error_class = $8,
+				    failed_tree_sha = $4, failed_tree_kind = $5, failed_tree_build = $6,
+				    failed_tree_at = case when $5::text is null then null else now() end,
+				    `+succeededAtColumn("$7", "coalesce(succeeded_at, '-infinity')")+`, `+ended+`
+				where project_key = $1 and id = $2
+				returning `+SourceColumns, args...)); err != nil {
+				return fmt.Errorf("record architecture sync failure: %w", err)
+			}
+			if mapMoved, mapAdded, err = writeCIChecksMap(ctx, tx, mapWrite); err != nil || !changed {
+				return err
+			}
+			event, err = i.events.Append(ctx, tx, model.ArchitectureSyncFailed.New(model.Event{ProjectKey: &source.Project}, SystemActor,
+				model.ArchitectureSyncFailedEventPayload{Repo: source.Repo, Branch: source.Branch, Error: message}))
+			if err != nil {
+				return fmt.Errorf("append architecture.sync_failed: %w", err)
+			}
+			return nil
+		},
+	})
 	if err != nil {
 		return model.ArchitectureSource{}, err
 	}
-	changed := locked.lastError == nil || *locked.lastError != message
-	var event model.Event
-	if changed {
-		event, err = i.events.Append(ctx, tx, model.ArchitectureSyncFailed.New(model.Event{ProjectKey: &source.Project}, SystemActor,
-			model.ArchitectureSyncFailedEventPayload{Repo: source.Repo, Branch: source.Branch, Error: message}))
-		if err != nil {
-			return model.ArchitectureSource{}, fmt.Errorf("append architecture.sync_failed: %w", err)
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return model.ArchitectureSource{}, fmt.Errorf("commit architecture failure record: %w", err)
+	if moved {
+		return i.abortMoved(ctx, source.ArchitectureSource)
 	}
 	committed := i.events.CommitReturned()
 	claim.stored, claim.answered = true, notesAnswered
