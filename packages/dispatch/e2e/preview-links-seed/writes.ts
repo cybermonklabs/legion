@@ -1,5 +1,4 @@
 import type { GraphEdge } from "@legion/contracts";
-import { everyRow, type ListPage } from "@legion/contracts/whole-list";
 import { issueProject } from "../../web/src/lib/issue-key";
 import {
   devSignInCookie,
@@ -47,10 +46,6 @@ export interface TopUp {
   readonly written: boolean;
 }
 
-interface ProjectRow {
-  readonly key: string;
-}
-
 export class Refused extends Error {}
 
 export class Preview {
@@ -75,16 +70,21 @@ export class Preview {
     return this.request(method, `/api/v1/${path}`, body);
   }
 
-  projects(): Promise<readonly ProjectRow[]> {
-    return everyRow(
-      async ({ limit, offset }) =>
-        (await this.request(
-          "GET",
-          `/api/v2/projects?limit=${limit}&offset=${offset}`
-        )) as ListPage<ProjectRow>,
-      ({ key }) => key,
-      "the preview's project list kept changing while it was read"
-    );
+  async projects(): Promise<readonly unknown[]> {
+    const rows: unknown[] = [];
+    for (;;) {
+      const answer = await this.request("GET", `/api/v2/projects?limit=200&offset=${rows.length}`);
+      if (
+        typeof answer !== "object" ||
+        answer === null ||
+        !("items" in answer && Array.isArray(answer.items)) ||
+        !("total" in answer && typeof answer.total === "number")
+      ) {
+        throw new Error("the preview's project list holds no projects");
+      }
+      rows.push(...answer.items);
+      if (answer.items.length === 0 || rows.length >= answer.total) return rows;
+    }
   }
 
   createProject(project: object): Promise<unknown> {
@@ -503,7 +503,14 @@ export async function topUpSpec(
 }
 
 export async function ensureProjects(preview: Preview, projects: readonly string[]): Promise<void> {
-  const held = new Set((await preview.projects()).map(({ key }) => key));
+  const rows = await preview.projects();
+  const held = new Set(
+    rows.flatMap((row: unknown) =>
+      typeof row === "object" && row !== null && "key" in row && typeof row.key === "string"
+        ? [row.key]
+        : []
+    )
+  );
   for (const project of projects) {
     if (project === "-" || held.has(project)) continue;
     await preview.createProject({ key: project, name: `Stand-in ${project}` });

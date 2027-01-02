@@ -111,7 +111,7 @@ function timedPollsRead(traffic: Traffic): string[] {
 async function expectHeldPollRuns(page: Page, traffic: Traffic, testInfo: TestInfo): Promise<void> {
   traffic.reset();
   await page.evaluate((released) => {
-    Object.assign(window, { [released]: true });
+    Object.assign(window, { [`${released}Not`]: true });
   }, TIMED_POLLS_RELEASED);
   await page.clock.runFor(Math.max(...POLL_INTERVALS_MS));
   await expect
