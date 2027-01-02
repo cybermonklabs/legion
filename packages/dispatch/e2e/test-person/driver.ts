@@ -224,7 +224,7 @@ async function move(page: Page, args: string[]): Promise<void> {
 }
 
 const [command, ...rest] = process.argv.slice(2);
-const browser = await chromium.launch();
+const browser = await chromium.launch({ executablePath: process.env.TEST_PERSON_CHROMIUM || undefined });
 try {
   const page = await (await browser.newContext()).newPage();
   switch (command) {

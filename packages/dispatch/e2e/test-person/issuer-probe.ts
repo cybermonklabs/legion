@@ -39,7 +39,7 @@ start.search = new URLSearchParams({
   state,
 }).toString();
 
-const browser = await chromium.launch();
+const browser = await chromium.launch({ executablePath: process.env.TEST_PERSON_CHROMIUM || undefined });
 try {
   const page = await browser.newPage();
   await page.goto(start.toString());
