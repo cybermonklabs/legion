@@ -348,14 +348,14 @@ func TestCIReceiptPruneKeepsProofOfAnOwedReceiptInAnotherEpoch(t *testing.T) {
 	checkPruned(nil)
 }
 
-// A receipt stored before its copy, with no copy accepted (copy_seq 0), holds its context in
-// ci_receipt_uncovered at any age until its row goes; the view reads no clock. Prune removes it 72 hours
-// (contracts.GitHubCIReceiptTTL) after it was stored, also while it holds, where main's release stores no
-// receipt for a copy that the broker never accepted, and keeps a younger one. A receipt that names its
-// accepted copy holds its context at any age until the copy is applied, as main's does, so prune keeps it.
-// TestThePruneEndsAFirstReceiptsHoldAt72HoursAndMarksItsHead checks the marks of that commit.
-// Mutants: prune keeps a receipt with no accepted copy while it holds ("old" is kept; fails); prune
-// also removes a receipt that names its copy ("old-exact" is pruned; fails).
+// A receipt stored before its copy, with no copy accepted (copy_seq 0), holds no context
+// (ci_receipt_uncovered), as main's release stores no receipt for a copy that the broker never accepted.
+// Prune removes it 72 hours (contracts.GitHubCIReceiptTTL) after it was stored and keeps a younger one. A
+// receipt that names its accepted copy holds its context at any age until the copy is applied, as main's
+// does, so prune keeps it.
+// Control: the view holds the receipt that names its copy (the count sees a held row).
+// Mutants: the view holds a receipt with no accepted copy ("old" is kept; fails); prune also removes a
+// receipt that names its copy ("old-exact" is pruned; fails).
 func TestCIReceiptPruneRemovesAReceiptWithNoAcceptedCopyAt72Hours(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -380,8 +380,8 @@ func TestCIReceiptPruneRemovesAReceiptWithNoAcceptedCopyAt72Hours(t *testing.T) 
 			values ($1, 1, $2, 'status', 0, 'ci/held', 0, $3, 2, 5, $4, 'ENVOY_CI_COPIES', $5)`,
 			repairRepo, repairSHA(97), row.delivery, row.received, row.copySeq)
 	}
-	if got := count(t, ctx, pool, `select count(*) from ci_receipt_uncovered where delivery_guid in ('young', 'old-exact')`); got != 2 {
-		t.Fatalf("control: ci_receipt_uncovered holds %d of the young receipt and the one that names its copy; want 2", got)
+	if got := count(t, ctx, pool, `select count(*) from ci_receipt_uncovered where delivery_guid in ('young', 'old', 'old-exact')`); got != 1 {
+		t.Fatalf("ci_receipt_uncovered holds %d of the two receipts with no accepted copy and the one that names its copy; want 1, the one that names its copy", got)
 	}
 	if _, err := PruneAppliedDeliveries(ctx, pool, now.Add(-AppliedDeliveriesKept)); err != nil {
 		t.Fatal(err)
@@ -392,7 +392,7 @@ func TestCIReceiptPruneRemovesAReceiptWithNoAcceptedCopyAt72Hours(t *testing.T) 
 	}
 	left, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil || !slices.Equal(left, []string{"old-exact", "young"}) {
-		t.Fatalf("retained receipts = %v, %v; want the ones that still hold their context", left, err)
+		t.Fatalf("retained receipts = %v, %v; want the young one and the one that names its copy", left, err)
 	}
 }
 

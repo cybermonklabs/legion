@@ -95,8 +95,9 @@ func (r awaitedRig) park(guid string, reason string) {
 // aside, and one set aside hides no newer one that waits. Each one that the repair lists
 // (receiptPage) and claims (claimExpiredReceipt) is in the age, and it takes none of those in the
 // count. The claim by itself refuses each of those too, except one that the repair passed over, which
-// only the list leaves out. A receipt stored before its copy stands at the copy that the stream
-// accepted (TestAFirstReceiptWithNoAcceptedCopyIsNeitherAwaitedNorSetAside has one with none).
+// only the list leaves out.
+// A receipt stored before its copy stands at the copy that the stream accepted
+// (TestAFirstReceiptWithNoAcceptedCopyIsNeitherAwaitedNorSetAside has one with none).
 func TestEachUncoveredReceiptIsAwaitedOrSetAside(t *testing.T) {
 	t.Parallel()
 	rig := newAwaitedRig(t)
