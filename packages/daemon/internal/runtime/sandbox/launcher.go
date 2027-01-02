@@ -467,7 +467,7 @@ func takesEnvoyProgram(l launch, env []string) bool {
 		shimwire.AgentProgramClaudeCode: l.envoyCommand,
 		shimwire.AgentProgramCodex:      l.envoyProgram,
 	}
-	if !able[l.spec.AgentProgram] || shimwire.EnvValue(env, "ENVOY_NATIVE_NATS_URL") != "" {
+	if !able[l.spec.AgentProgram] {
 		return false
 	}
 	for _, name := range []string{"ENVOY_URL", "ENVOY_NATS_URL", "AGENT_SECRETS_URL", machineIdentityVariable} {
