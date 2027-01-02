@@ -21,8 +21,33 @@ type deliveryRunner interface {
 	Recent(limit int) []abi.Message
 }
 
+type transportView struct {
+	kind, build string
+	connected   bool
+}
+
+type selectedInbound struct {
+	abi.Inbound
+	status func() transportView
+}
+
+type observedRegistrar struct {
+	abi.Registrar
+	status func() transportView
+}
+
+func (r observedRegistrar) Describe(ctx context.Context) (abi.SessionView, error) {
+	view, err := r.Registrar.Describe(ctx)
+	if err != nil {
+		return abi.SessionView{}, err
+	}
+	status := r.status()
+	view.Transport, view.Build, view.Connected = status.kind, status.build, status.connected
+	return view, nil
+}
+
 type sessionComponents struct {
-	inbound   func(context.Context, abi.Registration) (abi.Inbound, error)
+	inbound   func(context.Context, abi.Registration) (selectedInbound, error)
 	registrar func(context.Context, abi.Inbound, abi.Sink) (abi.Registrar, error)
 	delivery  func(context.Context, abi.Inbound, abi.Registrar, abi.Sink, abi.Store) (deliveryRunner, error)
 	socket    func(context.Context, string, string, abi.Registrar, func(int) []abi.Message) error
@@ -36,11 +61,11 @@ func runSession(ctx context.Context, config sessionConfig, components sessionCom
 	if err != nil {
 		return fmt.Errorf("open inbound: %w", err)
 	}
-	registrar, err := components.registrar(ctx, inbound, config.sink)
+	registrar, err := components.registrar(ctx, inbound.Inbound, config.sink)
 	if err != nil {
 		return fmt.Errorf("open registrar: %w", err)
 	}
-	delivery, err := components.delivery(ctx, inbound, registrar, config.sink, config.store)
+	delivery, err := components.delivery(ctx, inbound.Inbound, registrar, config.sink, config.store)
 	if err != nil {
 		return fmt.Errorf("open delivery: %w", err)
 	}
@@ -64,7 +89,8 @@ func runSession(ctx context.Context, config sessionConfig, components sessionCom
 		return fmt.Errorf("register session: %w", err)
 	}
 	deliveryDone = startWorker(sessionCtx, cancelSession, "delivery", delivery.Run)
-	if err := components.socket(sessionCtx, config.socketPath, config.registration.SessionID, registrar, delivery.Recent); err != nil {
+	observed := observedRegistrar{Registrar: registrar, status: inbound.status}
+	if err := components.socket(sessionCtx, config.socketPath, config.registration.SessionID, observed, delivery.Recent); err != nil {
 		return fmt.Errorf("start local socket: %w", err)
 	}
 	if err := components.serve(sessionCtx, config.socketPath); err != nil && !errors.Is(err, context.Canceled) {
