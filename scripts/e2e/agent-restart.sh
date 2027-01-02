@@ -1531,6 +1531,8 @@ hung() {
   fi
   sleep 180
   take conversation published work agents
+  jq -e --slurpfile before "$dir/before.json" --arg role "$role" '$role != "implementer" or any(.attempts[]; .id == $before[0].task)' "$dir/work.json" >/dev/null ||
+    unknown "the architect's plan replaced the task while its agent made the call, so run this again"
   hung_reading "$what" "$role" "$issue" "$dir" >"$dir/run.json" || unknown "the readings cannot be joined"
 }
 

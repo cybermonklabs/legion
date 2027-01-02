@@ -728,9 +728,12 @@ async function filesOf(pod: Pod, find: string): Promise<[string, string][]> {
 type Workflow = {
   attempts: {
     id?: string;
+    task_key?: string;
+    report?: unknown;
     definition: { role: string };
     launches: { agent_key?: string; session?: string; ended_at?: string | null }[];
   }[];
+  tasks?: { key: string; role: string; cancelled: boolean }[];
 };
 function targetMode(): "staging" | "scratch" {
   const mode = process.env.STAGING_RUN_TARGET ?? "staging";
@@ -770,7 +773,28 @@ async function dispatch(...args: string[]): Promise<string> {
   });
 }
 async function workOf(issue: string): Promise<Workflow> {
-  return JSON.parse(await dispatch("api", "--path", `/api/v2/issues/${issue}/workflow`));
+  return ofPlan(JSON.parse(await dispatch("api", "--path", `/api/v2/issues/${issue}/workflow`)));
+}
+
+// An agent of the default plan can begin before the architect registers its own plan, which then cancels that work and
+// gives it to another agent. A run is about the agent of the architect's plan.
+function ofPlan(work: Workflow): Workflow {
+  const { tasks = [], attempts } = work;
+  const defaults = (key: string) => key.startsWith("default/");
+  const replaced = tasks
+    .filter(
+      ({ key, role, cancelled }) =>
+        defaults(key) &&
+        cancelled &&
+        tasks.some((other) => !defaults(other.key) && other.role === role && !other.cancelled)
+    )
+    .map(({ key }) => key);
+  return {
+    ...work,
+    attempts: attempts.filter(
+      ({ task_key = "", report }) => report || !replaced.includes(task_key)
+    ),
+  };
 }
 
 function agentsIn(work: Workflow, role: string): string[] {
@@ -3415,6 +3439,24 @@ async function selfTest() {
     { at: null, id: "5", kind: "message", name: "", text: "more" },
     { at: null, id: "6", kind: "message", name: "", text: "in a turn" },
   ]);
+  const attempt = (id: string, task_key: string, report?: object) => ({
+    id,
+    task_key,
+    report,
+    definition: { role: "implementer" },
+    launches: [],
+  });
+  const inPlan = (planned: { cancelled: boolean }[], report?: object) =>
+    ofPlan({
+      attempts: [attempt("r1", "default/implementer", report), attempt("r2", "T-1/plan#one@1")],
+      tasks: [
+        { key: "default/implementer", role: "implementer", cancelled: true },
+        ...planned.map((each) => ({ key: "T-1/plan#one@1", role: "implementer", ...each })),
+      ],
+    }).attempts.map(({ id }) => id);
+  same("work that the plan replaced", inPlan([{ cancelled: false }]), ["r2"]);
+  same("work that ended with a report", inPlan([{ cancelled: false }], {}), ["r1", "r2"]);
+  same("work that nothing replaced", inPlan([{ cancelled: true }]), ["r1", "r2"]);
   same(
     "the agents of a role",
     agentsIn(
