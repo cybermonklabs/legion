@@ -349,6 +349,47 @@ test("an entry that applies to the current document offers Apply, which saves it
   }
 });
 
+test("an edit that is applied and refused for its size says why", async () => {
+  const user = userEvent.setup();
+  const artifactId = documentId();
+  const server = serverWith("shared", 100);
+  await saveChanges(artifactId, alice, server, [(browser) => typeInto(browser, " pasted")], 0);
+  const transport = scriptedTransport(server);
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(live(1));
+  try {
+    renderSignedIn("alice", <KeptEditsPanel artifactId={artifactId} />, transport.runtime);
+    await waitFor(() => expect(transport.connections).toHaveLength(1));
+    admitWritable(transport.connections[0]);
+    await user.click(await screen.findByRole("button", { name: "Apply to this document" }));
+    await waitFor(() => expect(transport.connections).toHaveLength(2));
+    const callbacks = transport.connections[1]?.callbacks;
+    const waiting: PendingState = { count: 1, kept: 0, readOnly: false, stored: true };
+    act(() => callbacks?.onPending(waiting));
+
+    const dropped = Promise.withResolvers<RefusalOutcome>();
+    act(() => callbacks?.onUpdateRefused(dropped.promise));
+    await parkAll(artifactId, "alice");
+    act(() => callbacks?.onPending({ ...waiting, kept: 1 }));
+    await act(async () => {
+      dropped.resolve({
+        changed: true,
+        dropped: 1,
+        kept: 1,
+        keptInTab: 0,
+        reason: "DOC_TOO_LARGE",
+      });
+      await dropped.promise;
+    });
+
+    const panel = await screen.findByTestId("kept-edits");
+    expect(
+      within(panel).getByText(/this document would be over its limit of 1 MB.*It is kept/)
+    ).toHaveAttribute("role", "status");
+  } finally {
+    getArtifactText.mockRestore();
+  }
+});
+
 test("a document the panel cannot open leaves the rows, their text and Discard, and says so", async () => {
   const artifactId = documentId();
   const server = serverWith("shared", 100);

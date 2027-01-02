@@ -5,18 +5,27 @@ import { Link } from "react-router-dom";
 import { linkHoverText, linkText } from "../../theme/shell-classes";
 import { KeptEditsLink } from "../kept-edits/KeptEdits";
 import { keptEditsPath } from "../kept-edits/kept-rows";
-import { type RefusedEdits, readOnlyNotice, refusalNotice } from "./connection";
+import { useAcknowledgementLate } from "./acknowledgement-late";
+import {
+  type ConnectionState,
+  type RefusedEdits,
+  readOnlyNotice,
+  refusalNotice,
+  unconfirmedNotice,
+} from "./connection";
 import { DISPATCH_BUSY, DocumentNotification } from "./DispatchBusy";
 
 export function UnsentEditsLine({
   artifactId,
   busy,
+  connection,
   hasConnectionDot,
   pending,
   refused,
 }: {
   artifactId: string;
   busy: boolean;
+  connection: ConnectionState;
   hasConnectionDot: boolean;
   pending: PendingState | undefined;
   refused: RefusedEdits | undefined;
@@ -24,6 +33,9 @@ export function UnsentEditsLine({
   const told =
     !hasConnectionDot || refused?.reason === DOCUMENT_TOO_LARGE_CLOSE_REASON ? refused : undefined;
   const refusal = told === undefined ? undefined : refusalNotice(told);
+  const late = useAcknowledgementLate(connection, pending);
+  const unconfirmed =
+    !hasConnectionDot && late && pending !== undefined ? unconfirmedNotice(pending) : undefined;
   const readOnly = hasConnectionDot ? undefined : readOnlyNotice(pending);
   const link = `underline ${linkText} ${linkHoverText}`;
   let kept: ReactNode = null;
@@ -36,13 +48,20 @@ export function UnsentEditsLine({
   } else if (!hasConnectionDot && pending !== undefined && pending.kept > 0) {
     kept = <KeptEditsLink artifactId={artifactId} />;
   }
-  if (!busy && refusal === undefined && readOnly === undefined && kept === null) {
+  if (
+    !busy &&
+    refusal === undefined &&
+    unconfirmed === undefined &&
+    readOnly === undefined &&
+    kept === null
+  ) {
     return null;
   }
   return (
     <DocumentNotification>
       {busy ? `${DISPATCH_BUSY} ` : null}
       {refusal === undefined ? null : `${refusal} `}
+      {unconfirmed === undefined ? null : `${unconfirmed} `}
       {readOnly === undefined ? null : (
         <>
           <Link className={link} to={keptEditsPath(artifactId, { readOnly: true })}>

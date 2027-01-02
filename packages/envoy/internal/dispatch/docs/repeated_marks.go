@@ -39,7 +39,7 @@ func repeatedMark(item crdt.InsertedItem) *crdt.ContentFormat {
 const maxRepeatedMarkBytes = 1 << 10
 
 func repeats(mark string, value any) bool {
-	switch markType(mark) {
+	switch pmdoc.MarkTypeOf(mark) {
 	case "proofAuthored", string(MarkComment):
 	default:
 		return false
@@ -59,8 +59,8 @@ func repeats(mark string, value any) bool {
 
 const maxBlockIDBytes = 64
 
-func isBlockID(item crdt.InsertedItem, size int) bool {
-	return item.Key == pmdoc.BlockIDAttr && size <= len(pmdoc.BlockIDAttr)+maxBlockIDBytes
+func isBlockID(key string, size int) bool {
+	return key == pmdoc.BlockIDAttr && size <= len(pmdoc.BlockIDAttr)+maxBlockIDBytes+len(`""`)
 }
 
 type differentMarks struct {

@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
@@ -79,7 +80,11 @@ func (s *Service) storeRefusal(room string, write *refusalWrite, decision refusa
 		defer s.refusals.Done()
 		s.serviceSeams.runBeforeGuardedRefusal(room, decision.items)
 		stored, err := s.persistence.pgVersioned().refuseDecided(context.Background(), room, decision)
-		if err != nil {
+		switch {
+		case errors.Is(err, errSocketProjectAccess):
+			s.closeRefusedAppend(room, write.instance, appendCloseAccess, err, time.Time{})
+			s.log().Info("dispatch: stored no refusal for a page that no longer has the document's project", "room", room, "error", LoggedFault(err))
+		case err != nil:
 			s.failRefusal(room, write.instance, err)
 			s.log().Error("dispatch: store the refusal of a parked part of a page's document update", "room", room, "error", LoggedFault(err))
 		}

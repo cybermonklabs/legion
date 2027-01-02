@@ -1101,6 +1101,7 @@ The six share one module, which pins their dependency versions, and one image; t
   Its applied text growth, visible inserted bytes and hidden inserted bytes remain with the message, which `coalesce(original, version)` names in `doc_guarded_ranges`, so a deletion that precedes a waiting replacement keeps its credit after compaction, reload or another process.
   Where the queue of waiting parts has no space for the end of a message whose start applied, the sender keeps the end: `owed` marks its ranges, no row holds their bytes, and the page is answered 0 and asked again once space is free.
   What the sender then sends for those ranges is measured as it arrives and judged with the sizes of the start, and a permanent refusal of any part refuses all that is left of the message.
+  A message past the bound on one message's work is refused only from behind the edits that already wait, and a waiting edit falls with it only where the message repeats all of that edit.
   A document stores at most 2^20 cells and 64 MiB of such ranges (`docs/owed_parts.go`); past that, a message's start is not applied without its end.
   The nullable size columns permit old writers during a rolling release: a waiting message without size facts uses the previous release's size behavior when its insertions become ready, while schema and membership checks still apply.
   A capable build first deploys with new-message facts disabled; only after every earlier process is drained does a second build enable them.
