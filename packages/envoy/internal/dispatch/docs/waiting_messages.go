@@ -25,7 +25,7 @@ type waitingMessage struct {
 }
 
 type guardedPart struct {
-	update   []byte
+	updates  [][]byte
 	messages []waitingMessage
 }
 

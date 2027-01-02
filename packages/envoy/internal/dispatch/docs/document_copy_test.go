@@ -14,6 +14,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	ygsync "github.com/reearth/ygo/sync"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -231,6 +232,53 @@ func TestTheStoreTakesOneBrowserUpdateItsRoomTook(t *testing.T) {
 			t.Fatalf("append the browser's update in a transaction: %v", err)
 		}
 	})
+}
+
+func TestACopyJoinsDeletedTextOnlyWhereItStillHoldsTooManyItems(t *testing.T) {
+	t.Parallel()
+	const strokes = 32
+	typed := crdt.New()
+	text := typed.GetText("keystrokes")
+	types := func() {
+		for range strokes {
+			typed.Transact(func(txn *crdt.Transaction) { text.Insert(txn, text.Len(), "x", nil) })
+		}
+	}
+	types()
+	typed.Transact(func(txn *crdt.Transaction) { text.Delete(txn, 0, strokes) })
+	types()
+	cloned, merged := typed.Clone(), typed.Clone()
+	crdt.RunGC(merged)
+	if all, apart, joined := typed.StructCount(), cloned.StructCount(), merged.StructCount(); all <= apart || apart <= joined {
+		t.Fatalf("the document holds %d items, its clone %d and the merged clone %d, want fewer each time", all, apart, joined)
+	}
+	behind := crdt.New()
+	later := behind.GetText("keystrokes")
+	docspeer.Transact(behind, func(txn *crdt.Transaction) { later.Insert(txn, 0, "missing", nil) })
+	waits := typed.Clone()
+	if err := crdt.ApplyUpdateV1(waits, docspeer.Transact(behind, func(txn *crdt.Transaction) { later.Insert(txn, later.Len(), "waits", nil) }), nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		name        string
+		doc         *crdt.Doc
+		limit, want int
+	}{
+		{"its clone fits", typed, cloned.StructCount(), cloned.StructCount()},
+		{"its clone holds one item too many", typed, cloned.StructCount() - 1, merged.StructCount()},
+		{"an update in its clone waits for a missing one", waits, waits.StructCount() - 1, waits.StructCount()},
+	} {
+		joined := joinedCopy(row.doc, func(copied *crdt.Doc) bool { return copied.StructCount() > row.limit })
+		if got := joined.StructCount(); got != row.want {
+			t.Errorf("where %s, the copy holds %d items, want %d", row.name, got, row.want)
+		}
+		if got, want := joined.GetText("keystrokes").ToString(), text.ToString(); got != want {
+			t.Errorf("where %s, the copy reads %q, want %q", row.name, got, want)
+		}
+		if parks(joined) != parks(row.doc) {
+			t.Errorf("where %s, an update waits in the copy: %t, want %t", row.name, parks(joined), parks(row.doc))
+		}
+	}
 }
 
 func TestAReadPointAndForkHoldWhatACommitParked(t *testing.T) {

@@ -49,7 +49,7 @@ func TestALoadDivertsAGuardedPartAndLandsItOnlyThroughTheJudgedLanding(t *testin
 				t.Fatal(err)
 			}
 			requireGuardedClient(t, loaded.Update, f.client, f.clock, false)
-			requireGuardedClient(t, loaded.guarded.update, f.client, f.clock, true)
+			requireGuardedClient(t, waitingUpdate(t, loaded.guarded), f.client, f.clock, true)
 			s := newTestServiceOn(t, db)
 			s.settle = time.Hour
 			var checked, landed atomic.Int64
@@ -57,7 +57,7 @@ func TestALoadDivertsAGuardedPartAndLandsItOnlyThroughTheJudgedLanding(t *testin
 			if err := s.warmLiveDocument(context.Background(), room); err != nil {
 				t.Fatal(err)
 			}
-			if got, want := s.residentBytes.Load(), int64(len(loaded.Update)+len(loaded.guarded.update)); got != want {
+			if got, want := s.residentBytes.Load(), int64(len(loaded.Update)+loaded.guarded.size()); got != want {
 				t.Errorf("the load counts %d bytes, want %d with the guarded part", got, want)
 			}
 			live := s.srv.GetDoc(room)
