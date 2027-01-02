@@ -31,10 +31,14 @@ export function registryInTree(tree: string): Set<string> {
 }
 
 // The registry directories that the head at root adds to atBase, each with a file that exists
-// and that git tracks (committed or staged).
-export async function movesOf(root: string, atBase: ReadonlySet<string>): Promise<string[]> {
+// and that git tracks (committed or staged; list as in trackedFiles).
+export async function movesOf(
+  root: string,
+  atBase: ReadonlySet<string>,
+  list?: string
+): Promise<string[]> {
   const added = new Set<string>();
-  for (const path of await trackedFiles(root, [REGISTRY.slice(0, -1)])) {
+  for (const path of await trackedFiles(root, [REGISTRY.slice(0, -1)], list)) {
     const slash = path.indexOf("/", REGISTRY.length);
     if (slash === -1) continue;
     const directory = path.slice(0, slash);

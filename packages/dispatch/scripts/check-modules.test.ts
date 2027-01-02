@@ -1,11 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { git } from "../web/scripts/census/git";
 import {
   breaches,
   type Cruise,
+  check,
   compare,
   deadPublicFiles,
   type Entry,
@@ -14,12 +15,16 @@ import {
   featureCycles,
   flagsOf,
   folderEdgesInto,
+  KNOWN,
+  KNOWN_CYCLES,
   movesAgainst,
   ownerReport,
   prune,
+  ROOTS,
   type Rule,
   rewrite,
   touches,
+  unread,
 } from "../web/scripts/check-modules";
 
 const F = "packages/dispatch/web/src/features";
@@ -472,6 +477,130 @@ describe("movesAgainst", () => {
       rmSync(root, { recursive: true, force: true });
       rmSync(tree, { recursive: true, force: true });
     }
+  });
+});
+
+test("a cruise shows nothing where one root gave no file, however many the others gave", () => {
+  const files = (root: string, count: number) =>
+    Array.from({ length: count }, (_, i) => ({ source: `${root}/${i}.ts`, dependencies: [] }));
+  const [web = "", e2e = "", editor = ""] = ROOTS;
+  const both = [...files(web, 900), ...files(editor, 200)];
+  expect(unread(cruise(both))).toBe(`dependency-cruiser read no file under ${e2e}`);
+  expect(unread(cruise([...both, ...files(e2e, 1)]))).toBeUndefined();
+  expect(unread(cruise(ROOTS.flatMap((root) => files(root, 10))))).toBe(
+    "dependency-cruiser read 30 files"
+  );
+});
+
+describe("check in a tree with no .git", () => {
+  const SCRIPT = "packages/dispatch/web/scripts/check-modules.ts";
+  const [live, left] = [`${F}/agents/AgentsPage.tsx`, `${F}/agents/left-behind.ts`];
+  const breach: Entry = {
+    rule: "no-circular",
+    from: "packages/dispatch/e2e/a.ts",
+    to: "packages/dispatch/e2e/b.ts",
+    owner: "INFRA-1",
+  };
+  const rules = (...publics: string[]): Rule[] => [
+    {
+      name: FEATURE_PRIVATE,
+      severity: "error",
+      from: { path: `^${F}/([^/]+)/` },
+      to: { path: `^${F}/`, pathNot: publics.map((path) => `^${path}$`) },
+    },
+  ];
+
+  async function inTrees(
+    run: (head: string, base: string, list: string) => Promise<void>
+  ): Promise<void> {
+    const trees = mkdtempSync(join(tmpdir(), "check-modules-trees-"));
+    try {
+      await run(join(trees, "head"), join(trees, "base"), join(trees, "tracked"));
+    } finally {
+      rmSync(trees, { recursive: true, force: true });
+    }
+  }
+
+  function write(tree: string, files: Record<string, string>): void {
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(tree, path)), { recursive: true });
+      writeFileSync(join(tree, path), text);
+    }
+  }
+
+  const checked = (
+    head: string,
+    tree: string,
+    list: string,
+    found: Entry[],
+    publics: string[] = [live]
+  ) =>
+    check(
+      head,
+      cruise([]),
+      rules(...publics),
+      [
+        [KNOWN, found],
+        [KNOWN_CYCLES, []],
+      ],
+      { state: "base", tree, remove: () => {} },
+      flagsOf([]),
+      list
+    );
+
+  test("an added entry fails where the change base lost the list, and where its list lacks it", async () => {
+    await inTrees(async (head, base, list) => {
+      write(head, {
+        [KNOWN]: JSON.stringify([breach]),
+        [KNOWN_CYCLES]: "[]",
+        [live]: "",
+        [breach.from]: "",
+      });
+      writeFileSync(list, `${live}\0`);
+      write(base, { [SCRIPT]: "", [KNOWN_CYCLES]: "[]" });
+      await expect(checked(head, base, list, [breach])).rejects.toThrow(
+        `the change base holds ${SCRIPT} and no ${KNOWN}`
+      );
+      write(base, { [KNOWN]: "[]" });
+      expect(await checked(head, base, list, [breach])).toBe(1);
+      write(base, { [KNOWN]: JSON.stringify([breach]) });
+      expect(await checked(head, base, list, [breach])).toBe(0);
+    });
+  });
+
+  test("a base older than the check has no list to compare with, and passes", async () => {
+    await inTrees(async (head, base, list) => {
+      write(head, { [KNOWN]: JSON.stringify([breach]), [live]: "", [breach.from]: "" });
+      write(base, { [live]: "" });
+      writeFileSync(list, `${live}\0`);
+      expect(await checked(head, base, list, [breach])).toBe(0);
+    });
+  });
+
+  test("a file that git does not track is no public file", async () => {
+    await inTrees(async (head, base, list) => {
+      write(head, { [KNOWN]: "[]", [KNOWN_CYCLES]: "[]", [live]: "", [left]: "" });
+      write(base, { [SCRIPT]: "", [KNOWN]: "[]", [KNOWN_CYCLES]: "[]" });
+      writeFileSync(list, `${live}\0`);
+      expect(await checked(head, base, list, [], [live, left])).toBe(1);
+      writeFileSync(list, `${live}\0${left}\0`);
+      expect(await checked(head, base, list, [], [live, left])).toBe(0);
+    });
+  });
+
+  test("a registry directory that git does not track is no move", async () => {
+    await inTrees(async (head, tree, list) => {
+      const manifest = "tools/moves/registry/zz-probe/manifest.json";
+      write(head, { [manifest]: "{}" });
+      write(tree, { "tools/moves/registry/old/manifest.json": "{}" });
+      const base = { state: "base", tree, remove: () => {} };
+      writeFileSync(list, "tools/moves/registry/BUILD.bazel\0");
+      expect((await movesAgainst(head, base, undefined, list)).moves).toEqual([]);
+      writeFileSync(list, `${manifest}\0`);
+      expect((await movesAgainst(head, base, undefined, list)).moves).toEqual([
+        "tools/moves/registry/zz-probe",
+      ]);
+    });
   });
 });
 

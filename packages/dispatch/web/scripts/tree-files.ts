@@ -4,8 +4,10 @@
 // the runner makes a git repository of its declared files with git_index) or a directory of a
 // commit's files with no .git (a change_base snapshot, bazel/change_base.bzl). In a git work tree
 // the files are those git tracks, staged ones among them; in a snapshot they are every file below
-// the paths, since a snapshot holds only the commit's files.
-import { existsSync, lstatSync, readdirSync, statSync } from "node:fs";
+// the paths, since a snapshot holds only the commit's files. A Bazel test's copy with no .git can
+// hold a file that a glob took and git does not track, so its reader passes the list of the tracked
+// paths (bazel/tracked_files.bzl).
+import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { git } from "./census/git";
 
@@ -49,12 +51,19 @@ function walk(root: string, path: string, out: string[]): void {
   }
 }
 
-// The files below dirs (paths from root, with no trailing /), sorted.
-export async function trackedFiles(root: string, dirs: readonly string[]): Promise<string[]> {
+// The files below dirs (paths from root, with no trailing /), sorted. list is a file of
+// NUL-terminated paths, and a file of a tree with no .git that it does not hold is left out.
+export async function trackedFiles(
+  root: string,
+  dirs: readonly string[],
+  list?: string
+): Promise<string[]> {
   if (!existsSync(join(root, ".git"))) {
     const out: string[] = [];
     for (const dir of dirs) walk(root, dir, out);
-    return [...new Set(out)].sort();
+    if (list === undefined) return [...new Set(out)].sort();
+    const tracked = new Set(readFileSync(list, "utf8").split("\0"));
+    return [...new Set(out)].filter((path) => tracked.has(path)).sort();
   }
   const listed = (await git(["ls-files", "-z", "--cached", "--", ...dirs], root))
     .split("\0")

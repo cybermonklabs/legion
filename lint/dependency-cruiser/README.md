@@ -26,7 +26,9 @@ resolves to a file that the change adds, it fails on:
 It also fails on an entry that names no owner issue, on a public file of the `feature-private`
 rule that matches no tracked file under `web/src/features`, and on a rule with more entries for
 the files that the change touches than the same list holds at the change base. So a list only gets
-shorter. A file moved whole keeps its rule's count.
+shorter. A file moved whole keeps its rule's count. It fails as well where the base holds the check
+but not one of the lists, and where dependency-cruiser reads fewer than 1,000 files or no file of
+one of the three directories.
 
 CI's change base is main. A file that the change does not touch is the same as on main, so a
 difference between a list and that file came from main (drift). The check prints it and does not
@@ -35,7 +37,9 @@ fail; a list may record such a breach. A local run has no base, so it checks eve
 A change that adds a directory under `tools/moves/registry/` is a move. A move rewrites paths by
 its path map and cannot also delete entries, so under a move the check prints a stale entry and a
 public file that matches no tracked file, and passes; the next change of the wave deletes them.
-The Bazel target reads the base's registry from `@dispatch_ratchets_base`. A local run reads it at
+The Bazel target reads the base's registry from `@dispatch_ratchets_base`, and the files that git
+tracks from `@dispatch_tracked_files`: a file that git does not track grants no move and is no
+public file, though a glob of the target takes it. A local run reads the base's registry at
 `--base <ref>`, else at the merge base of `HEAD` with `origin/main`, and grants no move without
 either.
 

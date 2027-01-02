@@ -59,6 +59,11 @@ const OWNER = /^[A-Z][A-Z0-9]*-[0-9]+$/;
 // The environment variable that names the state file of the change-base repository
 // (bazel/change_base.bzl), as a runfiles path. Unset in a local run.
 const BASE_STATE = "CHANGE_BASE_STATE";
+// The environment variable that names the list of the files git tracks (bazel/tracked_files.bzl),
+// as a runfiles path. Unset in a local run, which asks git.
+const TRACKED_FILES = "TRACKED_FILES";
+// This script, from the repository root: a tree that holds it holds both known lists.
+const SCRIPT = "packages/dispatch/web/scripts/check-modules.ts";
 
 export type Entry = { rule: string; from: string; to: string; owner?: string };
 
@@ -88,6 +93,16 @@ export type Cruise = {
 export const key = (e: Entry): string => `${e.rule}\t${e.from}\t${e.to}`;
 
 const inRoots = (path: string): boolean => ROOTS.some((root) => path.startsWith(`${root}/`));
+
+// Why a cruise shows nothing about the tree, or undefined where it read each root: a cruise of a
+// root it could not read reads as clean.
+export function unread({ modules, summary }: Cruise): string | undefined {
+  if (summary.totalCruised < 1000) return `dependency-cruiser read ${summary.totalCruised} files`;
+  const empty = ROOTS.filter((root) => !modules.some((m) => m.source.startsWith(`${root}/`)));
+  return empty.length === 0
+    ? undefined
+    : `dependency-cruiser read no file under ${empty.join(", ")}`;
+}
 
 // The target of an import as an entry names it: the file it resolves to inside ROOTS, else the
 // name the import writes. So an installed package's version or store path never moves an entry,
@@ -438,9 +453,9 @@ function readList(path: string, what: string): Entry[] {
   });
 }
 
-// What the change-base repository must hold for this check: both lists, each root (to tell the
-// files the change touches) and the move registry.
-const BASE_PATHS = [KNOWN, KNOWN_CYCLES, ...ROOTS.map((root) => `${root}/`), REGISTRY];
+// What the change-base repository must hold for this check: both lists, this script (to tell a base
+// older than the lists), each root (to tell the files the change touches) and the move registry.
+const BASE_PATHS = [KNOWN, KNOWN_CYCLES, SCRIPT, ...ROOTS.map((root) => `${root}/`), REGISTRY];
 
 // The change base as a directory of the base's files, where the run has one. state is the state
 // of the change_base repository (bazel/change_base.bzl) whose state file CHANGE_BASE_STATE names,
@@ -481,11 +496,12 @@ function baseTree(): BaseTree {
 export async function movesAgainst(
   root: string,
   base: BaseTree,
-  ref: string | undefined
+  ref: string | undefined,
+  list?: string
 ): Promise<{ moves: string[]; note: string; judged: boolean }> {
   if (base.tree !== undefined) {
     return {
-      moves: await movesOf(root, registryInTree(base.tree)),
+      moves: await movesOf(root, registryInTree(base.tree), list),
       note: "at the change base",
       judged: true,
     };
@@ -601,13 +617,34 @@ export function flagsOf(args: readonly string[]): Flags {
 const listAt = (dir: string, file: string, what: string): Entry[] | undefined =>
   existsSync(join(dir, file)) ? readList(join(dir, file), what) : undefined;
 
-async function check(
+// The list file at the change base, or undefined where the base is older than this check. Throws
+// where the base holds this check and not the list: with no list to compare with, each entry the
+// change adds would pass.
+function baseListAt(tree: string, file: string): Entry[] | undefined {
+  const list = listAt(tree, file, `the change base's ${file}`);
+  if (list === undefined && existsSync(join(tree, SCRIPT))) {
+    throw new Error(`the change base holds ${SCRIPT} and no ${file}`);
+  }
+  return list;
+}
+
+// The list of the files git tracks for a tree with no .git, which cannot be asked. Throws where
+// such a run names no list: each file a glob took would read as tracked.
+function trackedList(root: string): string | undefined {
+  const named = process.env[TRACKED_FILES];
+  if (named) return join(process.env.TEST_SRCDIR ?? "", named);
+  if (existsSync(join(root, ".git"))) return undefined;
+  throw new Error(`${root} holds no .git and ${TRACKED_FILES} names no list of its tracked files`);
+}
+
+export async function check(
   root: string,
   result: Cruise,
   forbidden: Rule[],
   lists: [string, Entry[]][],
   base: BaseTree,
-  flags: Flags
+  flags: Flags,
+  list?: string
 ): Promise<number> {
   // Under a base tree, only the entries of the files the change touches must match the lists.
   const tree = base.tree;
@@ -616,17 +653,18 @@ async function check(
     [...(touched ?? [])].filter((path) => tree !== undefined && !existsSync(join(tree, path)))
   );
   const addedEdges = folderEdgesInto(result, added);
-  const { moves, note, judged } = await movesAgainst(root, base, flags.base);
+  const { moves, note, judged } = await movesAgainst(root, base, flags.base, list);
   const moved = moves.length > 0;
   const problems: string[] = [];
   const drift: string[] = [];
   const movedLeft: string[] = [];
   const heads: [string, Entry[]][] = [];
+  const older: string[] = [];
   for (const [file, found] of lists) {
     const listed = listAt(root, file, file) ?? [];
     heads.push([file, listed]);
-    const baseList =
-      tree === undefined ? undefined : listAt(tree, file, `the change base's ${file}`);
+    const baseList = tree === undefined ? undefined : baseListAt(tree, file);
+    if (tree !== undefined && baseList === undefined) older.push(file);
     const r = compare(file, found, listed, baseList, touches(touched, added, addedEdges), moved);
     console.log(
       `${file}: ${found.length} breaches${baseList ? `, ${baseList.length} entries at the change base` : ""}`
@@ -637,8 +675,8 @@ async function check(
     movedLeft.push(...r.moved);
   }
   // A public file of rule 2 is a pattern of a path; one that matches no tracked file lets nothing
-  // through. The tracked files are git's (staged ones among them), or in a Bazel test its files.
-  const tracked = await trackedFiles(root, [FEATURES.slice(0, -1)]);
+  // through.
+  const tracked = await trackedFiles(root, [FEATURES.slice(0, -1)], list);
   if (tracked.length === 0) {
     console.log(`check:modules: UNKNOWN: read no tracked file under ${FEATURES}`);
     return 2;
@@ -658,9 +696,11 @@ async function check(
         ? "no base tree: every file checked"
         : `this change touches ${touched.size} file(s) under ${ROOTS.join(", ")}`
     }; ${
-      tree !== undefined
-        ? "compared with the lists at the change base"
-        : `no lists at a change base (state ${base.state}): no shrink-only comparison`
+      tree === undefined
+        ? `no lists at a change base (state ${base.state}): no shrink-only comparison`
+        : older.length === 0
+          ? "compared with the lists at the change base"
+          : `the change base is older than this check and holds no ${older.join(", ")}: no shrink-only comparison`
     }`
   );
   console.log(
@@ -709,11 +749,9 @@ async function main(args: readonly string[]): Promise<number> {
   }
   const root = join(import.meta.dir, "..", "..", "..", "..");
   const result = cruise(root);
-  // A cruise of a tree it could not read reads as clean; a floor makes that fail.
-  if (result.summary.totalCruised < 1000) {
-    console.log(
-      `check:modules: UNKNOWN: dependency-cruiser read ${result.summary.totalCruised} files`
-    );
+  const fault = unread(result);
+  if (fault !== undefined) {
+    console.log(`check:modules: UNKNOWN: ${fault}`);
     return 2;
   }
   console.log(`check:modules: dependency-cruiser read ${result.summary.totalCruised} files`);
@@ -748,7 +786,7 @@ async function main(args: readonly string[]): Promise<number> {
   }
   const base = baseTree();
   try {
-    return await check(root, result, forbidden, lists, base, flags);
+    return await check(root, result, forbidden, lists, base, flags, trackedList(root));
   } finally {
     base.remove();
   }

@@ -715,6 +715,16 @@ use_repo(
     "dispatch_upgrade_newer_writer_source",
 )
 
+tracked_files = use_repo_rule("//bazel:tracked_files.bzl", "tracked_files")
+
+tracked_files(
+    name = "dispatch_tracked_files",
+    paths = [
+        "packages/dispatch/web/src/features/",
+        "tools/moves/registry/",
+    ],
+)
+
 workspace_packages_repository = use_repo_rule("//bazel/go:workspace_packages_repository.bzl", "workspace_packages_repository")
 
 workspace_packages_repository(name = "legion_workspace_packages")

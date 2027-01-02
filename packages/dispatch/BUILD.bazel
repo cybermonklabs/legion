@@ -951,13 +951,17 @@ bun_script_test(
         "//packages/proof-editor:design_lint_sources",
         "//tools/moves/registry:entries",
         "@dispatch_ratchets_base//:base",
+        "@dispatch_tracked_files//:tracked",
         _REVIEW_GENERATED,
     ] + glob(
         ["e2e/**"],
         exclude = _GENERATED,
     ),
     directory = "",
-    env = {"CHANGE_BASE_STATE": "$(rlocationpath @dispatch_ratchets_base//:base)"},
+    env = {
+        "CHANGE_BASE_STATE": "$(rlocationpath @dispatch_ratchets_base//:base)",
+        "TRACKED_FILES": "$(rlocationpath @dispatch_tracked_files//:tracked)",
+    },
     tools = [
         "node",
         "tar",
