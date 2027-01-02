@@ -375,6 +375,33 @@ func keptDeliveryOf(ctx context.Context, tx pgx.Tx, post listenerwire.DispatchPo
 	return delivery, err == nil, err
 }
 
+func (d keptDelivery) queuedMode(ctx context.Context, tx pgx.Tx) (string, error) {
+	var mode string
+	err := tx.QueryRow(ctx, `
+		select delivery from comment_deliveries
+		where comment_id = $1 and target = 'role:' || $2 and envelope_id = $3 and state = 'queued' and session_id is null and reply_id is null
+		order by attempt desc limit 1
+	`, d.copied.PostID, d.copied.Role, d.copied.EnvelopeID).Scan(&mode)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return mode, err
+}
+
+func (d keptDelivery) receipt(attempt model.CommentDelivery) model.Event {
+	payload := model.CommentDeliveryEventPayload{
+		CommentID: d.post.ID, AskID: d.askID, Target: attempt.Target, Attempt: attempt.Attempt, Delivery: attempt.Delivery,
+		SessionID: attempt.SessionID, State: attempt.State, Duplicate: attempt.Duplicate,
+	}
+	if attempt.Error != nil {
+		payload.Error = *attempt.Error
+	}
+	if attempt.State == model.DeliveryStateFailed && attempt.DeferredBy != nil {
+		payload.DeferredBy = *attempt.DeferredBy
+	}
+	return model.CommentDeliveryEvent.New(d.owner, graphWriter, payload)
+}
+
 func settleKeptDelivery(ctx context.Context, deps Deps, tx pgx.Tx, post listenerwire.DispatchPost, notice bus.KeptCopyExpiry) (written holderWrite, held bool, err error) {
 	ended := attempts.KeptCopy{PostID: post.ID, Role: notice.Role, EnvelopeID: notice.EventID}
 	delivery, held, err := keptDeliveryOf(ctx, tx, post, ended)
@@ -397,7 +424,7 @@ func settleKeptDelivery(ctx context.Context, deps Deps, tx pgx.Tx, post listener
 	}
 	slog.Info("dispatch outbox: a kept copy of a delivery for a role ended undelivered; its attempts without a reply are settled undelivered",
 		"kind", post.Kind, "post", post.ID, "role", notice.Role, "envelope_id", notice.EventID,
-		"copy_sequence", notice.Sequence, "cause", end.Cause, "forward_unconfirmed", end.ForwardUnconfirmed, "settled", settled)
+		"copy_sequence", notice.Sequence, "cause", record.End.Cause, "forward_unconfirmed", record.End.ForwardUnconfirmed, "settled", settled)
 	return written, true, nil
 }
 
@@ -431,18 +458,14 @@ func (d keptDelivery) fail(
 		if one.Sent {
 			told = sent
 		}
-		payload := model.CommentDeliveryEventPayload{
-			CommentID: d.post.ID, AskID: d.askID, Target: one.Attempt.Target, Attempt: one.Attempt.Attempt, Delivery: one.Attempt.Delivery,
-			SessionID: one.Attempt.SessionID, State: model.DeliveryStateFailed, Duplicate: one.Attempt.Duplicate, Error: *one.Attempt.Error,
-		}
-		kept = cmp.Or(kept, rolesend.LastingCause(payload.Error))
-		receipt := model.CommentDeliveryEvent.New(d.owner, graphWriter, payload)
+		kept = cmp.Or(kept, rolesend.LastingCause(*one.Attempt.Error))
+		receipt := d.receipt(one.Attempt)
 		appended, err := deps.Broker.Append(ctx, tx, receipt)
 		if err != nil {
-			return 0, holderWrite{}, fmt.Errorf("append the %s receipt of %s %s's attempt %d: %w", receipt.Type, d.post.Kind, d.post.ID, payload.Attempt, err)
+			return 0, holderWrite{}, fmt.Errorf("append the %s receipt of %s %s's attempt %d: %w", receipt.Type, d.post.Kind, d.post.ID, one.Attempt.Attempt, err)
 		}
 		written.appended = append(written.appended, appended)
-		undelivered.Attempts = append(undelivered.Attempts, payload.Attempt)
+		undelivered.Attempts = append(undelivered.Attempts, one.Attempt.Attempt)
 	}
 	undelivered.Known = told.Tell(kept)
 	if written.commitComment, err = deps.Undelivered.Queue(ctx, tx, undelivered); err != nil {
@@ -451,8 +474,8 @@ func (d keptDelivery) fail(
 	return len(failed), written, nil
 }
 
-func keptDeliveryEndOf(notice bus.KeptCopyExpiry) store.KeptDeliveryEnd {
-	end := store.KeptDeliveryEnd{ForwardUnconfirmed: notice.ForwardUnconfirmed, Cause: notice.Cause, Mode: notice.Mode, KeepFor: store.KeptDeliveryUnknown}
+func keptCopyEndOf(notice bus.KeptCopyExpiry) attempts.CopyEnd {
+	end := attempts.CopyEnd{ForwardUnconfirmed: notice.ForwardUnconfirmed, Cause: notice.Cause, Mode: notice.Mode, KeepFor: attempts.KeptCopyUnknown}
 	if keptFor, read := bus.ParseKeepFor(notice.KeepFor); read {
 		end.KeepFor = keptFor.String()
 	} else if !notice.NamesKeepFor() {
@@ -466,21 +489,12 @@ func keptDeliveryEndOf(notice bus.KeptCopyExpiry) store.KeptDeliveryEnd {
 	case listenerwire.KeptExpiryCauseExpired, listenerwire.KeptExpiryCauseDeliveryMode,
 		listenerwire.KeptExpiryCauseKeyConflict, listenerwire.KeptExpiryCauseTooLarge:
 	default:
-		end.Cause = store.KeptDeliveryUnknown
+		end.Cause = attempts.KeptCopyUnknown
 	}
 	if !text.Storable(notice.Mode) {
 		end.Mode = ""
 	}
 	return end
-}
-
-func recordKeptDeliveryEnd(ctx context.Context, tx pgx.Tx, post listenerwire.DispatchPost, notice bus.KeptCopyExpiry, end store.KeptDeliveryEnd) (store.KeptDeliveryEnd, error) {
-	copied := store.KeptDeliveryCopy{EnvelopeID: notice.EventID, Role: notice.Role, PostKind: post.Kind, PostID: post.ID}
-	stored, err := store.RecordKeptDeliveryExpiry(ctx, tx, copied, end)
-	if err != nil {
-		return store.KeptDeliveryEnd{}, fmt.Errorf("record the end of the copy %s of %s %s's delivery to role %s: %w", notice.EventID, post.Kind, post.ID, notice.Role, err)
-	}
-	return stored, nil
 }
 
 func noticedCopy(ctx context.Context, reader KeptLaneReader, stored bus.StoredMessage, named bus.NoticedCopy) (string, error) {

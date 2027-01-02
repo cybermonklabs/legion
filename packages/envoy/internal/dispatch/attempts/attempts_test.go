@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/attempts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -448,61 +451,234 @@ func TestTheQueueHoldsWhatWaitsInItsOrder(t *testing.T) {
 	}
 }
 
-func TestEachAttemptOfTheRoleKnowsTheEndOfItsKeptCopy(t *testing.T) {
+func TestAnOutcomeSaysWhoKeepsThePostAndWhatBecameOfItsCopy(t *testing.T) {
 	r := newRig(t)
-	post := r.post("SENDS-1")
-	carrier, later := r.queued(post, reviewer), r.queued(post, reviewer)
-	other := r.queued(post, "role:tester")
-	r.exec(`update comment_deliveries set state = 'queued', envelope_id = 'envelope-1' where comment_id = $1 and target = $2 and attempt = $3`,
-		carrier.PostID, carrier.Target, carrier.Number)
-	kept := attempts.KeptCopy{PostID: post, Role: "reviewer", EnvelopeID: "envelope-1"}
-	want := func(copied attempts.KeptCopy, wantForward, wantFound bool) {
-		t.Helper()
+	envelope, keeper, failure, holder := "envelope-1", model.DeferredByListener, "nobody took it", "5b2f5a52-6c0e-4b7a-9f0e-0c4d53ad1d10"
+	for _, tc := range []struct {
+		what    string
+		outcome attempts.Outcome
+		want    map[string]any
+	}{
+		{"a copy that the listener keeps", attempts.Outcome{State: model.DeliveryStateQueued, EnvelopeID: &envelope, DeferredBy: &keeper},
+			map[string]any{"state": "queued", "envelope_id": envelope, "deferred_by": keeper}},
+		{"a copy that ended before", attempts.Outcome{State: model.DeliveryStateFailed, Error: &failure, DeferredBy: &keeper, EndedEnvelopeID: &envelope},
+			map[string]any{"state": "failed", "error": failure, "deferred_by": keeper, "kept_expiry_envelope_id": envelope}},
+		{"a copy that reached a session before", attempts.Outcome{State: model.DeliveryStateSent, EnvelopeID: &envelope, DeferredBy: &keeper, ForwardedTo: holder},
+			map[string]any{"state": "sent", "envelope_id": envelope, "deferred_by": keeper, "session_id": holder}},
+	} {
+		attempt := r.queued(r.post("SENDS-1"), reviewer)
+		before := r.row(attempt)
 		r.in(func(ctx context.Context, tx pgx.Tx) error {
-			forward, found, err := attempts.KeptCopyEnd(ctx, tx, copied)
-			if forward != wantForward || found != wantFound {
-				t.Errorf("the end of %+v reads %v and %v, want %v and %v", copied, forward, found, wantForward, wantFound)
+			stored, err := tc.outcome.Store(ctx, tx, attempt)
+			if err == nil && (stored.DeferredBy == nil || *stored.DeferredBy != keeper) {
+				t.Errorf("%s: the stored attempt names %v as who keeps it, want %s", tc.what, stored.DeferredBy, keeper)
 			}
 			return err
 		})
+		after := r.row(attempt)
+		r.wants(tc.what, before, after, slices.Collect(maps.Keys(tc.want))...)
+		for name, want := range tc.want {
+			if after[name] != want {
+				t.Errorf("%s: the attempt holds the %s %v, want %v", tc.what, name, after[name], want)
+			}
+		}
 	}
-	want(kept, false, false)
-	for _, forward := range []bool{false, true, false} {
-		r.in(func(ctx context.Context, tx pgx.Tx) error { return attempts.KeptCopyEnded(ctx, tx, kept, forward) })
+}
+
+func (r rig) keeps(attempt attempts.Key) attempts.KeptCopy {
+	r.Helper()
+	const envelope = "envelope-1"
+	r.exec(`update comment_deliveries set state = 'queued', envelope_id = $4 where comment_id = $1 and target = $2 and attempt = $3`,
+		attempt.PostID, attempt.Target, attempt.Number, envelope)
+	return attempts.KeptCopy{PostID: attempt.PostID, Role: strings.TrimPrefix(attempt.Target, "role:"), EnvelopeID: envelope}
+}
+
+func (r rig) keptEnds(kept attempts.KeptCopy, end attempts.CopyEnd) (record attempts.CopyRecord) {
+	r.Helper()
+	r.in(func(ctx context.Context, tx pgx.Tx) (err error) {
+		record, err = attempts.RecordKeptEnd(ctx, tx, kept, end)
+		return err
+	})
+	return record
+}
+
+func (r rig) keptReaches(kept attempts.KeptCopy, session string) (record attempts.CopyRecord) {
+	r.Helper()
+	r.in(func(ctx context.Context, tx pgx.Tx) (err error) {
+		record, err = attempts.RecordKeptForward(ctx, tx, kept, session)
+		return err
+	})
+	return record
+}
+
+func (r rig) wantsCopy(what string, kept attempts.KeptCopy, want attempts.CopyRecord) {
+	r.Helper()
+	r.in(func(ctx context.Context, tx pgx.Tx) error {
+		got, err := attempts.ReadKeptCopy(ctx, tx, kept)
+		if !reflect.DeepEqual(got, want) {
+			r.Errorf("%s: the attempts know %+v with the end %+v, want %+v with %+v", what, got, got.End, want, want.End)
+		}
+		return err
+	})
+}
+
+func (r rig) waitsForAnEndedCopy(post string) (waiting []attempts.Key) {
+	r.Helper()
+	rows, err := r.db.Pool.Query(r.Context(), `select target, attempt from comment_deliveries d where comment_id = $1 and `+attempts.KeptCopyEndedSQL("d"), post)
+	if err != nil {
+		r.Fatal(err)
 	}
-	want(kept, true, true)
-	want(attempts.KeptCopy{PostID: post, Role: "reviewer", EnvelopeID: "envelope-2"}, false, false)
-	want(attempts.KeptCopy{PostID: post, Role: "tester", EnvelopeID: "envelope-1"}, false, false)
+	waiting, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (attempts.Key, error) {
+		key := attempts.Key{PostID: post}
+		err := row.Scan(&key.Target, &key.Number)
+		return key, err
+	})
+	if err != nil {
+		r.Fatal(err)
+	}
+	return waiting
+}
+
+func TestEachAttemptOfTheRoleKnowsTheEndOfItsKeptCopy(t *testing.T) {
+	r := newRig(t)
+	post := r.post("SENDS-1")
+	carrier, later, other := r.queued(post, reviewer), r.queued(post, reviewer), r.queued(post, "role:tester")
+	kept := r.keeps(carrier)
+	r.wantsCopy("before a notice", kept, attempts.CopyRecord{})
+
+	first := attempts.CopyEnd{Cause: "expired"}
+	if got := r.keptEnds(kept, attempts.CopyEnd{}); !reflect.DeepEqual(got, attempts.CopyRecord{End: &first}) {
+		t.Errorf("the first notice, which names no cause, answers %+v with the end %+v, want %+v", got, got.End, first)
+	}
+	both := attempts.CopyEnd{ForwardUnconfirmed: true, Cause: "expired", KeepFor: "2h0m0s"}
+	for _, repeat := range []attempts.CopyEnd{
+		{ForwardUnconfirmed: true, Cause: "delivery_mode", Mode: "steer", KeepFor: "2h0m0s"}, {Cause: "key_conflict", KeepFor: "3h0m0s"},
+	} {
+		if got := r.keptEnds(kept, repeat); !reflect.DeepEqual(got, attempts.CopyRecord{End: &both}) {
+			t.Errorf("the notice %+v answers %+v with the end %+v, want %+v", repeat, got, got.End, both)
+		}
+	}
+	r.wantsCopy("after three notices", kept, attempts.CopyRecord{End: &both})
+	r.wantsCopy("another copy", attempts.KeptCopy{PostID: post, Role: "reviewer", EnvelopeID: "envelope-2"}, attempts.CopyRecord{})
+	r.wantsCopy("another role", attempts.KeptCopy{PostID: post, Role: "tester", EnvelopeID: "envelope-1"}, attempts.CopyRecord{})
+	if got := r.keptEnds(attempts.KeptCopy{PostID: post, Role: "nobody", EnvelopeID: "envelope-1"}, first); got.End != nil {
+		t.Errorf("the end of a copy for a role with no attempt answers %+v, want none", got.End)
+	}
 
 	r.exec(`update comment_deliveries set send_ended_envelopes = null where comment_id = $1 and target = $2 and attempt = $3`,
 		carrier.PostID, carrier.Target, carrier.Number)
-	want(kept, true, true)
-	rows, err := r.db.Pool.Query(t.Context(), `select target, attempt from comment_deliveries d where `+attempts.KeptCopyEndedSQL("d"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	waiting, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (attempts.Key, error) {
-		key := attempts.Key{PostID: post}
-		return key, row.Scan(&key.Target, &key.Number)
-	})
-	if err != nil || !slices.Equal(waiting, []attempts.Key{carrier}) {
-		t.Errorf("the attempts that wait for a copy that ended are %+v (%v), want %+v", waiting, err, carrier)
+	r.wantsCopy("an attempt beside it", kept, attempts.CopyRecord{End: &both})
+	if waiting := r.waitsForAnEndedCopy(post); !slices.Equal(waiting, []attempts.Key{carrier}) {
+		t.Errorf("the attempts that wait for a copy that ended are %+v, want %+v", waiting, carrier)
 	}
 
+	before := r.row(carrier)
 	r.in(func(ctx context.Context, tx pgx.Tx) error {
 		if err := attempts.LockRole(ctx, tx, post, "reviewer"); err != nil {
 			return err
 		}
-		failed, err := attempts.FailKeptCopy(ctx, tx, kept, "unheld", "sent", []string{"arrived"})
+		failed, err := attempts.FailKeptCopy(ctx, tx, kept, attempts.CopyFailures{ByListener: "unheld", ByRoleService: "unheld by the service", Sent: "unread"})
 		if err != nil || len(failed) != 1 || failed[0].Sent || failed[0].Attempt.Attempt != carrier.Number || *failed[0].Attempt.Error != "unheld" {
 			t.Errorf("the end of the copy failed %+v (%v)", failed, err)
 		}
 		return err
 	})
+	r.wants("the end of the copy", before, r.row(carrier), "state", "error", "envelope_id", "kept_expiry_envelope_id")
 	for _, attempt := range []attempts.Key{later, other} {
 		if got := r.row(attempt)["state"]; got != model.DeliveryStatePending {
 			t.Errorf("the end of another copy left %+v %v", attempt, got)
 		}
+	}
+}
+
+func TestTheEndOfAKeptCopyIsWordedByWhoKeptIt(t *testing.T) {
+	r := newRig(t)
+	const possibly = rolesend.PossiblyDeliveredWords
+	with := attempts.CopyFailures{ByListener: "the listener kept it", ByRoleService: "the service kept it", Sent: "nobody read it"}
+	ofService := with
+	ofService.FromRoleService = true
+	for _, tc := range []struct {
+		what, set, want string
+		with            attempts.CopyFailures
+		sent            bool
+	}{
+		{"kept by the listener", `deferred_by = 'listener'`, with.ByListener, ofService, false},
+		{"kept by the role service", `deferred_by = 'role_service'`, with.ByRoleService, with, false},
+		{"that names nobody, with a notice of the listener", `deferred_by = null`, with.ByListener, with, false},
+		{"that names nobody, with a notice of the role service", `deferred_by = null`, with.ByRoleService, ofService, false},
+		{"sent to a session", `state = 'sent', session_id = 's-1'`, with.Sent, with, true},
+		{"whose earlier try may have arrived", `deferred_by = 'listener', send_last_error = '` + possibly + `'`, possibly, with, false},
+	} {
+		attempt := r.queued(r.post("SENDS-1"), reviewer)
+		kept := r.keeps(attempt)
+		r.exec(`update comment_deliveries set `+tc.set+` where comment_id = $1`, attempt.PostID)
+		r.in(func(ctx context.Context, tx pgx.Tx) error {
+			failed, err := attempts.FailKeptCopy(ctx, tx, kept, tc.with)
+			if err == nil && (len(failed) != 1 || failed[0].Sent != tc.sent || *failed[0].Attempt.Error != tc.want) {
+				t.Errorf("an attempt %s: the end of its copy failed %+v, want the error %q and sent %t", tc.what, failed, tc.want, tc.sent)
+			}
+			return err
+		})
+	}
+}
+
+func TestAKeptCopyThatReachedASessionIsDeliveredBesideItsEnd(t *testing.T) {
+	const holder, second = "5b2f5a52-6c0e-4b7a-9f0e-0c4d53ad1d10", "9d1b1a0e-9f3c-4a55-8d0e-2f6f0d3c7b11"
+	end := attempts.CopyEnd{ForwardUnconfirmed: true, Cause: "expired", KeepFor: "2h0m0s"}
+	r := newRig(t)
+	fails := func(kept attempts.KeptCopy, with attempts.CopyFailures) (failed []attempts.FailedCopy) {
+		r.in(func(ctx context.Context, tx pgx.Tx) (err error) {
+			failed, err = attempts.FailKeptCopy(ctx, tx, kept, with)
+			return err
+		})
+		return failed
+	}
+	delivers := func(kept attempts.KeptCopy, session string) (delivered []model.CommentDelivery) {
+		r.in(func(ctx context.Context, tx pgx.Tx) (err error) {
+			delivered, err = attempts.DeliverKeptCopy(ctx, tx, kept, session)
+			return err
+		})
+		return delivered
+	}
+
+	attempt := r.queued(r.post("SENDS-1"), reviewer)
+	kept := r.keeps(attempt)
+	before := r.row(attempt)
+	if got := r.keptReaches(kept, holder); !reflect.DeepEqual(got, attempts.CopyRecord{Session: holder}) {
+		t.Errorf("the forward answers %+v, want the session %s and no end", got, holder)
+	}
+	if got := r.keptReaches(kept, second); got.Session != holder {
+		t.Errorf("a second forward answers the session %s, want the first one's %s", got.Session, holder)
+	}
+	r.keptEnds(kept, end)
+	r.wantsCopy("a forward and then an end", kept, attempts.CopyRecord{End: &end, Session: holder})
+	if waiting := r.waitsForAnEndedCopy(kept.PostID); len(waiting) != 0 {
+		t.Errorf("the attempts %+v of a copy that reached a session wait as of one that reached nobody", waiting)
+	}
+	if delivered := delivers(kept, holder); len(delivered) != 1 || delivered[0].Attempt != attempt.Number || delivered[0].State != model.DeliveryStateSent {
+		t.Errorf("the forward delivered %+v, want attempt %d", delivered, attempt.Number)
+	}
+	r.wants("the forward", before, r.row(attempt), "state", "session_id", "send_ended_envelopes")
+	if failed := fails(kept, attempts.CopyFailures{ByListener: "unheld"}); len(failed) != 0 {
+		t.Errorf("the end failed %+v, which a session has", failed)
+	}
+
+	attempt = r.queued(r.post("SENDS-1"), reviewer)
+	kept = r.keeps(attempt)
+	before = r.row(attempt)
+	r.keptEnds(kept, end)
+	if failed := fails(kept, attempts.CopyFailures{ByListener: "unheld"}); len(failed) != 1 {
+		t.Errorf("the end failed %+v, want attempt %d", failed, attempt.Number)
+	}
+	if got := r.keptReaches(kept, holder); !reflect.DeepEqual(got, attempts.CopyRecord{End: &end, Session: holder}) {
+		t.Errorf("a forward after the end answers %+v with the end %+v, want both", got, got.End)
+	}
+	if delivered := delivers(kept, holder); len(delivered) != 1 || delivered[0].Error != nil || delivered[0].SessionID == nil || *delivered[0].SessionID != holder {
+		t.Errorf("the forward after the end delivered %+v, want attempt %d to %s with no error", delivered, attempt.Number, holder)
+	}
+	r.wants("the end and then the forward", before, r.row(attempt), "state", "session_id", "send_ended_envelopes")
+	if delivered := delivers(kept, holder); len(delivered) != 0 {
+		t.Errorf("the repeated forward delivered %+v again", delivered)
 	}
 }
 

@@ -577,17 +577,14 @@ func keptDeliveryEnded(
 	if err != nil {
 		return keptDeliveryEnd{}, err
 	}
-	if forwarded {
+	if kept.Session != "" {
 		if sent {
 			return reported, nil
 		}
-		return keptDeliveryEnd{state: model.DeliveryStateSent, envelopeID: envelopeID, session: session}, nil
+		return keptDeliveryEnd{state: model.DeliveryStateSent, envelopeID: envelopeID, session: kept.Session}, nil
 	}
-	end, expired, err := store.ReadKeptDeliveryExpiry(ctx, tx, kept)
-	if err != nil {
-		return keptDeliveryEnd{}, err
-	}
-	if !expired {
+	end := kept.End
+	if end == nil {
 		return reported, nil
 	}
 	mode := end.Mode

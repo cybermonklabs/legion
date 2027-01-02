@@ -97,7 +97,7 @@ func settleRecordedKeptEnd(ctx context.Context, deps Deps, instance uuid.UUID, e
 	defer cancel()
 	post := listenerwire.DispatchPost{Kind: model.IntentPostComment, ID: end.PostID}
 	var settled int
-	var recorded store.KeptDeliveryEnd
+	var ended attempts.CopyEnd
 	if err := inHolderTransaction(ctx, deps, instance, "end of kept copy "+end.EnvelopeID, func(ctx context.Context, tx pgx.Tx) (written holderWrite, err error) {
 		delivery, held, err := keptDeliveryOf(ctx, tx, post, end)
 		if err != nil || !held {
@@ -109,7 +109,6 @@ func settleRecordedKeptEnd(ctx context.Context, deps Deps, instance uuid.UUID, e
 		if err := attempts.LockRole(ctx, tx, end.PostID, end.Role); err != nil {
 			return holderWrite{}, err
 		}
-		var found bool
 		record, err := attempts.ReadKeptCopy(ctx, tx, end)
 		if err != nil || record.End == nil {
 			return holderWrite{}, err
@@ -121,7 +120,7 @@ func settleRecordedKeptEnd(ctx context.Context, deps Deps, instance uuid.UUID, e
 		return err
 	}
 	slog.Info("dispatch outbox: the end of a kept copy an earlier build recorded and left is settled; its unanswered attempts are settled undelivered",
-		"post", end.PostID, "role", end.Role, "envelope_id", end.EnvelopeID, "forward_unconfirmed", recorded.ForwardUnconfirmed, "settled", settled)
+		"post", end.PostID, "role", end.Role, "envelope_id", end.EnvelopeID, "forward_unconfirmed", ended.ForwardUnconfirmed, "settled", settled)
 	return nil
 }
 

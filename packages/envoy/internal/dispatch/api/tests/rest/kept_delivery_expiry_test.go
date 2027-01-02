@@ -185,14 +185,6 @@ func TestAKeptDeliverysAttemptSettledAfterTheNoticeOfItsCopyWasReadEndsFailed(t 
 						if err != nil {
 							t.Fatalf("record the end of the copy: %v", err)
 						}
-						if tc.beforeKeepTimes {
-							if _, err := tx.Exec(ctx, `
-								update kept_delivery_expiries set keep_for = null
-								where envelope_id = $1 and role = $2 and post_kind = $3 and post_id = $4
-							`, end.EnvelopeID, end.Role, end.PostKind, end.PostID); err != nil {
-								t.Fatalf("clear the keep time recorded with the end of the copy: %v", err)
-							}
-						}
 						if err := tx.Commit(ctx); err != nil {
 							t.Fatalf("commit the outbox's record: %v", err)
 						}
@@ -424,7 +416,7 @@ func expireKeptAttemptThroughTheOutbox(t *testing.T, deps core.Deps, s *api.Serv
 
 // A copy's end is recorded once, and a repeated notice of the copy, which can name another keep
 // time, cause or mode than the first, changes none of them: the row keeps the first it recorded
-// (store.RecordKeptDeliveryExpiry). Only a forward that may have reached the holder is added, and a
+// (attempts.RecordKeptEnd). Only a forward that may have reached the holder is added, and a
 // row recorded before Dispatch recorded keep times takes the repeat's keep time. The attempt's
 // error is worded by the row, whichever comes first: the send's report, so the outbox settles the
 // queued attempt when it reads the repeat (settleKeptDelivery in internal/dispatch/outbox), or the
@@ -553,7 +545,7 @@ func TestARepeatedNoticeOfAKeptDeliveryIsWordedByItsFirstRecordedEndInEitherOrde
 // outbox settles the queued attempt by the end its record answers (settleKeptDelivery in
 // internal/dispatch/outbox), or the repeat, so the relay's settle reads the end
 // (keptDeliveryEnded). Both releases record the end of a copy kept for a role whose key PostgreSQL
-// takes under the whole role (store.RecordKeptDeliveryExpiry), here a role of 1,500 bytes, so the
+// takes under the whole role (attempts.RecordKeptEnd), here a role of 1,500 bytes, so the
 // repeat finds the first row. A forward not confirmed, recorded as the release before records it,
 // with no cause and no keep time, keeps its warning after a repeat that names no forward; an end of
 // two hours keeps its two hours after a repeat of three. With every role longer than 1,024 bytes
