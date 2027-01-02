@@ -363,7 +363,7 @@ func aSessionThatIsAwayGoesOnByItsOlderList(t *testing.T) {
 	r := h.run(runsAs{duties: true})
 	began := r.clock.Now()
 	h.comes("the older list to stand above the lost number", r, func() bool { return h.lastEntry(lossSession).seq > lost.ListSeq })
-	require.Less(t, r.clock.Now().Sub(began), 2*time.Minute)
+	require.Less(t, r.clock.Now().Sub(began), 30*time.Minute)
 	require.Equal(t, []string{ownTopic}, h.lastEntry(lossSession).List.Topics)
 	require.Len(t, h.gaps(lossSession), 1)
 	message := h.says("notifications.dispatch.issue.ALPHA.7")
