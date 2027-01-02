@@ -761,6 +761,9 @@ func checkOutsideReviewAttestation(t *testing.T, version string, named bool) {
 	}
 	unrelatedProject := source.Project(t)
 	unrelated := testserver.OutageByItsDaemon(t, source.RouteTour, unrelatedProject, nil).As
+	delegated := testserver.NewBrokerCaller(t)
+	const delegatedToken = "delegated-attestation"
+	source.BrokerTokens.SaysRaw(delegatedToken, strings.ReplaceAll(apitest.DelegationWireAnswer(t, delegated.Jkt, producer.Token), "ACME", issue.Project))
 	for _, refused := range []struct {
 		name, code, actorProject string
 		caller                   testserver.TourCaller
@@ -771,6 +774,7 @@ func checkOutsideReviewAttestation(t *testing.T, version string, named bool) {
 		{"unrelated daemon", "PROJECT_SCOPE", unrelatedProject, unrelated},
 		{"shared bearer", "STEP_WRITER", issue.Project, testserver.TourBearer("agent-token")},
 		{"actor mismatch", "ACTOR_SESSION_MISMATCH", takerProject, source.Daemon},
+		{"delegated broker token", apitest.DelegationOnlyCode, issue.Project, testserver.TourCaller{Token: delegatedToken, Broker: delegated}},
 	} {
 		if !t.Run(refused.name, func(t *testing.T) {
 			response := send(t, version, target, refused.caller, apitest.DaemonSessionOf(refused.actorProject), uuid.NewString())
@@ -784,7 +788,7 @@ func checkOutsideReviewAttestation(t *testing.T, version string, named bool) {
 			return
 		}
 	}
-	if !t.Run("delegated issue daemon", func(t *testing.T) {
+	if !t.Run("late gate refuses a delegated issue daemon", func(t *testing.T) {
 		req := request(t, version, target, source.Daemon, apitest.DaemonSessionOf(issue.Project), uuid.NewString())
 		response := attestationAsDelegatedDaemon(t, source.RouteTour, req)
 		rows, stored, _ := readRecords(t)
@@ -873,20 +877,47 @@ func checkOutsideReviewAttestation(t *testing.T, version string, named bool) {
 	}) {
 		return
 	}
-	t.Run("changed verdict replay", func(t *testing.T) {
+	correct := func(t *testing.T, key, verdict string) {
+		t.Helper()
+		body["verdict"] = verdict
+		response := send(t, version, target, source.Daemon, apitest.DaemonSessionOf(issue.Project), key)
+		rows, stored, _ := readRecords(t)
+		if response.Code != http.StatusOK || len(rows) != 1 || stored != 2 {
+			t.Fatalf("corrected verdict: status %d, %d listed attestations and %d stored nodes, want 200, one attestation, and its two nodes: %s",
+				response.Code, len(rows), stored, response.Body)
+		}
+		want := first
+		want.Verdict, want.WrittenAt = verdict, rows[0].WrittenAt
+		if answer := apitest.DecodeBody[model.AttestationRecord](t, response); !reflect.DeepEqual(rows[0], want) || !reflect.DeepEqual(answer, want) {
+			t.Fatalf("corrected verdict: response %+v, stored %+v, want %+v", answer, rows[0], want)
+		}
+	}
+	if !t.Run("changed verdict replay", func(t *testing.T) {
+		if version == "v1" {
+			correct(t, requestKey, "fail")
+			return
+		}
 		body["verdict"] = "fail"
 		response := send(t, version, target, source.Daemon, apitest.DaemonSessionOf(issue.Project), requestKey)
 		rows, stored, _ := readRecords(t)
-		wantStatus, wantCode := http.StatusUnprocessableEntity, "KEY_REUSED"
-		if version == "v1" {
-			wantStatus, wantCode = http.StatusBadRequest, "STEP_INPUT"
+		if response.Code != http.StatusUnprocessableEntity || len(rows) != 1 || stored != 2 || !reflect.DeepEqual(rows[0], first) {
+			t.Fatalf("changed verdict replay: status %d, attestations %+v and %d stored nodes, want 422 and the original attestation: %s",
+				response.Code, rows, stored, response.Body)
 		}
-		if response.Code != wantStatus || len(rows) != 1 || stored != 2 || !reflect.DeepEqual(rows[0], first) {
-			t.Fatalf("changed verdict replay: status %d, attestations %+v and %d stored nodes, want %d and the original attestation: %s",
-				response.Code, rows, stored, wantStatus, response.Body)
-		}
-		apitest.RequireRefused(t, response, wantStatus, wantCode)
-	})
+		apitest.RequireRefused(t, response, http.StatusUnprocessableEntity, contracts.IdempotencyKeyReused)
+	}) {
+		return
+	}
+	if version == "v1" {
+		t.Run("legacy read then pass without a key", func(t *testing.T) {
+			correct(t, "", "read")
+			correct(t, "", "pass")
+		})
+	} else {
+		t.Run("changed verdict with a new key", func(t *testing.T) {
+			correct(t, uuid.NewString(), "fail")
+		})
+	}
 }
 
 func attestationAsDelegatedDaemon(t *testing.T, tour *testserver.RouteTour, request *http.Request) *httptest.ResponseRecorder {

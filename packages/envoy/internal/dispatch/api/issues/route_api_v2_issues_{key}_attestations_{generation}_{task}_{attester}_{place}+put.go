@@ -35,7 +35,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"{issue, generation, task, attester, place, task_block_id?, attester_block_id?, repo, pull_request, " +
 			"step, entry, attempt, source_head, read_head, verdict, report, writer, written_at}. " +
 			"A missing required member or a value outside its form is 400 STEP_INPUT naming it. " +
-			"On /api/v1, changing a recorded run's fields at the same attempt and entry also gets 400 STEP_INPUT. " +
 			"Dispatch answers 403 PROJECT_SCOPE if the issue key resolves to no project that the daemon may write.",
 		Handler:     (&Server{Server: s}).putIssueAttestation,
 		GoingExempt: goingWriteLegionRecord,

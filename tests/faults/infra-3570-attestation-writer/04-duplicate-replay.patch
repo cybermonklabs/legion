@@ -14,7 +14,7 @@ Expect: v1_positional/identical_replay rejects the second listed attestation and
 +			return
 +		}
 +		for _, row := range prior {
-+			if row.Step == write.Step && row.Place == write.Place {
++			if row.Step == write.Step && row.Place == write.Place && row.Verdict == write.Verdict {
 +				duplicate := write
 +				duplicate.Place++
 +				if _, err := workflowstore.PutAttestation(r.Context(), tx, duplicate, actor, time.Now()); err != nil {
@@ -25,6 +25,6 @@ Expect: v1_positional/identical_replay rejects the second listed attestation and
 +			}
 +		}
 +	}
- 	put := workflowstore.PutAttestation
- 	if core.RequestAPIVersion(r) == core.ApiV1 {
- 		put = workflowstore.PutAttestationKeepingRun
+ 	written, err := workflowstore.PutAttestation(r.Context(), tx, write, actor, time.Now())
+ 	switch {
+ 	case errors.Is(err, workflowstore.ErrAttestationInput):

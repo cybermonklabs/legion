@@ -91,11 +91,7 @@ func (s *Server) recordIssueAttestation(w http.ResponseWriter, r *http.Request, 
 	}
 	defer tx.Rollback(r.Context())
 	write.Project = project
-	put := workflowstore.PutAttestation
-	if core.RequestAPIVersion(r) == core.ApiV1 {
-		put = workflowstore.PutAttestationKeepingRun
-	}
-	written, err := put(r.Context(), tx, write, actor, time.Now())
+	written, err := workflowstore.PutAttestation(r.Context(), tx, write, actor, time.Now())
 	switch {
 	case errors.Is(err, workflowstore.ErrAttestationInput):
 		core.WriteError(w, r, apicode.StepInput, err.Error())
