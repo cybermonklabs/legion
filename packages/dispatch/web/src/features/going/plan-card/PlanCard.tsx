@@ -1978,7 +1978,7 @@ function markAllScrollSides(root: HTMLElement): void {
   for (const pre of root.querySelectorAll<HTMLElement>("pre")) markScrollSides(pre);
 }
 
-function useScrollSides(shown: RefObject<HTMLElement | null>, words: string): void {
+function useScrollSides(shown: RefObject<HTMLElement | null>): () => void {
   useLayoutEffect(() => {
     const root = shown.current;
     if (root === null) return;
@@ -1993,15 +1993,15 @@ function useScrollSides(shown: RefObject<HTMLElement | null>, words: string): vo
         ? undefined
         : new ResizeObserver(() => markAllScrollSides(root));
     sizes?.observe(root);
+    markAllScrollSides(root);
     return () => {
       root.removeEventListener("scroll", onScroll, true);
       sizes?.disconnect();
     };
   }, [shown]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the words are the trigger: each new piece of the answer may draw or widen a code block, and the marks read the drawn blocks, not the words.
-  useLayoutEffect(() => {
+  return () => {
     if (shown.current !== null) markAllScrollSides(shown.current);
-  }, [shown, words]);
+  };
 }
 
 function RunWords({
@@ -2012,7 +2012,7 @@ function RunWords({
   readonly words: string;
 }): ReactNode {
   const shown = useRef<HTMLDivElement>(null);
-  useScrollSides(shown, words);
+  const markSides = useScrollSides(shown);
   return (
     <div className="flex min-w-0 items-start gap-2" data-plan-answer="">
       <span className="inline-flex h-5 shrink-0 items-center">
@@ -2027,6 +2027,7 @@ function RunWords({
           chips
           knownIssueKeys={model.items}
           markdown={words}
+          onRendered={markSides}
           referenceText={model.items.join(" ")}
           softBreaks="line"
           surface="agent-turn-text"
