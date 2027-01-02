@@ -91,6 +91,12 @@ test("the Agents page and a machine page draw each session's counts and issue ke
 
     const machine = reads.mark();
     await openMachine(page, HOST);
+    await page.waitForTimeout(3000);
+    console.log(`DBG main ${await page.locator("main").innerText()}`);
+    console.log(`DBG html ${(await page.getByTestId("machine-page").innerHTML()).slice(0, 6000)}`);
+    console.log(
+      `DBG agents ${await page.evaluate(async () => (await fetch("/api/v1/agents", { credentials: "same-origin" })).text())}`
+    );
     await expect(paneState(page, asker.session_id), "step 2: the Asker's pane").toHaveAttribute(
       "data-state",
       "needs-you"

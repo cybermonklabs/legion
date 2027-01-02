@@ -138,6 +138,14 @@ test("a drawn agent that goes unresponsive shows its new state within 25 s", asy
 
     const change = reads.mark();
     await setSessionState(worker, "unresponsive");
+    page.on("response", async (response) => {
+      if (response.url().includes("agents/states"))
+        console.log(`DBG states ${response.status()} ${await response.text().catch(String)}`);
+    });
+    setTimeout(async () => {
+      const html = await page.getByTestId("issue-claim").innerHTML().catch(String);
+      console.log(`DBG claim ${html.slice(0, 3000)}`);
+    }, 2500);
     const took = await moveClockUntil(
       page,
       reads,
