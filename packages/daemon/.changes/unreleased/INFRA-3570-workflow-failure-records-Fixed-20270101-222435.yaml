@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Legion records the failed start or lost process with the worker's exact task launch when known.
+  If it cannot prove which launch failed, the report stays pending. After rollback on the migrated
+  database, the previous daemon can read the payload format but leaves task-bound reports queued
+  for a daemon that can verify their launch.
+time: 2027-01-01T22:24:35Z
+custom:
+  Issue: INFRA-3570

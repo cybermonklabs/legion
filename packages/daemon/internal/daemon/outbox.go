@@ -1207,7 +1207,7 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 	case record.OutboxKindTaskLaunchExecution:
 		var refusal *dispatch.Error
 		return errors.As(err, &refusal) && (refusal.Status == http.StatusBadRequest || refusal.Status == http.StatusConflict)
-	case record.OutboxKindRoleFailure:
+	case record.OutboxKindRoleFailure, record.OutboxKindRoleFailureWithTask:
 		return roleFailureRefused(err)
 	case record.OutboxKindHookPrompt:
 		var undelivered *keptRoleMessageUndelivered

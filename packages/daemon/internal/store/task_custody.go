@@ -588,6 +588,27 @@ func (s *Store) TaskProcessLaunches(ctx context.Context, token claim.Token, gene
 	return taskLaunchList(ctx, s.pool, `where l.claim_token = $1 and l.process_generation = $2 and $2 > 0`, token, generation)
 }
 
+type FailedTaskLaunch struct {
+	Task, Binding string
+}
+
+func FailedTaskLaunchOf(ctx context.Context, tx pgx.Tx, token claim.Token, generation uint64, incarnation, session string, endedAt time.Time) (FailedTaskLaunch, bool, error) {
+	rows, err := tx.Query(ctx, `select task_key, binding_id::text from task_agent_launches
+		where claim_token = $1 and process_generation = $2 and process_locator->>'incarnation' = $3
+		  and (ended_at is null or ended_at >= $4)
+		  and (execution_ended_at is null or execution_ended_at >= $4)
+		  and ($5 = '' or session = $5)
+		limit 2`, token, generation, incarnation, endedAt.UTC().Truncate(time.Microsecond), session)
+	if err != nil {
+		return FailedTaskLaunch{}, false, err
+	}
+	launches, err := pgx.CollectRows(rows, pgx.RowToStructByPos[FailedTaskLaunch])
+	if err != nil || len(launches) != 1 {
+		return FailedTaskLaunch{}, len(launches) > 1, err
+	}
+	return launches[0], false, nil
+}
+
 func (s *Store) SettleUnlocatedTaskLaunches(ctx context.Context, token claim.Token, generation uint64, unlocatedAbsent bool, absentPods map[string]*runtime.Locator) (bool, error) {
 	var cleared bool
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {

@@ -61,6 +61,7 @@ const (
 	OutboxKindGoalCheckDue             OutboxKind = "goal_check_due"
 	OutboxKindSelectedClaimRefresh     OutboxKind = "selected_claims_refresh"
 	OutboxKindRoleFailure              OutboxKind = "role_failure"
+	OutboxKindRoleFailureWithTask      OutboxKind = "role_failure_with_task"
 )
 
 const OutboxKindOutstandingDeliveryCheckRead OutboxKind = "outstanding_delivery_check_read"
@@ -86,7 +87,7 @@ var laneKinds = map[OutboxLane][]OutboxKind{
 	LaneRoleMessage:  {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindAgentMessage, OutboxKindReportReturn},
 	LaneClaim:        {OutboxKindClaimRelease},
 	LaneDocuments:    {OutboxKindDesignChanges, OutboxKindGoalCheckDue, OutboxKindReportRead},
-	LaneRecord:       {OutboxKindStepRecord, OutboxKindPlanRecord, OutboxKindAttestationRecord, OutboxKindTaskLaunchExecution, OutboxKindRoleFailure},
+	LaneRecord:       {OutboxKindStepRecord, OutboxKindPlanRecord, OutboxKindAttestationRecord, OutboxKindTaskLaunchExecution, OutboxKindRoleFailure, OutboxKindRoleFailureWithTask},
 	LaneState:        {OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot},
 	LaneWorker:       {OutboxKindWorkerEvent},
 	LaneCorePoint:    {OutboxKindCorePoint},
@@ -329,7 +330,11 @@ func DecodeOutboxPayload(row OutboxRow) (OutboxPayload, error) {
 	if err := validateOutboxPayload(row.Issue, payload); err != nil {
 		return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 	}
-	if payload.OutboxKind() != row.Kind {
+	kind := row.Kind
+	if kind == OutboxKindRoleFailureWithTask {
+		kind = OutboxKindRoleFailure
+	}
+	if payload.OutboxKind() != kind {
 		return nil, fmt.Errorf("decode outbox row %d: kind %q does not match payload kind %q", row.ID, row.Kind, payload.OutboxKind())
 	}
 	return payload, nil
@@ -571,7 +576,7 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
 		payload = value
-	case OutboxKindRoleFailure:
+	case OutboxKindRoleFailure, OutboxKindRoleFailureWithTask:
 		value := RoleFailure{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)

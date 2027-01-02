@@ -80,19 +80,25 @@ func (w *workflowRuntime) wakeTaskIssueThen(ctx context.Context, issue string, p
 
 func (w *workflowRuntime) noticeTaskLaunchFailure(ctx context.Context, c supervise.Claim, launch store.SavedTaskLaunch) error {
 	fact := intake.ClaimFailedOf(c, w.limits)
-	notice := record.Notice{Kind: "worker-died", Role: c.Role,
-		Reason: fmt.Sprintf("Task %s, attempt %s, launch %d.", launch.Task, launch.Attempt, launch.Launch)}
+	local := launch.Issue == c.Issue
+	notice := record.Notice{Kind: "worker-died", Role: c.Role, Reason: "A worker failed on a task from another issue."}
+	if local {
+		notice.Reason = fmt.Sprintf("Task %s, attempt %s, launch %d.", launch.Task, launch.Attempt, launch.Launch)
+	}
 	// A claim a daemon failed before the claims kept their failure sentence (0050_claim_failure) keeps
 	// none, and 20261111212544_claim_failure_cause gave a cause only to a failure with a sentence. Such
 	// a claim names no cause, so its notice names no failure, as the workflow's noticeFailure does: a
 	// notice that names a failure names its cause (record's validateNoticeFailure).
 	if fact.Cause != "" {
 		notice.Failure = &record.NoticeFailure{
-			Cause: string(fact.Cause), Detail: fact.Reason, Death: fact.Death, StartFailure: fact.StartFailure,
+			Cause:          string(fact.Cause),
 			LaunchFailures: record.FailureBudget{Count: fact.Budgets.LaunchFailures, Limit: fact.Limits.LaunchFailures},
 			Deaths:         record.FailureBudget{Count: fact.Budgets.Deaths, Limit: fact.Limits.LaunchFailures},
 			PromptFailures: record.FailureBudget{Count: fact.Budgets.PromptFailures, Limit: fact.Limits.PromptFailures},
 			PromptRetires:  record.FailureBudget{Count: fact.Budgets.PromptRetires, Limit: fact.Limits.PromptRetires},
+		}
+		if local {
+			notice.Failure.Detail, notice.Failure.Death, notice.Failure.StartFailure = fact.Reason, fact.Death, fact.StartFailure
 		}
 	}
 	return w.noticeTaskLaunchOnce(ctx, c.Issue, "task-launch-failed", launch.BindingID, notice)

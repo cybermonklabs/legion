@@ -311,6 +311,11 @@
       "effect": "adds"
     },
     {
+      "name": "outbox_role_failure_tasks",
+      "sha256": "c06d564ef06913ab924160208156bf42788a8cdf70a6d8f334a790af506c698c",
+      "effect": "adds"
+    },
+    {
       "name": "legacy_prepared_join_inputs",
       "sha256": "52d2b870a59780983bea4c6aa13a30a53f1055f2c1aa1e3fe55b41fce9e735b4",
       "effect": ["plan_tasks.joined_inputs"]
@@ -847,6 +852,7 @@
     "report_read",
     "review-stuck",
     "role_failure",
+    "role_failure_with_task",
     "session-forgotten",
     "session-lost",
     "session-store-fault",

@@ -785,9 +785,10 @@ func (s *taskStart) start(ctx context.Context, step taskgraph.StartStep) (over b
 			return bindPod(ctx, s.launch, loc)
 		}
 	}
+	starting := supervise.WithFailureTaskLaunch(withTaskLaunch(ctx, spec), s.launch.TaskLaunch, s.launch.TaskLaunchProof)
 	if !step.Notice {
 		return s.started(ctx, spec,
-			m.StartTaskProcess(withTaskLaunch(ctx, spec), s.launch.BindingID, nativeInPod, s.kind, prepare))
+			m.StartTaskProcess(starting, s.launch.BindingID, nativeInPod, s.kind, prepare))
 	}
 	if notice := s.c.Pending.ID; s.launch.RecoveryNotice != notice {
 		if err := w.bootStore.MarkTaskRecoveryNotice(ctx, s.launch, notice); err != nil {
@@ -808,7 +809,7 @@ func (s *taskStart) start(ctx context.Context, step taskgraph.StartStep) (over b
 		}
 	}
 	return s.started(ctx, spec,
-		m.StartTaskProcessWithRecoveryNotice(withTaskLaunch(ctx, spec), s.launch.BindingID, nativeInPod, s.kind, s.recoverNotice, s.confirmAgain, prepare))
+		m.StartTaskProcessWithRecoveryNotice(starting, s.launch.BindingID, nativeInPod, s.kind, s.recoverNotice, s.confirmAgain, prepare))
 }
 
 // launchSpec is what the start of the process is built from, with the placement that Dispatch confirmed.
