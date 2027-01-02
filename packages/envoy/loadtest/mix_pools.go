@@ -64,6 +64,7 @@ type mixPools struct {
 	people        []string
 	edits         *mixEditPlan
 	itemRows      map[string]map[string]string
+	answered      map[string]bool
 	dry           bool
 	read          bool
 	mixReadItems
@@ -170,6 +171,11 @@ func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, err
 	if s.opt.items != nil {
 		reads = append(reads, mixListRead{"the items of -" + mixItemsFlag, func(ctx context.Context, conn *pgx.Conn) (func(), error) {
 			return nil, loadMixItemRows(ctx, conn, &p, s)
+		}})
+	}
+	if s.drawsAnsweredPolls() {
+		reads = append(reads, mixListRead{"the sessions that people wrote to", func(ctx context.Context, conn *pgx.Conn) (func(), error) {
+			return nil, loadMixAnsweredSessions(ctx, conn, &p, s)
 		}})
 	}
 	reads = slices.Concat(reads, mixTargetReads(&p, s), weights.reads(&p, s), mixItemReadsOf(&p, s))

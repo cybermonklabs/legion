@@ -16,14 +16,15 @@ const (
 )
 
 type mixItemsDocument struct {
-	Schema   int             `json:"schema"`
-	Hour     time.Time       `json:"hour"`
-	View     string          `json:"view,omitempty"`
-	ReadAt   time.Time       `json:"read_at,omitzero"`
-	Lines    int64           `json:"lines"`
-	Complete bool            `json:"complete"`
-	NoGzip   *mixNoGzip      `json:"no_gzip,omitempty"`
-	Routes   []mixItemsRoute `json:"routes"`
+	Schema        int               `json:"schema"`
+	Hour          time.Time         `json:"hour"`
+	View          string            `json:"view,omitempty"`
+	ReadAt        time.Time         `json:"read_at,omitzero"`
+	Lines         int64             `json:"lines"`
+	Complete      bool              `json:"complete"`
+	NoGzip        *mixNoGzip        `json:"no_gzip,omitempty"`
+	AnsweredPolls *mixAnsweredPolls `json:"answered_polls,omitempty"`
+	Routes        []mixItemsRoute   `json:"routes"`
 }
 
 // mixNoGzip names the clients that take no gzip and how many times larger than a gzipped answer theirs
@@ -118,6 +119,8 @@ func (in *mixItemsInput) check() error {
 		return errors.New("it is not complete (complete false): a page of its hour was not read")
 	case d.Hour.IsZero() || !d.Hour.Equal(d.Hour.Truncate(time.Hour)):
 		return fmt.Errorf("its hour %s is no whole hour", d.Hour.Format(time.RFC3339Nano))
+	case d.AnsweredPolls != nil && (d.AnsweredPolls.Share < 0 || d.AnsweredPolls.Share > 1):
+		return fmt.Errorf("its answered_polls has the share %g, and not one from 0 to 1", d.AnsweredPolls.Share)
 	}
 	for i := range d.Routes {
 		r := &d.Routes[i]
