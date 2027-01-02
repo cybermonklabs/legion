@@ -830,6 +830,43 @@ func TestAnInfrastructureFailureChargesNoBudget(t *testing.T) {
 	}
 }
 
+type infrastructureScopeRuntime struct {
+	*fake.Runtime
+	proved *runtime.Locator
+}
+
+func (r infrastructureScopeRuntime) TaskScopeEnd(_ context.Context, loc runtime.Locator, generation uint64) (bool, error) {
+	return r.proved.Sandbox != nil && loc.Incarnation == r.proved.Incarnation && generation == r.proved.Sandbox.Generation, nil
+}
+
+func TestTheSandboxStopWaitsForScopeEndNotJustChildExit(t *testing.T) {
+	t.Parallel()
+	h := newBareHarness(t)
+	var proved runtime.Locator
+	h.deps.Runtime = infrastructureScopeRuntime{Runtime: h.rt, proved: &proved}
+	c := queuedClaim()
+	h.start(c)
+	h.rt.ScriptSpawn(inIssuePod(c.Token, 1))
+	h.reach(StateReady)
+	loc := h.locator()
+	refusal := apierrors.NewForbidden(schema.GroupResource{Resource: "pods"}, "worker", errBoom)
+	h.rt.FailStop(refusal)
+	if err := h.m.StopReadyTaskProcess(h.ctx, h.claim()); !errors.Is(err, refusal) {
+		t.Fatalf("stop returned %v, want the runtime refusal", err)
+	}
+	h.observe(runtime.Gone)
+	if got := h.claim(); got.UnconfirmedInfrastructureStop() == nil || !got.ProcessEndedAt().IsZero() {
+		t.Fatalf("child exit without scope proof settled the stop: %+v", got)
+	}
+	proved = loc
+	h.observe(runtime.Gone)
+	if got := h.claim(); got.UnconfirmedInfrastructureStop() != nil || got.ProcessEndedAt().IsZero() {
+		t.Fatalf("the exact scope end did not settle the stop: %+v", got)
+	}
+	h.wantState(StateFailed)
+	h.wantBudgets(Budgets{})
+}
+
 func TestAPreviousProcessStopFaultDoesNotChargeOrStart(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
