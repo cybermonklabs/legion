@@ -69,6 +69,35 @@ func Runfile(path string) string {
 	return filepath.Join(srcdir, workspace, path)
 }
 
+// BazelBuilt is the path of rel inside the runfiles entry that the environment variable name gives,
+// or of the entry itself where rel is empty. A test's Bazel target names there, with
+// $(rlocationpath ...), a main-repository target that only Bazel builds, such as a bun bundle, and
+// declares it in its data.
+// Outside Bazel, where TEST_SRCDIR is unset, nothing builds that target, so the test skips with a
+// reason that names the variable and the --bazel run of the target.
+// Under Bazel the test fails at once when the variable is unset, names no path inside the runfiles,
+// or names a path that does not exist.
+func BazelBuilt(t testing.TB, name, rel string) string {
+	t.Helper()
+	root := os.Getenv("TEST_SRCDIR")
+	if root == "" {
+		t.Skipf("%s names a file that only Bazel builds, and TEST_SRCDIR is unset, so this test runs outside Bazel: run its target with --bazel", name)
+	}
+	value := os.Getenv(name)
+	if value == "" {
+		t.Fatalf("%s is unset under Bazel (TEST_SRCDIR=%s): the test's target names the built file there with $(rlocationpath ...)", name, root)
+	}
+	entry := filepath.FromSlash(value)
+	if !filepath.IsLocal(entry) {
+		t.Fatalf("%s=%q names no path inside TEST_SRCDIR (%s)", name, value, root)
+	}
+	path := filepath.Join(root, entry, filepath.FromSlash(rel))
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("%s=%q: %v", name, value, err)
+	}
+	return path
+}
+
 // RepositoryRoot is the directory the repository's files start at, for a test that reads files
 // outside its own package. Under Bazel it is the root of the test's runfiles tree (Runfile), which
 // holds the files the target declares and no other, so a read of an undeclared file fails; under

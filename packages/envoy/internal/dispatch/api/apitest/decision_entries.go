@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -57,15 +56,7 @@ func RunDispatchCLI(t *testing.T, url string, args ...string) CliRun {
 
 func dispatchCLIEntry(t *testing.T) string {
 	t.Helper()
-	runfiles := os.Getenv("TEST_SRCDIR")
-	if runfiles == "" {
-		return testcheckout.In(t, filepath.Join("../../..", "..", "..", "..", "envoy-client", "bin", "dispatch.ts"))
-	}
-	bundle := os.Getenv("DISPATCH_TEST_CLI")
-	if bundle == "" {
-		t.Fatal("DISPATCH_TEST_CLI is unset; under Bazel the target declares the built dispatch command and names it there")
-	}
-	return filepath.Join(runfiles, filepath.FromSlash(bundle), "dispatch.js")
+	return testcheckout.BazelBuilt(t, "DISPATCH_TEST_CLI", "dispatch.js")
 }
 
 func RunDispatchCLIAs(t *testing.T, url, session string, args ...string) CliRun {
@@ -75,11 +66,11 @@ func RunDispatchCLIAs(t *testing.T, url, session string, args ...string) CliRun 
 
 func RunDispatchCLIWithCredential(t *testing.T, url, session, home string, credentialEnv []string, args ...string) CliRun {
 	t.Helper()
+	entry := dispatchCLIEntry(t)
 	bun, err := exec.LookPath("bun")
 	if err != nil {
 		t.Fatalf("this case runs the dispatch command under bun, which is not on PATH: %v", err)
 	}
-	entry := dispatchCLIEntry(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bun, append([]string{entry}, args...)...)
