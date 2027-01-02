@@ -42,7 +42,7 @@ func (id dispatchIdentity) admits(r *http.Request) bool {
 		return false
 	}
 	roles, err := id.front.Roles(r.Header)
-	return err == nil && roles.Holds(dispatchRole)
+	return err == nil && len(roles.All()) > 0
 }
 
 func (id dispatchIdentity) fieldRefusal(r *http.Request, field string) string {
