@@ -100,23 +100,25 @@ func TestARepeatOfAGatedStepsWriteIsJudgedAsTheWriteIs(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			send := func(writer func(map[string]any) *http.Request, key string) *httptest.ResponseRecorder {
-				request := writer(map[string]any{"gated_steps": []string{model.GatedStepSpec}})
+			send := func(writer func(map[string]any) *http.Request, key string, steps ...string) *httptest.ResponseRecorder {
+				request := writer(map[string]any{"gated_steps": steps})
 				request.Header.Set(contracts.IdempotencyKeyHeader, key+"-"+name)
 				return rig.Serve(request)
 			}
-			first := send(asDaemon, "the-daemons-first")
+			first := send(asDaemon, "the-daemons-first", model.GatedStepSpec)
 			apitest.RequireTaken(t, "the daemon's write", first, http.StatusOK)
+			next := send(asDaemon, "the-daemons-next", model.GatedStepCriteria, model.GatedStepSpec)
+			apitest.RequireTaken(t, "the daemon's next write", next, http.StatusOK)
 			before := storedSettings(t, rig)
-			apitest.RequireRefused(t, send(rival, "the-daemons-first"), http.StatusForbidden, "STEP_WRITER")
+			apitest.RequireRefused(t, send(rival, "the-daemons-first", model.GatedStepSpec), http.StatusForbidden, "STEP_WRITER")
 			if after := storedSettings(t, rig); after != before {
 				t.Errorf("the refused repeat left %s, want %s", after, before)
 			}
-			if again := send(asDaemon, "the-daemons-first"); !apitest.Replayed(again) || again.Body.String() != first.Body.String() {
+			if again := send(asDaemon, "the-daemons-first", model.GatedStepSpec); !apitest.Replayed(again) || again.Body.String() != first.Body.String() {
 				t.Errorf("after the refused repeat the daemon's repeat answers %d %s, want its first answer %s", again.Code, again.Body.String(), first.Body.String())
 			}
-			apitest.RequireRefused(t, send(rival, "the-rivals-first"), http.StatusForbidden, "STEP_WRITER")
-			apitest.RequireTaken(t, "the daemon's write under the key of a refused one", send(asDaemon, "the-rivals-first"), http.StatusOK)
+			apitest.RequireRefused(t, send(rival, "the-rivals-first", model.GatedStepSpec), http.StatusForbidden, "STEP_WRITER")
+			apitest.RequireTaken(t, "the daemon's write under the key of a refused one", send(asDaemon, "the-rivals-first", model.GatedStepSpec), http.StatusOK)
 		})
 	}
 }
