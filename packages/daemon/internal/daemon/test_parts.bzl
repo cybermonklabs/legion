@@ -44,6 +44,10 @@ _PROJECT_MOVE = [
     "TestAProjectMovesToAnotherClusterAndBack",
 ]
 
+_PROJECT_RELEASE_RESTART = [
+    "TestAProjectReleaseAndRestartOnTheSameConfiguration",
+]
+
 _REAL_TASK_PROCESS = [
     "TestABootAdoptsTheRealProcessACrashedLaunchStartedAndRecordsNoneForOneItDidNotStart",
 ]
@@ -138,6 +142,14 @@ _MARK_LAUNCH = [
     "TestAMarkTheLaunchCouldNotWriteStaysDue",
 ]
 
+# This test runs a scratch Dispatch and a daemon through about forty steps, one after another. In a shard of
+# daemon_test, beside the shard's other tests, it took 64.5 s and 73.1 s in Full CI run 53281334596, over the
+# 60 s that a case may take. So it runs in a part of its own, without those tests beside it. Its case keeps
+# the 60 s cap: alone, it took 42 to 54 s.
+_BLOCKED_SCRATCH_DISPATCH = [
+    "TestBlockedIssuesAreNotStartedAgainstScratchDispatch",
+]
+
 # Each of these tests runs a daemon, a Dispatch server and workers for one task after another (the custom
 # roles tests, one such rig for each of at most three cases, side by side), and two together do not fit one
 # small test's 60 s on a busy runner. In a shard of daemon_test, such a test can start after most of the
@@ -167,6 +179,7 @@ PART_TESTS = (
     + _KEPT_PROPERTY
     + _NATS_GRANT_SERVERS
     + _PROJECT_MOVE
+    + _PROJECT_RELEASE_RESTART
     + _WORKER_STREAM_TLS
     + _STATE_EVENT_WIRE
     + _TASK_LAUNCH_ROLES
@@ -186,6 +199,7 @@ PART_TESTS = (
     + _POD_UPDATE_ORDERS
     + _DELIVERED_END_TIMEOUT
     + _MARK_LAUNCH
+    + _BLOCKED_SCRATCH_DISPATCH
     + sorted(_ATTESTATION.values())
     + sorted(_STOPPED_WAITS.values())
     + sorted(_MSGID_CLOSURE.values())
@@ -276,6 +290,22 @@ def daemon_test_parts(daemon_test_env):
         args = [
             "-test.run",
             anchored(_PROJECT_MOVE),
+        ],
+        deadline = 120,
+        shared = True,
+        tools = [
+            "jj",
+            "tmux",
+        ],
+    )
+
+    go_test_part(
+        name = "daemon_project_release_restart_test",
+        size = "medium",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_PROJECT_RELEASE_RESTART),
         ],
         deadline = 120,
         shared = True,
@@ -636,6 +666,22 @@ def daemon_test_parts(daemon_test_env):
         args = [
             "-test.run",
             anchored(_MARK_LAUNCH),
+        ],
+        deadline = 120,
+        shared = True,
+        tools = [
+            "jj",
+            "tmux",
+        ],
+    )
+
+    go_test_part(
+        name = "daemon_blocked_scratch_dispatch_test",
+        size = "medium",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_BLOCKED_SCRATCH_DISPATCH),
         ],
         deadline = 120,
         shared = True,
