@@ -30,7 +30,7 @@ export interface HeadlessProofOptions {
   blockSchema?: BlockSchema;
   renderBlock?: HostBlockRenderer;
   readOnly?: boolean;
-  writing?: (editor: RemarkStringifyOptions) => RemarkStringifyOptions;
+  writing?: (editor: typeof markdownWriterSettings) => RemarkStringifyOptions;
   wrapSpec?: ProofSchemaOptions["wrapSpec"];
   wrapRemark?: (own: RemarkParser) => RemarkParser;
   placedBlocksAtTop?: boolean;
@@ -124,7 +124,7 @@ export async function createHeadlessProof(
     }
   };
 
-  const { writing = (editor) => editor } = options;
+  const { writing = (editor): RemarkStringifyOptions => editor } = options;
   const serializeProcessor = applySerializerRemarkPlugins(unified()).use(
     remarkStringify,
     writing(markdownWriterSettings)
