@@ -94,3 +94,5 @@ Read a finished run: `gcloud storage cat gs://theorem-build-io/out/legion/<run>/
 - 05:49Z: FIRST PULL REQUEST OPEN: https://github.com/cybermonklabs/legion/pull/22551, head a26e820c3bf24d8b2d87bcd2b190f3a7d10b87fe, base main, linked on the issue. Its body still says left-session-claims.sh is open: write the result of base-five there.
 - 05:50Z: the architect read #22551 and sent it to INFRA-10463's reviewer. Its approval waits for left-session-claims.sh on main (base-five). When it ends: write the result into the body of #22551 and send the architect one line: the commit of main, and whether the same three cases fail at the same lines. If main passes: find the cause first, push the repair to INFRA-10568/first. Push nothing else there.
 - last.md still has @@GOALCHECK@@, @@QREFS@@, @@LEFT@@, @@LASTHEAD@@, and its Not proven names TestQualifiedReferences… (rewrite it by last-qrefs).
+- 05:50Z: go vet of internal/daemon (e2e and plain) is clean at a9259afe8a.
+- 05:50Z: last-goalcheck2 PASSED at 6f445f7fea (goal-check-live.sh --stage-only, 349 s), run 20270102T054240Z-6f445f7fea77-ba0b. Open: last-qrefs, last-five and base-five (left-session-claims).

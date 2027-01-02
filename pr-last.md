@@ -65,7 +65,7 @@ Each command ran on the remote test runner at a pushed commit. The commits of th
 | `go vet` of `internal/daemon`, with and without `-tags e2e`, and `gofmt -l` | the same | clean |
 | `goal-context-reader.sh` | `6f445f7fea` | passes |
 | `goal-context-recovery.sh` | `38d2c414aa`, an earlier state of both pull requests, merged into `main` `a779e9f5e1` | passes |
-| `goal-check-live.sh --stage-only`, with `gh` 2.106.0 | `6f445f7fea` | @@GOALCHECK@@ |
+| `goal-check-live.sh --stage-only`, with `gh` 2.106.0 | `6f445f7fea` | passes |
 | `TestQualifiedReferencesAcrossTwoDispatchBuilds`, with the older build `c53f728e1e` | `a9259afe8a` | @@QREFS@@ |
 | `TestComposedWorkflowsOutsideRed`, `TestComposedOutsideGrantDeliversVerifiedClose`, `TestComposedOutsideScopedWakeReachesWorkerReceipt`, the three `TestFrozenApprovedVersion…Live`, `TestParentWaitsWithoutAChildInputLive`, `TestHandoffRecordIdentityControls` and `TestTheRoleHolderProofReadsTheHeadsRequestLine` | `38d2c414aa`, merged into `main` `e610be0517` | pass |
 | `role-holders-real-sessions.sh` | `38d2c414aa`, merged into `main` `a779e9f5e1`, and `main` `454c76d704` | fails on both, at the same line |
