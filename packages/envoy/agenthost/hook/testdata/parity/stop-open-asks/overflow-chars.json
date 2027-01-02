@@ -1,0 +1,484 @@
+{
+  "name": "overflow-chars",
+  "hook": "stop-open-asks",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "stop-open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "DISPATCH_STATE_DIR": "${ROOT}/state",
+    "DISPATCH_TOKEN": "dsp-aaaaaaaaaaaaaaaaaaaaaaaa",
+    "DISPATCH_URL": "${DISPATCH_URL}"
+  },
+  "dispatch": [
+    {
+      "method": "GET",
+      "path": "/api/v1/asks/open",
+      "query": "author_session=s-1",
+      "status": 200,
+      "body": {
+        "session_id": "s-1",
+        "as_of": "2026-09-14T00:00:00Z",
+        "opened_since": false,
+        "count": 20,
+        "waiting_on_human": 10,
+        "waiting_on_agent": 10,
+        "asks": [
+          {
+            "id": "ask-01",
+            "ref": "/issues/LEGION-9#ask-01",
+            "question": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "kind": "approval",
+            "urgency": "med",
+            "created_at": "2026-09-14T00:00:00Z",
+            "age_seconds": 90001,
+            "priority": 1,
+            "owner": {
+              "document": {
+                "project": "LEGION",
+                "name": "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD"
+              }
+            },
+            "human_replied": false,
+            "last_reply": null,
+            "waiting_on": "agent"
+          },
+          {
+            "id": "ask-02",
+            "ref": "/issues/LEGION-9#ask-02",
+            "question": "QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ\nsecond line",
+            "kind": "decision",
+            "urgency": "med",
+            "created_at": "2026-09-14T00:00:00Z",
+            "age_seconds": 90002,
+            "priority": 1,
+            "owner": {
+              "issue": {
+                "key": "LEGION-9",
+                "title": "TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT"
+              }
+            },
+            "human_replied": false,
+            "last_reply": null,
+            "waiting_on": "human"
+          },
+          {
+            "id": "ask-03",
+            "ref": "/issues/LEGION-9#ask-03",
+            "question": "QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ\nsecond line",
+            "kind": "decision",
+            "urgency": "med",
+            "created_at": "2026-09-14T00:00:00Z",
+            "age_seconds": 90003,
+            "priority": 1,
+            "owner": {
+              "issue": {
+                "key": "LEGION-9",
+                "title": "TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT"
+              }
+            },
+            "human_replied": false,
+            "last_reply": null,
+            "waiting_on": "human"
+          },
+          {
+            "id": "ask-04",
+            "ref": "/issues/LEGION-9#ask-04",
+            "question": "QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ",
+            "kind": "approval",
+            "urgency": "med",
+            "created_at": "2026-09-14T00:00:00Z",
+            "age_seconds": 90004,
+            "priority": 1,
+            "owner": {
+              "issue": {
+                "key": "LEGION-9",
+                "title": "TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT"
+              }
+            },
+            "human_replied": true,
+            "last_reply": {
+              "author": {
+                "kind": "user",
+                "login": "alex"
+              },
+              "created_at": "2026-09-13T12:00:00Z"
+            },
+            "waiting_on": "agent"
+          },
+          {
+            "id": "ask-05",
+            "ref": "/issues/LEGION-9#ask-05",
+            "question": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "kind": "approval",
+            "urgency": "med",
+            "created_at": "2026-09-14T00:00:00Z",
+            "age_seconds": 90005,
+            "priority": 1,
+            "owner": {
+              "document": {
+                "project": "LEGION",
+                "name": "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD"
+              }
+            },
+            "human_replied": false,
+            "last_reply": null,
+            "waiting_on": "agent"
+          },
+          {
+            "id": "ask-06",
+            "ref": "/issues/LEGION-9#ask-06",
+            "question": "QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ\nsecond line",
+            "kind": "decision",
+            "urgency": "med",
+            "created_at": "2026-09-14T00:00:00Z",
+            "age_seconds": 90006,
+            "priority": 1,
+            "owner": {
+              "issue": {
+                "key": "LEGION-9",
+                "title": "TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT"
+              }
+            },
+            "human_replied": false,
+            "last_reply": null,
+            "waiting_on": "human"
+          },
+          {
+            "id": "ask-07",
+            "ref": "/issues/LEGION-9#ask-07",
+            "question": "QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ\nsecond line",
+            "kind": "decision",
+            "urgency": "med",
+            "created_at": "2026-09-14T00:00:00Z",
+            "age_seconds": 90007,
+            "priority": 1,
+            "owner": {
+              "issue": {
+                "key": "LEGION-9",
+                "title": "TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT"
+              }
+            },
+            "human_replied": false,
+            "last_reply": null,
+            "waiting_on": "human"
+          },
+          {
+            "id": "ask-08",
+            "ref": "/issues/LEGION-9#ask-08",
+            "question": "QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ",
+            "kind": "approval",
+            "urgency": "med",
+            "created_at": "2026-09-14T00:00:00Z",
+            "age_seconds": 90008,
+            "priority": 1,
+            "owner": {
+              "issue": {
+                "key": "LEGION-9",
+                "title": "TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT"
+              }
+            },
+            "human_replied": true,
+            "last_reply": {
+              "author": {
+                "kind": "user",
+                "login": "alex"
+              },
+              "created_at": "2026-09-13T12:00:00Z"
+            },
+            "waiting_on": "agent"
+          },
+          {
+            "id": "ask-09",
+            "ref": "/issues/LEGION-9#ask-09",
+            "question": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "kind": "approval",
+            "urgency": "med",
+            "created_at": "2026-09-14T00:00:00Z",
+            "age_seconds": 90009,
+            "priority": 1,
+            "owner": {
+              "document": {
+                "project": "LEGION",
+                "name": "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD"
+              }
+            },
+            "human_replied": false,
+            "last_reply": null,
+            "waiting_on": "agent"
+          },
+          {
+            "id": "ask-10",
+            "ref": "/issues/LEGION-9#ask-10",
+            "question": "QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ\nsecond line",
+            "kind": "decision",
+            "urgency": "med",
+            "created_at": "2026-09-14T00:00:00Z",
+            "age_seconds": 90010,
+            "priority": 1,
+            "owner": {
+              "issue": {
+                "key": "LEGION-9",
+                "title": "TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT"
+              }
+            },
+            "human_replied": false,
+            "last_reply": null,
+            "waiting_on": "human"
+          },
+          {
+            "id": "ask-11",
+            "ref": "/issues/LEGION-9#ask-11",
+            "question": "QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ\nsecond line",
+            "kind": "decision",
+            "urgency": "med",
+            "created_at": "2026-09-14T00:00:00Z",
+            "age_seconds": 90011,
+            "priority": 1,
+            "owner": {
+              "issue": {
+                "key": "LEGION-9",
+                "title": "TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT"
+              }
+            },
+            "human_replied": false,
+            "last_reply": null,
+            "waiting_on": "human"
+          },
+          {
+            "id": "ask-12",
+            "ref": "/issues/LEGION-9#ask-12",
+            "question": "QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ",
+            "kind": "approval",
+            "urgency": "med",
+            "created_at": "2026-09-14T00:00:00Z",
+            "age_seconds": 90012,
+            "priority": 1,
+            "owner": {
+              "issue": {
+                "key": "LEGION-9",
+                "title": "TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT"
+              }
+            },
+            "human_replied": true,
+            "last_reply": {
+              "author": {
+                "kind": "user",
+                "login": "alex"
+              },
+              "created_at": "2026-09-13T12:00:00Z"
+            },
+            "waiting_on": "agent"
+          },
+          {
+            "id": "ask-13",
+            "ref": "/issues/LEGION-9#ask-13",
+            "question": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "kind": "approval",
+            "urgency": "med",
+            "created_at": "2026-09-14T00:00:00Z",
+            "age_seconds": 90013,
+            "priority": 1,
+            "owner": {
+              "document": {
+                "project": "LEGION",
+                "name": "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD"
+              }
+            },
+            "human_replied": false,
+            "last_reply": null,
+            "waiting_on": "agent"
+          },
+          {
+            "id": "ask-14",
+            "ref": "/issues/LEGION-9#ask-14",
+            "question": "QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ\nsecond line",
+            "kind": "decision",
+            "urgency": "med",
+            "created_at": "2026-09-14T00:00:00Z",
+            "age_seconds": 90014,
+            "priority": 1,
+            "owner": {
+              "issue": {
+                "key": "LEGION-9",
+                "title": "TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT"
+              }
+            },
+            "human_replied": false,
+            "last_reply": null,
+            "waiting_on": "human"
+          },
+          {
+            "id": "ask-15",
+            "ref": "/issues/LEGION-9#ask-15",
+            "question": "QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ\nsecond line",
+            "kind": "decision",
+            "urgency": "med",
+            "created_at": "2026-09-14T00:00:00Z",
+            "age_seconds": 90015,
+            "priority": 1,
+            "owner": {
+              "issue": {
+                "key": "LEGION-9",
+                "title": "TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT"
+              }
+            },
+            "human_replied": false,
+            "last_reply": null,
+            "waiting_on": "human"
+          },
+          {
+            "id": "ask-16",
+            "ref": "/issues/LEGION-9#ask-16",
+            "question": "QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ",
+            "kind": "approval",
+            "urgency": "med",
+            "created_at": "2026-09-14T00:00:00Z",
+            "age_seconds": 90016,
+            "priority": 1,
+            "owner": {
+              "issue": {
+                "key": "LEGION-9",
+                "title": "TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT"
+              }
+            },
+            "human_replied": true,
+            "last_reply": {
+              "author": {
+                "kind": "user",
+                "login": "alex"
+              },
+              "created_at": "2026-09-13T12:00:00Z"
+            },
+            "waiting_on": "agent"
+          },
+          {
+            "id": "ask-17",
+            "ref": "/issues/LEGION-9#ask-17",
+            "question": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "kind": "approval",
+            "urgency": "med",
+            "created_at": "2026-09-14T00:00:00Z",
+            "age_seconds": 90017,
+            "priority": 1,
+            "owner": {
+              "document": {
+                "project": "LEGION",
+                "name": "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD"
+              }
+            },
+            "human_replied": false,
+            "last_reply": null,
+            "waiting_on": "agent"
+          },
+          {
+            "id": "ask-18",
+            "ref": "/issues/LEGION-9#ask-18",
+            "question": "QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ\nsecond line",
+            "kind": "decision",
+            "urgency": "med",
+            "created_at": "2026-09-14T00:00:00Z",
+            "age_seconds": 90018,
+            "priority": 1,
+            "owner": {
+              "issue": {
+                "key": "LEGION-9",
+                "title": "TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT"
+              }
+            },
+            "human_replied": false,
+            "last_reply": null,
+            "waiting_on": "human"
+          },
+          {
+            "id": "ask-19",
+            "ref": "/issues/LEGION-9#ask-19",
+            "question": "QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ\nsecond line",
+            "kind": "decision",
+            "urgency": "med",
+            "created_at": "2026-09-14T00:00:00Z",
+            "age_seconds": 90019,
+            "priority": 1,
+            "owner": {
+              "issue": {
+                "key": "LEGION-9",
+                "title": "TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT"
+              }
+            },
+            "human_replied": false,
+            "last_reply": null,
+            "waiting_on": "human"
+          },
+          {
+            "id": "ask-20",
+            "ref": "/issues/LEGION-9#ask-20",
+            "question": "QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ",
+            "kind": "approval",
+            "urgency": "med",
+            "created_at": "2026-09-14T00:00:00Z",
+            "age_seconds": 90020,
+            "priority": 1,
+            "owner": {
+              "issue": {
+                "key": "LEGION-9",
+                "title": "TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT"
+              }
+            },
+            "human_replied": true,
+            "last_reply": {
+              "author": {
+                "kind": "user",
+                "login": "alex"
+              },
+              "created_at": "2026-09-13T12:00:00Z"
+            },
+            "waiting_on": "agent"
+          }
+        ]
+      }
+    }
+  ],
+  "requestHeaders": [
+    "User-Agent",
+    "Accept"
+  ],
+  "note": "spec 6.5 row 12: long owners and questions stop the list before 20 lines at 8000 characters (envoy-client stale-asks.test.ts:354)",
+  "recorded": {
+    "stdout": "{\"decision\":\"block\",\"reason\":\"Before you end this turn, check the old asks you have open in Dispatch. Of the 20 open asks this session authored, 20 are at least 1d old and due for a check: for each, decide whether to rewrite it, hand it back, close it or leave it open, following the cases its tag names below.\\n\\nDue for a check, each tagged with the cases below that apply to it:\\n- [REPLY, APPROVAL] 1d 1h · approval · waiting on agent · LEGION-9: TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT… · \\\"QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ…\\\" · ask ask-20 · ${DISPATCH_URL}/issues/LEGION-9#ask-20\\n- [QUESTION] 1d 1h · question · waiting on human · LEGION-9: TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT… · \\\"QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ…\\\" · ask ask-19 · ${DISPATCH_URL}/issues/LEGION-9#ask-19\\n- [QUESTION] 1d 1h · question · waiting on human · LEGION-9: TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT… · \\\"QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ…\\\" · ask ask-18 · ${DISPATCH_URL}/issues/LEGION-9#ask-18\\n- [MOVED, APPROVAL] 1d 1h · approval · waiting on agent · LEGION / DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD… · \\\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA…\\\" · ask ask-17 · ${DISPATCH_URL}/issues/LEGION-9#ask-17\\n- [REPLY, APPROVAL] 1d 1h · approval · waiting on agent · LEGION-9: TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT… · \\\"QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ…\\\" · ask ask-16 · ${DISPATCH_URL}/issues/LEGION-9#ask-16\\n- [QUESTION] 1d 1h · question · waiting on human · LEGION-9: TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT… · \\\"QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ…\\\" · ask ask-15 · ${DISPATCH_URL}/issues/LEGION-9#ask-15\\n- [QUESTION] 1d 1h · question · waiting on human · LEGION-9: TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT… · \\\"QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ…\\\" · ask ask-14 · ${DISPATCH_URL}/issues/LEGION-9#ask-14\\n- [MOVED, APPROVAL] 1d 1h · approval · waiting on agent · LEGION / DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD… · \\\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA…\\\" · ask ask-13 · ${DISPATCH_URL}/issues/LEGION-9#ask-13\\n- [REPLY, APPROVAL] 1d 1h · approval · waiting on agent · LEGION-9: TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT… · \\\"QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ…\\\" · ask ask-12 · ${DISPATCH_URL}/issues/LEGION-9#ask-12\\n- [QUESTION] 1d 1h · question · waiting on human · LEGION-9: TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT… · \\\"QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ…\\\" · ask ask-11 · ${DISPATCH_URL}/issues/LEGION-9#ask-11\\n- [QUESTION] 1d 1h · question · waiting on human · LEGION-9: TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT… · \\\"QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ…\\\" · ask ask-10 · ${DISPATCH_URL}/issues/LEGION-9#ask-10\\n- [MOVED, APPROVAL] 1d 1h · approval · waiting on agent · LEGION / DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD… · \\\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA…\\\" · ask ask-09 · ${DISPATCH_URL}/issues/LEGION-9#ask-09\\n- [REPLY, APPROVAL] 1d 1h · approval · waiting on agent · LEGION-9: TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT… · \\\"QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ…\\\" · ask ask-08 · ${DISPATCH_URL}/issues/LEGION-9#ask-08\\n- [QUESTION] 1d 1h · question · waiting on human · LEGION-9: TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT… · \\\"QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ…\\\" · ask ask-07 · ${DISPATCH_URL}/issues/LEGION-9#ask-07\\n- [QUESTION] 1d 1h · question · waiting on human · LEGION-9: TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT… · \\\"QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ…\\\" · ask ask-06 · ${DISPATCH_URL}/issues/LEGION-9#ask-06\\n+5 more open asks not listed here (5 of them due for a check): run `dispatch open-asks` to list every one.\\n\\n[REPLY] The person replied in the ask's thread, so the ask waits on you. Answer that reply in the same thread first: `dispatch comment --issue <KEY> --reply-to-ask <id> --body '<your answer>'`, or, for an ask on a project document, `dispatch comment --project <PROJECT> --artifact <document> --reply-to-ask <id> --body '<your answer>'` (`dispatch comment --help` says more). Then handle the ask as its other tag says.\\n\\n[MOVED] An approval request that waits on you with no reply from the person: a document it names moved past the version the person was asked to approve. A reply in its thread does not hand it back to the person; `dispatch request-approval` for the same document set does, once the person has agreed to every point, as [APPROVAL] says. If it is no longer needed, close it with `dispatch resolve-ask` instead.\\n\\n[QUESTION] A question: check whether the facts it rests on still hold. If they changed, rewrite it in place with `dispatch edit-ask --ask <id>` and at least one changed field: `--question '<text>'`, `--option '<label>: <description>'` (once per option) or `--options-json '<json>'`, or `--urgency low|med|high|blocking`. If it is no longer needed, close it with `dispatch resolve-ask --ask <id> --kind resolved|retracted --reason '<why>'`: resolved where you found the answer, retracted where it is moot. If its facts still hold, leave it open.\\n\\n[APPROVAL] An approval request: Dispatch refuses any rewording of one, so leave its text as it is. Check the version of each document it names against the version the person was asked to approve, and change a document only where it needs it, with `dispatch doc-edit`; a change moves the request to you. A request that waits on you goes back to the person only through `dispatch request-approval --summary '<what changed>'` for the same document set, once the person has agreed to every point: `--issue <KEY>` for an issue's spec, with `--include-verification` where the request carried the Verification document; `--issue <KEY> --artifact <document>` for another document of the issue; `--project <PROJECT> --artifact <document>` for a project document. If it is no longer needed, close it with `dispatch resolve-ask --ask <id> --kind resolved|retracted --reason '<why>'`. If it still holds as asked, leave it open.\\n\\nAn ask you leave open because its facts still hold is named here again only after another 1d. This list holds only the asks this session authored.\"}",
+    "stderr": "",
+    "exit": 0,
+    "files": {
+      "state": {
+        "mode": "0700",
+        "dir": true
+      },
+      "state/sessions": {
+        "mode": "0700",
+        "dir": true
+      },
+      "state/sessions/s-1": {
+        "mode": "0700",
+        "dir": true
+      },
+      "state/sessions/s-1/stale-asks.json": {
+        "text": "{\"prompted\":{\"ask-20\":\"2026-09-14T00:00:00.000Z\",\"ask-19\":\"2026-09-14T00:00:00.000Z\",\"ask-18\":\"2026-09-14T00:00:00.000Z\",\"ask-17\":\"2026-09-14T00:00:00.000Z\",\"ask-16\":\"2026-09-14T00:00:00.000Z\",\"ask-15\":\"2026-09-14T00:00:00.000Z\",\"ask-14\":\"2026-09-14T00:00:00.000Z\",\"ask-13\":\"2026-09-14T00:00:00.000Z\",\"ask-12\":\"2026-09-14T00:00:00.000Z\",\"ask-11\":\"2026-09-14T00:00:00.000Z\",\"ask-10\":\"2026-09-14T00:00:00.000Z\",\"ask-09\":\"2026-09-14T00:00:00.000Z\",\"ask-08\":\"2026-09-14T00:00:00.000Z\",\"ask-07\":\"2026-09-14T00:00:00.000Z\",\"ask-06\":\"2026-09-14T00:00:00.000Z\"}}",
+        "mode": "0600"
+      }
+    },
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/api/v1/asks/open",
+        "query": "author_session=s-1",
+        "headers": {
+          "Accept": "application/json",
+          "Authorization": "Bearer dsp-aaaaaaaaaaaaaaaaaaaaaaaa",
+          "User-Agent": "claude-envoy-hooks/1.0.0"
+        },
+        "matched": true
+      }
+    ]
+  }
+}

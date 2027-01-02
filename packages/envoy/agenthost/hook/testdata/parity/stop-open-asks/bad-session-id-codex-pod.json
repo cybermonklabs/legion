@@ -1,0 +1,24 @@
+{
+  "name": "bad-session-id-codex-pod",
+  "hook": "stop-open-asks",
+  "host": "codex",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "stop-open-asks",
+    "--host",
+    "codex"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "AGENT_SESSION_OMP_ID": "a/b",
+    "DISPATCH_STATE_DIR": "${ROOT}/state"
+  },
+  "note": "spec 6.5 row 21: --host codex with AGENT_SESSION_OMP_ID=a/b refuses the session id",
+  "recorded": {
+    "stdout": "",
+    "stderr": "envoy: the turn-end stale-ask check sent no reminder — dispatch: the session id \"a/b\" is not 1-128 letters, digits, \".\", \"_\" or \"-\"\n",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

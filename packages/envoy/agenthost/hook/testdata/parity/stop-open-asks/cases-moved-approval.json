@@ -1,0 +1,93 @@
+{
+  "name": "cases-moved-approval",
+  "hook": "stop-open-asks",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "stop-open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "DISPATCH_STATE_DIR": "${ROOT}/state",
+    "DISPATCH_TOKEN": "dsp-aaaaaaaaaaaaaaaaaaaaaaaa",
+    "DISPATCH_URL": "${DISPATCH_URL}"
+  },
+  "dispatch": [
+    {
+      "method": "GET",
+      "path": "/api/v1/asks/open",
+      "query": "author_session=s-1",
+      "status": 200,
+      "body": {
+        "session_id": "s-1",
+        "as_of": "2026-09-14T00:00:00Z",
+        "opened_since": false,
+        "count": 1,
+        "waiting_on_human": 0,
+        "waiting_on_agent": 1,
+        "asks": [
+          {
+            "id": "ask-12",
+            "ref": "dispatch://LEGION/artifact/plan/ask/ask-12",
+            "question": "Approve the plan?",
+            "kind": "approval",
+            "urgency": "med",
+            "created_at": "2026-09-14T00:00:00Z",
+            "age_seconds": 100000,
+            "priority": 1,
+            "owner": {
+              "document": {
+                "project": "LEGION",
+                "name": "Plan"
+              }
+            },
+            "human_replied": false,
+            "last_reply": null,
+            "waiting_on": "agent"
+          }
+        ]
+      }
+    }
+  ],
+  "requestHeaders": [
+    "User-Agent",
+    "Accept"
+  ],
+  "note": "spec 6.5 row 9: an approval waiting on the agent with no reply is [MOVED, APPROVAL] (envoy-client stale-asks.test.ts:273)",
+  "recorded": {
+    "stdout": "{\"decision\":\"block\",\"reason\":\"Before you end this turn, check the old asks you have open in Dispatch. Of the 1 open ask this session authored, 1 is at least 1d old and due for a check: for each, decide whether to rewrite it, hand it back, close it or leave it open, following the cases its tag names below.\\n\\nDue for a check, each tagged with the cases below that apply to it:\\n- [MOVED, APPROVAL] 1d 3h · approval · waiting on agent · LEGION / Plan · \\\"Approve the plan?\\\" · ask ask-12 · dispatch://LEGION/artifact/plan/ask/ask-12\\n\\n[MOVED] An approval request that waits on you with no reply from the person: a document it names moved past the version the person was asked to approve. A reply in its thread does not hand it back to the person; `dispatch request-approval` for the same document set does, once the person has agreed to every point, as [APPROVAL] says. If it is no longer needed, close it with `dispatch resolve-ask` instead.\\n\\n[APPROVAL] An approval request: Dispatch refuses any rewording of one, so leave its text as it is. Check the version of each document it names against the version the person was asked to approve, and change a document only where it needs it, with `dispatch doc-edit`; a change moves the request to you. A request that waits on you goes back to the person only through `dispatch request-approval --summary '<what changed>'` for the same document set, once the person has agreed to every point: `--issue <KEY>` for an issue's spec, with `--include-verification` where the request carried the Verification document; `--issue <KEY> --artifact <document>` for another document of the issue; `--project <PROJECT> --artifact <document>` for a project document. If it is no longer needed, close it with `dispatch resolve-ask --ask <id> --kind resolved|retracted --reason '<why>'`. If it still holds as asked, leave it open.\\n\\nAn ask you leave open because its facts still hold is named here again only after another 1d. This list holds only the asks this session authored.\"}",
+    "stderr": "",
+    "exit": 0,
+    "files": {
+      "state": {
+        "mode": "0700",
+        "dir": true
+      },
+      "state/sessions": {
+        "mode": "0700",
+        "dir": true
+      },
+      "state/sessions/s-1": {
+        "mode": "0700",
+        "dir": true
+      },
+      "state/sessions/s-1/stale-asks.json": {
+        "text": "{\"prompted\":{\"ask-12\":\"2026-09-14T00:00:00.000Z\"}}",
+        "mode": "0600"
+      }
+    },
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/api/v1/asks/open",
+        "query": "author_session=s-1",
+        "headers": {
+          "Accept": "application/json",
+          "Authorization": "Bearer dsp-aaaaaaaaaaaaaaaaaaaaaaaa",
+          "User-Agent": "claude-envoy-hooks/1.0.0"
+        },
+        "matched": true
+      }
+    ]
+  }
+}
