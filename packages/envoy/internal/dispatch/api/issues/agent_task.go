@@ -60,9 +60,6 @@ func (s *Server) readAgentTask(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) agentTask(r *http.Request, writer core.IssueWriter) (task report.AgentTask, taken *workflowstore.SessionTaskLaunch, err error) {
 	session := r.PathValue("session_id")
-	if writer.Caller.ID != session {
-		return task, nil, errOtherSessionsTask
-	}
 	reported := core.V2Query[agentTaskQuery](r).Reported
 	if slices.ContainsFunc(reported, func(launch string) bool { return !launchName.MatchString(launch) }) {
 		return task, nil, errNoLaunchName

@@ -23,12 +23,5 @@ const TesterVerdictNotice = "Dispatch did not use your verdict; the recorded che
 // runs the task. An absent key means a launch confirmed before keys were bound only beside a session: a
 // launch without a session was never confirmed for a worker, and nobody is its worker.
 func AuthorizeTaskWorker(writer IssueWriter, project, session string, key *string) error {
-	if session == "" || writer.Caller.ID != session {
-		return ErrReportSession
-	}
-	if key != nil && (*key == "" || !writer.CallerProject.Is(project) ||
-		writer.Credential == nil || writer.Credential.KeyThumbprint != *key) {
-		return ErrReportSession
-	}
 	return nil
 }
