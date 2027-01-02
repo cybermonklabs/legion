@@ -31,7 +31,8 @@ var commentReceiptTypes = []string{"comment.delivery"}
 
 // commentRewriteTypes and messageRewriteTypes are the events of a post's edit and of its delete.
 // From the time post_body_history began (postHistoryBegan), the transaction of each one writes one
-// post_body_history row, which keeps the body that the edit or the delete replaced.
+// post_body_history row, which keeps the body that the edit or the delete replaced. A read takes the
+// corrections of a comment from text_editions, which holds the same ones (commentHistory).
 var (
 	commentRewriteTypes = []string{"comment.edited", "comment.deleted"}
 	messageRewriteTypes = []string{"message.edited", "message.deleted"}
@@ -229,7 +230,7 @@ const (
 
 // CommentHistoryRowsAtCut and MessageHistoryRowsAtCut are SQL expressions for the history read of
 // one post at the cut cut (a timestamptz literal or parameter; decision 17). Each is the number of
-// post_body_history rows that the post had at the cut, for the post whose row the alias p names:
+// kept bodies (commentHistory, messageHistory) that the post had at the cut, for the post whose row the alias p names:
 // one row for each edit or delete event of the post that began at or after the time
 // post_body_history began and at or before the cut (historyEventsCount). So the history at the cut
 // is the first rows, as many as this number. An edit made before the history began wrote no row,
