@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  In Done, a question whose answer was changed shows each choice once. The list of the reader's
+  answers under the card left out only a lone answer; it now leaves out each answer the card
+  already shows, in its result or under its earlier answers. It keeps replies, answers the card
+  does not show, answers through a token that approves, and an earlier answer the reader agreed
+  with, since the card does not show that mark. With nothing left, the list is not drawn.
+time: 2027-01-02T12:57:55Z
+custom:
+  Issue: INFRA-9221

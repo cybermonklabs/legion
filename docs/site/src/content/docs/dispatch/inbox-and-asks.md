@@ -425,8 +425,8 @@ On the row you are on, `a` presses **Agree** and `r` presses **Change answer**, 
 
 The right column of an answered ask holds the ask's card. Its head band names the issue or document the ask belongs to, with **Move to Inbox** while its thread is dismissed, and its **More** (⋯) holds **Open page**, which goes to the ask's own page, and **Copy reference**.
 The card says your answer in one band under the question: who answered and what, such as `You approved`, `You chose Ship` or `You chose 2 of 4`, with the chosen option's instruction and your note under it. When you chose several options, they stand in the band as a list. The time and **Change answer** stand at the right of the first line, or on the band's last line when the card is narrow. Under the band, **Not chosen** heads the other options, each with its instruction. While the card shows your answer, its head band says no Approved, Changes requested or Answered.
-**Agree** and then **Your answers and replies** come last in the card, above its foot; the second lists every answer and reply you gave on the ask, newest first.
-The card leaves that list out when it would only repeat the result: one current answer, which the card shows, and which no agent gave through a token of yours that holds `approve`.
+**Agree** and then **Your answers and replies** come last in the card, above its foot; the second lists the answers and replies you gave on the ask, newest first, that the card does not show already.
+It leaves out each answer the card shows in its result or under **Show 1 earlier answer**. It keeps your replies, an answer that an agent gave through a token of yours that holds `approve`, and an earlier answer your mark is on, since the card does not show that mark. When nothing is left, the card has no such list.
 While the ask's thread is dismissed, the column shows that thread, as the Inbox shows an ask's thread: the card with its replies, and for a decision block's ask, the document under the card.
 **Change answer** puts the card's form there until you save or cancel.
 Each answer and reply shows what you picked and wrote, or your reply, who made it and when.

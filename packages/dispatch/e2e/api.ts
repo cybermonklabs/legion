@@ -843,6 +843,14 @@ export function answerAsk(
   return post("/api/v1/asks/{id}/answer", { body: input, params: { id } }, options);
 }
 
+export function agreeWithAnswer(id: string, answerEventId: number, options: ApiOptions = {}) {
+  return put(
+    "/api/v1/asks/{id}/agreement",
+    { body: { agreed: true, answer_event_id: answerEventId }, params: { id } },
+    options
+  );
+}
+
 export async function handAskOn(
   id: string,
   login: string,

@@ -160,6 +160,11 @@ function askRead(ask: Ask, answers: AskAnswer[]): AskRead {
   };
 }
 
+function cardShowsAnother(): AskRead {
+  const other = { ...SHIP_ANSWER, at: "2026-10-08T01:00:00Z" };
+  return askRead(answeredQuestion(other), [other]);
+}
+
 function row(id: string): HTMLElement {
   return shortRow(id);
 }
@@ -508,13 +513,15 @@ async function saveHold(user: UserEvent, form: HTMLElement) {
   await user.click(within(form).getByRole("button", { name: "Save answer" }));
 }
 
-function ask1Answers(root: HTMLElement): HTMLElement[] {
-  return [
-    ...root.querySelectorAll<HTMLElement>('li[data-answer-row="ask-1"][data-done-entry="answer"]'),
-  ];
+async function changeListed(): Promise<void> {
+  await waitFor(() =>
+    expect(row("ask-1").querySelector("[data-done-agree]")?.getAttribute("data-done-agree")).toBe(
+      "105"
+    )
+  );
 }
 
-test("Change answer opens the seeded form in the column; after Save the row keeps its place and the record shows the change", async () => {
+test("Change answer opens the seeded form in the column; after Save the row keeps its place, the card shows the change and no record repeats it", async () => {
   const widthWas = widenToReadingPane();
   const user = userEvent.setup();
   const sent = changeReads();
@@ -544,19 +551,13 @@ test("Change answer opens the seeded form in the column; after Save the row keep
       "aria-pressed",
       "false"
     );
-    const entries = ask1Answers(pane);
-    expect(entries).toHaveLength(2);
-    const [top, older] = entries as [HTMLElement, HTMLElement];
-    expect(within(top).getByText("Hold")).toBeTruthy();
-    expect(top.querySelector('[data-done-entry-state="current"]')).not.toBeNull();
-    expect(within(older).getByText("Changed since")).toBeTruthy();
-    expect(within(older).getByText("Ship")).toBeTruthy();
     await waitFor(() =>
       expect(
         pane.querySelector('[data-answer-card="ask-1"] [data-ask-result="answered"]')?.textContent
       ).toContain("Hold")
     );
-    expect(pane.querySelector('[data-done-record="ask-1"]')).not.toBeNull();
+    expect(within(pane).getByText("Show 1 earlier answer")).toBeTruthy();
+    expect(pane.querySelector('[data-done-record="ask-1"]')).toBeNull();
   } finally {
     unmount();
     widthWas();
@@ -579,7 +580,7 @@ test("the column's Change answer keeps the list's place after a save", async () 
     await user.click(await within(card).findByRole("button", { name: "Change answer" }));
     await saveHold(user, card);
     await waitFor(() => expect(sent).toHaveLength(1));
-    await waitFor(() => expect(ask1Answers(pane)).toHaveLength(2));
+    await changeListed();
     expect(rowIds()).toEqual(["ask-newer", "ask-1"]);
   } finally {
     unmount();
@@ -606,7 +607,7 @@ test("r on a drawer card opens that card's change form, and a save keeps the lis
     expect(await within(row("ask-1")).findByRole("button", { name: "Save answer" })).toBeTruthy();
     await saveHold(user, row("ask-1"));
     await waitFor(() => expect(sent).toHaveLength(1));
-    await waitFor(() => expect(ask1Answers(row("ask-1"))).toHaveLength(2));
+    await changeListed();
     expect(rowIds()).toEqual(["ask-newer", "ask-1"]);
   } finally {
     unmount();
@@ -853,9 +854,7 @@ test.each(
         }),
       ]),
   });
-  restores.push(
-    spyOn(api, "getAsk").mockResolvedValue(askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER]))
-  );
+  restores.push(spyOn(api, "getAsk").mockResolvedValue(cardShowsAnother()));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   for (const key of ["CORE-1", "CORE-2"]) {
     client.setQueryData(["issue-summary", key], {
@@ -932,9 +931,7 @@ test("the record draws each answer's chosen options from their trees, its text, 
       total: 1,
     },
   });
-  restores.push(
-    spyOn(api, "getAsk").mockResolvedValue(askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER]))
-  );
+  restores.push(spyOn(api, "getAsk").mockResolvedValue(cardShowsAnother()));
   const { unmount } = renderInbox("/?show=done");
   try {
     const pane = await screen.findByTestId("inbox-pane");
@@ -1033,8 +1030,7 @@ test("an answered item in Done draws the card's own head and no head above the c
 test("Done keeps the record when the card's read shows another answer than the record's", async () => {
   const widthWas = widenToReadingPane();
   doneReads({ answers: () => answersPage([answerEntry({ event_id: 101 })]) });
-  const other = { ...SHIP_ANSWER, at: "2026-10-08T02:00:00Z" };
-  restores.push(spyOn(api, "getAsk").mockResolvedValue(askRead(answeredQuestion(other), [other])));
+  restores.push(spyOn(api, "getAsk").mockResolvedValue(cardShowsAnother()));
   const { unmount } = renderInbox("/?show=done");
   try {
     const pane = await screen.findByTestId("inbox-pane");
@@ -1069,6 +1065,102 @@ test("Done keeps the record when the card's read shows the ask open again", asyn
     widthWas();
   }
 });
+
+const HOLD_FIRST: AskAnswer = {
+  at: "2026-10-08T02:00:00Z",
+  selected: ["Hold"],
+  text: null,
+  user: "alice",
+};
+const heldFirst = answerEntry({
+  answer: HOLD_FIRST,
+  at: HOLD_FIRST.at,
+  current: false,
+  event_id: 100,
+});
+const changedTwice = askRead(answeredQuestion(SHIP_ANSWER), [HOLD_FIRST, SHIP_ANSWER]);
+const heldFirstAgreed: MyAgreementsResponse = {
+  limit: 200,
+  offset: 0,
+  rows: [
+    {
+      agreed_at: "2026-10-08T02:30:00Z",
+      answer_at: HOLD_FIRST.at,
+      answer_event_id: 100,
+      ask_id: "ask-1",
+      current: false,
+    },
+  ],
+  total: 1,
+};
+
+test.each<[string, MyAnswerRow[], AskRead, MyAgreementsResponse, string[]]>([
+  [
+    "a changed answer leaves both answers to the card's result and its earlier answers",
+    [answerEntry({ event_id: 101 }), heldFirst],
+    changedTwice,
+    NO_MARKS,
+    [],
+  ],
+  [
+    "a reply and then an answer keeps the reply alone",
+    [answerEntry({ event_id: 101 }), replyEntry({ at: "2026-10-08T02:30:00Z" })],
+    askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER]),
+    NO_MARKS,
+    ["reply 2026-10-08T02:30:00Z"],
+  ],
+  [
+    "an answer through a link that approves keeps its row",
+    [answerEntry({ event_id: 101, through_token: throughToken(["person", "approve"]) })],
+    askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER]),
+    NO_MARKS,
+    [`answer ${SHIP_ANSWER.at}`],
+  ],
+  [
+    "a question open again keeps both answers",
+    [answerEntry({ event_id: 101 }), heldFirst],
+    askRead(answeredQuestion(SHIP_ANSWER, { state: "open" }), [HOLD_FIRST, SHIP_ANSWER]),
+    NO_MARKS,
+    [`answer ${SHIP_ANSWER.at}`, `answer ${HOLD_FIRST.at}`],
+  ],
+  [
+    "an earlier answer the reader agreed with keeps its row and its Agreed, and the current answer has none",
+    [answerEntry({ event_id: 101 }), heldFirst],
+    changedTwice,
+    heldFirstAgreed,
+    [`answer ${HOLD_FIRST.at} Agreed`],
+  ],
+])(
+  "Done's record lists only what the card does not show: %s",
+  async (_title, entries, read, marks, listed) => {
+    const widthWas = widenToReadingPane();
+    doneReads({ answers: () => answersPage(entries), marks });
+    restores.push(spyOn(api, "getAsk").mockResolvedValue(read));
+    const { unmount } = renderInbox("/?show=done");
+    try {
+      const pane = await screen.findByTestId("inbox-pane");
+      const drawn = read.ask.state === "open" ? "[data-ask-card-head]" : "[data-ask-result]";
+      await waitFor(() =>
+        expect(pane.querySelector(`[data-answer-card="ask-1"] ${drawn}`)).not.toBeNull()
+      );
+      const record = () => pane.querySelector<HTMLElement>('[data-done-record="ask-1"]');
+      const rows = () =>
+        [...(record()?.querySelectorAll<HTMLElement>("li[data-answer-row]") ?? [])].map((entry) =>
+          [
+            entry.dataset.doneEntry,
+            entry.querySelector("time")?.getAttribute("datetime"),
+            ...(entry.querySelector("[data-done-entry-agreed]") === null ? [] : ["Agreed"]),
+          ].join(" ")
+        );
+      await waitFor(() => expect(rows()).toEqual(listed));
+      if (listed.length === 0) expect(record()).toBeNull();
+      else expect(record()?.querySelector("h3")?.textContent).toEndWith(`· ${listed.length}`);
+    } finally {
+      unmount();
+      widthWas();
+    }
+  }
+);
 
 async function expectSavedAnswerListed(record: () => HTMLElement | null) {
   await waitFor(() => expect(record()).not.toBeNull());
@@ -1432,9 +1524,7 @@ test("a mark made through a personal token draws no Agreed and leaves Agree unpr
       total: 2,
     },
   });
-  restores.push(
-    spyOn(api, "getAsk").mockResolvedValue(askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER]))
-  );
+  restores.push(spyOn(api, "getAsk").mockResolvedValue(cardShowsAnother()));
   const { unmount } = renderInbox("/?show=done");
   try {
     const pane = await screen.findByTestId("inbox-pane");

@@ -52,8 +52,7 @@ export function AskAnswerResult({
   const drawnAt = answer?.at ?? null;
   useLayoutEffect(() => {
     if (drawn === null || drawnAt === null) return;
-    drawn(ask.id, drawnAt);
-    return () => drawn(ask.id, null);
+    return drawn(ask.id, [drawnAt]);
   }, [ask.id, drawn, drawnAt]);
   if (answer === null) return null;
   const band = askAnswerBand[palette];
