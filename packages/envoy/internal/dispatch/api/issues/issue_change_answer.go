@@ -131,15 +131,10 @@ type statusChangeRefused struct {
 func (refused *statusChangeRefused) Error() string { return refused.err.Error() }
 
 func changeError(ctx context.Context, err error) error {
-	if refused, ok := errors.AsType[*statusChangeRefused](err); ok {
-		return &statusChangeRefused{err: finalDocumentError(refused.err), changed: refused.changed}
+	if _, plan := checkkit.StoredPlanWords(err); plan {
+		slog.DebugContext(ctx, "dispatch: a stored plan could not be read", "error", err)
 	}
-	_, plan := checkkit.StoredPlanWords(err)
-	_, document := errors.AsType[*core.DocumentReadError](err)
-	if plan || document {
-		core.DropKeyedAnswer(ctx)
-	}
-	return finalDocumentError(err)
+	return err
 }
 
 type closeRefused struct{ record core.IssueCloseRecord }
