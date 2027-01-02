@@ -41,7 +41,7 @@ func TestATreeWithNoDesignGateRowGoesThroughWhenItsGateIsOffOrDispatchShowsTheAp
 	}{
 		{name: "gate off, positional plan, before the import", gate: config.DesignGateOff, plan: positional, approval: ungated, rootGoes: true, members: true},
 		{name: "gate off, tasks, after the import", gate: config.DesignGateOff, plan: tasks, approval: ungated, rootGoes: true, members: true},
-		{name: "gate off, a Dispatch without the workflow route", gate: config.DesignGateOff, err: noRoute, rootGoes: true, members: true},
+		{name: "gate off, a Dispatch without the workflow route", gate: config.DesignGateOff, err: noRoute, rootGoes: true},
 		{name: "gate on, positional plan, a person's approval in Dispatch", gate: config.DesignGateRootIssues, plan: positional, approval: approved, rootGoes: true, members: true},
 		{name: "gate on, tasks, a person's approval in Dispatch", gate: config.DesignGateRootIssues, plan: tasks, approval: approved, rootGoes: true, members: true},
 		{name: "gate on, positional plan, approval asked and not given", gate: config.DesignGateRootIssues, plan: positional, approval: asked},

@@ -31,7 +31,7 @@ func TestRegisterTaskPlanRelaysTheRedeemedArchitectSession(t *testing.T) {
 	board := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodGet:
-			if r.URL.Path != "/api/v2/issues/"+issue+"/workflow" {
+			if r.URL.Path != "/api/internal/issues/"+issue+"/workflow" {
 				t.Errorf("unexpected snapshot path %s", r.URL.Path)
 				http.NotFound(w, r)
 				return

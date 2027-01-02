@@ -121,7 +121,7 @@ func (f *composedOutside) requestDaemonTake(label string, team composedTeam, iss
 		"issue":   issue, "task": task.Key,
 	}, false)
 	var requests []proxyRecord
-	prefix := "/api/v2/issues/" + issue + "/tasks/"
+	prefix := "/api/internal/issues/" + issue + "/tasks/"
 	for _, record := range f.proxy.since(f.t, mark) {
 		if record.Method != http.MethodPost || !strings.HasPrefix(record.Route, prefix) {
 			continue

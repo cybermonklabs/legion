@@ -693,7 +693,7 @@ func testTaskWorkflowImportRecoversBothLostReplies(t *testing.T, oldPayload bool
 			}
 			planID = batch.Plan.ID
 			_ = json.NewEncoder(w).Encode(dispatch.TaskWorkflowImportReceipt{ID: importID, Plan: batch.Plan.ID})
-		case "GET /api/v2/issues/" + issue + "/workflow":
+		case "GET /api/internal/issues/" + issue + "/workflow":
 			readbacks++
 			if planID == "" {
 				problem = errors.New("readback before Dispatch committed the import")
@@ -713,7 +713,7 @@ func testTaskWorkflowImportRecoversBothLostReplies(t *testing.T, oldPayload bool
 				}
 			}
 			_ = json.NewEncoder(w).Encode(held)
-		case "PUT /api/v2/issues/" + issue + "/runs/" + attempt + "/reports":
+		case "POST /api/internal/issues/" + issue + "/runs/" + attempt + "/reports":
 			key := req.Header.Get(dispatch.IdempotencyKeyHeader)
 			if key == "" || reportKey != "" && key != reportKey {
 				problem = fmt.Errorf("unexpected report key %q after %q", key, reportKey)
@@ -892,7 +892,7 @@ func TestTaskWorkflowImportRecoversAnExactPositionalReportReceipt(t *testing.T) 
 			t.Parallel()
 			const issue, id = "LEGION-209", "original-receipt"
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-				if req.Method != http.MethodGet || req.URL.Path != "/api/v2/issues/LEGION-209/runs/original-run/report" {
+				if req.Method != http.MethodGet || req.URL.Path != "/api/internal/issues/LEGION-209/runs/original-run/reports/latest" {
 					w.WriteHeader(http.StatusNotFound)
 					return
 				}
@@ -1163,8 +1163,8 @@ func continueEarlierTester(t *testing.T, verdict string) {
 				return
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"import_id": imported, "plan_id": plan, "run": id})
-		case "/api/v2/issues/" + issue + "/runs/" + id + "/reports":
-			if r.Method != http.MethodPut || r.Header.Get(dispatch.IdempotencyKeyHeader) == "" {
+		case "/api/internal/issues/" + issue + "/runs/" + id + "/reports":
+			if r.Method != http.MethodPost || r.Header.Get(dispatch.IdempotencyKeyHeader) == "" {
 				t.Errorf("expected a keyed report submission, got %s", r.Method)
 				w.WriteHeader(http.StatusBadRequest)
 				return

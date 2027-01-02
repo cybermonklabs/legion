@@ -3,7 +3,6 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 _API_DOCUMENT = [
     "TestEachCallMatchesDispatchsDocument",
-    "TestEachCallUnderV1StillGoesThere",
     "TestEachMethodOfTheClientIsComparedWithDispatchsDocument",
     "TestEachPathOutsideTheClientIsNamed",
     "TestEachRefusalCodeTheDaemonReadsIsInDispatchsDocument",
@@ -17,6 +16,7 @@ go_library(
         "client.go",
         "close.go",
         "goal_plan.go",
+        "internal_paths.go",
         "keyed.go",
         "keyed_generated.go",
         "lists.go",
@@ -79,6 +79,7 @@ go_test(
         "keyed_test.go",
         "links_test.go",
         "lists_test.go",
+        "missing_route_test.go",
         "outage_test.go",
         "priority_test.go",
         "project_event_test.go",

@@ -180,7 +180,7 @@ func TestAChildsPlanGivenBeforeItStartsYieldsToItsGroup(t *testing.T) {
 			}
 			var selected dispatch.WorkflowSnapshot
 			if !testwait.Holds(time.Minute, 100*time.Millisecond, func() bool {
-				dispatchCall(t, r.baseURL, http.MethodGet, "/api/v2/issues/"+child.Key+"/workflow", nil, &selected)
+				dispatchCall(t, r.baseURL, http.MethodGet, "/api/internal/issues/"+child.Key+"/workflow", nil, &selected)
 				return selected.Plan != nil && selected.Plan.Source == arm.source && selected.Plan.Group == arm.group
 			}) {
 				t.Fatalf("%s, drawn into %s with its owner's plan given before it started, runs the plan %+v; want a plan of the source %s and the group %s",
@@ -610,7 +610,7 @@ func (r *personHandoverRig) readDrawn(issue *drawnIssue, authoredDocument string
 	var selected dispatch.WorkflowSnapshot
 	var started []string
 	testwait.Eventually(r.t, "Dispatch to start the first task of "+issue.key+"'s plan under its approved basis and Legion to launch its worker", func() bool {
-		dispatchCall(r.t, r.baseURL, http.MethodGet, "/api/v2/issues/"+issue.key+"/workflow", nil, &selected)
+		dispatchCall(r.t, r.baseURL, http.MethodGet, "/api/internal/issues/"+issue.key+"/workflow", nil, &selected)
 		started = nil
 		for _, slot := range selected.Tasks {
 			if !slot.Cancelled && slot.ClosedAt == nil && (slot.LaunchReady || slot.Attempt != "") {

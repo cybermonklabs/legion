@@ -143,7 +143,7 @@ func (r *heldMergeCloseLive) serveFoldWorkflows() {
 			child = r.missedFold
 		}
 		switch {
-		case req.Method == http.MethodGet && req.URL.Path == path+"/workflow" && key != "":
+		case req.Method == http.MethodGet && req.URL.Path == internalPath(path)+"/workflow" && key != "":
 			snapshot, present := r.foldWorkflow(key, child)
 			if !present {
 				http.NotFound(w, req)
