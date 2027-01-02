@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  `dispatch goal` prints the goal context of a root architect, for an agent that runs without Legion's plugins: the goal, the approved spec and its summary, the plans, each requirement, the requirements that no task serves, the open tasks and the last goal-check outcome. Where it leaves lines out, it names the command that prints them.
+  The daemon's goal view (`GET /legion/v1/state?view=goal`) now also takes the proof that an architect's process signs with its own key. The other views still take their bearer alone.
+time: 2027-01-02T14:23:12Z
+custom:
+  Issue: INFRA-8609

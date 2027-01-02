@@ -261,6 +261,7 @@ describe("the architect's commands at the Legion daemon", () => {
           asked.push(names);
           return DOCUMENT;
         },
+        dispatch: () => Promise.reject(new Error("this command reads no Dispatch")),
       }
     );
     expect(code).toBe(0);
@@ -321,6 +322,7 @@ describe("the architect's commands at the Legion daemon", () => {
           err += text;
         },
         documentId: async () => DOCUMENT,
+        dispatch: () => Promise.reject(new Error("this command reads no Dispatch")),
         now: () => at,
         sleep: async (ms) => {
           at += ms;
