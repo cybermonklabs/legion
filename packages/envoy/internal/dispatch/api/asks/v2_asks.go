@@ -26,12 +26,6 @@ const askDryRunDescription = "dry_run=true opens nothing: it compares the questi
 	"answer's comparison {id, outcome, reason?, refusal_unknown?} is how the ask left the record of it. "
 
 var (
-	askWaitingOnMeAuthority = routing.AuthorityRule{
-		Where: routing.AuthorityWhere{In: routing.PartQuery, Name: "waiting_on"}, Value: "me", Scopes: routing.Scopes{model.ScopePerson},
-	}
-	askAskedOfAuthority = routing.AuthorityRule{
-		Where: routing.AuthorityWhere{In: routing.PartBody, Name: "asked_of"}, Scopes: routing.Scopes{model.ScopePerson},
-	}
 	askAnsweredAuthority = routing.AuthorityRule{
 		Where: routing.AuthorityWhere{In: routing.PartBody, Name: "state"}, Value: "answered", Scopes: routing.Scopes{model.ScopePerson},
 	}
