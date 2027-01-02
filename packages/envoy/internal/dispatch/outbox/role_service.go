@@ -148,6 +148,9 @@ func (s *serviceSend) judge(ctx context.Context, answer rolesend.Answer) error {
 	case rolesend.Settled:
 		return nil
 	case rolesend.Ended:
+		if answer.Outcome == rolesend.EndedByEnvoy {
+			return errNoRunningController
+		}
 		return roleSendEnded{answer: answer}
 	}
 	switch {
