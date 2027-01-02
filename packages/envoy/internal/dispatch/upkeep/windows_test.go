@@ -302,6 +302,9 @@ func TestTheOldScanSettlesBlankTextWithoutASlotWhileTheGateIsOff(t *testing.T) {
 	for _, marking := range []bool{false, true} {
 		t.Run(fmt.Sprintf("marking=%t", marking), func(t *testing.T) {
 			f := openFixture(t, false)
+			if !marking {
+				markingOff(t, f)
+			}
 			const kind, id = "document_block", "abbbd8bd-aed7-41e1-9c4c-8e098012643a#b1"
 			slot := upkeep.ItemSlot(kind, id)
 			exec(t, f.Pool, `select embedding_windows_enqueue($1, $2,

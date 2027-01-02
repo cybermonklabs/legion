@@ -7,7 +7,7 @@ export function dispatch_related() {
     order: 4400,
     example: { project: "CORE", title: "Retry failed webhook deliveries" },
     description:
-      "Check a draft before filing it. Give its title, text or both. This check writes nothing. " +
+      "Find existing issues, documents and asks that match a draft before you file it. Give its title, text or both. This check writes nothing. " +
       "dispatch issue, dispatch ask and dispatch doc-edit run it when they create issues, asks and ask blocks.\n\n" +
       "Read up to three matches in the project. Dispatch groups matches on an issue and its documents under that issue. " +
       "It picks at most one match per issue or unlinked document. Issues not marked done come first, then unlinked documents, then done issues. " +

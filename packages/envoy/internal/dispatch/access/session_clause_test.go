@@ -147,10 +147,10 @@ func TestAFullMemberListsOnlyAgentsWithATraceOutsideUnseenProjects(t *testing.T)
 		insert into agent_sessions (id, seen_before) values ('`+inPublic+`', true), ('`+inPrivate+`', true), ('`+inBoth+`', true),
 			('`+inNone+`', true), ('`+untraced+`', true);
 		insert into events (seq, type, actor, project_key, payload, notify) values
-			(0, 'user_state.updated', '{"kind":"session","id":"`+inPublic+`"}', 'PUB', '{}', false),
-			(0, 'user_state.updated', '{"kind":"session","id":"`+inPrivate+`"}', 'PRIV', '{}', false),
-			(0, 'user_state.updated', '{"kind":"session","id":"`+inBoth+`"}', 'PUB', '{}', false),
-			(0, 'user_state.updated', '{"kind":"session","id":"`+inBoth+`"}', 'PRIV', '{}', false),
+			(9001, 'user_state.updated', '{"kind":"session","id":"`+inPublic+`"}', 'PUB', '{}', false),
+			(9002, 'user_state.updated', '{"kind":"session","id":"`+inPrivate+`"}', 'PRIV', '{}', false),
+			(9003, 'user_state.updated', '{"kind":"session","id":"`+inBoth+`"}', 'PUB', '{}', false),
+			(9004, 'user_state.updated', '{"kind":"session","id":"`+inBoth+`"}', 'PRIV', '{}', false),
 			(0, 'user_state.updated', '{"kind":"session","id":"`+inNone+`"}', null, '{}', false)`); err != nil {
 		t.Fatalf("seed the agents and their acts: %v", err)
 	}

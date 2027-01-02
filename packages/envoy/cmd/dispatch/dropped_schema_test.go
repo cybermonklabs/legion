@@ -184,6 +184,7 @@ func seedDroppedSchemaSide(t *testing.T, side *droppedSchemaSide, binary string,
 	if releaseOneCountDropped(t, side.database, `select count(*) from moved_posts_copy where done`) != 1 {
 		t.Fatalf("%s: the copy's release pass ended and the copy is not done", side.name)
 	}
+	awaitDroppedSchemaNone(t, side, "send or fail each delivery it owes", `select count(*) from delivery_intents where state = 'pending'`)
 	stop(t, side.process)
 	if err := side.database.FillKeysInBackground(testwait.Context(t), slog.New(slog.DiscardHandler), clock.Real(),
 		func(float64, int64, time.Duration, int64) time.Duration { return 0 }); err != nil {

@@ -39,7 +39,7 @@ func beforeDirectPosts(classes RowSecurityList) RowSecurityList {
 	earlier := beforeClosedRows(classes)
 	for name, table := range entriesBeforeDirectPosts {
 		now := earlier[name]
-		table.Surface, table.Activated, table.Unkeyed, table.TargetOnly, table.onePlan, table.primaryKeyRead = now.Surface, now.Activated, now.Unkeyed, now.TargetOnly, now.onePlan, now.primaryKeyRead
+		table.Surface, table.Activated, table.Unkeyed, table.TargetOnly, table.onePlan, table.primaryKeyRead, table.Leaving = now.Surface, now.Activated, now.Unkeyed, now.TargetOnly, now.onePlan, now.primaryKeyRead, now.Leaving
 		earlier[name] = table
 	}
 	return beforeEventTypes(earlier, milestoneRecordType)
@@ -202,11 +202,11 @@ revoke all on function public.%[1]s_row_security_stamp() from public;
 	return sql.String(), nil
 }
 
-// standingContentTables leaves out the tables that an earlier file drops.
+// standingContentTables leaves out the tables that an earlier file drops. One that left the key fill first stood until then.
 func standingContentTables() []string {
 	return slices.DeleteFunc(contentSQLTables(), func(name string) bool {
-		_, dropped := droppedTables[name]
-		return dropped
+		table, dropped := droppedTables[name]
+		return dropped && table.Leaving == ""
 	})
 }
 

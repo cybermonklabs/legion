@@ -100,20 +100,23 @@ func owedReads(s Snapshot) map[string]time.Time {
 type missingFacts struct {
 	JudgedAt time.Time            `json:"judged_at"`
 	Since    map[string]time.Time `json:"since"`
+	Heads    map[string]time.Time `json:"heads,omitempty"`
 }
 
 func (e *Evaluator) waitForFacts(ctx context.Context, lease *pgxpool.Conn, m *member, s Snapshot, v Evaluation, now time.Time) time.Time {
 	var stored missingFacts
 	err := lease.QueryRow(ctx, `select coalesce(missing_facts, '{}') from merge_window_passes where repo = $1`, m.repo).Scan(&stored)
-	prior := stored.Since
+	prior, priorHeads := stored.Since, stored.Heads
 	if now.Sub(stored.JudgedAt) > 2*GitHubReadBound {
-		prior = nil
+		prior, priorHeads = nil, nil
 	}
-	missing := missingSince(s, v, prior, now)
-	if err == nil && len(stored.Since)+len(missing) > 0 {
-		_, err = lease.Exec(ctx, `update merge_window_passes set missing_facts = $2 where repo = $1`, m.repo, missingFacts{JudgedAt: now, Since: missing})
+	missing, waiting := missingSince(s, v, prior, now), waitingSince(s, v, priorHeads, now)
+	if err == nil && len(stored.Since)+len(stored.Heads)+len(missing)+len(waiting) > 0 {
+		_, err = lease.Exec(ctx, `update merge_window_passes set missing_facts = $2 where repo = $1`, m.repo, missingFacts{JudgedAt: now, Since: missing, Heads: waiting})
 	}
-	wake := v.waitForFacts(missing, now, cmp.Or(e.FactWait, GitHubReadBound))
+	wait := cmp.Or(e.FactWait, GitHubReadBound)
+	wake := v.waitForFacts(missing, now, wait)
+	wake = sooner(wake, v.boundHeadWaits(waiting, now, wait))
 	if err != nil {
 		m.log.Error("dispatch: merge window: keep the times facts are missing from", "error", err)
 		wake = sooner(wake, now.Add(time.Minute))
@@ -154,6 +157,27 @@ func missingSince(s Snapshot, v Evaluation, prior map[string]time.Time, now time
 	return missing
 }
 
+func waitingSince(s Snapshot, v Evaluation, prior map[string]time.Time, now time.Time) map[string]time.Time {
+	waiting := map[string]time.Time{}
+	if s.Unread != "" || s.Bot != nil && s.Bot.Unread != "" {
+		maps.Copy(waiting, prior)
+	}
+	if s.GiveWay {
+		return waiting
+	}
+	for _, h := range v.Heads {
+		if len(h.onlyLacks()) == 0 {
+			continue
+		}
+		since, known := prior[h.Head]
+		if !known {
+			since = now
+		}
+		waiting[h.Head] = since
+	}
+	return waiting
+}
+
 func (v Evaluation) waitForFacts(missing map[string]time.Time, now time.Time, wait time.Duration) time.Time {
 	var wake time.Time
 	for i := range v.Heads {
@@ -165,6 +189,21 @@ func (v Evaluation) waitForFacts(missing map[string]time.Time, now time.Time, wa
 		h.waitsFor = facts
 		for _, fact := range facts {
 			wake = sooner(wake, missing[fact].Add(wait))
+		}
+	}
+	return wake
+}
+
+func (v Evaluation) boundHeadWaits(waiting map[string]time.Time, now time.Time, wait time.Duration) time.Time {
+	var wake time.Time
+	for i := range v.Heads {
+		h := &v.Heads[i]
+		since, ok := waiting[h.Head]
+		if !ok || len(h.waitsFor) == 0 {
+			continue
+		}
+		if h.waitedBound = now.Sub(since) >= wait; !h.waitedBound {
+			wake = sooner(wake, since.Add(wait))
 		}
 	}
 	return wake

@@ -442,7 +442,50 @@ const (
 		(1, 'user_state.updated', '{"kind":"user","id":"a","act":{"session":"cat-acted"}}', '{}', false)`
 	catalogueTiedSession  = `insert into public.session_owners (session_id, login) values ('cat-tied', 'a') on conflict do nothing`
 	catalogueUnseenAccess = `insert into public.project_access (project_key, principal_kind, principal, added_by) values ('CATUNSEEN', 'person', 'a', '{"kind":"user","id":"a"}') on conflict do nothing`
+	catalogueAllButUnseen = `select set_config('dispatch.viewer_sees', (select string_agg(key, ',') from public.projects where key <> 'CATUNSEEN'), true)`
 )
+
+// cataloguePullRequests gives the pull request 2 of acme/catalogue a stored item with a mark, a head, a delivery, a link and
+// a task, and the pull request 1 an item alone. The hidden project names acme/unseen in each other table, and
+// acme/unseen-result in a result of a check.
+var cataloguePullRequests = []string{
+	catalogueProject, catalogueIssues, catalogueArtifact, catalogueUnseenProject,
+	`insert into public.issues (key, project_key, number, title, created_by, rank) values
+		('CATUNSEEN-1', 'CATUNSEEN', 1, 'catalogue unseen', '{"kind":"user","id":"a"}', 'r000001'),
+		('CATUNSEEN-2', 'CATUNSEEN', 2, 'catalogue unseen', '{"kind":"user","id":"a"}', 'r000002')`,
+	`insert into public.pull_request_items (repo, number, item_claims_unread) values ('acme/catalogue', 1, false), ('acme/catalogue', 2, false)`,
+	`insert into public.pull_request_item_claim_marks (id, repo, number) overriding system value values (-1, 'acme/catalogue', 2)`,
+	`insert into public.pull_request_heads (repo, number, head_sha, state, issue_key) values ('acme/catalogue', 2, repeat('0', 40), 'open', 'CAT-1')`,
+	`insert into public.delivery_pull_requests (repo, number, title, url, author, issue_key)
+		values ('acme/catalogue', 2, 'catalogue', 'https://github.com/acme/catalogue/pull/2', 'a', 'CAT-1')`,
+	`insert into public.workflow_task_pull_requests (repo, number, issue_key, task_key) values ('acme/catalogue', 2, 'CAT-1', 'catalogue')`,
+	`insert into public.issue_external_links (issue_key, url, kind) values ('CAT-1', 'https://github.com/acme/catalogue/pull/2', 'link')`,
+	`insert into public.architecture_sources (project_key, repo, branch, installation_id, created_by)
+		values ('CATUNSEEN', 'acme/unseen', 'main', 1, '{"kind":"user","id":"a"}')`,
+	`insert into public.spec_sources (project_key, repo, branch, created_by) values ('CATUNSEEN', 'acme/unseen', 'main', '{"kind":"user","id":"a"}')`,
+	`insert into public.pull_request_closes (id, repo, number, issue_key, rule, status, idle_since, entered_at) overriding system value
+		values (-1, 'acme/unseen', 1, 'CATUNSEEN-1', 'idle', 'todo', now(), now())`,
+	`insert into public.merge_window_stack_lending (repo, lower_pr, lower_issue, lender_pr, lender_issue, stack_number, stack_trunk, pass_at)
+		values ('acme/unseen', 1, 'CATUNSEEN-1', 2, 'CATUNSEEN-2', 1, 'main', now())`,
+	`insert into public.merge_bot_staging_left (repo, staging, number, head, issue_key, reason, run, test)
+		values ('acme/unseen', '` + catalogueArtifactID + `', 1, '', 'CATUNSEEN-1', 'own_failure', 1, '')`,
+	`insert into public.merge_bot_stagings (repo, id, group_id, base_sha, members, commits, verdict) values ('acme/unseen', '` + catalogueArtifactID + `',
+		'` + catalogueArtifactID + `', '', '[{"number":1,"rank":{"issue_key":"CATUNSEEN-1"}}]', '[]', 'unknown')`,
+	`insert into public.check_results (issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256, role, commit_sha,
+		commit_repo, verdict, actor) values ('CATUNSEEN-1', 'CATUNSEEN-1', '` + catalogueArtifactID + `', 'b1', 1, '', '', repeat('0', 40),
+		'acme/unseen-result', 'fail', '{"kind":"user","id":"a"}')`,
+}
+
+// pullRequestCalls calls admission, a statement with a place for the repository and one for the number, for the two stored
+// pull requests and for two that nobody stored.
+func pullRequestCalls(admission string) []OwnerFunctionCall {
+	calls := ownerCalls(fmt.Sprintf(admission, "acme/catalogue", 1), fmt.Sprintf(admission, "acme/catalogue", 2),
+		fmt.Sprintf(admission, "acme/catalogue", 3), fmt.Sprintf(admission, "acme/unseen-result", 1))
+	for index := range calls {
+		calls[index].Setup = []string{catalogueLimitedViewer, catalogueAllButUnseen}
+	}
+	return calls
+}
 
 func ownerCalls(statements ...string) []OwnerFunctionCall {
 	calls := make([]OwnerFunctionCall, len(statements))
@@ -818,6 +861,14 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 	"priority_members_recompute": {
 		Rows:  []string{catalogueIssues},
 		Calls: ownerCalls(`select public.priority_members_recompute(array['CAT-1'], null, true)`),
+	},
+	"pull_request_item_admission": {
+		Rows:  cataloguePullRequests,
+		Calls: pullRequestCalls(`select * from public.pull_request_item_admission('%s', %d)`),
+	},
+	"pull_request_items_admission": {
+		Rows:  cataloguePullRequests,
+		Calls: pullRequestCalls(`select * from public.pull_request_items_admission(array['%s'], array[%d])`),
 	},
 	"session_addressed_visible": {
 		Rows: []string{

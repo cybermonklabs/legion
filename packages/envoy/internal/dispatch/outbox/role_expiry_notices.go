@@ -55,6 +55,7 @@ func (o *Outbox) readKeptExpiries(ctx context.Context, hold fence) (full, failed
 		return false, failed
 	}
 	for range batchSize {
+		// arch: receives id=listener-dispatch-kept-expiry at="Dispatch server"
 		stored, searched, err := deps.KeptLanes.NextKeptMessage(ctx, keptExpiryNotices, after, stream.searched)
 		further := searched.Through != stream.searched.Through
 		stream.searched = searched

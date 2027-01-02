@@ -94,16 +94,16 @@ function parsed(text: string): Record<string, unknown> {
 function whoami(
   what: string,
   ran: Ran,
-  want: { owner: string | null; service?: string | null; session?: string; project?: string }
+  want: { person: string | null; service?: string | null; session?: string; project?: string }
 ): void {
   const answer = parsed(ran.body);
-  const fields = ["owner", "service", "session", "project"] as const;
+  const fields = ["person", "service", "session", "project"] as const;
   const ok =
     ran.exit === 0 &&
     answer.kind === "agent" &&
     fields.every((field) => want[field] === undefined || answer[field] === want[field]);
   report(
-    `${what} GET /api/v1/whoami`,
+    `${what} GET /api/v2/me`,
     ok,
     `exit ${ran.exit} ${ran.code}, ${fields.map((field) => `${field} ${String(answer[field])}`).join(", ")}`,
     `exit 0 -, ${fields
@@ -144,8 +144,8 @@ async function main(work: string): Promise<void> {
     AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
     AGENT_SECRETS_MACHINE_TOKEN_FILE: join(brokerDir, "job-token"),
   };
-  whoami("[job pod]", await dispatchApi(brokerUrl, pod, ["--path", "/api/v1/whoami"]), {
-    owner: null,
+  whoami("[job pod]", await dispatchApi(brokerUrl, pod, ["--path", "/api/v2/me"]), {
+    person: null,
     service: jobAccount,
     session: jobSession,
     project,
@@ -236,13 +236,13 @@ async function main(work: string): Promise<void> {
     `exit ${commented.exit} ${commented.code}`,
     "exit 0 -"
   );
-  whoami("[job workflow]", await dispatchApi(brokerUrl, workflow, ["--path", "/api/v1/whoami"]), {
-    owner: null,
+  whoami("[job workflow]", await dispatchApi(brokerUrl, workflow, ["--path", "/api/v2/me"]), {
+    person: null,
     service: workflowService,
   });
 
-  whoami("[person entry]", await dispatchApi(brokerUrl, control, ["--path", "/api/v1/whoami"]), {
-    owner: person,
+  whoami("[person entry]", await dispatchApi(brokerUrl, control, ["--path", "/api/v2/me"]), {
+    person,
   });
 }
 

@@ -1,8 +1,9 @@
 import type { paths as PathsV1 } from "@legion/contracts";
+import type { paths as PathsInternal } from "@legion/contracts/dispatch-api-internal";
 import type { paths as PathsV2 } from "@legion/contracts/dispatch-api-v2";
 import { parseGitHubRepository } from "@legion/contracts/github-repository-names";
 
-export type paths = PathsV1 & PathsV2;
+export type paths = PathsV1 & PathsV2 & PathsInternal;
 
 export type PathsOf<M extends string> = {
   [P in keyof paths]: paths[P] extends { [K in M]: infer O }

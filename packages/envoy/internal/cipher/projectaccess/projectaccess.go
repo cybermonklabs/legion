@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	projectswire "github.com/sjawhar/envoy/dispatchwire/projects"
 	"github.com/sjawhar/envoy/internal/cipher/accesscount"
 	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
 	"github.com/sjawhar/envoy/internal/cipher/record"
@@ -58,7 +59,7 @@ const maxAnswerBytes = 64 << 10
 const maxCached = 4096
 
 const (
-	personPath          = "/api/v2/access/person"
+	personPath          = "/api/internal/access/person"
 	projectNotFoundCode = "PROJECT_NOT_FOUND"
 )
 
@@ -108,6 +109,12 @@ type NotVisibleError struct{ Project string }
 func (e *NotVisibleError) Error() string { return ErrNotVisible.Error() + ": " + e.Project }
 
 func (e *NotVisibleError) Unwrap() error { return ErrNotVisible }
+
+type NotPublicError struct{ Project string }
+
+func (e *NotPublicError) Error() string {
+	return "projectaccess: names a project that is not public: " + e.Project
+}
 
 const UncheckableCode = "MEMBER_KIND_UNCHECKABLE"
 
@@ -179,23 +186,23 @@ func (e *ProjectNotFoundError) Unwrap() error { return ErrProjectNotFound }
 // Answer is Dispatch's answer for one project and one person.
 type Answer struct {
 	// Project is the project's key.
-	Project string `json:"project"`
+	Project string
 	// Visibility is VisibilityPublic or VisibilityPrivate: *Client answers ErrUnknownVisibility
 	// for any other, and never an Answer.
-	Visibility string `json:"visibility"`
+	Visibility string
 	// Owner is the owner's login.
-	Owner string `json:"owner"`
+	Owner string
 	// Person is the person asked about, empty for a question that named none.
-	Person string `json:"person"`
+	Person string
 	// MemberKind is the person's MemberFull, MemberRestricted or MemberNone.
-	MemberKind string `json:"member_kind"`
+	MemberKind string
 	// Visible is whether the person may see the project, or, for a question naming no person,
 	// whether it is public.
-	Visible              bool      `json:"visible"`
-	SlackChannels        []string  `json:"-"`
-	SlackChannelsPresent bool      `json:"-"`
-	AskedAt              time.Time `json:"-"`
-	Missing              bool      `json:"-"`
+	Visible              bool
+	SlackChannels        []string
+	SlackChannelsPresent bool
+	AskedAt              time.Time
+	Missing              bool
 }
 
 const (
@@ -292,7 +299,7 @@ type membershipSinceKey struct{}
 
 // MembershipPath is the path of the broker's read of a project's membership.
 func MembershipPath(project string) string {
-	return "/api/v2/projects/" + url.PathEscape(project) + "/membership"
+	return "/api/internal/projects/" + url.PathEscape(project) + "/membership"
 }
 
 func (c *Client) Access(ctx context.Context, project, person string) (Answer, error) {
@@ -312,16 +319,14 @@ func (c *Client) Access(ctx context.Context, project, person string) (Answer, er
 	}
 	counts := c.counts(ctx, key.names()...)
 	asked := c.now()
-	var wire struct {
-		Answer
-		SlackChannels *[]string `json:"slack_channels"`
-	}
+	var wire projectswire.AccessAnswer
+	// arch: sends id=broker-dispatch-check in="Secrets broker" to="Dispatch server" via="HTTP or HTTPS" crosses="Project membership, repository lists, and the issue, specification and ask used to decide access" direction="two-way" when="BROKER_PROJECT_ACCESS_URL or BROKER_JUDGE_DISPATCH_URL"
 	status, err := c.get(ctx, MembershipPath(project), query, &wire)
 	whole, marked := orKeptPublic(ctx)
 	switch {
 	case err != nil && c.kept != nil && orKept(ctx) && Unanswered(err):
 		return c.keptProject(ctx, key, err)
-	case err != nil && c.kept != nil && marked && Unanswered(err):
+	case err != nil && c.kept != nil && marked && !fresh(ctx) && Unanswered(err):
 		return c.keptPublicForFull(whole, key, err)
 	case err != nil:
 		return Answer{}, err
@@ -330,14 +335,14 @@ func (c *Client) Access(ctx context.Context, project, person string) (Answer, er
 		c.keepAnswer(key, cachedAnswer{projectNotFound: true, at: asked, counts: counts})
 		return Answer{}, &ProjectNotFoundError{Project: project, AskedAt: asked}
 	}
-	answer := wire.Answer
+	answer := Answer{
+		Project: wire.Project, Visibility: wire.Visibility, Owner: wire.Owner, Person: wire.Person,
+		MemberKind: wire.MemberKind, Visible: wire.Visible,
+		SlackChannels: wire.SlackChannels, SlackChannelsPresent: wire.SlackChannels != nil, AskedAt: asked,
+	}
 	if !answer.Public() && !answer.Private() {
 		return Answer{}, fmt.Errorf("%w: %q for %s", ErrUnknownVisibility, answer.Visibility, project)
 	}
-	if wire.SlackChannels != nil {
-		answer.SlackChannels, answer.SlackChannelsPresent = *wire.SlackChannels, true
-	}
-	answer.AskedAt = asked
 	c.keepProject(ctx, key, answer, false, asked, counts)
 	c.keepAnswer(key, cachedAnswer{answer: answer, at: asked, counts: counts})
 	return answer, nil
@@ -455,16 +460,64 @@ func Visible(ctx context.Context, a Access, person string, projects []string) er
 	return err
 }
 
+// VisiblePublic is Visible, and answers a NotPublicError for a project that the person sees and that is
+// not public.
+func VisiblePublic(ctx context.Context, a Access, person string, projects []string) error {
+	_, err := visibleAsOf(ctx, a, person, projects, func(project string, answer Answer) error {
+		if answer.Visible && !answer.Public() {
+			return &NotPublicError{Project: project}
+		}
+		return unseen(project, answer)
+	})
+	return err
+}
+
+// PublicNow answers those of projects that are public and that the person sees, by what Dispatch says in
+// answer to this call and never by what it said before. The error joins the questions that Dispatch gave
+// no usable answer to, whose projects are left out too. All are asked at once, so that one question
+// without an answer takes no other project's time.
+func PublicNow(ctx context.Context, a Access, person string, projects []string) ([]string, error) {
+	ctx = Fresh(Expect(ctx, person, projects...))
+	answers, failures := make([]Answer, len(projects)), make([]error, len(projects))
+	var asking sync.WaitGroup
+	for i, project := range projects {
+		asking.Go(func() { answers[i], failures[i] = a.Access(ctx, project, person) })
+	}
+	asking.Wait()
+	public := []string{}
+	for i, project := range projects {
+		switch {
+		case errors.Is(failures[i], ErrProjectNotFound):
+			failures[i] = nil
+		case failures[i] == nil && answers[i].Visible && answers[i].Public():
+			public = append(public, project)
+		}
+	}
+	return public, errors.Join(failures...)
+}
+
 func VisibleAsOf(ctx context.Context, a Access, person string, projects []string) (time.Time, error) {
-	return visibleAsOf(ctx, a, person, projects, false)
+	return visibleAsOf(ctx, a, person, projects, unseen)
+}
+
+func unseen(project string, answer Answer) error {
+	if !answer.Visible {
+		return &NotVisibleError{Project: project}
+	}
+	return nil
 }
 
 // SecretMembershipAsOf checks membership as of the project status read and refuses restricted members.
 func SecretMembershipAsOf(ctx context.Context, a Access, person, project string, statusAskedAt time.Time) (time.Time, error) {
-	return visibleAsOf(context.WithValue(ctx, membershipSinceKey{}, statusAskedAt), a, person, []string{project}, true)
+	return visibleAsOf(context.WithValue(ctx, membershipSinceKey{}, statusAskedAt), a, person, []string{project}, func(project string, answer Answer) error {
+		if answer.MemberKind == MemberRestricted {
+			return &NotVisibleError{Project: project}
+		}
+		return unseen(project, answer)
+	})
 }
 
-func visibleAsOf(ctx context.Context, a Access, person string, projects []string, rejectRestricted bool) (time.Time, error) {
+func visibleAsOf(ctx context.Context, a Access, person string, projects []string, refusal func(project string, answer Answer) error) (time.Time, error) {
 	asked := make(map[string]time.Time, len(projects))
 	ctx = Expect(ctx, person, projects...)
 	pending := projects
@@ -480,8 +533,8 @@ func visibleAsOf(ctx context.Context, a Access, person string, projects []string
 			if err != nil {
 				return time.Time{}, err
 			}
-			if !answer.Visible || rejectRestricted && answer.MemberKind == MemberRestricted {
-				return time.Time{}, &NotVisibleError{Project: project}
+			if err := refusal(project, answer); err != nil {
+				return time.Time{}, err
 			}
 			asked[project] = answer.AskedAt
 		}

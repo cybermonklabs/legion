@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-const eventWriteIDsDropVersion = 20270102060004
+const eventWriteIDsDropVersion = 20270103090200
 
 // TestTheDropOfEventWriteIDsNeedsItsIndex: without the unique index a repeated write would be stored twice, so the table goes
 // only where the index is valid.

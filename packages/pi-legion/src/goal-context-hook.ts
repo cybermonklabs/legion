@@ -1,11 +1,16 @@
 import { messageFor } from "@legion/envoy-client/errors";
+import { isPerRequestMessage } from "@legion/pi-shared/context-request";
 import type { GoalContextRead } from "@legion/pi-shared/goal-context";
-import { type RereadRequest, withFreshReread } from "./context-reread";
+import { isMainRequest, type RereadRequest, withFreshReread } from "./context-reread";
 
 export const GOAL_CONTEXT_DEADLINE_MS = 8_000;
 
 type GoalContextRequest = RereadRequest & {
   readonly sessionID: string;
+  // Oh My Pi writes a compaction in the background, a handoff among them, while turns go on. Its
+  // entry lands at the next turn boundary or when the session goes idle, so a turn that starts
+  // before then has no entry to see.
+  readonly compactionPending: boolean;
   readonly read: () => Promise<GoalContextRead>;
 };
 
@@ -22,22 +27,50 @@ function isCompactionEntry(
   );
 }
 
-type GoalReadMark = { readonly sessionID: string; readonly compaction: string | undefined };
+// The message that started the turn a request belongs to: the last one that is neither the
+// model's reply nor a tool result. The turn's later requests (tool calls, retries) share it; a
+// message that joins the running turn, such as a steered Envoy card, starts a new one.
+function turnStart(messages: readonly unknown[]): string {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (typeof message !== "object" || message === null || isPerRequestMessage(message)) continue;
+    const role = "role" in message ? message.role : undefined;
+    if (role === "assistant" || role === "toolResult") continue;
+    const timestamp = "timestamp" in message ? message.timestamp : undefined;
+    return typeof timestamp === "number" ? `${String(role)}@${timestamp}` : `#${index}`;
+  }
+  return "";
+}
+
+type GoalReadMark = {
+  readonly sessionID: string;
+  readonly compaction: string | undefined;
+  // The turn whose request read while a compaction was written in the background.
+  readonly turnDuringCompaction: string | undefined;
+};
 
 export function createGoalContextHook() {
   let lastRead: GoalReadMark | undefined;
   let pending: GoalReadMark | undefined;
   const read = async (request: GoalContextRequest) => {
-    const { sessionID } = request;
+    const { sessionID, compactionPending } = request;
+    // The next reply answers this main request, so a read of an earlier one no longer waits on
+    // it. A side turn or the handoff document's request leaves that read waiting for its reply.
+    if (isMainRequest(request)) pending = undefined;
     const compaction = request.branch.findLast(isCompactionEntry)?.id;
+    const turn = turnStart(request.messages);
     const due =
       lastRead === undefined ||
       lastRead.sessionID !== sessionID ||
-      (compaction !== undefined && lastRead.compaction !== compaction);
+      (compaction !== undefined && lastRead.compaction !== compaction) ||
+      (compactionPending && lastRead.turnDuringCompaction !== turn);
     if (!due) return undefined;
     return await withFreshReread(request, async () => {
-      pending = undefined;
-      const mark = { sessionID, compaction };
+      const mark = {
+        sessionID,
+        compaction,
+        turnDuringCompaction: compactionPending ? turn : undefined,
+      };
       try {
         const result = await request.read();
         if (result.kind === "closed") {

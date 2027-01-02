@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  On Envoy's native path, the agent is now told when a person ends a topic that it had left and then followed again,
+  also where Envoy had not answered yet that it left it. Until now such a topic ended without a word to the agent.
+  The same holds where the agent had left one spelling of an issue's topic and still followed the other.
+time: 2027-01-02T06:32:00Z
+custom:
+  Issue: INFRA-9352

@@ -42,6 +42,7 @@ func TestSearchUpkeepGate(t *testing.T) {
 		f.api(t)
 		issue := f.create(t, "Visible to the head", "")
 		before := queuedWrite(t, f, issue.Key)
+		markingOff(t, f)
 		f.title(t, issue.Key, "Written while marking is off")
 		w, _ := f.worker(t)
 		late := f.create(t, "Another existing issue", "")
@@ -62,6 +63,7 @@ func TestSearchUpkeepGate(t *testing.T) {
 	t.Run("activation waits for a local snapshot without an xid but not a foreign writer", func(t *testing.T) {
 		f := openFixture(t, false)
 		f.api(t)
+		markingOff(t, f)
 		exec(t, f.Pool, `insert into issues (key, project_key, number, title, created_by, rank)
 			values ('UP-10000', 'UP', 10000, '', '{"kind":"user","id":"alice"}', 'A')`)
 		w, _ := f.worker(t)
@@ -137,6 +139,7 @@ func TestSearchUpkeepGate(t *testing.T) {
 	})
 	t.Run("marking off discards at most 500 owned marks at a time", func(t *testing.T) {
 		f := openFixture(t, false)
+		markingOff(t, f)
 		addMarks(t, f, 501)
 		exec(t, f.Pool, `insert into search_upkeep_marks(source) values ('keyword')`)
 		w, _ := f.worker(t)

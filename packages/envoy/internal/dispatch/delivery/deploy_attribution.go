@@ -290,17 +290,16 @@ func takeDeploysOfOtherRows(ctx context.Context, pool *store.Pool) error {
 	if err != nil {
 		return err
 	}
-	type pullRequest struct {
-		Repo   string
-		Number int
-	}
-	listed, err := pgx.CollectRows(rows, pgx.RowToStructByPos[pullRequest])
+	listed, err := pgx.CollectRows(rows, pgx.RowToStructByPos[PullRequestKey])
 	if err != nil {
 		return err
 	}
 	for _, pr := range listed {
 		if err := duty.WriteFenced(ctx, pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
-			if err := lockPullRequestRows(ctx, tx, pr.Repo, pr.Number); err != nil {
+			if err := lockHeadLinkReadOf(ctx, tx, pr.Repo, pr.Number); err != nil {
+				return err
+			}
+			if err := lockPullRequestRows(ctx, tx, pr); err != nil {
 				return err
 			}
 			_, err := writeAttributions(ctx, tx, deployOfOtherRowQuery, pr.Repo, pr.Number)
@@ -314,7 +313,10 @@ func takeDeploysOfOtherRows(ctx context.Context, pool *store.Pool) error {
 
 func attributePullRequest(ctx context.Context, pool *store.Pool, pr unattributedPullRequest, deploy int64) (stored bool, err error) {
 	err = duty.WriteFenced(ctx, pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
-		if err := lockPullRequestRows(ctx, tx, pr.repo, pr.number); err != nil {
+		if err := lockHeadLinkReadOf(ctx, tx, pr.repo, pr.number); err != nil {
+			return err
+		}
+		if err := lockPullRequestRows(ctx, tx, PullRequestKey{Repo: pr.repo, Number: pr.number}); err != nil {
 			return err
 		}
 		written, err := writeAttributions(ctx, tx, foundDeployQuery, pr.repo, pr.number, pr.merge, deploy)
@@ -322,12 +324,6 @@ func attributePullRequest(ctx context.Context, pool *store.Pool, pr unattributed
 		return err
 	})
 	return stored, err
-}
-
-func lockPullRequestRows(ctx context.Context, tx pgx.Tx, repo string, number int) error {
-	_, err := tx.Exec(ctx, `select from delivery_pull_requests where lower(repo) = lower($1) and number = $2
-		order by repo collate "C" for no key update`, repo, number)
-	return err
 }
 
 func writeAttributions(ctx context.Context, tx pgx.Tx, update string, args ...any) (written int, err error) {

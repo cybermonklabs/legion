@@ -907,7 +907,7 @@ for (const [width, height] of [
   [390, 36],
 ] as const) {
   // SLOW(>=2s): a plan with an older task's run and an issue with no plan, folds read on four pages.
-  test(`by touch at ${width} px each fold of a plan's runs and of an issue's references is ${height} px high with its triangle first, and takes a press of 44 px over nothing`, async ({
+  test(`by touch at ${width} px each fold of a plan's runs, of an issue's references and of what links to it is ${height} px high with its triangle first, and takes a press of 44 px over nothing`, async ({
     browser,
   }) => {
     const { issue, run } = await historicalTask();
@@ -935,18 +935,25 @@ for (const [width, height] of [
     });
     try {
       const page = await context.newPage();
-      const ofTask = /^Steps and runs · ./;
+      const ofTasks = [
+        "Steps and runs · Read the issue's open asks and draw them.",
+        "Steps and runs · Sort the drawn asks by urgency, then drop the answered ones.",
+      ];
+      const ofTask = ["Referenced by", "Steps and runs"];
+      const foot = /^Referenced by( \(\d+\))?$/;
       for (const [path, words] of [
-        [`/issues/${issue.key}/plan`, ["Steps and runs", "Steps and runs", "Other task runs"]],
-        [`/issues/${issue.key}/plan?issue_page=new`, [ofTask, ofTask, "Other task runs"]],
+        [`/issues/${issue.key}/plan`, [...ofTask, ...ofTask, "Other task runs", foot]],
+        [`/issues/${issue.key}/plan?issue_page=new`, [...ofTasks, "Other task runs", foot]],
         [`/issues/${issue.key}/artifacts`, ["References (1)", "Referenced by (1)"]],
       ] as const) {
         await page.goto(path);
         if (path.endsWith("=new")) {
           await page.getByRole("button", { exact: true, name: "Tasks" }).tap();
         }
-        const folds = page.getByTestId("main-content").getByRole("button", {
-          name: /^(Steps and runs|Other task runs|References \(|Referenced by \()/,
+        const main = page.getByTestId("main-content");
+        const loading = main.getByText(/^Loading /);
+        const folds = main.getByRole("button", {
+          name: /^(Steps and runs|Other task runs|References \(|Referenced by)/,
         });
         for (const turn of ["none", "90deg"]) {
           await expect(folds, `the folds of ${path}`).toHaveText([...words]);
@@ -961,7 +968,12 @@ for (const [width, height] of [
             expect((mark?.x ?? 0) - (face?.x ?? 0), `the triangle of ${where}`).toBeCloseTo(0, 1);
           }
           await expectClearPresses(folds, `on ${path} at ${width} px, turned ${turn}`);
-          if (turn === "none") for (const fold of await folds.all()) await fold.tap();
+          if (turn === "90deg") continue;
+          for (const fold of await folds.all()) {
+            await fold.tap();
+            await expect(fold).toHaveAttribute("aria-expanded", "true");
+            await expect(loading, "a list still moves the folds").toHaveCount(0);
+          }
         }
       }
       await page.goto(`/issues/${unplanned.key}/plan`);

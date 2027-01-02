@@ -139,7 +139,7 @@ func (r *statesProof) appOpen(issue *statesIssue, repo, suffix string, index int
 			links = append(links, map[string]string{"url": existing})
 		}
 		links = append(links, map[string]string{"url": link})
-		r.dispatch.user(http.MethodPatch, "/api/v1/issues/"+issue.key, map[string]any{"external_links": links}, http.StatusOK, nil)
+		r.dispatch.user(http.MethodPatch, "/api/v2/issues/"+issue.key, map[string]any{"external_links": links}, http.StatusOK, nil)
 		issue.links = append(issue.links, link)
 	}
 	p := &statesApplicablePull{repo: repo, pull: pull}
@@ -272,9 +272,9 @@ func (r *statesProof) appNoState(issue *statesIssue, p *statesApplicablePull, ch
 }
 
 func (r *statesProof) appResults(issue *statesIssue) dispatch.IssueResults {
-	var results dispatch.IssueResults
-	r.dispatch.agentGet("/api/v1/issues/"+issue.key+"/results", &results)
-	return results
+	var checks wholeList[dispatch.CheckBlock]
+	r.dispatch.agentGet("/api/v2/issues/"+issue.key+"/checks?limit=200", &checks)
+	return dispatch.IssueResults{Issue: issue.key, Checks: checks}
 }
 
 func statesAppCheck(results dispatch.IssueResults, id string) (dispatch.CheckBlock, bool) {

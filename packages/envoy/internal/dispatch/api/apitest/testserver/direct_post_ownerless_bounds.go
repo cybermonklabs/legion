@@ -68,23 +68,15 @@ func (rig *DirectPostRig) BaseShapedPost(t *testing.T) (post, text, reply, reply
 	ctx := context.Background()
 	text, replyText = apitest.DirectText("A base direct message to S"), apitest.DirectText("S's answer the base wrote")
 	if err := rig.Database.Pool.QueryRow(ctx, `
-		insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', $1, $2) returning id::text`,
-		text, "session:"+apitest.DirectSession).Scan(&post); err != nil {
+		insert into comments (direct_session_id, author, body, moved) values ($1, '{"kind":"user","id":"alice"}', $2, true) returning id::text`,
+		apitest.DirectSession, text).Scan(&post); err != nil {
 		t.Fatalf("write the base's direct message to S: %v", err)
 	}
 	if err := rig.Database.Pool.QueryRow(ctx, `
-		insert into messages (author, body, target, in_reply_to) values ($1::jsonb, $2, $3, $4) returning id::text`,
-		`{"kind":"session","id":"`+apitest.DirectSession+`"}`, replyText, "session:"+apitest.DirectSession, post).Scan(&reply); err != nil {
+		insert into comments (direct_session_id, author, body, reply_to, answers, answer_target, moved)
+		values ($1::text, jsonb_build_object('kind', 'session', 'id', $1::text), $2, $3, $3, 'session:' || $1::text, true) returning id::text`,
+		apitest.DirectSession, replyText, post).Scan(&reply); err != nil {
 		t.Fatalf("write S's answer the base wrote: %v", err)
-	}
-	for _, id := range []string{post, reply} {
-		var owner *string
-		if err := rig.Database.Pool.QueryRow(ctx, `select direct_session_id from comments where id = $1`, id).Scan(&owner); err != nil {
-			t.Fatalf("read the comment the bridge made of message %s: %v", id, err)
-		}
-		if owner == nil || *owner != apitest.DirectSession {
-			t.Fatalf("the bridge made message %s as a post owned by %v, want %s", id, owner, apitest.DirectSession)
-		}
 	}
 	node, tuples := graphstore.CommentFacts(nil, post, model.Actor{Kind: "user", ID: "alice"}, time.Now(), graphstore.NoEvent, "", "", "", nil)
 	if err := pgx.BeginFunc(ctx, rig.Database.Pool, func(tx pgx.Tx) error {

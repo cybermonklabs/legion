@@ -73,11 +73,9 @@ end if;
 
 func contentSQLTables() []string {
 	names := append(slices.Clone(contentRelations), "answer_agreements")
-	for _, dropped := range []RowSecurityList{droppedTables, droppedAfterTheirRules} {
-		for name, table := range dropped {
-			if table.Surface == "content" {
-				names = append(names, name)
-			}
+	for name, table := range droppedTables {
+		if table.Surface == "content" {
+			names = append(names, name)
 		}
 	}
 	return slices.DeleteFunc(names, func(name string) bool {
@@ -341,54 +339,38 @@ func (l RowSecurityList) betweenWalks(parent string, steps []propagationStep) st
 // declaredRowSecurityClasses is the registry before its init functions change it.
 var declaredRowSecurityClasses = cloneRowSecurityClasses(RowSecurityClasses)
 
+const unusedTablesLeave = "20270103090000_unused_tables_leave_the_key_fill"
+
 var droppedTables = RowSecurityList{
 	"anchor_artifact_spelling_fill":    {Class: RowSecurityServer, Holds: "how many comments and asks of all projects a fill rewrote"},
+	"comment_fallback_copies":          droppedFallbackCopies(),
+	"event_write_ids":                  {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, Surface: "content", Activated: true, GeneratorMarks: GeneratorMarks{onePlan: true, primaryKeyRead: true}, Leaving: unusedTablesLeave},
 	"meaning_vectors_stale_sweep":      {Class: RowSecurityServer, Holds: "the item that a sweep reached"},
 	"outbox_role_undelivered_notes":    {Class: RowSecurityServer, Holds: "an event, its issue and its role, until a notice names it"},
-	"server_process_session_recording": {Class: RowSecurityServer, Holds: "a server process, and whether it records who uses a session", Surface: "content", Activated: true},
 	"search_builtin_ranking":           {Class: RowSecurityServer, Holds: "that a boot ranked keyword search with PostgreSQL's built-in text search", Surface: "relationships", Activated: true},
+	"server_process_session_recording": {Class: RowSecurityServer, Holds: "a server process, and whether it records who uses a session", Surface: "content", Activated: true},
+	"task_run_starts_fill_unreadable":  {Class: RowSecurityServer, Holds: "a document version whose text or tasks an earlier release's fill of task run starts could not read, with the class of the error"},
 	"word_records_cursor":              {Class: RowSecurityServer, Holds: "the event that a pass reached", Surface: "content", Activated: true},
 }
 
-// droppedAfterTheirRules are the tables whose rules later files changed before a migration dropped them, with the last rule of
-// each. withTablesDroppedLater puts them back for the renderers of those files.
-var droppedAfterTheirRules = func() RowSecurityList {
-	stamped := GeneratorMarks{onePlan: true, primaryKeyRead: true}
-	copies := RowSecurityTable{
-		Class: RowSecurityProject, Parents: from{commentOf("comment_id")}, Surface: "content", Activated: true, GeneratorMarks: stamped,
+func droppedFallbackCopies() RowSecurityTable {
+	table := RowSecurityTable{
+		Class: RowSecurityProject, Parents: from{commentOf("comment_id")}, Surface: "content", Activated: true,
+		GeneratorMarks: GeneratorMarks{onePlan: true, primaryKeyRead: true}, Leaving: unusedTablesLeave,
 	}
-	keepEntryBeforeDirectPosts("comment_fallback_copies", copies)
-	copies.takeKeysOfComment("comment_fallback_copies")
-	return RowSecurityList{
-		"comment_fallback_copies": copies,
-		"event_write_ids": {
-			Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, Surface: "content", Activated: true, GeneratorMarks: stamped,
-		},
-	}
-}()
-
-const fallbackCopiesGoneHead = `-- A comment whose project or owner changes passes its keys on to each row that is about it. comment_fallback_copies goes in
--- the next file, so the function no longer names it. Each other statement is as it was. No table is locked.
-`
-
-// RowSecurityFallbackCopiesGoneSQL renders the function that passes a comment's keys on, without comment_fallback_copies.
-func RowSecurityFallbackCopiesGoneSQL() (string, error) {
-	classes := contentNewestRegistry()
-	sql, err := classes.propagateSQL("comments", activePropagationTables(classes))
-	function, _, _ := strings.Cut(sql, "create or replace trigger ")
-	return fallbackCopiesGoneHead + function, err
-}
-
-func withTablesDroppedLater(source RowSecurityList) RowSecurityList {
-	classes := cloneRowSecurityClasses(source)
-	maps.Copy(classes, cloneRowSecurityClasses(droppedAfterTheirRules))
-	return classes
+	keepEntryBeforeDirectPosts("comment_fallback_copies", table)
+	table.takeKeysOfComment("comment_fallback_copies")
+	return table
 }
 
 // contentInstalledRegistry is the registry that the installed content stages were rendered from.
 func contentInstalledRegistry() RowSecurityList {
 	classes := beforeAgreements(beforeLaterStages(beforeDirectPosts(RowSecurityClasses)))
-	maps.Copy(classes, droppedTables)
+	for name, table := range droppedTables {
+		if table.Leaving == "" {
+			classes[name] = table
+		}
+	}
 	return classes
 }
 
