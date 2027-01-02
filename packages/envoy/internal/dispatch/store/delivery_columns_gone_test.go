@@ -164,7 +164,11 @@ func TestTheColumnDropRefusesADatabaseWhoseOlderSearchWorkWaits(t *testing.T) {
 
 func TestTheColumnDropRefusesAHeldReaderWithoutPartialChange(t *testing.T) {
 	t.Parallel()
-	database := openMigratedTestStore(t, migrationBefore(t, deliveryColumnsGoneVersion))
+	// It opens the schema that the refusal's test opens, because each older schema is built from the baseline on its own.
+	database := openMigratedTestStore(t, migrationBefore(t, olderSearchWorkRefusedVersion))
+	if err := database.MigrateThrough(t.Context(), olderSearchWorkRefusedVersion); err != nil {
+		t.Fatal(err)
+	}
 	state := func() string {
 		t.Helper()
 		return readText(t, database, fmt.Sprintf(`select concat_ws(' ', (select count(*) from (%s) c),
