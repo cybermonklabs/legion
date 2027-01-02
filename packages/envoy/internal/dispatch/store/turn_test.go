@@ -55,10 +55,18 @@ func newTurnProcess(t *testing.T, database *Store, name string, limits TurnLimit
 
 func newTracedTurnProcess(t *testing.T, database *Store, name string, limits TurnLimits, tracer pgx.QueryTracer) *turnProcess {
 	t.Helper()
+	return newTurnProcessWith(t, database, name, limits, func(config *pgxpool.Config) {
+		if tracer != nil {
+			config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, tracer)
+		}
+	})
+}
+
+// newTurnProcessWith is newTurnProcess whose pool's configuration edit changes first.
+func newTurnProcessWith(t *testing.T, database *Store, name string, limits TurnLimits, edit func(*pgxpool.Config)) *turnProcess {
+	t.Helper()
 	config := database.Pool.Config()
-	if tracer != nil {
-		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, tracer)
-	}
+	edit(config)
 	config.MaxConns, config.MinConns, config.MinIdleConns = turnTestPool, 0, 0
 	config.ConnConfig.RuntimeParams["application_name"] = name
 	opened, err := pgxpool.NewWithConfig(context.Background(), config)
