@@ -1194,12 +1194,15 @@ func TestProducerFreePullChecksRequireRenewedAssignment(t *testing.T) {
 	t.Parallel()
 	const repo, number = "acme/widgets", 73
 	const first, next = apitest.TaskWorkflowHead, apitest.LifecycleNextHead
-	for _, origin := range []string{"opening", "opening_shared_binding", "opening_shared_tester", "imported", "link_only"} {
+	for _, origin := range []string{"opening", "opening_returns", "opening_legacy_worker", "opening_shared_binding",
+		"opening_shared_tester", "opening_shared_tester_returns", "imported", "link_only"} {
 		t.Run(origin, func(t *testing.T) {
 			t.Parallel()
-			testingReceipt := origin == "opening_shared_tester"
+			returns := strings.HasSuffix(origin, "_returns")
+			testingReceipt := strings.TrimSuffix(origin, "_returns") == "opening_shared_tester"
 			sharedBinding := origin == "opening_shared_binding" || testingReceipt
-			isOpening := origin == "opening" || sharedBinding
+			legacyWorker := origin == "opening_legacy_worker"
+			isOpening := strings.TrimSuffix(origin, "_returns") == "opening" || legacyWorker || sharedBinding
 			role, firstLaunch := "reviewer", first
 			if testingReceipt {
 				role, firstLaunch = "tester", apitest.NearHeadCommit
@@ -1217,9 +1220,11 @@ func TestProducerFreePullChecksRequireRenewedAssignment(t *testing.T) {
 					values ($1, 'main', $2, array['Dispatch verification'], now())`,
 					repo, apitest.OriginalPullBaseCommit)
 			}
+			moved := false
 			observe := func(head string, issue *string) {
 				t.Helper()
-				if head != first || testingReceipt {
+				if head != first || testingReceipt || moved {
+					moved = true
 					rig.Github.Answer(http.MethodGet, "/repos/acme/widgets/pulls/73", func(w http.ResponseWriter, _ *http.Request) {
 						fmt.Fprintf(w, `{"id":%d,"number":73,"state":"open","user":{"login":"renovate[bot]"},"head":{"ref":"deps/x","sha":%q,"repo":{"full_name":%q,"id":%d}},"base":{"ref":"main","sha":%q,"repo":{"full_name":%q,"id":%d}}}`,
 							pullID, head, repo, repositoryID, apitest.OriginalPullBaseCommit, repo, repositoryID)
@@ -1356,6 +1361,12 @@ func TestProducerFreePullChecksRequireRenewedAssignment(t *testing.T) {
 				default:
 					t.Error("the gate asked for an unexpected head")
 					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				if legacyWorker {
+					core.WriteJSON(w, http.StatusOK, map[string][]map[string]any{"answers": {{
+						"pair": answer.Pair, "forward_merge_only": false, "conflict_merges": answer.ConflictMerges,
+					}}})
 					return
 				}
 				core.WriteJSON(w, http.StatusOK, conflicts.ForwardMergeResponse{Answers: []conflicts.ForwardMergeAnswer{answer}})
@@ -1515,6 +1526,21 @@ func TestProducerFreePullChecksRequireRenewedAssignment(t *testing.T) {
 			ended[0].BindingID = binding
 			apitest.WantStatus(t, "release the original checking assignment", rig.Call(t, http.MethodPost, "/tasks/check/release/open", rig.Daemon,
 				report.TaskOpenInput{TeamRun: f.Team, ReleaseID: release.ReleaseID, Ended: ended}), http.StatusOK)
+			if returns {
+				observe(first, &rig.Issue.Key)
+				settleRounds(t, f.Settler, rig.Issue.Key)
+				back := f.Workflow(t)
+				slot = apitest.TaskSlotIn(t, back, "check")
+				if kept := apitest.TaskAttemptIn(t, back, attempt); slot.Ready || len(back.Attempts) != 1 ||
+					!receiptAt(kept, receipt.ID, first) || (!testingReceipt && !kept.PassStands) {
+					t.Errorf("after the head returned to checked commit %s: slot %+v, attempts %+v; want the original pass and no second run",
+						first, slot, back.Attempts)
+				}
+				apitest.RequireRefused(t, rig.Call(t, http.MethodPost, "/tasks/"+url.PathEscape(slot.Key)+"/take", rig.Daemon,
+					apitest.TakeTaskBody(f.Team, uuid.NewString(), slot.ReadinessRevision)), http.StatusConflict, "RUN_REPORT_CONFLICT")
+				assertGate("after the head returned to the checked commit", first, true)
+				return
+			}
 			var renewed string
 			if !t.Run("renewed_assignment_at_current_head", func(t *testing.T) {
 				slot = apitest.TaskSlotIn(t, f.Workflow(t), "check")
