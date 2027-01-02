@@ -11,8 +11,3 @@
 --
 -- The way back is an image rollback alone: the release before reads no owed mark of the writer.
 set local lock_timeout = '3s';
-
-create trigger verification_owe_workflow_task_slots_read after update on workflow_task_slots
-  for each row when ((old.readiness_revision, old.release_id, old.closed_at, old.cancel_reason, old.fixes_defect, old.archive)
-    is distinct from (new.readiness_revision, new.release_id, new.closed_at, new.cancel_reason, new.fixes_defect, new.archive))
-  execute function verification_owe_on_workflow_task_slots();
