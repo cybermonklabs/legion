@@ -217,7 +217,7 @@ func TestALoginThatNoIssuerWasAskedAboutStandsAfterItsRequestIsRefused(t *testin
 	release := storetest.HoldConnections(t, process.served.Pool, 0)
 	close(people.proceed)
 	answer := testwait.Receive(t, "the answer of the request whose login was to end", answers)
-	apitest.RequireTryAgain(t, "the request whose login was to end", answer.response.Result(), apicode.DatabaseBusy)
+	apitest.RequireTryAgain(t, "the request whose login was to end", answer.response.Result(), apicode.Overloaded)
 	release()
 	testwait.Receive(t, "the end of the login to return", people.ended)
 	if membership, _, err := process.people.Membership(t.Context(), revokedPerson); err != nil || membership.RefreshToken == "" {
