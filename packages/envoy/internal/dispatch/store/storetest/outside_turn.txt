@@ -9,7 +9,7 @@ internal/dispatch/api/delivery.(*GateReader).recordTaskCarry
 internal/dispatch/api/delivery.(*GateReader).returnTaskHead
 internal/dispatch/api/delivery.(*GateReader).settleMergedJoinedInputs
 internal/dispatch/api/issues.(*Server).commitRunReport
-internal/dispatch/api/issues.(*Server).putIssuePlanUnderSchema
+internal/dispatch/api/issues.(*Server).writePlanInSchema
 internal/dispatch/api/issues.(*issueStateRun).attempt
 internal/dispatch/api/legion.(*Server).mutateTeamTask
 internal/dispatch/api/legion.(*Server).writeTaskWorkflowWait

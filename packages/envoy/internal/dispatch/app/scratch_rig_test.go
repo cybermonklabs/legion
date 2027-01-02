@@ -53,6 +53,7 @@ const (
 	scratchOrigin = "https://dispatch.test"
 	ofACME        = "a-session-of-acme"
 	readOnly      = "a-reader"
+	daemonOfACME  = "the-daemon-of-acme"
 )
 
 type scratchForms struct {
@@ -67,11 +68,14 @@ func newScratchForms(t *testing.T) scratchForms {
 		Active: true, Session: "a-session", ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)),
 		ClientID: ciphertoken.ExchangeClientID, Thumbprint: caller.JKT(),
 	}
-	writer, reader := live, live
+	writer, reader, daemon := live, live, live
 	writer.Person, writer.ProjectScope, writer.Projects, writer.Scope = "alice@example.com", ciphertoken.ProjectScopeNamed, []string{"ACME"}, "dispatch.write"
 	reader.Service, reader.ProjectScope, reader.Scope = "system:serviceaccount:example:reader", ciphertoken.ProjectScopeNone, ciphertoken.ScopeRead
 	broker.Says(ofACME, writer)
+	daemon.Session, daemon.Scope = ciphertoken.LegionDaemonSessionPrefix+"ACME", ciphertoken.ScopeLegionStatus
+	daemon.Person, daemon.ProjectScope, daemon.Projects = writer.Person, writer.ProjectScope, writer.Projects
 	broker.Says(readOnly, reader)
+	broker.Says(daemonOfACME, daemon)
 	account := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(account, []byte("dispatch-account-token"), 0o600); err != nil {
 		t.Fatal(err)
@@ -80,6 +84,10 @@ func newScratchForms(t *testing.T) scratchForms {
 		database := storetest.Open(t)
 		if _, err := database.Pool.Exec(t.Context(), `insert into projects (key, name, default_assignee, visibility, owner) values
 			('ACME', 'Acme', 'bob', 'public', null), ('BRONZE', 'Bronze', 'bob', 'public', null), ('HIDDEN', 'Hidden', 'bob', 'private', 'bob')`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := database.Pool.Exec(t.Context(), `insert into issues (key, project_key, number, title, status, created_by, rank)
+			values ('ACME-1', 'ACME', 1, 'One', 'todo', '{"kind":"user","id":"bob"}', 'U')`); err != nil {
 			t.Fatal(err)
 		}
 		tokens, err := ciphertoken.New(ciphertoken.Options{
