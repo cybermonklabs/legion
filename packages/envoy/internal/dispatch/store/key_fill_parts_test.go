@@ -456,26 +456,24 @@ func TestTheKeyFillNamesARowThatOutlastsItsTablesLongerLimit(t *testing.T) {
 	fill.rowLimit = 2 * deadlock
 	usual := strconv.FormatInt((deadlock / 2).Milliseconds(), 10)
 	long := strconv.FormatInt(fill.rowLimit.Milliseconds(), 10)
+	const rowLimitDetail = "crowded row transaction timeout in milliseconds: "
 	changeRow(t, database, `create function endless_crowded_row() returns trigger language plpgsql as $$
 		begin
 			raise exception 'canceling statement due to statement timeout' using errcode = 'query_canceled',
-				detail = 'crowded row transaction timeout in milliseconds: ' ||
+				detail = '`+rowLimitDetail+`' ||
 					(1000 * extract(epoch from current_setting('transaction_timeout')::interval))::bigint::text;
 		end $$;
 		create trigger endless_crowded_row after update on crowded_block for each row when (old.id = 40) execute function endless_crowded_row()`)
-	sawLongRow := false
 	fill.around = func(_ context.Context, batch func() (bool, error)) (bool, error) {
 		before := len(trace.applied)
 		done, err := batch()
 		if err == nil {
 			trace.applied = trace.applied[:0]
-			sawLongRow = false
 		} else if pgErr := ReadSQLState(err).PgError(); pgErr != nil {
-			if limit, reached := strings.CutPrefix(pgErr.Detail, "crowded row transaction timeout in milliseconds: "); reached {
+			if limit, reached := strings.CutPrefix(pgErr.Detail, rowLimitDetail); reached {
 				want := usual
 				if len(trace.applied) > before {
 					want = long
-					sawLongRow = true
 				}
 				if limit != want {
 					t.Errorf("the trigger read transaction_timeout %s ms, want %s ms", limit, want)
@@ -486,8 +484,9 @@ func TestTheKeyFillNamesARowThatOutlastsItsTablesLongerLimit(t *testing.T) {
 	}
 	var logged bytes.Buffer
 	err := database.fillKeys(testwait.Context(t), slog.New(slog.NewTextHandler(&logged, nil)), nil, []keyFill{fill})
-	if !ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
-		t.Errorf("the fill answers %v, want the row's last cancellation", err)
+	state := ReadSQLState(err)
+	if pgErr := state.PgError(); !state.Is(pgerrcode.QueryCanceled) || pgErr == nil || pgErr.Detail != rowLimitDetail+long {
+		t.Errorf("the fill answers %v, want the row trigger's last cancellation with the %s ms limit", err, long)
 	}
 	for _, words := range []string{"one row of crowded_block, (0,40) ", `\"id\": 40`, "could not finish within " + fill.rowLimit.String(), "its last try ran", "left_out=[crowded_block]"} {
 		if !strings.Contains(logged.String(), words) {
@@ -496,9 +495,6 @@ func TestTheKeyFillNamesARowThatOutlastsItsTablesLongerLimit(t *testing.T) {
 	}
 	if want := slices.Repeat([]string{long}, keyFillRowTries-1); !slices.Equal(trace.applied, want) {
 		t.Errorf("the row's longer transaction limits were %v ms, want %v ms", trace.applied, want)
-	}
-	if !sawLongRow {
-		t.Error("the row trigger never ran with the longer transaction limit")
 	}
 	if record := readKeyFill(t, database, "crowded_block"); record.done {
 		t.Errorf("the fill's record is %+v, want a table that is not done", record)
