@@ -1,10 +1,9 @@
 import { expect, spyOn, test } from "bun:test";
+import type { Version } from "@legion/contracts";
 import { screen } from "@testing-library/react";
 import type { ReactNode } from "react";
-
 import { renderWithQueries } from "../../__tests__/query-provider";
 import { ApiError, api } from "../../api/client";
-import type { Version } from "../../api/types";
 import { useVersionPages } from "./useVersionPages";
 
 const NONE: readonly Version[] = [];

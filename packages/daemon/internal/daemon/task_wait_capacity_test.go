@@ -812,7 +812,7 @@ func interceptReturnedGrant(t *testing.T, cfg *config.Config, board *scratchDisp
 		return nil
 	}
 	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		if request.Method == http.MethodPatch && request.URL.Path == path {
+		if request.Method == http.MethodPatch && request.URL.Path == path && !publishesDesignGates(t, request) {
 			// An owed pass and a reconciliation can check the same reservation.
 			patchMu.Lock()
 			defer patchMu.Unlock()
