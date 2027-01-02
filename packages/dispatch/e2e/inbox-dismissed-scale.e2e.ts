@@ -9,7 +9,7 @@ import {
   countDismissedThreads,
   dismissedPageQuery,
   isDismissedPage,
-  pageBelow,
+  beforeOfPageBelow,
   seedDismissedThreads,
 } from "./dismissed-seed";
 import { expectWindowBounds, openDismissed, readWindow, row, WIDE } from "./dismissed-view";
@@ -67,19 +67,19 @@ test("the Dismissed view draws a window of its rows over thousands dismissed", a
 
     const more = box.locator('[data-inbox-show-more="done"]');
     const third = page.waitForResponse((response) =>
-      isDismissedPage(response, pageBelow(secondAnswer))
+      isDismissedPage(response, beforeOfPageBelow(secondAnswer))
     );
     await more.focus();
     const thirdAnswer = (await (await third).json()) as MyThreadsV2;
     await expect.poll(async () => (await readWindow(box)).loaded).toBe(600);
     await expect(more).toHaveText("Show more");
     const fourth = page.waitForResponse((response) =>
-      isDismissedPage(response, pageBelow(thirdAnswer))
+      isDismissedPage(response, beforeOfPageBelow(thirdAnswer))
     );
     await page.keyboard.press("Enter");
     await fourth;
     await expect.poll(async () => (await readWindow(box)).loaded).toBe(800);
-    expect(nextPages).toEqual([opened.below, pageBelow(secondAnswer), pageBelow(thirdAnswer)]);
+    expect(nextPages).toEqual([opened.below, beforeOfPageBelow(secondAnswer), beforeOfPageBelow(thirdAnswer)]);
 
     await box.evaluate((scroller) => {
       scroller.scrollTop = 0;

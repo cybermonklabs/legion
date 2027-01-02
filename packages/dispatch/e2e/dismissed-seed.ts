@@ -40,8 +40,7 @@ export function isDismissedPage(response: Response, before?: string): boolean {
   return dismissedPageQuery(response.request())?.get("before") === (before ?? null);
 }
 
-/** The `before` that reads the page below this one; undefined when this page is not full. */
-export function pageBelow({ items, limit }: MyThreadsV2): string | undefined {
+export function beforeOfPageBelow({ items, limit }: MyThreadsV2): string | undefined {
   const last = items?.length === limit ? items.at(-1) : undefined;
   return last === undefined ? undefined : `${last.dismissed_at},${last.thread_id}`;
 }
@@ -61,7 +60,7 @@ export async function countDismissedThreads(login = "alice"): Promise<number> {
       { login }
     );
     counted += page.items?.length ?? 0;
-    before = pageBelow(page);
+    before = beforeOfPageBelow(page);
   } while (before !== undefined);
   return counted;
 }

@@ -12,7 +12,7 @@ import {
   listMyReplies,
   patchIssue,
 } from "./api";
-import { countDismissedThreads, isDismissedPage, pageBelow } from "./dismissed-seed";
+import { countDismissedThreads, isDismissedPage, beforeOfPageBelow } from "./dismissed-seed";
 import { row } from "./dismissed-view";
 import { controlRow } from "./filters";
 import { pressDone, typeFilterCount } from "./inbox-filter";
@@ -434,14 +434,14 @@ test("Select all dismisses every row of the group in one request that names each
     await page.mouse.move(0, 0);
     await expect(page).toHaveURL(/[?&]show=done(&|$)/);
     const firstPage = (await (await first).json()) as MyThreadsV2;
-    expect(pageBelow(firstPage)).toBeDefined();
+    expect(beforeOfPageBelow(firstPage)).toBeDefined();
     await expect(rows.first()).toHaveAttribute("aria-setsize", String(INBOX_DISMISSED_PAGE));
     const more = page.locator('[data-inbox-show-more="done"]');
     await expect(more).toHaveText("Show more");
     await more.evaluate((button: HTMLElement) => button.focus({ preventScroll: true }));
     await expect(more).toBeFocused();
     const next = page.waitForResponse((response) =>
-      isDismissedPage(response, pageBelow(firstPage))
+      isDismissedPage(response, beforeOfPageBelow(firstPage))
     );
     await page.keyboard.press("Enter");
     await next;
