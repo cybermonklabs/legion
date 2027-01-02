@@ -143,7 +143,7 @@ func TestASessionsCallIsItsServicesAlone(t *testing.T) {
 		}
 	}
 	require.Equal(t, map[string]bool{
-		"role-service": true, "catchup-answer": true, "fanout-answer": true, "dispatch": true, "operator": true, "audit-read": true,
+		"role-service": true, "catchup-answer": true, "fanout-answer": true, "dispatch": true, "dispatch-listener": true, "operator": true, "audit-read": true,
 		"listener": true, "webhook-listener": true, "session-watch": true, "capture-read": true, "consumer-age": true, "consumer-drill": true,
 	}, stood)
 }
@@ -166,6 +166,7 @@ func TestTheNewServersGiveNothingOfTheOldWay(t *testing.T) {
 	keptByListeners := slices.Concat(kept, []string{
 		"$KV.legion_agents.>", "$KV.envoy_dpop_proofs.>", "$JS.API.STREAM.MSG.GET.KV_envoy_presence", "envoy.roles.v1.send.listener.>",
 	})
+	questions := []string{"envoy.sessions.v1.roles.dispatch.>", "envoy.sends.v1.resolve.dispatch.>"}
 	handOvers := []string{"envoy.roles.v1.pass.send", "envoy.roles.v1.pass.read"}
 	for _, row := range []struct {
 		kind                string
@@ -176,7 +177,13 @@ func TestTheNewServersGiveNothingOfTheOldWay(t *testing.T) {
 			slices.Concat(kept, []string{
 				"notifications.dispatch.>", "notifications.github.>", "$KV.envoy_private_projects.>",
 				"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-events", "envoy.roles.v1.send.dispatch.>",
-			}), nil},
+			}), questions},
+		{natsgrant.KindDispatchListener,
+			slices.Concat(lost, []string{"_INBOX_envoy.dispatch.*.endpoints.>", "$JS.API.STREAM.INFO.KV_envoy_role_leases"}),
+			[]string{
+				"$KV.legion_agents.>", "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS", "notifications.agent.>", "notifications.dispatch.*.*.*",
+				"$JS.API.STREAM.MSG.GET.KV_envoy_presence", "$JS.API.STREAM.INFO.KV_envoy_private_projects", "envoy.roles.v1.send.listener.>",
+			}, questions},
 		{natsgrant.KindListener, lostByListeners, keptByListeners, handOvers},
 		{natsgrant.KindWebhookListener, lostByListeners,
 			slices.Concat(keptByListeners, []string{"notifications.github.>", "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.listener-ci-repairs"}), handOvers},

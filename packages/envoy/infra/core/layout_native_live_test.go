@@ -42,6 +42,7 @@ func loginsOfTheLogAtNative(t *testing.T, l natslayout.Layout) []*rigStatic {
 		families natsgrant.FamilyGrant
 	}{
 		{natsgrant.KindDispatch, natsgrant.FamilyGrantDispatch},
+		{natsgrant.KindDispatchListener, natsgrant.FamilyGrantDispatchListener},
 		{natsgrant.KindListener, natsgrant.FamilyGrantListener},
 		{natsgrant.KindWebhookListener, natsgrant.FamilyGrantListener},
 	} {
@@ -244,14 +245,25 @@ func TestEachProgramReachesItsStoresAtNative(t *testing.T) {
 				switch {
 				case entry == natsgrant.LoginSubject:
 					continue
-				case entry == "$JS.API.INFO", entry == "$JS.API.STREAM.NAMES", entry == "$JS.API.STREAM.LIST":
-					want := 1
-					if !reader && entry != "$JS.API.INFO" {
-						want = 0
+				case entry == "$JS.API.INFO", entry == "$JS.API.STREAM.LIST":
+					require.Empty(t, namedStore(t, entry, ask(entry, nil, 1)[0]))
+					continue
+				case entry == "$JS.API.STREAM.NAMES":
+					asks := natslayout.JetStreamAccount
+					if reader {
+						asks = readsOnlyOf
 					}
-					for _, answer := range ask(entry, nil, want) {
-						require.Empty(t, namedStore(t, entry, answer))
+					var kept []string
+					for name, store := range stores {
+						if store.account == asks {
+							kept = append(kept, name)
+						}
 					}
+					var answer struct {
+						Streams []string `json:"streams"`
+					}
+					require.NoError(t, json.Unmarshal(ask(entry, nil, 1)[0].Data, &answer))
+					require.ElementsMatch(t, kept, answer.Streams, "the stores that %s hears of", program.name)
 					continue
 				case strings.HasPrefix(entry, "$JS.FC."):
 					for name, store := range stores {

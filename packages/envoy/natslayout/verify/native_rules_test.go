@@ -44,15 +44,16 @@ func nativeGrants(t *testing.T) map[string]natsgrant.Permissions {
 		return natslayout.AtNative(kind, natsgrant.FamilyDeny(grant, families))
 	}
 	return map[string]natsgrant.Permissions{
-		natsgrant.KindDispatch:        atNative(natsgrant.KindDispatch, natsgrant.FamilyGrantDispatch),
-		natsgrant.KindListener:        atNative(natsgrant.KindListener, natsgrant.FamilyGrantListener),
-		natsgrant.KindWebhookListener: atNative(natsgrant.KindWebhookListener, natsgrant.FamilyGrantListener),
-		natsgrant.KindDaemon:          daemon,
-		natslayout.KindSession:        session,
-		natslayout.KindProgram:        program,
-		natsgrant.KindCatchupStore:    natsgrant.CatchupStore(),
-		natsgrant.KindRoleStorage:     natsgrant.FamilyDeny(natsgrant.RoleStorage(), natsgrant.FamilyGrantRoleStorage),
-		natsgrant.KindRoleService:     roleServiceWithLiveMail,
+		natsgrant.KindDispatch:         atNative(natsgrant.KindDispatch, natsgrant.FamilyGrantDispatch),
+		natsgrant.KindDispatchListener: atNative(natsgrant.KindDispatchListener, natsgrant.FamilyGrantDispatchListener),
+		natsgrant.KindListener:         atNative(natsgrant.KindListener, natsgrant.FamilyGrantListener),
+		natsgrant.KindWebhookListener:  atNative(natsgrant.KindWebhookListener, natsgrant.FamilyGrantListener),
+		natsgrant.KindDaemon:           daemon,
+		natslayout.KindSession:         session,
+		natslayout.KindProgram:         program,
+		natsgrant.KindCatchupStore:     natsgrant.CatchupStore(),
+		natsgrant.KindRoleStorage:      natsgrant.FamilyDeny(natsgrant.RoleStorage(), natsgrant.FamilyGrantRoleStorage),
+		natsgrant.KindRoleService:      roleServiceWithLiveMail,
 	}
 }
 

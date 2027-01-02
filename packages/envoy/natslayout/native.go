@@ -57,6 +57,9 @@ func declaredStreams() []string {
 	for _, store := range topology.Declared() {
 		streams = append(streams, store.Name())
 	}
+	for _, store := range stores() {
+		streams = append(streams, store.stream)
+	}
 	return streams
 }
 
@@ -143,7 +146,7 @@ var nativeWhys = map[string]string{
 }
 
 var nativeAbsent = []string{
-	natsgrant.KindDispatchListener, natsgrant.KindEdgeListener, natsgrant.KindIntakeReceiver, natsgrant.KindBrokerWake, natsgrant.KindCatchupCensus,
+	natsgrant.KindEdgeListener, natsgrant.KindIntakeReceiver, natsgrant.KindBrokerWake, natsgrant.KindCatchupCensus,
 	natsgrant.KindMeasure, natsgrant.KindProofFrontier, natsgrant.KindOSSVFind, natsgrant.KindOSSVFindConsumers, natsgrant.KindProbe,
 }
 
@@ -261,6 +264,7 @@ func nativePlacements() []Placement {
 		place(natsgrant.KindRoleService, natscred.RoleServiceUser, ClientsAccount),
 		place(natsgrant.KindFanoutAnswer, natscred.FanoutAnswerUser, ClientsAccount),
 		place(natsgrant.KindDispatch, natscred.ServiceUser, ClientsAccount),
+		place(natsgrant.KindDispatchListener, natscred.ServiceUser, ClientsAccount),
 		place(natsgrant.KindOperator, natscred.ServiceUser, ClientsAccount),
 		place(natsgrant.KindAuditRead, natscred.ServiceUser, ClientsAccount),
 		place(natsgrant.KindCatchupStore, natscred.CatchupStoreUser, CatchupStoreAccount),
@@ -328,6 +332,7 @@ func (n *nativeBuilder) clients() {
 			n.service(n.account(r.stream), ClientsAccount, subject, response)
 		}
 	}
+	n.service(JetStreamAccount, ClientsAccount, jsAPI+"STREAM.NAMES", readResponse)
 	for _, family := range clientsFamilies() {
 		if !slices.ContainsFunc(lanesWithoutAClient, func(lane string) bool { return bus.SubjectContains(lane, family) }) {
 			n.service(JetStreamAccount, ClientsAccount, family, Response{})

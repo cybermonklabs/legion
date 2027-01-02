@@ -327,9 +327,10 @@ func AccountWord(account string) string {
 
 // WakeAdvisoriesInbox is the inbox prefix of the wake-advisories subscriber (natsgrant.WakeAdvisories),
 // _INBOX.notifications.wake-advisories: natsgrant.WakeAdvisoriesInbox with the word of JETSTREAM. It
-// lies under _INBOX.<word of JETSTREAM>, which declare streams from JETSTREAM to CLIENTS at each step,
-// so the answers to the subscriber's creates and its consumers' deliveries reach it in CLIENTS. The
-// subscriber names it as its connection's inbox prefix and puts each deliver subject under it.
+// lies under _INBOX.<word of JETSTREAM>, which the two steps of the move carry from JETSTREAM to CLIENTS;
+// StepNative carries this prefix alone, to WAKES. So the answers to the subscriber's creates and its
+// consumers' deliveries reach it in the account where it signs in. The subscriber names it as its
+// connection's inbox prefix and puts each deliver subject under it.
 func WakeAdvisoriesInbox() string {
 	return natsgrant.WakeAdvisoriesInbox(AccountWord(JetStreamAccount))
 }

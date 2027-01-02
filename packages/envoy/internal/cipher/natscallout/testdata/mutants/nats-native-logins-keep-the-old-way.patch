@@ -1,6 +1,7 @@
 # nats-native-logins-keep-the-old-way: the auth service gives each login on the new servers its whole right of today's servers, so Dispatch and the listeners keep what only the old way of delivery needs.
 # package: ./internal/cipher/natscallout/
 # must fail: TestTheNewServersGiveNothingOfTheOldWay/dispatch
+# must fail: TestTheNewServersGiveNothingOfTheOldWay/dispatch-listener
 # must fail: TestTheNewServersGiveNothingOfTheOldWay/listener
 # must fail: TestTheNewServersGiveNothingOfTheOldWay/webhook-listener
 --- a/packages/envoy/internal/cipher/natscallout/decide.go

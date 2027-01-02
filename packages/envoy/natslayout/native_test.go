@@ -146,6 +146,16 @@ func TestAnUnknownStoreStopsTheNativeLayout(t *testing.T) {
 		_, err := nativeStores(append(declaredStreams(), "KV_envoy_zz"))
 		require.ErrorContains(t, err, "KV_envoy_zz")
 	})
+	t.Run("each-store-of-the-move-is-asked-about", func(t *testing.T) {
+		t.Parallel()
+		for _, step := range []Step{StepFirstHold, StepContainment} {
+			for _, account := range declared(t, step, Inputs{}).Accounts {
+				if account.JetStream != nil {
+					require.Subset(t, declaredStreams(), account.JetStream.Streams, "the stores of %s at %s", account.Name, step)
+				}
+			}
+		}
+	})
 	for _, entry := range []string{
 		"$JS.API.STREAM.INFO.KV_envoy_privacy_answer", "$JS.API.STREAM.CREATE.KV_envoy_sessions", "$KV.envoy_sessions.>", "envoy.intake.deliveries.>",
 	} {

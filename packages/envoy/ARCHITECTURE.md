@@ -3168,7 +3168,7 @@ The six share one module, which pins their dependency versions, and one image; t
   The two steps of the move have no place for them.
   At `native` the notification stream stands alone in `JETSTREAM`, so nobody can have a copy of another store delivered onto a subject that it keeps.
   Dispatch, the listeners and the small readers watch their buckets at plain `_INBOX` addresses, and a login's answers can come from one account only: each bucket that a login of `CLIENTS` watches stands in `CISTATE`, which alone delivers there.
-  The notification stream delivers to Dispatch at addresses of its own (`bus.LogInboxes`), and every other reader of it pulls.
+  The notification stream delivers to Dispatch at addresses of its own (`bus.LogInboxes`) and to the reader of the wake advisories in `WAKES`, and every other reader of it pulls.
   A program has an account of its own there only where a rule keeps it from `CLIENTS`: the daemon, whose answers no other program may hear, ClickHouse, the reader of the wake advisories and the audit's drill.
   What this document says of a layout step, of the first hold or of the containment cut is about the two steps of that move, `first-hold` and `containment`, unless it names `native`.
   At `native` Dispatch and the listeners have only what `natslayout.AtNative` leaves of their right, in Cipher's answer as in the declaration: what the old way of delivery needs is cut there, so no crossing carries it.

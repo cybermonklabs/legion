@@ -29,6 +29,7 @@ func programsOnNewServers() []program {
 		"KV_envoy_role_groups_copy", "KV_envoy_presence", "KV_envoy_private_projects"}
 	dispatch := []string{"ENVOY_NOTIFICATIONS", "KV_envoy_ci_state", "KV_envoy_merge_state", "KV_envoy_private_projects",
 		"KV_envoy_webhook_redelivery", "KV_envoy_presence", "KV_envoy_transfers"}
+	besideDispatch := []string{"ENVOY_NOTIFICATIONS", "KV_legion_agents", "KV_envoy_private_projects", "KV_envoy_presence", "KV_envoy_transfers"}
 	fanout := []string{"ENVOY_NOTIFICATIONS", "ENVOY_MAILBOXES", "KV_envoy_session_records", "KV_envoy_fanout", "KV_envoy_fanout_liveness",
 		"KV_envoy_presence", "KV_envoy_private_projects", "KV_legion_agents"}
 	moveTool := []string{"ENVOY_NOTIFICATIONS", "KV_envoy_session_records", "KV_envoy_fanout", "KV_envoy_transfers"}
@@ -41,6 +42,8 @@ func programsOnNewServers() []program {
 		{kind: config.NATSRoleService, user: "role-service", account: "CLIENTS", inbox: natsgrant.RoleServiceInbox, right: natsgrant.RoleService()},
 		{kind: config.NATSDispatch, user: "service", account: "CLIENTS", inbox: "_INBOX_envoy.dispatch.example-hub",
 			describes: append(slices.Clone(dispatch), "ENVOY_CI_COPIES", "ENVOY_CI_RECEIPTS"), reads: dispatch},
+		{kind: config.NATSDispatchListener, user: "service", account: "CLIENTS", inbox: "_INBOX",
+			describes: append(slices.Clone(besideDispatch), "KV_envoy_listener", "KV_envoy_ci_state", "KV_envoy_merge_state", "KV_envoy_dpop_proofs"), reads: besideDispatch},
 		{kind: config.NATSSessionMove, user: "service", account: "MOVETOOL", inbox: natsgrant.SessionMoveInbox,
 			right: natsgrant.SessionMove(), describes: moveTool, reads: moveTool},
 		{kind: config.NATSTopology, user: "service", account: "TOPOLOGY", inbox: natsgrant.TopologyInbox,
@@ -179,7 +182,7 @@ func TestAKindWithoutAnAccountIsRefusedOnTheNewServersAlone(t *testing.T) {
 	s.start(t, s.onBothSets())
 	s.awaitIn(t, s.native.url(), program{kind: config.NATSRoleService, user: "role-service", inbox: natsgrant.RoleServiceInbox})
 	without := []config.NATSServiceKind{
-		config.NATSBrokerWake, config.NATSDispatchListener, config.NATSEdgeListener, config.NATSIntakeReceiver, config.NATSJSRead,
+		config.NATSBrokerWake, config.NATSEdgeListener, config.NATSIntakeReceiver, config.NATSJSRead,
 		config.NATSMeasure, config.NATSOSSVFind, config.NATSOSSVFindConsumers, config.NATSProbe, config.NATSProofFrontier,
 	}
 	for _, p := range everyProgramAs() {

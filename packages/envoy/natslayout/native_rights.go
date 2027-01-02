@@ -12,12 +12,13 @@ import (
 )
 
 // AtNative is what a login of kind may do on the servers of StepNative, where grant is what it may do elsewhere.
-// Dispatch and the listeners lose there what only the old way of delivery needs: its stores, the readers of
-// sessions, each change of a store, a listener's answers to Dispatch, which also writes to the log, and what a
-// listener does for the role service beside the calls that it makes to it. They write no wake there, which fan-out
-// and the role service do, and nothing on the lanes that a listener kept for itself. The leader-move login also
-// reaches the stores that move with the log. Each other kind keeps its grant; the operator's right there is
-// OperatorAtNative.
+// Dispatch and the listeners, the one beside Dispatch among them, lose there what only the old way of delivery
+// needs: its stores, the list of the log's readers and what paused, reset or acknowledged a session's one, each
+// change of a store, a listener's half of the endpoints that Dispatch asks, which the read service answers there,
+// and what a listener does for the role service beside the calls that it makes to it. They write no wake there,
+// which fan-out and the role service do, and nothing on the lanes that a listener kept for itself. The leader-move
+// login also reaches the stores that move with the log. Each other kind keeps its grant; the operator's right
+// there is OperatorAtNative.
 func AtNative(kind string, grant natsgrant.Permissions) natsgrant.Permissions {
 	if kind == natsgrant.KindStepDown {
 		grant.Publish = slices.Clone(grant.Publish)
@@ -29,7 +30,7 @@ func AtNative(kind string, grant natsgrant.Permissions) natsgrant.Permissions {
 		}
 		return grant
 	}
-	if !slices.Contains([]string{natsgrant.KindDispatch, natsgrant.KindListener, natsgrant.KindWebhookListener}, kind) {
+	if !slices.Contains([]string{natsgrant.KindDispatch, natsgrant.KindDispatchListener, natsgrant.KindListener, natsgrant.KindWebhookListener}, kind) {
 		return grant
 	}
 	passed := natsgrant.RolePassListener()
@@ -37,7 +38,9 @@ func AtNative(kind string, grant natsgrant.Permissions) natsgrant.Permissions {
 	grant.Publish = slices.DeleteFunc(slices.Clone(grant.Publish), func(entry string) bool {
 		return ofTheOldWay(entry) || slices.Contains(old, entry) || (kind == natsgrant.KindDispatch && slices.Contains(listenersStores, calledStream(entry)))
 	})
-	grant.Subscribe = slices.DeleteFunc(slices.Clone(grant.Subscribe), func(entry string) bool { return slices.Contains(passed.Subscribe, entry) })
+	grant.Subscribe = slices.DeleteFunc(slices.Clone(grant.Subscribe), func(entry string) bool {
+		return slices.Contains(passed.Subscribe, entry) || strings.HasSuffix(entry, " "+bus.DispatchEndpointsQueue)
+	})
 	grant.PublishDeny = append(slices.Clone(grant.PublishDeny), lanesWithoutAClient...)
 	return grant
 }
