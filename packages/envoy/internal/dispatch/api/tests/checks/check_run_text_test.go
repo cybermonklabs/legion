@@ -45,12 +45,17 @@ func TestThePullRequestsThatTheTextOfACheckRunNames(t *testing.T) {
 		"#99999999999999999999 and #2147483648 and #0":                        nil,
 	} {
 		var named []string
-		for _, pull := range checkkit.PullRequestsNamedForTest(own, text) {
+		pulls, _ := checkkit.ItemsNamedForTest(own, text)
+		for _, pull := range pulls {
 			named = append(named, fmt.Sprintf("%s#%d", pull.Repo, pull.Number))
 		}
 		if !slices.Equal(named, want) {
 			t.Errorf("%q names %v, want %v", text, named, want)
 		}
+	}
+	const branch = "Merge legion%2Finfra-7"
+	if _, keys := checkkit.ItemsNamedForTest(own, branch); !slices.Equal(keys, []string{"INFRA-7"}) {
+		t.Errorf("%q names the issues %v, want INFRA-7", branch, keys)
 	}
 }
 
@@ -79,7 +84,7 @@ func TestTheTextOfACheckRunNamesNoHiddenItem(t *testing.T) {
 	rows := []struct {
 		name, title, summary string
 		seed                 func(t *testing.T, number int, head string)
-		withheld             bool
+		mapped, withheld     bool
 	}{
 		{name: "a text that names nothing", title: "2 tests failed", summary: "TestTheHiddenWork is red in UTF-8"},
 		{name: "a text that names a pull request of the reader's", title: "Conflict", summary: fmt.Sprintf("conflicts with #%d", landedSeen)},
@@ -102,8 +107,9 @@ func TestTheTextOfACheckRunNamesNoHiddenItem(t *testing.T) {
 					values ($1, $2, 'gh-readonly-queue/main/pr', 'base')`, repo, head)
 			}},
 		{name: "the commit of a merge group that only its run names", title: "2 tests failed", withheld: true,
-			seed: func(t *testing.T, _ int, head string) {
-				apitest.SeedExec(t, rig.Database, "the run of the merge group", `update ci_workflow_runs set event = 'merge_group' where head_sha = $1`, head)
+			seed: func(t *testing.T, number int, head string) {
+				suite := int64(8000 + number)
+				record.WorkflowRun(repo, head, suite, apitest.CiWorkflowPath, "merge_group", suite, 1, apitest.CiSuiteStartedAt)
 			}},
 		{name: "the commit of a staging", title: "2 tests failed", withheld: true,
 			seed: func(t *testing.T, _ int, head string) {
@@ -111,17 +117,23 @@ func TestTheTextOfACheckRunNamesNoHiddenItem(t *testing.T) {
 					head, "automation/merge-bot/0198c0de-0000-7000-8000-000000000001/1")
 			}},
 		{name: "a commit that landed a hidden pull request", title: "2 tests failed", seed: landAt(landedHidden), withheld: true},
+		{name: "the second of two jobs, which names nothing", title: "2 tests failed", mapped: true},
+		{name: "the second of two jobs, which names a hidden number", title: fmt.Sprintf("Conflict with #%d", hiddenPull), mapped: true, withheld: true},
 	}
+	storeCIJobMap(t, rig.Database, ciMapUnit, ciMapRace)
 	issues := make([]string, len(rows))
 	for i, row := range rows {
 		number, head := 100+i, fmt.Sprintf("%040x", 100+i)
 		issues[i] = rig.Issue(t, apitest.BrokerTestProject, row.name, nil)
+		job, runs := "runme", []map[string]any{apitest.CompletedRun(int64(7000+i), "runme", "failure")}
+		if row.mapped {
+			job, runs = ciMapOldJob, []map[string]any{apitest.CompletedRun(int64(7100+i), ciMapUnit, "failure"), apitest.CompletedRun(int64(7000+i), ciMapRace, "failure")}
+		}
 		apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+issues[i], "verification.md",
-			apitest.CiCheckBlock("k1", `negative_control="Make the fixture fail." ci_check="runme"`))
+			apitest.CiCheckBlock("k1", `negative_control="Make the fixture fail." ci_check="`+job+`"`))
 		apitest.WriteHead(t, rig.Database, repo, number, head, "open", issues[i])
-		run := apitest.CompletedRun(int64(7000+i), "runme", "failure")
-		run["output"] = map[string]any{"title": row.title, "summary": row.summary}
-		apitest.DeliverCIRuns(t, record, repo, head, []map[string]any{run})
+		runs[len(runs)-1]["output"] = map[string]any{"title": row.title, "summary": row.summary}
+		apitest.DeliverCIRuns(t, record, repo, head, runs)
 		if row.seed != nil {
 			row.seed(t, number, head)
 		}

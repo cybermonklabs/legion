@@ -87,7 +87,7 @@ var CiListsUnheldSuiteForTest = ciListsUnheldSuite
 
 var CiMappedResultForTest = ciMappedResult
 
-var PullRequestsNamedForTest = pullRequestsNamed
+var ItemsNamedForTest = itemsNamed
 
 const CiNeverSupersededForTest = CiNeverSuperseded
 

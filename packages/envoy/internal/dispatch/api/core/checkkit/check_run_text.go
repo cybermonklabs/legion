@@ -56,13 +56,11 @@ func checkRunTextsWithheld(ctx context.Context, q store.Queryer, results []*disp
 	var pulls []delivery.PullRequestKey
 	var issues []string
 	for i, result := range results {
-		said := unescaped(result.CheckRuns.Said)
 		known[i] = []delivery.PullRequestKey{{Repo: *result.CommitRepo, Number: result.CheckRuns.PullRequest}}
 		for _, number := range landed[i] {
 			known[i] = append(known[i], delivery.PullRequestKey{Repo: *result.CommitRepo, Number: number})
 		}
-		named[i] = pullRequestsNamed(*result.CommitRepo, said)
-		keys[i] = attributiontext.Keys(strings.ToUpper(said))
+		named[i], keys[i] = itemsNamed(*result.CommitRepo, result.CheckRuns.Said)
 		pulls, issues = append(append(pulls, known[i]...), named[i]...), append(issues, keys[i]...)
 	}
 	viewer, _ := core.ViewerFrom(ctx)
@@ -125,6 +123,11 @@ var (
 		`([0-9]+(?:\s*(?:,\s*and|,|;|&|\+|/|and|or)\s*#?[0-9]+)*)`)
 	digits = regexp.MustCompile(`[0-9]+`)
 )
+
+func itemsNamed(repository, text string) (pulls []delivery.PullRequestKey, issues []string) {
+	text = unescaped(text)
+	return pullRequestsNamed(repository, text), attributiontext.Keys(strings.ToUpper(text))
+}
 
 func unescaped(text string) string {
 	text = html.UnescapeString(text)
