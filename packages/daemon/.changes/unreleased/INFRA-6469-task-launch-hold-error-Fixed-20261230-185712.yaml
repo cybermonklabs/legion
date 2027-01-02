@@ -1,8 +1,0 @@
-kind: Fixed
-body: >-
-  A task launch held at its last check before its worker starts now reports what holds it. Previously a
-  pause of the project, a stop of the issue or a failed store read at that check reported the project
-  release instead.
-time: 2026-12-30T18:57:12Z
-custom:
-  Issue: INFRA-6469

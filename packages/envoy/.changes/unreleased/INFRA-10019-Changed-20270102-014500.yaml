@@ -1,5 +1,0 @@
-kind: Changed
-body: The fill of the access keys takes the followers of a question right after the questions, so they aren't left without a key for most of the fill.
-time: 2027-01-02T01:45:00.000000Z
-custom:
-  Issue: INFRA-10019

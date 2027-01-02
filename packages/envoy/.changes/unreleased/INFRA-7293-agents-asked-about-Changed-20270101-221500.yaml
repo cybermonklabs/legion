@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  A read of an issue, an issue list, an ask or the Inbox checks which agents its reader may see for the agents that the answer shows, and no longer for every agent that the listener lists. Only an issue list narrowed by `route_status` still checks every agent. The answers stay the same.
-time: 2027-01-01T22:15:00Z
-custom:
-  Issue: INFRA-7293

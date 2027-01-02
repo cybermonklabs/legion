@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A long document that people typed in the editor no longer takes minutes to open on a slow computer.
-time: 2027-01-01T03:30:00Z
-custom:
-  Issue: INFRA-7364

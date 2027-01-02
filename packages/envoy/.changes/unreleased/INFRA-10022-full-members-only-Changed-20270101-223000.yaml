@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  Three more routes that neither the web page nor the `dispatch` command calls are served to full members only: a limited member, also with a personal token, and an agent or a daemon whose token acts for one, gets 403 `RESTRICTED_MEMBER` before a row is read. Where the route's own caller rule refuses them first, that refusal stays. Nothing changes for anyone else. The three routes: `GET /api/v1/settings/new-issue`, `GET /api/v2/ci-verification` and `GET /api/v2/me/invocations/{id}`. The new-issue settings stay open to a limited member at `GET /api/v2/settings/new-issue`.
-time: 2027-01-01T22:30:00Z
-custom:
-  Issue: INFRA-10022

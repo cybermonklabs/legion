@@ -1,3 +1,0 @@
-go test fuzz v1
-[]byte("a0BX8ZB098000872001B")
-uint16(59)

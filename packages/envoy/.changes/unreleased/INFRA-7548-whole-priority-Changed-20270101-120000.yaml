@@ -1,9 +1,0 @@
-kind: Changed
-body: |-
-  The unpaged list of one priority (`GET /api/v1/issues?advances=<id>`) answers sooner. While it holds
-  fewer than 12,000 issues, it no longer reads its first 50 issues on their own. An unpaged issue list of
-  500 to 3,999 issues, and the list of one priority up to 11,999, is encoded and compressed on up to
-  three CPUs at one time. The answers keep their bytes, and a compressed answer is one gzip member.
-time: 2027-01-01T12:00:00Z
-custom:
-  Issue: INFRA-7548

@@ -1,8 +1,0 @@
-kind: Changed
-body: |-
-  The deploy that shipped a pull request is stored on the pull request's own row, and the merge bot's judgement, its claims and the current merge queue are stored in fewer tables. Triggers keep the earlier tables equal, so a server of the release before works beside this one.
-  Thirteen new indexes are built while their tables stay in use. The other indexes, on fifteen tables that hold less than 16 MB in production, hold up the writes to their table for a moment, and on the merge bot's `merge_bot_stagings` and `merge_bot_staging_prefixes` the reads too.
-  Dispatch now prunes the delivery change log also where no delivery settings are saved, and in small batches.
-time: 2026-12-28T18:45:00Z
-custom:
-  Issue: INFRA-10020

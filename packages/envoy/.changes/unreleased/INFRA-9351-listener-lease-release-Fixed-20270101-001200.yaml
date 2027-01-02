@@ -1,5 +1,0 @@
-kind: Fixed
-body: Two releases of a listener's lease at the same time write one release, and the second returns at once. Before, the second one could end the process with a nil pointer. Only a test is known to have done that.
-time: 2027-01-01T00:12:00Z
-custom:
-  Issue: INFRA-9351

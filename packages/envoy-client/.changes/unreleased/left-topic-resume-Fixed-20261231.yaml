@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  A refused message no longer holds a session's resume point back once the session and its subagents
-  have left the message's topic. Before, the point stood still, and each start asked for everything
-  after it.
-time: 2026-12-31T04:00:00Z
-custom:
-  Issue: INFRA-8612

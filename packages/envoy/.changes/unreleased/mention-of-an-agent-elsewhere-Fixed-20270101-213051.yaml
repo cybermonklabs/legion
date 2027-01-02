@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  A limited member who mentions an agent of another project in a comment reads the same as for an id that no agent has.
-  Once the delivery had ended, its `deliveries[]` and the events of the issue named the session for the first alone, and the `deliveries[]` gave a `resolve_error` for the second.
-  Now neither names a session, neither has a `resolve_error`, and both fail for the same reason before Dispatch asks the listener. A full member's mentions are as before.
-time: 2027-01-01T21:30:51Z
-custom:
-  Issue: mention-of-an-agent-elsewhere

@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  A closed document no longer stays in memory, uncounted, because its last edit waited for a missing one. Before, the idle database connection that stored such an edit kept the document until it stored another edit, or, by default, for up to 30 minutes.
-  An edit that Dispatch refuses before it starts, such as one of a closed issue, no longer leaves its loaded copy of the document on an idle database connection.
-  A document room that failed no longer keeps its closed document in memory for an edit that waited for a missing one.
-  A document that closed before Dispatch stored its latest version, and opened again for that, closes as soon as the version is stored. Before, it stayed open for up to 90 seconds.
-time: 2027-01-01T01:30:00Z
-custom:
-  Issue: INFRA-7364

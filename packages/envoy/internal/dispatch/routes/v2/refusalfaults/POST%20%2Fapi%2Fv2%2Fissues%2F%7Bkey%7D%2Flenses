@@ -1,7 +1,0 @@
-INVALID_ATTRIBUTE_VALUE lens visibility invalid
-INVALID_POINTER lens pointer invalid
-LENS_INPUT lens input invalid
-LENS_KIND_REQUIRED lens kind missing
-NODE_GONE lens target gone
-NOT_FOUND reference node missing
-VISIBILITY_WIDER_THAN_PARENT lens visibility wider than parent

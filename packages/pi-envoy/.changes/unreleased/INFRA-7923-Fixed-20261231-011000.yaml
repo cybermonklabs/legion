@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  The first tool call of a long resumed session that someone watches in Dispatch no longer stops the terminal while the extension reads the start times of all earlier calls: 1 second at 340,000 entries, 5 to 6 seconds at 975,000. The extension now reads them in short slices before the session's first model request, which goes out later by that time.
-time: 2026-12-31T01:10:00Z
-custom:
-  Issue: INFRA-7923

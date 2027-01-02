@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  When the first read of an issue's conversation tree fails, its **Retry** stays in place while
-  the read it sent is out, keeps the focus, and says it is busy. Every **Retry** of a failed read
-  says it is busy while its read is out.
-time: 2027-01-01T18:28:56Z
-custom:
-  Issue: INFRA-1253

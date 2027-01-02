@@ -1,7 +1,0 @@
-kind: Changed
-body: |-
-  The session saves the start of a person's command only where its records show no earlier start, in
-  one step.
-time: 2026-12-31T06:00:00Z
-custom:
-  Issue: INFRA-8612

@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  While a project is private, a reply in a person's conversation with an agent follows the rule that `GET /api/v1/messages/{id}` has for messages. This holds for the rows and counts of the Inbox, `GET /api/v1/me/replies` and `GET /api/v2/me/threads`, for the unread replies and the messages of an agent, for the reply that a delivery attempt names, for the count of answers to a broadcast, and for marking as read, dismissing, restoring and answering. An agent that answers is told that the person has the answer in their Inbox only where they find it there. `GET /api/v1/me/agents/state` answers a person with many agents faster while a project is private. `GET /api/v1/broadcasts` and `GET /api/v2/broadcasts` answer faster then, too, where many broadcasts were sent. `GET /api/v2/me/threads?state=dismissed` refuses an `after` with `POSITION_INVALID` where every conversation dismissed later is one that the person does not find in that list. A dismissed conversation still comes back with each new reply. While no project is private, every answer is as before.
-time: 2026-12-31T14:30:00Z
-custom:
-  Issue: INFRA-7291

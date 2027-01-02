@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  On Kubernetes an agent of a role that a plan defines starts again when the issue's architect or another agent started the pod.
-  The daemon left the place of such an agent out of each pod that another agent's start or an update made, so the agent stayed queued and the pod was replaced again and again.
-time: 2027-01-01T17:01:04Z
-custom:
-    Issue: INFRA-8609

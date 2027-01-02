@@ -1,9 +1,0 @@
-kind: Added
-body: |-
-  A session of package `nativeclient` gets the unread mail of the sessions that it replaced, before its own. Each
-  message names in `Mail.Session` the session in whose mailbox it lies, and in `Mail.HandledElsewhere` whether another
-  session has handled it. `SessionMailStatus` has each mailbox that is read. At most 16 messages of replaced sessions
-  are open or handled without a receipt at one time.
-time: 2027-01-01T10:45:00Z
-custom:
-  Issue: INFRA-9024

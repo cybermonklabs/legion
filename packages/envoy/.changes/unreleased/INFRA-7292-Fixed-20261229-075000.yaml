@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  The list of what a person wrote and received (`GET /api/v1/people/{login}/nodes` and
-  `GET /api/v2/nodes?person=`) reads about a seventh of what it read. It leaves out the kinds that the
-  list never shows before it looks at their state, checks all comments in one pass, and loads text for
-  the page alone. The answers are the same.
-time: 2026-12-29T07:50:00Z
-custom:
-  Issue: INFRA-7292

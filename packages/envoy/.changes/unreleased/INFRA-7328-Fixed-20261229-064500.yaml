@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  The secrets broker's general and container JSON body readers, signed-record value reader and
-  listener Dispatch-frame reader refuse non-whitespace after the value. A delegated token's
-  `/api/v2` write whose body is not one JSON object gets `400 INVALID_JSON` before any rule on its
-  members. `null` counts as an object with no members.
-time: 2026-12-29T06:45:00Z
-custom:
-  Issue: INFRA-7328

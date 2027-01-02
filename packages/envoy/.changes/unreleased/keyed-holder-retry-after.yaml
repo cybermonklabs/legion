@@ -1,5 +1,0 @@
-kind: Fixed
-body: A request that loses its idempotency-key claim returns Retry-After with its conflict response, so the client can retry under the same key. The response no longer claims that the interrupted attempt did no work.
-time: 2026-12-29T09:20:00Z
-custom:
-  Issue: keyed-holder-retry-after

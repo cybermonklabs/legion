@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  With `Dispatch-Trees: 1`, the reads of a run's report give `field_trees`, `GET /api/v2/issues/{key}/workflow`
-  gives them beside each attempt's report, and `GET /api/v2/going-runs/{id}` gives `words_tree`.
-time: 2026-12-31T16:25:00Z
-custom:
-  Issue: INFRA-7366

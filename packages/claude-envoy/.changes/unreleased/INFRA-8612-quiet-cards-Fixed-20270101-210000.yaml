@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  On Envoy's native path, a message that another session handled is kept whole while it waits for the
-  agent, however many wait. From the fifth on, the agent got a line that could cut a long message
-  short, that a Stop did not reach, and that stayed when the session lost the message's project.
-time: 2027-01-01T21:00:00Z
-custom:
-  Issue: INFRA-8612

@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A merge-bot staging tested on the build service no longer holds its repository for ever when no bot can read its build. Each pass of a bot whose read of the build gives no error now stamps the push with the database time (`merge_bot_staging_pushes.build_read_at`, a new column). After a pass that fails, the bot ends the staging `stalled` when no bot stamped its sent push for 30 minutes after the send or the last stamp, so one bot whose reads all fail does not end a build that another bot reads. Such a bot claims the next staging step only after a longer wait, so a bot that can read the build claims it first. A stamp waits for a stalled end that holds the staging's row and stamps nothing where the end ended the staging. The end refuses a push whose build journal holds an admission, a worker copy of a Job or a pod, also one that another bot wrote after the read that judged the stall: such a start now waits for the staging's row while an end holds it.
-time: 2027-01-01T21:14:17Z
-custom:
-  Issue: INFRA-7964

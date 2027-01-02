@@ -1,7 +1,0 @@
-kind: Added
-body: |-
-    `dispatch read --issue <KEY>` shows the issue's check-in on one line after the open asks: its thread, the agent session and its title, the interval, the state, the next due time, and `Silent` or `Not reminded` with how long, as `Check-in: dispatch://ABC-1/comment/<thread> · <session> (<title>) · every 2 h · active · next due <time> · Silent 3 h`.
-    An issue without a check-in has no line. A Dispatch that does not give an issue's check-in shows `Check-in: not shown: this Dispatch does not give an issue's check-in`, and a read at a past time leaves the check-in out.
-time: 2027-01-01T20:54:24Z
-custom:
-    Issue: INFRA-10248

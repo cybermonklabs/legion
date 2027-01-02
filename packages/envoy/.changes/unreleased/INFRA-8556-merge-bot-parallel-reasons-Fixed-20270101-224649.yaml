@@ -1,6 +1,0 @@
-kind: Fixed
-body: >-
-  The merge bot's two readiness reads, `merge_bot_readiness_sightings` and `merge_bot_first_readiness_history`, are marked parallel safe, since neither writes, uses a temporary table or changes a setting. The check of the request role's functions names why its two writers, `merge_bot_record_first_readiness` and `merge_bot_repair_first_readiness`, are not, so the check passes on `main` again.
-time: 2027-01-01T22:46:49Z
-custom:
-  Issue: INFRA-8556

@@ -1,9 +1,0 @@
-kind: Changed
-body: |-
-  Agents still search for earlier answers before asking a person in Dispatch, and use them to
-  decide whether and what to ask, but post neither the list nor a summary of it where the person
-  reads: not in the ask, its thread, a comment, a message or a document the ask links.
-  `dispatch ask` and `dispatch issue` say so in their pointer to the decision-support skill.
-time: 2027-01-01T15:33:37Z
-custom:
-  Issue: INFRA-10544

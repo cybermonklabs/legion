@@ -1,2 +1,0 @@
-v2 problem v2 SESSION_UNRECORDED 503, v1 none	503	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#session_unrecorded","title":"Service Unavailable","status":503,"detail":"m","code":"SESSION_UNRECORDED","error":"m"}
-v2 v2 SESSION_UNRECORDED 503, v1 none	503	application/json	{}	{"code":"SESSION_UNRECORDED","error":"m"}

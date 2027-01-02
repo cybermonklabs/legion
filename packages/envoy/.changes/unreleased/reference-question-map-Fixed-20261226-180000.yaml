@@ -1,5 +1,0 @@
-kind: Fixed
-body: Dispatch removes question links from a cached source map when a refreshed read says the source belongs to no document, while keeping links during transport failures and restoring them after a later successful read.
-time: 2026-12-26T18:00:00Z
-custom:
-  Issue: INFRA-7284

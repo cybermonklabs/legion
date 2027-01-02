@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  When Dispatch cannot read its stored list of agent sessions, the Inbox and `GET /api/v2/asks` still answer each reply's text, mentions and deliveries as they were at one moment.
-time: 2026-12-29T07:01:00.000000000Z
-custom:
-    Issue: ask-lists-one-snapshot

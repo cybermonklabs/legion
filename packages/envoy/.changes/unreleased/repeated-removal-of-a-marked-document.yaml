@@ -1,6 +1,0 @@
-kind: Fixed
-body: >-
-  A repeat of `DELETE /api/v2/artifacts/{id}` gets its kept `204` after its caller lost the project only if the first
-  request removed the document. For a document that an earlier build had only marked deleted it now answers `404`, as
-  for every other document that the caller no longer sees.
-time: 2027-01-01T01:40:00Z

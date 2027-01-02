@@ -1,8 +1,0 @@
-kind: Fixed
-body: >-
-  The state's admission.blocked now names only the waits on open children that admission judges.
-  Previously, under the task workflow, it named a parent waiting on its open children that admission
-  does not hold it for.
-time: 2026-12-30T19:02:18Z
-custom:
-  Issue: INFRA-6469

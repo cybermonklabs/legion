@@ -1,9 +1,0 @@
-kind: Changed
-body: |-
-  The merge window judges a draft pull request as any other, so its check tells its author
-  early that a pull request of higher rank holds it. A draft holds nobody: no conflict with it
-  holds another pull request, a merge group in flight stops counting it once it is a draft, and
-  the queue cap gives it no place.
-time: 2026-12-30T23:58:41Z
-custom:
-    Issue: INFRA-7964

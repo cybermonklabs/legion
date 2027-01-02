@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A private API document edit canceled before COMMIT no longer fails the shared room or disconnects other editors. Pending browser updates and author credit remain owed, while the canceled edit is rolled back and never published. A failed before-commit step follows the same rule, and so does a COMMIT that PostgreSQL refuses with an error that proves the rollback, such as a failed constraint, a deadlock, or a cancel because the client left: the other editors' edits go on instead of being answered 503 once. A settlement that already exposed a repair still fails and reloads the room when that repair is not stored, before it releases waiting writers. A sent COMMIT whose answer is lost, or is an error that can also follow a stored commit, still fails and reloads the room because its durable outcome is unknown.
-time: 2026-12-29T15:15:00Z
-custom:
-  Issue: INFRA-7287

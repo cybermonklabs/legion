@@ -1,9 +1,0 @@
-kind: Added
-body: |-
-  The project's controller ends the pod of an issue with `legion controller delete-pod --issue <KEY> --reason <why>`. The daemon keeps a pod that answers while it holds known unsent reports.
-  After a delete, the agents go on with their tasks in a new pod, also after the daemon had stopped starting it. Work that was not pushed is lost with the pod's disk, unless the new pod keeps the volume.
-  `legion controller retry` also takes `--issue <KEY>` or `--all`, for issues whose pod the daemon stopped starting.
-  The contract entry is `20270101220252` (`issue-pod-delete`).
-time: 2027-01-01T06:50:00Z
-custom:
-    Issue: INFRA-8609

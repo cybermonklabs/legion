@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  Correcting an issue's repository starts unfinished tasks that use it in a new attempt.
-  Dispatch keeps the earlier launches and reports in the issue's workflow history.
-  Reviews of the pull request that opened the issue keep working on that pull request.
-time: 2027-01-01T05:12:02Z
-custom:
-    Issue: INFRA-3570

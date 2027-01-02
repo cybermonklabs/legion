@@ -1,7 +1,0 @@
-kind: Changed
-body: |-
-  No Dispatch server listens on the PostgreSQL channel `dispatch_events` any more. The relay of the live feeds held a connection of its own for it while a page was open; now the process's own read of the event log, every 125 ms, wakes the relay as it wakes every other reader. An open page shows an event up to about 125 ms later than before.
-  A process with the `api` role so opens one connection fewer. The connection count keeps that one, `dispatch-event-relay`, because a server of the release before still opens it during a rolling update. The insert triggers of `events` and `search_items_queue` stay for the same reason.
-time: 2026-12-31T22:52:19Z
-custom:
-  Issue: INFRA-7177

@@ -1,4 +1,0 @@
-["TestTheTaskProgressWorkerHooksAreMountedOnlyUnderTestHooks"]	300
-["TestThisBuildWritesATasksIssueIntoAPlanThatHoldsNone"]	300
-["TestWorkflowChangesAnswersEachWriteOnce"]	300
-["TestWorkflowChangesListThePlanAndAcceptanceWritesOfADay"]	300

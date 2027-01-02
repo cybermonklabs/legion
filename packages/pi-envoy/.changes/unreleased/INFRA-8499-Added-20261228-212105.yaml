@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  The extension labels Oh My Pi's notice of the tools that it runs as commands ("Oh My Pi tool command mount notice") in the session messages it sends to Dispatch, beside the older device notice.
-time: 2026-12-28T21:21:05Z
-custom:
-  Issue: INFRA-8499

@@ -1,5 +1,0 @@
-kind: Changed
-body: "The fixtureenv test helper moves from internal/fixtureenv to the public packages/envoy/fixtureenv, and its callers import it there."
-time: 2026-12-27T00:00:00Z
-custom:
-  Issue: INFRA-8489

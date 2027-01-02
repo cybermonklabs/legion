@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  Native retrospectives now get the tree root architect's role topic in their brief so findings from a verified-closed child reach the architect who can assign a repair.
-time: 2027-01-01T12:02:47Z
-custom:
-  Issue: INFRA-3570

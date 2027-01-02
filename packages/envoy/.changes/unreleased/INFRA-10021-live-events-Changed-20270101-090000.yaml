@@ -1,7 +1,0 @@
-kind: Changed
-body: |-
-  While a project is private, and for a limited member at any time, the events view of a live page reads its events on the request pool: the events of a replay, those that arrive on an open page, those that the server reads again after a change of access, and the results, messages, questions, documents and runs that they name. Once row security is on, or a person is limited, the row policies also decide what such a page shows. An event that the policies hide is left out like one that does not exist, and the page keeps its place in the log. Such a view reads the events that arrive once more from the database, one page for all that wait. While no project is private, a full member gets the same events with the same statements as before.
-  A limited member's page gets the `thread_logins` of an event as the lists of events give them: only people whom an item of the event's project names. It gets a `user_agent_state.updated` only for that member's own mark.
-time: 2027-01-01T09:00:00Z
-custom:
-  Issue: INFRA-10021

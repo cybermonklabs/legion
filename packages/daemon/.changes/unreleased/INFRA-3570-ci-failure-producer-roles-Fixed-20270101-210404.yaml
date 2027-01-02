@@ -1,8 +1,0 @@
-kind: Fixed
-body: >-
-  A failed CI check still reaches the author of work started by an older daemon,
-  even when that task also attests another task. When only an implementation-role
-  checker merges the work it attests, that checker receives the notice.
-time: 2027-01-01T21:04:04Z
-custom:
-  Issue: INFRA-3570

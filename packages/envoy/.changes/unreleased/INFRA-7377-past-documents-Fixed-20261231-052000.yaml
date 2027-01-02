@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A read of documents at a past time no longer looks up the first version of every document made since. It looks up only those of documents made within the hour after that time.
-time: 2026-12-31T05:20:00Z
-custom:
-  Issue: INFRA-7377

@@ -1,5 +1,0 @@
-kind: Changed
-body: 'A new, empty Dispatch database starts from a newer baseline, so its first migration takes less time. A database that already holds Dispatch only records the baseline.'
-time: 2026-12-31T22:03:27Z
-custom:
-  Issue: INFRA-10147

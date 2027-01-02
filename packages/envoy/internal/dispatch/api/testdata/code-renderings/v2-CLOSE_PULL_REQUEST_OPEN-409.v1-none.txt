@@ -1,2 +1,0 @@
-v2 problem v2 CLOSE_PULL_REQUEST_OPEN 409, v1 none	409	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#close_pull_request_open","title":"Conflict","status":409,"detail":"m","code":"CLOSE_PULL_REQUEST_OPEN","error":"m"}
-v2 v2 CLOSE_PULL_REQUEST_OPEN 409, v1 none	409	application/json	{}	{"code":"CLOSE_PULL_REQUEST_OPEN","error":"m"}

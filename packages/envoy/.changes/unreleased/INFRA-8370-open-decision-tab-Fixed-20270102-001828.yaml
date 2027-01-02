@@ -1,5 +1,0 @@
-kind: Fixed
-body: Ctrl or Cmd with a press on the link to an open decision, above a document, opens it in a new tab; before, it moved the page in place.
-time: 2027-01-02T00:18:28Z
-custom:
-  Issue: INFRA-8370

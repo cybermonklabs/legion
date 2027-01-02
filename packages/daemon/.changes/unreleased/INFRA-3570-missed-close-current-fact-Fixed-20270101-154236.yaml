@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  The daemon recovers a verified close and a later authorized Todo that it missed from the current workflow read, without the issue's event history.
-time: 2027-01-01T15:42:36Z
-custom:
-  Issue: INFRA-3570

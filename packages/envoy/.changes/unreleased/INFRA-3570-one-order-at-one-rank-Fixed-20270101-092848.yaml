@@ -1,5 +1,0 @@
-kind: Fixed
-body: "Issues at one board rank have one order. A todo issue, a blocked active issue and an active issue without a blocker could each come before the next, so the active issue could be listed after the todo issue."
-time: 2027-01-01T09:28:48.000000000Z
-custom:
-  Issue: INFRA-3570

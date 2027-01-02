@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  `graph_tuples` gets one small unique index, `graph_tuples_repeat_key`, in place of `graph_tuples_once` and `graph_tuples_value_once`, which had 21 GiB in the measured production database. The new index keeps the same rule, one row for each thing that an event says, with a digest of 16 bytes in place of the texts. The store drops the two older indexes in the background once the new one stands. Deploy this release only after every running server, and every release a rollback can go back to, writes `graph_tuples` without a conflict target. On a table over 64 MiB the background job builds the new index while the release serves, and the server needs free disk for it beside the two older ones (`internal/dispatch/store/README.md`, "Retire the two older repeat keys of graph_tuples").
-time: 2026-12-30T18:20:00Z
-custom:
-  Issue: INFRA-7288

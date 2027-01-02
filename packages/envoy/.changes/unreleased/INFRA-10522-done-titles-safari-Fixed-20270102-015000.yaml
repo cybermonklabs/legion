@@ -1,5 +1,0 @@
-kind: Fixed
-body: In Safari, a project's Done list shows the titles of all its issues. Before, an issue with a parent, tasks or children had no title there.
-time: 2027-01-02T01:50:00Z
-custom:
-  Issue: INFRA-10522

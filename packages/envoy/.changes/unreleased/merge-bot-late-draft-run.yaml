@@ -1,5 +1,0 @@
-kind: Fixed
-body: The merge bot can read a pull request's CI result when a later run for the same commit skipped every job because the pull request was a draft.
-time: 2026-12-28T17:04:15Z
-custom:
-    Issue: INFRA-7964

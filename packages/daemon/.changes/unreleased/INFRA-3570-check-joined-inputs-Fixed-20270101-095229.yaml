@@ -1,9 +1,0 @@
-kind: Fixed
-body: >-
-  A checker can run at the revision of a required join that contains the work it attests.
-  If no recorded revision covers that work, Legion refuses the launch and names the inputs.
-  If an input lands while a check runs, Dispatch judges the report at the revision confirmed for that launch.
-  Legion uses the reporting worker's checkout repository for work in a fork that names an upstream pull.
-time: 2027-01-01T09:52:29Z
-custom:
-  Issue: INFRA-3570

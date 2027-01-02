@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  Seven `/api/v2` reads no longer end with `503 REQUEST_TIMEOUT` after 20 seconds on a large issue
-  or document. Each now has the longer bound of the `/api/v1` read that does the same work: an
-  issue's checks and the state of its close 208 seconds, an issue 90, references and a person's
-  nodes 80, a version of an artifact 100, and an artifact at a past time 80.
-time: 2027-01-01T08:20:00Z
-custom:
-  Issue: INFRA-7368

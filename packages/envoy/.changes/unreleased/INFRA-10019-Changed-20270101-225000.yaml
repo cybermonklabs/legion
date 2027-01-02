@@ -1,5 +1,0 @@
-kind: Changed
-body: Ten more routes that neither the web page nor the `dispatch` command calls are served to full members only. A limited member gets 403 `RESTRICTED_MEMBER` there. Six of them serve Legion's daemon or a service, and four are older document routes that newer ones replace.
-time: 2027-01-01T22:50:00.000000Z
-custom:
-  Issue: INFRA-10019

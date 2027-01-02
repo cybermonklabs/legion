@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A default check uses the pull request that opened an issue only if the pull request belongs to the issue's current repository or the repository recorded when the issue opened.
-time: 2027-01-01T05:42:19Z
-custom:
-    Issue: INFRA-3570

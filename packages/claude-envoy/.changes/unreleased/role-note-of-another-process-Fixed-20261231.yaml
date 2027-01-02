@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  Where two processes run one session, a process that holds a role no longer
-  claims the role that the other one is asking for at that moment.
-time: 2026-12-31T16:10:00Z
-custom:
-    Issue: INFRA-8612

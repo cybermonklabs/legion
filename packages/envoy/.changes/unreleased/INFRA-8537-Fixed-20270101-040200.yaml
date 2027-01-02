@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  For a session that has moved to the new message path, the listener no longer records its mail as owed.
-  After the move the listener has no consumer that says what the session has read, so it took each message
-  for unread, and a session that came back would have been told of a gap that there was none of.
-time: 2027-01-01T04:02:00Z
-custom:
-    Issue: INFRA-8537

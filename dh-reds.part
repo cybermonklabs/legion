@@ -1,0 +1,30 @@
+cat > $TMPDIR/reds.py <<'REDS'
+import collections, json, re, sys
+out, ended = collections.defaultdict(list), {}
+for line in open(sys.argv[1], encoding='utf-8', errors='replace'):
+    try: event = json.loads(line)
+    except ValueError: print('not json:', line.rstrip()[:400]); continue
+    key = (event.get('Package', ''), event.get('Test', ''))
+    if event['Action'] == 'output': out[key].append(event['Output'])
+    elif event['Action'] in ('pass', 'fail', 'skip'): ended[key] = event['Action']
+count = collections.Counter(how for (_, test), how in ended.items() if test)
+print('passed %d, failed %d, skipped %d' % (count['pass'], count['fail'], count['skip']))
+by = collections.defaultdict(collections.Counter)
+for (package, test), how in ended.items():
+    if test: by[package.split('/dispatch/')[-1]][how] += 1
+for package, each in sorted(by.items()): print('  %s: PASS %d, FAIL %d, SKIP %d' % (package, each['pass'], each['fail'], each['skip']))
+if not sys.argv[1].rsplit('/', 1)[-1].startswith(('control', 'base')):
+    with open('/work/tmp/reds.list', 'a') as kept:
+        for (package, test), how in ended.items():
+            if how == 'fail' and test and '/' not in test: print(package, test, file=kept)
+said = collections.OrderedDict()
+for (package, test), how in sorted(ended.items()):
+    if how != 'fail': continue
+    lines = [l.rstrip() for l in out[(package, test)] if not re.match(r'\s*(=== |--- |FAIL|PASS|ok\s)', l) and l.strip() and not re.match(r'\s*(time=20|storetest:|testdb:|\S+_test\.go:\d+: storetest:)', l) and not re.search(r'DECIDED|DELIVERY_WRITE_COST|^\s*WALKED', l)]
+    text = '\n'.join(re.sub(r'[0-9a-f]{8}-[0-9a-f-]{27}', 'ID', l)[:700] for l in lines[:14])
+    if text or test: said.setdefault(re.sub(r'^\s*\S+_test\.go:\d+: ', '', text), []).append(package.rsplit('/', 1)[-1] + ' ' + (test or '(package)') )
+switch = [text for text in said if 'cases and dry runs, and the table of the callers has one row' in text or 'built them first and failed' in text or 'TestEveryCallerIsAnsweredAtASwitchAsAtTheRouteOfTheCase' in text]
+print('LEFT OUT by the message of the switch: %d tests' % sum(len(said.pop(text)) for text in switch))
+for text, tests in said.items():
+    print('RED %d: %s' % (len(tests), ', '.join(tests)[:1500])); print('    ' + text.replace('\n', '\n    ') if text else '    (no line of its own)')
+REDS

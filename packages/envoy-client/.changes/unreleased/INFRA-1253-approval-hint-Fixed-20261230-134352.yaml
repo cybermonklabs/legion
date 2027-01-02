@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  `dispatch request-approval` no longer tells an agent to mark requirement blocks in the
-  Verification document when the issue read answers `conversation_nodes: true`: the issue's
-  conversation tree lists a requirement or a check, a rejected one included.
-time: 2026-12-30T13:43:52Z
-custom:
-  Issue: INFRA-1253

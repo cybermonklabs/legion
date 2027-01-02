@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  `envoy_dispatch_auth_duration_seconds` no longer counts the wait for the rest of a request's body when `GET /api/v2/me/marks/{kind}/{id}` answers that the thread or the message is not there.
-time: 2027-01-01T12:25:00Z
-custom:
-  Issue: INFRA-7327

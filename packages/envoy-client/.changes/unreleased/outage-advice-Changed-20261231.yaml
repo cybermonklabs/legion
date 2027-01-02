@@ -1,7 +1,0 @@
-kind: Changed
-body: |-
-  A session that was told that its message records cannot be used is told again when what to do about
-  it changes, for example once a damaged file was removed.
-time: 2026-12-31T02:00:00Z
-custom:
-  Issue: INFRA-8612

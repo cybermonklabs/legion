@@ -1,6 +1,0 @@
-kind: Removed
-body: |-
-  The Dispatch OpenAPI document of `/api/v2` no longer has `GET /api/v2/source-maps/{file}`, which answers `410 API_ROUTE_ENDED`. A signed-in caller reads a source map at `GET /assets/<chunk>.js.map`, which is no route of `/api/v2` and so has no entry in the document. The document's list of codes keeps `SOURCE_MAP_NOT_FOUND` and `SOURCE_MAPS_BUSY`, which that address answers.
-time: 2027-01-01T09:30:00.000000000Z
-custom:
-  Issue: INFRA-10462

@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  A listener that raises the copies of the notifications stream when it starts waits for the stream's
-  leader also where another writer had lowered the copies since the listener's first read of them.
-  Before, the start went on while the stream could still be without a leader.
-time: 2026-12-31T18:31:00Z
-custom:
-    Issue: INFRA-9586

@@ -1,5 +1,0 @@
-kind: Changed
-body: The question map of a document reads the access and the rows in one statement.
-time: 2027-01-01T06:20:00Z
-custom:
-  Issue: INFRA-10469

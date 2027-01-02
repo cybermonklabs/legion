@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  An agent whose program the launcher runs (`acp_roles`) has the task agents of its role, such as `fresh-reader` and the two `thermonuclear` reviewers.
-  `activate-role` links them into the directory of Claude Code beside the skills. Until now they existed only in the plugin of a role, which such an agent does not load.
-  Its text names skills and task agents as they are there, without the prefix of a plugin.
-  The image no longer gives these agents `ce-dogfood` with the line that forbids the model to load it.
-time: 2027-01-01T05:52:44Z
-custom:
-  Issue: INFRA-8609

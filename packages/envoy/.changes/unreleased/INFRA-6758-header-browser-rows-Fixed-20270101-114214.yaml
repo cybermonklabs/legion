@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  On the new issue page, the handle that widens Details can be dragged again from its top, because it now starts where Details starts, below the head's first line. The status icon in the head no longer shows a tooltip. The head's first line wraps Pin, Close issue and the actions menu to a second line when a large browser font leaves no room, so the page no longer scrolls sideways. Pin and Close issue keep a whole 44 px press area each on a touch screen. On a phone, the head is 12 px shorter.
-time: 2027-01-01T11:42:14Z
-custom:
-  Issue: INFRA-6758

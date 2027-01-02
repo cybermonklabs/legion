@@ -1,3 +1,0 @@
-v1 v2 SLOW_WRITE_CUT_OFF 503, v1 SLOW_WRITE_CUT_OFF 503	503	application/json	{}	{"code":"SLOW_WRITE_CUT_OFF","error":"m"}
-v2 problem v2 SLOW_WRITE_CUT_OFF 503, v1 SLOW_WRITE_CUT_OFF 503	503	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#slow_write_cut_off","title":"Service Unavailable","status":503,"detail":"m","code":"SLOW_WRITE_CUT_OFF","error":"m"}
-v2 v2 SLOW_WRITE_CUT_OFF 503, v1 SLOW_WRITE_CUT_OFF 503	503	application/json	{}	{"code":"SLOW_WRITE_CUT_OFF","error":"m"}

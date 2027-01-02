@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  The notice that Dispatch sends a running checker when a required CI job fails at the head of the work it checks now names the CI fix attempt that the failure started. It says that Dispatch sends the findings of the checker's report to that fix, and that only the fix's agent pushes to the work's branch until the fix reports.
-time: 2026-12-31T08:51:07Z
-custom:
-  Issue: INFRA-3570

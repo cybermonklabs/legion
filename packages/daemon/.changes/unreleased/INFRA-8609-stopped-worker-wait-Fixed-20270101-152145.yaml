@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-    A worker that a person stopped stays stopped when the wait that it declared comes to its end.
-    Before, the time of the wait, or the end of the issues that blocked its work, started it again and
-    lifted the stop. Now the wait stands until a person starts the worker again with
-    `legion claims retry`, and then the worker hears once that its wait ended.
-time: 2027-01-01T15:21:45Z
-custom:
-    Issue: INFRA-8609

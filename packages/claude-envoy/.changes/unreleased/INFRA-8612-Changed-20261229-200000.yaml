@@ -1,8 +1,0 @@
-kind: Changed
-body: |-
-  The tests of the Codex plugin in a Legion pod move from `codex-shared-server.test.ts` to a file of
-  their own, `codex-shared-pod.test.ts`, so `//packages/claude-envoy:bun_test_codex_shared` runs the
-  two files side by side. Every case and assertion is unchanged.
-time: 2026-12-29T20:00:00Z
-custom:
-  Issue: INFRA-8612

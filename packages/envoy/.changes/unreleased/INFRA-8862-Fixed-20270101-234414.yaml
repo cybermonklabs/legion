@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A GitHub readiness read keeps the error of each confirming list that fails, for example a 502 or a rate limit, and the log line `dispatch: merge window readiness census` names it (`error`), not only "membership changed". Where Dispatch cannot count a repository's open pull requests for the read's bound, the read logs `dispatch: merge window readiness read could not count its open pull requests and takes the fixed bound`. The write of the completion has its own 30 s limit in each read, so a bound that runs out while the write waits for a lock no longer loses the completion.
-time: 2027-01-01T23:44:14Z
-custom:
-  Issue: INFRA-8862

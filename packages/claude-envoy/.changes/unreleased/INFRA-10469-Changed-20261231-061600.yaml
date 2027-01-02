@@ -1,8 +1,0 @@
-kind: Changed
-body: |-
-  `dispatch answer` and `dispatch resolve-ask`, sent again with the same content by the same caller,
-  print the stored answer or resolution, write nothing and exit 0. Before, Dispatch refused the second
-  one and the command exited 1.
-time: 2026-12-31T06:16:00Z
-custom:
-  Issue: INFRA-10469

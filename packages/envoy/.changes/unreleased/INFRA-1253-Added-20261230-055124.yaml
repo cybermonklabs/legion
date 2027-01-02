@@ -1,9 +1,0 @@
-kind: Added
-body: |-
-  `GET /api/v1/issues/{key}` answers `conversation_nodes`: true when the issue's conversation tree
-  holds a requirement or a check in any state, a gone one too, and false when it holds none. Posts
-  and asks do not count. The read finds it in a statement it already sends, so it costs no round
-  trip. `GET /api/v1/issues` lists no such member, and a read at a past time leaves it out.
-time: 2026-12-30T05:51:24Z
-custom:
-  Issue: INFRA-1253

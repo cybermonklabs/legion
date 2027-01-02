@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-    Restart an approved root's goal-check interval when admission starts its work after a return from backlog, without requiring another approval.
-time: 2026-12-28T09:54:28Z
-custom:
-    Issue: INFRA-9410

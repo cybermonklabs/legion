@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A joined pull request that merged just before Dispatch recorded its joined approval now delivers, and its issue can close. GitHub can merge the pull request while Dispatch still reads it as open and approves the join; that approval did not hold at the merge, so its landing never verified it and the verified close refused with `CLOSE_DELIVERY_MISSING` for ever. Dispatch now treats such a join as one the gate had not approved: it reads the merge commit and counts the delivery once the landed tree holds the work of each input. A merge whose tree lacks an input's work stays undelivered.
-time: 2027-01-01T23:06:32Z
-custom:
-  Issue: INFRA-3570

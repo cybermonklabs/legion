@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  The fallback server hands a program's message to the session once for each topic. Two messages of a
-  program with one key on two topics reach the session as two.
-time: 2026-12-30T23:00:00Z
-custom:
-  Issue: INFRA-8535

@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  When the server refuses a request of an open page with `410 API_V1_ENDED`, the page checks for a new version of the web app, at most once a minute, and shows its notice with Reload. Before, it checked only when the person came back to the tab. While an update still runs, or when a check fails, the page checks again each minute, ten times at most, and a later refusal starts ten more.
-time: 2026-12-31T12:45:00Z
-custom:
-  Issue: INFRA-10469

@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  A message that arrives while Claude Code starts a turn no longer counts as read where only a later request
-  can carry it. The plugin compares its place with that of the turn's answer, and where the message stands
-  below the answer, a prompt quotes it and starts a turn. Before, such a message could wait in an idle
-  session until a person typed.
-time: 2026-12-31T08:30:00Z
-custom:
-  Issue: INFRA-8612

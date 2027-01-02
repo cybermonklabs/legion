@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  Envoy's read service says that a followed topic is `not_stored` by what the log itself stores. It
-  took the list of its own build, so a service of another release than the log could say that nothing
-  comes on a topic that the log does store, or keep silent about one that it does not.
-  No session gets its mail from the service yet.
-time: 2027-01-01T15:05:00Z
-custom:
-  Issue: INFRA-8632

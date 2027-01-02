@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  With the focus on a row of the conversation tree, the issue page's chords, such as `t s` for the
-  Spec tab, and the application's, such as `g i` for the Inbox, work. A letter that the tree
-  and no chord use still does nothing on a row.
-time: 2027-01-01T17:29:48Z
-custom:
-    Issue: INFRA-1253

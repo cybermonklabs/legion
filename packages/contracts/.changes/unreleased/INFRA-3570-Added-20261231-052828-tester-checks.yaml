@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  `WorkflowRunReportReceiptSchema` reads a receipt's `notice`, and the generated Dispatch types carry a task attempt's `tested_commit` and `checks_not_passed`.
-time: 2026-12-31T05:28:28Z
-custom:
-  Issue: INFRA-3570

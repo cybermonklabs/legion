@@ -1,9 +1,0 @@
-kind: Fixed
-body: >-
-  Dispatch names the requested attempt when it refuses a report for a missing attempt. A task plan
-  that assigns two models to the same agent names the agent and both models in its refusal. When a
-  repository role first identifies implementation work without an assigned check, Dispatch refuses
-  the launch and tells the plan holder's architect which task needs a check.
-time: 2027-01-01T22:01:12Z
-custom:
-  Issue: INFRA-3570

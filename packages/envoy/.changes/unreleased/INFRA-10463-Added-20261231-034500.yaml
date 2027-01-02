@@ -1,8 +1,0 @@
-kind: Added
-body: |-
-  `PATCH /api/v2/issues/{key}` takes `design_gates_open` beside `design_gates`: whether the issue's design
-  gate is open, or null where the daemon does not know. Dispatch stores it only from the Legion daemon of the
-  issue's own project, as `PUT /api/v1/issues/{key}/design-gates` does with `open`, and its merge bot reads it.
-time: 2026-12-31T03:45:00Z
-custom:
-  Issue: INFRA-10463

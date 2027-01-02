@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  A limited member gets from `GET /api/v2/issues/{key}/runs` the runs and the tasks of the plan. Its `attestations`, `holders` and `holders_revision` are for full members, as the routes of these parts are. A full member's answer is as before.
-time: 2027-01-01T22:25:00Z
-custom:
-  Issue: INFRA-10468

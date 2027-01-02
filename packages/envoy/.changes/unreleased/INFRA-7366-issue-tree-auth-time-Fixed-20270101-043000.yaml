@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  `envoy_dispatch_auth_duration_seconds` counts the read by which `GET /api/v2/issues/{key}/tree`
-  decides what of the issue's tree the reader may see.
-time: 2027-01-01T04:30:00Z
-custom:
-  Issue: INFRA-7366

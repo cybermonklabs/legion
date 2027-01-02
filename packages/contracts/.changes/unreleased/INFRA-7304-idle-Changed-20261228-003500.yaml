@@ -1,7 +1,0 @@
-kind: Changed
-body: |-
-  The review of a command run's plan declares `503 TRANSACTION_TIMEOUT` and
-  `503 TRANSACTION_OUTCOME_UNKNOWN`, the answers of a review that passes its 60 seconds.
-time: 2026-12-28T00:35:00Z
-custom:
-  Issue: INFRA-7304-idle

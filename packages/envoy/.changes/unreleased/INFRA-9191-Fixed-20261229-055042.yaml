@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  The secrets broker refuses a pane session registration at `POST /v1/oauth/exchange/pane-sessions` with `409 SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR`, and writes nothing, when the name was registered before migration 0073, records no person yet, and another registration records a different person on it between this registration's read of the name and its own record of a person. This happens when two brokers name different persons for the name's machine. Before, the later registration recorded no person and still wrote its row and answered `200`, though the name then belonged to the other person.
-time: 2026-12-29T05:50:42Z
-custom:
-  Issue: INFRA-9191

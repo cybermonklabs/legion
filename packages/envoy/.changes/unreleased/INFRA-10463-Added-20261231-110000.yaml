@@ -1,8 +1,0 @@
-kind: Added
-body: |-
-  The package `dispatchwire/report` holds the bodies of the writes of a step's run, its commits,
-  rating and experiment, of a plan and of an attestation, without the member `actor`. Dispatch's
-  routes read their bodies into these types.
-time: 2026-12-31T11:00:00Z
-custom:
-  Issue: INFRA-10463

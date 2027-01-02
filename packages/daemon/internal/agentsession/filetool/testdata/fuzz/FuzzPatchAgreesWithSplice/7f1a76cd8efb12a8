@@ -1,3 +1,0 @@
-go test fuzz v1
-[]byte("s\x95e\x00")
-uint16(26)

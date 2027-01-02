@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  `envoy_dispatch_auth_duration_seconds` now counts the read that decides whether a person may see the
-  thread or message whose mark they read or write at `/api/v2/me/marks/{kind}/{id}`. The description of
-  the marks now says that a person who was mentioned in a thread has a mark there too.
-time: 2026-12-31T12:03:00Z
-custom:
-  Issue: INFRA-7293

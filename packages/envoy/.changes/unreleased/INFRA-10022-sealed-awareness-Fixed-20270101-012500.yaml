@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  While a Dispatch server has lost NATS, what it tells the others through PostgreSQL about the people in a document is sealed.
-  Before, every login that can connect to the database could read a document's id there and the name and cursor of everybody who had it open, and could send a cursor that the servers believed.
-  During the update, and only while NATS is away, an older and a newer server don't show each other's cursors.
-time: 2027-01-01T01:25:00Z
-custom:
-  Issue: INFRA-10022

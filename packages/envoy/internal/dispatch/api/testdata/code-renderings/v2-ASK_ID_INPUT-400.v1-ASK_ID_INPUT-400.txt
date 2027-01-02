@@ -1,3 +1,0 @@
-v1 v2 ASK_ID_INPUT 400, v1 ASK_ID_INPUT 400	400	application/json	{}	{"code":"ASK_ID_INPUT","error":"m"}
-v2 problem v2 ASK_ID_INPUT 400, v1 ASK_ID_INPUT 400	400	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#ask_id_input","title":"Bad Request","status":400,"detail":"m","code":"ASK_ID_INPUT","error":"m"}
-v2 v2 ASK_ID_INPUT 400, v1 ASK_ID_INPUT 400	400	application/json	{}	{"code":"ASK_ID_INPUT","error":"m"}

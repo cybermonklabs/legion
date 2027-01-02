@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  Three reads of a document under /api/v2 answer the codes that the other routes of /api/v2 answer. GET /api/v2/artifacts/{id}/changes answers 404 VERSION_NOT_FOUND for a version that the document does not have (it was NOT_FOUND), and 400 INVALID_INPUT where version_from or version_to is missing or version_from is not below version_to (it was INVALID_QUERY). A value that is no version number stays 400 INVALID_QUERY. That route, GET /api/v2/artifacts/{id}/spec-form and GET /api/v2/artifacts/{id}/blocks/{block_id} answer 400 INVALID_INPUT for a file or an image, and /changes also for a version that stores a file (it was NOT_DOCUMENT). The routes of /api/v1 keep their codes.
-time: 2027-01-02T00:15:00Z
-custom:
-  Issue: INFRA-10464

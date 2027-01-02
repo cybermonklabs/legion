@@ -1,3 +1,0 @@
-v1 v2 FEATURE_OFF 404, v1 FEATURE_OFF 404	404	application/json	{}	{"code":"FEATURE_OFF","error":"m"}
-v2 problem v2 FEATURE_OFF 404, v1 FEATURE_OFF 404	404	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#feature_off","title":"Not Found","status":404,"detail":"m","code":"FEATURE_OFF","error":"m"}
-v2 v2 FEATURE_OFF 404, v1 FEATURE_OFF 404	404	application/json	{}	{"code":"FEATURE_OFF","error":"m"}

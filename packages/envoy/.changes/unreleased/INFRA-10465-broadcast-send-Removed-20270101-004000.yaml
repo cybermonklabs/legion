@@ -1,7 +1,0 @@
-kind: Removed
-body: |-
-  `POST /api/v1/broadcasts` is gone. It now answers 410 `API_V1_ENDED`. Use `POST /api/v2/broadcasts` with the same
-  body. It ignores an `idempotency_key` in the body; send the key in the `Idempotency-Key` header.
-time: 2027-01-01T00:40:00Z
-custom:
-  Issue: INFRA-10465

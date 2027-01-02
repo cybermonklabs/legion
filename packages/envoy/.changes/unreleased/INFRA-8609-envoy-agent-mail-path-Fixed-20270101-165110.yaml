@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  `envoy-agent` tells its agent when Envoy refuses the session because its mail is on another path, with Envoy's own words, and tells it again when the messages come back. This happens to a conversation that ran on the `native` path and goes on with `envoy-agent`, which reads the relay alone. Before, the program only wrote the refusal to its log, so the agent waited for messages that never came.
-time: 2027-01-01T16:51:10Z
-custom:
-  Issue: INFRA-8609

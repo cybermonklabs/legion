@@ -1,9 +1,0 @@
-kind: Changed
-body: |-
-  Dispatch prunes old merge bot proposals when newer retained proposals can answer the same
-  reads. The goal check retains first readiness and earlier unread evidence for pull requests
-  that are open or recently closed. It reports unknown history if a pull request reopens after
-  its first readiness record expires.
-time: 2026-12-28T03:44:37Z
-custom:
-  Issue: INFRA-7964

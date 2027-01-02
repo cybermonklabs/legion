@@ -1,7 +1,0 @@
-kind: Fixed
-body: >-
-  A current tester's report that names a commit other than the one its launch is bound to is
-  refused with both commits named. It no longer says only that the run or launch is not current.
-time: 2027-01-01T12:50:12Z
-custom:
-  Issue: INFRA-7964

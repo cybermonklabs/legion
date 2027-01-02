@@ -1,8 +1,0 @@
-kind: Fixed
-body: >-
-  Legion records a changed open Dispatch status when the current issue row accounts for all
-  events since its recorded revision. The running workflow stays in its current phase. Park,
-  close, reopen, and link changes remain available to their own handlers.
-time: 2027-01-01T13:47:15Z
-custom:
-    Issue: INFRA-9179

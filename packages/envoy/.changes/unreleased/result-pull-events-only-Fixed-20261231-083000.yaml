@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  A result on an issue that runs as tasks no longer asks GitHub which pull request holds its
-  commit. Dispatch still verifies the commit with GitHub, and the pull request of the work now
-  comes only from GitHub's pull_request webhook. A report is no longer refused with a 409 that is
-  replayed for ever because of another pull request's IDs that only a result's read gave, a
-  reviewer assigned at plan selection does not take such IDs, and only an applied event that
-  carries both IDs lets Dispatch use the pull request's identity.

@@ -1,6 +1,0 @@
-kind: Added
-body: |
-  Claude Code and Codex sessions can use `dispatch milestone` to list, write, complete, reopen, set a due date on, and remove an issue's milestones.
-time: 2027-01-01T05:19:33Z
-custom:
-  Issue: INFRA-10248

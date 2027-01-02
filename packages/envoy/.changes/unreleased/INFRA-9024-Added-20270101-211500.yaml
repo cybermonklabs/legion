@@ -1,9 +1,0 @@
-kind: Added
-body: |-
-  A session of package `nativeclient` tells its host that nobody can say on which path it is (`WordPathUnknown`), when
-  the host's own `Dial` returns `ErrPathUnknown`. A `PathUnknownError` is the same error with the reason from the
-  token's answer, and the host hears each reason once. And new rights that the host sets while the old connection closes
-  no longer cut the pause after the next try that fails.
-time: 2027-01-01T21:15:00Z
-custom:
-  Issue: INFRA-9024

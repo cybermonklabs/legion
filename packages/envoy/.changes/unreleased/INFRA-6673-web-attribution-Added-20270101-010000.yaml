@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  The Dispatch access line of a request from the web app names the browser, the tab and what the request was for, in `web_browser`, `web_tab` and `web_read`, and when it started, in `started_at`. The live socket and the sockets of documents name the browser and the tab too. The page sends these values, so they show where a request came from and give no access.
-time: 2027-01-01T01:00:00Z
-custom:
-  Issue: INFRA-6673

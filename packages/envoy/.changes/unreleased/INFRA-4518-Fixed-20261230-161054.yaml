@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  A grant whose secret's requesters group has no read in the last two hours is now paused, not
-  ended. The airlock, the release and a request that would reuse the grant answer 503
-  ROSTER_UNAVAILABLE, naming the secret and the group, and the airlock ends none of the grant's
-  open calls. Before, they answered GRANT_NOT_LIVE and the airlock ended those calls.
-time: 2026-12-30T16:10:54Z
-custom:
-  Issue: INFRA-4518

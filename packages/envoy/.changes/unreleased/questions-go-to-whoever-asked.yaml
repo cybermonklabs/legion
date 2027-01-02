@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  Once a project is private, a run of the command bar goes only to its person at their own sign-in and to
-  the personal token that asked it, and only while they see each project that the run, or a run that it
-  continues, names. This holds for `GET`, `/events`, `/plan`, `/state`, `/plan-review` and `/reversal` of
-  `/api/v2/going-runs/{id}`, and for `continues`; any other caller gets the answer for a missing run. An
-  answer of `/api/v2/going-requests/{id}` goes to no other personal token of the person who asked, and to
-  nobody who does not see the project of the question. While every project is public, nothing changes.
-time: 2026-12-31T05:40:00Z

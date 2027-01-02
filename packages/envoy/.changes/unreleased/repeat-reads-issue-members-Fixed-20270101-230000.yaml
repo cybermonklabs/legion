@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  A repeat of a write under its `Idempotency-Key` reads `needs_change.added`, `needs_change.removed`
-  and `components.inherited_from` of an issue's answer as it reads `blocked_by` and `parent`: for the
-  caller of the repeat.
-time: 2027-01-01T23:00:00Z
-custom:
-    Issue: INFRA-10470

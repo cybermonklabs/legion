@@ -1,9 +1,0 @@
-kind: Changed
-body: |-
-  When a background job of Claude Code ends after its turn, Claude Code starts a turn with the result by itself. The launcher now shows and records that turn from its first request to the model on.
-  A job counts as running until the model has its result, also a command that a subagent left running.
-  A person's stop ends all that was open. The stopped request, a message that was sent into its turn and a turn that waited do not start again, also not after the launcher or Claude Code died.
-  The worker image changes Claude Code's ACP adapter for this.
-time: 2027-01-01T00:24:27Z
-custom:
-    Issue: INFRA-8609

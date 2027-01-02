@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  Until the listener has read every record of moves once after its start, a direct message to a
-  stopped session of a private project costs it one read of such a record, like one to a session
-  that doesn't exist. It read the record a second time for the hidden session, so that answer came
-  later.
-time: 2027-01-02T01:00:00Z
-custom:
-  Issue: listener-hidden-send-reads

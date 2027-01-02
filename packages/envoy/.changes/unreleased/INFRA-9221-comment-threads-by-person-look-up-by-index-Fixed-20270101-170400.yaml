@@ -1,5 +1,0 @@
-kind: Fixed
-body: The pages of an issue's comment threads that `person=in` and `person=none` ask for look up who a comment names, and whose inbox holds its thread, by index for each comment, and no longer read both tables whole.
-time: 2027-01-01T17:04:00Z
-custom:
-    Issue: INFRA-9221

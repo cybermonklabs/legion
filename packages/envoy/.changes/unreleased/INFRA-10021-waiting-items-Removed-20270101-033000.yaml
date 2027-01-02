@@ -1,6 +1,0 @@
-kind: Removed
-body: |-
-  The store `envoy_waiting_items`, which no program read or wrote, is gone: its row in the hub topology, its accounts and grants, the edge hand-over subjects `envoy.waiting.edge.<machine id>.v1`, the `envoy-infra waiting-items-metrics` command, the `waitingItemsMetricsImage` argument of a clustered hub and the three alert rules of its collector. Before this release, delete the alert policies of `envoy_waiting_items_near_full`, `envoy_waiting_items_old` and `envoy_waiting_items_unreadable`, and each value that a deployment sets for them: the last one fires five minutes after the collector ends. Then drop `waitingItemsMetricsImage`, and take the store's name out of each `--stores` and `topology.stores` list. The grants and the `envoy-infra topology` command of this release go together: an earlier command stops at the store that the new grants refuse. A hub with a cluster listener user replaces its VM once, and a clustered hub with one rolls its pods once. A hub that holds the stream keeps it until an operator deletes it: see "Deleting the stream `KV_envoy_waiting_items`" and "Updating a hub" in `packages/envoy/infra/docs/nats-hub.md`.
-time: 2027-01-01T03:30:00Z
-custom:
-  Issue: INFRA-10021

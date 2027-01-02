@@ -1,8 +1,0 @@
-kind: Changed
-body: |-
-  `artifact_versions` gets an index, `artifact_versions_without_words`, for document versions whose search words
-  are not built yet. It is built concurrently in the background. Nothing reads it yet: a later release stores a
-  version first and builds its words after the save.
-time: 2027-01-01T08:15:00Z
-custom:
-  Issue: INFRA-7176

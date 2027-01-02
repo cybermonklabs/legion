@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-    A session that ran on the vendor base prompt gets Oh My Pi's own prompt back once the trial has ended.
-    Before, a GPT-6.2 session kept the vendor base, also over a compaction and a restart.
-time: 2026-12-31T10:45:00Z
-custom:
-    Issue: INFRA-7923

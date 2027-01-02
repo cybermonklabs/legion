@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  The daemon accepts the `workflow.task.dependency_changed` that Dispatch now sends, which carries
-  `seq: 1`, and reads the issue it names again. Before, it refused each one with the warning
-  `intake: refused an invalid issue notification` and asked for a read of the project's whole issue
-  list instead. The same event without a `seq`, as an older Dispatch sends it, is still accepted.
-time: 2026-12-30T07:31:42Z
-custom:
-  Issue: dependency-wake-seq

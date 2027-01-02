@@ -1,8 +1,0 @@
-kind: Removed
-body: |-
-  The list of actions that a going agent can take (`GET /api/v2/going-actions`) and the capability
-  check no longer hold `dispatch_lens`, because the `dispatch` command has no `lens`. A going agent
-  cannot invoke a lens with an action. `POST /api/v2/issues/{key}/lenses` takes what it took.
-time: 2027-01-01T06:00:00Z
-custom:
-  Issue: INFRA-10520

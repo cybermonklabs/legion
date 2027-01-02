@@ -1,9 +1,0 @@
-kind: Added
-body: |-
-  The project's controller also reads the state, pauses and resumes the project, and stops and starts an agent with commands in its own session: `legion controller state`, `pause`, `resume`, `stop` and `retry`.
-  They log in with the secret that the controller was started with, as `legion controller replace-pod` does.
-  The reads of the state take that secret as the bearer, with the controller's token in `Legion-Claim`.
-  The contract entry is `20270101061035` (`controller-state-login`).
-time: 2027-01-01T06:10:35Z
-custom:
-    Issue: INFRA-8609

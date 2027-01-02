@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  On an issue's Conversation, words that a reader selected stay selected when a new reply moves another conversation to the top, so Quote reply still quotes them.
-time: 2026-12-30T08:23:28Z
-custom:
-  Issue: INFRA-8370

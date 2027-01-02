@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  In Claude Code, messages show again after a `/resume` into a session that the same terminal had
-  left before, also where a SessionStart hook runs for more than 5 seconds. Before, the plugin
-  stopped asking for the new session's id after 5 seconds, and no message showed until the next
-  change of session.
-time: 2026-12-31T18:00:00Z
-custom:
-    Issue: INFRA-8612

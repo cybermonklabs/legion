@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  A slow call of the read service that had read an older copy of a session's list could write over a
-  newer record of that session. The word of an operator to give mail again was then lost, and the
-  session never got that mail. Such a call now reads the copy once more and begins anew where it changed.
-time: 2027-01-01T21:30:00Z
-custom:
-  Issue: INFRA-8632

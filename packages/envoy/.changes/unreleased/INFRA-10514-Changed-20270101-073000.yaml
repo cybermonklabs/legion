@@ -1,8 +1,0 @@
-kind: Changed
-body: |-
-  Each person's agreement with a decision stands on its own. When a second person agrees, or the text changes and somebody agrees again, the earlier agreements stay. A decision shows the newest agreement with its present words. A person's own agreement takes the place of one that their agent made, and an agent's never takes the place of the person's own.
-
-  For an operator: the database stores the agreements with answers and with decisions in one table, `agreements`. Start or continue no key fill until you will not return to a release before this one. It is not enough that every server runs this release. If the key fill of your installation has begun, let the servers of the release before end its steps `artifact_versions`, `artifacts`, `asks`, `answer_agreements` and `decision_keeps`, and then upgrade: `migrate` refuses while one of these five has not ended, and those servers can go on with their fill.
-time: 2027-01-01T07:30:00Z
-custom:
-  Issue: INFRA-10514

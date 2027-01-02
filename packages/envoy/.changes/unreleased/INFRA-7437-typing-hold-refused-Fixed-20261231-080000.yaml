@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  In a document in Dispatch, the keys pressed after an answer or a reply that was refused no longer
-  act on the issue when the document stops taking text at that moment. The form refused it itself,
-  or the server did later. After an answer that was sent, the keys act on the page at once, as before.
-time: 2026-12-31T08:00:00Z
-custom:
-  Issue: INFRA-7437

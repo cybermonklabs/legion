@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  The message that tells an issue's architect of a failed `after_merge` check names the commit only
-  where the issue itself holds the result. For a result of another issue, such as a child, it names
-  the check and the result's id.
-time: 2027-01-01T00:27:00Z
-custom:
-  Issue: INFRA-7181

@@ -1,5 +1,0 @@
-kind: Fixed
-body: In the Inbox, after a click that opened an item and a second one beside it that sent nothing, a third quick click no longer approves or answers that item.
-time: 2026-12-31T14:15:39Z
-custom:
-  Issue: INFRA-6758

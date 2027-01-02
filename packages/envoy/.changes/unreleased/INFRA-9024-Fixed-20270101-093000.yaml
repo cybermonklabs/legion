@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  A claim by force of a program of package `nativeclient` takes the role from no session at work in two more
-  orders. In both, a session that the program may not see is in play. Once the claim has been refused in the
-  name of somebody, a later refusal without a name ends it with `WordLost`. And where a pause holds the claim
-  back after a refusal without a name, the program looks at the role again before it claims.
-time: 2027-01-01T09:30:00Z
-custom:
-  Issue: INFRA-9024

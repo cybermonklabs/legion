@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  An edit of a document answers in time while the server still takes in another server's changes to that document.
-  It waits at most one second in all for the open document, before it holds the lock of the document's issue and never while it holds it, and then works with a copy or with the stored document.
-  Text that a page typed and the server has not stored yet is stored with the edit, under the name of the person who typed it.
-  Edits that wait for one busy document no longer keep database connections from other documents.
-time: 2026-12-30T13:45:00Z
-custom:
-  Issue: INFRA-7364

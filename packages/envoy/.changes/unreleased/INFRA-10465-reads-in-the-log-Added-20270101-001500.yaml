@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  Dispatch's access line of GET /api/v1/reference-reads and GET /api/v2/reference-reads has a new field, `member_routes`. It names the routes of the reads of the page that `limit` and `offset` choose, each route once with the number of its reads, such as `/api/v1/comments/{id}=2,/api/v2/comments/{id}=1,unmatched=1`. `unmatched` counts the reads that the request took no route for. The field holds no id, no query and no other text of the request. The lines of other routes and the answers do not change.
-time: 2027-01-01T00:15:00Z
-custom:
-  Issue: INFRA-10465

@@ -1,9 +1,0 @@
-kind: Added
-body: |-
-  The packages `dispatchwire/documents`, `dispatchwire/legion` and `dispatchwire/projects`, and new types in
-  `dispatchwire/issues`, hold the bodies and answers of the changes of a document, of its upload, of a
-  project's controller and gated steps, of the delivery rank and of an issue's change, as far as Legion's
-  daemon sends and reads them. Dispatch's routes use these types.
-time: 2026-12-31T13:00:00Z
-custom:
-  Issue: INFRA-10463

@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  A session whose messages `envoy-agent` brought before keeps, when its plugin brings them again, the topics that the agent followed there, and does not follow again those that it left there.
-  The plugin finds them in the file that `ENVOY_ASKED_FILE` names.
-time: 2027-01-01T10:04:03Z
-custom:
-    Issue: INFRA-8609

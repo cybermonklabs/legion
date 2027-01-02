@@ -1,9 +1,0 @@
-kind: Removed
-body: |-
-  The `/api/v1` document (`schemas/dispatch-openapi/`) no longer describes `POST /api/v1/broadcasts`, which answers
-  `410 API_V1_ENDED`. The main export no longer has `BroadcastCreated`, `BroadcastExclusion` and
-  `CreateBroadcastInput`. Import the first two from `@legion/contracts/dispatch-api-v2`; the third is
-  `CreateBroadcastV2Input` there, without `idempotency_key`.
-time: 2027-01-01T00:40:00Z
-custom:
-  Issue: INFRA-10465

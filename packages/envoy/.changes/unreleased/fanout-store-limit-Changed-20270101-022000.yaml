@@ -1,9 +1,0 @@
-kind: Changed
-body: |-
-  The store `envoy_fanout` has a limit of 16,563 MiB instead of 16,558 MiB, because two of its kinds
-  of record hold more. `envoy-infra topology apply` raises the limit of a store that exists, and
-  `envoy-infra topology check` names a store that still has the old one. No program of this release
-  uses the store.
-time: 2027-01-01T02:20:00Z
-custom:
-  Issue: INFRA-8633

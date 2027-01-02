@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  An issue list no longer stays on "Could not load issues" after a lost connection. Once the page is
-  connected again, it reads again each issue list, plan list, handoff, issue history and Steps read
-  that has no answer. A list that already has its answer is not read twice.
-time: 2027-01-01T06:15:00Z
-custom:
-  Issue: INFRA-4935

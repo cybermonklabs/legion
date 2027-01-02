@@ -1,2 +1,0 @@
-v2 problem v2 RUN_HAS_NO_REPORT 404, v1 none	404	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#run_has_no_report","title":"Not Found","status":404,"detail":"m","code":"RUN_HAS_NO_REPORT","error":"m"}
-v2 v2 RUN_HAS_NO_REPORT 404, v1 none	404	application/json	{}	{"code":"RUN_HAS_NO_REPORT","error":"m"}

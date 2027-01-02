@@ -1,7 +1,0 @@
-kind: Changed
-body: |-
-  Dispatch writes a link or a node to its reference graph only with a kind, and a node only with a type, that `internal/dispatch/graphstore` declares in `kinds.go`.
-  The writing functions take the types `LinkKind` and `NodeType` in place of text, so code that names an undeclared kind does not build. No answer of the server changes.
-time: 2027-01-01T06:00:00Z
-custom:
-  Issue: INFRA-10503

@@ -1,8 +1,0 @@
-kind: Changed
-body: |-
-  The `merge-proofs-job` command reads changed Lean files after elaboration with the pinned
-  toolchain. Its rows include a placeholder count for each declaration and a reason when
-  a comparison cannot be completed. The `git-facts` command no longer writes proof rows.
-time: 2026-12-29T05:43:02Z
-custom:
-  Issue: INFRA-9398

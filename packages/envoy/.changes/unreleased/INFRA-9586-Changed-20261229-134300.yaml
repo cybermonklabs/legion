@@ -1,9 +1,0 @@
-kind: Changed
-body: |-
-  `aws:Dispatch`: the container's own health check, on which ECS replaces a task, reads `/livez` in
-  place of `/healthz`. `/livez` answers while the process listens, so a database that does not answer
-  no longer makes ECS replace the task; the load balancer's target group still reads `/healthz`.
-  Taking this version replaces the task once, with a short outage on a tailnet.
-time: 2026-12-29T13:43:00Z
-custom:
-    Issue: INFRA-9586

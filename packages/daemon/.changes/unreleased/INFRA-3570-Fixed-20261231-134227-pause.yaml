@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-    Project Pause holds new admissions, starts and task delivery while running roles keep their processes and sessions.
-    Resume releases eligible work and leaves teams stopped by a Backlog move stopped.
-time: 2026-12-31T13:42:27Z
-custom:
-    Issue: INFRA-3570

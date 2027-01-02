@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  Remove historical acceptance drivers that restart releases below the supported
-  schema floor. Keep current restoration and graph-census behavior covered by
-  their Go tests, and retain forward-upgrade drivers that stop the old producer
-  before the new build migrates its database.
-time: 2026-12-29T13:55:00Z
-custom:
-    Issue: acceptance-rollback-floor

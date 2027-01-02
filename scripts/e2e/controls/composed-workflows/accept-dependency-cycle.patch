@@ -1,7 +1,0 @@
---- a/packages/envoy/internal/dispatch/api/issues/issuekit/plan_dependencies.go
-+++ b/packages/envoy/internal/dispatch/api/issues/issuekit/plan_dependencies.go
-@@ -361,3 +361,3 @@
- 	}
--	return core.Errorf(apicode.PlanInput, "would create a dependency cycle: %s", strings.Join(path, " → "))
-+	return nil
- }

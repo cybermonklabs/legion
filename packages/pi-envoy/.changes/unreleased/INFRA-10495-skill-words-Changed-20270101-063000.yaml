@@ -1,8 +1,0 @@
-kind: Changed
-body: |-
-  The skills `using-dispatch`, `envoy` and `agent-secrets` no longer name Dispatch messages, which
-  become comments. To answer a person or tell them something that they need now, an agent adds
-  `--mention-person` with their email to its comment, which puts the thread in their Inbox.
-time: 2027-01-01T06:30:00Z
-custom:
-  Issue: INFRA-10495

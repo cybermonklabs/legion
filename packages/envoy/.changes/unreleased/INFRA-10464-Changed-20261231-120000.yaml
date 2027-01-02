@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  The text that describes the `kind` of `dispatch lens` names `GET /api/v2/lens-kinds` as the list of kinds, not `GET /api/v1/schema/blocks`.
-time: 2026-12-31T12:00:00Z
-custom:
-  Issue: INFRA-10464

@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  A comment, a suggestion or an ask in a Dispatch document stands on all its words again once they are together. Before, a comment whose words were torn apart, as by Enter with a paragraph written between the halves, kept the first half alone as its quote after that paragraph was deleted, and the accept of a suggestion there was refused. Now the quote is whole again, also where the words changed meanwhile, and the accept replaces all of them.
-  A comment on two list items no longer loses the mark on one of them after the other left the list and came back.
-time: 2027-01-01T03:45:00Z
-custom:
-    Issue: INFRA-7439
