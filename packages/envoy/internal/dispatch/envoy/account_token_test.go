@@ -120,54 +120,6 @@ func TestATokenFileNearItsExpiryIsRefusedByTheListenerAndTheBrokerClient(t *test
 	}
 }
 
-func TestASendForARoleIsMadeOnlyOnDispatchsOwnIdentity(t *testing.T) {
-	var mu sync.Mutex
-	var bodies []map[string]any
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			t.Errorf("decode send: %v", err)
-		}
-		mu.Lock()
-		bodies = append(bodies, body)
-		mu.Unlock()
-		_, _ = w.Write([]byte(`{"event_id":"envelope-1","recipient":"s1"}`))
-	}))
-	defer listener.Close()
-	path := filepath.Join(t.TempDir(), "listener-account-token")
-	writeAccountToken(t, path, accountToken(t, "system:serviceaccount:dispatch:example-dispatch", time.Now().Add(time.Hour)))
-	var logs logtest.Buffer
-	logger := withLogger(slog.New(slog.NewJSONHandler(&logs, nil)))
-
-	clients := []*Client{New(listener.URL, WithAccountTokenFile(path), logger), New(listener.URL, WithToken("shared"), logger), New(listener.URL, logger)}
-	for i, client := range clients {
-		_, err := client.Send(context.Background(), SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "k", Role: "reviewer"})
-		if identity := i == 0; identity && err != nil {
-			t.Fatalf("the identity client's send for a role: %v", err)
-		} else if !identity && (!errors.Is(err, ErrNoListenerIdentity) || errors.Is(err, ErrUnavailable) ||
-			!strings.Contains(err.Error(), "ENVOY_ACCOUNT_TOKEN_FILE") || !strings.Contains(err.Error(), "Dispatch's identity at the Envoy listener")) {
-			t.Fatalf("client %d's send for a role with no identity = %v, want ErrNoListenerIdentity naming ENVOY_ACCOUNT_TOKEN_FILE and the README section, and not ErrUnavailable", i, err)
-		}
-	}
-	if _, err := clients[0].Send(context.Background(), SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "k"}); err != nil {
-		t.Fatalf("control: the identity client's send with no role: %v", err)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if len(bodies) != 2 {
-		t.Fatalf("the listener was sent %d sends, want 2: the identity client's send for a role and its send with no role: %v", len(bodies), bodies)
-	}
-	for i, body := range bodies {
-		role, marked := body["role"]
-		if wantMarked := i == 0; marked != wantMarked || (marked && role != "reviewer") {
-			t.Fatalf("send %d carried role %v (present %t), want role reviewer on the identity client's role send alone: %v", i, role, marked, bodies)
-		}
-	}
-	if n := logLines(&logs, "ERROR", refusedSendLine, map[string]any{"role": "reviewer"}); n != 2 {
-		t.Fatalf("the clients with no identity wrote %d Error lines %q for their two refused sends for a role, want two:\n%s", n, refusedSendLine, logs.String())
-	}
-}
-
 const refusedSendLine = "dispatch: a send is refused: this Dispatch presents no identity to the Envoy listener"
 
 const sharedTokenLine = "dispatch: the Envoy listener did not take Dispatch's identity token on two tries, so the call is made again on the shared token"
@@ -192,21 +144,6 @@ func logLines(logs *logtest.Buffer, level, msg string, fields map[string]any) in
 	return count
 }
 
-func TestASendTheListenerKeptForTheRoleNamesTheKeptCopy(t *testing.T) {
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusAccepted)
-		_, _ = w.Write([]byte(`{"event_id":"kept-envelope","recipient":"s1","kept":true,"kept_until":1800000000000}`))
-	}))
-	defer listener.Close()
-	result, err := New(listener.URL, sendIdentity(t)).Send(context.Background(), SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "k"})
-	if err != nil {
-		t.Fatalf("a kept send: %v", err)
-	}
-	if result.EnvelopeID != "kept-envelope" || result.Recipient != "s1" || result.State != "" {
-		t.Fatalf("a kept send = %+v, want the kept copy's envelope for s1 and no state", result)
-	}
-}
-
 type identityStand struct {
 	mu     sync.Mutex
 	takes  map[string]bool
@@ -217,14 +154,11 @@ type identityStand struct {
 type identityCall struct {
 	route         string
 	authorization string
-	role          any
 }
 
 func (s *identityStand) serve(w http.ResponseWriter, r *http.Request) {
-	var body map[string]any
-	_ = json.NewDecoder(r.Body).Decode(&body)
 	s.mu.Lock()
-	s.calls = append(s.calls, identityCall{route: r.Method + " " + r.URL.Path, authorization: r.Header.Get("Authorization"), role: body["role"]})
+	s.calls = append(s.calls, identityCall{route: r.Method + " " + r.URL.Path, authorization: r.Header.Get("Authorization")})
 	n, before, taken := len(s.calls), s.before, s.takes[r.Header.Get("Authorization")]
 	s.mu.Unlock()
 	if before != nil {
@@ -257,12 +191,12 @@ func TestACallTheListenerRefusesOnTheAccountTokenIsMadeAgainOnAFreshToken(t *tes
 	stand := &identityStand{takes: map[string]bool{"Bearer shared": true}}
 	listener := httptest.NewServer(http.HandlerFunc(stand.serve))
 	defer listener.Close()
-	marked := SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "k", Role: "reviewer"}
+	input := SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "k"}
 	client := func(logs *logtest.Buffer, options ...Option) *Client {
 		return New(listener.URL, append(options, WithAccountTokenFile(path), withLogger(slog.New(slog.NewJSONHandler(logs, nil))))...)
 	}
 
-	t.Run("a token rotated after a 401 is taken on the second try, with its role mark", func(t *testing.T) {
+	t.Run("a token rotated after a 401 is taken on the second try", func(t *testing.T) {
 		writeAccountToken(t, path, account)
 		stand.mu.Lock()
 		stand.takes["Bearer "+rotated] = true
@@ -276,31 +210,12 @@ func TestACallTheListenerRefusesOnTheAccountTokenIsMadeAgainOnAFreshToken(t *tes
 		stand.mu.Unlock()
 		t.Cleanup(func() { stand.mu.Lock(); stand.before = nil; stand.mu.Unlock() })
 		var logs logtest.Buffer
-		if _, err := client(&logs, WithToken("shared")).Send(context.Background(), marked); err != nil {
+		if _, err := client(&logs, WithToken("shared")).Send(context.Background(), input); err != nil {
 			t.Fatalf("a send whose token was rotated after its 401: %v", err)
 		}
 		got := stand.taken()
-		if len(got) != 2 || got[0].authorization != "Bearer "+account || got[1].authorization != "Bearer "+rotated || got[1].role != "reviewer" {
-			t.Fatalf("the listener was called %+v, want the first token, then the rotated one with the role mark", got)
-		}
-	})
-
-	t.Run("a send for a role refused on two tries fails naming the role and is never made on the shared token", func(t *testing.T) {
-		writeAccountToken(t, path, account)
-		var logs logtest.Buffer
-		_, err := client(&logs, WithToken("shared")).Send(context.Background(), marked)
-		if err == nil || !errors.Is(err, ErrUnavailable) || !strings.Contains(err.Error(), "for role reviewer") {
-			t.Fatalf("a send for a role refused on two tries = %v, want ErrUnavailable naming role reviewer", err)
-		}
-		got := stand.taken()
-		if len(got) != 2 || got[0].authorization != "Bearer "+account || got[1].authorization != "Bearer "+account || got[0].role != "reviewer" || got[1].role != "reviewer" {
-			t.Fatalf("the listener was called %+v, want two tries on the account token with the role mark and none on the shared token", got)
-		}
-		if n := logLines(&logs, "ERROR", identityRefusedLine, map[string]any{"route": "POST /v1/messages/send", "identity_alone": true}); n != 1 {
-			t.Fatalf("the client wrote %d Error lines %q, want one:\n%s", n, identityRefusedLine, logs.String())
-		}
-		if n := logLines(&logs, "WARN", sharedTokenLine, nil); n != 0 {
-			t.Fatalf("the client wrote %d WARN lines %q for a send for a role, want none", n, sharedTokenLine)
+		if len(got) != 2 || got[0].authorization != "Bearer "+account || got[1].authorization != "Bearer "+rotated {
+			t.Fatalf("the listener was called %+v, want the first token, then the rotated one", got)
 		}
 	})
 
@@ -333,7 +248,7 @@ func TestACallTheListenerRefusesOnTheAccountTokenIsMadeAgainOnAFreshToken(t *tes
 		}
 	})
 
-	t.Run("an account token that cannot be read on two tries makes a read on the shared token, and a send for a role on none", func(t *testing.T) {
+	t.Run("an account token that cannot be read on two tries makes a read on the shared token, and a send on none", func(t *testing.T) {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			t.Fatalf("remove the token file: %v", err)
 		}
@@ -345,11 +260,11 @@ func TestACallTheListenerRefusesOnTheAccountTokenIsMadeAgainOnAFreshToken(t *tes
 		if got := stand.taken(); len(got) != 1 || got[0].authorization != "Bearer shared" {
 			t.Fatalf("the listener was called %+v, want one call on the shared token", got)
 		}
-		if _, err := shared.Send(context.Background(), marked); !errors.Is(err, ErrAccountToken) {
-			t.Fatalf("a send for a role with no readable account token = %v, want ErrAccountToken", err)
+		if _, err := shared.Send(context.Background(), input); !errors.Is(err, ErrAccountToken) {
+			t.Fatalf("a send with no readable account token = %v, want ErrAccountToken", err)
 		}
 		if got := stand.taken(); len(got) != 0 {
-			t.Fatalf("the listener was called %+v for a send for a role with no readable account token, want no call", got)
+			t.Fatalf("the listener was called %+v for a send with no readable account token, want no call", got)
 		}
 	})
 }
@@ -361,10 +276,10 @@ func TestEverySendIsMadeOnDispatchsIdentityAlone(t *testing.T) {
 	stand := &identityStand{takes: map[string]bool{"Bearer shared": true}}
 	listener := httptest.NewServer(http.HandlerFunc(stand.serve))
 	defer listener.Close()
-	unmarked := SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "k"}
+	input := SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "k"}
 	loggingTo := func(logs *logtest.Buffer) Option { return withLogger(slog.New(slog.NewJSONHandler(logs, nil))) }
 
-	t.Run("a client that presents no identity refuses a send with no role before any call", func(t *testing.T) {
+	t.Run("a client that presents no identity refuses a send before any call", func(t *testing.T) {
 		var logs logtest.Buffer
 		for _, row := range []struct {
 			holding string
@@ -373,10 +288,11 @@ func TestEverySendIsMadeOnDispatchsIdentityAlone(t *testing.T) {
 			{"the shared token alone", New(listener.URL, WithToken("shared"), loggingTo(&logs))},
 			{"no credential", New(listener.URL, loggingTo(&logs))},
 		} {
-			_, err := row.client.Send(context.Background(), unmarked)
+			_, err := row.client.Send(context.Background(), input)
 			if !errors.Is(err, ErrNoListenerIdentity) || errors.Is(err, ErrUnavailable) ||
-				!strings.Contains(err.Error(), "source dispatch") || !strings.Contains(err.Error(), "ENVOY_ACCOUNT_TOKEN_FILE") {
-				t.Fatalf("a send with no role from a client holding %s = %v, want ErrNoListenerIdentity naming the source dispatch and ENVOY_ACCOUNT_TOKEN_FILE, and not ErrUnavailable", row.holding, err)
+				!strings.Contains(err.Error(), "source dispatch") || !strings.Contains(err.Error(), "ENVOY_ACCOUNT_TOKEN_FILE") ||
+				!strings.Contains(err.Error(), "Dispatch's identity at the Envoy listener") {
+				t.Fatalf("a send from a client holding %s = %v, want ErrNoListenerIdentity naming the source dispatch, ENVOY_ACCOUNT_TOKEN_FILE and the README section, and not ErrUnavailable", row.holding, err)
 			}
 		}
 		if got := stand.taken(); len(got) != 0 {
@@ -392,9 +308,9 @@ func TestEverySendIsMadeOnDispatchsIdentityAlone(t *testing.T) {
 
 	t.Run("a send whose identity token the listener refuses on two tries ends with that refusal, and none is made on the shared token", func(t *testing.T) {
 		stand.taken()
-		_, err := client.Send(context.Background(), unmarked)
+		_, err := client.Send(context.Background(), input)
 		if !errors.Is(err, ErrUnavailable) || errors.Is(err, ErrNoListenerIdentity) || !strings.Contains(err.Error(), "unauthorized") {
-			t.Fatalf("a send with no role refused on the identity token on two tries = %v, want the listener's 401 as ErrUnavailable", err)
+			t.Fatalf("a send refused on the identity token on two tries = %v, want the listener's 401 as ErrUnavailable", err)
 		}
 		got := stand.taken()
 		if len(got) != 2 || got[0].authorization != "Bearer "+account || got[1].authorization != "Bearer "+account ||
@@ -418,7 +334,7 @@ func TestEverySendIsMadeOnDispatchsIdentityAlone(t *testing.T) {
 			_, _ = w.Write([]byte(`{"error":"` + reason + `","expected":["source"]}`))
 		}))
 		defer refusing.Close()
-		_, err := New(refusing.URL, WithAccountTokenFile(path), WithToken("shared")).Send(context.Background(), unmarked)
+		_, err := New(refusing.URL, WithAccountTokenFile(path), WithToken("shared")).Send(context.Background(), input)
 		if err == nil || err.Error() != reason || errors.Is(err, ErrUnavailable) {
 			t.Fatalf("a send the listener refused 403 naming source = %v, want the listener's reason %q alone, and not ErrUnavailable", err, reason)
 		}
@@ -460,7 +376,7 @@ func (f *writeFailingTransport) RoundTrip(r *http.Request) (*http.Response, erro
 func TestASecondTryThatWasNeverWrittenIsNoReceiptTimeout(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "listener-account-token")
 	writeAccountToken(t, path, accountToken(t, "system:serviceaccount:dispatch:example-dispatch", time.Now().Add(time.Hour)))
-	input := SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "k", Role: "reviewer"}
+	input := SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "k"}
 
 	client := New("http://listener.invalid", WithToken("shared"), WithAccountTokenFile(path), withLogger(slog.New(slog.NewTextHandler(io.Discard, nil))))
 	transport := &writeFailingTransport{}

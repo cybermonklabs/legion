@@ -68,7 +68,7 @@ func TestACallTheListenerCouldNotCheckIsMadeAgainAfterItsRetryAfter(t *testing.T
 		client := New(listener.URL, WithAccountTokenFile(path), WithToken("shared"), WithTimeout(window),
 			withLogger(slog.New(slog.DiscardHandler)))
 		began := time.Now()
-		result, err := client.Send(context.Background(), SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "k", Role: "example-role"})
+		result, err := client.Send(context.Background(), SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "k"})
 		return result, time.Since(began), err
 	}
 	onTheIdentity := func(t *testing.T, presented []string) {
@@ -168,7 +168,7 @@ func TestACallWhoseCallerLeavesBetweenItsTriesWarnsOfNothing(t *testing.T) {
 				return err
 			}},
 			{"a send", false, func(ctx context.Context, client *Client) error {
-				_, err := client.Send(ctx, SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "k", Role: "example-role"})
+				_, err := client.Send(ctx, SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "k"})
 				return err
 			}},
 		} {
@@ -214,7 +214,7 @@ func TestARetryAfterTooLongForTheWindowEndsTheCallAfterOneTry(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*window)
 			defer cancel()
 			began := time.Now()
-			_, err := client.Send(ctx, SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "k", Role: "example-role"})
+			_, err := client.Send(ctx, SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "k"})
 			took := time.Since(began)
 			presented, _ := stand.tries()
 			if len(presented) != 1 || !errors.Is(err, ErrUnavailable) || !errors.Is(err, ErrUnreachable) || took >= window {

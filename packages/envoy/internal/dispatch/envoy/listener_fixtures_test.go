@@ -46,10 +46,7 @@ type listenerRequest struct {
 	Body   string `json:"body,omitempty"`
 }
 
-const (
-	requestTarget = "ses_fixture_target"
-	requestRole   = "fixture-role"
-)
+const requestTarget = "ses_fixture_target"
 
 func clientRequests(t *testing.T) map[string]listenerRequest {
 	t.Helper()
@@ -86,16 +83,8 @@ func clientRequests(t *testing.T) map[string]listenerRequest {
 			_, err := client.SessionIncludingStopped(t.Context(), requestTarget)
 			return err
 		},
-		"the lookup of a role": func() error {
-			_, err := client.Role(t.Context(), requestRole)
-			return err
-		},
 		"a send": func() error {
 			_, err := client.Send(t.Context(), SendInput{TargetSession: requestTarget, Message: "a send", Payload: frame, IdempotencyKey: "fixture-send:steer"})
-			return err
-		},
-		"a send for a role": func() error {
-			_, err := client.Send(t.Context(), SendInput{TargetSession: requestTarget, Message: "a send for a role", Payload: frame, IdempotencyKey: "fixture-role-send:steer", Role: requestRole})
 			return err
 		},
 		"a direct Send": func() error {

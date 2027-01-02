@@ -250,12 +250,10 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 	machineIDSetting: func(t *testing.T) {
-		if boot := resolveWith(t, map[string]string{machineIDSetting: " host.example "}); boot.MachineID != "host.example" {
+		if boot := resolveWith(t, map[string]string{machineIDSetting: " example-host "}); boot.MachineID != "example-host" {
 			t.Errorf("%s: MachineID = %q, want the trimmed id", machineIDSetting, boot.MachineID)
 		}
-		if boot := resolveWith(t, map[string]string{machineIDSetting: " "}); boot.MachineID != "" {
-			t.Errorf("%s blank: MachineID = %q, want none", machineIDSetting, boot.MachineID)
-		}
+		refusedWith(t, map[string]string{machineIDSetting: " "}, machineIDSetting+" is required")
 		for id, refusal := range map[string]string{
 			"dispatch.*":  " holds a wildcard",
 			`host"1`:      " holds a double quote",
@@ -265,25 +263,23 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		} {
 			refusedWith(t, map[string]string{machineIDSetting: id}, machineIDSetting+refusal)
 		}
-		boot := resolveWith(t, map[string]string{roleDeliverySetting: "service", machineIDSetting: " a/b "})
+		boot := resolveWith(t, map[string]string{machineIDSetting: " a/b "})
 		if got, want := boot.RoleCaller.Subject, "envoy.roles.v1.send.dispatch.a%2Fb"; got != want {
 			t.Errorf("%s: Dispatch asks the role service on %q, want %q", machineIDSetting, got, want)
 		}
 	},
 	roleDeliverySetting: func(t *testing.T) {
-		for value, want := range map[string]string{"": deliveryListener, "listener": deliveryListener, "service": roleDeliveryService} {
-			if boot := resolveWith(t, map[string]string{roleDeliverySetting: value, machineIDSetting: "dispatch"}); boot.RoleDelivery != want {
-				t.Errorf("%s=%q: RoleDelivery = %q, want %q", roleDeliverySetting, value, boot.RoleDelivery, want)
-			}
-		}
+		resolveWith(t, map[string]string{roleDeliverySetting: roleDeliveryService})
+		refusedWith(t, map[string]string{roleDeliverySetting: "listener"}, roleDeliverySetting)
 	},
 	sessionDeliverySetting: func(t *testing.T) {
 		for value, want := range map[string]string{"": deliveryListener, "listener": deliveryListener, "envoy": sessionDeliveryEnvoy} {
-			if boot := resolveWith(t, map[string]string{sessionDeliverySetting: value, machineIDSetting: "dispatch"}); boot.SessionDelivery != want {
+			if boot := resolveWith(t, map[string]string{sessionDeliverySetting: value}); boot.SessionDelivery != want {
 				t.Errorf("%s=%q: SessionDelivery = %q, want %q", sessionDeliverySetting, value, boot.SessionDelivery, want)
 			}
 		}
 		refusedWith(t, map[string]string{sessionDeliverySetting: "envoy", "DISPATCH_NATS_DISABLED": "1", machineIDSetting: "dispatch"}, sessionDeliverySetting+"=envoy requires NATS")
+		refusedWith(t, map[string]string{sessionDeliverySetting: "service"}, sessionDeliverySetting+`="service" (expected listener, envoy or unset)`)
 	},
 })
 

@@ -168,7 +168,7 @@ func TestTheListenersClientsReadItsRoleAndSessionAnswers(t *testing.T) {
 		{"no claim on the role", "unheld-role", &listenerwire.RoleRefusal{Reason: roles.Unclaimed}, "", ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			answer, err := asDispatch.Role(t.Context(), row.role)
+			answer, err := plain.Role(t.Context(), row.role)
 			var refusal *listenerclient.Refusal
 			switch {
 			case row.refused == nil:
@@ -191,7 +191,7 @@ func TestTheListenersClientsReadItsRoleAndSessionAnswers(t *testing.T) {
 				return
 			}
 			var holder listenerwire.SessionInfo
-			if _, err := asDispatch.Call(t.Context(), http.MethodGet, "/v1/registry/"+row.refused.Holder+"?include=unresponsive", nil, &holder); err != nil ||
+			if _, err := plain.Call(t.Context(), http.MethodGet, "/v1/registry/"+row.refused.Holder+"?include=unresponsive", nil, &holder); err != nil ||
 				holder.SessionID != row.refused.Holder || holder.State != session.Unresponsive {
 				t.Errorf("the registry's answer for the holder = %+v, %v, want %s, %s", holder, err, row.refused.Holder, session.Unresponsive)
 			}

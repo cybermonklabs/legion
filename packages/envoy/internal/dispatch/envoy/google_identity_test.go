@@ -2,7 +2,6 @@ package envoy
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -45,10 +44,8 @@ type sendStand struct {
 }
 
 func (s *sendStand) serve(w http.ResponseWriter, r *http.Request) {
-	var body map[string]any
-	_ = json.NewDecoder(r.Body).Decode(&body)
 	s.mu.Lock()
-	s.calls = append(s.calls, identityCall{route: r.Method + " " + r.URL.Path, authorization: r.Header.Get("Authorization"), role: body["role"]})
+	s.calls = append(s.calls, identityCall{route: r.Method + " " + r.URL.Path, authorization: r.Header.Get("Authorization")})
 	s.mu.Unlock()
 	if r.Method == http.MethodGet {
 		_, _ = w.Write([]byte(`{"session_id":"s1","title":"worker","state":"live","last_seen":1}`))
@@ -65,13 +62,13 @@ func (s *sendStand) taken() []identityCall {
 	return calls
 }
 
-func TestDispatchsGoogleIdentityMarksARoleSendAndFailsClosedWithoutOne(t *testing.T) {
+func TestASendGoesOnDispatchsGoogleIdentityAndFailsClosedWithoutOne(t *testing.T) {
 	stand := &sendStand{}
 	listener := httptest.NewServer(http.HandlerFunc(stand.serve))
 	defer listener.Close()
-	marked := SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "k", Role: "reviewer"}
+	input := SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "k"}
 
-	t.Run("a machine with a metadata server: the send for a role is made on the minted token, marked", func(t *testing.T) {
+	t.Run("a machine with a metadata server: the send is made on the minted token", func(t *testing.T) {
 		metadata := &metadataServer{token: accountToken(t, "dispatch@example-project.iam.gserviceaccount.com", time.Now().Add(time.Hour))}
 		server := httptest.NewServer(http.HandlerFunc(metadata.serve))
 		defer server.Close()
@@ -81,26 +78,26 @@ func TestDispatchsGoogleIdentityMarksARoleSendAndFailsClosedWithoutOne(t *testin
 		}
 		client := New(listener.URL, WithGoogleIdentity("envoy-listener"), WithToken("shared"))
 		for range 2 {
-			if _, err := client.Send(context.Background(), marked); err != nil {
-				t.Fatalf("a send for a role on the Google identity: %v", err)
+			if _, err := client.Send(context.Background(), input); err != nil {
+				t.Fatalf("a send on the Google identity: %v", err)
 			}
 		}
 		got := stand.taken()
-		if len(got) != 2 || got[0].authorization != "Bearer "+metadata.token || got[0].role != "reviewer" || got[1].authorization != "Bearer "+metadata.token {
-			t.Fatalf("the listener was called %+v, want two sends on the minted token, marked reviewer", got)
+		if len(got) != 2 || got[0].authorization != "Bearer "+metadata.token || got[1].authorization != "Bearer "+metadata.token {
+			t.Fatalf("the listener was called %+v, want two sends on the minted token", got)
 		}
 	})
 
-	t.Run("a metadata server that does not answer for a moment: the send for a role fails as ErrAccountToken, never as no identity, and is not made on the shared token", func(t *testing.T) {
+	t.Run("a metadata server that does not answer for a moment: the send fails as ErrAccountToken, never as no identity, and is not made on the shared token", func(t *testing.T) {
 		t.Setenv(googleidentity.MetadataHostVar, testport.Refused(t))
 		var logs logtest.Buffer
 		client := New(listener.URL, WithGoogleIdentity("envoy-listener"), WithToken("shared"), withLogger(slog.New(slog.NewJSONHandler(&logs, nil))))
-		_, err := client.Send(context.Background(), marked)
+		_, err := client.Send(context.Background(), input)
 		if !errors.Is(err, ErrAccountToken) || !errors.Is(err, ErrUnavailable) || errors.Is(err, ErrNoListenerIdentity) {
-			t.Fatalf("a send for a role while the metadata server does not answer = %v, want ErrAccountToken (retried), not ErrNoListenerIdentity", err)
+			t.Fatalf("a send while the metadata server does not answer = %v, want ErrAccountToken (retried), not ErrNoListenerIdentity", err)
 		}
 		if got := stand.taken(); len(got) != 0 {
-			t.Fatalf("the listener was called %+v for a send for a role with no token minted, want no call", got)
+			t.Fatalf("the listener was called %+v for a send with no token minted, want no call", got)
 		}
 		if _, err := client.Session(context.Background(), "s1"); err != nil {
 			t.Fatalf("control: a read while the metadata server does not answer: %v", err)
@@ -149,7 +146,7 @@ func TestAGoogleIdentityMintsAgainAfterARefusalAndFreesACallerWhoLeaves(t *testi
 		}))
 		defer listener.Close()
 		client := New(listener.URL, WithGoogleIdentity("envoy-listener"))
-		if _, err := client.Send(context.Background(), SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "k", Role: "reviewer"}); err != nil {
+		if _, err := client.Send(context.Background(), SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "k"}); err != nil {
 			t.Fatalf("a send whose first Google token the listener refused: %v", err)
 		}
 		if len(seen) != 2 || seen[0] != "Bearer "+first || seen[1] != "Bearer "+second {

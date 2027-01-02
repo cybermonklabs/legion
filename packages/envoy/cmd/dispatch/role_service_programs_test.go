@@ -134,7 +134,7 @@ func startRolePrograms(t *testing.T, side roleservicetest.Side, sessionDelivery 
 		NATSURL: hub.URL(), SkipProvision: true,
 		Env: map[string]string{
 			natscred.ServiceTokenFileEnvVar: dispatchToken, "ENVOY_URL": noRoles.URL, "ENVOY_ACCOUNT_TOKEN_FILE": writeFile(t, "listener-token", listenerKey),
-			roleDeliverySetting: roleDeliveryService, sessionDeliverySetting: sessionDelivery, machineIDSetting: servedMachine,
+			sessionDeliverySetting: sessionDelivery, machineIDSetting: servedMachine,
 		},
 	})
 	t.Cleanup(func() {

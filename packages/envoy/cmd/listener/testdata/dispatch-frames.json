@@ -190,16 +190,6 @@
       "reads": "key-taken",
       "body": "{\"source\":\"dispatch\",\"message\":\"a send\",\"payload\":\"{\\\"delivery\\\":{\\\"attempt\\\":1,\\\"mode\\\":\\\"steer\\\"},\\\"event\\\":{\\\"type\\\":\\\"comment.created\\\"}}\",\"idempotency_key\":\"fixture-send:steer\",\"target_session\":\"ses_fixture_target\"}"
     },
-    "a send for a role": {
-      "method": "POST",
-      "target": "/v1/messages/send",
-      "reads": "key-taken",
-      "body": "{\"source\":\"dispatch\",\"message\":\"a send for a role\",\"payload\":\"{\\\"delivery\\\":{\\\"attempt\\\":1,\\\"mode\\\":\\\"steer\\\"},\\\"event\\\":{\\\"type\\\":\\\"comment.created\\\"}}\",\"idempotency_key\":\"fixture-role-send:steer\",\"target_session\":\"ses_fixture_target\",\"role\":\"fixture-role\"}"
-    },
-    "the lookup of a role": {
-      "method": "GET",
-      "target": "/v1/roles/fixture-role?include=unresponsive"
-    },
     "the read of a session by its id": {
       "method": "GET",
       "target": "/v1/registry/ses_fixture_target?include=unresponsive"

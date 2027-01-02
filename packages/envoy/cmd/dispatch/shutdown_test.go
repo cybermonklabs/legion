@@ -1928,8 +1928,10 @@ func dispatchCommand(t *testing.T, binary string, env map[string]string, args ..
 	return cmd
 }
 
+const testMachineID = "example-dispatch"
+
 func homeEnvironment(home string) map[string]string {
-	return map[string]string{"HOME": home, "XDG_CONFIG_HOME": home, "XDG_DATA_HOME": home}
+	return map[string]string{"HOME": home, "XDG_CONFIG_HOME": home, "XDG_DATA_HOME": home, machineIDSetting: testMachineID}
 }
 
 func environmentList(environment map[string]string) []string {

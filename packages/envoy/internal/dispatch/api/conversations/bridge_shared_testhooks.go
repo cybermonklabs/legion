@@ -118,8 +118,6 @@ type ResolvedMentionFieldsForTest struct {
 
 var RetryableDeliveryFailureForTest = retryableDeliveryFailure
 
-const RoleHolderWaitForTest = roleHolderWait
-
 func SendOutcomeDuplicateForTest(v *SendOutcome) bool { return v.duplicate }
 
 func SendOutcomeEnvelopeIDForTest(v *SendOutcome) *string { return v.envelopeID }

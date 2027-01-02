@@ -77,6 +77,7 @@ func signInEnvironment(overrides map[string]string) map[string]string {
 		"DISPATCH_SIGNIN_CLIENT_ID":     "dispatch-client",
 		"DISPATCH_SIGNIN_CLIENT_SECRET": "client-secret",
 		"DISPATCH_SIGNIN_GROUP":         "dispatch-members",
+		machineIDSetting:                testMachineID,
 	}
 	for name, value := range overrides {
 		values[name] = value
@@ -1170,7 +1171,7 @@ func TestHealthzReportsAnUnstampedCommitAsNull(t *testing.T) {
 	want := map[string]any{
 		"ok": false, "db": false, "nats": nil, "outbox_nats": nil, "outbox_inbox": nil, "outbox_inbox_refused": nil, "outbox_one_at_a_time": nil, "missing_streams": nil, "files": nil, "signin": nil, "service_tokens": nil, "github": nil,
 		"commit": nil, "fleet_commit": nil, "schema_version": nil, "outbox_publisher": false, "idempotency_keys": true,
-		"role_delivery": "", "role_service_replies": nil, "session_delivery": "", "refused": []any{},
+		"role_service_replies": nil, "session_delivery": "", "refused": []any{},
 	}
 	for field, value := range want {
 		if got, found := health[field]; !found || !reflect.DeepEqual(got, value) {

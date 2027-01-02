@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/roundtrip"
 )
 
@@ -41,13 +40,6 @@ func limitedClientCalls() []limitedClientCall {
 			})
 			return result.EnvelopeID, err
 		}},
-		{"PublishToRole", "/v1/messages/publish", func(ctx context.Context, client *Client, limitPassed func() bool) (string, error) {
-			result, err := client.PublishToRole(ctx, RolePublishInput{
-				Role: "reviewer", Post: listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: "post"},
-				Message: "m", IdempotencyKey: "k", LimitPassed: limitPassed,
-			})
-			return result.EnvelopeID, err
-		}},
 	}
 }
 
@@ -58,7 +50,7 @@ func requireUnsentLimitError(t *testing.T, err error) {
 	}
 	for _, other := range []error{
 		ErrUnavailable, ErrUnreachable, ErrAccountToken, ErrNoListenerIdentity,
-		ErrNoRoleHolder, ErrRoleNotKept, ErrNotFound, ErrReceiptTimeout, ErrCallWindow,
+		ErrNoRoleHolder, ErrNotFound, ErrReceiptTimeout, ErrCallWindow,
 	} {
 		if errors.Is(err, other) {
 			t.Errorf("the unsent limit error %v matches %v, want its own error identity", err, other)

@@ -205,7 +205,6 @@ type window struct {
 	client           *Client
 	deadline         func() time.Time
 	fence            func() bool
-	sharedInbox      bool
 	answers          answerBook
 	newFastPublisher func(jetstream.JetStream, ...jetstreamext.FastPublisherOpt) (fastPublisher, error)
 

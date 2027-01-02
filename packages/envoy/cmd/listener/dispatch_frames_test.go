@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"strings"
 	"sync"
@@ -23,6 +24,24 @@ const (
 	dispatchRequestRole   = "fixture-role"
 )
 
+type recordedRequest struct {
+	Method string `json:"method"`
+	Target string `json:"target"`
+	Reads  string `json:"reads"`
+	Body   string `json:"body"`
+}
+
+// earlierDispatchRequests are the role requests of a Dispatch that does not use the role service.
+var earlierDispatchRequests = map[string]recordedRequest{
+	"the lookup of a role": {Method: "GET", Target: "/v1/roles/" + dispatchRequestRole + "?include=unresponsive"},
+	"a send for a role": {
+		Method: "POST", Target: "/v1/messages/send", Reads: "key-taken",
+		Body: `{"source":"dispatch","message":"a send for a role",` +
+			`"payload":"{\"delivery\":{\"attempt\":1,\"mode\":\"steer\"},\"event\":{\"type\":\"comment.created\"}}",` +
+			`"idempotency_key":"fixture-role-send:steer","target_session":"` + dispatchRequestTarget + `","role":"` + dispatchRequestRole + `"}`,
+	},
+}
+
 type dispatchFrames struct {
 	Frames        map[string]string `json:"frames"`
 	Events        map[string]string `json:"events"`
@@ -35,15 +54,10 @@ type dispatchFrames struct {
 		Urgency        string                 `json:"urgency"`
 		ExpectsReply   contracts.ExpectsReply `json:"expects_reply"`
 	} `json:"queued_message"`
-	Requests map[string]struct {
-		Method string `json:"method"`
-		Target string `json:"target"`
-		Reads  string `json:"reads"`
-		Body   string `json:"body"`
-	} `json:"requests"`
-	Actors       map[string]string `json:"actors"`
-	PayloadTypes map[string]string `json:"payload_types"`
-	Payloads     map[string]string `json:"payloads"`
+	Requests     map[string]recordedRequest `json:"requests"`
+	Actors       map[string]string          `json:"actors"`
+	PayloadTypes map[string]string          `json:"payload_types"`
+	Payloads     map[string]string          `json:"payloads"`
 }
 
 var readDispatchFrames = sync.OnceValues(func() (dispatchFrames, error) {
@@ -64,6 +78,7 @@ var readDispatchFrames = sync.OnceValues(func() (dispatchFrames, error) {
 		}
 		frames.Frames[name] = frame
 	}
+	maps.Copy(frames.Requests, earlierDispatchRequests)
 	return frames, nil
 })
 

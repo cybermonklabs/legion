@@ -52,7 +52,7 @@ func TestReadyzNamesWhatASessionReadLacks(t *testing.T) {
 	}
 	start := func(t *testing.T, hub *rightHub, roles string) *dispatchProcess {
 		t.Helper()
-		return hub.startDispatch(t, roles, sessionDeliverySetting, sessionDeliveryEnvoy)
+		return hub.startDispatch(t, roles, map[string]string{sessionDeliverySetting: sessionDeliveryEnvoy})
 	}
 	t.Run("no answers of the endpoints", func(t *testing.T) {
 		t.Parallel()

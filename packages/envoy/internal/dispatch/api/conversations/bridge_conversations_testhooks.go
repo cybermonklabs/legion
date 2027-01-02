@@ -49,7 +49,6 @@ const DeletedPostDeliveryErrorForTest = deletedPostDeliveryError
 func DeliveryTargetTitleForTest(v *DeliveryTarget) string { return v.title }
 
 type HandoffRedirectFieldsForTest struct {
-	KeepForRole    string
 	ListenerAnswer ResolvedMention
 }
 
@@ -68,7 +67,7 @@ func NewCommentListWarmPlanForTest(f CommentListWarmPlanFieldsForTest) *CommentL
 }
 
 func NewHandoffRedirectForTest(f HandoffRedirectFieldsForTest) *handoffRedirect[ResolvedMention] {
-	return &handoffRedirect[ResolvedMention]{keepForRole: f.KeepForRole, listenerAnswer: f.ListenerAnswer}
+	return &handoffRedirect[ResolvedMention]{listenerAnswer: f.ListenerAnswer}
 }
 
 func NewPressTimeForTest(f PressTimeFieldsForTest) *PressTime {
@@ -124,8 +123,6 @@ func ResolvedMentionRedirectForTest(v *ResolvedMention) *handoffRedirect[Resolve
 var SeenBroadcastCountQueryForTest = seenBroadcastCountQuery
 
 var SeenBroadcastSummariesQueryForTest = seenBroadcastSummariesQuery
-
-func SendOutcomeKeptForTest(v *SendOutcome) bool { return v.kept }
 
 func SendOutcomeNotSentForTest(v *SendOutcome) bool { return v.notSent }
 

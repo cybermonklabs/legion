@@ -1,23 +1,17 @@
 package main
 
 import (
-	"context"
 	"maps"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/envoybus/roleservicetest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/natscred"
-	"github.com/sjawhar/envoy/testnatscallout"
 )
 
 func roleRecipient(t *testing.T, sent rolePost, role string) (state, session string) {
@@ -36,10 +30,9 @@ func roleRecipient(t *testing.T, sent rolePost, role string) (state, session str
 
 func TestTheRoleServiceAloneSaysWhoHoldsARole(t *testing.T) {
 	t.Parallel()
-	const present, startsAtOnce = "ses_present", 4
+	const present = "ses_present"
 	deliveries := []string{deliveryListener, sessionDeliveryEnvoy}
-	dispatchSlots.reserve(t, len(deliveries)+startsAtOnce)
-	starts := make(chan struct{}, startsAtOnce)
+	dispatchSlots.reserve(t, len(deliveries))
 	for _, delivery := range deliveries {
 		t.Run("sessions through "+delivery, func(t *testing.T) {
 			t.Parallel()
@@ -112,74 +105,6 @@ func TestTheRoleServiceAloneSaysWhoHoldsARole(t *testing.T) {
 				})
 			})
 			p.requireNoRoleRequest(t)
-		})
-	}
-	asksWhoServes := lineWant{what: "a line about who serves roles", holds: func(line dispatchlog.Line) bool {
-		return strings.Contains(line.Message, "who serves roles") || strings.Contains(line.Message, "no role service")
-	}}
-
-	for _, row := range []struct {
-		name, machine, roles string
-		side                 roleservicetest.Side
-		noService            bool
-		refused              bool
-		waits                time.Duration
-		says                 string
-	}{
-		{name: "api where the listener serves every role", machine: servedMachine, roles: "api", side: roleservicetest.ByListener},
-		{name: "worker where the listener serves every role", machine: servedMachine, roles: "worker", side: roleservicetest.ByListener},
-		{name: "api after a move", machine: servedMachine, roles: "api", side: roleservicetest.ByService, refused: true},
-		{name: "worker after a move", machine: servedMachine, roles: "worker", side: roleservicetest.ByService, refused: true},
-		{name: "worker from the start of a move", machine: servedMachine, roles: "worker", side: roleservicetest.Moving, refused: true},
-		{name: "worker with a dot in its id after a move", machine: "example.dispatch", roles: "worker", side: roleservicetest.ByService, refused: true},
-		{name: "rooms after a move", machine: servedMachine, roles: "rooms", side: roleservicetest.ByService},
-		{name: "worker while the service is unavailable", machine: servedMachine, roles: "worker", side: roleservicetest.Unrecorded, waits: roleCheckWait, says: "ERROR"},
-		{name: "worker with no role service", machine: servedMachine, roles: "worker", noService: true, says: "INFO"},
-		{name: "worker with no id", roles: "worker", side: roleservicetest.ByService, says: "INFO"},
-	} {
-		t.Run("a start at listener: "+row.name, func(t *testing.T) {
-			t.Parallel()
-			starts <- struct{}{}
-			t.Cleanup(func() { <-starts })
-			entry := row.machine
-			if entry == "" {
-				entry = servedMachine
-			}
-			token, file := testnatscallout.ServiceToken(t, servedAccount, time.Now().Truncate(time.Second))
-			hub := testnatscallout.Start(t, "dispatch/"+entry+"/*="+servedAccount, func(_ context.Context, raw string) (string, bool, time.Time, time.Time, error) {
-				now := time.Now()
-				return servedAccount, false, now, now.Add(50 * time.Minute), requireToken(raw, token)
-			})
-			provisionHub(t, hub.Admin(t))
-			if !row.noService {
-				roleservicetest.Start(t, hub.Admin, row.side)
-			}
-			began := time.Now()
-			process := startDispatchProcessWith(t, databaseURLOf(t, storetest.Open(t)), dispatchOptions{
-				NATSURL: hub.URL(), SkipProvision: true,
-				Env: map[string]string{natscred.ServiceTokenFileEnvVar: file, "DISPATCH_ROLES": row.roles, machineIDSetting: row.machine},
-			})
-			t.Cleanup(func() {
-				if t.Failed() {
-					t.Logf("%s\n%s", dispatchOutputHeading, process.Output)
-				}
-			})
-			if row.refused {
-				process.WaitExit(t, "the check of who serves roles")
-				refusal := logLine("dispatch: refusing the start").holding("error", roleDeliverySetting).at("ERROR")
-				if code := process.Cmd.ProcessState.ExitCode(); code != 1 || len(process.linesMatching(refusal)) != 1 {
-					t.Errorf("the server exited %d, want 1 with one line of %s", code, refusal)
-				}
-				return
-			}
-			process.waitHealthy(t)
-			if waited := time.Since(began); waited < row.waits {
-				t.Errorf("the server served after %s, want it to ask for %s first", waited, row.waits)
-			}
-			lines := process.linesMatching(asksWhoServes)
-			if row.says == "" && len(lines) != 0 || row.says != "" && (len(lines) != 1 || lines[0].Level != row.says) {
-				t.Errorf("the start wrote %q, want one %q line where it could not learn who serves roles", rawLines(lines), row.says)
-			}
 		})
 	}
 }

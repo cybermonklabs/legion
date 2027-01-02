@@ -79,24 +79,6 @@ func TestTheListenersClientsReadItsRoleAndSessionAnswers(t *testing.T) {
 		t.Fatalf("Dispatch's sessions of a listener that holds none = %+v, %v, want an empty list", rows, err)
 	}
 
-	for _, row := range []struct{ name, role, holder, state string }{
-		{"a live holder", "live-role", "ses_live", StateLive},
-		{"a lapsed holder that is gone", "gone-role", "", ""},
-		{"a lapsed holder that is unresponsive", "stalled-role", "ses_stalled", StateUnresponsive},
-		{"no claim on the role", "unheld-role", "", ""},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			holder, err := dispatch.Role(t.Context(), row.role)
-			if row.holder == "" {
-				if !errors.Is(err, ErrNoRoleHolder) || errors.Is(err, ErrUnavailable) {
-					t.Errorf("Dispatch's Role = %+v, %v, want ErrNoRoleHolder alone", holder, err)
-				}
-			} else if err != nil || holder.SessionID != row.holder || holder.State != row.state {
-				t.Errorf("Dispatch's Role = %+v, %v, want %s, %s", holder, err, row.holder, row.state)
-			}
-		})
-	}
-
 	t.Run("one live and one unresponsive session", func(t *testing.T) {
 		want := []string{"ses_live live", "ses_stalled unresponsive"}
 		rows, err := dispatch.Sessions(t.Context())

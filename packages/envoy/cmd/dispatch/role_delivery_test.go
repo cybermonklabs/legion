@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
-	"maps"
 	"strings"
 	"testing"
 
@@ -28,27 +27,30 @@ import (
 	"github.com/sjawhar/envoy/natslayout"
 )
 
-func TestTheRoleServiceNeedsAMachineID(t *testing.T) {
+func TestADispatchOnNATSNeedsAMachineIDAndTakesNoOldWayForRoles(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name, delivery, machineID string
-		refusal                   string
+		name, role, machineID, natsDisabled string
+		refusal                             string
 	}{
-		{"service without an id", "service", "", "ENVOY_MACHINE_ID is required"},
-		{"service with an empty id", "service", " ", "ENVOY_MACHINE_ID is required"},
-		{"service with a dot in the id", "service", "example.dispatch", "ENVOY_MACHINE_ID is no id"},
-		{"service with an id", "service", "dispatch", ""},
-		{"service with a slash in the id", "service", "a/b", ""},
-		{"service with a backslash in the id", "service", `a\b`, ""},
-		{"listener with an id", "listener", "dispatch", ""},
-		{"listener without an id", "listener", "", ""},
-		{"listener with a dot in the id", "listener", "example.dispatch", ""},
-		{"no setting", "", "", ""},
-		{"an unknown value", "Service", "dispatch", "DISPATCH_ROLE_DELIVERY"},
+		{name: "no id", refusal: "ENVOY_MACHINE_ID is required"},
+		{name: "a blank id", machineID: " ", refusal: "ENVOY_MACHINE_ID is required"},
+		{name: "a dot in the id", machineID: "example.dispatch", refusal: "ENVOY_MACHINE_ID is no id"},
+		{name: "an id", machineID: "dispatch"},
+		{name: "a slash in the id", machineID: "a/b"},
+		{name: "a backslash in the id", machineID: `a\b`},
+		{name: "roles at the listener", role: "listener", machineID: "dispatch", refusal: `DISPATCH_ROLE_DELIVERY="listener" (expected service or unset)`},
+		{name: "another case", role: "Service", machineID: "dispatch", refusal: `DISPATCH_ROLE_DELIVERY="Service" (expected service or unset)`},
+		{name: "roles at the service", role: "service", machineID: "dispatch"},
+		{name: "no NATS and no id", natsDisabled: "1"},
+		{name: "no NATS and roles at the service", role: "service", natsDisabled: "1"},
+		{name: "no NATS and roles at the listener", role: "listener", natsDisabled: "1", refusal: "DISPATCH_ROLE_DELIVERY"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			boot, err := resolveBootConfig(bootEnvironment(map[string]string{roleDeliverySetting: row.delivery, machineIDSetting: row.machineID}))
+			boot, err := resolveBootConfig(bootEnvironment(map[string]string{
+				roleDeliverySetting: row.role, machineIDSetting: row.machineID, "DISPATCH_NATS_DISABLED": row.natsDisabled,
+			}))
 			if row.refusal != "" {
 				if err == nil || !strings.Contains(err.Error(), row.refusal) {
 					t.Fatalf("the start answered %v, want a refusal that says %q", err, row.refusal)
@@ -58,86 +60,33 @@ func TestTheRoleServiceNeedsAMachineID(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the start was refused: %v", err)
 			}
-			want, id := deliveryListener, bus.ListenerSpelling(row.machineID)
-			if row.delivery == roleDeliveryService {
-				want = roleDeliveryService
-			}
-			if boot.RoleDelivery != want || boot.RoleCaller.MachineID != id {
-				t.Errorf("the server delivers by %q as %q, want %q as %q", boot.RoleDelivery, boot.RoleCaller.MachineID, want, id)
+			if want := bus.ListenerSpelling(row.machineID); boot.RoleCaller.MachineID != want {
+				t.Errorf("the server asks the role service as %q, want %q", boot.RoleCaller.MachineID, want)
 			}
 		})
 	}
-	for _, row := range []struct{ name, delivery, machineID, refusal string }{
-		{"sessions at envoy without an id", "envoy", "", "ENVOY_MACHINE_ID is required at DISPATCH_SESSION_DELIVERY=envoy"},
-		{"sessions at envoy with a dot in the id", "envoy", "example.dispatch", "ENVOY_MACHINE_ID is no id for DISPATCH_SESSION_DELIVERY=envoy"},
-		{"sessions at envoy with a slash in the id", "envoy", "a/b", ""},
-		{"sessions at envoy with an id", "envoy", "dispatch", ""},
-		{"sessions at the listener without an id", "listener", "", ""},
-		{"sessions at the role service's word", "service", "dispatch", `DISPATCH_SESSION_DELIVERY="service" (expected listener, envoy or unset)`},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			boot, err := resolveBootConfig(bootEnvironment(map[string]string{sessionDeliverySetting: row.delivery, machineIDSetting: row.machineID}))
-			if row.refusal != "" {
-				if err == nil || !strings.Contains(err.Error(), row.refusal) {
-					t.Fatalf("the start answered %v, want a refusal that says %q", err, row.refusal)
-				}
-				return
-			}
-			if err != nil || boot.SessionDelivery != row.delivery || boot.RoleDelivery != deliveryListener {
-				t.Errorf("the start answered %v, with sessions at %q and roles at %q, want %q and %q", err, boot.SessionDelivery, boot.RoleDelivery, row.delivery, deliveryListener)
-			}
-		})
-	}
-	t.Run("each command without an id", func(t *testing.T) {
+	t.Run("each command", func(t *testing.T) {
 		t.Parallel()
-		env := map[string]string{
-			"DATABASE_URL":      "postgres://nobody@127.0.0.1:1/none?sslmode=disable&connect_timeout=1",
-			roleDeliverySetting: roleDeliveryService,
-		}
-		workerless := maps.Clone(env)
-		workerless["DISPATCH_ROLES"] = "api,rooms"
-		sessions := maps.Clone(env)
-		delete(sessions, roleDeliverySetting)
-		sessions[sessionDeliverySetting] = sessionDeliveryEnvoy
+		const unreached = "postgres://nobody@127.0.0.1:1/none?sslmode=disable&connect_timeout=1"
+		withoutID := map[string]string{"DATABASE_URL": unreached, machineIDSetting: ""}
+		withoutIDOrWorker := map[string]string{"DATABASE_URL": unreached, machineIDSetting: "", "DISPATCH_ROLES": "api,rooms"}
+		atListener := map[string]string{"DATABASE_URL": unreached, roleDeliverySetting: "listener"}
 		for _, row := range []struct {
 			env     map[string]string
+			names   string
 			command []string
 		}{
-			{env, []string{"config", "check"}}, {env, []string{"migrate"}}, {env, nil},
-			{workerless, []string{"config", "check"}}, {workerless, []string{"migrate"}},
-			{sessions, []string{"config", "check"}}, {sessions, []string{"migrate"}}, {sessions, nil},
+			{withoutID, machineIDSetting, []string{"config", "check"}}, {withoutID, machineIDSetting, []string{"migrate"}}, {withoutID, machineIDSetting, nil},
+			{withoutIDOrWorker, machineIDSetting, []string{"config", "check"}}, {withoutIDOrWorker, machineIDSetting, []string{"migrate"}},
+			{atListener, roleDeliverySetting, []string{"config", "check"}}, {atListener, roleDeliverySetting, []string{"migrate"}}, {atListener, roleDeliverySetting, nil},
 		} {
 			code, out, errOut := runReleaseCommand(t, row.env, row.command...)
-			if code != 1 || !strings.Contains(out+errOut, machineIDSetting) {
-				t.Errorf("envoy-dispatch %v with DISPATCH_ROLES=%q: exit %d, want 1 and an answer that names %s:\n%s%s",
-					row.command, row.env["DISPATCH_ROLES"], code, machineIDSetting, out, errOut)
+			if code != 1 || !strings.Contains(out+errOut, row.names) {
+				t.Errorf("envoy-dispatch %v with %v: exit %d, want 1 and an answer that names %s:\n%s%s",
+					row.command, row.env, code, row.names, out, errOut)
 			}
 		}
 	})
-}
-
-// A process that serves the API alone has no role sender. Its replies are still judged by the setting
-// (answeredBy in internal/dispatch/api/conversations).
-func TestAProcessThatServesTheAPIAloneKnowsHowRolesAreSentTo(t *testing.T) {
-	t.Parallel()
-	for _, delivery := range []string{roleDeliveryService, deliveryListener} {
-		boot, err := resolveBootConfig(bootEnvironment(map[string]string{
-			roleDeliverySetting: delivery, machineIDSetting: "dispatch", "DISPATCH_ROLES": "api",
-		}))
-		if err != nil {
-			t.Fatalf("the start at %s was refused: %v", delivery, err)
-		}
-		deps := (&startupState{boot: boot}).postsDeps()
-		if want := delivery == roleDeliveryService; deps.RolesAtService != want || deps.RoleSender != nil {
-			t.Errorf("at %s the API of a process without the worker reads roles at the service: %t, with a sender: %t, want %t and none",
-				delivery, deps.RolesAtService, deps.RoleSender != nil, want)
-		}
-		if recipients := (&startupState{boot: boot}).roleHolderDeps(nil); recipients.RolesAtService != (delivery == roleDeliveryService) || recipients.RoleSender != nil {
-			t.Errorf("at %s a write names its recipients as at the service: %t, with a sender: %t, want the setting's own answer and none",
-				delivery, recipients.RolesAtService, recipients.RoleSender != nil)
-		}
-	}
 }
 
 type storingRoleSender struct{}
@@ -202,7 +151,7 @@ func TestARoleSendGetsItsAnswerUnderItsReplyPrefix(t *testing.T) {
 		t.Run(id, func(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
-			caller, spelled := resolveWith(t, map[string]string{roleDeliverySetting: roleDeliveryService, machineIDSetting: id}).RoleCaller, bus.ListenerSpelling(id)
+			caller, spelled := resolveWith(t, map[string]string{machineIDSetting: id}).RoleCaller, bus.ListenerSpelling(id)
 			sends, err := natsgrant.RoleDispatch(id)
 			if err != nil {
 				t.Fatal(err)

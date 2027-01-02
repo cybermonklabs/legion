@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"slices"
 	"sync/atomic"
@@ -57,16 +58,13 @@ func startRightHub(t *testing.T, denial rightDenial) *rightHub {
 	return h
 }
 
-func (h *rightHub) startDispatch(t *testing.T, roles, setting, value string) *dispatchProcess {
+func (h *rightHub) startDispatch(t *testing.T, roles string, settings map[string]string) *dispatchProcess {
 	t.Helper()
 	database := storetest.Open(t)
+	env := map[string]string{"NATS_SERVICE_TOKEN_FILE": writeFile(t, "nats-token", "dispatch-platform-token\n"), machineIDSetting: rightMachine}
+	maps.Copy(env, settings)
 	process := startTaggedRole(t, database, "nats-access", roles, dispatchOptions{
-		NATSURL: h.URL(), SkipProvision: true,
-		Env: map[string]string{
-			"NATS_SERVICE_TOKEN_FILE": writeFile(t, "nats-token", "dispatch-platform-token\n"),
-			setting:                   value,
-			machineIDSetting:          rightMachine,
-		},
+		NATSURL: h.URL(), SkipProvision: true, Env: env,
 	})
 	process.waitHealthy(t)
 	return process
@@ -103,27 +101,22 @@ func (h *rightHub) connections(t *testing.T, name string) int {
 	return count
 }
 
-type roleHealth struct {
-	Delivery string  `json:"role_delivery"`
-	Replies  *string `json:"role_service_replies"`
-}
-
-func (p *dispatchProcess) roleHealth(t *testing.T) (told roleHealth, replies string) {
+func (p *dispatchProcess) roleReplies(t *testing.T) *string {
 	t.Helper()
+	var told struct {
+		Replies *string `json:"role_service_replies"`
+	}
 	if err := json.Unmarshal(p.call(t, http.MethodGet, "/healthz", "", http.StatusOK), &told); err != nil {
 		t.Fatalf("read /healthz: %v", err)
 	}
-	if told.Replies != nil {
-		replies = *told.Replies
-	}
-	return told, replies
+	return told.Replies
 }
 
 func (p *dispatchProcess) awaitRoleReplies(t *testing.T, want string) {
 	t.Helper()
 	testwait.Eventually(t, "/healthz to say that the replies are "+want, func() bool {
-		_, replies := p.roleHealth(t)
-		return replies == want
+		replies := p.roleReplies(t)
+		return replies != nil && *replies == want
 	})
 }
 
@@ -135,17 +128,17 @@ func TestReadyzNamesARefusedRoleReply(t *testing.T) {
 		t.Parallel()
 		dispatchSlots.reserve(t, 3)
 		hub := startRightHub(t, noRoleReplies)
-		rooms := hub.startDispatch(t, "rooms", roleDeliverySetting, roleDeliveryService)
+		rooms := hub.startDispatch(t, "rooms", nil)
 		waitReadyz(t, rooms)
-		if told, _ := rooms.roleHealth(t); told.Delivery != roleDeliveryService || told.Replies != nil {
-			t.Errorf("a process that asks the role service nothing says %+v on /healthz, want %q and no state", told, roleDeliveryService)
+		if replies := rooms.roleReplies(t); replies != nil {
+			t.Errorf("a process that asks the role service nothing says %q on /healthz, want no state", *replies)
 		}
 		if count := hub.connections(t, roleServiceConnection); count != 0 {
 			t.Errorf("a process that asks the role service nothing has %d connections to it, want none", count)
 		}
 
 		asking := []*dispatchProcess{
-			hub.startDispatch(t, "api,rooms", roleDeliverySetting, roleDeliveryService), hub.startDispatch(t, "worker", roleDeliverySetting, roleDeliveryService),
+			hub.startDispatch(t, "api,rooms", nil), hub.startDispatch(t, "worker", nil),
 		}
 		for _, process := range asking {
 			waitReadyz(t, process, roleServiceReplies)
@@ -162,18 +155,18 @@ func TestReadyzNamesARefusedRoleReply(t *testing.T) {
 			waitReadyz(t, process)
 		}
 	})
-	t.Run("at the listener", func(t *testing.T) {
+	t.Run("without NATS", func(t *testing.T) {
 		t.Parallel()
 		worker := startTaggedRole(t, storetest.Open(t), "role-replies", "worker", dispatchOptions{})
 		worker.waitHealthy(t)
-		if told, _ := worker.roleHealth(t); told.Delivery != deliveryListener || told.Replies != nil {
-			t.Errorf("/healthz says %+v with the setting unset, want %q and no state", told, deliveryListener)
+		if replies := worker.roleReplies(t); replies != nil {
+			t.Errorf("/healthz says %q without NATS, want no state", *replies)
 		}
 	})
 	t.Run("refused after it was given", func(t *testing.T) {
 		t.Parallel()
 		hub := startRightHub(t, everyRight)
-		worker := hub.startDispatch(t, "worker", roleDeliverySetting, roleDeliveryService)
+		worker := hub.startDispatch(t, "worker", nil)
 		worker.awaitRoleReplies(t, "confirmed")
 		if worker.loggedLine(anyMissing) {
 			t.Fatalf("a right that is in place is named as missing:\n%s", worker.Output)

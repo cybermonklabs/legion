@@ -103,9 +103,6 @@ var (
 	ErrStreamTakesNoBatch = errors.New("bus: the stream does not allow fast batches")
 	// ErrServerTakesNoBatch is the gate's read of a server before 2.14.0.
 	ErrServerTakesNoBatch = errors.New("bus: the server is older than nats-server 2.14")
-	// ErrSharedInboxTakesNoBatch is the refusal of every batch of a reply path whose inbox is under
-	// _INBOX. (DialReplyPath).
-	ErrSharedInboxTakesNoBatch = errors.New("bus: a session can answer on an inbox under _INBOX., so no fast batch goes from it")
 	// ErrBatchSubjectTooLong refuses an item whose subject fits a single publish's reply but not a batch's.
 	ErrBatchSubjectTooLong = errors.New("bus: the subject leaves a batch message's reply no room")
 )
@@ -265,9 +262,6 @@ func (w *window) PublishBatchAsync(ctx context.Context, items []BatchItem) Batch
 	}
 	if w.answers.isStopped() {
 		return refuse(ErrWindowStopped)
-	}
-	if w.sharedInbox {
-		return refuse(&BatchStopError{Cause: ErrSharedInboxTakesNoBatch})
 	}
 	if err := w.expired(); err != nil {
 		return refuse(err)

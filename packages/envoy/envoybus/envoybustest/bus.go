@@ -112,7 +112,6 @@ var (
 	ErrBatchSubjectTooLong       = bus.ErrBatchSubjectTooLong
 	ErrDuplicateInProcess        = bus.ErrDuplicateInProcess
 	ErrReplyPathShut             = bus.ErrReplyPathShut
-	ErrSharedInboxTakesNoBatch   = bus.ErrSharedInboxTakesNoBatch
 	ErrStreamTakesNoBatch        = bus.ErrStreamTakesNoBatch
 	ErrUnsent                    = bus.ErrUnsent
 	ErrWindowStopped             = bus.ErrWindowStopped

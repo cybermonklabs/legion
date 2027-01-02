@@ -148,19 +148,12 @@ type probeSub interface {
 	Unsubscribe() error
 }
 
-// SharedInbox is a fresh inbox under _INBOX., where the grant of every session publishes.
-func SharedInbox() string { return nats.NewInbox() }
-
 // DialReplyPath connects the outbox's own connection under inbox, with
 // nats.PermissionErrOnSubscribe in the client's connection settings, so every redial carries it.
 //
-// Under an inbox beneath _INBOX. (SharedInbox) a session can answer a send in the stream's place,
-// and a fast batch takes any message on its inbox as the stream's answer, so every window of such a
-// reply path refuses each batch with nothing sent (ErrSharedInboxTakesNoBatch): its messages go by
-// single publishes.
-//
-// It refuses, before any dial, an empty inbox, all of _INBOX. itself, and an inbox QuotedAsItIs does
-// not hold, whose refusal would never reach the probe's own record.
+// It refuses, before any dial, an empty inbox, one under _INBOX. or above it, where a session can
+// answer a send in the stream's place, and an inbox QuotedAsItIs does not hold, whose refusal would
+// never reach the probe's own record.
 //
 // When the dial's first attempt connected, DialReplyPath returns once the first life's first probe
 // has run, at most firstProbeWait after the dial, so a caller never reads a state from before that
@@ -169,7 +162,7 @@ func SharedInbox() string { return nats.NewInbox() }
 // It asks nats.go for no state of the connection, since each try in the background holds nats.go's lock
 // until the try ends.
 func DialReplyPath(urls []string, inbox string, opts ...ConnectOption) (*ReplyPath, error) {
-	if inbox == "" || strings.HasPrefix(nats.InboxPrefix, inbox) {
+	if inbox == "" || strings.HasPrefix(nats.InboxPrefix, inbox) || strings.HasPrefix(inbox, nats.InboxPrefix) {
 		return nil, fmt.Errorf("bus: the reply path's inbox %q is not one of its own", inbox)
 	}
 	if !QuotedAsItIs(inbox) {
@@ -289,11 +282,9 @@ func (rp *ReplyPath) ConnectionChanged() <-chan struct{} {
 // WindowUntil is Client.WindowUntil on the reply path's connection with Connected as the window's
 // fence: each publish and request of the window asks it immediately before its write, and each
 // batch before its first message, and a shut fence refuses the send with ErrReplyPathShut, nothing
-// sent. Probe asks nothing. Under a shared inbox the window refuses each batch (DialReplyPath).
+// sent. Probe asks nothing.
 func (rp *ReplyPath) WindowUntil(deadline func() time.Time) Sender {
-	w := rp.client.fencedWindowUntil(deadline, rp.Connected)
-	w.sharedInbox = strings.HasPrefix(rp.inbox, nats.InboxPrefix)
-	return w
+	return rp.client.fencedWindowUntil(deadline, rp.Connected)
 }
 
 // Close ends the reply path's goroutine and closes its connection.
