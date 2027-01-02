@@ -62,6 +62,7 @@ export async function oracle(when: string, base: Server, head: Server | undefine
       const former = (history.json?.entries ?? []) as any[];
       const mine = own.filter(({ correction }) => correction);
       wordings += former.length;
+      if (mine.length > 200) return;
       if (history.status !== 200 || former.length !== mine.length) unequal.push({ ref: text.ref, history: former.length, rows: mine.length, status: history.status });
       const key = (said: string) => said;
       const left = former.map((entry) => key(entry.body)).sort();

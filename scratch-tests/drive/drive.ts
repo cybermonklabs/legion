@@ -67,6 +67,20 @@ const movedClean = async (when: string) => {
   if (!old && !direct) return;
   if (direct) await waitFor("each message is a comment", 180, async () => (await movedDiff()).count.no_comment === 0).catch((error) => say(String(error)));
   const { count, links, editions } = await movedDiff();
+  for (const { id } of [...new Map(links.map((row: any) => [row.id, row])).values()].slice(0, 3) as any[]) {
+    say(`MISSING ${id}`);
+    for (const [what, rows] of Object.entries({
+      bodies: await sql`select m.body = c.body as same, c.body, m.created_at, m.edited_at, c.edited_at as comment_edited_at from messages m join comments c on c.id = m.id where m.id = ${id}::uuid`,
+      states: await sql`select (select to_jsonb(s) from message_block_state s where s.message_id = ${id}::uuid) as message, (select to_jsonb(s) from comment_block_state s where s.comment_id = ${id}::uuid) as comment`,
+      message_parts: await sql`select block_id, position, changed_at, removed_at, excerpt from message_blocks where message_id = ${id}::uuid order by block_id`,
+      comment_parts: await sql`select block_id, position, changed_revision, changed_at, removed_at, excerpt from comment_blocks where comment_id = ${id}::uuid order by block_id`,
+      message_links: await sql`select block_id, kind, to_kind, to_id from message_block_refs where message_id = ${id}::uuid order by 1, 2, 3, 4`,
+      comment_links: await sql`select block_id, kind, to_kind, to_id from comment_block_refs where comment_id = ${id}::uuid order by 1, 2, 3, 4`,
+      new_links: await sql`select block_id, kind, to_kind, to_id from text_links where from_kind = 'comment' and from_id = ${id}::uuid order by 1, 2, 3, 4`,
+      history: await sql`select id::text as id, left(body, 160) as body, edited_at from post_body_history where comment_id = ${id}::uuid or message_id = ${id}::uuid order by id`.catch((error: unknown) => String(error).slice(0, 200)),
+      events: await sql`select id::text as id, type, created_at, left(payload ->> 'body', 160) as body from events where payload ->> 'id' = ${id} order by id`,
+    })) say(`   ${what}: ${JSON.stringify(rows).slice(0, 3000)}`);
+  }
   check(`${when}: each message is a comment with its links and its edition`, count.messages > 0 && count.no_comment === 0 && links.length === 0 && editions.length === 0, `${JSON.stringify(count)} links missing ${links.length} ${JSON.stringify(links.slice(0, 3))} editions wrong ${editions.length} ${JSON.stringify(editions.slice(0, 3))}`);
 };
 const seedMessages = async (writer: Server) => {
@@ -163,7 +177,10 @@ for (let n = 0; n < 1200; n++) {
   }
   await sleep(10);
 }
-if (!killed) say("the fill of text_editions ended before the kill");
+if (!killed) {
+  say("the fill of text_editions ended before the kill");
+  await head.stop();
+}
 await sleep(2000);
 await head.start();
 await waitFor("both copies", limitSeconds, async () => (await copies()).every((row) => row.copied_at));

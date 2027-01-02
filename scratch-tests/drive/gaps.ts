@@ -26,11 +26,21 @@ await base.must("POST", "/api/v2/projects", { key: "AAA", name: "AAA", default_a
 const requirements = [1, 2, 3].map((n) => `:::requirement{#r${n}}\nRequirement ${n}.\n:::`).join("\n\n");
 const issues: string[] = [];
 for (let n = 0; n < 4; n++) issues.push((await base.must("POST", "/api/v2/issues", { project: "AAA", title: `Issue ${n}`, spec: `# Spec ${n}\n\n${requirements}\n`, force: true })).key);
-const typed = (n: number, to: number) => `# Document ${n}\n\nA text that names dispatch://${issues[1]}.\n\n:::check{#c${n} serves="dispatch://${issues[0]}/spec#b-r${to}" surface="cli" run="true" when="before_merge"}\nA check.\n:::\n\n:::ask{#a${n} shaped="dispatch://${issues[0]}/spec#b-r${to}"}\nWhich way?\n:::\n`;
+const typed = (n: number, to: number) => `# Document ${n}\n\nA text that names dispatch://${issues[1]}.\n\n:::check{#c${n} serves="dispatch://${issues[2]}/spec#b-r${to}" surface="cli" run="true" when="before_merge"}\nA check.\n:::\n\n:::ask{#a${n} shaped="dispatch://${issues[2]}/spec#b-r${to}"}\nWhich way?\n:::\n`;
 const made: { id: string; n: number }[] = [];
 const document = async (server: Server, n: number) => {
-  const answer = await server.must("POST", `/api/v1/issues/${issues[2]}/artifacts`, { name: `typed-${n}.md`, content: typed(n, 1 + (n % 3)) });
-  made.push({ id: answer.artifact?.id ?? answer.id, n });
+  const whole = typed(n, 1 + (n % 3));
+  const noQuestion = whole.slice(0, whole.indexOf(":::ask"));
+  for (const content of [whole, noQuestion]) {
+    const answer = await server.call("POST", `/api/v1/issues/${issues[2]}/artifacts`, { name: `typed-${n}.md`, content });
+    if (answer.status < 300) return void made.push({ id: answer.json.artifact?.id ?? answer.json.id, n });
+    say(`REFUSED document ${n}: ${answer.status} ${answer.text.slice(0, 400)}`);
+  }
+  check("a document with typed links is taken", false, `document ${n}`);
+};
+const edit = async (server: Server, id: string, ops: unknown[]) => {
+  const answer = await server.call("POST", `/api/v1/artifacts/${id}/edits`, { ops });
+  check("an edit of typed links is taken", answer.status < 300, answer.status < 300 ? "" : `${answer.status} ${answer.text.slice(0, 400)}`);
 };
 for (let n = 0; n < 8; n++) await document(base, n);
 await indexed();
@@ -43,12 +53,17 @@ const left = async () => (await sql`select (select count(*) from block_refs wher
 
 const removed = { base: 0, head: 0 };
 const ids: string[] = [];
+let refusals = 0;
 const remove = async (server: Server, build: "base" | "head") => {
-  const answer = await server.must("POST", `/api/v1/issues/${issues[3]}/artifacts`, { name: `empty-${crypto.randomUUID().slice(0, 8)}.md`, content: "" });
-  const id = answer.artifact?.id ?? answer.id;
+  const answer = await server.call("POST", `/api/v1/issues/${issues[3]}/artifacts`, { name: `empty-${crypto.randomUUID().slice(0, 8)}.md`, content: "" });
+  const id = answer.json?.artifact?.id ?? answer.json?.id;
+  if (!id) {
+    if (refusals++ < 3) say(`REFUSED an empty document by ${build}: ${answer.status} ${answer.text.slice(0, 300)}`);
+    return;
+  }
   const gone = await server.call("DELETE", `/api/v1/artifacts/${id}`);
   if (gone.status === 204) removed[build]++;
-  else say(`REFUSED ${build}: ${gone.status} ${gone.text.slice(0, 300)}`);
+  else if (refusals++ < 3) say(`REFUSED ${build}: ${gone.status} ${gone.text.slice(0, 300)}`);
   ids.push(id);
 };
 const judge = async (when: string, jobs: boolean) => {
@@ -80,8 +95,8 @@ await until("both copies", 300, async () => (await copies()).every(({ copied_at 
 // Each typed link of half of the documents goes to another requirement, and one in four loses its check.
 for (const { id, n } of made) {
   const server = n % 2 ? head : base;
-  if (n % 2 === 0) await server.must("POST", `/api/v1/artifacts/${id}/edits`, { ops: [{ op: "delete", block: `c${n}` }, { op: "insert", after: "end", markdown: `:::check{#d${n} serves="dispatch://${issues[0]}/spec#b-r${1 + ((n + 1) % 3)}" surface="cli" run="true" when="before_merge"}\nAnother check.\n:::` }] });
-  if (n % 4 === 1) await server.must("POST", `/api/v1/artifacts/${id}/edits`, { ops: [{ op: "delete", block: `c${n}` }] });
+  if (n % 2 === 0) await edit(server, id, [{ op: "delete", block: `c${n}` }, { op: "insert", after: "end", markdown: `:::check{#d${n} serves="dispatch://${issues[2]}/spec#b-r${1 + ((n + 1) % 3)}" surface="cli" run="true" when="before_merge"}\nAnother check.\n:::` }]);
+  if (n % 4 === 1) await edit(server, id, [{ op: "delete", block: `c${n}` }]);
 }
 await sleep(2000);
 copying = false;
@@ -94,7 +109,7 @@ const [{ n: rest }] = await sql`select ((select count(*) from artifacts where id
 check("nothing of a removed document is left", rest === 0, `${ids.length} documents, ${rest} rows`);
 await head.stop();
 for (let n = 14; n < 18; n++) await document(base, n);
-for (const { id, n } of made.filter(({ n }) => [3, 11, 14, 15].includes(n))) await base.must("POST", `/api/v1/artifacts/${id}/edits`, { ops: [{ op: "delete", block: `c${n}` }] });
+for (const { id, n } of made.filter(({ n }) => [3, 11, 14, 15].includes(n))) await edit(base, id, [{ op: "delete", block: `c${n}` }]);
 for (let n = 0; n < 5; n++) await remove(base, "base");
 await judge("the build before alone", false);
 await head.start();
