@@ -34,7 +34,7 @@ test("respond names the request that no endpoint takes", () => {
 });
 
 test("respond names a query the endpoint does not model", () => {
-  const answer = respond(shellEndpoints, world(), ask("GET", "/api/v1/projects?archived=1"));
+  const answer = respond(shellEndpoints, world(), ask("GET", "/api/v2/projects?archived=1"));
 
   expect(answer).toEqual({ unanswered: "unmodelled query: archived" });
 });
@@ -92,7 +92,7 @@ test("a literal segment takes its escaped form, and an escaped slash stays insid
     },
   ];
 
-  const escaped = respond(shellEndpoints, world(), ask("GET", "/api/v1/%70rojects"));
+  const escaped = respond(shellEndpoints, world(), ask("GET", "/api/v2/%70rojects"));
   const slash = respond(endpoints, world(), ask("GET", "/api/v1/issues/CORE%2F1/handoffs"));
   const split = respond(endpoints, world(), ask("GET", "/api/v1/issues/CORE/1/handoffs"));
 

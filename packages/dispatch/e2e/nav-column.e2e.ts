@@ -48,9 +48,14 @@ function covered(box: Locator): Promise<string[]> {
 }
 
 const sections = [
-  { label: "Projects", retry: "projects", path: "/api/v1/projects", links: 4 },
+  { label: "Projects", retry: "projects", path: "/api/v2/projects?limit=200&offset=0", links: 4 },
   { label: "Pinned agents", retry: "agents", path: "/api/v1/me/agents/state", links: 2 },
-  { label: "Pinned", retry: "pinned", path: "/api/v1/issues?pinned=true", links: 6 },
+  {
+    label: "Pinned",
+    retry: "pinned",
+    path: "/api/v2/issues?pinned=true&limit=250&offset=0",
+    links: 6,
+  },
 ] as const;
 
 const INBOX_WITH_COLUMN_READS = [
@@ -60,11 +65,11 @@ const INBOX_WITH_COLUMN_READS = [
   "/api/v1/issues/CORE-1/summary",
   "/api/v1/issues/OPS-1/summary",
   "/api/v1/issues/WEB-1/summary",
-  "/api/v1/issues?pinned=true",
   "/api/v1/me/agents/state",
-  "/api/v1/projects",
+  "/api/v2/issues?pinned=true&limit=250&offset=0",
   "/api/v2/me/inbox",
   "/api/v2/priorities?limit=0",
+  "/api/v2/projects?limit=200&offset=0",
 ];
 
 function eachRead(url: URL): string[] {
@@ -355,8 +360,8 @@ function navigationCases() {
     await expect(nav.locator('a[href^="/agents/"][href$="/live"]')).toHaveCount(2);
     expect((await summaries).ok(), "Inbox reference batch").toBe(true);
     await page.waitForLoadState("networkidle");
-    expect(reads.filter((path) => path.startsWith("/api/v1/issues?"))).toEqual([
-      "/api/v1/issues?pinned=true",
+    expect(reads.filter((path) => path.startsWith("/api/v2/issues?"))).toEqual([
+      "/api/v2/issues?pinned=true&limit=250&offset=0",
     ]);
     const made = reads.flatMap((read) => eachRead(new URL(read, page.url())));
     const plannerAgain = width < 1280 ? [`/api/v1/agents/states?id=${sessionIds.planner}`] : [];
@@ -438,7 +443,7 @@ for (const move of [false, true]) {
     page,
   }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
-    const path = "**/api/v1/issues?pinned=true";
+    const path = "**/api/v2/issues?pinned=true&*";
     let failed = true;
     const release = Promise.withResolvers<void>();
     await page.route(path, async (route) => {
@@ -504,7 +509,7 @@ test.describe("touch tablet", () => {
     const release = Promise.withResolvers<void>();
     let held = false;
     let retried = 0;
-    await page.route("**/api/v1/projects", async (route) => {
+    await page.route("**/api/v2/projects?*", async (route) => {
       if (held) {
         retried++;
         await release.promise;

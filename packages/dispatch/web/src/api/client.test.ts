@@ -376,20 +376,17 @@ test("a 404 NOT_FOUND for a resource the server does not know is not sent again"
   expect(wait.waits).toEqual([]);
 });
 
-test("a page of the issue list answered with a bare list rejects, and is not read as every issue", async () => {
-  const page = { issues: [], limit: 200, offset: 0, total: 0 };
-  const stub = scriptedFetch([() => Response.json([]), () => Response.json(page)]);
+test("a page of the issue list answered without a total rejects, and is not read as every issue", async () => {
+  const page = { items: [], limit: 200, next: null, offset: 0, total: 0 };
+  const stub = scriptedFetch([
+    () => Response.json({ ...page, total: null }),
+    () => Response.json(page),
+  ]);
   const api = createApiClient(stub.fetch, undefined, recordedSleep().sleep);
   const query = { advances: ["ship-it"], limit: 200, offset: 0 };
 
-  const error = await api.listIssuePage(query).catch((thrown: unknown) => thrown);
-  expect(error).toBeInstanceOf(ApiError);
-  expect(error).toMatchObject({
-    code: "NOT_FOUND",
-    message: NO_ROUTE_ROLLING_RELEASE_MESSAGE,
-    status: 404,
-  });
-  expect(await api.listIssuePage(query)).toEqual(page);
+  await expect(api.listIssuePage(query)).rejects.toThrow("The issue list did not report a total.");
+  expect(await api.listIssuePage(query)).toEqual({ issues: [], limit: 200, offset: 0, total: 0 });
   expect(stub.requests).toHaveLength(2);
 });
 

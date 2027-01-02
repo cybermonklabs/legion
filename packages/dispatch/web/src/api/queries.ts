@@ -696,15 +696,6 @@ const advancesIssuesParams = (listing: AdvancesListing, open = false) => ({
 
 export function everyAdvancesIssue(listing: AdvancesListing, open = false) {
   const params = advancesIssuesParams(listing, open);
-  if (
-    listing.advances === "none" ||
-    listing.advances === "any" ||
-    listing.own ||
-    listing.statuses?.length ||
-    listing.moved
-  ) {
-    return api.listIssues(params);
-  }
   return everyIssue((page) => api.listIssuePage({ ...params, ...page }));
 }
 

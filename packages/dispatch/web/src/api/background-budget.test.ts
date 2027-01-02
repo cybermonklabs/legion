@@ -713,7 +713,8 @@ test("a big list's background walk holds no page slot while it waits, so a perso
     const offset = Number(searchParams.get("offset"));
     const read = new Headers(init?.headers).get("Dispatch-Web-Read");
     sent.push({ at: Date.now(), path: `${offset}`, read });
-    return Response.json(issuePageOf(rows, { limit, offset }));
+    const { issues: items, total } = issuePageOf(rows, { limit, offset });
+    return Response.json({ items, limit, offset, total });
   }) as typeof fetch);
   const whole = () => everyIssue((each) => createApiClient().listIssuePage(each));
   grantOnly(1);
