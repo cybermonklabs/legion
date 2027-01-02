@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -47,6 +48,34 @@ func BeginKeyFillsAgain(ctx context.Context, tx pgx.Tx) ([]string, error) {
 
 // KeyFillsLeft says what the key fill has still to do, a step that only another release knows and a repair mark included.
 func KeyFillsLeft(ctx context.Context, q Queryer) ([]string, error) { return keyFillsLeft(ctx, q) }
+
+// KeyFillsLeftOf says what the key fill has still to do before every row of tables has the keys that it keeps. A row takes
+// them from its sources, and those from theirs, so the steps of all these tables count. Only the end of the whole fill counts
+// for graph_tuples, which the fill takes last. Nobody knows which table a step of another release fills.
+func KeyFillsLeftOf(ctx context.Context, q Queryer, tables []string) ([]string, error) {
+	reached := map[string]bool{}
+	var reach func([]string)
+	reach = func(names []string) {
+		for _, name := range names {
+			if !reached[name] {
+				reached[name] = true
+				reach(RowSecurityClasses.takesKeysFrom(name))
+			}
+		}
+	}
+	reach(tables)
+	if reached[filledLast] {
+		return keyFillsLeft(ctx, q)
+	}
+	var left []string
+	if err := q.QueryRow(ctx, `select array(select 'the key fill of ' || step || ' has not ended' `+fromKeyFillStepsLeft+` order by place)
+		|| array(select 'the key fill of ' || table_name || ', a step of another release, has not ended'
+			from public.key_fills where done_at is null and table_name <> all($2) order by table_name)`,
+		keyFillStepsOver(slices.Collect(maps.Keys(reached))), keyFillSteps()).Scan(&left); err != nil {
+		return nil, fmt.Errorf("read whether the key fill is done with %s: %w", strings.Join(tables, ", "), ProgressRowGone(ErrKeyFillsGone, err))
+	}
+	return left, nil
+}
 
 // KeyFillStepsToBeginAgain names the steps of the key fill that begin again once a server has run that records no session's
 // use: they add an agent's project to its words in somebody else's item.

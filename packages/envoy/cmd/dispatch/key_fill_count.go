@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -99,10 +100,24 @@ type keyCounting struct {
 	build             string
 	duty              float64
 	lasts             bool
+	only              []string
 }
 
 func connectToCount(ctx context.Context, databaseURL string, lock time.Duration) (*pgx.Conn, error) {
 	return connectForKeyFill(ctx, databaseURL, "count", lock, `set default_transaction_read_only = on; set row_security = off`)
+}
+
+func (counting keyCounting) runOnly(ctx context.Context, names []string, databaseURL string, stdout, stderr io.Writer) int {
+	judged := store.KeyCountTables()
+	for _, name := range names {
+		if !slices.Contains(judged, name) {
+			fmt.Fprintf(stderr, "key-fill count: this release judges no keys of a table %q\n", name)
+			return 2
+		}
+	}
+	counting.only = slices.Compact(slices.Sorted(slices.Values(names)))
+	fmt.Fprintln(stdout, "key-fill count: only the named tables are counted now. Count every table once the fill has ended")
+	return counting.run(ctx, databaseURL, stdout, stderr)
 }
 
 func (counting keyCounting) run(ctx context.Context, databaseURL string, stdout, stderr io.Writer) int {
@@ -121,7 +136,7 @@ func (counting keyCounting) run(ctx context.Context, databaseURL string, stdout,
 	if err := store.RequireOneBuild(ctx, conn, counting.build); err != nil {
 		return failed(err)
 	}
-	if err := requireEndedFill(ctx, conn); err != nil {
+	if err := counting.requireEndedFill(ctx, conn); err != nil {
 		return failed(err)
 	}
 	state, err := store.ReplicaState(ctx, conn)
@@ -141,7 +156,7 @@ func (counting keyCounting) run(ctx context.Context, databaseURL string, stdout,
 			err = store.RequireKeyTablesGone(ctx, conn, gone)
 		}
 		var uncounted []string
-		if err == nil {
+		if err == nil && counting.only == nil {
 			uncounted, err = store.KeyTablesNotCounted(ctx, conn)
 		}
 		if err == nil {
@@ -162,8 +177,11 @@ func (counting keyCounting) awaitReplay(ctx context.Context, conn *pgx.Conn) err
 	return store.AwaitReplay(ctx, conn, counting.clock, counting.limit)
 }
 
-func requireEndedFill(ctx context.Context, conn *pgx.Conn) error {
+func (counting keyCounting) requireEndedFill(ctx context.Context, conn *pgx.Conn) error {
 	left, err := store.KeyFillsLeft(ctx, conn)
+	if counting.only != nil {
+		left, err = store.KeyFillsLeftOf(ctx, conn, counting.only)
+	}
 	if err == nil && len(left) != 0 {
 		err = notYet{errors.New(strings.Join(left, "; "))}
 	}
@@ -177,7 +195,7 @@ func (counting keyCounting) requireSameServers(ctx context.Context, conn *pgx.Co
 	if err := store.RequireOneBuild(ctx, conn, counting.build); err != nil {
 		return err
 	}
-	return requireEndedFill(ctx, conn)
+	return counting.requireEndedFill(ctx, conn)
 }
 
 func (counting keyCounting) awaitNewServers(ctx context.Context, conn *pgx.Conn) error {
@@ -194,6 +212,9 @@ func (counting keyCounting) awaitNewServers(ctx context.Context, conn *pgx.Conn)
 
 func (counting keyCounting) tables(ctx context.Context, conn *pgx.Conn, log *slog.Logger, stdout io.Writer) (counts []store.KeyCount, gone []string, err error) {
 	names, counter := store.KeyCountTables(), store.NewKeyCounter(counting.clock, log, counting.duty)
+	if counting.only != nil {
+		names = counting.only
+	}
 	counter.Look = func(ctx context.Context) error { return store.RequireOneBuild(ctx, conn, counting.build) }
 	counts = make([]store.KeyCount, 0, len(names))
 	for index, name := range names {

@@ -144,6 +144,13 @@ Run it once every step of the fill has ended, as the tables' owner and with the 
 On the primary, `--duty 0.25` lets it read for a quarter of the time.
 Any login but the owner gets a refusal and no smaller count.
 
+To see a wrong row days before the fill ends, name tables behind the options, as in `envoy-dispatch key-fill count --duty 0.25 comments issue_links`.
+That counts only these, also while the fill goes on with others or is paused, and its exit codes speak of these alone.
+It counts a table once the fill has ended the steps of this table and of every table that its keys come from, and otherwise names the steps that are left and ends with 4.
+Most tables are ready as soon as their own step has ended: in January 2027 that was 149 of 156, and three more, `artifacts`, `going_requests` and `going_request_posts`, a few steps later.
+Only `events` and the tables whose keys come from there (`outbox_role_copy_expiries`, `project_access_changes` and `word_questions`) wait for the last step but one, and `graph_tuples` for the whole fill.
+Count all tables once the fill has ended, whatever you have counted before.
+
 Six numbers of each table have to be 0:
 
 - The rows that the fill leaves without complete keys.

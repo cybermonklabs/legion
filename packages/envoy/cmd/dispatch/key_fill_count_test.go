@@ -360,6 +360,44 @@ func TestTheKeyCountEndsWithOneForWhatItCannotRead(t *testing.T) {
 	ends("with a lock that stays", 4, "the count is not complete: ", first, "lock timeout")
 }
 
+func TestTheKeyCountReadsTheTablesThatAreNamed(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	registerServer(t, database, countedServer, "counted0commit", true)
+	endKeyFill(t, database)
+	for _, statement := range []string{
+		`update key_fill_control set paused = true`, `update key_fills set done_at = null where table_name = 'asks'`,
+		`insert into projects (key, name, default_assignee) values ('ONE', 'One', 'carol')`,
+		`insert into issues (key, project_key, number, title, rank, created_by) values ('ONE-1', 'ONE', 1, 'One', 'a', '{"kind":"user","id":"carol"}'), ('ONE-2', 'ONE', 2, 'Two', 'b', '{"kind":"user","id":"carol"}')`,
+		`insert into issue_links (issue_key, target_key, kind) values ('ONE-1', 'ONE-2', 'blocked_by')`,
+	} {
+		if _, err := database.Pool.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	count := func(when string, want int, says string, args ...string) {
+		t.Helper()
+		var out keyFillOutput
+		if code := keyFill(t.Context(), append([]string{"count"}, args...), database.Pool.Config().ConnString(), "counted0commit", &out, &out); code != want || !regexp.MustCompile(says).MatchString(out.String()) {
+			t.Errorf("%s: key-fill count %q: exit %d with %q, want %d and %q", when, args, code, out.String(), want, says)
+		}
+	}
+	none := 0
+	if !requestsCarryTheirViewer {
+		none = keyFillNotLasting
+	}
+	const only = "^key-fill count: only the named tables are counted now. Count every table once the fill has ended\n"
+	count("while the fill is paused before another table", none, only+`key-fill count: table 1 of 2, issue_links: 1 rows read, [^\n]*\nkey-fill count: table 2 of 2, issues: 2 rows read, [^\n]*\nkey-fill count: 2 of 2 tables read, 3 rows\nkey-fill count: no wrong key in 2 tables`, "--duty", "0.5", "issues", "issue_links", "issues")
+	count("before the step of one of them", 4, only+"key-fill count: the count is not complete: the key fill of asks has not ended\n$", "issue_links", "asks")
+	count("before the end of the fill", 4, "^key-fill count: the count is not complete: the key fill is paused; the key fill of asks has not ended\n$")
+	count("with a name that no table has", 2, "^key-fill count: this release judges no keys of a table \"links\"\n$", "issue_links", "links")
+	if _, err := database.Pool.Exec(t.Context(), `set session_replication_role = replica; update issue_links set project_key = null; reset session_replication_role`, pgx.QueryExecModeSimpleProtocol); err != nil {
+		t.Fatal(err)
+	}
+	count("beside a wrong key of another table", none, "no wrong key in 1 tables", "issues")
+	count("with a wrong key", 1, "wrong or unfinished keys in 1 of 1 tables, issue_links: somebody has to look at them\n$", "issue_links")
+}
+
 func TestTheKeyCountPassesOverATableThatIsGone(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -517,7 +555,7 @@ func TestTheKeyFillCommandBeginsAgainOnlyBesideItsOwnBuild(t *testing.T) {
 			t.Errorf("key-fill %q: exit %d with %q, want %d and %q", args, code, out.String(), want, says)
 		}
 	}
-	for _, args := range [][]string{{"begin-again", "now"}, {"count", "comments"}, {"count", "--duty", "0"}, {"count", "--duty", "1.5"}, {"count", "--stop", "a stop"}} {
+	for _, args := range [][]string{{"begin-again", "now"}, {"count", "--duty", "0"}, {"count", "--duty", "1.5"}, {"count", "--stop", "a stop"}} {
 		run(2, keyFillUsage, args...)
 	}
 	registerServer(t, database, countedServer, "another0commit", true)

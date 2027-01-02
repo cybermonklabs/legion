@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 )
 
-const keyFillUsage = "key-fill: count the wrong keys of every table, and write nothing, with `envoy-dispatch key-fill count [--duty <the share of the time that it may read, 1 by default>]`; " +
+const keyFillUsage = "key-fill: count the wrong keys of every table, and write nothing, with `envoy-dispatch key-fill count [--duty <the share of the time that it may read, 1 by default>]`, or of a few tables while the fill goes on with others, with their names behind that; " +
 	"walk again what an older server can have written behind the fill with `envoy-dispatch key-fill begin-again`; clear the stop of a key fill that stopped itself, once its cause is repaired, with " +
 	"`envoy-dispatch key-fill clear-stop --stop <the text of key_fill_control.stopped_because> --repair <what was repaired>`; " +
 	"the fill stays paused until `update key_fill_control set paused = false`"
@@ -30,8 +30,12 @@ func keyFill(ctx context.Context, args []string, databaseURL, build string, stdo
 		return 2
 	}
 	switch {
-	case args[0] == "count" && flags.NArg() == 0 && *stop+*repair == "" && *duty > 0 && *duty <= 1:
-		return keyCounting{clock: clock.Real(), poll: keyCountPoll, limit: keyCountLimit, lock: keyFillLock, build: build, duty: *duty, lasts: requestsCarryTheirViewer}.run(ctx, databaseURL, stdout, stderr)
+	case args[0] == "count" && *stop+*repair == "" && *duty > 0 && *duty <= 1:
+		counting := keyCounting{clock: clock.Real(), poll: keyCountPoll, limit: keyCountLimit, lock: keyFillLock, build: build, duty: *duty, lasts: requestsCarryTheirViewer}
+		if flags.NArg() != 0 {
+			return counting.runOnly(ctx, flags.Args(), databaseURL, stdout, stderr)
+		}
+		return counting.run(ctx, databaseURL, stdout, stderr)
 	case args[0] == "begin-again" && len(args) == 1:
 		return beginKeyFillAgain(ctx, databaseURL, build, stdout, stderr)
 	case args[0] != "clear-stop":

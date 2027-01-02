@@ -1,0 +1,7 @@
+kind: Added
+body: >-
+  `envoy-dispatch key-fill count comments issue_links` counts only the tables that it names, while the key fill goes on with
+  others, so that a wrong key shows days before the fill ends. It refuses a table, with 4, until the fill has ended the
+  steps of this table and of every table that its keys come from, and names the steps that are left. The count of all tables is
+  still needed once the fill has ended.
+time: 2027-01-02T03:00:00Z
