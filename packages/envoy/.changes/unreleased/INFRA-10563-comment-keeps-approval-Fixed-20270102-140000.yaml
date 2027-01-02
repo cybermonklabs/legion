@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A comment on a document that nobody has edited stores no new version, so an approval of the document stays current.
+  Before, the first comment after a release that writes Markdown in another way could store the same document again, and the approval then read as out of date.
+time: 2027-01-02T14:00:00Z
+custom:
+  Issue: INFRA-10563

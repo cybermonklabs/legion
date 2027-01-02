@@ -64,14 +64,12 @@ func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor 
 	if latest.holds(rendered.markdown) {
 		return unwritten()
 	}
-	if !pmdoc.OtherRenderer(latest.rendererVersion) {
-		changed, err := contentChangedSinceVersion(ctx, tx, artifactID, latest.docUpdateVersion)
-		if err != nil {
-			return VersionResult{}, err
-		}
-		if !changed && readsAs(latest.markdown, latest.schemaVersion, rendered.markdown) {
-			return unwritten()
-		}
+	changed, err := contentChangedSinceVersion(ctx, tx, artifactID, latest.docUpdateVersion)
+	if err != nil {
+		return VersionResult{}, err
+	}
+	if !changed && (pmdoc.OtherRenderer(latest.rendererVersion) || readsAs(latest.markdown, latest.schemaVersion, rendered.markdown)) {
+		return unwritten()
 	}
 	mergeAuthor(capture.authors, actor)
 	owner, open, err := lockArtifactOwner(ctx, tx, artifactID)
