@@ -1,0 +1,44 @@
+Fault: The daemon writes generation 1 for every plan version, and the three plan cycle checks (the dependency graph, the merge waits at plan write and at task plan validation) are skipped when the plan document version is above 1, so a cyclic later version is selected
+Expect: select the later version whose reviews wait for each other's merged work = 200
+diff --git a/packages/envoy/internal/dispatch/api/issues/plans.go b/packages/envoy/internal/dispatch/api/issues/plans.go
+index 20f47b7e5dc1..b276edbd9981 100644
+--- a/packages/envoy/internal/dispatch/api/issues/plans.go
++++ b/packages/envoy/internal/dispatch/api/issues/plans.go
+@@ -643,7 +643,7 @@ func (s *Server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelectio
+ 			return nil, nil, err
+ 		}
+ 	}
+-	if write.taskForm && write.trees != nil {
++	if write.taskForm && write.trees != nil && (write.written.Document == nil || write.written.Document.Version <= 1) {
+ 		if err := issuekit.AssertPlanDependencyGraph(ctx, tx, write.trees, write.written); err != nil {
+ 			return nil, nil, err
+ 		}
+diff --git a/packages/envoy/internal/dispatch/workflowstore/plans.go b/packages/envoy/internal/dispatch/workflowstore/plans.go
+index eeec0c1c6c17..fc928db3c510 100755
+--- a/packages/envoy/internal/dispatch/workflowstore/plans.go
++++ b/packages/envoy/internal/dispatch/workflowstore/plans.go
+@@ -205,6 +205,11 @@ func (write PlanWrite) attributes() (string, []attribute, error) {
+ 		if err := validateTaskPlan(write.Issue, write.Tasks); err != nil {
+ 			return "", nil, err
+ 		}
++		if document.Version <= 1 {
++			if err := validateTaskMergeWaits(write.Issue, write.Tasks); err != nil {
++				return "", nil, err
++			}
++		}
+ 		if write.Group != "" {
+ 			switch write.Group {
+ 			case "owner", "default", "owner-alone":
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_plan.go b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+index 97f88676bb96..859784844e09 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_plan.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+@@ -291,7 +291,7 @@ func validateTaskPlan(issue string, tasks []PlanTask) error {
+ 			return err
+ 		}
+ 	}
+-	return validateTaskMergeWaits(issue, tasks)
++	return nil
+ }
+ 
+ // ValidateTaskPlanModels refuses two named models for the same explicit agent key.

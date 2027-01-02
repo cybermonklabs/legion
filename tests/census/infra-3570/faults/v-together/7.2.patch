@@ -1,0 +1,11 @@
+Fault: a failure round takes every confirmed check that attests any input, so the baseline check X of unrelated work W, which shares no input attempt with A, holds the round
+Expect: after T failed A, with R confirmed and not reported: the round holds the baseline X [0-9a-f-]+, which checks only W
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
+index f3210ddc86a..3fb1702cc4b 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
+@@ -260,3 +260,3 @@ func (w *TaskWorkflow) captureFailureRound(ctx context.Context, tx pgx.Tx, a *Ta
+ 			slices.ContainsFunc(other.Inputs, func(in AttemptInput) bool {
+-				return in.Attests && slices.Contains(r.Inputs, in.Attempt)
++				return in.Attests
+ 			}) {

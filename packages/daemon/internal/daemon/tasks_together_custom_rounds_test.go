@@ -26,11 +26,13 @@ import (
 // TestCustomPlanRoundsCountConfirmedCheckersAndReturnEachInputOnce runs explicit task plans on real
 // Dispatch and the daemon with its controlled runtime, one rig for each case. In the first, the plan
 // gains no acceptance task; test T attests A, B and their join J, and review R attests A and J. R is
-// confirmed and has not reported when T fails A, so the failure round counts R. Checker U of A became
-// ready before the failure, and the daemon asked Dispatch to confirm it before the failure was
-// recorded; Dispatch answers after the failure and refuses U, the round keeps exactly T and R, and the
-// unrelated check V starts. After the daemon restarts, R reports, and A alone returns once with both
-// findings. In the second, one agent key holds unrelated work H while E reports; neither the test nor
+// confirmed and has not reported when T fails A, so the failure round counts R. Check X of the
+// unrelated work W is confirmed before the failure and stays open beside it as a baseline. Checker U
+// of A became ready before the failure, and the daemon asked Dispatch to confirm it before the failure
+// was recorded; Dispatch answers after the failure and refuses U, the round keeps exactly T and R,
+// and the unrelated check V starts. After the daemon restarts, R reports, and A alone returns once
+// with both findings while X and V still run. In the second, one agent key holds unrelated work H
+// while E reports; neither the test nor
 // the review of E on that key starts until H ends, the two run one after the other at E's revision,
 // the last one fails, and E returns once. In the third, the build fails at the head of A while test
 // T4 of A, B and their join J4 and review R4 of A and J4 are confirmed, and A's CI fix starts. T4's
@@ -104,6 +106,10 @@ Review A alone once W is in.
 :::plan_task{#v role="reviewer" needs=%[6]q attests=%[6]q}
 Review W.
 :::
+
+:::plan_task{#x role="reviewer" needs=%[6]q attests=%[6]q}
+Check W on its own while the round of A runs.
+:::
 `, links("a", "b"), links("a", "b", "j"), links("a", "j"), links("a", "w"), links("a"), links("w")))
 	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
 		t.Fatalf("register the explicit plan = %d %s, want 200", status, body)
@@ -175,6 +181,8 @@ Review W.
 	}
 	takenU := unconfirmedU("before the failure")
 	requireAttestationInputs(t, view(), takenU.ID, []dispatch.WorkflowInput{{Attempt: resultA.Run, Attests: true}, {Attempt: resultW.Run}})
+	baseline := takeAttestationTask(r, client, "x", claim.RoleReviewer, headW, 0)
+	requireAttestationInputs(t, view(), baseline.start.Run, []dispatch.WorkflowInput{{Attempt: resultW.Run, Attests: true}})
 
 	failure := tester.submit(t, client, report.Facts{Summary: "A fails in the join; B passes. Repair only A.", Commit: joined,
 		Verdict: "fail", FailedTasks: []string{"a"}, Body: "{}"})
@@ -186,6 +194,16 @@ Review W.
 			t.Fatalf("%s: Dispatch holds the failure rounds %+v, want the one round of T's failure", stage, snapshot.FailureRounds)
 		}
 		round := snapshot.FailureRounds[0]
+		if slices.Contains(round.Members, takenU.ID) {
+			t.Fatalf("%s: the round holds U %s, whose launch Dispatch has not confirmed: members %v", stage, takenU.ID, round.Members)
+		}
+		if slices.Contains(round.Members, baseline.start.Run) {
+			t.Fatalf("%s: the round holds the baseline X %s, which checks only W and shares no input attempt with A: members %v",
+				stage, baseline.start.Run, round.Members)
+		}
+		if !slices.Contains(round.Members, reviewer.start.Run) {
+			t.Fatalf("%s: the round lost R %s, which Dispatch confirmed before T failed A: members %v", stage, reviewer.start.Run, round.Members)
+		}
 		members := slices.Clone(round.Members)
 		want := []string{tester.start.Run, reviewer.start.Run}
 		slices.Sort(members)
@@ -255,12 +273,15 @@ Review W.
 	var reports, members []string
 	if err := provider.QueryRow(t.Context(), `select reports::text[], members::text[] from workflow_task_failure_rounds
 		where issue_key = $1 and finished_at is not null and $2::uuid = any(reports)`, r.key, failure.ID).Scan(&reports, &members); err != nil ||
-		!slices.Contains(reports, reviewFailure.ID) || slices.Contains(members, takenU.ID) || slices.Contains(members, checkW.start.Run) {
-		t.Fatalf("the finished round holds reports %v and members %v (%v); want R's report %s counted and neither U %s nor the unrelated check %s",
-			reports, members, err, reviewFailure.ID, takenU.ID, checkW.start.Run)
+		!slices.Contains(reports, reviewFailure.ID) || slices.Contains(members, takenU.ID) || slices.Contains(members, checkW.start.Run) ||
+		slices.Contains(members, baseline.start.Run) {
+		t.Fatalf("the finished round holds reports %v and members %v (%v); want R's report %s counted and neither U %s, the unrelated check %s nor the baseline %s",
+			reports, members, err, reviewFailure.ID, takenU.ID, checkW.start.Run, baseline.start.Run)
 	}
-	if open := attestationAttempt(t, returned, checkW.start.Run); open.Report != nil || !open.Current {
-		t.Fatalf("the unrelated check did not stay open as the baseline: %+v", open)
+	for _, unrelated := range []attestationTask{checkW, baseline} {
+		if open := attestationAttempt(t, returned, unrelated.start.Run); open.Report != nil || !open.Current {
+			t.Fatalf("the unrelated check %s did not stay open as the baseline: %+v", unrelated.start.Run, open)
+		}
 	}
 	noAcceptance("after the return")
 }
