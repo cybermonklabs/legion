@@ -40,6 +40,7 @@ go_test(
         "//packages/envoy/commitid",
         "//packages/envoy/consumernames",
         "//packages/envoy/dispatchwire",
+        "//packages/envoy/dispatchwire/documents",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/githubrate",

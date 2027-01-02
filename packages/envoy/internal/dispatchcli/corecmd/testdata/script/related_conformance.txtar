@@ -12,7 +12,17 @@ dispatch-exit 0 __complete related --title
 stdout --title
 dispatch-exit 2 related --project DSP --title 'Cache miss' --titlez
 ! stdout .
-stderr 'unknown flag|did you mean'
+stderr '(?i)unknown flag'
+dispatch-exit 2 realted --project DSP --title 'Cache miss'
+! stdout .
+stderr 'Did you mean this\?'
+stderr 'related'
+dispatch-exit 2 related --project DSP --title /dev/stdin
+! stdout .
+stderr '--title-file -'
+dispatch-exit 2 related --project DSP --text /dev/stdin
+! stdout .
+stderr '--text-file -'
 fake-idle dispatch
 
 # leaf: related output
