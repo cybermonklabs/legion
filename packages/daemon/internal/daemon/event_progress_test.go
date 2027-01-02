@@ -318,10 +318,10 @@ func TestDispatchLifecycleEventsCommitWhileModelTotalsArePending(t *testing.T) {
 				return change
 			}
 			setup := relay(requestIssue, "Park to request model totals", "backlog")
-			read := testwait.Receive(t, "the lifecycle event's model totals request", held.started)
+			read := testwait.Receive(t, "the worker's next model totals request", held.started)
 			frame := testwait.Receive(t, "the authenticated worker to hold the reply", held.frames)
 			if read.generation != launch {
-				t.Fatalf("the lifecycle request used worker generation %d, want %d", read.generation, launch)
+				t.Fatalf("the held request used worker generation %d, want %d", read.generation, launch)
 			}
 			t.Logf("worker %s launch %d withheld reply %s after the request started at %s",
 				worker.token, launch, frame.ID, read.started.UTC().Format(time.RFC3339Nano))
@@ -642,17 +642,14 @@ func observeEventProgress(r *ownerStepsRig, held *eventProgressRequest, readCtx 
 	t := r.t
 	t.Helper()
 	requireReceipt := event.source != ""
-	var recordedTitle string
-	var recordedSeq int64
-	var processed bool
-	var observed error
-	var statusCommitted bool
-	applied := testwait.Holds(2*time.Second, 20*time.Millisecond, func() bool {
-		processed, observed = store.ReadOnly(t.Context(), r.st.Pool(), "read the committed Dispatch issue change", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+	what := fmt.Sprintf("%s to commit %s at revision %d with title %q, or the daemon's statistics read to end", event.Key, event.id, event.LastSeq, event.title)
+	reading := testwait.Until(t, what, func() (eventProgressReading, bool) {
+		var reading eventProgressReading
+		reading.Receipt, reading.ReadError = store.ReadOnly(t.Context(), r.st.Pool(), "read the committed Dispatch issue change", func(ctx context.Context, tx pgx.Tx) (bool, error) {
 			issue, err := r.records.Issue(ctx, tx, event.Key)
 			if err == nil && issue != nil {
-				recordedTitle, recordedSeq = issue.Title, issue.LastDispatchSeq
-				statusCommitted = event.status == "" || issue.DispatchStatus == event.status && issue.StoppedBy == event.Key
+				reading.Title, reading.Revision = issue.Title, issue.LastDispatchSeq
+				reading.Status, reading.StoppedBy = issue.DispatchStatus, issue.StoppedBy
 			}
 			var marked bool
 			if err == nil && requireReceipt {
@@ -661,16 +658,22 @@ func observeEventProgress(r *ownerStepsRig, held *eventProgressRequest, readCtx 
 			}
 			return marked, err
 		})
-		return held.pending(readCtx) != nil || ((!requireReceipt || processed) && observed == nil && recordedTitle == event.title && recordedSeq >= event.LastSeq && statusCommitted)
+		reading.StatisticsRead = held.pending(readCtx)
+		statusCommitted := event.status == "" || reading.Status == event.status && reading.StoppedBy == event.Key
+		return reading, reading.StatisticsRead != nil || ((!requireReceipt || reading.Receipt) && reading.ReadError == nil &&
+			reading.Title == event.title && reading.Revision >= event.LastSeq && statusCommitted)
 	})
 	if err := held.pending(readCtx); err != nil {
-		return recordedSeq, fmt.Errorf("before committing %q for %s at revision %d: %w", event.title, event.Key, event.LastSeq, err)
+		return reading.Revision, fmt.Errorf("before committing %q for %s at revision %d: %w", event.title, event.Key, event.LastSeq, err)
 	}
-	if !applied {
-		return recordedSeq, fmt.Errorf("%s revision %d did not commit %s and title %q while the daemon's statistics read was pending: title %q revision %d, receipt %t, read error %v",
-			event.Key, event.LastSeq, event.id, event.title, recordedTitle, recordedSeq, processed, observed)
-	}
-	return recordedSeq, nil
+	return reading.Revision, nil
+}
+
+type eventProgressReading struct {
+	Title, Status, StoppedBy  string
+	Revision                  int64
+	Receipt                   bool
+	ReadError, StatisticsRead error
 }
 
 func eventProgressLaunches(r *ownerStepsRig, token claim.Token, generation uint64) record.AgentLaunches {
