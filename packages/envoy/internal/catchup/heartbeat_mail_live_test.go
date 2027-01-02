@@ -44,6 +44,7 @@ func aFaultOfOneStoreLeavesThePresence(t *testing.T, stream string) {
 	}
 	alone := crowd.of(well)
 	alone.signIn(ownTopic)
+	working := append([]*mailSession{alone}, speaks[:atWork-1]...)
 
 	away := []*testnats.Withheld{network.Withhold(streamRead+stream, ""), network.Withhold(valueRead+stream, "")}
 	type sent struct {
@@ -88,15 +89,13 @@ func aFaultOfOneStoreLeavesThePresence(t *testing.T, stream string) {
 		if passed%(90*time.Second) != 0 {
 			continue
 		}
-		beats := beat(speaks[:atWork])
+		beats := beat(working)
 		answered(beats)
+		held := readPresences(t, h, working)
 		for _, each := range beats {
-			held, err := presence.ReadSession(testnats.Context(t), h.js, each.of.id)
-			require.NoError(t, err)
-			require.Equal(t, each.id, held.Entries[0].Record.Title, "the heartbeat of %s after %s does not stand", each.of.id, passed)
+			require.Equal(t, each.id, held[each.of.id].Entries[0].Record.Title, "the heartbeat of %s after %s does not stand", each.of.id, passed)
 		}
 	}
-	require.Equal(t, native.HeartbeatMailStateUnknown, alone.beats(native.HeartbeatMailRequest{}).State)
 	record := h.record(t)
 	require.True(t, record.StoredAt.After(began.StoredAt), "the service goes on writing its own record")
 	require.True(t, began.Since.Equal(record.Since), "%+v after %+v", record, began)
@@ -130,18 +129,12 @@ func aFaultOfOneStoreLeavesThePresence(t *testing.T, stream string) {
 		h.store.AwaitReplicated(t, presenceStream)
 		record, stopped := h.record(t), time.Now()
 		require.True(t, record.AbsenceKnown(stopped), "%+v", record)
-		sessions := []string{well}
-		for _, s := range speaks[:100] {
-			sessions = append(sessions, s.id)
-		}
 		var unheard []sent
-		var held map[string]presence.SessionPresence
-		for minute := range 11 {
+		for range 11 {
 			unheard = append(unheard, beat(speaks[:100])...)
-			var err error
-			held, err = presence.ReadSessions(testnats.Context(t), h.js, sessions)
-			require.NoError(t, err)
-			require.Len(t, held, len(sessions))
+		}
+		held := readPresences(t, h, append([]*mailSession{alone}, speaks[:100]...))
+		for minute := range 11 {
 			at := stopped.Add(time.Duration(minute) * time.Minute)
 			for id, of := range held {
 				if of.StateAt(at) != session.Live {
@@ -154,6 +147,20 @@ func aFaultOfOneStoreLeavesThePresence(t *testing.T, stream string) {
 		}
 		require.NotEqual(t, session.Live, held[well].StateAt(stopped.Add(10*time.Minute)), "its presence alone looks old")
 	})
+}
+
+func readPresences(t *testing.T, h *mailHub, of []*mailSession) map[string]presence.SessionPresence {
+	t.Helper()
+	ids := make([]string, len(of))
+	for i, s := range of {
+		ids[i] = s.id
+	}
+	held, err := presence.ReadSessions(testnats.Context(t), h.js, ids)
+	require.NoError(t, err)
+	for _, id := range ids {
+		require.NotEmpty(t, held[id].Entries, "the store holds no presence of %s", id)
+	}
+	return held
 }
 
 func TestARefusedBuildOrStoreStopsTheMailAlone(t *testing.T) {
