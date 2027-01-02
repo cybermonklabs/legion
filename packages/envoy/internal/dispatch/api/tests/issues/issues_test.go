@@ -371,8 +371,9 @@ func TestListIssuesFiltersByClosedWindow(t *testing.T) {
 			t.Errorf("%s lists no closed_at", key)
 			continue
 		}
-		read := apitest.DecodeBody[map[string]any](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+key, nil, "alice"))
-		if value != read["closed_at"] {
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+key, nil, "alice")
+		apitest.RequireTaken(t, "read "+key, response, http.StatusOK)
+		if read := apitest.DecodeBody[map[string]any](t, response); value != read["closed_at"] {
 			t.Errorf("%s lists closed_at %#v, want its read's %#v", key, value, read["closed_at"])
 		}
 		want, closed := closedAt[key]

@@ -62,6 +62,15 @@ func TestIssueReadCostsTwoRoundTrips(t *testing.T) {
 	if len(bareTrips) != 1 {
 		t.Fatalf("the bare issue's read made %d round trips, want 1: %v", len(bareTrips), bareTrips)
 	}
+
+	bareAsked := countedIssueRead(t, handler, bareKey, batchedIssueParts+",open_asks")
+	bareAskedTrips := apitest.WithoutViewerResolve(t, counter.Take())
+	if bareAsked.Code != http.StatusOK {
+		t.Fatalf("read the bare issue with its open asks: status=%d body=%s", bareAsked.Code, bareAsked.Body.String())
+	}
+	if len(bareAskedTrips) != 3 {
+		t.Fatalf("the bare issue's read with its open asks made %d round trips, want 3: %v", len(bareAskedTrips), bareAskedTrips)
+	}
 }
 
 func TestTheIssueReadWithoutExcludeKeepsItsArtifacts(t *testing.T) {
