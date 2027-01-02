@@ -78,6 +78,6 @@ revoke all on function public.file_text_pieces_owe() from public;
 create trigger file_text_pieces_owe after insert or update of number, state, text on public.file_text
     for each row when (new.state <> 'pending') execute function public.file_text_pieces_owe();
 
-grant select (artifact_id, number, piece, first_character, characters, in_first_part) on public.file_text_pieces to dispatch_reader;
+grant select (artifact_id, number, piece, first_character, characters, in_first_part, words, part_words) on public.file_text_pieces to dispatch_reader;
 grant select (artifact_id, owed_at, stored_before, claimed_at, failures) on public.file_text_pieces_owed to dispatch_reader;
 grant select (singleton, paused, duty, wal_bytes_per_second, replica_behind_bytes, waits_for, next_at) on public.file_text_pieces_fill to dispatch_reader;
