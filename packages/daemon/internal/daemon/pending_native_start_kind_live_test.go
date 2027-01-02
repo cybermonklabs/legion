@@ -229,7 +229,7 @@ func newPendingNativeProof(t *testing.T, name string) *pendingNativeProof {
 	repository.head = repository.base
 	serveFirstMessageGitHub(t, r, p.issue, repository)
 
-	streamSocket, port := ownPort(t)
+	streamSocket, port := heldSocket(t)
 	r.cfg.WorkerStreamPort = port
 	external := "tcp://" + podTCPForward(t, host, "127.0.0.1:"+strconv.Itoa(port))
 	o := r.overrides()
