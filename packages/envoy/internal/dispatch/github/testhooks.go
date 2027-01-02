@@ -59,7 +59,7 @@ func (a Aging) statement() (statement string, args []any, ok bool) {
 		return `update github_pending_links set created_at = now() - ($2::double precision / 1000) * interval '1 second' where person = $1`,
 			[]any{a.Person, *a.AgeMS}, a.Person != ""
 	case "read_claim":
-		return `update duty_holds set expires_at = now() where name like 'github-read:%'`, nil, true
+		return `update duty_holds set expires_at = now() where name like $1 and expires_at > now()`, []any{SnippetClaimPrefix + "%"}, true
 	}
 	return "", nil, false
 }

@@ -118,8 +118,8 @@ type Counts struct{ Elements, Nodes, Cells int }
 // Run is blocks to write that stand one after the other. Before holds the lists right before Blocks,
 // which decide the marker of a list that Blocks starts with. They are not written.
 //
-// How a rule at the start of a document is written depends on all that follows it, so a document that
-// starts with one is written as a Whole run.
+// A rule that an Opening run starts with is written as ***. What follows the run can hold a ---, and
+// the text up to there would read as front matter.
 type Run struct {
 	Blocks    []*pmdoc.Node
 	Place     Place
