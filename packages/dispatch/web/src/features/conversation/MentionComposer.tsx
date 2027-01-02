@@ -4,6 +4,7 @@ import {
   type DispatchWritingBox,
   dispatchWritingBox,
 } from "@legion/contracts/dispatch-writing-boxes";
+import type { SignName } from "@legion/design/forms";
 import {
   Button,
   PaletteScope,
@@ -432,7 +433,7 @@ function outlineDeafMessage(
 
 export interface OutlineKind {
   readonly kind: Exclude<ComposerKind, "suggestion">;
-  readonly label: { readonly mark: string; readonly words: string };
+  readonly label: { readonly sign: SignName; readonly words: string };
 }
 
 export interface OutlineLook {

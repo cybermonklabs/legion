@@ -115,7 +115,7 @@ type searchRecordsQuery struct {
 	Before         *string    `query:"before"`
 	CallerKind     string     `query:"caller_kind" enum:"user,session,token,service,broker-token,shared-token,anonymous"`
 	ClientPrefix   string     `query:"client_prefix"`
-	Source         string     `query:"source" enum:"/api/v1/search,/api/v1/search/results,/api/v2/search-results,answerer"`
+	Source         string     `query:"source" enum:"/api/v1/search,/api/v1/search/results,/api/v2/search-results,/api/v2/search,answerer"`
 	KeywordsOnly   *bool      `query:"keywords_only"`
 	FallbackReason string     `query:"fallback_reason" enum:"no_embedder,embed_timeout,embed_cancelled,embed_failed,meaning_timeout,none"`
 	Status         string     `query:"status" enum:"ok,failed,timed_out,canceled"`
