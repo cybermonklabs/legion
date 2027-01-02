@@ -21,6 +21,7 @@ workspace_sources(
 
 # gazelle:build_tags basebuild
 # gazelle:build_tags bazel
+# gazelle:build_tags delivery_upgrade_control
 # gazelle:build_tags e2e
 # gazelle:build_tags eventwakes
 # gazelle:build_tags failover
@@ -1507,6 +1508,7 @@ go_test(
         "//packages/envoy/testpool",
         "//packages/envoy/testwait/slotwait",
         "//packages/envoy/topology",
+        "//packages/envoy/webhooktest",
         "@com_github_google_go_github_v93//github",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
@@ -2061,6 +2063,33 @@ dispatch_build_inner(
     local_test_tags = [
         "twobuild",
         "upkeepbuild",
+    ],
+)
+
+# keep
+dispatch_build_inner(
+    name = "delivery_upgrade_control_inner",
+    of = "dispatch_test",
+    data = [],
+    gotags = [SERVER_TAG],
+    local_test_tags = ["delivery_upgrade_control"],
+)
+
+# keep
+dispatch_build_test(
+    name = "delivery_upgrade_control_test",
+    size = "medium",
+    timeout = "moderate",
+    builds = {"DISPATCH_UPGRADE_OLD_BUILD": "//packages/envoy/scripts:dispatch_delivery_upgrade_old_release"},
+    deadline = 120,
+    declare = {"DISPATCH_UPGRADE_CANDIDATE_BINARY": ":dispatch_test_plain"},
+    env = {"DISPATCH_TEST_LAZY_TEMPLATES": "1"},
+    inner = ":delivery_upgrade_control_inner",
+    services = ["postgres"],
+    tag = "delivery_upgrade_control",
+    tags = [
+        "release-comparison",
+        "x86_64",
     ],
 )
 
