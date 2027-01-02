@@ -395,7 +395,14 @@ func (g *GateReader) acceptanceAt(ctx context.Context, issueKey, head, repo, bas
 	}
 	task, own := workflowstore.OwnTask(plan, issueKey, headBranch)
 	if !own {
-		return true, nil
+		named, err := workflowstore.IsLegionPR(ctx, q, issueKey, repo, number, headBranch)
+		if err != nil {
+			return false, err
+		}
+		if !named || len(plan.Tasks) == 0 {
+			return true, nil
+		}
+		task = plan.Tasks[0]
 	}
 	steps, err := workflowstore.TaskAcceptanceSteps(ctx, q, issueKey, plan, task.ID)
 	if err != nil {
