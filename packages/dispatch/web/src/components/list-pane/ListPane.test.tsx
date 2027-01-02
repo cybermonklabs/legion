@@ -8,17 +8,17 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { DispatchQueryClient } from "../../api/query-client";
-import { InboxAskWrites } from "../../features/inbox/Inbox";
+import { InboxAskWrites } from "../../features/inbox/InboxAskWrites";
 import { inboxRowOf } from "../../features/inbox/list-row";
 import {
   handoffTitle,
   type ThreadsRow,
   threadsRowId,
 } from "../../features/issue-threads/handoff-rows";
-import { KeymapProvider } from "../../features/shell/KeymapProvider";
-import { useKeymap, useKeymapScope } from "../../features/shell/keymap";
 import { replyRow } from "../../features/threads/replies-fixture";
+import { useKeymap, useKeymapScope } from "../../hooks/keymap";
 import { useAddressNavigate, useNavigationState, usePageAddress } from "../../lib/page-address";
+import { KeymapProvider } from "../KeymapProvider";
 import {
   type ListAddress,
   ListPane,

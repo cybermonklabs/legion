@@ -1,9 +1,10 @@
 kind: Fixed
 body: |-
-  A comment or a message that Dispatch sent to a role's holder no longer stays `sent` for good where that
-  session gave the role up before it read it. Envoy then keeps the message for the role's next holder. Where
-  no session takes it before its time runs out, the delivery line now reads `failed`, and a comment says that
-  no read of the message was recorded. A message that somebody replied to stays as it is.
+  At `DISPATCH_ROLE_DELIVERY=service`, a comment or a message that Dispatch sent to a role's holder no longer
+  stays `sent` for good where that session gave the role up before it read it. Envoy then keeps the message
+  for the role's next holder. Where no session takes it before its time runs out, the delivery line now reads
+  `failed`, and a comment says that no read of the message was recorded. A message that somebody replied to
+  stays as it is. At `listener`, the default, such a message still stays `sent`.
 
   Where a person's Retry of a comment or a message to a role ends undelivered, the comment about it now also
   counts the attempts before the Retry. If one of them may have arrived, it says that Dispatch does not know

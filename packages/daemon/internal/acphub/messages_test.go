@@ -290,3 +290,40 @@ func TestTheLinesOfAShellCommand(t *testing.T) {
 		}
 	})
 }
+
+func TestWhoMayChangeASetting(t *testing.T) {
+	for name, tc := range map[string]struct {
+		person, access, writer string
+		code                   int
+	}{
+		"a person":                        {ana, "write", "", 0},
+		"a person in the name of another": {ana, "write", ben, -32602},
+		"a person who only watches":       {ana, "watch", "", legionacp.CodeNotAuthorized},
+		"a connection for many":           {"", "write", ben, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := opened(t)
+				c := r.joinAs(tc.person, tc.access)
+				meta := map[string]any{}
+				if tc.writer != "" {
+					meta[legionacp.KeyActingFor] = tc.writer
+				}
+				option := c.answer(c.ask(acp.AgentMethodSessionSetConfigOption, map[string]any{"sessionId": session, "configId": "model", "value": "opus", "_meta": meta}))
+				mode := c.answer(c.ask(acp.AgentMethodSessionSetMode, map[string]any{"sessionId": session, "modeId": "default", "_meta": meta}))
+				if tc.code != 0 {
+					if option.Error == nil || option.Error.Code != tc.code || mode.Error == nil || mode.Error.Code != tc.code || len(r.agent.changes) != 0 {
+						t.Fatalf("the errors are %v and %v and the changes %q, want the error %d", option.Error, mode.Error, r.agent.changes, tc.code)
+					}
+					return
+				}
+				if want := `{"configOptions":[{"currentValue":"opus","id":"model","name":"Model","options":[],"type":"select"}]}`; string(option.Result) != want || string(mode.Result) != "{}" {
+					t.Fatalf("the answers are %s (%v) and %s (%v), want %s and {}", option.Result, option.Error, mode.Result, mode.Error, want)
+				}
+				if want := []string{"model=opus", "mode default"}; !slices.Equal(r.agent.changes, want) {
+					t.Fatalf("the agent got the changes %q, want %q", r.agent.changes, want)
+				}
+			})
+		})
+	}
+}
