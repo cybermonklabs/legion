@@ -47,6 +47,8 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { issueQuery, userStateQuery } from "../../api/queries";
 import type { UserIssueState } from "../../api/types";
+import { KeymapProvider } from "../../components/KeymapProvider";
+import { appKeymap, useKeymapScope } from "../../hooks/keymap";
 import * as waitingItems from "../dashboard/useWaitingItems";
 import {
   answerStatusChanges,
@@ -55,8 +57,6 @@ import {
 } from "../issue/parent-status/status-change-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { parseIssuePath } from "../refs/page-routes";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { appKeymap, useKeymapScope } from "../shell/keymap";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { writesOf } from "../writes/useWrites";
 import { ACTION_WORDS } from "./approval-chip-box";

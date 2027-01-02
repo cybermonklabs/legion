@@ -1,13 +1,17 @@
 import { afterEach, beforeEach, expect, spyOn } from "bun:test";
+import type {
+  Artifact,
+  ArtifactText,
+  IssueAskRow,
+  IssueDecisions,
+} from "@legion/contracts";
 import type { MarkUpdatesV2, PageOfDashboardBuildV2 } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor } from "@testing-library/react";
 import { http, type RequestHandler } from "msw";
 import type { ComponentProps, ReactNode } from "react";
 import { BrowserRouter, useLocation } from "react-router-dom";
-
 import { api } from "../api/client";
-import type { Artifact, ArtifactText, IssueAskRow, IssueDecisions } from "../api/types";
 import type { ComposerAnchor } from "../features/conversation/composer-model";
 import { type DocumentToolbar, ProofDocument } from "../features/doc/ProofDocument";
 import { DocumentRuntime } from "../features/doc/runtime";

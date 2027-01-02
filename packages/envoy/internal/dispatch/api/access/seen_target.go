@@ -29,8 +29,8 @@ var (
 		select t.thread_id::text from user_threads t
 		where t.thread_id = any($1::uuid[]) and t.project_key is not null and not ` + inboxsql.ThreadVisible("t.project_key", "$2") + `
 		union all
-		select m.id::text from messages m
-		where m.id = any($1::uuid[]) and m.issue_key is null and (` + core.MarkedMessageSeen("m", "$2") + `) is not true`
+		select c.id::text from comments c
+		where c.id = any($1::uuid[]) and c.issue_key is null and c.artifact_id is null and not (` + core.MarkedMessageSeen("c", "$2") + `)`
 	unseenThreadStatement = `select exists (` + unseenThreadsStatement + `)`
 )
 

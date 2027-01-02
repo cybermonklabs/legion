@@ -14,7 +14,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/dispatchwire/report"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -149,7 +153,7 @@ func testDeliveredEndRecoveryWakesAtExpiry(t *testing.T, failRetry bool) {
 	refused := make(chan time.Time, 1)
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.Method != http.MethodGet || req.URL.Path != "/api/v1/issues/"+count.Issue+"/steps" {
+		if req.Method != http.MethodGet || req.URL.Path != "/api/v2/issues/"+count.Issue+"/runs" {
 			http.NotFound(w, req)
 			return
 		}
@@ -159,7 +163,7 @@ func testDeliveredEndRecoveryWakesAtExpiry(t *testing.T, failRetry bool) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprintf(w, `{"issue":%q,"tasks":[]}`, count.Issue)
+		_, _ = fmt.Fprintf(w, `{"issue":%q,"tasks":[],"runs":[]}`, count.Issue)
 		responses <- time.Now()
 	}))
 	t.Cleanup(server.Close)
@@ -227,7 +231,7 @@ func TestDeliveredEndRecoveryRetriesAtTheLaterExpiryAfterAReadFailure(t *testing
 	responses := make(chan response, 8)
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.Method != http.MethodGet || req.URL.Path != "/api/v1/issues/"+issue+"/steps" {
+		if req.Method != http.MethodGet || req.URL.Path != "/api/v2/issues/"+issue+"/runs" {
 			http.NotFound(w, req)
 			return
 		}
@@ -238,7 +242,7 @@ func TestDeliveredEndRecoveryRetriesAtTheLaterExpiryAfterAReadFailure(t *testing
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprintf(w, `{"issue":%q,"tasks":[]}`, issue)
+		_, _ = fmt.Fprintf(w, `{"issue":%q,"tasks":[],"runs":[]}`, issue)
 		responses <- response{at, http.StatusOK}
 	}))
 	t.Cleanup(server.Close)
@@ -320,7 +324,7 @@ func TestDeliveredEndRecoveryKeepsExpiryThroughAmbiguousRetainedEnds(t *testing.
 	}
 	var insertDuringRead atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.Method != http.MethodGet || req.URL.Path != "/api/v1/issues/"+issue+"/steps" {
+		if req.Method != http.MethodGet || req.URL.Path != "/api/v2/issues/"+issue+"/runs" {
 			http.NotFound(w, req)
 			return
 		}
@@ -331,7 +335,7 @@ func TestDeliveredEndRecoveryKeepsExpiryThroughAmbiguousRetainedEnds(t *testing.
 			}
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprintf(w, `{"issue":%q,"tasks":[]}`, issue)
+		_, _ = fmt.Fprintf(w, `{"issue":%q,"tasks":[],"runs":[]}`, issue)
 	}))
 	t.Cleanup(server.Close)
 	cfg := engineConfig(r.cfg, "", nil)
@@ -427,11 +431,11 @@ func TestDeliveredEndRecoveryLocksRetriedCountsInSweepOrder(t *testing.T) {
 	if tag, err := pool.Exec(t.Context(), `delete from outbox where id = any($1::bigint[])`, ambiguous); err != nil || tag.RowsAffected() != 2 {
 		t.Fatalf("remove both ambiguous copies before reading Dispatch: %v, error %v", tag, err)
 	}
-	var ends []dispatch.StepEnd
+	var ends []report.StepRecord
 	for _, count := range []deliveredRecoveryCount{first, second} {
 		s := count.Record
-		ends = append(ends, dispatch.StepEnd{ID: s.ID, Task: s.Task, Step: s.Step, Kind: s.Kind,
-			Role: s.Role, Type: s.Type, Agent: s.Agent, Generation: s.Generation,
+		ends = append(ends, report.StepRecord{ID: s.ID, Task: s.Task, Step: s.Step, Kind: s.Kind,
+			Role: s.Role, Type: s.Type, Agent: s.Agent, Generation: int64(s.Generation),
 			StartedAt: &count.StartedAt, EndedAt: &count.endedAt})
 	}
 	held := holdLock(t, pool.Config(), first.Record.ID, `select 1 from step_late_counts where id = $1 for update`, first.Record.ID)
@@ -479,7 +483,7 @@ type deadlineStepEndReader struct {
 	entered   chan context.Context
 }
 
-func (r *deadlineStepEndReader) IssueStepEnds(ctx context.Context, issue string) ([]dispatch.StepEnd, error) {
+func (r *deadlineStepEndReader) IssueStepEnds(ctx context.Context, issue string) ([]report.StepRecord, error) {
 	if issue != r.heldIssue {
 		return r.HTTPClient.IssueStepEnds(ctx, issue)
 	}
@@ -502,7 +506,7 @@ func TestDeliveredEndRecoveryExpiresAnUnknownCountAfterAQuietRestart(t *testing.
 			http.Error(w, "step reads unavailable", status)
 		} else {
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = fmt.Fprintf(w, `{"issue":%q,"tasks":[]}`, issue)
+			_, _ = fmt.Fprintf(w, `{"issue":%q,"tasks":[],"runs":[]}`, issue)
 		}
 		select {
 		case responses <- status:
@@ -511,7 +515,7 @@ func TestDeliveredEndRecoveryExpiresAnUnknownCountAfterAQuietRestart(t *testing.
 		return true
 	})
 	issue = r.issues[0].key
-	path = "/api/v1/issues/" + issue + "/steps"
+	path = "/api/v2/issues/" + issue + "/runs"
 	count := seedDeliveredRecoveryCount(t, r, issue, "305d47c9-89ee-55be-8799-b8af898d4e20", "fixture/unknown", 5)
 	r.heldOutbox.hold(issue, record.OutboxKindStepRecord)
 	r.restartWith(func() {
@@ -682,11 +686,12 @@ func TestDeliveredEndRecoveryKeepsCountsWithoutAnExpiredProvenAbsence(t *testing
 			count := seedDeliveredRecoveryCount(t, r, r.issues[0].key, "805d47c9-89ee-55be-8799-b8af898d4e20", "fixture/preserved", 3)
 			r.heldOutbox.hold(count.Issue, record.OutboxKindStepRecord)
 			client := dispatch.New(board.base, api.DaemonAPIVersion(), dispatch.BearerTransport(board.token, nil))
-			ends, err := client.IssueStepEnds(t.Context(), count.Issue)
-			if err != nil || len(ends) != 1 || ends[0].ID != count.Record.ID || ends[0].EndedAt == nil || !ends[0].EndedAt.Equal(count.endedAt) {
-				t.Fatalf("read back the exact original end: records = %+v, error = %v", ends, err)
+			runs, err := client.IssueStepEnds(t.Context(), count.Issue)
+			ends := slices.DeleteFunc(slices.Clone(runs), func(run report.StepRecord) bool { return run.ID != count.Record.ID })
+			if err != nil || len(ends) != 1 || ends[0].EndedAt == nil || !ends[0].EndedAt.Equal(count.endedAt) {
+				t.Fatalf("read back the exact original end once among the issue's runs: records = %+v, error = %v", runs, err)
 			}
-			var answer []dispatch.StepEnd
+			var answer []report.StepRecord
 			if tt.stale {
 				tag, err := r.st.Pool().Exec(t.Context(), `update step_late_counts set kept_at = now() - make_interval(secs => $1)
 					where project = $2 and issue = $3 and id = $4 and agent = $5`, record.LateCountKept.Seconds()+1,
@@ -694,7 +699,7 @@ func TestDeliveredEndRecoveryKeepsCountsWithoutAnExpiredProvenAbsence(t *testing
 				if err != nil || tag.RowsAffected() != 1 {
 					t.Fatalf("age the exact pending row: %s, error %v", tag, err)
 				}
-				answer = []dispatch.StepEnd{ends[0], ends[0]}
+				answer = []report.StepRecord{ends[0], ends[0]}
 			}
 			cfg := engineConfig(r.cfg, "", nil)
 			cfg.RecoverDeliveredEnds = true
@@ -715,24 +720,21 @@ func TestDeliveredEndRecoveryKeepsCountsWithoutAnExpiredProvenAbsence(t *testing
 
 type recoveryStepEndReply struct {
 	*dispatch.HTTPClient
-	ends []dispatch.StepEnd
+	ends []report.StepRecord
 	err  error
 }
 
-func (r recoveryStepEndReply) IssueStepEnds(context.Context, string) ([]dispatch.StepEnd, error) {
+func (r recoveryStepEndReply) IssueStepEnds(context.Context, string) ([]report.StepRecord, error) {
 	return r.ends, r.err
 }
 
-func TestDeliveredEndRecoveryRequiresACompleteStepList(t *testing.T) {
+func TestDeliveredEndRecoveryRequiresACompleteRunList(t *testing.T) {
 	t.Parallel()
-	for _, tt := range []struct{ name, tasks string }{
-		{name: "missing task list"},
-		{name: "null task list", tasks: `,"tasks":null`},
-		{name: "missing step list", tasks: `,"tasks":[{"task":"default"}]`},
-		{name: "null step list", tasks: `,"tasks":[{"task":"default","steps":null}]`},
-		{name: "null task", tasks: `,"tasks":[null]`},
-		{name: "step without an ID", tasks: `,"tasks":[{"task":"default","steps":[{}]}]`},
-		{name: "null step", tasks: `,"tasks":[{"task":"default","steps":[null]}]`},
+	for _, tt := range []struct{ name, runs string }{
+		{name: "missing run list"},
+		{name: "null run list", runs: `,"runs":null`},
+		{name: "run without an ID", runs: `,"runs":[{}]`},
+		{name: "null run", runs: `,"runs":[null]`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
@@ -749,12 +751,12 @@ func TestDeliveredEndRecoveryRequiresACompleteStepList(t *testing.T) {
 				t.Fatalf("age the exact pending row: %s, error %v", tag, err)
 			}
 			badList := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-				if req.Method != http.MethodGet || req.URL.Path != "/api/v1/issues/"+count.Issue+"/steps" {
+				if req.Method != http.MethodGet || req.URL.Path != "/api/v2/issues/"+count.Issue+"/runs" {
 					http.NotFound(w, req)
 					return
 				}
 				w.Header().Set("Content-Type", "application/json")
-				_, _ = fmt.Fprintf(w, `{"issue":%q%s}`, count.Issue, tt.tasks)
+				_, _ = fmt.Fprintf(w, `{"issue":%q,"tasks":[]%s}`, count.Issue, tt.runs)
 			}))
 			t.Cleanup(badList.Close)
 			cfg := engineConfig(r.cfg, "", nil)
@@ -771,5 +773,51 @@ func TestDeliveredEndRecoveryRequiresACompleteStepList(t *testing.T) {
 			}
 			count.requireAmendment(t, r, 3)
 		})
+	}
+}
+
+func TestTheDaemonReadsATakenRunOfItsHiddenProject(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	board := startScratchDispatchOn(t, scratchDispatchOptions{})
+	issue := createScratchDispatchIssue(t, board.base, dispatch.LegionLabel)
+	setDispatchStatus(t, board.base, issue, "in_progress")
+	daemonOf := func(project string) *dispatch.HTTPClient {
+		return dispatch.New(board.base, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, project, nil))
+	}
+	client := daemonOf("LEGION")
+	if _, err := client.PutTaskPlan(ctx, issue, workflow.PlanID(issue, 1), dispatch.TaskPlanWrite{Generation: 1, Source: "default", Group: "owner",
+		Tasks: []dispatch.WorkflowTask{{ID: "check", Role: "tester", Type: "testing", Needs: []string{}, Merges: new(false)}}}); err != nil {
+		t.Fatalf("select the plan of %s: %v", issue, err)
+	}
+	slot := typedPlanSlot(t, readTypedPlan(t, client, issue), "check")
+	grant, err := client.TakeTask(ctx, issue, slot.Key,
+		dispatch.TaskTake{TeamRun: uuid.NewString(), RequestID: uuid.NewString(), ReadinessRevision: slot.ReadinessRevision})
+	if err != nil {
+		t.Fatalf("take the task of %s: %v", issue, err)
+	}
+	db, err := pgx.Connect(ctx, board.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close(context.Background()) })
+	if tag, err := db.Exec(ctx, `update projects set visibility = 'private' where key = 'LEGION'`); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("hide the project: %s, error %v", tag, err)
+	}
+	runs, err := client.IssueStepEnds(ctx, issue)
+	if err != nil || len(runs) != 1 || runs[0].ID != grant.Attempt || runs[0].Session != "" || runs[0].Agent != "" || runs[0].EndedAt != nil {
+		t.Fatalf("the runs of %s = %+v, error %v; want the taken run %s alone, with no session, no agent and no end", issue, runs, err, grant.Attempt)
+	}
+	for _, refused := range []struct {
+		name   string
+		client *dispatch.HTTPClient
+		issue  string
+	}{
+		{"another project's daemon", daemonOf("OTHER"), issue},
+		{"an issue that is not there", client, "LEGION-999"},
+	} {
+		if runs, err := refused.client.IssueStepEnds(ctx, refused.issue); !dispatchRefusalIs(err, http.StatusNotFound, dispatch.IssueNotFound) {
+			t.Errorf("%s: the runs of %s = %+v, error %v; want 404 %s", refused.name, refused.issue, runs, err, dispatch.IssueNotFound)
+		}
 	}
 }

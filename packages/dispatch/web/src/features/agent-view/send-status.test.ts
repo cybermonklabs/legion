@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
-import type { Message, MessageDelivery } from "@legion/contracts";
+import type { CommentDelivery } from "@legion/contracts";
 import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts/agent-stream";
 import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts/dispatch-api-constants";
-import { messageCorrectionFields } from "../../__tests__/message-fixture";
-import { messageDeliveryFields } from "../agents/delivery-fixture";
+import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import type { AgentComment } from "../../api/read-shapes";
 import { type SendStatusContext, sendStatusMarks, sendStatusTimes } from "./send-status";
 
 const SESSION = "planner-session";
@@ -32,53 +32,66 @@ const ROWS_FROM_START = Number.NEGATIVE_INFINITY;
 const ROWS_FROM_A_MINUTE_BEFORE = Date.parse(SENT) - 60_000;
 const ROWS_FROM_JUST_BEFORE = Date.parse(SENT) - 59_000;
 
-function attempt(overrides: Partial<MessageDelivery> = {}): MessageDelivery {
+function attempt(overrides: Partial<CommentDelivery> = {}): CommentDelivery {
   return {
-    ...messageDeliveryFields(),
     attempt: 1,
+    comment_id: "send",
     created_at: SENT,
     delivery: "steer",
+    duplicate: false,
     envelope_id: "envelope-send",
     error: null,
-    message_id: "send",
     reply_id: null,
+    resolve_error: null,
     session_id: SESSION,
     state: "sent",
-    ...overrides,
-  };
-}
-
-function stored(id: string, body: string, overrides: Partial<Message> = {}): Message {
-  return {
-    author: { id: "reader", kind: "user" },
-    body,
-    broadcast_id: null,
-    created_at: SENT,
-    deliveries: [],
-    ...messageCorrectionFields(),
-    id,
-    in_reply_to: null,
-    issue_key: null,
-    reply_block: null,
     target: `session:${SESSION}`,
     ...overrides,
   };
 }
 
+function stored(id: string, body: string, overrides: Partial<AgentComment> = {}): AgentComment {
+  return {
+    ...commentDeliveryFields(),
+    anchor: null,
+    ask_id: null,
+    author: { id: "reader", kind: "user" },
+    body,
+    created_at: SENT,
+    direct_session_id: SESSION,
+    edited_at: null,
+    id,
+    issue_key: null,
+    reply_to: null,
+    resolved: false,
+    resolved_at: null,
+    resolved_by: null,
+    suggestion: null,
+    turn: null,
+    ...overrides,
+  };
+}
+
+const keptForReviewer = attempt({ session_id: null, state: "queued", target: "role:reviewer" });
+
 const moved = stored("moved", MOVED_ACCEPTED_SEND_REPLY, {
+  answers: "send",
   author: { id: SESSION, kind: "session" },
-  in_reply_to: "send",
+  reply_to: "send",
 });
 const ordinary = stored("ordinary", "Done: it is at /dash.", {
+  answers: "send",
   author: { id: SESSION, kind: "session" },
-  in_reply_to: "send",
+  reply_to: "send",
 });
 
 const watchedListed: SendStatusContext = {
   listed: true,
   now: NOW,
+  reportsSaved: false,
   rowsSince: undefined,
   sessionId: SESSION,
+  state: undefined,
   storedById: new Map([
     [moved.id, moved],
     [ordinary.id, ordinary],
@@ -87,15 +100,24 @@ const watchedListed: SendStatusContext = {
 };
 
 function line(
-  deliveries: MessageDelivery[],
+  deliveries: readonly CommentDelivery[],
   context: Partial<SendStatusContext> = {},
-  overrides: Partial<Message> = {}
+  overrides: Partial<AgentComment> = {}
 ) {
-  return sendStatusMarks(stored("send", BODY, { deliveries, ...overrides }), {
+  return sendStatusMarks(stored("send", BODY, { deliveries: [...deliveries], ...overrides }), {
     ...watchedListed,
     ...context,
   });
 }
+
+test("the launcher's word for a message goes before what Dispatch concludes, but not before a withdrawal", () => {
+  const at = Date.parse(SENT);
+  const waiting = { state: { at, name: "waiting" } } as const;
+  const words = { sendStatus: "The agent reads this at its next turn." };
+  expect(line([], waiting)).toEqual(words);
+  expect(line([attempt(accepted)], { ...waiting, listed: false })).toEqual(words);
+  expect(line([attempt({ withdrawn_at: SENT })], waiting)).toEqual({});
+});
 
 const notSending = { watched: false } as const;
 const ended = { listed: false } as const;
@@ -186,7 +208,7 @@ test.each([
   ],
   [
     "an attempt kept for a role nobody holds while the session is listed",
-    [attempt({ session_id: "", state: "queued" })],
+    [keptForReviewer],
     WAITED,
     {},
   ],
@@ -208,15 +230,10 @@ test.each([
     { listed: false, now: Date.parse(SENT) + DELIVERY_DUPLICATE_WINDOW_MS },
     {},
   ],
-  [
-    "an attempt kept for a role nobody holds",
-    [attempt({ session_id: "", state: "queued" })],
-    ended,
-    { sendStatus: KEPT },
-  ],
+  ["an attempt kept for a role nobody holds", [keptForReviewer], ended, { sendStatus: KEPT }],
   [
     "an attempt kept for a role nobody holds, an hour after it opened",
-    [attempt({ session_id: "", state: "queued" })],
+    [keptForReviewer],
     { listed: false, now: Date.parse(SENT) + HOUR },
     {},
   ],
@@ -336,21 +353,66 @@ test.each([
 ] as const)(
   "a Send with %s gets its line from stored state and the loaded rows alone",
   (_, deliveries, context, expected) => {
-    const target = deliveries.some((tried) => tried.session_id === "")
-      ? "role:reviewer"
-      : `session:${SESSION}`;
-    expect(line([...deliveries], context, { target })).toEqual(expected);
+    expect(line(deliveries, context)).toEqual(expected);
+  }
+);
+
+const WAITS = "The agent has not read this yet. It waits until the agent can take it.";
+const reports = { reportsSaved: true } as const;
+
+test.each([
+  ["on the page that sent it", [attempt()], reports, {}, { sendStatus: WAITS }],
+  [
+    "on another person's page whose rows reach back past it",
+    [attempt()],
+    { ...reports, ...notSending, rowsSince: ROWS_FROM_START },
+    { author: { id: "ana", kind: "user" } },
+    { sendStatus: WAITS },
+  ],
+  [
+    "on a page whose rows do not reach back past it",
+    [attempt()],
+    { ...reports, ...notSending, rowsSince: ROWS_FROM_JUST_BEFORE },
+    {},
+    {},
+  ],
+  ["until it did, on the page that sent it", [attempt(accepted)], reports, {}, {}],
+  [
+    "until it did, on another person's page whose rows reach back past it",
+    [attempt(accepted)],
+    { ...reports, ...notSending, rowsSince: ROWS_FROM_START },
+    {},
+    {},
+  ],
+  ["until it did, once it is not listed", [attempt(accepted)], { ...ended, ...reports }, {}, {}],
+  ["that is a side question", [attempt({ delivery: "btw" })], reports, {}, {}],
+  ["that has its reply", [attempt({ reply_id: ordinary.id })], reports, {}, {}],
+  [
+    "that did not leave Dispatch",
+    [attempt({ envelope_id: null, error: "no receipt", state: "failed" })],
+    reports,
+    {},
+    { sendStatus: "Failed: no receipt" },
+  ],
+  ["from another agent", [attempt()], reports, { author: { id: "x", kind: "session" } }, {}],
+  ["to several agents", [attempt()], reports, { broadcast_id: "b1" }, {}],
+  ["to a role", [attempt({ target: "role:reviewer" })], reports, {}, {}],
+  ["to an agent that does not report", [attempt()], {}, {}, {}],
+] as const)(
+  "a message that no agent reported as saved, %s",
+  (_, deliveries, context, message, expected) => {
+    expect(line([...deliveries], context, message)).toEqual(expected);
   }
 );
 
 test("a queued attempt that names no session yet, sent to this session, says this session is stopped", () => {
-  expect(line([attempt({ session_id: "", state: "queued" })], ended)).toEqual({
+  expect(line([attempt({ session_id: null, state: "queued" })], ended)).toEqual({
     sendStatus: QUEUED,
   });
 });
 
 test("an attempt on its way that names no session yet, sent to this session, says so after 30 seconds", () => {
-  const pending = attempt({ envelope_id: null, session_id: "", state: "pending" });
+  const pending = attempt({ envelope_id: null, session_id: null, state: "pending" });
   expect(line([pending], WAITED)).toEqual({ sendStatus: "Sending to this session (Send)" });
 });
 
@@ -371,31 +433,41 @@ test("another agent's message, which no session accepts as a turn, gets no line"
   expect(line([failed], WAITED, { author })).toEqual({});
 });
 
-test.each([
-  ["a sent attempt", [attempt()], "session:planner-session", [10_000, 30_000, 72 * HOUR]],
-  [
-    "a queued attempt",
-    [attempt({ state: "queued" })],
-    "session:planner-session",
-    [10_000, 30_000, 72 * HOUR],
-  ],
-  [
-    "an attempt kept for a role",
-    [attempt({ session_id: "", state: "queued" })],
-    "role:reviewer",
-    [HOUR],
-  ],
-  ["a side question", [attempt({ delivery: "btw" })], "session:planner-session", []],
-  ["a failed attempt", [attempt({ state: "failed" })], "session:planner-session", []],
-  ["an accepted attempt", [attempt(accepted)], "session:planner-session", [10_000]],
-  ["an answered accept", [attempt({ ...accepted, reply_id: "r" })], "session:planner-session", []],
-] as const)(
-  "the line of %s changes by itself only at these times",
-  (_, deliveries, target, after) => {
-    const send = stored("send", BODY, { deliveries: [...deliveries], target });
-    expect(sendStatusTimes(send, SESSION)).toEqual(after.map((ms) => Date.parse(SENT) + ms));
+test("the page never says that a mention on an issue or a broadcast's copy is not yet accepted", () => {
+  const mention = { direct_session_id: null, issue_key: "CORE-1" };
+  const copy = { broadcast_id: "broadcast" };
+  for (const overrides of [mention, copy]) {
+    const post = stored("send", BODY, { deliveries: [attempt()], ...overrides });
+    expect(line([attempt()], WAITED, overrides)).toEqual({});
+    expect(sendStatusTimes(post, SESSION)).toEqual([]);
   }
-);
+});
+
+test.each([
+  ["a sent attempt", [attempt()], [10_000, 30_000, 72 * HOUR]],
+  ["a queued attempt", [attempt({ state: "queued" })], [10_000, 30_000, 72 * HOUR]],
+  ["an attempt kept for a role", [keptForReviewer], [HOUR]],
+  ["a side question", [attempt({ delivery: "btw" })], []],
+  ["a failed attempt", [attempt({ state: "failed" })], []],
+  ["an accepted attempt", [attempt(accepted)], [10_000]],
+  ["an answered accept", [attempt({ ...accepted, reply_id: "r" })], []],
+] as const)("the line of %s changes by itself only at these times", (_, deliveries, after) => {
+  const send = stored("send", BODY, { deliveries: [...deliveries] });
+  expect(sendStatusTimes(send, SESSION)).toEqual(after.map((ms) => Date.parse(SENT) + ms));
+});
+
+test("a Send that also went to a role keeps this session's own line, and a later attempt at a role this session was reached by replaces it", () => {
+  const toRole = attempt({ ...accepted, target: "role:reviewer" });
+  const later = { ...keptForReviewer, attempt: 2 };
+  expect(line([attempt(accepted), later], ended)).toEqual({
+    sendAgainBody: BODY,
+    sendStatus: UNKNOWN,
+  });
+  expect(line([toRole, later], ended)).toEqual({ sendStatus: KEPT });
+  expect(line([attempt({ session_id: null, state: "queued" }), later], ended)).toEqual({
+    sendStatus: QUEUED,
+  });
+});
 
 const after = (ms: number) => ({ now: Date.parse(SENT) + ms });
 const TURN = { turnRunning: true } as const;

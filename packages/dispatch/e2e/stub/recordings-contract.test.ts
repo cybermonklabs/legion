@@ -140,6 +140,8 @@ const V1_ONLY_TREE_PAIRS: readonly string[] = [
 ];
 
 const V2_ONLY_TREE_PAIRS: readonly string[] = [
+  "AgentComment.body",
+  "AgentCommentRow.body",
   "AgentMessageV2.body",
   "ArtifactReadV2.markdown",
   "ArtifactReferenceV2.excerpt",
@@ -178,6 +180,7 @@ const V2_ONLY_TREE_PAIRS: readonly string[] = [
   "MessageReadV2.body",
   "MessageThreadLogItemV2.body",
   "MessageThreadV2.body",
+  "MyThreadV2.subject",
   "PostCorrectionV2.body",
   "ReferenceRowV2.name",
   "ReferenceSummaryRowV2.name",
@@ -1197,30 +1200,6 @@ describe("every committed recording answers what the generated contract declares
     expect(kept(normalise(har, live), recordedOrigin).sort()).toEqual(kept(har, live).sort());
   });
 
-  test("a read that each load of the page sends alike is kept once", () => {
-    const load = (id: string, purpose: string): HarEntry => ({
-      request: {
-        headers: [
-          { name: "Dispatch-Web-Browser", value: id },
-          { name: "Dispatch-Web-Read", value: purpose },
-          { name: "Dispatch-Web-Tab", value: id },
-        ],
-        method: "GET",
-        url: `${recordedOrigin}/auth/whoami`,
-      },
-      response: {
-        content: { mimeType: "application/json", text: "{}" },
-        headers: [],
-        status: 200,
-      },
-    });
-    const { entries } = normalise(
-      { log: { entries: [load("first", "initial"), load("second", "interactive")] } },
-      recordedOrigin
-    ).log;
-    expect(entries.map(({ request }) => request.headers)).toEqual([[]]);
-  });
-
   test("a read sent alone takes its answer from the batches that hold it, when they agree", () => {
     const [ask, other] = ["/api/v1/asks/a", "/api/v1/asks/b"];
     const batch = (...members: { body?: unknown; read: string; status: number }[]): HarEntry => {
@@ -1332,6 +1311,29 @@ describe("every committed recording answers what the generated contract declares
     expect(recordedWrite(har, "DELETE", url, Buffer.from("{}"))).toBeUndefined();
     expect(recordedWrite(har, "PUT", url, bytes)?.status).toBe(200);
     expect(recordedWrite(har, "PUT", url, Buffer.from(postData.text))).toBeUndefined();
+  });
+
+  test("two loads of a page keep one copy of an answer, and a background read keeps its own", () => {
+    const load = (id: string, read: string): HarEntry => {
+      const entry = answered("GET", `${recordedOrigin}/api/v1/me`, 200, { id });
+      const headers = [
+        { name: "Dispatch-Web-Browser", value: `browser-${id}` },
+        { name: "Dispatch-Web-Read", value: read },
+        { name: "Dispatch-Web-Tab", value: `tab-${id}` },
+      ];
+      return { ...entry, request: { ...entry.request, headers } };
+    };
+    const entries = [
+      load("first", "interactive"),
+      load("second", "interactive"),
+      load("third", "background"),
+    ];
+
+    const kept = normalise({ log: { entries } }, recordedOrigin).log.entries;
+    expect(kept.map(({ request, response }) => [request.headers, response.content.text])).toEqual([
+      [[{ name: "Dispatch-Web-Read", value: "interactive" }], '{"id":"first"}'],
+      [[{ name: "Dispatch-Web-Read", value: "background" }], '{"id":"third"}'],
+    ]);
   });
 
   test("retargeting a recorded write preserves its literal request bytes", () => {

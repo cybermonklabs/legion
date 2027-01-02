@@ -7,7 +7,8 @@ import { userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { PinnedItemV2, UserIssueState, UserState } from "../../api/types";
 import { writesOf } from "../writes/useWrites";
-import { writePin } from "./pin-write";
+import { applyPinStateOperation, writePin } from "./pin-write";
+import { isPinned, pinnedConversations, pinnedItemOf } from "./pins";
 
 function ask(id: string): PinnedItemV2 {
   return { id, kind: "ask" };
@@ -44,6 +45,20 @@ async function nextPinAfter(end: (client: QueryClient) => void) {
     put.mockRestore();
   }
 }
+
+// If this test fails because it is brittle, delete it.
+test("a message's pin is its comment's: it reads as pinned, is listed once and is taken out", () => {
+  const message = pinnedItemOf("message:post");
+  expect(isPinned([message], "comment:post")).toBe(true);
+  expect(pinnedConversations([message, ask("a")])).toEqual([
+    { id: "post", kind: "comment" },
+    { id: "a", kind: "ask" },
+  ]);
+  expect(applyPinStateOperation([message], { id: "comment:post", op: "pin" })).toEqual([message]);
+  expect(applyPinStateOperation([message, ask("a")], { id: "message:post", op: "unpin" })).toEqual([
+    ask("a"),
+  ]);
+});
 
 // If this test fails because it is brittle, delete it.
 test("another sign-in lets go of the last pin's answer", async () => {

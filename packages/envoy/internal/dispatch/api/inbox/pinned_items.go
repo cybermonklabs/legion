@@ -1,7 +1,6 @@
 package inbox
 
 import (
-	"context"
 	"slices"
 	"strings"
 
@@ -61,7 +60,7 @@ func pinnedItemsRefusal(items []pinnedItemV2) error {
 	return nil
 }
 
-func storedPins(ctx context.Context, q core.Queryer, held []string, items []pinnedItemV2) ([]string, error) {
+func storedPins(held []string, items []pinnedItemV2) []string {
 	storedAs := map[pinnedItemV2][]string{}
 	var others []string
 	for _, pin := range held {
@@ -73,20 +72,7 @@ func storedPins(ctx context.Context, q core.Queryer, held []string, items []pinn
 	}
 	items = eachPinOnce(items)
 	if slices.Equal(items, pinnedItemsOf(held)) {
-		return held, nil
-	}
-	var unheld []string
-	for _, item := range items {
-		if item.Kind == "comment" && storedAs[item] == nil {
-			unheld = append(unheld, item.ID)
-		}
-	}
-	messages, err := seenMarkTargets(ctx, q, "message", unheld)
-	if err != nil {
-		return nil, err
-	}
-	for _, id := range messages {
-		storedAs[pinnedItemV2{Kind: "comment", ID: id}] = []string{pinnedItemPrefix + "message:" + id}
+		return held
 	}
 	pins := make([]string, 0, len(items)+len(others))
 	for _, item := range items {
@@ -95,5 +81,5 @@ func storedPins(ctx context.Context, q core.Queryer, held []string, items []pinn
 		}
 		pins = append(pins, storedAs[item]...)
 	}
-	return append(pins, others...), nil
+	return append(pins, others...)
 }

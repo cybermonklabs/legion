@@ -6,12 +6,10 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
-import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { api } from "../../api/client";
 import { lostConnectionReads } from "../../api/event-refresh";
 import { issueAsksQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
-import type { MessageRead } from "../../api/types";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { pageQuietText } from "../../theme/shell-classes";
 import { eventItemId, pinnedItemOf } from "../issue/pins";
@@ -20,7 +18,7 @@ import { historyLogKey } from "./history-log";
 import { IssuePins } from "./IssuePins";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
 import { SHOW_MORE } from "./show-more-fixture";
-import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
+import { issueCommentsQuery } from "./useIssueTree";
 
 const KEY = "CORE-1";
 
@@ -52,7 +50,6 @@ test("a pinned comment that quotes two paragraphs is drawn by the first paragrap
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(issueAsksQuery(KEY).queryKey, []);
   client.setQueryData(issueCommentsQuery(KEY).queryKey, [comment]);
-  client.setQueryData(issueMessagesQuery(KEY).queryKey, []);
   const view = render(
     <QueryClientProvider client={client}>
       <MemoryRouter>
@@ -71,53 +68,10 @@ test("a pinned comment that quotes two paragraphs is drawn by the first paragrap
   }
 });
 
-test("a pin of a message names no kind until the issue's messages say that it is one", async () => {
-  const id = "9d1f6a52-3c84-4b7e-8f20-5e6a7b8c9d01";
-  const message: MessageRead["message"] = {
-    author: { id: "alice", kind: "user" },
-    body: "Ship on Friday.",
-    body_tree: displayTree("Ship on Friday."),
-    broadcast_id: null,
-    created_at: "2026-11-05T01:00:00Z",
-    deliveries: [],
-    id,
-    in_reply_to: null,
-    issue_key: KEY,
-    reply_block: null,
-    target: null,
-    ...messageCorrectionFields(),
-  };
-  const held = Promise.withResolvers<MessageRead[]>();
-  const messages = spyOn(api, "listIssueMessages").mockReturnValue(held.promise);
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  client.setQueryData(issueAsksQuery(KEY).queryKey, []);
-  client.setQueryData(issueCommentsQuery(KEY).queryKey, []);
-  const view = render(
-    <QueryClientProvider client={client}>
-      <MemoryRouter>
-        <IssuePins issueKey={KEY} pinnedItems={[{ id, kind: "comment" }]} />
-      </MemoryRouter>
-    </QueryClientProvider>
-  );
-  try {
-    const pins = within(view.getByRole("region", { name: CONTROL_LABELS.pinned }));
-    expect(pins.getByRole("link").textContent).toBe(CONTROL_LABELS.history);
-    expect(pins.getByRole("link").getAttribute("href")).toBe(`/issues/${KEY}/activity`);
-
-    held.resolve([{ message, replies: [] }]);
-    await waitFor(() => expect(pins.getByRole("link").textContent).toBe("Ship on Friday."));
-    expect(pins.getByRole("link").getAttribute("href")).toBe(`/issues/${KEY}/messages/${id}`);
-  } finally {
-    view.unmount();
-    messages.mockRestore();
-  }
-});
-
 test("a pin of an event its reader may no longer see draws no words of it and says so", () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(issueAsksQuery(KEY).queryKey, []);
   client.setQueryData(issueCommentsQuery(KEY).queryKey, []);
-  client.setQueryData(issueMessagesQuery(KEY).queryKey, []);
   client.setQueryData(historyLogKey(KEY), {
     pageParams: [null],
     pages: [
@@ -159,7 +113,6 @@ test("after the connection is lost, an event pin says that its words load until 
   });
   client.setQueryData(issueAsksQuery(KEY).queryKey, []);
   client.setQueryData(issueCommentsQuery(KEY).queryKey, []);
-  client.setQueryData(issueMessagesQuery(KEY).queryKey, []);
   const updated = (title: string) =>
     ({
       actor: { id: "alice", kind: "user" },
@@ -236,7 +189,6 @@ test("after the connection is lost, one refused batch of event pins leaves the o
   });
   client.setQueryData(issueAsksQuery(KEY).queryKey, []);
   client.setQueryData(issueCommentsQuery(KEY).queryKey, []);
-  client.setQueryData(issueMessagesQuery(KEY).queryKey, []);
   const updated = (id: number) =>
     ({
       actor: { id: "alice", kind: "user" },

@@ -1,14 +1,26 @@
 import { type Mock, mock, spyOn } from "bun:test";
 import type {
+  AnswerAskInput,
+  ArtifactReview,
+  Ask,
+  Comment,
+  CommentWithTrees,
+  CreateCommentInput,
+  Issue,
+  UpdateIssueInput,
+} from "@legion/contracts";
+import type {
   AgentMarkV2Input,
   CommentBodyInput,
   CommentBodyV2,
+  DirectPostInput,
   IssueMarkV2Input,
   MarkItemV2,
   MarksPatchV2Input,
   MarkUpdatesV2,
+  PatchPriorityInput,
+  Priority,
 } from "@legion/contracts/dispatch-api-v2";
-
 import {
   ApiError,
   api,
@@ -18,19 +30,6 @@ import {
   type WriteMethod,
   type WriteRequest,
 } from "../api/client";
-import type {
-  AnswerAskInput,
-  ArtifactReview,
-  Ask,
-  Comment,
-  CreateAgentMessageInput,
-  CreateCommentInput,
-  Issue,
-  Message,
-  PatchPriorityInput,
-  Priority,
-  UpdateIssueInput,
-} from "../api/types";
 
 export interface SendAnswers {
   readonly answer: <R extends WriteRequest>(
@@ -286,10 +285,10 @@ export const answerCommentBodies = () =>
     "/api/v2/comments/*/body"
   );
 
-export const answerAgentMessages = () =>
+export const answerDirectPosts = () =>
   answerRoute<
-    (session: string, input: CreateAgentMessageInput, bounds: WriteBounds) => Promise<Message>
-  >("POST", "/api/v1/agents/*/messages");
+    (session: string, input: DirectPostInput, bounds: WriteBounds) => Promise<CommentWithTrees>
+  >("POST", "/api/v2/agents/*/comments");
 
 export function resetRouteAnswers(): void {
   routes.length = 0;

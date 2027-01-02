@@ -10,7 +10,6 @@ const PAGE_LOAD: readonly RouteCount[] = [
   { count: 1, route: "/api/v1/issues/:id/comments" },
   { count: 1, route: "/api/v1/issues/:id/coverage" },
   { count: 1, route: "/api/v1/issues/:id/decisions" },
-  { count: 1, route: "/api/v1/issues/:id/messages" },
   { count: 1, route: "/api/v1/issues/:id/results" },
   { count: 1, route: "/api/v1/me/replies" },
   { count: 1, route: "/api/v1/projects" },

@@ -33,7 +33,7 @@ import { DeletedLine, renderNodeLineName, useNodeLine } from "./node-line";
 import { authorText, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, NODE_TYPE_NAMES } from "./page-words";
 import { ROW_LINK } from "./row-references";
-import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
+import { issueCommentsQuery } from "./useIssueTree";
 
 const PIN_WORDS = "min-w-0 flex-1 [overflow-wrap:anywhere]";
 
@@ -45,13 +45,11 @@ export function IssuePins({
   pinnedItems: readonly PinnedItemV2[] | undefined;
 }): ReactNode {
   const queryClient = useQueryClient();
-  const items = pinnedItems ?? [];
-  const eventPins = pinnedEventIds(items);
-  const reading = items.length > eventPins.length;
+  const pins = pinnedConversations(pinnedItems ?? []);
+  const eventPins = pinnedEventIds(pinnedItems ?? []);
+  const reading = pins.length > 0;
   const asks = useQuery({ ...issueAsksQuery(issueKey), ...EVENT_FRESH, enabled: reading });
   const comments = useQuery({ ...issueCommentsQuery(issueKey), ...EVENT_FRESH, enabled: reading });
-  const messages = useQuery({ ...issueMessagesQuery(issueKey), ...EVENT_FRESH, enabled: reading });
-  const pins = pinnedConversations(items, messages.data);
   const log = useQuery<InfiniteData<DispatchEvent[]>>({
     enabled: false,
     queryKey: historyLogKey(issueKey),
@@ -92,14 +90,7 @@ export function IssuePins({
             tree: ask.question_tree,
           };
     }
-    const post =
-      kind === "comment"
-        ? comments.data?.find((one) => one.id === id)
-        : kind === "message"
-          ? (messages.data ?? [])
-              .flatMap((thread) => [thread.message, ...(thread.replies ?? [])])
-              .find((one) => one.id === id)
-          : undefined;
+    const post = kind === "comment" ? comments.data?.find((one) => one.id === id) : undefined;
     return post === undefined
       ? undefined
       : {
@@ -159,14 +150,12 @@ export function IssuePins({
             {drawnPins.map((pin) => {
               const id = conversationItemId(pin.kind, pin.id);
               const record = pinRecord(pin.kind, pin.id);
-              const kindUnread =
-                pin.kind === "comment" && record === undefined && messages.data === undefined;
               return (
                 <li className="flex min-w-0 items-center gap-2 text-sm" data-pin={id} key={id}>
                   <Link
                     className={`min-w-0 flex-1 [overflow-wrap:anywhere] ${link}`}
                     to={
-                      pin.kind === "handoff" || kindUnread
+                      pin.kind === "handoff"
                         ? buildIssuePath({ key: issueKey, kind: "activity" })
                         : buildIssuePath({ id: pin.id, key: issueKey, kind: pin.kind })
                     }
@@ -175,9 +164,7 @@ export function IssuePins({
                     {record?.deleted != null ? (
                       <DeletedLine deleted={record.deleted} />
                     ) : record === undefined ? (
-                      <span {...pageChrome}>
-                        {kindUnread ? CONTROL_LABELS.history : NODE_TYPE_NAMES[pin.kind]}
-                      </span>
+                      <span {...pageChrome}>{NODE_TYPE_NAMES[pin.kind]}</span>
                     ) : (
                       <>
                         <PinLine id={pin.id} issueKey={issueKey} kind={pin.kind} record={record} />

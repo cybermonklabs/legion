@@ -1,16 +1,10 @@
-import type {
-  DispatchEvent,
-  MessageRead,
-  PinnedItemV2,
-  UserIssueState,
-  UserState,
-} from "../../api/types";
+import type { DispatchEvent, PinnedItemV2, UserIssueState, UserState } from "../../api/types";
 
 export function eventItemId(event: Pick<DispatchEvent, "id">): string {
   return `event:${event.id}`;
 }
 
-export type ConversationPinKind = Exclude<PinnedItemV2["kind"], "event"> | "message";
+export type ConversationPinKind = Exclude<PinnedItemV2["kind"], "event">;
 
 export interface PinnedConversation {
   readonly kind: ConversationPinKind;
@@ -21,6 +15,7 @@ export function conversationItemId(kind: ConversationPinKind, id: string): strin
   return `${kind}:${id}`;
 }
 
+/** An older build's kept pin can name a message, which is the comment of the same id. */
 export function pinnedItemOf(itemId: string): PinnedItemV2 {
   const separator = itemId.indexOf(":");
   const kind = itemId.slice(0, separator);
@@ -39,19 +34,8 @@ export function pinnedEventIds(pinnedItems: readonly PinnedItemV2[]): string[] {
   return pinnedItems.filter(({ kind }) => kind === "event").map(({ id }) => id);
 }
 
-export function pinnedConversations(
-  pinnedItems: readonly PinnedItemV2[],
-  messages: readonly MessageRead[] | undefined
-): PinnedConversation[] {
-  const messageIds = new Set(
-    (messages ?? []).flatMap(({ message, replies }) =>
-      [message, ...(replies ?? [])].map(({ id }) => id)
-    )
-  );
-  return pinnedItems.flatMap(({ id, kind }): PinnedConversation[] => {
-    if (kind === "event") return [];
-    return [{ id, kind: kind === "comment" && messageIds.has(id) ? "message" : kind }];
-  });
+export function pinnedConversations(pinnedItems: readonly PinnedItemV2[]): PinnedConversation[] {
+  return pinnedItems.flatMap(({ id, kind }) => (kind === "event" ? [] : [{ id, kind }]));
 }
 
 export function stateForIssue(state: UserState | undefined, issueKey: string): UserIssueState {

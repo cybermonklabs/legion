@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The broker's log has one line, `natscallout: decided a sign-in`, for each connection at the NATS hub that its auth service answered. It says what kind of credential asked, and whether the connection was let in or why not. Of a connection that was let in it also has the name and the user, the NATS account, a hash of its rights and one of its labels, both by a key that the login's database holds, the session's path, and how long the login can last. A refused one has no name in it. It holds no token, proof or password. 2,000 sessions that sign in again every ten minutes write about 4 of these lines a second. At each set of servers a pod writes at most 32,768 lines of connections let in and 100 of refused ones each second, and counts the others in `natscallout: sign-ins without a line`. No answer at the hub changes.
+time: 2027-01-02T03:10:00Z
+custom:
+    Issue: INFRA-9351

@@ -209,7 +209,7 @@ func TestARunWritesEachEventsDeliveryStateAndRecipientsAsQueueDoes(t *testing.T)
 			if _, err := database.Pool.Exec(ctx, `update issues set route = $1 where key = 'PP-1'`, "session:"+routed); err != nil {
 				t.Fatalf("route PP-1 to %s: %v", routed, err)
 			}
-			if _, err := database.Pool.Exec(ctx, `alter table events disable trigger event_delivery_insert`); err != nil {
+			if _, err := database.Pool.Exec(ctx, `alter table events disable trigger event_delivery_inserted`); err != nil {
 				t.Fatalf("leave the delivery state to the append's own statement: %v", err)
 			}
 			alice := model.Actor{Kind: "user", ID: "alice"}

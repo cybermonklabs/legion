@@ -193,10 +193,10 @@ func (s *Server) marksPage(ctx context.Context, actor model.Actor, kind string, 
 
 var storedMarksOf = map[string]storedMarks{
 	"message": {
-		rows: `select r.message_id::text, r.dismissed_at from user_agent_thread_dismissed r
-		where r.login = $1 and ($2::uuid[] is null or r.message_id = any($2))`,
-		seen:  `exists (select 1 from messages marked where marked.id = r.message_id and ` + access.ConversationClause("marked", "$3") + ` offset 0)`,
-		order: ` order by r.message_id`,
+		rows: `select r.comment_id::text, r.dismissed_at from user_agent_comment_thread_dismissed r
+		where r.login = $1 and ($2::uuid[] is null or r.comment_id = any($2))`,
+		seen:  `exists (select 1 from comments marked where marked.id = r.comment_id and ` + access.ConversationClause("marked", "$3") + ` offset 0)`,
+		order: ` order by r.comment_id`,
 	},
 }
 

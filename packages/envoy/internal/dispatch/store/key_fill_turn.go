@@ -15,6 +15,12 @@ import (
 
 const batchTurnKey int64 = 8150071
 
+const leastRest = 1.0 / 3
+
+func restAfter(elapsed, paced time.Duration) time.Duration {
+	return max(paced, time.Duration(float64(elapsed)*leastRest))
+}
+
 var (
 	errMigrationRuns = errors.New("a migration holds its key")
 	errOthersTurn    = errors.New("another batch has its turn, or the rest after it")
@@ -64,11 +70,11 @@ const (
 
 func endBatchTurn(ctx context.Context, tx pgx.Tx, by string, walked walkedBlocks) error {
 	if _, err := tx.Exec(ctx, `update key_fill_control set rest_by = $1,
-		rest_until = clock_timestamp() + (clock_timestamp() - transaction_timestamp()) * greatest(1, 1 / duty - 1),
+		rest_until = clock_timestamp() + (clock_timestamp() - transaction_timestamp()) * greatest($5::double precision, 1 / duty - 1),
 		waits_for = (`+linesOfWaitsFor+` and (starts_with(line, '`+waitsForRowOf+`' || $2::text || ', (')
 			and substring(line from '\(\d+,\d+\)')::tid >= nullif($3::text, '')::tid
 			and substring(line from '\(\d+,\d+\)')::tid < nullif($4::text, '')::tid) is not true)`,
-		by, walked.table, walked.first, walked.past); err != nil {
+		by, walked.table, walked.first, walked.past, leastRest); err != nil {
 		return fmt.Errorf("leave a rest after a batch: %w", err)
 	}
 	return nil

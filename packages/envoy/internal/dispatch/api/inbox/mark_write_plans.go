@@ -59,6 +59,7 @@ func (s *Server) planMarkWrite(w http.ResponseWriter, r *http.Request, actor mod
 			s.WriteHandlerError(w, r, err)
 			return nil, false
 		}
+		dismissals.cutoffs = append(dismissals.cutoffs, parsed.clearedBefore, parsed.readThrough)
 		return func(ctx context.Context, tx pgx.Tx, _ markHeld) (markUpdatesV2, []model.Event, error) {
 			announced, err := s.writeUserAgentStateIn(ctx, tx, actor, write.id, parsed)
 			if err != nil || !announced {
@@ -95,7 +96,7 @@ func (s *Server) planThreadMark(w http.ResponseWriter, r *http.Request, actor mo
 		return nil, false
 	}
 	if input.ReadThrough != nil {
-		if _, err := parseAgentStateCutoff(s.Clock().Now(), "read_through", input.ReadThrough); err != nil {
+		if err := checkAgentStateCutoff(s.Clock().Now(), "read_through", input.ReadThrough); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return nil, false
 		}
@@ -120,6 +121,7 @@ func (s *Server) planThreadMark(w http.ResponseWriter, r *http.Request, actor mo
 		return nil, true
 	}
 	dismissals.read = append(dismissals.read, id)
+	dismissals.cutoffs = append(dismissals.cutoffs, input.ReadThrough)
 	return func(ctx context.Context, tx pgx.Tx, held markHeld) (markUpdatesV2, []model.Event, error) {
 		project, taken := held[id]
 		if !taken {
@@ -243,7 +245,7 @@ func (s *Server) patchMarksByFilter(w http.ResponseWriter, r *http.Request, acto
 		return 0, false
 	}
 	checked := func(name string, mark *string) bool {
-		if _, err := parseAgentStateCutoff(s.Clock().Now(), name, mark); err != nil {
+		if err := checkAgentStateCutoff(s.Clock().Now(), name, mark); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return false
 		}

@@ -244,6 +244,7 @@ export type {
   DefineInput,
   Definition,
   DefinitionAgent,
+  IssueTimeline,
   LauncherCredentialResp,
   Member,
   PageOfArtifactV2,

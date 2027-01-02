@@ -54,10 +54,14 @@ func markSessionFile(t *testing.T, w *callerfixture.CallerWorld, session string)
 			insert into asks (artifact_id, author, question, state, answer)
 			values ($1::uuid, jsonb_build_object('kind', 'session', 'id', $2::text), 'Which photo goes on the cover?', 'answered',
 				jsonb_build_object('user', 'alice', 'text', 'The red one.', 'at', now())) returning *
+		), written as (
+			insert into events (artifact_id, seq, type, actor, payload, notify)
+			select artifact_id, 1, 'ask.answered', '{"kind":"user","id":"alice"}', to_jsonb(asked), true from asked
+			returning id, payload->>'id' as ask
+		), delivered as (
+			insert into event_delivery_state (id, published_at, published_destinations) select id, now(), array[$3::text] from written
 		)
-		insert into events (artifact_id, seq, type, actor, payload, notify, published_at, published_destinations)
-		select artifact_id, 1, 'ask.answered', '{"kind":"user","id":"alice"}', to_jsonb(asked), true, now(), array[$3::text] from asked
-		returning payload->>'id'`, file, session, contracts.LegacyAgentSubject(session))[0]
+		select ask from written`, file, session, contracts.LegacyAgentSubject(session))[0]
 	return marksOnProject{document: file, ask: ask}
 }
 

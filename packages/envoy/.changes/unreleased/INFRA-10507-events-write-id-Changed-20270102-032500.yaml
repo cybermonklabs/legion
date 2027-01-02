@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  Dispatch builds a unique index on `events`, `events_write_id`, which keeps each `write_id` of a
+  status write on one event. On a large database a background job builds it after the deploy. A later
+  release stops writing `event_write_ids` and needs the index. Before you deploy that release, check
+  that `select indisvalid from pg_index where indexrelid = to_regclass('public.events_write_id')`
+  answers true.
+time: 2027-01-02T03:25:00Z
+custom:
+    Issue: INFRA-10507
