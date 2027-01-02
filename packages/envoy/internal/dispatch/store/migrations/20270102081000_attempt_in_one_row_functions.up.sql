@@ -22,7 +22,8 @@
 -- own next send for a message that an older plugin showed, and the agent sees the post twice.
 --
 -- The end of a kept copy goes both ways (kept_delivery_expiry_to_attempts, attempt_to_kept_delivery_expiries). An entry of
--- send_ended_envelopes has the envelope's id as its name, and stands for a copy that ended with nobody taking it.
+-- send_ended_envelopes has the envelope's id as its name. It holds forward_unconfirmed for a copy that ended with nobody
+-- taking it. 20270102081400 writes both functions again, for the rest that an entry holds.
 --
 -- The notice to the sender (delivery_attempt_notify). A commit that notifies holds one lock of the whole PostgreSQL instance
 -- until its WAL is flushed. So an attempt under an event of its own commit, which has that commit's time, gets none: the event

@@ -40,33 +40,55 @@ var (
 	endedCopiesStep = attemptSendsStep{
 		owed: `from public.comment_deliveries d
 			where exists (select from public.kept_delivery_expiries k
-				where k.post_id = d.comment_id and 'role:' || k.role = d.target
-					and ((d.send_ended_envelopes -> k.envelope_id -> 'forward_unconfirmed') is null
-						or k.forward_unconfirmed and not (d.send_ended_envelopes -> k.envelope_id ->> 'forward_unconfirmed')::boolean))`,
+				where k.post_id = d.comment_id and public.kept_copy_is_for(k.role, d.target)
+					and (d.send_ended_envelopes -> k.envelope_id) is distinct from
+						public.kept_copy_ended(d.send_ended_envelopes -> k.envelope_id, k.forward_unconfirmed, k.cause, k.delivery_mode, k.keep_for))`,
 		write: `update public.comment_deliveries d
 			set send_ended_envelopes = coalesce(d.send_ended_envelopes, '{}') || ended.copies
 			from (
 				select own.comment_id, own.target, own.attempt, jsonb_object_agg(notice.envelope_id,
-					coalesce(own.send_ended_envelopes -> notice.envelope_id, '{}') || jsonb_build_object('forward_unconfirmed', notice.unconfirmed
-						or coalesce((own.send_ended_envelopes -> notice.envelope_id ->> 'forward_unconfirmed')::boolean, false))) as copies
+					public.kept_copy_ended(own.send_ended_envelopes -> notice.envelope_id, notice.unconfirmed, notice.cause, notice.mode, notice.keep_for)) as copies
 				from unnest($1::uuid[], $2::text[], $3::int[]) as held(comment_id, target, attempt)
 				join public.comment_deliveries own on own.comment_id = held.comment_id and own.target = held.target and own.attempt = held.attempt
-				cross join lateral (select k.envelope_id, bool_or(k.forward_unconfirmed) as unconfirmed from public.kept_delivery_expiries k
-					where k.post_id = own.comment_id and 'role:' || k.role = own.target group by k.envelope_id) notice
+				cross join lateral (select k.envelope_id, bool_or(k.forward_unconfirmed) as unconfirmed,
+						(array_agg(k.cause order by k.cause is null, k.recorded_at, k.post_kind, k.role))[1] as cause,
+						(array_agg(k.delivery_mode order by k.cause is null, k.recorded_at, k.post_kind, k.role))[1] as mode,
+						(array_agg(k.keep_for order by k.keep_for is null, k.recorded_at, k.post_kind, k.role))[1] as keep_for
+					from public.kept_delivery_expiries k
+					where k.post_id = own.comment_id and public.kept_copy_is_for(k.role, own.target) group by k.envelope_id) notice
 				group by own.comment_id, own.target, own.attempt
 			) ended
 			where d.comment_id = ended.comment_id and d.target = ended.target and d.attempt = ended.attempt`,
 	}
+	forwardedCopiesStep = attemptSendsStep{
+		owed: `from public.comment_deliveries d
+			where exists (select from public.kept_delivery_forwards k
+				where k.post_id = d.comment_id and public.kept_copy_is_for(k.role, d.target)
+					and (d.send_ended_envelopes -> k.envelope_id ->> 'session_id') is null)`,
+		write: `update public.comment_deliveries d
+			set send_ended_envelopes = coalesce(d.send_ended_envelopes, '{}') || forwarded.copies
+			from (
+				select own.comment_id, own.target, own.attempt, jsonb_object_agg(notice.envelope_id,
+					public.kept_copy_forwarded(own.send_ended_envelopes -> notice.envelope_id, notice.session_id)) as copies
+				from unnest($1::uuid[], $2::text[], $3::int[]) as held(comment_id, target, attempt)
+				join public.comment_deliveries own on own.comment_id = held.comment_id and own.target = held.target and own.attempt = held.attempt
+				cross join lateral (select distinct on (k.envelope_id) k.envelope_id, k.session_id from public.kept_delivery_forwards k
+					where k.post_id = own.comment_id and public.kept_copy_is_for(k.role, own.target)
+					order by k.envelope_id, k.recorded_at, k.post_kind, k.role) notice
+				group by own.comment_id, own.target, own.attempt
+			) forwarded
+			where d.comment_id = forwarded.comment_id and d.target = forwarded.target and d.attempt = forwarded.attempt`,
+	}
 )
 
-// AttemptSends is what a run of CopyAttemptSends wrote: how many attempts got their place in the queue, and how many got the
-// ends of their kept copies.
-type AttemptSends struct{ Queued, Ended int64 }
+// AttemptSends is what a run of CopyAttemptSends wrote: how many attempts got their place in the queue, how many got the ends
+// of their kept copies, and how many the sessions that such copies reached.
+type AttemptSends struct{ Queued, Ended, Forwarded int64 }
 
-// CopyAttemptSends gives each attempt to deliver a post what delivery_intents and kept_delivery_expiries say of it: its place in
-// the queue and the ends of its kept copies, as the columns send_* of comment_deliveries hold them. The triggers of
-// 20270102081000_attempt_in_one_row_functions do so for each later write, so only what was stored before them is left, and no run is
-// needed after one that has ended.
+// CopyAttemptSends gives each attempt to deliver a post what delivery_intents, kept_delivery_expiries and kept_delivery_forwards
+// say of it: its place in the queue, the ends of its kept copies and the sessions that they reached, as the columns send_* of
+// comment_deliveries hold them. The triggers of 20270102081000_attempt_in_one_row_functions and 20270102081400_attempt_kept_copies
+// do so for each later write, so only what was stored before them is left, and no run is needed after one that has ended.
 //
 // The server sends from these columns alone. So it may not serve before a run has ended, or a post that waited in the queue would
 // stay there.
@@ -77,7 +99,8 @@ type AttemptSends struct{ Queued, Ended int64 }
 // left. So a write of the build before waits for one batch at most, and no two of them wait for each other in a circle.
 // One attempt that stays locked for a minute ends the run with an error.
 //
-// Where two rows of the queue name one attempt, it takes the first, as the triggers do. A row whose attempt is gone stays
+// Where two rows of the queue name one attempt, it takes the first, as the triggers do. Of two rows that name one kept copy it
+// takes what the triggers keep of two notices: the first cause with its mode, the first keep time and the first session. A row whose attempt is gone stays
 // where it is, because nobody can answer such a post. The old rows do not change: each batch tells the triggers that the
 // attempt follows them.
 func CopyAttemptSends(ctx context.Context, pool *Pool) (AttemptSends, error) {
@@ -90,6 +113,9 @@ func copyAttemptSends(ctx context.Context, pool *Pool, patience time.Duration) (
 	}
 	if copied.Ended, err = endedCopiesStep.run(ctx, pool, patience); err != nil {
 		return copied, fmt.Errorf("copy the ends of kept copies to their attempts: %w", err)
+	}
+	if copied.Forwarded, err = forwardedCopiesStep.run(ctx, pool, patience); err != nil {
+		return copied, fmt.Errorf("copy the sessions that kept copies reached to their attempts: %w", err)
 	}
 	return copied, nil
 }
