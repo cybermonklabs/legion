@@ -453,7 +453,7 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	if err != nil {
 		return searchPage{}, SearchEndedAt(err, bound)
 	}
-	parameters.seen = seen
+	parameters.seen = s.aroundSearchSeen(seen)
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	if ctx, parameters, err = s.searchReaderIn(ctx, tx, parameters); err != nil {
 		return searchPage{}, SearchEndedAt(err, bound)
