@@ -32,7 +32,7 @@ export interface UndoStep {
   readonly request?: WriteRequest;
   readonly remakes?: LineKind;
   readonly shown?: readonly (LineWords | undefined)[];
-  readonly back?: () => boolean;
+  readonly back?: () => boolean | readonly string[];
 }
 
 export interface Press {

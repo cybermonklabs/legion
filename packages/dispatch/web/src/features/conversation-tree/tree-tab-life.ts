@@ -4,6 +4,11 @@ export const WATCHER_MARGIN_MS = 3_000;
 export const WATCHER_SPREAD_MS = 3_000;
 export const WATCHER_SETTLE_MS = 1_000;
 
+export interface HeldLock {
+  readonly asked: Promise<unknown>;
+  readonly release: () => void;
+}
+
 export interface TabLife {
   readonly tab: string;
   readonly watchMs: number;
@@ -11,8 +16,8 @@ export interface TabLife {
   readonly isWatched: (line: Line) => boolean;
   readonly heldBy: (line: Line) => string | undefined;
   readonly awaitGone: (by: string) => void;
+  readonly hold: (name: string, granted?: () => void) => HeldLock | undefined;
   readonly holdNameless: (names: ReadonlySet<string>) => void;
-  readonly holdToEnd: (name: string, granted?: () => void) => Promise<unknown> | undefined;
   readonly end: () => void;
 }
 
@@ -27,20 +32,31 @@ export function isSameMark(one: Typed | undefined, other: Typed | undefined): bo
 export function tabLife(onGone: (by: string) => void): TabLife {
   const tab = crypto.randomUUID().slice(0, 8);
   const locks: LockManager | undefined = window.navigator.locks ?? undefined;
-  const life = Promise.withResolvers<void>();
-  const hold = (name: string, until: Promise<void>) => {
-    void locks?.request(lockName(name), () => until).catch(() => {});
+  const holding = new Set<() => void>();
+  const hold = (name: string, granted?: () => void): HeldLock | undefined => {
+    if (locks === undefined) return undefined;
+    const kept = Promise.withResolvers<void>();
+    const stop = new AbortController();
+    const release = () => {
+      holding.delete(release);
+      stop.abort();
+      kept.resolve();
+    };
+    holding.add(release);
+    const asked = locks.request(lockName(name), { signal: stop.signal }, () => {
+      granted?.();
+      return kept.promise;
+    });
+    void asked.catch(() => {});
+    return { asked, release };
   };
-  hold(tab, life.promise);
+  hold(tab);
   const gone = new Set<string>();
   const asking = new Set<string>();
   const nameless = new Map<string, () => void>();
   const holdNameless = (names: ReadonlySet<string>) => {
     for (const name of names) {
-      if (nameless.has(name)) continue;
-      const { promise, resolve } = Promise.withResolvers<void>();
-      nameless.set(name, resolve);
-      hold(name, promise);
+      if (!nameless.has(name)) nameless.set(name, hold(name)?.release ?? (() => undefined));
     }
     for (const [name, release] of nameless) {
       if (names.has(name)) continue;
@@ -60,19 +76,15 @@ export function tabLife(onGone: (by: string) => void): TabLife {
         .catch(() => {});
     },
     end: () => {
-      life.resolve();
-      holdNameless(new Set());
+      for (const release of [...holding]) release();
+      nameless.clear();
     },
     heldBy: ({ typed }) =>
       typed === undefined || typed.left === true || typed.by === tab || gone.has(typed.by)
         ? undefined
         : typed.by,
+    hold,
     holdNameless,
-    holdToEnd: (name, granted) =>
-      locks?.request(lockName(name), () => {
-        granted?.();
-        return life.promise;
-      }),
     isWatched: ({ typed }) => typed !== undefined && typed.by !== tab,
     leftMark: () => ({ at: Date.now(), by: tab, left: true }),
     tab,

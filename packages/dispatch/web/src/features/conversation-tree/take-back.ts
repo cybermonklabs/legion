@@ -1,7 +1,7 @@
 import type { InfiniteData, QueryClient } from "@tanstack/react-query";
 
 import { api, deleteCommentRequest, type WriteRequest } from "../../api/client";
-import { assembleTree } from "./assemble";
+import { type AssembledTree, assembleTree } from "./assemble";
 import { conversationTreeKey } from "./conversation-tree-key";
 import { type ConversationPage, nodeAddress, nodeOperationsRequest } from "./conversation-wire";
 import { type StoredNode, storedRowId } from "./tree-lines";
@@ -29,53 +29,71 @@ export function withStep<Step extends PlacedStep>(steps: readonly Step[], step: 
   return [...steps.slice(0, at), { ...paste, leaves: undefined }, step, ...steps.slice(at + 1)];
 }
 
-export function takeBackRequest({ id, kind }: StoredNode): WriteRequest {
+export function takeBackRequest(
+  issueKey: string,
+  stored: StoredNode,
+  revision?: string
+): WriteRequest {
+  const { id, kind } = stored;
   if (kind === "comment") return deleteCommentRequest(id);
-  return {
-    body: { kind: "retracted", reason: TREE_WORDS.takenBack },
-    method: "POST",
-    path: `/api/v1/asks/${encodeURIComponent(id)}/resolve`,
-  };
+  if (kind === "ask") {
+    return {
+      body: { kind: "retracted", reason: TREE_WORDS.takenBack },
+      method: "POST",
+      path: `/api/v1/asks/${encodeURIComponent(id)}/resolve`,
+    };
+  }
+  return nodeOperationsRequest(issueKey, [
+    { node: nodeAddress(stored), op: "delete", ...(revision === undefined ? {} : { revision }) },
+  ]);
 }
 
 export async function takeBackRows(
   made: readonly MadeRow[],
   {
     client,
+    gone,
     issueKey,
     login,
+    onKept,
     onRefused,
+    onSend,
     onTaken,
   }: {
     readonly client: QueryClient;
+    readonly gone: Set<string>;
     readonly issueKey: string;
     readonly login: string | undefined;
+    readonly onKept: (row: string) => void;
     readonly onRefused: (row: string, error: unknown) => void;
-    readonly onTaken: (line: string) => void;
+    readonly onSend: (row: string) => void;
+    readonly onTaken: (line: string, row: string) => void;
   }
 ): Promise<void> {
-  const read = client.getQueryData<InfiniteData<ConversationPage>>(conversationTreeKey(issueKey));
-  const tree = assembleTree(read?.pages.flatMap(({ nodes }) => nodes) ?? []);
-  const gone = new Set<string>();
+  const key = conversationTreeKey(issueKey);
+  let read: InfiniteData<ConversationPage> | undefined;
+  let tree: AssembledTree | undefined;
   for (const stored of [...made].reverse()) {
     const id = storedRowId(stored);
+    if (gone.has(id)) continue;
+    const now = client.getQueryData<InfiniteData<ConversationPage>>(key);
+    if (tree === undefined || now !== read) {
+      read = now;
+      tree = assembleTree(now?.pages.flatMap(({ nodes }) => nodes) ?? []);
+    }
     const row = tree.rows.get(id);
-    if (row?.children.some((child) => !gone.has(child)) === true) continue;
-    const revision = row?.node.revision;
-    const request =
-      stored.kind === "comment" || stored.kind === "ask"
-        ? takeBackRequest(stored)
-        : nodeOperationsRequest(issueKey, [
-            {
-              node: nodeAddress(stored),
-              op: "delete",
-              ...(revision === undefined ? {} : { revision }),
-            },
-          ]);
+    if (row?.children.some((child) => !gone.has(child)) === true) {
+      onKept(id);
+      continue;
+    }
+    onSend(id);
     try {
-      await api.send(request, { key: crypto.randomUUID(), login });
+      await api.send(takeBackRequest(issueKey, stored, row?.node.revision), {
+        key: crypto.randomUUID(),
+        login,
+      });
       gone.add(id);
-      onTaken(stored.line);
+      onTaken(stored.line, id);
     } catch (error) {
       onRefused(id, error);
     }

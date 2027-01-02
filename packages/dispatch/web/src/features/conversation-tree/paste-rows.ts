@@ -7,11 +7,8 @@ import {
 } from "@legion/contracts/dispatch-block-ref";
 import { boundBlockNesting } from "@legion/proof-editor/block-nesting";
 import { fromMarkdown } from "mdast-util-from-markdown";
-import { gfmFootnoteFromMarkdown } from "mdast-util-gfm-footnote";
-import { gfmTableFromMarkdown } from "mdast-util-gfm-table";
-import { gfmFootnote } from "micromark-extension-gfm-footnote";
-import { gfmTable } from "micromark-extension-gfm-table";
 
+import { bodyMarkdown } from "../../lib/body-markdown";
 import { kindsUnder, type Line, type LineKind } from "./tree-lines";
 import { TREE_WORDS } from "./tree-words";
 
@@ -53,10 +50,7 @@ type Block =
 const post = (text: string, children: Row[] = []): Row => ({ children, kind: "post", text });
 
 function parsed(text: string): readonly Markdown[] {
-  return fromMarkdown(text, {
-    extensions: [gfmTable(), gfmFootnote()],
-    mdastExtensions: [gfmTableFromMarkdown(), gfmFootnoteFromMarkdown()],
-  }).children;
+  return fromMarkdown(text, bodyMarkdown).children;
 }
 
 function sourceOf(text: string, from: Markdown | Item, to: Markdown | Item = from): string {
@@ -132,10 +126,30 @@ function blocksOf(text: string, wholeText: boolean): readonly Part[] {
   return parts;
 }
 
-function optionOf(text: string, item: Item): AskOption | undefined {
+type Phrasing = Extract<Markdown, { type: "paragraph" }>["children"][number];
+
+function textOf(node: Phrasing): string {
+  switch (node.type) {
+    case "text":
+    case "inlineCode":
+      return node.value;
+    case "break":
+      return "\n";
+    case "html":
+      return "";
+    default:
+      return "children" in node ? node.children.map(textOf).join("") : "";
+  }
+}
+
+function optionOf(item: Item): AskOption | undefined {
   const [words] = item.children;
   if (item.children.length !== 1 || words?.type !== "paragraph") return undefined;
-  const line = sourceOf(text, words).replace(/\s*\n\s*/gu, " ");
+  const line = words.children
+    .map(textOf)
+    .join("")
+    .trim()
+    .replace(/\s*\n\s*/gu, " ");
   const at = line.indexOf(": ");
   return at === -1
     ? { label: line }
@@ -150,7 +164,7 @@ function questionOf(inner: string): Pick<Row, "options" | "text"> {
   const before = blocks.at(-2);
   if (list?.type !== "list" || list.ordered === true || first === undefined) return whole;
   if (before === undefined || blocks.slice(0, -1).some(({ type }) => type === "list")) return whole;
-  const options = list.children.map((item) => optionOf(inner, item));
+  const options = list.children.map((item) => optionOf(item));
   if (options.some((option) => option === undefined)) return whole;
   return { options: options as AskOption[], text: sourceOf(inner, first, before) };
 }
@@ -162,6 +176,10 @@ function selectedOf(value: string | undefined): readonly string[] {
   } catch {
     return [];
   }
+}
+
+export function answerWords(selected: readonly string[], text: string): string {
+  return [selected.join(", "), text].filter((words) => words.trim() !== "").join("\n\n");
 }
 
 function answerOnPage(attributes: ReadonlyMap<string, string>, answerOf: AnswerOf): string {
@@ -188,9 +206,7 @@ function askRow({ attributes, inner: written }: TypedBlock, answerOf: AnswerOf):
       ...(attributes.get("multiple") === "true" ? { multiple: true } : {}),
     };
   }
-  const held = [selectedOf(attributes.get("selected")).join(", "), attributes.get("answer") ?? ""]
-    .filter((words) => words.trim() !== "")
-    .join("\n\n");
+  const held = answerWords(selectedOf(attributes.get("selected")), attributes.get("answer") ?? "");
   const answer = held === "" ? answerOnPage(attributes, answerOf) : held;
   return post(inner.trim(), answer.trim() === "" ? [] : [post(answer)]);
 }

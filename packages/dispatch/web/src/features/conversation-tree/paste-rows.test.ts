@@ -128,6 +128,11 @@ const TABLE: readonly {
     rows: ["#question Which photo\ncomes first? | options Oldest = It was taken first. / Newest"],
   },
   {
+    says: "an option's label and description are its words without their markup, as the server reads them",
+    pasted: `${ASK}\nWhich?\n\n- **Yes**: go on\n- **Later:** wait\n- \`No\`: stop *here*\n:::`,
+    rows: ["#question Which? | options Yes = go on / Later = wait / No = stop here"],
+  },
+  {
     says: "an ask that takes several options says so, and one with no list has none",
     pasted: `${ASK.replace("false", "true")}\nWhich?\n\n- A\n- B\n:::\n\n${ASK}\nWhy?\n:::`,
     rows: ["#question Which? | options A / B | several", "#question Why?"],

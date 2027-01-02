@@ -14,7 +14,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 
-import { api, deleteCommentRequest, type WriteRequest } from "../../api/client";
+import { api, type WriteRequest } from "../../api/client";
 import { askThreadQuery, issueAsksQuery, whoAmIQuery } from "../../api/queries";
 import { KeptSelection } from "../../components/KeptSelection";
 import { QueryError } from "../../components/QueryError";
@@ -62,6 +62,7 @@ import { TreeLineItem } from "./TreeLine";
 import { TreeMap } from "./TreeMap";
 import { TreeRefreshLine } from "./TreeRefreshLine";
 import { READING_PAPER, type RowAct, type RowHands, rowDomId, TreeRowItem } from "./TreeRow";
+import { takeBackRequest } from "./take-back";
 import { withAnswered } from "./tree-answered";
 import { useRowCopy } from "./tree-copy";
 import { withoutRows } from "./tree-cut";
@@ -885,16 +886,8 @@ function ReadersTree({
         return;
       }
       const key = encodeURIComponent(issueKey);
-      const own = encodeURIComponent(node.id);
       const place = standingPlace(id);
-      const gone: WriteRequest =
-        node.kind === "comment"
-          ? deleteCommentRequest(node.id)
-          : {
-              body: { kind: "retracted", reason: TREE_WORDS.takenBack },
-              method: "POST",
-              path: `/api/v1/asks/${own}/resolve`,
-            };
+      const gone = takeBackRequest(issueKey, { id: node.id, kind: node.kind });
       const read: Promise<Record<string, unknown> | undefined> =
         place === undefined
           ? Promise.resolve(undefined)
@@ -1364,6 +1357,7 @@ function ReadersTree({
     kindsAt,
     lines,
     list,
+    readAsks: () => client.fetchQuery(issueAsksQuery(issueKey)),
     setSelected,
     steps: pastes,
     treeNow,

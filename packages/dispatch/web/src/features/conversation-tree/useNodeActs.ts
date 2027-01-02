@@ -14,7 +14,7 @@ import {
   type StateOperation,
 } from "./conversation-wire";
 import { refusalWords } from "./refused-by-closing";
-import { type MadeRow, takeBackRequest, takeBackRows, withStep } from "./take-back";
+import { type MadeRow, takeBackRows, withStep } from "./take-back";
 import {
   type FrozenEdit,
   type LineWords,
@@ -382,56 +382,53 @@ export function useNodeActs({
     [stamp]
   );
 
-  const takeBack = useCallback(
-    (rows: readonly string[], created: StoredNode) => {
-      onTakeAway?.(rows);
-      hold(rows, true);
-      api
-        .send(takeBackRequest(created), { key: crypto.randomUUID(), login })
-        .then(
-          () => note(rows, undefined),
-          (error: unknown) => {
-            if (refusedOutright(error)) onTakeAwayRefused?.(rows);
-            note(rows, refusalWords(error, TREE_WORDS.notes.refused));
-          }
-        )
-        .finally(() => {
-          hold(rows, false);
-          void readAgain();
-        });
-    },
-    [hold, login, note, onTakeAway, onTakeAwayRefused, readAgain]
-  );
-
+  const takenBack = useRef(new Set<string>());
+  const takingBack = useRef<Promise<unknown>>(Promise.resolve());
   const takeBackAll = useCallback(
     (made: readonly MadeRow[]) => {
       if (made.length === 0) return;
       const rows = made.map(storedRowId);
-      const onRefused = (row: string, error: unknown) =>
-        note([row], refusalWords(error, TREE_WORDS.notes.refused));
-      const taken = { client, issueKey, login, onRefused, onTaken: forget };
+      const taken = {
+        client,
+        gone: takenBack.current,
+        issueKey,
+        login,
+        onKept: (row: string) => note([row], TREE_WORDS.notes.undoChanged),
+        onRefused: (row: string, error: unknown) => {
+          if (refusedOutright(error)) onTakeAwayRefused?.([row]);
+          note([row], refusalWords(error, TREE_WORDS.notes.refused));
+        },
+        onSend: (row: string) => onTakeAway?.([row]),
+        onTaken: (line: string, row: string) => {
+          forget(line);
+          note([row], undefined);
+        },
+      };
       hold(rows, true);
-      void readAgain()
+      takingBack.current = takingBack.current
+        .then(() => readAgain())
         .then(() => takeBackRows(made, taken))
+        .catch(() => undefined)
         .finally(() => {
           hold(rows, false);
           void readAgain();
         });
     },
-    [client, forget, hold, issueKey, login, note, readAgain]
+    [client, forget, hold, issueKey, login, note, onTakeAway, onTakeAwayRefused, readAgain]
   );
 
   const undoOne = useCallback(
     (step: UndoStep) => {
       if (step.back !== undefined) {
-        if (!step.back()) note(step.rows, TREE_WORDS.notes.undoChanged);
+        const done = step.back();
+        if (done !== true) note(done === false ? step.rows : done, TREE_WORDS.notes.undoChanged);
         return;
       }
       const created = step.created;
       if (step.kind === "create" && created !== undefined) {
         forget(created.line);
         if (created.kind === "comment" || created.kind === "ask") {
-          takeBack(step.rows, created);
+          takeBackAll([created]);
           return;
         }
         send({
@@ -472,7 +469,7 @@ export function useNodeActs({
       );
       send({ act: "undo", ops, rows: step.rows, undone: step });
     },
-    [forget, note, placeOps, send, takeBack, treeNow, withRevision, writeBack]
+    [forget, note, placeOps, send, takeBackAll, treeNow, withRevision, writeBack]
   );
 
   const undoGroup = useCallback(

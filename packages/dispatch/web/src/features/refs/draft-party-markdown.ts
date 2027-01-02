@@ -1,20 +1,12 @@
 import { boundBlockNesting } from "@legion/proof-editor/block-nesting";
 import { fromMarkdown } from "mdast-util-from-markdown";
-import { gfmFootnoteFromMarkdown } from "mdast-util-gfm-footnote";
-import { gfmTableFromMarkdown } from "mdast-util-gfm-table";
-import { gfmFootnote } from "micromark-extension-gfm-footnote";
-import { gfmTable } from "micromark-extension-gfm-table";
 
+import { bodyMarkdown } from "../../lib/body-markdown";
 import { DELIVERY_COMMANDS } from "../conversation/send-words";
 import { deliveryAddressOf } from "./party-mention";
 import { linkAround, type PartyReference, partyReferenceCandidates } from "./party-references";
 
 boundBlockNesting();
-
-const bodyMarkdown = {
-  extensions: [gfmFootnote(), gfmTable()],
-  mdastExtensions: [gfmFootnoteFromMarkdown(), gfmTableFromMarkdown()],
-};
 
 const COMMANDS = Object.values(DELIVERY_COMMANDS).map((command) => `${command} `);
 

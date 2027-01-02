@@ -667,7 +667,8 @@ thread** on the **Dashboard**. A second at the end of the tree marks the issue r
 thread on screen in **Threads** does. A thread, a question or an issue behind an open dialog is not
 marked.
 
-Several paragraphs or blocks pasted into a line of the tree become one row each, in their places.
+Several paragraphs or blocks pasted into a line of the tree become one row each, in their places;
+only one plain paragraph goes into the line as text.
 A heading holds what stands under it, an indented list item stands under its item, and a question
 with its options, a requirement or a check becomes a row of that kind where one may stand.
 An answered question is not asked again: it becomes a row of its words, with its answer under it
@@ -677,11 +678,12 @@ An empty line becomes the first row, and a line with words keeps them, with the 
 `Ctrl+Shift+V` (`⌘+Shift+V` on a Mac) puts everything into the one line, and so does a paste into a
 line that is already a question, a requirement or a check.
 One undo takes the whole paste back, even while its rows are still being saved; a row that someone
-answered or wrote under stays, with the rows that hold it.
+answered or wrote under stays, with the rows that hold it, and so does a row you wrote in after the
+paste. A reload in the middle of an undo stops it, and the rows not taken back yet stay.
 A row that the server refuses stays with its words and the reason, and the rows after it are saved.
 A row that gets no answer is sent again, and the rows after it wait in sight until it is answered.
-With the issue open in several tabs, the tab of the paste sends it; when that tab closes, another
-tab sends the rest, each row once.
+With the issue open in several tabs, the tab of the paste sends it; when that tab closes or goes to
+another page, another tab on the issue sends the rest, each row once.
 
 An issue with no Verification document, or no plan document, shows on that tab the
 `dispatch artifact` command that makes one. Once the tree holds a requirement or a check, the

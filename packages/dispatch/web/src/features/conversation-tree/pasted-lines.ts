@@ -1,10 +1,16 @@
 import type { Line, Typed } from "./tree-lines";
-import { type TabLife, WATCHER_SETTLE_MS } from "./tree-tab-life";
+import { type HeldLock, type TabLife, WATCHER_SETTLE_MS } from "./tree-tab-life";
 
 export interface PasteTurns {
   readonly isOurs: (line: Line) => boolean;
   readonly maySend: (line: Line) => boolean;
   readonly take: (paste: string) => void;
+  readonly letGo: () => void;
+}
+
+interface Turn {
+  readonly lock: HeldLock | undefined;
+  readonly ours: boolean;
 }
 
 function lockName(paste: string): string {
@@ -12,32 +18,39 @@ function lockName(paste: string): string {
 }
 
 export function pasteTurns(
-  { holdToEnd }: Pick<TabLife, "holdToEnd">,
-  onTurn: (paste: string) => void
+  { hold }: Pick<TabLife, "hold">,
+  { isShown, onTurn }: { readonly isShown: () => boolean; readonly onTurn: (paste: string) => void }
 ): PasteTurns {
-  const turns = new Map<string, "asked" | "ours">();
-  const isOurs = ({ pasted }: Line) => pasted !== undefined && turns.get(pasted) === "ours";
+  const turns = new Map<string, Turn>();
+  const isOurs = ({ pasted }: Line) => pasted !== undefined && turns.get(pasted)?.ours === true;
   return {
     isOurs,
+    letGo: () => {
+      for (const { lock } of turns.values()) lock?.release();
+      turns.clear();
+    },
     maySend: (line) => {
       const { pasted, stored } = line;
-      if (pasted === undefined || stored !== undefined || isOurs(line)) return true;
+      if (pasted === undefined || stored !== undefined) return true;
+      if (!isShown()) return false;
+      if (isOurs(line)) return true;
       if (turns.has(pasted)) return false;
-      const begin = () => {
-        turns.set(pasted, "ours");
-        onTurn(pasted);
-      };
-      const asked = holdToEnd(lockName(pasted), () => {
-        window.setTimeout(begin, WATCHER_SETTLE_MS);
+      const lock = hold(lockName(pasted), () => {
+        window.setTimeout(() => {
+          if (lock === undefined || turns.get(pasted)?.lock !== lock) return;
+          turns.set(pasted, { lock, ours: true });
+          onTurn(pasted);
+        }, WATCHER_SETTLE_MS);
       });
-      if (asked === undefined) return true;
-      turns.set(pasted, "asked");
-      void asked.catch(() => turns.delete(pasted));
+      if (lock === undefined) return true;
+      turns.set(pasted, { lock, ours: false });
+      void lock.asked.catch(() => {
+        if (turns.get(pasted)?.lock === lock) turns.delete(pasted);
+      });
       return false;
     },
     take: (paste) => {
-      turns.set(paste, "ours");
-      void holdToEnd(lockName(paste))?.catch(() => {});
+      turns.set(paste, { lock: hold(lockName(paste)), ours: true });
     },
   };
 }

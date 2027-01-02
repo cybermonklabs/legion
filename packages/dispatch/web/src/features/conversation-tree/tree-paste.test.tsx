@@ -5,12 +5,15 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 
 import { onBrowserLocks } from "../../__tests__/browser-locks";
+import { installCountingStorage } from "../../__tests__/counting-storage";
 import { answerRequests } from "../../__tests__/network";
 import { ApiError, type WriteRequest } from "../../api/client";
 import { issueAsksQuery } from "../../api/queries";
 import { SendStoppedError } from "../writes/keyed-write";
 import { isRemoved } from "./assemble";
+import { conversationTreeKey } from "./conversation-tree-key";
 import type { ConversationNode } from "./conversation-wire";
+import { keptLinesEntry } from "./kept-lines";
 import { linesOfPaste, pastedRows } from "./paste-rows";
 import {
   answered,
@@ -27,6 +30,7 @@ import { keepLines, type Line, newLineKey, readLines } from "./tree-lines";
 import {
   editRow,
   leavePage,
+  noteOf,
   openTree,
   rest,
   rowOf,
@@ -80,6 +84,7 @@ const FIVE = "First.\n\nSecond.\n\nThird.\n\nFourth.\n\nFifth.";
 const FIVE_ROWS = ["First.", "Second.", "Third.", "Fourth.", "Fifth."].map(
   (words) => `comment ${words}`
 );
+const HEAD = "# Head\n\nOne.\n\nTwo.";
 
 afterEach(() => {
   resetTreeLineStores();
@@ -728,6 +733,135 @@ test("an Undo while a pasted row's answer was lost takes that row back too once 
     });
     expect(times("Third."), "the row is asked for again").toBe(2);
     expect(unsavedWords()).toEqual([]);
+  }));
+
+test("a reply written under a pasted row while the Undo runs keeps that row and the rows holding it", () =>
+  withPage(async ({ held, openLine, replyWith, rows, server, tree, user }) => {
+    await openLine();
+    await user.paste(HEAD);
+    await waitFor(() => expect(unsavedWords()).toEqual([]));
+    expect(rows()).toEqual(["comment Head", "  comment One.", "  comment Two."]);
+    replyWith((words) => (words === "" && held.length === 0 ? "held" : "stored"));
+    await user.keyboard("{Control>}z{/Control}");
+    await waitFor(() => expect(held).toHaveLength(1));
+    const one = server.nodes.find(({ text }) => text === "One.") as ConversationNode;
+    server.nodes.push(treeNode({ id: nodeId(901), kind: "comment", text: "A reply." }, one));
+    await act(() => tree().client.refetchQueries({ queryKey: conversationTreeKey(KEY) }));
+    held[0]?.();
+    await rest(SHORT_MS * 5);
+    expect(rows()).toEqual(["comment Head", "  comment One.", "    comment A reply."]);
+    expect(deletes(server)).toHaveLength(1);
+  }));
+
+test("an Undo while a pasted row's answer was lost takes back the rows that held only it once it turns out stored", () =>
+  withPage(async ({ held, openLine, replyWith, rows, user }) => {
+    replyWith((words) => (words === "One." ? "held" : "stored"));
+    await withShortWait(RETRY_MS[0], SHORT_MS * 15, async () => {
+      await openLine();
+      await user.paste(HEAD);
+      await waitFor(() => expect(held).toHaveLength(1));
+      replyWith(() => "stored");
+      held[0]?.("stored, no answer");
+      await waitFor(() => expect(unsavedNote("One."), "the answer is lost").not.toBe(""));
+      await user.keyboard("{Control>}z{/Control}");
+      await waitFor(() => expect(rows()).toEqual([]), { timeout: 2_000 });
+    });
+  }));
+
+const TWENTY = Array.from({ length: 20 }, (_, at) => `Row ${at + 1}.`);
+
+function countedStore() {
+  const storage = installCountingStorage(
+    Object.fromEntries(
+      Object.keys(window.localStorage).map((name) => [
+        name,
+        window.localStorage.getItem(name) ?? "",
+      ])
+    )
+  );
+  const reads: string[] = [];
+  const { getItem } = window.localStorage;
+  window.localStorage.getItem = (name: string) => {
+    reads.push(name);
+    return getItem(name);
+  };
+  return { ...storage, reads };
+}
+
+test("one Undo of a paste whose rows wait writes the browser's store once, not once for each row", () =>
+  withPage(async ({ held, openLine, replyWith, user }) => {
+    replyWith((each) => (each === TWENTY[0] ? "held" : "stored"));
+    await openLine();
+    await user.paste(TWENTY.join("\n\n"));
+    await waitFor(() => expect(held).toHaveLength(1));
+    const storage = countedStore();
+    try {
+      await user.keyboard("{Control>}z{/Control}");
+      await waitFor(() => expect(unsavedWords()).toEqual([TWENTY[0]]));
+      const entry = keptLinesEntry(READER.id, KEY);
+      expect(storage.writes.filter(([name]) => name === entry)).toHaveLength(1);
+    } finally {
+      storage.restore();
+    }
+  }));
+
+test("a read of the tree while the rows of a paste wait reads the browser's store a few times, not once for each row", () =>
+  withPage(async ({ held, openLine, replyWith, tree, user }) => {
+    replyWith((each) => (each === TWENTY[0] ? "held" : "stored"));
+    await openLine();
+    await user.paste(TWENTY.join("\n\n"));
+    await waitFor(() => expect(held).toHaveLength(1));
+    await rest(SHORT_MS);
+    const storage = countedStore();
+    try {
+      await act(() => tree().client.refetchQueries({ queryKey: conversationTreeKey(KEY) }));
+      const entry = keptLinesEntry(READER.id, KEY);
+      expect(storage.reads.filter((name) => name === entry).length).toBeLessThan(5);
+    } finally {
+      storage.restore();
+    }
+  }));
+
+test("an Undo of a paste whose every stored row the person wrote in takes nothing back and says why", () =>
+  withPage(async ({ held, openLine, replyWith, rows, server, tree, user }) => {
+    await openLine();
+    await user.paste("First.\n\nSecond.");
+    await waitFor(() => expect(unsavedWords()).toEqual([]));
+    replyWith((words) => (words.endsWith(" Mine.") ? "held" : "stored"));
+    for (const words of ["First.", "Second."]) {
+      const id = storedRow(server, words);
+      await waitFor(() => expect(tree().row(id)).toBeTruthy());
+      await user.type(await editRow(tree(), id), " Mine.");
+      await user.keyboard("{Escape}");
+    }
+    await waitFor(() => expect(held).toHaveLength(2));
+    const ids = [storedRow(server, "First."), storedRow(server, "Second.")];
+    await user.keyboard("{Control>}z{/Control}");
+    await waitFor(() =>
+      expect(ids.map((id) => noteOf(tree().row(id)))).toEqual([
+        TREE_WORDS.notes.undoChanged,
+        TREE_WORDS.notes.undoChanged,
+      ])
+    );
+    for (const release of held) release();
+    await waitFor(() => expect(rows()).toEqual(["comment First. Mine.", "comment Second. Mine."]));
+    expect(deletes(server)).toEqual([]);
+  }));
+
+test("an Undo of a row the reader made, once someone wrote under it, keeps that row and says why", () =>
+  withPage(async ({ openLine, rows, server, tree, user }) => {
+    await openLine();
+    await user.keyboard("Mine.{Escape}");
+    await waitFor(() => expect(rows()).toEqual(["comment Mine."]));
+    const mine = server.nodes.find(({ text }) => text === "Mine.") as ConversationNode;
+    const id = storedRow(server, "Mine.");
+    server.nodes.push(treeNode({ id: nodeId(902), kind: "comment", text: "A reply." }, mine));
+    await act(() => tree().client.refetchQueries({ queryKey: conversationTreeKey(KEY) }));
+    await user.keyboard("{Control>}z{/Control}");
+    await rest(SHORT_MS * 5);
+    expect(rows()).toEqual(["comment Mine.", "  comment A reply."]);
+    expect(deletes(server)).toEqual([]);
+    await waitFor(() => expect(noteOf(tree().row(id))).toBe(TREE_WORDS.notes.undoChanged));
   }));
 
 test("the options of a pasted question not saved yet are drawn as they are once it is saved", () =>
