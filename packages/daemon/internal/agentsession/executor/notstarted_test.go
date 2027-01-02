@@ -202,6 +202,26 @@ func (l *failingNotStarted) EndNotStarted(ctx context.Context, sid uuid.UUID, re
 	return l.Log.EndNotStarted(ctx, sid, reporter, epoch, dir, attempt, result)
 }
 
+// failingHandoff is failingNotStarted whose first handoffFail handoff closes of call fail too, as
+// a log that is briefly unreachable would: the close is kept and the right stays consumed.
+// handoffs counts every handoff of call asked for.
+type failingHandoff struct {
+	failingNotStarted
+	call        string
+	handoffFail atomic.Int32
+	handoffs    atomic.Int32
+}
+
+func (l *failingHandoff) HandoffLaunchTicket(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, attemptID, launcherID uuid.UUID, detail string, child sessionlog.Forker) error {
+	if detail == "call "+l.call {
+		l.handoffs.Add(1)
+		if l.handoffFail.Add(-1) >= 0 {
+			return errors.New("injected: the log refused the handoff close")
+		}
+	}
+	return l.Log.HandoffLaunchTicket(ctx, sid, reporter, attemptID, launcherID, detail, child)
+}
+
 // reopenWith replaces the rig's executor with one on the same directories and host that reaches
 // the log through log.
 func (r *rig) reopenWith(log Log) {
@@ -443,18 +463,37 @@ func TestReconcileEndsACallWithItsKeptProof(t *testing.T) {
 }
 
 // A driver that recorded may_have_run for the call, as it does for a call Reconcile answered
-// missing, holds the call's one result, and a pending stop waits for the call's right. The Run's
-// abort already handed that right off to the helper its reaper named. EndProcesses settles the
-// kept proof before it ends processes: the driver's result stays the call's one result, nothing
-// more is written, the kept attempt is forgotten, and the handoff stays, since the executor's proof
-// does not discharge it. This rig has no delegated cgroup, so EndProcesses then refuses for the
-// evidence, as in TestAStopDoesNotCompleteWithoutTheEvidence.
-func TestEndProcessesLeavesAConsumedRightUnderADriverResult(t *testing.T) {
+// missing, holds the call's one result, and a pending stop waits for the call's right. Here the
+// Run's abort could not hand that right off: the log refused the handoff once, so the right is
+// still consumed and its close is kept. EndProcesses tries the kept close again before it reads
+// the stop, and settles the kept proof: the right is handed off, the driver's result stays the
+// call's one result, nothing more is written, and the kept attempt is forgotten. This rig has no
+// delegated cgroup, so EndProcesses then refuses for the evidence, as in
+// TestAStopDoesNotCompleteWithoutTheEvidence.
+//
+// Control, in the same test: before EndProcesses the right reads consumed and its close is kept.
+// Remove retryCloses from endProcesses and the right stays consumed, failing in settledOnce.
+func TestEndProcessesClosesAKeptHandoffUnderADriverResult(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
 	ctx := testwait.Context(t)
 	const call = "stopped-under-result"
-	failNotStartedOnce(t, r, call)
+	log := &failingHandoff{failingNotStarted: failingNotStarted{Log: r.log}, call: call}
+	log.fail.Store(1)
+	log.handoffFail.Store(1)
+	r.reopenWith(log)
+	if err := r.e.Run(ctx, r.command(call, shellArgs{Command: `echo ran >> ran`})); err == nil || errors.Is(err, command.ErrNotStarted) {
+		t.Fatalf("the Run whose not_started failed answered %v; want a refusal that is not settled", err)
+	}
+	if n := log.handoffs.Load(); n != 1 {
+		t.Fatalf("the Run asked for %d handoffs of the call's right; want one, refused", n)
+	}
+	if rights := r.log.LaunchTicketsForTest(t, ctx, r.sid, call); !slices.Equal(rights, []string{"consumed"}) {
+		t.Fatalf("the call's rights are %v after the refused handoff; want its one right still consumed", rights)
+	}
+	if kept, ok := r.e.keptAttempt(r.sid, call); !ok || kept.proven() == nil {
+		t.Fatalf("the Run kept %+v, %v; want the attempt with the proof that its gate stayed shut", kept, ok)
+	}
 
 	mayHaveRun, err := event.New(event.KindToolResult, event.AuthorDriver, event.ToolResult{CallID: call, Status: event.StatusMayHaveRun})
 	if err != nil {
