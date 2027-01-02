@@ -23,7 +23,7 @@ import { DispatchServiceError } from "../dispatch-http";
 import { systemClock } from "../native/clock";
 import type { CiWithoutText, HostWord, RoleNotice } from "../native/host";
 import { readRoleCopy } from "../native/read-copy";
-import type { TopicChange } from "../native/session-news";
+import type { SessionGap, TopicChange } from "../native/session-news";
 import type { SessionMailNotice } from "../native/session-state";
 import { taskSubagentAddress } from "../task-subagent-address";
 import { MAY_BE_A_REPEAT } from "./identity";
@@ -32,6 +32,7 @@ import { COMMAND_LATE_REPLY, createStoreHold } from "./record-delivery";
 import {
   type ConfirmedOutcome,
   type DurableEffect,
+  type HostRecord,
   type HostRecordPayloads,
   projectRecords,
 } from "./records";
@@ -788,6 +789,50 @@ describe("what the agent reads on native", () => {
     expect(world.read).toEqual([
       `Messages may not have reached this session since ${NOON}. It tries again by itself.`,
       "Messages arrive again.",
+    ]);
+  });
+
+  test.each([
+    { waits: "a message", items: [message("m-1", "first")], isOver: true },
+    { waits: "a line about lost messages", items: [gap()], isOver: true },
+    {
+      waits: "the last of two messages",
+      items: [message("m-1", "first"), message("m-2", "second")],
+      isOver: false,
+    },
+  ])(
+    "while $waits waits for the agent no silence is told, and it is over after that: $isOver",
+    async ({ items, isOver }) => {
+      const world = new World();
+      world.isBusy = true;
+      world.hasQueue = true;
+      const process = await world.start();
+      const { host } = process.mail;
+      if (isOver) process.onAnswer = () => host.tellSession({ kind: "mail-answers" });
+      const keys = items.map((item) => process.give(item));
+      await world.pass(2 * MINUTE);
+      host.tellSession({ kind: "mail-silent", since: T0 });
+      await world.becomeFree();
+      expect(keys.map((key) => process.answerTo(key))).toEqual(items.map(() => "handled"));
+      expect(world.read.slice(items.length)).toEqual(
+        isOver
+          ? []
+          : [`Messages may not have reached this session since ${NOON}. It tries again by itself.`]
+      );
+      expect(world.read.length).toBeGreaterThanOrEqual(items.length);
+    }
+  );
+
+  test("a silence is told while a person's message waits for Dispatch", async () => {
+    const world = new World();
+    world.accept = noWord;
+    const process = await world.start();
+    process.give(personsMessage("m-1", "look"));
+    await world.settle();
+    process.mail.host.tellSession({ kind: "mail-silent", since: T0 });
+    await world.settle();
+    expect(world.read).toEqual([
+      `Messages may not have reached this session since ${NOON}. It tries again by itself.`,
     ]);
   });
 
@@ -1615,6 +1660,87 @@ describe("losses that the agent has not read of", () => {
     }
   );
 
+  const listTells =
+    (fields: Partial<SessionGap> = {}): Give =>
+    (process) =>
+      process.mail.host.save(
+        news({ list: list("deploys"), gap: loss({ last_lost: 7n, ...fields }) })
+      );
+  const inList = listTells();
+  const inPage =
+    (fields: Partial<SessionGap> = {}): Give =>
+    (process) =>
+      process.give(gap({ last_lost: 5n, since: T0 + HOUR, ...fields }));
+  describe.each([
+    { order: "the list tells it first", gives: [inList, inPage()] },
+    { order: "its page tells it first", gives: [inPage({ since: T0 }), inList] },
+  ])("one loss that a list and a page both tell, where $order,", ({ gives }) => {
+    test("is one line, also after a restart", async () => {
+      const world = new World(follows("deploys"));
+      const process = await busy(world);
+      await giveAll(world, process, gives);
+      await world.becomeFree();
+      expect(world.read).toEqual([KNOWN]);
+      expect((await world.view()).native.gapIds.size + (await world.view()).gaps.size).toBe(2);
+      const next = await world.start();
+      await giveAll(world, next, [inPage({ since: gives[0] === inList ? T0 + HOUR : T0 })]);
+      expect(world.read).toEqual([KNOWN]);
+    });
+
+    test.each([
+      { envoy: "brings it again", again: [inPage({ since: T0, last_lost: 7n })] },
+      { envoy: "has dropped it", again: [] },
+    ])(
+      "is one line at the next start where the program ends before the agent is free, and Envoy $envoy",
+      async ({ again }) => {
+        const world = new World(follows("deploys"));
+        await giveAll(world, await busy(world), gives);
+        expect(world.read).toEqual([]);
+        await giveAll(world, await world.start(), again);
+        await world.becomeFree();
+        expect(world.read).toEqual([KNOWN]);
+      }
+    );
+
+    test.each([
+      { state: "has not read", isUnread: true, lines: 1 },
+      { state: "has read", isUnread: false, lines: 2 },
+    ])(
+      "is told $lines times where the agent $state the first line",
+      async ({ isUnread, lines }) => {
+        const world = new World(follows("deploys"));
+        const process = await world.start();
+        world.isUnread = isUnread;
+        await giveAll(world, process, gives);
+        expect(world.read).toHaveLength(lines);
+      }
+    );
+  });
+
+  test("a loss of no known start that a page tells a second earlier than the list is the same one", async () => {
+    const world = new World(follows("deploys"));
+    const process = await world.start();
+    world.isUnread = true;
+    const gives = [
+      listTells({ since: T0, open_start: true }),
+      inPage({ since: T0 - 1_000, open_start: true }),
+    ];
+    await giveAll(world, process, gives);
+    expect(world.read).toHaveLength(1);
+  });
+
+  test.each([
+    { what: "of an earlier time", fields: { since: T0 - HOUR } },
+    { what: "of a session that this one replaced", fields: { session: "old-a" } },
+    { what: "of topics that slept", fields: { followsSlept: true as const } },
+  ])("a loss $what has a line of its own beside one that the list told", async ({ fields }) => {
+    const world = new World(follows("deploys"), replaced());
+    const process = await world.start();
+    world.isUnread = true;
+    await giveAll(world, process, [inList, inPage(fields)]);
+    expect(world.read).toHaveLength(2);
+  });
+
   test("topics that slept and direct messages that were lost are one line, from the earlier time", async () => {
     const world = new World(follows("deploys", "alerts"));
     const process = await busy(world);
@@ -2269,6 +2395,77 @@ describe("the order before the agent", () => {
     });
   });
 
+  test.each(["goes with its project", "is taken back by a Stop", "shows once"] as const)(
+    "a saved card waits at a start until the session's list stands, and then %s",
+    async (fate) => {
+      const { world } = await heldCards(false);
+      world.isBusy = false;
+      const stands = Promise.withResolvers<undefined>();
+      const next = await world.start({ listStands: stands.promise });
+      expect(world.read).toEqual([]);
+      if (fate === "goes with its project")
+        next.mail.host.tellSession({ kind: "project-gone", project: "SECRET" });
+      const stopped = fate === "is taken back by a Stop" ? await next.mail.stop() : [];
+      expect(stopped.map(({ end }) => end)).toEqual(
+        fate === "is taken back by a Stop" ? ["not-known"] : []
+      );
+      stands.resolve(undefined);
+      await world.settle();
+      await world.start();
+      expect(world.read).toEqual(
+        fate === "shows once" ? [`${HANDLED_ELSEWHERE}\n(card) words m-14`] : []
+      );
+      expect((await world.view()).owed).toEqual([]);
+    }
+  );
+
+  test.each([
+    { which: "a message that Envoy gives again", count: 1 },
+    { which: "a saved message", count: 5 },
+  ])(
+    "the sender of a command that another session handled hears that it did not run, where the program dies between its line and the answer, for $which",
+    async ({ count }) => {
+      const world = new World();
+      world.hasQueue = true;
+      world.isBusy = count > 1;
+      const first = await world.start();
+      const mail = { handled_elsewhere: "yes" } as const;
+      const ids = Array.from({ length: count }, (_, index) => `m-${index + 10}`);
+      const postOf = (id: string) => `${id.slice(2)}${POST.slice(2)}`;
+      const command = (id: string) =>
+        personsMessage(id, `!deploy ${id}`, { mail }, { post: postOf(id) });
+      const last = ids.at(-1) ?? "";
+      const neverSaved = new Promise<never>(() => undefined);
+      const holdAnswer = (batch: readonly HostRecord[]) =>
+        batch.some(({ kind, payload }) => kind === "owed" && payload.debt.kind === "answer")
+          ? neverSaved
+          : undefined;
+      if (count === 1) world.holdWrite = holdAnswer;
+      for (const id of ids) first.give(command(id));
+      await world.settle();
+      if (count > 1) {
+        world.isBusy = false;
+        world.holdWrite = holdAnswer;
+        await world.start();
+      }
+      const lines = world.read.filter((line) => line.includes(last));
+      expect(lines).toEqual([expect.stringContaining(HANDLED_ELSEWHERE)]);
+      expect(world.posts).toEqual([]);
+
+      world.holdWrite = () => undefined;
+      const next = await world.start();
+      if (count === 1) next.give(command(last));
+      await world.settle();
+      expect(world.posts).toEqual([
+        { id: postOf(last), result: { body: COMMAND_NOT_RUN, followUp: true } },
+      ]);
+      await world.start();
+      expect(world.posts).toHaveLength(1);
+      expect(world.read.filter((line) => line.includes(last))).toEqual(lines);
+      expect((await world.view()).owed).toEqual([]);
+    }
+  );
+
   test("a saved card whose first showing failed shows in the same process", async () => {
     const { world } = await heldCards(true);
     const card = `${HANDLED_ELSEWHERE}\n(card) words m-14`;
@@ -2306,6 +2503,30 @@ describe("the order before the agent", () => {
       `${MAY_BE_A_REPEAT}\nafter a kill`,
     ]);
   });
+
+  test.each([
+    { older: "one that this session replaced", hasReturned: undefined },
+    { older: "one that a person went back to", hasReturned: true as const },
+  ])(
+    "a direct message to an older session that lies in this session's own mailbox shows here, and so does the one behind it: $older",
+    async ({ hasReturned }) => {
+      const world = new World(replaced({ hasReturned }));
+      world.earlier.set("old-a", new World());
+      const process = await world.start();
+      const keys = [
+        ["m-1", "for the older one", "old-a"],
+        ["m-2", "for this one", SESSION],
+      ].map(([id = "", words = "", to]) =>
+        process.give(message(id, words, { mail: { origin_subject: `notifications.agent.${to}` } }))
+      );
+      await world.settle();
+      expect(keys.map((key) => process.answerTo(key))).toEqual(["handled", "handled"]);
+      expect(world.read.map((text) => text.split("\n").at(-1))).toEqual([
+        "for the older one",
+        "for this one",
+      ]);
+    }
+  );
 
   test("a quiet message to a session that this one replaced shows here, but not this one's own words", async () => {
     const world = new World(replaced());
@@ -3265,6 +3486,18 @@ describe("a person's message", () => {
     expect(await stopping).toEqual([]);
     expect(process.answerTo(key)).toBe("handled-before");
     expect(world.read).toEqual([]);
+  });
+
+  test("a message that an earlier session has shown does not show again, also once a person has gone back to that session", async () => {
+    for (const fields of [{}, { hasReturned: true as const }]) {
+      const world = new World(replaced(fields));
+      const old = new World();
+      await (await old.start()).handle(personsMessage("m-1", "look"));
+      world.earlier.set("old-a", old);
+      const process = await world.start();
+      expect(await process.handle(personsMessage("m-1", "look"))).toBe("handled-before");
+      expect(world.read).toEqual([]);
+    }
   });
 
   test("a Stop does not say of a message that an earlier session may have shown that it did not run", async () => {
@@ -4709,6 +4942,11 @@ describe("what a start gives back", () => {
   const elsewhere = { topic: "deploys", reason: "changed_elsewhere" } as const;
   const NEWER = { ...AT, listSeq: AT.listSeq + 1n };
   const newer = (...topics: readonly string[]) => ({ ...list(...topics), at: NEWER });
+  const later = (after: bigint, ...topics: readonly string[]) => ({
+    ...list(...topics),
+    at: { ...NEWER, listSeq: NEWER.listSeq + after },
+  });
+  const goneElsewhere = (topic: string) => ({ topic, reason: "changed_elsewhere" }) as const;
   const holdFirst = (world: World, isIt: (news: NativeSessionPayload) => boolean) => {
     const free = Promise.withResolvers<void>();
     world.holdWrite = (batch) => {
@@ -4719,17 +4957,14 @@ describe("what a start gives back", () => {
     return free;
   };
 
-  test("the first list leaves a topic that was followed on the relay alone, and the next registration asks Envoy for it", async () => {
-    const world = new World(follows("alerts", "deploys"));
-    const { host } = (await world.start()).mail;
-    const asked: string[] = [];
-    const registry = createNativeRegistry({
+  const handedTo = ({ handed }: World) => handed.map(({ kind, topic }) => `${kind} ${topic}`);
+  const registryOf = (world: World, mail: Process["mail"], handed: TopicChange[] = world.handed) =>
+    createNativeRegistry({
       sessionID: BINDING.sessionId,
       clientInstanceID: "instance",
       native: {
-        change: async (changes: readonly Pick<TopicChange, "topic" | "kind">[]) => {
-          asked.push(...changes.map(({ kind, topic }) => `${kind} ${topic}`));
-        },
+        change: (...[changes, when]: Parameters<NativeRegistryOptions["native"]["change"]>) =>
+          mail.change(changes, (given) => void handed.push(...given), when),
       } as unknown as NativeRegistryOptions["native"],
       view: () => world.view(),
       directory: () => "/work",
@@ -4740,14 +4975,774 @@ describe("what a start gives back", () => {
       ended: () => undefined,
       roleMoved: () => undefined,
     });
-    await registry.follow(["alerts", "deploys"]);
-    const beforeTheList = [...asked];
+
+  test("the first list leaves a topic that was followed on the relay alone, and Envoy is asked for it at once", async () => {
+    const world = new World(follows("alerts", "deploys"));
+    const { host } = (await world.start()).mail;
     await host.save(news({ list: list("alerts") }));
-    await registry.follow(["alerts", "deploys"]);
-    expect({ beforeTheList, asked, saved: await topicsOf(world) }).toEqual({
-      beforeTheList: [],
+    expect({
+      asked: handedTo(world),
+      saved: await topicsOf(world),
+      open: [...(await world.view()).native.changes.values()],
+    }).toEqual({
       asked: ["follow deploys"],
       saved: ["alerts", "deploys"],
+      open: [...world.handed],
+    });
+  });
+
+  test.each(["before the list", "while the list is being saved", "right after the list"] as const)(
+    "a topic that the first list lacks is asked of Envoy once, also where a registration comes %s",
+    async (when) => {
+      const world = new World(follows("alerts", "deploys"));
+      const { mail } = await world.start();
+      const registry = registryOf(world, mail);
+      const register = () => registry.follow(["alerts", "deploys"]);
+      if (when === "before the list") await register();
+      const free = holdFirst(world, (saved) => saved.list !== undefined);
+      const saving = mail.host.save(news({ list: list("alerts") }));
+      await world.settle();
+      if (when === "while the list is being saved") await register();
+      free.resolve();
+      await saving;
+      await register();
+      expect(handedTo(world)).toEqual(["follow deploys"]);
+    }
+  );
+
+  test.each([
+    { how: "refuses it", refused: true, answered: true, saved: ["alerts"] },
+    {
+      how: "answers the ask, and its list lacks it still",
+      refused: false,
+      answered: true,
+      saved: ["alerts"],
+    },
+    {
+      how: "gives its list again before its answer",
+      refused: false,
+      answered: false,
+      saved: ["alerts", "deploys"],
+    },
+  ])(
+    "a topic that Envoy's list lacks is asked for once where Envoy $how",
+    async ({ refused, answered, saved }) => {
+      const world = new World(follows("alerts", "deploys"));
+      const { host } = (await world.start()).mail;
+      await host.save(news({ list: list("alerts") }));
+      const ids = world.handed.map(({ id }) => id);
+      await host.save(
+        news({
+          list: newer("alerts"),
+          answered: answered ? ids : [],
+          refused: refused ? [{ topic: "deploys", reason: "not_allowed" }] : [],
+        })
+      );
+      await host.save(news({ list: { ...list("alerts"), at: { ...AT, listSeq: 9n } } }));
+      expect({ asked: handedTo(world), saved: await topicsOf(world) }).toEqual({
+        asked: ["follow deploys"],
+        saved: [...saved],
+      });
+    }
+  );
+
+  test.each([
+    { word: "with a list", listed: { list: newer("alerts") } },
+    { word: "without a list", listed: {} },
+  ])(
+    "a person's end that comes $word ends a topic that Envoy is asked for by its list",
+    async ({ listed }) => {
+      const world = new World(follows("alerts", "deploys"));
+      const { host } = (await world.start()).mail;
+      await host.save(news({ list: list("alerts") }));
+      const takenOff = [{ topic: "deploys", reason: "person" }];
+      await host.save(news({ ...listed, takenOff }));
+      expect({ asked: handedTo(world), saved: await topicsOf(world) }).toEqual({
+        asked: ["follow deploys"],
+        saved: ["alerts"],
+      });
+    }
+  );
+
+  test.each([
+    { topic: "with a saved ask keeps its time", asked: ["deploys"] },
+    { topic: "without one gets none", asked: [] },
+  ])(
+    "the ask for a topic that Envoy's list lacks is no new ask of the agent: a topic $topic",
+    async ({ asked }) => {
+      const world = new World(follows("alerts", "deploys"), {
+        kind: "follow-change",
+        payload: { operation: "change", added: { asked }, removed: {} },
+      });
+      const { host } = (await world.start()).mail;
+      const askedAt = async () => savedFollows(await world.view()).lastAskAt.get("deploys");
+      const before = await askedAt();
+      await world.pass(1_000);
+      await host.save(news({ list: list("alerts") }));
+      expect({
+        isKnown: before !== undefined,
+        now: await askedAt(),
+        asked: handedTo(world),
+      }).toEqual({ isKnown: asked.length > 0, now: before, asked: ["follow deploys"] });
+    }
+  );
+
+  test("a topic that Envoy's list lacks is not asked for again, by a list or a registration, where the listener has answered for the ask", async () => {
+    const world = new World(follows("alerts", "deploys"));
+    const { mail } = await world.start();
+    await mail.host.save(news({ list: list("alerts") }));
+    await world.relayRecords().followsAnswered(["alerts", "deploys"]);
+    await mail.host.save(news({ list: newer("alerts") }));
+    await registryOf(world, mail).follow(["alerts", "deploys"]);
+    expect(handedTo(world)).toEqual(["follow deploys"]);
+  });
+
+  describe("an ask that another native process of the session saved", () => {
+    const openIn = async (world: World) => [...(await world.view()).native.changes.values()];
+    async function askedByAnother(ask: "a list" | "the agent", isClosed: boolean) {
+      const world = new World(ask === "a list" ? follows("alerts", "deploys") : follows("alerts"));
+      const handed: TopicChange[] = [];
+      const { mail } = await world.start({ handOn: (changes) => void handed.push(...changes) });
+      const other = await world.openBeside();
+      await other.mail.host.save(news({ list: list("alerts") }));
+      if (ask === "the agent")
+        world.handed.push(...(await handedOn(other.mail, [{ topic: "deploys", kind: "follow" }])));
+      const asked = [...world.handed];
+      if (isClosed) await world.relayRecords().followsAnswered(["alerts", "deploys"]);
+      const register = () => registryOf(world, mail, handed).follow(["alerts", "deploys"]);
+      return { world, mail, other, handed, asked, register };
+    }
+
+    test.each([
+      { ask: "a list", by: "list", isClosed: false },
+      { ask: "a list", by: "registration", isClosed: false },
+      { ask: "the agent", by: "list", isClosed: false },
+      { ask: "the agent", by: "registration", isClosed: false },
+      { ask: "a list", by: "list", isClosed: true },
+      { ask: "a list", by: "registration", isClosed: true },
+    ] as const)(
+      "for $ask, and did not send before it ended, goes to Envoy with this one's next $by, as the same change (listener answered: $isClosed)",
+      async ({ ask, by, isClosed }) => {
+        const { world, mail, other, handed, asked, register } = await askedByAnother(ask, isClosed);
+        const open = await openIn(world);
+        other.end();
+        if (by === "list") await mail.host.save(news({ list: newer("alerts") }));
+        else await register();
+        const idsOf = (changes: readonly TopicChange[]) =>
+          changes.map(({ id, kind, topic }) => ({ id, kind, topic }));
+        expect({ handed: idsOf(handed), open: await openIn(world) }).toEqual({
+          handed: idsOf(asked),
+          open,
+        });
+        expect(asked).toHaveLength(1);
+      }
+    );
+
+    test("is given to Envoy once by each process that lives on, and once Envoy has listed the topic, it is saved once and the agent hears nothing", async () => {
+      const { world, mail, other, handed, asked, register } = await askedByAnother("a list", false);
+      const registerOther = () => registryOf(world, other.mail).follow(["alerts", "deploys"]);
+      for (const after of [1n, 2n, 3n]) {
+        for (const each of [mail, other.mail])
+          await each.host.save(news({ list: later(after, "alerts") }));
+        await register();
+        await registerOther();
+      }
+      const byEach = [handed, world.handed].map((changes) => changes.map(({ id }) => id));
+      const answered = asked.map(({ id }) => id);
+      for (const each of [mail, other.mail])
+        await each.host.save(news({ list: later(4n, "alerts", "deploys"), answered }));
+      await register();
+      await registerOther();
+      const view = await world.view();
+      expect({
+        byEach,
+        after: [handed.length, world.handed.length],
+        saved: await topicsOf(world),
+        told: [...view.native.notices.values()],
+      }).toEqual({
+        byEach: [answered, answered],
+        after: [1, 1],
+        saved: ["alerts", "deploys"],
+        told: [],
+      });
+    });
+  });
+
+  describe("a topic of which a follow is open", () => {
+    const FOLLOW = [{ topic: "deploys", kind: "follow" }] as const;
+    const UNFOLLOW = [{ topic: "deploys", kind: "unfollow" }] as const;
+    const SPELLINGS = ["CORE-1", "CORE.CORE-1"].map(
+      (key) => `notifications.dispatch.issue.${key}.message`
+    ) as [string, string];
+    const named = (changes: readonly TopicChange[]) =>
+      changes.map(({ kind, topic }) => `${kind} ${topic}`);
+    const idsOf = (changes: readonly TopicChange[]) => changes.map(({ id }) => id);
+    const toldIn = async (world: World) =>
+      [...(await world.view()).native.notices.values()].map(({ text }) => text);
+
+    async function twoProcesses(...seeds: readonly NewRecord[]) {
+      const world = new World(...seeds);
+      const handed: TopicChange[] = [];
+      const { mail } = await world.start({ handOn: (changes) => void handed.push(...changes) });
+      return { world, handed, mail, other: (await world.openBeside()).mail };
+    }
+
+    async function askedBy(ask: "a list" | "the agent" | "the library") {
+      const topics = ask === "the agent" ? ["alerts"] : ["alerts", "deploys"];
+      const opened = await twoProcesses(follows(...topics));
+      const { mail, handed } = opened;
+      const changes = ask === "the library" ? [made] : [];
+      await mail.host.save(news({ list: list("alerts"), changes }));
+      const byAgent = ask === "the agent" ? await handedOn(mail, FOLLOW) : [];
+      const asked = idsOf([...handed.splice(0), ...byAgent, ...changes]);
+      return { ...opened, asked };
+    }
+
+    const ASKS = ["a list", "the agent", "the library"] as const;
+    const LEAVES = [
+      { left: "on the relay", unfollows: 1 },
+      { left: "on the relay, once the listener has answered for the follow", unfollows: 1 },
+      { left: "on the native path, and Envoy hears that before the follow", unfollows: 1 },
+      { left: "on the native path, and hears of both in one answer", unfollows: 1 },
+      { left: "on the native path, and Envoy hears that after the follow", unfollows: 0 },
+    ] as const;
+    test.each(
+      ASKS.flatMap((ask) => LEAVES.map((row) => ({ ask, ...row }))).filter(
+        ({ ask, left }) => ask !== "the library" || !left.endsWith("answered for the follow")
+      )
+    )(
+      "by $ask stays ended where another process leaves it $left",
+      async ({ ask, left, unfollows }) => {
+        const { world, handed, mail, other, asked } = await askedBy(ask);
+        const isNative = left.startsWith("on the native path");
+        if (left.endsWith("answered for the follow"))
+          await world.relayRecords().followsAnswered(["alerts", "deploys"]);
+        if (!isNative) await world.relayRecords().saveFollows({ topics: ["alerts"] });
+        const unfollowed = isNative ? idsOf(await handedOn(other, UNFOLLOW)) : [];
+        const before = { list: later(1n, "alerts"), answered: unfollowed };
+        if (left.endsWith("before the follow")) await other.host.save(news(before));
+        if (left.endsWith("in one answer"))
+          await other.host.save(news({ ...before, list: later(1n, "alerts", "deploys") }));
+        await mail.host.save(news({ list: later(2n, "alerts", "deploys"), answered: asked }));
+        const between = await topicsOf(world);
+        const answered = [...unfollowed, ...idsOf([...handed, ...world.handed])];
+        await mail.host.save(news({ list: later(3n, "alerts"), answered }));
+        await registryOf(world, mail, handed).follow(await topicsOf(world));
+        expect({
+          between,
+          saved: await topicsOf(world),
+          sent: named([...handed, ...world.handed]),
+          open: [...(await world.view()).native.changes.values()],
+          told: await toldIn(world),
+        }).toEqual({
+          between: ["alerts"],
+          saved: ["alerts"],
+          sent: unfollows === 1 ? ["unfollow deploys"] : [],
+          open: [],
+          told: [],
+        });
+      }
+    );
+
+    test("gets one unfollow where each process hears that Envoy has it after it was left", async () => {
+      const { world, handed, mail, other, asked } = await askedBy("the agent");
+      await world.relayRecords().saveFollows({ topics: ["alerts"] });
+      await other.host.save(news({ list: later(1n, "alerts", "deploys") }));
+      await mail.host.save(news({ list: later(1n, "alerts", "deploys"), answered: asked }));
+      await mail.host.save(news({ list: later(1n, "alerts", "deploys") }));
+      expect({
+        sent: named([...handed, ...world.handed]),
+        saved: await topicsOf(world),
+        told: await toldIn(world),
+      }).toEqual({ sent: ["unfollow deploys"], saved: ["alerts"], told: [] });
+    });
+
+    test.each(
+      (["on the relay", "on the native path"] as const).flatMap((left) =>
+        (["here", "there", "on the relay"] as const).map((again) => ({ left, again }))
+      )
+    )(
+      "stays where another process leaves it $left and the agent then follows it again $again",
+      async ({ left, again }) => {
+        const { world, handed, mail, other, asked } = await askedBy("the agent");
+        const relay = world.relayRecords();
+        if (left === "on the relay") await relay.saveFollows({ topics: ["alerts"] });
+        else {
+          const answered = idsOf(await handedOn(other, UNFOLLOW));
+          await other.host.save(news({ list: later(1n, "alerts"), answered }));
+        }
+        if (again === "on the relay") await relay.saveFollows({ topics: ["alerts", "deploys"] });
+        else await handedOn(again === "here" ? mail : other, FOLLOW);
+        await mail.host.save(news({ list: later(2n, "alerts", "deploys"), answered: asked }));
+        expect({
+          saved: await topicsOf(world),
+          unfollows: [...handed, ...world.handed].filter(({ kind }) => kind === "unfollow"),
+          told: await toldIn(world),
+        }).toEqual({ saved: ["alerts", "deploys"], unfollows: [], told: [] });
+      }
+    );
+
+    const takenOver = (unfollowed?: readonly string[]): NewRecord => ({
+      kind: "follow-change",
+      payload: { operation: "replace", takenFrom: "asked@1", topics: ["alerts"], unfollowed },
+    });
+    const [OLDER, NEWEST] = SPELLINGS;
+    const STANDS: readonly {
+      readonly what: string;
+      readonly saved?: readonly string[];
+      readonly topic?: string;
+      readonly byLibrary?: true;
+      readonly relay?: readonly string[];
+      readonly seed?: NewRecord;
+      readonly listed?: string;
+    }[] = [
+      { what: "no list is saved yet" },
+      { what: "no list is saved yet, and the library itself made the follow", byLibrary: true },
+      { what: "another process saves a first list without it", relay: ["alerts"] },
+      {
+        what: "a start takes the topics of envoy-agent over, and they lack it",
+        saved: ["alerts"],
+        seed: takenOver(),
+      },
+      {
+        what: "a start takes the topics of envoy-agent over, and it was left there",
+        saved: ["alerts"],
+        seed: takenOver(["deploys"]),
+      },
+      {
+        what: "another process replaces its older spelling by its newer one",
+        saved: ["alerts"],
+        topic: OLDER,
+        relay: ["alerts", NEWEST],
+        listed: NEWEST,
+      },
+      {
+        what: "it is the session's own address, and another process saves a list without it",
+        saved: ["alerts"],
+        topic: OWN_TOPIC,
+        relay: ["alerts"],
+      },
+    ];
+    test.each(STANDS)(
+      "stays, here and for the next start, where $what",
+      async ({ saved, topic = "deploys", byLibrary, relay, seed, listed = topic }) => {
+        const { world, handed, mail } = await twoProcesses(
+          ...(saved === undefined ? [] : [follows(...saved)])
+        );
+        if (byLibrary) await mail.host.save(news({ changes: [made] }));
+        else await handedOn(mail, [{ topic, kind: "follow" }]);
+        if (relay !== undefined) await world.relayRecords().saveFollows({ topics: [...relay] });
+        if (seed !== undefined) world.seed(seed);
+        const { options, host } = (await world.start()).mail;
+        const open = named(options.changes);
+        await host.save(news({ list: list("alerts", listed) }));
+        expect({
+          open,
+          saved: (await topicsOf(world)).includes(listed),
+          sent: named([...handed, ...world.handed]),
+        }).toEqual({ open: [`follow ${topic}`], saved: true, sent: [] });
+      }
+    );
+
+    test.each(["on the relay", "on the native path"] as const)(
+      "stays ended where another process leaves it %s before the first list",
+      async (left) => {
+        const { world, handed, mail, other } = await twoProcesses();
+        const asked = idsOf(await handedOn(mail, FOLLOW));
+        if (left === "on the relay")
+          await world.relayRecords().saveFollows({ topics: [], unfollowed: ["deploys"] });
+        else await other.host.save(news({ answered: idsOf(await handedOn(other, UNFOLLOW)) }));
+        await mail.host.save(news({ list: list("alerts", "deploys"), answered: asked }));
+        expect({
+          saved: await topicsOf(world),
+          sent: named([...handed, ...world.handed]),
+          told: await toldIn(world),
+        }).toEqual({ saved: ["alerts"], sent: ["unfollow deploys"], told: [] });
+      }
+    );
+
+    test("stays where another process leaves it and the agent then follows it again, all before the first list", async () => {
+      const { world, handed, mail, other } = await twoProcesses();
+      const asked = idsOf(await handedOn(mail, FOLLOW));
+      await other.host.save(news({ answered: idsOf(await handedOn(other, UNFOLLOW)) }));
+      await handedOn(mail, FOLLOW);
+      await mail.host.save(news({ list: list("alerts", "deploys"), answered: asked }));
+      expect({
+        saved: await topicsOf(world),
+        unfollows: [...handed, ...world.handed].filter(({ kind }) => kind === "unfollow"),
+      }).toEqual({ saved: ["alerts", "deploys"], unfollows: [] });
+    });
+
+    test("stays ended where a person's request ends it in another process before Envoy has the follow", async () => {
+      const { world, handed, mail, asked } = await askedBy("a list");
+      await world.relayRecords().claimRemoval({
+        eventId: "request-1",
+        topics: ["deploys"],
+        askedAt: undefined,
+      });
+      await mail.host.save(news({ list: later(2n, "alerts", "deploys"), answered: asked }));
+      await mail.host.save(news({ list: later(3n, "alerts"), answered: idsOf(handed) }));
+      expect({
+        saved: await topicsOf(world),
+        sent: named([...handed, ...world.handed]),
+      }).toEqual({ saved: ["alerts"], sent: ["unfollow deploys"] });
+    });
+
+    test.each([
+      { whose: "the host's", left: "on the relay" },
+      { whose: "the agent's", left: "on the native path" },
+    ] as const)(
+      "stays, and Envoy is asked for it again, where it was left $left, and Envoy answers a later follow of another process before $whose open unfollow",
+      async ({ left }) => {
+        const { world, handed, mail, other, asked } = await askedBy("the agent");
+        if (left === "on the relay") await world.relayRecords().saveFollows({ topics: ["alerts"] });
+        await mail.host.save(news({ list: later(1n, "alerts", "deploys"), answered: asked }));
+        const unfollowed =
+          left === "on the relay" ? handed.splice(0) : await handedOn(mail, UNFOLLOW);
+        const before = await topicsOf(world);
+        const again = idsOf(await handedOn(other, FOLLOW));
+        await other.host.save(news({ list: later(2n, "alerts", "deploys"), answered: again }));
+        const between = await topicsOf(world);
+        await mail.host.save(news({ list: later(3n, "alerts"), answered: idsOf(unfollowed) }));
+        expect({
+          unfollowed: named(unfollowed),
+          before,
+          between,
+          saved: await topicsOf(world),
+          sent: named([...handed, ...world.handed]),
+          told: await toldIn(world),
+        }).toEqual({
+          unfollowed: ["unfollow deploys"],
+          before: ["alerts"],
+          between: ["alerts", "deploys"],
+          saved: ["alerts", "deploys"],
+          sent: ["follow deploys"],
+          told: [],
+        });
+      }
+    );
+
+    test.each([
+      { how: "stays, and Envoy is asked for it again", reason: "changed_elsewhere", stays: true },
+      { how: "ends with a word", reason: "private_project", stays: false },
+    ])(
+      "$how, where Envoy answers a later follow of another process before an open unfollow, and that process hears first that Envoy took it off as $reason",
+      async ({ reason, stays }) => {
+        const { world, handed, mail, other, asked } = await askedBy("the agent");
+        await mail.host.save(news({ list: later(1n, "alerts", "deploys"), answered: asked }));
+        const unfollowed = idsOf(await handedOn(mail, UNFOLLOW));
+        const again = idsOf(await handedOn(other, FOLLOW));
+        await other.host.save(news({ list: later(2n, "alerts", "deploys"), answered: again }));
+        const removal = { topic: "deploys", reason };
+        await other.host.save(news({ list: later(3n, "alerts"), takenOff: [removal] }));
+        const first = { saved: await topicsOf(world), sent: named(world.handed) };
+        await mail.host.save(news({ list: later(3n, "alerts"), answered: unfollowed }));
+        const open = [...(await world.view()).native.changes.values()];
+        expect({
+          first,
+          saved: await topicsOf(world),
+          sent: new Set(idsOf([...handed, ...world.handed])),
+          open: named(open),
+          told: await toldIn(world),
+        }).toEqual({
+          first: stays
+            ? { saved: ["alerts", "deploys"], sent: ["follow deploys"] }
+            : { saved: ["alerts"], sent: [] },
+          saved: stays ? ["alerts", "deploys"] : ["alerts"],
+          sent: new Set(idsOf(open)),
+          open: stays ? ["follow deploys"] : [],
+          told: stays ? [] : [refusedWords(removal)],
+        });
+      }
+    );
+
+    describe("in both spellings", () => {
+      const BOTH = SPELLINGS.map((topic) => ({ topic, kind: "follow" }) as const);
+      const ASKED = SPELLINGS.map((topic) => `follow ${topic}`);
+
+      async function bothAskedBy(ask: "a list" | "the agent") {
+        const topics = ask === "a list" ? SPELLINGS : [];
+        const opened = await twoProcesses(follows("alerts", ...topics));
+        await opened.mail.host.save(news({ list: list("alerts") }));
+        if (ask === "the agent") opened.handed.push(...(await handedOn(opened.mail, BOTH)));
+        return opened;
+      }
+
+      test.each(["a list", "the agent"] as const)(
+        "is asked for once in each by %s, however often the session registers before Envoy answers, and another process gives each to Envoy once",
+        async (ask) => {
+          const { world, handed, mail, other } = await bothAskedBy(ask);
+          for (const _ of [1, 2, 3]) {
+            await registryOf(world, mail, handed).follow(await topicsOf(world));
+            await registryOf(world, other).follow(await topicsOf(world));
+          }
+          await mail.host.save(news({ list: later(1n, "alerts") }));
+          expect({
+            here: named(handed),
+            there: named(world.handed),
+            open: named([...(await world.view()).native.changes.values()]),
+          }).toEqual({ here: ASKED, there: ASKED, open: ASKED });
+        }
+      );
+
+      test("goes to Envoy once from another process, where only one of them was asked for", async () => {
+        const { world, mail, other } = await twoProcesses(follows("alerts"));
+        await mail.host.save(news({ list: list("alerts") }));
+        await world.relayRecords().saveFollows({ topics: ["alerts", OLDER] });
+        await handedOn(mail, [{ topic: NEWEST, kind: "follow" }]);
+        await registryOf(world, other).follow(await topicsOf(world));
+        expect(named(world.handed)).toEqual([`follow ${NEWEST}`]);
+      });
+
+      test("stays ended in each, where both were left and Envoy answers the two follows one after the other", async () => {
+        const { world, handed, mail } = await bothAskedBy("the agent");
+        const [older = "", newest = ""] = idsOf(handed.splice(0));
+        await world.relayRecords().followsAnswered(["alerts", ...SPELLINGS]);
+        await world.relayRecords().saveFollows({ topics: ["alerts"] });
+        await mail.host.save(news({ list: later(1n, "alerts", OLDER), answered: [older] }));
+        await mail.host.save(news({ list: later(2n, "alerts", ...SPELLINGS), answered: [newest] }));
+        expect({ saved: await topicsOf(world), sent: named(handed) }).toEqual({
+          saved: ["alerts"],
+          sent: SPELLINGS.map((topic) => `unfollow ${topic}`),
+        });
+      });
+    });
+
+    test("is not ended where the agent follows it again while the unfollow for it is being saved", async () => {
+      const { world, handed, mail, other, asked } = await askedBy("the agent");
+      await world.relayRecords().saveFollows({ topics: ["alerts"] });
+      const free = holdFirst(
+        world,
+        ({ list: saved }) => saved?.topics.includes("deploys") === true
+      );
+      const saving = mail.host.save(
+        news({ list: later(1n, "alerts", "deploys"), answered: asked })
+      );
+      await world.settle();
+      await handedOn(other, FOLLOW);
+      free.resolve();
+      await saving;
+      expect({
+        saved: await topicsOf(world),
+        unfollows: [...handed, ...world.handed].filter(({ kind }) => kind === "unfollow"),
+      }).toEqual({ saved: ["alerts", "deploys"], unfollows: [] });
+    });
+  });
+
+  test("a topic that another process ends while the list that lacks it is being saved is not asked for, and stays ended", async () => {
+    const world = new World(follows("alerts", "deploys"));
+    const { host } = (await world.start()).mail;
+    const free = holdFirst(world, (saved) => saved.list !== undefined);
+    const saving = host.save(news({ list: list("alerts") }));
+    await world.settle();
+    await world.relayRecords().saveFollows({ topics: ["alerts"] });
+    free.resolve();
+    await saving;
+    await host.save(news({ list: newer("alerts") }));
+    expect({
+      asked: handedTo(world),
+      open: [...(await world.view()).native.changes.values()],
+      saved: await topicsOf(world),
+    }).toEqual({ asked: [], open: [], saved: ["alerts"] });
+  });
+
+  const spelled = (key: string) => `notifications.dispatch.issue.${key}.message`;
+  const SPELLINGS = [spelled("CORE-1"), spelled("CORE.CORE-1")] as const;
+
+  test("a person's end of one spelling ends the other one too while Envoy is asked for that", async () => {
+    const [asked, ended] = SPELLINGS;
+    const world = new World(follows("alerts", asked));
+    const { host } = (await world.start()).mail;
+    await host.save(news({ list: list("alerts", ended) }));
+    await host.save(
+      news({ list: newer("alerts"), takenOff: [{ topic: ended, reason: "person" }] })
+    );
+    expect({
+      asked: handedTo(world),
+      open: [...(await world.view()).native.changes.values()],
+      saved: await topicsOf(world),
+    }).toEqual({ asked: [`follow ${asked}`], open: [], saved: ["alerts"] });
+  });
+
+  test.each([
+    { named: SPELLINGS[0], isClosed: false },
+    { named: SPELLINGS[0], isClosed: true },
+    { named: SPELLINGS[1], isClosed: false },
+    { named: SPELLINGS[1], isClosed: true },
+  ])(
+    "a topic that was asked for again ends, and the agent is told, where Envoy's answer lacks it and names $named as changed elsewhere (listener answered first: $isClosed)",
+    async ({ named, isClosed }) => {
+      const [topic] = SPELLINGS;
+      const world = new World(
+        follows("alerts", topic),
+        native({ list: { topics: ["alerts", topic], leavesOut: [], at: SAVED_AT } })
+      );
+      const { host } = (await world.start()).mail;
+      await world.relayRecords().saveFollows({ topics: ["alerts"] });
+      await world.relayRecords().saveFollows({ topics: ["alerts", topic] });
+      await host.save(news({ list: newer("alerts") }));
+      if (isClosed) await world.relayRecords().followsAnswered(["alerts", topic]);
+      const answered = world.handed.map(({ id }) => id);
+      const takenOff = [goneElsewhere(named)];
+      await host.save(news({ list: later(1n, "alerts"), answered, takenOff }));
+      await host.save(news({ list: later(2n, "alerts") }));
+      const view = await world.view();
+      expect({
+        asked: handedTo(world),
+        saved: await topicsOf(world),
+        told: [...view.native.notices.values()].map(({ text }) => text),
+      }).toEqual({
+        asked: [`follow ${topic}`],
+        saved: ["alerts"],
+        told: [refusedWords(goneElsewhere(named))],
+      });
+    }
+  );
+
+  test.each(
+    [{ followed: ["deploys"] }, { followed: [...SPELLINGS] }].flatMap((row) =>
+      [false, true].flatMap((isClosed) =>
+        [false, true].map((isListFirst) => ({ ...row, isClosed, isListFirst }))
+      )
+    )
+  )(
+    "$followed ends, and the agent is told once, where Envoy's answer to the ask leaves it out and names nothing (listener answered first: $isClosed, list came before the answer: $isListFirst)",
+    async ({ followed, isClosed, isListFirst }) => {
+      const world = new World(follows("alerts", ...followed));
+      const { host } = (await world.start()).mail;
+      await host.save(news({ list: list("alerts") }));
+      if (isClosed) await world.relayRecords().followsAnswered(["alerts", ...followed]);
+      const answered = world.handed.map(({ id }) => id);
+      const answer = { list: later(1n, "alerts") };
+      if (isListFirst) await host.save(news(answer));
+      const before = await topicsOf(world);
+      await host.save(news({ ...(isListFirst ? {} : answer), answered }));
+      await host.save(news({ list: later(2n, "alerts") }));
+      const told = [...(await world.view()).native.notices.values()].map(({ text }) => text);
+      expect({ before, asked: handedTo(world), saved: await topicsOf(world), told }).toEqual({
+        before: ["alerts", ...followed].sort(),
+        asked: followed.map((topic) => `follow ${topic}`),
+        saved: ["alerts"],
+        told: followed.slice(0, 1).map((topic) => refusedWords(goneElsewhere(topic))),
+      });
+    }
+  );
+
+  describe("an answer without a list, to an ask for a topic", () => {
+    interface Step {
+      readonly by: "here" | "there";
+      readonly list?: number;
+      readonly has?: true;
+      readonly answers?: true;
+      readonly ends?: true;
+    }
+    const withDeploys = () =>
+      new World(
+        follows("alerts", "deploys"),
+        native({ list: { topics: ["alerts", "deploys"], leavesOut: [], at: SAVED_AT } })
+      );
+    const HERE_WITH_IT: Step = { by: "here", list: 5, has: true };
+    const THERE_WITHOUT_IT: Step = { by: "there", list: 4 };
+    const ANSWER: Step = { by: "here", answers: true };
+    const ROWS: readonly {
+      readonly what: string;
+      readonly steps: readonly Step[];
+      readonly end?: "ends" | "ends and returns";
+    }[] = [
+      {
+        what: "where another process saved an older list without it, and then hears the answer with the newer one",
+        steps: [
+          HERE_WITH_IT,
+          THERE_WITHOUT_IT,
+          ANSWER,
+          { by: "there", list: 5, has: true, answers: true },
+        ],
+      },
+      {
+        what: "where another process saved an older list without it, and then ends",
+        steps: [
+          HERE_WITH_IT,
+          THERE_WITHOUT_IT,
+          ANSWER,
+          { by: "there", ends: true },
+          { by: "here", list: 6, has: true },
+        ],
+      },
+      {
+        what: "where only the list of the start has it, and another process saved an older one without it",
+        steps: [THERE_WITHOUT_IT, ANSWER, { by: "there", list: 5, has: true, answers: true }],
+      },
+      {
+        what: "where this process's last list lacks it, and another process saved a newer one with it",
+        steps: [{ by: "here", list: 4 }, { by: "there", list: 5, has: true }, ANSWER],
+      },
+      {
+        what: "not, and the agent is told once, where the last lists of both processes lack it",
+        steps: [{ by: "here", list: 4 }, THERE_WITHOUT_IT, ANSWER],
+        end: "ends",
+      },
+      {
+        what: "again, and asks Envoy for no end of it, where the answer to the other process's copy of the ask has it after such an end",
+        steps: [
+          { by: "here", list: 4 },
+          THERE_WITHOUT_IT,
+          ANSWER,
+          { by: "there", list: 5, has: true, answers: true },
+        ],
+        end: "ends and returns",
+      },
+    ];
+    test.each(ROWS)("keeps it $what", async ({ steps, end }) => {
+      const world = withDeploys();
+      const { mail } = await world.start();
+      const other = await world.openBeside();
+      await world.relayRecords().saveFollows({ topics: ["alerts"] });
+      await world.relayRecords().saveFollows({ topics: ["alerts", "deploys"] });
+      const asked = await handedOn(mail, [{ topic: "deploys", kind: "follow" }]);
+      for (const { by, list: number, has, answers, ends } of steps) {
+        if (ends) {
+          other.end();
+          continue;
+        }
+        const topics = has ? ["alerts", "deploys"] : ["alerts"];
+        await (by === "here" ? mail : other.mail).host.save(
+          news({
+            ...(number === undefined ? {} : { list: later(BigInt(number), ...topics) }),
+            answered: answers ? asked.map(({ id }) => id) : [],
+          })
+        );
+      }
+      await world.settle();
+      const { notices } = (await world.view()).native;
+      expect({
+        saved: await topicsOf(world),
+        unfollows: world.handed.filter(({ kind }) => kind === "unfollow"),
+        told: [...world.read, ...[...notices.values()].map(({ text }) => text)],
+      }).toEqual({
+        saved: end === "ends" ? ["alerts"] : ["alerts", "deploys"],
+        unfollows: [],
+        told: end === undefined ? [] : [refusedWords(goneElsewhere("deploys"))],
+      });
+    });
+
+    test("ends it where a person's end had taken it out of this process's last list", async () => {
+      const world = withDeploys();
+      const { mail } = await world.start();
+      await mail.host.save(news({ takenOff: [{ topic: "deploys", reason: "person" }] }));
+      const asked = await handedOn(mail, [{ topic: "deploys", kind: "follow" }]);
+      await mail.host.save(news({ answered: asked.map(({ id }) => id) }));
+      expect(await topicsOf(world)).toEqual(["alerts"]);
+    });
+  });
+
+  test("a role's topic that the saved list holds is not asked of Envoy as a follow", async () => {
+    const role = "notifications.role.reviewer";
+    const world = new World(follows("alerts", role));
+    const { host } = (await world.start()).mail;
+    await host.save(news({ list: list("alerts") }));
+    expect({ asked: handedTo(world), saved: await topicsOf(world) }).toEqual({
+      asked: [],
+      saved: ["alerts", role],
     });
   });
 
@@ -4775,15 +5770,34 @@ describe("what a start gives back", () => {
       if (unfollow === "closed") await relay.followsAnswered(["alerts", "builds"]);
       await relay.saveFollows({ topics: ["alerts", "builds"] });
       if (between.length > 0) await mail.host.save(news({ list: list(...between) }));
-      const waiting = notAtEnvoy(await world.view());
       await mail.host.save(news({ list: newer("alerts"), answered: [left.id] }));
       expect({
-        waiting,
         saved: await topicsOf(world),
+        asked: handedTo(world),
         toAsk: notAtEnvoy(await world.view()),
-      }).toEqual({ waiting: ["builds"], saved: ["alerts", "builds"], toAsk: ["builds"] });
+      }).toEqual({ saved: ["alerts", "builds"], asked: ["follow builds"], toAsk: [] });
     }
   );
+
+  test("a topic that is left here and followed again on the relay ends where it is changed elsewhere once Envoy has listed it again", async () => {
+    const world = new World(
+      follows("alerts", "builds"),
+      native({ list: { topics: ["alerts", "builds"], leavesOut: [], at: SAVED_AT } })
+    );
+    const { mail } = await world.start();
+    const left = await handedOn(mail, [{ topic: "builds", kind: "unfollow" }]);
+    await world.relayRecords().saveFollows({ topics: ["alerts", "builds"] });
+    await mail.host.save(news({ list: newer("alerts"), answered: left.map(({ id }) => id) }));
+    const answered = world.handed.map(({ id }) => id);
+    await mail.host.save(news({ list: later(1n, "alerts", "builds"), answered }));
+    const between = await topicsOf(world);
+    await mail.host.save(news({ list: later(2n, "alerts"), takenOff: [goneElsewhere("builds")] }));
+    expect({ asked: handedTo(world), between, saved: await topicsOf(world) }).toEqual({
+      asked: ["follow builds"],
+      between: ["alerts", "builds"],
+      saved: ["alerts"],
+    });
+  });
 
   test("a topic that another process leaves and follows again on the relay is asked of Envoy once", async () => {
     const world = new World(
@@ -4826,12 +5840,13 @@ describe("what a start gives back", () => {
       const view = await world.view();
       expect({
         saved: await topicsOf(world),
+        asked: handedTo(world),
         toAsk: notAtEnvoy(view),
         told: [...view.native.notices.values()].map(({ text }) => text),
       }).toEqual(
         how === "ends"
-          ? { saved: ["alerts"], toAsk: [], told: [refusedWords(removal)] }
-          : { saved: ["alerts", again], toAsk: [again], told: [] }
+          ? { saved: ["alerts"], asked: [], toAsk: [], told: [refusedWords(removal)] }
+          : { saved: ["alerts", again], asked: [`follow ${again}`], toAsk: [], told: [] }
       );
     }
   );
@@ -4862,15 +5877,11 @@ describe("what a start gives back", () => {
     await mail.host.save(news({ list: newer("alerts", "builds") }));
     expect({
       saved: await topicsOf(world),
+      asked: handedTo(world),
       toAsk: notAtEnvoy(await world.view()),
-    }).toEqual({ saved: ["alerts", "builds"], toAsk: [] });
+    }).toEqual({ saved: ["alerts", "builds"], asked: [], toAsk: [] });
   });
 
-  const later = (after: bigint, ...topics: readonly string[]) => ({
-    ...list(...topics),
-    at: { ...NEWER, listSeq: NEWER.listSeq + after },
-  });
-  const goneElsewhere = (topic: string) => ({ topic, reason: "changed_elsewhere" }) as const;
   test.each([
     { left: "older", again: "older", from: OLDER, listed: NEWEST, to: OLDER },
     { left: "older", again: "newer", from: OLDER, listed: NEWEST, to: NEWEST },
@@ -4889,8 +5900,9 @@ describe("what a start gives back", () => {
       await mail.host.save(news({ list: newer("alerts"), answered: left.map(({ id }) => id) }));
       expect({
         saved: await topicsOf(world),
+        asked: handedTo(world),
         toAsk: notAtEnvoy(await world.view()),
-      }).toEqual({ saved: ["alerts", to], toAsk: [to] });
+      }).toEqual({ saved: ["alerts", to], asked: [`follow ${to}`], toAsk: [] });
     }
   );
 
@@ -5232,6 +6244,17 @@ describe("what a start gives back", () => {
     expect(savedFollows(await world.view()).state).toBeUndefined();
   });
 
+  test("a topic that Envoy refused before the first list is asked for again by the next registration that names it", async () => {
+    const world = new World();
+    const { mail } = await world.start();
+    const registry = registryOf(world, mail);
+    await registry.follow(["deploys"]);
+    const refused = [{ topic: "deploys", reason: "list_too_large" }];
+    await mail.host.save(news({ answered: world.handed.map(({ id }) => id), refused }));
+    await registry.follow(["deploys"]);
+    expect(handedTo(world)).toEqual(["follow deploys", "follow deploys"]);
+  });
+
   test("a topic that only Envoy's old path had is told once for each move that refuses it", async () => {
     const world = new World(follows("alerts"));
     const refused = [{ topic: "deploys", reason: "not_taken_over" }];
@@ -5329,6 +6352,41 @@ describe("what a start gives back", () => {
         });
       }
     }
+  });
+
+  const onTheRelay = (followed: Readonly<Record<string, number>>): NewRecord => ({
+    kind: "relay-position",
+    payload: { consumer: "stream-a", sequence: 4, follows: followed },
+  });
+  const askedFor: NewRecord = {
+    kind: "follow-change",
+    payload: { operation: "change", added: { asked: ["alerts"] }, removed: {} },
+  };
+  test.each<{
+    readonly of: string;
+    readonly seeds: readonly NewRecord[];
+    readonly given: "not-known" | readonly TopicChange[];
+  }>([
+    { of: "followed nothing on the relay", seeds: [onTheRelay({})], given: [] },
+    {
+      of: "followed a topic on the relay and has no list of it",
+      seeds: [onTheRelay({ "notifications.team.alerts": T0 })],
+      given: "not-known",
+    },
+    {
+      of: "asked for a topic that no list has",
+      seeds: [askedFor, onTheRelay({})],
+      given: "not-known",
+    },
+    {
+      of: "lost its records before it ran on the relay",
+      seeds: [native({ recordLostAt: T0 }), onTheRelay({})],
+      given: "not-known",
+    },
+    { of: "never ran on the relay", seeds: [], given: "not-known" },
+  ])("the whole list of a session that $of is $given", async ({ seeds, given }) => {
+    const { host } = (await new World(...seeds).start()).mail;
+    expect(await host.wholeList()).toEqual(given);
   });
 
   test("a follow says that its topic was followed before only after an answer had taken one", async () => {

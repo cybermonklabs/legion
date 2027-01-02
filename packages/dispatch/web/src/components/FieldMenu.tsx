@@ -1,4 +1,4 @@
-import { Field, Icon, Input, ListboxAction } from "@legion/design/ui";
+import { Field, Icon, Input, ListboxAction, listboxOpeningWords } from "@legion/design/ui";
 import {
   type KeyboardEvent,
   type ReactNode,
@@ -187,10 +187,10 @@ function FieldRow({
           return;
         }
         const searchable = field.kind === "many" && field.searchLabel !== undefined;
-        const letter = event.key.length === 1 && event.key !== " ";
-        if (!searchable || !letter || event.altKey || event.ctrlKey || event.metaKey) return;
+        const words = listboxOpeningWords(event);
+        if (!searchable || words === undefined || words === "") return;
         event.preventDefault();
-        onType(event.key);
+        onType(words);
       }}
       ref={keep}
     >

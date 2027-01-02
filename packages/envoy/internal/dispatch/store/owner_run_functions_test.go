@@ -97,7 +97,7 @@ var ownerRunFunctions = []string{
 var (
 	sqlCommentLine = regexp.MustCompile(`(?m)^\s*--.*$`)
 	functionRights = regexp.MustCompile(`(?is)\balter function (?:public\.)?"?(\w+)"?\s*\([^)]*\)([^;]*);` +
-		`|\bcreate (?:or replace )?function (?:public\.)?"?(\w+)"?\s*\((.*?)\b(?:as \$|begin atomic\b)`)
+		`|\bcreate (?:or replace )?function (?:public\.)?"?(\w+)"?\s*\((.*?)\b(?:as \$|begin atomic\b|return\b)`)
 	runsAsOwner  = regexp.MustCompile(`(?i)\bsecurity definer\b`)
 	runsAsCaller = regexp.MustCompile(`(?i)\bsecurity invoker\b`)
 )
@@ -116,6 +116,14 @@ func functionsGivenToTheirOwner(migrations []pgmigrate.Migration) map[string]str
 		}
 	}
 	return given
+}
+
+func inRunOrder(migrations []pgmigrate.Migration) []pgmigrate.Migration {
+	last := pgmigrate.PlanRun(migrations, nil, pgmigrate.Through(latestVersion)).Steps
+	first := slices.DeleteFunc(slices.Clone(migrations), func(m pgmigrate.Migration) bool {
+		return slices.ContainsFunc(last, func(after pgmigrate.Migration) bool { return after.Name == m.Name })
+	})
+	return append(first, last...)
 }
 
 func functionsWithTheirCallersRights(t *testing.T, q Queryer, names []string) []string {
@@ -177,7 +185,7 @@ func TestTheListedFunctionsRunAsTheirOwner(t *testing.T) {
 func TestAReplacedFunctionKeepsRunningAsItsOwner(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	given := functionsGivenToTheirOwner(shippedMigrations(t))
+	given := functionsGivenToTheirOwner(inRunOrder(shippedMigrations(t)))
 	if len(given) == 0 {
 		t.Fatal("no migration has a function run as its owner, so nothing is compared")
 	}
@@ -188,6 +196,7 @@ func TestAReplacedFunctionKeepsRunningAsItsOwner(t *testing.T) {
 	control := []pgmigrate.Migration{
 		{Name: "1_make", SQL: `create function public.probe_kept() returns integer language sql as $$ select 1 $$;
 			create function public.probe_lost() returns integer language sql as $$ select 1 $$;
+			create function public.probe_returned() returns integer language sql return 1;
 			create function public.probe_given_back() returns integer language sql security definer as $$ select 1 $$;`},
 		{Name: "2_rights", SQL: `alter function public.probe_kept() security definer; alter function public.probe_lost() security definer;`},
 		{Name: "3_replace", SQL: `create or replace function public.probe_kept() returns integer language sql security definer as $$ select 2 $$;
@@ -198,7 +207,7 @@ func TestAReplacedFunctionKeepsRunningAsItsOwner(t *testing.T) {
 		execFixture(t, t.Context(), database, migration.Name, migration.SQL)
 	}
 	if lost := functionsWithTheirCallersRights(t, database.Pool, slices.Collect(maps.Keys(functionsGivenToTheirOwner(control)))); !slices.Equal(lost, []string{"probe_lost"}) {
-		t.Errorf("of three replaced functions %q count as lost, want probe_lost alone", lost)
+		t.Errorf("of the replaced functions %q count as lost, want probe_lost alone", lost)
 	}
 }
 

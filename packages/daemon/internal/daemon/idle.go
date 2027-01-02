@@ -10,7 +10,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -163,7 +162,7 @@ func (w *workflowRuntime) workerOfClosedIssueStands(ctx context.Context, issue s
 	workers, err := w.heldTaskCloseWorkers(ctx, snapshot, local.verifiedClose)
 	return slices.ContainsFunc(workers, func(worker intake.TaskCloseWorker) bool {
 		attempt, _ := taskAttemptOf(snapshot, worker.Attempt)
-		return !strings.HasPrefix(worker.Task, claim.RetroTaskPrefix) || teamHoldsPlan(snapshot, attempt, w.dispatchProject)
+		return legacyProductionTask(worker.Task) || teamHoldsPlan(snapshot, attempt, w.dispatchProject)
 	}), err
 }
 

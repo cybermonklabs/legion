@@ -400,7 +400,7 @@ func (f *fixture) countedWrites(t *testing.T, reimport func()) model.Issue {
 		map[string]any{"name": "temporary.md", "content": ""}, http.StatusCreated)
 	var upload struct{ Artifact model.Artifact }
 	must(t, json.Unmarshal(data, &upload))
-	f.request(t, http.MethodDelete, "/api/v1/artifacts/"+upload.Artifact.ID, nil, http.StatusNoContent)
+	f.request(t, http.MethodDelete, "/api/v2/artifacts/"+upload.Artifact.ID, nil, http.StatusNoContent)
 	f.request(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/results", map[string]any{
 		"check": "k1", "verdict": "pass", "commit": strings.Repeat("1", 40), "surface": "cli",
 		"negative_control": "Dropped the counted write and saw the run fail.",

@@ -11,9 +11,8 @@ import {
 import type {
   SearchOpenedHit,
   SearchOpenedHitInput,
-  SearchResult,
-  SearchResultsV2,
-} from "@legion/contracts/dispatch-api-v2";
+} from "@legion/contracts/dispatch-api-internal";
+import type { SearchResult, SearchResultsV2 } from "@legion/contracts/dispatch-api-v2";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import {
   focusManager,
@@ -42,12 +41,14 @@ import { refreshQueries } from "../../api/query-refresh";
 import { CONTROL } from "../../components/control-names";
 import { KeymapProvider } from "../../components/KeymapProvider";
 import { appKeymap } from "../../hooks/keymap";
+import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { issue as issueFixture, specArtifact } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { COMMENT, formTree, withoutFormComments } from "../refs/task-form-drawing-fixture";
 import { ShellSearch } from "../shell/ShellDialogs";
 import { ANSWER_PREVIEW_CHARS } from "./AskHitStatus";
+import { readRecents, recordRecent } from "./recents";
 import { searchAnswer } from "./search-fixture";
 import { optionId } from "./search-model";
 import { KEYSTROKE_DEBOUNCE_MS, MEANING_PAUSE_MS } from "./useTieredSearch";
@@ -1848,6 +1849,40 @@ test("a broadened answer marks no form in use and says no item met them", async 
   }
 });
 
+test("a search that reads the first part of each file says so under an empty result and at a hit in a longer file", async () => {
+  const user = userOnFakeClock();
+  const [first, ...rest] = results;
+  if (first === undefined) throw new Error("the fixture holds no result");
+  const search = spyOn(api, "search").mockResolvedValue({
+    ...searchAnswer([]),
+    file_bytes_searched: 65536,
+  });
+  const view = renderPalette();
+  const atHit = "Only the first 64 KiB of this file is searched.";
+
+  try {
+    await typeAndWait(user, "brass astrolabe", 150);
+    const line = await screen.findByTestId("search-files-in-part");
+    expect(line.textContent).toBe(
+      "Only the first 64 KiB of an uploaded file is searched, so words further back are not found."
+    );
+    search.mockResolvedValue({
+      ...searchAnswer([{ ...first, file_bytes_searched: 65536 }, ...rest]),
+      file_bytes_searched: 65536,
+    });
+    await searchFor(user, "brass quillfeather");
+    await waitFor(() => expect(screen.getAllByText(atHit)).toHaveLength(1));
+    search.mockResolvedValue(searchAnswer(results));
+    await searchFor(user, "brass sextant");
+    await waitFor(() => expect(screen.queryByTestId("search-files-in-part")).toBeNull());
+    expect(screen.queryByText(atHit)).toBeNull();
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
 test("an answer whose keyword half left words out says how many, and one that used every word says nothing", async () => {
   const user = userOnFakeClock();
   const search = spyOn(api, "search").mockResolvedValue({
@@ -2840,4 +2875,33 @@ test("with the answer card preview off, links in a hit's snippet and in its ask'
 
 test("with the answer card preview on, links in a hit's snippet and in its ask's answer read as text", async () => {
   expect(await linkLooks(true)).toEqual({ answer: "text", snippet: "text" });
+});
+
+test("with the box empty, Recent lists the five items read last, and the store keeps the older ones", async () => {
+  const stored = userPreferenceStorageKey("alice", "search.recents");
+  window.localStorage.removeItem(stored);
+  for (const at of [1, 2, 3, 4, 5, 6, 7]) {
+    recordRecent("alice", { label: `CORE-${at} Item ${at}`, path: `/issues/CORE-${at}` });
+  }
+  const view = renderPalette({ queryClient: signedInClient() });
+  const prefix = "search-option-recent-";
+  const listed = () =>
+    [...document.querySelectorAll<HTMLElement>(`[id^="${prefix}"]`)].map((option) =>
+      option.id.slice(prefix.length)
+    );
+  try {
+    await waitFor(() => expect(listed().length).toBeGreaterThan(0));
+    expect(listed()).toEqual([
+      "/issues/CORE-7",
+      "/issues/CORE-6",
+      "/issues/CORE-5",
+      "/issues/CORE-4",
+      "/issues/CORE-3",
+    ]);
+    expect(readRecents("alice").map((item) => item.path)).toContain("/issues/CORE-2");
+  } finally {
+    view.unmount();
+    view.queryClient.clear();
+    window.localStorage.removeItem(stored);
+  }
 });

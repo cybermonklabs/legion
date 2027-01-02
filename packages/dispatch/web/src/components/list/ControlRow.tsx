@@ -1,4 +1,11 @@
-import { Chip, CONTROL_GAP, ToolbarButton, XL_CLEARANCE_FOR_32 } from "@legion/design/ui";
+import {
+  Chip,
+  CONTROL_GAP,
+  SEARCH_HINT_ROOM,
+  SEARCH_ROW_SIDES,
+  ToolbarButton,
+  XL_CLEARANCE_FOR_32,
+} from "@legion/design/ui";
 import {
   createContext,
   type FocusEvent,
@@ -23,7 +30,7 @@ import {
   keepHandBack,
   useControlRowKeys,
 } from "../control-keys";
-import { CONTROL, type ControlSize, controlIn, controlSidePadding } from "../control-names";
+import { CONTROL, type ControlSize, controlIn } from "../control-names";
 import {
   DisplayMenu,
   type DisplayMenuProps,
@@ -37,7 +44,7 @@ import { MoreMenu } from "../MoreMenu";
 import { useNarrowBar } from "../narrow-bar";
 import { PanelPopover } from "../PanelPopover";
 import { PANEL_FRAME, PanelTrigger } from "../PanelTrigger";
-import { SEARCH_HINT_ROOM, SearchBox, type SearchBoxProps } from "../SearchBox";
+import { SearchBox, type SearchBoxProps } from "../SearchBox";
 import { SegmentedControl, type SegmentedControlProps } from "../SegmentedControl";
 import { ViewPanel, type ViewPanelOptions } from "../ViewPanel";
 import { useWrapWhenFull } from "./wrap-when-full";
@@ -265,9 +272,7 @@ export function PhoneRowMain(): ReactNode {
 
 export function PhoneRowSearch(): ReactNode {
   const { search, size } = usePhoneRow();
-  return search === undefined ? null : (
-    <SearchBox {...search} className="w-full" inBar size={size} />
-  );
+  return search === undefined ? null : <SearchBox {...search} inRow size={size} />;
 }
 
 export type PhoneRowPlace = "bar" | "lead";
@@ -556,9 +561,8 @@ export function ControlRow<TData = unknown>({
     </div>
   );
 
-  const searchBox =
-    search === undefined ? null : <SearchBox {...search} className="w-full" inBar size={size} />;
-  const searchFloorClass = `invisible h-0 border-x text-sm whitespace-pre ${searchGivesWay ? "mr-px self-start" : "max-xl:text-base"} ${controlSidePadding[size]} ${search?.hint === undefined ? "" : SEARCH_HINT_ROOM} ${borderTransparent}`;
+  const searchBox = search === undefined ? null : <SearchBox {...search} inRow size={size} />;
+  const searchFloorClass = `invisible h-0 border-x text-sm whitespace-pre ${searchGivesWay ? "mr-px self-start" : "max-xl:text-base"} ${SEARCH_ROW_SIDES[size]} ${search?.hint === undefined ? "" : SEARCH_HINT_ROOM} ${borderTransparent}`;
 
   const searchSlot =
     inPhone || search === undefined ? null : (

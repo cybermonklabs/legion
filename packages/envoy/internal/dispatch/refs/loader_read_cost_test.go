@@ -44,7 +44,7 @@ func seedLoaderReads(t *testing.T, ctx context.Context, pool *store.Pool) {
 	node := func(kind, id, from string) string {
 		return `
 			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-			select '` + kind + `', ` + id + `, '` + kind + `',
+			select '` + kind + `', ` + id + `, case '` + kind + `' when 'artifact' then 'document' else '` + kind + `' end,
 				case when n % 50 = 0 then 'author' else 'project' end,
 				case when n % 70 = 10 then 'gone' when n % 90 = 20 then 'proposed' else 'live' end,
 				now(), '{"kind":"user","id":"alice"}', 0

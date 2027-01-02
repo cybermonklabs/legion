@@ -148,6 +148,16 @@ const hiddenSourceMaps: Plugin = {
   },
 };
 
+const pageAsksBrowserForCharacterReferences: Plugin = {
+  name: "page-asks-browser-for-character-references",
+  apply: "build",
+  enforce: "pre",
+  resolveId(source) {
+    if (source !== characterReferenceDecoder) return undefined;
+    return join(dirname(characterReferenceDecoder), "index.dom.js");
+  },
+};
+
 const precompressedAssets: Plugin = {
   name: "precompressed-assets",
   apply: "build",
@@ -215,6 +225,7 @@ export default defineConfig({
     notices.page,
     hiddenSourceMaps,
     keptInFirstScript,
+    pageAsksBrowserForCharacterReferences,
     precompressedAssets,
     nativeImport(
       "./src/lib/rum-sdk-loader.ts",
