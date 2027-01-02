@@ -3,7 +3,9 @@ load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
 _PARTS = {
     "rolescenarios_groups_test": ["TestARoleGoesOnWithOneStoreOfTheGroups"],
     "rolescenarios_loss_test": ["TestEachRoleStoreIsLostAlone"],
+    "rolescenarios_older_test": ["TestAnOlderLeaseIsNotBelieved"],
     "rolescenarios_order_test": [
+        "TestAClaimAndASendAtTheSameMoment",
         "TestARoleMailboxIsReadInOrder",
         "TestASilentHolderDelaysNobody",
     ],
@@ -27,11 +29,13 @@ go_test(
         "end_test.go",
         "holder_test.go",
         "loss_test.go",
+        "older_test.go",
         "order_test.go",
         "private_test.go",
         "rig_test.go",
         "send_test.go",
         "stopped_test.go",
+        "unseen_test.go",
     ],
     args = [
         "-test.skip",
@@ -59,6 +63,7 @@ go_test(
         "//packages/envoy/presence",
         "//packages/envoy/rolecaller",
         "//packages/envoy/rolelease",
+        "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//micro",
     ],
