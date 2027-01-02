@@ -156,22 +156,24 @@ func TestARunWhoseWorkStopsThreeTimesEnds(t *testing.T) {
 }
 
 // TestAnAgentThatExitsLeavesARunWhoseLeaseEndedToTheClaim: an agent holds two runs whose leases
-// ended, as a step that gave up its lease leaves them, and one whose lease is live. Each time it
-// exits, the live run goes back to the queue with nothing counted against it, and the other two
-// stay for the next claim, which counts each as a stop of its work. So the claim after the third
-// exit ends both AGENT_KILLED and takes the live run, as the server's stop for a deploy does too.
+// ended, as a step that gave up its lease leaves them, and one whose lease is live. When it exits,
+// the live run goes back to the queue with nothing counted against it, and the other two stay for
+// the next claim, which counts each as a stop of its work. After the server's stop for a deploy one
+// agent takes all three again, so the claim after the third stop ends both AGENT_KILLED and takes
+// the live run. After a crash each run is taken alone, by an agent that holds no other run.
 func TestAnAgentThatExitsLeavesARunWhoseLeaseEndedToTheClaim(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		crashed bool
-	}{{"the agent exited", true}, {"the server stopped it for a deploy", false}} {
+		exits   int
+	}{{"the agent exited", true, 1}, {"the server stopped it for a deploy", false, 3}} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ctx, pool := t.Context(), storetest.Open(t).Pool
 			ended := []string{createTestRun(t, pool, "alice").ID, createTestRun(t, pool, "bob").ID}
 			live := createTestRun(t, pool, "carol").ID
-			for exit := range 3 {
+			for exit := range tc.exits {
 				instance := fmt.Sprintf("agent-%d", exit)
 				for _, id := range append(slices.Clone(ended), live) {
 					if claimed, err := Claim(ctx, pool, instance, 0); err != nil || claimed == nil || claimed.ID != id {
@@ -182,6 +184,27 @@ func TestAnAgentThatExitsLeavesARunWhoseLeaseEndedToTheClaim(t *testing.T) {
 				if freed, alone, err := ReleaseInstance(ctx, pool, instance, tc.crashed); err != nil || freed != 3 || alone {
 					t.Fatalf("release %s: %d freed, alone %t, %v; want its 3 runs freed", instance, freed, alone, err)
 				}
+			}
+			if tc.crashed {
+				for i, id := range append(slices.Clone(ended), live) {
+					instance := fmt.Sprintf("alone-%d", i)
+					if claimed, err := Claim(ctx, pool, instance, 0); err != nil || claimed == nil || claimed.ID != id {
+						t.Fatalf("the claim of %s after the crash: %+v, %v; want %s", instance, claimed, err, id)
+					}
+					if claimed, err := Claim(ctx, pool, instance, 0); err != nil || claimed != nil {
+						t.Fatalf("%s took %+v, %v beside run %s; want nothing until that run saves a step", instance, claimed, err, id)
+					}
+				}
+				for id, want := range map[string]int{ended[0]: 1, ended[1]: 1, live: 0} {
+					var kills int
+					if err := pool.QueryRow(ctx, `select kills from going_runs where id = $1`, id).Scan(&kills); err != nil {
+						t.Fatal(err)
+					}
+					if kills != want {
+						t.Errorf("after the crash and the claim of each run alone, run %s counts %d stops of its work; want %d", id, kills, want)
+					}
+				}
+				return
 			}
 			for range ended {
 				if claimed, err := Claim(ctx, pool, "agent-last", 0); err != nil || claimed != nil {
