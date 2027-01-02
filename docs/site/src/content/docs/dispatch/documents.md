@@ -414,11 +414,14 @@ edit and the other in a later edit, carrying the approval each time. To find res
 Dispatch compares a version with two versions: the one the approval stands at, and the one the
 person approved. So a version that takes an ask block added and answered since that approval back
 out holds the approved text again, and it reads `Approved` there, not `changed since`. Dispatch
-does not compare a version with one that the approval was carried through between those two, so a
-version whose text matches only such a version reads `changed since`. A restore still needs the
-approval's own checks: a document of a combined approval request whose other document fails its
-form check leaves that approval stale however exactly its text was restored, and a parent
-architect's approval never carries over restored text.
+does not compare a version with one that the approval was carried through between those two:
+matching such a version carries nothing by itself, and the changes listed above then decide, as
+they do for any other version. A restore still needs the approval's own checks: a document of a
+combined approval request whose other document fails its form check leaves that approval stale
+however exactly its text was restored. Restored text carries no parent architect's approval,
+whichever version the text matches: that approval carries over a changed `run` or moved prose
+alone, so a version that restores the approved text carries it only where that is the whole change
+since the version the approval stands at.
 Any other change leaves the document `changed since`, and the next request shows you the diff:
 other text, a mark a block already held changed or removed, a check's words or other attributes
 changed beside its marks and its `run`, prose added, removed or reworded, an ask block added or

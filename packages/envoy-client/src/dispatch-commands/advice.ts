@@ -189,7 +189,7 @@ export function renderAdvice(
     const opening = `Stored version ${superseded.version}, superseding version ${superseded.approved_version}, which ${superseded.approved_by} approved.`;
     const parts = [
       superseded.kind === "parent_owner"
-        ? `${opening} That approval is the parent's architect naming the exact versions it covers, so Dispatch carries it to a later version only over a changed check \`run\` or moved prose, never over restored text: version ${superseded.version} needs an approval of its own.`
+        ? `${opening} That approval is the parent's architect naming the exact versions it covers, so restored text does not carry it: Dispatch carries it to a later version only over a changed check \`run\` or moved prose, where that is the whole change since the version it stands at. Version ${superseded.version} needs an approval of its own.`
         : `${opening} That approval is stale until someone approves version ${superseded.version} or a later write stores ${approvedText} again exactly, with the document still meeting its approval checks. Such a write carries this document's approval alone: another document of the same approval request does not carry with it.`,
     ];
     if (gates.length > 0) {
@@ -205,8 +205,12 @@ export function renderAdvice(
           : opts.isPrimarySpec === true
             ? `\`dispatch parent-approve --issue ${key} --spec-version ${superseded.version}\``
             : `\`dispatch parent-approve --issue ${key} --spec-version ${superseded.version}\` for the spec, or \`--verification-version ${superseded.version}\` for the Verification`;
+      const divides =
+        opts.isVerification === true
+          ? ""
+          : ` For each requirement added or changed since the last approved spec, add \`--divides-json\` with a map from the requirement's block ID to the link of the approved parent requirement it divides, such as \`--divides-json '{"<requirement-id>":"dispatch://<PARENT>/spec#<block>"}'\`. Without that entry Dispatch records no approval and refuses with \`PARENT_APPROVAL_NEEDS_PERSON\`.`;
       parts.push(
-        `That architect records it again with ${named}, naming every version the approval covers. A change the parent cannot cover, such as a check it can no longer read as strong, needs a person's approval instead: \`dispatch request-approval\`.`
+        `That architect records it again with ${named}, naming every version the approval covers.${divides} A change the parent cannot cover, such as a check it can no longer read as strong, needs a person's approval instead: \`dispatch request-approval\`.`
       );
     } else {
       parts.push(

@@ -1477,7 +1477,7 @@ describe("a document write that superseded a person's approval", () => {
     );
   });
 
-  test("a parent architect's approval never carries over restored text, so the line offers no restore", async () => {
+  test("a parent architect's approval is not carried by restored text, and the spec's command names the requirement map", async () => {
     const result = await executeWrite(
       "dispatch_doc_edit",
       editArgs,
@@ -1485,10 +1485,10 @@ describe("a document write that superseded a person's approval", () => {
     );
 
     expect(result.text).toContain(
-      "That approval is the parent's architect naming the exact versions it covers, so Dispatch carries it to a later version only over a changed check `run` or moved prose, never over restored text: version 15 needs an approval of its own."
+      "That approval is the parent's architect naming the exact versions it covers, so restored text does not carry it: Dispatch carries it to a later version only over a changed check `run` or moved prose, where that is the whole change since the version it stands at. Version 15 needs an approval of its own."
     );
     expect(result.text).toEndWith(
-      "That architect records it again with `dispatch parent-approve --issue DSP-42 --spec-version 15`, naming every version the approval covers. A change the parent cannot cover, such as a check it can no longer read as strong, needs a person's approval instead: `dispatch request-approval`."
+      "That architect records it again with `dispatch parent-approve --issue DSP-42 --spec-version 15`, naming every version the approval covers. For each requirement added or changed since the last approved spec, add `--divides-json` with a map from the requirement's block ID to the link of the approved parent requirement it divides, such as `--divides-json '{\"<requirement-id>\":\"dispatch://<PARENT>/spec#<block>\"}'`. Without that entry Dispatch records no approval and refuses with `PARENT_APPROVAL_NEEDS_PERSON`. A change the parent cannot cover, such as a check it can no longer read as strong, needs a person's approval instead: `dispatch request-approval`."
     );
     expect(result.text).not.toContain("stores the text of version 14 again exactly");
     expect(result.text).not.toContain("Meant to change the approved design?");
@@ -1505,6 +1505,7 @@ describe("a document write that superseded a person's approval", () => {
       "That architect records it again with `dispatch parent-approve --issue DSP-42 --verification-version 15`, naming every version the approval covers. A change the parent cannot cover, such as a check it can no longer read as strong, needs a person's approval instead: `dispatch request-approval`."
     );
     expect(result.text).not.toContain("--spec-version");
+    expect(result.text).not.toContain("--divides-json");
   });
 
   test("a record that names no gate prints the line without the clause", async () => {
