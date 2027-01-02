@@ -396,7 +396,8 @@
     "refused": true,
     "blocks": [["text", ":::ask{#q1}\nWhich?"], ["text", "- REST: a\n- gRPC: b"], ["text", "more CORE-1\n:::"]],
     "questions": [["q1", ""]],
-    "decision": ["1", "ask"]
+    "decision": ["1", "ask"],
+    "go": {"why": "takes what follows the options of a question", "refused": false, "blocks": [["ask", ":::ask{#q1}\nWhich?\n\n- REST: a\n- gRPC: b\n\nmore CORE-1\n:::"]]}
   },
   {
     "name": "an ask with a second list",
@@ -404,7 +405,8 @@
     "refused": true,
     "blocks": [["text", ":::ask{#q1}\nWhich?"], ["text", "- REST: a"], ["text", "* gRPC: b\n:::"]],
     "questions": [["q1", ""]],
-    "decision": ["1", "ask"]
+    "decision": ["1", "ask"],
+    "go": {"why": "takes what follows the options of a question", "refused": false, "blocks": [["ask", ":::ask{#q1}\nWhich?\n\n- REST: a\n\n* gRPC: b\n:::"]]}
   },
   {
     "name": "an ask with a second list in a callout",
@@ -412,7 +414,8 @@
     "refused": true,
     "blocks": [["text", "::::callout{#k1}\n:::ask{#q1}\nWhich?"], ["text", "- REST: a"], ["text", "* gRPC: b\n:::\n::::"]],
     "questions": [["q1", ""]],
-    "decision": ["1", "callout"]
+    "decision": ["1", "callout"],
+    "go": {"why": "takes what follows the options of a question", "refused": false, "blocks": [["callout", "::::callout{#k1}\n:::ask{#q1}\nWhich?\n\n- REST: a\n\n* gRPC: b\n:::\n::::"]]}
   },
   {
     "name": "a requirement that holds a list",
