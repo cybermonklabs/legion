@@ -357,8 +357,12 @@ function lineOf(notice: Notice): Json {
         message: update.messageId ?? metaOf(notice, "deliveryId"),
         who: metaOf(notice, "actingFor"),
       };
-    case "agent_message_chunk":
-      return { ...line, kind: "agent", text: textOf(update.content) };
+    case "agent_message_chunk": {
+      const text = textOf(update.content);
+      if (/^(Soft c|C)ompacted\. Tokens: \d+ -> \d+/.test(text))
+        return { ...line, kind: "compaction", status: "completed" };
+      return { ...line, kind: "agent", text };
+    }
     case "tool_call":
     case "tool_call_update": {
       const input = update.rawInput === undefined ? "" : JSON.stringify(update.rawInput);
