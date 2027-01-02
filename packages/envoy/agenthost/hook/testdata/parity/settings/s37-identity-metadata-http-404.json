@@ -1,0 +1,61 @@
+{
+  "name": "s37-identity-metadata-http-404",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "AGENT_SECRETS_MACHINE_AUDIENCE": "https://broker.example",
+    "AGENT_SECRETS_MACHINE_IDENTITY": "metadata",
+    "AGENT_SECRETS_URL": "${DISPATCH_URL}",
+    "DISPATCH_TOKEN_BROKER": "1",
+    "DISPATCH_URL": "${DISPATCH_URL}",
+    "GCE_METADATA_HOST": "${DISPATCH_HOST}"
+  },
+  "dispatch": [
+    {
+      "method": "GET",
+      "path": "/computeMetadata/v1/instance/service-accounts/default/identity",
+      "query": "audience=https%3A%2F%2Fbroker.example&format=full",
+      "status": 404,
+      "bodyText": "nope"
+    }
+  ],
+  "requestHeaders": [
+    "DPoP",
+    "Content-Type",
+    "Authorization",
+    "Metadata-Flavor"
+  ],
+  "normalize": [
+    {
+      "pattern": "re:eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+",
+      "replace": "<dpop-proof>"
+    },
+    {
+      "pattern": "re:trading again in \\d+ s",
+      "replace": "trading again in <n> s"
+    }
+  ],
+  "note": "S37: the metadata server answers 404.",
+  "recorded": {
+    "stdout": "Dispatch authored-ask summary unavailable: the trade of this machine's Google identity token for https://broker.example (GCE_METADATA_HOST names the metadata server) could not be made: the metadata server GCE_METADATA_HOST names answered HTTP 404, and the trade is being retried in the background\n",
+    "stderr": "the trade of this machine's Google identity token for https://broker.example (GCE_METADATA_HOST names the metadata server) could not be made: the metadata server GCE_METADATA_HOST names answered HTTP 404; trading again in <n> s (1 failed, the first 0 s ago)\n",
+    "exit": 0,
+    "files": {},
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/computeMetadata/v1/instance/service-accounts/default/identity",
+        "query": "audience=https%3A%2F%2Fbroker.example&format=full",
+        "headers": {
+          "Metadata-Flavor": "Google"
+        },
+        "matched": true
+      }
+    ]
+  }
+}

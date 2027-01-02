@@ -179,14 +179,3 @@ func (b *brokerTokenCredential) Headers(ctx context.Context, method, url, sessio
 }
 
 func (b *brokerTokenCredential) Stale() {}
-
-type fileTokenCredential struct {
-	tokenFile   string
-	keyFile     string
-	url         string
-	proofOrigin string
-}
-
-func (f fileTokenCredential) Headers(ctx context.Context, method, url, session string) (http.Header, error) {
-	return nil, errors.New("the token-file credential is not ported yet")
-}

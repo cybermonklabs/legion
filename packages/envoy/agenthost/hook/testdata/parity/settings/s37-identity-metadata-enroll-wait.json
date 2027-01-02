@@ -1,0 +1,51 @@
+{
+  "name": "s37-identity-metadata-enroll-wait",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "AGENT_SECRETS_ENROLL_WAIT": "300ms",
+    "AGENT_SECRETS_KEY_DIR": "${ROOT}/keys",
+    "AGENT_SECRETS_MACHINE_AUDIENCE": "https://broker.example",
+    "AGENT_SECRETS_MACHINE_IDENTITY": "metadata",
+    "AGENT_SECRETS_URL": "${DISPATCH_URL}",
+    "DISPATCH_TOKEN_BROKER": "1",
+    "DISPATCH_URL": "${DISPATCH_URL}",
+    "GCE_METADATA_HOST": "${DISPATCH_HOST}"
+  },
+  "files": [
+    {
+      "path": "keys/enrollment.pending",
+      "text": "",
+      "mtime": "${TIME:-1s}"
+    }
+  ],
+  "requestHeaders": [
+    "DPoP",
+    "Content-Type",
+    "Authorization",
+    "Metadata-Flavor"
+  ],
+  "normalize": [
+    {
+      "pattern": "re:eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+",
+      "replace": "<dpop-proof>"
+    },
+    {
+      "pattern": "re:trading again in \\d+ s",
+      "replace": "trading again in <n> s"
+    }
+  ],
+  "note": "S37: a fresh enrollment.pending with no key waits AGENT_SECRETS_ENROLL_WAIT and refuses.",
+  "recorded": {
+    "stdout": "Dispatch authored-ask summary unavailable: wait for this role's agent-secrets key in the directory AGENT_SECRETS_KEY_DIR names: its launcher's enrollment.pending is still there and no key.pem and enrollment within AGENT_SECRETS_ENROLL_WAIT; try again once the launcher has enrolled this box\n",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

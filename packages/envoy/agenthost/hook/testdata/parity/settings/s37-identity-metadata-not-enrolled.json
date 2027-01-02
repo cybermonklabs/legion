@@ -1,0 +1,50 @@
+{
+  "name": "s37-identity-metadata-not-enrolled",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "AGENT_SECRETS_KEY_DIR": "${ROOT}/keys",
+    "AGENT_SECRETS_MACHINE_AUDIENCE": "https://broker.example",
+    "AGENT_SECRETS_MACHINE_IDENTITY": "metadata",
+    "AGENT_SECRETS_URL": "${DISPATCH_URL}",
+    "DISPATCH_TOKEN_BROKER": "1",
+    "DISPATCH_URL": "${DISPATCH_URL}",
+    "GCE_METADATA_HOST": "${DISPATCH_HOST}"
+  },
+  "files": [
+    {
+      "path": "keys/key.pem",
+      "text": "-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgtu17c0LT/9YkcKMY\nuq2F6jJE86P+hmE2QMcgrGWF8X6hRANCAARejNgMMf7dJUE1M44dMJIcuAaDE8Ea\n0bpo1YpziRyDOnwy4ydbsWWlJJDsoiiYx+cSIyx3gkQdLcF4GY2SO/eM\n-----END PRIVATE KEY-----\n",
+      "mode": "600"
+    }
+  ],
+  "requestHeaders": [
+    "DPoP",
+    "Content-Type",
+    "Authorization",
+    "Metadata-Flavor"
+  ],
+  "normalize": [
+    {
+      "pattern": "re:eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+",
+      "replace": "<dpop-proof>"
+    },
+    {
+      "pattern": "re:trading again in \\d+ s",
+      "replace": "trading again in <n> s"
+    }
+  ],
+  "note": "S37: a key directory with key.pem and no enrollment file refuses.",
+  "recorded": {
+    "stdout": "Dispatch authored-ask summary unavailable: this role's agent-secrets key in the directory AGENT_SECRETS_KEY_DIR names is not enrolled: the directory holds no enrollment, so this box proves no key of its own in its place and trades nothing until its launcher enrolls it\n",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}
