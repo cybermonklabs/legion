@@ -582,12 +582,15 @@ func (b *costBuild) requireRan(t *testing.T) {
 }
 
 // costStatements is the most database operations each marked read may make: as many for three
-// checks as for one.
+// checks as for one. A read of a before-merge check that names no CI job asks once for the issue
+// whether a test report binds any of its checks (checkkit.TestReports.Declares), so the two reads
+// of the issue whose check CI proves nothing make one operation more than they made before test
+// reports.
 var costStatements = map[string]int{
 	costStepProved:       17,
 	costStepProvedAt:     16,
-	costStepNone:         11,
-	costStepNoneAt:       9,
+	costStepNone:         12,
+	costStepNoneAt:       10,
 	costStepSetting:      15,
 	costStepFallback:     15,
 	costStepUnmarkedOne:  16,
