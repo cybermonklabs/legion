@@ -20,7 +20,6 @@ import {
 
 import { isReadRefusal } from "../../api/client";
 import { issueCoverageQuery, issueQuery } from "../../api/queries";
-import { useFailedRead } from "../../api/query-client";
 import type { Artifact, IssueDetails, IssuePriority } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { KeptPanel } from "../../components/KeptPanel";
@@ -60,7 +59,7 @@ import {
   treeRowPath,
 } from "../refs/page-routes";
 import { usePageReadsPending } from "../refs/reference-reads-together";
-import { standsFailed } from "../refs/reference-target";
+import { standsFailed, useReadFailure } from "../refs/reference-target";
 import { buildReferencePath, documentRoute } from "../refs/routes";
 import { type KeyBinding, takesPageKeys, useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
@@ -525,7 +524,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   }
   const documentsDrawn = useDocumentsDrawn(conversationPage, drawn, activatedTabs);
   const issueRead = issueQuery(route.key);
-  const failedIssue = useFailedRead(issueRead.queryKey);
+  const issueFailure = useReadFailure(issueRead.queryKey, issue);
   const documentAddresses = useQuery({
     ...issueRead,
     select: documentAddressesOf,
@@ -543,7 +542,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     return (
       <IssueLoadError
         elementTiming={PAGE_ERROR}
-        error={failedIssue?.error ?? issue.error ?? state.error}
+        error={issueFailure?.error ?? state.error}
         issueKey={route.key}
         onRetry={() => Promise.all([issue.refetch(), state.refetch()])}
         retrying={issue.isFetching || state.isFetching}
@@ -737,6 +736,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
             besideTree={documentsDrawn.treeShown}
             commentId={commentId}
             highlightTerm={highlightTerm}
+            ItemMatches={ItemMatchList}
             isClosed={isClosed}
             issueKey={issueKey}
             onToolbarChange={handleSpecToolbarChange}
@@ -859,6 +859,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
             firstTextTiming={PANEL_CONTENT}
             onFirstText={setRouteDocumentHasWords}
             highlightTerm={highlightTerm}
+            ItemMatches={ItemMatchList}
             isClosed={isClosed}
             onToolbarChange={handleArtifactToolbarChange}
             owner={{ key: issueKey, kind: "issue" }}

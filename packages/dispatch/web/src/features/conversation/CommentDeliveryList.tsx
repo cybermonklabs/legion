@@ -171,7 +171,6 @@ export function CommentDeliveryList({
                   onClick={heldPress(retrying, () => onRetry(delivery, recipient)).onClick}
                   pending={retrying}
                   presentation="retry"
-                  surface="page"
                   variant="inline"
                 >
                   {retrying ? "Retrying…" : "Retry"}
