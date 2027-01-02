@@ -33,7 +33,7 @@ const stubDispatch = (async (input: string | URL | Request, init?: RequestInit) 
     path: pathname,
     body: text === "" ? undefined : JSON.parse(text),
   });
-  if (request.method === "POST" && pathname === "/api/v1/issues/DSP-1/comments") {
+  if (request.method === "POST" && pathname === "/api/v2/issues/DSP-1/comments") {
     const answer = Response.json({
       id: "comment-1",
       issue_key: "DSP-1",
@@ -108,7 +108,7 @@ describe("dispatch comment --mention-role", () => {
       expect(posted).toEqual([
         {
           method: "POST",
-          path: "/api/v1/issues/DSP-1/comments",
+          path: "/api/v2/issues/DSP-1/comments",
           body: expect.objectContaining({
             body: "Over to you.",
             mentions: targets.map((target) => ({ target })),

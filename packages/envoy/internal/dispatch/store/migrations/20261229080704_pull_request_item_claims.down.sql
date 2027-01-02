@@ -29,6 +29,7 @@ drop function if exists public.lock_unfound_item_sources(text[], bigint[], text[
 drop function if exists public.settled_pull_request_item_claims(text, integer);
 drop function if exists public.pull_request_item_claims(text, integer);
 drop function if exists public.pull_request_item_cited_keys(text, text[]);
+drop function if exists public.pull_request_item_named_keys(text, text);
 drop function if exists public.pull_request_item_pick(text, text[], text[], text[], text[], text, text[], text[], text[]);
 
 drop table if exists public.pull_request_item_heads;
