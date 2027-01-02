@@ -22,6 +22,7 @@ import {
 } from "./card-room";
 import type { CardIdentity, HandledOutcome } from "./host-records";
 import { type HeldReplayNotice, type ReplayNotices, writtenNoticeId } from "./missed-messages";
+import { newestResetBoundary } from "./transcript-branch";
 
 export type CardDelivery = "card" | "aside" | "inert" | "notice";
 
@@ -68,7 +69,7 @@ interface UnwrittenCard extends Unwritten {
   readonly handed:
     | {
         readonly at: number;
-        readonly atMs: number;
+        readonly resetSeen: { readonly id: unknown } | undefined;
         readonly bytes: number;
         readonly orderUntilPass: number;
         pending: boolean;
@@ -558,16 +559,17 @@ export class UnwrittenFrames {
     }
   }
 
-  contextCleared(sessionID: string, resetAtMs: number | undefined): void {
+  contextCleared(sessionID: string): void {
     if (sessionID !== this.#host.sessionID() || this.#host.takesCardsBack()) return;
-    if (resetAtMs === undefined) return;
+    const reset = newestResetBoundary(this.#host.linesUnder(undefined));
+    if (reset === undefined) return;
     const admits = this.#host.admitsTurns?.() !== false;
     const lines: CardLines = new Map();
     for (const card of [...this.#cards.values()]) {
       if (card.sessionID !== sessionID || this.#cards.get(card.originalClaim) !== card) continue;
       if (card.handed === undefined || card.handed.pending || card.stop !== undefined) continue;
       if (card.isStopped && card.claim !== RESERVED) continue;
-      if (card.handed.atMs > resetAtMs) continue;
+      if (card.handed.resetSeen === undefined || card.handed.resetSeen.id === reset) continue;
       try {
         if (this.#savedLine(card.hostTag, card.identity, lines)) {
           this.#settleShown(card);
@@ -881,7 +883,9 @@ export class UnwrittenFrames {
     const budget = eventBudget(card);
     const placement = {
       at: this.#moments,
-      atMs: Date.now(),
+      resetSeen: this.#host.takesCardsBack()
+        ? undefined
+        : { id: newestResetBoundary(this.#host.linesUnder(undefined)) },
       bytes: content === card.content ? card.bytes : cardBytes(content),
       orderUntilPass: this.#handBackPass + ORDER_WAIT_PASSES,
       pending: budget !== undefined,

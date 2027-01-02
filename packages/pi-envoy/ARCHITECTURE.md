@@ -455,7 +455,7 @@ claude-envoy is the same design for Claude Code.
 - A `/clear` (`session_clear`) gives back the cards that Oh My Pi dropped.
   Oh My Pi has dropped the cards that it accepted and had not written.
   On a host that tags cards, the heartbeat's withdrawal check finds each dropped card gone and gives it back, so the clear itself gives back nothing.
-  In a task subagent and on a host without tags, the plugin gives back each card handed before the clear's `reset_boundary` entry that has no line and no running save, so Envoy delivers it again, and a card handed after it stays;
+  In a task subagent and on a host without tags, the plugin gives back each card that has no line and no running save and was handed while the journal's newest `reset_boundary` entry was not the clear's, so Envoy delivers it again, and a card handed after that entry stays;
   a card accepted in the moment between Oh My Pi's queue reset and that entry can come twice, and nothing is lost.
   A card given back at a clear starts no turn while admission is closed.
 

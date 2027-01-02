@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setSystemTime, test } from "bun:test";
 import { type DispatchDelivery, renderInbound } from "@legion/envoy-client/delivery";
 import type { HandledIdentity } from "@legion/envoy-client/host/identity";
 import type { RowReference } from "@legion/envoy-client/host/records";
@@ -1981,6 +1981,7 @@ describe("the room that Envoy cards take in a context", () => {
   const CARD_MAX = 65_536;
   const STUB_MAX = 2_048;
   const UNWRITTEN_MAX = 131_072;
+  const RESET = { type: "reset_boundary" };
 
   const githubOf = (n: number): HandledIdentity => ({
     sessionId: "s1",
@@ -2634,21 +2635,23 @@ describe("the room that Envoy cards take in a context", () => {
     frames.handBackWithdrawn();
     expect(handed).toEqual([]);
 
-    frames.contextCleared("s1", Date.now());
+    state.lines = [RESET];
+    frames.contextCleared("s1");
     expect(handed.map(({ identity }) => identity.eventId)).toEqual(["gh-1"]);
     expect(claims.every(({ became }) => became.join() === "released")).toBe(true);
     expect(frames.waiting()).toBe(1);
   });
 
   test("a context clear gives a current card the host accepted and dropped back to be handed again", () => {
-    const { frames, handed, asked } = harness();
+    const { frames, state, handed, asked } = harness();
     const { claim, became } = notingClaim();
     frames.sendCard("s1", "event words", "aside", githubOf(1), claim);
     expect(handed).toHaveLength(1);
 
-    frames.contextCleared("s2", Date.now());
+    state.lines = [RESET];
+    frames.contextCleared("s2");
     expect(handed).toHaveLength(1);
-    frames.contextCleared("s1", Date.now());
+    frames.contextCleared("s1");
     expect(handed.map(({ identity }) => identity.eventId)).toEqual(["gh-1", "gh-1"]);
     expect(became).toEqual([]);
     expect(asked).toEqual([]);
@@ -2656,33 +2659,116 @@ describe("the room that Envoy cards take in a context", () => {
   });
 
   test.each([
-    ["the host tags cards", { takesCardsBack: true }, {}, 0, githubOf(1)],
-    ["the clear was written before the card was handed", {}, {}, -1, githubOf(1)],
+    ["the host tags cards", { takesCardsBack: true }, {}, "after", githubOf(1)],
+    ["the clear was written before the card was handed", {}, {}, "before", githubOf(1)],
     [
       "the session admits no turn",
       {},
       { admits: false },
-      0,
+      "after",
       { sessionId: "s1", source: "agent", eventId: "mail-1", sender: "ses_peer" },
     ],
+    ["the journal has no reset entry", {}, {}, "never", githubOf(1)],
   ] as const)(
     "a context clear gives back no accepted card when %s",
-    (_what, host, later, resetOffset, card) => {
+    (_what, host, later, reset, card) => {
       const { frames, state, handed, asked } = harness();
       Object.assign(state, host);
       const { claim, became } = notingClaim();
-      const before = Date.now();
+      if (reset === "before") state.lines = [RESET];
       frames.sendCard("s1", "event words", "aside", card, claim);
       expect(handed).toHaveLength(1);
       Object.assign(state, later);
 
-      frames.contextCleared("s1", resetOffset < 0 ? before - 1 : Date.now());
+      if (reset === "after") state.lines = [RESET];
+      frames.contextCleared("s1");
       expect(handed).toHaveLength(1);
       expect(became).toEqual([]);
       expect(asked).toEqual([]);
       expect(frames.waiting()).toBe(1);
     }
   );
+
+  test.each([
+    ["before", 2],
+    ["after", 1],
+  ] as const)(
+    "a context clear places a card handed in its reset entry's millisecond by the journal: one handed %s the entry is handed %d times",
+    (when, handoffs) => {
+      const { frames, state, handed } = harness();
+      const { claim, became } = notingClaim();
+      const resetAt = Date.now();
+      const reset = { ...RESET, timestamp: new Date(resetAt).toISOString() };
+      setSystemTime(resetAt);
+      try {
+        if (when === "after") state.lines = [reset];
+        frames.sendCard("s1", "event words", "aside", githubOf(1), claim);
+        if (when === "before") state.lines = [reset];
+        frames.contextCleared("s1");
+      } finally {
+        setSystemTime();
+      }
+      expect(handed).toHaveLength(handoffs);
+      expect(became).toEqual([]);
+      expect(frames.waiting()).toBe(1);
+    }
+  );
+
+  const JOURNAL = Array.from({ length: 13 }, (_, n) => ({ type: "message", id: `row-${n}` }));
+  const ROLLED_BACK = [...JOURNAL.slice(0, 5), { ...RESET, id: "reset-after-rollback" }];
+
+  test.each([
+    ["before a journal rollback that the clear's reset entry follows", JOURNAL, 2],
+    ["after the clear's reset entry that follows a rollback", ROLLED_BACK, 1],
+  ] as const)(
+    "a context clear places a card handed %s by the entry itself",
+    (_what, lines, handoffs) => {
+      const { frames, state, handed } = harness();
+      const { claim, became } = notingClaim();
+      state.lines = lines;
+      frames.sendCard("s1", "event words", "aside", githubOf(1), claim);
+      state.lines = ROLLED_BACK;
+      frames.contextCleared("s1");
+
+      expect(handed).toHaveLength(handoffs);
+      expect(became).toEqual([]);
+      expect(frames.waiting()).toBe(1);
+    }
+  );
+
+  test("a context clear frees the room of retired sends accepted before a journal rollback", async () => {
+    const { frames, state, handed } = harness();
+    const sending = Promise.withResolvers<void>();
+    const claims = Array.from({ length: 33 }, () => notingClaim());
+    state.lines = JOURNAL;
+    state.rejectHand = (identity) => (identity.eventId === "gh-1" ? undefined : sending.promise);
+    for (const [n, { claim }] of claims.entries()) {
+      let relayOpen = true;
+      frames.sendCard(
+        "s1",
+        "a".repeat(CARD_MAX),
+        "aside",
+        githubOf(1000 + n),
+        claim,
+        undefined,
+        false,
+        {
+          isCurrent: () => relayOpen,
+        }
+      );
+      relayOpen = false;
+      frames.handBackWithdrawn();
+    }
+    sending.resolve();
+    await settled();
+    state.lines = ROLLED_BACK;
+    frames.contextCleared("s1");
+    frames.sendCard("s1", "b".repeat(CARD_MAX), "aside", githubOf(1), notingClaim().claim);
+
+    expect(handed.map(({ identity }) => identity.eventId)).toEqual(["gh-1"]);
+    expect(bytesOf(handed[0]?.content)).toBe(CARD_MAX);
+    expect(claims.every(({ became }) => became.join() === "released")).toBe(true);
+  });
 
   test.each(["aside", "inert"] as const)(
     "an unresolved %s send stops holding up its queue after two heartbeats and keeps its byte charge",

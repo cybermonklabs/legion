@@ -758,6 +758,43 @@ test("a clear keeps a card the child was handed after its reset boundary", async
   await child.inbox.close();
 });
 
+test("a clear gives back the cards handed before a journal rollback that its reset boundary follows", async () => {
+  const child = fixture(async () => undefined, { queues: true });
+  for (let row = 0; row < 13; row += 1) child.entries.push({ type: "message", id: `row-${row}` });
+  const ends: (string | undefined)[] = [];
+  const deliveries = Array.from({ length: 33 }, (_, index) =>
+    child.inbox.deliver(event(index), "a".repeat(65_536), undefined, "notifications.x").then(
+      () => {
+        ends[index] = "written";
+      },
+      (error: unknown) => {
+        ends[index] = childRefusalOf(error);
+      }
+    )
+  );
+  try {
+    await settle();
+    expect(child.sent).toHaveLength(33);
+    child.entries.splice(5);
+    child.entries.push({ type: "reset_boundary", id: "reset-after-rollback" });
+
+    child.inbox.contextCleared();
+    await settle();
+    expect(ends).toEqual(Array(33).fill("at-work"));
+    deliveries.push(
+      child.inbox
+        .deliver(event(99), "b".repeat(65_536), undefined, "notifications.x")
+        .catch(() => undefined)
+    );
+    await settle();
+    expect(child.sent).toHaveLength(34);
+    expect(Buffer.byteLength(child.sent.at(-1) ?? "")).toBe(65_536);
+  } finally {
+    await child.inbox.close();
+    await Promise.all(deliveries);
+  }
+});
+
 function storedLine(
   fields: Record<string, unknown>,
   reads: Map<string, number>,

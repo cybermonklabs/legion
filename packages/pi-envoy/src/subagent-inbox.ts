@@ -30,6 +30,7 @@ import {
 import { ChildRefusedError, MOST_COPIES, subagentMailKey } from "./ended-subagent-mail";
 import { storedCardIdentity } from "./host-records";
 import { ENVOY_MESSAGE, withRepeatNote } from "./missed-messages";
+import { newestResetBoundary } from "./transcript-branch";
 
 function messageOf(entry: unknown): unknown {
   return typeof entry === "object" && entry !== null && "message" in entry ? entry.message : entry;
@@ -220,7 +221,7 @@ interface PendingMail {
   readonly settled: PromiseWithResolvers<void>;
   readonly ended: AbortController;
   handedAfterCopies?: number;
-  handedAfterEntries?: number;
+  handedUnderReset?: unknown;
   saved: boolean;
   needsAnswer: boolean;
   unwrittenBytes: number;
@@ -396,11 +397,9 @@ export class SubagentInbox {
     const context = this.#host.context();
     if (context === undefined) return;
     let journal: SubagentJournal | undefined;
-    let resetAt = -1;
+    let reset: unknown;
     try {
-      resetAt = entriesOf(context).findLastIndex(
-        (entry) => stringField(entry, "type") === "reset_boundary"
-      );
+      reset = newestResetBoundary(entriesOf(context));
       journal = this.#readJournal(context);
       this.#reconciledRevision = -1;
       this.#saveHandedFromJournal(context, journal);
@@ -408,7 +407,7 @@ export class SubagentInbox {
     for (const pending of this.#unreceipted) {
       const before = pending.handedAfterCopies;
       if (before === undefined || pending.saving !== undefined) continue;
-      if ((pending.handedAfterEntries ?? Number.POSITIVE_INFINITY) > resetAt) continue;
+      if (reset === undefined || pending.handedUnderReset === reset) continue;
       if (journal?.lines(pending.identity)[before] !== undefined) continue;
       pending.settled.reject(new ChildRefusedError("at-work"));
     }
@@ -519,7 +518,7 @@ export class SubagentInbox {
     copies: number
   ): void {
     pending.handedAfterCopies = copies;
-    pending.handedAfterEntries = entriesOf(pending.context).length;
+    pending.handedUnderReset = newestResetBoundary(entriesOf(pending.context));
     pending.unwrittenBytes = cardBytes(content);
     this.#unwrittenBytes += pending.unwrittenBytes;
     this.#unreceipted.add(pending);
