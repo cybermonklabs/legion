@@ -544,6 +544,48 @@ func TestACommentWhoseCorrectionWaitsForItsIndexNamesItsBodyAbsent(t *testing.T)
 	requireBodyAbsentAtTheCut(t, world, cut, ask, comment, "gannet", "puffin")
 }
 
+// TestAnEditGivesTheBodyThatItReplacedAtACutAtOnce: the save of an edit keeps the words that it replaced, whether an
+// index of the comment stands, waits or never ran.
+func TestAnEditGivesTheBodyThatItReplacedAtACutAtOnce(t *testing.T) {
+	t.Parallel()
+	world, takeCut := testserver.NewAsOfThreadWorld(t, "ASOE")
+	database := api.ServerDepsForTest(world.Served).Store
+	waits := func(t *testing.T, comment string) { apitest.OweItemIndex(t, database, refs.ItemComment, comment) }
+	for _, state := range []struct {
+		name          string
+		before, after func(t *testing.T, comment string)
+	}{
+		{name: "the index stands"},
+		{name: "the index waits before the edit", before: waits},
+		{name: "the index waits after the edit", after: waits},
+		{name: "no index has read the words", before: func(t *testing.T, comment string) {
+			apitest.ForgetCommentParts(t, database, comment)
+			waits(t, comment)
+		}},
+	} {
+		t.Run(state.name, func(t *testing.T) {
+			comment := world.Comment(t, map[string]any{"body": "The first body: gannet."})
+			cut := takeCut()
+			apitest.AwaitDatabasePast(t, database, cut.Time())
+			if state.before != nil {
+				state.before(t, comment)
+			}
+			apitest.AsOfWrite(t, world.Handler, http.MethodPatch, "/api/v1/comments/"+comment, map[string]any{"body": "The second body: puffin."}, "alice")
+			if state.after != nil {
+				state.after(t, comment)
+			}
+			doc, absent := world.ReadAt(t, "/api/v1/comments/"+comment, cut)
+			posts := apitest.PostsByID(doc)[comment]
+			if len(posts) != 1 {
+				t.Fatalf("the answer at the cut holds the comment %d times, want once: %s", len(posts), apitest.AbbreviateValue(doc))
+			}
+			if body := posts[0].Object["body"]; body != "The first body: gannet." {
+				t.Errorf("the body at the cut is %v, want the one that the edit replaced; absent are %v", body, absent)
+			}
+		})
+	}
+}
+
 // TestADeliveryWhoseStateNoEventDatesIsNamedAbsent: a delivery attempt that no receipt event and no
 // reply event dates, as attempts written before the receipts read (here stored as sent with an
 // envelope and no event), holds no state the records at the cut give. The comment and message
