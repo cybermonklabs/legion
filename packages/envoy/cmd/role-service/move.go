@@ -179,7 +179,7 @@ func (c moveCall) start(ctx context.Context, p *movePrinter, reach moveReach, is
 	last, end := context.WithTimeout(context.WithoutCancel(ctx), lastLook)
 	defer end()
 	notes := m.notes.Read(last)
-	if result == resultBlocked || result == resultThreeStops {
+	if result == resultBlocked || result == resultThreeStops || result == resultNotConfirmed {
 		p.say("%s", whereabouts(c.group, notes, c.firstGone))
 	}
 	return result, standingOf(c.group, notes, c.firstGone), anew
@@ -194,14 +194,15 @@ type move struct {
 	isSilence bool
 }
 
-// lastNotes keeps the last reading of the groups' records, whoever asked for it.
+// lastNotes keeps the last reading of the groups' records, whoever asked for it, and the time when it had come.
 type lastNotes struct {
 	rolemove.Notes
 	last rolemove.NotesRead
+	at   time.Time
 }
 
 func (n *lastNotes) Read(ctx context.Context) rolemove.NotesRead {
-	n.last = n.Notes.Read(ctx)
+	n.last, n.at = n.Notes.Read(ctx), time.Now()
 	return n.last
 }
 
@@ -260,10 +261,14 @@ func (m *move) run(ctx context.Context) (moveResult, error) {
 		m.say("It ends here: %s.", last.Cause)
 	}
 	switch {
+	case last.End == rolemove.EndBlocked && m.firstGone && hasAnswered(recordsOf(m.group, m.records.last)[0]):
+		m.next = "Start the call without --first-store-gone."
+		return resultBlocked, nil
 	case last.End != rolemove.EndDone:
 		return resultOf[last.End], nil
 	case rolelease.Side(last.State.Own.Side) != m.goal:
-		m.say("No move is open any more, and the group stays with %s: none begins while the store %s is gone. Make that store again, and leave --first-store-gone out.", sideWord(rolelease.Side(last.State.Own.Side)), bus.RoleGroupsBucket)
+		m.say("No move is open any more, and the group stays with %s: none begins while the store %s is gone.", sideWord(rolelease.Side(last.State.Own.Side)), bus.RoleGroupsBucket)
+		m.next = "Make that store again, and start the call without --first-store-gone."
 		return resultBlocked, nil
 	case !m.hasWritten:
 		return resultAlready, nil
@@ -306,7 +311,9 @@ func (m *move) before(ctx context.Context, now standing, notes rolemove.NotesRea
 	if len(why) == 0 {
 		return nil
 	}
-	return append(why, rolemove.Hindrances(m.state(), rolemove.Input{Now: time.Now(), Notes: &notes, Sides: [2]*rolemove.SideRead{&sides[0], &sides[1]}})...)
+	return append(why, rolemove.Hindrances(m.state(), rolemove.Input{
+		Now: time.Now(), Notes: &notes, NotesAt: m.records.at, Sides: [2]*rolemove.SideRead{&sides[0], &sides[1]},
+	})...)
 }
 
 // printUnreadable prints the file for --leave, if the role service's side has a copy that no server can read and that the

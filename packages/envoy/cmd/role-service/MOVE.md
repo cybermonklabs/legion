@@ -182,11 +182,11 @@ result=moved group=small side=service unfinished=no exit=0
 
 | Exit code | `result` | What it means | What to do |
 | --- | --- | --- | --- |
-| 0 | `moved` | The group is at the side that you named | Nothing, unless a line before speaks of a list that is not kept: "Two lists of the small group" |
+| 0 | `moved` | The group is at the side that you named | Nothing, unless a line before speaks of a list that is not kept ("Two lists of the small group") or of a session to ask ("A session to ask about its role") |
 | 0 | `already` | It was there before, and nothing was written | Nothing |
 | 1 | `unfinished` | The command was ended from outside, or its 27 minutes were over. The lines before say what it waited for | Look whether the servers run, and start the same call again. It goes on from where it was. For a stopped group, read "If the group stays stopped" |
 | 2 | `bad_call` | An argument, a setting or a file is wrong. The line before says which one. No server was asked | Correct the Job |
-| 3 | `not_confirmed` | An argument of "Before you start" is missing, and the group is not at the role service yet | Look at that point, and add the argument |
+| 3 | `not_confirmed` | An argument of "Before you start" is missing, and the group is not at the role service yet, or a store gave no answer. A line near the end says where the group is, as for code 4 | Look at that point, and add the argument. For a stopped group, read "If the group stays stopped" |
 | 4 | `blocked` | Something stands in the way. A line near the end says where the group is by its records: served by its old side, served by the new one if the move had opened that already, or stopped. If one store cannot be read, the line goes by the other one and says so, and `side` is `unknown`. If no record counts, it says that nobody can say | Find each line in "What can stand in the way", then start the same call again. For a stopped group, read "If the group stays stopped" |
 | 5 | `superseded` | Another run of the command, or a person, wrote the group's record meanwhile | Look at the status. Let the other run go on |
 | 6 | `three_stops` | The command stopped the group three times and had to let the old side go on. The group is served | Read the cause of each in the lines before, take it away, and start the same call again |
@@ -289,6 +289,19 @@ Until then the list that the command went on with counts.
 If neither record comes from a move, the command ends with code 4 and prints both lists.
 Only a person can say which one is right: write that one with the `change-group` line that the command prints.
 
+### A session to ask about its role
+
+While the two stores hold different records of a group, both sides can give out its roles.
+The next move compares the sides, and can find a role that a session holds at one side and that the other side has as released.
+It can also find a role that a session holds at the role service and that the listeners do not know.
+
+The session keeps the role, since nobody can say whether it was given up.
+The command names the role and the session when it finds them, and once more in its last lines.
+
+**Ask that session whether it still holds the role.**
+If it does, there is nothing to do.
+If it does not, let it release the role.
+
 ## The way back
 
 The group goes back to the listeners with the same Job and these arguments:
@@ -390,4 +403,6 @@ If the new side was open already, the move comes to its end there.
 Else the group stays at its old side, and the command ends with code 4.
 It needs no confirmation.
 
-Then make the store again ("The two buckets of the groups' records" in the [guide](README.md#the-two-buckets-of-the-groups-records)).
+Then make the store again ("The two buckets of the groups' records" in the [guide](README.md#the-two-buckets-of-the-groups-records)), and leave `--first-store-gone` out of the next call.
+
+If the first store answers after all, the command ends with code 4 and the move stays open: start the call without `--first-store-gone`.

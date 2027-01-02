@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"io"
 	"slices"
@@ -82,6 +83,10 @@ func standingBy(stores []rolemove.NoteRead) standing {
 // stopEnds is for a person who reads that a group is stopped. Without the first store's answer no replica may end a stop.
 const stopEnds = "A stopped group goes on at its old side within seconds, while a replica of the role service runs and the store " + bus.RoleGroupsBucket + " answers. Else only another run of this command ends the stop."
 
+func hasAnswered(store rolemove.NoteRead) bool {
+	return store.State == rolemove.ReadFound && store.Answer.Said != roles.GroupUnread
+}
+
 // whereabouts says where the group is by its records. Whoever serves a role goes by one store while the other one is silent, so
 // a person hears what that one says, though a program hears "unknown" in the last line.
 func whereabouts(group string, notes rolemove.NotesRead, firstGone bool) string {
@@ -90,7 +95,7 @@ func whereabouts(group string, notes rolemove.NotesRead, firstGone bool) string 
 	for i, store := range recordsOf(group, notes) {
 		switch {
 		case i == 0 && firstGone:
-		case store.State != rolemove.ReadFound || store.Answer.Said == roles.GroupUnread:
+		case !hasAnswered(store):
 			silent = recordStores[i]
 		default:
 			heard = append(heard, store)
@@ -138,7 +143,8 @@ func sideWord(side rolelease.Side) string {
 
 const copiesLong = 10 * time.Minute
 
-// movePrinter prints what a move does, each sentence once and with its time.
+// movePrinter prints what a move does, each sentence once and with its time. Next is what a person does at the end, where
+// that is not the step of the result.
 type movePrinter struct {
 	out io.Writer
 
@@ -146,6 +152,8 @@ type movePrinter struct {
 	own         roles.Group
 	cause       string
 	unkept      string
+	disputed    []string
+	next        string
 	until       time.Time
 	copiesSince time.Time
 	copiesSaid  time.Time
@@ -183,9 +191,12 @@ func (p *movePrinter) servers(builds []movecheck.Build, hasOwn bool) {
 	}
 }
 
-// ends prints what to do next, and the last line, which a program can read.
+// ends prints whom to ask, what to do next, and the last line, which a program can read.
 func (p *movePrinter) ends(call moveCall, result moveResult, now standing) int {
-	if what := nextStep[result]; what != "" {
+	if len(p.disputed) > 0 {
+		p.list("Ask each of these sessions whether it still holds its role, and let it release the role if it does not:", p.disputed)
+	}
+	if what := cmp.Or(p.next, nextStep[result]); what != "" {
 		p.say("%s", what)
 	}
 	fmt.Fprintf(p.out, "result=%s group=%s side=%s unfinished=%s exit=%d\n", result.word, groupWord(call.group), now.side, now.unfinished, result.code)
@@ -239,6 +250,12 @@ func (p *movePrinter) report(d rolemove.Decision) {
 	if unkept := d.State.Unkept; unkept != "" && unkept != p.unkept && d.End == "" {
 		p.unkept = unkept
 		p.say("It goes on, but look at this: %s.", unkept)
+	}
+	for _, role := range d.State.Disputed {
+		if text := role.String(); !slices.Contains(p.disputed, text) {
+			p.disputed = append(p.disputed, text)
+			p.say("Nobody can say whether this role was given up: %s.", text)
+		}
 	}
 	if d.Cause != p.cause {
 		if p.cause = d.Cause; d.Cause != "" && d.Cause != d.State.Unkept && d.End == "" {

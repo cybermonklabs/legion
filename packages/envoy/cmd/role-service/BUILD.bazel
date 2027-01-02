@@ -55,10 +55,7 @@ go_test(
         "move_ends_test.go",
         "move_test.go",
     ],
-    data = [
-        ":role-service",
-        "//packages/envoy/internal/rolemove:steps.go",
-    ],  # keep
+    data = [":role-service"],  # keep
     embed = [":role-service_lib"],
     env = {"ENVOY_TEST_BINARIES": json.encode({
         "command": "envoy-role-service",
