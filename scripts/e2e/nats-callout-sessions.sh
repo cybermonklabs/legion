@@ -500,7 +500,7 @@ jq -n --arg url "$ENVOY_URL" --arg token "$ENVOY_TOKEN" --arg nats "$dial_url" -
 printf '%s\n' "${broker_env[@]}" "${dial_env[@]}" >"$work/claude.env"
 client_fifo claude
 claude_flags=()
-! withholds claude || claude_flags=(--withhold-inbox-answers true)
+! withholds claude || claude_flags=(--withhold-mod-answers true)
 claude_startup=client_ready
 if [ "$told_nothing" = true ] || [ "$trusted" = false ]; then
   claude_flags+=(--startup-stage transport-initialized)
@@ -513,7 +513,7 @@ fi
   exec env -i PATH="$PATH" HOME="$work/bun-home" TMPDIR="$scratch" \
     bun "$drivers/claude-client.ts" --server "$channel_server" --session "$claude_session" \
     --state-dir "$claude_state" --config-dir "$claude_config" --heartbeat-ms "$heartbeat_ms" \
-    --stderr "$work/logs/claude-channel.err" --env-file "$work/claude.env" --inbox "$claude_tmp/inbox" \
+    --stderr "$work/logs/claude-channel.err" --env-file "$work/claude.env" --mod true \
     "${claude_flags[@]}") \
   <"$work/claude.stdin" >"${client_out[claude]}" 2>"$work/logs/claude.err" &
 scenario_pids+=($!)

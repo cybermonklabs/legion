@@ -25,7 +25,7 @@ It runs its sessions two ways.
 
 By default each plugin runs its own code under a stand-in host, in its own process and without a model:
 the Oh My Pi extension under the stand-in host its own suite drives (`packages/pi-envoy/scripts/role-takeover/omp-client.ts`, whose heartbeat the script ticks before each message, as the host's timer would),
-Claude Code's channel server under a stand-in `claude` that speaks MCP to it and plays the Legion inbox it writes each delivery to (`role-takeover/claude-client.ts --inbox`),
+Claude Code's channel server under a stand-in `claude` that speaks MCP to it and plays the plugin's mod, which takes each delivery from it (`role-takeover/claude-client.ts --mod true`),
 and the Codex plugin, `@sjawhar/codex-envoy`, built and packed as the release packs it (`scripts/build.ts --codex-out`, `bun pm pack`) and installed where Codex installs it, under a stand-in `codex` (`role-takeover/codex-client.ts`, compiled into a binary named `codex`).
 The stand-in starts the plugin's MCP server from the installed manifest with only the manifest's `env_vars`, the variables Codex CLI 0.154.0 hands every MCP server and, where a run sets it, `NODE_EXTRA_CA_CERTS`, runs the plugin's hooks as Codex does (`SessionStart` at the first prompt and at `/new`), keeps the transcript the plugin reads, and answers the plugin's `codex queue`.
 
