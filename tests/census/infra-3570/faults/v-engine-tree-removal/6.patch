@@ -1,5 +1,5 @@
 Fault: The stop of P marks the open grandchild in P's tree stopped but queues no shutdown of its claims, so its original agent survives
-Expect: after the launcher took the rows of the stop: the launcher ended LEGION-562's original agent 0 times and it is alive=true, want it ended
+Expect: after the launcher took the rows of the stop: the launcher ended LEGION-562's original agent 0 times and it is alive=true, want it ended|after the launcher ran the stop rows of LEGION-3: the launcher ended LEGION-3's original agent 0 times and it is alive=true, want it ended
 diff --git a/packages/daemon/internal/workflow/linger.go b/packages/daemon/internal/workflow/linger.go
 index 6ede36e68d85..f236d49f7054 100644
 --- a/packages/daemon/internal/workflow/linger.go

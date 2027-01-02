@@ -1,5 +1,5 @@
 Fault: A person's stop of the root P leaves P's own claims without the shutdown, so P's original agent survives
-Expect: after the launcher took the rows of the stop: the launcher ended LEGION-520's original agent 0 times and it is alive=true, want it ended
+Expect: after the launcher took the rows of the stop: the launcher ended LEGION-520's original agent 0 times and it is alive=true, want it ended|after the launcher ran the stop rows of LEGION-1: the launcher ended LEGION-1's original agent 0 times and it is alive=true, want it ended
 diff --git a/packages/daemon/internal/workflow/linger.go b/packages/daemon/internal/workflow/linger.go
 index 6ede36e68d8..c19b74fe4e9 100644
 --- a/packages/daemon/internal/workflow/linger.go

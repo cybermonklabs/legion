@@ -1,5 +1,5 @@
 Fault: The stop of P discards the pending shutdown of P's cancelled child, so the launcher never ends that child's original agent
-Expect: after the cancelled child's held shutdown was released: the launcher ended LEGION-563's original agent 0 times and it is alive=true, want it ended once
+Expect: after the cancelled child's held shutdown was released: the launcher ended LEGION-563's original agent 0 times and it is alive=true, want it ended once|after the person parked P: the shutdown rows of the cancelled LEGION-4 are \[\], want the rows
 diff --git a/packages/daemon/internal/workflow/linger.go b/packages/daemon/internal/workflow/linger.go
 index 6ede36e68d8..a468a260f40 100644
 --- a/packages/daemon/internal/workflow/linger.go
