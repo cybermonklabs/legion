@@ -39,10 +39,10 @@ var searchStatementKinds = []searchStatementKind{
 	{Name: "meaning-every", Shapes: []string{"meaning-every"}, Markers: [][]string{
 		{"<=> $9::vector", "meaning_issue_unlabelled as materialized ("}, {"<=> $9::vector", "meaning_comment_candidates as ( select e.id as window_id"}}},
 	{Name: "meaning-joined", Shapes: []string{"meaning-joined"}, Markers: [][]string{
-		{"<=> $9::vector", "select i.key as issue_key, i.key as id, i.title as issue_title"}, {"<=> $9::vector", "meaning_comment_candidates as ( select c.issue_key, c.artifact_id"}}},
+		{"<=> $9::vector", "meaning_comment_candidates as ( select c.issue_key, c.artifact_id"}}},
 	{Name: "keyword-page", Shapes: keywordShapes, Without: " <=> ", Markers: [][]string{{"keyword_top as ("}}},
 	{Name: "keyword-read", Shapes: presentShapes, Without: "keyword_top as (", Markers: [][]string{
-		{"row_number() over (order by b.score, b.written_at desc, b.id)"}, {"<@> to_bm25query("}, {"builtin_words as materialized ("}}},
+		{"row_number() over (order by b.score, b.written_at desc, b.id)"}, {"<@> to_bm25query("}}},
 	{Name: "keyword-count", Shapes: presentShapes, Without: "keyword_top as (", Markers: [][]string{{"select count(*) from (select ", " from search_items s where "}}},
 	{Name: "query-reading", Shapes: append(slices.Clone(presentShapes), pastShapes...), Markers: [][]string{
 		{"querytree(q.full)"}, {"select numnode(websearch_to_tsquery("}, {"coalesce(sum(m.frequency), "}}},

@@ -41,8 +41,9 @@ RUN set -eu; \
 
 COPY --from=build /out/loadgen /out/fixturebuckets /usr/local/bin/
 COPY packages/envoy/loadtest/cluster/*.sh /usr/local/bin/
+COPY packages/envoy/loadtest/cluster/*.sql /usr/local/bin/
 COPY packages/envoy/loadtest/cluster/manifests /usr/local/bin/manifests
-COPY packages/envoy/loadtest/common.sh /usr/local/common.sh
+COPY packages/envoy/loadtest/common.sh packages/envoy/loadtest/request-roles.sql /usr/local/
 
 ARG LEGION_COMMIT=
 LABEL org.opencontainers.image.revision=${LEGION_COMMIT}

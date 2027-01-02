@@ -52,11 +52,11 @@ func TestEachSearchStatementOfTheServerHasItsKind(t *testing.T) {
 	}
 	inSource := map[string]bool{}
 	for _, s := range []struct{ builder, literal, marker string }{
-		{"searchAsOfVersions", "text_matched as materialized (", "text_matched as materialized ("},
+		{"searchAsOfMatchedTexts", "text_matched as materialized (", "text_matched as materialized ("},
 		{"duplicateScoreQuery", "quote_literal(w.lexeme)::tsquery as tq, w.lexeme, w.idf", "quote_literal(w.lexeme)::tsquery as tq, w.lexeme, w.idf"},
 		{"relatedTermWeights", "term_weights as materialized (", "term_weights as materialized ("},
 		{"relatedTermsSQL", "text_lexemes as (", "text_lexemes as ("},
-		{"relatedTermCountsSQL", "s.search @@ quote_literal(l.lexeme)::tsquery", "s.search @@ quote_literal(l.lexeme)::tsquery"},
+		{"relatedTermCountsOf", "s.search @@ quote_literal(l.lexeme)::tsquery", "s.search @@ quote_literal(l.lexeme)::tsquery"},
 		{"relatedOtherProjectsProjection", "from other_project_candidates", "from other_project_candidates"},
 		{"statement", "/* meaning", "/* meaning "},
 		{"codeStatement", "/* meaning", "/* meaning "},
@@ -66,12 +66,10 @@ func TestEachSearchStatementOfTheServerHasItsKind(t *testing.T) {
 		{"of", "= any($2::text[])", "e.project_key = any($2::text[])"},
 		{"searchMeaningIssueArm", "meaning_issue_unlabelled as materialized (", "meaning_issue_unlabelled as materialized ("},
 		{"searchMeaningCommentArm", "meaning_comment_candidates as ( select e.id as window_id", "meaning_comment_candidates as ( select e.id as window_id"},
-		{"searchMeaningIssueArmJoined", "select i.key as issue_key, i.key as id, i.title as issue_title", "select i.key as issue_key, i.key as id, i.title as issue_title"},
 		{"searchMeaningCommentArmJoined", "meaning_comment_candidates as ( select c.issue_key, c.artifact_id", "meaning_comment_candidates as ( select c.issue_key, c.artifact_id"},
 		{"searchBM25Top", "keyword_top as (", "keyword_top as ("},
 		{"searchBM25RescoredScan", "row_number() over (order by b.score, b.written_at desc, b.id)", "row_number() over (order by b.score, b.written_at desc, b.id)"},
 		{"searchBM25BodyScan", "<@> to_bm25query(", "<@> to_bm25query("},
-		{"searchBuiltinWords", "builtin_words as materialized (", "builtin_words as materialized ("},
 		{"searchBM25CountSQL", "select count(*) from (", "select count(*) from (select "},
 		{"searchBM25CountSQL", "from search_items s where", " from search_items s where "},
 		{"searchEngineReadingSQL", "querytree(q.full)", "querytree(q.full)"},
