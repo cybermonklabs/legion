@@ -1,9 +1,7 @@
 import { defaultHandlers, type Handle, type Info, type State } from "mdast-util-to-markdown";
 import { htmlBlockNames, htmlRawNames } from "micromark-util-html-tag-name";
-import remarkParse from "remark-parse";
-import { unified } from "unified";
+import { engineReader } from "./engine-reader.js";
 import { TYPED_OPENING } from "./paragraph-lines.js";
-import { applyParseRemarkPlugins } from "./remark-plugins.js";
 
 type Parent = NonNullable<Parameters<Handle>[1]>;
 type Phrasing = Parent["children"][number];
@@ -134,6 +132,10 @@ function writesLineEnding(node: Phrasing, parent: Parent, state: State, info: In
 
 const htmlWritten = new WeakMap<State, WeakMap<Html, string>>();
 
+export function forgetWrittenHtml(state: State): void {
+  htmlWritten.delete(state);
+}
+
 function lineBefore(
   parent: Parent,
   index: number,
@@ -157,12 +159,6 @@ function goReadsAsDirective(line: string): boolean {
   if (read.startsWith(":::")) return read !== ":::" && !TYPED_OPENING.test(read);
   return /^::[A-Za-z0-9_-]/.test(read) || (/^:[A-Za-z0-9_-]/.test(read) && read.includes("{"));
 }
-
-const engineReader = applyParseRemarkPlugins(unified().use(remarkParse), {
-  rawHtml: "refuse",
-  softBreaks: "space",
-  typedBlocks: { mode: "none" },
-});
 
 function engineKeepsLine(above: string, line: string): boolean {
   const [paragraph, ...rest] = engineReader.parse(`|\n${above}\n${line}`).children;

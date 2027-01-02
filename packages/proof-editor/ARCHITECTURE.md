@@ -37,11 +37,32 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
 
 - The live editor and the headless engine take their remark plugins from one list (`src/remark-plugins.ts`), so a body reads alike wherever it is parsed.
 
+- The live editor and the headless engine take their Markdown writer's settings from one object (`markdownWriterSettings`, `src/markdown-writer.ts`), so a document is written alike wherever it is written, and neither names a handler of its own.
+  A paragraph, a heading or a table cell is written in two spellings: the plain one, which leaves text that ends in a space before a mark as it is, and the one with every escape.
+  The plain one goes out where the engines read both alike, or where it alone reads back as what the block holds, because stored texts hold it and the server's own spelling is nearer to it.
+  The escaped one goes out everywhere else, also where neither reads back whole and where the reading fails, since it loses less.
+  The two are read in their place alone (`src/trial-reading.ts`), a list item, a table cell and the footnotes they name, since a write reads no more of the document than that.
+  The root handler notes those footnotes first, so a root handler of another's own goes in through `preparedRoot`, and without it the writer throws.
+
+- The characters beside the delimiters of bold, italic and struck words are classified whole, in the reader and in the writer (`src/whole-characters.ts`), as the server does: micromark looks at one UTF-16 unit and takes half an emoji for a letter.
+  The reader and the writer change together, because the writer codes the letter that would keep a mark from opening or closing.
+  A character that the writer codes is coded whole, never one of its two units (`src/coded-neighbours.ts`).
+
+- In a quote, the parser counts the blank lines below a list as lines of that list, so they decide how far apart its items stand.
+  Which list or item they count for, and how many it takes, depends on what follows and on the footnotes and typed blocks around the list (`src/quoted-list-spacing.ts`).
+  The writer writes as many as the spacing needs, also where the list ends its quote, and none that would spread a tight list.
+  A blank line that counts for such a list says nothing about the item around it, so an item shows its spacing between two other blocks or below itself.
+  Where the library's own blank lines read back right, they stay, so that such a text keeps its bytes.
+  Its join stands last in `join`, because the library asks the last join first.
+
 - The editor and the headless engine share one spec object for each node and mark of Dispatch's own (`src/editor/schema/`, `src/block-schema.ts`, `src/dispatch-marks.ts`, `src/empty-list-paragraph.ts`); the editor wraps them in `src/milkdown-plugins.ts`.
   The headless engine's copies of the Milkdown preset specs (`src/editor/schema/headless-schemas.ts`) must equal the presets, which `tests/headless-schemas.test.ts` checks.
 
 - The Go parser's fixtures (`packages/envoy/internal/dispatch/pmdoc/gen`) are made with the headless engine so the server reads a document as the browser does.
   The two parsers enforce the same block nesting bound, so `maxBlockNesting` (`src/block-nesting.ts`) and `maxNesting` (`packages/envoy/internal/dispatch/pmdoc/nesting.go`) change together.
+
+- The editor and the Go parser follow one rule for the ends of lines (`src/line-feeds.ts`), for the link definitions that stay as text because nothing uses them, and for the spacing of a list item that holds a definition (both in `src/link-definitions.ts`).
+  The server reads what the editor wrote and the editor reads what the server stored, so a change to one of these rules changes both sides.
 
 - The block-id plugin and the Go document service keep a duplicated block id by one rule, which the shared corpus (`packages/envoy/internal/dispatch/pmdoc/testdata/block-id-corpus.json`) holds: `tests/block-id-corpus.test.ts` runs each of its browser forms as real editor transactions, and Go's docs package runs its Go forms, each side making the change with its own edits and reading the same answer.
   A change to the rule changes the corpus and both runners in one change.
@@ -79,6 +100,8 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
   A paste of plain text whose Markdown writes the mark itself keeps it too, where no other text carries it.
   The first paste of this editor's own last cut keeps it also directly beside text that carries it, since the two are then one place, but only while the text under the mark is exactly what the cut left: where the cut words are back, the paste is a second copy.
   A pasted cell keeps it also where the record marked the same words in the cell that it replaces; otherwise one repetition of the pasted cells keeps it.
+
+- A copy's plain text holds the spaces at the two ends of the selection as spaces, and none at the other line ends, because the writer stores a space there as `&#x20;` and a person would read that code (`src/record-mark-copies.ts`).
 
 ## Decisions
 
