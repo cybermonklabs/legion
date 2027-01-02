@@ -94,7 +94,30 @@ func TestACursorCarriesNoTimeOfAnEventItsReaderMayNotRead(t *testing.T) {
 				f.writeEvent(recipientsEvent{owner: owner, eventType: eventType, actor: alice,
 					payload: map[string]any{"id": id}, at: at, publishedAt: publishedAt})
 				f.send()
-				outside, inside := f.positionFor(t, privateProjectNonmember), f.positionFor(t, privateProjectMember)
+				horizon, floor := f.newest(t), f.now.Add(-7*24*time.Hour)
+				var outside, inside Position
+				if err := f.database.Pool.InSnapshot(t.Context(), func(tx pgx.Tx) error {
+					for _, read := range []struct {
+						viewer model.Viewer
+						result *Position
+					}{{privateProjectNonmember, &outside}, {privateProjectMember, &inside}} {
+						want, err := PositionAt(t.Context(), tx, read.viewer, horizon, floor)
+						if err != nil {
+							return err
+						}
+						got, err := positionInSnapshot(t.Context(), tx, read.viewer, horizon, floor)
+						if err != nil {
+							return err
+						}
+						if got != want {
+							t.Errorf("%s snapshot path answered %s, want the single-statement position %s", read.viewer.Person, got.Cursor(), want.Cursor())
+						}
+						*read.result = got
+					}
+					return nil
+				}); err != nil {
+					t.Fatalf("read both position paths in one snapshot: %v", err)
+				}
 				if outside.ID == 0 || outside.ID != inside.ID || !outside.CreatedAt.Equal(inside.CreatedAt) {
 					t.Fatalf("the readers' positions name events %d at %v and %d at %v, want the one event both", outside.ID, outside.CreatedAt, inside.ID, inside.CreatedAt)
 				}
