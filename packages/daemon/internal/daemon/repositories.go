@@ -339,7 +339,7 @@ func cacheView(cache sandbox.CacheStatus) api.CacheView {
 func checkWebhookApp(ctx context.Context, client dispatch.Client, repo ghrepo.Repository) (string, error) {
 	installed, err := client.WebhookAppInstalled(ctx, repo.String())
 	switch {
-	case dispatch.Missing(err), dispatch.NoRouteAtV2(err):
+	case dispatch.Missing(err), dispatch.NoRoute(err):
 		return "this Dispatch does not answer the webhook App check", nil
 	case err != nil:
 		return "the webhook App check failed: " + storetext.FarSideError(err.Error()), err

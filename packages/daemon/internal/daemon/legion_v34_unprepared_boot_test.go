@@ -13,7 +13,8 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
-	"os/exec"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -38,7 +39,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
-	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
@@ -723,10 +723,15 @@ func (b *joinedUpgradeBoard) serve(t *testing.T, pool *store.Pool, project, issu
 		t.Fatal(err)
 	}
 	board := httputil.NewSingleHostReverseProxy(origin)
-	openAPI, err := exec.CommandContext(t.Context(), testbuild.EnvoyBinary(t, "./cmd/dispatch"),
-		"openapi", "--version", "2", "--out", "-").Output()
+	const reports = "/api/internal/issues/{key}/runs/{run}/reports"
+	route, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "schemas", "dispatch-openapi-internal", "paths",
+		url.PathEscape(reports)+".json"))
 	if err != nil {
-		t.Fatalf("render Dispatch's OpenAPI document: %v", err)
+		t.Fatalf("read the report route of Dispatch's OpenAPI document: %v", err)
+	}
+	openAPI, err := json.Marshal(map[string]any{"paths": map[string]json.RawMessage{reports: route}})
+	if err != nil {
+		t.Fatal(err)
 	}
 	var mu sync.Mutex
 	var accepted *joinedImportRequest
@@ -736,7 +741,7 @@ func (b *joinedUpgradeBoard) serve(t *testing.T, pool *store.Pool, project, issu
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := "/api/v2/issues/" + issue
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/openapi":
+		case r.Method == http.MethodGet && r.URL.Path == "/api/internal/openapi":
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write(openAPI)
 			return
@@ -781,7 +786,7 @@ func (b *joinedUpgradeBoard) serve(t *testing.T, pool *store.Pool, project, issu
 			mu.Unlock()
 			writeOutsideTaskTestJSON(t, w, dispatch.TaskWorkflowImportReceipt{ID: input.ID, Plan: input.Plan.ID})
 			return
-		case r.Method == http.MethodGet && r.URL.Path == path+"/workflow":
+		case r.Method == http.MethodGet && r.URL.Path == internalPath(path)+"/workflow":
 			select {
 			case b.snapshots <- struct{}{}:
 			default:
@@ -794,7 +799,7 @@ func (b *joinedUpgradeBoard) serve(t *testing.T, pool *store.Pool, project, issu
 			}
 			writeOutsideTaskTestJSON(t, w, b.workflow(project, issue, *accepted, team, c))
 			return
-		case r.Method == http.MethodPost && r.URL.Path == path+"/tasks/"+joinedNativeTaskKey+"/take":
+		case r.Method == http.MethodPost && r.URL.Path == internalPath(path)+"/tasks/"+joinedNativeTaskKey+"/take":
 			var input dispatch.TaskTake
 			if err := json.NewDecoder(r.Body).Decode(&input); err != nil || input.TeamRun == "" ||
 				input.RequestID == "" || input.ReadinessRevision != 2 {
@@ -807,7 +812,7 @@ func (b *joinedUpgradeBoard) serve(t *testing.T, pool *store.Pool, project, issu
 			mu.Unlock()
 			writeOutsideTaskTestJSON(t, w, map[string]string{"task": joinedNativeTaskKey, "attempt": joinedNativeAttempt, "team_run": input.TeamRun})
 			return
-		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, path+"/runs/"):
+		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, internalPath(path)+"/runs/"):
 			attempt, number, launch := runLaunchOf(r.URL.Path, issue)
 			if !launch {
 				break

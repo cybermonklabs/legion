@@ -1036,11 +1036,11 @@ func TestTheRoleHolderProofReadsTheHeadsRequestLine(t *testing.T) {
 }
 
 func rhrRolePutIssue(path string) (string, bool) {
-	key, ok := strings.CutPrefix(path, "/api/v2/issues/")
+	key, ok := strings.CutPrefix(path, "/api/internal/issues/")
 	if !ok {
 		return "", false
 	}
-	return strings.CutSuffix(key, "/role-holder-session-set")
+	return strings.CutSuffix(key, "/role-holders")
 }
 
 func rhrRolePuts(lines []rhrAccess) []rhrAccess {
@@ -1330,7 +1330,7 @@ func (r *rhrRun) oldKindRow() {
 	ran := rhrHoldsBy(90*time.Second, 250*time.Millisecond, func() bool {
 		posted = nil
 		for _, l := range r.accessLog(time.Time{}) {
-			if l.method == "POST" && l.path == "/api/v2/issues/"+r.bulk[1]+"/notice-comments" && strings.HasPrefix(l.caller, "legion-daemon:") {
+			if l.method == "POST" && l.path == "/api/internal/issues/"+r.bulk[1]+"/notices" && strings.HasPrefix(l.caller, "legion-daemon:") {
 				posted = append(posted, l)
 			}
 		}

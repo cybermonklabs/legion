@@ -378,7 +378,7 @@ func (d *taskStopDispatch) RoundTrip(r *http.Request) (*http.Response, error) {
 	response.Header().Set("Content-Type", "application/json")
 	var answer any
 	switch {
-	case r.Method == http.MethodGet && r.URL.Path == prefix+"/workflow":
+	case r.Method == http.MethodGet && r.URL.Path == "/api/internal/issues/"+d.issue+"/workflow":
 		if d.snapshot == nil {
 			response.WriteHeader(http.StatusNotFound)
 			answer = Failure{Code: "NO_ROUTE", Error: "no route for GET " + r.URL.Path}

@@ -161,7 +161,7 @@ func (p *provenSessionsRun) forgedRoleHolders() error {
 		return err
 	}
 	forged := append(holders, dispatch.RoleHolder{Role: string(claim.RoleArchitect), Session: p.forged})
-	status, answer := p.agent(http.MethodPut, "/api/v2/issues/"+p.key+"/role-holder-session-set", map[string]any{
+	status, answer := p.agent(http.MethodPut, "/api/internal/issues/"+p.key+"/role-holders", map[string]any{
 		"holders": forged, "actor": map[string]string{"kind": "session", "id": dispatch.DaemonSession(p.cfg.Project)},
 	})
 	stored, err := p.roleHolders(p.key)

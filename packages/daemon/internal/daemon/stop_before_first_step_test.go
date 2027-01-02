@@ -94,7 +94,7 @@ func TestTheAuthorizedBacklogMoveEndsTheOriginalTaskLaunch(t *testing.T) {
 			}) {
 				t.Fatalf("the Dispatch workflow lacks the original launch, session and agent: %+v", attempt)
 			}
-			path := fmt.Sprintf("/api/v2/issues/%s/runs/%s/launches/%d", r.key, start.Run, start.Launch)
+			path := fmt.Sprintf("/api/internal/issues/%s/runs/%s/launches/%d", r.key, start.Run, start.Launch)
 			if !confirmed(path, start.BindingID, worker.session) {
 				t.Fatalf("Dispatch did not confirm launch %s with brief binding %s and session %s", path, start.BindingID, worker.session)
 			}
@@ -158,7 +158,7 @@ func observeBacklogLaunchConfirmations(t *testing.T, r *tasksRig) func(path, bin
 	type confirmation struct{ path, binding, session string }
 	var mu sync.Mutex
 	accepted := map[confirmation]bool{}
-	prefix := "/api/v2/issues/" + r.key + "/runs/"
+	prefix := "/api/internal/issues/" + r.key + "/runs/"
 	proxy.Transport = roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 		if req.Method != http.MethodPut || !strings.HasPrefix(req.URL.Path, prefix) ||
 			req.URL.Query().Get("report_write_route") != "reports" {
