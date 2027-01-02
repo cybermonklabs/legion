@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  A search by words or by meaning on the request pool reads its page in two statements. The first,
+  as the tables' owner, ranks the keys of the hits inside the caller's projects and answers keys,
+  scores and places alone. Before it ranks, the caller's role reads each candidate key by its
+  primary key under that table's own row policies, and the pick runs again without the keys that
+  the caller does not read, so a hidden row takes no place of a visible one. The second statement,
+  as the caller, reads the page by those keys with a kept plan. The total and whether it is capped
+  come from the caller's own rows: the owner hands the matching keys in batches, the caller's role
+  reads them, and the count goes on until more than 1,000 keys are visible or none are left.
+time: 2027-01-02T14:03:10Z
+custom:
+  Issue: INFRA-8556
