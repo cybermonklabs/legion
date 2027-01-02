@@ -16,7 +16,6 @@ The six share one module, which pins their dependency versions, and one image; t
   The sessions' selection marker gates their consumer calls, never the listener's own durable bind or correction.
   The listener saves a verified checks settlement under its claim ID before sending it, so a replacement listener can resend the same envelope without another GitHub read.
   A retry still depends on the claim's generation and verified snapshot, which a change in the head's CI evidence can invalidate.
-  WhatsApp comes in through the MCP bridge (`cmd/mcp`) from an MCP server, not through a listener webhook.
 
 - The smallest listener that the infrastructure components build has 512 MiB.
   The HTTP webhook body budget defaults to 64 MiB and can be set with `ENVOY_WEBHOOK_BODY_BUDGET`.
@@ -6150,7 +6149,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 The notes in `.dispatch/architecture/` at the repository root that describe this module:
 
-- `envoy.md`: Envoy, with the packages no child note claims; `envoy-listener.md`, `envoy-role-service.md`, `envoy-read-service.md`, `envoy-fanout.md`, `envoy-intake.md`, `envoy-eventline.md`, `mcp-bridge.md` and `contracts.md` describe the listener, the role service, the read service, fan-out, the webhook intake receiver, the event lines and their query files, the MCP bridge and the contracts.
+- `envoy.md`: Envoy, with the packages no child note claims; `envoy-listener.md`, `envoy-role-service.md`, `envoy-read-service.md`, `envoy-fanout.md`, `envoy-intake.md`, `envoy-eventline.md` and `contracts.md` describe the listener, the role service, the read service, fan-out, the webhook intake receiver, the event lines and their query files, and the contracts.
 
 - [`envoy-infra.md`](../../.dispatch/architecture/envoy-infra.md) describes the Pulumi components and `envoy-infra` command, which have their own [architecture guide](infra/ARCHITECTURE.md).
 
