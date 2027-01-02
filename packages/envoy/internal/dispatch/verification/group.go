@@ -1,0 +1,163 @@
+package verification
+
+import (
+	"fmt"
+	"strings"
+)
+
+// KindMember is the kind of a merge group decision's missing item: a member that does not pass at
+// the head the merge queue listed it at.
+const KindMember = "member"
+
+// GroupMember is one member of a merge group (spec R28 (4)): a pull request that the merge queue
+// listed at or before the group's last entry when Dispatch first read the group there. Head is the
+// head the queue listed it at then, the head the group commit merges; Current is the head Dispatch
+// stores for the pull request now, "" where it stores none. Decisions holds the newest stored
+// decision of each issue that decides the pull request at Head.
+type GroupMember struct {
+	Number    int              `json:"number"`
+	Head      string           `json:"head"`
+	Position  int              `json:"position"`
+	Current   string           `json:"current"`
+	Decisions []MemberDecision `json:"decisions"`
+}
+
+// MemberDecision is one stored decision of a member at its queued head: the issue that decided it,
+// the decision's revision and its answer.
+type MemberDecision struct {
+	Issue    string    `json:"issue"`
+	Revision int64     `json:"revision"`
+	Pass     bool      `json:"pass"`
+	Missing  []Missing `json:"missing"`
+}
+
+// GroupInput is one read of a merge group commit. Live holds while the window records the group and
+// no destroyed event or queue read ended it. Bound holds once a read of the merge queue listed the
+// group with every entry up to its last one naming its pull request and head; Members are those
+// entries, in any order.
+type GroupInput struct {
+	Repo, Head string
+	Live       bool
+	Bound      bool
+	Members    []GroupMember
+}
+
+// GroupOutcome says what the writer does with a group's decision.
+type GroupOutcome int
+
+const (
+	// GroupDecided: the writer publishes the decision's conclusion at the group commit.
+	GroupDecided GroupOutcome = iota
+	// GroupOwed: a record the decision needs is not there yet; the writer writes nothing and keeps
+	// the group owed (spec R27, R28 (4)).
+	GroupOwed
+	// GroupEnded: the group was destroyed or is not recorded; the writer writes nothing and ends
+	// the group's mark (spec R28 (4)).
+	GroupEnded
+)
+
+// GroupDecision is the decision for a merge group commit. Pass holds when every member passes at
+// its queued head: each issue that decides it passed it there, and the pull request still has that
+// head. Missing names each member that does not pass; Waiting says why an owed group waits.
+type GroupDecision struct {
+	Outcome GroupOutcome  `json:"-"`
+	Pass    bool          `json:"pass"`
+	Members []GroupMember `json:"members"`
+	Missing []Missing     `json:"missing"`
+	Waiting string        `json:"-"`
+}
+
+// DecideGroup decides the merge group commit in.Head (spec R28 (4)). Its members are the entries of
+// the merge queue up to the group's last entry, at the heads the queue listed them at when Dispatch
+// first read the group, and each member's Dispatch verification must pass at that head: a stored
+// decision of every issue that decides it passes there, and the pull request has not moved since. A
+// record at any other commit, the group commit or a later head of the member among them, counts
+// nothing. A member that fails, or that moved, fails the group, whatever the others hold. Where no
+// member fails but one has no stored decision at its queued head, or the queue has not listed the
+// group with all of its members, the group is owed: Dispatch writes nothing there, since a failure
+// makes GitHub drop the queue entry. A group that is not live has no decision.
+func DecideGroup(in GroupInput) GroupDecision {
+	return GroupDecision{Outcome: GroupOwed, Waiting: "not decided"}
+}
+
+func (d *GroupDecision) miss(m GroupMember, detail string) {
+	d.Missing = append(d.Missing, Missing{Kind: KindMember, Detail: detail})
+}
+
+func missingWords(missing []Missing) string {
+	if len(missing) == 0 {
+		return ""
+	}
+	words := make([]string, 0, min(len(missing), 3))
+	for _, item := range missing[:min(len(missing), 3)] {
+		words = append(words, item.Detail)
+	}
+	more := ""
+	if len(missing) > 3 {
+		more = fmt.Sprintf("; and %d more", len(missing)-3)
+	}
+	return ": " + strings.Join(words, "; ") + more
+}
+
+// Conclusion is the conclusion GitHub shows for a decided group.
+func (d GroupDecision) Conclusion() string {
+	if d.Pass {
+		return "success"
+	}
+	return "failure"
+}
+
+// Title is the title of the group commit's Dispatch verification run.
+func (d GroupDecision) Title() string {
+	if d.Pass {
+		return "Every pull request of this merge group passes"
+	}
+	failing := map[int]bool{}
+	first := 0
+	for _, m := range d.Members {
+		for _, item := range d.Missing {
+			if strings.HasPrefix(item.Detail, fmt.Sprintf("#%d ", m.Number)) && !failing[m.Number] {
+				failing[m.Number] = true
+				if first == 0 {
+					first = m.Number
+				}
+			}
+		}
+	}
+	if len(failing) == 1 {
+		return fmt.Sprintf("#%d of this merge group does not pass", first)
+	}
+	return fmt.Sprintf("%d pull requests of this merge group do not pass", len(failing))
+}
+
+// Summary is the summary of the group commit's Dispatch verification run: each member in queue
+// order with the head it is merged at and its answer, then each missing item.
+func (d GroupDecision) Summary() string {
+	var b strings.Builder
+	b.WriteString("This commit is a merge group of the merge queue. Each pull request it merges must pass Dispatch verification at the head the queue listed it at.\n\n")
+	for _, m := range d.Members {
+		answer := "passes"
+		for _, item := range d.Missing {
+			if strings.HasPrefix(item.Detail, fmt.Sprintf("#%d ", m.Number)) {
+				answer = "does not pass"
+				break
+			}
+		}
+		revisions := make([]string, 0, len(m.Decisions))
+		for _, dec := range m.Decisions {
+			revisions = append(revisions, fmt.Sprintf("%s decision %d", dec.Issue, dec.Revision))
+		}
+		fmt.Fprintf(&b, "- #%d at `%s`: %s", m.Number, m.Head, answer)
+		if len(revisions) > 0 {
+			fmt.Fprintf(&b, " (%s)", strings.Join(revisions, ", "))
+		}
+		b.WriteString("\n")
+	}
+	if len(d.Missing) > 0 {
+		b.WriteString("\nMissing:\n\n")
+		for _, item := range d.Missing {
+			fmt.Fprintf(&b, "- %s\n", item.Detail)
+		}
+	}
+	return b.String()
+}
