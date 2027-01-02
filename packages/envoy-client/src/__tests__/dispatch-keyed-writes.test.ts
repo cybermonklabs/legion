@@ -428,11 +428,7 @@ describe("DispatchClient's writes", () => {
       )
     ).toEqual([]);
     const unlisted = changes.filter(({ route }) => route === undefined).map(({ by }) => by);
-    expect([...new Set(unlisted)].sort()).toEqual([
-      "acceptCommentDelivery",
-      "reportUnsubscribeRequest",
-      "writePersonWait",
-    ]);
+    expect([...new Set(unlisted)].sort()).toEqual(["reportUnsubscribeRequest", "writePersonWait"]);
     const keys = changes.flatMap(({ key }) => (key === null ? [] : [key]));
     expect(new Set(keys).size).toBe(keys.length);
     expect([...new Set(changes.map(({ by }) => by))].sort()).toEqual([
@@ -512,7 +508,7 @@ describe("DispatchClient's writes", () => {
       new TypeError("fetch failed"),
       refusal(503, "UNAVAILABLE", "dispatch is restarting"),
       json(routeAnswer("POST /api/v2/projects/{key}/artifacts", { artifact: { id: "doc-1" } })),
-      json(routeAnswer("POST /api/v1/artifacts/{id}/edits", { applied: 1 })),
+      json(routeAnswer("POST /api/v2/artifacts/{id}/edits", { applied: 1 })),
       json(posted),
     ]);
     const dispatch = client(fetchImpl, pacing().retry);

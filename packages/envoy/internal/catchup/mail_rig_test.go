@@ -574,6 +574,13 @@ func (h *mailHub) lastNumber() uint64 {
 	return info.State.LastSeq
 }
 
+func (h *mailHub) storedAt(number uint64) time.Time {
+	h.t.Helper()
+	message, err := h.stored.GetMsg(bus.Stream, number)
+	require.NoError(h.t, err)
+	return message.Time
+}
+
 func (h *mailHub) says(subject string) uint64 {
 	h.t.Helper()
 	ack, err := h.log.stored.Publish(subject, []byte("{}"))

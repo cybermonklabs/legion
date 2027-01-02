@@ -109,7 +109,7 @@ DISPATCH_WEB = 'packages/dispatch'
 DISPATCH_TEST_INPUTS = {
     'bazel/sh': {'browser_cover_pod_test'},
     'packages/contracts': {
-        'e2e_cross_build_roster', 'expert_path_access_test', 'fake_broker_pane_sessions_test', 'harness_restart_test',
+        'e2e_cross_build_roster', 'expert_path_access_test', 'harness_restart_test',
         'heavy_bodies_digests_test', 'hookless_reset_test', 'local_instance_support_test', 'preview_copy_test',
         'preview_first_word_timing_test', 'preview_links_seed_test', 'referenced_by_reading_test',
         'stub_recordings_test',
@@ -121,7 +121,7 @@ DISPATCH_TEST_INPUTS = {
     'packages/design': {'route_budget_test'},
     'packages/envoy/scripts': {'pg_url_test', 'release_smoke_test'},
     'packages/test-fixtures': {
-        'fake_broker_pane_sessions_test', 'fake_github_pull_ids_test', 'harness_restart_test',
+        'fake_github_pull_ids_test', 'harness_restart_test',
         'hookless_reset_test', 'listening_addr_test', 'preview_links_seed_test', 'release_smoke_test',
         'run_server_test', 'stub_recordings_test',
     },
@@ -230,6 +230,8 @@ FENCE_INPUTS = {FENCE, 'tests/models', *(DISPATCH + '/' + name for name in (
 ))}
 AGENT_SESSION = 'packages/daemon/internal/core/agentsession'
 AGENT_SESSION_LEAN = AGENT_SESSION + '/lean'
+# Any package of the daemon can take an advisory lock of a new class.
+LOCK_CLASSES = 'packages/daemon/internal/platform/pg/lockorder'
 # legion-store-check refuses a migration that it would apply to a store with data when its reviewed.json does not list
 # it with the sha256 of its SQL, as store.Migrations gives it, without the lines that begin with --. The migrations
 # package holds that SQL, and the store package changes the SQL of one and opens the store that the check reads, so a
@@ -295,6 +297,7 @@ RELATED_TESTS = {
     FENCE: {'formal_model_dispatch_fence'},
     SERVED_ROUTES: {'no_database_test'},
     AGENT_SESSION_LEAN: {'step_agentsession_fixed_seed_test', 'step_agentsession_test'},
+    LOCK_CLASSES: {'lockorder_test'},
     'packages/daemon': {'worker_omp_pin_test'},
     'packages/daemon/cmd/legiond': {'legiond_test'},
     'packages/envoy/infra/core': {'core_test'},
@@ -686,7 +689,7 @@ def workspace_manifest(paths):
 def reads_dispatch_graph(changed, old_tree, dispatch_inputs):
     """Whether a required selection reads the comparison base's graph of the small tests of packages/dispatch: the
     change has an input of the graph and does not already select each package whose tests the graph serves."""
-    graphed = {DISPATCH_WEB, *(label_package(label) for label in GRAPH_TESTS)}
+    graphed = {DISPATCH_WEB, *(table_name(label_package(label)) for label in GRAPH_TESTS)}
     return (DISPATCH_WEB in old_tree and bool(dispatch_inputs) and
             not graphed <= {table_name(package) for package in changed})
 
@@ -799,6 +802,8 @@ def related_targets(changed, definitions, script_tests, census):
         targets[SERVED_ROUTES] = RELATED_TESTS[SERVED_ROUTES]
     if any(within(name, AGENT_SESSION) for name in changed):
         targets[AGENT_SESSION_LEAN] = RELATED_TESTS[AGENT_SESSION_LEAN]
+    if 'tests/models' in changed or any(within(name, 'packages/daemon') for name in changed):
+        targets[LOCK_CLASSES] = RELATED_TESTS[LOCK_CLASSES]
     if changed & {'', 'bazel/tools'}:
         targets['packages/daemon'] = RELATED_TESTS['packages/daemon']
     if GRANT in changed:
@@ -1868,7 +1873,7 @@ def select(base, head, mode='required'):
         # Without a test of GRAPH_TESTS, each selection takes every test of the graph. So a change that could remove or
         # rename one of the base's, tag it manual or make it large, and each label that the change adds to
         # ROUTE_CENSUSES, must keep it or make it a test that the required job runs (check_graph_tests).
-        watched = graphed if macros else {label for label in graphed if label_package(label) in changed}
+        watched = graphed if macros else {label for label in graphed if table_name(label_package(label)) in changed}
         added = added_graph_tests(base, head)
         watched |= added
         if macros:
