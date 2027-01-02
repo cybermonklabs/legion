@@ -20,7 +20,7 @@ export const credentialPendingQuery = () =>
     enabled: holdsList,
     queryKey: ["credential-pending"],
     queryFn: () => api.getCredentialPending(),
-    refetchInterval: (query) => (holdsList(query) ? CREDENTIAL_POLL_INTERVAL_MS : false),
+    refetchInterval: false,
     refetchOnWindowFocus: "always",
   });
 
