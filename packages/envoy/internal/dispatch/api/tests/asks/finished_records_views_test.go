@@ -118,7 +118,7 @@ func TestFinishedRecordsHideRunsOfARevokedTeam(t *testing.T) {
 		`update workflow_task_attempts set team_project = 'HID' where issue_key = $1 and id = $2`, native, nativeRun)
 	rateRetro(t, handler, "LEG", positional, positionalRun, 1, 3, positionalReason)
 	apitest.SeedExec(t, db, "retain the positional run as written by the foreign daemon",
-		`update workflow_nodes set made_by = '{"kind":"session","id":"legion-daemon:HID"}' where kind = 'step' and id = $1`, positionalRun)
+		`update graph_nodes set made_by = '{"kind":"session","id":"legion-daemon:HID"}' where kind = 'step' and id = $1`, positionalRun)
 	rateRetro(t, handler, "LEG", local, localRun, 1, 5, "Visible local retro.")
 	for i, key := range issues {
 		apitest.CloseIssueAt(t, handler, db, key, apitest.At(20+i))

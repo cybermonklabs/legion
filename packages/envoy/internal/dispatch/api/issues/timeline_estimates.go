@@ -121,7 +121,7 @@ const estimateClockSQL = `
 				then (n.attributes->>'started_at')::timestamptz end as started,
 			case when pg_input_is_valid(n.attributes->>'ended_at', 'timestamptz')
 				then (n.attributes->>'ended_at')::timestamptz end as ended
-		from workflow_step_order o join workflow_nodes n on n.kind = 'step' and n.id = o.id collate "default"
+		from workflow_step_order o join graph_nodes n on n.kind = 'step' and n.id = o.id collate "default"
 		where (o.issue, o.task) = (w.issue, w.task) and ` + estimatePositionVisible + `
 		offset 0
 	) s
@@ -197,9 +197,9 @@ var estimateAtStartSQL = `
 		from cuts c
 		left join lateral (
 			select ` + store.CastableUUID(`coalesce(recorded.to_id, n.attributes->>'artifact_id')`) + ` as id
-			from workflow_tuples edge join workflow_nodes n on (n.kind, n.id) = (edge.from_kind, edge.from_id)
+			from graph_tuples edge join graph_nodes n on (n.kind, n.id) = (edge.from_kind, edge.from_id)
 			left join lateral (
-				select t.to_id from workflow_tuples t
+				select t.to_id from graph_tuples t
 				where t.from_kind = 'plan' and t.from_id = n.id and t.kind = 'artifact_id' and t.to_kind = 'value'
 					and t.asserted and t.at <= c.started
 				order by t.seq desc limit 1

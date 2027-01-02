@@ -90,7 +90,7 @@ func TestIssueTimelineRunsAndFoldedSpansLeaveOutAPrivateAgentsRunAndGiveNoReport
 		writeTimelineReportedRun(t, tour, issue, "public-"+issue, start, shown)
 		id := writeTimelineReportedRun(t, tour, issue, "private-"+issue, start.Add(20*time.Minute), hidden)
 		apitest.SeedExec(t, tour.Database, "a private project's agent wrote the run", `
-			update workflow_nodes set made_by = jsonb_build_object('kind', 'session', 'id', $3::text, 'project', $2::text)
+			update graph_nodes set made_by = jsonb_build_object('kind', 'session', 'id', $3::text, 'project', $2::text)
 			where kind = 'step' and id = $1`, id, privateProject, "private-"+issue)
 	}
 
@@ -272,14 +272,14 @@ func writeTimelineEndedRuns(t *testing.T, database *store.Store, issue string, s
 	t.Helper()
 	apitest.SeedExec(t, database, fmt.Sprintf("record %d ended runs of %s", count, issue), `
 		with recorded as (
-			insert into workflow_nodes (kind, id, supertag, state, visibility, attributes, made_at, made_by, source_event)
+			insert into graph_nodes (kind, id, supertag, state, visibility, attributes, made_at, made_by, source_event)
 			select 'step', gen_random_uuid()::text, 'step', 'live', 'project', jsonb_build_object(
 				'issue', $1::text, 'generation', 1, 'task', 'work', 'kind', 'step', 'step', 1, 'role', 'implementer',
 				'session', 'worker-' || k, 'started_at', $2::timestamptz + k * interval '1 minute',
 				'ended_at', $2::timestamptz + (k + 1) * interval '1 minute', 'result', 'passed'),
 				$2::timestamptz, jsonb_build_object('kind', 'session', 'id', 'legion-daemon'), 0
 			from generate_series(1, $3::int) k returning kind, id, made_at, made_by)
-		insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 		select kind, id, 'part_of', 'issue', $1::text, made_at, made_by, 0 from recorded`, issue, start, count)
 }
 

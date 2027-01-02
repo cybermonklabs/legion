@@ -129,12 +129,12 @@ func above(t *testing.T, database *store.Store, key string) (issues int, top str
 const advancingStatement = `
 	with recursive stated as (
 		select distinct on (t.from_id, t.to_id) t.from_id as key, t.to_id as priority, t.asserted
-		from priority_tuples t
+		from graph_tuples t
 		where t.from_kind = 'issue' and t.kind = 'advances' and t.to_kind = 'priority'
 		order by t.from_id, t.to_id, t.seq desc
 	), live as (
 		select s.key, s.priority from stated s
-		join priority_nodes n on n.kind = 'priority' and n.id = s.priority and n.state = 'live'
+		join graph_nodes n on n.kind = 'priority' and n.id = s.priority and n.state = 'live'
 		where s.asserted
 	), spread as (
 		select key, priority, 0 as depth from live
@@ -664,7 +664,7 @@ func holdsItsAccessTree(t *testing.T, profile Profile, issues, levels, private i
 	} {
 		var priorities []string
 		if err := database.Pool.QueryRow(context.Background(), `
-			select coalesce(array_agg(to_id order by to_id), '{}') from priority_tuples
+			select coalesce(array_agg(to_id order by to_id), '{}') from graph_tuples
 			where from_kind = 'issue' and from_id = $1 and kind = 'advances' and asserted`, stated.key).Scan(&priorities); err != nil {
 			t.Fatalf("read the advances relations of %s: %v", stated.key, err)
 		}

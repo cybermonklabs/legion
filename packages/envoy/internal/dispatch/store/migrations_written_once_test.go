@@ -130,6 +130,9 @@ var writtenAgainBy = map[string]string{
 	"20270101185000_event_delivery_state_only.up.sql":       "the release before runs with the first forms, which also read and write the old columns of events, and the later ones leave those columns out",
 	"20270102030034_graph_edges_one_name.up.sql":            "the first form names four links as the builds before read them, and only a build that reads both names may run beside the later one",
 	"20270102044500_graph_edges_one_reply.up.sql":           "the first form gives a reply two links as the builds before read them, and only a build that reads a reply with one link may run beside the later one",
+	"20270102110300_priority_tuples_view.up.sql":            "the first forms read the old table or do nothing while its triggers run, and the later ones read the same rows in the graph",
+	"20270102110400_workflow_nodes_view.up.sql":             "the first forms read the old table or do nothing while its triggers run, and the later ones read the same rows in the graph",
+	"20270102110500_workflow_tuples_view.up.sql":            "the first forms read the old table or do nothing while its triggers run, and the later ones read the same rows in the graph",
 }
 
 // writtenForDirectPosts adds what the files of the direct posts write again, by the reason that they share.

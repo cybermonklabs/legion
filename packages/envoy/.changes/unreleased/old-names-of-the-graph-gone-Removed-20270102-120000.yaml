@@ -1,0 +1,9 @@
+kind: Removed
+body: |-
+  The views `priority_nodes`, `priority_tuples`, `workflow_nodes` and `workflow_tuples` are gone, and so
+  are the job that copied these records into the graph and its triggers' functions. A query of your own reads
+  `graph_nodes` and `graph_tuples` instead, where `kind` or `from_kind` says to which of the records a
+  row belongs. Every Dispatch process has to run the release before this one first.
+time: 2027-01-02T12:00:00Z
+custom:
+  Issue: INFRA-10503

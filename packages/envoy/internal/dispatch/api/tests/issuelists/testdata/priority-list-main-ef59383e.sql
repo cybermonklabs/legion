@@ -16,7 +16,7 @@ with recursive priority_page as materialized (
 		else 10
 		end, m.rank, m.created_at, m.issue_key) as place
 		from priority_members m
-		where m.priority_id = $1 and (not $2::boolean or m.closed_at is null) and exists (select from priority_nodes live where live.kind = 'priority'
+		where m.priority_id = $1 and (not $2::boolean or m.closed_at is null) and exists (select from graph_nodes live where live.kind = 'priority'
 			and live.id = $1 and live.state = 'live')) p
 		left join artifacts spec on spec.is_primary and spec.issue_key = p.key collate "C"
 		left join issue_resolved r on r.issue_key = p.key collate "C"
@@ -111,7 +111,7 @@ with recursive priority_page as materialized (
 			       array_agg(m.priority_id collate "C") filter (where m.own) as ids,
 			       array_agg(m.priority_id collate "C") filter (where m.inherited) as inherited
 			from priority_members m
-			join priority_nodes live on live.kind = 'priority' and live.id = m.priority_id
+			join graph_nodes live on live.kind = 'priority' and live.id = m.priority_id
 			and live.state = 'live'
 			where m.priority_id <> $1
 			  and m.issue_key collate "C" in (select key collate "C" from priority_page)
@@ -119,7 +119,7 @@ with recursive priority_page as materialized (
 		) other_adv on other_adv.issue_key = p.key collate "C"
 		left join (
 			select t.from_id collate "C" as issue_key, max(t.seq) as revision
-			from priority_tuples t
+			from graph_tuples t
 			where t.from_kind = 'issue' and t.kind = 'advances'
 			  and t.to_kind = 'priority'
 			  and t.from_id collate "C" in (select key collate "C" from priority_page)

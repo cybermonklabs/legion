@@ -339,7 +339,7 @@ func seedProductionCountsCorpus(t *testing.T, database *store.Store) {
 	if err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `
 			alter table issues disable trigger user;
-			alter table priority_tuples disable trigger user;
+			alter table graph_tuples disable trigger user;
 			insert into issues (key, project_key, number, title, parent_key, created_by, rank)
 			select 'PROD-' || n,
 			       'PROD',
@@ -365,7 +365,7 @@ func seedProductionCountsCorpus(t *testing.T, database *store.Store) {
 			return fmt.Errorf("deepen corpus trees: %w", err)
 		}
 		if _, err := tx.Exec(ctx, `
-			insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 			select 'issue',
 			       case when n = 1 then 'PROD-1' else 'PROD-' || (2977 + n) end,
 			       'advances',
@@ -382,7 +382,7 @@ func seedProductionCountsCorpus(t *testing.T, database *store.Store) {
 		if _, err := tx.Exec(ctx, `
 			select priority_members_recompute((select array_agg(key) from issues), null, false);
 			alter table issues enable trigger user;
-			alter table priority_tuples enable trigger user;
+			alter table graph_tuples enable trigger user;
 		`); err != nil {
 			return fmt.Errorf("store the corpus's membership: %w", err)
 		}

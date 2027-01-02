@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -25,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -795,8 +797,8 @@ var checksums = []struct {
 	{"issue_links", `issue_key, kind, target_key, created_at`},
 	{"issue_components", `issue_key, mode, reason, created_at, updated_at`},
 	{"issue_component_members", `issue_key, project_key, component_id`},
-	{"priority_nodes", `kind, id, supertag, visibility, state, attributes::text, made_at, made_by::text, source_event`},
-	{"priority_tuples", `seq, from_kind, from_id, kind, to_kind, to_id, at, who::text, source_event, asserted`},
+	{"graph_nodes", `kind, id, supertag, visibility, state, attributes::text, made_at, made_by::text, source_event, project_key`},
+	{"graph_tuples", `row_number() over (order by seq), from_kind, from_id, kind, to_kind, to_id, at, who::text, source_event, asserted`},
 	{"components", `project_key, id, title, prose, parent, snapshot_id, source_id`},
 	{"component_depends", `project_key, from_id, to_id`},
 	{"artifacts", `id::text, issue_key, project_key, slug, name, kind, is_primary, created_at, ref_key, last_seq`},
@@ -841,8 +843,6 @@ var checksums = []struct {
 	{"legion_settings", `project, state_url, created_by::text, updated_at`},
 	{"legion_observations", `id, project, issue_key, field, value::text, observed_at`},
 	{"legion_current", `project, issue_key, field, value::text, observed_at`},
-	{"workflow_nodes", `kind, id, supertag, visibility, state, attributes::text, made_at, made_by::text, source_event`},
-	{"workflow_tuples", `seq, from_kind, from_id, kind, to_kind, to_id, at, who::text, source_event, asserted`},
 	{"issue_facts", `project_key, issue_key, opened_at, closed_at, hours_by_phase::text, work_hours, review_rounds,
 		root_key, tree_depth, slot_hours, waiting_reason, work_first_at, work_last_at, updated_at,
 		backlog_or_icebox_hours, queued_hours, started_at, merged_at, bars::text, idle_by_role::text,
@@ -852,6 +852,11 @@ var checksums = []struct {
 	{"issue_filings", `issue_key, project_key, filed_at, filer_role, filer_issue, filer_phase, class, root_key, written_build`},
 	{"session_titles", `session_id, title, titled_at`},
 	{"issue_sessions", `issue_key, session_id, first_at`},
+}
+
+var rowsTheSeedNumbersInOneOrder = map[string]string{
+	"graph_nodes":  "kind in (" + store.QuoteLiterals(store.WorkRecordKinds[:]) + ")",
+	"graph_tuples": "from_kind in (" + store.QuoteLiterals(store.WorkRecordKinds[:]) + ") or to_kind = '" + prioritystore.KindPriority + "'",
 }
 
 func assertSameChecksums(t *testing.T, first, second *store.Store) {
@@ -876,8 +881,8 @@ func checksumsOf(database *store.Store) ([]string, error) {
 		summing.Go(func() error {
 			query := fmt.Sprintf(
 				`select coalesce(md5(string_agg(row_text, '|' order by row_text)), 'empty')
-				 from (select concat_ws(':', %s) as row_text from %s) sample`,
-				item.columns, pgx.Identifier{item.table}.Sanitize())
+				 from (select concat_ws(':', %s) as row_text from %s where %s) sample`,
+				item.columns, pgx.Identifier{item.table}.Sanitize(), cmp.Or(rowsTheSeedNumbersInOneOrder[item.table], "true"))
 			if err := database.Pool.QueryRow(ctx, query).Scan(&sums[index]); err != nil {
 				return fmt.Errorf("checksum %s: %w", item.table, err)
 			}

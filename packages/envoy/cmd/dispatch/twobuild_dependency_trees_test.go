@@ -379,7 +379,7 @@ func (d projectDaemons) planNeeding(t *testing.T, project, issue, needed string)
 		body: jsonBody(t, map[string]any{"source": "default", "generation": 1, "tasks": []map[string]any{
 			apitest.GraphTask("work", "dispatch://"+needed),
 		}}),
-		stored: `select from workflow_nodes where kind = 'plan' and attributes->>'issue' = $1 and attributes @> jsonb_build_object(
+		stored: `select from graph_nodes where kind = 'plan' and attributes->>'issue' = $1 and attributes @> jsonb_build_object(
 			'tasks', jsonb_build_array(jsonb_build_object('qualified_needs', jsonb_build_array(jsonb_build_object('issue', $2::text)))))`,
 		names: []any{issue, needed},
 	}

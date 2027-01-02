@@ -78,7 +78,7 @@ func heldPlan(t *testing.T, pool *store.Pool, id string) Plan {
 	t.Helper()
 	var attributes []byte
 	if err := pool.QueryRow(context.Background(),
-		`select attributes from workflow_nodes where kind = $1 and id = $2`, KindPlan, id).Scan(&attributes); err != nil {
+		`select attributes from graph_nodes where kind = $1 and id = $2`, KindPlan, id).Scan(&attributes); err != nil {
 		t.Fatalf("read the node of plan %s: %v", id, err)
 	}
 	plan, err := planFrom(id, attributes)
@@ -101,7 +101,7 @@ func TestAPlanIsANodePartOfItsIssue(t *testing.T) {
 	}
 
 	var kind, supertag string
-	if err := pool.QueryRow(context.Background(), `select kind, supertag from workflow_nodes where id = $1`, id).Scan(&kind, &supertag); err != nil {
+	if err := pool.QueryRow(context.Background(), `select kind, supertag from graph_nodes where id = $1`, id).Scan(&kind, &supertag); err != nil {
 		t.Fatalf("read the plan's node: %v", err)
 	}
 	if kind != KindPlan || supertag != KindPlan {

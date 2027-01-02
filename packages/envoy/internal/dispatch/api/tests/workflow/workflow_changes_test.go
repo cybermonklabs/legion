@@ -28,7 +28,7 @@ type workflowChangeRead struct {
 
 func retimeWrites(t *testing.T, database *store.Store, kind, id string, times ...time.Time) {
 	t.Helper()
-	rows, err := database.Pool.Query(t.Context(), `select distinct at from workflow_tuples where from_kind = $1 and from_id = $2 order by at`, kind, id)
+	rows, err := database.Pool.Query(t.Context(), `select distinct at from graph_tuples where from_kind = $1 and from_id = $2 order by at`, kind, id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +47,7 @@ func retimeWrites(t *testing.T, database *store.Store, kind, id string, times ..
 		t.Fatalf("%s %s holds %d writes, want %d", kind, id, len(written), len(times))
 	}
 	for i, at := range written {
-		apitest.SeedExec(t, database, "retime a workflow write", `update workflow_tuples set at = $4 where from_kind = $1 and from_id = $2 and at = $3`, kind, id, at, times[i])
+		apitest.SeedExec(t, database, "retime a workflow write", `update graph_tuples set at = $4 where from_kind = $1 and from_id = $2 and at = $3`, kind, id, at, times[i])
 	}
 }
 
@@ -74,7 +74,7 @@ func TestWorkflowChangesListThePlanAndAcceptanceWritesOfADay(t *testing.T) {
 	})
 	privateAcceptance := apitest.StartRun(t, handler, "WF", issue, "a", "acceptance", 2, 1, apitest.At(20))
 	apitest.SeedExec(t, database, "an acceptance run made by the private project's daemon",
-		`update workflow_nodes set made_by = '{"kind": "session", "id": "legion-daemon:PRIV"}' where kind = 'step' and id = $1`, privateAcceptance)
+		`update graph_nodes set made_by = '{"kind": "session", "id": "legion-daemon:PRIV"}' where kind = 'step' and id = $1`, privateAcceptance)
 
 	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
 	retimeWrites(t, database, "plan", plan, day.Add(9*time.Hour))
@@ -153,7 +153,7 @@ func TestWorkflowChangesAnswersEachWriteOnce(t *testing.T) {
 		"result": "passed", "ended_at": apitest.At(15),
 	})
 
-	rows, err := database.Pool.Query(t.Context(), `select from_kind, from_id, at, count(*) from workflow_tuples
+	rows, err := database.Pool.Query(t.Context(), `select from_kind, from_id, at, count(*) from graph_tuples
 		where (from_kind = 'plan' and from_id = $1) or (from_kind = 'step' and from_id = $2)
 		group by 1, 2, 3 order by 3, 1, 2`, plan, acceptance)
 	if err != nil {

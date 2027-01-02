@@ -136,7 +136,7 @@ const continuationFilterValuesStatement = `
 	               offset (select greatest(issues / 2 - 1, 0) from n) limit 1),
 	             (select closed_at from issues where closed_at is not null order by closed_at desc
 	               offset (select greatest(issues / 10 - 1, 0) from n) limit 1)],
-	       array(select id from priority_nodes where kind = 'priority' order by id),
+	       array(select id from graph_nodes where kind = 'priority' order by id),
 	       (select percentile_disc(0.5) within group (order by closed_at) from issues),
 	       array(select key from issues order by md5(key), key limit $1)`
 

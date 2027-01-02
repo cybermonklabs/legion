@@ -1,9 +1,9 @@
-// Package workflowstore is the one place in the tree that writes `workflow_nodes` and
-// `workflow_tuples`: an issue's steps, plans and milestones. A run is one node of kind KindStep,
-// a plan one node of kind KindPlan, and a milestone one node of kind KindMilestone. A `part_of`
-// relation places each node under its issue. Each field is an attribute, stated by one value tuple
-// and held on the node row, which is the projection of its tuples. Nothing here updates a tuple
-// and nothing deletes one.
+// Package workflowstore is the one place in the tree that writes an issue's steps, plans and
+// milestones, which are nodes and tuples of the graph and go there through graphstore.ChangeNode.
+// A run is one node of kind KindStep, a plan one node of kind KindPlan, and a milestone one node of
+// kind KindMilestone. A `part_of` relation places each node under its issue. Each field is an
+// attribute, stated by one value tuple and held on the node row, which is the projection of its
+// tuples. Nothing here updates a tuple and nothing deletes one.
 //
 // The Legion daemon writes a run twice, at its start and at its end, under one id, and the two
 // writes can arrive in either order, or more than once; the rating of a retro is a third write of
@@ -84,8 +84,8 @@ const KindValue = "value"
 // node, to the issue; RelationReports is written once, by the write that sets a run's report, to
 // the handoff the ending role's completion named.
 const (
-	RelationPartOf  = "part_of"
-	RelationReports = "reports"
+	RelationPartOf  = graphstore.TuplePartOf
+	RelationReports = graphstore.TupleReports
 )
 
 // Visibility and state, the two base attributes every node carries. A run and a plan are visible
@@ -228,10 +228,10 @@ var (
 // StartCommit and EndCommit are the commits the task's head was at when the run started and when it
 // ended, and FixCheck is the block id of the CI check a fix run fixes. PullRequest is the pull
 // request the run worked on, nil where the node holds none. MadeBy is the actor whose write made
-// the node (workflow_nodes.made_by): a legion-daemon session for a run the daemon recorded, and a
+// the node (graph_nodes.made_by): a legion-daemon session for a run the daemon recorded, and a
 // person, with the session it acted through, for an acceptance the assignee recorded
 // (PutOwnAcceptance).
-// MadeAt is the first write's time (workflow_nodes.made_at); a retry does not move it.
+// MadeAt is the first write's time (graph_nodes.made_at); a retry does not move it.
 type Step struct {
 	ID, Issue, Project, Task, Kind, Role, Type, Agent, Session, Model, SetModel, Profile, Result, Report string
 	StartCommit, EndCommit, FixCheck                                                                     string

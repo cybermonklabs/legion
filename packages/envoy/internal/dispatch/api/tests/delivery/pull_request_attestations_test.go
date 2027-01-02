@@ -264,7 +264,7 @@ func TestALaterVerdictIsPublishedUnderEveryEarlierPullRequest(t *testing.T) {
 		s.require(a, failure)
 		var distinct int
 		err := db.Pool.QueryRow(s.t.Context(), `
-			select count(distinct attributes->>'pull_request') from workflow_nodes
+			select count(distinct attributes->>'pull_request') from graph_nodes
 			where kind = 'attestation_run' and attributes->>'issue' = $1
 		`, s.issue).Scan(&distinct)
 		if err != nil || distinct != 2 {
@@ -407,7 +407,7 @@ func installAttestationWakeProbe(t *testing.T, db *store.Store) {
 			insert into test_attestation_wakes values (new.kind, new.attributes->>'issue');
 			return new;
 		end $$;
-		create trigger test_capture_attestation_wake after update on workflow_nodes
+		create trigger test_capture_attestation_wake after update on graph_nodes
 		for each row when (new.kind in ('attestation', 'pull_request_attestation', 'attestation_run'))
 		execute function test_capture_attestation_wake();
 	`)
@@ -417,9 +417,9 @@ func removeAttestationRuns(t *testing.T, pool *store.Pool, issue string) {
 	t.Helper()
 	_, err := pool.Exec(context.Background(), `
 		with removed as (
-			delete from workflow_nodes where kind = 'attestation_run' and attributes->>'issue' = $1 returning id
+			delete from graph_nodes where kind = 'attestation_run' and attributes->>'issue' = $1 returning id
 		)
-		delete from workflow_tuples using removed where from_kind = 'attestation_run' and from_id = removed.id
+		delete from graph_tuples using removed where from_kind = 'attestation_run' and from_id = removed.id
 	`, issue)
 	if err != nil {
 		t.Fatal(err)

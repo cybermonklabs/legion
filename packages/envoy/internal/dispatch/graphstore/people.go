@@ -20,6 +20,8 @@ const (
 	TupleDeliveredTo = "delivered_to"
 	TupleHeldBy      = "held_by"
 	TuplePartOf      = "part_of"
+	TupleAdvances    = "advances"
+	TupleReports     = "reports"
 	TupleAliasOf     = "alias_of"
 	TupleRecordedAs  = "recorded_as"
 )

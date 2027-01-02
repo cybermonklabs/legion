@@ -28,9 +28,7 @@ func TestAPastReadShowsAWaitingPostToNobodyThatItOnlyNames(t *testing.T) {
 	// The event is for everybody here, so that what a reader misses is the post.
 	withoutStamps := func(statement string) {
 		t.Helper()
-		if err := storetest.RunScript(t.Context(), database.Pool, `begin; set local session_replication_role = replica; `+statement+`; commit`); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
+		storetest.PastTheTriggers(t, database, "write past the stamps", statement)
 	}
 	withoutStamps(`update events set subject_project = 'DIRPUB', owner = null, parties = null, target_project_keys = '{}', target_owner_required = false, target_parties = '{}' where type = 'comment.created'`)
 	request := storetest.Request(t, database).Pool

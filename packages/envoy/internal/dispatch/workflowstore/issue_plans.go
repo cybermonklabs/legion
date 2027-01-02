@@ -32,8 +32,8 @@ func NewestPlan(ctx context.Context, q store.Queryer, issue string) (*Plan, erro
 func NewestPlans(ctx context.Context, q store.Queryer, issues []string) (map[string]*Plan, error) {
 	rows, err := q.Query(ctx, `
 		select t.to_id, n.id, n.attributes, n.made_at
-		from workflow_tuples t
-		join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
+		from graph_tuples t
+		join graph_nodes n on n.kind = t.from_kind and n.id = t.from_id
 		where t.to_kind = '`+KindIssue+`' and t.to_id = any($1) and t.kind = '`+RelationPartOf+`'
 			and t.from_kind = '`+KindPlan+`' and t.asserted
 	`, issues)
@@ -72,7 +72,7 @@ func NewestPlans(ctx context.Context, q store.Queryer, issues []string) (map[str
 // in its canonical spelling, as PutPlan stores it. It reads the one node row by its key.
 func PlanOfIssue(ctx context.Context, q store.Queryer, issue, id string) (Plan, bool, error) {
 	rows, err := q.Query(ctx, `
-		select attributes from workflow_nodes where kind = '`+KindPlan+`' and id = $1
+		select attributes from graph_nodes where kind = '`+KindPlan+`' and id = $1
 	`, id)
 	if err != nil {
 		return Plan{}, false, fmt.Errorf("read plan %s of %s: %w", id, issue, err)
@@ -141,26 +141,26 @@ func (plans IssuePlans) SelectedPlan() *MadePlan {
 // is read from its tuple, with its document version from the tuple the same write appended. An
 // issue Legion never ran answers none.
 //
-// It answers each `part_of` tuple of a plan node into an issue of keys (workflow_tuples_inbound,
+// It answers each `part_of` tuple of a plan node into an issue of keys (graph_tuples_as_of_in,
 // whose predicate the literal to_kind implies) with its node's row and each of the node's `tasks`
-// and `version` value tuples (workflow_tuples_values, keyed by the node and the two literal kinds),
+// and `version` value tuples (graph_tuples_values, keyed by the node and the two literal kinds),
 // or one row with no tuple for a node that holds neither, each tuple's value cast to what it holds.
 // Go pairs a `tasks` tuple with the `version` tuples of its moment (pairedVersions): a join of the
 // two in the statement read a node's `version` tuples once for each of its `tasks` tuples, and a
 // join of them through common table expressions made the planner scan an expression again for each
 // row.
 //
-// Its bound, in rows read: of workflow_tuples, the `part_of` tuples of the issues' plan nodes
+// Its bound, in rows read: of graph_tuples, the `part_of` tuples of the issues' plan nodes
 // (one for each node answered) and each answered node's `tasks` and `version` tuples once; of
-// workflow_nodes, one row for each node answered, by its key.
+// graph_nodes, one row for each node answered, by its key.
 func IssuesPlans(ctx context.Context, q store.Queryer, keys []string) (map[string]IssuePlans, error) {
 	rows, err := q.Query(ctx, `
 		select t.seq, t.to_id, n.id, n.attributes, n.made_at,
 			case when v.kind = '`+AttributeTasks+`' then v.to_id::jsonb end,
 			case when v.kind = '`+AttributeVersion+`' then v.to_id::bigint end,
 			v.at
-		from workflow_tuples t join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
-		left join workflow_tuples v on v.from_kind = n.kind and v.from_id = n.id
+		from graph_tuples t join graph_nodes n on n.kind = t.from_kind and n.id = t.from_id
+		left join graph_tuples v on v.from_kind = n.kind and v.from_id = n.id
 			and v.kind in ('`+AttributeTasks+`', '`+AttributeVersion+`') and v.to_kind = '`+KindValue+`' and v.asserted
 		where t.to_kind = '`+KindIssue+`' and t.to_id = any($1) and t.kind = '`+RelationPartOf+`'
 			and t.from_kind = '`+KindPlan+`' and t.asserted

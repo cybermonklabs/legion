@@ -15,7 +15,7 @@ func (s *Store) FillWorkflowStepOrder(ctx context.Context) error {
 	locking := s.locking.ForRun()
 	for {
 		var done bool
-		err := locking.RetryTableLockTimeouts(ctx, "the workflow step order fill", "workflow_nodes", func(ctx context.Context) error {
+		err := locking.RetryTableLockTimeouts(ctx, "the workflow step order fill", "graph_nodes", func(ctx context.Context) error {
 			return pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 				if _, err := tx.Exec(ctx, `set local lock_timeout = '500ms'`); err != nil {
 					return err
@@ -24,7 +24,7 @@ func (s *Store) FillWorkflowStepOrder(ctx context.Context) error {
 				if err := tx.QueryRow(ctx, `select after_id, done from public.workflow_step_fill where singleton for update`).Scan(&after, &done); err != nil || done {
 					return err
 				}
-				rows, err := tx.Query(ctx, `select id from public.workflow_nodes where kind = 'step' and id > $1 order by id limit 128 for no key update`, after)
+				rows, err := tx.Query(ctx, `select id from public.graph_nodes where kind = 'step' and id > $1 order by id limit 128 for no key update`, after)
 				if err != nil {
 					return err
 				}

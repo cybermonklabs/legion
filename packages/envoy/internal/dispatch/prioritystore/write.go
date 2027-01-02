@@ -9,63 +9,41 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+// Create writes a new live priority. It refuses the id of one that the store holds, also of a removed one.
 func Create(ctx context.Context, tx pgx.Tx, id string, values Attributes, actor model.Actor, at time.Time) error {
-	attributes, err := json.Marshal(values)
-	if err != nil {
-		return fmt.Errorf("encode the attributes of priority %s: %w", id, err)
-	}
-	writer, err := json.Marshal(actor)
-	if err != nil {
-		return fmt.Errorf("encode the writer of priority %s: %w", id, err)
-	}
-	var written string
-	err = tx.QueryRow(ctx, `
-		insert into priority_nodes (`+nodeColumns+`)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-		on conflict (kind, id) do nothing
-		returning id
-	`, KindPriority, id, KindPriority, VisibilityProject, StateLive, attributes, at, writer, NoEvent).Scan(&written)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return fmt.Errorf("write priority %s: %w", id, ErrPriorityExists)
-	}
-	if err != nil {
-		return fmt.Errorf("write priority %s: %w", id, err)
-	}
-	tuples := make([]Tuple, 0, 6)
-	tuples = append(tuples,
-		valueTuple(id, AttributeVisibility, VisibilityProject, actor, at),
-		valueTuple(id, AttributeState, StateLive, actor, at))
-	all := AttributesPatch{Title: &values.Title, Description: &values.Description, Owner: &values.Owner, Rank: &values.Rank}
-	return appendTuples(ctx, tx, appendAttributeTuples(tuples, id, all, actor, at))
+	patch := AttributesPatch{Title: &values.Title, Description: &values.Description, Owner: &values.Owner, Rank: &values.Rank}
+	target := targetOf(id)
+	target.Make, target.New = &graphstore.NewNode{At: at, By: actor}, true
+	return changePriority(ctx, tx, target, func(graphstore.HeldNode) (graphstore.NodeChange, error) {
+		return patchOf(id, patch, actor, at, valueTuple(id, AttributeVisibility, VisibilityProject, actor, at), valueTuple(id, AttributeState, StateLive, actor, at))
+	})
 }
 
+// SetAttributes sets the fields that patch names on a live priority.
 func SetAttributes(ctx context.Context, tx pgx.Tx, id string, patch AttributesPatch, actor model.Actor, at time.Time) error {
 	if patch == (AttributesPatch{}) {
 		return nil
 	}
-	attributes, err := json.Marshal(patch)
-	if err != nil {
-		return fmt.Errorf("encode the attributes of priority %s: %w", id, err)
-	}
-	if err := moveNode(ctx, tx, `attributes = priority_nodes.attributes || $2::jsonb`, liveRow, id, attributes); err != nil {
-		return err
-	}
-	var tuples [4]Tuple
-	return appendTuples(ctx, tx, appendAttributeTuples(tuples[:0], id, patch, actor, at))
+	return changePriority(ctx, tx, targetOf(id), func(held graphstore.HeldNode) (graphstore.NodeChange, error) {
+		if held.State != StateLive {
+			return graphstore.NodeChange{}, graphstore.ErrNoNode
+		}
+		return patchOf(id, patch, actor, at)
+	})
 }
 
+// SetState removes a live priority, or brings any priority back to live.
 func SetState(ctx context.Context, tx pgx.Tx, id, state string, actor model.Actor, at time.Time) error {
-	rows := liveRow
-	if state == StateLive {
-		rows = anyRow
-	}
-	if err := moveNode(ctx, tx, `state = $2`, rows, id, state); err != nil {
-		return err
-	}
-	return appendTuples(ctx, tx, []Tuple{valueTuple(id, AttributeState, state, actor, at)})
+	return changePriority(ctx, tx, targetOf(id), func(held graphstore.HeldNode) (graphstore.NodeChange, error) {
+		if held.State != StateLive && state != StateLive {
+			return graphstore.NodeChange{}, graphstore.ErrNoNode
+		}
+		return graphstore.NodeChange{State: state, Tuples: []graphstore.Tuple{valueTuple(id, AttributeState, state, actor, at)}}, nil
+	})
 }
 
 func Advance(ctx context.Context, tx pgx.Tx, issueKey, id string, actor model.Actor, at time.Time) error {
@@ -77,35 +55,39 @@ func Retract(ctx context.Context, tx pgx.Tx, issueKey, id string, actor model.Ac
 }
 
 func relate(ctx context.Context, tx pgx.Tx, issueKey, id string, asserted bool, actor model.Actor, at time.Time) error {
-	return appendTuples(ctx, tx, []Tuple{{
-		FromKind: KindIssue, FromID: issueKey, Kind: RelationAdvances,
+	if err := graphstore.Write(ctx, tx, nil, []graphstore.Tuple{{
+		FromKind: KindIssue, FromID: issueKey, Kind: graphstore.LinkAdvances,
 		ToKind: KindPriority, ToID: id,
 		At: at, Who: actor, SourceEvent: NoEvent, Asserted: asserted,
-	}})
-}
-
-const (
-	liveRow = ` and state = '` + StateLive + `'`
-	anyRow  = ``
-)
-
-func moveNode(ctx context.Context, tx pgx.Tx, assignment, rows, id string, value any) error {
-	var written string
-	err := tx.QueryRow(ctx, `
-		update priority_nodes set `+assignment+`
-		where kind = '`+KindPriority+`' and id = $1`+rows+`
-		returning id
-	`, id, value).Scan(&written)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return fmt.Errorf("write priority %s: %w", id, ErrNoPriority)
-	}
-	if err != nil {
-		return fmt.Errorf("write priority %s: %w", id, err)
+	}}); err != nil {
+		return fmt.Errorf("relate %s to priority %s: %w", issueKey, id, err)
 	}
 	return nil
 }
 
-func appendAttributeTuples(tuples []Tuple, id string, patch AttributesPatch, actor model.Actor, at time.Time) []Tuple {
+func targetOf(id string) graphstore.NodeTarget {
+	return graphstore.NodeTarget{Type: graphstore.TypePriority, ID: id}
+}
+
+func changePriority(ctx context.Context, tx pgx.Tx, target graphstore.NodeTarget, judge func(graphstore.HeldNode) (graphstore.NodeChange, error)) error {
+	_, _, err := graphstore.ChangeNode(ctx, tx, target, judge)
+	switch {
+	case errors.Is(err, graphstore.ErrNodeExists):
+		err = ErrPriorityExists
+	case errors.Is(err, graphstore.ErrNoNode):
+		err = ErrNoPriority
+	}
+	if err != nil {
+		return fmt.Errorf("write priority %s: %w", target.ID, err)
+	}
+	return nil
+}
+
+func patchOf(id string, patch AttributesPatch, actor model.Actor, at time.Time, facts ...graphstore.Tuple) (graphstore.NodeChange, error) {
+	attributes, err := json.Marshal(patch)
+	if err != nil {
+		return graphstore.NodeChange{}, fmt.Errorf("encode the attributes: %w", err)
+	}
 	for _, field := range [...]struct {
 		name  string
 		value *string
@@ -116,62 +98,16 @@ func appendAttributeTuples(tuples []Tuple, id string, patch AttributesPatch, act
 		{AttributeTitle, patch.Title},
 	} {
 		if field.value != nil {
-			tuples = append(tuples, valueTuple(id, field.name, *field.value, actor, at))
+			facts = append(facts, valueTuple(id, field.name, *field.value, actor, at))
 		}
 	}
-	return tuples
+	return graphstore.NodeChange{Attributes: attributes, Tuples: facts}, nil
 }
 
-func valueTuple(id, attribute, value string, actor model.Actor, at time.Time) Tuple {
-	return Tuple{
-		FromKind: KindPriority, FromID: id, Kind: attribute,
+func valueTuple(id, attribute, value string, actor model.Actor, at time.Time) graphstore.Tuple {
+	return graphstore.Tuple{
+		FromKind: KindPriority, FromID: id, Attribute: attribute,
 		ToKind: KindValue, ToID: value,
 		At: at, Who: actor, SourceEvent: NoEvent, Asserted: true,
 	}
-}
-
-func appendTuples(ctx context.Context, tx pgx.Tx, tuples []Tuple) error {
-	if len(tuples) == 0 {
-		return nil
-	}
-	args, err := tupleParams(tuples)
-	if err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `
-		insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-		select * from unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[],
-			$6::timestamptz[], $7::jsonb[], $8::bigint[], $9::boolean[])
-	`, args...); err != nil {
-		return fmt.Errorf("append priority tuples: %w", err)
-	}
-	return nil
-}
-
-func tupleParams(tuples []Tuple) ([]any, error) {
-	fromKinds := make([]string, len(tuples))
-	fromIDs := make([]string, len(tuples))
-	kinds := make([]string, len(tuples))
-	toKinds := make([]string, len(tuples))
-	toIDs := make([]string, len(tuples))
-	at := make([]time.Time, len(tuples))
-	who := make([][]byte, len(tuples))
-	events := make([]int64, len(tuples))
-	asserted := make([]bool, len(tuples))
-	for index, tuple := range tuples {
-		fromKinds[index] = tuple.FromKind
-		fromIDs[index] = tuple.FromID
-		kinds[index] = tuple.Kind
-		toKinds[index] = tuple.ToKind
-		toIDs[index] = tuple.ToID
-		at[index] = tuple.At
-		writer, err := json.Marshal(tuple.Who)
-		if err != nil {
-			return nil, fmt.Errorf("encode the writer of a %s tuple on %s: %w", tuple.Kind, tuple.FromID, err)
-		}
-		who[index] = writer
-		events[index] = tuple.SourceEvent
-		asserted[index] = tuple.Asserted
-	}
-	return []any{fromKinds, fromIDs, kinds, toKinds, toIDs, at, who, events, asserted}, nil
 }

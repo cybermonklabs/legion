@@ -172,7 +172,7 @@ func selectedWorkflowChildBindings(ctx context.Context, q store.Queryer, plans .
 	}
 	rows, err := q.Query(ctx, `
 		select n.id, task->>'id', task->>'child_issue'
-		from workflow_nodes n cross join lateral jsonb_array_elements(n.attributes->'tasks') task
+		from graph_nodes n cross join lateral jsonb_array_elements(n.attributes->'tasks') task
 		where n.kind = 'plan' and n.id = any($1) and nullif(task->>'child_issue', '') is not null`, ids)
 	if err != nil {
 		return nil, err

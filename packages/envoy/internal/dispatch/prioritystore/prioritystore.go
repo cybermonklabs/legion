@@ -15,7 +15,7 @@ const (
 
 const KindValue = "value"
 
-const RelationAdvances = "advances"
+const RelationAdvances = graphstore.TupleAdvances
 
 const (
 	VisibilityProject = "project"

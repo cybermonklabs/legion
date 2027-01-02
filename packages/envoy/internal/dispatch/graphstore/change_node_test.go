@@ -119,6 +119,8 @@ func TestAChangeOfANodeIsRefusedWhole(t *testing.T) {
 		t.Fatal(err)
 	}
 	own := errors.New("the caller's own refusal")
+	withdrawn, caused := stepFact("held", "task", "t"), stepFact("held", "task", "t")
+	withdrawn.Asserted, caused.SourceEvent = false, 7
 	held := NodeTarget{Type: TypeStep, ID: "held"}
 	for name, refused := range map[string]struct {
 		target NodeTarget
@@ -126,17 +128,22 @@ func TestAChangeOfANodeIsRefusedWhole(t *testing.T) {
 		is     error
 		says   string
 	}{
-		"a new node that stands":          {target: NodeTarget{Type: TypeStep, ID: "held", Make: maker, New: true}, judge: answering(one), is: ErrNodeExists},
-		"a node that is not there":        {target: NodeTarget{Type: TypeStep, ID: "missing"}, judge: answering(one), is: ErrNoNode},
-		"the judge's refusal":             {target: NodeTarget{Type: TypeStep, ID: "fresh", Make: maker}, judge: func(HeldNode) (NodeChange, error) { return NodeChange{}, own }, is: own},
-		"a kind that Write writes":        {target: NodeTarget{Type: TypeIssue, ID: "CORE-1", Make: maker}, judge: answering(NodeChange{}), says: "Write writes every other"},
-		"a field without its fact":        {target: held, judge: answering(NodeChange{Attributes: []byte(`{"task":"t"}`)}), says: "sets task and states no fact of it"},
-		"a state without its fact":        {target: held, judge: answering(NodeChange{State: StateGone}), says: "sets state and states no fact of it"},
-		"a state that no node has":        {target: held, judge: answering(NodeChange{State: "lost", Tuples: []Tuple{stepFact("held", "state", "lost")}}), is: ErrInvalidAttributeValue},
-		"a field that the type lacks":     {target: held, judge: answering(NodeChange{Attributes: []byte(`{"colour":"red"}`), Tuples: []Tuple{stepFact("held", "colour", "red")}}), says: "colour"},
-		"a link of no declared kind":      {target: held, judge: answering(NodeChange{Tuples: []Tuple{{FromKind: KindStep, FromID: "held", ToKind: KindIssue, ToID: "CORE-1", At: recordTime, Who: recordMaker, Asserted: true}}}), says: "has no declared kind"},
-		"a fact of another node":          {target: held, judge: answering(NodeChange{Tuples: []Tuple{stepFact("other", "task", "t")}}), says: "facts of its own node alone"},
-		"a value of another kind of JSON": {target: held, judge: answering(NodeChange{Attributes: []byte(`{"generation":"two"}`), Tuples: []Tuple{stepFact("held", "generation", "two")}}), says: "generation"},
+		"a new node that stands":            {target: NodeTarget{Type: TypeStep, ID: "held", Make: maker, New: true}, judge: answering(one), is: ErrNodeExists},
+		"a node that is not there":          {target: NodeTarget{Type: TypeStep, ID: "missing"}, judge: answering(one), is: ErrNoNode},
+		"the judge's refusal":               {target: NodeTarget{Type: TypeStep, ID: "fresh", Make: maker}, judge: func(HeldNode) (NodeChange, error) { return NodeChange{}, own }, is: own},
+		"a kind that Write writes":          {target: NodeTarget{Type: TypeIssue, ID: "CORE-1", Make: maker}, judge: answering(NodeChange{}), says: "Write writes every other"},
+		"a field without its fact":          {target: held, judge: answering(NodeChange{Attributes: []byte(`{"task":"t"}`)}), says: "sets task and states no fact of it"},
+		"a state without its fact":          {target: held, judge: answering(NodeChange{State: StateGone}), says: "sets state and states no fact of it"},
+		"a state that no node has":          {target: held, judge: answering(NodeChange{State: "lost", Tuples: []Tuple{stepFact("held", "state", "lost")}}), is: ErrInvalidAttributeValue},
+		"a field that its fact contradicts": {target: held, judge: answering(NodeChange{Attributes: []byte(`{"task":"t"}`), Tuples: []Tuple{stepFact("held", "task", "u")}}), says: `sets task to "t" and states the fact "u"`},
+		"a field whose fact is withdrawn":   {target: held, judge: answering(NodeChange{Attributes: []byte(`{"task":"t"}`), Tuples: []Tuple{withdrawn}}), says: "sets task and states no fact of it"},
+		"a state that its fact contradicts": {target: held, judge: answering(NodeChange{State: StateGone, Tuples: []Tuple{stepFact("held", "state", StateLive)}}), says: `sets state to "gone" and states the fact "live"`},
+		"a fact that names an event":        {target: held, judge: answering(NodeChange{Tuples: []Tuple{caused}}), says: "names event 7"},
+		"a new node without its maker":      {target: NodeTarget{Type: TypeStep, ID: "fresh", New: true}, judge: answering(NodeChange{}), says: "a new node needs what it is made with"},
+		"a field that the type lacks":       {target: held, judge: answering(NodeChange{Attributes: []byte(`{"colour":"red"}`), Tuples: []Tuple{stepFact("held", "colour", "red")}}), says: "colour"},
+		"a link of no declared kind":        {target: held, judge: answering(NodeChange{Tuples: []Tuple{{FromKind: KindStep, FromID: "held", ToKind: KindIssue, ToID: "CORE-1", At: recordTime, Who: recordMaker, Asserted: true}}}), says: "has no declared kind"},
+		"a fact of another node":            {target: held, judge: answering(NodeChange{Tuples: []Tuple{stepFact("other", "task", "t")}}), says: "facts of its own node alone"},
+		"a value of another kind of JSON":   {target: held, judge: answering(NodeChange{Attributes: []byte(`{"generation":"two"}`), Tuples: []Tuple{stepFact("held", "generation", "two")}}), says: "generation"},
 	} {
 		_, _, err := changeNode(t, database, refused.target, refused.judge)
 		switch {
@@ -163,9 +170,24 @@ func TestAChangeOfANodeIsRefusedWhole(t *testing.T) {
 
 func TestTheSecondChangeOfANodeReadsWhatTheFirstWrote(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
+	maker := &NewNode{At: recordTime, By: recordMaker}
+	t.Run("a node that the first makes", func(t *testing.T) {
+		t.Parallel()
+		secondChangeReadsTheFirst(t, storetest.Open(t), NodeTarget{Type: TypeStep, ID: "s1", Make: maker})
+	})
+	t.Run("a node that stands", func(t *testing.T) {
+		t.Parallel()
+		database := storetest.Open(t)
+		if _, _, err := changeNode(t, database, NodeTarget{Type: TypeStep, ID: "s1", Make: maker}, answering(NodeChange{})); err != nil {
+			t.Fatal(err)
+		}
+		secondChangeReadsTheFirst(t, database, NodeTarget{Type: TypeStep, ID: "s1"})
+	})
+}
+
+func secondChangeReadsTheFirst(t *testing.T, database *store.Store, target NodeTarget) {
+	t.Helper()
 	ctx := testwait.Context(t)
-	target := NodeTarget{Type: TypeStep, ID: "s1", Make: &NewNode{At: recordTime, By: recordMaker}}
 	first, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)

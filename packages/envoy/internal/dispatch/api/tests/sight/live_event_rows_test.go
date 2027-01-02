@@ -89,7 +89,7 @@ func ruledEventsOf(t *testing.T, f *routedrives.SightFixture) []ruledEvent {
 			payload: map[string]any{"references_changed": []map[string]any{{"kind": "ask", "id": question, "artifact_id": seen.Document}}}},
 			ruledRow{"asks", "project_key", question, ""}, question, false},
 		{plantedEvent{name: "an earlier run of a step", kind: model.StepRecordedEventType, payload: map[string]any{"id": second, "issue": seen.Issue, "attempt": 2}},
-			ruledRow{"workflow_nodes", "", first, ""}, `"attempt":2`, false},
+			ruledRow{"graph_nodes", "", first, ""}, `"attempt":2`, false},
 		{plantedEvent{name: "the document of a question", kind: "ask.opened", payload: asked}, ruledRow{"artifacts", "subject_project", spec, ""}, `"anchor_artifact":{`, false},
 		{plantedEvent{name: "the event that opened a question", kind: "ask.answered", payload: answered},
 			ruledRow{"events", "subject_project", strconv.FormatInt(opening, 10), ""}, `"opened_event_id":` + strconv.FormatInt(opening, 10), true},

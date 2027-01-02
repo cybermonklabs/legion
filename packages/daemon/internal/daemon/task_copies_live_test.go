@@ -176,10 +176,10 @@ func (l *taskCopiesLive) deleteSelectedPlan(id string, count int) {
 	if deleted, err := tx.Exec(ctx, `delete from workflow_task_slots where issue_key = $1 and task_id <> '@plan'`, l.key); err != nil || deleted.RowsAffected() != int64(count) {
 		l.t.Fatalf("delete the fixture's %d selected task slots: %v (%v)", count, deleted, err)
 	}
-	if deleted, err := tx.Exec(ctx, `delete from workflow_tuples where (from_kind = 'plan' and from_id = $1) or (to_kind = 'plan' and to_id = $1)`, id); err != nil || deleted.RowsAffected() == 0 {
+	if deleted, err := tx.Exec(ctx, `delete from graph_tuples where (from_kind = 'plan' and from_id = $1) or (to_kind = 'plan' and to_id = $1)`, id); err != nil || deleted.RowsAffected() == 0 {
 		l.t.Fatalf("delete the fixture's selected plan facts: %v (%v)", deleted, err)
 	}
-	if deleted, err := tx.Exec(ctx, `delete from workflow_nodes where kind = 'plan' and id = $1`, id); err != nil || deleted.RowsAffected() != 1 {
+	if deleted, err := tx.Exec(ctx, `delete from graph_nodes where kind = 'plan' and id = $1`, id); err != nil || deleted.RowsAffected() != 1 {
 		l.t.Fatalf("delete the fixture's selected plan record: %v (%v)", deleted, err)
 	}
 	if err := tx.Commit(ctx); err != nil {

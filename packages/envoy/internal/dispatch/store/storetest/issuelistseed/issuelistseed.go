@@ -349,7 +349,7 @@ var derivedTriggers = []struct{ table, name string }{
 	{"issues", "issues_issue_resolved_insert"},
 	{"issues", "issues_priority_members_insert"},
 	{"issue_components", "issue_components_issue_resolved"},
-	{"priority_tuples", "priority_tuples_priority_members"},
+	{"graph_tuples", "graph_priority_members"},
 	{"events", "events_session_title"},
 	{"events", "events_controller_feed_lock"},
 	{"events", "events_controller_feed"},
@@ -716,12 +716,12 @@ func (l *layout) writePriorities(ctx context.Context, tx pgx.Tx) error {
 			})
 		}
 	}
-	if err := copyRows(ctx, tx, "priority_nodes", []string{
+	if err := copyRows(ctx, tx, "graph_nodes", []string{
 		"kind", "id", "supertag", "visibility", "state", "attributes", "made_at", "made_by", "source_event",
 	}, nodes); err != nil {
 		return err
 	}
-	return copyRows(ctx, tx, "priority_tuples", []string{
+	return copyRows(ctx, tx, "graph_tuples", []string{
 		"from_kind", "from_id", "kind", "to_kind", "to_id", "at", "who", "source_event", "asserted",
 	}, tuples)
 }

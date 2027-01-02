@@ -1354,7 +1354,7 @@ func tenfoldCountsCountWhatTheFormsKeep(t *testing.T, db *store.Store, corpus is
 		whole[route+"advances"] = other("advances= with whole chains", `
 			with recursive stated as (
 				select distinct on (t.from_id) t.from_id as key, t.asserted
-				from priority_tuples t
+				from graph_tuples t
 				where t.from_kind = 'issue' and t.kind = 'advances' and t.to_kind = 'priority' and t.to_id = $2
 				order by t.from_id, t.seq desc
 			), below as (
@@ -2375,7 +2375,7 @@ func TestThePrivateProjectHidesItselfFromTheTokensAlone(t *testing.T) {
 	write(`insert into people (email) select 'person-' || n from generate_series(0, 7) n`)
 	write(`insert into projects (key, name, default_assignee) values ('P01', 'P01', 'person-0'), ('P02', 'P02', 'person-0'),
 		('P03', 'P03', 'person-0'), ('P04', 'P04', 'person-0'), ('P05', 'P05', 'person-0')`)
-	write(`insert into priority_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+	write(`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 		values ('priority', 'priority-01', 'priority', 'project', 'live',
 			'{"description": "What priority-01 is for.", "owner": "person-0", "rank": "s01", "title": "Priority 01"}',
 			now(), '{"kind": "user", "id": "person-0"}', 0)`)
@@ -2385,7 +2385,7 @@ func TestThePrivateProjectHidesItselfFromTheTokensAlone(t *testing.T) {
 		from (values ('P02-1', null, 0), ('P02-2', null, null), ('P02-3', null, null), ('P03-1', null, 0), ('P03-2', null, null),
 			('P04-1', null, 0), ('P05-1', null, 0), ('P01-1', 'P02-1', null), ('P01-2', 'P03-1', null), ('P01-3', 'P05-1', null),
 			('P01-4', null, null)) v (key, parent, priority)`)
-	write(`insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+	write(`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 		select 'issue', s.key, 'advances', 'priority', 'priority-01', now(), '{"kind": "user", "id": "person-0"}', 0, true
 		from unnest(array['P02-1', 'P03-1', 'P04-1', 'P05-1']) as s (key)`)
 	corpus := issuelistseed.Corpus{

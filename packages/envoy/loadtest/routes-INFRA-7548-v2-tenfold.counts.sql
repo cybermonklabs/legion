@@ -204,13 +204,13 @@ with recursive readable as (
 	select p.key from projects p where p.visibility = 'public'
 ), stated as (
 	select distinct on (t.from_id) t.from_id as key, t.asserted
-	from priority_tuples t
+	from graph_tuples t
 	where t.from_kind = 'issue' and t.kind = 'advances' and t.to_kind = 'priority' and t.to_id = :'largest_priority'
 	order by t.from_id, t.seq desc
 ), seeds as (
 	select s.key from stated s join issues i on i.key = s.key
 	where s.asserted and i.project_key in (select r.key from readable r) and exists (
-		select 1 from priority_nodes n where n.kind = 'priority' and n.id = :'largest_priority' and n.state = 'live')
+		select 1 from graph_nodes n where n.kind = 'priority' and n.id = :'largest_priority' and n.state = 'live')
 ), below as (
 	select s.key, 0 as depth from seeds s
 	union all
@@ -223,13 +223,13 @@ with recursive readable as (
 	select p.key from projects p where p.visibility = 'public'
 ), stated as (
 	select distinct on (t.from_id) t.from_id as key, t.asserted
-	from priority_tuples t
+	from graph_tuples t
 	where t.from_kind = 'issue' and t.kind = 'advances' and t.to_kind = 'priority' and t.to_id = :'largest_priority'
 	order by t.from_id, t.seq desc
 ), seeds as (
 	select s.key from stated s join issues i on i.key = s.key
 	where s.asserted and i.project_key in (select r.key from readable r) and exists (
-		select 1 from priority_nodes n where n.kind = 'priority' and n.id = :'largest_priority' and n.state = 'live')
+		select 1 from graph_nodes n where n.kind = 'priority' and n.id = :'largest_priority' and n.state = 'live')
 ), above as (
 	select s.key as start, p.key, 1 as depth
 	from seeds s join issues i on i.key = s.key join issues p on p.key = i.parent_key
@@ -378,13 +378,13 @@ with recursive readable as (
 	select p.key from projects p where p.visibility = 'public'
 ), stated as (
 	select distinct on (t.from_id) t.from_id as key, t.asserted
-	from priority_tuples t
+	from graph_tuples t
 	where t.from_kind = 'issue' and t.kind = 'advances' and t.to_kind = 'priority' and t.to_id = :'largest_priority'
 	order by t.from_id, t.seq desc
 ), seeds as (
 	select s.key from stated s join issues i on i.key = s.key
 	where s.asserted and i.project_key in (select r.key from readable r) and exists (
-		select 1 from priority_nodes n where n.kind = 'priority' and n.id = :'largest_priority' and n.state = 'live')
+		select 1 from graph_nodes n where n.kind = 'priority' and n.id = :'largest_priority' and n.state = 'live')
 ), below as (
 	select s.key, 0 as depth from seeds s
 	union all
@@ -398,13 +398,13 @@ with recursive readable as (
 	select p.key from projects p where p.visibility = 'public'
 ), stated as (
 	select distinct on (t.from_id) t.from_id as key, t.asserted
-	from priority_tuples t
+	from graph_tuples t
 	where t.from_kind = 'issue' and t.kind = 'advances' and t.to_kind = 'priority' and t.to_id = :'largest_priority'
 	order by t.from_id, t.seq desc
 ), seeds as (
 	select s.key from stated s join issues i on i.key = s.key
 	where s.asserted and i.project_key in (select r.key from readable r) and exists (
-		select 1 from priority_nodes n where n.kind = 'priority' and n.id = :'largest_priority' and n.state = 'live')
+		select 1 from graph_nodes n where n.kind = 'priority' and n.id = :'largest_priority' and n.state = 'live')
 ), above as (
 	select s.key as start, p.key, 1 as depth
 	from seeds s join issues i on i.key = s.key join issues p on p.key = i.parent_key
@@ -514,13 +514,13 @@ where i.key in (select start from climb where priority = 3);
 
 with recursive stated as (
 	select distinct on (t.from_id) t.from_id as key, t.asserted
-	from priority_tuples t
+	from graph_tuples t
 	where t.from_kind = 'issue' and t.kind = 'advances' and t.to_kind = 'priority' and t.to_id = :'largest_priority'
 	order by t.from_id, t.seq desc
 ), seeds as (
 	select s.key from stated s
 	where s.asserted and exists (
-		select 1 from priority_nodes n where n.kind = 'priority' and n.id = :'largest_priority' and n.state = 'live')
+		select 1 from graph_nodes n where n.kind = 'priority' and n.id = :'largest_priority' and n.state = 'live')
 ), below as (
 	select s.key, 0 as depth from seeds s
 	union all
@@ -530,13 +530,13 @@ select 'v2-listed-advances' as form, count(*) as total from issues i where i.key
 
 with recursive stated as (
 	select distinct on (t.from_id) t.from_id as key, t.asserted
-	from priority_tuples t
+	from graph_tuples t
 	where t.from_kind = 'issue' and t.kind = 'advances' and t.to_kind = 'priority' and t.to_id = :'largest_priority'
 	order by t.from_id, t.seq desc
 ), seeds as (
 	select s.key from stated s
 	where s.asserted and exists (
-		select 1 from priority_nodes n where n.kind = 'priority' and n.id = :'largest_priority' and n.state = 'live')
+		select 1 from graph_nodes n where n.kind = 'priority' and n.id = :'largest_priority' and n.state = 'live')
 ), above as (
 	select s.key as start, i.parent_key as key, 1 as depth
 	from seeds s join issues i on i.key = s.key
@@ -595,13 +595,13 @@ where i.project_key = :'big_project' and i.key in (select start from climb where
 
 with recursive stated as (
 	select distinct on (t.from_id) t.from_id as key, t.asserted
-	from priority_tuples t
+	from graph_tuples t
 	where t.from_kind = 'issue' and t.kind = 'advances' and t.to_kind = 'priority' and t.to_id = :'largest_priority'
 	order by t.from_id, t.seq desc
 ), seeds as (
 	select s.key from stated s
 	where s.asserted and exists (
-		select 1 from priority_nodes n where n.kind = 'priority' and n.id = :'largest_priority' and n.state = 'live')
+		select 1 from graph_nodes n where n.kind = 'priority' and n.id = :'largest_priority' and n.state = 'live')
 ), below as (
 	select s.key, 0 as depth from seeds s
 	union all
@@ -612,13 +612,13 @@ where i.project_key = :'big_project' and i.key in (select key from below);
 
 with recursive stated as (
 	select distinct on (t.from_id) t.from_id as key, t.asserted
-	from priority_tuples t
+	from graph_tuples t
 	where t.from_kind = 'issue' and t.kind = 'advances' and t.to_kind = 'priority' and t.to_id = :'largest_priority'
 	order by t.from_id, t.seq desc
 ), seeds as (
 	select s.key from stated s
 	where s.asserted and exists (
-		select 1 from priority_nodes n where n.kind = 'priority' and n.id = :'largest_priority' and n.state = 'live')
+		select 1 from graph_nodes n where n.kind = 'priority' and n.id = :'largest_priority' and n.state = 'live')
 ), above as (
 	select s.key as start, i.parent_key as key, 1 as depth
 	from seeds s join issues i on i.key = s.key
@@ -994,12 +994,12 @@ where i.project_key = :'big_project' and i.project_key in (select r.key from rea
 
 with recursive readable as (select p.key from projects p where p.visibility = 'public'), stated as (
 	select distinct on (t.from_id, t.to_id) t.from_id as key, t.to_id, t.asserted
-	from priority_tuples t where t.from_kind = 'issue' and t.kind = 'advances' and t.to_kind = 'priority'
+	from graph_tuples t where t.from_kind = 'issue' and t.kind = 'advances' and t.to_kind = 'priority'
 	order by t.from_id, t.to_id, t.seq desc
 ), below as (
 	select s.key, 0 as depth from stated s join issues i on i.key = s.key
 	where s.asserted and i.project_key in (select r.key from readable r)
-		and exists (select 1 from priority_nodes n where n.kind = 'priority' and n.id = s.to_id and n.state = 'live')
+		and exists (select 1 from graph_nodes n where n.kind = 'priority' and n.id = s.to_id and n.state = 'live')
 	union
 	select c.key, b.depth + 1 from below b join issues c on c.parent_key = b.key
 	where b.depth < 32 and c.project_key in (select r.key from readable r)
@@ -1009,12 +1009,12 @@ where i.project_key in (select r.key from readable r) and not exists (select 1 f
 
 with recursive readable as (select p.key from projects p where p.visibility = 'public'), stated as (
 	select distinct on (t.from_id, t.to_id) t.from_id as key, t.to_id, t.asserted
-	from priority_tuples t where t.from_kind = 'issue' and t.kind = 'advances' and t.to_kind = 'priority'
+	from graph_tuples t where t.from_kind = 'issue' and t.kind = 'advances' and t.to_kind = 'priority'
 	order by t.from_id, t.to_id, t.seq desc
 ), below as (
 	select s.key, 0 as depth from stated s join issues i on i.key = s.key
 	where s.asserted and i.project_key in (select r.key from readable r)
-		and exists (select 1 from priority_nodes n where n.kind = 'priority' and n.id = s.to_id and n.state = 'live')
+		and exists (select 1 from graph_nodes n where n.kind = 'priority' and n.id = s.to_id and n.state = 'live')
 	union
 	select c.key, b.depth + 1 from below b join issues c on c.parent_key = b.key
 	where b.depth < 32 and c.project_key in (select r.key from readable r)
@@ -1024,11 +1024,11 @@ where i.project_key = :'big_project' and i.project_key in (select r.key from rea
 
 with recursive stated as (
 	select distinct on (t.from_id, t.to_id) t.from_id as key, t.to_id, t.asserted
-	from priority_tuples t where t.from_kind = 'issue' and t.kind = 'advances' and t.to_kind = 'priority'
+	from graph_tuples t where t.from_kind = 'issue' and t.kind = 'advances' and t.to_kind = 'priority'
 	order by t.from_id, t.to_id, t.seq desc
 ), below as (
 	select s.key, 0 as depth from stated s where s.asserted
-		and exists (select 1 from priority_nodes n where n.kind = 'priority' and n.id = s.to_id and n.state = 'live')
+		and exists (select 1 from graph_nodes n where n.kind = 'priority' and n.id = s.to_id and n.state = 'live')
 	union
 	select c.key, b.depth + 1 from below b join issues c on c.parent_key = b.key where b.depth < 32
 )
@@ -1037,11 +1037,11 @@ where not exists (select 1 from below w where w.key = i.key);
 
 with recursive stated as (
 	select distinct on (t.from_id, t.to_id) t.from_id as key, t.to_id, t.asserted
-	from priority_tuples t where t.from_kind = 'issue' and t.kind = 'advances' and t.to_kind = 'priority'
+	from graph_tuples t where t.from_kind = 'issue' and t.kind = 'advances' and t.to_kind = 'priority'
 	order by t.from_id, t.to_id, t.seq desc
 ), below as (
 	select s.key, 0 as depth from stated s where s.asserted
-		and exists (select 1 from priority_nodes n where n.kind = 'priority' and n.id = s.to_id and n.state = 'live')
+		and exists (select 1 from graph_nodes n where n.kind = 'priority' and n.id = s.to_id and n.state = 'live')
 	union
 	select c.key, b.depth + 1 from below b join issues c on c.parent_key = b.key where b.depth < 32
 )

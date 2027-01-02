@@ -188,21 +188,6 @@ func (r *workerAloneRig) seedVersionPass() {
 	r.exec(`insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 2, 'The newest version.', '[]')`, id)
 }
 
-func (r *workerAloneRig) seedGraphCopy() {
-	r.t.Helper()
-	if err := pgx.BeginFunc(r.ctx, r.db.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(r.ctx, `set local session_replication_role = replica`); err != nil {
-			return err
-		}
-		_, err := tx.Exec(r.ctx, `
-			insert into priority_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
-			values ('priority', 'of-before-the-copy', 'priority', 'project', 'live', '{"title": "Of before the copy"}', now(), `+workerAloneActor+`, 0)`)
-		return err
-	}); err != nil {
-		r.t.Fatalf("seed a priority from before the copy: %v", err)
-	}
-}
-
 func (r *workerAloneRig) seedVersionWords() {
 	id := r.seedDocument("version-words", "A text that waits for its words.")
 	for _, table := range []string{"artifact_versions", "document_search"} {
@@ -293,11 +278,11 @@ func (r *workerAloneRig) seedTesterWait() {
 		textversionstest.InsertIssue(r.t, tx, 40, "Tester report waits for its checks")
 	})
 	const daemon = `'{"kind":"session","id":"legion-daemon:ACME"}'`
-	r.exec(`insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+	r.exec(`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 		values ('plan', 'worker-alone-tester-wait', 'plan', 'project', 'live',
 			jsonb_build_object('issue', $1::text, 'generation', 1, 'source', 'default', 'tasks', '[{"id":"test","role":"tester"}]'::jsonb),
 			now(), `+daemon+`, 0)`, workerAloneTesterWaitIssue)
-	r.exec(`insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+	r.exec(`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 		values ('plan', 'worker-alone-tester-wait', 'part_of', 'issue', $1, now(), `+daemon+`, 0, true)`, workerAloneTesterWaitIssue)
 	r.exec(`insert into workflow_task_slots (issue_key, task_key, task_id) values ($1, 'default/test', 'test')`, workerAloneTesterWaitIssue)
 	r.exec(`insert into workflow_task_attempts (issue_key, id, task_key, task_id, team_run, team_project, plan_id, plan_version, task)

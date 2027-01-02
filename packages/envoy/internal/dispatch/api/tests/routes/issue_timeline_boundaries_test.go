@@ -27,12 +27,12 @@ func TestIssueTimelineIncludesDocumentVersionAtSelectionTime(t *testing.T) {
 		"tasks": []map[string]any{{"id": "default", "steps": []string{"implementer"}}}})
 	apitest.SeedExec(t, tour.Database, "save the unmarked revision at the plan's selection time", `
 		update artifact_versions v set created_at = n.made_at
-		from workflow_nodes n where n.kind = 'plan' and n.id = $2 and v.artifact_id = $1 and v.number = 2`, doc.ID, plan.ID)
+		from graph_nodes n where n.kind = 'plan' and n.id = $2 and v.artifact_id = $1 and v.number = 2`, doc.ID, plan.ID)
 	var earlier, unmarked, selected time.Time
 	if err := tour.Database.Pool.QueryRow(t.Context(), `
 		select earlier.created_at, unmarked.created_at, n.made_at
 		from artifact_versions earlier join artifact_versions unmarked using (artifact_id)
-		join workflow_nodes n on n.kind = 'plan' and n.id = $2
+		join graph_nodes n on n.kind = 'plan' and n.id = $2
 		where earlier.artifact_id = $1 and earlier.number = 1 and unmarked.number = 2`, doc.ID, plan.ID).
 		Scan(&earlier, &unmarked, &selected); err != nil || !earlier.Before(selected) || !unmarked.Equal(selected) {
 		t.Fatalf("want revision one before selection and revision two at selection, got %s, %s, %s (%v)", earlier, unmarked, selected, err)

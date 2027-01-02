@@ -413,7 +413,7 @@ func writeListCorpus(t *testing.T, database *store.Store) error {
 	for _, stmt := range []string{
 		`alter table issues disable trigger issues_priority_members_insert`,
 		`alter table issues disable trigger issues_issue_resolved_insert`,
-		`alter table priority_tuples disable trigger priority_tuples_priority_members`,
+		`alter table graph_tuples disable trigger graph_priority_members`,
 	} {
 		if _, err := database.Pool.Exec(ctx, stmt); err != nil {
 			return fmt.Errorf("pause the projections' triggers for bulk seed: %w", err)
@@ -425,12 +425,12 @@ func writeListCorpus(t *testing.T, database *store.Store) error {
 		return fmt.Errorf("analyze embeddings after the first %d issues: %w", listCorpusAnalyzedAfter, err)
 	}
 	apitest.CopySeededRows(t, database, "issues", listCorpusIssueColumns, issues[listCorpusAnalyzedAfter:])
-	apitest.CopySeededRows(t, database, "priority_nodes", apitest.SeededNodeColumns, priorityRows)
-	apitest.CopySeededRows(t, database, "priority_tuples", apitest.SeededTupleColumns, tuples)
+	apitest.CopySeededRows(t, database, "graph_nodes", apitest.SeededNodeColumns, priorityRows)
+	apitest.CopySeededRows(t, database, "graph_tuples", apitest.SeededTupleColumns, tuples)
 	for _, stmt := range []string{
 		`alter table issues enable trigger issues_priority_members_insert`,
 		`alter table issues enable trigger issues_issue_resolved_insert`,
-		`alter table priority_tuples enable trigger priority_tuples_priority_members`,
+		`alter table graph_tuples enable trigger graph_priority_members`,
 	} {
 		if _, err := database.Pool.Exec(ctx, stmt); err != nil {
 			return fmt.Errorf("re-enable the projections' triggers after bulk seed: %w", err)
@@ -496,7 +496,7 @@ func writeListCorpus(t *testing.T, database *store.Store) error {
 	apitest.SettleSpeedCorpus(t, database)
 
 	live := 0
-	if err := database.Pool.QueryRow(ctx, `select count(*) from priority_nodes where state = 'live'`).Scan(&live); err != nil {
+	if err := database.Pool.QueryRow(ctx, `select count(*) from graph_nodes where kind = 'priority' and state = 'live'`).Scan(&live); err != nil {
 		return fmt.Errorf("count the corpus's live priorities: %w", err)
 	}
 	if live != listCorpusPriorities {

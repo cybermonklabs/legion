@@ -1245,7 +1245,7 @@ A write of an approved Going row that waited 10 seconds for other writes of its 
 `REQUEST_BODIES_BUSY` is a write whose large body found no room beside the others, or whose body stopped arriving.
 A series appears at the first refusal.
 
-Four series show how writes wait for their turn on an issue, a document or a project, labelled `writer`: `request` for a request that has committed nothing yet, `committed` for one that has, and `server` for the server's own writes.
+Four series show how writes wait for their turn on an issue, a document or a project, labelled `writer`: `request` for a request that has committed nothing yet, `committed` for one that has, and `server` for the server's own writes and a person's Inbox marks, which are not refused with `EDIT_QUEUE_FULL` and count in no queue's limit.
 `envoy_dispatch_owner_turn_wait_seconds` is a histogram of the time from a write's start to its turn, without the time in which an edit loads its document, also labelled `outcome`: `granted`, `expired` for a wait past its limit, `full` for too many waiting, or `failed`.
 No request has a limit, in time or in number, but the write of an approved Going row, so `full` stays at 0 and `expired` counts such rows alone.
 `envoy_dispatch_owner_turn_held_seconds` is a histogram of the time that a write kept its turn, and `envoy_dispatch_owner_turn_longest_wait_seconds` is the longest wait since the server started.
@@ -1813,7 +1813,7 @@ The recipients' catch-up runs in `api`, once before the process serves and then 
 A process counts each pool and listener once if any of its roles opens it.
 The floor is the smallest size Dispatch accepts; a dash means the size is fixed.
 A server divides its shared pool into a request pool and a system pool.
-The request pool runs callers' statements: today, what an open page shows in its events and in its live views of Legion, to every full member while a project is private, and to a limited member at any time.
+The request pool runs callers' statements: what an open page shows in its events and in its live views of Legion, to every full member while a project is private, and to a limited member at any time; a project's labels; an agent's stream history; the list of past searches; and the search coverage report, which reads its counts there as the tables' owner.
 It has four connections in a process whose roles include `api` or `rooms`, fewer in a shared pool of less than seven, and two in any other process.
 The system pool has the rest, at least three, and runs every other statement, those of the searches too.
 Once row security is on or a person is limited, the statements of the request pool run in the database role of requests, which the row policies hold.
@@ -1998,8 +1998,9 @@ It is a new-table migration: the release before it neither reads nor writes the 
 
 **Before this version first runs on a database of an older release, a restored backup included, run the older releases that the database still needs.**
 A database that a release before `legion-envoy-v79.6.0` created takes the steps below that start at "To upgrade an existing database", in their order.
-Step 5 of them runs `legion-envoy-v91.0.0`, and step 6 runs `legion-envoy-v102.0.0`.
+Step 5 of them runs `legion-envoy-v91.0.0`, step 6 runs `legion-envoy-v102.0.0`, and step 7 runs `legion-envoy-v103.0.0`.
 Any other database that `legion-envoy-v102.0.0` or a later release does not serve yet takes those steps without steps 3 and 4, and so does one that `legion-envoy-v102.0.0` serves while a query of step 5 still shows work.
+A database that `legion-envoy-v102.0.0` or a later release serves, and on which no query of step 5 shows work, takes steps 7 and 8 alone.
 An empty database needs no older release.
 
 `legion-envoy-v79.6.0` finishes one-time work that this version does not do.
@@ -2079,7 +2080,7 @@ A failed release pass fails `migrate` or that start in the same way, and during 
 A database that `legion-envoy-v79.6.0` or a later release created needs none of steps 3 and 4.
 This version does none of the work that they finish, and reads what that work wrote as complete.
 
-1. Stop the auto-deployer's service, where one runs ([its steps](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/deploy/README.md#auto-deployer)), and keep it stopped until step 7.
+1. Stop the auto-deployer's service, where one runs ([its steps](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/deploy/README.md#auto-deployer)), and keep it stopped until step 8.
    Its next pass replaces an older release with the newest image, even while the work is unfinished.
 
 2. Take a backup of the database.
@@ -2190,12 +2191,22 @@ This version does none of the work that they finish, and reads what that work wr
 6. Upgrade every Dispatch process to `legion-envoy-v102.0.0`.
    Where the copy of step 5 has not ended, the migration `20270101185000_event_delivery_state_only` fails with `event <id> has no row in event_delivery_state` and changes nothing: take step 5 again.
 
-7. Upgrade to this version, or start the auto-deployer's service again, which does it for you.
+7. Upgrade every Dispatch process to `legion-envoy-v103.0.0`, and keep it until this query answers `t`.
+   Its job copies the priorities, steps, plans, milestones and attestations into `graph_nodes` and `graph_tuples` ([The copy of the priorities and the work records into the graph](/legion/dispatch/server/backfills/#the-copy-of-the-priorities-and-the-work-records-into-the-graph)).
+
+   ```sql
+   select exists (select from table_copies where copy = 'graph_stores' and proved_at is not null);
+   ```
+
+   Where a release after that one and before this version already runs on every server, keep it, and go on once the query answers so.
+
+8. Upgrade to this version, or start the auto-deployer's service again, which does it for you.
    This version removes the columns of `events` that held how far the delivery of an event is.
    A process of a release before `legion-envoy-v102.0.0` cannot write an event beside it, even where that process starts.
    Where text of the older search upkeep still waits, the migration `20270101230811_older_search_work_refused` fails with `search work of <kind> <id> waits in the tables of the older search upkeep alone` and changes nothing: take step 5 again.
+   Where the copy of step 7 has not ended, a migration from `20270102110200_priority_nodes_view` to `20270102110500_workflow_tuples_view` fails with `<table> holds rows that the graph is not proved to hold` and leaves that table as it is: take step 7 again.
 
-This version goes back to `legion-envoy-v102.0.0` with no step, and to nothing older: that needs the backup from before the upgrade.
+This version goes back to `legion-envoy-v103.0.0` with no step, and to nothing older: that needs the backup from before the upgrade.
 
 A server's own backup or point-in-time recovery brings back its roles with the database; a dump does not.
 
@@ -2675,7 +2686,7 @@ autoscaler whose target is at zero.
 Once a new version has migrated, an image rollback runs against the migrated database: go back only
 to a version that [Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)
 allows, and otherwise fix the new version forward.
-Do not roll Dispatch back past `legion-envoy-v102.0.0` (`328134a6d864`), the rollback floor: an older build reads or writes columns of `events` that this version has removed.
+Do not roll Dispatch back past `legion-envoy-v103.0.0` (`675c7b75e01d`), the rollback floor: a build before `legion-envoy-v102.0.0` reads or writes columns of `events` that this version has removed, and no build before `legion-envoy-v103.0.0` is tested beside this version.
 
 Dispatch can start against a
 schema newer than its own, so an older server that starts is no proof that it is allowed. Some

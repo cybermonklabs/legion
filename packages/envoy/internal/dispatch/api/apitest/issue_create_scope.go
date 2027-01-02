@@ -4,6 +4,7 @@ package apitest
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -12,8 +13,7 @@ import (
 
 func IssueCreateRowCounts(t *testing.T, database *store.Store) map[string]int64 {
 	t.Helper()
-	workflowKinds := []string{graphstore.KindAttestation, graphstore.KindAttestationRun, graphstore.KindMilestone, graphstore.KindPlan,
-		graphstore.KindPullRequestAttestation, graphstore.KindStep}
+	workflowKinds := slices.DeleteFunc(slices.Clone(store.WorkRecordKinds[:]), func(kind string) bool { return kind == graphstore.KindPriority })
 	var issues, issueLinks, graphNodes, graphTuples int64
 	var events, issueExternalLinks, artifacts, nearCopyChecks int64
 	if err := database.Pool.QueryRow(context.Background(), `

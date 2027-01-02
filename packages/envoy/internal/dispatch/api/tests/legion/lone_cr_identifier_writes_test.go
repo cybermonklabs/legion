@@ -144,12 +144,12 @@ func TestIssueIdentifierWritesWarnOfALoneCR(t *testing.T) {
 					apitest.PutStepOK(t, handler, key, id, apitest.ImplementerStart(daemon))
 					response := apitest.PutCommits(t, handler, prefix, key, id, apitest.WithFields(apitest.StepIdentity(daemon), map[string]any{"fix_check": sent}))
 					record := apitest.DecodeBody[model.StepRecord](t, apitest.WantStatus(t, "the fix check", response, http.StatusOK))
-					if apitest.PtrText(record.FixCheck) != sent || apitest.StoredText(t, database, "the fix check", `select attributes->>'fix_check' from workflow_nodes where id = $1`, id) != sent {
+					if apitest.PtrText(record.FixCheck) != sent || apitest.StoredText(t, database, "the fix check", `select attributes->>'fix_check' from graph_nodes where id = $1`, id) != sent {
 						t.Errorf("fix_check did not keep %q as sent", sent)
 					}
-					before := apitest.CountRows(t, database, `select count(*) from workflow_tuples where from_id = $1`, id)
+					before := apitest.CountRows(t, database, `select count(*) from graph_tuples where from_id = $1`, id)
 					apitest.WantStatus(t, "a later fix check", apitest.PutCommits(t, handler, prefix, key, id, apitest.WithFields(apitest.StepIdentity(daemon), map[string]any{"fix_check": "another-check"})), http.StatusOK)
-					if got := apitest.StoredText(t, database, "the first fix check", `select attributes->>'fix_check' from workflow_nodes where id = $1`, id); got != sent || apitest.CountRows(t, database, `select count(*) from workflow_tuples where from_id = $1`, id) != before {
+					if got := apitest.StoredText(t, database, "the first fix check", `select attributes->>'fix_check' from graph_nodes where id = $1`, id); got != sent || apitest.CountRows(t, database, `select count(*) from graph_tuples where from_id = $1`, id) != before {
 						t.Fatal("a later check changed the set-once check or appended a tuple")
 					}
 				}

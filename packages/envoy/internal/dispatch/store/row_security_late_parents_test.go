@@ -114,7 +114,7 @@ var judgedEdges = []judgedEdge{
 		why:      "nothing writes a node of a result, a component or a handoff",
 	},
 	{
-		children: []string{"ask_block_refs", "block_refs", "comment_block_refs", "graph_nodes", "graph_tuples", "message_block_refs", "refs", "workflow_tuples"},
+		children: []string{"ask_block_refs", "block_refs", "comment_block_refs", "graph_nodes", "graph_tuples", "message_block_refs", "refs"},
 		parents:  []string{"projects"},
 		on:       "kind = 'project'",
 		why:      "nothing writes a node of a project, and no reference or tuple can name one",
@@ -133,7 +133,7 @@ var judgedEdges = []judgedEdge{
 			"transaction of the comment wrote. A session without a node gives a tuple the keys that the node takes",
 	},
 	{
-		children: []string{"ask_block_refs", "block_refs", "comment_block_refs", "graph_tuples", "message_block_refs", "refs", "workflow_tuples"},
+		children: []string{"ask_block_refs", "block_refs", "comment_block_refs", "graph_tuples", "message_block_refs", "refs"},
 		parents:  []string{"asks", "check_results", "comments", "handoffs", "messages"},
 		on:       "t.to_id",
 		why:      "the server draws the id of such an item in the transaction that writes it, so nothing earlier can name it",
@@ -145,17 +145,6 @@ var judgedEdges = []judgedEdge{
 		why: "a link to an item takes its target from the item; of the nodes without an item, an interaction, a lens, a risk and a constraint " +
 			"get a new uuid with their node, a link to a person or a role follows the node that its own writer states, " +
 			"a session gives the same target without a node, a migration writes each supertag before its attributes, and nothing links to a page",
-	},
-	{
-		children: []string{"workflow_tuples"},
-		parents:  []string{"artifacts", "components", "graph_nodes"},
-		on:       "t.to_id",
-		why:      "a workflow tuple names only an issue, a handoff or a node of its own store",
-	},
-	{
-		children: []string{"priority_tuples", "workflow_nodes", "workflow_tuples"},
-		parents:  []string{"issues", "priority_nodes", "workflow_nodes"},
-		why:      "a write reads the issue, and makes or reads each node, before it appends a tuple that names them",
 	},
 }
 

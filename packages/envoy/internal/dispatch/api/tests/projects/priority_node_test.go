@@ -108,7 +108,7 @@ func TestPriorityNode(t *testing.T) {
 	var state, title string
 	var madeBy []byte
 	if err := database.Pool.QueryRow(ctx, `
-		select state, attributes->>'title', made_by::text from priority_nodes where kind = $1 and id = $2
+		select state, attributes->>'title', made_by::text from graph_nodes where kind = $1 and id = $2
 	`, prioritystore.KindPriority, "cut-the-queue").Scan(&state, &title, &madeBy); err != nil {
 		t.Fatalf("read the deleted priority's row: %v", err)
 	}
@@ -331,7 +331,7 @@ func assertPriorityKeywordID(t *testing.T, keyword, namedTitle string, hashed ma
 			keyword, refused.Code, code, text, apicode.PriorityInput.V1Name())
 	}
 	var written int
-	if err := database.Pool.QueryRow(context.Background(), `select count(*) from priority_nodes where kind = $1 and id = $2`,
+	if err := database.Pool.QueryRow(context.Background(), `select count(*) from graph_nodes where kind = $1 and id = $2`,
 		prioritystore.KindPriority, keyword).Scan(&written); err != nil {
 		t.Fatalf("count the priorities of the id %q: %v", keyword, err)
 	}
@@ -396,7 +396,7 @@ func TestPriorityTitleAndIDAreBounded(t *testing.T) {
 	}
 
 	var written int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from priority_nodes where kind = $1`,
+	if err := database.Pool.QueryRow(ctx, `select count(*) from graph_nodes where kind = $1`,
 		prioritystore.KindPriority).Scan(&written); err != nil {
 		t.Fatalf("count the priorities: %v", err)
 	}

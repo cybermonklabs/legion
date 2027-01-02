@@ -206,8 +206,8 @@ func putStep(ctx context.Context, tx pgx.Tx, write StepWrite, actor model.Actor,
 		return Step{}, nil, err
 	}
 	missing := write.missingIdentity()
-	written, set, err := putNode(ctx, tx, nodeWrite{
-		kind: KindStep, id: id, issue: write.Issue, stated: stated, makes: len(missing) == 0,
+	written, newest, set, err := putNode(ctx, tx, nodeWrite{
+		node: graphstore.TypeStep, id: id, issue: write.Issue, stated: stated, makes: len(missing) == 0,
 		actor: actor, at: at, ownOnly: own != nil,
 		check: func(held map[string]json.RawMessage) error {
 			if own != nil {
@@ -250,12 +250,6 @@ func putStep(ctx context.Context, tx pgx.Tx, write StepWrite, actor model.Actor,
 			_, ended := held[AttributeResult]
 			return !ended
 		},
-		relations: func(setting map[string]string) []tuple {
-			if report, sets := setting[AttributeReport]; sets {
-				return []tuple{{kind: RelationReports, toKind: KindHandoff, toID: report}}
-			}
-			return nil
-		},
 	})
 	var other *nodeOfAnotherIssue
 	switch {
@@ -270,28 +264,29 @@ func putStep(ctx context.Context, tx pgx.Tx, write StepWrite, actor model.Actor,
 		return Step{}, nil, err
 	}
 	if len(set) > 0 {
-		if _, err := tx.Exec(ctx, `select pg_notify($1, $2)`, RunsChannel, strconv.FormatInt(written.newest, 10)); err != nil {
+		if _, err := tx.Exec(ctx, `select pg_notify($1, $2)`, RunsChannel, strconv.FormatInt(newest, 10)); err != nil {
 			return Step{}, nil, fmt.Errorf("signal the runs of %s: %w", write.Issue, err)
 		}
 	}
-	step, err := stepFrom(id, written.attributes, written.madeBy, written.madeAt)
+	step, err := stepMadeBy(id, written.Attributes, written.MadeBy, written.MadeAt)
 	if err != nil {
 		return Step{}, nil, err
 	}
 	return step, set, nil
 }
 
-// nodeWrite is one write of one node of the store: its kind, its id and the issue it is part of,
+// nodeWrite is one write of one node of the store: its type, its id and the issue it is part of,
 // the attributes it states, whether it names the node's whole identity and so may make it, who
 // writes it when, and whether it may touch only a node its own writer made.
 type nodeWrite struct {
-	kind, id, issue string
-	stated          []attribute
-	makes           bool
-	actor           model.Actor
-	at              time.Time
+	node      graphstore.NodeType
+	id, issue string
+	stated    []attribute
+	makes     bool
+	actor     model.Actor
+	at        time.Time
 	// ownOnly refuses the write, errOtherMaker, where the node holds a maker that is not actor
-	// (sameMaker).
+	// (model.Actor.SameAs: a person who acted through another session is the same person).
 	ownOnly bool
 	// check judges the write against the attributes the node holds before it ({} for the node
 	// this write makes); a refusal is answered as it is. Nil takes every write.
@@ -303,10 +298,6 @@ type nodeWrite struct {
 	// sets says whether the write sets the attribute called name, which the node does not hold
 	// yet or the write replaces, given the attributes the node holds before it. Nil sets each.
 	sets func(held map[string]json.RawMessage, name string) bool
-	// relations are the relation tuples the write states beside its attributes and its
-	// `part_of`, from the attributes it sets: each one's text, as its value tuple holds it, by its
-	// name. Nil states none.
-	relations func(setting map[string]string) []tuple
 }
 
 // errNoNode is a write that finds no node and does not name the identity that would make one; the
@@ -339,97 +330,60 @@ func (e *OtherIssueError) Naming(holder string) string {
 	return fmt.Sprintf("%v: %s is part of %s, and this write names %s", e.refusal, e.record, holder, e.named)
 }
 
-// writtenNode is a node row as a write leaves it: its attributes and the actor whose write made it,
-// each as the row holds it, and the seq of the newest tuple the write appended, 0 where it appended
-// none.
-type writtenNode struct {
-	attributes, madeBy []byte
-	madeAt             time.Time
-	newest             int64
+func putNode(ctx context.Context, tx pgx.Tx, write nodeWrite) (graphstore.HeldNode, int64, []string, error) {
+	target := graphstore.NodeTarget{Type: write.node, ID: write.id}
+	if write.makes {
+		project, _, _ := strings.Cut(write.issue, "-")
+		target.Make = &graphstore.NewNode{Project: project, At: write.at, By: write.actor}
+	}
+	var set []string
+	node, newest, err := graphstore.ChangeNode(ctx, tx, target, func(held graphstore.HeldNode) (change graphstore.NodeChange, err error) {
+		change, set, err = write.judge(held)
+		return change, err
+	})
+	if errors.Is(err, graphstore.ErrNoNode) {
+		err = errNoNode
+	}
+	if err != nil {
+		return graphstore.HeldNode{}, 0, nil, err
+	}
+	return node, newest, set, nil
 }
 
-// putNode is the one write of a node, a run's, a plan's or an attestation's, inside the caller's
-// transaction, and answers the node as it stands after it, and the attributes it set, in the order
-// the write states them, which a write that sets nothing answers none of. It sets each attribute
-// the write states that the node does not hold yet or that the write replaces
-// (nodeWrite.replaces), where the write sets it (nodeWrite.sets), appending one value tuple for
-// each, and leaves every other the node holds, appending nothing for it; the write that makes the
-// node states its `part_of` relation to the issue. A refusal comes before anything is moved, but
-// the node a refused write made is the caller's to roll back with its transaction.
-//
-// Two writes of one id at one time take turns: the insert that makes the node comes before the
-// read of what it holds, and that read locks the row (for update), so the second write waits for
-// the first to commit and then reads everything the first wrote, its maker included.
-func putNode(ctx context.Context, tx pgx.Tx, write nodeWrite) (writtenNode, []string, error) {
-	writer, err := json.Marshal(write.actor)
-	if err != nil {
-		return writtenNode{}, nil, fmt.Errorf("encode the writer of %s %s: %w", write.kind, write.id, err)
-	}
-	made := false
-	if write.makes {
-		var inserted string
-		err := tx.QueryRow(ctx, `
-			insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
-			values ($1, $2, $1, '`+VisibilityProject+`', '`+StateLive+`', '{}', $3, $4, $5)
-			on conflict (kind, id) do nothing
-			returning id
-		`, write.kind, write.id, write.at, writer, NoEvent).Scan(&inserted)
-		switch {
-		case err == nil:
-			made = true
-		case !errors.Is(err, pgx.ErrNoRows):
-			return writtenNode{}, nil, fmt.Errorf("write %s %s: %w", write.kind, write.id, err)
-		}
-	}
-
-	var node writtenNode
-	err = tx.QueryRow(ctx, `
-		select attributes, made_by, made_at from workflow_nodes where kind = $1 and id = $2 for update
-	`, write.kind, write.id).Scan(&node.attributes, &node.madeBy, &node.madeAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return writtenNode{}, nil, errNoNode
-	}
-	if err != nil {
-		return writtenNode{}, nil, fmt.Errorf("read %s %s: %w", write.kind, write.id, err)
-	}
+func (write nodeWrite) judge(node graphstore.HeldNode) (graphstore.NodeChange, []string, error) {
+	named := write.node.Kind() + " " + write.id
 	var held map[string]json.RawMessage
-	if err := json.Unmarshal(node.attributes, &held); err != nil {
-		return writtenNode{}, nil, fmt.Errorf("decode the attributes of %s %s: %w", write.kind, write.id, err)
+	if err := json.Unmarshal(node.Attributes, &held); err != nil {
+		return graphstore.NodeChange{}, nil, fmt.Errorf("decode the attributes of %s: %w", named, err)
 	}
-	if !made {
+	if !node.Made {
 		issue, err := heldString(held, AttributeIssue)
 		if err != nil {
-			return writtenNode{}, nil, fmt.Errorf("decode the issue of %s %s: %w", write.kind, write.id, err)
+			return graphstore.NodeChange{}, nil, fmt.Errorf("decode the issue of %s: %w", named, err)
 		}
 		if issue != write.issue {
-			return writtenNode{}, nil, &nodeOfAnotherIssue{issue: issue}
+			return graphstore.NodeChange{}, nil, &nodeOfAnotherIssue{issue: issue}
 		}
-		if write.ownOnly {
-			same, err := sameMaker(node.madeBy, write.actor)
-			if err != nil {
-				return writtenNode{}, nil, fmt.Errorf("decode the maker of %s %s: %w", write.kind, write.id, err)
-			}
-			if !same {
-				return writtenNode{}, nil, errOtherMaker
-			}
+		if write.ownOnly && !node.MadeBy.SameAs(write.actor) {
+			return graphstore.NodeChange{}, nil, errOtherMaker
 		}
 	}
 	if write.check != nil {
 		if err := write.check(held); err != nil {
-			return writtenNode{}, nil, err
+			return graphstore.NodeChange{}, nil, err
 		}
 	}
 	var replaced []string
 	if write.replaces != nil {
+		var err error
 		if replaced, err = write.replaces(held); err != nil {
-			return writtenNode{}, nil, err
+			return graphstore.NodeChange{}, nil, err
 		}
 	}
 
 	setting := map[string]json.RawMessage{}
-	texts := map[string]string{}
 	var set []string
-	var tuples []tuple
+	var facts []graphstore.Tuple
 	for _, attribute := range write.stated {
 		if _, holds := held[attribute.name]; holds && !slices.Contains(replaced, attribute.name) {
 			continue
@@ -438,45 +392,31 @@ func putNode(ctx context.Context, tx pgx.Tx, write nodeWrite) (writtenNode, []st
 			continue
 		}
 		setting[attribute.name] = attribute.value
-		texts[attribute.name] = attribute.text
 		set = append(set, attribute.name)
-		tuples = append(tuples, tuple{kind: attribute.name, toKind: KindValue, toID: attribute.text})
-	}
-	if made {
-		tuples = append(tuples, tuple{kind: RelationPartOf, toKind: KindIssue, toID: write.issue})
-	}
-	if write.relations != nil {
-		tuples = append(tuples, write.relations(texts)...)
+		facts = append(facts, write.fact(graphstore.Tuple{Attribute: attribute.name, ToKind: KindValue, ToID: attribute.text}))
 	}
 	if len(set) == 0 {
-		return node, nil, nil
+		return graphstore.NodeChange{}, nil, nil
 	}
-
-	moved, err := json.Marshal(setting)
+	if node.Made {
+		facts = append(facts, write.fact(graphstore.Tuple{Kind: graphstore.LinkPartOf, ToKind: KindIssue, ToID: write.issue}))
+	}
+	if report, err := heldString(setting, AttributeReport); err != nil {
+		return graphstore.NodeChange{}, nil, fmt.Errorf("decode the report of %s: %w", named, err)
+	} else if report != "" && write.node == graphstore.TypeStep {
+		facts = append(facts, write.fact(graphstore.Tuple{Kind: graphstore.LinkReports, ToKind: KindHandoff, ToID: report}))
+	}
+	attributes, err := json.Marshal(setting)
 	if err != nil {
-		return writtenNode{}, nil, fmt.Errorf("encode the attributes of %s %s: %w", write.kind, write.id, err)
+		return graphstore.NodeChange{}, nil, fmt.Errorf("encode the attributes of %s: %w", named, err)
 	}
-	if err := tx.QueryRow(ctx, `
-		update workflow_nodes set attributes = attributes || $3::jsonb
-		where kind = $1 and id = $2
-		returning attributes
-	`, write.kind, write.id, moved).Scan(&node.attributes); err != nil {
-		return writtenNode{}, nil, fmt.Errorf("write %s %s: %w", write.kind, write.id, err)
-	}
-	if node.newest, err = appendTuples(ctx, tx, write.kind, write.id, tuples, writer, write.at); err != nil {
-		return writtenNode{}, nil, fmt.Errorf("write %s %s: %w", write.kind, write.id, err)
-	}
-	return node, set, nil
+	return graphstore.NodeChange{Attributes: attributes, Tuples: facts}, set, nil
 }
 
-// sameMaker reports whether the maker a node row holds, madeBy, is actor (model.Actor.SameAs): a
-// person who acted through another session is the same person.
-func sameMaker(madeBy []byte, actor model.Actor) (bool, error) {
-	var maker model.Actor
-	if err := json.Unmarshal(madeBy, &maker); err != nil {
-		return false, err
-	}
-	return maker.SameAs(actor), nil
+func (write nodeWrite) fact(stated graphstore.Tuple) graphstore.Tuple {
+	stated.FromKind, stated.FromID = write.node.Kind(), write.id
+	stated.At, stated.Who, stated.SourceEvent, stated.Asserted = write.at, write.actor, NoEvent, true
+	return stated
 }
 
 // attribute is one field a write states: its name, the value the node row holds, and the text its
@@ -860,50 +800,24 @@ func heldString(held map[string]json.RawMessage, name string) (string, error) {
 	return text, nil
 }
 
-// tuple is one fact a write states about its node: an attribute, whose toKind is KindValue and
-// whose toID is the value, or a relation to the node toKind and toID address.
-type tuple struct {
-	kind, toKind, toID string
-}
-
-// appendTuples appends every tuple of one write of the node fromKind fromID in one statement, in
-// the order the write states them, which is the order their seq is drawn in, and answers the last
-// seq. Every tuple of the write has one writer, one moment and no event, and asserts its fact.
-func appendTuples(ctx context.Context, tx pgx.Tx, fromKind, fromID string, tuples []tuple, writer []byte, at time.Time) (newest int64, err error) {
-	kinds := make([]string, len(tuples))
-	toKinds := make([]string, len(tuples))
-	toIDs := make([]string, len(tuples))
-	for index, stated := range tuples {
-		kinds[index], toKinds[index], toIDs[index] = stated.kind, stated.toKind, stated.toID
-	}
-	if err := tx.QueryRow(ctx, `
-		with appended as (
-			insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-			select $7, $8, stated.kind, stated.to_kind, stated.to_id, $4, $5::jsonb, $6, true
-			from unnest($1::text[], $2::text[], $3::text[]) with ordinality as stated(kind, to_kind, to_id, place)
-			order by stated.place
-			returning seq
-		)
-		select max(seq) from appended
-	`, kinds, toKinds, toIDs, at, writer, NoEvent, fromKind, fromID).Scan(&newest); err != nil {
-		return 0, fmt.Errorf("append %s tuples: %w", fromKind, err)
-	}
-	return newest, nil
-}
-
 // stepFrom reads one node row's attributes as the step they hold, and madeBy, the row's made_by,
-// as the actor that made it. A rating of 0 is a run that holds none, since a write sets a rating
-// and its reason together or neither, an experiment of "" is a run that holds none, since a write
-// sets an experiment and its variant together or neither, and a repo of "" is a run that holds no
-// pull request, for the same reason.
+// as the actor that made it.
 func stepFrom(id string, attributes, madeBy []byte, madeAt time.Time) (Step, error) {
-	var held graphstore.StepAttributes
-	if err := json.Unmarshal(attributes, &held); err != nil {
-		return Step{}, fmt.Errorf("decode the attributes of step %s: %w", id, err)
-	}
 	var maker model.Actor
 	if err := json.Unmarshal(madeBy, &maker); err != nil {
 		return Step{}, fmt.Errorf("decode the maker of step %s: %w", id, err)
+	}
+	return stepMadeBy(id, attributes, maker, madeAt)
+}
+
+// stepMadeBy reads one node row's attributes as the step they hold, which maker made. A rating of 0
+// is a run that holds none, since a write sets a rating and its reason together or neither, an
+// experiment of "" is a run that holds none, since a write sets an experiment and its variant
+// together or neither, and a repo of "" is a run that holds no pull request, for the same reason.
+func stepMadeBy(id string, attributes []byte, maker model.Actor, madeAt time.Time) (Step, error) {
+	var held graphstore.StepAttributes
+	if err := json.Unmarshal(attributes, &held); err != nil {
+		return Step{}, fmt.Errorf("decode the attributes of step %s: %w", id, err)
 	}
 	step := Step{
 		ID: id, Issue: held.Issue, Project: held.Project, Task: held.Task, Kind: held.Kind,

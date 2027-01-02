@@ -278,7 +278,7 @@ const (
 	issueAdvancesOwnAskedV2 = `$15::boolean and m.own and m.priority_id = any(case when $13::boolean then ` + livePriorityIDArray + ` else $11::text[] end)`
 )
 
-const livePriorityIDArray = `array(select p.id from priority_nodes p where p.kind = '` + prioritystore.KindPriority +
+const livePriorityIDArray = `array(select p.id from graph_nodes p where p.kind = '` + prioritystore.KindPriority +
 	`' and p.state = '` + prioritystore.StateLive + `')`
 
 var v2CutRoots = `v2_cut_roots as (

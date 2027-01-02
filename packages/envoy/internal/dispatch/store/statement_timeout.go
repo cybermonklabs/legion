@@ -41,6 +41,11 @@ func StatementTimeoutSetting(d time.Duration) string {
 	return "set local statement_timeout = " + strconv.FormatInt(StatementTimeout(d).Milliseconds(), 10)
 }
 
+// LockTimeoutSetting holds each wait of the transaction for a lock to limit, in whole milliseconds.
+func LockTimeoutSetting(limit time.Duration) string {
+	return "set local lock_timeout = " + strconv.FormatInt(AtLeastMilliseconds(limit), 10)
+}
+
 // StatementTimeoutConfig is StatementTimeoutSetting as set_config writes it, transaction-local as
 // `set local` is. It is the form a pipeline sends: a pipeline that opens no transaction block runs
 // its statements in one implicit transaction, where `set local` takes effect but draws Postgres's

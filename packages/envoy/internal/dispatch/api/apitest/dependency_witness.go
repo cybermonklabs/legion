@@ -123,7 +123,7 @@ var dependencyWitness = []string{
 			before := dependency_witness_tasks(OLD.attributes);
 		end if;
 		if before is distinct from dependency_witness_tasks(NEW.attributes) then
-			perform dependency_witness_want('workflow_nodes of ' || issue, dependency_witness_root(issue), true);
+			perform dependency_witness_want('graph_nodes of ' || issue, dependency_witness_root(issue), true);
 		end if;
 		return null;
 	end
@@ -136,7 +136,7 @@ var dependencyWitness = []string{
 		execute function dependency_witness_issue_updated()`,
 	`create or replace trigger dependency_witness_link_changed after insert or delete on issue_links
 		for each row execute function dependency_witness_link_changed()`,
-	`create or replace trigger dependency_witness_plan_changed after insert or update on workflow_nodes for each row
+	`create or replace trigger dependency_witness_plan_changed after insert or update on graph_nodes for each row
 		when (NEW.kind = 'plan') execute function dependency_witness_plan_changed()`,
 }
 

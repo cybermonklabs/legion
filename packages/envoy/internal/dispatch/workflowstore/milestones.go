@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -46,9 +47,9 @@ func IssueMilestones(ctx context.Context, q store.Queryer, issue string, at *tim
 		select facts.attributes || jsonb_build_object('id', substr(member.from_id, char_length($1) + 2)),
 		       facts.updated_at, facts.updated_by, facts.due_date_set_at, facts.due_date_by,
 		       coalesce(facts.attributes->'waits_for', '{}'::jsonb), facts.expected_set_at, facts.expected_set_by
-		from workflow_tuples member
+		from graph_tuples member
 		join lateral (
-			select seq, to_id from workflow_tuples
+			select seq, to_id from graph_tuples
 			where from_kind = $2 and from_id = member.from_id and kind = 'removed' and to_kind = 'value' and asserted
 			  and ($3::timestamptz is null or at <= $3)
 			order by seq desc limit 1
@@ -62,7 +63,7 @@ func IssueMilestones(ctx context.Context, q store.Queryer, issue string, at *tim
 			       max(at) filter (where kind = 'expected_at') as expected_set_at,
 			       (array_agg(who) filter (where kind = 'expected_at'))[1] as expected_set_by
 			from (
-				select distinct on (kind) kind, to_id, at, who, seq from workflow_tuples
+				select distinct on (kind) kind, to_id, at, who, seq from graph_tuples
 				where from_kind = $2 and from_id = member.from_id and to_kind = 'value' and asserted
 				  and kind in ('name', 'order', 'tasks', 'done_at', 'due_date', 'issues', 'waits_for', 'expected_at', 'expected_first_at')
 				  and seq > born.seq and ($3::timestamptz is null or at <= $3)
@@ -157,8 +158,8 @@ func PutMilestone(ctx context.Context, tx pgx.Tx, issue string, before *Mileston
 	for _, field := range stated[1:] {
 		replaced = append(replaced, field.name)
 	}
-	_, set, err := putNode(ctx, tx, nodeWrite{
-		kind: KindMilestone, id: issue + "/" + milestone.ID, issue: issue, makes: creates,
+	_, _, set, err := putNode(ctx, tx, nodeWrite{
+		node: graphstore.TypeMilestone, id: issue + "/" + milestone.ID, issue: issue, makes: creates,
 		actor: milestone.UpdatedBy, at: milestone.UpdatedAt, stated: stated,
 		replaces: func(map[string]json.RawMessage) ([]string, error) { return replaced, nil },
 	})

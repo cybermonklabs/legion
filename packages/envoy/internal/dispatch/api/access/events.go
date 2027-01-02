@@ -36,7 +36,7 @@ var workflowRecordVisibleSQL = `(e.type not in ` + workflowRecordTypesSQL + ` or
 
 var stepWriterVisibleSQL = `(e.type <> '` + model.StepRecordedEventType + `' or ` + access.SeesEveryRowClause(liveEventReaderSQL) + `
 	or ` + access.WorkflowWriterClause(`e.actor`, liveEventReaderSQL) + ` and exists (
-		select from public.workflow_nodes run where run.kind = 'step' and run.id = e.payload->>'id'
+		select from public.graph_nodes run where run.kind = 'step' and run.id = e.payload->>'id'
 			and ` + access.WorkflowWriterClause(`run.made_by`, liveEventReaderSQL) + `
 		offset 0))`
 

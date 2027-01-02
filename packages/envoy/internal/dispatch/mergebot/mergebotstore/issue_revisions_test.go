@@ -41,19 +41,19 @@ func TestIssueRevisionsReadsOnlyRequestedIssuesAndTheirHeads(t *testing.T) {
 		('ACME-1', 1, 'issue.updated', '{}', '{}', false), ('ACME-1', 19, 'future.event', '{}', '{}', false),
 		('ACME-1', 20, 'comment.created', '{}', '{}', false), ('ACME-1', 21, 'user_preference', '{}', '{}', false)`,
 		`insert into design_gate_changes (id, issue) overriding system value values (9, 'ACME-1'), (17, 'ACME-1')`,
-		`insert into workflow_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+		`insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
 		select 'step', 'step-' || g, 'step', 'everyone', 'active', now(), '{}', 0 from generate_series(1, 50) g`,
-		`insert into workflow_tuples (seq, from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-		select g, 'step', 'step-' || g, 'part_of', 'issue', 'ACME-' || g, now(), '{}'::jsonb, 0 from generate_series(1, 50) g
-		union all select 100 + g, 'step', 'step-' || g, 'pull_request', 'value', 'pr', now(), '{}', 0 from generate_series(1, 50) g
-		union all select 1000 + g, 'step', 'unrelated-' || g, 'state', 'value', 'state', now(), '{}', 0 from generate_series(1, 50000) g`,
+		`insert into graph_tuples (seq, from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+		select 3000000 + g, 'step', 'step-' || g, 'part_of', 'issue', 'ACME-' || g, now(), '{}'::jsonb, 0 from generate_series(1, 50) g
+		union all select 3000100 + g, 'step', 'step-' || g, 'pull_request', 'value', 'pr', now(), '{}', 0 from generate_series(1, 50) g
+		union all select 3001000 + g, 'step', 'unrelated-' || g, 'state', 'value', 'state', now(), '{}', 0 from generate_series(1, 50000) g`,
 		`insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, checked_at)
 		select 'Acme/Widgets', g, 'sha-' || g, 'branch-' || g, 'main', 'open', 'ACME-' || g, now()
 		from generate_series(1, 50) g`,
 		`insert into pull_request_window_facts (repo, number, head_sha, cross_repository)
 		select repo, number, head_sha, false from pull_request_heads where state = 'open'`,
 		`insert into issue_external_links (issue_key, url, kind) values ('ACME-1', 'https://github.com/acme/widgets/pull/2', 'pull_request')`,
-		`analyze issues`, `analyze events`, `analyze workflow_tuples`, `analyze workflow_nodes`,
+		`analyze issues`, `analyze events`, `analyze graph_tuples`, `analyze graph_nodes`,
 		`analyze pull_request_heads`, `analyze pull_request_window_facts`, `analyze issue_external_links`,
 	} {
 		if _, err := pool.Exec(ctx, sql); err != nil {
@@ -79,7 +79,7 @@ func TestIssueRevisionsReadsOnlyRequestedIssuesAndTheirHeads(t *testing.T) {
 	_, foundMissing := got["ACME-9999"]
 	_, foundUnrequested := got["ACME-52"]
 	if len(got) != 51 || got["ACME-51"] != "0/0/0//" || foundMissing || foundUnrequested ||
-		!strings.HasPrefix(got["ACME-1"], "19/17/101/") || !strings.HasSuffix(got["ACME-1"], "/") || len(got["ACME-1"]) != 43 {
+		!strings.HasPrefix(got["ACME-1"], "19/17/3000101/") || !strings.HasSuffix(got["ACME-1"], "/") || len(got["ACME-1"]) != 47 {
 		t.Fatalf("unexpected revision data: %v", got)
 	}
 	if sent.SQL == "" {

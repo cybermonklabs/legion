@@ -53,7 +53,7 @@ func TestTaskCutoverCannotIntroduceAnUncertifiedQualifiedNeed(t *testing.T) {
 	}
 	var saved bool
 	if err := rig.Database.Pool.QueryRow(t.Context(), `
-		select exists (select from workflow_nodes where kind = 'plan' and id = $1)
+		select exists (select from graph_nodes where kind = 'plan' and id = $1)
 		    or exists (select from workflow_task_imports where issue_key = $2)
 	`, planID, rig.Issue.Key).Scan(&saved); err != nil || saved {
 		t.Fatalf("refused import left a plan or receipt: %t, %v", saved, err)
@@ -803,7 +803,7 @@ func TestTaskCutoverImportedPlanTextPreservesAttemptsAndCancelledSlots(t *testin
 
 	hidden := testserver.DefaultDependencyIssue(t, rig.RouteTour)
 	apitest.SeedExec(t, rig.Database, "bind a task of the plan to a child of another project", `
-		update workflow_nodes set attributes = jsonb_set(attributes, '{tasks,1,child_issue}', to_jsonb($2::text)) where id = $1`, planID, hidden.Issue.Key)
+		update graph_nodes set attributes = jsonb_set(attributes, '{tasks,1,child_issue}', to_jsonb($2::text)) where id = $1`, planID, hidden.Issue.Key)
 	makeSightProjectPrivate(t, rig.RouteTour, core.LegionProjectOfForTest(hidden.Issue.Key))
 	for _, edit := range []struct {
 		what     string

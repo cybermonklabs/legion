@@ -183,7 +183,7 @@ func prioritiesReadStatements(sent []apitest.SpeedStatement) []prioritiesReadSta
 			name = "the full statement"
 		case statement.Sql == issues.PrioritySummaryQueryForTest:
 			name = "the summary statement"
-		case own == 0 && strings.Contains(statement.Sql, "from priority_nodes"):
+		case own == 0 && strings.Contains(statement.Sql, "from graph_nodes"):
 			name = "the live priorities"
 		}
 		if !apitest.IsViewerResolve(statement.Sql) {

@@ -525,7 +525,7 @@ func (s *Server) answerPlanDispositionReplay(w http.ResponseWriter, r *http.Requ
 		select saved.request_body - 'production_check_role' = $4::jsonb, saved.answer,
 		       coalesce(nullif(saved.event_ids, '{}'::bigint[]), array[saved.event_id])
 		from workflow_plan_cancellation_answers saved
-		join workflow_nodes plan on (plan.kind, plan.id) = (saved.plan_kind, saved.plan_id)
+		join graph_nodes plan on (plan.kind, plan.id) = (saved.plan_kind, saved.plan_id)
 		where saved.plan_id = $2 and saved.plan_version = $3 and plan.attributes->>'issue' = $1`, sent.issue, sent.id, sent.version, sent.body).
 		Scan(&same, &record, &eventIDs)
 	if errors.Is(err, pgx.ErrNoRows) {

@@ -228,7 +228,7 @@ func seedValuesPastTheCap(t *testing.T, database *store.Store, priority string) 
 	if _, err := database.Pool.Exec(ctx, `insert into issue_components (issue_key, mode, reason) values ($1, 'none', 'The root of a chain past the cap')`, chain[0]); err != nil {
 		t.Fatalf("attach the chain's root to no component: %v", err)
 	}
-	apitest.CopySeededRows(t, database, "priority_tuples", apitest.SeededTupleColumns, [][]any{apitest.SeededAdvancesTuple(chain[0], priority, listGraphStart)})
+	apitest.CopySeededRows(t, database, "graph_tuples", apitest.SeededTupleColumns, [][]any{apitest.SeededAdvancesTuple(chain[0], priority, listGraphStart)})
 	return chain
 }
 
@@ -287,7 +287,7 @@ func seedOriginPastTheCap(t *testing.T, database *store.Store, priority string) 
 		t.Fatalf("insert a chain of %d links: %v", length-1, err)
 	}
 	deepest, parent = apitest.SeededIssueKey(project, length), apitest.SeededIssueKey(project, length-1)
-	apitest.CopySeededRows(t, database, "priority_tuples", apitest.SeededTupleColumns, [][]any{
+	apitest.CopySeededRows(t, database, "graph_tuples", apitest.SeededTupleColumns, [][]any{
 		apitest.SeededAdvancesTuple(apitest.SeededIssueKey(project, 1), priority, listGraphStart),
 		apitest.SeededAdvancesTuple(deepest, priority, listGraphStart),
 	})

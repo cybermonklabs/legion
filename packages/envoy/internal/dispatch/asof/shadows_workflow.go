@@ -1,17 +1,27 @@
 package asof
 
-// WithWorkflowRecords is c for a read of the workflow's own records: workflow_nodes and
-// workflow_tuples, which hold no row at any other cut, read as they stood at c. A tuple is never
-// changed after its insert, and each write of a node appends a value tuple for every attribute it
-// sets, so a node at the cut holds the newest value of each attribute that a tuple gives by then.
+import (
+	"slices"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+var issueRecordKinds = store.QuoteLiterals(slices.DeleteFunc(slices.Clone(store.WorkRecordKinds[:]), func(kind string) bool {
+	return kind == "priority"
+}))
+
+// WithWorkflowRecords is c for a read of an issue's own work records: their nodes and facts, which
+// hold no row at any other cut, read as they stood at c. A fact is never changed after its insert,
+// and each write of a node states a fact for every attribute it sets, so a node at the cut holds the
+// newest value of each attribute that a fact gives by then.
 func (c Cut) WithWorkflowRecords() Cut {
 	c.workflowRecords = true
 	return c
 }
 
 var workflowRecordShadows = [...]shadow{
-	{Table: "workflow_tuples", Definition: workflowTuplesShadow},
-	{Table: "workflow_nodes", Definition: workflowNodesShadow},
+	{Table: "graph_tuples", Definition: graphTuplesWithRecordsShadow},
+	{Table: "graph_nodes", Definition: graphNodesWithRecordsShadow},
 }
 
 var workflowRecordTemplates = func() (templates [len(shadows)]*shadowTemplate) {
@@ -29,25 +39,32 @@ func (c Cut) template(index int) *shadowTemplate {
 	return &shadowTemplates[index]
 }
 
-func workflowTuplesShadow(cut string) string {
-	return "select * from public.workflow_tuples where at <= " + cut
+func graphNodesShadow(string) string {
+	return "select * from public.graph_nodes where kind not in (" + issueRecordKinds + ")"
 }
 
-func workflowNodesShadow(cut string) string {
+func graphTuplesWithRecordsShadow(cut string) string {
+	return "select * from public.graph_tuples where at <= " + cut + " and (" + factOfAPriority + " or from_kind in (" + issueRecordKinds + "))"
+}
+
+func graphNodesWithRecordsShadow(cut string) string {
 	return `select n.kind, n.id, n.supertag, n.visibility, n.state, held.attributes, n.made_at, n.made_by, n.source_event,
-		n.plan_cancellation_answers, n.project_key, n.owner, n.parties, n.writer_project, n.writer_person, n.writer_recorded,
-		n.writer_decides, n.writer_project_known, n.writer_origin, n.recipient_project
-	from public.workflow_nodes n
+		n.project_key, n.parties, n.subject_project, n.owner, n.subject_parties, n.target_project_keys, n.target_owner_required,
+		n.target_parties, n.copied_project_keys, n.copied_owner_required, n.copied_parties
+	from public.graph_nodes n
 	cross join lateral (
-		select coalesce(jsonb_object_agg(fact.kind, case jsonb_typeof(n.attributes->fact.kind)
-			when 'string' then to_jsonb(fact.to_id) else fact.to_id::jsonb end), '{}'::jsonb) as attributes
-		from (
-			select distinct on (v.kind) v.kind, v.to_id
-			from public.workflow_tuples v
-			where v.from_kind = n.kind and v.from_id = n.id and v.to_kind = 'value' and v.asserted
-				and n.attributes ? v.kind and v.at <= ` + cut + `
-			order by v.kind, v.seq desc
-		) fact
+		select case when n.kind not in (` + issueRecordKinds + `) then n.attributes else (
+			select coalesce(jsonb_object_agg(fact.kind, case jsonb_typeof(n.attributes->fact.kind)
+				when 'string' then to_jsonb(fact.to_id) else fact.to_id::jsonb end), '{}'::jsonb)
+			from (
+				select distinct on (v.kind) v.kind, v.to_id
+				from public.graph_tuples v
+				where v.from_kind = n.kind and v.from_id = n.id and v.to_kind = 'value' and v.asserted
+					and n.attributes ? v.kind and v.at <= ` + cut + `
+				order by v.kind, v.seq desc
+			) fact
+		) end as attributes
+		offset 0
 	) held
-	where n.made_at <= ` + cut
+	where n.kind not in (` + issueRecordKinds + `) or n.made_at <= ` + cut
 }

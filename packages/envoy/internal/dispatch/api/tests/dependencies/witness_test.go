@@ -187,16 +187,16 @@ var witnessedWrites = []struct {
 		[]treeLock{shared("WIT-3")},
 	},
 	{
-		"a first plan", "workflow_nodes of WIT-4", storesPlan("WIT-4", uuid.NewString(), 1, workflowstore.PlanTask{ID: "work", Role: "implementer"}),
+		"a first plan", "graph_nodes of WIT-4", storesPlan("WIT-4", uuid.NewString(), 1, workflowstore.PlanTask{ID: "work", Role: "implementer"}),
 		[]treeLock{exclusive("WIT-3")},
 	},
 	{
-		"a plan whose task gains a need", "workflow_nodes of WIT-2",
+		"a plan whose task gains a need", "graph_nodes of WIT-2",
 		storesPlan("WIT-2", witnessedPlan, 2, workflowstore.PlanTask{ID: "work", Role: "implementer"}, workflowstore.PlanTask{ID: "check", Role: "tester", Needs: &[]string{"work"}}),
 		[]treeLock{exclusive("WIT-1")},
 	},
 	{
-		"a plan that loses a task", "workflow_nodes of WIT-2",
+		"a plan that loses a task", "graph_nodes of WIT-2",
 		storesPlan("WIT-2", witnessedPlan, 2, workflowstore.PlanTask{ID: "work", Role: "implementer"}),
 		[]treeLock{exclusive("WIT-1")},
 	},

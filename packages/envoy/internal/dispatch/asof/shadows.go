@@ -27,7 +27,6 @@ var shadows = [...]shadow{
 	{Table: "issue_links", Definition: issueLinksShadow},
 	{Table: "issue_external_links", Definition: issueExternalLinksShadow},
 	{Table: "issue_components", Definition: issueComponentsShadow},
-	{Table: "priority_tuples", Definition: priorityTuplesShadow},
 	{Table: "projects", Definition: projectsShadow},
 	{Table: "asks", Definition: asksShadow},
 	{Table: "ask_followers", Definition: askFollowersShadow},
@@ -57,10 +56,8 @@ var shadows = [...]shadow{
 	{Table: "workflow_task_pull_requests", Definition: noRowAtAnyCut("workflow_task_pull_requests")},
 	{Table: "workflow_run_reports", Definition: noRowAtAnyCut("workflow_run_reports")},
 	{Table: "workflow_run_launches", Definition: noRowAtAnyCut("workflow_run_launches")},
-	{Table: "workflow_tuples", Definition: noRowAtAnyCut("workflow_tuples")},
-	{Table: "workflow_nodes", Definition: noRowAtAnyCut("workflow_nodes")},
-	// A read at a cut can take the facts of priorities off the tuples, and no other. No read does so yet:
-	// each takes them off priority_tuples. It takes each ask's
+	{Table: "graph_nodes", Definition: graphNodesShadow},
+	// A read at a cut takes the facts of priorities off the tuples, and no other. It takes each ask's
 	// answer state off the asks shadow, which names no ask node (asksShadow's node_kind, which says why
 	// the tuples cannot give that state), so a statement that reads an ask's node behind its row's
 	// node_kind reads no tuple at a cut. A statement that names graph_tuples at a cut for a fact of any

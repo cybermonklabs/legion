@@ -447,8 +447,8 @@ func (q *qrefsRun) needs() []qrefsNeed {
 	if err := q.pool.QueryRow(q.t.Context(), `
 		select coalesce(jsonb_agg(jsonb_build_object('plan', n.id::text, 'issue', m.to_id::text, 'task', task->>'id',
 			'reference', need->>'reference', 'needs', need->>'issue') order by m.to_id, n.id, task->>'id', need->>'reference'), '[]'::jsonb)
-		from workflow_nodes n
-		join workflow_tuples m on m.from_kind = n.kind and m.from_id = n.id
+		from graph_nodes n
+		join graph_tuples m on m.from_kind = n.kind and m.from_id = n.id
 		cross join lateral jsonb_array_elements(case jsonb_typeof(n.attributes->'tasks') when 'array' then n.attributes->'tasks' else '[]'::jsonb end) task
 		cross join lateral jsonb_array_elements(case jsonb_typeof(task->'qualified_needs') when 'array' then task->'qualified_needs' else '[]'::jsonb end) need
 		where n.kind = 'plan' and m.to_kind = 'issue' and m.kind = 'part_of' and m.asserted
@@ -470,8 +470,8 @@ func (q *qrefsRun) holdsNeed(issue, needs string) bool {
 func (q *qrefsRun) planCount(issue string) int {
 	q.t.Helper()
 	var count int
-	if err := q.pool.QueryRow(q.t.Context(), `select count(*) from workflow_nodes n
-		join workflow_tuples m on m.from_kind = n.kind and m.from_id = n.id
+	if err := q.pool.QueryRow(q.t.Context(), `select count(*) from graph_nodes n
+		join graph_tuples m on m.from_kind = n.kind and m.from_id = n.id
 		where n.kind = 'plan' and m.to_kind = 'issue' and m.kind = 'part_of' and m.asserted and m.to_id = $1`, issue).Scan(&count); err != nil {
 		q.t.Fatal(err)
 	}

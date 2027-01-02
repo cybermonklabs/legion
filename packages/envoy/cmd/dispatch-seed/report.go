@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -33,7 +32,7 @@ func (r *seedRun) buildTermStatistics(ctx context.Context) error {
 
 var reportTables = []string{
 	"projects", "issues", "issue_links", "issue_components",
-	"issue_component_members", "priority_nodes", "priority_tuples",
+	"issue_component_members", "graph_nodes", "graph_tuples",
 	"architecture_snapshots", "components", "component_depends",
 	"artifacts", "artifact_versions", "document_blocks", "document_block_texts",
 	"document_block_versions", "document_indexed_versions", "asks", "ask_followers", "ask_blocks",
@@ -41,7 +40,7 @@ var reportTables = []string{
 	"comment_blocks", "comment_block_texts", "comment_block_state", "messages", "message_blocks",
 	"message_block_state", "refs", "block_refs", "comment_block_refs", "message_block_refs",
 	"events", "embeddings", "embedding_queue", "search_term_stats", "search_term_totals",
-	"legion_settings", "legion_observations", "legion_current", "workflow_nodes", "workflow_tuples",
+	"legion_settings", "legion_observations", "legion_current",
 	"issue_facts", "issue_facts_computed", "issue_filings",
 }
 
@@ -90,13 +89,9 @@ func (r *seedRun) report(ctx context.Context) error {
 }
 
 func (r *seedRun) rowCounts(ctx context.Context) (map[string]int, error) {
-	tables := reportTables
-	if r.sizes.expertPress {
-		tables = slices.Concat(reportTables, []string{"graph_nodes", "graph_tuples"})
-	}
-	counts := make(map[string]int, len(tables))
-	parts := make([]string, 0, len(tables))
-	for _, table := range tables {
+	counts := make(map[string]int, len(reportTables))
+	parts := make([]string, 0, len(reportTables))
+	for _, table := range reportTables {
 		parts = append(parts, fmt.Sprintf("select %s as name, count(*) as rows from %s", store.QuoteLiteral(table), table))
 	}
 	rows, err := r.database.Pool.Query(ctx, strings.Join(parts, " union all "))
@@ -273,7 +268,7 @@ func (r *seedRun) distributionReadings(deliveries string) []reading {
 		{"graph edges by kind", `select kind || '->' || to_kind || '=' || rows from (
 			select kind, to_kind, count(*) as rows from graph_edges group by 1, 2) e order by kind, to_kind`},
 		{"issues advancing a priority", `with recursive ` + priorityMemberTerms + `
-			select 'priorities=' || (select count(*) from priority_nodes where state = '` + prioritystore.StateLive + `') ||
+			select 'priorities=' || (select count(*) from graph_nodes where kind = '` + prioritystore.KindPriority + `' and state = '` + prioritystore.StateLive + `') ||
 			       ' relations stated=' || (select count(*) from stated) ||
 			       ' issues stating one=' || (select count(distinct key) from stated) ||
 			       ' issues under one, the inheritance counted=' || (select count(distinct key) from members)`},

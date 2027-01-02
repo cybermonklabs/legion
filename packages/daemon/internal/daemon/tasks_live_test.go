@@ -252,9 +252,9 @@ func (l *tasksLive) dropFromPlanNode(task string) {
 		l.t.Fatalf("connect to Dispatch's store: %v", err)
 	}
 	defer conn.Close(ctx)
-	tag, err := conn.Exec(ctx, `update workflow_nodes n set attributes = jsonb_set(n.attributes, '{tasks}',
+	tag, err := conn.Exec(ctx, `update graph_nodes n set attributes = jsonb_set(n.attributes, '{tasks}',
 			(select coalesce(jsonb_agg(held), '[]'::jsonb) from jsonb_array_elements(n.attributes->'tasks') held where held->>'id' <> $2))
-		from workflow_tuples t
+		from graph_tuples t
 		where t.to_kind = 'issue' and t.to_id = $1 and t.kind = 'part_of' and t.from_kind = 'plan' and t.asserted
 			and n.kind = t.from_kind and n.id = t.from_id and n.attributes->'tasks' @> jsonb_build_array(jsonb_build_object('id', $2::text))`,
 		l.key, task)

@@ -102,9 +102,9 @@ const ScaleEveryPriority = "scale-every"
 
 func advanceEveryIssue(ctx context.Context, tx pgx.Tx, corpus issuelistseed.Corpus) error {
 	if _, err := tx.Exec(ctx, `
-		insert into priority_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 		select kind, $1, supertag, visibility, state, attributes, made_at, made_by, source_event
-		from priority_nodes where kind = 'priority' and id = $2`, ScaleEveryPriority, corpus.Priorities[0].ID); err != nil {
+		from graph_nodes where kind = 'priority' and id = $2`, ScaleEveryPriority, corpus.Priorities[0].ID); err != nil {
 		return err
 	}
 	_, err := tx.Exec(ctx, `

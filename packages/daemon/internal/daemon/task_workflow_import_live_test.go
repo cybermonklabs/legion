@@ -72,7 +72,7 @@ func taskWorkflowImportInput(t *testing.T, release string) *twoTreeInputs {
 	}
 	fixtureenv.Live(t)
 	requireHandoffReportInputs(t, setup, "LEGION_E2E_TWO_TREE_INPUT", liveOmpPathEnv, liveNATSURLEnv, "LEGION_TEST_PG_DSN",
-		"LEGION_E2E_PREBUILT_ENVOY", "LEGION_E2E_TASK_UPGRADE_DISPATCH", coveredMigrationsDispatchEnv)
+		"LEGION_E2E_PREBUILT_ENVOY", "LEGION_E2E_TASK_UPGRADE_DISPATCH", coveredMigrationsDispatchEnv, graphCopyDispatchEnv)
 	input := loadTwoTreeInputs(t)
 	if input.Server.Ref != release {
 		t.Fatalf("this import needs the %s writer, and the driver run supplies %s", release, input.Server.Ref)
@@ -104,15 +104,14 @@ func readRateLaneLive(t *testing.T, js jetstream.JetStream) {
 	}
 }
 
-const coveredMigrationsDispatchEnv = "LEGION_E2E_COVERED_MIGRATIONS_DISPATCH"
+const (
+	coveredMigrationsDispatchEnv = "LEGION_E2E_COVERED_MIGRATIONS_DISPATCH"
+	graphCopyDispatchEnv         = "LEGION_E2E_GRAPH_COPY_DISPATCH"
+)
 
-// runCoveredRelease runs the last Dispatch release that holds the migrations the newest baseline covers on d's database,
-// until that release has copied the delivery state of the older events. The candidate refuses a database that lacks
-// either, and one where the release has begun a key fill and not ended it, so the fill is paused before the release's
-// server starts. It leaves d stopped, with its own executable.
-func runCoveredRelease(t *testing.T, d *scratchDispatch) {
+func runReleasesBeforeTheCandidate(t *testing.T, d *scratchDispatch) {
 	t.Helper()
-	candidate := d.binary
+	candidate, environment := d.binary, d.env
 	d.binary = os.Getenv(coveredMigrationsDispatchEnv)
 	if output, err := d.subcommand("migrate").CombinedOutput(); err != nil {
 		t.Fatalf("migrate with the last release that holds the covered migrations: %v\n%s", err, output)
@@ -125,18 +124,25 @@ func runCoveredRelease(t *testing.T, d *scratchDispatch) {
 	if paused, err := conn.Exec(t.Context(), `update key_fill_control set paused = true`); err != nil || paused.RowsAffected() != 1 {
 		t.Fatalf("pause the key fill of the last release that holds the covered migrations: %d rows, %v", paused.RowsAffected(), err)
 	}
-	d.start()
-	testwait.Until(t, "the last release that holds the covered migrations to copy the delivery state", func() (struct{}, bool) {
-		var seeded bool
-		if err := conn.QueryRow(t.Context(), `select seeded from event_delivery_rollout`).Scan(&seeded); err != nil {
-			t.Fatalf("read whether the delivery state is copied: %v", err)
+	serveUntil := func(done, query string) {
+		t.Helper()
+		d.start()
+		testwait.Until(t, done, func() (struct{}, bool) {
+			var holds bool
+			if err := conn.QueryRow(t.Context(), query).Scan(&holds); err != nil {
+				t.Fatalf("wait for %s: %v", done, err)
+			}
+			return struct{}{}, holds
+		})
+		if !d.stop() {
+			t.Fatalf("the release did not stop after %s", done)
 		}
-		return struct{}{}, seeded
-	})
-	if !d.stop() {
-		t.Fatal("the last release that holds the covered migrations did not stop")
 	}
-	d.binary = candidate
+	serveUntil("the last release that holds the covered migrations to copy the delivery state", `select seeded from event_delivery_rollout`)
+	d.binary = os.Getenv(graphCopyDispatchEnv)
+	d.env = append(slices.Clone(environment), "DISPATCH_TEST_TABLE_COPY_INTERVAL=20ms")
+	serveUntil("the release that copies the work records into the graph to prove its copy", `select proved_at is not null from table_copies where copy = 'graph_stores'`)
+	d.binary, d.env = candidate, environment
 }
 
 func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, turn taskImportTurn) {
@@ -331,7 +337,7 @@ func runTaskWorkflowImport(t *testing.T, input *twoTreeInputs, turn taskImportTu
 	if !r.dispatch.stop() {
 		t.Fatal("the earlier Dispatch writer did not stop before changing to the candidate binary")
 	}
-	runCoveredRelease(t, r.dispatch.scratchDispatch)
+	runReleasesBeforeTheCandidate(t, r.dispatch.scratchDispatch)
 	r.dispatch.binary = candidateDispatch
 	r.dispatch.env = append(r.dispatch.env,
 		"DISPATCH_GITHUB_API_BASE="+github,

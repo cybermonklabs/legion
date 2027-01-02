@@ -434,7 +434,7 @@ func TestLastTaskCancellationRechecksTheSelectedArtifactAtTheWrite(t *testing.T)
 			answered := apitest.StartResultRequest(rig.Handler, request.WithContext(ctx))
 			testwait.Receive(t, "the cancellation of the original artifact to reach its write transaction", reached)
 			if tc.replacementVersion == 1 {
-				apitest.SeedExec(t, rig.Database, "change only the selected artifact", `update workflow_nodes
+				apitest.SeedExec(t, rig.Database, "change only the selected artifact", `update graph_nodes
 					set attributes = jsonb_set(attributes, '{artifact_id}', to_jsonb($2::text))
 					where kind = 'plan' and id = $1`, planID, replacement)
 			} else {

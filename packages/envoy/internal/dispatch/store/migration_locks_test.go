@@ -130,6 +130,33 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20270102044500_graph_edges_one_reply": {
 			"graph_edges": {"AccessExclusiveLock"},
 		},
+		"20270102110000_cancellation_answers_of_graph_nodes": {
+			"graph_nodes":                        {"RowShareLock", "ShareRowExclusiveLock"},
+			"workflow_plan_cancellation_answers": {"ShareRowExclusiveLock"},
+		},
+		"20270102110050_milestone_facts_of_graph_tuples": {"graph_tuples": {"AccessExclusiveLock"}},
+		"20270102110100_cancellation_answers_leave_workflow_nodes": {
+			"workflow_nodes":                     {"AccessExclusiveLock"},
+			"workflow_plan_cancellation_answers": {"AccessExclusiveLock"},
+		},
+		"20270102110200_priority_nodes_view": {
+			"key_fills": {"RowExclusiveLock"}, "priority_nodes": {"AccessExclusiveLock"},
+		},
+		"20270102110300_priority_tuples_view": {
+			"key_fills": {"RowExclusiveLock"}, "priority_tuples": {"AccessExclusiveLock"},
+		},
+		"20270102110400_workflow_nodes_view": {
+			"key_fills": {"RowExclusiveLock"}, "workflow_nodes": {"AccessExclusiveLock"},
+		},
+		"20270102110500_workflow_tuples_view": {
+			"key_fills": {"RowExclusiveLock"}, "workflow_step_fill": {"RowExclusiveLock", "ShareRowExclusiveLock"},
+			"workflow_tuples": {"AccessExclusiveLock"},
+		},
+		"20270102120000_old_names_of_the_graph_gone": {
+			"key_fills": {"RowExclusiveLock"}, "table_copies": {"RowExclusiveLock", "RowShareLock"}, "table_copy_open": {"RowExclusiveLock", "RowShareLock"},
+			"priority_nodes": {"AccessExclusiveLock"}, "priority_tuples": {"AccessExclusiveLock"},
+			"workflow_nodes": {"AccessExclusiveLock"}, "workflow_tuples": {"AccessExclusiveLock"},
+		},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))

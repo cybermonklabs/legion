@@ -342,7 +342,7 @@ func createTimelineEstimateIssue(t *testing.T, tour *testserver.RouteTour, proje
 func setTimelineEstimateWriterProject(t *testing.T, tour *testserver.RouteTour, run, project string) {
 	t.Helper()
 	apitest.SeedExec(t, tour.Database, "record the private-project writer",
-		`update workflow_nodes set made_by = jsonb_build_object('kind', 'session', 'id', 'private-worker', 'project', $2::text) where kind = 'step' and id = $1`, run, project)
+		`update graph_nodes set made_by = jsonb_build_object('kind', 'session', 'id', 'private-worker', 'project', $2::text) where kind = 'step' and id = $1`, run, project)
 }
 
 func BenchmarkIssueTimelineEstimateRatio2000FinishedTasks(b *testing.B) {
@@ -376,14 +376,14 @@ func BenchmarkIssueTimelineEstimateRatio2000FinishedTasks(b *testing.B) {
 			i.closed_at as ended
 		from issues i cross join generate_series(1, 20) n where i.project_key = $1 and i.status = 'done'
 	), nodes as (
-		insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 		select 'step', id, 'step', 'project', 'live',
 			jsonb_build_object('task', task, 'kind', 'step', 'role', 'implementer', 'type', 'implementation', 'step', 1,
 				'generation', 1, 'session', 'estimate-worker', 'started_at', to_char(started at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
 				'ended_at', to_char(ended at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), 'result', 'passed'),
 			started, '{"kind":"user","id":"alice"}', 0 from runs returning id
 	)
-	insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+	insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 	select 'step', nodes.id, 'part_of', 'issue', runs.issue, runs.started, '{"kind":"user","id":"alice"}', 0
 	from nodes join runs using (id)`, project)
 

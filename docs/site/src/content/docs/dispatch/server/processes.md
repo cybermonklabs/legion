@@ -15,12 +15,12 @@ Keep `DISPATCH_SERVER_URL` and `DISPATCH_SERVED_ORIGINS` consistent across proce
 **A release keeps the previous build working on the surfaces in [Two builds at once](#two-builds-at-once), except where that section or a stop-first migration needs the earlier build stopped.**
 Cross a stop-first migration, which the store's rules call stop-the-world, only with every server of the earlier release stopped ([store upgrade rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
 
-Before deploying this version, deploy `legion-envoy-v102.0.0` or a later release to every serving Dispatch process, and check each process's commit through `/healthz`.
-A process of an older release can write no event beside this version.
+Before deploying this version, deploy `legion-envoy-v103.0.0` or a later release to every serving Dispatch process, check each process's commit through `/healthz`, and wait until its copy of the priorities and the work records is proved ([Migrations](/legion/dispatch/running-dispatch/#migrations)).
+The migrations of this version refuse a database whose priorities and work records have no proved copy.
 An open page shows a change made by the parent status repair in `migrate` within 15 seconds through the periodic reread.
 
-Do not roll Dispatch back past `legion-envoy-v102.0.0` (`328134a6d864`), the deployment's rollback floor; fix forward instead.
-An older build reads or writes columns of `events` that this version has removed ([Migrations](/legion/dispatch/running-dispatch/#migrations)).
+Do not roll Dispatch back past `legion-envoy-v103.0.0` (`675c7b75e01d`), the deployment's rollback floor; fix forward instead.
+A build before `legion-envoy-v102.0.0` reads or writes columns of `events` that this version has removed ([Migrations](/legion/dispatch/running-dispatch/#migrations)).
 A build whose keyed layer lets an unresolved caller reach the handler can run a write without recording its key, so retrying a lost answer can write twice.
 A priority change of an existing issue must take the deployment's dependency lock and its issue tree's lock as well as its owner lock: without the first a writer of an earlier build, and without the second one of its own build, can change the dependency graph while the priority write decides.
 
@@ -89,7 +89,7 @@ What several processes share, and what each keeps of its own:
   It runs beside a step of `search index compaction` and does not wait for it.
   A write-out that is cut off clears no note, and a later one writes the index out again.
   With `steps`, the step after a join that made a segment of more than 64 MB gives the old pages back in many steps of a second each, also in a process that started after that join.
-  Where they do not end after 256 such steps, or after 32 where the joined segments had at most 64 MB each, the process logs the warning `dispatch: a search index still has old pages of a large join after many short steps that give them back; its next step gives them back in one go, and searches and saves wait for it`.
+  Where they do not end after 256 such steps, the process logs the warning `dispatch: a search index still has old pages of a large join after many short steps that give them back; its next step gives them back in one go, and searches and saves wait for it`.
 
 - With `DISPATCH_SEARCH_KEYWORD_LIST=one`, one `worker` process reads the pages of `search_items` into the memory of the database's machine after each start of the database (`search pages warm-up`), under the lease `search-pages-warm`.
   It holds one connection of the shared pool while it reads.

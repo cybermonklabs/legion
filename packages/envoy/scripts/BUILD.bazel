@@ -1030,6 +1030,15 @@ dispatch_release_build(
     ],
 )
 
+# The release that copies the priorities and the work records into the graph and proves the copy.
+dispatch_release_build(
+    name = "dispatch_graph_copy",
+    recipe = dispatch_release_recipe("dispatch_graph_copy_source"),
+    source = "@dispatch_graph_copy_source//:release",
+    tags = ["manual"],
+    visibility = ["//scripts:__pkg__"],
+)
+
 genrule(
     name = "pinned_jq",
     srcs = ["//bazel/tools:jq"],

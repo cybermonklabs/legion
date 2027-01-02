@@ -44,14 +44,14 @@ func TestRequestPriorityWritesKeepHiddenMemberships(t *testing.T) {
 	ctx := context.Background()
 	system := openTestStore(t)
 	seedIssuePolicy(t, system)
-	execFixture(t, ctx, system, "seed inherited priority", `update issues set parent_key = null where key = 'PRIV-1'; update issues set parent_key = 'PRIV-1' where key = 'PUB-1'; insert into issues (key, project_key, number, title, parent_key, created_by, rank) values ('PRIV-2', 'PRIV', 2, 'Hidden descendant', 'PUB-1', '{"kind":"user","id":"alice"}', '00000003'); insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted) values ('issue', 'PRIV-1', 'advances', 'priority', 'inherited', now(), '{"kind":"user","id":"alice"}', 0, true)`)
+	execFixture(t, ctx, system, "seed inherited priority", `update issues set parent_key = null where key = 'PRIV-1'; update issues set parent_key = 'PRIV-1' where key = 'PUB-1'; insert into issues (key, project_key, number, title, parent_key, created_by, rank) values ('PRIV-2', 'PRIV', 2, 'Hidden descendant', 'PUB-1', '{"kind":"user","id":"alice"}', '00000003'); insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted) values ('issue', 'PRIV-1', 'advances', 'priority', 'inherited', now(), '{"kind":"user","id":"alice"}', 0, true)`)
 	request, err := openRequestPoolAtItsShare(ctx, system.Pool)
 	if err != nil {
 		t.Fatal(err)
 	}
 	viewer := WithViewer(ctx, Viewer{Sees: []string{"PUB"}})
 	for _, asserted := range []bool{true, false} {
-		if _, err := request.Exec(viewer, `insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted) values ('issue', 'PUB-1', 'advances', 'priority', 'written', now(), '{"kind":"user","id":"alice"}', 0, $1)`, asserted); err != nil {
+		if _, err := request.Exec(viewer, `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted) values ('issue', 'PUB-1', 'advances', 'priority', 'written', now(), '{"kind":"user","id":"alice"}', 0, $1)`, asserted); err != nil {
 			t.Fatal(err)
 		}
 		var keys []string
@@ -99,7 +99,7 @@ func openRequestProjectionStore(t *testing.T) (*Store, *Pool, context.Context) {
 			('PRIV-2', 'PRIV', 2, 'Hidden descendant', 'PUB-1', null, null, '{"kind":"user","id":"alice"}', '00000004'),
 			('PUB-3', 'PUB', 3, 'Visible descendant', 'PRIV-2', null, null, '{"kind":"user","id":"alice"}', '00000005')`)
 	execFixture(t, ctx, system, "seed the ancestor priorities", `
-		insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted) values
+		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted) values
 			('issue', 'PRIV-1', 'advances', 'priority', 'hidden-priority', now(), '{"kind":"user","id":"alice"}', 0, true),
 			('issue', 'PUB-1', 'advances', 'priority', 'visible-priority', now(), '{"kind":"user","id":"alice"}', 0, true)`)
 	for _, policy := range [][2]string{
@@ -107,7 +107,7 @@ func openRequestProjectionStore(t *testing.T) (*Store, *Pool, context.Context) {
 		{"issues", "project_key"},
 		{"issue_resolved", `substring(issue_key from '^(.*)-[0-9]+$')`},
 		{"priority_members", "project_key"},
-		{"priority_tuples", `case when from_kind = 'issue' then substring(from_id from '^(.*)-[0-9]+$') end`},
+		{"graph_tuples", `case when from_kind = 'issue' then substring(from_id from '^(.*)-[0-9]+$') end`},
 		{"issue_components", `substring(issue_key from '^(.*)-[0-9]+$')`},
 		{"issue_links", `substring(issue_key from '^(.*)-[0-9]+$')`},
 		{"project_rank_orders", "project_key"},

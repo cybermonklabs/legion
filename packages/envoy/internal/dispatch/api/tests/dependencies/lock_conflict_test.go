@@ -353,7 +353,7 @@ func (roles dependencyRoles) bindsMissing(role, key string) {
 	roles.t.Helper()
 	roles.selects(role, delegated(roles))
 	apitest.SeedExec(roles.t, roles.rig.Database, "a plan that binds "+key, `
-		update workflow_nodes set attributes = replace(attributes::text, $2, $3)::jsonb
+		update graph_nodes set attributes = replace(attributes::text, $2, $3)::jsonb
 		where kind = 'plan' and attributes->>'issue' = $1`, roles.key(role), roles.key("child"), key)
 }
 

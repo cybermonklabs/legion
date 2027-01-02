@@ -236,7 +236,7 @@ func TestMilestoneEstimateTuplesRefuseInvalidTimestamps(t *testing.T) {
 	for _, field := range []string{"expected_at", "expected_first_at"} {
 		t.Run(field, func(t *testing.T) {
 			insert := func(value string) error {
-				_, err := pool.Exec(t.Context(), `insert into workflow_tuples
+				_, err := pool.Exec(t.Context(), `insert into graph_tuples
 					(from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 					values ('milestone', 'LEG-1/first', $1, 'value', $2, $3, '{}', 0)`, field, value, t0)
 				return err
@@ -283,7 +283,7 @@ func TestAStepIsANodePartOfItsIssue(t *testing.T) {
 
 	var relations int
 	if err := pool.QueryRow(context.Background(), `
-		select count(*) from workflow_tuples
+		select count(*) from graph_tuples
 		where from_kind = 'step' and from_id = $1 and kind = 'part_of'
 			and to_kind = 'issue' and to_id = 'LEG-1' and asserted
 	`, id).Scan(&relations); err != nil {
@@ -326,7 +326,7 @@ func TestTheEndWriteKeepsTheStart(t *testing.T) {
 
 	var reports int
 	if err := pool.QueryRow(context.Background(), `
-		select count(*) from workflow_tuples
+		select count(*) from graph_tuples
 		where from_kind = 'step' and from_id = $1 and kind = 'reports'
 			and to_kind = 'handoff' and to_id = $2 and asserted
 	`, id, report).Scan(&reports); err != nil {
@@ -349,7 +349,7 @@ func TestAnEmptyReportStatesNone(t *testing.T) {
 	}
 	var relations int
 	if err := pool.QueryRow(context.Background(), `
-		select count(*) from workflow_tuples where from_kind = 'step' and from_id = $1 and kind = 'reports'
+		select count(*) from graph_tuples where from_kind = 'step' and from_id = $1 and kind = 'reports'
 	`, id).Scan(&relations); err != nil {
 		t.Fatalf("count the reports tuples: %v", err)
 	}
@@ -921,11 +921,11 @@ func TestTheFirstRunReadFillsOldRunsAndFollowsLateStartsAndRemovedLinks(t *testi
 	put(t, pool, startOf(late, minute(2)), minute(4))
 	put(t, pool, startOf(late, minute(2)), minute(4))
 	want(2, first.ID)
-	if _, err := pool.Exec(ctx, `delete from workflow_tuples where from_kind = 'step' and from_id = $1 and kind = 'part_of' and to_kind = 'issue'`, first.ID); err != nil {
+	if _, err := pool.Exec(ctx, `delete from graph_tuples where from_kind = 'step' and from_id = $1 and kind = 'part_of' and to_kind = 'issue'`, first.ID); err != nil {
 		t.Fatal(err)
 	}
 	want(1, late.ID)
-	if _, err := pool.Exec(ctx, `truncate workflow_plan_cancellation_answers, workflow_nodes, workflow_tuples`); err != nil {
+	if _, err := pool.Exec(ctx, `delete from graph_tuples where from_kind = 'step'; delete from graph_nodes where kind = 'step'`); err != nil {
 		t.Fatal(err)
 	}
 	want(0, "")
@@ -934,23 +934,19 @@ func TestTheFirstRunReadFillsOldRunsAndFollowsLateStartsAndRemovedLinks(t *testi
 }
 
 func TestFirstStepReadFiltersOldWritersBeforeAndAfterBackfill(t *testing.T) {
-	const writerProjects = 20261231110022
 	ctx := t.Context()
-	db := storetest.OpenThroughMigration(t, storetest.MigrationBefore(t, writerProjects))
+	db := storetest.Open(t)
 	private, public := implementer(uuid.NewString()), implementer(uuid.NewString())
 	seedIssues(t, db.Pool, "LEG", seededIssue{key: private.Issue, status: "triage"})
 	put(t, db.Pool, startOf(private, minute(1)), minute(1))
 	put(t, db.Pool, startOf(public, minute(2)), minute(2))
 	if _, err := db.Pool.Exec(ctx, `
-		update workflow_nodes set made_by = '{"kind":"session","id":"other-worker","act":{"session":"legion-daemon:HID"}}'
+		update graph_nodes set made_by = '{"kind":"session","id":"other-worker","act":{"session":"legion-daemon:HID"}}'
 		where kind = 'step' and id = $1`, private.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.FillWorkflowStepOrder(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if err := storetest.MigrateThrough(ctx, db, writerProjects); err != nil {
-		t.Fatal(err)
+	if _, err := db.Pool.Exec(ctx, `update workflow_step_order set writer_projects = null; update workflow_step_fill set after_id = '', done = false`); err != nil {
+		t.Fatalf("leave the steps as a release before the writer's projects stored them: %v", err)
 	}
 
 	check := func(t *testing.T, unfilled int) {
@@ -1183,47 +1179,6 @@ func TestARetriedStepWriteAppendsOnce(t *testing.T) {
 	}
 }
 
-// workflow_nodes also carries plan_cancellation_answers, which migration 20261225092611 adds: a plan
-// keeps each accepted cancellation write there by document version, so a retry replays its answer.
-func TestTheTablesAreThePriorityShape(t *testing.T) {
-	pool := storetest.Open(t).Pool
-	for _, pair := range []struct{ priority, workflow, extra string }{
-		{"priority_nodes", "workflow_nodes", "plan_cancellation_answers jsonb NO '{}'::jsonb"},
-		{"priority_tuples", "workflow_tuples", ""},
-	} {
-		priority, workflow := tableShape(t, pool, pair.priority), tableShape(t, pool, pair.workflow)
-		if len(priority.columns) == 0 || len(priority.indexes) == 0 {
-			t.Fatalf("the schema holds no table %s to compare with", pair.priority)
-		}
-		columns := withoutWriterColumns(workflow.columns)
-		if pair.extra != "" {
-			if !slices.Contains(columns, pair.extra) {
-				t.Errorf("%s carries no %q among\n%v", pair.workflow, pair.extra, columns)
-			}
-			columns = slices.DeleteFunc(slices.Clone(columns), func(column string) bool { return column == pair.extra })
-		}
-		if !slices.Equal(columns, priority.columns) {
-			t.Errorf("%s carries, beside %q, the columns\n%v\nwant %s's\n%v", pair.workflow, pair.extra, columns, pair.priority, priority.columns)
-		}
-		wantIndexes := priority.indexes
-		if pair.workflow == "workflow_nodes" {
-			// Reverse lookups of plans with qualified needs or child issues use this index.
-			wantIndexes = append(wantIndexes, "CREATE INDEX <table>_nodes_plan_dependencies ON public.<table>_nodes "+
-				"USING gin (attributes jsonb_path_ops) WHERE (kind = 'plan'::text)")
-		}
-		if pair.workflow == "workflow_tuples" {
-			at := slices.IndexFunc(workflow.indexes, func(index string) bool { return strings.Contains(index, " <table>_tuples_block_owner ") })
-			if at < 0 {
-				t.Fatalf("workflow_tuples carries no index of its block owners: %v", workflow.indexes)
-			}
-			workflow.indexes = slices.Delete(workflow.indexes, at, at+1)
-		}
-		if !slices.Equal(workflow.indexes, wantIndexes) {
-			t.Errorf("%s carries the indexes\n%v\nwant\n%v", pair.workflow, workflow.indexes, wantIndexes)
-		}
-	}
-}
-
 func TestAStepWriteRefusesAValueOutsideItsForm(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	for name, change := range map[string]func(*StepWrite){
@@ -1424,7 +1379,7 @@ func countNodes(t *testing.T, pool *store.Pool, id string) int {
 	t.Helper()
 	var nodes int
 	if err := pool.QueryRow(context.Background(),
-		`select count(*) from workflow_nodes where id = $1`, id).Scan(&nodes); err != nil {
+		`select count(*) from graph_nodes where id = $1`, id).Scan(&nodes); err != nil {
 		t.Fatalf("count the nodes of %s: %v", id, err)
 	}
 	return nodes
@@ -1443,8 +1398,8 @@ func wholeLog(t *testing.T, pool *store.Pool) []loggedTuple {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `
 		select seq, from_kind, from_id, kind, to_kind, to_id, at, who::text, source_event, asserted
-		from workflow_tuples order by seq
-	`)
+		from graph_tuples where from_kind = any($1) order by seq
+	`, store.WorkRecordKinds[:])
 	if err != nil {
 		t.Fatalf("read the log: %v", err)
 	}
@@ -1464,57 +1419,11 @@ func wholeLog(t *testing.T, pool *store.Pool) []loggedTuple {
 	return log
 }
 
-type shape struct {
-	columns []string
-	indexes []string
-}
-
-func tableShape(t *testing.T, pool *store.Pool, table string) shape {
-	t.Helper()
-	ctx := context.Background()
-	prefix, _, _ := strings.Cut(table, "_")
-	read := func(query string) []string {
-		rows, err := pool.Query(ctx, query, table)
-		if err != nil {
-			t.Fatalf("read the shape of %s: %v", table, err)
-		}
-		values, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			t.Fatalf("read the shape of %s: %v", table, err)
-		}
-		for index, value := range values {
-			values[index] = strings.ReplaceAll(value, prefix+"_", "<table>_")
-		}
-		return values
-	}
-	return shape{
-		columns: read(`
-			select column_name || ' ' || data_type || ' ' || is_nullable || ' ' || coalesce(column_default, '')
-			from information_schema.columns
-			where table_schema = 'public' and table_name = $1
-			order by ordinal_position
-		`),
-		indexes: read(`
-			select indexdef from pg_indexes
-			where schemaname = 'public' and tablename = $1
-			order by indexname
-		`),
-	}
-}
-
-// withoutWriterColumns leaves out who wrote a workflow node and for whom, which a priority node does not keep.
-func withoutWriterColumns(columns []string) []string {
-	return slices.DeleteFunc(columns, func(column string) bool {
-		name, _, _ := strings.Cut(column, " ")
-		return strings.HasPrefix(name, "writer_") || name == "recipient_project"
-	})
-}
-
 func valueTuples(t *testing.T, pool *store.Pool, id, attribute string) int {
 	t.Helper()
 	var count int
 	if err := pool.QueryRow(context.Background(), `
-		select count(*) from workflow_tuples
+		select count(*) from graph_tuples
 		where from_kind = 'step' and from_id = $1 and kind = $2 and to_kind = 'value'
 	`, id, attribute).Scan(&count); err != nil {
 		t.Fatalf("count the %s tuples of step %s: %v", attribute, id, err)

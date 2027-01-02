@@ -33,7 +33,7 @@ func (s *Store) InFlightMembers(ctx context.Context, repo string) ([]mergewindow
 // every write of an issue's results, documents, plans, links or check states appends one of its
 // events, every change of its design gate a design_gate_changes row, and every write of its plan or
 // of a run of one of its acceptance steps, which append no event (workflowstore.NoEvent) and decide
-// its acceptance (api.GateReader.ResultsAt), a workflow_tuples row of that node, so the three move
+// its acceptance (api.GateReader.ResultsAt), a graph_tuples row of that node, so the three move
 // whenever what the bot reads of the issue may have. A step's first pull request tuple can also
 // change which acceptance and design gate the bot reads, so the acceptance tuple part counts it.
 // The event part leaves out the event types of conversation, delivery and people's state
@@ -57,14 +57,14 @@ func (s *Store) IssueRevisions(ctx context.Context, repo string, issues []string
 	rows, err := s.pool.Query(ctx, `select i.key,
 		coalesce((select max(e.seq) from events e where e.issue_key=i.key and not (e.type like any ($2::text[]))),0)::text || '/' ||
 		coalesce((select max(c.id) from design_gate_changes c where c.issue=i.key),0)::text || '/' ||
-		coalesce((select max(latest.seq) from workflow_tuples p
-			join workflow_nodes n on n.kind=p.from_kind and n.id=p.from_id
+		coalesce((select max(latest.seq) from graph_tuples p
+			join graph_nodes n on n.kind=p.from_kind and n.id=p.from_id
 			cross join lateral (
-				select max(v.seq) as seq from workflow_tuples v
+				select max(v.seq) as seq from graph_tuples v
 				where v.from_kind=p.from_kind and v.from_id=p.from_id and v.to_kind='value'
 					and (p.from_kind='plan' or n.attributes->>'role'='acceptance' or v.kind='pull_request' and v.asserted)
 				union all
-				select max(v.seq) from workflow_tuples v
+				select max(v.seq) from graph_tuples v
 				where v.from_kind=p.from_kind and v.from_id=p.from_id and v.to_kind<>'value'
 					and (p.from_kind='plan' or n.attributes->>'role'='acceptance')
 			) latest
