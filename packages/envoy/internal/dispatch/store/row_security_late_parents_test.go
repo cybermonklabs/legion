@@ -70,7 +70,7 @@ var judgedEdges = []judgedEdge{
 	},
 	{
 		children: []string{"check_state_sets", "check_states", "document_search", "question_document_revisions", "question_owner_revisions",
-			"question_version_revisions", "reference_excerpt_freshness", "reference_excerpt_owed"},
+			"question_version_revisions"},
 		parents: []string{"artifacts"},
 		why:     "a check, an index, a count and an excerpt are made from a document that the server has stored, in the same transaction or before",
 	},

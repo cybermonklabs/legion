@@ -135,11 +135,10 @@ func IndexBaseMessage(ctx context.Context, w BaseMessageWriter, id string, at ti
 		if err := exec("record the block mentions", `
 			insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id, kind, created_at, source_seq)
 			select $1::uuid, p.block_id, 'message/' || $1::uuid::text || '#' || p.block_id, p.to_kind, p.to_id, p.kind,
-			       coalesce(case when $7::boolean then r.created_at end, $6::timestamptz), case when $7::boolean then r.source_seq end
+			       $6::timestamptz, null
 			from unnest($2::text[], $3::text[], $4::text[], $5::text[]) as p (block_id, kind, to_kind, to_id)
-			left join refs r on r.from_kind = 'message' and r.from_id = $1::uuid::text and r.to_kind = p.to_kind and r.to_id = p.to_id
 			on conflict (message_id, block_id, to_kind, to_id, kind) do nothing`,
-			id, blockIDs, kinds, toKinds, toIDs, at, first); err != nil {
+			id, blockIDs, kinds, toKinds, toIDs, at); err != nil {
 			return err
 		}
 	}

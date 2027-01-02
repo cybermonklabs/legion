@@ -53,7 +53,7 @@ func contentRowSecurityKeyCases(t *testing.T, database *Store) []rowSecurityKeyC
 	for _, family := range []contentCatalogFamily{
 		{"self-stated-projects", []string{"architecture_snapshots", "architecture_sources", "component_depends", "component_facts", "components", "core_outage_effects", "core_outage_items", "legion_current", "legion_event_cursors", "legion_event_parts", "legion_fences", "legion_observations", "legion_reads", "legion_settings", "project_access", "project_controllers", "project_privacy_acks", "project_privacy_preparations", "project_rank_orders", "project_role_holder_marks", "projects", "question_project_revisions", "search_text_versions", "spec_check_results", "spec_check_run_reads", "spec_sources"}, contentSeedOverrides, nil, "These rows state the project in their original project identity column; no parent or writing credential can move that identity.", ""},
 		{"fixed-issue-message-and-project-document-parents", []string{"artifact_reviews", "artifact_version_forms", "check_ins", "check_result_retractions", "check_result_supersessions", "check_results", "check_state_serials", "check_state_sets", "check_states", "decision_keeps", "design_gate_changes", "design_gate_publications", "design_gates", "embedding_issue_sources", "embeddings", "event_write_ids", "handoffs", "issue_component_members", "issue_components", "issue_sessions", "message_block_state", "message_blocks", "message_send_request_keys", "question_owner_revisions", "search_coverage_issues", "user_agent_thread_dismissed", "user_document_reads", "user_issue_state", "user_threads"}, contentSeedOverrides, nil, "No request changes the project of an issue, of a message or of a project's document, so a row below one keeps the project it was written with.", ""},
-		{"live-conversation-document-parents", []string{"artifact_deletions", "artifact_retirements", "artifact_version_counts", "doc_ask_block_authors", "doc_closed_edit_sources", "doc_conditional_edit_queue", "doc_guarded_ranges", "doc_pending_authors", "doc_refused_clients", "doc_retired_clients", "doc_room_state", "document_block_versions", "document_edit_notices", "embedding_window_states", "file_text", "question_document_revisions", "question_version_revisions", "reference_excerpt_freshness", "reference_excerpt_owed"}, conversationSeedOverrides, moveContentConversationDocument, "", ""},
+		{"live-conversation-document-parents", []string{"artifact_deletions", "artifact_retirements", "artifact_version_counts", "doc_ask_block_authors", "doc_closed_edit_sources", "doc_conditional_edit_queue", "doc_guarded_ranges", "doc_pending_authors", "doc_refused_clients", "doc_retired_clients", "doc_room_state", "document_block_versions", "document_edit_notices", "embedding_window_states", "file_text", "question_document_revisions", "question_version_revisions", "reference_excerpt_owed"}, conversationSeedOverrides, moveContentConversationDocument, "", ""},
 		{"fixed-post-parents", []string{"agreements", "ask_block_state", "ask_block_texts", "ask_blocks", "ask_followers", "ask_rewrites", "asks", "comment_block_state", "comment_block_texts", "comment_blocks", "comment_fallback_copies", "comment_list_marks", "comment_mentions", "comment_send_request_keys", "comment_thread_follows", "comment_watermarks", "definitions", "item_person_mentions", "kept_delivery_expiries", "text_editions", "user_agent_comment_thread_dismissed", "user_ask_snooze", "word_questions", "write_suggestions"}, contentSeedOverrides, nil, "No request gives a comment, an ask or a message another issue or document, so what is made from one keeps its project.", ""},
 		{"retained-issue-history-markers", []string{"search_text_versions_spec"}, contentSeedOverrides, nil, "A spec-vector marker takes the project of its exact issue history row, and no request changes that row's project.", ""},
 		{"copied-document-and-post-history", []string{"doc_checkpoints", "doc_snapshots", "doc_updates", "outbox_role_copy_expiries", "post_body_history", "project_access_changes"}, contentSeedOverrides, nil, "Document checkpoints, snapshots and updates retain the document protection stamped with their stored bytes; body history retains its post protection, and event-derived rows follow the event's immutable copied home, not a later source move.", ""},
@@ -276,8 +276,6 @@ var contentOldAssignments = map[string]string{
 	"question_owner_revisions":            "weight = weight + 1",
 	"question_project_revisions":          "weight = weight + 1",
 	"question_version_revisions":          "weight = weight + 1",
-	"reference_excerpt_freshness":         "version = version + 1",
-	"reference_excerpt_owed":              "version = version + 1",
 	"route_roster":                        "reason = reason || ' writer update'",
 	"search_coverage_issues":              "inputs = inputs || ' writer update'",
 	"search_text_versions":                "body = body || ' writer update'",
@@ -635,19 +633,6 @@ func seedContentCatalog(t *testing.T, database *Store, allocated []string) {
 	seedContentRows(t, database, allocated, contentSeedOverrides)
 }
 
-// letClosedTablesTakeRows lets a test plant the rows that the release before left in the tables that take none any more.
-func letClosedTablesTakeRows(t *testing.T, database *Store) {
-	t.Helper()
-	changeRow(t, database, `
-		do $$
-		declare closed regclass;
-		begin
-		  for closed in select tgrelid::regclass from pg_trigger where tgname = 'old_links_closed' loop
-		    execute format('alter table %s disable trigger old_links_closed', closed);
-		  end loop;
-		end $$`)
-}
-
 func seedContentRows(t *testing.T, database *Store, allocated []string, overrides func(string) map[string]string) {
 	t.Helper()
 	ctx := context.Background()
@@ -656,7 +641,6 @@ func seedContentRows(t *testing.T, database *Store, allocated []string, override
 		t.Fatal(err)
 	}
 	defer conn.Release()
-	letClosedTablesTakeRows(t, database)
 	tables, err := seedTables(ctx, conn.Conn())
 	if err != nil {
 		t.Fatal(err)
@@ -803,8 +787,6 @@ func contentSeedOverrides(table string) map[string]string {
 		"question_document_revisions":         {"artifact_id": artifact},
 		"question_owner_revisions":            {"issue_key": issue, "artifact_id": "null"},
 		"question_version_revisions":          {"artifact_id": artifact},
-		"reference_excerpt_freshness":         {"artifact_id": artifact},
-		"reference_excerpt_owed":              {"artifact_id": artifact},
 		"post_body_history":                   {"comment_id": comment, "message_id": "null"},
 		"file_text":                           {"state": "'text'", "text": "'file text control'"},
 		"check_states":                        {"check_artifact_id": artifact},

@@ -88,7 +88,6 @@ const tables = [
   "issue_facts_cursor",
   "issue_facts_computed",
   "issue_filings",
-  "refs",
   "text_links",
   "messages",
   "message_send_request_keys",
@@ -153,9 +152,6 @@ const tables = [
   "search_upkeep_counts",
   "search_upkeep_issues",
   "search_upkeep_window_ages",
-  "reference_excerpt_backoff",
-  "reference_excerpt_freshness",
-  "reference_excerpt_owed",
   "refs_forms_owed",
   "table_copy_open",
   // kept for one release: decisions-ref-repair

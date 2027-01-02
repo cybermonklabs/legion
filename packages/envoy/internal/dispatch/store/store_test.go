@@ -220,9 +220,6 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"messages",
 		"message_deliveries",
 		"delivery_intents",
-		"refs",
-		"reference_excerpt_freshness",
-		"reference_excerpt_owed",
 		"server_process_version_forms",
 		"server_process_excerpts_owed_by_document",
 		"server_process_keyword_spec_vectors",
@@ -240,7 +237,6 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"user_issue_state",
 		"user_agent_state",
 		"document_blocks",
-		"block_refs",
 		"document_block_versions",
 		"document_block_texts",
 		"document_indexed_versions",
@@ -262,7 +258,6 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"comment_block_texts",
 		"comment_block_state",
 		"message_block_state",
-		"comment_block_refs",
 		"message_block_refs",
 		"document_search",
 		"search_term_queue",
@@ -439,7 +434,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		select viewname
 		from pg_views
 		where schemaname = current_schema()
-	`, []string{"graph_edges", "graph_ties", "event_delivery", "event_delivery_outstanding", "event_delivery_published"})
+	`, []string{"graph_ties", "event_delivery", "event_delivery_outstanding", "event_delivery_published"})
 
 	// Every search column is filled by its table's BEFORE trigger (0057-0061), never by application code.
 	assertDatabaseObjects(t, ctx, store.Pool, `

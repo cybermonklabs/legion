@@ -116,13 +116,10 @@ type Deps struct {
 	// A process announces a commit only where it is this one, since the kinds it announces are
 	// its own build's.
 	Commit string
-	// TupleKinds answers the relation kinds this build writes as tuples, read when the
-	// announcement is inserted: the list graph_edges' tuple arm renders (refs.TupleKinds), which
-	// names the installed block schema's pointer kinds and so can change while the process runs.
-	// The announcement stores it as tuple_kinds, which is how the release that deletes an old arm
-	// of the view reads whether the release a rollback would reach writes that arm's kinds as
-	// tuples too; a build of the release before this one inserts no list, and its announcement
-	// lists none.
+	// TupleKinds answers the relation kinds this build writes as tuples (refs.TupleKinds), read when
+	// the announcement is inserted, since the kinds of the installed block schema's pointers are
+	// among them and can change while the process runs. The announcement stores the list as
+	// tuple_kinds.
 	TupleKinds func() []string
 	// MembershipWake and AnnouncedWake are the announcer's wakes, on processes.MembershipChannel
 	// and AnnouncedChannel, registered on the process's listener hub before it runs (cmd/dispatch's

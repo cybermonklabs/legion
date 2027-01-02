@@ -1231,19 +1231,11 @@ The six share one module, which pins their dependency versions, and one image; t
 - A writer of `text_links` holds the lock of the text's owner, or the text's own row, before its first write.
   Otherwise it can deadlock with a delete or a move of the text, which holds that row while it waits for the links, because the row-security stamp of `text_links` locks the same row when a link is added.
 
-- The tables `refs`, `block_refs`, `comment_block_refs` and `ask_block_refs`, and the facts of `graph_tuples` that repeat a link (`repeats_text_link`), hold links of texts that nothing reads.
-  Each place refuses a new link (the triggers `old_links_closed` and `link_facts_closed`), so a writer that names one of them fails at its first test.
-  Only the delete of a text takes rows away there.
-
-- A save writes the links of its text into `text_links` alone, and triggers on that table write the same change into the four old tables and into `graph_tuples` (`text_links_back`).
-  So both builds can save the same text in turn during a roll and after a rollback.
-  Each row that a save changes is one row in an old table, so the work of a save grows with its change and not with the text.
-  A write that such a trigger or the job made runs under the setting `dispatch.copy_mirrors`, under which no trigger of the other direction writes.
-  A save plans its change from the links that the text holds, so `text_links_held` first finishes the copy of a text whose mark stands in `table_copy_open`, under the lock of the text.
-  The fact of a link is written once the link has its position, which the event of the save gives it, because the order of the facts is the order of the events.
+- The facts of `graph_tuples` that repeat a link of a text (`repeats_text_link`) are read by nothing.
+  The trigger `link_facts_closed` refuses a new one, and a job of the server deletes the older ones in batches.
 
 - `text_links` and the API call each part of a text and each finding of a lens a `block`, and its address says what it is a part of.
-  The four old tables, the facts and the view `graph_ties` keep the kinds `ask_block`, `comment_block` and `lens_block`.
+  The facts and the view `graph_ties` keep the kinds `ask_block`, `comment_block` and `lens_block`.
   `graphstore.StoredLinkKind` and `graphstore.FactKindSQL` translate between the two, where a statement meets `text_links` and where an answer leaves the server.
 
 - An issue's reference summary and the pages of its mentions (`refs.ClosureSummary`, `refs.ClosureMentions`) decide which nodes the reader sees before they load one, and load only the rows they answer.

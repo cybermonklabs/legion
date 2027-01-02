@@ -49,7 +49,6 @@ artifact_version_pass_owed duty | the documents whose older versions still have 
 artifact_version_pass_sweep duty | how far the search for versions to be stored in the short form is
 artifact_versions text | each saved version of a document or a file, with who wrote it
 artifacts node | the documents and files: name, kind, and the issue, project or session that they belong to
-ask_block_refs link | the links that each part of a question contains, and since when: its words, an option or its answer | until no build reads it, then INFRA-10504 deletes it
 ask_block_state duty | which text of a question its blocks were last made from, and whether that is owed again | until nodes hold the blocks of every text, then INFRA-10504 deletes it
 ask_block_texts text | the full text of each part of a question at each revision that changed it | until text_editions answers, then INFRA-10504 deletes it | into text_editions
 ask_blocks text | the parts of a question: its words, each option and its answer, each with a name that a link can use | until nodes hold the blocks of every text, then INFRA-10504 deletes it | into graph_nodes
@@ -57,12 +56,11 @@ ask_followers link | the sessions that follow a question | until every reader ta
 ask_rewrites text | the newest rewriting of each question by the model: the words before, and how it went
 asks text | the questions to a person, with their options and their state
 backlink_count_epochs duty | the number that, raised by one, makes every kept count of links invalid
-backlink_counts view | how many items link to a question, for the page that shows the number | from artifacts, ask_block_refs, ask_blocks, block_refs, comment_block_refs, comment_blocks, document_blocks, graph_nodes, graph_tuples, message_block_refs, message_blocks, refs
+backlink_counts view | how many items link to a question, for the page that shows the number | from artifacts, ask_blocks, comment_blocks, document_blocks, graph_nodes, graph_tuples, message_blocks, text_links
 backlink_marks duty | the questions whose kept count of links is out of date
 backlink_pending duty | the changed items for which the worker has still to find the questions whose count changed
 block_grammar_owed duty | the comments, questions and messages whose links to single blocks are read again | until refs_forms_owed names the rule, then INFRA-10507 deletes it | into refs_forms_owed
 block_index_event_cursors duty | how far in the event log each build's upkeep of blocks is
-block_refs link | the links that each block of a document contains, and since when | until no build reads it, then INFRA-10504 deletes it
 branch_commits observation | whether a branch contains a commit
 broadcasts text | one text that somebody sent to several sessions at once
 browser_principals actor | the account at the sign-in service to which a person's browser sign-in belongs
@@ -102,7 +100,6 @@ ci_repair_turns duty | for each installation of the app, which kind of CI read h
 ci_workflow_jobs observation | each job of a workflow run at GitHub, as GitHub last reported it
 ci_workflow_runs observation | each attempt of a workflow run at GitHub, as GitHub last reported it
 comment_acceptances judgement | that a session took a comment, so that no second one takes it | until a unique index on comment_deliveries says it, then INFRA-10505 deletes it | into comment_deliveries | nearest comment_deliveries: that index is not built yet
-comment_block_refs link | the links that each block of a comment contains, and since when | until no build reads it, then INFRA-10504 deletes it
 comment_block_state duty | which text of a comment its blocks were last made from, and whether that is owed again | until nodes hold the blocks of every text, then INFRA-10504 deletes it
 comment_block_texts text | the full text of each block of a comment at each revision that changed it | until text_editions answers, then INFRA-10504 deletes it | into text_editions
 comment_block_texts_owed duty | the comments made from messages whose block texts still have to be stored, with the blocks that the message had | until the messages are comments, then INFRA-10495 deletes it | nearest comment_block_state: a later edit overwrites the digest there
@@ -315,7 +312,7 @@ merge_window_repairs duty | the pull requests whose merge facts have to be read 
 merge_window_repositories observation | what GitHub last said of a repository that the merge window reads: its default branch, the newest commit there, and its rules for a merge: required checks, reviews and the queue
 merge_window_stack_lending link | the issue of a pull request in a stack whose rank the pull request below it uses
 merge_window_verdicts event | the merge window's own check run on each commit, as last posted to GitHub | until check_run_verdicts holds its rows, then INFRA-10507 deletes it | into check_run_verdicts
-message_block_refs link | the links that each block of a message contains, and since when | until the messages are comments, then INFRA-187 deletes it | into comment_block_refs
+message_block_refs link | the links that each block of a message contains, and since when | until the messages are comments, then INFRA-187 deletes it | into text_links
 message_block_state duty | which text of a message its blocks were last made from, and whether that is owed again | until the messages are comments, then INFRA-187 deletes it | into comment_block_state
 message_blocks text | the blocks into which a message's text divides, also those since removed, each with a short piece of its words and a name that a link can use | until the messages are comments, then INFRA-187 deletes it | into comment_blocks
 message_deliveries delivery | each sending of a message to a session or a role, and how it ended | until the messages are comments, then INFRA-187 deletes it
@@ -371,10 +368,6 @@ question_document_revisions duty | a number for each document that rises when it
 question_owner_revisions duty | a number for each issue, and for each document that belongs to no issue, that rises when a question or comment there moves or goes away, or when the issue's main document changes
 question_project_revisions duty | a number for each project that rises when it changes who can see the project
 question_version_revisions duty | a number for each version of a document that rises when the text stored under that version changes
-reference_excerpt_backoff duty | the documents whose quoted lines could not be made, and when to try again | until no build reads it, then INFRA-10504 deletes it
-reference_excerpt_freshness duty | the version of a document that its quoted lines at other items show | until no build reads it, then INFRA-10504 deletes it
-reference_excerpt_owed duty | the documents whose quoted lines at other items have to be made again | until no build reads it, then INFRA-10504 deletes it
-refs link | the links that a whole item's text contains, one for each item that the text names, and since when | until no build reads it, then INFRA-10504 deletes it
 refs_decisions_forms_owed duty | the texts that are read again in case they hold a link to a decision | until refs_forms_owed names the rule, then INFRA-10507 deletes it | into refs_forms_owed
 refs_decisions_forms_seed_owed duty | the older texts whose links to decisions are read again | until refs_forms_owed names the rule, then INFRA-10507 deletes it | into refs_forms_owed
 refs_forms_owed duty | every text that was written or lost a link, whose links are read again under the present rules
@@ -452,7 +445,7 @@ table_copy_open duty | each text or row that such a copy does not have right yet
 task_progress_owed duty | the issues whose count of done tasks has to be made again
 task_run_starts_fill_unreadable duty | the versions in which no reading found where the runs of tasks start, with the error | until no running release asks it, then INFRA-7175 deletes it
 text_editions text | each wording that a comment or a question has had, when and by whom it was replaced, and where its parts stand in its words | replaces comment_block_texts
-text_links link | the links that the text of a document, a comment or a question contains, the block that holds each, and since when | replaces refs
+text_links link | the links that the text of a document, a comment or a question contains, the block that holds each, and since when | nearest graph_tuples: it holds what people and the server stated, and a link of a text goes with the text
 text_tree_builds actor | the builds that read parsed texts, and the form that each reads
 text_tree_rebuild duty | how far the texts are parsed again for a new form
 text_trees view | the parsed form of a text, so that no page parses it again | from artifact_versions, comments, messages, broadcasts, asks, artifact_reviews, check_results, components, graph_nodes, graph_tuples

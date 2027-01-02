@@ -46,9 +46,6 @@ func TestEveryArmOfGraphTiesAnswers(t *testing.T) {
 	writeEveryGraphTiesArm(t, tx)
 	requireEveryGraphTiesArmAnswers(t, tx)
 	edges := graphTieAnswers(t, tx, "graph_ties")
-	if older := graphTieAnswers(t, tx, "graph_edges"); !slices.Equal(edges, older) {
-		t.Errorf("graph_edges answers %d rows, want the %d of graph_ties", len(older), len(edges))
-	}
 	requireGraphTieRelationships(t, edges)
 	for index, edge := range edges {
 		if index > 0 && edges[index-1].identity == edge.identity {

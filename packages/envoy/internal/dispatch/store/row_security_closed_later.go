@@ -22,7 +22,6 @@ var rowSecurityClosedLater = map[string]string{
 	"meaning_vectors":             "the search by meaning reads it. With the table closed, dispatch_meaning_owners_queued still confirms a guessed key of an item that waits for a repair",
 	"meaning_vectors_default":     "the search by meaning reads it",
 	"meaning_vectors_fill":        "the search by meaning reads it",
-	"reference_excerpt_backoff":   "a document's removal forgets its excerpts there",
 	"request_invocation_steps":    "a command claims the keys of its steps there",
 	"request_invocations":         "a command claims its id there",
 	"search_coverage_counts":      "the retirement of the older counts drops it, so no migration closes it",

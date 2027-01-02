@@ -340,8 +340,15 @@ func (l RowSecurityList) betweenWalks(parent string, steps []propagationStep) st
 var declaredRowSecurityClasses = cloneRowSecurityClasses(RowSecurityClasses)
 
 var droppedTables = RowSecurityList{
-	"search_builtin_ranking": {Class: RowSecurityServer, Holds: "that a boot ranked keyword search with PostgreSQL's built-in text search", Surface: "relationships", Activated: true},
-	"word_records_cursor":    {Class: RowSecurityServer, Holds: "the event that a pass reached", Surface: "content", Activated: true},
+	"ask_block_refs":              {Class: RowSecurityServer, Holds: "a part of a question and an item that it names, until the table is dropped", Surface: "relationships", Activated: true},
+	"block_refs":                  {Class: RowSecurityServer, Holds: "a part of a document and an item that it names, until the table is dropped", Surface: "relationships", Activated: true},
+	"comment_block_refs":          {Class: RowSecurityServer, Holds: "a part of a comment and an item that it names, until the table is dropped", Surface: "relationships", Activated: true},
+	"reference_excerpt_backoff":   {Class: RowSecurityServer, Holds: "a document", Requests: true, Surface: "content", Activated: true},
+	"reference_excerpt_freshness": {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}, Surface: "content", Activated: true},
+	"reference_excerpt_owed":      {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}, Surface: "content", Activated: true},
+	"refs":                        {Class: RowSecurityServer, Holds: "a text and an item that it names, until the table is dropped", Surface: "relationships", Activated: true},
+	"search_builtin_ranking":      {Class: RowSecurityServer, Holds: "that a boot ranked keyword search with PostgreSQL's built-in text search", Surface: "relationships", Activated: true},
+	"word_records_cursor":         {Class: RowSecurityServer, Holds: "the event that a pass reached", Surface: "content", Activated: true},
 }
 
 // contentInstalledRegistry is the registry that the installed content stages were rendered from.

@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  The older tables of links are gone: `refs`, `block_refs`, `comment_block_refs`, `ask_block_refs`, and `reference_excerpt_owed`, `reference_excerpt_backoff` and `reference_excerpt_freshness`. `text_links` holds every link of a text and `graph_ties` every other tie, so the view `graph_edges` goes too. The job `link facts deletion` deletes the facts of `graph_tuples` that repeat a link, in batches of 10,000 rows, and its log says when none is left. A release from before the one that closed these tables does not run on this database.
+time: 2027-01-02T09:35:00Z
+custom:
+  Issue: INFRA-10504
