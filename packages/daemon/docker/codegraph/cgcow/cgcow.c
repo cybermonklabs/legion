@@ -105,6 +105,7 @@ static void reap_retired(const char *path);
 static void reap_orphans(const char *path);
 static size_t generation_prefix(const char *container);
 static bool has_pointer(const char *container, char *pointer, size_t capacity);
+static const char *base_reference(const Header *h, const char *container, char resolved[PATH_MAX]);
 
 static uint64_t blocks_for(uint64_t size) {
     return (size + BLOCK - 1) / BLOCK;
@@ -433,7 +434,10 @@ static int write_block(CowFile *f, uint64_t block, const unsigned char *buf) {
     __atomic_fetch_or(&bitmap(f->header)[block / 8], (uint8_t)(1u << (block % 8)), __ATOMIC_RELEASE);
 #ifdef CGCOW_FAULT_WRITE_BASE
     if (block * BLOCK < f->header->base_size) {
-        int fd = open(f->header->base_path, O_WRONLY | O_CLOEXEC);
+        char resolved[PATH_MAX];
+        const char *base = base_reference(f->header, f->path, resolved);
+        if (!base) return SQLITE_IOERR_WRITE;
+        int fd = open(base, O_WRONLY | O_CLOEXEC);
         if (fd < 0) return SQLITE_IOERR_WRITE;
         int err = pwrite_all(fd, buf, BLOCK, (off_t)(block * BLOCK)) || fdatasync(fd);
         close(fd);
