@@ -1,0 +1,62 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "created_at": {
+      "description": "When the secret was granted, the login approved or first made, or the person first signed in there.",
+      "format": "date-time",
+      "type": "string"
+    },
+    "credential": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/SecretGrant"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "id": {
+      "description": "What DELETE /me/grants/{id} takes. Give it back as it came.",
+      "type": "string"
+    },
+    "kind": {
+      "description": "Which of the members credential, machine_login and sign_in holds the rest. The other two are null.",
+      "enum": [
+        "credential",
+        "machine_login",
+        "sign_in"
+      ],
+      "type": "string"
+    },
+    "machine_login": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/MachineLogin"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "sign_in": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/SignIn"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "id",
+    "kind",
+    "created_at",
+    "credential",
+    "machine_login",
+    "sign_in"
+  ],
+  "type": "object"
+}

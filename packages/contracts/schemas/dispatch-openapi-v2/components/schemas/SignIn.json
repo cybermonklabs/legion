@@ -1,0 +1,28 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "approve": {
+      "description": "Whether the person confirmed the scope approve for it.",
+      "type": "boolean"
+    },
+    "last_used_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "machine": {
+      "description": "The account of the machine that the person signed in on.",
+      "type": "string"
+    },
+    "thumbprint": {
+      "description": "The thumbprint of the machine's key, which tells this sign-in from the person's others.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "machine",
+    "thumbprint",
+    "last_used_at",
+    "approve"
+  ],
+  "type": "object"
+}
