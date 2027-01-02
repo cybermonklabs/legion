@@ -1014,7 +1014,7 @@ func TestTaskTesterFailureDecidedByImportTellsTheArchitect(t *testing.T) {
 		*apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "fail", Version: 1})))
 	tally, end := apitest.TallyEvents(t, api.ServerDepsForTest(rig.Served).Events, rig.Database)
 	defer end()
-	want := map[string]int64{"workflow.wait.declared": 1, report.TaskChangedEvent: 1, model.MessageCreated.Type(): 1}
+	want := map[string]int64{"workflow.wait.declared": 1, report.TaskChangedEvent: 1, model.CommentCreated.Type(): 1}
 	apitest.CheckImportReceipt(t, f.Call(t, http.MethodPut, "/workflow/import", f.Daemon, body), importID, planID, 3)
 	tally.Require(t, "after the import", want)
 	after := f.Workflow(t)

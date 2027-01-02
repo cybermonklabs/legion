@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/mergebot/bot_scope_test.go b/packages/envoy/internal/dispatch/mergebot/bot_scope_test.go
+index 3bc0c75908375f88b65e480b5499a347e7491b40..6cab740e1d3989f3ccc7da9dcc83f3ae70ef80e9 100644
+--- a/packages/envoy/internal/dispatch/mergebot/bot_scope_test.go
++++ b/packages/envoy/internal/dispatch/mergebot/bot_scope_test.go
+@@ -22,7 +22,7 @@ import (
+ // The fork fact is GitHub's isCrossRepository. Where no read or event has given it, it counts as
+ // in the repository, and such a pull request cannot be ready: an approval counts only where
+ // WindowReconcile.writePull confirmed it (delivery/window_facts.go, unconfirmedReview), and that
+-// transaction writes cross_repository from the same read (delivery/window_reconcile.go). A check
++// transaction writes cross_repository from the same read (delivery/window_pull_writes.go). A check
+ // that only a group's run can prove has no result due at the head, so the issue's results list no
+ // failing check (c-post-rule's group_only_not_due_at_head proves that reader); the build-service
+ // tester takes the pull request on those results.

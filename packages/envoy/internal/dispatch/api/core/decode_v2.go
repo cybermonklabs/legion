@@ -5,6 +5,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"reflect"
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -19,6 +20,15 @@ func (route ApiRoute) V2Bound() bool {
 
 func (route ApiRoute) Decoded() bool {
 	return route.Columns && !route.Undecoded
+}
+
+// QuerySchema is the keys of the route's query: compiled for the decoder, or named alone where Huma reads
+// them, since Huma takes types that the decoder does not.
+func (route ApiRoute) QuerySchema() (routing.QuerySchema, error) {
+	if route.HumaReads {
+		return routing.QueryKeys(reflect.TypeOf(route.Query)), nil
+	}
+	return CompileV2Query(route.Query)
 }
 
 func init() {

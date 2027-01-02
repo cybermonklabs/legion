@@ -34,14 +34,6 @@ func ServerSettleOwedDeliveriesFuncForTest(v *server) func(ctx context.Context) 
 	return (&conversations.Server{Server: v.Server}).SettleOwedDeliveries
 }
 
-var ServerSettleSupersededMentionsForTest = func(s *server, arg0 context.Context) error {
-	return (&conversations.Server{Server: s.Server}).SettleSupersededMentions(arg0)
-}
-
-var ServerSettleUndeliverableForTest = func(s *server, arg0 context.Context) error {
-	return (&conversations.Server{Server: s.Server}).SettleUndeliverable(arg0)
-}
-
 var ServerSettleUndeliverableMentionForTest = func(s *server, arg0 context.Context, arg1 conversations.UndeliverableAttempt) (bool, error) {
 	return (&conversations.Server{Server: s.Server}).SettleUndeliverableMention(arg0, arg1)
 }

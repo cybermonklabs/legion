@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "ohmypi",
     srcs = [
+        "calls.go",
         "conversation.go",
         "ohmypi.go",
     ],
@@ -18,13 +19,17 @@ go_library(
         "//packages/envoy/launcherwire",
         "//packages/envoy/legionacp",
         "@com_github_coder_acp_go_sdk//:acp-go-sdk",
+        "@org_golang_x_sys//unix",
     ],
 )
 
 go_test(
     name = "ohmypi_test",
     size = "small",
-    srcs = ["ohmypi_test.go"],
+    srcs = [
+        "calls_test.go",
+        "ohmypi_test.go",
+    ],
     services = ["postgres"],
     deps = [
         ":ohmypi",

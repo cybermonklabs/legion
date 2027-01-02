@@ -14,7 +14,15 @@ import {
 import { actorText } from "../actor-text";
 import { textHead } from "../ask-answer";
 import { commandLine, commandName } from "../dispatch-command";
-import type { AsOfRead, DispatchClient } from "../dispatch-http";
+import {
+  type AsOfRead,
+  type DispatchClient,
+  DispatchNoRouteError,
+  DispatchWriteLandedError,
+  DispatchWriteUnsettledError,
+  writeMayBeStored,
+  writeOutcomeUnknown,
+} from "../dispatch-http";
 import {
   dispatchChildRef,
   dispatchIssueRef,
@@ -29,6 +37,7 @@ import { replyOwnerProblem } from "./check";
 import {
   type CommandContext,
   type DispatchToolResult,
+  defined,
   optionalString,
   optionalStringArray,
   type ResolvedArtifact,
@@ -42,6 +51,8 @@ import {
   refuseMissingOfRef,
   refuseMissingPost,
   throughPostCorrections,
+  unsettledWithAccount,
+  withAccount,
 } from "./failures";
 import { refuseUnplacedComment } from "./older-server";
 import {
@@ -262,7 +273,7 @@ async function setFollow(context: CommandContext, follow: boolean): Promise<Disp
     const answer = await client.unfollowCommentThread(id, sessionId, actor).catch(missing);
     return withWriteRecipients(
       {
-        text: `Left the thread of comment ${id}: its replies no longer reach this session; a reply that mentions it still does, the session that holds the issue's claim keeps getting every reply until it releases the claim (dispatch claim --release), and a session the issue is routed to keeps getting them while the route names it.`,
+        text: `Left the thread of comment ${id}: its replies no longer reach this session; a reply that mentions it still does, the session that holds the issue's claim still gets every reply (dispatch claim --release ends that for later replies), and so does a session the issue is routed to.`,
         details: { comment: id },
       },
       answer
@@ -428,6 +439,8 @@ export async function deleteMessageCommand(context: CommandContext): Promise<Dis
 
 export async function commentCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, owner } = context;
+  const session = optionalString(args, "session");
+  if (session !== undefined) return directPostCommand(context, session);
   const replyTo = optionalString(args, "reply_to");
   const named = owner === null && replyTo !== undefined ? normalizeUUID(replyTo) : undefined;
   if (named === undefined) {
@@ -442,9 +455,14 @@ export async function commentCommand(context: CommandContext): Promise<DispatchT
     );
   }
   const parent = await replyParent(context, named);
-  return parent.kind === "owned"
-    ? ownedComment(context, parent.owner, parent.document)
-    : directReplyCommand(context, named, parent.attempt);
+  switch (parent.kind) {
+    case "owned":
+      return ownedComment(context, parent.owner, parent.document);
+    case "direct":
+      return directReplyCommand(context, named, parent.attempt);
+    case "no-comment":
+      return definitionAnswerCommand(context, named, parent.refusal);
+  }
 }
 
 function sameButForLineEnds(stored: string, sent: string): boolean {
@@ -452,9 +470,63 @@ function sameButForLineEnds(stored: string, sent: string): boolean {
   return lines(stored) === lines(sent);
 }
 
+function commentConversationReadBack(commentId: string): string {
+  return `${commandLine("dispatch_read", { comment: commentId })} reads the conversation back.`;
+}
+
+function answerFailure(error: unknown, readBack: string): unknown {
+  if (error instanceof DispatchWriteLandedError) {
+    error.message = `${error.message} ${readBack}`;
+    return error;
+  }
+  return writeMayBeStored(error) ? withAccount(error, `to look first: ${readBack}`) : error;
+}
+
+function mentionsAndDelivery(
+  args: CommandContext["args"]
+): Pick<CreateCommentInput, "mentions" | "delivery"> {
+  const mentions = optionalStringArray(args, "mentions");
+  return {
+    ...(mentions === undefined ? {} : { mentions: mentions.map((target) => ({ target })) }),
+    ...defined("delivery", optionalString(args, "delivery")),
+  };
+}
+
+async function directPostCommand(
+  context: CommandContext,
+  session: string
+): Promise<DispatchToolResult> {
+  const { args, client, postWithPictures } = context;
+  const replyTo = itemReplyTo(args, "reply_to");
+  const body = await postWithPictures(stringArg(args, "body"), `agent/${session}`, (upload) =>
+    client.agentArtifact(session, upload)
+  );
+  const post = await client.agentComment(session, {
+    body,
+    ...(replyTo === undefined ? {} : { reply_to: replyTo.id }),
+    ...(replyTo?.block === undefined ? {} : { reply_to_block: replyTo.block }),
+    ...mentionsAndDelivery(args),
+  });
+  const attempt = post.deliveries?.at(-1);
+  const readBack = commentConversationReadBack(post.reply_to ?? post.id);
+  return withWriteRecipients(
+    {
+      text: `Posted comment ${post.id} to session ${session}; ${arrivalText(attempt, "post")}. ${readBack}`,
+      details: {
+        session,
+        comment: post.id,
+        ...(attempt === undefined ? {} : { delivery: attempt.state }),
+        ...(replyTo === undefined ? {} : { reply_to: replyTo.id }),
+      },
+    },
+    post
+  );
+}
+
 type ReplyParent =
   | { readonly kind: "owned"; readonly owner: Owner; readonly document?: ResolvedArtifact }
-  | { readonly kind: "direct"; readonly attempt: number };
+  | { readonly kind: "direct"; readonly attempt: number }
+  | { readonly kind: "no-comment"; readonly refusal: unknown };
 
 type Delivered = Pick<MessageDelivery, "attempt"> &
   Partial<Pick<MessageDelivery, "accepted_as" | "withdrawn_at">> & {
@@ -499,7 +571,9 @@ async function replyParent(context: CommandContext, id: string): Promise<ReplyPa
     parent = (await client.getComment(id, {}, undefined, hostSession || undefined)).comment;
   } catch (error) {
     if (isHiddenThread(error)) return { kind: "direct", attempt: 1 };
-    throw refuseMissingPost(error, { kind: "comment", id });
+    const refusal = refuseMissingPost(error, { kind: "comment", id });
+    if (hostSession && dispatchNotFound(error, "comment")) return { kind: "no-comment", refusal };
+    throw refusal;
   }
   const holder = await ownerOfComment(client, parent);
   switch (holder.kind) {
@@ -517,6 +591,92 @@ async function replyParent(context: CommandContext, id: string): Promise<ReplyPa
 const ANSWERS_FOR_ITS_SESSION =
   "dispatch comment --reply-to answers a direct post only for the session it was sent to";
 
+function replyResult(
+  reply: { readonly id: string; readonly body: string; readonly duplicate?: boolean | undefined },
+  sent: {
+    readonly kind: "comment" | "message";
+    readonly details: Readonly<Record<string, string>>;
+    readonly to: string;
+    readonly body: string;
+    readonly follows: string | undefined;
+    readonly readBack: string;
+  }
+): DispatchToolResult {
+  const { kind, details, to, body, follows, readBack } = sent;
+  if (!sameButForLineEnds(reply.body, body)) {
+    const [answered, next] = kind === "comment" ? ["Comment", "post"] : ["Message", "message"];
+    return withWriteRecipients(
+      {
+        text:
+          `${answered} ${to} was already answered by ${kind} ${reply.id}; Dispatch kept that reply and ` +
+          `posted nothing. Wait for their next ${next} rather than answering this one again.`,
+        details: { ...details, posted: false },
+      },
+      reply
+    );
+  }
+  if (reply.duplicate === true) {
+    return withWriteRecipients(
+      {
+        text:
+          `Dispatch already has this exact text in the conversation (${kind} ${reply.id}); ` +
+          "nothing new was posted. Send different text if you have more to say.",
+        details: { ...details, posted: false, duplicate: true },
+      },
+      reply
+    );
+  }
+  const threaded =
+    follows === undefined ? "" : `, a follow-up threaded under your reply ${follows}`;
+  return withWriteRecipients(
+    {
+      text: `Replied to ${kind} ${to} with ${kind} ${reply.id}${threaded}. ${readBack}`,
+      details: { ...details, posted: true, ...(follows === undefined ? {} : { follows }) },
+    },
+    reply
+  );
+}
+
+function argumentsAnAnswerDrops(args: CommandContext["args"]): string[] {
+  return [
+    ...((optionalStringArray(args, "mentions") ?? []).length > 0 ? ["mentions"] : []),
+    ...(optionalString(args, "delivery") === undefined ? [] : ["delivery"]),
+  ];
+}
+
+async function definitionAnswerCommand(
+  { args, client, actor, pictures, hostSession }: CommandContext,
+  id: string,
+  noComment: unknown
+): Promise<DispatchToolResult> {
+  if (argumentsAnAnswerDrops(args).length > 0 || pictures.length > 0) throw noComment;
+  const body = stringArg(args, "body");
+  const kept = await client
+    .directReply(id, { body, attempt: 1, actor }, { followUp: true })
+    .catch((error: unknown) => {
+      if (dispatchAnswered(error, 404) && !(error instanceof DispatchNoRouteError)) throw noComment;
+      if (dispatchAnswered(error, 403) && error.code === "REPLY_FORBIDDEN") {
+        throw refusalWithCode(error, `this call runs as session ${hostSession}`);
+      }
+      const repeat =
+        "run the same command with the same text again: a definition keeps one answer, and Dispatch gives a repeat the answer it kept";
+      if (error instanceof DispatchWriteLandedError) {
+        error.message = `${error.outcome}: no read shows the answer that a definition keeps, so ${repeat}.`;
+        throw error;
+      }
+      const again = `no read shows whether the definition holds this answer, so ${repeat}`;
+      if (error instanceof DispatchWriteUnsettledError) throw unsettledWithAccount(error, again);
+      throw writeOutcomeUnknown(error) ? withAccount(error, again) : error;
+    });
+  const posted = sameButForLineEnds(kept.body, body);
+  return {
+    text: posted
+      ? `Answered the side question of definition ${id}. The answer is kept with the definition, not in a conversation.`
+      : `Definition ${id} already holds another answer to its side question; Dispatch kept that one and stored nothing.`,
+    details: { definition: id, posted },
+  };
+}
+
 async function directReplyCommand(
   context: CommandContext,
   id: string,
@@ -526,10 +686,15 @@ async function directReplyCommand(
   if (!hostSession) {
     throw new Error(`${ANSWERS_FOR_ITS_SESSION}, and this call names no session`);
   }
-  if ((optionalStringArray(args, "mentions") ?? []).length > 0) {
-    throw new ToolInputError(input.tool, [
-      `comment ${id} is a direct post, whose answer reaches its own conversation alone, so mentions would be dropped: answer it without them, and reach another party with a comment on an issue`,
-    ]);
+  const dropped = argumentsAnAnswerDrops(args);
+  if (dropped.length > 0) {
+    throw new ToolInputError(
+      input.tool,
+      dropped.map(
+        (name) =>
+          `comment ${id} is a direct post, whose answer reaches its own conversation alone, so ${name} would be dropped: answer it without ${name}, and reach another party with a comment on an issue`
+      )
+    );
   }
   const body = await postWithPictures(stringArg(args, "body"), `agent/${hostSession}`, (upload) =>
     client.agentArtifact(hostSession, upload)
@@ -542,49 +707,16 @@ async function directReplyCommand(
             error,
             `${ANSWERS_FOR_ITS_SESSION}, and this call runs as session ${hostSession}`
           )
-        : error;
+        : answerFailure(error, commentConversationReadBack(id));
     });
-  if (reply.duplicate === true && sameButForLineEnds(reply.body, body)) {
-    return withWriteRecipients(
-      {
-        text:
-          `Dispatch already has this exact text in the conversation (comment ${reply.id}); ` +
-          "nothing new was posted. Send different text if you have more to say.",
-        details: { comment: reply.id, reply_to: id, posted: false, duplicate: true },
-      },
-      reply
-    );
-  }
-  if (!sameButForLineEnds(reply.body, body)) {
-    return withWriteRecipients(
-      {
-        text:
-          `Comment ${id} was already answered by comment ${reply.id}; Dispatch kept that answer ` +
-          "and posted nothing. Wait for their next post rather than answering this one again.",
-        details: { comment: reply.id, reply_to: id, posted: false },
-      },
-      reply
-    );
-  }
-  const first = reply.reply_to ?? id;
-  const readBack = `${commandLine("dispatch_read", { comment: first })} reads the conversation back.`;
-  const follows = reply.answers == null || reply.answers === id ? undefined : reply.answers;
-  return withWriteRecipients(
-    {
-      text:
-        follows === undefined
-          ? `Replied to comment ${id} with comment ${reply.id}. ${readBack}`
-          : `Replied to comment ${id} with comment ${reply.id}, a follow-up threaded under your ` +
-            `reply ${follows}. ${readBack}`,
-      details: {
-        comment: reply.id,
-        reply_to: id,
-        posted: true,
-        ...(follows === undefined ? {} : { follows }),
-      },
-    },
-    reply
-  );
+  return replyResult(reply, {
+    kind: "comment",
+    details: { comment: reply.id, reply_to: id },
+    to: id,
+    body,
+    follows: reply.answers == null || reply.answers === id ? undefined : reply.answers,
+    readBack: commentConversationReadBack(reply.reply_to ?? id),
+  });
 }
 
 async function refuseReplyOffOwner(
@@ -648,7 +780,6 @@ async function ownedComment(
       : await resolveReplyToAsk(input.tool, client, owner, resolved, replyToAskTarget.id);
   const replyToBlock = replyTo?.block ?? replyToAskTarget?.block;
   const requestedTurn = optionalString(args, "turn") as CreateCommentInput["turn"];
-  const mentions = optionalStringArray(args, "mentions");
   const under = optionalString(args, "under");
   const after = optionalString(args, "after");
   const respondsTo = optionalString(args, "responds_to");
@@ -660,7 +791,7 @@ async function ownedComment(
     ...(replyToBlock === undefined ? {} : { reply_to_block: replyToBlock }),
     ...(replyToAsk === undefined ? {} : { ask_id: replyToAsk }),
     ...(requestedTurn === undefined ? {} : { turn: requestedTurn }),
-    ...(mentions === undefined ? {} : { mentions: mentions.map((target) => ({ target })) }),
+    ...mentionsAndDelivery(args),
     ...(after === undefined ? {} : { after }),
     ...(respondsTo === undefined ? {} : { responds_to: respondsTo }),
     actor,
@@ -670,7 +801,10 @@ async function ownedComment(
     const written = await writeUnder(
       {
         comment: (key, placed) => client.comment(key, { ...commentInput, ...placed }),
-        message: (key, reply) => client.message(key, { ...reply, actor }),
+        message: (key, reply) =>
+          client.message(key, { ...reply, actor }).catch((error: unknown) => {
+            throw answerFailure(error, conversationReadBack(reply.in_reply_to ?? under));
+          }),
       },
       issue(),
       under,
@@ -681,10 +815,14 @@ async function ownedComment(
     }
     comment = written.comment;
   } else {
-    comment =
-      resolved?.owner.kind === "project"
-        ? await client.artifactComment(resolved.artifact.id, commentInput)
-        : await client.comment(issue(), commentInput);
+    comment = await (resolved?.owner.kind === "project"
+      ? client.artifactComment(resolved.artifact.id, commentInput)
+      : client.comment(issue(), commentInput)
+    ).catch((error: unknown) => {
+      throw replyTo === undefined
+        ? error
+        : answerFailure(error, commentConversationReadBack(replyTo.id));
+    });
   }
   refuseUnplacedComment(comment, under, respondsTo);
   const commentOwner = resolved === undefined ? issueTopic(issue()) : resolvedTopic(resolved);
@@ -808,64 +946,35 @@ export async function messageCommand(context: CommandContext): Promise<DispatchT
         client.agentArtifact(hostSession, upload)
       );
     }
-    const reply = await client.messageReply(
-      inReplyTo,
-      { body, attempt, actor },
-      { followUp: true }
-    );
-    if (reply.duplicate === true && sameButForLineEnds(reply.body, body)) {
-      return withWriteRecipients(
-        {
-          text:
-            `Dispatch already has this exact text in the conversation (message ${reply.id}); ` +
-            "nothing new was posted. Send different text if you have more to say.",
-          details: { message: reply.id, in_reply_to: inReplyTo, posted: false, duplicate: true },
-        },
-        reply
-      );
-    }
-    if (!sameButForLineEnds(reply.body, body)) {
-      return withWriteRecipients(
-        {
-          text:
-            `Message ${inReplyTo} was already answered by message ${reply.id}; Dispatch kept ` +
-            "that reply and posted nothing. Wait for their next message rather than answering " +
-            "this one again.",
-          details: { message: reply.id, in_reply_to: inReplyTo, posted: false },
-        },
-        reply
-      );
-    }
-    const readBack = conversationReadBack(inReplyTo);
+    const reply = await client
+      .messageReply(inReplyTo, { body, attempt, actor }, { followUp: true })
+      .catch((error: unknown) => {
+        throw answerFailure(error, conversationReadBack(inReplyTo));
+      });
     const parent = reply.in_reply_to ?? undefined;
-    const follows = parent === inReplyTo ? undefined : parent;
-    return withWriteRecipients(
-      {
-        text:
-          follows === undefined
-            ? `Replied to message ${inReplyTo} with message ${reply.id}. ${readBack}`
-            : `Replied to message ${inReplyTo} with message ${reply.id}, a follow-up threaded ` +
-              `under your reply ${follows}. ${readBack}`,
-        details: {
-          message: reply.id,
-          in_reply_to: inReplyTo,
-          posted: true,
-          ...(follows === undefined ? {} : { follows }),
-        },
-      },
-      reply
-    );
+    return replyResult(reply, {
+      kind: "message",
+      details: { message: reply.id, in_reply_to: inReplyTo },
+      to: inReplyTo,
+      body,
+      follows: parent === inReplyTo ? undefined : parent,
+      readBack: conversationReadBack(inReplyTo),
+    });
   }
   const issueKey = issue();
   const body = await postWithPictures(written, issueKey, (upload) =>
     client.artifact(issueKey, upload)
   );
-  const message = await client.message(issueKey, {
-    body,
-    ...(inReplyTo === undefined ? {} : { in_reply_to: inReplyTo }),
-    ...(target?.block === undefined ? {} : { in_reply_to_block: target.block }),
-    actor,
-  });
+  const message = await client
+    .message(issueKey, {
+      body,
+      ...(inReplyTo === undefined ? {} : { in_reply_to: inReplyTo }),
+      ...(target?.block === undefined ? {} : { in_reply_to_block: target.block }),
+      actor,
+    })
+    .catch((error: unknown) => {
+      throw inReplyTo === undefined ? error : answerFailure(error, conversationReadBack(inReplyTo));
+    });
   return issueMessageResult(context, issueKey, message);
 }
 
@@ -901,14 +1010,23 @@ async function issueMessageResult(
   );
 }
 
-function arrivalText(attempt: MessageDelivery | undefined): string {
+function arrivalText(
+  attempt:
+    | {
+        readonly state: string;
+        readonly error?: string | null | undefined;
+        readonly delivery: string;
+      }
+    | undefined,
+  post: "message" | "post" = "message"
+): string {
   if (attempt === undefined) return "Dispatch recorded no delivery attempt for it";
   if (attempt.state === "failed") {
     return `its delivery failed: ${attempt.error ?? "the listener gave no reason"}`;
   }
   if (attempt.state === "pending") return "its delivery is still on its way";
   if (attempt.state === "queued") {
-    return `that session is stopped, so its delivery is queued: it gets the message if it runs again within ${DELIVERY_DUPLICATE_WINDOW_HOURS} hours`;
+    return `that session is stopped, so its delivery is queued: it gets the ${post} if it runs again within ${DELIVERY_DUPLICATE_WINDOW_HOURS} hours`;
   }
   return `it reached that session as ${attempt.delivery}`;
 }

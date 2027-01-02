@@ -17,9 +17,20 @@ import (
 )
 
 // The repeat of these writes can read what the first request made as it stands by then, with what others wrote in it since.
-// Whoever has lost the project is refused before that, as for a first write.
-func TestARepeatShowsWhoLostTheProjectNothingWrittenSince(t *testing.T) {
+// Whoever has lost the project is refused before that, as for a first write. The v1 writes and the v2 writes are a test each.
+func TestAV1RepeatShowsWhoLostTheProjectNothingWrittenSince(t *testing.T) {
 	t.Parallel()
+	requireARepeatShowsWhoLostTheProject(t, "/api/v1")
+}
+
+func TestAV2RepeatShowsWhoLostTheProjectNothingWrittenSince(t *testing.T) {
+	t.Parallel()
+	requireARepeatShowsWhoLostTheProject(t, "/api/v2")
+}
+
+// requireARepeatShowsWhoLostTheProject sends the writes under version, in a world of its own.
+func requireARepeatShowsWhoLostTheProject(t *testing.T, version string) {
+	t.Helper()
 	const (
 		sentFirst    = "the words that the first request sent"
 		writtenLater = "the words that somebody else wrote later"
@@ -49,7 +60,7 @@ func TestARepeatShowsWhoLostTheProjectNothingWrittenSince(t *testing.T) {
 		}
 	}
 	reworded, edited := later(`update asks set question = $2 where id = $1::uuid`), later(`update comments set body = $2 where id = $1::uuid`)
-	corrected, renamed := later(`update messages set body = $2 where id = $1::uuid`), later(`update artifacts set name = $2 where id = $1::uuid`)
+	renamed := later(`update artifacts set name = $2 where id = $1::uuid`)
 	answered := func(t *testing.T, id string) {
 		t.Helper()
 		apitest.RequireTaken(t, "answer the question", rig.AsPerson(t, http.MethodPost, "/api/v1/asks/"+id+"/answer",
@@ -65,20 +76,17 @@ func TestARepeatShowsWhoLostTheProjectNothingWrittenSince(t *testing.T) {
 	}
 	issue, document := rig.Private.Issue, rig.Private.Document
 	question, remark := map[string]any{"question": sentFirst}, map[string]any{"body": sentFirst}
-	var writes []write
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		onIssue, onDocument := version+"/issues/"+issue, version+"/artifacts/"+document
-		writes = append(writes,
-			write{name: "a question on an issue, reworded", path: onIssue + "/asks", body: question, later: reworded},
-			write{name: "a question on an issue, answered", path: onIssue + "/asks", body: question, later: answered},
-			write{name: "a question on a document, reworded", path: onDocument + "/asks", body: question, later: reworded},
-			write{name: "a question on a document, answered", path: onDocument + "/asks", body: question, later: answered},
-			write{name: "a comment on an issue", path: onIssue + "/comments", body: remark, later: edited, keptToo: true},
-			write{name: "a comment on a document", path: onDocument + "/comments", body: remark, later: edited, keptToo: true},
-			write{name: "a message on an issue", path: onIssue + "/messages", body: remark, later: corrected, keptToo: true},
-			write{name: "a file on an issue", path: onIssue + "/artifacts", later: renamed},
-			write{name: "a file of the project", path: version + "/projects/" + apitest.PrivateTestProject + "/artifacts", later: renamed},
-		)
+	onIssue, onDocument := version+"/issues/"+issue, version+"/artifacts/"+document
+	writes := []write{
+		{name: "a question on an issue, reworded", path: onIssue + "/asks", body: question, later: reworded},
+		{name: "a question on an issue, answered", path: onIssue + "/asks", body: question, later: answered},
+		{name: "a question on a document, reworded", path: onDocument + "/asks", body: question, later: reworded},
+		{name: "a question on a document, answered", path: onDocument + "/asks", body: question, later: answered},
+		{name: "a comment on an issue", path: onIssue + "/comments", body: remark, later: edited, keptToo: true},
+		{name: "a comment on a document", path: onDocument + "/comments", body: remark, later: edited, keptToo: true},
+		{name: "a message on an issue", path: onIssue + "/messages", body: remark, later: edited, keptToo: true},
+		{name: "a file on an issue", path: onIssue + "/artifacts", later: renamed},
+		{name: "a file of the project", path: version + "/projects/" + apitest.PrivateTestProject + "/artifacts", later: renamed},
 	}
 
 	send := func(write write, caller, key string) *httptest.ResponseRecorder {

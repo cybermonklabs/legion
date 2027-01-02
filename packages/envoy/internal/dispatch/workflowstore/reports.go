@@ -71,14 +71,16 @@ type RunLaunch struct {
 	EndResult               string
 	ReadinessRevision       int64
 	DefaultHead             string
+	WorkerKey               *string `json:"-" dispatch:"private"`
+	RequireWorkerKey        bool
 }
 
-const launchColumns = `run_id::text, session, binding_id::text, launch, start_no, retired, coalesce(end_result, ''), coalesce(readiness_revision, 0), durable_reports`
+const launchColumns = `run_id::text, session, binding_id::text, launch, start_no, retired, coalesce(end_result, ''), coalesce(readiness_revision, 0), durable_reports, worker_key_thumbprint`
 
 func scanRunLaunch(row pgx.Row) (RunLaunch, error) {
 	var launch RunLaunch
 	err := row.Scan(&launch.Run, &launch.Session, &launch.BindingID, &launch.Number, &launch.Start, &launch.Retired,
-		&launch.EndResult, &launch.ReadinessRevision, &launch.DurableReports, &launch.Placement)
+		&launch.EndResult, &launch.ReadinessRevision, &launch.DurableReports, &launch.WorkerKey, &launch.Placement)
 	return launch, err
 }
 

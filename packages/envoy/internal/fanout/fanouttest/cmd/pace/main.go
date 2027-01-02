@@ -4,7 +4,10 @@
 // it takes its servers, three or with -log-members six, from the `pace server` beside each, which can be on
 // other machines, and gives the replica's plan to a `pace replica -shared` that waits in a bounded container
 // beside its own. Without these it runs both itself, and the record then holds no bound and gives no result.
-// `pace judge` judges a run's record again by this build's rules.
+// `pace play` starts neither servers nor a replica: it plays a window into the log of servers that run already,
+// with the real fan-out beside them, and judges the copies. It signs in there as Envoy's other programs do, by
+// what the environment names (bus.Dial), so no secret is in its arguments.
+// `pace judge` judges a run's or a play's record again by this build's rules.
 package main
 
 import (
@@ -24,13 +27,17 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest/pace"
+	"github.com/sjawhar/envoy/internal/fanout/records"
 )
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: pace stage|run|server|replica|judge [flags]")
+		fmt.Fprintln(os.Stderr, "usage: pace stage|run|play|server|replica|judge [flags]")
 		os.Exit(2)
 	}
 	ctx, stop := untilSignal(context.Background())
@@ -41,6 +48,8 @@ func main() {
 		code = stage(os.Args[2:], os.Stdout, os.Stderr)
 	case "run":
 		code = run(ctx, os.Args[2:], os.Stdout, os.Stderr)
+	case "play":
+		code = play(ctx, os.Args[2:], os.Stdout, os.Stderr)
 	case "server":
 		code = server(ctx, os.Args[2:], os.Stderr)
 	case "judge":
@@ -296,6 +305,100 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+func play(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	flags := flag.NewFlagSet("pace play", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	cfg := pace.PlayConfig{Lists: records.Decoder{}}
+	result := pace.Result{Args: args}
+	var servers, logServers, name, ends string
+	var given []string
+	var short time.Duration
+	var judgeQuiet bool
+	addresses := func(into *string) func(string) error {
+		return func(value string) error {
+			*into, given = value, append(given, value)
+			return nil
+		}
+	}
+	flags.Func("servers", "the addresses of the servers that hold the mailboxes, and the log too without -log-servers, with a comma between them (required)", addresses(&servers))
+	flags.Func("log-servers", "the addresses of the log's own servers, where it has some", addresses(&logServers))
+	flags.StringVar(&cfg.Replay, "replay", "", "the staged replay (required)")
+	flags.StringVar(&cfg.Out, "out", "", "the directory of the record, result.json, summary.txt and the tables of the times (required)")
+	flags.StringVar(&name, "arrangement", "", "the load to play, by its name in fanouttest.Arrangements (required)")
+	flags.StringVar(&ends, "job-ends", "", "the earliest time, RFC 3339, at which the play may be ended (required); no load starts that could last longer")
+	flags.BoolVar(&judgeQuiet, "judge-quiet", false, "hold the copies to quiet sessions to the same 2 seconds")
+	flags.DurationVar(&short, "short-play", 0, "play only this much of the window and of the time before it: never a pass")
+	flags.StringVar(&result.Commit, "commit", "", "the commit that this program was built from, for the record")
+	if err := flags.Parse(args); err != nil {
+		return 2
+	}
+	refuse := func(format string, args ...any) int {
+		fmt.Fprintf(stderr, "pace play: "+format+"\n", args...)
+		return 2
+	}
+	switch {
+	case flags.NArg() > 0:
+		return refuse("%q is no argument of it", flags.Arg(0))
+	case servers == "" || cfg.Replay == "" || cfg.Out == "" || name == "" || ends == "":
+		return refuse("-servers, -replay, -out, -arrangement and -job-ends are required")
+	case strings.Contains(strings.Join(given, ","), "@"):
+		return refuse("an address in -servers or -log-servers holds a login: name its file in the environment")
+	}
+	var err error
+	if cfg.Arrangement, err = pace.Arrange(name, judgeQuiet, short); err != nil {
+		return refuse("%v", err)
+	}
+	if err := pace.RequirePlayable(cfg.Arrangement); err != nil {
+		return refuse("-arrangement=%v", err)
+	}
+	if cfg.Ends, err = time.Parse(time.RFC3339, ends); err != nil {
+		return refuse("-job-ends: %v", err)
+	}
+	ctx, stop := context.WithDeadline(ctx, cfg.Ends)
+	defer stop()
+	fail := func(err error) int {
+		fmt.Fprintf(stderr, "pace play: %v\n", err)
+		return 1
+	}
+	if err := os.MkdirAll(cfg.Out, 0o755); err != nil {
+		return fail(err)
+	}
+	for _, at := range []struct {
+		servers string
+		into    **nats.Conn
+	}{{servers, &cfg.Mailboxes}, {logServers, &cfg.Log}} {
+		if at.servers == "" {
+			cfg.Log = cfg.Mailboxes
+			continue
+		}
+		conn, err := bus.DialContext(ctx, "fanout-pace play", strings.Split(at.servers, ","), os.LookupEnv, bus.WithRemoteNATSAuthorization(true))
+		if err != nil {
+			return fail(fmt.Errorf("sign in at the servers: %w", err))
+		}
+		defer conn.Close()
+		*at.into = conn
+	}
+	rec := &pace.Record{Result: result}
+	pace.Play(ctx, cfg, rec)
+	if err := rec.Write(cfg.Out); err != nil {
+		return fail(err)
+	}
+	code := judged(rec, cfg.Out, stdout, fail)
+	if code != 0 && rec.Result.NotPlayed {
+		return notPlayed
+	}
+	return code
+}
+
+func judged(rec *pace.Record, out string, stdout io.Writer, fail func(error) int) int {
+	summary, err := rec.Judge(processes, out)
+	fmt.Fprint(stdout, summary)
+	if err != nil {
+		return fail(err)
+	}
+	return 0
+}
+
 const notPlayed = 3
 
 const wordVariable = "PACE_WORD"
@@ -365,8 +468,10 @@ var processes = []string{"replica", "nats n1", "nats n2", "nats n3"}
 func judge(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("pace judge", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	var record, replay, out string
-	flags.StringVar(&record, "record", "", "the record.json.gz of a run (required)")
+	var record, replay, out, hosts, stop string
+	flags.StringVar(&record, "record", "", "the record.json.gz of a run or a play (required)")
+	flags.StringVar(&hosts, "driver-record", "", "the directories of the load driver's record of a play, one for each of its shares, with a comma between them, by which the sessions' rights, and what reached their hosts and when, are judged; the driver has to have run on the machine of the play, and to have ended")
+	flags.StringVar(&stop, "server-stop", "", "a server that was stopped during the load and started again, as <name>,<when it was stopped>,<when it was back>, both RFC 3339: the result then tells how many copies were late after it")
 	flags.StringVar(&replay, "replay", "", "the staged replay that the run read (required)")
 	flags.StringVar(&out, "out", "", "the directory of the new result.json, summary.txt and tables of the times (required)")
 	if err := flags.Parse(args); err != nil || record == "" || replay == "" || out == "" {
@@ -381,15 +486,23 @@ func judge(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(err)
 	}
+	if err := rec.FindLists(records.Decoder{}); err != nil {
+		return fail(err)
+	}
+	if hosts != "" {
+		if err := rec.ReadHosts(strings.Split(hosts, ",")); err != nil {
+			return fail(err)
+		}
+	}
+	if stop != "" {
+		if err := rec.NoteStop(stop); err != nil {
+			return fail(err)
+		}
+	}
 	if err := os.MkdirAll(out, 0o755); err != nil {
 		return fail(err)
 	}
-	summary, err := rec.Judge(processes, out)
-	fmt.Fprint(stdout, summary)
-	if err != nil {
-		return fail(err)
-	}
-	return 0
+	return judged(rec, out, stdout, fail)
 }
 
 func stage(args []string, stdout, stderr io.Writer) int {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"sync"
 
 	"github.com/jackc/pgx/v5"
 
@@ -41,16 +42,70 @@ type goalTaskWorker struct {
 	state supervise.ClaimState
 }
 
+// goalPlanReads bounds how many members of a goal's tree the goal view reads from Dispatch at once.
+const goalPlanReads = 8
+
 // readNativeGoalPlans takes the plan and tasks of each issue from Dispatch (dispatch.ReadGoalPlan).
+// It starts the reads in key order, up to goalPlanReads at once, so a tree of many members answers
+// within the goal view's client limit where one read after another would not. The refusal names the
+// first member in key order that cannot be read. Once a member cannot be read, the reads of the
+// members after it are cancelled and no later read starts, and the view answers once the reads
+// before it end, as one of them may be the first: a Dispatch that does not answer costs the view one
+// read's time, not one for each member.
 func (s *server) readNativeGoalPlans(ctx context.Context, issues map[string]Issue) *goalTasksFailure {
 	client, _ := s.dispatch.(dispatch.WorkflowSnapshotReader)
+	members := slices.Sorted(maps.Keys(issues))
+	reads := make([]dispatch.GoalPlan, len(members))
+	readCtxs := make([]context.Context, len(members))
+	cancels := make([]context.CancelFunc, len(members))
+	for i := range members {
+		readCtxs[i], cancels[i] = context.WithCancel(ctx)
+	}
+	defer func() {
+		for _, cancel := range cancels {
+			cancel()
+		}
+	}()
+	var mu sync.Mutex
+	unread := len(members) // the first member in key order that cannot be read, len(members) while none
+	var wg sync.WaitGroup
+	limit := make(chan struct{}, goalPlanReads)
+	for i, key := range members {
+		limit <- struct{}{}
+		mu.Lock()
+		after := i > unread
+		mu.Unlock()
+		if after {
+			<-limit
+			break
+		}
+		imported := issues[key].taskWorkflowImported
+		wg.Go(func() {
+			defer func() { <-limit }()
+			read := dispatch.ReadGoalPlan(readCtxs[i], client, key, s.dispatchProject, imported)
+			reads[i] = read
+			if read.Source != dispatch.GoalPlanUnread {
+				return
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if i < unread {
+				unread = i
+				for _, cancel := range cancels[i+1:] {
+					cancel()
+				}
+			}
+		})
+	}
+	wg.Wait()
 	snapshots := make([]dispatch.WorkflowSnapshot, 0, len(issues))
 	keys := make([]string, 0, len(issues))
-	// The members are read in key order, so where several cannot be read the refusal names the same
-	// one on every read.
-	for _, key := range slices.Sorted(maps.Keys(issues)) {
+	// The reads are taken in key order, so where several members cannot be read the refusal names
+	// the same one on every read. Every member before the first that cannot be read was read to the
+	// end, and no member after it is reached.
+	for i, key := range members {
 		member := issues[key]
-		switch read := dispatch.ReadGoalPlan(ctx, client, key, s.dispatchProject, member.taskWorkflowImported); read.Source {
+		switch read := reads[i]; read.Source {
 		case dispatch.GoalPlanUnread:
 			return &goalTasksFailure{clientReason: read.Reason, logCause: read.Cause}
 		case dispatch.GoalPlanNone:

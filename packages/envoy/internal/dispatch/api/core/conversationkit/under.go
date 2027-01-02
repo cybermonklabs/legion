@@ -63,7 +63,7 @@ func (s *Server) UnderReaderOf(ctx context.Context, caller model.Actor) (model.A
 	return reader.Reader(), nil
 }
 
-func CommentRespondsToInput(owner core.Owner, input core.CommentInput) error {
+func commentRespondsToInput(owner core.Owner, input core.CommentInput) error {
 	if input.RespondsTo == nil {
 		return nil
 	}
@@ -86,7 +86,7 @@ func CommentRespondsToInput(owner core.Owner, input core.CommentInput) error {
 	return nil
 }
 
-func CommentRespondsTo(ctx context.Context, q store.Queryer, reader model.Actor, owner core.Owner, input core.CommentInput) (core.CommentInput, error) {
+func commentRespondsTo(ctx context.Context, q store.Queryer, reader model.Actor, owner core.Owner, input core.CommentInput) (core.CommentInput, error) {
 	if input.RespondsTo == nil {
 		return input, nil
 	}
@@ -98,10 +98,10 @@ func CommentRespondsTo(ctx context.Context, q store.Queryer, reader model.Actor,
 		return input, responds.refuseUnder(*input.Under)
 	}
 	input.Under = &responds.parentAddress
-	return CommentUnderInput(owner, input)
+	return commentUnderInput(owner, input)
 }
 
-func CommentUnderInput(owner core.Owner, input core.CommentInput) (core.CommentInput, error) {
+func commentUnderInput(owner core.Owner, input core.CommentInput) (core.CommentInput, error) {
 	if input.After != nil && input.Under == nil {
 		return input, core.Errorf(apicode.InvalidComment, "after places the comment among the nodes under its under: send under with it")
 	}
@@ -153,15 +153,13 @@ func commentUnderPlace(ctx context.Context, q store.Queryer, reader model.Actor,
 		return nil, err
 	case place == nil:
 		return nil, commentUnderRefused(issue)
-	case place.kind == graphstore.KindMessage:
-		return nil, commentUnderMessageRefused(issue, place.id)
 	case place.kind == graphstore.KindAsk || place.kind == graphstore.KindComment:
 		return nil, nil
 	}
 	return place, nil
 }
 
-func CommentTreePlace(ctx context.Context, q store.Queryer, reader model.Actor, owner core.Owner, input core.CommentInput) (*underPlace, *respondsTo, error) {
+func commentTreePlace(ctx context.Context, q store.Queryer, reader model.Actor, owner core.Owner, input core.CommentInput) (*underPlace, *respondsTo, error) {
 	issue := core.Deref(owner.IssueKey)
 	place, err := commentUnderPlace(ctx, q, reader, issue, input.Under)
 	if err != nil {
@@ -192,7 +190,7 @@ func underTarget(address string, kinds []string) (kind, id, issue string, ok boo
 	case graphstore.KindIssue:
 		return target.Kind, target.ID, target.ID, targeted && address == "dispatch://"+target.ID
 	case graphstore.KindAsk, graphstore.KindComment, graphstore.KindMessage:
-		return target.Kind, target.ID, ref.IssueKey, targeted && address == "dispatch://"+ref.IssueKey+"/"+target.Kind+"/"+target.ID
+		return graphstore.PostKind(target.Kind), target.ID, ref.IssueKey, targeted && address == "dispatch://"+ref.IssueKey+"/"+target.Kind+"/"+target.ID
 	}
 	return "", "", "", false
 }
@@ -294,8 +292,8 @@ func underNodeNames(items []string, kinds []string) string {
 func askUnderRefused(issue string) error {
 	return core.Errorf(apicode.UnderInput,
 		"under names no node an ask of %[1]s can stand under: give the issue itself, dispatch://%[1]s, or the "+
-			"dispatch:// address of %[2]s of %[1]s that you can read; a deleted ask, comment or message does not count",
-		issue, underNodeNames([]string{"an ask", "a comment", "a message"}, underNodeKinds))
+			"dispatch:// address of %[2]s of %[1]s that you can read; a deleted ask or comment does not count",
+		issue, underNodeNames([]string{"an ask", "a comment"}, underNodeKinds))
 }
 
 func commentUnderRefused(issue string) error {
@@ -304,10 +302,4 @@ func commentUnderRefused(issue string) error {
 			"dispatch:// address of %[2]s of %[1]s that you can read; a deleted ask or comment does not count, and under "+
 			"an ask or a comment the comment is a reply to it",
 		issue, underNodeNames([]string{"an ask", "a comment"}, underNodeKinds))
-}
-
-func commentUnderMessageRefused(issue, message string) error {
-	return core.Errorf(apicode.UnderInput,
-		"under names a message of %[1]s, and a comment cannot stand under a message: reply to the message with "+
-			"POST /api/v2/issues/%[1]s/messages and in_reply_to %[2]s", issue, message)
 }

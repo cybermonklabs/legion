@@ -1,3 +1,9 @@
+import type {
+  Artifact,
+  ArtifactWithTrees,
+  IssueReferencesAnswer,
+  ReferenceLink,
+} from "@legion/contracts";
 import { graphNodeKey, issueReferenceSections } from "@legion/contracts/dispatch-api-graph";
 import { Sign } from "@legion/design/forms";
 import { Button, DisclosureButton } from "@legion/design/ui";
@@ -13,12 +19,6 @@ import {
   type ReferenceDirection,
   type ReferenceDisclosureItem,
 } from "../../api/reference-reads";
-import type {
-  Artifact,
-  ArtifactWithTrees,
-  IssueReferencesAnswer,
-  ReferenceLink,
-} from "../../api/types";
 import type { BarActionProps, BarActionRefusal } from "../../components/BarAction";
 import { textGlyph } from "../../components/bar-look";
 import { barActionOrMoreIn } from "../../components/control-names";
@@ -56,9 +56,11 @@ import {
 import { EMPTY_CUT } from "../refs/task-comments";
 import { type TextSource, textSourceOf } from "../refs/text-references";
 import { ArtifactDropZone, ArtifactUploadStaging, useArtifactUpload } from "./ArtifactUpload";
+import { artifactSign } from "./artifact-signs";
 import {
   CLOSED_ISSUE_DOCUMENT_REFUSAL,
   DocumentForm,
+  loadedTitleCheck,
   NEW_DOCUMENT_LABEL,
   useNewDocument,
 } from "./CreateDocument";
@@ -71,15 +73,20 @@ import {
 import { formatArtifactBytes } from "./file-words";
 import { artifactVersionUrl } from "./version-address";
 
+const ARTIFACT_WORDS = {
+  document: "Document artifact",
+  file: "File artifact",
+  image: "Image artifact",
+} as const;
+
 function ArtifactKindIcon({ kind }: { kind: Artifact["kind"] }): ReactNode {
-  const [sign, words] =
-    kind === "doc"
-      ? (["document", "Document artifact"] as const)
-      : kind === "image"
-        ? (["image", "Image artifact"] as const)
-        : (["file", "File artifact"] as const);
+  const sign = artifactSign(kind);
   return (
-    <span aria-hidden="true" className={`shrink-0 ${textSecondaryOnSurface}`} title={words}>
+    <span
+      aria-hidden="true"
+      className={`shrink-0 ${textSecondaryOnSurface}`}
+      title={ARTIFACT_WORDS[sign]}
+    >
       <Sign className="size-5" sign={sign} />
     </span>
   );
@@ -521,7 +528,7 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
   );
   const opener = useCallback(() => barActionOrMoreIn(tab.current, NEW_DOCUMENT_LABEL), []);
   const newDocument = useNewDocument({
-    documents: orderedArtifacts,
+    check: loadedTitleCheck(orderedArtifacts),
     owner: { issue: issueKey ?? "" },
     refusal,
   });

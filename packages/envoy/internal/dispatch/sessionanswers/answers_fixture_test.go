@@ -236,13 +236,18 @@ func (f *answersFixture) writeItems() answersItems {
 	f.messageCreated(items.onIssueMessage, toReader)
 	items.aimed = f.message(fixtureMessage{issue: "AN-2", author: alice, body: "Please resize the pool.", target: new("session:" + answersReader), at: minutes(28)})
 	f.messageCreated(items.aimed)
-	f.messageDelivery(items.aimed, answersReader, "steer", "sent", minutes(28))
+	f.baseDelivery(items.aimed, answersReader, "steer", "sent", minutes(28))
 	direct := f.message(fixtureMessage{author: alice, body: "Are you free?", target: new("session:" + answersReader), at: minutes(26)})
 	f.messageCreated(direct)
-	f.messageDelivery(direct, answersReader, "btw", "queued", minutes(26))
+	f.baseDelivery(direct, answersReader, "btw", "queued", minutes(26))
 	asked := f.message(fixtureMessage{issue: "AN-1", author: reader, body: "Shall I ship it?", at: minutes(25)})
 	f.messageCreated(asked)
 	f.messageCreated(f.message(fixtureMessage{issue: "AN-1", author: alice, body: "Yes.", inReplyTo: asked, at: minutes(24)}), toReader)
+	answer := f.message(fixtureMessage{author: reader, body: "I am.", target: new("session:" + answersReader), inReplyTo: direct, at: minutes(23)})
+	f.messageCreated(answer)
+	followUp := f.message(fixtureMessage{author: alice, body: "Then resize the pool.", target: new("session:" + answersReader), inReplyTo: answer, at: minutes(22)})
+	f.messageCreated(followUp)
+	f.baseDelivery(followUp, answersReader, "btw", "sent", minutes(22))
 	return items
 }
 
@@ -442,6 +447,13 @@ func publishedSessions(destinations []string) []string {
 	return sessions
 }
 
+func (f *answersFixture) sendReceipt(kind, post, target string, at time.Time) {
+	f.exec(`
+		insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, state, created_at, settled_at, receipt_event_id)
+		values ($1, $2, $3, 1, $3, 'direct', 'steer', $2::uuid::text || ':steer', 'sent', $4, $4, (select max(id) from events))
+	`, kind, post, target, at)
+}
+
 type fixtureAsk struct {
 	model.Ask
 	owner eventOwner
@@ -556,12 +568,20 @@ type fixtureMessage struct {
 	target    *string
 	inReplyTo *writtenMessage
 	at        time.Time
+	broadcast string
+	position  int
 }
 
 type writtenMessage struct {
 	model.Message
 	owner     eventOwner
 	replyBody string
+}
+
+func (f *answersFixture) broadcast(author model.Actor, body, delivery string) string {
+	id := uuid.NewString()
+	f.exec(`insert into broadcasts (id, author, body, delivery) values ($1, $2, $3, $4)`, id, f.encode(author), body, delivery)
+	return id
 }
 
 func (f *answersFixture) message(m fixtureMessage) *writtenMessage {
@@ -577,9 +597,13 @@ func (f *answersFixture) message(m fixtureMessage) *writtenMessage {
 		written.InReplyTo = &m.inReplyTo.ID
 		written.replyBody = m.inReplyTo.Body
 	}
+	if m.broadcast != "" {
+		written.BroadcastID = &m.broadcast
+	}
 	f.exec(`
-		insert into messages (id, issue_key, author, body, target, in_reply_to, created_at) values ($1, $2, $3, $4, $5, $6, $7)
-	`, written.ID, written.IssueKey, f.encode(m.author), m.body, m.target, written.InReplyTo, m.at)
+		insert into messages (id, issue_key, author, body, target, in_reply_to, created_at, broadcast_id, broadcast_position)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, case when $8::uuid is not null then $9::integer end)
+	`, written.ID, written.IssueKey, f.encode(m.author), m.body, m.target, written.InReplyTo, m.at, written.BroadcastID, m.position)
 	return written
 }
 
@@ -609,16 +633,25 @@ func (f *answersFixture) commentReceipt(c *writtenComment, session, state string
 	}, at)
 }
 
-func (f *answersFixture) messageDelivery(m *writtenMessage, session, delivery, state string, at time.Time) {
+func (f *answersFixture) messageAttempt(m *writtenMessage, session, delivery, state string, at time.Time) {
 	f.exec(`
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state, created_at)
 		values ($1, 1, $2, $3, $4, $5)
 	`, m.ID, delivery, session, state, at)
+}
+
+func (f *answersFixture) messageDelivery(m *writtenMessage, session, delivery, state string, at time.Time) {
+	f.messageAttempt(m, session, delivery, state, at)
 	if state != model.DeliveryStatePending {
 		f.event(m.owner, "message.delivery", relay, model.MessageDeliveryEventPayload{
 			MessageID: m.ID, Attempt: 1, Delivery: delivery, SessionID: session, State: state,
 		}, at)
 	}
+}
+
+func (f *answersFixture) baseDelivery(m *writtenMessage, session, delivery, state string, at time.Time) {
+	f.messageDelivery(m, session, delivery, state, at)
+	f.sendReceipt(model.IntentPostMessage, m.ID, *m.Target, at)
 }
 
 var relay = model.Actor{Kind: "system", ID: "dispatch"}

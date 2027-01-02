@@ -1,6 +1,5 @@
+import type { DisplayTree } from "@legion/contracts";
 import type { BlockWidget, ProseMirrorNode, TextDecoration } from "@legion/proof-editor/display";
-
-import type { DisplayTree } from "../../api/types";
 import { loadedEngine, type MarkdownEngine } from "../refs/markdown-engine";
 import { changedWords, pairBlocks } from "./change-set";
 

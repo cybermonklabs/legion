@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
@@ -135,7 +136,7 @@ func checkReadsOfPublicRowsAlone(t *testing.T, store *telemetrytest.Store, publi
 				if settings == "" {
 					login = telemetrytest.Reader
 				}
-				if _, err := store.Client(login).Query(ctx, query); telemetry.IsCode(err, throwIfNonZero) {
+				if _, err := store.Client(login).Query(ctx, query); eventstoreaccess.IsCode(err, throwIfNonZero) {
 					failed = append(failed, query)
 					if firstOnly {
 						return failed
