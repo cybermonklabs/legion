@@ -29,9 +29,7 @@ func baseStoreThenReleaseOne(t *testing.T, base func(*store.Store)) *store.Store
 	t.Helper()
 	database := apitest.OpenMovedPostsBase(t)
 	base(database)
-	if err := database.Migrate(context.Background()); err != nil {
-		t.Fatalf("migrate the base's writes through release one's migrations: %v", err)
-	}
+	storetest.MigrateOverMessages(t, database)
 	storetest.CopyMovedPosts(t, database)
 	return database
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 type movedPost struct {
@@ -133,6 +134,7 @@ func TestTheCensusPassStatesEachNodelessCommentsGraphFacts(t *testing.T) {
 	ctx := context.Background()
 	writes := newAddressingWrites(t)
 	database := writes.database
+	facts.LetRowsDiffer(t, database.Pool)
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	session := model.Actor{Kind: "session", ID: "ses_moved_direct"}
 	writes.createIssue(t, "CENS-1", 1, "U", alice)

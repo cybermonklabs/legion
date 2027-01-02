@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -49,6 +50,7 @@ func TestOnceItsFillHasBegunARowsFirstKeysCanCostOneWriterATry(t *testing.T) {
 				t.Parallel()
 				ctx := testwait.Context(t)
 				database := openTestStore(t)
+				facts.LetRowsDiffer(t, database.Pool)
 				seedContentProjects(t, database)
 				pair.plant(t, database)
 				beginFillsOf(t, database, state.begun...)

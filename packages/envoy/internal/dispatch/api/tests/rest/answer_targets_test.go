@@ -195,9 +195,7 @@ func TestARetryOfAnAnswerByTheBuildBeforeDatesItsMention(t *testing.T) {
 				}
 			}
 			if copied {
-				if err := database.Migrate(ctx); err != nil {
-					t.Fatalf("migrate the build before's posts: %v", err)
-				}
+				storetest.MigrateOverMessages(t, database)
 				storetest.CopyMovedPosts(t, database)
 			}
 			for index, row := range rows {
@@ -302,9 +300,7 @@ func TestACarriedAnswerWithNoDeliveryKeepsItsTarget(t *testing.T) {
 				insert into message_deliveries (message_id, attempt, delivery, session_id, state, reply_id, requested_by)
 				values ($1, 1, 'steer', 'ses_carried_answer', 'sent', $2, '{"kind":"user","id":"alice"}')`, root, answer})
 			if copied {
-				if err := database.Migrate(ctx); err != nil {
-					t.Fatalf("migrate the older build's answer: %v", err)
-				}
+				storetest.MigrateOverMessages(t, database)
 				storetest.CopyMovedPosts(t, database)
 			}
 			listener := apitest.NewRoleRouteListener(t)
