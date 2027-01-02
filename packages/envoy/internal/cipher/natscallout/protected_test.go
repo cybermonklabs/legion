@@ -150,6 +150,9 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 				}
 			case config.NATSFanout:
 				owner = natsgrant.FanoutOwner()
+			case config.NATSLogMove:
+				denied = []string{"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.delivery-events", "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.delivery-events"}
+				unchanged = false
 			case config.NATSDaemon:
 				owner = natsgrant.DaemonOwner()
 				require.NotContains(t, serviceGrant(entry).Publish, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.>")

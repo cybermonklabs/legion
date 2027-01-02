@@ -379,6 +379,7 @@ var (
 	signKeys            = "$KV.envoy_fanout.sign.*"
 	signKeyGet          = "$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.sign.*"
 	notificationsDelete = "$JS.API.STREAM.MSG.DELETE.ENVOY_NOTIFICATIONS"
+	notificationsPurge  = "$JS.API.STREAM.PURGE.ENVOY_NOTIFICATIONS"
 	roleMailboxesPurge  = "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_2"
 	mailboxesDelete     = "$JS.API.STREAM.MSG.DELETE.ENVOY_MAILBOXES"
 	firstHold           = natslayout.StepFirstHold
@@ -399,9 +400,9 @@ func TestNoIdentityDeletesOrPurgesTheNotificationStream(t *testing.T) {
 		require.NotEmpty(t, in.Grants, "the census reads no grant at %s", step)
 		for _, grants := range []Grants{in.Grants, in.CutWriters} {
 			for occupant, grant := range grants {
-				for _, call := range []string{notificationsDelete, "$JS.API.STREAM.PURGE.ENVOY_NOTIFICATIONS"} {
-					require.False(t, publishes(grant, call), "%s at %s holds %s", occupantName(occupant), step, call)
-				}
+				require.False(t, publishes(grant, notificationsDelete), "%s at %s holds %s", occupantName(occupant), step, notificationsDelete)
+				mover := step == natslayout.StepNative && occupant == natslayout.Occupant{Kind: natsgrant.KindLogMove, User: natslayout.OperatorUser(natslayout.JetStreamAccount)}
+				require.Equal(t, mover, publishes(grant, notificationsPurge), "%s at %s, %s", occupantName(occupant), step, notificationsPurge)
 			}
 		}
 	}

@@ -1004,7 +1004,7 @@ Dispatch never creates or changes `ENVOY_NOTIFICATIONS`, with this input on or o
 Its bounded startup check still refuses a confirmed missing notification stream in either mode; an unavailable connection or read leaves it serving.
 The hub must hold every store that these programs need before you turn the input on.
 Set the broker's `BROKER_NATS_STREAMS_OPERATOR_MADE=true` only after every program beside the auth service runs in that mode.
-The auth service then removes stream create, update, delete and restore permissions from every client's grant but the operator's and the topology Job's.
+The auth service then removes stream create, update, delete and restore permissions from every client's grant but the operator's, the topology Job's and that of the command that moves the log (the `log-move` entry, which a deployment lists for the move alone).
 The topology Job (`envoy-infra topology apply`) keeps the create and update of each stream in its table and the update of `ENVOY_NOTIFICATIONS`, by name, and holds no restore and no delete of a stream but `ENVOY_CI_REVISIONS`, [a leftover](nats-hub.md#the-auth-service).
 The two audit drills, `audit-drill` and `audit-drill-control`, keep the delete of `audit/drill`, a stream that cannot exist.
 [The auth service](nats-hub.md#the-auth-service) says how to make a store that the Job does not make.

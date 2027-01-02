@@ -135,12 +135,8 @@ func (h *hubs) startAuthServices(t *testing.T) {
 	keys, tokens := t.TempDir(), t.TempDir()
 	require.NoError(t, h.keys.WriteSeeds(keys))
 	require.NoError(t, os.WriteFile(filepath.Join(tokens, jobAccount), []byte(jobToken), 0o600))
-	for _, set := range []*testnats.Cluster{h.old, h.new} {
-		var urls []string
-		for _, server := range set.Servers {
-			urls = append(urls, server.URL())
-		}
-		process := cmdtest.Start(t, "calloutd", exec.CommandContext(testwait.Context(t), binary, "-keys", keys, "-nats", strings.Join(urls, ","), "-account", "ALL",
+	for set, native := range map[*testnats.Cluster]bool{h.old: false, h.new: true} {
+		process := cmdtest.Start(t, "calloutd", exec.CommandContext(testwait.Context(t), binary, "-keys", keys, "-nats", set.URL(), "-account", "ALL", "-native="+strconv.FormatBool(native),
 			"-streams-operator-made", "-service-tokens", tokens, "-services", "log-move/-/*="+jobAccount+" connection-cut/-/*="+jobAccount))
 		process.WaitForOutput(t, "calloutd: ready")
 	}

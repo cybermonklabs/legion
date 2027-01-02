@@ -194,6 +194,10 @@ func keptFanoutCalls(t *testing.T, layout natslayout.Layout, occupant natslayout
 		grant, onReaders = natsgrant.Fanout(), []string{"RESET.", "MSG.NEXT."}
 	case natsgrant.KindTopology:
 		grant, onReaders = natsgrant.Topology(), []string{"CREATE."}
+	case natsgrant.KindLogMove:
+		if grant, _ = layout.LogMove(occupant.User); layout.Step == natslayout.StepNative {
+			onReaders = []string{"CREATE.", "RESET.", "DELETE."}
+		}
 	case natsgrant.KindOperator:
 		switch account, store := layout.Account(layout.Place(occupant)); {
 		case occupant.User == natscred.HoldCensusUser:

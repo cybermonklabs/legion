@@ -1364,7 +1364,8 @@ type Config struct {
 	// refusing every client but the operator and the connection-cut login until a row that verifies is
 	// written.
 	// BROKER_NATS_STREAMS_OPERATOR_MADE, true or false, default false, is whether the auth service
-	// answers every client but the operator and the topology service without a stream create, update,
+	// answers every client but the operator, the topology service and the login that moves the log
+	// (NATSLogMove, which a deployment lists for the move alone) without a stream create, update,
 	// delete or restore (natsgrant.ForCallout), except that the two audit drills keep the delete of
 	// audit/drill, a stream that cannot exist: false, every client is answered its kind's grant
 	// whole, stream calls included, so a program that makes its own streams keeps the calls its start
