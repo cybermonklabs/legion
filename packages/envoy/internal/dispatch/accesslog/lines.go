@@ -4,6 +4,8 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -32,6 +34,12 @@ var outcomeLabels = map[string][][2]string{
 	LineDropped:   {{"outcome", LineDropped}},
 	LineFailed:    {{"outcome", LineFailed}},
 	LineAbandoned: {{"outcome", LineAbandoned}},
+}
+
+// Outcomes returns the outcomes a counter of lines (NewLineCounter) serves, each at 0 until its
+// first line, in sorted order.
+func Outcomes() []string {
+	return slices.Sorted(maps.Keys(outcomeLabels))
 }
 
 type slot struct {
@@ -80,8 +88,8 @@ type Lines struct {
 // scrapes counts the first line dropped, failed or abandoned.
 func NewLineCounter(registry *metrics.Registry, name, lines string) *metrics.Counter {
 	outcomes := registry.NewCounter(name, lines+" offered to the writer, by outcome: written, dropped (the queue was full or closed), failed (the output's write failed) and abandoned (still queued, or in a write that had not returned, when the shutdown's bound ran out)")
-	for _, labels := range outcomeLabels {
-		outcomes.Declare(labels...)
+	for _, outcome := range Outcomes() {
+		outcomes.Declare(outcomeLabels[outcome]...)
 	}
 	return outcomes
 }

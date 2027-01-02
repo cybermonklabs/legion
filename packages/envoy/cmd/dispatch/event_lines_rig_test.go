@@ -18,11 +18,11 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
@@ -626,10 +626,27 @@ func (l ciIntakeLane) reads() []infoName {
 	return []infoName{l.name, {stream: l.name.stream}}
 }
 
-var ciLanes = [...]ciIntakeLane{
-	{infoName{cievidence.CopiesStream, envoybustest.DispatchCIDurable}, streamNotFound},
-	{infoName{cievidence.ReceiptsStream, cievidence.ReceiptsDurable}, streamNotFound},
-	{infoName{testnatsstream.NotificationsStream, cievidence.NotificationsDurable}, consumerNotFound},
+var ciLanes = func() []ciIntakeLane {
+	var lanes []ciIntakeLane
+	for _, lane := range delivery.DedicatedCILanes() {
+		code := streamNotFound
+		if lane.Stream == testnatsstream.NotificationsStream {
+			code = consumerNotFound
+		}
+		lanes = append(lanes, ciIntakeLane{infoName{lane.Stream, lane.Durable}, code})
+	}
+	return lanes
+}()
+
+func ciLaneOn(t *testing.T, stream string) ciIntakeLane {
+	t.Helper()
+	for _, lane := range ciLanes {
+		if lane.name.stream == stream {
+			return lane
+		}
+	}
+	t.Fatalf("the server starts no CI lane on the stream %s", stream)
+	return ciIntakeLane{}
 }
 
 var clickHouseConsumer = infoName{testnatsstream.NotificationsStream, testnatsstream.NotificationsDurable}
@@ -656,11 +673,11 @@ func familyOf(caller string) string {
 }
 
 func ciLaneDurable(name infoName) bool {
-	return slices.ContainsFunc(ciLanes[:], func(lane ciIntakeLane) bool { return lane.name == name })
+	return slices.ContainsFunc(ciLanes, func(lane ciIntakeLane) bool { return lane.name == name })
 }
 
 func ciLaneStream(name infoName) bool {
-	return name.durable == "" && slices.ContainsFunc(ciLanes[:], func(lane ciIntakeLane) bool { return slices.Contains(lane.reads(), name) })
+	return name.durable == "" && slices.ContainsFunc(ciLanes, func(lane ciIntakeLane) bool { return slices.Contains(lane.reads(), name) })
 }
 
 func heldDurable(name infoName) bool {

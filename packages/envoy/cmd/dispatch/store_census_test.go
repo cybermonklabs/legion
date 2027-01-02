@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -31,14 +32,6 @@ import (
 )
 
 const censusSigningKey = "store-census-signing-key"
-
-var censusKinds = []string{"comment", "block", "block_ref", "person", "session", "role", "page"}
-
-var addedCensusKinds = []string{
-	"interaction", "frame", "interaction_visibility_state", "lens_visibility_state",
-	"finding_visibility_state", "risk_visibility_state", "constraint_visibility_state",
-	"lens_kind_visibility_state", "block_visibility_project",
-}
 
 const (
 	censusRole       = "store-census-reader"
@@ -118,7 +111,8 @@ func TestTheStoreCensusReadsZeroDifferences(t *testing.T) {
 
 	requireTheCensusWritesNothing(t, ctx, databaseURL, func(readOnly string) {
 		report := runStoreCensus(t, readOnly)
-		requireEveryKindCarriesAPopulation(t, report)
+		requireEveryKindCarriesAPopulation(t, report, declaredCensusKinds(t))
+		requireTheInventorysKindsAreCounted(t, report, inventory)
 		requireTheLongRoleIsCountedPastTheBound(t, report)
 		requireTheOlderAndThisBuildsRoles(t, report)
 	})
@@ -971,40 +965,57 @@ func censusCount(t *testing.T, text string) int64 {
 	return count
 }
 
-func requireEveryKindCarriesAPopulation(t *testing.T, report []kindCensus) {
+func requireEveryKindCarriesAPopulation(t *testing.T, report []kindCensus, declared []graphcensus.DeclaredKind) {
 	t.Helper()
 	checked := map[string]kindCensus{}
 	for _, kind := range report {
 		checked[kind.kind] = kind
 		t.Logf("census kind=%s nodes=%d rows=%d rows_without_a_node=%d nodes_without_a_row=%d",
 			kind.kind, kind.nodes, kind.rows, kind.rowsWithoutANode, kind.nodesWithoutARow)
-	}
-	for _, want := range censusKinds {
-		kind, found := checked[want]
-		switch {
-		case !found:
-			t.Errorf("the census checked no kind %s at all", want)
-		case kind.rows == 0:
-			t.Errorf("the census checked zero rows of kind %s, so this run proves nothing about it", want)
-		case kind.nodes == 0:
-			t.Errorf("the census read zero nodes of kind %s", want)
-		}
 		if kind.rowsWithoutANode != 0 || kind.nodesWithoutARow != 0 {
 			t.Errorf("kind %s reads %d row(s) without a node and %d node(s) without a row",
-				want, kind.rowsWithoutANode, kind.nodesWithoutARow)
+				kind.kind, kind.rowsWithoutANode, kind.nodesWithoutARow)
 		}
 	}
-	for _, kind := range report {
+	populated := 0
+	for _, want := range declared {
+		kind, found := checked[want.Kind]
+		delete(checked, want.Kind)
 		switch {
-		case slices.Contains(censusKinds, kind.kind):
-		case slices.Contains(decisionCensusKinds, kind.kind), slices.Contains(decisionEdgeCensusKinds, kind.kind),
-			slices.Contains(addedCensusKinds, kind.kind):
-			if kind.rowsWithoutANode != 0 || kind.nodesWithoutARow != 0 {
-				t.Errorf("kind %s reads %d row(s) without a node and %d node(s) without a row",
-					kind.kind, kind.rowsWithoutANode, kind.nodesWithoutARow)
-			}
+		case !found:
+			t.Errorf("the census checked no kind %s at all", want.Kind)
+		case want.EmptyAgrees || want.MayBeEmpty:
+		case kind.rows == 0:
+			t.Errorf("the census checked zero rows of kind %s, so this run proves nothing about it", want.Kind)
+		case kind.nodes == 0:
+			t.Errorf("the census read zero nodes of kind %s", want.Kind)
 		default:
-			t.Errorf("the census checked kind %s, which this test's list does not hold", kind.kind)
+			populated++
+		}
+	}
+	for kind := range checked {
+		t.Errorf("the census checked kind %s, which no projection of the census declares", kind)
+	}
+	if populated == 0 {
+		t.Errorf("the census read no kind that every store holds rows of, so this run proves nothing")
+	}
+}
+
+func requireTheInventorysKindsAreCounted(t *testing.T, report []kindCensus, inventory []inventoryRow) {
+	t.Helper()
+	held := map[string]int{}
+	for _, row := range inventory {
+		held[row.Kind]++
+	}
+	requireADenominator(t, "the kinds the inventory holds rows of", len(held))
+	for kind, rows := range held {
+		at := slices.IndexFunc(report, func(read kindCensus) bool { return read.kind == kind })
+		switch {
+		case at < 0:
+			t.Errorf("the inventory holds %d row(s) of kind %s, and the census printed no line for it", rows, kind)
+		case report[at].rows == 0 || report[at].nodes == 0:
+			t.Errorf("the inventory holds %d row(s) of kind %s, and the census read %d row(s) and %d node(s) of it",
+				rows, kind, report[at].rows, report[at].nodes)
 		}
 	}
 }

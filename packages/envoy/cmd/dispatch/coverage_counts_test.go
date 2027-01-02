@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -538,13 +539,11 @@ func TestTheCoverageReadsTheHeldEpochAndReleasesIt(t *testing.T) {
 
 func requireCoverageWriterLocks(t *testing.T, database *store.Store, blocked bool) {
 	t.Helper()
-	tables := []string{
-		"artifact_version_forms", "artifact_versions", "artifacts", "check_results", "components",
-		"embeddings", "handoffs", "issues", "route_roster", "search_upkeep_state",
-		"server_process_excerpts_owed_by_document", "server_process_keyword_spec_vectors",
-		"server_process_search_upkeep", "server_processes",
-		"embedding_queue", "search_upkeep_counts", "search_upkeep_issues",
-		"search_upkeep_mark_texts", "search_upkeep_marks", "search_upkeep_window_ages",
+	tables := storetest.CoverageComparisonTables(true)
+	for _, table := range coverageOracleTables(t, database) {
+		if !slices.Contains(tables, table) {
+			tables = append(tables, table)
+		}
 	}
 	for _, table := range tables {
 		tx, err := database.Pool.Begin(t.Context())
@@ -566,6 +565,35 @@ func requireCoverageWriterLocks(t *testing.T, database *store.Store, blocked boo
 			t.Errorf("released comparison still blocks a coverage writer: table=%s error=%v", table, lockErr)
 		}
 	}
+}
+
+func coverageOracleTables(t *testing.T, database *store.Store) []string {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatalf("begin the read of the tables the coverage oracle reads: %v", err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	rows, err := tx.Query(ctx, upkeepCoverageSource(t), "")
+	if err != nil {
+		t.Fatalf("run the coverage oracle: %v", err)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the coverage oracle: %v", err)
+	}
+	var tables []string
+	if err := tx.QueryRow(ctx, `select coalesce(array_agg(distinct c.relname::text order by c.relname::text), '{}')
+		from pg_locks l join pg_class c on c.oid = l.relation
+		where l.pid = pg_backend_pid() and l.locktype = 'relation' and l.granted
+			and c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p')`).Scan(&tables); err != nil {
+		t.Fatalf("read the tables the coverage oracle locked: %v", err)
+	}
+	if len(tables) == 0 {
+		t.Fatal("the coverage oracle read no table")
+	}
+	return tables
 }
 
 var devEmbedderOptions = dispatchOptions{Env: map[string]string{

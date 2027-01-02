@@ -112,11 +112,6 @@ const backfillDeployment = `{
   }
 }`
 
-var backfillJobSettings = []string{
-	"HOME", "DATABASE_URL", "DISPATCH_SERVER_URL", "NATS_URLS", "ENVOY_ALLOW_REMOTE_NATS", "NATS_SERVICE_TOKEN_FILE",
-	"ENVOY_MESSAGE_ID_KEY_FILE", "ENVOY_NATS_SOCKS5_PROXY", "DISPATCH_APP_CLIENT_ID", "DISPATCH_APP_ID", "DISPATCH_APP_PEM_B64",
-}
-
 func renderBackfillJob(t *testing.T, deployment string, args ...string) map[string]any {
 	t.Helper()
 	filter := filepath.Join(t.TempDir(), "ci-backfill-job.jq")
@@ -180,18 +175,130 @@ func sameJSON(t *testing.T, what string, got, want any) {
 	}
 }
 
-func onlyKeys(t *testing.T, what string, object any, keys ...string) {
+func takesNoOtherValue(t *testing.T, what string, got, app any, compared ...string) {
 	t.Helper()
-	fields, _ := object.(map[string]any)
-	var got []string
-	for key := range fields {
-		got = append(got, key)
+	fields, _ := app.(map[string]any)
+	for key, value := range fields {
+		if !slices.Contains(compared, key) && reflect.DeepEqual(jsonAt(got, key), value) {
+			t.Errorf("%s takes the app's %s %s", what, key, jsonText(value))
+		}
 	}
-	slices.Sort(got)
-	slices.Sort(keys)
-	if !slices.Equal(got, keys) {
-		t.Errorf("%s holds the keys %v, want %v", what, got, keys)
+}
+
+type comparedFields struct {
+	what     string
+	object   any
+	compared []string
+}
+
+func (c *comparedFields) compare(key string) any {
+	c.compared = append(c.compared, key)
+	return jsonAt(c.object, key)
+}
+
+func (c *comparedFields) same(t *testing.T, key string, want any) {
+	t.Helper()
+	sameJSON(t, c.what+"'s "+key, c.compare(key), want)
+}
+
+func (c *comparedFields) nothingElse(t *testing.T) {
+	t.Helper()
+	fields, _ := c.object.(map[string]any)
+	for key, value := range fields {
+		if !slices.Contains(c.compared, key) {
+			t.Errorf("%s holds %s %s, which this test compares with nothing", c.what, key, jsonText(value))
+		}
 	}
+}
+
+func backfillJobCarries(t *testing.T, alsoSet ...any) []string {
+	t.Helper()
+	var names []string
+	for _, row := range settings() {
+		names = append(names, row.Name)
+		if row.File {
+			names = append(names, row.fileVariable())
+		}
+	}
+	for _, entry := range alsoSet {
+		if name, _ := jsonAt(entry, "name").(string); name != "" {
+			names = append(names, name)
+		}
+	}
+	var env []any
+	for _, name := range slices.Compact(slices.Sorted(slices.Values(names))) {
+		env = append(env, map[string]any{"name": name, "value": "set"})
+	}
+	deployment, err := json.Marshal(map[string]any{
+		"metadata": map[string]any{"namespace": "dispatch"},
+		"spec": map[string]any{"template": map[string]any{"spec": map[string]any{
+			"containers": []any{map[string]any{"name": "envoy-dispatch", "image": "example.invalid/envoy", "env": env}},
+		}}},
+	})
+	if err != nil {
+		t.Fatalf("encode the Deployment: %v", err)
+	}
+	var carried []string
+	entries, _ := jsonAt(renderBackfillJob(t, string(deployment)), "spec", "template", "spec", "containers", 0, "env").([]any)
+	for _, entry := range entries {
+		name, _ := jsonAt(entry, "name").(string)
+		carried = append(carried, name)
+	}
+	if len(carried) == 0 || len(carried) >= len(env) {
+		t.Fatalf("the Job carries %d of the %d settings the server reads, want some and not all: %v", len(carried), len(env), carried)
+	}
+	return carried
+}
+
+var backfillCarriedUnread = map[string]string{
+	"HOME": "defaultDataDir finds the data directory with os.UserHomeDir, which reads the process's HOME and not the settings",
+}
+
+func backfillCarriedRig(t *testing.T) (*backfillRig, settingValues) {
+	t.Helper()
+	rig := newBackfillRig(t, backfillStart)
+	rig.startIntake()
+	testwait.Until(t, "the activated stream's CI intake checkpoint", func() (string, bool) {
+		var matches bool
+		err := rig.db.Pool.QueryRow(t.Context(), `
+			select exists (select from ci_event_positions p
+				join ci_lane_controls c on c.stream_epoch = p.stream_epoch
+				where p.durable = $1 and p.worker = 0 and c.generation = 1)`,
+			cievidence.NotificationsDurable).Scan(&matches)
+		return fmt.Sprintf("matches=%t, err=%v", matches, err), err == nil && matches
+	})
+	rig.github.installation("acme", 7, 15000)
+	rig.openPR(1, backfillSHA(1))
+	rig.env["ENVOY_MESSAGE_ID_KEY_FILE"] = writeFile(t, "public-message-id-key", strings.Repeat("a", 64))
+	carried := settingValues{}
+	for _, name := range backfillJobCarries(t) {
+		value, set := rig.env[name]
+		carried[name] = settingValue{value: value, set: set}
+	}
+	return rig, carried
+}
+
+func backfillCommandReads(t *testing.T) []string {
+	t.Helper()
+	rig, carried := backfillCarriedRig(t)
+	var reads []string
+	for _, name := range slices.Sorted(maps.Keys(carried)) {
+		without := maps.Clone(carried)
+		delete(without, name)
+		_, out, panicked := runBackfillWithSettings(t, rig, without, []string{"--no-event-store"})
+		switch {
+		case panicked == nil:
+		case strings.Contains(fmt.Sprint(panicked), " reads "+name+", "):
+			reads = append(reads, name)
+		default:
+			t.Fatalf("the backfill without %s stopped on another read: %v\n%s", name, panicked, out)
+		}
+	}
+	if len(reads) == 0 {
+		t.Fatalf("the backfill read none of the %d settings the Job carries", len(carried))
+	}
+	t.Logf("the backfill reads %d of the %d settings the Job carries: %v", len(reads), len(carried), reads)
+	return reads
 }
 
 func TestTheBackfillJobNeverRestarts(t *testing.T) {
@@ -225,80 +332,68 @@ func TestTheBackfillJobTakesTheAppsSettingsProxyAndNATSCredentialAlone(t *testin
 	appContainer := jsonNamed(jsonAt(app, "containers"), "envoy-dispatch")
 
 	sameJSON(t, "the apiVersion", jsonAt(job, "apiVersion"), "batch/v1")
-	sameJSON(t, "the Job's metadata", jsonAt(job, "metadata"), map[string]any{"generateName": "dispatch-ci-backfill-", "namespace": "dispatch"})
-	pod := jsonAt(job, "spec", "template", "spec")
-	onlyKeys(t, "the pod", pod, "restartPolicy", "serviceAccountName", "securityContext", "initContainers", "containers", "volumes")
-	sameJSON(t, "the service account", jsonAt(pod, "serviceAccountName"), jsonAt(app, "serviceAccountName"))
-	sameJSON(t, "the pod's security context", jsonAt(pod, "securityContext"), jsonAt(app, "securityContext"))
-	sameJSON(t, "the init containers", jsonAt(pod, "initContainers"), []any{jsonNamed(jsonAt(app, "initContainers"), "cloud-sql-proxy")})
-
-	if containers, _ := jsonAt(pod, "containers").([]any); len(containers) != 1 {
+	sameJSON(t, "the Job's namespace", jsonAt(job, "metadata", "namespace"), jsonAt(deployment, "metadata", "namespace"))
+	if name, _ := jsonAt(job, "metadata", "generateName").(string); name == "" || !strings.HasSuffix(name, "-") {
+		t.Errorf("the Job's generateName %q, want a prefix that ends in -", name)
+	}
+	takesNoOtherValue(t, "the Job's metadata", jsonAt(job, "metadata"), jsonAt(deployment, "metadata"), "namespace")
+	pod := &comparedFields{what: "the pod", object: jsonAt(job, "spec", "template", "spec")}
+	pod.same(t, "restartPolicy", "Never")
+	pod.same(t, "serviceAccountName", jsonAt(app, "serviceAccountName"))
+	pod.same(t, "securityContext", jsonAt(app, "securityContext"))
+	pod.same(t, "initContainers", []any{jsonNamed(jsonAt(app, "initContainers"), "cloud-sql-proxy")})
+	if containers, _ := pod.compare("containers").([]any); len(containers) != 1 {
 		t.Fatalf("the containers %s, want one", jsonText(containers))
 	}
-	container := jsonAt(pod, "containers", 0)
-	onlyKeys(t, "the container", container, "name", "image", "command", "args", "env", "volumeMounts", "securityContext")
-	sameJSON(t, "the image", jsonAt(container, "image"), jsonAt(appContainer, "image"))
-	sameJSON(t, "the container's security context", jsonAt(container, "securityContext"), jsonAt(appContainer, "securityContext"))
+	container := &comparedFields{what: "the container", object: jsonAt(pod.object, "containers", 0)}
+	if name, _ := container.compare("name").(string); name == "" {
+		t.Errorf("the container's name %q, want one", name)
+	}
+	container.same(t, "image", jsonAt(appContainer, "image"))
+	container.same(t, "command", []any{jsonAt(appContainer, "command", 0), "ci-backfill"})
+	container.same(t, "securityContext", jsonAt(appContainer, "securityContext"))
 	var wantArgs []any
 	for _, arg := range args {
 		wantArgs = append(wantArgs, arg)
 	}
-	sameJSON(t, "the run's arguments", jsonAt(container, "args"), wantArgs)
-	var wantEnv []any
-	for _, name := range backfillJobSettings {
-		wantEnv = append(wantEnv, jsonNamed(jsonAt(appContainer, "env"), name))
+	container.same(t, "args", wantArgs)
+	appEnv, _ := jsonAt(appContainer, "env").([]any)
+	carried := backfillJobCarries(t, appEnv...)
+	reads := backfillCommandReads(t)
+	for _, name := range carried {
+		why, unread := backfillCarriedUnread[name]
+		switch read := slices.Contains(reads, name); {
+		case read && unread:
+			t.Errorf("the command reads %s, which backfillCarriedUnread says it does not: %s", name, why)
+		case !read && !unread:
+			t.Errorf("the Job carries %s, which the command does not read", name)
+		}
 	}
-	sameJSON(t, "the settings", jsonAt(container, "env"), wantEnv)
-	sameJSON(t, "the mounts", jsonAt(container, "volumeMounts"), []any{
+	var wantEnv []any
+	for _, entry := range appEnv {
+		name, _ := jsonAt(entry, "name").(string)
+		if _, unread := backfillCarriedUnread[name]; unread || slices.Contains(reads, name) {
+			wantEnv = append(wantEnv, entry)
+		}
+	}
+	if len(wantEnv) == 0 || len(wantEnv) == len(appEnv) {
+		t.Fatalf("the fixture's app holds %d of the %d settings the command reads among its %d, want some and not all", len(wantEnv), len(reads), len(appEnv))
+	}
+	container.same(t, "env", wantEnv)
+	container.same(t, "volumeMounts", []any{
 		jsonNamed(jsonAt(appContainer, "volumeMounts"), "nats-token"),
 		jsonNamed(jsonAt(appContainer, "volumeMounts"), "message-id-key"),
 	})
-	sameJSON(t, "the volumes", jsonAt(pod, "volumes"), []any{
+	pod.same(t, "volumes", []any{
 		jsonNamed(jsonAt(app, "volumes"), "nats-token"),
 		jsonNamed(jsonAt(app, "volumes"), "message-id-key"),
 	})
+	pod.nothingElse(t)
+	container.nothingElse(t)
 }
 
 func TestTheBackfillJobCarriesEverySettingTheCommandReads(t *testing.T) {
-	var env []any
-	for _, row := range settings() {
-		env = append(env, map[string]any{"name": row.Name, "value": "set"})
-		if row.File {
-			env = append(env, map[string]any{"name": row.fileVariable(), "value": "set"})
-		}
-	}
-	deployment, err := json.Marshal(map[string]any{
-		"metadata": map[string]any{"namespace": "dispatch"},
-		"spec": map[string]any{"template": map[string]any{"spec": map[string]any{
-			"containers": []any{map[string]any{"name": "envoy-dispatch", "image": "example.invalid/envoy", "env": env}},
-		}}},
-	})
-	if err != nil {
-		t.Fatalf("encode the Deployment: %v", err)
-	}
-	job := renderBackfillJob(t, string(deployment))
-
-	rig := newBackfillRig(t, backfillStart)
-	rig.startIntake()
-	testwait.Until(t, "the activated stream's CI intake checkpoint", func() (string, bool) {
-		var matches bool
-		err := rig.db.Pool.QueryRow(t.Context(), `
-			select exists (select from ci_event_positions p
-				join ci_lane_controls c on c.stream_epoch = p.stream_epoch
-				where p.durable = $1 and p.worker = 0 and c.generation = 1)`,
-			cievidence.NotificationsDurable).Scan(&matches)
-		return fmt.Sprintf("matches=%t, err=%v", matches, err), err == nil && matches
-	})
-	rig.github.installation("acme", 7, 15000)
-	rig.openPR(1, backfillSHA(1))
-	rig.env["ENVOY_MESSAGE_ID_KEY_FILE"] = writeFile(t, "public-message-id-key", strings.Repeat("a", 64))
-	carried := settingValues{}
-	entries, _ := jsonAt(job, "spec", "template", "spec", "containers", 0, "env").([]any)
-	for _, entry := range entries {
-		name, _ := jsonAt(entry, "name").(string)
-		value, set := rig.env[name]
-		carried[name] = settingValue{value: value, set: set}
-	}
+	rig, carried := backfillCarriedRig(t)
 	code, out, unread := runBackfillWithSettings(t, rig, carried, []string{"--no-event-store"})
 	if unread != nil {
 		t.Fatalf("the backfill read a setting the Job does not carry (the Job carries %v): %v\n%s", slices.Sorted(maps.Keys(carried)), unread, out)

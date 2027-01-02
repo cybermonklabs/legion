@@ -91,6 +91,19 @@ var dedicatedCILanes = [...]struct{ stream, durable, positionKey string }{
 	{bus.Stream, bus.DispatchCINotificationsDurable, bus.DispatchCINotificationsDurable},
 }
 
+// DedicatedCILane is one stream StartDedicatedCIIntake reads, through its own durable and its
+// own position.
+type DedicatedCILane struct{ Stream, Durable, PositionKey string }
+
+// DedicatedCILanes returns the lanes StartDedicatedCIIntake reads, in the order it starts them.
+func DedicatedCILanes() []DedicatedCILane {
+	lanes := make([]DedicatedCILane, 0, len(dedicatedCILanes))
+	for _, lane := range dedicatedCILanes {
+		lanes = append(lanes, DedicatedCILane{Stream: lane.stream, Durable: lane.durable, PositionKey: lane.positionKey})
+	}
+	return lanes
+}
+
 // CIIntake is one process's CI-lane intake.
 type CIIntake struct {
 	tuning         *ciIntakeTuning
