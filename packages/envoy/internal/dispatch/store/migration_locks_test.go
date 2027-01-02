@@ -233,7 +233,12 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		return blocked, err
 	}
 
-	probe := lockProbe{ctx: ctx, db: db, runner: runnerConn, locks: readRelationLocks}
+	var timing lockFormProbeTiming
+	defer func() {
+		t.Logf("LOCK_FORM_COST alone=%s shape_before=%s shape_after=%s behind=%s traces=%d holders=%d",
+			timing.alone, timing.before, timing.after, timing.behind, timing.traces, timing.holders)
+	}()
+	probe := lockProbe{ctx: ctx, db: db, runner: runnerConn, locks: readRelationLocks, timing: &timing}
 	var standing map[string]standingRelation
 	var catalog, forms, transaction, sql, locksRead, record, concurrent time.Duration
 	var normalCount, formCount, concurrentCount int

@@ -128,6 +128,12 @@ type lockProbe struct {
 	db     *Store
 	runner *pgx.Conn
 	locks  func(pid int32) (map[string][]string, error)
+	timing *lockFormProbeTiming
+}
+
+type lockFormProbeTiming struct {
+	alone, before, after, behind time.Duration
+	traces, holders              int
 }
 
 func (p lockProbe) begin(t *testing.T) pgx.Tx {
@@ -146,10 +152,19 @@ var settingStatement = regexp.MustCompile(`(?i)^set\s`)
 
 func (p lockProbe) trace(t *testing.T, sql string, standing map[string]standingRelation) lockTrace {
 	t.Helper()
+	began := time.Now()
+	if p.timing != nil {
+		p.timing.traces++
+		defer func() { p.timing.alone += time.Since(began) }()
+	}
 	tx := p.begin(t)
 	defer func() { _ = tx.Rollback(context.WithoutCancel(p.ctx)) }()
 	pid := int32(p.runner.PgConn().PID())
+	beforeBegan := time.Now()
 	before := readRelationShapes(t, p.ctx, tx)
+	if p.timing != nil {
+		p.timing.before += time.Since(beforeBegan)
+	}
 	var trace lockTrace
 	var first map[string]string
 	modes := map[string][]string{}
@@ -174,7 +189,11 @@ func (p lockProbe) trace(t *testing.T, sql string, standing map[string]standingR
 			trace.worked = true
 		}
 	}
+	afterBegan := time.Now()
 	after := readRelationShapes(t, p.ctx, tx)
+	if p.timing != nil {
+		p.timing.after += time.Since(afterBegan)
+	}
 	for _, name := range slices.Sorted(maps.Keys(trace.locks)) {
 		if trace.locks[name] == "AccessExclusiveLock" && before[name] == after[name] {
 			trace.idle = append(trace.idle, name)
@@ -192,6 +211,11 @@ func (p lockProbe) trace(t *testing.T, sql string, standing map[string]standingR
 // behind runs sql while another connection holds name in mode.
 func (p lockProbe) behind(t *testing.T, sql, name, mode string, trace lockTrace, standing map[string]standingRelation) []string {
 	t.Helper()
+	if p.timing != nil {
+		began := time.Now()
+		p.timing.holders++
+		defer func() { p.timing.behind += time.Since(began) }()
+	}
 	holder, err := p.db.Pool.Begin(p.ctx)
 	if err != nil {
 		t.Fatal(err)
