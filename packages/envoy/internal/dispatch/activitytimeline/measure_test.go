@@ -92,6 +92,21 @@ func TestAStalledCallIsNeitherWorkNorWaiting(t *testing.T) {
 	}
 }
 
+func TestThePartsOfASessionSumToItsActiveTimeAtSubMillisecondEdges(t *testing.T) {
+	ms := func(n float64) time.Time { return t0.Add(time.Duration(n * float64(time.Millisecond))) }
+	model := Span{SessionID: "A", SpanID: "m", Kind: SpanModel, Name: "claude", StartTime: ms(0), EndTime: new(ms(1000.5))}
+	wait := Span{SessionID: "A", SpanID: "w", Kind: SpanTool, Name: "wait", StartTime: ms(1000.5), EndTime: new(ms(2001))}
+	f := measure([]Span{model, wait}, activityWindow(8*time.Hour))
+	if parts := f.time.WorkMs + f.time.WaitingMs + f.time.StalledMs + f.time.UnknownMs; parts != f.time.ActiveMs {
+		t.Errorf("the parts sum to %d ms and active is %d ms: %+v", parts, f.time.ActiveMs, f.time)
+	}
+	for _, b := range f.activity {
+		if parts := b.WorkMs + b.WaitingMs + b.StalledMs + b.UnknownMs; parts != b.ActiveMs {
+			t.Errorf("bucket %d: the parts sum to %d ms and active is %d ms", b.Bucket, parts, b.ActiveMs)
+		}
+	}
+}
+
 func TestMeasureMatchesAHandCount(t *testing.T) {
 	f := measure(latestSpans(handCountedSpans(), t0.Add(24*time.Hour)), activityWindow(8*time.Hour))
 	min := func(m float64) int64 { return int64(m * 60000) }

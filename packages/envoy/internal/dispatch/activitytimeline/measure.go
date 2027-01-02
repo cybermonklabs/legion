@@ -99,6 +99,14 @@ func measure(spans []Span, window activity.Window) figures {
 		f.costUnknown = activity.NewUnknown(ReasonNoSpans, "This session has no span in the window, so no cost is recorded for it.")
 		return f
 	}
+	spans = slices.Clone(spans)
+	for i := range spans {
+		spans[i].StartTime = spans[i].StartTime.Truncate(time.Millisecond)
+		if spans[i].EndTime != nil {
+			end := spans[i].EndTime.Truncate(time.Millisecond)
+			spans[i].EndTime = &end
+		}
+	}
 	ms, _ := BucketOf(window)
 	step := time.Duration(ms) * time.Millisecond
 	f.start, f.step = window.From, step
