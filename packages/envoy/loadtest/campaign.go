@@ -3284,9 +3284,6 @@ func (c *campaign) drive(ctx context.Context, jobs []*campaignJob, places int, d
 				busy++
 			}
 		}
-		if err := c.takeRunWord(ctx); err != nil {
-			return err
-		}
 		d := c.st.Dumps[len(c.st.Dumps)-1]
 		for _, cp := range d.Copies {
 			if !c.movesAfterClones(cp) || c.job(cp.Job) != nil {
