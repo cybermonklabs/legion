@@ -360,7 +360,7 @@ func (s *Server) planReopenAbove(
 		}
 		restored, err := s.restoreAsks(documentCtx, tx, ledger, key, above.actor)
 		if err != nil {
-			return reopenAbove{}, err
+			return reopenAbove{}, core.IssueDocumentFault(documentCtx, key, err)
 		}
 		above.moves = append(above.moves, reopenMove{before: before, private: row.Private, restored: restored.Events})
 	}

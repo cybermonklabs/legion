@@ -340,6 +340,10 @@ func HoldsPersonalToken(caller model.Actor) bool {
 	return sightkit.HoldsPersonalToken(caller)
 }
 
+func IssueDocumentFault(ctx context.Context, issue string, err error) error {
+	return sightkit.IssueDocumentFault(ctx, issue, err)
+}
+
 func IssueKeySeen(ctx context.Context) func(string) bool {
 	return sightkit.IssueKeySeen(ctx)
 }
