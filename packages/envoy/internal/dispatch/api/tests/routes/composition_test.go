@@ -646,6 +646,32 @@ func TestATypedWriteRunsAgainAfterAConflict(t *testing.T) {
 	}
 }
 
+// TestATypedRouteAnswersARefusedWaitWithTryAgain: Huma writes the answer of a typed handler, and a
+// refused wait for a database connection still takes its place, also where the handler hides the error.
+func TestATypedRouteAnswersARefusedWaitWithTryAgain(t *testing.T) {
+	t.Parallel()
+	for name, hides := range map[string]bool{"the handler returns its error": false, "the handler hides its error": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewOperationRig(t)
+			deps := rig.Deps()
+			server := served(t, deps, routing.Bind(testserver.PaintOperation(nil), func(ctx context.Context, in *testserver.PaintInput) (*testserver.PaintOutput, error) {
+				if _, err := deps.Store.Pool.Exec(ctx, "select 7287"); err != nil && !hides {
+					return nil, err
+				}
+				return &testserver.PaintOutput{Status: http.StatusOK, Body: in.Body}, nil
+			}, routing.Hooks{
+				Project: func(context.Context, routing.PathValues) (string, bool, error) {
+					return apitest.BrokerTestProject, false, nil
+				},
+			}))
+			apitest.RequireEachWaitRefused(t, server, http.StatusOK, func(int) *http.Request {
+				return rig.Request(t, http.MethodPost, "/api/v2/projects/"+apitest.BrokerTestProject+"/paints", testserver.Paint{Colour: "red"})
+			})
+		})
+	}
+}
+
 // TestATypedWriteNamesItsRecipientsAsARowDoes: a typed write, whose answer Huma writes, answers the
 // bytes and the headers that the same write answers through WriteJSON, its write_recipients
 // included, sent alone, sent with an Idempotency-Key, and replayed from that key.
