@@ -129,13 +129,13 @@ func (r *WindowReconcile) caughtUp(ctx context.Context, through *windowEventsThr
 // reconcile where one is owed (windowColdStartOwed), and its repair otherwise. With no event feed
 // it reads each repository whole.
 func (r *WindowReconcile) Repair(ctx context.Context) error {
-	_, err := r.sweep(ctx, r.events == nil)
+	_, err := r.sweep(ctx, r.events == nil, nil)
 	return err
 }
 
 const windowGapKeep = 7 * 24 * time.Hour
 
-func (r *WindowReconcile) sweep(ctx context.Context, complete bool) (bool, error) {
+func (r *WindowReconcile) sweep(ctx context.Context, complete bool, pendingHeadRecovery map[string]bool) (bool, error) {
 	if r == nil || len(r.repos) == 0 {
 		return true, nil
 	}
@@ -174,7 +174,7 @@ func (r *WindowReconcile) sweep(ctx context.Context, complete bool) (bool, error
 				first_at = case when $2 then excluded.first_at else merge_window_reconcile_attempts.first_at end`, full, i == 0); err != nil {
 			errs = append(errs, fmt.Errorf("merge window %s: record attempt: %w", full, err))
 		}
-		whole := complete
+		whole := complete || pendingHeadRecovery[full]
 		if !whole {
 			if whole, err = r.windowColdStartOwed(ctx, full); err != nil {
 				errs = append(errs, fmt.Errorf("merge window %s: read whether a cold start is owed: %w", full, err))
@@ -188,6 +188,7 @@ func (r *WindowReconcile) sweep(ctx context.Context, complete bool) (bool, error
 		if err != nil {
 			errs = append(errs, fmt.Errorf("merge window %s: %w", full, err))
 		} else {
+			delete(pendingHeadRecovery, full)
 			files = append(files, full)
 		}
 	}
