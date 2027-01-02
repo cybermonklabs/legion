@@ -1,0 +1,17 @@
+Fault: The readback accepts any known value, so the switch reports success when the setting reads back off.
+Expect: ^FAIL: line 630: switch ACTIVE SETTINGS_REPLACE=\.ACTIVE = false REPLACE_AT=exec#2 exited 0, not 1$
+diff --git a/tests/census/infra-3570/faults/v-session-activation/observed/74b7be72/clean.txt b/tests/census/infra-3570/faults/v-session-activation/observed/74b7be72/clean.txt
+--- a/tests/census/infra-3570/faults/v-session-activation/observed/74b7be72/clean.txt
++++ b/tests/census/infra-3570/faults/v-session-activation/observed/74b7be72/clean.txt
+@@ -8,8 +8,6 @@
+ PASS: every settings call goes to the daemon's Dispatch from the stack, never the caller's, and nothing is written when that Dispatch is unreachable or the daemon loaded another
+ PASS: failed or unknown readiness, a parked daemon, an undeployed project or an unreadable setting changes no setting
+ PASS: a write whose outcome is unknown fails the switch after one write, also when the daemon is replaced after it, and a retry reads the setting and verifies it without a write, or writes it once
+-PASS: a replacement between the first check and the last runtime read invalidates the green result, and the command writes nothing after it; a setting turned off during the second check fails the readback
+-PASS: the recorder fails without its tool, and the check and its report still run after a successful apply
+-PASS: the job step checks the applied fleet without Dispatch or the recorder tools, publishes ok, refused or failed, and names each parked daemon in the report
+-PASS: the report fails visibly on a refused, failed, missing or unexpected result
+-PASS: an automated legion/prod repair that applies production runs the report, which fails with the reason of a refused check; a repair that applies nothing runs no report
++FAIL: line 630: switch ACTIVE SETTINGS_REPLACE=.ACTIVE = false REPLACE_AT=exec#2 exited 0, not 1
++  ACTIVE deployment=7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d/4 configmap=9e8d7c6b-5a4f-4e3d-8c2b-1a0f9e8d7c6b/902 pod=6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c/containerd://a1b2c3
++  ACTIVE proven sessions on

@@ -1,0 +1,8 @@
+PASS: the check reads the exact deployed fleet, a parked daemon and one on the central gateway included, and calls no Dispatch
+PASS: a stale, unready, replaced or misconfigured daemon, or a missing one, is refused
+PASS: a positive, unreadable or incomplete shared-token count, a loaded config with another project, Dispatch or no broker, a failed state read, or a replacement during the read is refused
+PASS: an invalid or empty stack output, an unreadable namespace or a wrong argument fails the check
+PASS: a proven caller switches one checked project on and reads it back, a named session is the actor of the write, and a retry verifies it without writing
+PASS: in a Claude Code or Codex shell, a caller whose DISPATCH_SESSION_ID is empty or only whitespace fails before any Dispatch call, even with the setting on, and a caller that sets it writes as that session
+PASS: a write that Dispatch or a gateway refused with a 4xx status fails the switch without a readback and without its answer, even while another writer turns the setting on; a retry, or a run with the setting already on, verifies it without a write, or writes it once
+FAIL: line 186 in settings_are, called at line 534: jq -e --argjson want "$1" '. == $want' "$tmp/settings.json" > /dev/null

@@ -1,0 +1,18 @@
+Fault: The switch ignores a failed first daemon check and still writes the setting.
+Expect: ^FAIL: line 186 in settings_are, called at line 534: 
+diff --git a/tests/census/infra-3570/faults/v-session-activation/observed/74b7be72/clean.txt b/tests/census/infra-3570/faults/v-session-activation/observed/74b7be72/clean.txt
+--- a/tests/census/infra-3570/faults/v-session-activation/observed/74b7be72/clean.txt
++++ b/tests/census/infra-3570/faults/v-session-activation/observed/74b7be72/clean.txt
+@@ -5,11 +5,4 @@
+ PASS: a proven caller switches one checked project on and reads it back, a named session is the actor of the write, and a retry verifies it without writing
+ PASS: in a Claude Code or Codex shell, a caller whose DISPATCH_SESSION_ID is empty or only whitespace fails before any Dispatch call, even with the setting on, and a caller that sets it writes as that session
+ PASS: a write that Dispatch or a gateway refused with a 4xx status fails the switch without a readback and without its answer, even while another writer turns the setting on; a retry, or a run with the setting already on, verifies it without a write, or writes it once
+-PASS: every settings call goes to the daemon's Dispatch from the stack, never the caller's, and nothing is written when that Dispatch is unreachable or the daemon loaded another
+-PASS: failed or unknown readiness, a parked daemon, an undeployed project or an unreadable setting changes no setting
+-PASS: a write whose outcome is unknown fails the switch after one write, also when the daemon is replaced after it, and a retry reads the setting and verifies it without a write, or writes it once
+-PASS: a replacement between the first check and the last runtime read invalidates the green result, and the command writes nothing after it; a setting turned off during the second check fails the readback
+-PASS: the recorder fails without its tool, and the check and its report still run after a successful apply
+-PASS: the job step checks the applied fleet without Dispatch or the recorder tools, publishes ok, refused or failed, and names each parked daemon in the report
+-PASS: the report fails visibly on a refused, failed, missing or unexpected result
+-PASS: an automated legion/prod repair that applies production runs the report, which fails with the reason of a refused check; a repair that applies nothing runs no report
++FAIL: line 186 in settings_are, called at line 534: jq -e --argjson want "$1" '. == $want' "$tmp/settings.json" > /dev/null

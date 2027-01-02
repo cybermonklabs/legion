@@ -1,0 +1,13 @@
+PASS: the check reads the exact deployed fleet, a parked daemon and one on the central gateway included, and calls no Dispatch
+PASS: a stale, unready, replaced or misconfigured daemon, or a missing one, is refused
+PASS: a positive, unreadable or incomplete shared-token count, a loaded config with another project, Dispatch or no broker, a failed state read, or a replacement during the read is refused
+PASS: an invalid or empty stack output, an unreadable namespace or a wrong argument fails the check
+PASS: a proven caller switches one checked project on and reads it back, a named session is the actor of the write, and a retry verifies it without writing
+PASS: in a Claude Code or Codex shell, a caller whose DISPATCH_SESSION_ID is empty or only whitespace fails before any Dispatch call, even with the setting on, and a caller that sets it writes as that session
+PASS: a write that Dispatch or a gateway refused with a 4xx status fails the switch without a readback and without its answer, even while another writer turns the setting on; a retry, or a run with the setting already on, verifies it without a write, or writes it once
+PASS: every settings call goes to the daemon's Dispatch from the stack, never the caller's, and nothing is written when that Dispatch is unreachable or the daemon loaded another
+PASS: failed or unknown readiness, a parked daemon, an undeployed project or an unreadable setting changes no setting
+PASS: a write whose outcome is unknown fails the switch after one write, also when the daemon is replaced after it, and a retry reads the setting and verifies it without a write, or writes it once
+FAIL: line 630: switch ACTIVE SETTINGS_REPLACE=.ACTIVE = false REPLACE_AT=exec#2 exited 0, not 1
+  ACTIVE deployment=7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d/4 configmap=9e8d7c6b-5a4f-4e3d-8c2b-1a0f9e8d7c6b/902 pod=6f7a8b9c-0d1e-4f2a-9b3c-4d5e6f7a8b9c/containerd://a1b2c3
+  ACTIVE proven sessions on
