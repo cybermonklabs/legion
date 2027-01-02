@@ -51,6 +51,9 @@ func (e *Executor) endProcesses(ctx context.Context, r command.EndProcesses) ([]
 		return nil, nil
 	}
 
+	// The evidence written below may discharge a right whose close is still kept; that close is
+	// dropped once the log no longer holds the right open, whatever the outcome.
+	defer e.pruneCloses(ctx, r.Session)
 	gen := e.openGenerationOf(r.Session)
 	outcomes := make([]command.IncarnationOutcome, 0, len(owed))
 	for _, wait := range owed {
@@ -124,8 +127,11 @@ func (e *Executor) endOne(ctx context.Context, reporter sessionlog.ExecutorCrede
 		return out, fmt.Errorf("%w: seal this generation's admission: %w", command.ErrNoEvidence, err)
 	}
 	// The kill goes through the reaper, which holds the pinned descriptors of the call leaves.
-	// It never ends the session instance itself: the reaper is inside that instance, and a
-	// reaper killed by its own kill could not report what it saw.
+	// It ends only those leaves, never the session instance itself. The reaper is started by
+	// this executor with no placement, so it is not inside the instance; what keeps it from
+	// cloning after its reading is the seal above, which it keeps on disk and checks again
+	// under the lock that marks each clone, and a reading that waits for every launch past that
+	// mark.
 	if err := gen.launcher.Kill(); err != nil {
 		return out, fmt.Errorf("%w: ask the reaper to end its calls: %w", command.ErrNoEvidence, err)
 	}

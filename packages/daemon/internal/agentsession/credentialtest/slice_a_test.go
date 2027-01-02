@@ -75,13 +75,15 @@ func TestLostIncarnationRecovery(t *testing.T) {
 }
 
 // TestAStopCompletesOnTheEvidenceTheExecutorAppends runs the executor's positive shutdown against
-// a real delegated cgroup v2 subtree: a stop completes on the evidence the executor appends, and a
-// launch right whose handoff the log refused holds the stop until EndProcesses closes it.
+// a real delegated cgroup v2 subtree: a stop completes on the evidence the executor appends; a
+// launch right whose handoff the log refused holds the stop until the drain's evidence discharges
+// it; and a consumer paused past its consume cannot fork after that drain.
 func TestAStopCompletesOnTheEvidenceTheExecutorAppends(t *testing.T) {
 	t.Parallel()
 	runWithCgroups(t, []string{
 		"a_tool_ran_and_its_stop_completes",
 		"a_failed_handoff_holds_the_stop_until_end_processes_closes_it",
+		"a_consumer_paused_past_its_consume_cannot_fork_after_the_drain",
 	})
 }
 

@@ -829,10 +829,15 @@ func (e *Executor) startToolwrap(ctx context.Context, spec *toolwrap.Spec, gen *
 	}
 	launch := ticketClose{session: spec.Session, gen: gen, attempt: attempt, launcher: launcher, what: "call " + spec.Call}
 	// refused closes the right of a launch this process gave up on before the reaper was asked
-	// to clone anything.
+	// to clone anything. Only the reaper's abort and its proof that nothing was cloned let the
+	// launch be answered as one that forked nothing. Without that proof the right stays consumed,
+	// its close is kept, and the launch is not said to have cloned nothing.
 	refused := func(err error) (*supervisor, error) {
 		launch.refused = err
-		e.closeLaunch(ctx, launch)
+		if closeErr := e.tryClose(ctx, launch); closeErr != nil && !errors.Is(closeErr, sessionlog.ErrNoTicket) {
+			e.closeFailed(launch, closeErr)
+			return nil, fmt.Errorf("executor: the launch was refused (%v), and its reaper did not prove that nothing was cloned: %v", err, closeErr)
+		}
 		return nil, fmt.Errorf("%w: %w", ErrNoFork, err)
 	}
 	inR, inW, err := os.Pipe()

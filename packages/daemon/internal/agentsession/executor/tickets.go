@@ -93,18 +93,31 @@ func (e *Executor) closeFailed(c ticketClose, err error) {
 // in the transaction that writes that evidence. Its close is dropped without asking the reaper,
 // whose generation may be retired by then. When the log cannot be read, every close is tried.
 func (e *Executor) retryCloses(ctx context.Context, session uuid.UUID) {
+	e.settleCloses(ctx, session, true)
+}
+
+// pruneCloses drops, without trying them, the kept closes whose rights the log no longer holds
+// open. EndProcesses runs it after its evidence, which may have discharged them.
+func (e *Executor) pruneCloses(ctx context.Context, session uuid.UUID) {
+	e.settleCloses(ctx, session, false)
+}
+
+func (e *Executor) settleCloses(ctx context.Context, session uuid.UUID, try bool) {
 	owed := e.closes.take(session)
 	if len(owed) == 0 {
 		return
 	}
 	held, known := e.openRights(ctx, session)
 	for _, c := range owed {
-		if known && !held[c.attempt] {
+		switch {
+		case known && !held[c.attempt]:
 			e.cfg.Logf("executor: the log no longer holds the right of %s (attempt %s) open, so its close is dropped", c.what, c.attempt)
-			continue
-		}
-		if err := e.tryClose(ctx, c); err != nil {
-			e.closeFailed(c, err)
+		case !try:
+			e.closes.keep(c)
+		default:
+			if err := e.tryClose(ctx, c); err != nil {
+				e.closeFailed(c, err)
+			}
 		}
 	}
 }
@@ -199,9 +212,18 @@ func execFailedDetail(what string, at reaper.Attempt) string {
 // under it. The abort is irreversible and kept before it is answered, so no launch can follow the
 // proof. A reaper that cannot prove it leaves the right open: an attempt that cloned is never
 // closed as one that did not.
+//
+// The reaper must already hold the attempt. Every right this executor consumes was claimed in its
+// generation's reaper first, so a reaper that does not list it is not the one the right was taken
+// for, or lost its record: its abort would write a tombstone, which proves only that this reaper
+// will not clone the attempt, and the absence would be read as proof. That right stays open.
 func noForkProof(launcher *reaper.Client, attempt uuid.UUID, why string) (string, error) {
-	if launcher == nil {
-		return "", ErrNoReaperLaunch
+	at, err := attemptIn(launcher, attempt)
+	if err != nil {
+		return "", err
+	}
+	if at.Cloned || at.State == reaper.StateStarted || at.State == reaper.StateFailed {
+		return "", fmt.Errorf("executor: the reaper holds attempt %s as %s and cloned, so no abort can prove it", attempt, at.State)
 	}
 	if err := launcher.Abort(attempt); err != nil {
 		return "", fmt.Errorf("executor: abort attempt %s in its reaper: %w", attempt, err)

@@ -4,6 +4,8 @@ package executor
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/google/uuid"
@@ -16,37 +18,54 @@ import (
 // A Run whose attempt cannot be kept after the log granted its right never asks the reaper to
 // clone for it. The claim the reaper holds proves nothing, so the call ends not_started only on
 // the reaper's own abort and its proof that nothing was cloned, and that close frees the right.
-// Control: before the refusal the reaper holds the attempt claimed and proves nothing, and the
-// log holds the right consumed, so a right closed afterwards was closed by the refusal.
+//
+// The failure is made inside Run: once the log has granted the right, a directory takes the
+// place of the call's attempt file, so the rename that keeps the attempt is refused. Control,
+// read at that moment: the log holds the right consumed and the reaper holds the attempt claimed
+// and unaborted. A Run that ended the call on its own word, as it did before, leaves the reaper's
+// claim unaborted, and this fails.
 func TestAnUnkeptAttemptEndsOnTheReapersProof(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
 	ctx := testwait.Context(t)
 	const call = "unkept"
-	run := r.command(call, shellArgs{Command: "touch " + r.file("ran")})
 	gen := r.generation()
-	attempt, launcher, err := r.e.admitLaunch(ctx, r.sid, r.epoch, call, gen)
-	if err != nil {
-		t.Fatalf("admit the call: %v", err)
+	if gen == nil || gen.launcher == nil {
+		t.Fatalf("the session's generation is %+v; this case needs its reaper", gen)
 	}
 	incarnation, err := uuid.Parse(r.e.incarnation)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if state := openTicketState(t, r, incarnation, attempt); state != "consumed" {
-		t.Fatalf("the log holds the call's right %s as %q; want it consumed", attempt, state)
+	path := attemptPath(r.e.cfg.Dir, r.sid, call)
+	t.Cleanup(func() { _ = os.RemoveAll(path) })
+	var attempt uuid.UUID
+	var consumedAs string
+	var claimedAs reaper.Attempt
+	var claimErr error
+	r.log.setAfterConsume(func(granted uuid.UUID) {
+		attempt = granted
+		consumedAs = openTicketState(t, r, incarnation, granted)
+		claimedAs, claimErr = attemptIn(gen.launcher, granted)
+		_ = os.Remove(path)
+		if err := os.MkdirAll(filepath.Join(path, "blocker"), 0o700); err != nil {
+			t.Errorf("put a directory in place of the attempt file: %v", err)
+		}
+	})
+	err = r.e.Run(ctx, r.command(call, shellArgs{Command: "touch " + r.file("ran")}))
+	r.log.setAfterConsume(nil)
+	if attempt == uuid.Nil {
+		t.Fatalf("the log never granted the call's right; Run answered %v", err)
 	}
-	if at, err := attemptIn(gen.launcher, attempt); err != nil || at.State != reaper.StateClaimed || at.Cloned {
-		t.Fatalf("the reaper holds the attempt as %+v, %v; want it claimed and never cloned", at, err)
+	if consumedAs != "consumed" {
+		t.Fatalf("the log held the call's right %s as %q past its consume; want consumed", attempt, consumedAs)
 	}
-	if proved, err := gen.launcher.NoFork(attempt); err != nil || proved {
-		t.Fatalf("the reaper answered %v, %v before anything aborted the attempt; want no proof yet", proved, err)
+	if claimErr != nil || claimedAs.State != reaper.StateClaimed || claimedAs.Cloned {
+		t.Fatalf("the reaper held the attempt as %+v, %v past its consume; want it claimed and never cloned", claimedAs, claimErr)
 	}
 
-	keepErr := errors.New("test: the attempt could not be kept")
-	err = r.e.refuseUnkept(ctx, run, outputPath(r.e.cfg.OutputDir, r.sid, call), gen, attempt, launcher, keepErr)
 	if !errors.Is(err, command.ErrNotStarted) || !errors.Is(err, ErrNoFork) {
-		t.Fatalf("the refusal answered %v; want ErrNotStarted for a refusal that cloned nothing", err)
+		t.Fatalf("Run answered %v; want ErrNotStarted for a refusal that cloned nothing", err)
 	}
 	if at, err := attemptIn(gen.launcher, attempt); err != nil || at.State != reaper.StateAborted || at.Cloned {
 		t.Fatalf("the reaper holds the attempt as %+v, %v; want it aborted and never cloned", at, err)

@@ -5,13 +5,16 @@ package executor
 import (
 	"errors"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor/command"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/reaper"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -29,6 +32,13 @@ import (
 // log, so the right stays consumed: the stop is held while the right is open and no evidence is
 // written, and it completes once EndProcesses appends the drain's authenticated empty, which
 // discharges the right its challenge covered in the transaction that writes it.
+//
+// The third case is the control for that discharge. A Run is held after the log granted its
+// call's right and before it asks the reaper to clone: a consumer paused past its consume. The
+// drain's empty discharges the right while it is paused. When it resumes, the reaper, whose
+// admission the drain sealed before it read its calls ended, refuses the clone: the tool never
+// runs, no process is in the generation's cgroup, and the discharge stands. With the seal checks
+// in the reaper's startWithEnv removed, the resumed Run clones and the tool runs, and this fails.
 //
 // It needs a delegated cgroup v2 subtree, because an executor without one cannot give group
 // evidence at all and refuses by design. On a machine that has none this fails rather than
@@ -114,6 +124,9 @@ func TestAStopCompletesOnTheEvidenceTheExecutorAppends(t *testing.T) {
 		if state := openTicketState(t, r, incarnation, attempt); state != "consumed" {
 			t.Fatalf("the log holds call one's right %s as %q; want it consumed after its handoff was refused", attempt, state)
 		}
+		if kept := keptCloses(r); kept != 1 {
+			t.Fatalf("the executor keeps %d closes for the session after its handoff was refused; want 1", kept)
+		}
 
 		request := r.requestStop(t)
 		// The hold: the right is open and no evidence is written, so the log refuses the stop.
@@ -152,24 +165,115 @@ func TestAStopCompletesOnTheEvidenceTheExecutorAppends(t *testing.T) {
 			t.Fatalf("the stop did not complete once the evidence discharged the right: %v", err)
 		}
 
-		// The close the executor kept for the discharged right is dropped on the log's word, not
-		// tried again against a reaper whose generation may be retired by now. Control: the close
-		// is still kept, and the log still refuses the handoff, so a try would be counted.
-		r.e.closes.mu.Lock()
-		kept := len(r.e.closes.pending[r.sid])
-		r.e.closes.mu.Unlock()
-		if kept != 1 {
-			t.Fatalf("the executor keeps %d closes for the session after its refused retry; want 1", kept)
+		// The close the executor kept for the discharged right is dropped by EndProcesses once the
+		// log no longer holds the right open, not kept to be tried against a reaper whose
+		// generation may be retired by now. The control above saw it kept, and the log still
+		// refuses the handoff, so a try would be counted.
+		if kept := keptCloses(r); kept != 0 {
+			t.Fatalf("the executor still keeps %d closes for a right the evidence discharged", kept)
 		}
 		before := refused.Load()
 		r.e.retryCloses(ctx, r.sid)
 		if refused.Load() != before {
 			t.Fatal("the executor tried again the close of a right the evidence had discharged")
 		}
-		if left := r.e.closes.take(r.sid); len(left) != 0 {
-			t.Fatalf("the executor still keeps closes %+v for a right the evidence discharged", left)
+	})
+	t.Run("a_consumer_paused_past_its_consume_cannot_fork_after_the_drain", func(t *testing.T) {
+		r := newRigWithCgroup(t, root)
+		ctx := testwait.Context(t)
+		gen := r.generation()
+		if gen == nil || gen.scope != scopeDelegated || gen.launcher == nil || gen.instance == nil {
+			t.Fatalf("the session's generation is %+v; this case needs a delegated cgroup and its reaper", gen)
+		}
+		incarnation, err := uuid.Parse(r.e.incarnation)
+		if err != nil {
+			t.Fatal(err)
+		}
+		consumed := make(chan uuid.UUID, 1)
+		resume := make(chan struct{})
+		var resumeOnce sync.Once
+		release := func() { resumeOnce.Do(func() { close(resume) }) }
+		t.Cleanup(release)
+		r.log.setAfterConsume(func(attempt uuid.UUID) {
+			consumed <- attempt
+			<-resume
+		})
+		mark := r.file("ran")
+		run := r.command("held", shellArgs{Command: "touch " + mark + "; exec sleep 300"})
+		done := make(chan error, 1)
+		go func() { done <- r.e.Run(ctx, run) }()
+		var attempt uuid.UUID
+		select {
+		case attempt = <-consumed:
+		case <-ctx.Done():
+			t.Fatal("the call's right was never consumed")
+		}
+		r.log.setAfterConsume(nil)
+		// The control: the log holds the right consumed, and the reaper holds its claim and has
+		// cloned nothing. Without both, this case would test a right nobody was about to use.
+		if state := openTicketState(t, r, incarnation, attempt); state != "consumed" {
+			t.Fatalf("the log holds the paused call's right %s as %q; want it consumed", attempt, state)
+		}
+		if at, err := attemptIn(gen.launcher, attempt); err != nil || at.State != reaper.StateClaimed || at.Cloned {
+			t.Fatalf("the reaper holds the paused attempt as %+v, %v; want it claimed and never cloned", at, err)
+		}
+
+		request := r.requestStop(t)
+		if err := r.completeStop(t, request); err == nil {
+			t.Fatal("the stop completed while a consumer was paused past its consume and no evidence was written")
+		}
+		outcomes, err := r.e.EndProcesses(ctx, command.EndProcesses{Session: r.sid, RequestSeq: request})
+		if err != nil {
+			t.Fatalf("EndProcesses: %v", err)
+		}
+		if len(outcomes) != 1 || outcomes[0].Incarnation != incarnation || outcomes[0].Status != command.OutcomeEnded {
+			t.Fatalf("EndProcesses answered %+v; want incarnation %s ended on its evidence", outcomes, incarnation)
+		}
+		if state := openTicketState(t, r, incarnation, attempt); state != "" {
+			t.Fatalf("the log holds the paused call's right %s as %q after the drain; want it discharged", attempt, state)
+		}
+
+		// The consumer resumes after the empty reading and asks the reaper to clone.
+		release()
+		var runErr error
+		select {
+		case runErr = <-done:
+		case <-ctx.Done():
+			t.Fatal("the resumed Run never returned")
+		}
+		if !errors.Is(runErr, command.ErrNotStarted) {
+			t.Fatalf("the resumed Run answered %v; want ErrNotStarted, its clone refused by the sealed reaper", runErr)
+		}
+		if at, err := attemptIn(gen.launcher, attempt); err != nil || at.Cloned || at.State == reaper.StateStarted || at.State == reaper.StateFailed {
+			t.Fatalf("the reaper holds the resumed attempt as %+v, %v; want it never cloned", at, err)
+		}
+		if testwait.Holds(time.Second, testwait.Poll, func() bool { return fileExists(mark) }) {
+			t.Fatal("the consumer paused past its consume forked its tool after the drain")
+		}
+		if empty, err := gen.instance.Empty(); err != nil || !empty {
+			t.Fatalf("the generation's cgroup reads empty=%v (%v) after the refused clone; want no process in it", empty, err)
+		}
+		if state := openTicketState(t, r, incarnation, attempt); state != "" {
+			t.Fatalf("the log holds the right %s as %q after the refused clone; want the discharge to stand", attempt, state)
+		}
+		status, err := r.log.StopStatus(ctx, r.sid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if owed := owedHere(status, r.e.cfg.ID); len(owed) != 0 {
+			t.Fatalf("the executor owes evidence after the refused clone: %+v", owed)
+		}
+		if err := r.completeStop(t, request); err != nil {
+			t.Fatalf("the stop did not complete after the refused clone: %v", err)
 		}
 	})
+}
+
+// keptCloses counts the closes the executor keeps for the rig's session.
+func keptCloses(r *rig) int {
+	r.e.closes.mu.Lock()
+	defer r.e.closes.mu.Unlock()
+	return len(r.e.closes.pending[r.sid])
 }
 
 // openTicketState is the state the log holds for one launch right of an incarnation, read from

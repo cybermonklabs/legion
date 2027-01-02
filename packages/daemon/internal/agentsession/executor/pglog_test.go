@@ -30,6 +30,64 @@ type pgLog struct {
 	// failClose, when set, is asked before a launch right is handed off or aborted, and a
 	// non-nil answer is returned in place of the close, so a test can hold a right open.
 	failClose func(reason, detail string) error
+	// afterConsume, when set, runs after the log granted a launch right and before the consume
+	// returns, so a test can hold a consumer paused past its consume and before its fork.
+	afterConsume func(attempt uuid.UUID)
+	// adopted is every adoption close the log took, by attempt, with its reason.
+	adopted map[uuid.UUID]string
+}
+
+// setAfterConsume sets or clears the afterConsume hook.
+func (p *pgLog) setAfterConsume(hook func(attempt uuid.UUID)) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.afterConsume = hook
+}
+
+func (p *pgLog) ConsumeLaunchTicket(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, attemptID, launcherID uuid.UUID, f sessionlog.Forker) (bool, error) {
+	granted, err := p.PG.ConsumeLaunchTicket(ctx, sid, reporter, attemptID, launcherID, f)
+	p.mu.Lock()
+	hook := p.afterConsume
+	p.mu.Unlock()
+	if hook != nil && err == nil && granted {
+		hook(attemptID)
+	}
+	return granted, err
+}
+
+// adoptedAs is the reason of the adoption close the log took for an attempt, or "" when it took
+// none. It tells an adoption's close apart from a later discharge of the same right.
+func (p *pgLog) adoptedAs(attempt uuid.UUID) string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.adopted[attempt]
+}
+
+func (p *pgLog) recordAdoption(attempt uuid.UUID, reason string, err error) error {
+	if err == nil {
+		p.mu.Lock()
+		if p.adopted == nil {
+			p.adopted = map[uuid.UUID]string{}
+		}
+		p.adopted[attempt] = reason
+		p.mu.Unlock()
+	}
+	return err
+}
+
+func (p *pgLog) AdoptLaunchTicket(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, original, attemptID, launcherID uuid.UUID, detail string, reaper, child sessionlog.Forker) error {
+	return p.recordAdoption(attemptID, "handoff",
+		p.PG.AdoptLaunchTicket(ctx, sid, reporter, original, attemptID, launcherID, detail, reaper, child))
+}
+
+func (p *pgLog) AdoptAbortLaunchTicket(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, original, attemptID, launcherID uuid.UUID, proof string, reaper sessionlog.Forker) error {
+	return p.recordAdoption(attemptID, "abort",
+		p.PG.AdoptAbortLaunchTicket(ctx, sid, reporter, original, attemptID, launcherID, proof, reaper))
+}
+
+func (p *pgLog) AdoptExecFailedLaunchTicket(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, original, attemptID, launcherID uuid.UUID, detail string, reaper sessionlog.Forker, leaf uint64) error {
+	return p.recordAdoption(attemptID, "exec_failed",
+		p.PG.AdoptExecFailedLaunchTicket(ctx, sid, reporter, original, attemptID, launcherID, detail, reaper, leaf))
 }
 
 // closeRefused answers the failClose hook for one close.

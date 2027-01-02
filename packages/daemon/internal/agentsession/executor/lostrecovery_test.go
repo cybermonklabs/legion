@@ -236,6 +236,11 @@ func TestLostIncarnationRecovery(t *testing.T) {
 		if ticket, ok := ticketOf(f.openTickets(t), f.attempt); ok {
 			t.Fatalf("the log still holds the call's right %s as %q after the earlier incarnation settled", f.attempt, ticket.State)
 		}
+		// The right closed through the adoption, against the child the earlier reaper recorded,
+		// not only through the drain's later discharge of whatever was left open.
+		if reason := f.r.log.adoptedAs(f.attempt); reason != "handoff" {
+			t.Fatalf("the log took the adoption of the call's right %s as %q; want a handoff", f.attempt, reason)
+		}
 		testwait.Eventually(t, "the earlier incarnation's call to be gone", func() bool {
 			return !toolwrap.Alive(f.call.PID, f.call.Start)
 		})
@@ -294,9 +299,11 @@ func TestLostIncarnationRecovery(t *testing.T) {
 		if open := f.openTickets(t); len(open) != 0 {
 			t.Fatalf("the log still holds the earlier incarnation's rights %+v after it settled", open)
 		}
-		// The right was closed as an abort: the reaper kept an abort of the attempt and now proves
-		// that nothing was cloned under it. The log holds no pool this package can query for the
-		// row's closed_reason, so the reaper's own record is what says how it was closed.
+		// The right was closed as an abort through the adoption: the log took the adopted abort,
+		// and the reaper kept an abort of the attempt and now proves that nothing was cloned.
+		if reason := f.r.log.adoptedAs(helper); reason != "abort" {
+			t.Fatalf("the log took the adoption of the helper's right %s as %q; want an abort", helper, reason)
+		}
 		if at := f.reaperAttempt(t, helper); at.State != reaper.StateAborted || at.Cloned {
 			t.Fatalf("the earlier reaper holds the helper's attempt as %+v; want it aborted and never cloned", at)
 		}
