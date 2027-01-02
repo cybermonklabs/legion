@@ -1252,6 +1252,9 @@ func TestARunWhoseFirstServerNeverStartsEndsWithoutAWordAndCanBeGivenUp(t *testi
 		if err == nil || slices.Contains(steps(out), "1 failed") || w.kept[0] != nil && w.kept[0].Ended != nil {
 			t.Errorf("%s: the run ends with %v and the lines %q", fails, err, steps(out))
 		}
+		if left := w.acts[len(w.acts)-1]; fails == "serve original" && left != "down" {
+			t.Errorf("the servers that did not start are still there: the last act is %q", left)
+		}
 		delete(w.fails, fails)
 		if w.passes(t, usual()); w.exit != 0 {
 			t.Errorf("%s: the repaired run ends with %d", fails, w.exit)

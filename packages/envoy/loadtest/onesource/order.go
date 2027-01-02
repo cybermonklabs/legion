@@ -774,6 +774,9 @@ func (r *run) measure(ctx context.Context, n int, h *Half) error {
 			return notBegun{err}
 		}
 		if err := r.rig.Serve(ctx, h.Serving); err != nil {
+			if left := r.rig.Down(ctx); left != nil {
+				r.log.Say("the servers of this half are not all removed", Failure("why", left))
+			}
 			return notBegun{Fail("starting the first build on the clone", err)}
 		}
 		h.Served = true
