@@ -8,16 +8,10 @@ import {
   useState,
 } from "react";
 import { inputMethodKey } from "../hooks/inputMethodKey";
+import { armAcceptedPress, armHeldControl } from "../lib/arm-hand-off";
+import { pressIsArmedOwn } from "../lib/reader-press";
 import { takesText } from "../lib/takes-text";
-import {
-  armAcceptedPress,
-  armHeldControl,
-  holdHandOff,
-  pressIsArmedOwn,
-  pressOfWrite,
-  pressWriteOut,
-  type WritePress,
-} from "./focus-place";
+import { holdHandOff, pressOfWrite, pressWriteOut, type WritePress } from "../lib/write-press";
 
 function armClick(event: MouseEvent<HTMLElement>, arm: (control: Element) => void): void {
   const { currentTarget, detail } = event;

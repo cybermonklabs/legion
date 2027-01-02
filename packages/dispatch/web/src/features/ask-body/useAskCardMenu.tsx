@@ -6,12 +6,12 @@ import {
   useRef,
   useState,
 } from "react";
-
-import { armAcceptedPress, pressOfWrite, type WritePress } from "../../components/focus-place";
 import { useHeldThroughAnswer } from "../../components/held-press";
 import { PeoplePicker } from "../../components/PeoplePicker";
 import { SplitButton, type SplitButtonItem } from "../../components/SplitButton";
+import { armAcceptedPress } from "../../lib/arm-hand-off";
 import { TIMING_ACTION } from "../../lib/timing-contract";
+import { pressOfWrite, type WritePress } from "../../lib/write-press";
 import type { AskCardActions } from "../inbox/ask-card-keys";
 import { DefinePopover, type SelectedWords, selectedWordsIn } from "../inbox/DefinePopover";
 import { askWaitingOnPerson } from "../inbox/list-row";

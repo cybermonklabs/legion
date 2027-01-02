@@ -10,16 +10,12 @@ import { afterFrameAndTasks, holdFrames } from "../../__tests__/frames";
 import { signedInClient } from "../../__tests__/reloaded-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, NetworkError } from "../../api/client";
-import {
-  ACTION_BOUND_MS,
-  ARM_ON_PRESS,
-  armHeldControl,
-  pressLive,
-  pressOfWrite,
-  useFocusPlace,
-} from "../../components/focus-place";
+import { useFocusPlace } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
+import { ARM_ON_PRESS, armHeldControl } from "../../lib/arm-hand-off";
+import { ACTION_BOUND_MS } from "../../lib/arm-press";
 import { SEND_DEADLINE_MS } from "../../lib/send-deadline";
+import { pressLive, pressOfWrite } from "../../lib/write-press";
 import { SendStoppedError } from "./keyed-write";
 import { useKeyedWrite } from "./useKeyedWrite";
 import { writesOf } from "./useWrites";

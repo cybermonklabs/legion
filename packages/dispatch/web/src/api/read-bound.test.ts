@@ -11,9 +11,9 @@ import { createElement, type ReactNode } from "react";
 
 import { onFakeClock, realClock, settle, tick } from "../__tests__/fake-clock";
 import { userOnFakeClock } from "../__tests__/user";
-import { holdHandOff, pressOfWrite } from "../components/focus-place";
 import { heldPress } from "../components/held-press";
 import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus-fixup";
+import { holdHandOff, pressOfWrite } from "../lib/write-press";
 import { ApiError, REQUEST_DEADLINE_MS } from "./client";
 import { DispatchQueryClient, waitingForPausedReads } from "./query-client";
 import { readWithinBound, useListReadBound, useReadBound } from "./read-bound";

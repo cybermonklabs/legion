@@ -21,9 +21,10 @@ import {
 import { lostThenRefused } from "../../__tests__/late-endings";
 import { ApiError, api, commentBodyRequest, NetworkError } from "../../api/client";
 import { agentMessagesQuery } from "../../api/queries";
-import { armHeldControl, pressOfWrite } from "../../components/focus-place";
 import { useSending } from "../../hooks/useSending";
+import { armHeldControl } from "../../lib/arm-hand-off";
 import { SEND_DEADLINE_MS } from "../../lib/send-deadline";
+import { pressOfWrite } from "../../lib/write-press";
 import { INBOX_THREAD_SEND } from "../inbox/inbox-row";
 import { loadDraftParties } from "../refs/draft-party-reader";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";

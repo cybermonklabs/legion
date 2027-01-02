@@ -5,7 +5,7 @@ import { askHandOnRequest } from "../../api/client";
 import { inboxAsksKeys, inboxKey, myAsksKey, myInboxKey, whoAmIQuery } from "../../api/queries";
 import { useReadBound } from "../../api/read-bound";
 import { askWritten } from "../../api/write-events";
-import { pressOfWrite, type WritePress } from "../../components/focus-place";
+import { pressOfWrite, type WritePress } from "../../lib/write-press";
 import type { KeptNote } from "../writes/KeptWriteNotice";
 import { type EndedWrite, type WriteFailure, writeFailure } from "../writes/keyed-write";
 import {

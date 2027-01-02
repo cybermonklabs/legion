@@ -19,7 +19,7 @@ import { askSnoozeRequest, type WriteRequest } from "../../api/client";
 import { inboxAsksKeys, inboxKey, inboxQuery, myAsksKey, myInboxKey } from "../../api/queries";
 import { holdBackReads } from "../../api/query-client";
 import { snoozeWritten } from "../../api/write-events";
-import type { WritePress } from "../../components/focus-place";
+import type { WritePress } from "../../lib/write-press";
 import type { KeptNote } from "../writes/KeptWriteNotice";
 import { endedWithoutVerdict, refusedByDispatch, writeFailure } from "../writes/keyed-write";
 import { keptNote } from "../writes/useKeyedWrite";

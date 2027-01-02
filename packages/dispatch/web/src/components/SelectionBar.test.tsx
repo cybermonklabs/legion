@@ -15,8 +15,8 @@ import { SendStoppedError } from "../features/writes/keyed-write";
 import { useKeyedWrite } from "../features/writes/useKeyedWrite";
 import { DOCUMENT_SCROLL_ATTRIBUTE, footPassNow, MARK_ATTRIBUTE } from "../hooks/useFootInset";
 import { SEND_DEADLINE_MS } from "../lib/send-deadline";
+import { holdHandOff } from "../lib/write-press";
 import type { ControlSize } from "./control-names";
-import { holdHandOff } from "./focus-place";
 import { ROW_MARKER } from "./row-marker";
 import {
   focusListStop,

@@ -10,7 +10,6 @@ import {
   projectsQuery,
 } from "../../api/queries";
 import { useReadAfterGap } from "../../api/read-after-gap";
-import { armAcceptedPress } from "../../components/focus-place";
 import { LoadingLine } from "../../components/LoadingLine";
 import { QueryError } from "../../components/QueryError";
 import { SegmentedControl, type SegmentedControlProps } from "../../components/SegmentedControl";
@@ -18,6 +17,7 @@ import { type TabDefinition, TabRow } from "../../components/Tabs";
 import { useKeymap, useKeymapScope } from "../../hooks/keymap";
 import { useIsHuman } from "../../hooks/useIsHuman";
 import { useUserPreference } from "../../hooks/userPreference";
+import { armAcceptedPress } from "../../lib/arm-hand-off";
 import { pressNow } from "../../lib/first-load";
 import { openIssueStatuses } from "../../lib/issue-status";
 import { AddressRedirect, useAddressParams, usePageAddress } from "../../lib/page-address";

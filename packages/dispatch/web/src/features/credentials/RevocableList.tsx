@@ -5,7 +5,6 @@ import type { ReactNode } from "react";
 import type { WriteBounds, WriteRequest } from "../../api/client";
 import { waitingForPausedReads } from "../../api/query-client";
 import { readWithinBound } from "../../api/read-bound";
-import { holdHandOff, pressOfWrite } from "../../components/focus-place";
 import { armHeldClick } from "../../components/held-press";
 import { LoadingLine } from "../../components/LoadingLine";
 import { Timestamp } from "../../components/list/age";
@@ -20,6 +19,7 @@ import {
   TableShell,
 } from "../../components/TableShell";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
+import { holdHandOff, pressOfWrite } from "../../lib/write-press";
 import {
   dangerText,
   textMutedOnSurface,

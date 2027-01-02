@@ -59,7 +59,6 @@ import {
 import { useReadBound } from "../../api/read-bound";
 import { backgroundRead, readContext, readingAs } from "../../api/read-purpose";
 import type { ShownArtifact } from "../../api/read-shapes";
-import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { armHeldClick } from "../../components/held-press";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
@@ -67,6 +66,7 @@ import { keyTokens, useKeymap, useKeymapScope } from "../../hooks/keymap";
 import { COMPACT_VIEWPORT_QUERY } from "../../hooks/useDialog";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { copyText } from "../../lib/clipboard";
+import { pressOfWrite, type WritePress } from "../../lib/write-press";
 import { badgeMed, pageFailedText, pageLabelChip } from "../../theme/classes";
 import {
   dangerText,

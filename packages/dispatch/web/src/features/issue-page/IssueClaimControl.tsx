@@ -1,11 +1,11 @@
 import type { IssueDetails } from "@legion/contracts";
 import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
 import { apiErrorMessage } from "../../api/client";
-import { ACTION_BOUND_MS } from "../../components/focus-place";
 import { armHeldClick } from "../../components/held-press";
 import { ClaimChip } from "../../components/list/holder";
 import { useFocusHandOff, useRetryHandOff } from "../../hooks/useFocusHandOff";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
+import { ACTION_BOUND_MS } from "../../lib/arm-press";
 import { pageQuietText } from "../../theme/shell-classes";
 import { endedWithoutVerdict, writeFailure } from "../writes/keyed-write";
 import { useRefusalOfSubject } from "../writes/useKeyedWrite";

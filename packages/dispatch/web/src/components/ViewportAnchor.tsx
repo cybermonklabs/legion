@@ -1,5 +1,8 @@
 import { Component, type ReactNode, type RefObject } from "react";
+import { focusedControlFor } from "../lib/dialog-openers";
+import { scrollToNearest } from "../lib/land-in-sight";
 import { AnchoringHold } from "../lib/native-anchoring";
+import { pressArmed, pressMadeIn } from "../lib/reader-press";
 import {
   moveTheBox,
   scrollportHeight,
@@ -37,7 +40,6 @@ import {
   watchedIn,
 } from "../lib/viewport-watch";
 import { CONTROL, controlIn } from "./control-names";
-import { focusedControlFor, pressArmed, pressMadeIn, scrollToNearest } from "./focus-place";
 
 export interface ViewportAnchorProps {
   arriving?: (id: string) => boolean;

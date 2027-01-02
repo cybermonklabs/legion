@@ -17,8 +17,8 @@ import {
 import { boardMoveMutationKey, inboxKey } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import { pressThroughReads } from "../../api/read-bound";
-import type { WritePress } from "../../components/focus-place";
 import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
+import type { WritePress } from "../../lib/write-press";
 import { placeInNewLanes } from "../project/board-lanes";
 import type { BoardMoveVariables } from "../project/board-moves";
 import { type Shape, shape } from "../writes/tab-storage";

@@ -1,6 +1,6 @@
 import { type RefObject, useEffect } from "react";
-
-import { pressOfWrite, removalOf, type WritePress } from "../../components/focus-place";
+import { removalOf } from "../../lib/focus-loss";
+import { pressOfWrite, type WritePress } from "../../lib/write-press";
 import { pressStillReaders } from "../writes/write-store";
 
 const CONTROLS = "a[href], button, input, select, textarea, [tabindex]";

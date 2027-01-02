@@ -13,8 +13,12 @@ import {
   placeAmongRows,
 } from "../../features/inbox/send-form-landing";
 import { isEditableTarget } from "../../hooks/keymap";
+import { armHandOff } from "../../lib/arm-hand-off";
+import { controlBehind } from "../../lib/dialog-openers";
+import { focusLost } from "../../lib/focus-loss";
+import { focusOwnStop } from "../../lib/focusable";
+import { pressMadeIn } from "../../lib/reader-press";
 import { closestMatching, focusedMatching, roveFocus, roveIndex } from "../../lib/roving";
-import { armHandOff, controlBehind, focusLost, focusOwnStop, pressMadeIn } from "../focus-place";
 import { ROW_ATTRIBUTE, ROW_SELECTOR, type RowWindow } from "./list-types";
 import type { PaneSelection } from "./pane-selection";
 import type { ListRow, PlacedRow } from "./selection-place";

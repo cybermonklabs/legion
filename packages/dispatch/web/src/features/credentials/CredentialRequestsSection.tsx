@@ -8,12 +8,12 @@ import { api, apiErrorMessage, credentialDismissalRequest } from "../../api/clie
 import { type CredentialRequests, credentialPendingQuery } from "../../api/credential-pending";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useListReadBound } from "../../api/read-bound";
-import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { armHeldClick } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { LabelPill } from "../../components/Pill";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { signInScopesText } from "../../lib/dispatch-scope-choices";
+import { pressOfWrite, type WritePress } from "../../lib/write-press";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
   dangerText,

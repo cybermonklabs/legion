@@ -9,7 +9,8 @@ import {
   useState,
 } from "react";
 import { type KeyBinding, type KeymapScope, useKeymap } from "../../hooks/keymap";
-import { focusLost, scrollToNearest } from "../focus-place";
+import { focusLost } from "../../lib/focus-loss";
+import { scrollToNearest } from "../../lib/land-in-sight";
 import { landMarkedControl, type MarkedPlace, useLastMarkedPlace } from "../SelectionBar";
 import { ViewportAnchor } from "../ViewportAnchor";
 import { holdRows, withHeld } from "./hold-rows";

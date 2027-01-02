@@ -13,7 +13,7 @@ import {
 import { createPortal } from "react-dom";
 import { inputMethodKey } from "../hooks/inputMethodKey";
 import { dialogOpenWithin } from "../hooks/useDialog";
-import { firstFocusableIn, focusableIn } from "./focus-place";
+import { firstFocusableIn, focusableIn } from "../lib/focusable";
 import type { PanelDismissal } from "./PanelPopoverBody";
 import { PANEL_ATTRIBUTE } from "./panel-attribute";
 import { closeUnderDialogs, EnclosingPanel, type HoldPanel } from "./panel-nesting";

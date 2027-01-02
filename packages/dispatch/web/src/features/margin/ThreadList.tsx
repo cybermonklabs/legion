@@ -9,9 +9,8 @@ import {
   useRef,
   useState,
 } from "react";
-
-import { ownStopOf } from "../../components/focus-place";
 import { useFocusHandOff, useHandOn } from "../../hooks/useFocusHandOff";
+import { ownStopOf } from "../../lib/focusable";
 import { placeInView } from "../../lib/readers-place";
 import type { SaveCommentEdit } from "../conversation/send-request";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";

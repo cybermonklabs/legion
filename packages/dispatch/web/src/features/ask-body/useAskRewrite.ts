@@ -5,7 +5,7 @@ import { type ComponentProps, useState } from "react";
 import { api, type WriteBounds } from "../../api/client";
 import { useModelDraft } from "../../api/model-draft";
 import { sameRead } from "../../api/read-purpose";
-import { armAcceptedPress, armHeldControl } from "../../components/focus-place";
+import { armAcceptedPress, armHeldControl } from "../../lib/arm-hand-off";
 import { type ModelAidPress, useModelAidMark } from "../../lib/model-aid-mark";
 import { compareTimestamps } from "../../lib/timestamps";
 import { newerRewrite, originalWording } from "../inbox/ask-rewrite";

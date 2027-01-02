@@ -16,11 +16,11 @@ import {
 import { disarm } from "../__tests__/armed-press";
 import { nextFrame } from "../__tests__/frames";
 import { installResizeObserver } from "../__tests__/scroll-box";
+import { ARM_ON_PRESS } from "../lib/arm-hand-off";
 import { placeInView, whatScrolls } from "../lib/readers-place";
 import type { AnchorRow } from "../lib/viewport-anchor-place";
 import { claimBox } from "../lib/viewport-watch";
 import { CONTROL } from "./control-names";
-import { ARM_ON_PRESS } from "./focus-place";
 import { ControlRow } from "./list/ControlRow";
 import { ViewportAnchor } from "./ViewportAnchor";
 

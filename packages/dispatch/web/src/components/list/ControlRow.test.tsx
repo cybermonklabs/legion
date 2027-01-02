@@ -15,13 +15,13 @@ import {
   type WatchedScroll,
   watchScrolls,
 } from "../../__tests__/scroll-box";
+import { pressArmed } from "../../lib/reader-press";
 import { tableFilterActive } from "../../theme/classes";
 import type { BarActionProps } from "../BarAction";
 import { ColumnsMenu } from "../ColumnsMenu";
 import { CONTROL, controlIn } from "../control-names";
 import type { DisplayMenuSection } from "../DisplayMenu";
 import type { FilterChip } from "../filter-chips";
-import { pressArmed } from "../focus-place";
 import { MultiSelect } from "../MultiSelect";
 import { armBarFor } from "../narrow-bar";
 import {

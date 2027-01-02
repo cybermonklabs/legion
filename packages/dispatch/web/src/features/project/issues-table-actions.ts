@@ -7,13 +7,13 @@ import { mergeIssue } from "../../api/issue-cache";
 import { everyAdvancesIssue, issueListingQuery } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
+import { newSendKey } from "../../lib/send-key";
 import {
   actionWriteBegins,
   holdHandOff,
   pressOfWrite,
   type WritePress,
-} from "../../components/focus-place";
-import { newSendKey } from "../../lib/send-key";
+} from "../../lib/write-press";
 import { endedWithoutVerdict, refusedByDispatch, stoppedNote } from "../writes/keyed-write";
 import { useWrites } from "../writes/useWrites";
 import { plainWrite } from "../writes/write-kind";

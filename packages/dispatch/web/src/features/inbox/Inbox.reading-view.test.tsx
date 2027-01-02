@@ -22,9 +22,9 @@ import {
 } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { inboxQuery, myRepliesKey } from "../../api/queries";
-import { armHandOff, holdHandOff, pressArmed, pressMadeIn } from "../../components/focus-place";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
 import { appKeymap } from "../../hooks/keymap";
+import { armHandOff } from "../../lib/arm-hand-off";
 import { firstVisibleTarget } from "../../lib/browser-timing-draws";
 import {
   FIRST_SCREEN_TARGETS,
@@ -32,8 +32,10 @@ import {
   observeBrowserTimings,
   startBrowserVisit,
 } from "../../lib/browser-timings";
+import { pressArmed, pressMadeIn } from "../../lib/reader-press";
 import type { rumMark } from "../../lib/rum";
 import { PRESS_LIMIT_MS, TIMING_MARK } from "../../lib/timing-contract";
+import { holdHandOff } from "../../lib/write-press";
 import { focusVisibleRing } from "../../theme/shell-classes";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";

@@ -14,18 +14,12 @@ import {
 import { disarm } from "../__tests__/armed-press";
 import { afterFrameAndTasks, holdFrames } from "../__tests__/frames";
 import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus-fixup";
+import { ARM_ON_PRESS, armOnPress } from "../lib/arm-hand-off";
+import { registerBarSelection } from "../lib/press-regions";
+import { pressIsArmedOwn } from "../lib/reader-press";
+import { pressLive, pressOfWrite, pressWriteOut, type WritePress } from "../lib/write-press";
 import { CONTROL } from "./control-names";
-import {
-  ARM_ON_PRESS,
-  armOnPress,
-  pressIsArmedOwn,
-  pressLive,
-  pressOfWrite,
-  pressWriteOut,
-  registerBarSelection,
-  useFocusPlace,
-  type WritePress,
-} from "./focus-place";
+import { useFocusPlace } from "./focus-place";
 import { heldChoice, heldField, heldPress, useHeldThroughAnswer } from "./held-press";
 
 type Loss = "removed at landing" | "disabled at landing" | "removed at press";

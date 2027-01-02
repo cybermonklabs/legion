@@ -1,7 +1,7 @@
 import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
 import { type RefObject, useLayoutEffect, useRef } from "react";
 
-import type { WritePress } from "../focus-place";
+import type { WritePress } from "../../lib/write-press";
 import { ROW_ATTRIBUTE, ROW_SELECTOR } from "./list-types";
 import type { ListRow, PlacedRow } from "./selection-place";
 

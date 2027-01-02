@@ -7,12 +7,12 @@ import { type ReactNode, StrictMode, useEffect, useRef, useState } from "react";
 import { disarm } from "../__tests__/armed-press";
 import { afterFrameAndTasks } from "../__tests__/frames";
 import { AnchoredPanel } from "../components/AnchoredPanel";
-import { controlBehind } from "../components/focus-place";
 import { heldPress } from "../components/held-press";
 import { KeptPanel } from "../components/KeptPanel";
 import { KeymapProvider } from "../components/KeymapProvider";
 import { PanelTrigger } from "../components/PanelTrigger";
 import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus-fixup";
+import { controlBehind } from "../lib/dialog-openers";
 import { useKeymap } from "./keymap";
 import { dialogOpen, type UseDialogOptions, useDialog } from "./useDialog";
 

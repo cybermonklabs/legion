@@ -33,9 +33,9 @@ import {
   notingReads,
   type ReadHold,
 } from "../../api/query-client";
-import { pressOfWrite, pressWriteOut, type WritePress } from "../../components/focus-place";
 import { sendMade } from "../../lib/key-send";
 import { newSendKey } from "../../lib/send-key";
+import { pressOfWrite, pressWriteOut, type WritePress } from "../../lib/write-press";
 import { THREAD_UNREAD_REFUSAL } from "../conversation/composer-words";
 import {
   endedWithoutVerdict,

@@ -116,10 +116,12 @@ import {
   projectsQuery,
 } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
-import { focusableIn, focusLost, pressMadeIn } from "../../components/focus-place";
 import { KeymapProvider } from "../../components/KeymapProvider";
 import { ViewportAnchor } from "../../components/ViewportAnchor";
 import { appKeymap, DIALOG_SCOPE } from "../../hooks/keymap";
+import { focusLost } from "../../lib/focus-loss";
+import { focusableIn } from "../../lib/focusable";
+import { pressMadeIn } from "../../lib/reader-press";
 import { SEND_DEADLINE_MS } from "../../lib/send-deadline";
 import { takesText } from "../../lib/takes-text";
 import type { DocumentRuntimeValue } from "../doc/runtime";

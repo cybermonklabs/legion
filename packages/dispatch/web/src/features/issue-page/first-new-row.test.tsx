@@ -7,7 +7,7 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { expectSameElements } from "../../__tests__/same-elements";
 import { stubWindowScroll } from "../../__tests__/window-scroll";
-import { focusOnMount } from "../../components/focus-place";
+import { focusOnMount } from "../../lib/focusable";
 import { controlOrRow, useFirstNewRow } from "./first-new-row";
 import { FOOT_HEIGHT_PROPERTY, IDENTITY_HEIGHT_PROPERTY } from "./identity-block";
 import { DASHBOARD_WORDS } from "./page-words";

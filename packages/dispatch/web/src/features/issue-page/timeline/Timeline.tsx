@@ -20,10 +20,10 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { issueMilestonesQuery, issueTimelineQuery } from "../../../api/queries";
-import { focusLost } from "../../../components/focus-place";
 import { LoadingLine } from "../../../components/LoadingLine";
 import { SegmentedControl } from "../../../components/SegmentedControl";
 import { useMediaQuery } from "../../../hooks/useDialog";
+import { focusLost } from "../../../lib/focus-loss";
 import { ENTRY_CONTROLS } from "../../../lib/roving";
 import { pageGanttPlanned } from "../../../theme/classes";
 import { useReadAgainFocus } from "../../doc/read-again-focus";

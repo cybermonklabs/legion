@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { unsettledReason } from "../api/read-bound";
 import { SEND_DEADLINE_MS } from "../lib/send-deadline";
-import { holdHandOff, type WritePress } from "./focus-place";
+import { holdHandOff, type WritePress } from "../lib/write-press";
 
 export function useHoldUntilDrawn(
   version: string | null

@@ -5,8 +5,8 @@ import type { ReactNode } from "react";
 import { ApiError, apiErrorMessage } from "../../api/client";
 import { anyPendingMutation, useKeyedMutationState } from "../../api/pending-writes";
 import { whoAmIQuery } from "../../api/queries";
-import { pressOfWrite, pressWriteOut } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
+import { pressOfWrite, pressWriteOut } from "../../lib/write-press";
 import { textPrimaryOnCanvas, textSecondaryOnCanvas } from "../../theme/shell-classes";
 import {
   disablePush,

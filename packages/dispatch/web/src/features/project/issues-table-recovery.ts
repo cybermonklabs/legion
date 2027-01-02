@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { actionWriteBegins, type WritePress } from "../../components/focus-place";
 import { newSendKey } from "../../lib/send-key";
+import { actionWriteBegins, type WritePress } from "../../lib/write-press";
 import { useWrites } from "../writes/useWrites";
 import { readTableAction, type TableAction, writeTableAction } from "./issues-table-action-storage";
 

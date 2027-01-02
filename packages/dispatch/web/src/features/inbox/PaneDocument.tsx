@@ -20,10 +20,12 @@ import {
   whoAmIQuery,
 } from "../../api/queries";
 import type { ShownArtifact } from "../../api/read-shapes";
-import { ARM_ON_PRESS, focusLost, focusNoScroll } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { PANE_SCROLLER_SELECTOR } from "../../components/list-pane/ReadingView";
 import { QueryError } from "../../components/QueryError";
+import { ARM_ON_PRESS } from "../../lib/arm-hand-off";
+import { focusLost } from "../../lib/focus-loss";
+import { focusNoScroll } from "../../lib/focusable";
 import { moveTheBox, putTheBoxAt } from "../../lib/readers-place";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "../doc/block-id";

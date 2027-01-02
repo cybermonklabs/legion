@@ -1,4 +1,4 @@
-import { pressArmed } from "../components/focus-place";
+import { pressArmed } from "../lib/reader-press";
 
 export function disarm(): void {
   document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));

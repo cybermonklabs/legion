@@ -1,10 +1,10 @@
 import type { TextRewrite } from "@legion/contracts";
 import { Button, Chip, ChipSize, ChipText, type ChipTone } from "@legion/design/ui";
 import { type ComponentPropsWithRef, type ReactNode, type Ref, useRef, useState } from "react";
-import { armAcceptedPress } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { PanelPopover } from "../../components/PanelPopover";
 import { PagePalette, useTooltips, withoutEllipsis } from "../../components/tooltips";
+import { armAcceptedPress } from "../../lib/arm-hand-off";
 import { pageMutedText, textSecondaryOnSurface } from "../../theme/shell-classes";
 
 const REWRITING = "Rewriting…";

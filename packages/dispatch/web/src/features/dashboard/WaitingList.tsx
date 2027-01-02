@@ -10,8 +10,8 @@ import {
   useState,
 } from "react";
 import { primarySpec } from "../../api/issue-cache";
-import { ownStopOf } from "../../components/focus-place";
 import { useHeldThroughPress } from "../../hooks/useHeldThroughPress";
+import { ownStopOf } from "../../lib/focusable";
 import { focusIsLoose, watchFocusLeaving } from "../../lib/roving";
 import { pageHairBorder } from "../../theme/classes";
 import { pageInkText, pageMutedText } from "../../theme/shell-classes";

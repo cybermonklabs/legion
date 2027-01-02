@@ -1,8 +1,8 @@
 import type { Agent, MessageDeliveryMode, MessageRead, MessageWithTrees } from "@legion/contracts";
 import type { ComponentProps, ReactNode } from "react";
 import { api } from "../../api/client";
-import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { Timestamp } from "../../components/list/age";
+import { pressOfWrite, type WritePress } from "../../lib/write-press";
 import { textPrimaryOnCanvas, textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { capabilitiesForTarget, MODE_LABELS } from "../conversation/delivery";
 import { ReplyTurn, ThreadReplies } from "../conversation/ReplyTurn";

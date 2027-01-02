@@ -19,7 +19,7 @@ import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { issueQuery } from "../../api/queries";
-import { ACTION_BOUND_MS } from "../../components/focus-place";
+import { ACTION_BOUND_MS } from "../../lib/arm-press";
 import { SEND_DEADLINE_MS } from "../../lib/send-deadline";
 import { runningAgent } from "../credentials/agent-fixture";
 import { stateForIssue } from "../issue/pins";

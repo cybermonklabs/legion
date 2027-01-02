@@ -26,7 +26,6 @@ import { ApiError, agentMessageRequest, apiErrorMessage, interruptRequest } from
 import { agentMessagesQuery, whoAmIQuery } from "../../api/queries";
 import { useReadBound } from "../../api/read-bound";
 import { ContextRing } from "../../components/ContextRing";
-import { pressOfWrite } from "../../components/focus-place";
 import { PinButton } from "../../components/PinButton";
 import { AgentListRefilling } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
@@ -34,6 +33,7 @@ import { useHoldUntilDrawn } from "../../components/useHoldUntilDrawn";
 import { DIALOG_RETURN_ATTRIBUTE } from "../../hooks/useDialog";
 import { useFootInset } from "../../hooks/useFootInset";
 import { useUserPreference } from "../../hooks/userPreference";
+import { pressOfWrite } from "../../lib/write-press";
 import {
   connectionDotConnecting,
   connectionDotFailed,

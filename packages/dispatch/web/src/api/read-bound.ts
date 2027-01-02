@@ -7,7 +7,7 @@ import {
 } from "@tanstack/react-query";
 import { useCallback, useSyncExternalStore } from "react";
 
-import { holdHandOff, pressWriteOut, type WritePress } from "../components/focus-place";
+import { holdHandOff, pressWriteOut, type WritePress } from "../lib/write-press";
 import { NETWORK_ERROR_MESSAGE, REQUEST_DEADLINE_MS, requestTimeoutMessage } from "./client";
 import { notingReads, untilAnswered } from "./query-client";
 

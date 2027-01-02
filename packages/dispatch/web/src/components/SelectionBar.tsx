@@ -17,31 +17,26 @@ import { inputMethodKey } from "../hooks/inputMethodKey";
 import { useFloatEdges } from "../hooks/useColumnEdges";
 import { useMediaQuery } from "../hooks/useDialog";
 import { afterFootPass, footPassNow, useFootInset } from "../hooks/useFootInset";
+import { armAtRowMarks, armHandOff, armOnPress } from "../lib/arm-hand-off";
+import { focusNoScroll, focusOwnStop } from "../lib/focusable";
+import { landNearest, scrollToNearest } from "../lib/land-in-sight";
 import { MODIFIER_KEYS } from "../lib/modifier-keys";
-import { focusOnDocument } from "../lib/roving";
-import { card, dangerText, focusVisibleRing, textPrimaryOnCanvas } from "../theme/shell-classes";
-import { CONTROL, type ControlSize } from "./control-names";
+import { registerBarSelection } from "../lib/press-regions";
 import {
-  armAtRowMarks,
-  armHandOff,
-  armOnPress,
   causedByReader,
   focusedOutOfSight,
-  focusNoScroll,
-  focusOwnStop,
-  landNearest,
   outOfSight,
   pressIsArmedOwn,
   pressMadeIn,
-  pressOfWrite,
   pressOnRowMark,
-  registerBarSelection,
   repeatTookFocusFrom,
-  scrollToNearest,
-  visibleMarkPoint,
-  type WritePress,
   yieldMarkPressTo,
-} from "./focus-place";
+} from "../lib/reader-press";
+import { focusOnDocument } from "../lib/roving";
+import { visibleMarkPoint } from "../lib/sight";
+import { pressOfWrite, type WritePress } from "../lib/write-press";
+import { card, dangerText, focusVisibleRing, textPrimaryOnCanvas } from "../theme/shell-classes";
+import { CONTROL, type ControlSize } from "./control-names";
 import { PanelTrigger } from "./PanelTrigger";
 import { ROW_SELECTOR } from "./row-marker";
 import { StepButton } from "./StepButton";

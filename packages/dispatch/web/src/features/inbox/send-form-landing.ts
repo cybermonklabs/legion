@@ -1,14 +1,10 @@
 import { createContext, useCallback, useContext, useLayoutEffect, useRef } from "react";
-
-import {
-  causedByReader,
-  focusableIn,
-  focusLost,
-  focusOwnStop,
-  landFirstInSight,
-  type WritePress,
-} from "../../components/focus-place";
+import { focusLost } from "../../lib/focus-loss";
+import { focusableIn, focusOwnStop } from "../../lib/focusable";
+import { landFirstInSight } from "../../lib/land-in-sight";
+import { causedByReader } from "../../lib/reader-press";
 import { takesText } from "../../lib/takes-text";
+import type { WritePress } from "../../lib/write-press";
 import { answerFormOf } from "./answer-form-element";
 import { sendsFromFocus } from "./ask-card";
 import type { AskPress } from "./ask-writes";

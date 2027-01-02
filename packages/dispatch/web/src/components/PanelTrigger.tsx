@@ -9,9 +9,10 @@ import {
 } from "react";
 
 import { inputMethodKey } from "../hooks/inputMethodKey";
+import { ARM_ON_PRESS, armHeldControl } from "../lib/arm-hand-off";
 import type { BarLook } from "./bar-look";
 import { CONTROL, type ControlName, type ControlSize } from "./control-names";
-import { ARM_ON_PRESS, armHeldControl, useFocusPlace } from "./focus-place";
+import { useFocusPlace } from "./focus-place";
 import { heldPress } from "./held-press";
 import { PanelPopover } from "./PanelPopover";
 import { useTooltips } from "./tooltips";

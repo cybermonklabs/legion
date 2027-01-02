@@ -1,7 +1,7 @@
 import { type RefObject, useLayoutEffect, useRef } from "react";
-
-import { focusLost, pressMadeIn, resolveHeldControlLoss } from "../../components/focus-place";
 import { COMPACT_VIEWPORT_QUERY } from "../../hooks/useDialog";
+import { focusLost } from "../../lib/focus-loss";
+import { pressMadeIn, resolveHeldControlLoss } from "../../lib/reader-press";
 import type { AgentPane, AgentWorkspace } from "./agent-workspace";
 
 export const PANE_ATTRIBUTE = "data-pane";

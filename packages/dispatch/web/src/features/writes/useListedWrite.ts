@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import type { WriteBounds, WriteRequest } from "../../api/client";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { endAfterRead, readWithinBound } from "../../api/read-bound";
-import { pressOfWrite, pressWriteOut } from "../../components/focus-place";
+import { pressOfWrite, pressWriteOut } from "../../lib/write-press";
 import { retryCanHelp } from "./keyed-write";
 import { type KeyedWriteKind, useKeyedWrite } from "./useKeyedWrite";
 import { useWriteSelection, useWrites } from "./useWrites";

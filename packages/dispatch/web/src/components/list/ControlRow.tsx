@@ -13,6 +13,9 @@ import {
 } from "react";
 import { observeStrip } from "../../hooks/observe-strip";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
+import { ARM_ON_PRESS } from "../../lib/arm-hand-off";
+import { focusNoScroll } from "../../lib/focusable";
+import { landWhole } from "../../lib/land-in-sight";
 import { focusOnDocument } from "../../lib/roving";
 import { borderDefault, borderTransparent } from "../../theme/shell-classes";
 import { BarAction, type BarActionProps } from "../BarAction";
@@ -32,7 +35,7 @@ import {
 } from "../DisplayMenu";
 import type { FieldGroup, MenuField } from "../field-menu";
 import { type FilterChip, filterChips } from "../filter-chips";
-import { ARM_ON_PRESS, focusNoScroll, landWhole, useFocusPlace } from "../focus-place";
+import { useFocusPlace } from "../focus-place";
 import { MoreMenu } from "../MoreMenu";
 import { useNarrowBar } from "../narrow-bar";
 import { PanelPopover } from "../PanelPopover";

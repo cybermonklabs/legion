@@ -1,8 +1,7 @@
 import type { ComponentProps, ReactNode, Ref, RefObject, SubmitEvent } from "react";
-
-import { ARM_ON_PRESS } from "../../components/focus-place";
 import { FOOT_COMPOSER_FRAME_BOUND } from "../../hooks/useFootInset";
 import type { HeldPress } from "../../hooks/useHeldThroughPress";
+import { ARM_ON_PRESS } from "../../lib/arm-hand-off";
 import type { usePressCapture } from "../../lib/usePressCapture";
 import { ComposerLateStatus } from "./ComposerLateStatus";
 

@@ -19,8 +19,8 @@ import {
 } from "../../hooks/useDialog";
 import { footPassNow } from "../../hooks/useFootInset";
 import { useUserPreference } from "../../hooks/userPreference";
+import { focusOwnStop } from "../../lib/focusable";
 import { moveTheBox, putTheBoxAt, whereTheReaderIs } from "../../lib/readers-place";
-import { focusOwnStop } from "../focus-place";
 import { ROW_SELECTOR } from "./list-types";
 import { type SwipeSteps, useSwipeBetweenItems } from "./swipe-between-items";
 

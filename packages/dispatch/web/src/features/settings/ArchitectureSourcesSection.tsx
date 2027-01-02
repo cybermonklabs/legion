@@ -19,7 +19,6 @@ import {
 import { projectArchitectureSourcesQuery, projectsQuery } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { holdReadThrough } from "../../api/read-bound";
-import { pressOfWrite } from "../../components/focus-place";
 import { heldField, heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { NoProjectPicked, ProjectSelect } from "../../components/ProjectSelect";
@@ -34,6 +33,7 @@ import {
   TableShell,
 } from "../../components/TableShell";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
+import { pressOfWrite } from "../../lib/write-press";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,

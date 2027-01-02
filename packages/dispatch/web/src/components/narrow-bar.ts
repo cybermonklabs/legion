@@ -1,7 +1,7 @@
 import { type RefObject, useLayoutEffect, useRef, useState } from "react";
-
+import { armHandOff } from "../lib/arm-hand-off";
+import { pressMadeIn } from "../lib/reader-press";
 import { CONTROL, NARROW_BELOW } from "./control-names";
-import { armHandOff, pressMadeIn } from "./focus-place";
 
 const untilMeasured = new WeakMap<Element, () => void>();
 

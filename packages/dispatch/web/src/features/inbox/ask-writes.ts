@@ -9,7 +9,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { pressOfWrite, type WritePress } from "../../components/focus-place";
+import { pressOfWrite, type WritePress } from "../../lib/write-press";
 import {
   type HeldRetry,
   type KeptEnding,

@@ -15,9 +15,10 @@ import { createPortal } from "react-dom";
 
 import type { IssueCheckIn } from "../../../api/client";
 import { whoAmIQuery } from "../../../api/queries";
-import { focusLost, focusOwnStop } from "../../../components/focus-place";
 import { useRelativeTimeTick } from "../../../components/list/age";
 import { QueryError } from "../../../components/QueryError";
+import { focusLost } from "../../../lib/focus-loss";
+import { focusOwnStop } from "../../../lib/focusable";
 import { pageMenu, pageMenuItem } from "../../../theme/classes";
 import { pageMutedText } from "../../../theme/shell-classes";
 import { useAgentText } from "../../refs/AgentName";

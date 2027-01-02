@@ -7,7 +7,7 @@ import {
   useState,
 } from "react";
 import { inputMethodKey } from "../hooks/inputMethodKey";
-import { focusableIn, focusPanelOnPress } from "./focus-place";
+import { focusableIn, focusPanelOnPress } from "../lib/focusable";
 import type { PanelDismissal, PanelPopoverProps } from "./PanelPopoverBody";
 import { PANEL_ATTRIBUTE } from "./panel-attribute";
 import { usePanelNesting } from "./panel-nesting";

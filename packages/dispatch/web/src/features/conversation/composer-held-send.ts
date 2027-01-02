@@ -2,11 +2,8 @@ import type { QueryClient } from "@tanstack/react-query";
 import type { KeyboardEvent, RefObject, SyntheticEvent } from "react";
 
 import { pressThroughReads } from "../../api/read-bound";
-import {
-  armHeldControl,
-  focusOnHeldControlLanding,
-  type WritePress,
-} from "../../components/focus-place";
+import { armHeldControl } from "../../lib/arm-hand-off";
+import { focusOnHeldControlLanding, type WritePress } from "../../lib/write-press";
 
 import { heldFromBrowser, MOVING_KEYS } from "./held-composer";
 import type { HeldSend } from "./held-sends";

@@ -6,7 +6,7 @@ import {
 import { Listbox, ListboxRow, type ListboxRowProps, POPUP_SURFACE } from "@legion/design/ui";
 import { type ComponentProps, type ReactNode, useEffect, useRef } from "react";
 
-import { roomOver } from "../../components/focus-place";
+import { roomOver } from "../../lib/sight";
 import { showInList } from "../refs/list-under-field";
 
 const EDGE_PX = 8;

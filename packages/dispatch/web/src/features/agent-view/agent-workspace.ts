@@ -9,7 +9,7 @@ import {
 } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
-import { holdHandOff } from "../../components/focus-place";
+import { holdHandOff } from "../../lib/write-press";
 import { buildAgentLivePath, parseAgentLivePath } from "../refs/page-routes";
 import type { AgentWorkspaceLinkState } from "../refs/WorkspaceLink";
 import { type ComposerNarrowingRoom, measuredComposerRoom } from "./composer-narrowing-room";

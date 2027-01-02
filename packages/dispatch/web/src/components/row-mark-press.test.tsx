@@ -3,7 +3,8 @@ import { Checkbox } from "@legion/design/ui";
 import { act, render } from "@testing-library/react";
 
 import { disarm } from "../__tests__/armed-press";
-import { ARM_ON_PRESS, armAtRowMarks, pressOnRowMark } from "./focus-place";
+import { ARM_ON_PRESS, armAtRowMarks } from "../lib/arm-hand-off";
+import { pressOnRowMark } from "../lib/reader-press";
 
 test("a press on a row's shared checkbox, on its tick or on a row's native checkbox arms at that checkbox, and one outside a row arms at no row", () => {
   const marks: string[] = [];

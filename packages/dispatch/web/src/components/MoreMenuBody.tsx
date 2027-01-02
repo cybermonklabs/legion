@@ -16,10 +16,11 @@ import {
   useState,
 } from "react";
 import { flushSync } from "react-dom";
-
+import { ARM_ON_PRESS, armHeldControl } from "../lib/arm-hand-off";
+import { registerDialogOpener } from "../lib/dialog-openers";
 import { isPlainClick } from "../lib/plain-click";
 import type { MoreRowProps } from "./BarAction";
-import { ARM_ON_PRESS, armHeldControl, registerDialogOpener, useFocusPlace } from "./focus-place";
+import { useFocusPlace } from "./focus-place";
 import { heldPress } from "./held-press";
 import type { PanelItemProps } from "./PanelTrigger";
 import { EnclosingPanel, usePanelNesting } from "./panel-nesting";

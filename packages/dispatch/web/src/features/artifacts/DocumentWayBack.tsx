@@ -11,9 +11,9 @@ import {
 } from "../../api/client";
 import { waitingForPausedReads } from "../../api/query-client";
 import { useListReadBound } from "../../api/read-bound";
-import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
+import { pressOfWrite, type WritePress } from "../../lib/write-press";
 import { dangerText } from "../../theme/shell-classes";
 import { ConfirmDialog } from "../project/ConfirmDialog";
 import { doubtedNote, endedWithoutVerdict, stoppedNote } from "../writes/keyed-write";

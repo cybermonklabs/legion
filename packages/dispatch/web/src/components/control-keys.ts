@@ -2,9 +2,9 @@ import { innermostModal } from "@legion/design/ui";
 import { type RefObject, useLayoutEffect } from "react";
 
 import { type KeyBinding, useKeymap } from "../hooks/keymap";
+import { firstFocusableIn } from "../lib/focusable";
 import { focusOnDocument } from "../lib/roving";
 import { CONTROL, controlIn } from "./control-names";
-import { firstFocusableIn } from "./focus-place";
 import { panelOf } from "./panel-nesting";
 
 export type ControlRowScope = "agents" | "board" | "dialog" | "inbox" | "project";

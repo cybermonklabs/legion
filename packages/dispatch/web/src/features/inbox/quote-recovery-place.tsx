@@ -7,10 +7,10 @@ import {
   useMemo,
   useRef,
 } from "react";
-
-import { causedByReader, focusLost } from "../../components/focus-place";
 import { READER_ACTS } from "../../components/reader-acts";
+import { focusLost } from "../../lib/focus-loss";
 import { AnchoringHold } from "../../lib/native-anchoring";
+import { causedByReader } from "../../lib/reader-press";
 import { focusIsLoose, watchFocusLeaving } from "../../lib/roving";
 import { onQuote } from "../threads/quote-reply";
 

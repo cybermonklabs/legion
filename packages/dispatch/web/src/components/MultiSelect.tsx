@@ -28,10 +28,11 @@ import {
 } from "react";
 import { inputMethodKey } from "../hooks/inputMethodKey";
 import { appKeymap } from "../hooks/keymap";
+import { armHeldControl, armPickFrom, keepRepeatsAway } from "../lib/arm-hand-off";
+import { focusLost } from "../lib/focus-loss";
 import { pageHairBorder } from "../theme/classes";
 import type { ControlName, ControlSize } from "./control-names";
 import { ChoiceRows, FieldChoice, FieldClear, useKeptFoot } from "./field-list";
-import { armHeldControl, armPickFrom, focusLost, keepRepeatsAway } from "./focus-place";
 import { PanelPopover } from "./PanelPopover";
 import type { PanelDismissal } from "./PanelPopoverBody";
 import { PagePalette, useTooltips } from "./tooltips";

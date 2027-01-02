@@ -4,7 +4,7 @@ import { useMemo } from "react";
 import { api } from "../../api/client";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
-import { pressOfWrite, type WritePress } from "../../components/focus-place";
+import { pressOfWrite, type WritePress } from "../../lib/write-press";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { wordsOf } from "../refs/tree-fragment";
 import { endedWithoutVerdict } from "../writes/keyed-write";

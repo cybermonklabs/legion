@@ -13,10 +13,12 @@ import {
 } from "react";
 import { agentMessageThreadQuery, broadcastQuery } from "../../api/queries";
 import { signedInLogin } from "../../api/query-client";
-import { ARM_ON_PRESS, causedByReader, focusLost } from "../../components/focus-place";
 import { useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { useSending } from "../../hooks/useSending";
+import { ARM_ON_PRESS } from "../../lib/arm-hand-off";
+import { focusLost } from "../../lib/focus-loss";
+import { causedByReader } from "../../lib/reader-press";
 import { newSendKey } from "../../lib/send-key";
 import { dangerText, textMutedOnSurface, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { AgentIssuePicker, AgentMessageComposer } from "../agents/AgentMessageComposer";

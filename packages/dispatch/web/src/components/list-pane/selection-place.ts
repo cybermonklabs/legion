@@ -2,7 +2,7 @@ import { type RefObject, useRef } from "react";
 
 import { askMovedTo, changedAskOf } from "../../features/inbox/answer-changes";
 import type { InboxSection } from "../../features/inbox/sections";
-import type { WritePress } from "../focus-place";
+import type { WritePress } from "../../lib/write-press";
 
 export interface KeepBegun {
   readonly askId: string | undefined;

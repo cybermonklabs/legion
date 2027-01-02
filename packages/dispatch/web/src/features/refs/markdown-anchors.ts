@@ -1,5 +1,5 @@
 import { dispatchOrigins } from "../../api/origins";
-import { focusLost } from "../../components/focus-place";
+import { focusLost } from "../../lib/focus-loss";
 import type { AskBlockHost } from "../doc/typed-block-drawing";
 import type { TextExtent } from "./code-ranges";
 import {

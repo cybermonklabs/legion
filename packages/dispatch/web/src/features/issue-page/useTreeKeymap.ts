@@ -1,8 +1,7 @@
 import { type RefObject, useEffect, useRef } from "react";
-
-import { HELD } from "../../components/focus-place";
 import { KEPT_SCROLLER } from "../../components/scroll-box-names";
 import { type KeyBinding, useKeymap } from "../../hooks/keymap";
+import { HELD } from "../../lib/focusable";
 import { focusOnDocument } from "../../lib/roving";
 import { quotableSelection } from "../threads/quote-reply";
 import { type RowAction, rowActionSelector } from "./DecisionActions";

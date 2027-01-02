@@ -1,7 +1,6 @@
 import { useSyncExternalStore } from "react";
-
-import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { valueStore } from "../../lib/value-store";
+import { pressOfWrite, type WritePress } from "../../lib/write-press";
 import { inboxRowOf, rowId } from "./list-row";
 
 const changing = new Map<string, Set<symbol>>();

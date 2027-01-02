@@ -1,11 +1,7 @@
 import { useRef } from "react";
 
-import {
-  causedByReader,
-  pressLive,
-  pressOfWrite,
-  type WritePress,
-} from "../../components/focus-place";
+import { causedByReader } from "../../lib/reader-press";
+import { pressLive, pressOfWrite, type WritePress } from "../../lib/write-press";
 
 interface LostTrigger {
   readonly element: Element;

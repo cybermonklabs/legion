@@ -21,7 +21,7 @@ import {
 import { useKeyedMutationState } from "../../api/pending-writes";
 import { inboxAsksKeys, inboxKey, myAsksKey, myInboxKey } from "../../api/queries";
 import { askWritten } from "../../api/write-events";
-import { pressOfWrite, type WritePress } from "../../components/focus-place";
+import { pressOfWrite, type WritePress } from "../../lib/write-press";
 import { endedWithoutVerdict } from "../writes/keyed-write";
 import {
   type KeyedPress,
