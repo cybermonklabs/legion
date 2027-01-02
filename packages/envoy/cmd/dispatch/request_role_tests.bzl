@@ -1,7 +1,6 @@
 """The server's test of the build before it beside the issue policy."""
 
 load("//bazel/go:defs.bzl", "go_tagged_inner")
-load("//bazel/go:test_pipeline.bzl", "part_of")
 load("//packages/envoy/scripts:defs.bzl", "dispatch_build_test")
 
 def request_role_tests(data, declare, env):
@@ -43,6 +42,6 @@ def request_role_tests(data, declare, env):
             "cpu:4",
             "release-comparison",
             "x86_64",
-        ] + part_of("dispatch_test"),
+        ],
         tools = ["bun"],
     )

@@ -113,15 +113,21 @@ test("an icon button that fills its place takes the size of the place, not of a 
   expect(words.filter((word) => /^(?:md:)?(?:size|[hw])-/.test(word))).toEqual(["size-full"]);
 });
 
-test("an icon button fills its icon only while it is pressed", () => {
+test("an icon button fills its icon when it is told to, and is never marked pressed", () => {
   render(
     <>
-      <IconButton aria-pressed icon="pin" label="Unpin" />
-      <IconButton aria-pressed={false} icon="pin" label="Pin" />
+      <IconButton filled icon="pin" label="Unpin" />
       <IconButton icon="pin" label="Show pins" />
     </>
   );
   const fill = (name: string) =>
     screen.getByRole("button", { name }).querySelector("svg")?.getAttribute("fill");
-  expect([fill("Unpin"), fill("Pin"), fill("Show pins")]).toEqual(["currentColor", "none", "none"]);
+  expect([fill("Unpin"), fill("Show pins")]).toEqual(["currentColor", "none"]);
+  expect(screen.getByRole("button", { name: "Unpin" }).getAttribute("aria-pressed")).toBeNull();
+});
+
+test("an icon button takes no pressed mark, as a pressed state is a ToggleIconButton", () => {
+  // @ts-expect-error: an icon button is an action, so a caller cannot mark it pressed.
+  render(<IconButton aria-pressed icon="pin" label="Pinned" />);
+  expect(screen.getByRole("button", { name: "Pinned" })).toBeTruthy();
 });

@@ -72,8 +72,8 @@ func (s *Server) judgeVerifiedClose(ctx context.Context, tx pgx.Tx, before model
 		return false, err
 	}
 	if found {
-		if held.RefusedForChecks() {
-			return s.judgeCheckRefusalAgain(ctx, tx, before, c, read, held)
+		if held.RecheckableRefusal() {
+			return s.judgeRefusalAgain(ctx, tx, before, c, read, held)
 		}
 		c.Record = &held
 		return true, nil
@@ -116,11 +116,7 @@ func (s *Server) judgeVerifiedClose(ctx context.Context, tx pgx.Tx, before model
 	return true, nil
 }
 
-// judgeCheckRefusalAgain answers a repeat of a request that was refused for the issue's checks. When
-// the issue is still open at the revision the request expected and nothing blocks the close now, it
-// deletes the refusal and lets the close go ahead, and the close's own record replaces the refusal in
-// the same transaction. Otherwise the first answer stands.
-func (s *Server) judgeCheckRefusalAgain(ctx context.Context, tx pgx.Tx, before model.Issue, c *core.IssueCloseRequest,
+func (s *Server) judgeRefusalAgain(ctx context.Context, tx pgx.Tx, before model.Issue, c *core.IssueCloseRequest,
 	read *verifiedCloseCheckRead, held core.IssueCloseRecord,
 ) (bool, error) {
 	if before.Status != "done" && c.Expected == int64(before.LastSeq) {
@@ -195,8 +191,11 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, read *veri
 		}
 	}
 	if len(open) > 0 {
-		blocks = append(blocks, closeBlock{code: apicode.ClosePullRequestOpen, keys: open,
-			reason: fmt.Sprintf("%s stays open: its pull requests %s are still open.", before.Key, strings.Join(open, ", "))})
+		reason := fmt.Sprintf("%s stays open: its pull requests %s are still open.", before.Key, strings.Join(open, ", "))
+		if refusals := workflow.MergeBindingRefusals(); len(refusals) != 0 {
+			reason += " " + strings.Join(refusals, " ")
+		}
+		blocks = append(blocks, closeBlock{code: apicode.ClosePullRequestOpen, keys: open, reason: reason})
 	}
 	missing, deliveryReasons := undeliveredPlannedMerges(workflow)
 	var deliveryBlock *closeBlock
@@ -237,12 +236,12 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, read *veri
 	}
 	merges := selectedCloseCheckMerges(workflow, workflow.TaskCloseMerge)
 	if verification != nil {
-		verification.Deliveries, err = verificationDeliveries(read, workflow, merges, verification.Selection)
+		verification.Deliveries, err = verificationDeliveries(ctx, read, workflow, merges, verification.Selection)
 		if err != nil {
 			return nil, err
 		}
 	}
-	failed, pending, err := closeCheckVerdicts(read, merges)
+	failed, pending, err := closeCheckVerdicts(ctx, read, merges)
 	if err != nil {
 		return nil, err
 	}
@@ -287,7 +286,7 @@ func undeliveredPlannedMerges(workflow *workflowstore.TaskWorkflow) (missing, re
 	}
 	var absent []string
 	for _, task := range workflow.Plan.Tasks {
-		if !workflow.SeparatelyMerges(task) {
+		if !workflow.EffectiveSeparatelyMerges(task) {
 			continue
 		}
 		slot := workflow.Slot(task.TaskKey())
@@ -769,7 +768,7 @@ func selectedCloseCheckMerges(workflow *workflowstore.TaskWorkflow, mergeOf func
 	var merges []closeCheckMerge
 	seen := make(map[[2]string]bool)
 	for _, task := range workflow.Plan.Tasks {
-		if !workflow.SeparatelyMerges(task) {
+		if !workflow.EffectiveSeparatelyMerges(task) {
 			continue
 		}
 		slot := workflow.Slot(task.TaskKey())
@@ -797,7 +796,7 @@ func selectedCloseCheckMerges(workflow *workflowstore.TaskWorkflow, mergeOf func
 	return merges
 }
 
-func closeCheckVerdicts(read *verifiedCloseCheckRead, merges []closeCheckMerge) (failed, pending closeCheckList, err error) {
+func closeCheckVerdicts(ctx context.Context, read *verifiedCloseCheckRead, merges []closeCheckMerge) (failed, pending closeCheckList, err error) {
 	add := func(check displaymodel.CheckBlock, stands displaymodel.CheckPassStands, delivery *IssueCloseCheckDelivery) {
 		switch {
 		case stands.Answer == model.PassStandsYes:
@@ -819,7 +818,7 @@ func closeCheckVerdicts(read *verifiedCloseCheckRead, merges []closeCheckMerge) 
 				Check: check.BlockID, Repository: merge.repository, PullRequest: merge.pull, MergeCommit: merge.commit,
 			}
 			stands := checkkit.ClosePassAtDelivery(check, merge.repository, merge.branch, merge.commit, read.coverage)
-			subject.ResultID = newestOutstandingResult(check, stands)
+			subject.ResultID = newestOutstandingResult(ctx, check, stands)
 			add(check, stands, subject)
 		}
 		if len(judging) == 0 {
@@ -837,14 +836,17 @@ func checkAppliesAtDelivery(check displaymodel.CheckBlock, merge closeCheckMerge
 	return len(mergesJudging(check, []closeCheckMerge{merge})) != 0
 }
 
-func newestOutstandingResult(check displaymodel.CheckBlock, stands displaymodel.CheckPassStands) string {
+func newestOutstandingResult(ctx context.Context, check displaymodel.CheckBlock, stands displaymodel.CheckPassStands) string {
+	withheld := core.WithheldResults(ctx, check.Results)
 	for _, result := range check.Results {
-		if slices.Contains(stands.Results, result.ID) {
+		if !withheld[result.ID] && slices.Contains(stands.Results, result.ID) {
 			return result.ID
 		}
 	}
-	if len(stands.Results) != 0 {
-		return stands.Results[0]
+	for _, id := range stands.Results {
+		if !withheld[id] {
+			return id
+		}
 	}
 	return ""
 }
@@ -863,7 +865,7 @@ func verificationCloseMerges(workflow *workflowstore.TaskWorkflow, merges []clos
 	return merges
 }
 
-func verificationDeliveries(read *verifiedCloseCheckRead, workflow *workflowstore.TaskWorkflow, merges []closeCheckMerge, selection string) ([]IssueCloseVerificationDelivery, error) {
+func verificationDeliveries(ctx context.Context, read *verifiedCloseCheckRead, workflow *workflowstore.TaskWorkflow, merges []closeCheckMerge, selection string) ([]IssueCloseVerificationDelivery, error) {
 	merges = verificationCloseMerges(workflow, merges, selection)
 	if len(merges) == 0 {
 		return nil, nil
@@ -879,7 +881,7 @@ func verificationDeliveries(read *verifiedCloseCheckRead, workflow *workflowstor
 				if !checkAppliesAtDelivery(check, merge) {
 					continue
 				}
-				for _, result := range check.Results {
+				for _, result := range core.SeenResults(ctx, check.Results) {
 					if result.ID != selection {
 						continue
 					}
@@ -913,7 +915,7 @@ func verificationDeliveries(read *verifiedCloseCheckRead, workflow *workflowstor
 			}
 			stands := checkkit.ClosePassAtDelivery(check, merge.repository, merge.branch, merge.commit, read.coverage)
 			if stands.Answer != model.PassStandsYes {
-				answer.Checks = append(answer.Checks, IssueOutstandingCheck{Check: check.BlockID, ResultID: newestOutstandingResult(check, stands)})
+				answer.Checks = append(answer.Checks, IssueOutstandingCheck{Check: check.BlockID, ResultID: newestOutstandingResult(ctx, check, stands)})
 			}
 		}
 		deliveries = append(deliveries, answer)

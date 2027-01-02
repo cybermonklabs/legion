@@ -50,7 +50,7 @@ func settlingAProposedNodeIsOneWriteByAPersonOrItsAuthorOn(t *testing.T, routes 
 		return rig.Serve(apitest.BrokerRequest(t, method, path, body, "Bearer "+personal, ""))
 	}
 
-	edits := "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/edits"
+	edits := "/api/v2/artifacts/" + issue.PrimaryArtifactID + "/edits"
 	insert := func(blockIDs ...string) map[string]any {
 		var markdown strings.Builder
 		for _, id := range blockIDs {
@@ -127,7 +127,7 @@ func settlingAProposedNodeIsOneWriteByAPersonOrItsAuthorOn(t *testing.T, routes 
 	}
 	requireRefusedSettle := func(name, blockID string, response *httptest.ResponseRecorder, status int, code string) {
 		t.Helper()
-		refusal := apitest.RequireRefusedNaming(t, name, response, status, code)
+		refusal := apitest.RequireRefused(t, response, status, code)
 		if !strings.Contains(refusal.Error, requirement(blockID)) {
 			t.Fatalf("%s is refused %q, which does not name the node %s", name, refusal.Error, requirement(blockID))
 		}
@@ -239,8 +239,9 @@ func settlingAProposedNodeIsOneWriteByAPersonOrItsAuthorOn(t *testing.T, routes 
 	requireRefusedMove := func(name, address, storeID, held string, move func() *httptest.ResponseRecorder) {
 		t.Helper()
 		before := stateTuples(storeID)
-		if before == 0 {
-			t.Fatalf("the store holds no state tuple of %s at the store id %s: the test's premise is the id its tuples are keyed by", address, storeID)
+		if placed := apitest.CountRows(t, rig.Database, `select count(*) from graph_tuples where from_kind = $1 and from_id = $2 and kind = $3`,
+			refs.BlockNodeKind, storeID, graphstore.TuplePartOf); placed == 0 {
+			t.Fatalf("the store holds no part_of tuple of %s at the store id %s: the test's premise is the id its tuples are keyed by", address, storeID)
 		}
 		response := move()
 		t.Logf("%s: status=%d body=%s", name, response.Code, response.Body.String())
@@ -330,7 +331,9 @@ func settlingAProposedNodeIsOneWriteByAPersonOrItsAuthorOn(t *testing.T, routes 
 	answered := map[string]string{}
 	for _, lens := range []issues.LensInvokedForTest{ownOnly, holding} {
 		response := asFirst(routes.State(issue.Key, lens.Address, graphstore.StateGone))
-		apitest.RequireRefusedNaming(t, "the first agent's gone on its own lens "+lens.Address, response, http.StatusForbidden, apicode.StateNotPermitted.V1Name(), lens.Address)
+		t.Run("the first agent's gone on its own lens "+lens.Address, func(t *testing.T) {
+			apitest.RequireRefused(t, response, http.StatusForbidden, apicode.StateNotPermitted.V1Name(), lens.Address)
+		})
 		answered[lens.ID] = strings.ReplaceAll(response.Body.String(), lens.ID, "<lens>")
 		if state := testserver.StoredNodeOf(t, rig.Database, lens.Address).State; state != graphstore.StateLive {
 			t.Errorf("the first agent's refused gone left its lens %s at %s, want live", lens.Address, state)
@@ -418,7 +421,7 @@ func aTokenThatProvesNoIDOfItsOwnSettlesWhatItWroteOn(t *testing.T, routes apite
 	refused := func(as writer, address, whose string) {
 		t.Helper()
 		response := settle(as, address)
-		refusal := apitest.RequireRefusedNaming(t, as.name+"'s settle of "+whose, response, http.StatusForbidden, apicode.SettleNotPermitted.V1Name())
+		refusal := apitest.RequireRefused(t, response, http.StatusForbidden, apicode.SettleNotPermitted.V1Name())
 		if !strings.Contains(refusal.Error, address) {
 			t.Fatalf("%s's settle of %s is refused %q, which does not name the node %s", as.name, whose, refusal.Error, address)
 		}
@@ -578,8 +581,10 @@ func aBrokerSessionOfAWorkloadIsNotThatWorkloadOn(t *testing.T, routes apitest.N
 		requireAnswersAsALensNobodyWrote(t, as.name+"'s read of the pod's lens", lens, func(address string) *httptest.ResponseRecorder {
 			return read(as, address)
 		})
-		apitest.RequireRefusedNaming(t, as.name+"'s settle of the pod's lens", as.send(routes.Settle(issue, lens)),
-			http.StatusForbidden, contracts.DispatchSignInRequired, workload)
+		settle := as.send(routes.Settle(issue, lens))
+		t.Run(as.name+"'s settle of the pod's lens", func(t *testing.T) {
+			apitest.RequireRefused(t, settle, http.StatusForbidden, contracts.DispatchSignInRequired, workload)
+		})
 		if state := testserver.StoredNodeOf(t, rig.Database, lens).State; state != graphstore.StateProposed {
 			t.Fatalf("%s's refused settle left the pod's lens at %s, want proposed", as.name, state)
 		}

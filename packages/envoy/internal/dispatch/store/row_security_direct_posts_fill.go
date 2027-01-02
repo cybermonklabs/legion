@@ -81,7 +81,7 @@ func (l RowSecurityList) directPostsStep() keyFill {
 // eventsOfDirectPostsSQL stamps the events again that a direct post wrote while no rule said who reads them: they are marked
 // for readers of every project.
 func (l RowSecurityList) eventsOfDirectPostsSQL() (string, error) {
-	keys, stale, err := l.staleKeys("events", false)
+	keys, stale, err := l.staleKeys("events")
 	if err != nil {
 		return "", err
 	}
@@ -93,6 +93,8 @@ func (l RowSecurityList) eventsOfDirectPostsSQL() (string, error) {
 		select event.id from posts join public.events event on event.type in ('comment.answered', 'comment.created', 'comment.deleted', 'comment.edited') and event.payload ->> 'id' = posts.id
 		union
 		select event.id from posts join public.events event on event.type = 'comment.delivery' and event.payload ->> 'comment_id' = posts.id
+		union
+		select event.id from posts join public.events event on event.type in ('comment.accepted', 'comment.withdrawn') and event.payload ->> 'comment_id' = posts.id
 	), owed as materialized (
 		select t.id from named join public.events t on t.id = named.id
 		where exists (select from (` + keys + `) k where ` + stale + `) and ` + plannedAsFewRows("t") + `

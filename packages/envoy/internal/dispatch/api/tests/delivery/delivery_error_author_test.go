@@ -24,31 +24,30 @@ func TestAnAgentsErrorReportKeepsItsAuthorAndTheAuthorsProject(t *testing.T) {
 	testserver.WantSessionUse(t, rig.Database, apitest.BrokerTestSession, apitest.BrokerTestProject, "broker", apitest.BrokerTestPerson, apitest.BrokerTestProject)
 	token := apitest.MintPersonalToken(t, rig.Handler, "alice", "agent", nil).Token
 
-	for _, post := range []struct{ name, route, sent, read string }{
+	for _, post := range []struct{ name, route, post, attempt, read string }{
 		{"a message", "messages", `
-			with message as (
-				insert into messages (issue_key, author, body, target)
-				values ($1, '{"kind":"user","id":"alice"}', 'Can this ship?', 'session:' || $2::text) returning id
-			)
+			insert into messages (issue_key, author, body, target)
+			values ($1, '{"kind":"user","id":"alice"}', 'Can this ship?', 'session:' || $2::text) returning id::text`, `
 			insert into message_deliveries (message_id, attempt, delivery, session_id, state)
-			select id, 1, 'steer', $2, 'sent' from message returning message_id::text`,
+			values ($1, 1, 'steer', $2, 'sent')`,
 			`select error, error_author, copied_project_keys from message_deliveries where message_id = $1 and attempt = 1`},
 		{"a comment", "comments", `
 			with comment as (
 				insert into comments (issue_key, author, body)
 				values ($1, '{"kind":"user","id":"alice"}', 'Can this ship?') returning id
-			), mention as (
-				insert into comment_mentions (comment_id, target, delivery) select id, 'session:' || $2::text, 'steer' from comment
 			)
+			insert into comment_mentions (comment_id, target, delivery)
+			select id, 'session:' || $2::text, 'steer' from comment returning comment_id::text`, `
 			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
-			select id, 'session:' || $2::text, 1, 'steer', $2, 'sent' from comment returning comment_id::text`,
+			values ($1, 'session:' || $2::text, 1, 'steer', $2, 'sent')`,
 			`select error, error_author, copied_project_keys from comment_deliveries where comment_id = $1 and attempt = 1`},
 	} {
 		t.Run(post.name, func(t *testing.T) {
 			var id string
-			if err := rig.Database.Pool.QueryRow(t.Context(), post.sent, issue, apitest.BrokerTestSession).Scan(&id); err != nil {
-				t.Fatalf("store the delivery: %v", err)
+			if err := rig.Database.Pool.QueryRow(t.Context(), post.post, issue, apitest.BrokerTestSession).Scan(&id); err != nil {
+				t.Fatalf("store the post: %v", err)
 			}
+			apitest.SeedExec(t, rig.Database, "its delivery", post.attempt, id, apitest.BrokerTestSession)
 			const words = "No active model on session"
 			answer := apitest.AgentRequest(t, rig.Handler, http.MethodPost, "/api/v1/"+post.route+"/"+id+"/reply", map[string]any{
 				"actor": model.Actor{Kind: "session", ID: apitest.BrokerTestSession}, "attempt": 1, "error": words,

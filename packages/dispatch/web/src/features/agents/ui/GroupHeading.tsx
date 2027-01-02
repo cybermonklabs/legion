@@ -1,7 +1,6 @@
+import type { Agent } from "@legion/contracts";
 import { DisclosureButton } from "@legion/design/ui";
 import type { ReactNode } from "react";
-
-import type { Agent } from "../../../api/types";
 import { textSecondaryOnCanvas } from "../../../theme/shell-classes";
 import { AGENT_GROUP_LABELS, type AgentGroup } from "../agent-groups";
 import { groupCountLabel } from "../selection";

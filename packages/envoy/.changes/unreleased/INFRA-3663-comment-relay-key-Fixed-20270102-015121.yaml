@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A created or deleted comment whose body is past the envelope's 49152-rune cap and ends with a
+  relay key marker (`\n\n<!-- legion-key: <key> -->`) keeps that marker as the end of its cut body, so
+  `legion gh`'s keyed comment writes see their comment on Envoy. The cut body keeps its first
+  runes, fewer by the marker's runes, and stays marked `body_truncated`. Other bodies are cut
+  as before.
+time: 2027-01-02T01:51:21Z
+custom:
+  Issue: INFRA-3663

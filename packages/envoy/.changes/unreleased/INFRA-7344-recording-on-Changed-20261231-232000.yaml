@@ -1,0 +1,33 @@
+kind: Changed
+body: |-
+  Dispatch decides who receives an event when the write commits, also where
+  `DISPATCH_RECIPIENTS_AT_COMMIT` is not set. A copy that is sent after the issue's route or claim
+  changed hands goes to whoever had it when the event was written, and an agent's answers view lists
+  an item from its write's commit. With `DISPATCH_RECIPIENTS_AT_COMMIT=off` the outbox chooses
+  the recipients when it sends the event, as before. The server, `migrate` and each command that
+  writes events read the setting.
+
+  Before this release serves, no process of a release before legion-envoy-v81.0.0 (9ecc572bde92), the
+  first that knows the setting (#11527), may still run, and none may be started after it: such a
+  server sends a marked event to the recipients that its own lookups name. Nothing in a running
+  server refuses one. The rollback floor is above it already.
+
+  A `controller.feed` records its project's controller role as its recipient where the write that
+  caused it recorded its own.
+
+  The database refuses an issue's route that is neither `role:<name>` nor `session:<id>` (the trigger
+  `issues_route_parses`), as the API does already. The migration fails, and names the count and the
+  first issue, where a stored issue holds such a route: set or clear the route on the release now
+  serving, then deploy again.
+
+  A person's comment that reaches the sessions which wrote a document now finds them before it
+  commits. The index `artifact_versions_session_lists` lets it read one version for each session
+  list instead of all of them. Where `artifact_versions` is larger than 64 MiB, a background job
+  builds the index after the release serves, and until then such a comment reads every version of
+  the document, which takes longest on a document of thousands. The job logs
+  `dispatch: built an owed index` with the index's name when it is done, and
+  `select indisvalid from pg_index where indexrelid = 'artifact_versions_session_lists'::regclass`
+  then answers true.
+time: 2026-12-31T23:20:00Z
+custom:
+  Issue: INFRA-7344

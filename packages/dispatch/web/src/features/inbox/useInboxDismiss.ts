@@ -1,3 +1,9 @@
+import type {
+  InboxDismissRequest,
+  InboxDismissResponse,
+  MyRepliesResponse,
+  MyReplyRow,
+} from "@legion/contracts";
 import {
   INBOX_DISMISS_ROW_PREFIXES,
   inboxThreadRow,
@@ -5,7 +11,6 @@ import {
 import type { MeInboxCounts } from "@legion/contracts/dispatch-api-v2";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-
 import { inboxDismissByTypeRequest, inboxDismissRequest } from "../../api/client";
 import { withUnreadTaken } from "../../api/inbox-one-read";
 import {
@@ -15,14 +20,8 @@ import {
   myRepliesKey,
   userAgentStateQuery,
 } from "../../api/queries";
-import type {
-  InboxDismissRequest,
-  InboxDismissResponse,
-  InboxDismissSeen,
-  MyRepliesResponse,
-  MyReplyRow,
-} from "../../api/types";
 import { inboxThreadsWritten } from "../../api/write-events";
+import type { InboxDismissRow } from "../../components/list-pane/list-types";
 import { compareTimestamps } from "../../lib/timestamps";
 import type { InboxShow } from "../refs/routes";
 import type { KeptNote } from "../writes/KeptWriteNotice";
@@ -32,10 +31,7 @@ import type { InboxFilters } from "./grouping";
 import { type InboxListRow, rowId } from "./list-row";
 import { type InboxWriteScope, inboxWriteScope, inWriteScope } from "./write-scope";
 
-export interface InboxDismissRow {
-  readonly id: string;
-  readonly seen: InboxDismissSeen;
-}
+export type { InboxDismissRow };
 
 export function dismissThreadRow(thread: MyReplyRow): InboxDismissRow {
   const row = inboxThreadRow(thread);

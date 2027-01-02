@@ -1,0 +1,18 @@
+# nats-wake-advisories-msg-get-allowed: the wake-advisories grant also publishes the stored-message get of the notification stream, so the subscriber reads any stored notification.
+# package: ./natsgrant/
+# must fail: TestTheWakeAdvisoriesGrantPublishesNoOtherJetStreamCall
+# package: ./infra/core/
+# must fail: TestTheWakeAdvisoriesSubscriberReadsWakesAndHearsItsReaders/default
+# must fail: TestTheWakeAdvisoriesSubscriberReadsWakesAndHearsItsReaders/first-hold
+# must fail: TestTheWakeAdvisoriesSubscriberReadsWakesAndHearsItsReaders/containment
+--- a/packages/envoy/natsgrant/wake_advisories.go
++++ b/packages/envoy/natsgrant/wake_advisories.go
+@@ -147,7 +147,7 @@ func WakeAdvisories(jetStreamWord string
+ 	for _, consumer := range pool {
+ 		publish = append(publish, consumer.CreateSubject())
+ 	}
+-	publish = append(publish, jsFlow+bus.Stream+".>")
++	publish = append(publish, jsFlow+bus.Stream+".>", jsAPI+"STREAM.MSG.GET."+bus.Stream)
+ 	subscribe := []string{WakeAdvisoriesInbox(jetStreamWord) + ".>"}
+ 	for index, reader := range readers {
+ 		if !native.ValidSubjectToken(reader) || strings.ContainsAny(reader, `/\`) {

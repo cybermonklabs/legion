@@ -1083,6 +1083,72 @@ func TestAnOwedPassIsAppliedAfterTheRestOnTheWholeDaemon(t *testing.T) {
 	}
 }
 
+type countedPasses struct {
+	*owedPassTimer
+	mu      sync.Mutex
+	reports []admit.PassReport
+}
+
+func (c *countedPasses) Passed(report admit.PassReport) {
+	c.mu.Lock()
+	c.reports = append(c.reports, report)
+	c.mu.Unlock()
+	c.owedPassTimer.Passed(report)
+}
+
+func (c *countedPasses) take() []admit.PassReport {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	taken := c.reports
+	c.reports = nil
+	return taken
+}
+
+func TestArrivalsWithinOneRestShareOneAdmissionPass(t *testing.T) {
+	t.Parallel()
+	const arrivals = 12
+	r := newLivenessRig(t, arrivals, 0, 0)
+	passes := &countedPasses{owedPassTimer: r.w.owedPasses}
+	r.w.admission.UseOwedPassTimer(passes)
+	r.apply("dispatch", "the-order", intake.RankOrder{Project: livenessProject, Seq: 1, Revision: 1, Keys: []string{}})
+	r.apply("controller", "the-tick", intake.ControllerTick{})
+	r.quiet()
+	rested := r.clock.Now().Add(owedPassRest)
+	before, _, _ := r.w.admission.OwedPasses()
+	passes.take()
+
+	for n := 1; n <= arrivals; n++ {
+		r.clock.Advance(owedPassRest / (arrivals + 1))
+		r.arrive(livenessKey(n), fmt.Sprintf("r%02d", n))
+	}
+	recorded, err := store.ReadOnly(t.Context(), r.w.pool, "read the issues recorded within the rest", func(ctx context.Context, tx pgx.Tx) ([]record.Issue, error) {
+		return record.NewStore().LiveIssues(ctx, tx, livenessProject)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recorded) != arrivals || !r.clock.Now().Before(rested) {
+		t.Fatalf("%d of %d arrivals are recorded %s before the rest ends, want every one while the pass is still to come",
+			len(recorded), arrivals, rested.Sub(r.clock.Now()))
+	}
+
+	r.runUntil(rested)
+	ran := passes.take()
+	if len(ran) != 1 {
+		t.Fatalf("%d arrivals within one rest of %s ran %d admission passes, want one: %+v", arrivals, owedPassRest, len(ran), ran)
+	}
+	if !ran[0].Owed || ran[0].Paid != before+arrivals {
+		t.Fatalf("the pass after the rest is %+v, want the owed pass, paying the %d owed before the arrivals and their %d", ran[0], before, arrivals)
+	}
+	if holders := r.holders(); len(holders) != arrivals {
+		t.Fatalf("the one pass started %v, want all %d arrivals", holders, arrivals)
+	}
+	r.runFor(time.Minute)
+	if more := passes.take(); len(more) != 0 {
+		t.Fatalf("%d more passes ran in the minute after the arrivals' pass, want none: %+v", len(more), more)
+	}
+}
+
 func TestAdmissionRecoveryDoesNotPostponeAReopenedRootsOwedPass(t *testing.T) {
 	t.Parallel()
 	const root = "LEGION-205"

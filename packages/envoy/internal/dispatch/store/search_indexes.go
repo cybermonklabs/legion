@@ -225,7 +225,7 @@ func (s *Store) acquireIndexBuildSession(ctx context.Context, conns connAcquirer
 	if err := s.locking.PinSession(ctx, conn); err != nil {
 		return nil, errors.Join(err, s.freeKeyThenClose(ctx, pooled, key, "the index build lock"))
 	}
-	if _, err := conn.Exec(ctx, `select set_config('client_connection_check_interval', '0', false), set_config('application_name', $1, false)`, pgx.QueryExecModeExec, IndexBuildApplication); err != nil {
+	if _, err := conn.Exec(ctx, indexBuildSession, pgx.QueryExecModeExec, IndexBuildApplication); err != nil {
 		return nil, errors.Join(err, s.freeKeyThenClose(ctx, pooled, key, "the index build lock"))
 	}
 	return pooled, nil
@@ -290,6 +290,10 @@ func (s *Store) buildSearchIndexesWith(ctx context.Context, indexes []SearchInde
 			return built, deferredIndexBuild{reasons: []error{fmt.Errorf("the background pass changes the definition of the search index %s", index.Name)}}
 		}
 		if catalog.replaced() && catalog.nextBuilt() && catalog.old == searchIndexMissing {
+			if err := giveSearchIndexesStatistics(ctx, conn, searchIndexNext(index.Name)); err != nil {
+				failedIndex = index.Name
+				return built, err
+			}
 			if err := s.swapSearchIndex(ctx, conn, locking, index.Name); err != nil {
 				failedIndex = index.Name
 				return built, err
@@ -305,7 +309,7 @@ func (s *Store) buildSearchIndexesWith(ctx context.Context, indexes []SearchInde
 			}
 			keysTaken = true
 		}
-		if err := deferToIndexBuildKeys(ctx, conn, owedIndexBuildKey, deferredIndexBuildKey, meaningGraphBuildsKey); err != nil {
+		if err := deferToIndexBuildKeys(ctx, conn, owedIndexBuildKey, meaningGraphBuildsKey); err != nil {
 			return built, err
 		}
 		if err := deferToPartialIndexBuilds(ctx, conn); err != nil {
@@ -406,6 +410,10 @@ func (s *Store) buildSearchIndexesWith(ctx context.Context, indexes []SearchInde
 			}
 		}
 		if swap {
+			if err := giveSearchIndexesStatistics(ctx, conn, target); err != nil {
+				failedIndex = index.Name
+				return built, err
+			}
 			if err := s.swapSearchIndex(ctx, conn, locking, index.Name); err != nil {
 				failedIndex = index.Name
 				return built, err
@@ -421,7 +429,46 @@ func (s *Store) buildSearchIndexesWith(ctx context.Context, indexes []SearchInde
 			return built, err
 		}
 	}
-	return built, nil
+	return built, giveSearchIndexesStatistics(ctx, conn, searchIndexNamesOf(ranking.needs(indexes))...)
+}
+
+const searchIndexesLackStatisticsSQL = `select exists (select from pg_index i
+	join pg_class c on c.oid = i.indexrelid
+	join pg_namespace n on n.oid = c.relnamespace
+	join pg_am m on m.oid = c.relam and m.amname <> 'bm25'
+	join pg_attribute a on a.attrelid = c.oid and a.attnum between 1 and i.indnkeyatts and i.indkey[a.attnum - 1] = 0
+	where i.indrelid = to_regclass('search_items') and c.relname = any($1::text[]) and ` + searchIndexReadable + `
+	  and c.reltuples > 0 and has_column_privilege(c.oid, a.attnum, 'select')
+	  and not exists (select from pg_stats s where s.schemaname = n.nspname and s.tablename = c.relname and s.attname = a.attname))`
+
+func searchIndexesLackStatistics(ctx context.Context, q Queryer, names []string) (lack bool, err error) {
+	if err := q.QueryRow(ctx, searchIndexesLackStatisticsSQL, names).Scan(&lack); err != nil {
+		return false, fmt.Errorf("read whether the search indexes on an expression have statistics: %w", err)
+	}
+	return lack, nil
+}
+
+const searchIndexesAnalyzedLine = "dispatch: analyzed search_items, since a search index on an expression had no statistics"
+
+func giveSearchIndexesStatistics(ctx context.Context, conn *pgx.Conn, names ...string) error {
+	lack, err := searchIndexesLackStatistics(ctx, conn, names)
+	if err != nil || !lack {
+		return err
+	}
+	started := time.Now()
+	if err := analyzeForIndexes(ctx, conn, "search_items"); err != nil {
+		return err
+	}
+	slog.Info(searchIndexesAnalyzedLine, "took", time.Since(started).String())
+	return nil
+}
+
+func searchIndexNamesOf(indexes []SearchIndex) []string {
+	names := make([]string, len(indexes))
+	for i, index := range indexes {
+		names[i] = index.Name
+	}
+	return names
 }
 
 func setApplicationName(ctx context.Context, conn *pgx.Conn, name string) error {
@@ -739,10 +786,7 @@ func (s *Store) searchIndexesMissingFor(ctx context.Context, q Queryer) ([]missi
 	if err != nil {
 		return nil, err
 	}
-	var names []string
-	for _, index := range ranking.needs(searchIndexes) {
-		names = append(names, index.Name)
-	}
+	names := searchIndexNamesOf(ranking.needs(searchIndexes))
 	if err := q.QueryRow(ctx, missingIndexesOfSearchItemsSQL, names).Scan(&names); err != nil {
 		return nil, fmt.Errorf("read which search indexes are missing: %w", err)
 	}
@@ -751,7 +795,8 @@ func (s *Store) searchIndexesMissingFor(ctx context.Context, q Queryer) ([]missi
 
 // SearchIndexesReady is whether BuildSearchIndexes has nothing to do: each of searchIndexes is on
 // search_items valid, ready and live under its name with the definition this build builds, and no
-// index stands under a swap's other names (searchIndexCatalog's settled). The boot builds nothing
+// index stands under a swap's other names (searchIndexCatalog's settled), and each index on an
+// expression but a bm25 index has statistics where it holds rows. The boot builds nothing
 // where it holds, and the background build's task ends on it; a search of the present reads an
 // index of another definition under the name all the same (missingSearchIndexes).
 func (s *Store) SearchIndexesReady(ctx context.Context) (bool, error) {
@@ -759,13 +804,15 @@ func (s *Store) SearchIndexesReady(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	for _, index := range ranking.needs(searchIndexes) {
+	needed := ranking.needs(searchIndexes)
+	for _, index := range needed {
 		catalog, err := searchIndexCatalogOn(ctx, s.Pool, index)
 		if err != nil || !catalog.settled() {
 			return false, err
 		}
 	}
-	return true, nil
+	lack, err := searchIndexesLackStatistics(ctx, s.Pool, searchIndexNamesOf(needed))
+	return err == nil && !lack, err
 }
 
 func (s *Store) SearchItemsSize(ctx context.Context) (int64, error) {

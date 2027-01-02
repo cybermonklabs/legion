@@ -14,23 +14,23 @@ import {
 import { useNavigate } from "react-router-dom";
 import { whoAmIQuery } from "../../api/queries";
 import { abortOnReaderAct, focusForFollowing } from "../../components/reader-acts";
+import { useMediaQuery } from "../../hooks/useDialog";
+import { focusIsLoose, focusOnDocument, watchPageMainLandings } from "../../lib/roving";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
 import { PublishedReferenceNames, type PublishedReferences } from "../refs/reference-names";
 import { EVENT_FRESH } from "../refs/reference-queries";
-import { focusIsLoose, focusOnDocument, watchPageMainLandings } from "../shell/roving";
-import { useMediaQuery } from "../shell/useDialog";
 import { pointMarks } from "./current-point";
 import { ChangeDraftsProvider } from "./DecisionActions";
 import { type FocusedNode, isBlurringKeptSlot, useSetFocusedNode } from "./focused-node";
 import {
   bringOnScreen,
-  FOOT_BOX,
   FOOT_HEIGHT_PROPERTY,
   IDENTITY_HEIGHT_PROPERTY,
   inRoom,
+  KEEPS_FACTS,
 } from "./identity-block";
 import { pathToTarget } from "./issue-address";
 import type { TreeNode } from "./issue-tree";
@@ -1213,18 +1213,27 @@ export function useReleaseFocus({
       inBox.current?.abort();
       if (to instanceof Node && tree.contains(to)) return;
       if (to instanceof Element && to.closest(DETAILS_OR_PHONE_THREAD) !== null) return;
-      const box = to instanceof Element ? to.closest<HTMLElement>(FOOT_BOX) : null;
+      const box = to instanceof Element ? to.closest<HTMLElement>(KEEPS_FACTS) : null;
       if (box === null) {
         setFocusedNode(undefined);
         return;
       }
       const watch = new AbortController();
       inBox.current = watch;
+      const inTheBox = (next: EventTarget | null) => next instanceof Node && box.contains(next);
       box.addEventListener(
         "focusout",
         (event) => {
           const next = event.relatedTarget;
-          if (!(next instanceof Node && box.contains(next))) keep(tree, next);
+          if (inTheBox(next)) return;
+          if (next !== null) {
+            keep(tree, next);
+            return;
+          }
+          queueMicrotask(() => {
+            const settled = document.activeElement;
+            if (!watch.signal.aborted && !inTheBox(settled)) keep(tree, settled);
+          });
         },
         { signal: watch.signal }
       );

@@ -1,9 +1,9 @@
-import type { MessageDeliveryMode } from "@legion/contracts";
+import type { CommentWithTrees, MessageDeliveryMode } from "@legion/contracts";
 import { DELIVERY_CAPABILITIES } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_LIVE_VIEW_MESSAGE_SOURCE } from "@legion/contracts/dispatch-api-limits";
 import {
   Button,
-  Icon,
+  CONTROL_GAP,
   Select,
   SelectItem,
   SelectPopup,
@@ -22,16 +22,16 @@ import {
 } from "react";
 import { Link } from "react-router-dom";
 
-import { ApiError, agentMessageRequest, apiErrorMessage, interruptRequest } from "../../api/client";
-import { agentMessagesQuery, whoAmIQuery } from "../../api/queries";
+import { ApiError, apiErrorMessage, directPostRequest, interruptRequest } from "../../api/client";
+import { agentCommentsQuery, whoAmIQuery } from "../../api/queries";
 import { useReadBound } from "../../api/read-bound";
-import type { Message } from "../../api/types";
 import { ContextRing } from "../../components/ContextRing";
 import { pressOfWrite } from "../../components/focus-place";
 import { PinButton } from "../../components/PinButton";
 import { AgentListRefilling } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useHoldUntilDrawn } from "../../components/useHoldUntilDrawn";
+import { DIALOG_RETURN_ATTRIBUTE } from "../../hooks/useDialog";
 import { useFootInset } from "../../hooks/useFootInset";
 import { useUserPreference } from "../../hooks/userPreference";
 import {
@@ -62,7 +62,6 @@ import { AgentName, AgentUnresponsiveNote, useAgentText } from "../refs/AgentNam
 import { useAgentStates } from "../refs/agent-registry";
 import { sessionMachineAndHost } from "../refs/session-machine";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
-import { DIALOG_RETURN_ATTRIBUTE } from "../shell/useDialog";
 import { doubtedNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { STOPPED_TURN_STOP_WORDS } from "../writes/write-words";
@@ -88,7 +87,7 @@ import type { LineHold } from "./use-live-follow";
 import { type SwitchRequest, switchMessageInput, useSessionSwitch } from "./use-session-switch";
 import { type AgentStreamStatus, useAgentStream } from "./useAgentStream";
 
-type Presence = AgentStreamStatus | "not-listed";
+type Presence = AgentStreamStatus | "not-listed" | "silent";
 
 export const LEFT_LIST_WORDS = "The live session list no longer holds this session";
 
@@ -119,6 +118,7 @@ const STATUS: Record<Presence, PresenceView> = {
     title: LEFT_LIST_WORDS,
   },
   reconnecting: connectionPresence(connectionDotConnecting, "Reconnecting"),
+  silent: connectionPresence(connectionDotFailed, "The agent does not answer"),
   unavailable: connectionPresence(
     connectionDotFailed,
     "This session's conversation is unavailable"
@@ -129,9 +129,11 @@ type ListFact = "gone" | "unresponsive";
 
 function livePresence(
   status: AgentStreamStatus,
+  silent: boolean,
   listFact: ListFact | undefined
 ): Presence | undefined {
   if (status !== "live" && status !== "connecting") return status;
+  if (silent) return "silent";
   if (listFact === "unresponsive") return undefined;
   return listFact === "gone" ? "not-listed" : status;
 }
@@ -144,6 +146,9 @@ export const NOT_ANSWERING_EMPTY_TEXT = `${NOT_ANSWERING_WHY} Nothing appears he
 export const NOT_ANSWERING_NOTICE = `${NOT_ANSWERING_WHY} No new turns arrive until it answers.`;
 
 export const NOT_ANSWERING_GAP_NOTICE = `${NOT_ANSWERING_WHY} Records may be missing. Nothing the session streams appears here until it answers.`;
+
+export const SILENT_AGENT_TEXT =
+  "The agent's program does not answer. It has not ended. What you send reaches it when it answers again.";
 
 export const MISSED_HEARTBEATS_TEXT =
   "This session has missed its heartbeats, so the live session list marks it unresponsive. It has not ended.";
@@ -167,19 +172,21 @@ const LIST_FACT_TEXT: Record<ListFact, string> = {
 
 function silenceTexts(
   relaySilent: boolean,
+  silent: boolean,
   streamed: boolean,
   listFact: ListFact | undefined
 ): SilenceTexts | undefined {
   const listed = listFact === undefined ? undefined : LIST_FACT_TEXT[listFact];
-  if (!relaySilent) return listed === undefined ? undefined : { empty: listed, notice: listed };
-  const notice = streamed ? NOT_ANSWERING_GAP_NOTICE : NOT_ANSWERING_NOTICE;
-  if (listed === undefined) {
-    return { empty: NOT_ANSWERING_EMPTY_TEXT, notice };
-  }
-  return {
-    empty: `${NOT_ANSWERING_EMPTY_TEXT} ${listed}`,
-    notice: `${notice} ${listed}`,
-  };
+  if (!relaySilent && !silent)
+    return listed === undefined ? undefined : { empty: listed, notice: listed };
+  const { empty, notice } = relaySilent
+    ? {
+        empty: NOT_ANSWERING_EMPTY_TEXT,
+        notice: streamed ? NOT_ANSWERING_GAP_NOTICE : NOT_ANSWERING_NOTICE,
+      }
+    : { empty: SILENT_AGENT_TEXT, notice: SILENT_AGENT_TEXT };
+  if (listed === undefined) return { empty, notice };
+  return { empty: `${empty} ${listed}`, notice: `${notice} ${listed}` };
 }
 
 const MODE_ORDER: Record<MessageDeliveryMode, number> = { aside: 1, btw: 2, steer: 0 };
@@ -221,6 +228,7 @@ export function AgentConversationPage({
 
   const {
     conversation,
+    fromLauncherLog,
     hasReplayOrCommands,
     history,
     pictureReports,
@@ -293,8 +301,14 @@ export function AgentConversationPage({
       : agent === undefined && seenListed === sessionId
         ? "gone"
         : undefined;
-  const shown = livePresence(status, listFact);
-  const texts = silenceTexts(responding === false, conversation.messages.length > 0, listFact);
+  const silent = status === "live" && turn?.silent === true;
+  const shown = livePresence(status, silent, listFact);
+  const texts = silenceTexts(
+    responding === false,
+    silent,
+    conversation.messages.length > 0,
+    listFact
+  );
   const settings = sessionSettingsView(conversation, responding, replays);
   const taken = useMemo(() => (agent === undefined ? [] : deliveryCapabilities(agent)), [agent]);
   const modes = useMemo(
@@ -311,12 +325,12 @@ export function AgentConversationPage({
   const commands =
     mode === "btw" || listed === undefined || listed.length === 0 ? undefined : listed;
 
-  const stored = useQuery(agentMessagesQuery(sessionId));
+  const stored = useQuery(agentCommentsQuery(sessionId));
   const viewer = useQuery(whoAmIQuery()).data;
   const sessionSwitch = useSessionSwitch(sessionId, stored.data);
   const [ownSendCount, setOwnSendCount] = useState(0);
   const queryClient = useQueryClient();
-  const switchWrite = useKeyedWrite<Message, { request: SwitchRequest; session: string }>({
+  const switchWrite = useKeyedWrite<CommentWithTrees, { request: SwitchRequest; session: string }>({
     inline: true,
     label: ({ request }) =>
       request.kind === "model"
@@ -324,10 +338,10 @@ export function AgentConversationPage({
         : `Switch ${label}'s thinking level to ${request.value}`,
     onSuccess: (_message, { session }) => {
       if (session === sessionId) setOwnSendCount((previous) => previous + 1);
-      void queryClient.invalidateQueries({ queryKey: agentMessagesQuery(session).queryKey });
+      void queryClient.invalidateQueries({ queryKey: agentCommentsQuery(session).queryKey });
     },
     target: ({ session }) => `session:${session}`,
-    request: ({ request, session }) => agentMessageRequest(session, switchMessageInput(request)),
+    request: ({ request, session }) => directPostRequest(session, switchMessageInput(request)),
   });
   const [stopPress, setStopPress] = useState<{
     turnId: string;
@@ -373,7 +387,7 @@ export function AgentConversationPage({
       switch (answer?.outcome) {
         case "stopped":
           holdUntilTurnEnds(press);
-          void queryClient.invalidateQueries({ queryKey: agentMessagesQuery(sessionId).queryKey });
+          void queryClient.invalidateQueries({ queryKey: agentCommentsQuery(sessionId).queryKey });
           result = "The turn stopped.";
           break;
         case "nothing_to_stop":
@@ -400,7 +414,7 @@ export function AgentConversationPage({
     setStopPress((press) => (press === null ? null : { ...press, result }));
   };
   const sends = useSessionSends(sessionId, () => setOwnSendCount((previous) => previous + 1));
-  const [, holdThroughRead] = useReadBound(agentMessagesQuery(sessionId).queryKey);
+  const [, holdThroughRead] = useReadBound(agentCommentsQuery(sessionId).queryKey);
   const [againReads, setAgainReads] = useState<ReadonlySet<string>>(() => new Set());
   useSessionSendLandings(sessionId, (send, _answer, readBack) => {
     const turn = sentAgainTurn(send.mutationKey);
@@ -480,11 +494,14 @@ export function AgentConversationPage({
           ← Agents
         </Link>
         {}
-        <h1 className={`min-w-0 truncate text-lg font-semibold ${textPrimaryOnCanvas}`}>
+        <h1
+          className={`min-w-0 truncate text-xl font-semibold ${textPrimaryOnCanvas}`}
+          title={label}
+        >
           <AgentName kind="static" sessionId={sessionId} storedTitle={undefined} />
         </h1>
         {presence === undefined ? null : (
-          <span className="flex items-center gap-1.5" title={presence.title}>
+          <span className="flex items-center gap-2" title={presence.title}>
             <span
               aria-hidden="true"
               className={`inline-block h-2 w-2 rounded-full ${presence.dot}`}
@@ -520,7 +537,7 @@ export function AgentConversationPage({
           pinned={pinned}
           title={pinned ? "Unpin agent" : "Pin agent"}
         />
-        <div className="ml-auto flex shrink-0 items-center gap-2">
+        <div className={`ml-auto flex shrink-0 items-center ${CONTROL_GAP}`}>
           {paneHasRoom ? (
             <span className={paneFits ? "flex" : "invisible flex"}>
               <Button
@@ -528,7 +545,6 @@ export function AgentConversationPage({
                 aria-expanded={paneShown}
                 data-testid="agent-activity-toggle"
                 onClick={() => setPaneOpen(!paneOpen)}
-                variant="secondary-compact"
               >
                 Activity
               </Button>
@@ -598,6 +614,7 @@ export function AgentConversationPage({
           }
           replayCount={replays}
           replayedIds={replayedIds}
+          reportsSaved={fromLauncherLog || agent?.capabilities?.includes("acp") === true}
           resetKey={sessionId}
           rowsSince={rowsSince}
           sendAgain={{ pending: sendingAgain, press: onSend }}
@@ -649,7 +666,6 @@ export function AgentConversationPage({
                 sizing="content"
               >
                 <SelectValue />
-                <Icon name="chevron-down" />
               </SelectTrigger>
               <SelectPopup align="start" aria-label="Delivery modes">
                 {modes.map((candidate) => (

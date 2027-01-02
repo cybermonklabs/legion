@@ -7,13 +7,14 @@ import { http } from "msw";
 import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import ConversationTreeTab from "./ConversationTreeTab";
 import type { ConversationNode } from "./conversation-wire";
 import {
   askReadOf,
   conversationPage,
+  READ_MARK_ANSWERS,
   READER,
   sampleAsks,
   sampleNodes,
@@ -46,6 +47,7 @@ async function withLongTree(body: (user: UserEvent) => Promise<void>): Promise<v
     defaultOptions: { mutations: { retry: false }, queries: { retry: false, retryDelay: 0 } },
   });
   answerRequests(
+    ...READ_MARK_ANSWERS,
     http.get("/api/v1/issues/:key/asks", () => Response.json(sampleAsks(nodes))),
     http.get("/api/v1/issues/:key/collaborators", () => Response.json([])),
     http.get("/api/v2/users", () => Response.json({ items: [], limit: 200, offset: 0, total: 0 })),

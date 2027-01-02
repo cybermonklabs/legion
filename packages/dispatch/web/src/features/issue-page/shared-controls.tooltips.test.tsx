@@ -243,7 +243,7 @@ function answerDefaults(stalledSeen?: number): void {
     entries: [],
     open_questions: [],
   });
-  stubs.getIssueSubscribers.mockResolvedValue([]);
+  stubs.getIssueSubscribers.mockResolvedValue({ rows: [] });
   stubs.getProjectLabels.mockResolvedValue({ labels: [] });
   stubs.getReferences.mockResolvedValue({
     edges: [],
@@ -1607,17 +1607,12 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
     ),
     [
       "acme/api",
-      "acme/api",
-      "Inherited or the project's default",
       "acme/web, inherited or the project's default",
-      "",
       "acme/app",
-      "acme/app",
-      "Inherited or the project's default",
       "acme/site, inherited or the project's default",
     ],
   ],
-  [repoNothingResolved, [""]],
+  [repoNothingResolved, []],
   [componentsWithPicker, []],
   [componentPickerSaving, []],
   [
@@ -1974,7 +1969,7 @@ test("inside NoTooltips a fact that only a title held is drawn", async () => {
         ["Original", "Show the rewrite (w)"],
         ["Rewrite failed", `${REWRITE_FAILED_REASON} Try again (r)`],
       ] as const) {
-        expect(scope.getByRole("button", { description, name })).toBeTruthy();
+        expect(scope.getByRole("button", { name })).toHaveAccessibleDescription(description);
       }
     }
   );

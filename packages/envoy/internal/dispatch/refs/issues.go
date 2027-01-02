@@ -33,8 +33,8 @@ var issueAncestorsStatement = `select ` + IssueAncestorsTerm(`(select parent_key
 
 func IssueAncestorsTerm(parent string) string {
 	return `(with recursive ancestors as (
-			select p.key, p.parent_key, 1 as depth
-			from issues p where p.key = ` + parent + `
+			select first.key, first.parent_key, 1 as depth
+			from issues first where first.key = ` + parent + `
 			union
 			select n.key, n.parent_key, a.depth + 1
 			from issues n join ancestors a on n.key = a.parent_key
@@ -94,6 +94,15 @@ func issuesUnder(root, andRoot, andChild string) string {
    select key from issues where key = ` + root + andRoot + `
    union select child.key from issues child join subtree parent on child.parent_key = parent.key` + andChild + `
   ) select key from subtree)`
+}
+
+// VisibleIssuesUnder walks the root and its descendants through issues the actor and viewer may read.
+func VisibleIssuesUnder(root, actorParam, viewerParam string) string {
+	seen := func(alias string) string {
+		return ` and ` + VisibleKind("issue", alias+".key", actorParam) +
+			` and ` + access.ProjectClause(alias+".project_key", viewerParam)
+	}
+	return issuesUnder(root, seen("issues"), seen("child"))
 }
 
 func IssueDescendants(ctx context.Context, q store.Queryer, who model.Actor, key string) ([]string, error) {

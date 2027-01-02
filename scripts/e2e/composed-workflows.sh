@@ -79,7 +79,7 @@ else
   for item in "${selected_cases[@]}"; do
     case "$item" in
       readers) readers_case=1 ;;
-      child-wait-defaults|needs|unplanned-takeover|handover|subset|outside-verified-close|outside-backlog|launch-identity|review-pass-first|review-pass-merge-only|review-pass-ci-ok|review-pass-ci-ok-after-merge|nested-join|pod-plan-to-close) ;;
+      child-wait-defaults|needs|unplanned-takeover|handover|subset|outside-verified-close|outside-backlog|launch-identity|review-pass-first|review-pass-merge-only|review-pass-ci-ok|review-pass-ci-ok-after-merge|nested-join|pod-plan-to-close|cancel-last-task) ;;
       upgrade) upgrade_case=1 ;;
       index|identity|views|disposition)
         refuse_input "case $item is not available in this driver" ;;
@@ -170,6 +170,20 @@ upgrade_runfile() {
     *) printf '%s\n' "$TEST_SRCDIR/$1" ;;
   esac
 }
+
+if [[ -n "$readers_case$upgrade_case" && -n "${LEGION_E2E_COVERED_MIGRATIONS_DISPATCH:-}" ]]; then
+  LEGION_E2E_COVERED_MIGRATIONS_DISPATCH=$(upgrade_runfile "$LEGION_E2E_COVERED_MIGRATIONS_DISPATCH")
+  export LEGION_E2E_COVERED_MIGRATIONS_DISPATCH
+elif [[ -n "$readers_case$upgrade_case" ]]; then
+  # shellcheck source-path=SCRIPTDIR source=lib/merge-base.sh
+  . "$root/scripts/e2e/lib/merge-base.sh"
+  covered_commit=9e0815693078eba7e6fe1b0866ff832db26866f0
+  fetch_base_commit "$root" "$covered_commit"
+  mkdir "$scratch/covered"
+  git -C "$root" archive "$covered_commit" | tar -xf - -C "$scratch/covered"
+  go -C "$scratch/covered/packages/envoy" build -tags testhooks -o "$scratch/covered-dispatch" ./cmd/dispatch
+  export LEGION_E2E_COVERED_MIGRATIONS_DISPATCH=$scratch/covered-dispatch
+fi
 
 upgrade_built_client() {
   local proof_evidence=$1 release=$2 built identity client_root files commit tree
@@ -574,7 +588,7 @@ else
     jq -e --arg item "$item" '.case == $item and .complete == true' "$evidence/$item-complete.json" >/dev/null ||
       fail "incomplete case $item"
     case "$item" in
-      child-wait-defaults|needs|unplanned-takeover|handover|subset|outside-verified-close|outside-backlog|launch-identity|review-pass-first|review-pass-merge-only|review-pass-ci-ok|review-pass-ci-ok-after-merge|nested-join|pod-plan-to-close)
+      child-wait-defaults|needs|unplanned-takeover|handover|subset|outside-verified-close|outside-backlog|launch-identity|review-pass-first|review-pass-merge-only|review-pass-ci-ok|review-pass-ci-ok-after-merge|nested-join|pod-plan-to-close|cancel-last-task)
         jq -e '. as $case |
           ($case.starts | length > 0) and ($case.reports | length > 0) and
           all($case.reports[]; . as $report |

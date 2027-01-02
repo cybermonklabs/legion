@@ -563,6 +563,7 @@ async function bootDirectSession(
     readonly accept?: (count: number, messageID: string) => AcceptAnswer | Promise<AcceptAnswer>;
     readonly storedBefore?: StoredSend;
     readonly replyRefusal?: (count: number) => Response | undefined;
+    readonly beforeReply?: () => Promise<void>;
     readonly entries?: readonly unknown[];
     readonly branch?: readonly unknown[];
     readonly appendEntry?: TestPi["appendEntry"];
@@ -642,6 +643,7 @@ async function bootDirectSession(
           else replyWaiters.push(waiter);
         }
         const key = new Headers(init?.headers).get("Idempotency-Key");
+        await options.beforeReply?.();
         const refusal = options.replyRefusal?.(replies.length);
         if (refusal !== undefined) {
           if (key !== null) refusal.headers.set("Idempotency-Key", key);
@@ -2601,6 +2603,9 @@ function sessionSignedAs(
   return (token === undefined ? undefined : minted.get(token)) ?? `unminted: ${authorization}`;
 }
 
+const heldRelayToken = (session: string) =>
+  heldTokenFor(process.env, session, { paths: ["legacy"] });
+
 function stubBroker(label: string) {
   const secrets = mkdtempSync(join(tmpdir(), `envoy-${label}-broker-`));
   const identityFile = join(secrets, "projected-token");
@@ -4219,11 +4224,13 @@ describe("envoy OMP extension", () => {
         append.mockRestore();
         await clock.stepping("the host to resume", switchTo("ses_delivery", "resume"), 60_000, 10);
         if (!shutsDown) {
-          await clock.steps(5_000, 250);
-          expect({ stored: stored.get("ses_delivery"), isLastAnswered: last.answered }).toEqual({
-            stored: 0,
-            isLastAnswered: false,
-          });
+          await clock.steppingUntil(
+            "Dispatch to store the resumed session's 0",
+            () => stored.get("ses_delivery") === 0,
+            30_000,
+            250
+          );
+          expect(last.answered).toBe(false);
         }
       });
       if (shutsDown) {
@@ -7189,7 +7196,7 @@ describe("envoy OMP extension", () => {
     globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());
       const body = init?.body == null ? undefined : JSON.parse(init.body.toString());
-      requests.push({ path: url.pathname, body });
+      if (url.pathname.startsWith("/v1/")) requests.push({ path: url.pathname, body });
       if (url.pathname === "/v1/roles/set") {
         const role = typeof body?.role === "string" ? body.role : "";
         return response({
@@ -8635,7 +8642,8 @@ describe("envoy OMP extension", () => {
 
       const moved = sessionContext(fresh);
       await fixture.handlers.get("session_switch")?.({ reason: "new" }, moved);
-      expect(unregistered.flat()).toContain(alerts);
+      const ofFresh = registrations.filter((call) => call.session === fresh);
+      expect(ofFresh.flatMap(({ topics }) => topics)).not.toContain(alerts);
       expect(await followedTopics(fixture.tools, moved)).not.toContain(alerts);
       expect(registrations.some((call) => call.session === fresh)).toBe(true);
       await fixture.handlers.get("session_shutdown")?.({}, moved);
@@ -13193,13 +13201,14 @@ describe("envoy OMP extension", () => {
     expect(holders.get(role)).toBe("ses_ab");
   });
 
-  test("an abandoned hold whose session another process heartbeats again is the newer holder: refused once seen, never taken back", async () => {
+  test("an abandoned hold whose session another process claims again is the newer holder: refused once seen, never taken back", async () => {
     const role = "legion-controller";
     const {
       fixture,
       live,
       context,
       holders,
+      holderInstances,
       lastSeen,
       claimSessions,
       refuseRegistrations,
@@ -13229,6 +13238,7 @@ describe("envoy OMP extension", () => {
     const waiting = claimSessions.filter((claim) => claim === `${role}@ses_ah_c`).length;
     expect(waiting).toBe(2);
     lastSeen.set("ses_ah", (lastSeen.get("ses_ah") ?? 1) + 1);
+    holderInstances.set(role, "another-process");
     await ticks(3);
     expect(claimSessions.filter((claim) => claim === `${role}@ses_ah_c`).length).toBe(waiting + 1);
     holders.delete(role);
@@ -13338,7 +13348,7 @@ describe("envoy OMP extension", () => {
         context,
         handedBack,
         holders,
-        lastSeen,
+        holderInstances,
         roleTool,
         failHandBacks,
         gateRoleRead,
@@ -13358,7 +13368,7 @@ describe("envoy OMP extension", () => {
       fixture.pi.appendEntry("envoy-role-claim", { role });
       await fixture.handlers.get("session_switch")?.({ reason: "resume" }, resumed);
       expect(holders.get(role)).toBe("ses_nr");
-      lastSeen.set("ses_nr", (lastSeen.get("ses_nr") ?? 1) + 1);
+      holderInstances.set(role, "another-process");
 
       const stallLogged = Promise.withResolvers<void>();
       const stopStallSink = logger.registerLogSink((entry) => {
@@ -17976,6 +17986,48 @@ describe("envoy OMP extension", () => {
       });
     }
 
+    for (const [name, askId] of [
+      ["mention of a session", null],
+      ["reply on an ask", "0b3c7f4e-6a51-4c55-9d8e-2f6a1d3b9c10"],
+    ] as const) {
+      // If this test fails because it is brittle, delete it.
+      test(`the cards of a ${name} show the agent the comment's id, and its edit time and its attempt where they are set`, async () => {
+        const slug = `identity-card-${name.replaceAll(" ", "-")}`;
+        const { agent, delivered, fixture } = await bootDirectSession(slug);
+        const editedAt = "2026-09-30T00:05:00Z";
+        const copies = [
+          { attempt: undefined, editedAt: undefined },
+          { attempt: "1", editedAt: undefined },
+          { attempt: undefined, editedAt },
+          { attempt: "2", editedAt },
+        ];
+
+        for (const [index, copy] of copies.entries()) {
+          const envelope = JSON.parse(
+            commentEnvelope("steer", `${slug}-${index}`, {
+              attempt: Number(copy.attempt ?? 1),
+              issueKey: "CORE-1",
+            })
+          );
+          const { event, delivery } = JSON.parse(envelope.payload);
+          Object.assign(event.payload, { ask_id: askId, edited_at: copy.editedAt ?? null });
+          envelope.payload = JSON.stringify(
+            copy.attempt === undefined ? event : { event, delivery }
+          );
+          agent.push(JSON.stringify(envelope));
+          await delivered(index + 1);
+        }
+
+        expect(
+          fixture.deliveries.map(({ content }) => ({
+            id: /^ +(?:comment|id): ([0-9a-f-]{36})$/m.exec(String(content))?.[1],
+            attempt: /^ {4}attempt: (\d+)$/m.exec(String(content))?.[1],
+            editedAt: /^ +edited_at: "(.+)"$/m.exec(String(content))?.[1],
+          }))
+        ).toEqual(copies.map((copy) => ({ id: DIRECT_MESSAGE_ID, ...copy })));
+      });
+    }
+
     for (const [index, [frameMode, storedMode, options]] of (
       [
         ["steer", "steer", {}],
@@ -19501,6 +19553,7 @@ describe("envoy OMP extension", () => {
             messageID: string
           ) => AcceptAnswer | Promise<AcceptAnswer>;
           readonly beforeAccept?: (messageID: string) => Promise<void>;
+          readonly beforeReply?: () => Promise<void>;
           readonly beforeSend?: (content: unknown) => void;
           readonly dispatch?: (
             url: URL,
@@ -19519,6 +19572,7 @@ describe("envoy OMP extension", () => {
           sendUserInput: async () => ({ handled: "prompt" }),
           ...(options.accept !== undefined && { accept: options.accept }),
           ...(options.beforeAccept !== undefined && { beforeAccept: options.beforeAccept }),
+          ...(options.beforeReply !== undefined && { beforeReply: options.beforeReply }),
           ...(options.beforeSend !== undefined && { beforeSend: options.beforeSend }),
           ...(options.dispatch !== undefined && { dispatch: options.dispatch }),
           ...(options.hostSessionID !== undefined && { hostSessionID: options.hostSessionID }),
@@ -20394,7 +20448,7 @@ describe("envoy OMP extension", () => {
           agent.push(directDispatchEnvelope("steer", "shell-command-broker-left-while-running"));
           await loopRunning(started);
           await moveHost(fixture, other);
-          expect(heldTokenFor(process.env, "ses_delivery")?.session).toBe("ses_delivery");
+          expect(heldRelayToken("ses_delivery")?.session).toBe("ses_delivery");
           writeFileSync(go, "");
           await settled("the reply to the command", replied(1));
 
@@ -20413,7 +20467,7 @@ describe("envoy OMP extension", () => {
             { reason: "new" },
             { ...sessionContext("ses_later"), cwd: other }
           );
-          expect(heldTokenFor(process.env, "ses_delivery")).toBeUndefined();
+          expect(heldRelayToken("ses_delivery")).toBeUndefined();
         } finally {
           broker.stop();
         }
@@ -20431,7 +20485,7 @@ describe("envoy OMP extension", () => {
               accept: async (count) => {
                 if (count > 1) return { accepted: true, body: "!printf hi" };
                 await move.fire?.();
-                heldInAccept.push(heldTokenFor(process.env, "ses_delivery")?.session);
+                heldInAccept.push(heldRelayToken("ses_delivery")?.session);
                 return { status: 503 };
               },
               dispatch: broker.trade,
@@ -20560,6 +20614,34 @@ describe("envoy OMP extension", () => {
         expect(movedSessionFrames()).toEqual([]);
       });
 
+      test("shutdown waits for Dispatch to accept the stopped command's reply", async () => {
+        const held = Promise.withResolvers<void>();
+        const { agent, context, fixture, loopRunning, replied, work } = await bootShellSession(
+          "shell-command-shutdown-post",
+          {
+            accept: () => ({ accepted: true, body: "!echo $$ > pid; exec sleep 600" }),
+            beforeReply: () => held.promise,
+          }
+        );
+        agent.push(directDispatchEnvelope("steer", "shell-command-shutdown-post"));
+        await loopRunning(join(work, "pid"));
+        let closed = false;
+        const stopping = Promise.resolve(
+          fixture.handlers.get("session_shutdown")?.({}, context)
+        ).then(() => {
+          closed = true;
+        });
+        try {
+          await replied(1);
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          expect(closed).toBe(false);
+        } finally {
+          held.resolve();
+          await stopping;
+        }
+        expect(closed).toBe(true);
+      });
+
       test("ends a running command when the session shuts down", async () => {
         const { agent, context, fixture, loopRunning, replied, replies, work } =
           await bootShellSession("shell-command-shutdown-kill", {
@@ -20615,6 +20697,100 @@ describe("envoy OMP extension", () => {
         ).toBeUndefined();
         expect(streamFrames()).toEqual([]);
         expect(fixture.deliveries).toEqual([]);
+      });
+
+      test("completes a new command on the switched-to session with a session-specific reply", async () => {
+        const other = otherSessionDirectory();
+        const { agent, fixture, loopRunning, replied, replies, work } = await bootShellSession(
+          "shell-switch-new-command",
+          {
+            accept: (count) => ({
+              accepted: true,
+              body:
+                count === 1
+                  ? "!echo $$ > running; until [ -f go ]; do sleep 0.05; done; printf first"
+                  : "!printf switched_ok",
+            }),
+          }
+        );
+
+        agent.push(directDispatchEnvelope("steer", "shell-switch-new-command-1"));
+        await loopRunning(join(work, "running"), "the first session's command to be running");
+
+        await moveHost(fixture, other);
+        const moved = natsState.controls.get("notifications.agent.ses_after_shell");
+        if (moved === undefined) throw new Error("the new agent subject was not subscribed");
+        moved.push(
+          directDispatchEnvelope("steer", "shell-switch-new-command-2", {
+            messageID: NEXT_MESSAGE_ID,
+          })
+        );
+        await replied(1);
+
+        const secondReply = replies.find((reply) => reply.path.includes(NEXT_MESSAGE_ID));
+        expect(secondReply?.body).toEqual({
+          actor: { id: "ses_after_shell", kind: "session" },
+          attempt: 1,
+          body: "!printf switched_ok\n\n```\nswitched_ok\n```",
+          command_outcome: "ran",
+        });
+
+        writeFileSync(join(work, "go"), "");
+        await replied(2);
+
+        const firstReply = replies.find((reply) => reply.path.includes(DIRECT_MESSAGE_ID));
+        expect(firstReply?.body).toMatchObject({
+          actor: { id: "ses_delivery", kind: "session" },
+          command_outcome: "ran",
+        });
+        expect(firstReply?.body.body).toContain("first");
+      });
+
+      test("shutdown after session_switch stops both sessions' commands and answers both", async () => {
+        const other = otherSessionDirectory();
+        const { agent, context, fixture, loopRunning, replied, replies, work } =
+          await bootShellSession("shell-switch-shutdown-all", {
+            accept: (count) => ({
+              accepted: true,
+              body:
+                count === 1
+                  ? "!echo $$ > a_pid; until [ -f a_go ]; do sleep 0.05; done; printf a_done"
+                  : "!echo $$ > b_pid; exec sleep 600",
+            }),
+          });
+
+        agent.push(directDispatchEnvelope("steer", "shell-switch-shutdown-all-1"));
+        await loopRunning(join(work, "a_pid"), "session A's command to write its pid");
+
+        await moveHost(fixture, other);
+        const moved = natsState.controls.get("notifications.agent.ses_after_shell");
+        if (moved === undefined) throw new Error("the new agent subject was not subscribed");
+        moved.push(
+          directDispatchEnvelope("steer", "shell-switch-shutdown-all-2", {
+            messageID: NEXT_MESSAGE_ID,
+          })
+        );
+        await until("session B's command to write its pid", () => {
+          const text = existsSync(join(other, "b_pid"))
+            ? readFileSync(join(other, "b_pid"), "utf8")
+            : "";
+          return /^\d+\n$/u.test(text) ? text : undefined;
+        });
+
+        await fixture.handlers.get("session_shutdown")?.({}, context);
+
+        await replied(2);
+
+        const bReply = replies.find((reply) => reply.path.includes(NEXT_MESSAGE_ID));
+        expect(bReply?.body).toMatchObject({
+          body: "!echo $$ > b_pid; exec sleep 600\n\nThe command printed nothing.\n\nThe command was stopped.",
+        });
+
+        const aReply = replies.find((reply) => reply.path.includes(DIRECT_MESSAGE_ID));
+        expect(aReply?.body).toMatchObject({
+          command_outcome: "ran",
+        });
+        expect(aReply?.body.body).toContain("The command was stopped.");
       });
     });
 
@@ -20882,7 +21058,7 @@ describe("envoy OMP extension", () => {
             {
               accept: async () => {
                 await move.fire?.();
-                heldInAccept.push(heldTokenFor(process.env, "ses_delivery")?.session);
+                heldInAccept.push(heldRelayToken("ses_delivery")?.session);
                 return { accepted: true };
               },
               dispatch: broker.trade,
@@ -22454,6 +22630,136 @@ describe("envoy OMP extension", () => {
         [102, "Oh My Pi shell execution:"],
       ]);
       await fixture.handlers.get("session_shutdown")?.({}, context);
+    });
+
+    describe("a tool call whose turn ended with no result", () => {
+      const calls = (timestamp: number, ids: readonly string[], stopReason = "toolUse") => ({
+        content: ids.map((id) => ({
+          arguments: { command: "sleep 100" },
+          id,
+          name: "bash",
+          type: "toolCall",
+        })),
+        role: "assistant",
+        stopReason,
+        timestamp,
+      });
+      const answer = (timestamp: number, toolCallId: string) => ({
+        content: [{ text: "done", type: "text" }],
+        isError: false,
+        role: "toolResult",
+        timestamp,
+        toolCallId,
+        toolName: "bash",
+      });
+      const statuses = (frames: readonly AgentStreamFrame[]) =>
+        Object.fromEntries(
+          frames.flatMap((frame) =>
+            frame.kind === "message"
+              ? frame.message.parts.flatMap((part) =>
+                  part.type === "tool-call" ? [[part.toolCallId, part.status ?? "none"]] : []
+                )
+              : []
+          )
+        );
+      const livePart = (id: string) =>
+        natsState.published
+          .filter((each) => each.subject === "agentstream.ses_delivery.frames")
+          .map((each) => JSON.parse(new TextDecoder().decode(each.data)) as AgentStreamFrame)
+          .flatMap((frame) =>
+            frame.kind === "message"
+              ? frame.message.parts.filter(
+                  (part) => part.type === "tool-call" && part.toolCallId === id
+                )
+              : []
+          )
+          .at(-1);
+
+      test("reads incomplete after a restart when the process that ran it left no result", async () => {
+        const timestamp = (at: number) => new Date(at).toISOString();
+        const branch = [
+          { id: "u", message: { content: "go", role: "user", timestamp: 1 }, type: "message" },
+          { id: "a1", message: calls(2, ["call-killed", "call-done"]), type: "message" },
+          { id: "r1", message: answer(3, "call-done"), type: "message" },
+        ].map((entry, index) => ({ ...entry, timestamp: timestamp(index + 1) }));
+        const { context, fixture } = await bootDirectSession("killed-call", {
+          branch,
+          entries: branch,
+          idle: () => true,
+        });
+        await attachViewer();
+        const replay = await replayedFrames("inbox-killed-call");
+        expect(statuses(replay)).toEqual({ "call-done": "none", "call-killed": "incomplete" });
+        await fixture.handlers.get("session_shutdown")?.({}, context);
+      });
+
+      test("runs on after a reload in the middle of its turn, and reads incomplete once that turn ends with no result", async () => {
+        const timestamp = (at: number) => new Date(at).toISOString();
+        const branch = [
+          { id: "u", message: { content: "go", role: "user", timestamp: 1 }, type: "message" },
+          { id: "a1", message: calls(2, ["call-running", "call-done"]), type: "message" },
+          { id: "r1", message: answer(3, "call-done"), type: "message" },
+        ].map((entry, index) => ({ ...entry, timestamp: timestamp(index + 1) }));
+        let idle = false;
+        const { context, fixture } = await bootDirectSession("reloaded-mid-turn", {
+          branch,
+          entries: branch,
+          idle: () => idle,
+        });
+        await attachViewer();
+        expect(statuses(await replayedFrames("inbox-reloaded-mid-turn"))).toEqual({
+          "call-done": "none",
+          "call-running": "none",
+        });
+        idle = true;
+        await fixture.handlers.get("agent_end")?.({ messages: [] }, context);
+        await until("the running call sent again as incomplete once its turn ended", () => {
+          const part = livePart("call-running");
+          return part?.type === "tool-call" && part.status === "incomplete";
+        });
+        expect(statuses(await replayedFrames("inbox-reloaded-turn-ended"))).toEqual({
+          "call-done": "none",
+          "call-running": "incomplete",
+        });
+        await fixture.handlers.get("session_shutdown")?.({}, context);
+      });
+
+      test("reads incomplete once its turn ends, live and in a replay, while a call of the next turn runs on", async () => {
+        const { context, fixture } = await bootDirectSession("cut-call");
+        await attachViewer();
+        const send = async (message: unknown) => {
+          await fixture.handlers.get("message_start")?.({ message }, context);
+          await fixture.handlers.get("message_end")?.({ message }, context);
+        };
+        await fixture.handlers.get("agent_start")?.({}, context);
+        await send(calls(10, ["call-cut"], "aborted"));
+        await fixture.handlers.get("agent_end")?.({ messages: [] }, context);
+        await until("the cut call sent again as incomplete", () => {
+          const part = livePart("call-cut");
+          return part?.type === "tool-call" && part.status === "incomplete";
+        });
+
+        await fixture.handlers.get("agent_start")?.({}, context);
+        await send(calls(20, ["call-long", "call-quick"]));
+        for (const toolCallId of ["call-long", "call-quick"]) {
+          await fixture.handlers.get("tool_execution_start")?.(
+            { args: { command: "sleep 100" }, toolCallId, toolName: "bash" },
+            context
+          );
+        }
+        await send(answer(21, "call-quick"));
+        await until("the long call sent again as running", () => {
+          const part = livePart("call-long");
+          return part?.type === "tool-call" && part.status === "in_progress";
+        });
+        const replay = await replayedFrames("inbox-cut-call");
+        expect(statuses(replay)).toEqual({
+          "call-cut": "incomplete",
+          "call-long": "in_progress",
+          "call-quick": "none",
+        });
+        await fixture.handlers.get("session_shutdown")?.({}, context);
+      });
     });
 
     test("selecting another branch replaces the watched and replayed conversation", async () => {
@@ -29680,7 +29986,7 @@ describe("the send and publish answers", () => {
 
   for (const tool of ["envoy_send", "envoy_publish"] as const) {
     // If this test fails because it is brittle, delete it.
-    test(`${tool} reports a key another sender's message holds as not delivered`, async () => {
+    test(`${tool} reports a key another message holds as not delivered`, async () => {
       const taken = {
         event_id: "evt_alice",
         source: "",
@@ -29707,7 +30013,7 @@ describe("the send and publish answers", () => {
           );
 
         expect(result?.content[0]?.text).toBe(
-          `not delivered: another sender's message (evt_alice) already holds this idempotency_key, so Envoy stored nothing for you; ${tool === "envoy_send" ? "send it again without an idempotency_key; Envoy gives it a new one" : "publish it again; Envoy gives every publish a new idempotency_key"}`
+          `not delivered: another message (evt_alice) already holds this idempotency_key, so Envoy stored nothing for you; ${tool === "envoy_send" ? "send it again without an idempotency_key; Envoy gives it a new one" : "publish it again; Envoy gives every publish a new idempotency_key"}`
         );
         expect(result?.details).toStrictEqual({
           event_id: "evt_alice",

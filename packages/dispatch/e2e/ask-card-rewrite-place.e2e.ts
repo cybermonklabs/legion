@@ -1,6 +1,7 @@
 /** @stack real */
 
-import type { Ask, AskOption, AskRewriteAnswer } from "../web/src/api/types";
+import type { Ask, AskOption } from "@legion/contracts";
+import type { AskRewriteAnswer } from "@legion/contracts/dispatch-api-v2";
 import { createIssue, getArtifactText, latestVersion, resolveAsk } from "./api";
 import {
   askNow,
@@ -525,7 +526,8 @@ async function holdDraftAt(page: Page, askId: string, marker: string): Promise<v
         const response = await networkFetch(...request);
         if (
           response.body === null ||
-          new URL(response.url, location.href).pathname !== `/api/v2/asks/${id}/rewrites/stream`
+          response.headers.get("content-type") !== "text/event-stream" ||
+          new URL(response.url, location.href).pathname !== `/api/v2/asks/${id}/rewrite`
         ) {
           return response;
         }
@@ -560,8 +562,8 @@ async function holdDraftAt(page: Page, askId: string, marker: string): Promise<v
 async function pressRewrite(page: Page, askId: string): Promise<string> {
   const answered = page.waitForResponse(
     (response) =>
-      response.request().method() === "POST" &&
-      new URL(response.url()).pathname === `/api/v2/asks/${askId}/rewrites`
+      response.request().method() === "PUT" &&
+      new URL(response.url()).pathname === `/api/v2/asks/${askId}/rewrite`
   );
   await page.keyboard.press("r");
   const response = await answered;
@@ -1034,7 +1036,8 @@ async function allowNullDraft(page: Page, askId: string): Promise<void> {
       const response = await networkFetch(...request);
       if (
         response.body === null ||
-        new URL(response.url, location.href).pathname !== `/api/v2/asks/${id}/rewrites/stream`
+        response.headers.get("content-type") !== "text/event-stream" ||
+        new URL(response.url, location.href).pathname !== `/api/v2/asks/${id}/rewrite`
       ) {
         return response;
       }
@@ -1155,8 +1158,9 @@ for (const scenario of [
       let requestedStream = false;
       if (noDraft) {
         await page.route(
-          (url) => url.pathname === `/api/v2/asks/${seeded.askId}/rewrites/stream`,
+          (url) => url.pathname === `/api/v2/asks/${seeded.askId}/rewrite`,
           async (route) => {
+            if (route.request().method() !== "GET") return route.fallback();
             requestedStream = true;
             await resumeStream.promise;
             await route.continue().catch(() => undefined);
@@ -1594,8 +1598,9 @@ test("a mounted decision holds saved geometry through question DOM batches", asy
     const room = await holdEditorMessages(page, seeded.artifactId);
     let requestedStream = false;
     await page.route(
-      (url) => url.pathname === `/api/v2/asks/${seeded.askId}/rewrites/stream`,
+      (url) => url.pathname === `/api/v2/asks/${seeded.askId}/rewrite`,
       async (route) => {
+        if (route.request().method() !== "GET") return route.fallback();
         requestedStream = true;
         await resumeStream.promise;
         await route.continue().catch(() => undefined);
@@ -2009,7 +2014,8 @@ for (const refused of [false, true]) {
       const stale = await page.evaluate(
         async ({ askId, at }) => {
           const response = await fetch(
-            `/api/v2/asks/${askId}/rewrites/stream?at=${encodeURIComponent(at)}`
+            `/api/v2/asks/${askId}/rewrite?at=${encodeURIComponent(at)}`,
+            { headers: { Accept: "text/event-stream" } }
           );
           const reader = response.body?.getReader();
           if (!reader) throw new Error("the Rewrite stream has no body");
@@ -2682,10 +2688,11 @@ test("a decision hands the question back within one second when an option grows"
     expect(await options.evaluate((box) => box.getBoundingClientRect().height)).toBeGreaterThan(
       oldHeight + STILL_PX
     );
-    expect(
-      editor.t - saved,
-      "the editor takes over within one second of the saved badge"
-    ).toBeLessThan(1_000);
+    const handBackMs = editor.t - saved;
+    console.log(`Decision Rewrite handed back ${handBackMs.toFixed(1)} ms after the saved badge.`);
+    expect(handBackMs, "the editor takes over within one second of the saved badge").toBeLessThan(
+      1_000
+    );
   } finally {
     try {
       await attachMountedRewrite(page, "option growth hand-back frames", MARKER);

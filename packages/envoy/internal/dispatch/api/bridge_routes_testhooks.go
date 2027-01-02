@@ -31,6 +31,8 @@ import (
 // What the tests of routes alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
+var AnswerSetOfForTest = answerSetOf
+
 var ComposedRoutesForTest = composedRoutes
 
 type LayerJudgeForTest = layerJudge
@@ -50,6 +52,8 @@ var OpenAPIEmitterRecipientAnswerForTest = (*openAPIEmitter).recipientAnswer
 func OpenAPIEmitterReflectorForTest(v *openAPIEmitter) *openapi31.Reflector { return v.reflector }
 
 var OpenAPIEmitterSchemaForTest = (*openAPIEmitter).schema
+
+var OpenAPIHookRoutesForTest = openAPIHookRoutes
 
 var OpenAPIRoutesForTest = openAPIRoutes
 
@@ -84,6 +88,8 @@ func ServerAfterControllerAdmittedForTest(v *server) *func(ctx context.Context) 
 }
 
 var ServerCaseFaultsForTest = (*server).caseFaults
+var WholeNumberForTest = wholeNumber
+var DigitsAsTextForTest = digitsAsText
 var CaseExtensionsForTest = caseExtensions
 
 var ServerClaimRequestKeyForTest = func(s *server, w apihttp.ResponseWriter, r *apihttp.Request, login string, key string, digest string, mounted apicore.ApiRoute, route apicore.KeyedRoute) (apicore.RequestKeyClaim, bool) {
@@ -129,6 +135,8 @@ var ServerJudgeCallerScopesForTest = func(s *server, arg0 apicontext.Context, ar
 }
 
 var ServerNameWriteRecipientsForTest = (*server).NameWriteRecipients
+
+func ServerOperationsForTest(v *server) map[string]core.ApiRoute { return v.operations }
 
 var ServerPrepareKeyedRequestForTest = func(s *server, w apihttp.ResponseWriter, r *apihttp.Request, mounted *apicore.ApiRoute, wildcards []string, route apicore.KeyedRoute, inspect requestkit.KeyedRequestInspector) (*apihttp.Request, *requestkit.PreparedKeyedRequest, bool) {
 	return requestkit.Of(s.Server).PrepareKeyedRequest(w, r, mounted, wildcards, route, inspect)
@@ -199,7 +207,7 @@ func ServerWhoamiFuncForTest(v *server) func(w http.ResponseWriter, r *http.Requ
 func ServerWriteConflictsForTest(v *server) **metrics.Counter { return &v.WriteConflicts }
 
 var ServerWithinGoingRunForTest = func(s *server, handler apihttp.HandlerFunc, keyed bool) apihttp.HandlerFunc {
-	return apigoing.Of(s.Server).WithinGoingRun(handler, keyed)
+	return apigoing.Of(s.Server).WithinGoingRun(handler, keyed, nil)
 }
 
 var ServerWriteRefreshedForTest = (*server).WriteRefreshed

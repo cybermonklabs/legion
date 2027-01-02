@@ -1,5 +1,5 @@
 import { PANE_SCROLLER_SELECTOR } from "../../components/list-pane/ReadingView";
-import { type KeyBinding, type KeymapScope, useKeymap } from "../shell/keymap";
+import { type KeyBinding, type KeymapScope, useKeymap } from "../../hooks/keymap";
 import { quoteReplyKey, quoteSelection } from "../threads/quote-reply";
 import { focusAnswerField } from "./answer-place";
 import { sendsFromFocus } from "./ask-card";

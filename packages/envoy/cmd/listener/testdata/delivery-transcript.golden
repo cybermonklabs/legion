@@ -92,8 +92,8 @@ counter test_messages_received{source="agent",topic_prefix="notifications.agent"
 input an agent message to a stopped Legion agent whose project does not answer
 the durable path answered the input +ACK
 stored notifications.agent.ses_corpus_stopped: event=<the input> source=agent source_event=source-event topic=notifications.agent.ses_corpus_stopped key=<the input key> summary="the input" payload=""
-stored notifications.legion.infra.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.infra.wake key=legion.wake.agent.ses_corpus_stopped.envoy.caller.<the input key> summary="legion wake: agent_message ses_corpus_stopped" payload="{\"kind\":\"agent_message\",\"session\":\"ses_corpus_stopped\",\"at\":<ms>}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.agent.ses_corpus_stopped.envoy.caller.<the input key> summary="legion wake: agent_message ses_corpus_stopped" payload="{\"kind\":\"agent_message\",\"session\":\"ses_corpus_stopped\",\"at\":<ms>}"
+stored notifications.legion.infra.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.infra.wake key=<id> summary="legion wake: agent_message ses_corpus_stopped" payload="{\"kind\":\"agent_message\",\"session\":\"ses_corpus_stopped\",\"at\":<ms>}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: agent_message ses_corpus_stopped" payload="{\"kind\":\"agent_message\",\"session\":\"ses_corpus_stopped\",\"at\":<ms>}"
 counter test_messages_delivered{delivery_status="wake_reported"} 1
 counter test_messages_received{source="agent",topic_prefix="notifications.agent"} 1
 input an agent message to the stopped agent at the max minus 1
@@ -1296,9 +1296,9 @@ the next message: status 202, outcome accepted, kept=true kept_reason=unclaimed
 kept notifications.envoy.kept.role.corpus-route: event=<the calibration> source_event=<id> payload={300 x}
 kept notifications.envoy.kept.role.corpus-route: event=<the input> source_event=<id> payload={7444 x}
 kept notifications.envoy.kept.role.corpus-route: event=<the next message> source_event=<id> payload=""
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
 counter test_messages_delivered{delivery_status="kept"} 3
 input a copy of a session with no holder sender at the max
 the calibration: status 202, outcome accepted, kept=true kept_reason=unclaimed
@@ -1308,9 +1308,9 @@ the next message: status 202, outcome accepted, kept=true kept_reason=unclaimed
 kept notifications.envoy.kept.role.corpus-route: event=<the calibration> source_event=<id> payload={300 x}
 kept notifications.envoy.kept.role.corpus-route: event=<the input> source_event=<id> payload={7445 x}
 kept notifications.envoy.kept.role.corpus-route: event=<the next message> source_event=<id> payload=""
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
 counter test_messages_delivered{delivery_status="kept"} 3
 input a copy of a session with no holder sender at the max plus 1
 the calibration: status 202, outcome accepted, kept=true kept_reason=unclaimed
@@ -1319,9 +1319,9 @@ the input: status 413, outcome too_large, error=keep the role corpus-route messa
 the next message: status 202, outcome accepted, kept=true kept_reason=unclaimed
 kept notifications.envoy.kept.role.corpus-route: event=<the calibration> source_event=<id> payload={300 x}
 kept notifications.envoy.kept.role.corpus-route: event=<the next message> source_event=<id> payload=""
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>}"
 ERROR "listener kept role message publish failed" error=keep the role corpus-route message on its kept lane under envoy.caller.publish.<uuid>:notifications.envoy.kept.role.corpus-route: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<id> machine_id=test role=corpus-route ts=<time>
 counter test_messages_delivered{delivery_status="failed"} 1
 counter test_messages_delivered{delivery_status="kept"} 2
@@ -1333,9 +1333,9 @@ the next message: status 202, outcome accepted, kept=true kept_reason=unclaimed
 kept notifications.envoy.kept.role.corpus-route: event=<the calibration> source_event=<id> payload={300 x}
 kept notifications.envoy.kept.role.corpus-route: event=<the input> source_event=<id> payload={7488 x}
 kept notifications.envoy.kept.role.corpus-route: event=<the next message> source_event=<id> payload=""
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
 counter test_messages_delivered{delivery_status="kept"} 3
 input a copy of a daemon with no holder sender at the max
 the calibration: status 202, outcome accepted, kept=true kept_reason=unclaimed
@@ -1345,9 +1345,9 @@ the next message: status 202, outcome accepted, kept=true kept_reason=unclaimed
 kept notifications.envoy.kept.role.corpus-route: event=<the calibration> source_event=<id> payload={300 x}
 kept notifications.envoy.kept.role.corpus-route: event=<the input> source_event=<id> payload={7489 x}
 kept notifications.envoy.kept.role.corpus-route: event=<the next message> source_event=<id> payload=""
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
 counter test_messages_delivered{delivery_status="kept"} 3
 input a copy of a daemon with no holder sender at the max plus 1
 the calibration: status 202, outcome accepted, kept=true kept_reason=unclaimed
@@ -1356,9 +1356,9 @@ the input: status 413, outcome too_large, error=keep the role corpus-route messa
 the next message: status 202, outcome accepted, kept=true kept_reason=unclaimed
 kept notifications.envoy.kept.role.corpus-route: event=<the calibration> source_event=<id> payload={300 x}
 kept notifications.envoy.kept.role.corpus-route: event=<the next message> source_event=<id> payload=""
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>}"
 ERROR "listener kept role message publish failed" error=keep the role corpus-route message on its kept lane under envoy.caller.publish.<uuid>:notifications.envoy.kept.role.corpus-route: too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes event_id=<id> machine_id=test role=corpus-route ts=<time>
 counter test_messages_delivered{delivery_status="failed"} 1
 counter test_messages_delivered{delivery_status="kept"} 2
@@ -1370,9 +1370,9 @@ the next message: status 202, outcome accepted, kept=true kept_reason=unclaimed
 kept notifications.envoy.kept.role.corpus-route: event=<the calibration> source_event=dispatch-post:message:<uuid> payload={300 x}
 kept notifications.envoy.kept.role.corpus-route: event=<the input> source_event=dispatch-post:message:<uuid> payload={7572 x}
 kept notifications.envoy.kept.role.corpus-route: event=<the next message> source_event=dispatch-post:message:<uuid> payload=""
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
 counter test_messages_delivered{delivery_status="kept"} 3
 input a copy of a dispatch with no holder sender at the max
 the calibration: status 202, outcome accepted, kept=true kept_reason=unclaimed
@@ -1382,9 +1382,9 @@ the next message: status 202, outcome accepted, kept=true kept_reason=unclaimed
 kept notifications.envoy.kept.role.corpus-route: event=<the calibration> source_event=dispatch-post:message:<uuid> payload={300 x}
 kept notifications.envoy.kept.role.corpus-route: event=<the input> source_event=dispatch-post:message:<uuid> payload={7573 x}
 kept notifications.envoy.kept.role.corpus-route: event=<the next message> source_event=dispatch-post:message:<uuid> payload=""
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
 counter test_messages_delivered{delivery_status="kept"} 3
 input a copy of a dispatch with no holder sender at the max plus 1
 the calibration: status 202, outcome accepted, kept=true kept_reason=unclaimed
@@ -1393,8 +1393,8 @@ the input: status 413, outcome too_large, error=too large to publish whole: a me
 the next message: status 202, outcome accepted, kept=true kept_reason=unclaimed
 kept notifications.envoy.kept.role.corpus-route: event=<the calibration> source_event=dispatch-post:message:<uuid> payload={300 x}
 kept notifications.envoy.kept.role.corpus-route: event=<the next message> source_event=dispatch-post:message:<uuid> payload=""
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
 counter test_messages_delivered{delivery_status="kept"} 2
 input a copy of a dispatch kept for a time with no holder sender at the max minus 1
 the calibration: status 202, outcome accepted, kept=true kept_reason=unclaimed
@@ -1404,9 +1404,9 @@ the next message: status 202, outcome accepted, kept=true kept_reason=unclaimed
 kept notifications.envoy.kept.for.120.role.corpus-route: event=<the calibration> source_event=dispatch-post:message:<uuid> payload={300 x}
 kept notifications.envoy.kept.for.120.role.corpus-route: event=<the input> source_event=dispatch-post:message:<uuid> payload={7572 x}
 kept notifications.envoy.kept.for.120.role.corpus-route: event=<the next message> source_event=dispatch-post:message:<uuid> payload=""
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
 counter test_messages_delivered{delivery_status="kept"} 3
 input a copy of a dispatch kept for a time with no holder sender at the max
 the calibration: status 202, outcome accepted, kept=true kept_reason=unclaimed
@@ -1416,9 +1416,9 @@ the next message: status 202, outcome accepted, kept=true kept_reason=unclaimed
 kept notifications.envoy.kept.for.120.role.corpus-route: event=<the calibration> source_event=dispatch-post:message:<uuid> payload={300 x}
 kept notifications.envoy.kept.for.120.role.corpus-route: event=<the input> source_event=dispatch-post:message:<uuid> payload={7573 x}
 kept notifications.envoy.kept.for.120.role.corpus-route: event=<the next message> source_event=dispatch-post:message:<uuid> payload=""
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
 counter test_messages_delivered{delivery_status="kept"} 3
 input a copy of a dispatch kept for a time with no holder sender at the max plus 1
 the calibration: status 202, outcome accepted, kept=true kept_reason=unclaimed
@@ -1427,8 +1427,8 @@ the input: status 413, outcome too_large, error=too large to publish whole: a me
 the next message: status 202, outcome accepted, kept=true kept_reason=unclaimed
 kept notifications.envoy.kept.for.120.role.corpus-route: event=<the calibration> source_event=dispatch-post:message:<uuid> payload={300 x}
 kept notifications.envoy.kept.for.120.role.corpus-route: event=<the next message> source_event=dispatch-post:message:<uuid> payload=""
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-route" payload="{\"kind\":\"role_message\",\"role\":\"corpus-route\",\"at\":<ms>,\"kept\":true}"
 counter test_messages_delivered{delivery_status="kept"} 2
 input a copy of a unanswered with no holder sender at the max minus 1
 the calibration: status 400, outcome invalid_request, error=source dispatch is refused: only Dispatch writes it, and a session reads a message under it as that publisher's own; name source agent, or none
@@ -1454,9 +1454,9 @@ the next message: status 202, outcome accepted, holder=ses_corpus_holder kept=tr
 kept notifications.envoy.kept.role.corpus-send-role: event=<the calibration> source_event=<id> payload={300 x}
 kept notifications.envoy.kept.role.corpus-send-role: event=<the input> source_event=<id> payload={7528 x}
 kept notifications.envoy.kept.role.corpus-send-role: event=<the next message> source_event=<id> payload=""
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
 input a copy of a dispatch with a live holder sender at the max
 the calibration: status 202, outcome accepted, holder=ses_corpus_holder kept=true recipient=ses_corpus_target
 the first bound the input meets: admission of a copy for a session, 8192 bytes
@@ -1465,9 +1465,9 @@ the next message: status 202, outcome accepted, holder=ses_corpus_holder kept=tr
 kept notifications.envoy.kept.role.corpus-send-role: event=<the calibration> source_event=<id> payload={300 x}
 kept notifications.envoy.kept.role.corpus-send-role: event=<the input> source_event=<id> payload={7529 x}
 kept notifications.envoy.kept.role.corpus-send-role: event=<the next message> source_event=<id> payload=""
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
 input a copy of a dispatch with a live holder sender at the max plus 1
 the calibration: status 202, outcome accepted, holder=ses_corpus_holder kept=true recipient=ses_corpus_target
 the first bound the input meets: admission of a copy for a session, 8192 bytes
@@ -1475,8 +1475,8 @@ the input: status 413, outcome too_large, error=too large to publish whole: a me
 the next message: status 202, outcome accepted, holder=ses_corpus_holder kept=true recipient=ses_corpus_target
 kept notifications.envoy.kept.role.corpus-send-role: event=<the calibration> source_event=<id> payload={300 x}
 kept notifications.envoy.kept.role.corpus-send-role: event=<the next message> source_event=<id> payload=""
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
 input a copy of a dispatch kept for a time with a live holder sender at the max minus 1
 the calibration: status 202, outcome accepted, holder=ses_corpus_holder kept=true recipient=ses_corpus_target
 the first bound the input meets: admission of a copy for a session, 8192 bytes
@@ -1485,9 +1485,9 @@ the next message: status 202, outcome accepted, holder=ses_corpus_holder kept=tr
 kept notifications.envoy.kept.for.120.role.corpus-send-role: event=<the calibration> source_event=<id> payload={300 x}
 kept notifications.envoy.kept.for.120.role.corpus-send-role: event=<the input> source_event=<id> payload={7528 x}
 kept notifications.envoy.kept.for.120.role.corpus-send-role: event=<the next message> source_event=<id> payload=""
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
 input a copy of a dispatch kept for a time with a live holder sender at the max
 the calibration: status 202, outcome accepted, holder=ses_corpus_holder kept=true recipient=ses_corpus_target
 the first bound the input meets: admission of a copy for a session, 8192 bytes
@@ -1496,9 +1496,9 @@ the next message: status 202, outcome accepted, holder=ses_corpus_holder kept=tr
 kept notifications.envoy.kept.for.120.role.corpus-send-role: event=<the calibration> source_event=<id> payload={300 x}
 kept notifications.envoy.kept.for.120.role.corpus-send-role: event=<the input> source_event=<id> payload={7529 x}
 kept notifications.envoy.kept.for.120.role.corpus-send-role: event=<the next message> source_event=<id> payload=""
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
 input a copy of a dispatch kept for a time with a live holder sender at the max plus 1
 the calibration: status 202, outcome accepted, holder=ses_corpus_holder kept=true recipient=ses_corpus_target
 the first bound the input meets: admission of a copy for a session, 8192 bytes
@@ -1506,31 +1506,31 @@ the input: status 413, outcome too_large, error=too large to publish whole: a me
 the next message: status 202, outcome accepted, holder=ses_corpus_holder kept=true recipient=ses_corpus_target
 kept notifications.envoy.kept.for.120.role.corpus-send-role: event=<the calibration> source_event=<id> payload={300 x}
 kept notifications.envoy.kept.for.120.role.corpus-send-role: event=<the next message> source_event=<id> payload=""
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
 input a copy of a dispatch with no holder sender at the max minus 1
 the calibration: status 404, outcome role_no_source_session, error=no holder for role corpus-send-role; nothing was kept, because the send names no source_session: a kept copy that no session took within its hour would expire with no notice to its sender reason=unclaimed
 the first bound the input meets: admission of a copy for a session, 8192 bytes
 the input: status 404, outcome role_no_source_session, error=no holder for role corpus-send-role; nothing was kept, because the send names no source_session: a kept copy that no session took within its hour would expire with no notice to its sender reason=unclaimed
 the next message: status 404, outcome role_no_source_session, error=no holder for role corpus-send-role; nothing was kept, because the send names no source_session: a kept copy that no session took within its hour would expire with no notice to its sender reason=unclaimed
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>}"
 input a copy of a dispatch with no holder sender at the max
 the calibration: status 404, outcome role_no_source_session, error=no holder for role corpus-send-role; nothing was kept, because the send names no source_session: a kept copy that no session took within its hour would expire with no notice to its sender reason=unclaimed
 the first bound the input meets: admission of a copy for a session, 8192 bytes
 the input: status 404, outcome role_no_source_session, error=no holder for role corpus-send-role; nothing was kept, because the send names no source_session: a kept copy that no session took within its hour would expire with no notice to its sender reason=unclaimed
 the next message: status 404, outcome role_no_source_session, error=no holder for role corpus-send-role; nothing was kept, because the send names no source_session: a kept copy that no session took within its hour would expire with no notice to its sender reason=unclaimed
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>}"
 input a copy of a dispatch with no holder sender at the max plus 1
 the calibration: status 404, outcome role_no_source_session, error=no holder for role corpus-send-role; nothing was kept, because the send names no source_session: a kept copy that no session took within its hour would expire with no notice to its sender reason=unclaimed
 the first bound the input meets: admission of a copy for a session, 8192 bytes
 the input: status 413, outcome too_large, error=too large to publish whole: a message of <n> bytes, its headers included, against the server's max payload of <n> bytes, of which a copy for a session leaves <n> bytes free for a later copy's headers
 the next message: status 404, outcome role_no_source_session, error=no holder for role corpus-send-role; nothing was kept, because the send names no source_session: a kept copy that no session took within its hour would expire with no notice to its sender reason=unclaimed
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>}"
 input a copy of a dispatch kept for a time with no holder sender at the max minus 1
 the calibration: status 202, outcome accepted, kept=true recipient=ses_corpus_target
 the first bound the input meets: admission of a copy for a session, 8192 bytes
@@ -1539,9 +1539,9 @@ the next message: status 202, outcome accepted, kept=true recipient=ses_corpus_t
 kept notifications.envoy.kept.for.120.role.corpus-send-role: event=<the calibration> source_event=<id> payload={300 x}
 kept notifications.envoy.kept.for.120.role.corpus-send-role: event=<the input> source_event=<id> payload={7528 x}
 kept notifications.envoy.kept.for.120.role.corpus-send-role: event=<the next message> source_event=<id> payload=""
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
 input a copy of a dispatch kept for a time with no holder sender at the max
 the calibration: status 202, outcome accepted, kept=true recipient=ses_corpus_target
 the first bound the input meets: admission of a copy for a session, 8192 bytes
@@ -1550,9 +1550,9 @@ the next message: status 202, outcome accepted, kept=true recipient=ses_corpus_t
 kept notifications.envoy.kept.for.120.role.corpus-send-role: event=<the calibration> source_event=<id> payload={300 x}
 kept notifications.envoy.kept.for.120.role.corpus-send-role: event=<the input> source_event=<id> payload={7529 x}
 kept notifications.envoy.kept.for.120.role.corpus-send-role: event=<the next message> source_event=<id> payload=""
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
 input a copy of a dispatch kept for a time with no holder sender at the max plus 1
 the calibration: status 202, outcome accepted, kept=true recipient=ses_corpus_target
 the first bound the input meets: admission of a copy for a session, 8192 bytes
@@ -1560,8 +1560,8 @@ the input: status 413, outcome too_large, error=too large to publish whole: a me
 the next message: status 202, outcome accepted, kept=true recipient=ses_corpus_target
 kept notifications.envoy.kept.for.120.role.corpus-send-role: event=<the calibration> source_event=<id> payload={300 x}
 kept notifications.envoy.kept.for.120.role.corpus-send-role: event=<the next message> source_event=<id> payload=""
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
-stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=legion.wake.<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
+stored notifications.legion.wake: event=<id> source=envoy source_event=<id> topic=notifications.legion.wake key=<id> summary="legion wake: role_message corpus-send-role" payload="{\"kind\":\"role_message\",\"role\":\"corpus-send-role\",\"at\":<ms>,\"kept\":true}"
 == row 12b
 input a copy of a session sender at the max minus 1
 the calibration: status 200, outcome accepted, recipient=ses_corpus_target

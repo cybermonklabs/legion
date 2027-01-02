@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -31,7 +32,7 @@ var privateProjectOutsiders = []string{"bob", "bob-agent", "agent"}
 
 var privateProjectRoutes = []string{"/api/v1/search/results", "/api/v2/search-results"}
 
-func seedPrivateProjectNumbers(t *testing.T, vault bool, lists searchkit.SearchKeywordListsForTest) (testserver.ProjectAccessFixture, string) {
+func seedPrivateProjectNumbers(t *testing.T, vault bool, lists searchkit.SearchKeywordLists) (testserver.ProjectAccessFixture, string) {
 	t.Helper()
 	f := testserver.SeedProjectAccessOn(t, vault, serverOnLists(lists).SearchTestOptions)
 	f.Embedder.Vectors[searchedRunID] = apitest.QueryVector()
@@ -61,18 +62,30 @@ func ofProject(hit displaymodel.SearchResult, project string) bool {
 	return hit.Owner.Project == project || strings.HasPrefix(hit.Owner.Key, project+"-")
 }
 
-func tiesAsSets(placed []string) []string {
-	held := slices.Clone(placed)
-	for start := 0; start < len(held); {
-		score, _, _ := strings.Cut(held[start], " ")
-		end := start + 1
-		for end < len(held) && strings.HasPrefix(held[end], score+" ") {
-			end++
+type hitsOfScore struct {
+	score float64
+	hits  []string
+}
+
+func tiesAsSets(t *testing.T, placed []string) []hitsOfScore {
+	t.Helper()
+	var sets []hitsOfScore
+	for _, line := range placed {
+		written, hit, _ := strings.Cut(line, " ")
+		score, err := strconv.ParseFloat(written, 64)
+		if err != nil {
+			t.Fatalf("the placed hit %q starts with no score: %v", line, err)
 		}
-		slices.Sort(held[start:end])
-		start = end
+		if len(sets) == 0 || sets[len(sets)-1].score != score {
+			sets = append(sets, hitsOfScore{score: score})
+		}
+		last := &sets[len(sets)-1]
+		last.hits = append(last.hits, hit)
 	}
-	return held
+	for _, set := range sets {
+		slices.Sort(set.hits)
+	}
+	return sets
 }
 
 func requireAsNeverWritten(t *testing.T, held testserver.ProjectAccessFixture, reader, target, baseline string, got, never apitest.ProjectAccessAnswer) {
@@ -89,7 +102,7 @@ func requireAsNeverWritten(t *testing.T, held testserver.ProjectAccessFixture, r
 		t.Errorf("%s reads %d hits, total %d, reachable %d, degraded %q at %s; %s reads %d, %d, %d, %q",
 			reader, len(got.Hits), got.Total, got.Reachable, got.Degraded, target, baseline, len(never.Hits), never.Total, never.Reachable, never.Degraded)
 	}
-	if !slices.Equal(tiesAsSets(got.Placed), tiesAsSets(never.Placed)) {
+	if !reflect.DeepEqual(tiesAsSets(t, got.Placed), tiesAsSets(t, never.Placed)) {
 		t.Errorf("%s reads hits placed %v at %s; %s reads %v (in answer order, those of one score as a set: their next keys, updated_at and id, differ between two worlds)",
 			reader, got.Placed, target, baseline, never.Placed)
 	}
@@ -161,7 +174,7 @@ func TestAPlainNumberOfAPrivateProjectsIssueAnswersAsIfThatProjectWereNeverWritt
 	aPlainNumberAnswersAsIfThatProjectWereNeverWritten(t, oneList)
 }
 
-func aPlainNumberAnswersAsIfThatProjectWereNeverWritten(t *testing.T, lists searchkit.SearchKeywordListsForTest) {
+func aPlainNumberAnswersAsIfThatProjectWereNeverWritten(t *testing.T, lists searchkit.SearchKeywordLists) {
 	t.Helper()
 	held, _ := seedPrivateProjectNumbers(t, true, lists)
 	absent, _ := seedPrivateProjectNumbers(t, false, lists)
@@ -277,14 +290,13 @@ func privateProjectRequest(t *testing.T, f testserver.ProjectAccessFixture, meth
 
 func relatedExcluding(t *testing.T, f testserver.ProjectAccessFixture, route, project, login, name, key string) *httptest.ResponseRecorder {
 	t.Helper()
-	query := url.Values{"title": {apitest.ProjectAccessWord}, name: {key}}
 	body := map[string]any{"title": apitest.ProjectAccessWord, name: key}
 	if name == "exclude_issues" {
 		body[name] = []string{key}
 	}
 	switch route {
-	case "GET v1":
-		return privateProjectRequest(t, f, http.MethodGet, "/api/v1/projects/"+project+"/related?"+query.Encode(), login, nil)
+	case "POST v2, one project":
+		return privateProjectRequest(t, f, http.MethodPost, "/api/v2/projects/"+project+"/related-searches", login, body)
 	case "POST v1":
 		return privateProjectRequest(t, f, http.MethodPost, "/api/v1/projects/"+project+"/related", login, body)
 	}
@@ -293,19 +305,19 @@ func relatedExcluding(t *testing.T, f testserver.ProjectAccessFixture, route, pr
 
 // TestARelatedCheckAnswersAHiddenExcludedIssueAsOneThatDoesNotExist: the related-item check of OPEN
 // refuses an issue to leave out that is no issue of OPEN, and names an issue of a project its caller
-// may not read as one that does not exist (requireProjectIssue), at GET v1, POST v1 and POST v2.
+// may not read as one that does not exist (requireProjectIssue), at POST v1 and at POST v2 with and without the other projects.
 // bob, a full member, his agent, and alice's agent, whose token names OPEN alone, read for VAULT-1,
 // an issue of VAULT, private and alice's, the status and body they read for VAULT-404, which no
 // project holds, and for NOWHERE-1, of a project nobody holds, for exclude_issue and for
 // exclude_issues, and each reads the check of OPEN that leaves out OPEN-2 with a public hit, without
 // OPEN-2 and with no item of VAULT; alice reads VAULT-1 refused as an issue that is not OPEN's,
-// VAULT's answered question in the check of OPEN at the two POST routes, which offer other projects'
+// VAULT's answered question in the check of OPEN at the two forms that offer other projects'
 // answers, and the check of VAULT that leaves VAULT-1 out with an item of VAULT.
 func TestARelatedCheckAnswersAHiddenExcludedIssueAsOneThatDoesNotExist(t *testing.T) {
 	t.Parallel()
 	f := testserver.SeedProjectAccess(t, true)
 	shelf := apitest.CreateSearchIssue(t, f.Handler, "OPEN", "The "+apitest.ProjectAccessWord+" shelf", "Notes on the shelf.")
-	for _, route := range []string{"GET v1", "POST v1", "POST v2"} {
+	for _, route := range []string{"POST v2, one project", "POST v1", "POST v2"} {
 		// Not parallel: a parallel read waits behind the binary's other tests, and the time of this test counts the wait.
 		t.Run(route, func(t *testing.T) {
 			for _, reader := range append(slices.Clone(privateProjectOutsiders), "alice") {
@@ -321,7 +333,7 @@ func TestARelatedCheckAnswersAHiddenExcludedIssueAsOneThatDoesNotExist(t *testin
 				if reader != "alice" && namesVault(offered) {
 					t.Errorf("%s's check of OPEN leaving out %s offers %v, which names VAULT", reader, shelf, offered)
 				}
-				if reader == "alice" && route != "GET v1" && !namesVault(offered) {
+				if reader == "alice" && route != "POST v2, one project" && !namesVault(offered) {
 					t.Errorf("alice's check of OPEN leaving out %s offers %v, want VAULT's answered question: the check finds it for the person who may read it", shelf, offered)
 				}
 				for _, name := range []string{"exclude_issue", "exclude_issues"} {
@@ -597,7 +609,7 @@ func TestNoSearchAnswersAnAgentAnItemOfAProjectItsTokenMayNotReadOnTheOneKeyword
 	noSearchAnswersAnAgentAnItemOfVault(t, oneList)
 }
 
-func noSearchAnswersAnAgentAnItemOfVault(t *testing.T, lists searchkit.SearchKeywordListsForTest) {
+func noSearchAnswersAnAgentAnItemOfVault(t *testing.T, lists searchkit.SearchKeywordLists) {
 	t.Helper()
 	searching := serverOnLists(lists).SearchTestOptions
 	held := testserver.SeedProjectAccessOn(t, true, searching)
@@ -606,7 +618,7 @@ func noSearchAnswersAnAgentAnItemOfVault(t *testing.T, lists searchkit.SearchKey
 	requireOnlyTheOneKeywordListRead(t, lists, held, absent)
 }
 
-func requireOnlyTheOneKeywordListRead(t *testing.T, lists searchkit.SearchKeywordListsForTest, fixtures ...testserver.ProjectAccessFixture) {
+func requireOnlyTheOneKeywordListRead(t *testing.T, lists searchkit.SearchKeywordLists, fixtures ...testserver.ProjectAccessFixture) {
 	t.Helper()
 	if lists != oneList {
 		return

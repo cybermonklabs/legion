@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  On Envoy's native path, a message that waits more than two minutes for the end of a tool call no longer
+  brings the line that messages may not have reached the session. The line still comes where the mail stands
+  still for another cause.
+time: 2027-01-02T08:30:00Z
+custom:
+  Issue: INFRA-8612

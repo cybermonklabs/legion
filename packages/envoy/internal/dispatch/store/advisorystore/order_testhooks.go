@@ -80,17 +80,11 @@ func (c Cycle) String() string {
 	return b.String()
 }
 
-// Cycles is each cycle of g that KnownCycles does not hold: one cycle through each strongly
-// connected set of two or more classes of g with the edges of skip taken out, and then each
-// elementary cycle through an edge of skip that is not a listed cycle whose exempt edges skip
-// holds. An exempt edge stays out of the sort that gives Order, but not out of this check: a
-// cycle that runs through it and is not its listed cycle is a cycle of its own.
-func (g Graph) Cycles(skip map[Edge]bool) []Cycle {
+// Cycles is one cycle through each strongly connected set of two or more classes of g.
+func (g Graph) Cycles() []Cycle {
 	next := map[string][]string{}
 	for e := range g {
-		if !skip[e] {
-			next[e.From] = append(next[e.From], e.To)
-		}
+		next[e.From] = append(next[e.From], e.To)
 	}
 	nodes := slices.Sorted(maps.Keys(next))
 	for _, from := range nodes {
@@ -138,93 +132,8 @@ func (g Graph) Cycles(skip map[Edge]bool) []Cycle {
 	for _, set := range sets {
 		cycles = append(cycles, g.cycleIn(set, next))
 	}
-	cycles = append(cycles, g.unlistedThrough(skip)...)
 	slices.SortFunc(cycles, func(a, b Cycle) int { return slices.Compare(a.Classes, b.Classes) })
 	return cycles
-}
-
-const maxCyclesThroughAnEdge = 256
-
-func (g Graph) unlistedThrough(skip map[Edge]bool) []Cycle {
-	all := map[string][]string{}
-	into := map[string][]string{}
-	for e := range g {
-		all[e.From] = append(all[e.From], e.To)
-		into[e.To] = append(into[e.To], e.From)
-	}
-	for from := range all {
-		slices.Sort(all[from])
-	}
-	var cycles []Cycle
-	seen := map[string]bool{}
-	for _, e := range slices.SortedFunc(maps.Keys(skip), func(a, b Edge) int {
-		return cmp.Or(strings.Compare(a.From, b.From), strings.Compare(a.To, b.To))
-	}) {
-		if _, recorded := g[e]; !recorded || !skip[e] {
-			continue
-		}
-		reach := map[string]bool{e.From: true}
-		for queue := []string{e.From}; len(queue) > 0; queue = queue[1:] {
-			for _, w := range into[queue[0]] {
-				if !reach[w] {
-					reach[w] = true
-					queue = append(queue, w)
-				}
-			}
-		}
-		path := []string{e.From, e.To}
-		onPath := map[string]bool{e.From: true, e.To: true}
-		walked := 0
-		var walk func(string)
-		walk = func(v string) {
-			for _, w := range all[v] {
-				if walked >= maxCyclesThroughAnEdge {
-					return
-				}
-				if w == e.From {
-					walked++
-					classes := slices.Clone(path)
-					if key := rotationKey(classes); !seen[key] && !listed(classes, skip) {
-						seen[key] = true
-						cycles = append(cycles, g.cycle(classes))
-					}
-					continue
-				}
-				if onPath[w] || !reach[w] {
-					continue
-				}
-				onPath[w], path = true, append(path, w)
-				walk(w)
-				onPath[w], path = false, path[:len(path)-1]
-			}
-		}
-		if e.To == e.From {
-			continue
-		}
-		walk(e.To)
-	}
-	return cycles
-}
-
-func listed(classes []string, skip map[Edge]bool) bool {
-	for _, c := range KnownCycles {
-		exempt := true
-		for _, e := range c.Exempt {
-			exempt = exempt && skip[e]
-		}
-		if exempt && rotationKey(c.Classes) == rotationKey(classes) {
-			return true
-		}
-	}
-	return false
-}
-
-func rotationKey(classes []string) string {
-	if len(classes) == 0 {
-		return ""
-	}
-	least := slices.Index(classes, slices.Min(classes))
-	return strings.Join(append(slices.Clone(classes[least:]), classes[:least]...), "\x00")
 }
 
 func (g Graph) cycleIn(set []string, next map[string][]string) Cycle {
@@ -271,42 +180,9 @@ func (g Graph) cycle(classes []string) Cycle {
 	return c
 }
 
-// KnownCycle is a cycle of the order that the graph finds and that a later change, which it
-// names, removes.
-type KnownCycle struct {
-	Classes   []string
-	Writes    []string
-	KeysMeet  string
-	Exempt    []Edge
-	RemovedBy string
-}
-
-// KnownCycles is every cycle of the order that a later change removes.
-var KnownCycles = []KnownCycle{{
-	Classes: []string{OwnerProject.Name, IssueRank.Name, OwnerIssue.Name},
-	Writes: []string{
-		"a create (issuekit.CreateIssueFrom) takes owner-lock/project, then issue-rank",
-		"a board PATCH that moves an issue (issuekit.WriteIssue) takes issue-rank, then owner-lock/issue",
-		"an /api/v1 read mark (inbox.moveThreadReadIn) takes owner-lock/issue, then owner-lock/project",
-	},
-	KeysMeet:  "yes: one project and one issue of it meet all three writes",
-	Exempt:    []Edge{{IssueRank.Name, OwnerIssue.Name}},
-	RemovedBy: "dispatch://INFRA-7306, the child of dispatch://INFRA-7166 that gives the board PATCH one rank allocator; since its fold, dispatch://INFRA-6722/artifact/plan-md#b-w-b6 carries its R2",
-}}
-
-func exemptEdges() map[Edge]bool {
-	exempt := map[Edge]bool{}
-	for _, c := range KnownCycles {
-		for _, e := range c.Exempt {
-			exempt[e] = true
-		}
-	}
-	return exempt
-}
-
-// Inversions is each edge of g, but an exempt one, that order does not follow: a class that order
-// does not place, or one it places before the class held when it was taken.
-func (g Graph) Inversions(order []string, skip map[Edge]bool) []string {
+// Inversions is each edge of g that order does not follow: a class that order does not place, or one
+// it places before the class held when it was taken.
+func (g Graph) Inversions(order []string) []string {
 	place := map[string]int{}
 	for i, class := range order {
 		place[class] = i
@@ -315,9 +191,6 @@ func (g Graph) Inversions(order []string, skip map[Edge]bool) []string {
 	for _, e := range slices.SortedFunc(maps.Keys(g), func(a, b Edge) int {
 		return cmp.Or(cmp.Compare(a.From, b.From), cmp.Compare(a.To, b.To))
 	}) {
-		if skip[e] {
-			continue
-		}
 		from, fromPlaced := place[e.From]
 		to, toPlaced := place[e.To]
 		switch {
@@ -345,9 +218,9 @@ func sitesText(sites []EdgeSite) string {
 	return strings.Join(parts, "; ")
 }
 
-// TopologicalOrder is an order of classes that every edge of g but skip's follows, each class
-// once, ties broken by the order of classes; false where g holds a cycle without skip's edges.
-func (g Graph) TopologicalOrder(classes []string, skip map[Edge]bool) ([]string, bool) {
+// TopologicalOrder is an order of classes that every edge of g follows, each class once, ties broken
+// by the order of classes; false where g holds a cycle.
+func (g Graph) TopologicalOrder(classes []string) ([]string, bool) {
 	rank := map[string]int{}
 	for i, c := range classes {
 		rank[c] = i
@@ -364,9 +237,6 @@ func (g Graph) TopologicalOrder(classes []string, skip map[Edge]bool) ([]string,
 	indegree := map[string]int{}
 	next := map[string][]string{}
 	for e := range g {
-		if skip[e] {
-			continue
-		}
 		next[e.From] = append(next[e.From], e.To)
 		indegree[e.To]++
 	}

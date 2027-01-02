@@ -1,9 +1,22 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import type {
+  AnswerAskInput,
+  Ask,
+  AskAnswer,
+  AskRead,
+  Comment,
+  DisplayTree,
+  IssueDetails,
+  MyAgreementsResponse,
+  MyAnswerRow,
+  MyAnswersResponse,
+  MyRepliesResponse,
+  MyReplyRow,
+} from "@legion/contracts";
 import { onlineManager, QueryClient, type QueryKey } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: Back must change the query without moving the pointer resting over the row, which user-event's click would move.
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -19,24 +32,10 @@ import {
 } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { dismissedThreadsQuery, myAgreementsKey, myAnswersQuery } from "../../api/queries";
-import type {
-  AnswerAskInput,
-  Ask,
-  AskAnswer,
-  AskRead,
-  Comment,
-  DisplayTree,
-  IssueDetails,
-  MyAgreementsResponse,
-  MyAnswerRow,
-  MyAnswersResponse,
-  MyRepliesResponse,
-  MyReplyRow,
-} from "../../api/types";
 import { pressMadeIn } from "../../components/focus-place";
+import { appKeymap } from "../../hooks/keymap";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildDispatchReference, type DispatchReferenceRoute } from "../refs/routes";
-import { appKeymap } from "../shell/keymap";
 import { replyRow } from "../threads/replies-fixture";
 import {
   answerEntry,
@@ -1373,7 +1372,7 @@ for (const [surface, pane] of DONE_SURFACES) {
         if (dismissed) expect(dismiss?.getAttribute("aria-label")).toMatch(/^Move to Inbox/);
         else expect(dismiss).toBeNull();
         await user.click(within(head).getByRole("button", { name: /^More/ }));
-        const menu = within(head).getByRole("menu");
+        const menu = screen.getByRole("menu", { name: /^More/ });
         expect(within(menu).getByRole("menuitem", { name: "Open page" })).toHaveAttribute(
           "href",
           "/issues/CORE-1/asks/ask-1"

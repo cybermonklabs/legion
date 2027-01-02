@@ -1,3 +1,4 @@
+import type { UpdateIssueInput } from "@legion/contracts";
 import { useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 import { flushSync } from "react-dom";
@@ -6,7 +7,6 @@ import { mergeIssue } from "../../api/issue-cache";
 import { everyAdvancesIssue, issueListingQuery } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
-import type { UpdateIssueInput } from "../../api/types";
 import {
   actionWriteBegins,
   holdHandOff,
@@ -15,7 +15,8 @@ import {
 } from "../../components/focus-place";
 import { newSendKey } from "../../lib/send-key";
 import { endedWithoutVerdict, refusedByDispatch, stoppedNote } from "../writes/keyed-write";
-import { plainWrite, useWrites } from "../writes/write-store";
+import { useWrites } from "../writes/useWrites";
+import { plainWrite } from "../writes/write-kind";
 import type { TableAction } from "./issues-table-action-storage";
 import { type IssueListing, listingName } from "./issues-table-data";
 import { buildItems, type Item, queuedInOrder, startNextWrites } from "./issues-table-model";

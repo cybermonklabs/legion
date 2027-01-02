@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	apicheckins "github.com/sjawhar/envoy/internal/dispatch/api/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
@@ -33,7 +34,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	deliverymodel "github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -156,8 +159,8 @@ var storedTextRegistry = []apitest.StoredTextField{
 	{Row: model.ArchitectureTreeNone{}, Field: "Reason", Form: apitest.TreeSibling, Mode: nil, Reads: "the architecture reads", Only: nil},
 	{Row: displaymodel.RequirementCoverage{}, Field: "Text", Form: apitest.TreeSibling, Mode: nil, Reads: "the coverage reads", Only: nil},
 	{Row: displaymodel.Decision{}, Field: "Text", Form: apitest.TreeSibling, Mode: nil, Reads: "the decisions reads", Only: nil},
-	{Row: issues.DecisionEntryForTest{}, Field: "Text", Form: apitest.TreeSibling, Mode: nil, Reads: "the decisions read", Only: nil},
-	{Row: issues.DecisionEntryForTest{}, Field: "Answer", Form: apitest.TreeSibling, Mode: nil, Reads: "the decisions read", Only: nil},
+	{Row: nodes.DecisionEntryForTest{}, Field: "Text", Form: apitest.TreeSibling, Mode: nil, Reads: "the decisions read", Only: nil},
+	{Row: nodes.DecisionEntryForTest{}, Field: "Answer", Form: apitest.TreeSibling, Mode: nil, Reads: "the decisions read", Only: nil},
 	{Row: displaymodel.CheckBlock{}, Field: "Text", Form: apitest.TreeSibling, Mode: nil, Reads: "the results reads", Only: nil},
 	{Row: displaymodel.CheckResult{}, Field: "Observed", Form: apitest.TreeSibling, Mode: nil, Reads: "the results reads", Only: nil},
 	{
@@ -172,7 +175,7 @@ var storedTextRegistry = []apitest.StoredTextField{
 	{Row: model.ReferencedBy{}, Field: "Excerpt", Form: apitest.TreeSibling, Mode: kindMode, Reads: "the artifact references reads", Only: nil},
 	{Row: apidocuments.ArtifactReferenceV2ForTest{}, Field: "Excerpt", Form: apitest.TreeSibling, Mode: kindMode, Reads: "GET /api/v2/artifacts/{id}/references", Only: nil},
 	{Row: model.ReferenceLink{}, Field: "Name", Form: apitest.TreeSibling, Mode: rowNodeMode, Reads: "the issue references reads", Only: nil},
-	{Row: issues.ReferenceLinkReadForTest{}, Field: "Name", Form: apitest.TreeSibling, Mode: rowNodeMode, Reads: "GET /api/v1/issues/{key}/references", Only: nil},
+	{Row: nodes.ReferenceLinkReadForTest{}, Field: "Name", Form: apitest.TreeSibling, Mode: rowNodeMode, Reads: "GET /api/v1/issues/{key}/references", Only: nil},
 	{Row: displaymodel.MyReplyRow{}, Field: "Subject", Form: apitest.TreeSibling, Mode: replyRowMode, Reads: "the caller's replies read", Only: nil},
 	{Row: displaymodel.MyReplyReply{}, Field: "FirstLine", Form: apitest.TreeSibling, Mode: replyLineMode, Reads: "the caller's replies read", Only: nil},
 	{Row: graph.PersonNodeForTest{}, Field: "Title", Form: apitest.TreeSibling, Mode: kindMode, Reads: "GET /api/v1/people/{login}/nodes and GET /api/v2/nodes", Only: nil},
@@ -186,8 +189,8 @@ var storedTextRegistry = []apitest.StoredTextField{
 	{Row: going.GoingRequestForTest{}, Field: "Words", Form: apitest.TreeSibling, Mode: nil, Reads: "the going requests' writes", Only: nil},
 	{
 		Row: goingrun.Run{}, Field: "Words", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v2/going-runs/{id}", Only: nil},
-	{Row: issues.DecisionEntryForTest{}, Field: "Selected", Form: apitest.TreeSiblingList, Mode: nil, Reads: "GET /api/v1/issues/{key}/decisions", Only: nil},
-	{Row: issues.DecisionReadingForTest{}, Field: "Text", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v1/issues/{key}/decisions", Only: nil},
+	{Row: nodes.DecisionEntryForTest{}, Field: "Selected", Form: apitest.TreeSiblingList, Mode: nil, Reads: "GET /api/v1/issues/{key}/decisions", Only: nil},
+	{Row: nodes.DecisionReadingForTest{}, Field: "Text", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v1/issues/{key}/decisions", Only: nil},
 	{Row: conversations.CommentBodyV2ForTest{}, Field: "Body", Form: apitest.TreeSibling, Mode: bodyMode, Reads: "GET /api/v2/comments/{id}/body", Only: nil},
 	{Row: conversations.CommentBodyBlockV2ForTest{}, Field: "Text", Form: apitest.TreeSibling, Mode: bodyMode, Reads: "GET /api/v2/comments/{id}/body", Only: nil},
 	{Row: report.Facts{}, Field: "Body", Form: apitest.TreeHandoffFields, Mode: nil, Reads: "the run report reads and the workflow read", Only: nil},
@@ -233,9 +236,10 @@ var plainTextFields = []plainTextField{
 	{model.IssueBlocker{}, "Title", plainIssueTitle},
 	{displaymodel.IssueSummary{}, "Title", plainIssueTitle},
 	{issues.IssueSummaryForTest{}, "Title", plainIssueTitle},
+	{issues.TimelineTaskForTest{}, "Label", "a timeline task's label is the first line of its plan task, or the name the server makes for it, drawn as plain words"},
 	{displaymodel.InboxIssue{}, "Title", plainIssueTitle},
-	{issues.IssueMapHeadForTest{}, "Title", plainIssueTitle},
-	{issues.IssueMapOutsideForTest{}, "Title", plainIssueTitle},
+	{nodes.IssueMapHeadForTest{}, "Title", plainIssueTitle},
+	{nodes.IssueMapOutsideForTest{}, "Title", plainIssueTitle},
 	{core.LegionBoardCardForTest{}, "Title", plainIssueTitle},
 	{model.OpenAskIssue{}, "Title", plainIssueTitle},
 	{model.PriorityIssue{}, "Title", plainIssueTitle},
@@ -254,9 +258,10 @@ var plainTextFields = []plainTextField{
 	{model.MyReviewDocument{}, "Name", plainDocumentName},
 	{model.SearchArtifact{}, "Name", plainDocumentName},
 	{displaymodel.ReferenceTarget{}, "DocumentName", plainDocumentName},
+	{workflowstore.Milestone{}, "Name", "a milestone's name is plain text"},
 	{displaymodel.Priority{}, "Title", "a priority's title is plain text"},
 	{model.ArchitectureTreeComponent{}, "Title", "a component's title is plain text"},
-	{issues.DecisionEntryForTest{}, "Question", "the question of an entry is its text, and text_tree draws it"},
+	{nodes.DecisionEntryForTest{}, "Question", "the question of an entry is its text, and text_tree draws it"},
 	{report.PlanTaskGuidance{}, "Skills", plainTaskGuidance},
 	{report.PlanTaskGuidance{}, "Docs", plainTaskGuidance},
 	{report.TaskSlot{}, "CancelReason", plainUndrawn},
@@ -274,7 +279,7 @@ var plainTextFields = []plainTextField{
 	{displaymodel.SessionAnswerWithTrees{}, "DispatchWords", plainUndrawn},
 	{displaymodel.AskRewriteRead{}, "Reason", plainUndrawn},
 	{displaymodel.AskRewriteRead{}, "Instructions", plainUndrawn},
-	{issues.DecisionEntryForTest{}, "UncertaintyReason", plainUndrawn},
+	{nodes.DecisionEntryForTest{}, "UncertaintyReason", plainUndrawn},
 	{graphkit.DefinitionRead{}, "Words", "the words as the person selected them"},
 	{graphkit.DefinitionAgent{}, "Question", plainUndrawn},
 	{graphkit.DefinitionAgent{}, "Answer", plainUndrawn},
@@ -307,6 +312,8 @@ var plainTextFields = []plainTextField{
 	{delivery.MergeBotJournalEntryV2ForTest{}, "RefusedReason", plainProgramWords},
 	{delivery.MergeBotBuildJobV2ForTest{}, "LostReason", plainProgramWords},
 	{delivery.MergeBotBuildResultV2ForTest{}, "Reason", plainProgramWords},
+	{delivery.MergeBotFirstReadinessV2ForTest{}, "FirstUnknownReason", plainFixedWord},
+	{delivery.MergeBotStagingPushCancelV2ForTest{}, "Reason", plainFixedWord},
 	{delivery.MergeBotStagingV2ForTest{}, "Verdict", plainFixedWord},
 	{core.NewIssueSettings{}, "Label", "it is the name of the label that a new issue gets"},
 	{core.RouteIndexEntry{}, "Description", plainProgramWords},
@@ -329,8 +336,8 @@ var plainTextFields = []plainTextField{
 	{deliverymodel.DeliverySettings{}, "LastError", plainProgramWords},
 	{goingplan.Row{}, "Reason", plainProgramWords},
 	{legion.HeldIssue{}, "Reason", plainProgramWords},
-	{apicheckins.CheckInViewForTest{}, "Prompt", plainUndrawn},
-	{apicheckins.CheckInReminderViewForTest{}, "Text", plainUndrawn},
+	{issues.CheckInView{}, "Prompt", plainUndrawn},
+	{issues.CheckInReminderView{}, "Text", plainUndrawn},
 	{apicheckins.SessionCheckInViewForTest{}, "Prompt", plainUndrawn},
 }
 
@@ -353,7 +360,7 @@ func plainTextProblems(fields []plainTextField) []string {
 		plain[row][entry.field] = entry
 		unreached[row.String()+"."+entry.field] = true
 	}
-	for _, route := range api.ServerRoutesForTest(&api.ServerForTest{Server: &core.Server{}}) {
+	for _, route := range core.RoutesAndEntries(apptest.Table(false)) {
 		shape := core.ApiRouteShapeForTest(route)
 		bodies := []any{shape.Response}
 		for _, answer := range shape.Also {
@@ -403,7 +410,7 @@ func TestEachTextOfAReadHasATreeOrAReason(t *testing.T) {
 		judged[reflect.TypeOf(entry.row).String()+"."+entry.field] = true
 	}
 	unjudged := map[string]string{}
-	for _, route := range api.ServerRoutesForTest(&api.ServerForTest{Server: &core.Server{}}) {
+	for _, route := range core.RoutesAndEntries(apptest.Table(false)) {
 		read := route.Method + " " + route.Pattern
 		if _, posted := storedTextReads[read]; route.Method != http.MethodGet && !posted {
 			continue
@@ -473,7 +480,11 @@ func walkAnswerObjects(row reflect.Type, walked map[reflect.Type]bool, visit fun
 	}
 	flatten(row)
 	visit(row, members, holders)
-	for _, member := range members {
+	for name, member := range members {
+		if raw, named := api.RawFieldGoTypeForTest(holders[name], name); named {
+			walkAnswerObjects(raw, walked, visit)
+			continue
+		}
 		walkAnswerObjects(member.Type, walked, visit)
 	}
 }
@@ -600,11 +611,6 @@ var storedTextReads = map[string]storedTextRead{
 		also: []string{"/api/v1/references?to=$runRef"},
 		why:  "a run target answers the run's whole words at node.text",
 	},
-	"GET /api/v1/projects/{key}/related": {
-		target: "/api/v1/projects/$project/related?title=The+ledger+and+the+rows+of+its+page" +
-			"&text=Which+ledger+posts+each+row%2C+and+which+ledger+does+the+page+draw+its+rows+from%3F",
-		why: "the drive reads the related check of a project with no work at all, which offers no item",
-	},
 	"GET /api/v1/comments/{id}": {also: []string{"/api/v1/comments/$blockReply", "/api/v1/comments/$pieceReply", "/api/v1/comments/$suggestion"},
 		why: "the drive names a thread root, which answers no reply_block and suggests no replacement"},
 	"GET /api/v1/issues/{key}/messages/{id}": {also: []string{"/api/v1/issues/$issue/messages/$blockReplyMessage"},
@@ -655,20 +661,24 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 	apitest.FillTextVersionsPast(t, world.Raw, atTheCut)
 	documents := readOpenAPIDocuments(t)
 
+	readsStoredText := func(route core.ApiRouteForTest) bool {
+		name := apptest.RouteName(route)
+		return !route.AtSecondAddress() && (route.Method == http.MethodGet || name == apitest.RelatedRead || name == apitest.RelatedSearchesRead) &&
+			len(storedTextPathsOf(route, index)) > 0
+	}
+	visits := apptest.VisitsOfEntries(t, false, readsStoredText)
 	routes, reads := 0, 0
-	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
-		name := route.Method + " " + route.Pattern
-		if route.AtSecondAddress() || route.Method != http.MethodGet && name != apitest.RelatedRead && name != apitest.RelatedSearchesRead {
+	table := apptest.Table(false)
+	for answering := range core.AnsweringRoutes(table) {
+		route, name := *answering, apptest.RouteName(*answering)
+		if !readsStoredText(route) {
 			continue
 		}
 		paths := storedTextPathsOf(route, index)
-		if len(paths) == 0 {
-			continue
-		}
 		routes++
 		read := storedTextReads[name]
 		if read.target == "" {
-			drive, held := testserver.ReadRowDrives[name]
+			drive, held := routedrives.ReadRowDrives[name]
 			if !held {
 				t.Errorf("%s answers registered stored text but has no request target", name)
 				continue
@@ -678,16 +688,24 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 				read.also = append(slices.Clone(read.also), drive.StepReportTarget)
 			}
 		}
+		body := read.body
 		fill := func(addresses []string) []string {
 			filled := make([]string, len(addresses))
 			for index, at := range addresses {
-				filled[index] = world.Fill(t, at)
+				asked := testserver.AtPublicAddress(t, table, route, at, read.body)
+				filled[index], body = world.Fill(t, asked.Target), asked.Body
 			}
 			return filled
 		}
 		targets, atTheCut := fill(append([]string{read.target}, read.also...)), fill(read.atTheCut)
-		t.Run(name, func(t *testing.T) {
-			reads += world.DriveStoredText(t, route, targets, atTheCut, read.body, paths, documents[route.Version], cut)
+		run := name
+		method, pattern := route.CalledAddress()
+		if method+" "+pattern != name {
+			run += " at " + method + " " + pattern
+		}
+		t.Run(run, func(t *testing.T) {
+			reads += world.DriveStoredText(t, route, targets, atTheCut, body, paths, documents.of(t, pattern), cut)
+			visits.Add(route)
 		})
 	}
 	t.Logf("walked %d routes that answer stored text, in %d readings", routes, reads)
@@ -696,7 +714,7 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 	})
 }
 
-func requireWorkflowQuestionTrees(t *testing.T, world *testserver.DriveWorld) {
+func requireWorkflowQuestionTrees(t *testing.T, world *routedrives.DriveWorld) {
 	t.Helper()
 	target := world.Fill(t, "/api/v2/issues/$workflowIssue/workflow")
 	internal := strings.Replace(target, "/api/v2", core.InternalPrefix, 1)

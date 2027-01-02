@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
@@ -99,11 +100,14 @@ type scannedRoleClaim struct {
 	Err   error
 }
 
-func (r *Registry) roleClaimsUntil(ctx context.Context) ([]scannedRoleClaim, error) {
+func (r *Registry) roleClaimsUntil(ctx context.Context, opts ...kvwatch.ScanOption) ([]scannedRoleClaim, error) {
 	claims := map[string]scannedRoleClaim{}
 	_, err := kvwatch.ScanExistingKeysOn(context.WithoutCancel(ctx), r.roles(), jetstream.AllKeys, "role claims", kvwatch.ScanIdleTimeout, r.timerClock(), r.logger(), func(entry kvwatch.Entry) error {
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if contracts.IsCutoffKey(entry.Key) {
+			return nil
 		}
 		if scanned, ok := claims[entry.Key]; ok && scanned.Claim.Revision >= entry.Revision {
 			return nil
@@ -112,7 +116,7 @@ func (r *Registry) roleClaimsUntil(ctx context.Context) ([]scannedRoleClaim, err
 		claim.Revision, claim.Created = entry.Revision, entry.Created
 		claims[entry.Key] = scannedRoleClaim{Role: entry.Key, Claim: claim, Err: decodeErr}
 		return nil
-	})
+	}, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -147,6 +151,9 @@ func encodeRoleClaim(claim RoleClaim) ([]byte, error) {
 
 func newRoleHolderCopy(r *Registry) kvwatch.Copy[string] {
 	return kvwatch.NewCopy(kvwatch.Rows[string]{Decode: func(entry kvwatch.Entry) (string, bool, error) {
+		if contracts.IsCutoffKey(entry.Key) {
+			return "", false, nil
+		}
 		claim, err := DecodeRoleClaim(entry.Value)
 		if err != nil {
 			return "", false, err

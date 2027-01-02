@@ -588,19 +588,21 @@ test("two messages that one hook gave Codex are not shown again after a kill, th
 })
 
 test.each([
-  ["message", false],
-  ["direct post", true],
+  ["message", "steer", false],
+  ["direct post", "steer", true],
+  ["direct post", "aside", true],
 ] as const)(
-  "the label and the record of a %s both name its second attempt, also after a kill before its record",
-  async (_, post) => {
+  "the label and the record of a %s (%s) both name its second attempt, and the hook shows the words that Dispatch stores, also after a kill before its record",
+  async (_, mode, post) => {
     const run = open(THREAD)
     const journal = run.rollout({ made: 1 })
     journal.append(turnStarted)
     await run.start(journal)
-    const asked = run.person(FIRST_SEND, "Ship it.", { attempt: 2, post })
+    const stored = "Ship it on Friday."
+    const asked = run.person(FIRST_SEND, "Ship it.", { attempt: 2, mode, post, stored })
     run.send(asked)
     const context = await run.postToolUse()
-    expect(context).toContain(`(message ${FIRST_SEND}, attempt 2):\nShip it.`)
+    expect(context).toContain(`(message ${FIRST_SEND}, attempt 2):\n${stored}`)
     await run.kill()
     journal.append(hookContextRow(context))
     await run.start(journal)
@@ -1176,4 +1178,40 @@ test("a person's message whose accept is under way when an outage begins is queu
     sent.answers().includes("done"),
   )
   expect(run.queuedRuns()).toBe(1)
+})
+
+test("the count of held messages that Dispatch reads names an accepted message after it waited 10 s for the records, and is 0 once they answer", async () => {
+  const run = open(THREAD)
+  const journal = run.rollout({ made: 1 })
+  await run.start(journal)
+  await run.until("the start's report", () => run.heldReports.length > 0)
+  const accepting = run.holdStep("accept")
+  const sent = run.send(run.person(FIRST_SEND, "Ship it."))
+  const accept = await accepting
+  const outage = run.recordOutage()
+  outage.begin()
+  await accept.answer()
+  const heldFrom = Date.now()
+  await run.until("the report of the held message", () =>
+    run.heldReports.some(({ count }) => count === 1),
+  )
+  const answeredAt = Date.now()
+  outage.end()
+  const queued = await run.nextRun()
+  queued.end()
+  journal.append(...inputRows(queued.message, queued.clientId))
+  await run.until("the message's answer once its record is written", () =>
+    sent.answers().includes("done"),
+  )
+  await run.until("the report that nothing is held", () => run.heldReports.at(-1)?.count === 0)
+  expect(run.heldReports.map(({ count, reason }) => ({ count, reason }))).toEqual([
+    { count: 0, reason: undefined },
+    { count: 1, reason: "record_unsaved" },
+    { count: 0, reason: undefined },
+  ])
+  const [, held, free] = run.heldReports
+  expect(held?.at).toBeGreaterThanOrEqual(heldFrom + 10_000)
+  expect(free?.at).toBeGreaterThanOrEqual(answeredAt)
+  expect(run.queuedRuns()).toBe(1)
+  expect(run.dispatch.accepts).toEqual([`${FIRST_SEND}#1`])
 })

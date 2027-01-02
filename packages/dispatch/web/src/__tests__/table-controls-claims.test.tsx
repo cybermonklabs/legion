@@ -1,13 +1,13 @@
 import { expect, spyOn, test } from "bun:test";
+import type { Agent } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { api } from "../api/client";
-import type { Agent } from "../api/types";
+import { KeymapProvider } from "../components/KeymapProvider";
 import { AgentsPage } from "../features/agents/AgentsPage";
-import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { layOutLine } from "./chips-line";
 import { answerRegistry } from "./registry-states";
 
@@ -103,7 +103,7 @@ test("Agents draws exactly its shared controls after a machine pick", async () =
   });
   const state = spyOn(api, "getMyAgentState").mockResolvedValue({});
   const pods = spyOn(api, "listAgentPods").mockResolvedValue([]);
-  const restoreLayout = layOutLine({ width: 600 }, { "Machine: box-1": 110 }, { width: 1200 });
+  const restoreLayout = layOutLine({ width: 600 }, {}, { width: 1200 });
   try {
     const root = renderPage("/agents", <AgentsPage />);
     for (const title of ["Planner", "Reviewer"]) {
@@ -120,7 +120,6 @@ test("Agents draws exactly its shared controls after a machine pick", async () =
     );
     expect(screen.getByTestId("address")).toHaveTextContent("?machine=box-1");
     expectRoster(root, "Agents page", [
-      "chip",
       "control-row",
       "display-menu",
       "panel-trigger",
