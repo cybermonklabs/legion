@@ -55,7 +55,17 @@ func answeredRepository(issueKey string, repo *string, err error) RepositoryAnsw
 	return RepositoryAnswer{Repo: repo, Answered: true}
 }
 
+// JudgedRepository is the repository that the checks of issueKey are of. The issue can have it from an issue above it that the
+// request may not see.
+func JudgedRepository(ctx context.Context, q store.Queryer, issueKey string) (repo *string, err error) {
+	err = store.AsOwnerIn(ctx, q, store.OwnerJudgesChecks, func(q store.Queryer) (err error) {
+		repo, err = refs.IssueRepository(ctx, q, issueKey)
+		return err
+	})
+	return repo, err
+}
+
 func CheckIssueRepository(ctx context.Context, q store.Queryer, issueKey string) RepositoryAnswer {
-	repo, err := refs.IssueRepository(ctx, q, issueKey)
+	repo, err := JudgedRepository(ctx, q, issueKey)
 	return answeredRepository(issueKey, repo, err)
 }

@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type CurrentDeploysAnswer struct {
@@ -51,7 +52,10 @@ func (c *ComparisonReader) withLiveDeploy(ctx context.Context, check displaymode
 	}
 	answer, held := c.Deploys[*repo]
 	if !held {
-		answer.Deploys, answer.Err = delivery.CurrentDeploys(ctx, c.server.Deps.Store.Pool, *repo)
+		answer.Err = store.AsOwnerIn(ctx, c.server.StoreOf(ctx).Pool, store.OwnerJudgesChecks, func(q store.Queryer) (err error) {
+			answer.Deploys, err = delivery.CurrentDeploys(ctx, q, *repo)
+			return err
+		})
 		c.Deploys[*repo] = answer
 	}
 	if answer.Err != nil {

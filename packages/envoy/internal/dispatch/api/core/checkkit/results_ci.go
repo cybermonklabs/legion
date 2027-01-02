@@ -88,7 +88,7 @@ func (s *Server) DeriveCIResults(ctx context.Context, reader *ComparisonReader, 
 	var proved []provedCI
 	for index := range checks {
 		if ValidCICheck(checks[index], HasOrdinaryResult(checks[index].Results)) {
-			if err := reader.words.Annotate(ctx, s.Deps.Store.Pool, &checks[index]); err != nil {
+			if err := reader.words.Annotate(ctx, s.StoreOf(ctx).Pool, &checks[index]); err != nil {
 				return nil, err
 			}
 			attributes := docs.CheckAttributesOfBlock(checks[index])

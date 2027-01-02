@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -91,7 +90,7 @@ func (s *Server) authorizeStoredSupersession(w http.ResponseWriter, r *http.Requ
 	err := json.Unmarshal(stored, &kept)
 	if err == nil {
 		var seen bool
-		if seen, err = core.SeesResult(r.Context(), s.Deps.Store.Pool, kept.Supersedes); err == nil && !seen {
+		if seen, err = core.SeesResult(r.Context(), s.StoreOf(r.Context()).Pool, kept.Supersedes); err == nil && !seen {
 			err = invalidSupersessionPair()
 		}
 	}
@@ -106,7 +105,7 @@ func (s *Server) recordResultSupersession(ctx context.Context, id string, annota
 	if err != nil {
 		return displaymodel.CheckResultSupersession{}, err
 	}
-	pool := s.Deps.Store.Pool
+	pool := s.StoreOf(ctx).Pool
 	later, err := readSupersessionPair(ctx, pool, viewer, id, annotation, callerProject)
 	if err != nil {
 		return displaymodel.CheckResultSupersession{}, err
@@ -191,9 +190,13 @@ func readSupersessionPair(ctx context.Context, q core.Queryer, viewer model.View
 	if !checkkit.IndependentSupersessionActor(annotation.Actor, later) {
 		return displaymodel.CheckResult{}, core.Errorf(apicode.ResultSupersessionForbidden, "the explanation needs an independent reviewer of the later result")
 	}
-	earlier, err := checkkit.ScanCheckResult(q.QueryRow(ctx, checkkit.CheckResultSelect+`
-		where id = $1 and check_artifact_id = $2 and check_block_id = $3 and `+access.ResultClause("check_results", "$4"),
-		annotation.Supersedes, later.CheckArtifactID, later.CheckBlockID, access.VisibilityArgument(viewer)))
+	var earlier displaymodel.CheckResult
+	err = store.AsOwnerIn(ctx, q, store.OwnerJudgesChecks, func(q store.Queryer) (err error) {
+		earlier, err = checkkit.ScanCheckResult(q.QueryRow(ctx, checkkit.CheckResultSelect+`
+			where id = $1 and check_artifact_id = $2 and check_block_id = $3 and `+access.ResultClause("check_results", "$4"),
+			annotation.Supersedes, later.CheckArtifactID, later.CheckBlockID, access.VisibilityArgument(viewer)))
+		return err
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return displaymodel.CheckResult{}, invalidSupersessionPair()
 	}
@@ -243,7 +246,7 @@ func explainedAlready() error {
 }
 
 func (s *Server) supersessionRepository(ctx context.Context, q store.Queryer, result displaymodel.CheckResult) (string, error) {
-	own, err := refs.IssueRepository(ctx, q, result.CheckIssueKey)
+	own, err := core.JudgedRepository(ctx, q, result.CheckIssueKey)
 	if err != nil {
 		return "", err
 	}

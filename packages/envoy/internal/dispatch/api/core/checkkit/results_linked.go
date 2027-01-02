@@ -200,7 +200,7 @@ func (c *ComparisonReader) linkedMergeCandidates(ctx context.Context, issueKey s
 	if answer, held := c.linkedMerges[issueKey]; held {
 		return answer
 	}
-	links, err := Of(c.server).LinkedRepositories(ctx, c.server.Deps.Store.Pool, issueKey)
+	links, err := Of(c.server).LinkedRepositories(ctx, c.server.StoreOf(ctx).Pool, issueKey)
 	answer := linkedMergesAnswer{read: err == nil}
 	if err != nil {
 		slog.Warn("dispatch: read linked repositories for merged work", append([]any{"issue", issueKey}, apirefusal.LogFields(err)...)...)

@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -39,8 +40,11 @@ func (s *Server) resolveCheck(ctx context.Context, q core.Queryer, issueKey stri
 }
 
 func (s *Server) ResolveCheckRows(ctx context.Context, q core.Queryer, issueKey string, caller core.ProjectTie, value string) (ResolvedCheck, error) {
-	ancestors, err := refs.IssueAncestors(ctx, q, issueKey)
-	if err != nil {
+	var ancestors []string
+	if err := store.AsOwnerIn(ctx, q, store.OwnerJudgesChecks, func(q store.Queryer) (err error) {
+		ancestors, err = refs.IssueAncestors(ctx, q, issueKey)
+		return err
+	}); err != nil {
 		return ResolvedCheck{}, err
 	}
 	scope := append([]string{issueKey}, ancestors...)
@@ -63,7 +67,9 @@ func (s *Server) ResolveCheckRows(ctx context.Context, q core.Queryer, issueKey 
 		artifactFilter = document.ID
 	}
 
-	rows, err := q.Query(ctx, `
+	var found []matchedCheck
+	err := store.AsOwnerIn(ctx, q, store.OwnerJudgesChecks, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, `
 		select a.issue_key, a.slug, a.id::text, `+resultCheckIndexSQL+`,
 		       coalesce(approved.version, 0), i.project_key, p.visibility = 'private',
 		       case when $4 or owed.artifact_id is not null then `+resultLatestStoredSQL+` else 0 end
@@ -79,14 +85,16 @@ func (s *Server) ResolveCheckRows(ctx context.Context, q core.Queryer, issueKey 
 		  and ($3 = '' or a.id = nullif($3, '')::uuid)
 		order by a.issue_key
 	`, scope, blockID, artifactFilter, pin != 0)
-	if err != nil {
-		return ResolvedCheck{}, fmt.Errorf("resolve check %q of %s: %w", value, issueKey, err)
-	}
-	found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (matchedCheck, error) {
-		match := matchedCheck{check: ResolvedCheck{CheckBlockRef: CheckBlockRef{BlockID: blockID}}}
-		err := row.Scan(&match.check.IssueKey, &match.slug, &match.check.ArtifactID, &match.check.Version, &match.check.SHA256,
-			&match.check.approvalCandidate, &match.project, &match.private, &match.latest)
-		return match, err
+		if err != nil {
+			return err
+		}
+		found, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (matchedCheck, error) {
+			match := matchedCheck{check: ResolvedCheck{CheckBlockRef: CheckBlockRef{BlockID: blockID}}}
+			err := row.Scan(&match.check.IssueKey, &match.slug, &match.check.ArtifactID, &match.check.Version, &match.check.SHA256,
+				&match.check.approvalCandidate, &match.project, &match.private, &match.latest)
+			return match, err
+		})
+		return err
 	})
 	if err != nil {
 		return ResolvedCheck{}, fmt.Errorf("resolve check %q of %s: %w", value, issueKey, err)

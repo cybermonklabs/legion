@@ -29,7 +29,7 @@ func (s *Server) SettleCheckDefectsOfForAPI(ctx context.Context, issue string, c
 // and the notices stay owed. The notices are written beside the request (store.AsideFromRequest), so
 // a close that settles them first can still run again after a conflict of its own.
 func (s *Server) settleCheckDefects(ctx context.Context, issue string, checks []displaymodel.CheckBlock) error {
-	ctx = store.AsideFromRequest(ctx)
+	ctx = store.WithSystemWork(store.AsideFromRequest(ctx))
 	pool, err := s.ReadyPool()
 	if err != nil {
 		return err

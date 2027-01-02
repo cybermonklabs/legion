@@ -164,7 +164,7 @@ func (s *Server) RunsTaskWorkflow(ctx context.Context, issue string) bool {
 	if s.Deps.Store == nil || s.Deps.Store.Pool == nil {
 		return false
 	}
-	runs, err := legionkit.RunsTaskWorkflow(ctx, s.Deps.Store.Pool, issue)
+	runs, err := legionkit.RunsTaskWorkflow(ctx, s.StoreOf(ctx).Pool, issue)
 	if err != nil {
 		slog.Warn("dispatch: read whether a result's issue runs as tasks", "issue", issue, "error", err)
 		return true
@@ -213,13 +213,16 @@ func (s *Server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	pool, err := s.ReadyPool()
+	pool, err := s.PoolOf(r.Context())
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if request.input.CarriedFrom != nil {
-		if _, err := s.PrepareResultCarry(r.Context(), pool, request.issueKey, request.actor, request.check, &request.input); err != nil {
+		if err := store.AsOwnerIn(r.Context(), pool, store.OwnerJudgesChecks, func(q store.Queryer) error {
+			_, err := s.PrepareResultCarry(r.Context(), q, request.issueKey, request.actor, request.check, &request.input)
+			return err
+		}); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -244,7 +247,7 @@ func (s *Server) refreshResultPreview(ctx context.Context, request *resultReques
 		request.check.checkResolution = resolution
 		return err
 	}
-	return RefuseHiddenResultCheck(ctx, s.Deps.Store.Pool, request.callerProject, request.check.IssueKey, request.input.Check)
+	return RefuseHiddenResultCheck(ctx, s.StoreOf(ctx).Pool, request.callerProject, request.check.IssueKey, request.input.Check)
 }
 
 func RefuseMissingNegativeControl(blockID string, input checkkit.ResultWrite) error {
@@ -278,7 +281,7 @@ func (s *Server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 		return refused(err)
 	}
 	issueKey := r.PathValue("key")
-	pool, err := s.ReadyPool()
+	pool, err := s.PoolOf(r.Context())
 	if err != nil {
 		return refused(err)
 	}
@@ -325,7 +328,7 @@ func (s *Server) resolveResultRequestCommit(ctx context.Context, request *result
 		resolved, err = s.resolveResultCommit(ctx, check, request.repo, request.input.Commit)
 	}
 	if err != nil {
-		if accessErr := RefuseHiddenResultCheck(ctx, s.Deps.Store.Pool, request.callerProject, check.IssueKey, request.input.Check); accessErr != nil {
+		if accessErr := RefuseHiddenResultCheck(ctx, s.StoreOf(ctx).Pool, request.callerProject, check.IssueKey, request.input.Check); accessErr != nil {
 			return checkResolution{}, accessErr
 		}
 	}
@@ -416,7 +419,7 @@ func (s *Server) recordResultWithFreshWords(ctx context.Context, request *result
 				}
 				return s.resolveResultRequestCommit(ctx, request, resolution)
 			}
-			pool, check := s.Deps.Store.Pool, request.check.CheckBlockRef
+			pool, check := s.StoreOf(ctx).Pool, request.check.CheckBlockRef
 			if err := RefuseHiddenResultCheck(ctx, pool, request.callerProject, check.IssueKey, request.input.Check); err != nil {
 				return checkResolution{}, err
 			}
@@ -457,13 +460,14 @@ func (s *Server) recordResultWithFreshWords(ctx context.Context, request *result
 }
 
 func (s *Server) refreshResultPin(ctx context.Context, request *resultRequest, preview bool) (checkResolution, error) {
-	pool := s.Deps.Store.Pool
+	pool := s.StoreOf(ctx).Pool
 	return withResultIndexRetry(ctx, s.Server, &request.waitedForIndex, func() (checkResolution, error) {
 		var indexed indexedCheck
 		var latest int
 		var project string
 		var private bool
-		err := pool.QueryRow(ctx, `
+		err := store.AsOwnerIn(ctx, pool, store.OwnerJudgesChecks, func(q store.Queryer) error {
+			return q.QueryRow(ctx, `
 			select `+resultCheckIndexSQL+`, coalesce(approved.version, 0), `+resultLatestStoredSQL+`,
 			       i.project_key, p.visibility = 'private'
 			from artifacts a
@@ -473,7 +477,8 @@ func (s *Server) refreshResultPin(ctx context.Context, request *resultRequest, p
 			left join lateral (`+approvedCheckCandidateSQL+`) approved on true
 			where a.id = $1::uuid
 		`, request.check.ArtifactID, request.check.BlockID).
-			Scan(&indexed.Version, &indexed.SHA256, &indexed.approvalCandidate, &latest, &project, &private)
+				Scan(&indexed.Version, &indexed.SHA256, &indexed.approvalCandidate, &latest, &project, &private)
+		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return checkResolution{}, unknownCheck(request.input.Check)
 		}
@@ -550,7 +555,10 @@ func (s *Server) recordResultUnderOwnerLocks(
 	}
 	current := ResolvedCheck{CheckBlockRef: check, checkResolution: resolved}
 	if input.CarriedFrom != nil {
-		resolved.commitRepo, err = s.PrepareResultCarry(ctx, tx, issueKey, actor, current, &input)
+		err = store.AsOwnerIn(ctx, tx, store.OwnerJudgesChecks, func(q store.Queryer) (err error) {
+			resolved.commitRepo, err = s.PrepareResultCarry(ctx, q, issueKey, actor, current, &input)
+			return err
+		})
 		resolved.commitRepositoryID = 0
 	} else {
 		err = refuseCheckProvedByCI(ctx, tx, current, input.Commit)
@@ -750,7 +758,8 @@ func unknownCheck(value string) error {
 
 func indexedCheckBlock(ctx context.Context, q core.Queryer, check CheckBlockRef) (indexedCheck, error) {
 	var live indexedCheck
-	err := q.QueryRow(ctx, `
+	err := store.AsOwnerIn(ctx, q, store.OwnerJudgesChecks, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
 		select coalesce(approved.version, 0), `+resultCheckIndexSQL+`
 		from artifacts a
 		join issues i on i.key = a.issue_key
@@ -759,6 +768,7 @@ func indexedCheckBlock(ctx context.Context, q core.Queryer, check CheckBlockRef)
 		left join `+resultCheckIndexJoinSQL+`
 		where a.id = $1
 	`, check.ArtifactID, check.BlockID).Scan(&live.approvalCandidate, &live.Version, &live.SHA256)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return indexedCheck{}, nil
 	}

@@ -18,17 +18,21 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-func approvedVerificationVersion(ctx context.Context, q core.Queryer, artifactID string) (int, error) {
-	version, _, err := ReadVerificationApproval(ctx, q, artifactID)
+func approvedVerificationVersion(ctx context.Context, q core.Queryer, artifactID string) (version int, err error) {
+	err = store.AsOwnerIn(ctx, q, store.OwnerJudgesChecks, func(q store.Queryer) (err error) {
+		version, _, err = ReadVerificationApproval(ctx, q, artifactID)
+		return err
+	})
 	return version, err
 }
 
-func ReadVerificationApproval(ctx context.Context, q core.Queryer, artifactID string) (version int, required bool, err error) {
+func ReadVerificationApproval(ctx context.Context, q store.Queryer, artifactID string) (version int, required bool, err error) {
 	err = q.QueryRow(ctx, `
 		select coalesce(approved.version, 0), `+inboxsql.VerificationApprovalApplies+`
 		from artifacts a

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -77,7 +78,7 @@ func carryResultRefusals(more ...apicode.Refusal) []apicode.Refusal {
 
 // PrepareResultCarry checks a carry recorded on issueKey by actor and fills the copied fields of
 // input from the earlier commit's standing pass.
-func (s *Server) PrepareResultCarry(ctx context.Context, q core.Queryer, issueKey string, actor model.Actor, check ResolvedCheck, input *checkkit.ResultWrite) (*string, error) {
+func (s *Server) PrepareResultCarry(ctx context.Context, q store.Queryer, issueKey string, actor model.Actor, check ResolvedCheck, input *checkkit.ResultWrite) (*string, error) {
 	if docs.CarriesCICheck(check.Attributes) {
 		return nil, core.Errorf(apicode.CheckProvedByCI, "check %s names CI job %q, so its pass does not carry; obtain a new result at %s", check.BlockID, check.Attributes.CICheck, input.Commit)
 	}
@@ -156,7 +157,7 @@ func (s *Server) PrepareResultCarry(ctx context.Context, q core.Queryer, issueKe
 	return nil, nil
 }
 
-func refuseCarryByItsImplementer(ctx context.Context, q core.Queryer, issues []string, from, session string) error {
+func refuseCarryByItsImplementer(ctx context.Context, q store.Queryer, issues []string, from, session string) error {
 	if session == "" {
 		return nil
 	}

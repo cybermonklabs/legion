@@ -20,25 +20,25 @@ import (
 
 func (s *Server) resolveResultCommit(ctx context.Context, check ResolvedCheck, checkRepo *string, sha string) (checkResolution, error) {
 	resolution := check.checkResolution
-	ci, err := IsCIResultCheck(ctx, s.Deps.Store.Pool, check)
+	ci, err := IsCIResultCheck(ctx, s.StoreOf(ctx).Pool, check)
 	if err != nil {
 		return resolution, err
 	}
 	if !ci {
-		resolution.commitRepo, err = s.refuseUnknownCommit(ctx, s.Deps.Store.Pool, check.IssueKey, checkRepo, sha)
+		resolution.commitRepo, err = s.refuseUnknownCommit(ctx, s.StoreOf(ctx).Pool, check.IssueKey, checkRepo, sha)
 		if err == nil {
 			resolution.commitRepositoryID = s.resultRepositoryID(ctx, check, core.Deref(resolution.commitRepo), checkRepo)
 		}
 		return resolution, err
 	}
-	tested, err := s.ResultCISubject(ctx, s.Deps.Store.Pool, check, sha)
+	tested, err := s.ResultCISubject(ctx, s.StoreOf(ctx).Pool, check, sha)
 	if err != nil {
 		return resolution, err
 	}
 	if err := s.RequireCIAbsence(ctx, check, tested); err != nil {
 		return resolution, err
 	}
-	if err := RefuseSupersededCIResult(ctx, s.Deps.Store.Pool, check, tested.Repo, sha); err != nil {
+	if err := RefuseSupersededCIResult(ctx, s.StoreOf(ctx).Pool, check, tested.Repo, sha); err != nil {
 		return resolution, err
 	}
 	resolution.commitRepo = &tested.Repo

@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -19,12 +20,12 @@ func (s *Server) readCloseMergeInclusions(ctx context.Context, issue string, exp
 	if client == nil {
 		return nil, nil
 	}
-	pool := s.Deps.Store.Pool
 	var workflow *workflowstore.TaskWorkflow
-	if err := pool.InSnapshot(ctx, func(tx pgx.Tx) error {
-		var err error
-		workflow, err = workflowstore.ReadTaskWorkflow(ctx, tx, issue)
-		return err
+	if err := s.StoreOf(ctx).Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
+		return store.AsOwner(ctx, tx, store.OwnerJudgesClose, func(tx pgx.Tx) (err error) {
+			workflow, err = workflowstore.ReadTaskWorkflow(ctx, tx, issue)
+			return err
+		})
 	}); err != nil {
 		return nil, fmt.Errorf("read merge inclusion owed by %s: %w", issue, err)
 	}

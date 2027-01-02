@@ -99,8 +99,11 @@ func (s *Server) proposedCloseBasis(ctx context.Context, q core.Queryer, key str
 	if err != nil {
 		return false, false, err
 	}
-	repo, err := refs.IssueRepositoryAfter(ctx, q, key, edit.NamesRepo, edit.Repo, movesParent, edit.Parent)
-	if err != nil {
+	var repo *string
+	if err := store.AsOwnerIn(ctx, q, store.OwnerJudgesChecks, func(q store.Queryer) (err error) {
+		repo, err = refs.IssueRepositoryAfter(ctx, q, key, edit.NamesRepo, edit.Repo, movesParent, edit.Parent)
+		return err
+	}); err != nil {
 		return false, false, err
 	}
 	heads, err := s.Deps.Attributor.HeadsAttributedTo(ctx, q, key, delivery.HeadAnswers{}, &delivery.ProposedHeadBasis{Repo: repo, Links: edit.Links}, nil)
@@ -114,7 +117,7 @@ func hasMergedCloseHead(heads []delivery.AttributedHead) bool {
 	return slices.ContainsFunc(heads, func(head delivery.AttributedHead) bool { return !head.Open })
 }
 
-func (s *Server) readCloseCheckBasis(ctx context.Context, q core.Queryer, key string, includeUnmerged bool) (core.CloseCheckBasis, error) {
+func (s *Server) readCloseCheckBasis(ctx context.Context, q store.Queryer, key string, includeUnmerged bool) (core.CloseCheckBasis, error) {
 	var basis core.CloseCheckBasis
 	heads, err := s.Deps.Attributor.HeadsAttributedTo(ctx, q, key, delivery.HeadAnswers{}, nil, nil)
 	if err != nil {
@@ -158,7 +161,15 @@ func (s *Server) readCloseCheckInputs(ctx context.Context, q core.Queryer, key s
 	return inputs, err
 }
 
-func (s *Server) closeCheckInputsFor(ctx context.Context, q core.Queryer, key string, verified bool) (core.CloseCheckInputs, model.Artifact, error) {
+func (s *Server) closeCheckInputsFor(ctx context.Context, q core.Queryer, key string, verified bool) (inputs core.CloseCheckInputs, artifact model.Artifact, err error) {
+	err = store.AsOwnerIn(ctx, q, store.OwnerJudgesChecks, func(q store.Queryer) (err error) {
+		inputs, artifact, err = s.readCloseCheckInputsFor(ctx, q, key, verified)
+		return err
+	})
+	return inputs, artifact, err
+}
+
+func (s *Server) readCloseCheckInputsFor(ctx context.Context, q store.Queryer, key string, verified bool) (core.CloseCheckInputs, model.Artifact, error) {
 	basis, err := s.readCloseCheckBasis(ctx, q, key, verified)
 	inputs := core.CloseCheckInputs{Basis: basis}
 	if err != nil || (!verified && !basis.Merged) {
@@ -173,8 +184,7 @@ func (s *Server) closeCheckInputsFor(ctx context.Context, q core.Queryer, key st
 	if err != nil || (verified && inputs.ApprovalRequired && inputs.ApprovedVersion == 0) {
 		return inputs, artifact, err
 	}
-	err = store.AsOwnerIn(ctx, q, store.OwnerJudgesChecks, func(q store.Queryer) error {
-		return q.QueryRow(ctx, `
+	err = q.QueryRow(ctx, `
 		select case when $2 then coalesce(
 		         (select id::text from artifact_versions where artifact_id = $1 order by number desc limit 1), '') else '' end,
 		       case when $2 then coalesce((select version::text || ':' || xmin::text from doc_updates
@@ -189,7 +199,6 @@ func (s *Server) closeCheckInputsFor(ctx context.Context, q core.Queryer, key st
 		  left join check_result_supersessions supersession on supersession.later_result_id = result.id
 		 where result.check_artifact_id = $1
 	`, artifact.ID, !verified || inputs.ApprovedVersion == 0).Scan(&inputs.Version, &inputs.Update, &inputs.Results, &inputs.Retractions, &inputs.Supersessions)
-	})
 	return inputs, artifact, err
 }
 
@@ -221,7 +230,7 @@ func (s *Server) ReadProjectedCloseChecks(
 func (s *Server) readCloseChecksUnderSchema(
 	ctx context.Context, key string, edit *core.CloseBasisEdit, readOnly bool, projection *checkkit.IssueStateVerification,
 ) (*core.CloseCheckRead, error) {
-	pool, err := s.ReadyPool()
+	pool, err := s.PoolOf(ctx)
 	if err != nil {
 		return nil, err
 	}

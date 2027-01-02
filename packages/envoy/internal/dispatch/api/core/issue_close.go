@@ -408,10 +408,13 @@ func (read closeDeployRead) SelectPrograms(rows []model.Deploy) []model.Deploy {
 	})
 }
 
-func (reads CloseDeployReads) Confirm(ctx context.Context, q Queryer) error {
+func (reads CloseDeployReads) Confirm(ctx context.Context, q store.Queryer) error {
 	for repo, before := range reads {
-		current, err := delivery.CurrentDeploys(ctx, q, repo)
-		if err != nil {
+		var current []model.Deploy
+		if err := store.AsOwnerIn(ctx, q, store.OwnerJudgesChecks, func(q store.Queryer) (err error) {
+			current, err = delivery.CurrentDeploys(ctx, q, repo)
+			return err
+		}); err != nil {
 			return err
 		}
 		if !slices.EqualFunc(before.Before, before.SelectPrograms(current), func(a, b model.Deploy) bool {

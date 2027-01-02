@@ -466,7 +466,7 @@ func (s *Server) ReadCloseChecksWithVerification(ctx context.Context, issueKey, 
 }
 
 func (s *Server) compareChecksAsClose(ctx context.Context, issueKey string, atDeliveries bool, selection string) (*verifiedCloseCheckRead, error) {
-	pool, err := s.ReadyPool()
+	pool, err := s.PoolOf(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -683,14 +683,18 @@ func (s *Server) confirmVerifiedCloseInputs(ctx context.Context, q core.Queryer,
 func (s *Server) VerifiedCloseBlockers(ctx context.Context, q pgx.Tx, issue model.Issue, read *verifiedCloseCheckRead,
 	sees func(string) bool, inclusions map[workflowstore.MergeInclusion]bool,
 	verification *IssueCloseVerification,
-) ([]closeBlock, error) {
-	if err := s.confirmVerifiedCloseInputs(ctx, q, issue.Key, read); err != nil {
-		return nil, err
-	}
-	if err := s.confirmCloseCheckComparisons(ctx, q, read.comparisons); err != nil {
-		return nil, err
-	}
-	return closeBlockers(ctx, q, issue, read, sees, inclusions, verification)
+) (blocks []closeBlock, err error) {
+	err = store.AsOwner(ctx, q, store.OwnerJudgesClose, func(q pgx.Tx) (err error) {
+		if err := s.confirmVerifiedCloseInputs(ctx, q, issue.Key, read); err != nil {
+			return err
+		}
+		if err := s.confirmCloseCheckComparisons(ctx, q, read.comparisons); err != nil {
+			return err
+		}
+		blocks, err = closeBlockers(ctx, q, issue, read, sees, inclusions, verification)
+		return err
+	})
+	return blocks, err
 }
 
 type closeCheckList struct {
@@ -744,9 +748,12 @@ func mergesJudging(check displaymodel.CheckBlock, merges []closeCheckMerge) []cl
 
 func (s *Server) readCloseCheckMerges(ctx context.Context, issueKey, selection string) ([]closeCheckMerge, error) {
 	var merges []closeCheckMerge
-	err := s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
-		workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, issueKey)
-		if err != nil {
+	err := s.StoreOf(ctx).Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
+		var workflow *workflowstore.TaskWorkflow
+		if err := store.AsOwner(ctx, tx, store.OwnerJudgesClose, func(tx pgx.Tx) (err error) {
+			workflow, err = workflowstore.ReadTaskWorkflow(ctx, tx, issueKey)
+			return err
+		}); err != nil {
 			return err
 		}
 		merges = selectedCloseCheckMerges(workflow, workflow.ExpectedTaskCloseMerge)

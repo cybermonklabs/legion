@@ -18,6 +18,11 @@ const OwnerRepairsIssueTree ownerrule.Rule = "reopen the closed issues above a c
 // write that gives a check a CI job whether the check holds a result, whoever may see it.
 const OwnerJudgesSpecForm ownerrule.Rule = "judge a document's form by the whole spec and every recorded result"
 
+// OwnerJudgesClose reads everything that holds an issue open, a child, a pull request, a defect or a question of a hidden
+// project included, and how a closed issue was closed, so that a close is refused or taken alike for everybody. An answer names
+// only what its reader may see, and says without a number that something else is open.
+const OwnerJudgesClose ownerrule.Rule = "judge a close by everything that holds the issue open"
+
 // OwnerFiltersIssueKeys distinguishes hidden keys from nonexistent keys without returning hidden content.
 const OwnerFiltersIssueKeys ownerrule.Rule = "withhold the issue keys a caller cannot see"
 

@@ -25,8 +25,8 @@ type issueCloseQuery struct {
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/issues/{key}/close", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2, Sight: routing.SightPath,
-		OwnerRules: []ownerrule.Rule{store.OwnerJudgesChecks, store.OwnerStoresPullRequestHeads},
+		Method: http.MethodGet, Pattern: "/issues/{key}/close", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2, Sight: routing.SightPath, OnRequestPool: true,
+		OwnerRules: []ownerrule.Rule{store.OwnerJudgesChecks, store.OwnerJudgesClose, store.OwnerStoresPullRequestHeads},
 		Read:       core.ReadNoHistoryNoted("The GitHub client may record rate limits. Reading the live Verification document may queue compaction."),
 		Description: "Read what blocks the issue's verified close now (POST /api/v2/issues/{key}/close) and how it closed. " +
 			"The answer is {issue, revision, state, blockers, disposition, close_request_id, request}: revision is the issue's last_seq; state is open " +
@@ -68,7 +68,7 @@ func (s *Server) readIssueClose(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) verifiedCloseState(ctx context.Context, key, verification string) (issueCloseState, error) {
-	pool, err := s.ReadyPool()
+	pool, err := s.PoolOf(ctx)
 	if err != nil {
 		return issueCloseState{}, err
 	}
@@ -88,8 +88,12 @@ func (s *Server) verifiedCloseState(ctx context.Context, key, verification strin
 			answer.Revision = int64(issue.LastSeq)
 			if issue.Status == "done" {
 				answer.State = "closed"
-				mark, seq, err := core.ReadCommittedCloseMark(ctx, tx, key)
-				if err != nil {
+				var mark model.IssueCloseMark
+				var seq int64
+				if err := store.AsOwnerIn(ctx, tx, store.OwnerJudgesClose, func(q store.Queryer) (err error) {
+					mark, seq, err = core.ReadCommittedCloseMark(ctx, q, key)
+					return err
+				}); err != nil {
 					return err
 				}
 				answer.Disposition, answer.CloseRequestID = &mark.Disposition, mark.RequestID

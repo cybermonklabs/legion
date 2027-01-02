@@ -18,7 +18,7 @@ import (
 
 // The index can be written after the cut and records no write time, so it cannot prove a version or digest at the cut.
 func (s *Server) checkBlocksAtTheCut(ctx context.Context, artifact model.Artifact, trees *texttrees.Reader) ([]displaymodel.CheckBlock, error) {
-	version, err := approvedVerificationVersion(ctx, s.Deps.Store.Pool, artifact.ID)
+	version, err := approvedVerificationVersion(ctx, s.StoreOf(ctx).Pool, artifact.ID)
 	if err != nil {
 		return nil, err
 	}

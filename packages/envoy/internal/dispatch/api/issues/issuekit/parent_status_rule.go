@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 )
@@ -77,7 +78,7 @@ type plannedIssue struct {
 
 func (issue *plannedIssue) open() bool { return issue.status != "done" }
 
-func ReadRuleSubtrees(ctx context.Context, q core.Queryer, roots []string) ([]*plannedIssue, error) {
+func ReadRuleSubtrees(ctx context.Context, q store.Queryer, roots []string) ([]*plannedIssue, error) {
 	rows, err := q.Query(ctx, `
 		with recursive below as (
 			select i.key, i.title, i.status, i.parent_key, i.project_key, i.number, 1 as depth
@@ -197,8 +198,11 @@ func ParentStatusConflictOf(ctx context.Context, q core.Queryer, plan IssueWrite
 	for _, step := range moves {
 		roots = append(roots, step.Key)
 	}
-	read, err := ReadRuleSubtrees(ctx, q, roots)
-	if err != nil {
+	var read []*plannedIssue
+	if err := store.AsOwnerIn(ctx, q, store.OwnerJudgesClose, func(q store.Queryer) (err error) {
+		read, err = ReadRuleSubtrees(ctx, q, roots)
+		return err
+	}); err != nil {
 		return nil, err
 	}
 	issues := make(map[string]*plannedIssue, len(read)+len(plan.Steps))

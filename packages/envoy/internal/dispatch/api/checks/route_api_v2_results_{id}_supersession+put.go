@@ -14,7 +14,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPut, Pattern: "/results/{id}/supersession", Caller: routing.Caller{Kind: routing.CallerResultSupersession}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath, OwnerRules: []ownerrule.Rule{store.OwnerJudgesChecks, store.OwnerStoresPullRequestHeads},
+		Sight: routing.SightPath, OnRequestPool: true, OwnerRules: []ownerrule.Rule{store.OwnerJudgesChecks, store.OwnerStoresPullRequestHeads},
 		Description: "Explain why the result {id} replaces the earlier result named in supersedes. Use at least three words and " +
 			"twelve letters or digits in reason. Give both measurement contexts with the branch recorded with each result " +
 			"and each environment. The measurements must be unretracted and match in check, check words, subject, program, " +
