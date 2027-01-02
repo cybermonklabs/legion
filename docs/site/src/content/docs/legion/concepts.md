@@ -553,6 +553,7 @@ An ordinary commit is any commit except a two-parent merge of the pull request's
 An ordinary commit needs fresh evidence from the test and review tasks the plan assigns.
 On every ordinary commit Dispatch selects, including a cleanup commit, the assigned checker runs every applicable manual `before_merge` check.
 The checker runs each negative control and records the result at that commit, even when the check's inputs are unchanged.
+In a retained round, Legion selects a checker's cleanup commit for the plan's existing checking assignment when it records that commit as the head of the assigned pull request.
 A rerun that only checks whether the cleanup is neutral uses the original tested revision.
 A range of only destination-branch merges keeps the test and review attestations, including when a merge required conflict resolution.
 The repository still decides whether it requires a new GitHub approval after a push.
