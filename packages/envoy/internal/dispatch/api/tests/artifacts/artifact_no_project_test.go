@@ -121,7 +121,7 @@ func TestArtifactReadsServeARowWithNoProject(t *testing.T) {
 	if err != nil {
 		t.Fatalf("hold the issue: %v", err)
 	}
-	if ask, _, err := asks.Open(ctx, asks.NewUnsent(writequeue.New(tx, writequeue.Hooks{}), api.ServerDepsForTest(s).Origins), lock, asks.New{
+	if ask, _, err := asks.Open(ctx, asks.NewUnsent(writequeue.New(tx, writequeue.Hooks{}), api.ServerDepsForTest(s).Origins, nil), lock, asks.New{
 		IssueKey: &owner, Author: model.Actor{Kind: "user", ID: "alice"}, Kind: "question", Question: "Which photo?", Urgency: "normal",
 		Anchor: &model.Anchor{ArtifactID: photoID},
 	}); err != nil {
