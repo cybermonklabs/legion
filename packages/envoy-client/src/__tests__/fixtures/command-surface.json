@@ -2233,7 +2233,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v2/merge-bot/shadow?day=2026-12-07&repo=cybermonklabs/legion",
+          "path": "/api/internal/merge-bot/shadow?day=2026-12-07&repo=cybermonklabs/legion",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2356,6 +2356,7 @@
       "call": "valid",
       "args": {
         "action": "set",
+        "expected_at": "<time>",
         "id": "first-eval",
         "issue": "DSP-1",
         "name": "First evaluation available"
@@ -2384,6 +2385,7 @@
             },
             "milestones": {
               "first-eval": {
+                "expected_at": "<time>",
                 "name": "First evaluation available"
               }
             }
@@ -2392,7 +2394,7 @@
       ],
       "outcome": "result",
       "text": [
-        "Created first-eval First evaluation available (order 0) · open"
+        "Created first-eval First evaluation available (order 0) · open · expected delivery 2030-04-05T12:00:00Z · estimate set by session-1 at 2026-01-02T03:04:05Z"
       ]
     },
     {
@@ -3095,7 +3097,7 @@
         },
         {
           "method": "POST",
-          "path": "/api/v1/artifacts/01234567-0000-4000-8000-00000000000a/approval-requests",
+          "path": "/api/v2/artifacts/01234567-0000-4000-8000-00000000000a/approval-requests",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3813,7 +3815,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v2/issues/DSP-1/step-tasks?limit=200&offset=0",
+          "path": "/api/v2/issues/DSP-1/runs",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",

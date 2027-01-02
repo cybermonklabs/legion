@@ -9447,6 +9447,9 @@ test("a question the reader was answering keeps its text in the column, closed, 
     await user.paste(typed);
 
     served = [second];
+    getAsk.mockImplementation(async (id: string) =>
+      id === "ask-a" ? retracted(first) : { ...retracted(second), ask: second }
+    );
     await act(async () => {
       queryClient.setQueryData<AskRead>(["ask-thread", "ask-a"], retracted(first));
       await queryClient.refetchQueries({ queryKey: ["inbox"] });
@@ -9475,6 +9478,7 @@ test("a question the reader was answering keeps its text in the column, closed, 
     await user.click(lastDraft);
     await user.paste(lastTyped);
     served = [];
+    getAsk.mockImplementation(async (id: string) => retracted(id === "ask-a" ? first : second));
     await act(async () => {
       queryClient.setQueryData<AskRead>(["ask-thread", "ask-b"], retracted(second));
       await queryClient.refetchQueries({ queryKey: ["inbox"] });
@@ -9533,6 +9537,9 @@ test("in the reading column, a question withdrawn under the reader's focus hands
     scrolls.length = 0;
 
     served = [second];
+    getAsk.mockImplementation(async (id: string) =>
+      id === "ask-a" ? retracted(first) : { ...retracted(second), ask: second }
+    );
     await act(async () => {
       queryClient.setQueryData<AskRead>(["ask-thread", "ask-a"], retracted(first));
       await queryClient.refetchQueries({ queryKey: ["inbox"] });
@@ -10264,6 +10271,18 @@ test("l reads the column, and Escape returns the focus to the row l was pressed 
     await user.keyboard("{Escape}");
     expect(shortRow("ask-a")).toHaveFocus();
     expect(selectedIds()).toEqual(["ask-b"]);
+
+    await user.keyboard("l");
+    const more = within(screen.getByTestId("inbox-pane")).getByRole("button", {
+      name: /^More for /,
+    });
+    act(() => more.focus());
+    await user.keyboard("{Enter}");
+    expect(await screen.findByRole("menuitem", { name: "Open page" })).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(more).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(shortRow("ask-a")).toHaveFocus();
 
     await user.keyboard("l");
     expect(scroller()).toHaveFocus();

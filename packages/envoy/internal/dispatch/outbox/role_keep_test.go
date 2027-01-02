@@ -495,7 +495,7 @@ func TestARoleRouteToAnUnresponsiveHolderErrsWithNothingKept(t *testing.T) {
 	}
 }
 
-// A role token that nobody holds and no claim can take (roles.Keepable) is skipped as it was before
+// A role token that nobody holds and no claim can take (roleresolution.Keepable) is skipped as it was before
 // the kept lane: the route counts as reached, the batch sends nothing for it, and nothing is kept,
 // since a copy kept under such a token waits for a claim that cannot be made and expires unread. An
 // issue's route takes two such tokens (model.ParseRoute): one that begins with a hyphen, and one
