@@ -585,7 +585,7 @@ func (r *standingWaitsRig) nativeRecord(id string) report.TaskWait {
 	return report.TaskWait{}
 }
 
-func sameTaskWait(a, b report.TaskWait) bool {
+func sameStandingTaskWait(a, b report.TaskWait) bool {
 	left, errLeft := json.Marshal(a)
 	right, errRight := json.Marshal(b)
 	return errLeft == nil && errRight == nil && string(left) == string(right)
@@ -685,7 +685,7 @@ func TestWaitsOfOneIssueAreReadLoggedAndEndedEachOnItsOwnAttempt(t *testing.T) {
 	endedFirst := r.nativeRecord(first.id)
 
 	next := r.retry("first")
-	if after := r.nativeRecord(first.id); !sameTaskWait(after, endedFirst) {
+	if after := r.nativeRecord(first.id); !sameStandingTaskWait(after, endedFirst) {
 		t.Fatalf("the retry moved the ended wait %s from %+v to %+v", first.id, endedFirst, after)
 	}
 	for _, wait := range r.dispatchWaits() {

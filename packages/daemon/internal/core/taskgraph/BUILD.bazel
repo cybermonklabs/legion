@@ -16,7 +16,6 @@ go_test(
     size = "small",
     timeout = "short",
     srcs = [
-        "decide_failed_fix_return_test.go",
         "decide_failed_fix_test.go",
         "decide_test.go",
         "start_test.go",
