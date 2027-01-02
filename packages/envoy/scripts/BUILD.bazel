@@ -3,7 +3,7 @@ load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel:dispatch_inputs.bzl", "DISPATCH_RELEASE_RECIPE_FILES")
 load("//bazel:dispatch_release_recipe.bzl", "dispatch_release_recipe")
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test")
-load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:defs.bzl", "all_files", "go_test")  # keep
 load("//bazel/go:module_seed.bzl", "go_module_seed")
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
@@ -12,6 +12,14 @@ load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
 load(":defs.bzl", "dispatch_release_build", "dispatch_release_listener_build")
 load(":forced-order.bzl", "forced_order_binaries")  # keep
 load(":lastseqfault.bzl", "lastseqfault_tests")
+
+go_test(
+    name = "scripts_test",
+    size = "small",
+    srcs = ["hold_bound_test.go"],
+    data = ["hold-bound.sh"],
+    tags = ["block-network"],
+)
 
 harness_test(
     name = "dispatch_build_test_test",
