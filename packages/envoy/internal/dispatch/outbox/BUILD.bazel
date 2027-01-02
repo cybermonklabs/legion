@@ -347,6 +347,7 @@ go_test(
         "controller_wake_test.go",
         "copy_rule_snapshot_test.go",
         "core_denied_test.go",
+        "delivered_link_test.go",
         "delivery_intents_copy_decision_test.go",
         "delivery_intents_day_bound_test.go",
         "delivery_intents_edited_answer_test.go",
