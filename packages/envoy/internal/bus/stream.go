@@ -107,17 +107,6 @@ const (
 	// ListenerStateBucket it is in no ListenerBuckets list: its grant is narrower than KVWrite
 	// (natsgrant.LastSeen), and the keeper keeps it only once the listener has opened it.
 	LastSeenBucket = "envoy_last_seen"
-	// RefusalsBucket holds refusal history by machine. It is outside ListenerBuckets because
-	// its grant permits only the machine's own record subjects.
-	RefusalsBucket = "envoy_refusals"
-	// ConsumerRepairsBucket is for the claims under which a listener repairs a session consumer
-	// past the stream's end in the fixed naming mode: one key per repair, under the session's id,
-	// so two listeners that each find the consumer past the end do not both delete it. It is
-	// created only, never updated, with a fixed age of one hour, one value per key and the
-	// notification stream's copies. No listener of this build opens it yet. Like ListenerStateBucket
-	// it is in no ListenerBuckets list: no listener copies, watches or keeps it, and its grant is
-	// narrower than KVWrite (natsgrant.ConsumerRepairs).
-	ConsumerRepairsBucket = "envoy_consumer_repairs"
 	// PrivateProjectsBucket holds one key for each Dispatch project that is private or turns
 	// private, the project's key, beside the writer's completion marker (PrivateProjectsSyncedKey).
 	// Each project key's value is the revision and the state of the switch it stands for in
@@ -253,11 +242,6 @@ func ListenerLeaseKey(machineID string) string {
 // write of its own machine's ledger keys and of no other machine's.
 func ListenerLedgerPrefix(durable string) string {
 	return "delivery." + listenerStateToken(durable) + "."
-}
-
-// RefusalPrefix starts a refusal record key with the listener's durable encoded as one token.
-func RefusalPrefix(durable string) string {
-	return "refusal." + listenerStateToken(durable) + "."
 }
 
 // ListenerHandBackPrefix begins each clean-hand-back mark in ListenerStateBucket of the listeners

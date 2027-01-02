@@ -15,7 +15,7 @@
  	}
 --- a/packages/envoy/natsgrant/natsgrant.go
 +++ b/packages/envoy/natsgrant/natsgrant.go
-@@ -151,6 +151,7 @@
+@@ -137,6 +137,7 @@
  	grant.Publish = append(grant.Publish, Presence()...)
  	grant.Publish = append(grant.Publish, bus.DirectSendOriginSubject, bus.DirectSendHandledSubject)
  	grant.Publish = append(grant.Publish, TransferReads()...)
@@ -25,7 +25,7 @@
  	grant.Subscribe = append(grant.Subscribe, bus.TransferReplyPrefix+">")
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -384,6 +384,7 @@
+@@ -382,6 +382,7 @@
  		}
  	}
  

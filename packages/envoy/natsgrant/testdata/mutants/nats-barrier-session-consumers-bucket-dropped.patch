@@ -12,12 +12,12 @@
  	"github.com/sjawhar/envoy/internal/bus"
  	"github.com/sjawhar/envoy/internal/contracts"
  	"github.com/sjawhar/envoy/listenerwire/native"
-@@ -209,7 +208,7 @@
+@@ -228,7 +227,7 @@
  
  // holdMarkedBuckets are the stores that a hold marks, but for those whose keys are a family of their own.
  func holdMarkedBuckets() []string {
--	return append(bus.ListenerBuckets(), consumernames.SessionBucket, bus.ConsumerRepairsBucket, topology.WebhookRedeliveryBucket, contextRecordsBucket)
-+	return append(bus.ListenerBuckets(), bus.ConsumerRepairsBucket, topology.WebhookRedeliveryBucket, contextRecordsBucket)
+-	return append(bus.ListenerBuckets(), consumernames.SessionBucket, consumerRepairsBucket, topology.WebhookRedeliveryBucket, contextRecordsBucket)
++	return append(bus.ListenerBuckets(), consumerRepairsBucket, topology.WebhookRedeliveryBucket, contextRecordsBucket)
  }
  
  type FamilyGrant uint8

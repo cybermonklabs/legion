@@ -285,7 +285,7 @@ func TestProtectedSessionWatchDurableServerRefusesTheEdgeAndTheDaemon(t *testing
 	wc, _ := intakeSeedConnection(t, server.URL(), watchSeed, nats.CustomInboxPrefix(natsgrant.SessionWatchInbox))
 	ec, edgeErrs := intakeSeedConnection(t, server.URL(), edgeSeed, nats.CustomInboxPrefix(natsgrant.EdgeInboxPrefix("hub-a")))
 	dc, daemonErrs := intakeSeedConnection(t, server.URL(), daemonSeed)
-	re, _ := intakeSeedConnection(t, server.URL(), rawEdgeSeed, nats.CustomInboxPrefix(natsgrant.EdgeInboxPrefix("hub-a")))
+	re, rawEdgeErrs := intakeSeedConnection(t, server.URL(), rawEdgeSeed, nats.CustomInboxPrefix(natsgrant.EdgeInboxPrefix("hub-a")))
 	rd, rawDaemonErrs := intakeSeedConnection(t, server.URL(), rawDaemonSeed)
 	for _, subject := range []string{bus.LegionWakeTopic, "notifications.legion.infra.wake"} {
 		_, err := js.Publish(subject, []byte(subject), nats.Context(testnats.Context(t)))
@@ -322,8 +322,7 @@ func TestProtectedSessionWatchDurableServerRefusesTheEdgeAndTheDaemon(t *testing
 
 	t.Run("control: the grants without the protected list take the durable", func(t *testing.T) {
 		protectedServerCreate(t, re, changed, true)
-		protectedServerAPI(t, re, "$JS.API.CONSUMER.PAUSE."+sessionWatchOn, map[string]any{"pause_until": time.Now().Add(24 * time.Hour)})
-		require.True(t, protectedServerSnapshot(t, admin, natsgrant.SessionWatchDurable).Paused)
+		protectedServerRefused(t, re, rawEdgeErrs, "$JS.API.CONSUMER.PAUSE."+sessionWatchOn, map[string]any{"pause_until": time.Now().Add(24 * time.Hour)})
 		protectedServerAPI(t, re, "$JS.API.CONSUMER.DELETE."+sessionWatchOn, nil)
 		_, err = js.ConsumerInfo(bus.Stream, natsgrant.SessionWatchDurable, nats.Context(testnats.Context(t)))
 		require.ErrorIs(t, err, nats.ErrConsumerNotFound)

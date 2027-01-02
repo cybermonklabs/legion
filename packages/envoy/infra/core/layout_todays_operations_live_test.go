@@ -51,8 +51,8 @@ var todayStaticKinds = map[string]string{
 // each message of its batch and then its end, a pull delivers a message of its consumer, and an
 // acknowledgement is confirmed and takes its message from the consumer's pending count.
 // Each static user of the listener's kind also writes and reads back, as its grant admits,
-// the keys that name its machine or a session, which no reviewed row can carry (todayOwnKeys), its
-// refusal record among them, and is refused another machine's refusal record. Between two test
+// the keys that name its machine or a session, which no reviewed row can carry (todayOwnKeys),
+// and is refused another machine's lease. Between two test
 // users of CLIENTS a nested request, answered after a stream info of the responder's own, carries
 // that info, and an SDK service answers. At the first
 // hold, where JETSTREAM exports each inbox root whole to CLIENTS, each push consumer a client makes
@@ -820,12 +820,8 @@ func (d *todayRig) request(t *testing.T, c *rigClient, subject string, call toda
 		}{call.stream, d.consumerConfig(call)})
 		require.NoError(t, err)
 		require.Equal(t, call.consumer, todayConsumerName(t, requireAPIAnswer(t, c.Conn, subject, body).Data))
-	case "CONSUMER.INFO", "CONSUMER.RESET":
+	case "CONSUMER.INFO":
 		require.Equal(t, call.consumer, todayConsumerName(t, requireAPIAnswer(t, c.Conn, subject, nil).Data))
-	case "CONSUMER.PAUSE":
-		until := time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)
-		require.True(t, todayPaused(t, requireAPIAnswer(t, c.Conn, subject, []byte(`{"pause_until":"`+until+`"}`)).Data), "%s did not pause it", subject)
-		require.False(t, todayPaused(t, requireAPIAnswer(t, d.sides[call.stream].Conn, subject, []byte(`{}`)).Data))
 	case "CONSUMER.MSG.NEXT":
 		storeOn(t, d.sides[call.stream].Conn, d.deliverable(t, call), "pulled")
 		requireDeliveredBy(t, call.stream, call.consumer, requireAPIAnswer(t, c.Conn, subject, pullUntilDelivered(t)))
@@ -855,15 +851,6 @@ func todayConsumerName(t *testing.T, data []byte) string {
 	}
 	require.NoError(t, json.Unmarshal(data, &info), "%s", data)
 	return info.Name
-}
-
-func todayPaused(t *testing.T, data []byte) bool {
-	t.Helper()
-	var answer struct {
-		Paused bool `json:"paused"`
-	}
-	require.NoError(t, json.Unmarshal(data, &answer), "%s", data)
-	return answer.Paused
 }
 
 func todayAckPending(t *testing.T, consumer jetstream.Consumer) int {
