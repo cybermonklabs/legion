@@ -179,6 +179,8 @@ const tables = [
   "going_requests",
   "spec_check_results",
   "spec_check_run_reads",
+  "test_reports",
+  "test_report_bindings",
   "commit_holds",
   "commit_pull_reads",
   "deploys",
