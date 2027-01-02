@@ -908,14 +908,8 @@ What each part is for:
   The 10% holdback uses old and shipped weights of 1 and 9, and ends two weeks after it starts.
   Set a separate `mode: on`, `unit: issue` declaration with `starts_at` equal to the holdback's exclusive `ends_at`.
   Its sole variant supplies the shipped text to new issues without enrolling them in either randomized phase.
-  In Oh My Pi, give the holdback the same finite `endsAt` and set its `current` arm to the shipped rewrite.
-  To record trial intent, set `live_trial: true` on each randomized issue-level hash declaration.
-  Leave it unset for shipment and unrelated experiments.
-  An authenticated launch records its intended text when it prepares the agent, not a claim that the provider received it.
-  The Oh My Pi boot prompt contains only ordinary instructions, so a new unbound session does not inherit the trial text.
-  The gate adds the chosen passage only while preparing an authenticated session or a verified Task child.
-  A Task child on either thread takes the trial from its authenticated worker through the runtime's agent roster.
-  A child without verified ancestry keeps its ordinary prompt and is reported separately, without an issue or arm.
+  A launch appends the drawn arm's `instructions` to the system prompt of each role the experiment reaches, for every agent program, and an arm of a randomized trial is no exception.
+  `live_trial` changes nothing that a launch gets.
   Assess delivery with a verified request capture, the preregistered arm names, and the configured text for exactly those arms.
   A missing capture or a request that does not carry its full leading system policy leaves delivery unknown.
   Reserve a new name for a new trial, and keep its arm order and weights unchanged for the life of the trial.
@@ -956,7 +950,7 @@ What each part is for:
   Before you turn one on, write its [pre-registration](#pre-registering-an-experiment).
 - **An arm's `plan`** says how the issues drawn into it are done: `owner`, `default` or
   `owner-alone`.
-  An issue of `owner` takes the plan its owner gives with `register_plan`.
+  An issue of `owner` takes the plan its owner gives with `dispatch plan register`.
   An issue of `default` normally runs the project's `default_steps`.
   Arrange `default_steps` so a later task checks each implementation in the generated plan.
   `legion config check` reports a missing check.
@@ -967,7 +961,7 @@ What each part is for:
   Once Legion has selected the arm's plan for a `default` or `owner-alone` issue, its owner can
   change only the text of its work task: `implementer`, or `default` in a plan moved into Dispatch
   from an earlier daemon's record.
-  `register_plan` answers a version of that plan that changes more with `409 PLAN_REFUSED`; where
+  `dispatch plan register` answers a version of that plan that changes more with `409 PLAN_REFUSED`; where
   Dispatch refuses it, the answer gives Dispatch's reason.
   The first step passes over an earlier plan of steps without implementation work.
   If that would drop unmerged work, it keeps the plan instead.

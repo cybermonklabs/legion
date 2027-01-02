@@ -682,7 +682,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 				". Each token reaches every repository in its GitHub App installation."
 		}
 		specWithReach.Prompt.Addressing += "\n\n" + reach
-		l.prompt, l.promptArms, err = runtime.ComposeLaunchPrompt(&specWithReach)
+		l.prompt, err = runtime.ComposeLaunchPrompt(&specWithReach)
 		if err != nil {
 			return fail("compose its prompt for the pod's GitHub credentials", err)
 		}
