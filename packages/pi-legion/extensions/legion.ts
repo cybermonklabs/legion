@@ -459,7 +459,7 @@ export default function legionExtension(pi: PiApi): void {
       3_600_000,
       0
     );
-    if (controllerDeadlineMs > 0) return { deadlineMs: controllerDeadlineMs };
+    if (controllerDeadlineMs > 0) return undefined;
   });
   pi.on("tool_execution_start", async (event, context) => {
     stallNoticeFor(context)?.executionStarted(event);
