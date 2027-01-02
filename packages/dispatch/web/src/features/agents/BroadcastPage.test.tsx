@@ -1,10 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import type {
-  Agent,
-  CommentDelivery,
-  Message,
-  MessageDelivery,
-} from "@legion/contracts";
+import type { Agent, CommentDelivery, Message, MessageDelivery } from "@legion/contracts";
 import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
 import type { BroadcastExclusion, BroadcastRead } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";

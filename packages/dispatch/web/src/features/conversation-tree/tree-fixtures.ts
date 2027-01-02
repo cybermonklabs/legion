@@ -7,7 +7,7 @@ export const READER: Actor = { id: "alice", kind: "user" };
 export const AGENT: Actor = { id: "7d3f9a52-1c4e-4b8a-9f61-2e5d8c0a4b17", kind: "session" };
 
 export const READ_MARK_ANSWERS: readonly RequestHandler[] = [
-  http.get("/api/v1/me/state", () => Response.json({})),
+  http.get("/api/v2/me/marks", () => Response.json({ items: [], limit: 200, offset: 0, total: 0 })),
   http.get("/api/v1/issues/:key/events", () => Response.json([])),
 ];
 

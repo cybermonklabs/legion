@@ -5675,7 +5675,7 @@ test("the read mark writes the issue's head seq as the reader, and retries an un
     "CORE-1": issueState([], 1),
   }));
   let writes = 0;
-  const putIssueState = answerIssueStates().mockImplementation(async (_key, input) => {
+  const putIssueState = answerIssueStates().mockImplementation(async () => {
     writes += 1;
     if (writes === 1) throw new ApiError(503, { code: "UNAVAILABLE", error: "down" });
     return { updated: 1 };

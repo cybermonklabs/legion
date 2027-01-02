@@ -89,8 +89,8 @@ import { dispatchNow, noteDispatchTime } from "../../api/dispatch-clock";
 import { useEventFeed } from "../../api/event-feed";
 import { liveSocketFor } from "../../api/live-socket";
 import { MIN_REFETCH_INTERVAL_MS } from "../../api/query-refresh";
-import type { UserAgentStates } from "../../api/types";
 import type { AgentCommentRow } from "../../api/read-shapes";
+import type { UserAgentStates } from "../../api/types";
 import { useDialog } from "../../hooks/useDialog";
 import * as browserTimings from "../../lib/browser-timings";
 import { thePageLeftItThere } from "../../lib/readers-place";
@@ -1771,7 +1771,7 @@ test.each([
         replies: [],
       },
     ],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     replay: [
       userFrame(1, at + 1, "Typed before it."),
       frame(2, cardAt(at + 2, announcedCard("m1", "comment.created"))),
@@ -4475,7 +4475,7 @@ test("each message names the writer that the stream names, and the viewer's own 
   renderLiveView({
     agentState: {},
     messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     replay: [
       written(1, "Mine", { id: "Sami", kind: "user" }),
       written(2, "Hers", { id: "ana", kind: "user" }),
@@ -4523,7 +4523,7 @@ test.each(SEND_STATES)(
     const view = renderLiveView({
       agentState: {},
       messages: [],
-      putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+      putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
       replay: [unread],
     });
     await screen.findByText(words);
@@ -4585,7 +4585,7 @@ test("corrected words of a message that Dispatch holds say that a stop dropped t
   renderLiveView({
     agentState: {},
     messages: [sendRead(id, "Stop at ten.", at, ACCEPTED_FIELDS)],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     replay: [
       userFrame(1, at, "Stop at tne.", id),
       { ...corrected, message: { ...corrected.message, state } },
@@ -4604,7 +4604,7 @@ test("corrected words that a stop dropped show with that line, under the first w
   const view = renderLiveView({
     agentState: {},
     messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     replay: [
       userFrame(1, at, "Stop at tne.", id),
       { ...corrected, message: { ...corrected.message, state } },
@@ -6446,7 +6446,7 @@ async function drawMissingTurns() {
   renderLiveView({
     agentState: {},
     messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     replay: [assistantFrame(1, GAP_AT - 2_000, BEFORE_GAP)],
   });
   const thread = within(await screen.findByTestId("agent-thread"));
@@ -7061,7 +7061,7 @@ test("an agent whose program hangs is shown as not answering, and as live once i
   const view = renderLiveView({
     agentState: {},
     messages: [],
-    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    putAgentState: answerAgentStates().mockResolvedValue({ updated: 1 }),
     responding: true,
   });
   await waitFor(() => expect(connectionStatus()).toEqual(["Live"]));

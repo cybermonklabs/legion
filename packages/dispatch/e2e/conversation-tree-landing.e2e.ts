@@ -18,7 +18,7 @@ import {
   listMyReplies,
 } from "./api";
 import { expectView, viewPanel } from "./issue-views";
-import { watchWrites } from "./keyed-writes";
+import { watchMarks } from "./mark-requests";
 import { spendTwoDwells } from "./round-trips";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
@@ -118,12 +118,12 @@ async function expectReadAtItsRow(
 
   await page.clock.install();
   const traffic = watchApiRequests(page);
-  const writes = watchWrites(page, "PUT", `/api/v1/me/threads/${post}/read`);
+  const writes = watchMarks(page, "thread");
   await page.goto(`/issues/${key}/comments/${row}`);
   await expectLanded(page, key, `comment/${row}`);
   await spendTwoDwells(page, traffic);
   await expect.poll(unread, { message: "the row on screen marks its thread read" }).toEqual([]);
-  expect(writes, "the thread's mark is written once").toHaveLength(1);
+  expect(writes, "the thread's mark is written once").toEqual([post]);
   await expect
     .poll(() => readThrough(key, login), { message: "the end of the tree marks the issue read" })
     .toBe(head.seq);
@@ -280,8 +280,7 @@ for (const device of DEVICES) {
 
       await page.clock.install();
       const traffic = watchApiRequests(page);
-      const writes = watchWrites(page, "PUT", `/api/v1/me/issues/${key}/state`);
-      const emptyWrites = watchWrites(page, "PUT", `/api/v1/me/issues/${empty}/state`);
+      const writes = watchMarks(page, "issue");
       await page.goto(`/issues/${key}/conversation`);
       const last = page.locator("[data-tree-blank]");
       await expect(last).toHaveCount(1);
@@ -294,13 +293,13 @@ for (const device of DEVICES) {
       await expect
         .poll(() => readThrough(key), { message: "the end on screen marks the issue read" })
         .toBe(head.seq);
-      expect(writes, "the mark is written once").toHaveLength(1);
+      expect(writes, "the mark is written once").toEqual([key]);
 
       const unread = await readThrough(empty);
       await page.goto(`/issues/${empty}/conversation`);
       await expect(page.getByTestId("tree-tab")).toBeVisible();
       await spendTwoDwells(page, traffic);
-      expect(emptyWrites, "an empty tree wrote the mark").toEqual([]);
+      expect(writes, "an empty tree wrote the mark").not.toContain(empty);
       expect(await readThrough(empty)).toBe(unread);
     });
   });

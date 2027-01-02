@@ -1,10 +1,5 @@
 import { afterEach, beforeEach, expect, spyOn } from "bun:test";
-import type {
-  Artifact,
-  ArtifactText,
-  IssueAskRow,
-  IssueDecisions,
-} from "@legion/contracts";
+import type { Artifact, ArtifactText, IssueAskRow, IssueDecisions } from "@legion/contracts";
 import type { MarkUpdatesV2, PageOfDashboardBuildV2 } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor } from "@testing-library/react";

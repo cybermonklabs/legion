@@ -169,7 +169,7 @@ function seededClient(asks: readonly ListedAsk[]): QueryClient {
   client.setQueryData(inboxQuery().queryKey, []);
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   client.setQueryData(userStateQuery().queryKey, {
-    [ISSUE.key]: { dismissed: [], last_read_seq: 1, pinned: false, seq: 0 },
+    [ISSUE.key]: { pinned_items: [], last_read_seq: 1, pinned: false, seq: 0 },
   });
   client.setQueryData(["events", ISSUE.key, "head"], []);
   client.setQueryData(["events", ISSUE.key, "unread-boundary", 1], []);

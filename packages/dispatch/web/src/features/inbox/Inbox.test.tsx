@@ -5424,7 +5424,7 @@ test("a snooze's Retry is of the ask its press was of, under its key, from the c
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
 
     view.rerender(drawn("ask-a"));
-    snoozeAsk.mockImplementation((_id, { snoozed_until }) => {
+    snoozeAsk.mockImplementation(() => {
       const { promise, resolve } = Promise.withResolvers<MarksAnswered>();
       setTimeout(() => resolve({ updated: 1 }), 100);
       return promise;
@@ -11706,7 +11706,7 @@ test("a pending bulk Snooze does not advance the reading view when another devic
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
   const landing = Promise.withResolvers<void>();
-  const snoozeAsk = answerAskSnoozes().mockImplementation(async (_id, { snoozed_until }) => {
+  const snoozeAsk = answerAskSnoozes().mockImplementation(async () => {
     await landing.promise;
     return { updated: 1 };
   });
@@ -14007,7 +14007,7 @@ test("on a phone, another row's own Dismiss pressed while the bar's Snooze is ou
   ];
   const reads = listThreads(1, asks);
   const landing = Promise.withResolvers<void>();
-  const snoozeAsk = answerAskSnoozes().mockImplementation(async (_id, { snoozed_until: until }) => {
+  const snoozeAsk = answerAskSnoozes().mockImplementation(async () => {
     await landing.promise;
     return { updated: 1 };
   });

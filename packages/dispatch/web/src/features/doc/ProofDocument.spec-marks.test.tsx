@@ -3,7 +3,6 @@ import type {
   Artifact,
   ArtifactBlock,
   DecisionLink,
-  DocumentRead,
   GraphReferences,
   IssueDecisions,
   Version,
