@@ -117,6 +117,10 @@ The six share one module, which pins their dependency versions, and one image; t
 - The read service (`cmd/catchup`, `internal/catchup`) takes the heartbeats of the sessions of the native path, which store nothing themselves, and writes each process's presence.
   It also takes the calls by which a session says what it follows (`list`), gets the mail that it lacks (`mail`), says up to where it has handled all (`receipt`), turns down a copy that its host can never take (`refuse`) and looks at stored messages that it need not follow (`read`).
   It tells a heartbeat that carries a `mail` part how the session's list and its newest copy stand.
+  A program of which one copy at a time does the work can ask in its heartbeat whether a newer copy runs.
+  The service writes the copy's own presence first and then reads the others under the same name, so the newer of two never hears of the older, and the older hears of the newer at its next heartbeat.
+  It keeps nothing for that answer: a copy counts by its id, which begins with the time of its start, and for 300 seconds after its last heartbeat.
+  The answer is no lock, and a clock that runs ahead makes its copy the newer one.
   For the operator it says how a session's mail stands (`report`), gives handled mail once more (`give_again`) and repairs a place that lies above every copy (`set_place`).
   For the tool that moves a session back to the old path it ends the session's list (`move_end`), and counts what of its mail stays on the new one.
   Several replicas share the heartbeats through one queue group.
@@ -4775,6 +4779,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   What the row holds goes to the host first, then the gap, and then what that read brings (`numbering` in `delivery.go`), since a number no longer says which of two messages is older.
   A second such page before a read has got to its end has the next read wait like a call without an answer.
   If the connection breaks before that read is answered, a gap that is not saved waits for its old place as always, so a host that had no room for it gets new messages first: no page tells a restore from a message that expired.
+
+- A session of `nativeclient` whose program runs in several copies says through `NewerCopy` whether a newer one runs, and the host decides what it does with that.
+  The library holds back no message for it: which messages a stood-back copy may still hand on depends on what it follows, which the host knows.
+  For a fresh word it sends its ordinary heartbeat early, with the presence and the mail part whole, since each heartbeat writes the presence anew.
+  It sends none early while it pauses after a refused or unanswered one: the service named that pause, or is not there.
+  A word stays until another comes, so a copy that was told of a newer one does not wake up because the service is silent.
 
 - A connection never reconnects by itself, since nats.go would subscribe the subjects of the old rights again: the session dials a new one with `natsdial`, whose only bound is the caller's context, claims, and reads from the first copy.
   Its heartbeat names no address for the answer: the read service works it out from the session and the request's id, so no request can have an answer sent elsewhere.

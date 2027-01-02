@@ -8,6 +8,7 @@ go_library(
         "doc.go",
         "errors.go",
         "list.go",
+        "newer.go",
         "presence.go",
         "read.go",
         "seen.go",
