@@ -207,7 +207,7 @@ Check the actual parser output.
 			}
 		}
 		return dispatch.WorkflowCheckSet{}, false
-	}, testwait.Span(30*time.Second))
+	})
 	if len(checks.Checks) != 0 {
 		t.Fatalf("the corrected head %s has unexpected pre-merge checks: %+v", pull.head, checks.Checks)
 	}
