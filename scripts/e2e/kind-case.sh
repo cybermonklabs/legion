@@ -360,5 +360,6 @@ else
   "$root/scripts/e2e/$script" --program "$program" --case "$case" ${run:+--run "$run"} ${spec:+--spec-file "$root/scripts/e2e/$spec"} \
     --run-dir "$evidence/case" 2>&1 | tee "$evidence/case.log" || answered=$?
 fi
-said=$(sed -n '$p' "$evidence/case.log")
+said=$(awk '/^(PASS|FAIL|UNKNOWN)/ { said = $0; more = /^FAIL/ ? 3 : 0; next } more > 0 && !/^[{]/ { said = said " " $0; more-- }
+  { last = $0 } END { print said == "" ? last : said }' "$evidence/case.log")
 judged=$answered
