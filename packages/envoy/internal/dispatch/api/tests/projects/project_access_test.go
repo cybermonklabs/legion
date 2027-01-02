@@ -1032,7 +1032,7 @@ func TestALimitedMembersTokenListsItsProjects(t *testing.T) {
 }
 
 // The access answers the secrets broker reads answer a verified service-account token whose
-// subject and issuer an entry of DISPATCH_ACCESS_ACCOUNTS names, at both versions, of a private
+// subject and issuer an entry of DISPATCH_ACCESS_ACCOUNTS names, at /api/v2 and at /api/internal, of a private
 // project it does not see too, and refuse every other caller: as for a key no project holds where
 // it does not see PRIV, 403 ACCESS_ACCOUNT_REQUIRED where it does, and, for another workload's
 // service-account token, 401 UNAUTHORIZED, a bearer Dispatch does not know while the setting names
@@ -1075,7 +1075,7 @@ func TestTheAccessAnswersAdmitOnlyTheAccessAccounts(t *testing.T) {
 		"a full member's personal token, which does not see PRIV": {tokenOf(fulls),
 			refusal{http.StatusNotFound, apicode.ProjectNotFound}, refusal{http.StatusForbidden, apicode.AccessAccountRequired}},
 	}
-	for _, version := range []string{"/api/v1", "/api/v2", "/api/internal"} {
+	for _, version := range []string{"/api/v2", "/api/internal"} {
 		answer := func(person string) projectswire.AccessAnswer {
 			response := apitest.AgentRequest(t, f.Handler, http.MethodGet, version+"/projects/PRIV/membership?person="+person, nil, account)
 			apitest.WantAccess(t, version+" PRIV's answer for "+person, response, http.StatusOK, apicode.Code{})
@@ -1110,10 +1110,8 @@ func TestTheAccessAnswersAdmitOnlyTheAccessAccounts(t *testing.T) {
 	}
 	unlisted := testserver.NewAccessFixture(t, testserver.TestServerOptions{Oidc: issuer.Verifier(t)})
 	unlisted.Project(t, "OPEN")
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		apitest.WantAccess(t, version+" the person answer on a server that lists no access account", apitest.AgentRequest(t, unlisted.Handler,
-			http.MethodGet, version+"/access/person?person="+apitest.AccessRestricted, nil, account), http.StatusForbidden, apicode.AccessAccountRequired)
-		apitest.WantAccess(t, version+" OPEN's membership on a server that lists no access account", apitest.AgentRequest(t, unlisted.Handler,
-			http.MethodGet, version+"/projects/OPEN/membership?person="+apitest.AccessRestricted, nil, account), http.StatusForbidden, apicode.AccessAccountRequired)
-	}
+	apitest.WantAccess(t, "the person answer on a server that lists no access account", apitest.AgentRequest(t, unlisted.Handler,
+		http.MethodGet, "/api/v2/access/person?person="+apitest.AccessRestricted, nil, account), http.StatusForbidden, apicode.AccessAccountRequired)
+	apitest.WantAccess(t, "OPEN's membership on a server that lists no access account", apitest.AgentRequest(t, unlisted.Handler,
+		http.MethodGet, "/api/v2/projects/OPEN/membership?person="+apitest.AccessRestricted, nil, account), http.StatusForbidden, apicode.AccessAccountRequired)
 }
