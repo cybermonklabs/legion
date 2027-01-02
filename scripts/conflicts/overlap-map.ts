@@ -71,6 +71,16 @@ const REQUEST_TIMEOUT_MS = 120_000;
 const TOKEN_MIN_LIFETIME_SECONDS = 1800;
 const APP_TOKEN = /^ghs_\S+$/;
 const ERROR_TEXT_MAX = 500;
+// GitHub's secondary limits allow 60 s of GraphQL CPU time per 60 s for an App installation, and the installation of
+// each owner is shared with every session's gh. One page of cybermonklabs/legion took 5.4 s (2027-01-02 13:44Z), so
+// pages read back to back used the whole budget: after each page the map pauses as long as the page took.
+const PAGE_PAUSE_MIN_MS = 1000;
+// With no Retry-After or spent x-ratelimit-reset, GitHub asks for a wait of at least one minute, longer on each repeat.
+const LIMIT_BACKOFF_S = 60;
+// No rate-limit wait ends later than this after the map's start: the hourly round stops the map at 1800 s
+// (kernel_setup.py run_map), and the reads after the last wait need the rest.
+const WAIT_DEADLINE_S = 900;
+const STARTED_MS = Date.now();
 
 interface PrPage {
   pageInfo: { hasNextPage: boolean; endCursor: string | null };
@@ -86,6 +96,19 @@ interface PageVars {
   owner: string;
   name: string;
   after: string | null;
+}
+
+interface Answer {
+  status: number;
+  headers: Headers;
+  text: string;
+}
+
+// One owner's reads: the time GitHub took for the last one, and the rate-limit waits so far.
+interface Reads {
+  lastMs: number | null;
+  waitedS: number;
+  waits: number;
 }
 
 function excerpt(text: string): string {
@@ -128,7 +151,7 @@ function parseReply(text: string, repo: string): PrReply {
   }
 }
 
-async function post(token: string, body: string): Promise<{ status: number; text: string }> {
+async function post(token: string, body: string): Promise<Answer> {
   try {
     const res = await fetch(GRAPHQL_URL, {
       method: "POST",
@@ -140,39 +163,93 @@ async function post(token: string, body: string): Promise<{ status: number; text
       body,
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
-    return { status: res.status, text: await res.text() };
+    return { status: res.status, headers: res.headers, text: await res.text() };
   } catch (e) {
-    return { status: 0, text: e instanceof Error ? e.message : String(e) };
+    return { status: 0, headers: new Headers(), text: e instanceof Error ? e.message : String(e) };
   }
 }
 
-async function fetchPage(token: string, vars: PageVars): Promise<PrReply> {
-  const repo = `${vars.owner}/${vars.name}`;
-  const body = JSON.stringify({ query: PR_QUERY, variables: vars });
-  for (let attempt = 1; ; attempt++) {
-    const { status, text } = await post(token, body);
-    if (status === 200) return parseReply(text, repo);
-    if ((status === 0 || status >= 500) && attempt < ATTEMPTS) {
-      await Bun.sleep(RETRY_MS);
-      continue;
-    }
-    const why = status === 0 ? text : `HTTP ${status}: ${excerpt(text)}`;
-    throw new Error(`GitHub GraphQL for ${repo} failed: ${why}`);
-  }
-}
-
-async function ghPage(vars: PageVars): Promise<PrReply> {
-  const args = ["gh", "api", "graphql", "-f", `query=${PR_QUERY}`];
+// gh api --include prints the status line and headers before the body, for an error answer too.
+async function ghPost(vars: PageVars): Promise<Answer> {
+  const args = ["gh", "api", "--include", "graphql", "-f", `query=${PR_QUERY}`];
   args.push("-f", `owner=${vars.owner}`, "-f", `name=${vars.name}`);
   if (vars.after) args.push("-f", `after=${vars.after}`);
-  for (let attempt = 1; ; attempt++) {
-    const { code, stdout, stderr } = await run(args, anyExit);
-    if (code === 0) return parseReply(stdout, `${vars.owner}/${vars.name}`);
-    if (attempt < ATTEMPTS && /HTTP 5\d\d/.test(stderr)) {
-      await Bun.sleep(RETRY_MS);
+  const { code, stdout, stderr } = await run(args, anyExit);
+  const head = /^HTTP\/\S+ (\d{3})[^\n]*\n/.exec(stdout);
+  const end = stdout.search(/\r?\n\r?\n/);
+  if (!head || end < 0) {
+    return { status: 0, headers: new Headers(), text: `gh exited ${code}: ${stderr}` };
+  }
+  const headers = new Headers();
+  for (const line of stdout.slice(head[0].length, end).split(/\r?\n/)) {
+    const colon = line.indexOf(":");
+    if (colon > 0) headers.append(line.slice(0, colon).trim(), line.slice(colon + 1).trim());
+  }
+  return { status: Number(head[1]), headers, text: stdout.slice(end).replace(/^\r?\n\r?\n/, "") };
+}
+
+// How long GitHub asks for before the request is sent again, when the answer is a rate limit (docs.github.com, "Rate
+// limits and query limits for the GraphQL API", "Exceeding the rate limit"); null for any other answer.
+function limitWait(a: Answer, waits: number): { seconds: number; source: string; kind: string } | null {
+  const retryAfter = Number(a.headers.get("retry-after") ?? Number.NaN);
+  const spent = a.headers.get("x-ratelimit-remaining") === "0";
+  const reset = Number(a.headers.get("x-ratelimit-reset") ?? Number.NaN);
+  const said = /rate limit/i.test(a.text) || /"type"\s*:\s*"RATE_LIMIT(ED)?"/.test(a.text);
+  const limited =
+    a.status === 200
+      ? said && /"errors"\s*:/.test(a.text)
+      : (a.status === 403 || a.status === 429) && (said || spent || Number.isFinite(retryAfter));
+  if (!limited) return null;
+  const kind = /secondary rate limit/i.test(a.text)
+    ? "a secondary rate limit"
+    : spent
+      ? "the primary rate limit"
+      : "a rate limit";
+  if (Number.isFinite(retryAfter) && retryAfter >= 0) {
+    return { seconds: Math.ceil(retryAfter), source: "Retry-After", kind };
+  }
+  if (spent && Number.isFinite(reset)) {
+    return { seconds: Math.max(1, Math.ceil(reset - Date.now() / 1000) + 1), source: "x-ratelimit-reset", kind };
+  }
+  return { seconds: LIMIT_BACKOFF_S * 2 ** waits, source: "backoff", kind };
+}
+
+// One page: paced after the owner's last read, tried again after a rate limit for as long as GitHub asks (within
+// WAIT_DEADLINE_S), and after a 5xx answer or no answer up to ATTEMPTS times. Any other answer but 200 fails at once.
+async function readPage(label: string, reads: Reads, send: () => Promise<Answer>): Promise<string> {
+  for (let attempt = 1; ; ) {
+    if (reads.lastMs !== null) await Bun.sleep(Math.max(PAGE_PAUSE_MIN_MS, reads.lastMs));
+    const sentAt = Date.now();
+    const a = await send();
+    reads.lastMs = Date.now() - sentAt;
+    const why = a.status === 0 ? excerpt(a.text) : `HTTP ${a.status}: ${excerpt(a.text)}`;
+    const limit = limitWait(a, reads.waits);
+    if (limit) {
+      if (Date.now() + limit.seconds * 1000 > STARTED_MS + WAIT_DEADLINE_S * 1000) {
+        throw new Error(
+          `${label} failed: ${why} (after waiting ${reads.waitedS} s for GitHub's rate limits in ` +
+            `${reads.waits} wait(s); it asks for ${limit.seconds} s (${limit.source}) more, past ` +
+            `${WAIT_DEADLINE_S} s from the map's start, the latest a wait may end so that the map ends within ` +
+            `the hourly round's 1800 s)`
+        );
+      }
+      console.error(
+        `${label}: HTTP ${a.status}, ${limit.kind}; waiting ${limit.seconds} s (${limit.source}) before trying again`
+      );
+      await Bun.sleep(limit.seconds * 1000);
+      reads.waitedS += limit.seconds;
+      reads.waits++;
+      reads.lastMs = null;
       continue;
     }
-    throw new Error(`gh api graphql failed (${code}): ${excerpt(stderr)}`);
+    if (a.status === 200) return a.text;
+    if ((a.status === 0 || a.status >= 500) && attempt < ATTEMPTS) {
+      attempt++;
+      await Bun.sleep(RETRY_MS);
+      reads.lastMs = null;
+      continue;
+    }
+    throw new Error(`${label} failed: ${why}`);
   }
 }
 
@@ -189,13 +266,18 @@ query($owner:String!, $name:String!, $after:String) {
   }
 }`;
 
-async function openPullRequests(repo: string, token: string | null): Promise<PrNode[]> {
+async function openPullRequests(repo: string, token: string | null, reads: Reads): Promise<PrNode[]> {
   const [owner, name] = repo.split("/");
-  const read = token ? (vars: PageVars) => fetchPage(token, vars) : ghPage;
   const out: PrNode[] = [];
   let after: string | null = null;
   for (;;) {
-    const reply = await read({ owner, name, after });
+    const vars: PageVars = { owner, name, after };
+    const text = token
+      ? await readPage(`GitHub GraphQL for ${repo}`, reads, () =>
+          post(token, JSON.stringify({ query: PR_QUERY, variables: vars }))
+        )
+      : await readPage(`gh api graphql for ${repo}`, reads, () => ghPost(vars));
+    const reply = parseReply(text, repo);
     if (reply.errors?.length) {
       throw new Error(
         `GitHub GraphQL for ${repo}: ${reply.errors.map((e) => e.message).join("; ")}`
@@ -272,17 +354,30 @@ async function main() {
   const unowned: Record<string, number> = {};
   const repos = Object.keys(window.repos);
   const tokens = new Map<string, string | null>();
+  const reposOf = new Map<string, string[]>();
   for (const repo of repos) {
     const owner = repo.split("/")[0];
     if (!tokens.has(owner)) tokens.set(owner, await appToken(owner));
+    reposOf.set(owner, [...(reposOf.get(owner) ?? []), repo]);
   }
-  const listed = await Promise.allSettled(
-    repos.map((repo) => openPullRequests(repo, tokens.get(repo.split("/")[0]) ?? null))
+  // One owner's repositories are read one page at a time, as they share its installation's limits; owners at once.
+  const read = await Promise.allSettled(
+    [...reposOf].map(async ([owner, ownRepos]) => {
+      const reads: Reads = { lastMs: null, waitedS: 0, waits: 0 };
+      const lists = new Map<string, PrNode[]>();
+      for (const repo of ownRepos) {
+        lists.set(repo, await openPullRequests(repo, tokens.get(owner) ?? null, reads));
+      }
+      return lists;
+    })
   );
-  for (const [i, repo] of repos.entries()) {
-    const result = listed[i];
+  const listed = new Map<string, PrNode[]>();
+  for (const result of read) {
     if (result.status === "rejected") throw result.reason;
-    const nodes = result.value;
+    for (const [repo, nodes] of result.value) listed.set(repo, nodes);
+  }
+  for (const repo of repos) {
+    const nodes = listed.get(repo) as PrNode[];
     if (nodes.length === 0) throw new Error(`GitHub listed no open pull request of ${repo}`);
     unowned[repo] = 0;
     for (const node of nodes) {
